@@ -1717,8 +1717,8 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   its receiver goes on refusing it, it is handed again after `retryDelay`, then after waits that double up to 1,024
   times that, reported once per unit in a run. The operator ends such a wait, when what the receiver did is known, with
   `settleUnit(entity, { unit, as, reason, log })` of the durable runtime (`server.runtime`): it settles the unit at the
-  head of the queue, by its name (the adapter's notice gives it, with the ids of the unit's messages; it is the last of
-  `HandOff.keys`), as `"taken"` or as `"lost"`. The runtime cannot check that word (a false one loses a message, or repeats it): it logs it with its reason,
+  head of the queue, by its name (the adapter's notice gives it, with the ids of the unit's messages; it is
+  `HandOff.unit`, the same whatever a reply has settled of the unit), as `"taken"` or as `"lost"`. The runtime cannot check that word (a false one loses a message, or repeats it): it logs it with its reason,
   counts it (`monitors().operatorUnits`), and refuses `"lost"` while an earlier run with no stop record may still hand
   the unit (`operatorStop`, once that process has ended). A durable receiver never refuses an input past its take point
   (the commit of the input begun, or the input found in its response index): there only the step's own answer is

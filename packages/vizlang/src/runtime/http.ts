@@ -1024,20 +1024,19 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
    *  record to answer it ("held": not handed again in this run), or refused, which does not settle it (`why`: each wait
    *  twice the one before) */
   const lasting = new WeakMap<HandOff, "held" | { why: string }>();
-  /** 11.5: per queue, the unit (its last entry: a lazy receipt settles the first ones) whose rounds are counted */
+  /** 11.5: per queue, the unit, by its name, whose rounds are counted */
   const rounds = new Map<string, { unit: string; n: number }>();
   /** the rounds an answer that may settle the unit forgot: counted on when the runtime says the unit stays in flight (a
    *  2xx of a stale run of the receiver, a settlement the store cut) */
   const forgotten = new WeakMap<HandOff, { unit: string; n: number }>();
   const recall = (h: HandOff) => { const r = forgotten.get(h); if (r && !rounds.has(queueOf(h))) rounds.set(queueOf(h), r); };
-  const unitOf = (h: HandOff) => String(h.keys[h.keys.length - 1]);
   const queueOf = (h: HandOff) => JSON.stringify([h.entity, h.queue.port, h.queue.conv ?? null]);
   /** what the operator needs to end the wait of a unit that no answer settles (OU, 11.5) */
-  const settledWith = (h: HandOff) => `the unit is ${unitOf(h)} (its messages: ${h.messages.map((m) => m.id).join(", ")}); the operator settles it by that name with settleUnit, once it is known whether the receiver took it`;
+  const settledWith = (h: HandOff) => `the unit is ${h.unit} (its messages: ${h.messages.map((m) => m.id).join(", ")}); the operator settles it by that name with settleUnit, once it is known whether the receiver took it`;
   /** the wait before the unit of `h`, in flight after such a round, is handed again; its second round in a row is
    *  reported, once per unit in a run */
   const backoff = (h: HandOff, why: string): number => {
-    const q = queueOf(h), unit = unitOf(h);
+    const q = queueOf(h), { unit } = h;
     let r = rounds.get(q);
     if (r?.unit !== unit) rounds.set(q, (r = { unit, n: 0 }));
     const first = Math.max(1, retryDelay), wait = first * 2 ** Math.min(r.n, DOUBLINGS);
@@ -1122,7 +1121,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         // in its notice, once it has judged the answer (one of a stale run of the receiver stops nothing, R3)
         if (how === "fenced") h.words = `412, ${errorOf(r)}`;
         const r0 = how && rounds.get(queueOf(h));
-        if (r0 && r0.unit === unitOf(h)) { forgotten.set(h, r0); rounds.delete(queueOf(h)); }
+        if (r0 && r0.unit === h.unit) { forgotten.set(h, r0); rounds.delete(queueOf(h)); }
         if (how) { done(how, r.from, undefined, !r.from); return; }
         // D-FT-1: only an answer that proves the unit not taken is a refusal: a 3xx or 4xx, or any other answer of a durable
         // receiver (its fencing headers: it never refuses past its take point, it closes the connection instead); a
@@ -1146,11 +1145,13 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     void run.finally(() => sending.delete(run));
   };
 
+  /** an error of the clock once the adapter is closed, which that reading may have done: it is told nowhere */
+  const late = (e: unknown): boolean => closed && runtime.isClockError(e);
   /** writes the errors of an entry to standard error: its own (`own` false: an answer tells it), and those that came with
    *  it. The run's stop is not an error to tell */
   const tell = (where: string, e: unknown, own = true) => {
     const room = roomFor();
-    errorsOf(e).forEach((x, k) => { if ((k || own) && !(isA(x, RunStopped))) console.error(`viz runtime: ${where}${k ? ", another error with it" : ""}: ${say(x, room)}`); });
+    errorsOf(e).forEach((x, k) => { if ((k || own) && !(isA(x, RunStopped)) && !late(x)) console.error(`viz runtime: ${where}${k ? ", another error with it" : ""}: ${say(x, room)}`); });
   };
   const told = new Told();
   // timers on the runtime's clock, as the 0.1 adapter arms them
@@ -1189,9 +1190,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       } catch (e) {
         // a step that threw after its monitors found a breach (a hook that threw, say): the breach went to onBreach;
         // its cause, and the errors of the host's callbacks with it, are reported here
-        // (an error of the clock is not reported after a close, which that reading may have made)
         const room = roomFor();
-        errorsOf(e).filter((x) => !closed || !runtime.isClockError(x)).forEach((x, k) => { report(!k || isA(x, Error) ? x : new Error(`a callback of the host threw ${say(x, room)}`), t, room); });
+        errorsOf(e).forEach((x, k) => { if (!late(x)) report(!k || isA(x, Error) ? x : new Error(`a callback of the host threw ${say(x, room)}`), t, room); });
       }
     }, partOf(a, left, Math.max(1, retryDelay))));
   };

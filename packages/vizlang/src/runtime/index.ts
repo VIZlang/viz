@@ -442,7 +442,7 @@ function textOf(v: unknown, room?: Room): string {
   if (typeof of === "object" && of !== null) {
     if (room && !room.left) return "an object, not written out";
     // (a message with a text of its own is that text)
-    if (of !== v && ownText(of)) try { return String(of); } catch { /* written as any other object */ }
+    if (of !== v && ownText(of)) try { const own = String(of); if (own !== Object.prototype.toString.call(of)) return own; } catch { /* written as any other object */ }
     const j = jsonOf(of, !room || room.left > 0.9 * ROOM ? LARGE : SMALL, room);
     if (j !== undefined) return j;
   }
@@ -451,7 +451,7 @@ function textOf(v: unknown, room?: Room): string {
   try { return Object.prototype.toString.call(of); } catch { return "a value whose description throws"; }
 }
 /** whether the object `v` has a function of its own for its text, not one that every object, list or error has: those give none, or
- *  go through all it holds */
+ *  go through all it holds (one of another realm's objects says no more than `Object.prototype.toString`, by which `textOf` knows it) */
 function ownText(v: object): boolean {
   try { const f: unknown = v.toString; return !Array.isArray(v) && (typeof (v as { [Symbol.toPrimitive]?: unknown })[Symbol.toPrimitive] === "function" || (typeof f === "function" && ![Object, Array, Error].some((c) => f === c.prototype.toString))); } catch { return false; }
 }

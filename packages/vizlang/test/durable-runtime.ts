@@ -524,7 +524,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-5xx-refusal", what: "D-FT-1: a 5xx of a receiver outside VIZ taken for proof the unit was not taken (settled lost)", file: HTTP,
     edits: [["        if (r.status >= 500 && !r.from) { done(\"unknown\"); return; }\n",""]] },
   { name: "http-steperror-one-report", what: "rule of one report: a timer's step that threw after a breach goes to onError whole, its breach with it (reported twice)", file: HTTP,
-    edits: [["errorsOf(e).filter((x) => !closed || !runtime.isClockError(x)).forEach((x, k) => { report(", "[isA(e, StepError) ? e.cause : e].forEach((x, k) => { report("]] },
+    edits: [["errorsOf(e).forEach((x, k) => { if (!late(x)) report(", "[isA(e, StepError) ? e.cause : e].forEach((x, k) => { report("]] },
   { name: "http-retry-copies", what: "Q16: the transport tries a unit again after a try with no answer, handing a copy the publisher did not count", file: HTTP,
     edits: [["        if (r === null) { done(\"unknown\"); return; }","        if (r === null) continue;"]] },
   { name: "http-max-body-ignored", what: "the option maxBody ignored: every body is capped at 1 MiB", file: HTTP,
@@ -1143,13 +1143,23 @@ const MUTATIONS: Mutation[] = [
   { name: "copies-finding-unnamed", what: "11.5: a count beyond the budget whose trace does not name the finding", file: DUR,
     edits: [["...(id !== undefined ? { beyond: { id, copies: missed } } : {}) } });", "...(id !== undefined ? {} : {}) } });"]] },
   { name: "operator-any-unit", what: "OU: the operator's command settles the unit at the head, whatever unit it names", file: DUR,
-    edits: [["heads.find(({ u }) => unitName(u.keys) === unit);", "heads[0];"]] },
-  { name: "operator-part-of-unit", what: "OU: a unit settled by the key of another of its entries", file: DUR,
-    edits: [["heads.find(({ u }) => unitName(u.keys) === unit);", "heads.find(({ u }) => u.keys.includes(unit));"]] },
+    edits: [["heads.find(({ u }) => unitName(u.entries) === unit);", "heads[0];"]] },
+  { name: "operator-part-of-unit", what: "OU: a unit settled by the key of one of its entries", file: DUR,
+    edits: [["heads.find(({ u }) => unitName(u.entries) === unit);", "heads.find(({ u }) => unitName(u.entries) === unit || u.keys.includes(unit));"]] },
   { name: "operator-named-by-messages", what: "OU: a unit named by its message ids, which a replay's copy has too: the command for one settles the other", file: DUR,
-    edits: [["const unitName = (keys: readonly RecordKey[]): RecordKey => keys[keys.length - 1]!;", "const said = new Map<RecordKey, string>();\nconst unitName = (keys: readonly RecordKey[]): RecordKey => keys[keys.length - 1]!;"], ["heads.find(({ u }) => unitName(u.keys) === unit);", "heads.find(({ u }) => { for (const e of u.entries) said.set(outboxKey(e.v, e.c, e.j), messageOf(e).id); return messageOf(u.entries[u.entries.length - 1]!).id === said.get(unit); });"], ["      p.h = h;\n", "      p.h = h;\n      for (const e of u.entries) said.set(outboxKey(e.v, e.c, e.j), messageOf(e).id);\n"]] },
-  { name: "operator-named-by-the-first", what: "OU: a unit named by its first entry, which a lazy receipt settles (the name the notice gave is then none)", file: DUR,
-    edits: [["RecordKey => keys[keys.length - 1]!;", "RecordKey => keys[0]!;"]] },
+    edits: [["const unitName = ([e]: readonly OutboxEntry[]): string => `U:${e!.v}:${queueKey(e!.queue)}:${e!.c}`;", "const unitName = (es: readonly OutboxEntry[]): string => es.map((e) => (JSON.parse(String(e.message)) as Outbound).id).join();"]] },
+  { name: "operator-named-by-the-first", what: "11.5: a unit named by the first entry left of it, which a lazy receipt settles (two findings, and the name the notice gave is then none)", file: DUR,
+    edits: [["const unitName = ([e]: readonly OutboxEntry[]): string => `U:${e!.v}:${queueKey(e!.queue)}:${e!.c}`;", "const unitName = ([e]: readonly OutboxEntry[]): string => outboxKey(e!.v, e!.c, e!.j);"]] },
+  { name: "operator-named-by-the-last", what: "11.5: a unit named by the last entry left of it, which a lazy receipt settles alone when the contract's order or a reorder budget lets the peer take it first", file: DUR,
+    edits: [["const unitName = ([e]: readonly OutboxEntry[]): string => `U:${e!.v}:${queueKey(e!.queue)}:${e!.c}`;", "const unitName = (es: readonly OutboxEntry[]): string => { const e = es[es.length - 1]!; return outboxKey(e.v, e.c, e.j); };"]] },
+  { name: "operator-named-by-the-commit", what: "11.5: a unit named by its commit alone, which sends one on each of its queues", file: DUR,
+    edits: [["const unitName = ([e]: readonly OutboxEntry[]): string => `U:${e!.v}:${queueKey(e!.queue)}:${e!.c}`;", "const unitName = ([e]: readonly OutboxEntry[]): string => `U:${e!.v}:${e!.c}`;"]] },
+  { name: "operator-named-by-the-port", what: "11.5: a unit named by its commit and its port, whatever its conversation", file: DUR,
+    edits: [["const unitName = ([e]: readonly OutboxEntry[]): string => `U:${e!.v}:${queueKey(e!.queue)}:${e!.c}`;", "const unitName = ([e]: readonly OutboxEntry[]): string => `U:${e!.v}:${queueKey({ port: e!.queue.port })}:${e!.c}`;"]] },
+  { name: "copies-finding-tells-the-rest", what: "PO11 (ii): the text of the finding of a unit's copies names a message of what is left of it, another once a lazy receipt has settled that one", file: DUR,
+    edits: [["`the unit ${unit} handed again on", "`the unit ${unit} (its last message: ${ids[ids.length - 1]}) handed again on"]] },
+  { name: "refused-rounds-by-last-entry", what: "11.5: the rounds of a refused unit counted by its last entry: begun, and reported, again once a lazy receipt has settled that one", file: HTTP,
+    edits: [["const q = queueOf(h), { unit } = h;", "const q = queueOf(h), unit = String(h.keys[h.keys.length - 1]);"]] },
   { name: "operator-first-queue", what: "OU: only the first queue of a port looked at (the unit of another conversation is not settled while the first waits)", file: DUR,
     edits: [["const head = heads.find(", "const head = heads.filter(({ u }, k) => k === heads.findIndex((o) => o.u.queue.port === u.queue.port)).find("]] },
   { name: "operator-no-reason", what: "OU: a unit settled on the operator's word with no reason", file: DUR,
@@ -1163,25 +1173,29 @@ const MUTATIONS: Mutation[] = [
   { name: "operator-taken-waits", what: "OU: `taken` refused too while an earlier run may hand the unit", file: DUR,
     edits: [["const runs = as === \"lost\" ? ", "const runs = true ? "]] },
   { name: "operator-log-after", what: "OU: the command logged after its commit (a crash between leaves a settlement no log has)", file: DUR,
-    edits: [["      log(`OU: the operator", "      const line = (`OU: the operator"], ["step: \"settlement\", breach: [...cap.breach], trace: { operator: { as, unit, port, ids, reason, at } } });", "step: \"settlement\", breach: [...cap.breach], trace: { operator: { as, unit, port, ids, reason, at } } });\n      log(line);"]] },
+    edits: [["      log(`OU: the operator", "      const line = (`OU: the operator"], ["step: \"settlement\", breach: [...cap.breach], still, trace: { operator: { as, unit, port, ids, reason, at } } });", "step: \"settlement\", breach: [...cap.breach], still, trace: { operator: { as, unit, port, ids, reason, at } } });\n      log(line);"]] },
   { name: "operator-commit-after-stop", what: "OU: a settlement committed after the stop record (the log stopped the run)", file: DUR,
-    edits: [["      if (this.stopped) throw new RunStopped(\"no settlement is made after the stop\");\n", ""]] },
+    edits: [["        if (this.stopped) throw new RunStopped(\"no settlement is made after the stop\");\n", ""]] },
   { name: "operator-lifts-hold", what: "OU, R4: the operator's settlement lifts the hold as an answer of the receiver does", file: DUR,
-    edits: [["step: \"settlement\", breach: [...cap.breach], trace: { operator: { as, unit, port, ids, reason, at } } });", "step: \"settlement\", breach: [...cap.breach], settles: u.keys, trace: { operator: { as, unit, port, ids, reason, at } } });"]] },
+    edits: [["step: \"settlement\", breach: [...cap.breach], still, trace: { operator: { as, unit, port, ids, reason, at } } });", "step: \"settlement\", breach: [...cap.breach], still, settles: u.keys, trace: { operator: { as, unit, port, ids, reason, at } } });"]] },
   { name: "operator-forgets-peer", what: "OU: the operator's `taken` read as an answer of a receiver outside VIZ (the port's VIZ peer forgotten)", file: DUR,
-    edits: [["step: \"settlement\", breach: [...cap.breach], trace: { operator: { as, unit, port, ids, reason, at } } });", "step: \"settlement\", breach: [...cap.breach], ...(as === \"taken\" ? { answeredOn: { port } } : {}), trace: { operator: { as, unit, port, ids, reason, at } } });"]] },
+    edits: [["step: \"settlement\", breach: [...cap.breach], still, trace: { operator: { as, unit, port, ids, reason, at } } });", "step: \"settlement\", breach: [...cap.breach], still, ...(as === \"taken\" ? { answeredOn: { port } } : {}), trace: { operator: { as, unit, port, ids, reason, at } } });"]] },
   { name: "operator-trace-empty", what: "OU: the settlement's record does not hold the assertion", file: DUR,
-    edits: [["step: \"settlement\", breach: [...cap.breach], trace: { operator: { as, unit, port, ids, reason, at } } });", "step: \"settlement\", breach: [...cap.breach] });"]] },
+    edits: [["step: \"settlement\", breach: [...cap.breach], still, trace: { operator: { as, unit, port, ids, reason, at } } });", "step: \"settlement\", breach: [...cap.breach], still });"]] },
   { name: "operator-not-counted", what: "OU: the operator's settlements not counted", file: DUR,
     edits: [["        this.operatorUnits[as]++;\n", ""]] },
   { name: "operator-attempt-goes-on", what: "OU: the attempt under way goes on trying after the operator settled its unit", file: DUR,
     edits: [["live: () => !this.stopped && p.token === token,", "live: () => !this.stopped,"]] },
   { name: "operator-attempt-lives-again", what: "OU: the attempt the operator ended live again once a later one of its queue is ended (its tries go on after its settlement)", file: DUR,
-    edits: [["live: () => !this.stopped && p.token === token,", "live: () => !this.stopped && (p as { over?: number }).over !== token,"], ["if (of.mine) this.over(of.p);", "if (of.mine) { (of.p as { over?: number }).over = of.p.token; this.over(of.p); }"]] },
+    edits: [["live: () => !this.stopped && p.token === token,", "live: () => !this.stopped && (p as { over?: number }).over !== token,"], ["if (of.its) this.over(of.p);", "if (of.its) { (of.p as { over?: number }).over = of.p.token; this.over(of.p); }"]] },
   { name: "operator-next-a-copy", what: "4.7: the unit after one an earlier run may have handed, settled before this run hands it, counted as a copy", file: DUR,
     edits: [["      const again = rest || u.keys.some((k) => m.unknown.has(k));\n", "      const again = rest || m.unknown.size > 0 || (this.g > 1 && p.token === 0);\n"]] },
   { name: "operator-log-hands", what: "OU: a unit handed from the log of the command settled all the same, that attempt live", file: DUR,
-    edits: [["      if (p.token !== turn) throw new Error(`settleUnit:", "      if (false) throw new Error(`settleUnit:"]] },
+    edits: [["        if (p.token !== turn) throw new Error(`settleUnit:", "        if (false) throw new Error(`settleUnit:"]] },
+  { name: "operator-commit-hands", what: "OU: a unit handed, or the run stopped, by a callback that the settlement's commit calls, after the last look at it: settled all the same", file: DUR,
+    edits: [["      before = m.expect;\n      of = {", "      still();\n      before = m.expect;\n      of = {"], ["breach: [...cap.breach], still, trace", "breach: [...cap.breach], trace"]] },
+  { name: "operator-answered-lives", what: "OU: an attempt that was answered unknown or deferred, or whose transport threw, live for ever after the operator settled its unit", file: DUR,
+    edits: [["        if (of.its) this.over(of.p);", "        if (of.its && of.p.busy) this.over(of.p);"]] },
   { name: "operator-as-taken", what: "OU: a unit settled lost is settled taken in the instance", file: DUR,
     edits: [["this.inner.settle(x, s.port, s.ref ?? s.id, as);", "this.inner.settle(x, s.port, s.ref ?? s.id, \"taken\");"]] },
   { name: "operator-as-lost", what: "OU: a unit settled taken is settled lost in the instance", file: DUR,
@@ -1511,9 +1525,9 @@ const MUTATIONS: Mutation[] = [
   { name: "entry-undefined-lost", what: "rule H: a thrown undefined that came with an entry's own error, read as none", file: ERRORS,
     edits: [["host = all[0] === undefined && all.length === 1 ? new SeveralErrors(all) : one(all);", "host = one(all);"]] },
   { name: "http-timer-host-error-silent", what: "rule H: an error of the host that a refused timer brought with it not reported", file: HTTP,
-    edits: [["errorsOf(e).filter((x) => !closed || !runtime.isClockError(x)).forEach((x, k) => { report(", "errorsOf(e).slice(0, 1).forEach((x, k) => { report("]] },
+    edits: [["errorsOf(e).forEach((x, k) => { if (!late(x)) report(", "errorsOf(e).slice(0, 1).forEach((x, k) => { report("]] },
   { name: "http-timer-error-silent", what: "an error of a timer's step not reported", file: HTTP,
-    edits: [["errorsOf(e).filter((x) => !closed || !runtime.isClockError(x)).forEach((x, k) => { report(", "errorsOf(e).forEach((x, k) => { if (k || isA(e, StepError)) report("]] },
+    edits: [["errorsOf(e).forEach((x, k) => { if (!late(x)) report(", "errorsOf(e).forEach((x, k) => { if (!late(x) && (k || isA(e, StepError))) report("]] },
   { name: "http-owed-hook-dropped", what: "rule O: the onOwed a host gives serveDurable is not called", file: HTTP,
     edits: [["onOwed: (x: string) => { rewake(x); opts.onOwed?.(x); },", "onOwed: (x: string) => { rewake(x); },"]] },
   { name: "no-peer-constant-delay", what: "11.5: a unit kept in flight on a port with no peer URL handed again every retryDelay, for ever", file: HTTP,
@@ -1605,13 +1619,13 @@ const MUTATIONS: Mutation[] = [
   { name: "http-wake-host-error-silent", what: "rule H: an error that came with a wake's own written nowhere", file: HTTP,
     edits: [["        try { runtime.wake(entity); } catch (e) { tell(`a wake of '${entity}'`, e); }", "        try { runtime.wake(entity); } catch (e) { if (!(isA(e, RunStopped))) console.error(`viz runtime: a wake of '${entity}': ${say(e)}`); }"]] },
   { name: "http-timer-breach-hook-silent", what: "Q12: at a timer, the error of an onStoreBreach that throws not reported", file: HTTP,
-    edits: [["errorsOf(e).filter((x) => !closed || !runtime.isClockError(x)).forEach((x, k) => { report(", "(isA(e, StoreBreach) ? [e] : errorsOf(e)).forEach((x, k) => { report("]] },
+    edits: [["errorsOf(e).forEach((x, k) => { if (!late(x)) report(", "(isA(e, StoreBreach) ? [e] : errorsOf(e)).forEach((x, k) => { report("]] },
   { name: "http-answered-error-told", what: "a request's own error, which its answer says, written to standard error too", file: HTTP,
     edits: [["if ((k || own) && !(isA(x", "if (!(isA(x"]] },
   { name: "http-breach-told-twice", what: "Q12: a store breach its hook has got written to standard error too", file: HTTP,
     edits: [["(isA(cause, StoreBreach) && heldBy(cause, \"hookFailed\") === true));", "isA(cause, StoreBreach));"]] },
   { name: "http-stop-told", what: "a wake that stops the run written as an error", file: HTTP,
-    edits: [["if ((k || own) && !(isA(x, RunStopped))) console", "if (k || own) console"]] },
+    edits: [["if ((k || own) && !(isA(x, RunStopped)) && !late(x)) console", "if ((k || own) && !late(x)) console"]] },
   { name: "owes-cut-at-once", what: "rule O: the same, for a firing whose commit a callback of the host cuts (`outside`)", file: DUR,
     edits: [["      yield* this.guardSteps(errs, this.restSteps(x, failed || this.later(x, inp)));\n      throw (refusal as", "      yield* this.guardSteps(errs, this.restSteps(x, failed));\n      throw (refusal as"]] },
   { name: "owed-wake-halved", what: "rule O: the wake of an owed instance comes after half the pause", file: HTTP,
@@ -1714,6 +1728,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["wait(h, retryDelay, h.hold(true));", "wait(h, retryDelay * 0.75, h.hold(true));"]] },
   { name: "waits-per-port", what: "11.5: one wait for each port, not for each conversation of it", file: HTTP,
     edits: [["    const q = queueOf(h), turn", "    const q = JSON.stringify([h.entity, h.queue.port]), turn"]] },
+  { name: "unknown-wait-of-another-conversation", what: "11.5: a unit whose outcome is unknown waits for eight retryDelays while a unit of another conversation of its port is refused", file: HTTP,
+    edits: [["if (l === undefined) wait(h, retryDelay, h.hold(true));", "if (l === undefined) wait(h, h.queue.conv !== undefined && [...rounds.keys()].some((q) => q !== queueOf(h) && q.startsWith(JSON.stringify([h.entity, h.queue.port]).slice(0, -1))) ? 8 * retryDelay : retryDelay, h.hold(true));"]] },
   { name: "deferred-wakes-add-up", what: "11.5: a deferral does not take back the wake an earlier attempt asked for", file: HTTP,
     edits: [["wait(h, deferrals.get(h) ?? retryDelay, release);", "wake(h.entity, deferrals.get(h) ?? retryDelay, release);"]] },
   { name: "refused-wakes-add-up", what: "11.5: a refusal that does not settle its unit does not take back the wake an earlier attempt asked for", file: HTTP,
@@ -1971,14 +1987,32 @@ const MUTATIONS: Mutation[] = [
     edits: [["&& same((e as Record<string, unknown>)[key], v); }", "&& (e as Record<string, unknown>)[key] === v; }"]] },
   { name: "gift-nan-kept", what: "rule H: a NaN an error was given to carry stays on it", file: ERRORS,
     edits: [["same(h.host, had.host) &&", "h.host === had.host &&"]] },
+  { name: "gift-nan-kept-by-a-step", what: "rule H: a NaN given to a StepError to carry stays on it", file: ERRORS,
+    edits: [["same(hook, had.hook) &&", "hook === had.hook &&"]] },
+  { name: "gift-nan-taken-as-own", what: "rule H: a NaN an error was given to carry is taken for its own once it is given another", file: ERRORS,
+    edits: [["same(had.host, h.host) ? had.own", "had.host === h.host ? had.own"]] },
+  { name: "text-bigint-whole", what: "rule H: a bigint in a list written whole, whatever its size", file: "runtime/index.ts",
+    edits: [["(BigInt.asIntN(64, x) === x ? String(x) : \"...\")", "String(x)"]] },
+  { name: "text-primitive-lost", what: "rule H: a message that Symbol.toPrimitive turns into a text not written as that text", file: "runtime/index.ts",
+    edits: [["(typeof (v as { [Symbol.toPrimitive]?: unknown })[Symbol.toPrimitive] === \"function\" || (", "(false || ("]] },
+  { name: "text-realm-object", what: "rule H: a message that is a plain object of another realm written as [object Object]", file: "runtime/index.ts",
+    edits: [["if (own !== Object.prototype.toString.call(of)) return own;", "return own;"]] },
   { name: "binds-cuts-reserved", what: "rule O: a binds that throws at a hand-off leaves the publisher reserved for the run", file: DUR,
     edits: [["...(this.binding(P, u.queue.port, binds) ? {", "...(this.binding(P, u.queue.port) ? {"], ["      binds ??= this.opts.binds?.(u.queue.port) === true;\n", ""]] },
-  { name: "binds-hand-off-unseen", what: "a unit that an entry taken from binds handed is handed again", file: DUR,
-    edits: [["      binds ??= this.opts.binds?.(u.queue.port) === true;\n", ""], ["      p.handing = true;\n      p.h = undefined;\n", "      p.handing = true;\n      binds ??= this.opts.binds?.(u.queue.port) === true;\n      p.h = undefined;\n"]] },
+  { name: "binds-hand-off-unseen", what: "a unit that an entry taken from binds handed is handed again (binds asked after the last look at the publisher)", file: DUR,
+    edits: [["      binds ??= this.opts.binds?.(u.queue.port) === true;\n", ""], ["      if (count && this.held.has(x)) return;\n", "      if (count && this.held.has(x)) return;\n      binds ??= this.opts.binds?.(u.queue.port) === true;\n"]] },
+  { name: "binds-asked-again", what: "the host asked its binds again at each round of one hand-off, after an entry of its own that commits", file: DUR,
+    edits: [["      binds ??= this.opts.binds?.", "      binds = this.opts.binds?."]] },
   { name: "timer-firing-after-close", what: "serveHttp: the clock's error at a firing whose reading closed the adapter is reported", file: HTTP,
     edits: [["(runtime.cutByClock(t.entity, e) ? later : report)(e);", "(runtime.cutByClock(t.entity, e) && !closed ? later : report)(e);"]] },
   { name: "timer-firing-after-close-durable", what: "serveDurable: the clock's error at a firing whose reading closed the adapter is reported", file: HTTP,
-    edits: [[".filter((x) => !closed || !runtime.isClockError(x))", ""]] },
+    edits: [["{ if (!late(x)) report(", "{ report("]] },
+  { name: "timer-firing-after-close-silent", what: "serveDurable: at a firing whose reading closed the adapter, no other error is reported either", file: HTTP,
+    edits: [["{ if (!late(x)) report(", "{ if (!closed) report("]] },
+  { name: "timer-firing-after-close-misnamed", what: "serveDurable: at such a firing, what a callback of the host threw is reported as thrown by the step", file: HTTP,
+    edits: [["errorsOf(e).forEach((x, k) => { if (!late(x)) report(", "errorsOf(e).filter((x) => !late(x)).forEach((x, k) => { report("]] },
+  { name: "clock-told-after-close", what: "serveDurable: the clock's error of a request, whose reading closed the adapter, written after the close", file: HTTP,
+    edits: [["!(isA(x, RunStopped)) && !late(x)) console", "!(isA(x, RunStopped))) console"]] },
   { name: "peer-try-longer", what: "11.2: a Viz-Try that goes on past its 32 digits is taken", file: HTTP,
     edits: [["const TRY = /^[0-9a-f]{32}$/;", "const TRY = /^[0-9a-f]{32}/;"]] },
   { name: "peer-no-try-as-bad", what: "11.2: a signed request with no Viz-Try is reported as a bad signature, and so not again after one", file: HTTP,
@@ -7720,6 +7754,7 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     `component C for S {\n  var n: int[${top}] = ${init}\n${v}  timer T\n  on cli?Go { ${go}start T after ${after} }\n  on T { ${on} }\n}\n`), `timers-${name}`);
   const slow = await timerOf("slow", "120ms"), long = await timerOf("long", "2160000000ms"), over = await timerOf("over", "15ms", "1", "0..1"), asks = await timerOf("asks", "15ms", "0", "0..9", "  external ok(): bool\n", "if ok() { n = n + 1 }");
   const counted = await timerOf("counted", "15ms", "0", "0..9", "", "n = n + 1", "  var h: H\n", "h = now(H)  ");
+  const rearmed = await timerOf("rearmed", "15ms", "0", "0..9", "", "n = n + 1  start T after 15ms", "  var h: H\n", "h = now(H)  ");
   const ahead = await timerOf("ahead", "15ms", "0", "0..9", "", "n = n + 1  start T after 2160000000ms");
   const reply = await generatedFor(mod, load("contract Q {\n  key exchange\n  message Req\n  message Late\n  protocol { initial I  I ? Req -> W  W after 15ms ! Late -> Z }\n}\n" + CLI + "service S { provides cli: Front  requires q: Q  time { timer lag 60000ms } }\n",
     "component C for S {\n  var n: int[0..9] = 0\n  on cli?Go { send q!Req }\n  on q?Late { n = n + 1 }\n}\n"), "timers-reply");
@@ -7903,6 +7938,15 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     await until(() => closing !== undefined, 6000); await closing; await sleep(PAUSE);
     f.ok(closing !== undefined && !s.h.told.length, `[${b}] ${how}, a clock whose reading closes the adapter and throws, at ${where}: ${s.h.told.length} reports after the close`);
   })());
+  // (another error of that entry is reported all the same, as what it is: here the host's onBreach throws after the reading, at the
+  // step's own arming of the timer, that closed the adapter and threw)
+  cases.push((async () => {
+    let hv = 5, on = false, left = 0, closing: Promise<void> | undefined, breaches = 0;
+    const s: Awaited<ReturnType<typeof made>> = await made("serveDurable", false, undefined, rearmed, { counters: { H: () => hv }, onBreach: () => { breaches++; throw "boom"; } }, () => { if (!on || --left) return; on = false; closing = s.close(); throw new Error("closed and down"); });
+    s.rt.receive("e", "cli", "Go", [], { id: "g1" }); hv = 3; on = true; left = 3;
+    await until(() => closing !== undefined, 6000); await closing; await sleep(PAUSE);
+    f.ok(breaches === 1 && s.h.told.map((x) => x.text).join() === "a callback of the host threw boom", `[${b}] serveDurable, a firing whose arming of the timer closes the adapter and throws, and whose onBreach throws then: the second is reported, as a callback's (${breaches} breaches; ${JSON.stringify(s.h.told.map((x) => x.text))})`);
+  })());
   // a contract timeout, whose clock cannot be read, or is low, in the callback or at the firing
   for (const how of ["serveHttp", "serveDurable"] as const) for (const [plan, reports] of [[["throws", "ok"], 1], [["ok", "throws", "ok"], 1], [["ok", "early", "ok"], 1], [["back", "ok"], 0]] as [Read[], number][]) cases.push((async () => {
     const s = await made(how, false, undefined, reply, { onBreach: () => {} });
@@ -8024,7 +8068,18 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     }
     taken.close();
   };
-  try { await Promise.all(cases); await sleep(5); await listens(); } finally { clearInterval(meter); console.error = say; process.off("uncaughtException", catching); process.off("unhandledRejection", catching); }
+  // a request whose step arms a timer, the reading of the clock for it closing the adapter and throwing: nothing is written of it after
+  // the close (`noise`, below)
+  const requested = async () => {
+    let on = false, closing: Promise<void> | undefined;
+    const s: HttpT.DurableHttp = await mod.H.serveDurable(g, { store: backendOf(mod, b).forRun(), generation: 1, peers: {}, peerAuth: "none", onNotice: () => {},
+      schedule: undefined, clock: () => { if (on && /\barm\b/.test(new Error().stack ?? "")) { on = false; closing = s.close({ stop: false }); throw new Error("closed and down"); } return 1e9; } });
+    on = true;
+    await fetch(`${s.url}/v0/e/cli/Go`, { method: "POST", body: "{}", headers: { "message-id": "m1" }, signal: AbortSignal.timeout(2000) }).then(() => {}, () => {});
+    await until(() => closing !== undefined); await closing; await sleep(20);
+    f.ok(closing !== undefined, `[${b}] serveDurable, a request whose step arms a timer: the clock's reading for it closes the adapter`);
+  };
+  try { await Promise.all(cases); await sleep(5); await listens(); await requested(); } finally { clearInterval(meter); console.error = say; process.off("uncaughtException", catching); process.off("unhandledRejection", catching); }
   f.ok(!uncaught.length, `[${b}] nothing goes uncaught (${JSON.stringify(uncaught.slice(0, 3))})`);
   // (the host has onError: standard error gets what no hook was given, the durable adapter's own wakes)
   const noise = lines.filter((x) => !/^viz runtime: a wake of '(e|other)'/.test(x));
@@ -9218,23 +9273,28 @@ async function gatePeerWaits(mod: Mod, f: Fails, b: Backend): Promise<void> {
     }
     {
       let refusedOne = "";
-      const times: { conv: string; at: number }[] = [];
+      const times: { conv: string }[] = [], asked: number[] = [], arms = new Set<unknown>(), realTimeout = globalThis.setTimeout, realClear = globalThis.clearTimeout, pause = 61;
+      let back = 0;
       fake.by.set("WK", (q, res) => {
         const conv = String(q.headers["conversation-key"]);
         refusedOne ||= conv;
-        times.push({ conv, at: times.length });
+        times.push({ conv });
         if (conv === refusedOne && times.filter((t) => t.conv === conv).length > 1) answer(res, 422, {}); else res.destroy();
       });
-      const s = await run(await kImplGen(mod), backendOf(mod, b), { attempts: 1, retryDelay: 60 });
-      await go(s, "WK");
-      await until(() => times.length === 1);
-      await go(s, "WK");
-      // (the refused one waits 60, 120, 240, 480 ms: the other goes on after each 60)
-      const ofOne = () => times.filter((t) => t.conv === refusedOne), within = () => ofOne().slice(4).map((t, k) => t.at - ofOne()[k + 3]!.at - 1);
-      // (or within a longer one after it, on a slow machine)
-      const ok = await until(() => Math.max(0, ...within()) >= 2, 10_000), others = Math.max(0, ...within());
-      f.ok(ok && others >= 2 && new Set(times.map((t) => t.conv)).size === 2, `[${b}] two conversations of one port, the unit of one refused at longer and longer waits: the other's is handed after each retryDelay (${others} times within the longest wait; ${times.length} requests)`);
-      await s.close({ stop: false });
+      const s = await run(await kImplGen(mod), backendOf(mod, b), { attempts: 1, retryDelay: pause });
+      // (the waits that the adapter asks for: a multiple of the pause is one of them; and those it takes back once both
+      // units go on by their waits alone: none. The instants of the requests, which a slow machine moves, say nothing)
+      globalThis.setTimeout = ((fn: () => void, ms?: number, ...a: unknown[]) => { const h = realTimeout(fn, ms, ...(a as [])); if (ms && ms % pause === 0) { asked.push(ms / pause); arms.add(h); } return h; }) as typeof setTimeout;
+      globalThis.clearTimeout = ((h?: NodeJS.Timeout) => { if (arms.has(h) && times.filter((t) => t.conv === refusedOne).length > 2) back++; realClear(h); }) as typeof clearTimeout;
+      try {
+        await go(s, "WK");
+        await until(() => times.length === 1);
+        await go(s, "WK");
+        // (the refused one waits 1, 1, 2, 4 and 8 pauses, once each: the other goes on after each one)
+        const of = (one: boolean) => times.filter((t) => (t.conv === refusedOne) === one).length, longer = () => asked.filter((k) => k !== 1);
+        const ok = await until(() => of(true) >= 5 && of(false) >= 5 && longer().length >= 3, 20_000), waits = longer().join();
+        f.ok(ok && longer().every((k, n) => k === 2 ** (n + 1)) && !back && new Set(times.map((t) => t.conv)).size === 2, `[${b}] two conversations of one port, the unit of one refused at longer and longer waits: the other's is handed after each retryDelay (${of(false)} times, ${of(true)} of the refused one; waits of over one retryDelay: ${waits}, the refused one's 2,4,8 alone expected; ${back} taken back)`);
+      } finally { globalThis.setTimeout = realTimeout; globalThis.clearTimeout = realClear; await s.close({ stop: false }); }
     }
 
     // ---- the store's error at any entry of a run leaves no unit waiting for the instance's next step
@@ -9808,7 +9868,10 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
     return { step: r.step, trace: r.trace === null ? null : JSON.parse(String(r.trace)) as Record<string, unknown> };
   };
   type Cmd = Parameters<DurT.DurableRuntime["settleUnit"]>[1];
-  const cmd = (h: DurT.HandOff | undefined, as: "taken" | "lost", o: Partial<Cmd> = {}): Cmd => ({ unit: h?.keys.at(-1) ?? "", as, reason: "the peer's operator says so", log: () => {}, at: "2026-12-23T00:00:00.000Z", ...o });
+  const nameOf = (h: DurT.HandOff | undefined): string => h?.unit ?? "";
+  /** the name of the unit of the outbox entry `o`, read from the store */
+  const nameIn = (o: StoreT.OutboxEntry): string => `U:${o.v}:${mod.S.canonical(o.queue as unknown as StoreT.Json)}:${o.c}`;
+  const cmd = (h: DurT.HandOff | undefined, as: "taken" | "lost", o: Partial<Cmd> = {}): Cmd => ({ unit: nameOf(h), as, reason: "the peer's operator says so", log: () => {}, at: "2026-12-23T00:00:00.000Z", ...o });
   const beyond = /handed again on 'log'.*beyond the port's dup budget/;
 
   // ---- one finding per unit: six copies of one unit, five beyond `dup 1`
@@ -9899,14 +9962,14 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const live = be.now().read("x").state?.man.live ?? [], P = r2.dr.payload("x")!, was = JSON.parse(before) as typeof P;
     const held = live.filter((q) => q.kind === "outbox" && q.held !== undefined && r2.handed[0]!.keys.includes(q.key));
     f.ok(e === undefined && openOf(be.now(), "x") === 1 && r2.handed.length === 2 && idsOf(r2.handed[1]).join() !== idsOf(r2.handed[0]).join(), `[${b}] ${as}: the operator settles it, and the next unit is handed (${String(e)}; ${openOf(be.now(), "x")} unsettled; ${r2.handed.length} hand-offs)`);
-    f.ok(lines.length === 1 && /@0$/.test(lines[0]!) && ["OU", as, r2.handed[0]!.keys.at(-1)!, ...idsOf(r2.handed[0]), "the peer's operator says so", "2026-12-23T00:00:00.000Z"].every((w) => lines[0]!.includes(w)) && !/under way/.test(lines[0]!), `[${b}] ${as}: one line, written before the commit, says what was asserted (${JSON.stringify(lines)})`);
+    f.ok(lines.length === 1 && /@0$/.test(lines[0]!) && ["OU", as, nameOf(r2.handed[0]), ...idsOf(r2.handed[0]), "the peer's operator says so", "2026-12-23T00:00:00.000Z"].every((w) => lines[0]!.includes(w)) && !/under way/.test(lines[0]!), `[${b}] ${as}: one line, written before the commit, says what was asserted (${JSON.stringify(lines)})`);
     f.ok(JSON.stringify(P.peers) === JSON.stringify(was.peers) && P.peers.log === "SV" && JSON.stringify(P.fence) === JSON.stringify(was.fence) && JSON.stringify(P.verified) === JSON.stringify(was.verified),
       `[${b}] ${as}: it is no answer of the receiver: no peer learned or forgotten, no fence raised (${JSON.stringify([P.peers, P.fence, P.verified])})`);
     // (the hold of R4 is lifted by run 1's stop record, or stays while it may act)
     f.ok(held.length === (as === "taken" ? 1 : 0), `[${b}] ${as}: R4's hold ${as === "taken" ? "stays with the settled unit while run 1 has no stop record" : "is lifted by run 1's stop record"} (${JSON.stringify(held)})`);
     f.ok(JSON.stringify(r2.dr.monitors().operatorUnits) === JSON.stringify({ taken: as === "taken" ? 1 : 0, lost: as === "lost" ? 1 : 0 }), `[${b}] ${as}: counted (${JSON.stringify(r2.dr.monitors())})`);
     const again = tryIt(() => r2.dr.settleUnit("x", c));
-    f.ok(/not the unit at the head/.test(String(again)) && String(again).includes(`${r2.handed[1]?.keys.at(-1)} (${idsOf(r2.handed[1]).join(", ")}) is, on 'log'`) && lines.length === 1 && openOf(be.now(), "x") === 1, `[${b}] ${as}: the command given again settles nothing (${String(again)})`);
+    f.ok(/not the unit at the head/.test(String(again)) && String(again).includes(`${nameOf(r2.handed[1])} (${idsOf(r2.handed[1]).join(", ")}) is, on 'log'`) && lines.length === 1 && openOf(be.now(), "x") === 1, `[${b}] ${as}: the command given again settles nothing (${String(again)})`);
     r2.handed[1]?.done("taken");
     r2.dr.stop();
     const r3 = runOf(roomy, be, 3);
@@ -9956,7 +10019,7 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
     r.handed[0]!.done("unknown");
     r.dr.settleUnit("x", cmd(r.handed[0], "taken"));
     const t = traceOf(be);
-    f.ok(t.step === "settlement" && JSON.stringify(t.trace) === JSON.stringify({ operator: { as: "taken", unit: r.handed[0]!.keys.at(-1), port: "log", ids: idsOf(r.handed[0]), reason: "the peer's operator says so", at: "2026-12-23T00:00:00.000Z" } }), `[${b}] the commit's trace holds the assertion (${JSON.stringify(t)})`);
+    f.ok(t.step === "settlement" && JSON.stringify(t.trace) === JSON.stringify({ operator: { as: "taken", unit: nameOf(r.handed[0]), port: "log", ids: idsOf(r.handed[0]), reason: "the peer's operator says so", at: "2026-12-23T00:00:00.000Z" } }), `[${b}] the commit's trace holds the assertion (${JSON.stringify(t)})`);
   }
   // refused, with nothing logged or changed: a command that does not name the head unit whole, or has no reason, or whose
   // log throws, or stops the run, or that comes within an entry on the instance
@@ -9968,7 +10031,7 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
     go(r.dr, "a1");
     r.handed[0]!.done("unknown");
     go(r.dr, "a2", [2]);
-    const a1 = r.handed[0]!.keys.at(-1)!, a2 = (be.now().read("x").state?.man.live ?? []).find((q) => q.kind === "outbox" && q.status === "unsettled" && q.key !== a1)!.key;
+    const a1 = nameOf(r.handed[0]), D0 = be.now().read("x"), a2 = nameIn(D0.records.get((D0.state?.man.live ?? []).find((q) => q.kind === "outbox" && q.status === "unsettled" && !r.handed[0]!.keys.includes(q.key))!.key) as StoreT.OutboxEntry);
     r.handed.at(-1)!.done("unknown");
     const lines: string[] = [], log = (l: string) => { lines.push(l); }, v0 = verOf(be), n0 = r.handed.length;
     const bad: [string, Cmd, RegExp][] = [
@@ -9983,13 +10046,13 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const e = tryIt(() => r.dr.settleUnit("x", c));
       f.ok(re.test(String(e)) && !lines.length && verOf(be) === v0 && openOf(be.now(), "x") === 2 && r.handed.length === n0, `[${b}] ${what}: refused, with nothing logged or changed (${String(e)}; ${lines.length} lines; ${verOf(be) - v0} commits)`);
     }
-    // (a unit of two is named by its last entry, not by another)
+    // (the key of an entry is no name)
     const two = runOf(await generatedFor(mod, load(PART_SVC, PART_COMP), "partly"), backendOf(mod, b), 1);
     two.dr.start();
     go(two.dr, "g", []);
     two.handed[0]!.done("unknown");
-    const part = tryIt(() => two.dr.settleUnit("x", cmd(undefined, "taken", { unit: two.handed[0]!.keys[0]! }))), all = tryIt(() => two.dr.settleUnit("x", cmd(two.handed[0], "taken")));
-    f.ok(/not the unit at the head/.test(String(part)) && all === undefined && JSON.stringify(two.dr.snapshot("x").in_flight.be) === "[]", `[${b}] a unit of two is settled whole, named by its last entry, and not by its first (${String(part)}; ${String(all)})`);
+    const part = two.handed[0]!.keys.map((k) => String(tryIt(() => two.dr.settleUnit("x", cmd(undefined, "taken", { unit: k }))))), all = tryIt(() => two.dr.settleUnit("x", cmd(two.handed[0], "taken")));
+    f.ok(part.length === 2 && part.every((p) => /not the unit at the head/.test(p)) && all === undefined && JSON.stringify(two.dr.snapshot("x").in_flight.be) === "[]", `[${b}] a unit of two is settled whole, by its name, and not by the key of an entry (${part.join("; ")}; ${String(all)})`);
     // within the window of an entry
     inner = () => { r.dr.settleUnit("x", cmd(undefined, "taken", { unit: a1, log })); };
     r.dr.receive("x", "cli", "Go", [2], { id: "a3", ack: () => { const g = inner; inner = undefined; try { g?.(); } catch (e) { nested = e; } } });
@@ -10105,7 +10168,7 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
     r.handed[0]!.done("unknown");
     const v = verOf(be), e = tryIt(() => r.dr.settleUnit("x", cmd(r.handed[0], "lost", { log: () => { r.dr.wake("x"); } })));
     const n = r.handed.length, live = r.handed.at(-1)!.live(), v1 = verOf(be), e2 = tryIt(() => r.dr.settleUnit("x", cmd(r.handed[0], "lost")));
-    f.ok(/handed while its line was written/.test(String(e)) && n === 2 && live && v1 === v && e2 === undefined && !r.handed[1]!.live() && openOf(be.now(), "x") === 0, `[${b}] a unit handed from the log of its command: refused, nothing changed, and given again it ends that attempt too (${String(e)}; ${n} hand-offs; live ${live}, then ${r.handed[1]?.live()}; ${v1 - v} commits; ${String(e2)})`);
+    f.ok(/was handed while the command ran/.test(String(e)) && n === 2 && live && v1 === v && e2 === undefined && !r.handed[1]!.live() && openOf(be.now(), "x") === 0, `[${b}] a unit handed from the log of its command: refused, nothing changed, and given again it ends that attempt too (${String(e)}; ${n} hand-offs; live ${live}, then ${r.handed[1]?.live()}; ${v1 - v} commits; ${String(e2)})`);
   }
   // an answer given in the same hand-off after the command is one of an attempt already ended, whatever it says
   for (const a of ["taken", "lost", "unknown", "deferred", "fenced", "a throw"] as const) {
@@ -10158,6 +10221,70 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const e = tryIt(() => r2.dr.settleUnit("x", cmd(r1.handed[0], "taken")));
     f.ok(e === undefined && openOf(be.now(), "x") === 0, `[${b}] the name given before a lazy receipt settled a part names what is left (${String(e)}; ${openOf(be.now(), "x")} unsettled)`);
   }
+  // ---- a unit has one name whatever a receipt has taken of it: under "order none", or within a reorder budget, the peer answers any
+  // of its three messages, so any part of it may be left. In this run and in the next: the name, the finding (its id and its
+  // text), and the command by the name that was given first
+  for (const by of ["order none", "a reorder budget"] as const) {
+    const g = await generatedFor(mod, load(anySvc(by === "order none"), ANY_COMP), by === "order none" ? "any-none" : "any-reorder");
+    for (const left of ["A", "B", "C", "A,B", "A,C", "B,C"]) for (const after of [false, true]) {
+      const be = backendOf(mod, b), r1 = runOf(g, be, 1), where = `${by}, ${left} left of A,B,C${after ? ", in the next run" : ""}`;
+      r1.dr.start();
+      go(r1.dr, "g", []);
+      r1.handed[0]!.done("unknown");
+      r1.dr.wake("x");
+      r1.handed.at(-1)!.done("unknown");
+      for (const m of ["A", "B", "C"]) if (!left.split(",").includes(m)) r1.dr.receive("x", "be", `R${m}`, [], { id: `r${m}`, ack: () => {} });
+      let r = r1;
+      if (after) { r1.dr.stop(); r = runOf(g, be, 2); r.dr.start(); }
+      else { r1.handed.at(-1)!.done("unknown"); r1.dr.wake("x"); }
+      const first = r1.handed[0]!, last = r.handed.at(-1)!, n = r1.handed.length;
+      f.ok(first.messages.length === 3 && last.messages.map((m) => m.msg).join() === left && r.handed.length > (after ? 0 : 2) && nameOf(last) === nameOf(first), `[${b}] ${where}: it has the unit's name (${last.messages.map((m) => m.msg).join()}; ${nameOf(first)}, then ${nameOf(last)}; ${n} hand-offs)`);
+      f.ok(r1.told.length === 1 && r.told.length === 1 && JSON.stringify(r.told) === JSON.stringify(r1.told) && !/a message|last/.test(r1.told[0]!.breach.join()), `[${b}] ${where}: one finding, with one id and one text (${JSON.stringify([r1.told, ...(after ? [r.told] : [])])})`);
+      const e = tryIt(() => r.dr.settleUnit("x", cmd(first, "taken")));
+      f.ok(e === undefined && openOf(be.now(), "x") === 0, `[${b}] ${where}: the command by the name first given settles what is left (${String(e)}; ${openOf(be.now(), "x")} unsettled)`);
+    }
+  }
+  // the units of one commit, on two ports, and in two conversations of one port, each have their own
+  for (const of of ["two ports", "two conversations"] as const) {
+    const be = backendOf(mod, b), r = runOf(await generatedFor(mod, of === "two ports" ? load(PORTS_SVC, PORTS_COMP) : load(CONVS_SVC, CONVS_COMP), of === "two ports" ? "ports" : "convs"), be, 1);
+    r.dr.start();
+    go(r.dr, "g", []);
+    const [h0, h1] = r.handed, commits = new Set(r.handed.flatMap((h) => h.keys.map((k) => mod.S.parseKey(k).c))).size;
+    const e = tryIt(() => r.dr.settleUnit("x", cmd(h1, "taken"))), one = openOf(be.now(), "x"), rest = h0!.live();
+    const e2 = tryIt(() => r.dr.settleUnit("x", cmd(h1, "taken"))), e3 = tryIt(() => r.dr.settleUnit("x", cmd(h0, "taken")));
+    f.ok(r.handed.length === 2 && commits === 1 && nameOf(h0) !== nameOf(h1) && e === undefined && one === 1 && rest && !h1!.live() && /not the unit at the head/.test(String(e2)) && e3 === undefined && openOf(be.now(), "x") === 0, `[${b}] two units of one commit, in ${of}: each has its name, and is settled by it alone (${nameOf(h0)}, ${nameOf(h1)}; ${String(e)}; ${one} left; ${String(e2)}; ${String(e3)})`);
+  }
+  // the attempt of a unit settled by the operator is over, for ever, also when its transport had answered it, or had thrown, and
+  // goes on trying
+  for (const how of ["unknown", "deferred", "a throw", "a hold"] as const) {
+    const be = backendOf(mod, b), r: ReturnType<typeof runOf> = runOf(roomy, be, 1, { transport: (h) => { r.handed.push(h); if (how === "a throw") throw new Error("sent, then threw"); } });
+    r.dr.start();
+    const thrown = tryIt(() => go(r.dr, "a1")), h = r.handed[0]!;
+    if (how === "unknown" || how === "deferred") h.done(how);
+    if (how === "a hold") { h.hold(); h.done("unknown"); }
+    const was = h.live(), e = tryIt(() => r.dr.settleUnit("x", cmd(h, "lost"))), v = verOf(be);
+    h.done("taken");
+    f.ok((how === "a throw") === (thrown !== undefined) && was && e === undefined && !h.live() && verOf(be) === v, `[${b}] a unit settled after ${how}: its attempt is over (live ${was}, then ${h.live()}; ${String(e)}; ${verOf(be) - v} commits after)`);
+  }
+  // a unit handed from a callback the commit itself calls ("outside", for a unit an earlier run may have handed), or the run stopped there:
+  // refused as from the log
+  for (const what of ["hands", "stops"] as const) {
+    const be = backendOf(mod, b), r1 = runOf(roomy, be, 1);
+    r1.dr.start();
+    go(r1.dr, "a1");
+    r1.dr.stop();
+    let on = false, calls = 0;
+    const r: ReturnType<typeof runOf> = runOf(roomy, be, 2, { copies: () => false, outside: () => { if (on) { on = false; calls++; if (what === "hands") r.dr.wake("x"); else r.dr.stop(); } return true; } });
+    r.dr.start();
+    r.handed[0]!.done("unknown");
+    const v = verOf(be), e = tryIt(() => r.dr.settleUnit("x", cmd(r.handed[0], "lost", { log: () => { on = true; } }))), n = r.handed.length, v1 = verOf(be), units = JSON.stringify(r.dr.monitors().operatorUnits);
+    f.ok(calls === 1 && v1 === v && openOf(be.now(), "x") === 1 && units === JSON.stringify({ taken: 0, lost: 0 }) && (what === "hands" ? /was handed while/.test(String(e)) && n === 2 && r.handed[1]!.live() : e instanceof mod.D.RunStopped && n === 1),
+      `[${b}] a host whose "outside", asked in the settlement's commit, ${what} ${what === "hands" ? "the unit" : "the run"}: refused, nothing changed (${String(e)}; ${calls} calls; ${n} hand-offs; ${v1 - v} commits; ${units})`);
+    if (what === "stops") continue;
+    const e2 = tryIt(() => r.dr.settleUnit("x", cmd(r.handed[0], "lost")));
+    f.ok(e2 === undefined && openOf(be.now(), "x") === 0 && !r.handed[1]!.live(), `[${b}] and the command given again settles it (${String(e2)}; live ${r.handed[1]!.live()})`);
+  }
+
   // the instance after the command is the one after an answer of the receiver
   {
     const after = (how: "taken" | "lost", by: "answer" | "operator") => {
@@ -10268,7 +10395,7 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const named = () => notes.map((n) => /the unit is (.*?); the operator settles it by that name with settleUnit/.exec(n)?.[1]).find((q) => q !== undefined);
       await until(() => named() !== undefined);
       const D = be.now().read(x), head = (D.state?.man.live ?? []).flatMap((q) => { const o = D.records.get(q.key) as StoreT.OutboxEntry | undefined; return q.kind === "outbox" && q.status === "unsettled" && o?.queue.port === "log" ? [o] : []; }).sort((p, q) => p.v - q.v || p.j - q.j);
-      const own1 = head.filter((o) => o.v === head[0]!.v), ids = own1.map((o) => (JSON.parse(String(o.message)) as { id: string }).id), last = own1.at(-1)!, unit = mod.S.outboxKey(last.v, last.c, last.j);
+      const own1 = head.filter((o) => o.v === head[0]!.v), ids = own1.map((o) => (JSON.parse(String(o.message)) as { id: string }).id), unit = nameIn(own1[0]!);
       f.ok(named() === `${unit} (its messages: ${ids.join(", ")})`, `[${b}] a unit ${what}: the operator is told its name, its messages, and the command (${named()}; ${unit}; ${ids.join(", ")}; ${JSON.stringify(notes)})`);
       const e = tryIt(() => s.runtime.settleUnit(x, { unit, as: "lost", reason: "the peer never took it", log: () => {} }));
       const n = fake.reqs.filter((q) => q.e === x).length;
@@ -10276,6 +10403,21 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
       await new Promise((ok) => setTimeout(ok, 60));
       const after = fake.reqs.filter((q) => q.e === x).slice(n);
       f.ok(e === undefined && done && after.length === 1 && after[0]!.body.toString("utf8") + String(after[0]!.headers["message-id"] ?? "") !== first, `[${b}] a unit ${what}, settled by the operator: the next one is taken, and no request of it follows (${String(e)}; done ${done}; ${after.length} requests after)`);
+    }
+    // the notice of a unit refused round after round, once, also when a reply takes its last message between two rounds; the name
+    // it gives is then the name of what is left
+    {
+      const x = "Parts", be = backendOf(mod, b), notes: string[] = [], reqs = () => fake.reqs.filter((q) => q.e === x).length;
+      fake.by.set(x, (q, res) => { if (q.n === 1) { res.destroy(); return; } res.writeHead(422, viz); res.end(JSON.stringify({ code: "protocol.rejected", error: "no" })); });
+      const s = await mod.H.serveDurable(await generatedFor(mod, load(anySvc(true), ANY_COMP), "any-none"), { store: be.forRun(), generation: 1, peers: { cli: cli.url, be: fake.url }, clock: () => 1000, retryDelay: 10, attempts: 1, timeout: 2000, peerAuth: "none", onBreach: () => {}, onNotice: (n) => { notes.push(n); } });
+      servers.push(s);
+      await post(s.url, `/v0/${x}/cli/Go`, {}, { "message-id": "o-1" });
+      const told = () => notes.map((n) => /the unit is (.*?) \(its messages:.*the operator settles it by that name with settleUnit/.exec(n)?.[1]).filter((q) => q !== undefined);
+      await until(() => told().length > 0);
+      const n0 = reqs(), took = await post(s.url, `/v0/${x}/be/RC`, {}, { "message-id": "rc" }), left = openOf(be.now(), x);
+      await until(() => reqs() >= n0 + 4, 10_000);
+      const n = told().length, e = tryIt(() => s.runtime.settleUnit(x, { unit: told()[0]!, as: "lost", reason: "the peer never took it", log: () => {} }));
+      f.ok(took.status === 200 && left === 2 && reqs() >= n0 + 4 && n === 1 && e === undefined && openOf(be.now(), x) === 0, `[${b}] a unit refused for ever, its last message taken between two rounds: told once, and settled by the name of the notice (${took.status}; ${left} left; ${reqs() - n0} rounds more; ${n} notices; ${String(e)})`);
     }
     // two units, each refused once and settled in the pause before its second try: no request of either follows
     {
@@ -10296,7 +10438,7 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
         await until(() => order.length > k, 20_000);
         await new Promise((ok) => setTimeout(ok, 50)); // (its answer has come: the pause goes on)
         const D = be.now().read(x), head = (D.state?.man.live ?? []).filter((q) => q.kind === "outbox" && q.status === "unsettled").map((q) => D.records.get(q.key) as StoreT.OutboxEntry).filter((o) => o.queue.port === "log").sort((p, q) => p.v - q.v || p.j - q.j).filter((o, _k, all) => o.v === all[0]!.v).at(-1)!;
-        es.push(String(tryIt(() => s.runtime.settleUnit(x, { unit: mod.S.outboxKey(head.v, head.c, head.j), as: "lost", reason: "the peer never took it", log: () => {} }))));
+        es.push(String(tryIt(() => s.runtime.settleUnit(x, { unit: nameIn(head), as: "lost", reason: "the peer never took it", log: () => {} }))));
         late.push(reqs().length);
       }
       await until(() => order.length > 2, 20_000);
@@ -10310,6 +10452,58 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
     await cli.close();
   }
 }
+/** a peer that takes the three messages of a unit in any order, and answers any it has taken: a reply settles that one alone. Its
+ *  protocol lets it, under "order none", or the network's reorderings do */
+const anySvc = (none: boolean): string => `
+contract F { message Go  protocol { initial I  I ? Go -> I } }
+contract B {
+${none ? "  order none\n" : ""}  message A
+  message B
+  message C
+  message RA
+  message RB
+  message RC
+  queue 6
+  protocol {
+    initial s0
+${Array.from({ length: 8 }, (_, s) => `    ${["A", "B", "C"].map((m, k) => (s & (1 << k) ? `s${s} ! R${m} -> s${s ^ (1 << k)}` : `s${s} ? ${m} -> s${s | (1 << k)}`)).join("  ")}`).join("\n")}
+  }
+}
+service S {
+  provides cli: F
+  requires be: B${none ? "" : "\n  faults { reorder 3 on be }"}
+}
+`;
+const ANY_COMP = `
+component C for S {
+  on cli?Go { send be!A  send be!B  send be!C }
+  on be?RA { }
+  on be?RB { }
+  on be?RC { }
+}
+`;
+/** two units of one commit: on two ports, and in two conversations of one */
+const PORTS_SVC = `
+contract F { message Go  protocol { initial I  I ? Go -> I } }
+contract L { message Put queue 8  protocol { initial I  I ? Put -> I } }
+service S { provides cli: F  requires log: L  requires aud: L }
+`;
+const PORTS_COMP = `
+component C for S { on cli?Go { send log!Put  send aud!Put } }
+`;
+const CONVS_SVC = `
+type K = opaque
+contract F { message Go  protocol { initial I  I ? Go -> I } }
+contract L { key k: K  message Put  protocol { initial I  I ? Put -> I } }
+service S { provides cli: F  requires log: L max 2 }
+`;
+const CONVS_COMP = `
+component C for S {
+  var a: K
+  var c: K
+  on cli?Go { a = new  c = new  send log[a]!Put  send log[c]!Put }
+}
+`;
 /** a `dedup` port whose handler answers on it: a copy replays the reply, with its message id, as another unit */
 const REPLAY_SVC = `
 contract X {
@@ -10454,7 +10648,7 @@ const owesEntries: OwesEntry[] = [
   // (an answer `unknown` or `deferred` as it comes reads nothing, but for the answering run's generation: this loss settles
   // nothing, for an earlier attempt's outcome is unknown)
   // (the operator gives the command again when the store threw: one whose commit was made is refused then)
-  { name: "the operator's settlement", via: "settleUnit", at: 1300, before: (h) => { h.send("Go", "a1"); h.unit = h.handed[0]!.keys.at(-1)!; h.handed.shift()!.done("unknown"); h.send("Go", "a2"); h.handed.shift()?.done("unknown"); },
+  { name: "the operator's settlement", via: "settleUnit", at: 1300, before: (h) => { h.send("Go", "a1"); h.unit = h.handed[0]!.unit; h.handed.shift()!.done("unknown"); h.send("Go", "a2"); h.handed.shift()?.done("unknown"); },
     run: (h) => {
       const give = () => { h.dr.settleUnit("x", { unit: h.unit!, as: "taken", reason: "the peer has it", log: () => {} }); };
       try { give(); } catch (e) { try { give(); } catch (e2) { if (!/not the unit at the head/.test(String(e2))) throw e2; } throw e; }
@@ -10556,7 +10750,7 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const dr = new mod.D.DurableRuntime(gens[e.svc ?? "roomy"], { store: st, generation: g, clock: () => { if (at === "clock") op("clock"); return t; }, transport,
         schedule: (s) => { timers.set(nameOf(s), s); }, unschedule: (s) => { if (timers.get(nameOf(s))?.generation === s.generation) timers.delete(nameOf(s)); },
         ...(silent ? {} : { onBreach: (_x: string, br: string[], _d: unknown, id?: string) => {
-          reports.push(...br.map((s) => `${id === undefined ? "no id " : ""}${s.replace(/x:[0-9a-f]+-[0-9a-f]+:/g, "x:N:").replace(/\bO:(\d+):[^:]+:/g, "O:$1:N:")}`));
+          reports.push(...br.map((s) => `${id === undefined ? "no id " : ""}${s.replace(/x:[0-9a-f]+-[0-9a-f]+:/g, "x:N:").replace(/\b(U:\d+:\{.*?\}):[0-9a-f]+\.\d+/g, "$1:N")}`));
           if (id !== undefined) ids.add(id);
           if (h.sore) { h.sore = false; throw new Error("the host's onBreach is down"); }
         } }),
@@ -11802,6 +11996,19 @@ async function gateEdges(mod: Mod, f: Fails, b: Backend): Promise<void> {
     f.ok(e === undefined && inside && r.handed.length === 1, `[${b}] a binds that takes a wake, which hands the unit: it is handed once (${r.handed.length}; ${says(e)})`);
   }
 
+  // (and it is asked once for each hand-off, whatever the entries taken from it have committed: here one settles another queue's unit)
+  {
+    let on = false, inside = false;
+    const asked: string[] = [], r: EdgeRun = make(backendOf(mod, b), 1, { copies: () => false, binds: (p) => { if (on) asked.push(p); if (on && !inside) { inside = true; r.handed.find((h) => h.queue.port === "aud")!.done("taken"); } return true; } }, nest);
+    r.dr.start();
+    send(r, "Go", "g1");
+    const log = r.handed.find((h) => h.queue.port === "log")!;
+    log.done("unknown");
+    on = true;
+    const e = tryIt(() => r.dr.wake("x")), n = r.handed.filter((h) => h.queue.port === "log").length;
+    f.ok(e === undefined && inside && n === 2 && asked.filter((p) => p === "log").length === 1, `[${b}] a binds that takes an entry which commits: it is asked once for the hand-off (${asked.join()}; ${n} hand-offs; ${says(e)})`);
+  }
+
   // ---- (4) It ends: a `copies` that takes an entry at every call, whatever it answers, of a unit in its pause that a step
   // taken hands, and of one with no pause at a wake: the host is asked once for each hand-off, and each unit goes out once
   for (const takes of ["Stop", "End", "a wake"]) for (const says1 of [true, false, undefined]) for (const by of ["a step", "a wake", "a wake, the outcome unknown at once"]) {
@@ -12256,6 +12463,10 @@ async function gateErrorBounds(mod: Mod, f: Fails, b: Backend): Promise<void> {
         ["an error whose message is an object with a text of its own", Object.assign(new Error("a"), { message: { toString: () => "the text" } }), undefined, /^the text$/],
         ["an error whose message is an error", Object.assign(new Error("a"), { message: new Error("the text") }), undefined, /^the text$/],
         ["an error whose message is a plain object", Object.assign(new Error("a"), { message: { code: 7 } }), undefined, /^\{"code":7\}$/],
+        ["an error whose message is a plain object of another realm", Object.assign(new Error("a"), { message: vm.runInNewContext("({ code: 7, why: 'disk full' })") as unknown }), undefined, /^\{"code":7,"why":"disk full"\}$/],
+        ["an error whose message is an object of another realm with a text of its own", Object.assign(new Error("a"), { message: vm.runInNewContext("({ toString: () => 'the text' })") as unknown }), undefined, /^the text$/],
+        ["an error whose message is an object that is turned into a text by Symbol.toPrimitive", Object.assign(new Error("a"), { message: { [Symbol.toPrimitive]: () => "the text" } }), undefined, /^the text$/],
+        ["an array with a bigint of a million digits' size", [2n ** 1_000_000n], undefined, /^\[\.\.\.,\.\.\.\]$/],
       ] as [string, unknown, RtT.Room | undefined, RegExp][]) {
         const text = mod.R.describeThrown(v, room);
         f.ok(want.test(text) && text.length < 30_000, `[${b}] the text of ${what}: ${text.slice(0, 80)} (${text.length} characters)`);
@@ -12336,6 +12547,20 @@ async function gateErrorBounds(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const E = await edgeErrors(mod), e0 = new Error("the ack"), of = (o: Partial<DurT.DurableOptions>) => { const r = make(backendOf(mod, b), 1, o); r.dr.start(); return { r, told: E.errorsOf(tryIt(() => r.dr.receive("x", "cli", "Go", [], { id: "g1", ack: () => { throw e0; } }))).map(says).join() }; };
     const one = of({ schedule: () => { throw NaN; } }), two = of({});
     f.ok(one.told === "the ack,NaN" && one.r.notes.length === 0 && two.told === "the ack" && !("hostError" in e0), `[${b}] an ack that throws an Error and a schedule that throws NaN: told once each (${one.told}; ${one.r.notes.length} notices); the Error thrown alone by the next entry: ${two.told}`);
+  }
+  // (and as a StepError's `hookError`; and given twice before it is taken off, whose first gift is not then the host's own)
+  {
+    const E = await edgeErrors(mod), step = new mod.R.StepError(["b"], new Error("the step")), twice = new Error("twice") as Error & { hostError?: unknown }, read = (e: unknown, since = E.giftsSoFar()) => new E.ErrorsRead([e], since);
+    read(step).give(step, [NaN]);
+    const held = step.hookFailed && Number.isNaN(step.hookError);
+    read(step);
+    f.ok(held && !step.hookFailed && step.hookError === undefined, `[${b}] a StepError given a NaN to carry gives it back to no later entry (${held}; then ${step.hookFailed}, ${String(step.hookError)})`);
+    const since = E.giftsSoFar();
+    read(twice, since).give(twice, [NaN]);
+    read(twice, since).give(twice, [new Error("other")]);
+    const both = twice.hostError instanceof mod.D.SeveralErrors ? twice.hostError.errors.map(says).join() : says(twice.hostError);
+    read(twice);
+    f.ok(both === "NaN,other" && twice.hostError === undefined, `[${b}] an error given a NaN and then another carries both, and neither in a later entry (${both}; then ${says(twice.hostError)})`);
   }
   // ---- a thrown function that is a SeveralErrors by its prototype leaves nothing in the reading of any other value: not of a string
   // thrown by a later entry of another runtime
@@ -13666,7 +13891,8 @@ const OWN_GATE: Record<string, string[]> = {
     "copies-finding-part-new",
     "copies-finding-any-unit",
     "copies-finding-unnamed",
-    "copies-finding-of-replays", "copies-finding-two-texts", "operator-named-by-messages", "operator-named-by-the-first", "operator-first-queue",
+    "copies-finding-of-replays", "copies-finding-two-texts", "operator-named-by-messages", "operator-named-by-the-first", "operator-named-by-the-last", "operator-named-by-the-commit", "operator-named-by-the-port",
+    "copies-finding-tells-the-rest", "refused-rounds-by-last-entry", "operator-commit-hands", "operator-answered-lives", "operator-first-queue",
     "operator-attempt-lives-again", "operator-next-a-copy", "operator-log-hands", "operator-as-taken", "operator-as-lost", "operator-replay-by-id",
     "operator-refused-counted", "operator-any-stop", "operator-taken-undrained", "operator-not-alive", "operator-no-instant",
     "operator-count-under-way", "operator-answer-after", "operator-cut-told-unknown", "operator-bound-as-fact", "operator-http-tries-go-on",
@@ -13709,7 +13935,7 @@ const OWN_GATE: Record<string, string[]> = {
     "owes-refused-dropped", "owed-wake-at-once", "clock-back-others",
   ],
   "edges": [
-    "binds-cuts-reserved", "binds-hand-off-unseen",
+    "binds-cuts-reserved", "binds-hand-off-unseen", "binds-asked-again",
     "stale-notice-after-stop", "stale-notice-after-quarantine",
     "store-error-as-clocks", "store-error-told-as-clocks",
     "tick-clock-no-drain", "stale-notice-ends-next", "breach-hook-unreadable-cuts",
@@ -13722,7 +13948,7 @@ const OWN_GATE: Record<string, string[]> = {
     "text-large-wider", "text-each-its-own", "text-fields-uncounted", "text-lists-uncounted", "text-large-bare",
     "text-hidden-uncounted", "text-wide-bare", "text-list-own-text", "text-list-bare", "text-message-own-lost", "text-message-error-lost",
     "text-message-errors-opened", "text-several-each-its-own", "timer-text-each-its-own", "record-shared", "entry-zero-twice", "gift-nan-unheld",
-    "gift-nan-kept", "text-messages-whole", "chain-own-step-lost", "chain-own-step-counted", "chain-last-step-lost", "chain-lists-first",
+    "gift-nan-kept", "gift-nan-kept-by-a-step", "gift-nan-taken-as-own", "text-bigint-whole", "text-primitive-lost", "text-realm-object", "text-messages-whole", "chain-own-step-lost", "chain-own-step-counted", "chain-last-step-lost", "chain-lists-first",
     "chain-depth-first", "chain-self-list-lost", "chain-empty-list-lost", "chain-half-list-lost", "chain-added-unread",
     "chain-notice-cut-unsaid", "entry-own-host-lost", "entry-nan-twice",
   ],
@@ -13768,7 +13994,7 @@ const OWN_GATE: Record<string, string[]> = {
   ],
   "peer-waits": [
     "refused-held-until-step",
-    "waits-per-port", "deferred-wakes-add-up", "refused-wakes-add-up", "wake-second-part-kept",
+    "waits-per-port", "unknown-wait-of-another-conversation", "deferred-wakes-add-up", "refused-wakes-add-up", "wake-second-part-kept",
     "http-wake-host-error-silent", "http-timer-breach-hook-silent",
     "http-answered-error-told", "http-breach-told-twice", "http-stop-told",
     "http-breach-past-take-silent", "http-breach-report-silent", "http-breach-hook-silent", "http-owed-hook-first",
@@ -13783,7 +14009,7 @@ const OWN_GATE: Record<string, string[]> = {
     "timer-polled", "timer-high-polled", "timer-standing-polled", "timer-high-remembered", "timer-low-as-standing", "timer-account-anew", "timer-account-anew-durable", "timer-four-pauses",
     "timer-held-ten-times", "timer-clock-four-pauses", "timer-arming-in-step", "timer-arming-at-once", "timer-pause-no-longest",
     "timer-arming-after-close", "timer-callback-after-close", "timer-callback-after-close-durable",
-    "timer-firing-after-close", "timer-firing-after-close-durable",
+    "timer-firing-after-close", "timer-firing-after-close-durable", "timer-firing-after-close-silent", "timer-firing-after-close-misnamed", "clock-told-after-close",
     "http-early-callback-lost", "timer-low-trusted", "timer-low-at-arming", "timer-due-forgotten",
     "timer-longest-wait", "timer-early-firing-lost", "timer-clock-of-another", "timer-any-refusal-clock",
     "timer-cut-kept", "timer-cut-of-the-inner", "timer-armed-twice", "timer-breach-clock-lost",

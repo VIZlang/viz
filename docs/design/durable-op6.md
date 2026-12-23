@@ -1439,26 +1439,28 @@ no receiver took it and none will. The runtime cannot check it: it is the assump
 unit that acted at the peer and that this side goes on as if it had not. What the runtime can check it does, and refuses
 the command, with nothing changed, when it fails:
 - `unit` is the name of the unit at the head of a queue of `x`: a command for a unit settled meanwhile, or for one behind
-  the head, settles nothing, and is told the name and the messages of each head. A unit's name is the key of its last
-  outbox entry (the last of `HandOff.keys`), and no other unit of the store ever has it: the key holds the commit that
-  sent it. The ids of its messages are what the operator reads, not the name: a replay on a `dedup` port repeats a reply
-  under its id, as another unit (F1). A lazy receipt settles the first messages of a unit, never the last alone, so the
-  name stays that of what is left;
+  the head, settles nothing, and is told the name and the messages of each head. The name (`HandOff.unit`, "A unit's
+  name", below) is the same whatever is left of the unit, and no other unit of the store ever has it. The ids of its
+  messages are what the operator reads, not the name: a replay on a `dedup` port repeats a reply under its id, as
+  another unit (F1);
 - for `lost`, every earlier run that may still hand the unit has its stop record (its own, or the operator's, OL): a
   unit another process may still hand is not lost, whoever says so (O3, which this keeps). `taken` needs none: a later
   hand-off of a unit that was taken is a copy, as it is of a unit whose answer settled it. The runs named are those the
   store does not exclude: once the commit record of a unit is released, every earlier run is (`mayAct`), and the refusal
   says so;
 - a reason, which the log line holds. The line is written first (`log`), so a settlement the store has is never missing
-  from the log; one that throws stops the command, and so does one from which the host had the unit handed: the
-  operator's word is of before that hand-off.
+  from the log; one that throws stops the command. So does a callback of the host from which the unit was handed, or
+  the run stopped, before the commit: the log, or one that the commit itself calls (`outside`, the clock). The operator's
+  word is of before that hand-off, and it is looked for right before the store's commit, once no callback is called any
+  more. The line is then of a command that settled nothing, and the error says so.
 
 The settlement is one commit, with the step `settlement`, and its trace holds the assertion (`operator`: how, the
 unit, the port, the ids, the reason, the instant). It is computed as an answer's is (rule 2 or 6 of the model), and it is **no answer of
 a receiver**: it raises no fence, learns and forgets no peer, and leaves R4's hold of the unit in place, as a lazy
-receipt does (the hold is lifted by the stop records, O2 (b)). An attempt of this run under way is ended by it: the
-transport writes no further try of it (`HandOff.live` is false, for ever, whatever is settled after it), and its answer,
-if one comes, in the hand-off itself too, is one of an earlier attempt and changes nothing. What the run keeps of a unit
+receipt does (the hold is lifted by the stop records, O2 (b)). The unit's last attempt of this run is ended by it,
+whether it is under way, was answered (`unknown`, `deferred`) or threw, since its transport may go on trying: it writes
+no further try of it (`HandOff.live` is false, for ever, whatever is settled after it), and its answer, if one comes, in
+the hand-off itself too, is one of an earlier attempt and changes nothing. What the run keeps of a unit
 is kept by the keys of its entries, and what it keeps of an attempt by the attempt's own number, so nothing of a settled
 unit is taken for the next one's: in particular the next unit is no copy because this one may have been handed before. The log line says that one was under way, since its bytes may still arrive, and the
 assertion covers them. Then the next unit of the queue is handed. `monitors().operatorUnits` counts these settlements of
@@ -1467,11 +1469,30 @@ give its name, its messages and the command. Nothing of it crosses the network: 
 the next unit come. Nor does the store change its form: a run of an earlier version reads such a settlement as one a
 lazy receipt made, and a pending finding as any other.
 
+**A unit's name.** It is the version and the id of the commit that sent the unit, with the unit's queue, its port and, on a
+keyed port, its conversation: `U:v:queue:c`, the queue as canonical JSON. A unit is what one commit wrote on one queue
+(durable-proof.md 3.5), and no more than what is left of it once a step has settled a part.
+
+- *It is the same whatever is left, in every run.* Each outbox entry `O(x, v, c, j)` of the unit holds `v`, `c` and its
+  queue, and no commit changes an entry: a settlement changes its status in the manifest alone (durable-proof.md 2.2). So
+  each entry gives the name by itself, and the ones that are left give it whichever a lazy receipt has settled. That may be
+  any of them: on a port with `order none`, or within a `reorder` budget, the peer's reply may show that it took the
+  last message alone, or one in the middle. So no entry's own key is a name, nor is anything that says which messages, or
+  how many, are left. A later run reads the same entries from the store.
+- *It is the unit's own.* Take two units, of any instances and at any two times. If one commit sent both, their queues
+  differ, since what one commit wrote on one queue is one unit; if two commits did, their ids differ, a run using each
+  value of its counter once and two runs drawing different nonces (NU). And two different triples have different names: the
+  version ends at the first `:` after `U:`, the queue is the one JSON value that follows, the commit id is all the
+  rest, and canonical JSON writes two different queues in two ways.
+
+Nothing is stored for it: the entries have held these three since the first form of the store.
+
 **One finding per unit.** The copies of one unit handed again beyond the port's `dup` budget are one finding, with an id
 computed from the instance, the port, the conversation and the unit's name (`f-…`, as Q10's findings have it from the
 ids of a request: PO11 (ii) of po11-proof.md), so with the same id and the same text at every count and in every run, and
 another for a replay's copy, which is another unit. It is recorded by the count that first goes
-beyond the budget, and reported once in a run, at least once across a crash. Each later count is committed as before (a
+beyond the budget, and reported once in a run, at least once across a crash. Its text names the unit, and no message of it,
+since a later receipt may settle any one. Each later count is committed as before (a
 copy is never handed uncounted), its trace names the finding (`beyond`), so that the counts under one id say how many
 copies there were, and it reports nothing. What is left of a unit that a lazy receipt settled in part keeps its name, and so
 the finding of the whole unit, in this run and in a later one. The verdict is
@@ -1641,13 +1662,15 @@ earlier run handed, refused, settled `taken` at once, and `lost` only once that 
 run's first commit too; the next unit handed; one log line, written before the commit; no peer learned or forgotten, no
 fence raised, R4's hold in place; the assertion in the commit's trace, and counted; the next run, and every check of the
 store, finding nothing wrong. Refused with nothing logged or changed: no reason, another word than the two, a unit
-behind the head, a part of a unit, more than it, another port, a log that throws or that stops the run, a command within
-an entry on the instance, a command given twice. An attempt under way: no further try, its late answer of each kind
-changing nothing; an answer that comes while a command that is then refused runs, settling the unit; a check after the
+behind the head, the key of an entry, a log that throws, a unit handed or the run stopped from the log or from `outside`
+within the commit, a command within an entry on the instance, a command given twice. An attempt under way: no further try,
+its late answer of each kind changing nothing; one answered, held, or whose transport threw, live no more; an answer that comes while a command that is then refused runs, settling the unit; a check after the
 commit that cannot read; a unit the transport holds; a command given from the report of the finding, or from the
 hand-off itself. One finding per unit: six copies, five beyond the budget, each counted by a commit and one reported;
-the same id in the next run; pending once with no `onBreach`; what a lazy receipt leaves of the unit; another unit,
-another finding. And over HTTP, a unit refused for ever and one recorded and never answered: the ids and the command in
+the same id in the next run; pending once with no `onBreach`; another unit, another finding. A unit's name: each part of a
+unit of three that replies may leave, under `order none` and within a `reorder` budget, in the same run and in the next,
+with one name, one finding and the command by the name first given; two units of one commit, on two ports and in two
+conversations, each with its own. And over HTTP, one notice for a unit whose last message is taken between two rounds; a unit refused for ever and one recorded and never answered: the ids and the command in
 the notice, no request of the unit after it, the next one taken. The gate `owes` plays the command with the store
 throwing at each operation. A mutation for each.
 
@@ -1831,7 +1854,8 @@ Lemma U).
 silent: `lost` is refused while an earlier run without a stop record may still hand the unit (O3 as decided: the
 operator writes that record first, OL), and `taken` is not; an attempt under way is ended by the command, and said in
 its log line, since a receiver that never answers has nearly always one under way; the command settles only the unit at
-the head, by its name, the key of its last entry (not by its message ids, which a replay's copy has too). (33) PA-3 (b), one finding per unit for its copies beyond the budget (11.5). Not
+the head, by its name, which its commit and its queue make (not by its message ids, which a replay's copy has too, nor by
+the key of an entry, which a lazy receipt may settle). (33) PA-3 (b), one finding per unit for its copies beyond the budget (11.5). Not
 taken: a finding whose text is written again with the new count at each later one (a report made twice under one id
 would say two things).
 

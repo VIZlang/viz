@@ -65,7 +65,7 @@ breaking changes.
   days, with nothing reported: both adapters now read it again, and the timer is late by one pause after the clock reads
   right, or by as long as the readings were wrong (docs/spec.md); after a reading that is high, or on a clock that
   stands, it is not read at every pause until the deadline. An error of the clock that a timer's callback or its firing
-  meets, or a step that arms a timer, is not reported after `close`. A clock
+  meets, or a step that arms a timer, a request's included, is not reported after `close`; another error of that entry is. A clock
   that stepped back below the deadline between the callback's reading and the firing's lost the timer; it is now tried
   again. An error of the clock that a hook lets through from an entry on another instance does not have the firing made
   again.
@@ -177,8 +177,10 @@ breaking changes.
 - **The operator's settlement of a unit no answer settles (docs/design/durable-op6.md 11.5, the assumption OU).** A unit
   that its receiver refuses for ever, or has recorded and cannot answer, held its queue with no way to end the wait.
   `DurableRuntime.settleUnit` settles it `taken` or `lost` on the operator's word, with a reason that is logged first;
-  the adapter's notices give the unit's name (the key of its last outbox entry, which no other unit has) and its
-  messages. It ends the attempt under way for good. It is refused for a unit not at the head of its queue, and as `lost`
+  the adapter's notices give the unit's name (`HandOff.unit`, made of the commit that sent it and its queue: the same
+  whichever messages of it a reply settles, and no other unit's) and its messages. It ends the unit's last attempt for
+  good, one that was answered or threw included, and is refused when a callback of the host has the unit handed before
+  the commit. It is refused for a unit not at the head of its queue, and as `lost`
   while an earlier run with no stop record may hand the unit. Nothing on the wire changes, nor the form of the store.
 - **`key fresh` in a contract with request clauses (item 9 of 0.2, decision Q17 (a); docs/spec.md, "Fresh keys";
   docs/design/item9-proof.md, 6.12).** `key fresh k: K` says that a key is used by one conversation only. The checker's client

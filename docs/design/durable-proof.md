@@ -521,8 +521,10 @@ check, that no earlier run without a stop record may still hand the unit. Everyt
 settlement holds of it as of an answer's: it is one commit after a read and a check, of the head unit whole (Q9: nothing
 of its queue was handed after it, so the order of the queue is kept), and it takes the model's rule 2 or 6 for its
 messages; it raises no fence and learns no peer (R3 and Q16 rest on answers), and a hold stays with its record until
-R4's or O2 (b)'s lift, as with a lazy receipt (D2 keeps the record). The attempt it ends changes nothing after it: its
-token is no longer the publisher's, as that of an attempt whose unit a step settled, and no later attempt has it. The
+R4's or O2 (b)'s lift, as with a lazy receipt (D2 keeps the record). The attempt it ends, the last one of the unit, answered or not, changes nothing
+after it: its token is no longer the publisher's, as that of an attempt whose unit a step settled, and no later attempt
+has it. No attempt of this run comes between the operator's word and the commit: the publisher's token is compared with
+the one of before the log line right before the store's commit, after the last callback of the host. The
 mark of line 4 of RESTART is of the entries of the unit, not of its queue, and goes when they are settled, whoever
 settled them: the next unit, which no earlier run handed (Q9), is neither unknown nor a copy.
 

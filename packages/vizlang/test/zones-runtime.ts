@@ -381,7 +381,7 @@ function storedRules(R: Rt, D: Dur, stores: () => () => StoreT.Store): string | 
   // the same, settled by the operator
   const byWord = b.handed.find((x) => x.entity === "asked");
   if (!byWord) return "a message committed under the old rules is not handed";
-  const word = thrown(() => b.dr.settleUnit("asked", { unit: byWord.keys.at(-1)!, as: "taken", reason: "the receiver has it", log: () => {} }));
+  const word = thrown(() => b.dr.settleUnit("asked", { unit: byWord.unit, as: "taken", reason: "the receiver has it", log: () => {} }));
   if (word) return `the operator's settlement: ${String(word.code)} ${word.message}`;
   const told = b.dr.payload("asked")!.inst as typeof inst;
   if (told.inflight.some(([, ids]) => ids.length) || told.rules?.[0].sha256 !== othersHash) return `the operator's settlement leaves ${JSON.stringify([told.inflight, told.rules])}`;
