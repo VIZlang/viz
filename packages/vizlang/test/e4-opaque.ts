@@ -30,7 +30,12 @@ console.log("[the corpus: the examples, the conformance and exactness cases, the
     "cases/every-form": "violation send_outside_protocol in 9 steps",
     "exactness/opaque-third-value": "violation property/no_error in 9 steps",
   };
-  const OTHER_TEXT: ReadonlySet<string> = new Set(["examples/payment/component-small-amounts.viz", "examples/payment/component.viz", "own/none-and-now"]);
+  const BOUND = "viz check --engine bdd: the program is outside engine E4 in 0.1: property 'same_amount' binds an integer field (cli?Authorize(a)); check it without --engine";
+  const OTHER_TEXT: Readonly<Record<string, string>> = {
+    "examples/payment/component-small-amounts.viz": BOUND,
+    "examples/payment/component.viz": BOUND,
+    "own/none-and-now": "viz check: a timeline and time or a date clock in one program are not in 0.1 yet; check them in separate programs",
+  };
   const ADDED: ReadonlySet<string> = new Set(["opaque", "date", "duration"]);
   const digests: Record<string, string> = {};
   let same = 0, taken = 0;
@@ -42,9 +47,9 @@ console.log("[the corpus: the examples, the conformance and exactness cases, the
     if (old[key] !== undefined && !process.argv.includes("--record")) {
       if (old[key] === digestOf(r)) same++; else line(false, `${p.name}: E4's output is not the one of before item 5 (G4)`);
     }
-    // a refused program has the text, but for those refused by another rule, which are named,
+    // a refused program has the text, but for those refused by another rule, whose texts are given,
     // for the forms of 0.1, or for those of item 9
-    if (r.result === "error") { if (/: it uses (forms of 0\.1 \(keys, time, maps and sets, \* \/ %, dates, [^)]*\)|request clauses, reads or senders); check it without --engine$/.test(refusal(r))) refused.push(p.name); else if (!OTHER_TEXT.has(p.name)) other.push(p.name); }
+    if (r.result === "error") { if (/: it uses (forms of 0\.1 \(keys, time, maps and sets, \* \/ %, dates, [^)]*\)|request clauses, reads or senders); check it without --engine$/.test(refusal(r))) refused.push(p.name); else if (OTHER_TEXT[p.name] !== refusal(r)) other.push(`${p.name}: ${refusal(r)}`); }
     if (r.result === "error") { if (p.name in NEW) line(false, `${p.name}: refused: ${refusal(r)}`); continue; }
     taken++;
     const e2 = check(p.svc, p.comp);
