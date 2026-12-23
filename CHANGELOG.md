@@ -168,6 +168,17 @@ breaking changes.
   `test/differential/run-e4.ts --opaque` (G1 and G3: 3,000 random programs of `generate-opaque.ts` against the default
   engine) and `test/e4-opaque.ts` (the corpus, directed programs and 13 mutations). Open item O7: the ids of copied
   messages on a requires port can give E4 more skeletons than the default search has states.
+- **Engine E4 takes dates, without their clock (item 5 of 0.2, milestone M2; docs/design/item5-proof.md, PO8).** `viz
+  check --engine bdd` accepts date types and values of `duration` types in variables, message fields and the arguments
+  of externals that are not `pure`; it refused such programs before (`type.outside_e4`). A range of a hundred years of
+  minutes costs 26 bits a place, where the default engine lists its units. The four calendar functions are tables made
+  with the calendar and checked at every point before they are used; every error of a date is the default engine's, with
+  its text and line. The dates of a named zone are taken too. The new code `limit.e4_calendar_calls` (`inconclusive`)
+  says that the tables of a check would take more calls of the calendar than `--max-states`. A program that reads the
+  clock of dates (`now(D)`, a window) is still refused, now with that reason, and so is a property that binds a date
+  (open item O8). No result of a program E4 took before changes (gate G4). New gates: `test/differential/run-e4.ts
+  --dates` (G2: random programs of `generate-dates.ts` against the default engine and the reference explorer) and
+  `test/e4-dates.ts` (G6: the tables; directed programs and the mutations).
 - **A coded error for the calendar outside its domain (item 5 of 0.2, owner decision O6 (a);
   docs/design/item5-proof.md section 12).** **Verdicts change for programs that reach it.** `add_months`,
   `month_start`, `day_start` and `weekday` of an intermediate date outside the instants the calendar covers (wall time

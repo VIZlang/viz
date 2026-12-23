@@ -34,11 +34,12 @@ Options:
   --engine bdd     check with engine E4: the integers as sets, in BDDs, for wide
                    ranges such as int[0..1000000000]. It gives the verdict of the
                    default engine and adds "engine": "bdd". It takes the forms of
-                   0.x, except opaque values together with a duration type
-                   and properties that bind an integer field, and refuses
-                   other programs. Its
-                   --max-states counts states without their integers (same
-                   default); beyond 4,000,000 BDD nodes it ends "inconclusive".
+                   0.x and dates without their clock (no now(D), no window),
+                   except properties that bind an integer or a date field, and
+                   refuses other programs. Its --max-states counts states
+                   without their integers (same default), and the calls that its
+                   tables of the calendar functions take; beyond it, or beyond
+                   4,000,000 BDD nodes, it ends "inconclusive".
   --workers N      expand the states on N worker threads (a whole number from 1
                    to ${MAX_WORKERS}; 1, the default, is the serial search). The output is
                    the same, byte for byte, as without it: only the time and the
