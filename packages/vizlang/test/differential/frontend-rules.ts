@@ -110,8 +110,10 @@ export const CELLS: string[] = [
 
 /** The same for a fault on a port of the component's own backend ('requires'), by whether it is an exchange: the programs
  *  written by hand reach these */
-const BACKEND_ROWS = ["a call is lost", "an answer is lost", "a call is copied", "an answer is copied", "rule 3: a copy is discarded", "a copy of a lost message is the message", "rule 2: the provider takes a copy", "rule 2: a copy of an idempotent call is discarded"];
+const BACKEND_ROWS = ["a call is lost", "an answer is lost", "a call is copied", "an answer is copied", "rule 3: a copy is discarded", "a copy of a lost message is the message", "rule 2: the provider takes a copy", "rule 2: the provider ignores a copy", "rule 2: a copy of an idempotent call is discarded"];
 export const BACKEND_CELLS: string[] = BACKEND_ROWS.flatMap((r) => ["a plain backend", "an exchange"].map((k) => `${r} | ${k}`));
+/** Those that the random programs reach too, whose backend is an exchange with no idempotent message */
+export const BACKEND_RANDOM = BACKEND_CELLS.filter((c) => c.endsWith("an exchange") && !c.includes("idempotent"));
 
 // ---------------------------------------------------------------- the monitors
 /** What a property keeps: whether its A (or its scope) is open, a count or an amount, the values its A bound (its sender
@@ -277,9 +279,21 @@ const kindOfStep = (a: Action, outcome: string | undefined): StepKind =>
 const NONE: Map<string, Value> = new Map();
 /** whether a value is anywhere in a state */
 const holds = (x: unknown, v: Value): boolean => { if (x === v) return true; if (x && typeof x === "object") for (const y of Object.values(x)) if (holds(y, v)) return true; return false; };
-/** the identities in a state, of messages and of records */
-const idsIn = (x: unknown, out: Set<number> = new Set()): Set<number> => {
-  if (x && typeof x === "object") for (const [k, y] of Object.entries(x)) if (k === "id") out.add(y as number); else idsIn(y, out);
+/** the fields of a runtime error: its text, its place when it is known, its code and the values of its text */
+const ERROR = ["message", "where?", "code", "values?"];
+/** whether a result of the step function has these fields and no other ('?': one that may be absent) */
+const only = (r: object, fields: string[]): string => {
+  const has = Object.entries(r).flatMap(([k, x]) => (x === undefined ? [] : [k]));
+  const more = has.find((k) => !fields.includes(k) && !fields.includes(`${k}?`)), less = fields.find((k) => !k.endsWith("?") && !has.includes(k));
+  const what = "kind" in r ? r.kind : (r as { k: string }).k;
+  return more ? `a result ${what} has the field ${more}, and the design has none: ${JSON.stringify((r as Record<string, unknown>)[more])}` : less ? `a result ${what} has no field ${less}` : "";
+};
+
+/** the identities in a state, of messages and of records (a variable of the component may be named `id` too) */
+const idsIn = (s: State): Set<number> => {
+  const out = new Set<number>();
+  const walk = (x: unknown) => { if (x && typeof x === "object") for (const [k, y] of Object.entries(x)) if (k === "id") out.add(y as number); else walk(y); };
+  walk([s.ci, s.co, s.last, s.cv, s.dd]);
   return out;
 };
 
@@ -560,7 +574,8 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
       return equal(types, want) ? "" : `the properties keep values of the types ${JSON.stringify(types)}, and the design says ${JSON.stringify(want)}`;
     },
     checked(s, said) {
-      const read = noValue(s);
+      const read = noValue(s), extra = said && only(said, ["kind", ...(said.kind === "runtime_error" ? ["read", "args", ...ERROR] : said.kind === "obligation" ? ["property"] : [])]);
+      if (extra) return extra;
       if (read !== null) return said?.kind === "runtime_error" && said.read === read && valueless(s, read, said.args) ? "" : `the read ${read} has no value in a state, and the step function says ${JSON.stringify(said)}`;
       // what is possible beside a fault: with no message of the client's, and with one
       const quiet = ![...possible(s)].some((x) => !/^(lose|dup|resend) /.test(x));
@@ -643,9 +658,10 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
       // an action that is offered is possible, but for a timer before its deadline (F5)
       const early = a.type === "timer" && component.timers.includes(a.timer) && within(s.tm![component.timers.indexOf(a.timer)]!, 0, true);
       if (r.k === "disabled" ? !early : early) return `${nameOf(a)} is ${r.k === "disabled" ? "possible" : "not due"}, and the step function says ${r.k}`;
-      if (r.k !== "ok" && r.k !== "violation") return "";
-      // a read without a value has no event (RD2)
-      if (a.type === "read" && ran[0]?.failed) return r.k === "violation" && r.kind === "runtime_error" && !r.events.length && equal(r.state, s) ? "" : `the read ${a.read} has no value, and its step is ${r.k}${r.k === "violation" ? ` in ${JSON.stringify(r.state)}` : ""}`;
+      if (r.k === "disabled") return only(r, ["k", "why"]);
+      if (r.k !== "ok" && r.k !== "violation") return `${a.type} gives ${r.k}, which no program read here may need`;
+      // every read had a value in this state (the check of the state, above), so its step has it too (RD2)
+      if (a.type === "read" && ran[0]?.failed) return `the read ${a.read} has no value in its step, and it has one in the state`;
       // ---- the events: those of the action and of the message taken, the sender in them; whether a refusal is due; and
       // the handler, with what it sends
       const { head: one, outcome, never } = due(s, a);
@@ -655,7 +671,7 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
       if (typeof head === "string") return head;
       const asks = a.type === "env_send" ? service.ports.findIndex((p) => p.name === a.port && requestPort(p)) : -1;
       let id = asks >= 0 ? find(service.ports[asks], conversations(r.state, asks), (a as { key?: Value }).key)?.last?.id : undefined;
-      if (asks >= 0 && (id === undefined || idsIn([s.ci, s.last, s.cv ?? [], s.dd ?? []]).has(id))) return "a new request has no identity of its own";
+      if (asks >= 0 && (id === undefined || idsIn(s).has(id))) return "a new request has no identity of its own";
       if (a.type === "dup" || a.type === "lose" || outcome === "discarded" || a.type === "env_receive") {
         const i = service.ports.findIndex((p) => p.name === (a as { port: string }).port), p = service.ports[i], key = (a as { key?: Value }).key;
         if (!p.provided) {
@@ -668,7 +684,7 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
           } else if (a.type === "lose") {
             cell(`${what} is lost`, p);
             if (!m.d && m.id !== undefined && (answer ? find(p, conversations(s, i), key)!.ci : find(p, conversations(s, i), key)!.co).some((x) => x.d && x.id === m.id)) cell("a copy of a lost message is the message", p);
-          } else if (m.d) cell(a.type === "deliver" ? "rule 3: a copy is discarded" : outcome === "discarded" ? "rule 2: a copy of an idempotent call is discarded" : "rule 2: the provider takes a copy", p);
+          } else if (m.d) cell(a.type === "deliver" ? "rule 3: a copy is discarded" : outcome === "discarded" ? "rule 2: a copy of an idempotent call is discarded" : `rule 2: the provider ${outcome === "received" ? "takes" : "ignores"} a copy`, p);
         }
       }
       const plan = planOf(s, a, head, outcome, id, ran);
@@ -677,7 +693,7 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
       const watches = watch && watching(s, a, watch);
       if (typeof watches === "string") return watches;
       // ---- SN3: the monitors of the properties, and the goals
-      let broken: { name: string; at: number } | null = null;
+      let broken: { name: string; at: number; past: boolean } | null = null;
       const keys: (Value | undefined)[] = [], mons: Mon[] = [];
       for (const p of props) {
         const mon = r.state.mon[p.i], was = s.mon[p.i];
@@ -685,7 +701,7 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
         if (p.each && (watches ? watches.get(p.name) !== watched : (was as Value[])[0] === 1 && (was as Value[])[1] !== watched)) return `${p.name} watches another key after ${a.type}`;
         const old = kept(p, s), now = after(p, old, plan.events, watched, within, "right");
         // of the properties the same event breaks, the first is the one named
-        if (now.bad && (!broken || now.at < broken.at)) broken = { name: p.name, at: now.at };
+        if (now.bad && (!broken || now.at < broken.at)) broken = { name: p.name, at: now.at, past: p.form.k === "always" && p.form.bound !== undefined && Math.abs(now.mon.n!) > p.form.bound };
         keys.push(watched);
         mons.push(now.mon);
         if (r.events.length && p.row !== null) {
@@ -704,11 +720,18 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
         if (!broken) return `${r.property} is violated by an event that does not break it (${a.type})`;
         if (broken.name !== r.property) return `${r.property} is violated, and the design says ${broken.name}`;
       } else if (broken) return `${broken.name} holds after an event that breaks it (${a.type})`;
+      // a message whose own event breaks a property has no handler run
+      if (broken?.at === 0 && head && ran.length && a.type !== "read") return `the handler of ${showEvent(head)} runs, and that event breaks ${broken.name}`;
       // the step ends at the event that breaks a property, or where the plan stops, or with all of it
       const last = broken ? broken.at + 1 : plan.events.length;
       if (r.events.length !== last) return `${a.type} gives ${showEvents(r.events)}, and the design says ${showEvents(plan.events.slice(0, last))}`;
       if (!broken && (r.k === "ok" ? plan.stop !== undefined : r.kind !== plan.stop)) return `${a.type} gives ${r.k === "ok" ? "a step" : r.kind}, and the design says ${plan.stop ?? "a step"}${plan.attempted ? ` at ${showEvent(plan.attempted)}` : ""}`;
       if (r.k === "violation" && !broken && plan.attempted && (!r.attempted || !sameEvent(r.attempted, plan.attempted))) return `the send that fails is ${r.attempted ? showEvent(r.attempted) : "not named"}, and the design says ${showEvent(plan.attempted)}`;
+      // ---- each other field of the result: there when the design has it, and no other (an amount past its bound says so)
+      const handled = a.type !== "read" && ran.length > 0;
+      const extra = only(r, ["k", "state", "events", ...(handled ? ["calls"] : []), ...(r.k === "ok" ? (r.outcome ? ["outcome"] : []) : ["kind", ...(broken ? ["property", ...(broken.past ? ["message"] : [])] : []), ...(!broken && plan.attempted ? ["attempted"] : []), ...(r.kind === "runtime_error" ? ERROR : [])])]);
+      if (extra) return extra;
+      if (r.calls?.length) return `${a.type} calls ${r.calls[0].name}, and no program read here has an external`;
       // ---- the state after the step. Of a step that breaks a property it is the state at that event: every property has
       // read it, and no later send is made. Of any violation it is the last one that a counterexample shows
       const done = broken ? planOf(s, a, head, outcome, id, ran, last) as Plan : plan;
