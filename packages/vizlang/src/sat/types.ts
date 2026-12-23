@@ -40,18 +40,24 @@ export interface SolverStats {
 export interface Solver {
   /** the next variable, from 1 */
   newVar(): number;
-  /** between calls; the clause's input id is its order */
+  /** between calls */
   addClause(lits: readonly Literal[]): void;
+  /** Whether the clauses have a model in which the assumptions, all of them, are true. An assumption may be repeated, and
+   *  one and its complement may both be given: the answer is then "unsat". "unsat" with an empty core is final. */
   solve(assumptions?: readonly Literal[], budget?: Budget): Answer;
-  /** after "sat": the model (undefined: not assigned) */
+  /** After "sat": the model. Undefined after another answer, and from the next call of solve, addClause or newVar on. */
   value(lit: Literal): boolean | undefined;
-  /** after "unsat" under assumptions: the failed assumptions */
+  /** After "unsat": assumptions that the clauses contradict, each once, in the order given; none if the clauses have no
+   *  model at all. It is not the smallest such set. After another answer, and from the next call of solve, addClause or
+   *  newVar on, there is no core, and asking for it is an error: an old one is never given. It is untrusted: what is
+   *  proved is what the checker accepts of the clauses with the core as unit clauses (0.3-m0-proof.md, K1'). */
   core(): number[];
-  /** whether an assumption is in the core */
+  /** whether a literal is in the core; an error when there is none */
   failed(lit: Literal): boolean;
   /** a preferred phase */
   setPhase(lit: Literal): void;
-  /** kept for later inprocessing (section 3.7) */
+  /** A variable is frozen until it was melted as often as frozen. Kept for a later elimination of variables (section 3.7);
+   *  nothing eliminates one yet, so it changes no answer. */
   freeze(v: number): void;
   melt(v: number): void;
   stats(): SolverStats;
