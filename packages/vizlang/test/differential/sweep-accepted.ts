@@ -37,8 +37,7 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
   {
     proof: "this checks an action that a caller made up (viz run, the runtime). The search asks only for actions that are listed, and the rules hold the list",
     names: [
-      "allowed: a.ev === ev -> false",
-      "step: a.type === \"env_send\" -> true",
+      "allowed: !p.from -> true",
       "stepConv: a.type === \"env_send\" -> true",
     ],
   },

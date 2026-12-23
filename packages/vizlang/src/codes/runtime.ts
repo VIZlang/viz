@@ -35,7 +35,9 @@ export const RUNTIME = {
   // not a step's error: the runtime takes no step on such an instance (docs/design/item4-proof.md 5.8); the durable HTTP
   // adapter answers it with 503
   "runtime.tz_stored_mismatch": { rule: "spec.md#named-zones", summary: "An instance was stored under other rules of a time zone than the module's: no step is taken on it, and what is stored is kept as it is. The version that stored it can go on with it.", values: ["entity", "zone", "stored", "module"] },
-  "runtime.frontend_forms": { rule: "spec.md#requests-reads-and-senders-01", summary: "The runtime was given a program with request clauses, reads or senders, whose rules it does not run yet.", values: ["port"] },
+  "runtime.frontend_forms": { rule: "spec.md#requests-reads-and-senders-01", summary: "The runtime was given a component that requires a contract with request clauses or reads, or an HTTP adapter or the durable runtime a program with request clauses, reads or senders, whose rules it does not run yet.", values: ["port"] },
+  "runtime.sender_refused": { rule: "spec.md#requests-reads-and-senders-01", summary: "A message or a read from a sender that 'allow' does not list for it.", values: ["port", "event"] },
+  "runtime.id_reuse": { rule: "spec.md#requests-reads-and-senders-01", summary: "A request whose id was another request's: another content, conversation or sender. It is not run (the 'code' of a rejected Delivery)." },
   // not a step's error: the durable HTTP adapter's answer (422) to a unit with more ids than the capacity of a port
   // with retention by age, none of them recorded (docs/design/durable-proof.md 3.7), after the response index is read
   "runtime.unit_over_capacity": { rule: "spec.md#generating-code-and-running-it", summary: "A unit of messages to the durable HTTP adapter, none of whose ids the instance has recorded, with more ids than the capacity of a port with retention by age: it can never be taken, so it is refused with 422, nothing committed or recorded." },

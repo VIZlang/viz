@@ -6,11 +6,11 @@
 //      whose program does not load: none is skipped.
 //   G2 every mutation of the generator (test/po17-mutants.ts) rejected by a program of G1 (the gate's own programs
 //      included, which are G4's); each is printed with the rules it targets and the program and finding that reject
-//      it. The list must hold the 22 of 3.4, M2's fixes reverted (A to F), and a mutation for every rule R1 to R68.
+//      it. The list must hold the 22 of 3.4, M2's fixes reverted (A to F), and a mutation for every rule R1 to R69.
 //   G3 the lemma checks (test/po17-lemmas.ts) on a copy of the sources, and the three fixes of #43, each reverted in a
 //      copy of the sources, each failing its check; every helper the rules mark as shared is the interpreter's own
 //      function object in the runtime.
-//   G4 rule coverage: every rule R1 to R68, and every branch of a side condition or of a bound (R30 to R33) that the
+//   G4 rule coverage: every rule R1 to R69, and every branch of a side condition or of a bound (R30 to R33) that the
 //      validator counts, used by at least one program of G1. The uncovered ones are printed and fail the gate, as
 //      does a branch the validator counts that the gate does not list.
 //
@@ -154,7 +154,7 @@ console.log(`  ${killed} of ${MUTATIONS.length} rejected (the programs tried in 
   const fixes = ["a", "b", "c", "d", "e", "f"].filter((x) => !m2.some((n) => n.startsWith(`m2-${x}-`)));
   line(fixes.length === 0, `each fix of M2 reverted, A to F${fixes.length ? ` (missing: ${fixes.join(", ")})` : ""}`);
   const targeted = new Set(MUTATIONS.flatMap((m) => m.rules));
-  const untargeted = range(1, 68).map((i) => `R${i}`).filter((r) => !targeted.has(r));
+  const untargeted = range(1, 69).map((i) => `R${i}`).filter((r) => !targeted.has(r));
   line(untargeted.length === 0, `every rule of 4.1 targeted by a mutation${untargeted.length ? ` (not: ${untargeted.join(", ")})` : ""}`);
   const names = new Set(MUTATIONS.map((m) => m.name));
   line(names.size === MUTATIONS.length, "every mutation has its own name");
@@ -187,13 +187,13 @@ console.log("[G4: every rule and every branch of a side condition or a bound use
     R58: ["now"],
     R61: ["after", "now"],
   };
-  const want = [...range(1, 68).map((i) => `R${i}`), ...Object.entries(BRANCHES).flatMap(([r, bs]) => bs.map((b) => `${r}.${b}`))];
+  const want = [...range(1, 69).map((i) => `R${i}`), ...Object.entries(BRANCHES).flatMap(([r, bs]) => bs.map((b) => `${r}.${b}`))];
   const usedRules = new Set([...used.keys()].map((k) => k.split(".")[0]));
   const uncovered = want.filter((w) => (/^R[0-9]+$/.test(w) ? !usedRules.has(w) : !used.has(w)));
   const known = new Set(want);
   const unknown = [...used.keys()].filter((k) => !known.has(k));
   for (const u of uncovered) console.log(`  uncovered: ${u}`);
-  line(uncovered.length === 0, `every rule and branch used: ${want.length - uncovered.length} of ${want.length} (${range(1, 68).length} rules, ${want.length - 68} branches)`);
+  line(uncovered.length === 0, `every rule and branch used: ${want.length - uncovered.length} of ${want.length} (${range(1, 69).length} rules, ${want.length - 69} branches)`);
   line(unknown.length === 0, `every branch the validator counts is listed by the gate${unknown.length ? ` (not: ${unknown.join(", ")})` : ""}`);
   // what only the gate's own programs reach (the reason they exist, 3.4)
   const viaOwn = [...used].filter(([, u]) => u.groups.size === 1 && u.groups.has("own")).map(([k, u]) => `${k} (${u.own.join(", ")})`);

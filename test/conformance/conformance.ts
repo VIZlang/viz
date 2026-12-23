@@ -11,7 +11,7 @@ import { generate } from "../../packages/vizlang/test/differential/generate.js";
 import { unitStart, wallAt } from "../../packages/vizlang/src/lang/dates.js";
 import { namedZone } from "../../packages/vizlang/src/lang/zones.js";
 import { REPO_ROOT } from "../lib/run.js";
-import { Pair, Transport, allTransitions, compare, inProcess, load, loadGenerated, notRunYet, traces } from "./harness.js";
+import { Pair, Transport, allTransitions, compare, inProcess, inProcessOnly, load, loadGenerated, traces } from "./harness.js";
 
 const args = process.argv.slice(2);
 const count = Number(args.includes("--count") ? args[args.indexOf("--count") + 1] : 100);
@@ -62,7 +62,8 @@ async function one(name: string, svc: string, comp: string, example = false) {
   const t = traces(pair);
   if (!t.complete) partial++;
   const g = await loadGenerated(pair, tmp, `${pairs}-${name}`);
-  for (const [netName, make] of nets) {
+  const only = nets.length > 1 && inProcessOnly(name, pair.service);
+  for (const [netName, make] of only ? nets.slice(0, 1) : nets) {
     const setup = await make(pair, g);
     let n = 0;
     for (const tr of t.traces) {
@@ -97,7 +98,7 @@ for (const d of fs.readdirSync(ex).sort()) {
   const dir = path.join(ex, d);
   if (!fs.existsSync(path.join(dir, "service.viz"))) continue;
   for (const f of fs.readdirSync(dir).sort()) {
-    if (f.endsWith(".viz") && f !== "service.viz" && !notRunYet(`examples/${d}/${f}`, read(path.join(dir, "service.viz")), read(path.join(dir, f)))) await one(`examples/${d}/${f}`, read(path.join(dir, "service.viz")), read(path.join(dir, f)), true);
+    if (f.endsWith(".viz") && f !== "service.viz") await one(`examples/${d}/${f}`, read(path.join(dir, "service.viz")), read(path.join(dir, f)), true);
   }
 }
 const cases = path.join(REPO_ROOT, "test", "conformance", "cases");

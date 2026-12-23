@@ -53,7 +53,8 @@ import { type InModule, datesOf, offsetText, parseUnit } from "../lang/dates.js"
 import { namedZone, tzRelease, zoneRef } from "../lang/zones.js";
 import { hostOffset } from "./host-zone.js";
 import { Action, AnswerStop, Conv, Ded, Event, Msg, Semantics, State, StepResult, entryTimersOf, opaqueIn } from "../run/step.js";
-import { frontendPort, isFinal } from "../lang/typecheck.js";
+import { SENDER, frontendPort, isFinal, type RPort } from "../lang/typecheck.js";
+import { type Exchanges, type ExchangesData, type Refusal, type Reply, type SentReply, pairsReplies, exchangeKey, exchangesData, exchangesOf, noExchanges } from "./frontend.js";
 import { Renderer } from "../run/render.js";
 import { mapZones, serviceFromData } from "../gen/model.js";
 import { ageOf, type AgeOf } from "./age.js";
@@ -73,6 +74,9 @@ export { iabs, iadd, idiv, imax, imin, imod, imul, ineg, isub, roundDiv } from "
 export { calendar, dateArg, dateBin } from "../check/impl.js";
 // ordered values (F6)
 export { ordLess } from "../check/impl.js";
+// reads (item 9)
+export { checkRead } from "../check/impl.js";
+export type { Reply, SentReply } from "./frontend.js";
 import type { DateSpec } from "../lang/dates.js";
 
 /** What a generated handler can do besides changing the variables. */
@@ -119,6 +123,8 @@ export interface HandlerContext {
   startDate(timer: string, d: Value | Int, spec: DateSpec & { name: string }, where: string): void;
 }
 export type Handler = (v: Record<string, Value>, a: Value[], x: HandlerContext) => void;
+/** a read (item 9): the value of its expression on the variables `v`, its parameters `a` and the instance's key */
+export type Read = (v: Record<string, Value>, a: Value[], x: HandlerContext) => Value;
 
 /** The module that `viz gen` writes. */
 export interface Generated {
@@ -141,6 +147,8 @@ export interface Generated {
     /** PO9, Q2 (0.2): the handlers take each map and set as an insertion-ordered `Map` while they run (`collHas`,
      *  `entryOf` and their neighbours take both forms); a module without it takes lists, as one of 0.1 */
     collections?: "map";
+    /** the reads the component defines (item 9), by name */
+    reads?: Record<string, Read>;
   };
 }
 
@@ -191,22 +199,28 @@ function withTables(x: unknown): unknown {
 }
 
 /** The generated component as the step function sees it. */
-export function componentImpl(g: Generated): Pick<ComponentImpl, "init" | "hasHandler" | "run"> {
+export function componentImpl(g: Generated): Pick<ComponentImpl, "init" | "hasHandler" | "run" | "read"> {
   checkModuleVersion(g);
   const hs = g.component.handlers;
   const isMap = new Set(g.component.variables.filter((x) => x.type.k === "map").map((x) => x.name));
+  // a map or a set (F3) is changed in place: the handler works on its own copy, in the run form when the module
+  // takes it (PO9, Q2)
+  const asRun = g.component.collections === "map";
+  const own = (vars: Vars): Record<string, Value> => {
+    const v = { ...vars } as Record<string, Value>;
+    for (const [k, x] of Object.entries(v)) {
+      if (!Array.isArray(x)) continue;
+      (v as Record<string, unknown>)[k] = asRun ? collToRun(x as never, isMap.has(k)) : JSON.parse(JSON.stringify(x));
+    }
+    return v;
+  };
   return {
     init: () => g.component.init(),
     hasHandler: (port, msg) => Object.prototype.hasOwnProperty.call(hs, `${port}?${msg}`),
+    // a read's expression asks the context for the instance's key only (RD1)
+    read: (vars, name, args, inst) => g.component.reads![name](own(vars), args, { inst: inst ?? null } as HandlerContext),
     run: (vars, port, msg, args, choose, ctx = {}) => {
-      const v = { ...vars } as Record<string, Value>;
-      // a map or a set (F3) is changed in place: the handler works on its own copy, in the run form when the module
-      // takes it (PO9, Q2)
-      const asRun = g.component.collections === "map";
-      for (const [k, x] of Object.entries(v)) {
-        if (!Array.isArray(x)) continue;
-        (v as Record<string, unknown>)[k] = asRun ? collToRun(x as never, isMap.has(k)) : JSON.parse(JSON.stringify(x));
-      }
+      const v = own(vars);
       const sends: { port: string; msg: string; args: Value[]; key?: Value }[] = [];
       const timers: TimerOp[] = [];
       const clock = () => {
@@ -296,8 +310,18 @@ export interface Delivery {
    *  nothing is recorded, not even its id, and the sender delivers it again later (HTTP 503 with Retry-After); or,
    *  with `reason` "receipt", a message of a peer that some explanation of what the runtime saw sent only after taking
    *  a message still in flight and another did not: the runtime can neither settle that message (the peer may not
-   *  have taken it) nor take the peer's message without it; it waits for settlements, and is taken once they come */
-  outcome: "received" | "discarded" | "rejected" | "refused" | "replayed" | "violation" | "deferred";
+   *  have taken it) nor take the peer's message without it; it waits for settlements, and is taken once they come;
+   *  pending: on a port with request clauses (item 9), a request taken before that has no reply yet */
+  outcome: "received" | "discarded" | "rejected" | "refused" | "replayed" | "violation" | "deferred" | "pending";
+  /** item 9, on a port with request clauses: the reply to this request, when it has been sent (by this step, or by the
+   *  one that is on record) */
+  reply?: Reply;
+  /** item 9: every reply this step sent, each to its request; it is in no queue: `sent` and `output` do not have it */
+  replies?: SentReply[];
+  /** item 9: this refusal is the one on record for the request's id; nothing ran */
+  replayed?: true;
+  /** item 9, for rejected: `runtime.id_reuse`, the request's id is another request's (breach `client_deviation`) */
+  code?: RuntimeCode;
   /** the events of the step: the message received, then each message sent */
   events: Event[];
   /** the messages sent, in order */
@@ -488,13 +512,13 @@ const mayHaveSent = (c: PeerConf, m: string) => c.u[0] === U_ANY || c.u.includes
 const confKey = (c: PeerConf) => `${c.e}\u0001${c.p.join(",")}\u0001${c.f.join(",")}\u0001${c.u.join(",")}`;
 
 /** The entries of the runtime that run a step or change an instance's state. */
-type Entry = "receive" | "fire" | "timeout" | "tick" | "settle";
+type Entry = "receive" | "fire" | "timeout" | "tick" | "settle" | "read";
 /** An entry going on for an instance (see `Runtime.exclusive`). `p`: "step" while the instance's state is not final
  *  (the step runs, commits and schedules its timers); "out" while a committed step hands its messages to `output`;
  *  null once the entry is done with the instance (it reports a refusal to `onViolation`, or its breaches to
  *  `onBreach`). `outer`: the entry this one is nested in (a `tick` or `settle` taken from `output`), whose
  *  restriction still holds while this one runs and after it is done (`exclusive`). */
-interface Hold { p: "step" | "out" | null; outer?: Hold }
+interface Hold { p: "step" | "out" | null; outer?: Hold; cut?: { e: unknown } }
 
 interface Instance {
   state: State;
@@ -554,11 +578,14 @@ interface Instance {
   /** item4-proof.md 5.8: the rules of each clock in a named zone, of the module that made this state (none: the module has
    *  no such clock) */
   rules?: StoredRule[];
+  /** item 9: the exchanges of the ports with request clauses, and the ledgers of A6 and A9 (./frontend.ts); none: no
+   *  request yet */
+  rr?: Exchanges;
 }
 
 /** PO11: the monitors that count their observations (A1's occurrences are placed by their arming, A4's by their
  *  attempt) */
-export type Monitor = "A2" | "A3" | "A5";
+export type Monitor = "A2" | "A3" | "A5" | "A9";
 /** PO11: the count of each monitor's observations of an instance (`Instance.obs`) */
 export type Counts = Partial<Record<Monitor, number>>;
 
@@ -586,6 +613,8 @@ export interface InstanceData {
   /** the rules the instance was made under (`Instance.rules`; none: a program with no clock in a named zone, or an
    *  instance written before the record) */
   rules?: StoredRule[];
+  /** item 9: `Instance.rr` */
+  rr?: ExchangesData;
 }
 
 /** The rules of a named zone that a clock of the module reads, as an instance carries them (item4-proof.md 5.8): the
@@ -598,6 +627,7 @@ function dataOf(i: Instance): InstanceData {
     state: i.state, inflight: [...i.inflight], seen: i.seen.map((m) => [...m]), exch: i.exch, gen: [...i.gen], due: [...i.due],
     late: [...i.late], origin: i.origin ?? null, lagged: [...i.lagged], outside: !!i.outside, ...(i.tz?.length ? { tz: i.tz } : {}), peer: [...i.peer], replies: [...i.replies],
     ...(i.dropped?.size ? { dropped: [...i.dropped] } : {}), ...(i.obs ? { obs: i.obs } : {}), ...(i.rules ? { rules: i.rules } : {}),
+    ...(i.rr ? { rr: exchangesData(i.rr) } : {}),
   })) as InstanceData;
 }
 /** A5's ledger of `d`: the places of its clocks (one written before names a zone: every clock of that zone in `d`'s record) */
@@ -612,6 +642,7 @@ function instanceOf(d: InstanceData): Instance {
     late: new Set(x.late), lagged: new Set(x.lagged), peer: new Map(x.peer),
     ...(x.origin ? { origin: x.origin } : {}), ...(x.outside ? { outside: true as const } : {}), ...(tz.length ? { tz } : {}), replies: new Map(x.replies),
     ...(x.dropped?.length ? { dropped: new Set(x.dropped) } : {}), ...(x.obs ? { obs: x.obs } : {}), ...(x.rules ? { rules: x.rules } : {}),
+    ...(x.rr ? { rr: exchangesOf(x.rr) } : {}),
   };
 }
 
@@ -700,9 +731,9 @@ export class Runtime {
     // (a zone that only a type nothing uses names is in this record alone)
     if (tz && tz.release !== tzRelease()) throw releaseMismatch(tz.zones[0], tz.release);
     const { per, clocks, variables } = withTables({ per: generated.component.per, clocks: generated.component.clocks, variables: generated.component.variables }) as { per?: { name: string; type: LangType }; clocks?: Extract<LangType, { k: "date" }>[]; variables: { name: string; type: LangType }[] };
-    // item 9, until its runtime milestone: a program with these forms never runs without their rules
-    const fp = frontendPort(service);
-    if (fp) throw new RuntimeErr(`port '${fp.name}' has request clauses, reads or senders, and this runtime does not enforce their rules yet`, undefined, { code: "runtime.frontend_forms", values: { port: fp.name } });
+    // item 9, until its M3: a component that is the client of a port with these forms (8.6) never runs without its rules
+    const fp = frontendPort({ ports: service.ports.filter((p) => !p.provided) });
+    if (fp) throw new RuntimeErr(`port '${fp.name}' requires a contract with request clauses or reads, and this runtime does not run a component as their client yet`, undefined, { code: "runtime.frontend_forms", values: { port: fp.name } });
     this.sem = new Semantics(service, componentImpl(generated), {
       ...(per ? { per: per.type } : {}),
       timers: generated.component.timers ?? [],
@@ -734,12 +765,15 @@ export class Runtime {
   /** The instance key of an entity of a `per` component: the entity, as an opaque value. */
   static instanceKey(entity: string): string { return entity.startsWith("#") ? entity : `#${entity}`; }
 
+  private initial(entity: string): State {
+    const s = this.initialOf(entity);
+    if (s.k !== "ok") throw new RuntimeErr(`error creating the initial state of '${entity}'`);
+    return s.state;
+  }
   private instance(entity: string): Instance {
     let inst = this.instances.get(entity);
     if (!inst) {
-      const s = this.initialOf(entity);
-      if (s.k !== "ok") throw new RuntimeErr(`error creating the initial state of '${entity}'`);
-      inst = this.instanceIn(s.state);
+      inst = this.instanceIn(this.initial(entity));
       if (this.sem.timed) inst.state.now = inst.made = this.now(entity);
       this.instances.set(entity, inst);
     }
@@ -768,38 +802,87 @@ export class Runtime {
     const p = this.sem.ports[this.port(port)];
     const m = p.contract.messages.get(msg);
     if (!m) throw new BadMessage(`port '${port}' has no message '${msg}'`);
-    if (values.length !== m.fields.length) throw new BadMessage(`${msg} has ${m.fields.length} field(s), got ${values.length}`);
+    // item 9: the sender of a message is not one of its fields (`receive` takes it apart, and adds it as the last)
+    const fields = p.from && m.fields.at(-1)?.name === SENDER ? m.fields.slice(0, -1) : m.fields;
+    return this.wireValues(msg, fields, values);
+  }
+  /** the values of `what` (a message, or a read's parameters) from their wire form, each checked against its field */
+  private wireValues(what: string, fields: { name: string; type: LangType }[], values: unknown[]): Value[] {
+    if (!Array.isArray(values)) throw new BadMessage(`the values of ${what} must be a list, one per field`);
+    if (values.length !== fields.length) throw new BadMessage(`${what} has ${fields.length} field(s), got ${values.length}`);
     return values.map((v, k) => {
-      const t = m.fields[k].type;
-      if (t.k === "opaque" && typeof v !== "string") throw new BadMessage(`field '${m.fields[k].name}' must be a string`);
-      if (t.k === "time" && !Number.isInteger(v)) throw new BadMessage(`field '${m.fields[k].name}' is an instant: whole ms of the runtime's clock`);
+      const t = fields[k].type;
+      if (t.k === "opaque" && typeof v !== "string") throw new BadMessage(`field '${fields[k].name}' must be a string`);
+      if (t.k === "time" && !Number.isInteger(v)) throw new BadMessage(`field '${fields[k].name}' is an instant: whole ms of the runtime's clock`);
       if (t.k === "timeline") {
         // a timeline value on the wire (F6b): an absolute whole number of the counter, exact
-        if (!Number.isSafeInteger(v)) throw new BadMessage(`field '${m.fields[k].name}' is a value of timeline ${t.name}: a whole number of its counter, at most 2^53 - 1 in size; it is ${shownValue(v)}`);
+        if (!Number.isSafeInteger(v)) throw new BadMessage(`field '${fields[k].name}' is a value of timeline ${t.name}: a whole number of its counter, at most 2^53 - 1 in size; it is ${shownValue(v)}`);
         return v as number;
       }
       if (t.k === "ordered") {
         // an ordered value on the wire (F6): a number, or a string of a decimal number; compared as numbers, exactly
         const o = ordOf(v);
-        if (o === null) throw new BadMessage(`field '${m.fields[k].name}' is a value of ${typeName(t)}: a number, or a string of a decimal number such as "12.5"; it is ${shownValue(v)}`);
+        if (o === null) throw new BadMessage(`field '${fields[k].name}' is a value of ${typeName(t)}: a number, or a string of a decimal number such as "12.5"; it is ${shownValue(v)}`);
         return o;
       }
       if (t.k === "date") {
         // a date on the wire (F5b): "2026-01-31" in the type's offset, inside the range and on a unit boundary
-        const u = parseUnit(v, t, `field '${m.fields[k].name}'`);
+        const u = parseUnit(v, t, `field '${fields[k].name}'`);
         if (typeof u === "string") throw new BadMessage(u);
         return u;
       }
-      try { return checkValue(t, v, `field '${m.fields[k].name}'`); } catch (e) { throw new BadMessage((e as Error).message); }
+      try { return checkValue(t, v, `field '${fields[k].name}'`); } catch (e) { throw new BadMessage(describeThrown(e)); }
     });
   }
 
   /** Delivers one message to the instance of `entity`. `id` identifies the message on the network: on a requires
    *  port, a second message with an id already received is a copy; on a `dedup` port, it is answered with the
    *  replies recorded for the first. `key`: the conversation's key on a keyed port; on a requires port with
-   *  `key exchange`, the exchange id (a reply with another one than the open exchange's is stale). */
-  receive(entity: string, port: string, msg: string, values: unknown[], opts: { id?: string; key?: string } = {}): Delivery {
+   *  `key exchange`, the exchange id (a reply with another one than the open exchange's is stale). Item 9: on a port
+   *  with request clauses, `id` is required and names the request: a retry with it is answered from the record; on a
+   *  port with `from`, `sender` says who sends, as the host authenticated it. */
+  receive(entity: string, port: string, msg: string, values: unknown[], opts: { id?: string; key?: string; sender?: Value } = {}): Delivery {
+    const p = this.sem.ports.find((x) => x.name === port);
+    if (p?.from) {
+      this.message(port, msg, values);
+      this.sender(entity, "receive", p, `?${msg}`, opts.sender);
+    } else if (opts.sender !== undefined) this.noSenders(port);
     return this.exclusive(entity, "receive", (hold) => this.attempt(entity, hold, (fresh) => this.receiveIn(entity, port, msg, values, opts, fresh, hold)));
+  }
+
+  /** Item 9 (PO14): the sender of an event of port `p`, checked before anything of the instance is read: a value of the
+   *  port's sender type (A7: else a breach, and the request is not run), and one `allow` lists for the event. */
+  private sender(entity: string, entry: Entry, p: RPort, ev: string, sender: Value | undefined): void {
+    let bad: string | null = null;
+    if (sender === undefined) bad = `no sender`;
+    else try { this.wireValues("the sender", [{ name: SENDER, type: p.from!.type }], [sender]); } catch { bad = `the sender ${shownValue(sender)}`; }
+    if (bad) {
+      const text = `sender_form: ${bad} was given for ${p.name}${ev}, and the senders of port '${p.name}' are values of ${typeName(p.from!.type)}`;
+      this.exclusive(entity, entry, (hold) => this.attempt(entity, hold, (fresh): Delivery => { this.found(fresh, text, null); throw new Error(text); }));
+    }
+    if (!this.sem.allowed(p, ev, [sender!])) throw new RuntimeErr(`'allow' does not list the sender ${shownValue(sender!)} for ${p.name}${ev}`, undefined, { code: "runtime.sender_refused", values: { port: p.name, event: ev } });
+  }
+  private noSenders(port: string): never { throw new BadMessage(`port '${port}' has no senders ('from'): give none`); }
+
+  /** Item 9 (PO13): the value of the read `read` of `port`, a function of the instance's committed state and of `args`,
+   *  both in the wire form of a message's fields. It runs no step and no monitor of the instance, reads no clock and no
+   *  counter, records nothing, and makes no instance: an entity that has received nothing is read in its initial state (its
+   *  key is the host's `instanceKey`). Its sender is checked as a message's is, A7 included (`sender`). Refused
+   *  (`runtime.reentrant_delivery`) while an entry of the instance is going on (see `exclusive`). */
+  read(entity: string, port: string, read: string, args: unknown[] = [], opts: { sender?: Value } = {}): Value {
+    const i = this.port(port), p = this.sem.ports[i];
+    const r = p.contract.reads?.find((x) => x.name === read);
+    if (!r) throw new BadMessage(`port '${port}' has no read '${read}'`);
+    const vals = this.wireValues(read, r.params, args).map((v) => (v === 0 ? 0 : v));
+    if (p.from) this.sender(entity, "read", p, `@${read}`, opts.sender);
+    else if (opts.sender !== undefined) this.noSenders(port);
+    return this.exclusive(entity, "read", () => {
+      const inst = this.instances.get(entity);
+      const s = inst ? inst.state : this.initial(entity);
+      const v = this.sem.impl.read!(s.v, read, vals, s.ik);
+      const abs = r.type.k === "timeline" && inst ? this.absLine(inst, r.type.name, v) : v;
+      return datesOf([{ name: "value", type: r.type }], [abs], "out")[0] as Value;
+    });
   }
 
   /** Routing (docs/spec.md): one message at a time per instance. An entry that runs a step or changes the state of
@@ -829,24 +912,80 @@ export class Runtime {
           undefined, { code: "runtime.reentrant_delivery", values: { entity, entry } });
       }
     }
-    this.cuts.delete(entity);
     const hold: Hold = was ? { p: "step", outer: was } : { p: "step" };
     this.holds.set(entity, hold);
     try {
       return run(hold);
     } finally {
       if (was) this.holds.set(entity, was); else this.holds.delete(entity);
+      // (the entry that ended last: one within this one, taken from `onBreach`, has written its own before)
+      if (hold.cut) this.cuts.set(entity, hold.cut); else this.cuts.delete(entity);
     }
   }
 
-  private receiveIn(entity: string, port: string, msg: string, values: unknown[], opts: { id?: string; key?: string }, fresh: string[], hold: Hold): Delivery {
+  /** Item 9, check 8 (3.2): a request whose id is on record is answered from the record, with nothing run and nothing
+   *  read but the record: the reply, the refusal it got, or that it waits. The id with another content, or in another
+   *  conversation, is no retry: the client left its contract (A6, once per id), and nothing changes. */
+  private recorded(inst: Instance, i: number, id: string, k: Value | null, h: string, fresh: string[]): Delivery | null {
+    const x = inst.rr?.x.get(exchangeKey(i, id)), none = { events: [], sent: [] };
+    if (!x) return null;
+    if (x.h !== h) {
+      if (!x.reused) {
+        x.reused = true;
+        this.deviation(fresh, i, x.k, id, "id_reuse", "the id of a request came again with another content, conversation or sender");
+      }
+      return { outcome: "rejected", code: "runtime.id_reuse", ...none };
+    }
+    if (x.reply) return { outcome: "replayed", reply: structuredClone(x.reply), ...none };
+    return x.ref ? { ...x.ref, replayed: true, ...none } : { outcome: "pending", ...none };
+  }
+  /** PO11, A6: a client left its contract; its ledger is the request's record, which the caller writes */
+  private deviation(fresh: string[], i: number, k: Value | null, id: string, kind: "protocol" | "id_reuse", what: string) {
+    const port = this.sem.ports[i].name;
+    this.found(fresh, `client_deviation: ${what} (port '${port}'${k === null ? "" : `, conversation ${shownValue(k)}`}, id ${JSON.stringify(id)})`, `A6|${JSON.stringify([port, k, id, kind])}`);
+  }
+  /** Item 9: the request `id` was refused: its record answers every retry. Committed with the caller's change. */
+  private refuse(inst: Instance, i: number, id: string, k: Value | null, h: string, ref: Refusal, fresh: string[]) {
+    (inst.rr ??= noExchanges()).x.set(exchangeKey(i, id), { k, h, ref });
+    if (ref.reason === "protocol") this.deviation(fresh, i, k, id, "protocol", `a request came outside the protocol, in state '${ref.state}'`);
+  }
+  /** Item 9, RR-H (3.2): the refusal of a request at `now` whose reply may be due only at or after the end of the range
+   *  of dates; reported once per stretch, by port and message (A9). */
+  private pastEnd(inst: Instance, p: RPort, msg: string, now: number, fresh: string[]): Violation | null {
+    const cl = this.sem.clocks, clause = p.contract.requests!.find((r) => r.msg === msg);
+    // the name of a message the component sends is no request, and has no bound: the gate refuses it (A6)
+    if (!cl || !clause) return null;
+    const { within } = clause, end = cl.from + cl.span, name = `${p.name}?${msg}`;
+    const n = this.observation(inst, "A9");
+    if (now + within < end) { if (inst.rr) inst.rr.end = inst.rr.end.filter((x) => x !== name); return null; }
+    const v: Violation = { kind: "outside_date_range", message: `the reply to ${name} at ${new Date(now).toISOString()} may be due ${within} ms later, not before the range ends at ${new Date(end).toISOString()}` };
+    const rr = (inst.rr ??= noExchanges());
+    if (!rr.end.includes(name)) {
+      rr.end.push(name);
+      this.found(fresh, `outside_date_range: ${v.message}`, `A9|${name}|${n}`);
+    }
+    return v;
+  }
+
+  private receiveIn(entity: string, port: string, msg: string, values: unknown[], opts: { id?: string; key?: string; sender?: Value }, fresh: string[], hold: Hold): Delivery {
     const i = this.port(port);
     const p = this.sem.ports[i];
     const kind = this.sem.kind[i];
     const vals = this.message(port, msg, values);
+    // item 9: the sender (`receive` checked it) is the last value of the message, as the step function has it
+    if (p.from) vals.push(opts.sender!);
+    const rr = pairsReplies(p);
+    if (rr && typeof opts.id !== "string") throw new BadMessage(`port '${port}' has request clauses: a request needs an id, a string, the same on every retry`);
     if (kind === "keyed" && (typeof opts.key !== "string" || !opts.key.startsWith("#"))) {
       throw new BadMessage(`port '${port}' is keyed: the message needs its conversation's key, an opaque value such as "#a1"`);
     }
+    // item 9: a request the instance has on record is answered from it, before the counters and the clock are read. `h`:
+    // the request itself, as text (-0 is 0, as in the step)
+    const rk = kind === "keyed" ? opts.key! : null;
+    const h = rr ? JSON.stringify([msg, vals.map((v) => (v === 0 ? 0 : v)), rk]) : "";
+    const was = rr ? this.instances.get(entity) : undefined;
+    const again = was && this.recorded(was, i, opts.id!, rk, h, fresh);
+    if (again) return again;
     // F6b: the counters, read once for the step, and kept whatever happens to the step
     const reading = this.readLines();
     const inst = this.instance(entity);
@@ -860,10 +999,11 @@ export class Runtime {
     const now = this.sem.timed ? this.now(entity) : 0;
     // F5b: a message outside the ranges of the date clocks is refused before anything is recorded (its id too: a
     // retry inside the ranges is not a copy)
-    const out = this.sem.timed ? this.outsideDates(inst.state, now) : null;
+    let out = this.sem.timed ? this.outsideDates(inst.state, now) : null;
     if (this.sem.timed) this.observeClock(inst, now, out, fresh);
+    if (!out && rr) out = this.pastEnd(inst, p, msg, now, fresh);
     if (out) {
-      const d: Delivery = { outcome: "violation", events: [{ port, dir: "?", msg, values: values as Value[], ...(kind === "keyed" ? { key: key! } : {}) }], sent: [], violation: out };
+      const d: Delivery = { outcome: "violation", events: [{ port, dir: "?", msg, values: [...values, ...(p.from ? [opts.sender!] : [])] as Value[], ...(kind === "keyed" ? { key: key! } : {}) }], sent: [], violation: out };
       hold.p = null;
       this.opts.onViolation?.(entity, out, d);
       return d;
@@ -893,7 +1033,15 @@ export class Runtime {
         if (t.k !== "timeline") continue;
         const o = BigInt(vals[k] as number) - BigInt(reading[this.sem.lines.findIndex((l) => l.name === t.name)]);
         // L0-F6: no event, as every rejection (the message is not taken: in the model its peer could not send it)
-        if (!t.win || o < BigInt(t.win.lo) || o > BigInt(t.win.hi)) return { outcome: "rejected", reason: "window", events: [], sent: [] };
+        if (!t.win || o < BigInt(t.win.lo) || o > BigInt(t.win.hi)) {
+          // item 9: a refusal like the gate's: the id is seen, and its record answers a retry
+          if (rr) {
+            inst.seen[i].set(opts.id!, this.opts.retention ? highest(inst.seen[i]) + 1 : inst.seen[i].size + 1);
+            this.refuse(inst, i, opts.id!, rk, h, { outcome: "rejected", reason: "window" }, fresh);
+            this.prune(inst, entity);
+          }
+          return { outcome: "rejected", reason: "window", events: [], sent: [] };
+        }
         offs.push(Number(o));
       }
       lines = { lines: offs };
@@ -920,7 +1068,7 @@ export class Runtime {
       if (recorded !== undefined) inst.seen[i].delete(recorded);
       recorded = undefined;
     };
-    const att = { committed: false, refused: forget };
+    const att = { committed: false, refused: forget, ...(rr ? { request: { id: opts.id!, h, k: rk } } : {}) };
     // the message arrives: in its conversation's queue, which it opens if there is none
     const s: State = JSON.parse(JSON.stringify(inst.state));
     if (kind === "plain") s.ci[i].push(m);
@@ -1062,13 +1210,18 @@ export class Runtime {
   }
   /**
    * PO11 (i), the one rule of absorption: whether the instance `d`, committed, has passed the place of occurrence `occ`
-   * in the committed history, so that no attempt from it finds that occurrence again: for A2, A3 and A5, its monitor's count
-   * has reached the number of the observation that found it; for A1, the instance no longer holds the arming (its
+   * in the committed history, so that no attempt from it finds that occurrence again: for A2, A3, A5 and A9, its monitor's
+   * count has reached the number of the observation that found it; for A6, the record of the request holds it; for A1, the instance no longer holds the arming (its
    * deadline at that handle and generation: armed again, fired or forgotten), or its lag ledger holds it. Any other
    * occurrence (A4's, identified by its attempt) is absorbed at once.
    */
   absorbed(d: InstanceData | null, occ: string): boolean {
-    if (/^A[235]\|/.test(occ)) return Number(occ.slice(occ.lastIndexOf("|") + 1)) <= (d?.obs?.[occ.slice(0, 2) as Monitor] ?? 0);
+    if (/^A[2359]\|/.test(occ)) return Number(occ.slice(occ.lastIndexOf("|") + 1)) <= (d?.obs?.[occ.slice(0, 2) as Monitor] ?? 0);
+    if (occ.startsWith("A6|")) {
+      const [port, , id, kind] = JSON.parse(occ.slice(3)) as [string, Value, string, string];
+      const x = d?.rr?.x.find(([k]) => k === exchangeKey(this.port(port), id))?.[1];
+      return !!x && (kind === "id_reuse" ? !!x.reused : x.ref?.reason === "protocol");
+    }
     if (!occ.startsWith("A1|")) return true;
     const [name, g, id] = JSON.parse(occ.slice(3)) as [string, number, string];
     const gen = new Map(d?.gen ?? []);
@@ -1187,7 +1340,7 @@ export class Runtime {
   }
   /** the error of the clock that the last entry on an entity met, if it met one */
   private readonly cuts = new Map<string, { e: unknown }>();
-  private cut(entity: string, e: unknown): unknown { this.cuts.set(entity, { e }); return e; }
+  private cut(entity: string, e: unknown): unknown { const h = this.holds.get(entity); if (h) h.cut = { e }; return e; }
   /** whether `e`, which ended the last entry on `entity`, is the clock's, as that entry read it: the reading threw, was no whole
    *  ms, or went back. One of an entry on another entity, let through by a callback of the host, is the host's */
   cutByClock(entity: string, e: unknown): boolean { const c = this.cuts.get(entity); return c !== undefined && Object.is(c.e, e); }
@@ -1293,7 +1446,7 @@ export class Runtime {
   }
 
   /** Runs one step on the instance: the message `m` (for its violation report) or a timer or timeout. */
-  private apply(entity: string, inst: Instance, s: State, act: Action, now: number, m: { port: string; msg: string; values: Value[]; key?: Value } | null, before: string | undefined, fresh: string[], hold: Hold, att?: { committed: boolean; refused: () => void }): Delivery {
+  private apply(entity: string, inst: Instance, s: State, act: Action, now: number, m: { port: string; msg: string; values: Value[]; key?: Value } | null, before: string | undefined, fresh: string[], hold: Hold, att?: { committed: boolean; refused: () => void; request?: { id: string; h: string; k: Value | null } }): Delivery {
     const withBreach = (d0: Delivery): Delivery => {
       // the events' dates as the wire writes them (F5b)
       const d = { ...d0, events: d0.events.map((ev) => {
@@ -1330,7 +1483,10 @@ export class Runtime {
       dedId = head?.id;
       dedK = conv?.k ?? null;
       if (head) win = this.sem.outOfWindow(s, i, head);
-      const got = head && !act.late && !win ? this.lazyReceipt(inst, s, i, key, head) : null;
+      // item 9, on a port with request clauses: no reply is in flight (RR-S), so the client's state is known: it moves
+      // by its send, the model's rule 1, before the step takes the message
+      if (head && att?.request) this.clientSends(s, i, conv, head);
+      const got = head && !act.late && !win && !att?.request ? this.lazyReceipt(inst, s, i, key, head) : null;
       // C4r: no run of the model takes the message now with the receipts the runtime may infer; it is not taken, and
       // nothing is recorded (its id included): a delay of the peer's send, which the model has. A later settlement
       // makes it taken (durable-l0.md, lemma F's liveness)
@@ -1438,13 +1594,24 @@ export class Runtime {
       if (ids) for (const k of [...peer.cut].reverse()) ids.splice(k, 1);
       inst.peer.set(peer.qk, peer.side);
     }
+    const answered: SentReply[] = [];
+    // item 9: the step took the request, and owes it a reply
+    if (att?.request && r.outcome === "received") {
+      const { id, h, k } = att.request, rr = (inst.rr ??= noExchanges());
+      rr.x.set(exchangeKey(i, id), { k, h });
+      rr.pend.set(this.qkey(i, key), id);
+    }
     if (r.outcome === "replayed") {
       const fresh = this.outQueue(r.state, i, key).length - (inst.inflight.get(this.qkey(i, key))?.length ?? 0);
       // F1: the copies go with the ids the record's replies were sent with
       const given = this.replyIds(inst, i, dedK, dedId, fresh);
       for (let x = 0; x < fresh; x++) emit(i, key, given?.[x]);
     } else {
-      for (const e of r.events) if (e.dir === "!") emit(this.port(e.port), e.key);
+      for (const e of r.events) {
+        if (e.dir !== "!") continue;
+        const j = this.port(e.port);
+        if (pairsReplies(this.sem.ports[j])) answered.push(this.answer(entity, inst, j, e)); else emit(j, e.key);
+      }
       // F1: a new `dedup` record keeps the ids of its replies (the messages the step sent on its port and conversation)
       const rec = dedId !== undefined && act.type === "deliver" ? r.state.dd?.find((x) => x.p === i && x.k === dedK && x.id === dedId) : undefined;
       if (rec && !s.dd?.some((x) => x.p === i && x.k === dedK && x.id === dedId)) {
@@ -1454,6 +1621,11 @@ export class Runtime {
       }
     }
     inst.state = r.state;
+    if (att?.request && (r.outcome === "rejected" || r.outcome === "refused")) {
+      const { id, h, k } = att.request;
+      const reason = r.outcome === "refused" ? undefined : act.type === "deliver" && act.late ? "late" as const : win ? "window" as const : "protocol" as const;
+      this.refuse(inst, i, id, k, h, { outcome: r.outcome, ...(reason ? { reason } : {}), ...(reason === "protocol" ? { state: before! } : {}) }, fresh);
+    }
     if (att) att.committed = true;
     this.forgetLag(inst, act);
     this.forgetLate(inst);
@@ -1464,7 +1636,8 @@ export class Runtime {
     // handed to the transport, in order (`exclusive`)
     hold.p = "out";
     const outcome = (r.outcome ?? "received") as Delivery["outcome"];
-    const d: Delivery = withBreach({ outcome, events: this.absEvents(inst, r.events), sent });
+    const mine = att?.request && answered.find((x) => x.port === act.port && x.request === att.request!.id);
+    const d: Delivery = withBreach({ outcome, events: this.absEvents(inst, r.events), sent, ...(mine ? { reply: structuredClone(mine.reply) } : {}), ...(answered.length ? { replies: answered } : {}) });
     if (r.outcome === "rejected") {
       d.reason = act.type === "deliver" && act.late ? "late" : act.type === "deliver" && win ? "window" : "protocol";
       if (d.reason === "protocol") d.state = before;
@@ -1472,6 +1645,27 @@ export class Runtime {
     for (const o of sent) this.opts.output?.(o);
     hold.p = null;
     return d;
+  }
+
+  /** Item 9, rule 1 on a request/response port: the client of the conversation sends `m`: its protocol state moves, and
+   *  the message is its last. A request its state does not allow is left to the gate, which returns the client to the
+   *  component's state (RR-R), and is not its last: that stays the one pending, whose record is kept for it. */
+  private clientSends(s: State, i: number, conv: Conv | null, m: Msg) {
+    const to = this.sem.ports[i].contract.trans.get(conv ? conv.ev : s.ev[i])!.get(Semantics.peerSendDir(this.sem.ports[i]) + m.m);
+    if (to === undefined) return;
+    const last: Msg = { m: m.m, a: [...m.a], id: m.id! };
+    if (conv) { conv.ev = to; conv.last = last; } else { s.ev[i] = to; s.last[i] = last; }
+  }
+  /** Item 9 (3.1): the reply `e` that a step sends on port `j` is the one to the request pending on its conversation
+   *  (Lemma C): it goes on that request's record, in the same commit, and in no queue. */
+  private answer(entity: string, inst: Instance, j: number, e: Event): SentReply {
+    const p = this.sem.ports[j], qk = this.qkey(j, e.key), request = inst.rr?.pend.get(qk);
+    const x = request === undefined ? undefined : inst.rr!.x.get(exchangeKey(j, request));
+    if (!x) throw new Error(`internal error: the reply ${p.name}!${e.msg} with no request pending`);
+    const fields = p.contract.messages.get(e.msg)!.fields, values = datesOf(fields, e.values, "out");
+    x.reply = { message: e.msg, id: `${entity}:${this.run}:${++this.seq}`, fields: Object.fromEntries(fields.map((f, k) => [f.name, values[k] as Value])) };
+    inst.rr!.pend.delete(qk);
+    return { port: p.name, ...(e.key !== undefined ? { key: e.key } : {}), request: request!, reply: structuredClone(x.reply) };
   }
 
   /** After a step: each timer or timeout armed anew gets a new generation, and the host is asked to fire it. */
@@ -1775,6 +1969,8 @@ export class Runtime {
       inst.seen.forEach((seen, p) => {
         if (aged[p]) return;
         const recs = new Set((s.dd ?? []).filter((r) => r.p === p).map((r) => r.id));
+        // (item 9: that keeps the id of a request with no reply yet: it is its conversation's last message, whose record
+        // the model keeps; docs/design/item9-proof.md 3.8)
         let over = seen.size - keep.ids;
         for (const [id, n] of seen) { if (over <= 0) break; if (!recs.has(n)) { seen.delete(id); over--; } }
       });
@@ -1786,6 +1982,8 @@ export class Runtime {
         if (!nums) kept.set(p, (nums = new Set(inst.seen[p]?.values() ?? [])));
         if (!nums.has(n)) inst.dropped.delete(k);
       }
+      // item 9: the record of an exchange leaves with its request's id
+      if (inst.rr) for (const k of inst.rr.x.keys()) if (!inst.seen[Number(k.slice(0, k.indexOf("|")))].has(k.slice(k.indexOf("|") + 1))) inst.rr.x.delete(k);
     }
   }
   /** the `dedup` records beyond those the model keeps: the last `retention.records` per port (64 without it) */

@@ -298,7 +298,8 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.date_none` | An operation on a date that is none. |  | [dates-01](spec.md#dates-01) |
 | `runtime.date_out_of_range` | A date outside the range of its type. |  | [dates-01](spec.md#dates-01) |
 | `runtime.division_by_zero` | A division or a remainder by zero. |  | [arithmetic-01](spec.md#arithmetic-01) |
-| `runtime.frontend_forms` | The runtime was given a program with request clauses, reads or senders, whose rules it does not run yet. | `port` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `runtime.frontend_forms` | The runtime was given a component that requires a contract with request clauses or reads, or an HTTP adapter or the durable runtime a program with request clauses, reads or senders, whose rules it does not run yet. | `port` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `runtime.id_reuse` | A request whose id was another request's: another content, conversation or sender. It is not run (the 'code' of a rejected Delivery). |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `runtime.impure_answer` | A pure external answered two ways for the same arguments (checkPure). | `external` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.instant_none` | An instant that is none, where an instant is needed. |  | [time-01](spec.md#time-01) |
 | `runtime.key_none` | The key of a map or the element of a set is none. | `collection` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
@@ -314,6 +315,7 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.peer_unauthenticated` | A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with neither peerAuth keys nor peerAuth "none"; refused with 403, nothing read or recorded. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.recorded_not_run` | A request to the durable HTTP adapter with an id the instance has recorded and no record to answer it from (its commit left the response horizon, its dedup record was dropped or is in another conversation, or only a part of its unit was taken before); reported as a breach, not run, and answered with 500, which does not say that the request was not taken. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.reentrant_delivery` | A delivery (or another entry that runs a step or changes the state) to an instance while a step of that instance is going on, from a host callback; refused, nothing changes. | `entity`, `entry` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
+| `runtime.sender_refused` | A message or a read from a sender that 'allow' does not list for it. | `port`, `event` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `runtime.timeline_none` | A timeline value that is none, compared. |  | [timelines-01](spec.md#timelines-01) |
 | `runtime.tz_mismatch` | The runtime was given a module generated under other rules of a time zone than the ones it has: another release of the tz database, or another hash of the zone's rules. | `zone`, `module`, `runtime` | [named-zones](spec.md#named-zones) |
 | `runtime.tz_stored_mismatch` | An instance was stored under other rules of a time zone than the module's: no step is taken on it, and what is stored is kept as it is. The version that stored it can go on with it. | `entity`, `zone`, `stored`, `module` | [named-zones](spec.md#named-zones) |
@@ -394,7 +396,7 @@ In `"result": "generated"` of viz gen --json, and `"result": "refused"` of viz g
 
 | code | meaning | values | rule |
 |---|---|---|---|
-| `gen.frontend_forms` | viz gen refused a program with request clauses, reads or senders: the runtime does not run their rules yet, so no code is generated without them. | `port` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `gen.frontend_forms` | viz gen refused a component that requires a contract with request clauses or reads: the runtime does not run a component as their client yet, so no code is generated without them. | `port` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `gen.generated` | viz gen generated the module. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `gen.named_zones` | Retired: before the generated code computed the clock of a named zone, viz gen refused a program whose date types name one. | `zone` | [named-zones](spec.md#named-zones) |
 | `gen.validation_failed` | viz gen refused to write a module its validator rejects (PO17): a bug of viz gen, not of the component. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |

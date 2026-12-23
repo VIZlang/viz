@@ -17,7 +17,7 @@
       "code": "gen.frontend_forms",
       "area": "gen",
       "rule": "spec.md#requests-reads-and-senders-01",
-      "summary": "viz gen refused a program with request clauses, reads or senders: the runtime does not run their rules yet, so no code is generated without them.",
+      "summary": "viz gen refused a component that requires a contract with request clauses or reads: the runtime does not run a component as their client yet, so no code is generated without them.",
       "values": [
         "port"
       ]
@@ -162,10 +162,16 @@
       "code": "runtime.frontend_forms",
       "area": "runtime",
       "rule": "spec.md#requests-reads-and-senders-01",
-      "summary": "The runtime was given a program with request clauses, reads or senders, whose rules it does not run yet.",
+      "summary": "The runtime was given a component that requires a contract with request clauses or reads, or an HTTP adapter or the durable runtime a program with request clauses, reads or senders, whose rules it does not run yet.",
       "values": [
         "port"
       ]
+    },
+    {
+      "code": "runtime.id_reuse",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "A request whose id was another request's: another content, conversation or sender. It is not run (the 'code' of a rejected Delivery)."
     },
     {
       "code": "runtime.impure_answer",
@@ -279,6 +285,16 @@
       "values": [
         "entity",
         "entry"
+      ]
+    },
+    {
+      "code": "runtime.sender_refused",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "A message or a read from a sender that 'allow' does not list for it.",
+      "values": [
+        "port",
+        "event"
       ]
     },
     {

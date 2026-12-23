@@ -115,6 +115,19 @@ breaking changes.
 
 ### Added
 
+- **Requests, reads and senders in the generated code and the runtime, in process (item 9 of 0.2, milestone M2;
+  docs/spec.md, "In the runtime"; docs/design/item9-proof.md, 3.8).** `viz gen` and `Runtime` take programs with request
+  clauses, reads and senders. A request is answered once: `Delivery` has its `reply` (and `replies`, those of the step,
+  also from `fire` and `timeout`), and a retry with its id gets the same answer with nothing run (outcome `replayed`, or
+  the new `pending`). An id used again for another request is refused (`runtime.id_reuse`), and that and a request out
+  of the protocol are each reported once, as the breach `client_deviation`. `Runtime.read` gives a read's value between
+  steps. `receive` and `read` take the `sender`, refused with nothing left behind when `allow` does not list it
+  (`runtime.sender_refused`), and reported when it is no value of its type (`sender_form`). A request whose bound may
+  pass the end of the range of dates is refused. `serveHttp` and the durable runtime still refuse these programs
+  (`runtime.frontend_forms`), and so do they, `viz gen` and `Runtime` a component that is the client of such a contract.
+  The validator has the rule R69, for reads. Tested by `test/frontend-runtime.ts` with its mutations, two conformance
+  cases and `examples/cart` in process, and `run-timed.ts --frontend`, which now runs the generated module beside the
+  interpreter. A module of a program without these forms is the same, byte for byte.
 - **An example with a named time zone, `examples/daily-cutoff` (item 4 of 0.2, milestone M5)**: a daily collection at 16:00
   in Paris and a promise of 24 hours. Its wrong component is proved with a fixed offset, and has a counterexample on the
   day of 25 hours. docs/spec.md, "Named zones", also says what a proof assumes of the rules, and what to do when a new
@@ -179,8 +192,7 @@ breaking changes.
   state for every argument, and `cli@Total(v)` is an event of properties. A port may have senders (`from Role`), with
   `allow { cli?Add by Customer }` listing who may send each message and make each read; a handler binds the sender
   with `from who`. A port may declare its service budget, `serve within S`. A proof lists `requests`, `reads` and
-  `senders` as data. `viz gen` and the runtime refuse these programs (`gen.frontend_forms`, `runtime.frontend_forms`)
-  until the runtime runs their rules. New codes `type.rr_*`, `type.read_*`, `type.sender_*`, `limit.read_arguments`,
+  `senders` as data. What the runtime runs of them is the entry of M2, above. New codes `type.rr_*`, `type.read_*`, `type.sender_*`, `limit.read_arguments`,
   `syntax.request_clause_form` and `syntax.allow_form`; the example `examples/cart`; the gate `test/frontend.ts` with its
   mutations, and `run-timed.ts --frontend`, random programs against the reference explorer and against the rules written
   a second time (which steps are possible; of each step the events, the refusals, the handler that runs and the

@@ -227,7 +227,7 @@ import type { RecordKey, Txn } from "../src/runtime/store/index.js";
 import type { Value } from "../src/lang/typecheck.js";
 import { tzRelease } from "../src/lang/zones.js";
 import {
-  MODEL_OPTIONS, VirtualTime, compare, dateBase, load, notRunYet, observed, traces, watchSends,
+  MODEL_OPTIONS, VirtualTime, compare, dateBase, inProcessOnly, load, observed, traces, watchSends,
   type CopyPlan, type ExtCall, type Extended, type Pair, type Trace, type Transport,
 } from "../../../test/conformance/harness.js";
 
@@ -1238,7 +1238,7 @@ const MUTATIONS: Mutation[] = [
   { name: "zone-ledger-not-compared", what: "PO11, A5: a tick that ends or begins an episode of another host's tz rules does not store it", file: DUR,
     edits: [["tz: i ? clocksOff(i) : [], ", ""]] },
   { name: "a5-never-absorbed", what: "PO11 (i): an occurrence of A5 never taken as absorbed (the payload keeps every one a refused unit found)", file: "runtime/index.ts",
-    edits: [["    if (/^A[235]\\|/.test(occ)) return", "    if (occ.startsWith(\"A5|\")) return false;\n    if (/^A[235]\\|/.test(occ)) return"]] },
+    edits: [["    if (/^A[2359]\\|/.test(occ)) return", "    if (occ.startsWith(\"A5|\")) return false;\n    if (/^A[2359]\\|/.test(occ)) return"]] },
   { name: "owes-read-unmarked", what: "rule O: a read of the store that throws leaves the instance owing nothing (the timer whose firing met it is lost)", file: DUR,
     edits: [["return this.ofStore(x, () => this.store.read(x)); }", "return this.store.read(x); }"]] },
   { name: "owes-commit-unmarked", what: "rule O: a commit of the store that throws leaves the instance owing nothing", file: DUR,
@@ -1686,7 +1686,9 @@ const MUTATIONS: Mutation[] = [
   { name: "timer-clock-of-another", what: "an error of the clock met by an entry on another instance is taken for the firing's own: the firing is made again for ever", file: "runtime/index.ts",
     edits: [["const c = this.cuts.get(entity); return c !== undefined && Object.is(c.e, e); }", "return [...this.cuts.values()].some((c) => Object.is(c.e, e)); }"]] },
   { name: "timer-cut-kept", what: "an earlier entry's error of the clock is taken for that of the step", file: "runtime/index.ts",
-    edits: [["    this.cuts.delete(entity);\n", ""]] },
+    edits: [[" else this.cuts.delete(entity);", ""]] },
+  { name: "timer-cut-of-the-inner", what: "an entry taken from onBreach leaves no trace of the clock's error of the firing it is in: the timer is lost", file: "runtime/index.ts",
+    edits: [["{ const h = this.holds.get(entity); if (h) h.cut = { e }; return e; }", "{ const h = this.holds.get(entity); if (h) h.cut = { e }; this.cuts.set(entity, { e }); return e; }"], ["      if (hold.cut) this.cuts.set(entity, hold.cut); else this.cuts.delete(entity);", "      if (!hold.cut) this.cuts.delete(entity);"]] },
   { name: "timer-armed-twice", what: "a timer of serveHttp armed again keeps its first handle, whose firing is stale: it is lost", file: HTTP,
     edits: [["    unarm(t);\n    // the wait", "    // the wait"]] },
   { name: "timer-breach-clock-lost", what: "a clock that throws at a firing that found a breach loses the timer", file: HTTP,
@@ -1924,7 +1926,7 @@ function allPairs(): Named[] {
     const dir = path.join(ex, d);
     if (!fs.existsSync(path.join(dir, "service.viz"))) continue;
     for (const f of fs.readdirSync(dir).sort()) {
-      if (!f.endsWith(".viz") || f === "service.viz" || notRunYet(`examples/${d}/${f}`, read(path.join(dir, "service.viz")), read(path.join(dir, f)))) continue;
+      if (!f.endsWith(".viz") || f === "service.viz") continue;
       out.push({ name: `examples/${d}/${f}`, pair: load(read(path.join(dir, "service.viz")), read(path.join(dir, f))) });
     }
   }
@@ -1934,7 +1936,7 @@ function allPairs(): Named[] {
   }
   // and one of this file, for F1: a `dedup` port whose handler answers on it
   out.push({ name: "dedup-reply", pair: load(DEDUP_SVC, DEDUP_COMP) });
-  return out;
+  return out.filter((x) => !inProcessOnly(x.name, x.pair.service));
 }
 let pairsCache: Named[] | null = null;
 const pairs = () => (pairsCache ??= allPairs());
@@ -4393,6 +4395,8 @@ const KEPT_OF_REFUSED: Record<Exclude<keyof RtT.InstanceData, "state">, From> = 
   inflight: "before", seen: "before", exch: "before", gen: "before", due: "before", late: "owed", lagged: "before",
   peer: "before", replies: "before", dropped: "before", rules: "fixed",
   origin: "attempt", outside: "attempt", tz: "attempt", obs: "attempt",
+  // the requests' records: no entry here has one, since this runtime refuses their ports until item 9's M3
+  rr: "fixed",
 };
 const KEPT_OF_REFUSED_STATE: Record<Exclude<keyof RtT.InstanceData["state"], "tl">, From> & { "tl.h": From; "tl.r": From; "tl.z": From } = {
   v: "before", mv: "before", co: "before", last: "before", mon: "before", goal: "before", cv: "before",
@@ -7420,19 +7424,20 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
   process.on("uncaughtException", catching);
   process.on("unhandledRejection", catching);
   console.error = (x: unknown) => { lines.push(String(x)); };
-  // (`early`: before the timer's deadline, after the instance's last instant; `back`: before both)
+  // (`early`: before the timer's deadline, and after the instance's last instant, unless the machine is slow and the step's own
+  // tick has passed the deadline; `back`: before both)
   type Read = "ok" | "throws" | "early" | "NaN" | "back";
   /** an adapter whose clock gives the readings of `plan` once it is set, the last one for ever, and `onError`'s reports with
    *  their instants */
   const made = async (how: "serveHttp" | "serveDurable", getter: boolean, onError?: () => void, of = g, more: Record<string, unknown> = {}, onRead?: () => void) => {
-    const h = { plan: ["ok"] as Read[], reads: 0, step: 1e9, ahead: 0, right: 0, told: [] as { text: string; at: number; of: string }[] }, t0 = performance.now();
+    const h = { plan: ["ok"] as Read[], reads: 0, early: 0, ahead: 0, right: 0, told: [] as { text: string; at: number; of: string }[] }, t0 = performance.now();
     const read = () => {
       h.reads++;
       onRead?.();
       const now = 1e9 + Math.floor(performance.now() - t0), what = h.plan.length > 1 ? h.plan.shift()! : h.plan[0]!;
-      if (what === "throws") throw new Error("the clock is down");
       if (what === "ok") h.right ||= performance.now(); else h.right = 0;
-      return what === "NaN" ? NaN : what === "early" ? h.step + 10 : what === "back" ? 0 : now + h.ahead;
+      if (what === "throws") throw new Error("the clock is down");
+      return what === "NaN" ? NaN : what === "early" ? h.early : what === "back" ? 0 : now + h.ahead;
     };
     const host: Record<string, unknown> = getter ? Object.defineProperty({}, "clock", { enumerable: true, get() { const v = read(); return () => v; } }) : { clock: read };
     Object.assign(host, more);
@@ -7442,7 +7447,7 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const n = () => { h.plan = ["ok"]; return (rt.snapshot("e").variables as { n: number }).n; };
     /** a step, which arms the timer, and then the readings `plan` (a right one some ms on, so that a setTimeout early by a ms
      *  takes none of them) */
-    const go = (id: string, plan?: Read[]) => { const d = (rt.receive("e", "cli", "Go", [], { id }) as Delivery).outcome; h.step = (rt.snapshot("e") as { now?: number }).now ?? h.step; if (plan) { h.plan = [...plan]; h.ahead = 5; } return d; };
+    const go = (id: string, plan?: Read[]) => { const d = (rt.receive("e", "cli", "Go", [], { id }) as Delivery).outcome; const x = rt.snapshot("e") as { now?: number; timers?: Record<string, number> }; h.early = Math.min(x.now! + 10, (x.timers?.T ?? Infinity) - 1); if (plan) { h.plan = [...plan]; h.ahead = 5; } return d; };
     return { h, rt, close, n, go };
   };
   const cases: Promise<void>[] = [];
@@ -7521,6 +7526,14 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     let n = -1;
     try { s.go("g1", ["ok", "throws", "ok"]); hv = 3; await until(() => s.h.plan.length === 1 && s.n() > 0, 6000); n = s.n(); } finally { await s.close(); }
     f.ok(n === 1 && breaches.length === 1 && s.h.told.length >= 1 && s.h.told.every((x) => /clock is down/.test(x.text)), `[${b}] ${how}, a timeline moved back and a clock that throws at a firing: the timer fires once (${n}), the breach told once (${breaches.length}; ${JSON.stringify(s.h.told)})`);
+  })());
+  // the same, the host having taken an entry on the instance from onBreach before the firing's error is thrown
+  for (const how of ["serveHttp", "serveDurable"] as const) cases.push((async () => {
+    let hv = 5, inner = 0;
+    const s: Awaited<ReturnType<typeof made>> = await made(how, false, undefined, counted, { counters: { H: () => hv }, onBreach: () => { if (!inner++) s.rt.tick("e"); } });
+    let n = -1;
+    try { s.go("g1", ["ok", "throws", "ok"]); hv = 3; await until(() => s.h.plan.length === 1 && s.n() > 0, 6000); n = s.n(); } finally { await s.close(); }
+    f.ok(n === 1 && inner === 1 && s.h.told.length >= 1 && s.h.told.every((x) => /clock is down/.test(x.text)), `[${b}] ${how}, a clock that throws at a firing that found a breach, whose onBreach takes an entry on the instance: the timer fires once (${n}; ${inner} breaches; ${JSON.stringify(s.h.told)})`);
   })());
   // an error that is not of the clock of this step ends it once: that of an entry on another instance, let through by
   // onViolation, whose clock throws or goes back; and one that is the same value as an earlier error of the clock
@@ -12384,7 +12397,7 @@ const OWN_GATE: Record<string, string[]> = {
   "timers": [
     "http-early-callback-lost", "timer-low-trusted", "timer-low-at-arming", "timer-due-forgotten",
     "timer-longest-wait", "timer-early-firing-lost", "timer-clock-of-another", "timer-any-refusal-clock",
-    "timer-cut-kept", "timer-armed-twice", "timer-breach-clock-lost",
+    "timer-cut-kept", "timer-cut-of-the-inner", "timer-armed-twice", "timer-breach-clock-lost",
     "timeout-clock-lost", "timeout-callback-clock-lost", "timer-firing-at-once",
     "peers-no-pause", "peers-two-tries", "peers-many-tries",
     "timer-close-dispatch", "timer-close-arm", "timer-reports-another-error",
@@ -12449,6 +12462,8 @@ async function main(): Promise<number> {
   const jobs = jobsArg ? Number(jobsArg) : Math.max(1, Math.min(10, os.availableParallelism() - 1));
   const gates = GATES.filter(([n]) => !only || n === only);
   const mutants = noMutants ? [] : MUTATIONS.filter((m) => !onlyMutant || m.name === onlyMutant);
+  // every text to replace is in its file, said before anything runs: one that is not would end the suite at its turn
+  for (const mu of mutants) mutated(mu, fs.readFileSync(mu.file === HARNESS ? harnessFile : path.join(srcDir, mu.file), "utf8"));
   if (jobs > 1) return mainParallel(jobs, onlyMutant ? [] : gates.map(([n]) => n), gates.map(([n]) => n), mutants, only);
   let failed = 0;
   const t0 = performance.now();
