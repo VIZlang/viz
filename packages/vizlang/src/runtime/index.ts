@@ -375,10 +375,13 @@ export interface RuntimeOptions {
 /** A message the runtime cannot take: unknown port or message, a value outside its type, or no key on a keyed
  *  port. */
 export class BadMessage extends Error {}
-/** A step refused because the clock reads less than the instance's last instant; `runtime`: whose clock (the durable
- *  runtime tells its own apart from one that an external passes on). */
+/** A step refused because the clock reads less than the instance's last instant; `isOf`: whether it is the clock of
+ *  `runtime` (the durable runtime tells its own apart from one that an external passes on). The runtime is no property
+ *  of the error, which a host may print or serialize. */
 export class ClockWentBack extends Error {
-  constructor(message: string, readonly runtime: object) { super(message); }
+  readonly #runtime: object;
+  constructor(message: string, runtime: object) { super(message); this.#runtime = runtime; }
+  isOf(runtime: object): boolean { return this.#runtime === runtime; }
 }
 
 /** A thrown value as text, never throwing itself (a bigint, a circular object, an object whose toString throws). */

@@ -5,7 +5,7 @@ The proof document of item 4 of the 0.2 design (docs/design/0.2-design.md, "Name
 wall clock jumps forward (a gap) or back (an overlap), proves that the checker stays exact with it and that the
 runtime computes the same clock, and lists what the proof rests on. **Status: reviewed, and section 12
 decided (2026-12-19); M1 to M5 are built (section 10;
-what was decided while building them is in 5.5 and 5.6); O1, O3 and O5 to O8 of section 11 are open.**
+what was decided while building them is in 5.5 to 5.7); O1, O3, O5 and O8 of section 11 are open.**
 
 ## 1. Goal
 
@@ -393,7 +393,9 @@ What the code needs beyond the text above, each with its argument.
   offsets are whole quarters of an hour, so that q is large; offsets in seconds are covered by the comparison of
   `Clocks` with `refUnits` alone (`test/zones.ts`).
 - **The record of G7** (`test/differential/dates-golden.json`) holds the texts of its programs and three digests of
-  each (the check, the generated module, and the runs: one of no time and, when the program reads a clock, four in which time passes), made with the checker of before M2. It depends on neither the
+  each (the check, the generated module, and the runs: one of no time and, when the program reads a clock, four in which time passes). Those of the checks and
+  the modules are of the checker of before M2; O4 and then O6 wrote runs again, 299 of the 305 as of now, each compared
+  with the output before and reviewed. The record depends on neither the
   vendored release nor the package's version, so a new one leaves it valid; a reviewed change of one output rewrites
   that digest and no other.
 - **G4 on named zones.** `test/tz-host.ts` runs the language, run and G5 parts of `test/zones.ts` under the three host
@@ -461,6 +463,45 @@ What the design left open for the generated code and the runtime, each with its 
   reaches that instant, so `test/zones-runtime.ts` plays it: the range that ends first declared second
   (`zone-end-in-gap-later`), a message at its last millisecond and one at its end, refused with its violation and its
   breach.
+
+### 5.7 The start of a run is the one written (O7)
+
+A start x is s + d: s the whole ms from `Clocks.from` to it, and 0 ≤ d < 1 its decimals of ms, at most 9. As one binary
+number it loses decimals when s is large (one day less 1 ms in, 0.9 is held as 0.90000000596), so the two are held apart
+(`RunStart` of `lang/dates.ts`): s as a number, d as the digits written. With k digits in d and 10^K ticks per ms, K ≥ k
+(`viz run` counts the start's decimals in its scale), D = d·10^K is a whole number of ticks.
+
+**Lemma 8.** (i) `parseStart` and `startText` are inverse on the starts of at most 9 decimals, up to the zeros at the
+end and the offset the start is written in. (ii) x is in the unit of s, for every clock. (iii) The end e of a unit,
+counted from the start in ticks as (e − s)·10^K − D in binary floating point, is exact when it is at most 2^53, and
+otherwise the value computed is at least 2^53. (iv) The checker's start, the end e of its segment less a whole number q
+of ticks, is held exactly.
+
+*Proof.* (i) Both move s by whole ms alone (the range's first instant and an offset are whole ms) and copy the digits.
+The last unit of a range may end after the year 9999, the last one a literal writes: a start there is written with its
+year, of 5 digits or 6 (Date's last is 275760), and read so (`parseLocal`); no literal of the language is. (ii) A
+boundary f(L) is a whole ms (Lemma 2), so f(L) ≤ s + d iff f(L) ≤ s; the unit of an instant is the last with f(L_i) at
+or before it (Lemma 1). (iii) P = (e − s)·10^K is a multiple of 2^K, so it is a double, computed without rounding, when
+P ≤ 2^(53+K). If P − D ≤ 2^53, then P < 2^53 + 10^K ≤ 2^(53+K) for K from 1 to 9, and with K = 0 D is 0 and P ≤ 2^53: P
+is exact, and the difference is a whole number of at most 2^53, so exact too. If P − D > 2^53, rounding keeps the order:
+with P exact, the difference is rounded to 2^53 or more; with P > 2^(53+K), its rounded value is at least 2^(53+K), and
+less D it is above 2^53. (iv) q < 2^53 is whole, so its remainder r by 10^K is exact, and so is (q − r)/10^K, a whole
+number of at most q; the start is s = e − (q − r)/10^K, D = 0 when r = 0, and s = e − (q − r)/10^K − 1, D = 10^K − r
+otherwise. ∎
+
+**Theorem 2.** The run from a start of at most 9 decimals of ms is the run from the instant written.
+
+*Proof.* The state after the start holds the units, right by (ii), the ends of the units, and the run's instants, which
+are counted from the start and do not name it. An end is compared with instants below 2^53 (`advance` refuses to pass
+it), so by (iii) each comparison is the one of the exact ends. An end made later adds a whole number of ms to an end the
+run has reached, below 2^53, so it is exact or at least 2^53 by the same argument. The start is shown and read back by
+(i), and the checker's by (iv). ∎
+
+*What changes for a program.* Where one number held the start exactly, or to the 9 decimals shown, s, D and the text are
+what they were. Elsewhere the start shown was not the one written, or not the one the checker solved: a counterexample
+whose start has decimals, one day into the range, was shown at `…:59.999900000006` for `…:59.9999`. Its verdict, steps
+and count do not change, and its start is now the one solved. A given scale that is not a power of 10 keeps its own rule
+(the start is on a tick up to the error of its product).
 
 ## 6. The tz data and its provenance
 
@@ -558,6 +599,9 @@ it is built, takes them from there.
 - **G6. The runtime refuses another release.** A module generated with one release and a runtime built with another
   (a test build with a changed release tag), and a module whose table hash was edited: both refused before any step.
 - **G7. Regression.** The whole corpus at 0 differences, every field of every verdict (PO18).
+- **G8. The start as written** (5.7): starts of 1 to 9 decimals of ms, far into three ranges and in a unit that ends
+  after the year 9999, shown, run to the end of their unit tick by tick and read back; the checker's, solved and
+  replayed (`test/zones.ts`).
 - **Mutations**, each of which must fail at least one gate: a transition moved by 1 ms (G1); the footer rule dropped
   (G1, for years after the explicit list); the sign of an offset flipped (G1); offsets in seconds rounded to minutes
   (G1, G3); M replaced by W, the wall-clock semantics (G2's monotony, G3's 30-minute and midnight cases); the first
@@ -580,7 +624,7 @@ it is built, takes them from there.
 | M0 | This document reviewed, section 12 decided (2026-12-19) | — |
 | M1 | The tz data | the build script, the vendored files, the TZif reader and footer expansion, f and M in `lang/dates.ts`; G1, G2, G4. **Built:** the build script (`scripts/tz.ts`), the 341 canonical zones of release 2026f (`packages/vizlang/tz`), the reader and the expansion (`lang/tz.ts`), f, M, W, `now(D)` at an instant, the empty unit and the bound on the segments (`lang/dates.ts`), G1 and G2 on every canonical zone, on zones written byte by byte and on synthetic tables, with their mutations (`test/tz.ts`), G4 (`test/tz-host.ts`; the whole test suite under the three zones is run by hand, `npm run test:tz-host:all --workspace vizlang`), and the CI step that compiles the zones again and compares. The release is 2026f, of 2026-10-27: 2026c, the one first written here, has rules for Cuba that are out of date from 2026-11-01 |
 | M2 | The language | the syntax of `zone` and `tz` (Q8, Q3), the typechecker (with `type.date_range_empty`, 5.2 (1)), labels, `viz run` (`advance`, `start`), the trace and wire formats. **Built** (5.5): the parser and the typechecker (`syntax.zone_name_form`, `syntax.tz_form`, `type.zone_needs_tz`, `type.tz_release`, `type.unknown_zone`, `type.date_range_empty`), the package's zones by name (`lang/zones.ts`), labels in every format as in 0.1, `viz run`; tested by `test/zones.ts`. There is no `viz format` command to extend. The wire is the runtime's, so its cases are M4's |
-| M3 | The checker | the ticker lengths and its guard at the last non-empty unit (5.2 (1)), `Clocks`, `timeConstants`; G5; the regression gate G7. **Built** (5.5): the five sites of 5.2 (1), `Clocks`, `longestUnit`, `Clocks.pass`; G5 (`run-timed.ts --zones` and the written programs of `test/zones.ts`); G7 (`differential/dates-golden.json`, recorded with the checker of before M2); the mutations of M2 and M3, each failing a gate |
+| M3 | The checker | the ticker lengths and its guard at the last non-empty unit (5.2 (1)), `Clocks`, `timeConstants`; G5; the regression gate G7. **Built** (5.5): the five sites of 5.2 (1), `Clocks`, `longestUnit`, `Clocks.pass`; G5 (`run-timed.ts --zones` and the written programs of `test/zones.ts`); G7 (`differential/dates-golden.json`, recorded with the checker of before M2; O4 and O6 wrote runs of it again); the mutations of M2 and M3, each failing a gate |
 | M4 | The code and the runtime | the module's data and the validator (PO17 part 2), the runtime's timer at a date (5.2 (5)), the runtime's check (`runtime.tz_mismatch`), the HTTP adapter; G3, G6; Q7's monitor, always on for a program with a named zone, and its gate (a host whose data differs from the pinned table at a step's instant, and one without the zone: each reported once). **Built** (5.6): the module's zones and their hash (`lang/zones.ts`, `zoneRef`), the validator, the load check, the timer at a date, the monitor (`runtime/host-zone.ts`), in the durable runtime too; G3 (`test/conformance/cases/zone-*`), G6 and the monitor's gate, with their mutations (`test/zones-runtime.ts`). `gen.named_zones` and `runtime.named_zones` are retired: they stay in the registry, and nothing gives them |
 | M5 | Documentation | docs/spec.md "Dates", docs/limitations.md (the entry "A named time zone is fixed in the program" checked against what is built), an example. **Built:** docs/spec.md, "Named zones"; `examples/daily-cutoff`, whose wrong component is proved with `zone +01:00` and has a counterexample in Paris (`test/examples/check-examples.ts` checks both), in the tour, the conformance tests and every test that walks the examples |
 
@@ -615,8 +659,10 @@ M1 is independent of everything else in 0.2. M3 and M4 need M2.
   counterexamples change, each in the dates of its last step only; no result, property, count or step does. In G7's record 25 programs of 305
   change, all with two clocks, in the digest of their runs only, and each difference was read as the `today` of one
   clock, one unit back, in the steps at the end instant; where the clock had shown its last unit, the list of enabled
-  steps also gains its `tick`, which it lists for every clock that has a later unit. Those 25 digests were written
-  again, and no other. To undo the change, remove the bound in `advance`, restore those digests, and
+  steps also gained its `tick`, listed then for every clock with a later unit (O6 has since taken every `tick` out of
+  that list). Those 25 digests were written
+  again, and no other. To undo the change, remove the bound in `advance`, write those digests again (with
+  O6's list), and
   with them the comparison of G5 at that instant and the cases and the mutation of `test/zones.ts`.
 
 - **O5. An instance stored under one release and restored by another.** A durable store keeps an instance across an
@@ -631,20 +677,26 @@ M1 is independent of everything else in 0.2. M3 and M4 need M2.
   the state so changed is one the new model reaches; (c) an upgrade across releases drains the timers at dates first.
   Proposed: (a) before the durable runtime is exported, then (b).
 
-- **O6. Steps listed that no trace may have.** At the end of a trace, `enabled` of `viz run` lists the checker's boundary
-  step (`tick`) of each clock of dates, which a trace may not name, and at the end of a range the steps that are refused
-  there; so it did before named zones. No verdict reads the list. At the stop of a seeded run neither is listed.
+- **O6. Steps listed that no trace may have.** Closed by solution (a), **accepted by the owner (2026-12-23)**. At the end
+  of a trace, `enabled` of `viz run` listed the checker's boundary step (`tick`) of each clock of dates, which a trace may
+  not name, and at the end of a range the steps that are refused there; so it did before named zones. No verdict reads
+  the list. At the stop of a seeded run neither was listed.
   Solutions: (a) the same rule at the end of a trace. Compared over the 305 programs of G7's record, 299 change, in that
   list alone: a `tick` less, or, at the end of the range, no step; the check, the module and the steps of each run are
   equal. Those digests are then written again, which asks for the owner's review; (b) the list stays, and docs/spec.md
-  says what it holds. Proposed: (a).
+  says what it holds. As built: one rule for every stop (`listEnabled`), which also leaves out the move of a timeline that
+  would take its counter past the exact integers, refused too. The 299 outputs were compared field by field with those of
+  before: 440 runs list a `tick` less, 433 end at the end of the range and list no step (the peer's send or a delivery
+  before), and nothing else differs. Those 299 digests, all of runs, were written again, and no other.
 
-- **O7. A start finer than its number.** The start of a run is held as a number of ms since the start of the range. Far
-  into the range its last decimals do not fit: a start 21 h 35 min in, written `…:00.000000000008`, runs as
-  `…:00.000000000015`, which is the start the trace shows and replays. No verdict reads it: `viz check` covers every
+- **O7. A start finer than its number.** The start of a run was held as a number of ms since the start of the range. Far
+  into the range its last decimals did not fit: a start 21 h 35 min in, written `…:00.000000000008`, ran as
+  `…:00.000000000015`, which was the start the trace showed and replayed. No verdict reads it: `viz check` covers every
   start. Solutions: (a) hold a start as whole ms and its decimals apart, and count the ticks from the two, so that
   every start of at most 9 decimals of ms is the one written; (b) refuse such a start with `trace.decimals`.
-  Proposed: (a).
+  **Closed by (a), accepted by the owner (2026-12-23):** 5.7. AGENTS.md counts the counterexample as part of the verdict,
+  hence the review: a counterexample whose start has decimals of ms shows the exact start. None of the 305 programs of
+  G7's record has one, so no digest changes for it; the cases of G8 hold it.
 
 - **O8. The release in the key of a verdict cache.** No cache exists, so no verdict can be reused under other rules.
   When item 10 builds it, its key must hold the release and, for each date type of a named zone, the hash of its rules

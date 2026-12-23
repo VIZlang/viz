@@ -1045,16 +1045,23 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     void run.finally(() => sending.delete(run));
   };
 
-  /** rule H: the error an entry threw (a StepError's cause), then every other it came with, each once */
-  const errorsOf = (e: unknown, seen = new Set<unknown>()): unknown[] => {
-    if (seen.has(e)) return [];
-    seen.add(e);
-    if (e instanceof SeveralErrors) return e.errors.flatMap((x) => errorsOf(x, seen));
-    return [
-      ...(e instanceof StepError ? errorsOf(e.cause, seen) : [e]),
-      ...((e instanceof StepError || e instanceof StoreBreach) && e.hookFailed ? errorsOf(e.hookError, seen) : []),
-      ...(typeof e === "object" && e !== null && "hostError" in e && e.hostError !== undefined ? errorsOf(e.hostError, seen) : []),
-    ];
+  /** rule H: the error an entry threw (a StepError's cause), then every other it came with, each once (a walk, and
+   *  one that ends, as the runtime's own: the host's errors may be a chain of any length, or make another at each reading) */
+  const errorsOf = (thrown: unknown): unknown[] => {
+    const out: unknown[] = [], next = [thrown], seen = new Set<unknown>();
+    while (next.length && seen.size < 100_000) {
+      const e = next.pop();
+      if (seen.has(e)) continue;
+      seen.add(e);
+      const held = e instanceof SeveralErrors ? [...e.errors] : [
+        ...(e instanceof StepError ? [e.cause] : []),
+        ...((e instanceof StepError || e instanceof StoreBreach) && e.hookFailed ? [e.hookError] : []),
+        ...(typeof e === "object" && e !== null && "hostError" in e && e.hostError !== undefined ? [e.hostError] : []),
+      ];
+      if (!(e instanceof SeveralErrors || e instanceof StepError)) out.push(e);
+      for (const c of held.reverse()) next.push(c);
+    }
+    return out;
   };
   /** writes the errors of an entry to standard error: its own (`own` false: an answer tells it), and those that came with
    *  it. The run's stop is not an error to tell */
@@ -1123,7 +1130,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     again.add(entity);
     wake(entity, retryDelay, () => { again.delete(entity); });
   };
-  const wake = (entity: string, ms = retryDelay, before?: () => void) => {
+  const wake = (entity: string, ms: number, before: () => void): (() => void) => {
+    let last: NodeJS.Timeout | undefined;
     const part = (left: number) => {
       if (closed) return;
       const step = Math.min(MAX_WAIT, left);
@@ -1131,12 +1139,23 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         wakes.delete(h);
         if (closed) return;
         if (left - step > 0) { part(left - step); return; }
-        before?.();
+        before();
         try { runtime.wake(entity); } catch (e) { tell(`a wake of '${entity}'`, e); }
       }, step);
-      wakes.add(h);
+      wakes.add(last = h);
     };
     part(ms);
+    return () => { if (last !== undefined) { clearTimeout(last); wakes.delete(last); } };
+  };
+  // 11.5: a unit that stays in flight is held, and one wake of its queue is to come, which releases it: the last attempt
+  // moves it to its own wait after itself (what an earlier attempt asked for is taken back, its hold with it), so that
+  // the wakes of a queue never add up. No other wake hands the unit sooner: neither rule O's nor another queue's
+  const waits = new Map<string, () => void>();
+  const wait = (h: HandOff, ms: number, release: () => void) => {
+    const q = queueOf(h);
+    waits.get(q)?.();
+    const stop = wake(h.entity, ms, () => { waits.delete(q); release(); });
+    waits.set(q, () => { stop(); release(); });
   };
 
   const { port: _p, host: _h, peers: _pe, attempts: _a, retryDelay: _r, timeout: _t, onError: _e, maxBody: _m, peerAuth: _pa, ...rest } = opts;
@@ -1147,12 +1166,13 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     transport,
     schedule: opts.schedule ?? arm,
     unschedule: opts.unschedule ?? (opts.schedule ? undefined : unarm),
-    // 11.5: a unit held is not woken; one that goes on being refused is held between its rounds, a step's wake included
+    // 11.5: a unit held is not woken; one that goes on being refused is held between its rounds, a step's hand-off
+    // included; any other waits `retryDelay`, unless a step taken hands it before
     onUnknown: (x, h) => {
       recall(h);
       const l = lasting.get(h);
-      if (l === undefined) wake(x);
-      else if (l !== "held") { const release = h.hold(); wake(x, backoff(h, l.why), release); }
+      if (l === undefined) wait(h, retryDelay, h.hold(true));
+      else if (l !== "held") { const release = h.hold(); wait(h, backoff(h, l.why), release); }
       opts.onUnknown?.(x, h);
     },
     onOwed: (x) => { rewake(x); opts.onOwed?.(x); },
@@ -1160,7 +1180,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     binds,
     onNotice: notice,
     // 11.5: a deferred unit is released, and its publisher woken, at the instant its receiver asked for
-    onDeferred: (x, h, release) => { wake(x, deferrals.get(h) ?? retryDelay, release); opts.onDeferred?.(x, h, release); },
+    onDeferred: (x, h, release) => { wait(h, deferrals.get(h) ?? retryDelay, release); opts.onDeferred?.(x, h, release); },
   }, internalOf.get(opts) ?? {});
   auth = authOf(opts.peerAuth, (p) => runtime.inner.service.portByName.has(p));
   /**

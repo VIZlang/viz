@@ -36,7 +36,7 @@
 // faults; externals that are not pure), dates with their clock but without `time`, values of `duration` types, and
 // properties that bind no integer and no date field.
 import { errorCode, type RuntimeCode } from "../codes/index.js";
-import { Clocks, DateSpec, datesOf } from "../lang/dates.js";
+import { Clocks, datesOf, DateSpec, type RunStart, startBefore } from "../lang/dates.js";
 import { EventSet, Expr, LangError, Stmt, propEvents, eventText } from "../lang/ast.js";
 import { RComponent, RService, RType, Value, newForms, typeName } from "../lang/typecheck.js";
 import { Bdd, BddLimit, Node, Vec } from "./bdd.js";
@@ -822,12 +822,12 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
    *  action, and a boundary step is the time that passes up to its instant, if any does. The default search writes one ms
    *  before the end of the start's segment when a step follows there (the least time that is left), and then the earliest
    *  instant of each step; so does E4 (docs/design/item5-proof.md, Theorem 2). */
-  function timing(steps: { act: Act }[], posAt: number[]): { start: number; passes: (number | null)[] } {
+  function timing(steps: { act: Act }[], posAt: number[]): { start: RunStart; passes: (number | null)[] } {
     // a failure of the state before the start: the first instant a run can have, as the default search writes
-    if (!steps.length) return { start: 0, passes: [] };
+    if (!steps.length) return { start: { ms: 0, dec: "" }, passes: [] };
     const { at } = list!, end = at[posAt[0]], before = steps.length > 1 && steps[1].act.type !== "boundary" ? 1 : 0;
     // the one place that writes the start: the end of its segment less whole ticks of 1 ms
-    const start = end - before;
+    const start = startBefore(end, before, 0);
     let now = end, left = before;
     const passes = steps.map((s, k) => {
       if (s.act.type !== "boundary") return null;
@@ -883,7 +883,7 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
     if (places.opaque.length || list) nameValues(semantics(), steps, reach, runs, posAt);
     // a date in a message as viz run reads it
     const trace = steps.flatMap((_s, k) => runs(k)).map((s) => (s.act.type === "env_send" ? { ...s, act: { ...s.act, values: datesOf(service.portByName.get(s.act.port)!.contract.messages.get(s.act.msg)!.fields, s.act.values, "out") as Value[] } } : s));
-    const r = runTrace(service, dsl, { trace, maxStates: opts.maxStates, ...(time ? { start: time.start, scale: 1 } : {}) });
+    const r = runTrace(service, dsl, { trace, maxStates: opts.maxStates, ...(time ? { start: time.start.ms, scale: 1 } : {}) });
     const kindOk = f.kind === "deadlock" || f.kind === "obligation"
       ? r.result !== "error"
       : r.result === "violation" && r.kind === f.kind && (f.property === undefined || r.property === f.property);

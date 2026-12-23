@@ -1,10 +1,10 @@
 // Gate G7 of docs/design/item4-proof.md (section 9): a program whose dates are in fixed offsets gives what it gave before
-// named zones, byte for byte. dates-golden.json holds the programs themselves (the programs of the corpus that read
-// dates, and programs of generate-zones.ts put in fixed offsets) with three digests of each, recorded with the checker as
-// it was before milestone M2: of the whole result of the check, of the generated module, and of runs in which time
-// passes in parts (`runs`). Holding the texts, the record depends on neither the tz release, nor the generator, nor the corpus as
+// named zones, but for the changes the owner reviewed (items O4 and O6 there, in the runs alone). dates-golden.json holds the programs themselves (the programs of the corpus that read
+// dates, and programs of generate-zones.ts put in fixed offsets) with three digests of each: of the whole result of the check and of the
+// generated module, recorded with the checker as it was before milestone M2, and of runs in which time passes in parts
+// (`runs`), of which those two changes wrote 299 again. Every difference was compared field by field before. Holding the texts, the record depends on neither the tz release, nor the generator, nor the corpus as
 // they are now, and the module is generated under a fixed version: a new version of vizlang or a new tz release leaves
-// it as it is, so the comparison stays one with the checker of before.
+// it as it is, so the comparison stays one with those outputs.
 //
 // `npx tsx test/zones.ts --record NAME=PART,...` (PART: check, module or runs) writes those digests again, and no other:
 // only after a human has reviewed why each output changed (AGENTS.md, "Never change a verdict").
