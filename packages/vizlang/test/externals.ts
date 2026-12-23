@@ -8,6 +8,7 @@ import path from "node:path";
 import { check, runComponent } from "../src/check/oracle.js";
 import { Runtime } from "../src/runtime/index.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
+import { eachMutant } from "./mutant.js";
 import { referenceKeyed } from "./differential/reference.js";
 
 let failures = 0, passes = 0;
@@ -296,6 +297,60 @@ service S { provides p: C  external pure ok(v: V): bool }
   }
   const gen = fs.readFileSync(path.join(dir, fs.readdirSync(dir).find((f) => f.startsWith("pure"))!), "utf8");
   line(/pure: one fixed function/.test(gen), "the generated Externals interface marks the pure ones");
+}
+
+console.log("[a pure external asked about none answers the same again]");
+{
+  const S = (type: string, timed: boolean, item: string) => `type L = ${type}
+contract C {
+  message Ask(l: L)
+  message Yes
+  message Busy
+  queue 1
+  protocol { initial I  I ? Ask -> W  W ! Yes -> I  W ! Busy -> I }
+}
+service S {
+  provides cli: C
+  external pure ok(l: L): bool
+  external pure two(l: L, m: L): bool
+${timed ? "  time { timer lag 0ms }\n" : ""}  ${item}
+}
+`;
+  // Busy when the second answer is not the first
+  const X = (call: string, set = "") => `component X for S {
+  var x: L
+  var y: L
+  var asked: bool = false
+  var s: bool = false
+  on cli?Ask(l) {
+    if not asked { asked = true ${set} if ${call} { s = true } send cli!Yes }
+    else { if ${call} == s { send cli!Yes } else { send cli!Busy } }
+  }
+}
+`;
+  const NEVER = "property p: never cli!Busy", REACH = "goal g: reach cli!Busy";
+  const cases: [what: string, service: string, component: string, want: string][] = [];
+  for (const type of ["opaque", "ordered"]) for (const timed of [false, true]) {
+    const of = `${type}${timed ? ", with time" : ""}`;
+    cases.push([`none, ${of}`, S(type, timed, NEVER), X("ok(x)"), "proved"], [`none and none, ${of}`, S(type, timed, NEVER), X("two(x, y)"), "proved"],
+      [`none and a value kept, ${of}`, S(type, timed, NEVER), X("two(x, y)", "y = l"), "proved"], [`a value kept, ${of}`, S(type, timed, NEVER), X("ok(x)", "x = l"), "proved"],
+      [`none and a value that changes, ${of}`, S(type, timed, NEVER), X("two(x, l)"), "violation property"],
+      // a goal that only two different answers reach
+      [`none, for a goal, ${of}`, S(type, timed, REACH), X("ok(x)"), "violation unreachable_goal"]);
+  }
+  const wrong = (c: typeof check): string => {
+    for (const [what, s, x, want] of cases) {
+      let got: string;
+      try { const r = c(s, x); got = r.result === "violation" ? `violation ${r.kind}` : r.result; } catch (e) { got = (e as Error).message; }
+      if (got !== want) return `${what}: ${got.slice(0, 120)}, not ${want}`;
+    }
+    return "";
+  };
+  const bad = wrong(check);
+  line(!bad, bad || `${cases.length} programs that ask twice, about none and about values: the second answer is the first's`);
+  await eachMutant([
+    { name: "an answer about none is forgotten", file: "run/step.ts", from: "m.a[k] === null || present.has(", to: "present.has(" },
+  ], (m, mutated) => { const why = wrong(mutated); line(!!why, `the mutation '${m.name}' fails: ${why || "nothing fails"}`); });
 }
 
 console.log("");

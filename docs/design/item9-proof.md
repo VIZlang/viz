@@ -1347,8 +1347,8 @@ each step:
   still has, the other arguments of an entry that was taken out; those may come again, and nothing here says that they do
   not. So `V = U ∩ |s|` as above, and likewise the memo of `A` is the part of `viz run`'s whose values the state still
   holds: `viz run` takes each opening of the trace, and answers a pure call as the trace says, for the call of an entry
-  that was taken out has a value that left the state, and is never made again. (An argument that is `none` is no value of
-  the state's, and this says nothing of it: OI-21.)
+  that was taken out has a value that left the state, and is never made again. (An argument that is `none` is no value, and
+  it does come back: no entry is taken out for it, OI-21.)
 - *It is the run that the search found, renamed.* Each state has the canonical form of the search's state at that step,
   which the replay compares, so a bijection of the values takes the one to the other: the trace has the same number of
   steps, and its last one breaks the same property. `viz run` replays the whole trace before it is given, and another
@@ -1984,19 +1984,18 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   `viz run` does not give the trace name by name, which costs a run of each counterexample. Built: (b), since (a) also
   changed traces that `viz run` gives: where a value was made, asked about and dropped in one step, one that the
   environment brings later took another name.
-- **OI-21, a pure external asked about `none`.** The search forgets an answer of a pure external with the first of its
-  opaque or ordered arguments that the state no longer holds, since such a value never comes back. `none`, the value of a
-  variable that is not set, is in no state's values, so the answer about it is forgotten at once, and it does come back:
-  asked again, the external may answer otherwise. A program that relies on the two answers being equal, which `viz run`
-  makes so, has a violation that is not one of the program, or, with time, where `viz run` replays the counterexample
-  before it is given, an internal error. A property that the search proves does hold, since the runs in which the answers
-  are equal are among those searched; but a goal may be reported as reached that only two different answers reach, and
-  the program is then proved wrongly. Proposed: (a) an entry stays when each of its opaque or ordered arguments is `none` or held by the state. The
-  states stay finite: an entry has a name, a result, and for each argument `none` or one of the values that the state
-  holds, which are finitely many; (b) refuse a pure external's argument that may be `none`, which would refuse programs
-  that are right. Recommendation: (a). It changes verdicts: from a false violation or an internal error to a proof or
-  to a violation of the program, and from a false proof to the goal that no trace reaches; and the number of states of
-  others.
+- **OI-21, a pure external asked about `none`. Closed** (decided by the owner, 2026-12-23, as (a)). The search forgets an
+  answer of a pure external with the first of its opaque or ordered arguments that the state no longer holds, since such a
+  value never comes back. `none`, the value of a variable that is not set, is in no state's values, so the answer about
+  it was forgotten at once, and it does come back: asked again, the external could answer otherwise. A program that
+  relies on the two answers being equal, which `viz run` makes so, had a violation that is not one of the program, or,
+  with time, where `viz run` replays the counterexample before it is given, an internal error; and a goal that only two
+  different answers reach was reported as reached, so the program was proved wrongly. A property that was proved does
+  hold: the runs in which the answers are equal were among those searched. The solutions: (a) an entry stays when each of
+  its opaque or ordered arguments is `none` or held by the state. The states stay finite: an entry has a name, a result,
+  and for each argument `none` or one of the values that the state holds, which are finitely many; (b) refuse a pure
+  external's argument that may be `none`, which would refuse programs that are right. Built: (a). The number of states of
+  a program that asks about `none` may differ from before.
 
 ## 14. Decisions for the owner
 

@@ -112,10 +112,11 @@ hashing, not for a permission that can be revoked during a run.
 - The state keeps the result of each pure call, by external and arguments (the memo). A later call with the same
   arguments is answered from it: the call takes no result from a trace and makes no choice, and a trace's
   `externals` lists it with `"memo": true`.
-- In `viz check`, an entry leaves the memo when an opaque or ordered argument of it is nowhere else in the state: the
-  checker's environment sends values of the state or new ones, so such a value never comes back and the entry would
-  never be read again. Entries whose arguments are enums, bools and integers stay; there are finitely many. `viz
-  run` keeps every entry, since a trace or a seeded run may send a value again after it left.
+- In `viz check`, an entry leaves the memo when an opaque or ordered argument of it, other than `none`, is nowhere
+  else in the state: the checker's environment sends values of the state or new ones, so such a value never comes back
+  and the entry would never be read again. `none` does come back, so it drops no entry. Entries whose arguments are
+  enums, bools and integers stay; there are finitely many. `viz run` keeps every entry, since a trace or a seeded run
+  may send a value again after it left.
 - A program with a pure external is checked by the 0.1 search (see "What the checker explores with keys"): it renames
   opaque values with the rest of the state, memo included, and no integers, so equal arguments stay equal and
   different ones stay different.

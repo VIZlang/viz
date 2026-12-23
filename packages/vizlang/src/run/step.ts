@@ -1971,13 +1971,13 @@ export class Semantics {
 
   /** F7: drops each memo entry with an opaque or ordered argument that is nowhere else in the state. Such a value
    *  never comes back (the environment sends values of the state or new ones), so the entry would never be read. An
-   *  entry with only enum, bool and int arguments stays. */
+   *  entry with only enum, bool and int arguments stays, and `none` drops none: a variable that is not set gives it again. */
   private forget(s: State): void {
     const px = s.px!;
     delete s.px;
     // (a used key is no place of its value: it is forgotten itself when no other holds it)
     const present = textsIn({ ...s, uk: null, fg: null });
-    s.px = px.filter((m) => this.pure.get(m.n)!.every((k) => present.has(m.a[k] as string)));
+    s.px = px.filter((m) => this.pure.get(m.n)!.every((k) => m.a[k] === null || present.has(m.a[k] as string)));
     if (this.opts.noteForgotten) this.note(s, px.filter((m) => !s.px!.includes(m)).flatMap((m) => m.a));
   }
 
