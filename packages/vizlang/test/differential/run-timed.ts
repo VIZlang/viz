@@ -127,6 +127,7 @@ for (const seed of sh.seeds) {
     bump(`agree: ${r.verdict === "proved" || r.verdict === "inconclusive" ? r.verdict : `violation/${r.verdict}`}`);
     if (r.jumps) bump(`periods skipped: ${r.verdict === "proved" ? "proved" : "violation"}`);
     if (r.tails) bump(`later periods as one zone: ${r.verdict === "proved" ? "proved" : "violation"}`);
+    if (r.periods) bump("its own counterexample has periods skipped");
     if (r.stepped) bump("periods explored one at a time");
     if (r.jumps || r.tails) for (const [what, has] of FORMS) if (has.test(g.service + g.component)) bump(`accelerated, with ${what}`);
     continue;
@@ -244,6 +245,8 @@ if (periodic) {
     const [proofs, violations] = ["proved", "violation"].map((k) => tally.get(`${what}: ${k}`) ?? 0);
     if (proofs < count / 20 || violations < count / 50) { console.log(`timed differential test FAILED: too few programs with ${what} (${proofs} proofs, ${violations} violations)`); process.exit(1); }
   }
+  const own = tally.get("its own counterexample has periods skipped") ?? 0;
+  if (own < count / 50) { console.log(`timed differential test FAILED: too few counterexamples of the accelerated search with periods skipped (${own})`); process.exit(1); }
   for (const [what] of FORMS) {
     const n = tally.get(`accelerated, with ${what}`) ?? 0;
     if (n < count / 50) { console.log(`timed differential test FAILED: too few accelerated programs with ${what} (${n})`); process.exit(1); }

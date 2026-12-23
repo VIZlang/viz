@@ -633,22 +633,25 @@ component C for S {
 - **Acceleration** (0.2). `viz check --accelerate` (`accelerate: true` in the library, off by default) skips whole
   periods of a timer that re-arms itself for the same duration and changes nothing else, while nothing else can happen
   (no message, fault, other timer or timeout, and no bound of a timed property): a 5 s poll inside a deadline has the
-  same number of states whatever the deadline. When something else can happen in the period (a client that may send at any
-  time) and the timer lag L is not 0, the periods P are explored one at a time up to the ⌈P / L⌉-th after the firing, and
-  all the later ones together, as one zone: a 1 s heartbeat with a lag of 50 ms has the same number of states inside a
-  minute or a month. The later ones are taken together only when no other deadline comes before there are more than four of
-  them. A second periodic timer is such a deadline: two heartbeats of 1 s with a lag of 300 ms cost the same with and
-  without the option, and the cost grows with the deadline (391 states inside 10 s, 3,631 inside 80 s; an open item, O6
-  of the document below). The result is the same whenever both searches conclude; `states` and `transitions` differ. A
-  violation found after either is reported by the search without acceleration, which then runs: it is that search's,
-  counterexample included, byte for byte. If that search reaches a limit first (the state
-  budget), the result is `inconclusive` with the code `limit.accelerated_trace`, and its reason names the violation
-  found. When the search met such a timer, a result other than a counterexample has `acceleration`: `jumps`, the chains
-  of periods skipped; `tails`, the firings whose later periods were taken as one zone; `stepped`, the firings explored one
-  at a time because something else could happen in the period and the lag is 0 or another deadline comes too soon, which
-  are not accelerated yet; and a `note` that says so, and why, when there are any. The option changes nothing on a
-  program without time, without such a timer, or with a clock of dates (`now(D)`, a timer at a date, a window of a date
-  field). The definitions and the proof are in docs/design/item7-proof.md.
+  same number of states whatever the deadline. When something else can happen in the period (a client that may send at
+  any time) and the timer lag L is not 0, the periods P are explored one at a time up to the ⌈P / L⌉-th after the
+  firing, and all the later ones together, as one zone: a 1 s heartbeat with a lag of 50 ms has the same number of
+  states inside a minute or a month. The later ones are taken together only when no other deadline comes before there
+  are more than four of them. A second periodic timer is such a deadline: two heartbeats of 1 s with a lag of 300 ms
+  cost the same with and without the option, and the cost grows with the deadline (391 states inside 10 s, 3,631 inside
+  80 s; an open item, O6 of the document below). The result is the same whenever both searches conclude; `states` and
+  `transitions` differ. A violation found after either is reported by the search without acceleration, which then runs:
+  it is that search's, counterexample included, byte for byte. If that search reaches a limit first (the state budget),
+  the counterexample is the accelerated search's own, with every period as its own steps, which `viz run` replays as any
+  other; it may be longer than the shortest one, or of another violation of the program, and it is marked:
+  `acceleration` has `counterexample: "accelerated"`, and its `note` says why the other search stopped. One with more
+  than 100,000 skipped periods is not given: the result is then `inconclusive` with the code `limit.accelerated_trace`,
+  and its reason names the violation found. When the search met such a timer, a result other than a counterexample has
+  `acceleration` too: `jumps`, the chains of periods skipped; `tails`, the firings whose later periods were taken as one
+  zone; `stepped`, the firings explored one at a time because something else could happen in the period and the lag is 0
+  or another deadline comes too soon, which are not accelerated yet; and a `note` that says so, and why, when there are
+  any. The option changes nothing on a program without time, without such a timer, or with a clock of dates (`now(D)`, a
+  timer at a date, a window of a date field). The definitions and the proof are in docs/design/item7-proof.md.
 - **Two stored instants compared** (D2). Every constant of such a comparison, positive and negative, is a constant
   of G*. Each successor zone is split, before the extrapolation, on the difference of each pair of instants held in
   variables: below each constant, equal to it, or between two; each piece is a successor, and after the

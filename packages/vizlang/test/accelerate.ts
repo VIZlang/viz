@@ -1,9 +1,9 @@
-// Item 7 of 0.2, milestones M1 and M2: acceleration of periodic timers (docs/design/item7-proof.md): the periods where
+// Item 7 of 0.2, milestones M1 to M3: acceleration of periodic timers (docs/design/item7-proof.md): the periods where
 // nothing else can happen (Theorem B), and all the periods from one on as one zone (Theorem A). The closed form of the
 // iterates against the periods one at a time (Lemma 1), the tail against the iterates, G3's poll and heartbeat, G2's gap,
-// programs that each aim at one condition, what the output says, and the mutations of section 12 that the code carries:
-// each must fail G1 (differential/periodic.ts, on the seeds of generate-periodic.ts and on the programs here), or, for
-// those that change no verdict, the cost of G3.
+// programs that each aim at one condition, G5's counterexamples of the accelerated search, what the output says, and the
+// mutations of section 12 that the code carries: each must fail G1 or G5 (differential/periodic.ts, on the seeds of
+// generate-periodic.ts and on the programs here), or, for those that change no verdict, the cost of G3.
 //
 //   tsx packages/vizlang/test/accelerate.ts [--seeds N]
 import fs from "node:fs";
@@ -232,9 +232,11 @@ console.log("[what the output says]");
   const late = poll(40, { within: 199 });
   const v = check(...late), w = check(...late, { accelerate: true });
   line(v.result === "violation" && JSON.stringify(v) === JSON.stringify(w), `a violation after 40 periods: the same bytes (${v.result === "violation" ? v.steps.length : 0} steps)`);
-  // and when that search runs out of the budget, the result says that a violation was found
+  // and when that search runs out of the budget, the counterexample is the accelerated search's own, and says so
   const cut = check(...late, { accelerate: true, maxStates: 20 });
-  line(cut.result === "inconclusive" && cut.code === "limit.accelerated_trace" && /found a violation \(property of expires\)/.test(cut.reason), `the same with 20 states: ${cut.result === "inconclusive" ? `${cut.code}: ${cut.reason.slice(0, 110)}` : cut.result}`);
+  line(cut.result === "violation" && v.result === "violation" && cut.property === v.property && cut.detail === v.detail && JSON.stringify(cut.steps) === JSON.stringify(v.steps) && accel(cut)?.counterexample === "accelerated" &&
+    /the search without acceleration, which gives the shortest, stopped first: state budget of 20 states/.test(accel(cut)?.note ?? "") && /; the counterexample is the one of the accelerated search/.test(renderText(cut as unknown as Record<string, unknown>)),
+    `the same with 20 states: ${cut.result}, marked, here with the same steps: ${accel(cut)?.note?.slice(0, 80)}`);
   const goal = (n: number) => check(...poll(n).map((x) => x.replace("  message Expired", "  message Expired\n  message Never").replace("Live ! Expired -> Done", "Live ! Expired -> Done  Live ! Never -> Live")
     .replace("  property expires", "  goal seen: reach cli!Never\n  property expires")) as [string, string], { accelerate: true });
   const g20 = goal(20), g40 = goal(40);
@@ -479,6 +481,44 @@ directed["a request clause missed by 1 ms"] = beat({ contract: "  request Req ->
 directed["a period in the entry of a map"] = beat({ types: "type Period = duration { 2ms, 3ms }\n", msg: "(p: Period)", vars: "  var m: map int[0..0] -> { per: Period } max 1\n", req: "m[0] = { per: p }", p: "m[0].per",
   service: "  property ok: after cli?Req respond cli!Resp within 20ms\n", rest: reply });
 directed["dates as values, with no clock of dates"] = beat({ types: "type Day = date 1d in @2027-01-01 .. @2027-01-02 zone +00:00\n", msg: "(p: Day)", vars: "  var d: Day\n", req: "d = p", rest: reply });
+// ---- for G5, the counterexample of the accelerated search: each is a violation after periods skipped
+/** a token in each period, given to the client at the end, which sends it back: the name in the trace must be the one that
+ *  `viz run` gives */
+const token = (lag: number, ext: string, hb: string) => [`
+type Tok = opaque
+contract C {
+  message Open
+  message Back(t: Tok)
+  message Done(t: Tok)
+  message Bad
+  queue 1
+  protocol { initial I  I ? Open -> W  W ! Done -> G  G ? Back -> H  H ! Bad -> F  H ! Done -> F }
+}
+${PING}service S {
+  provides cli: C${lag ? "\n  provides b: B" : ""}
+${ext}  time { timer lag ${lag}ms }
+  property no: never cli!Bad
+}
+`.replace(lag ? "" : PING, ""), `
+component K for S {
+  var tok: Tok
+  timer hb
+  timer end
+  on cli?Open { start hb after 5ms  start end after 98ms }
+${lag ? "  on b?Ping { }\n" : ""}  on hb { ${hb}  start hb after 5ms }
+  on end { cancel hb  if tok != none { send cli!Done(tok) } }
+  on cli?Back(t) { if tok == t { send cli!Bad } else { send cli!Done(t) } }
+}
+`] as const;
+directed["a value made in each period"] = token(0, "", "tok = new");
+directed["a value made in each period, in a tail"] = token(2, "", "tok = new");
+directed["a value made in each period and asked about"] = token(2, "  external pure ok(t: Tok): bool\n", "tok = new  if ok(tok) { }");
+// the tail passes both bounds: `slow` is the first that the search looks at, and `fast` the first that passes
+directed["two bounds that pass in a tail"] = beat({ service: "  property slow: after cli?Req respond cli!Resp within 60ms\n  property fast: after cli?Req respond cli!Resp within 40ms\n", rest: "on tm { }" });
+directed["a first arming longer than the period"] = beat({ service: "  property ok: after cli?Req respond cli!Resp within 118ms\n", rest: reply }).map((x) => x.replace("start hb after 2ms  start tm after 19ms", "start hb after 30ms  start tm after 118ms")) as unknown as readonly [string, string];
+// the entry goes to the end of the map in each period: the order of the entries is another one after each firing
+directed["an entry put back in each period"] = beat({ vars: "  var m: map int[0..1] -> { n: int[0..1] } max 2\n", req: "m[0] = { n: 0 }  m[1] = { n: 1 }", hb: "remove m[0]  m[0] = { n: 0 }  start hb after 2ms",
+  service: "  property ok: never cli!Late\n", rest: "on tm { cancel hb  for x in m { if x == 1 { send cli!Late } } }" });
 /** a program with a clock of dates, which reads now(D) if nothing else is given: its hours are long, so are the periods */
 const dated = (zone: string, o: { service?: string; msg?: string; vars?: string; req?: string; rest?: string } = {}) =>
   beat({ types: `type Hour = date 1h in @2027-03-28T00:00 .. @2027-03-28T04:00 zone ${zone}\n`, vars: "  var h: Hour\n", req: "h = now(Hour)", rest: reply, ...o })
@@ -508,6 +548,12 @@ const EXPECTED: Record<string, readonly [verdict: string, reach: "jump" | "tail"
   "a request clause missed by 1 ms": ["property", "tail"],
   "a period in the entry of a map": ["proved", "tail"],
   "dates as values, with no clock of dates": ["proved", "tail"],
+  "a value made in each period": ["property", "jump"],
+  "a value made in each period, in a tail": ["property", "tail"],
+  "a value made in each period and asked about": ["property", "tail"],
+  "two bounds that pass in a tail": ["property", "tail"],
+  "a first arming longer than the period": ["property", "tail"],
+  "an entry put back in each period": ["property", "tail"],
 };
 /** the one whose tail holds too few periods to be taken, and is taken with the rule of cost off: the mutations need it */
 const SHORT = "a gap after a firing at one instant";
@@ -543,12 +589,30 @@ for (const [name, [s, c]] of Object.entries(directed)) {
   const r = comparePeriodic(check, s, c, 20_000);
   const [verdict, reach] = EXPECTED[name] ?? [];
   const does = r.jumps ? "jump" : r.tails ? "tail" : r.stepped ? "stepped" : "no cycle";
-  line(!r.why && r.verdict === verdict && does === reach, `${name}: ${r.verdict}, ${r.jumps} skipped, ${r.tails} with a tail, ${r.stepped} one at a time${r.why ? `: ${r.why}` : ""}`);
+  line(!r.why && r.verdict === verdict && does === reach, `${name}: ${r.verdict}, ${r.jumps} skipped, ${r.tails} with a tail, ${r.stepped} one at a time${r.periods ? `, ${r.periods} periods in its own counterexample` : ""}${r.why ? `: ${r.why}` : ""}`);
 }
 // section 5.1: a program with a clock of dates has no cycle, by C2 (the guard on the end of the unit is in the log)
 for (const [name, [s, c]] of Object.entries(DATED)) {
   const plain = check(s, c), fast = check(s, c, { accelerate: true });
   line(plain.result === "proved" && JSON.stringify(plain) === JSON.stringify(fast), `${name}: left out, the same bytes (${plain.result}, ${states(plain)} states${plain.result === "error" ? `, ${JSON.stringify(plain.errors)}` : ""})`);
+}
+
+console.log("[G5: the counterexamples of the accelerated search]");
+{
+  // each is replayed by viz run inside the check: one that it does not give is an internal error
+  const [svc, comp] = directed["two bounds that pass in a tail"];
+  const two = check(svc, comp, { accelerate: true, ownTrace: true });
+  line(two.result === "violation" && two.property === "fast" && /'fast'/.test(two.detail) && two.steps[two.steps.length - 1].act?.type === "advance",
+    `of two bounds, the first that passes: ${two.result === "violation" ? two.detail : two.result}`);
+  // thousands of periods, that the search without acceleration has no states for: a jump, and a tail
+  const lost = (x: readonly [string, string]) => check(...(x as [string, string]), { accelerate: true, maxStates: 1000 });
+  const firings = (r: R) => (r.result === "violation" ? r.steps.filter((x) => x.act?.type === "timer").length : -1);
+  const far = lost(poll(5000, { within: 24_999 })), wide = lost(heartbeat(1000, 50, 5_000_000).map((x) => x.replace("within 5000050ms", "within 5000049ms")) as [string, string]);
+  line(far.result === "violation" && firings(far) >= 4999 && accel(far)?.counterexample === "accelerated", `a jump of 5,000 periods: ${far.result}, ${firings(far)} firings`);
+  line(wide.result === "violation" && firings(wide) > 4500 && accel(wide)?.counterexample === "accelerated", `a tail of about 5,000 periods: ${wide.result}, ${firings(wide)} firings`);
+  const over = lost(poll(100_010, { within: 500_049 }));
+  line(over.result === "inconclusive" && over.code === "limit.accelerated_trace" && /found a violation \(property of expires\) and gives no counterexample of it: its own has more than 100000 periods/.test(over.reason),
+    `past 100,000 periods: ${over.result === "inconclusive" ? `${over.code}: ${over.reason.slice(0, 150)}` : over.result}`);
 }
 
 // ---------------------------------------------------------------- the mutations
@@ -592,6 +656,14 @@ const MUTATIONS: Mutation[] = [
   { name: "not-re-armed", what: "the timer's clock is not at its reset in the tail or the iterate", edits: [EVERY, [A, ".addClock(c.h, -c.P, -c.P)", ".addClock(c.h, -c.P, 0)"]] },
   { name: "beyond-m", what: "the bound that stands for a delay beyond M is only the largest offset", edits: [EVERY, [A, "Math.min(n0 * c.P, k.M + k.shift + 1)", "Math.min(n0 * c.P, k.shift + 1)"]] },
   { name: "tail-trace", what: "a violation found after a tail is reported by the accelerated search", edits: [[K, "if (f) return jumps || tails ? plain", "if (f) return jumps ? plain"]] },
+  // G5
+  { name: "too-few-periods", what: "a counterexample has one period less than its delay needs", edits: [[A, "Math.max(firstInTail(k.c, L), Math.ceil(d / ((k.c.P + L) * scale)))", "Math.max(firstInTail(k.c, L), Math.ceil(d / ((k.c.P + L) * scale))) - 1"]] },
+  { name: "tail-delay", what: "the delay of a tail is solved with no lower bound", edits: [[A, "{ lo: firstInTail(k.c, L) * k.c.P, hi: null }", "{ lo: 0, hi: null }"], [A, "Math.max(firstInTail(k.c, L), Math.ceil(", "Math.max(0, Math.ceil("]] },
+  { name: "first-firing", what: "the firing that leads to a skip is one of its periods", edits: [[K, "for (let n = periods[at.length]; n > 0; n--)", "for (let n = periods[at.length] - 1; n > 0; n--)"]] },
+  { name: "first-delay", what: "the firing that leads to a skip comes a period after the step before it", edits: [[K, "      compact.push({ inv, ops: got.ops! });", "      if (skip && j > 1) {\n        const p = tsteps[j - 2];\n        tsteps[j - 2] = { inv: p.inv, ops: [...p.ops, { k: \"make\", h: -j, lo: 0, hi: 0 }] };\n        tsteps[j - 1] = { inv: [...inv, { h: -j, b: skip.c.P + sem.lag }], ops: [{ k: \"bound\", a: 0, b: -j, bound: le(-skip.c.P) }, ...got.ops!] };\n      }\n      compact.push({ inv, ops: got.ops! });"]] },
+  { name: "names-once", what: "the periods do not step the handler: the names are those of the first firing", edits: [[K, "        cur = after.state;\n        zone = after.zone;\n        saw(cur);\n      }", "        cur = { ...after.state, v: { ...after.state.v, ...(\"tok\" in cur.v ? { tok: cur.v.tok } : {}) } };\n        zone = after.zone;\n        saw(cur);\n      }"]] },
+  { name: "other-bound", what: "a bound that passes first must be the one of the violation found", edits: [[K, "if (at.length && r.result", "if (at.length < 0 && r.result"]] },
+  { name: "one-build", what: "a tail always has its first number of periods", edits: [[K, "if (need.some((x, i) => x !== periods[i])) return need;", ""]] },
   { name: "tail-ends", what: "the tail has only its first period", cost: true, edits: [[A, "Math.min(n0 * c.P, k.M + k.shift + 1), null);", "Math.min(n0 * c.P, k.M + k.shift + 1), n0 * (c.P + L));"]] },
   { name: "no-tail", what: "no tail is stored", cost: true, edits: [[K, "const next = t ? [k, as(t)] : [k];", "const next = [k];"]] },
 ];

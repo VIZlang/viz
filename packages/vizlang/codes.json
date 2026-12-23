@@ -47,7 +47,7 @@
       "code": "limit.accelerated_trace",
       "area": "limit",
       "rule": "spec.md#what-the-checker-explores-with-time",
-      "summary": "With --accelerate, a violation was found, and the search without acceleration, which gives its counterexample, reached a limit first."
+      "summary": "With --accelerate, a violation was found; the search without acceleration, which gives its counterexample, reached a limit first, and the accelerated search's own skips too many periods to be written out."
     },
     {
       "code": "limit.date_stretches",

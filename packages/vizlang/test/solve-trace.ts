@@ -1,0 +1,146 @@
+// The solver of the concrete instants of a counterexample with time (check/timed.ts, solveTrace) against a direct one:
+// the bounds of the trace closed by shortest paths, and the earliest value of each instant taken in order, each one a new
+// bound for the ones after it. The two give the same instants, or no instants, on random traces; and the solver's cost
+// grows with the steps of the trace and not with their cube.
+//
+//   tsx packages/vizlang/test/solve-trace.ts [--count N]
+import { ClockOp, TraceStep, solveTrace } from "../src/check/timed.js";
+import { INF, Zone, bc, bns, le, lt } from "../src/check/dbm.js";
+import { rng } from "./differential/generate-timed.js";
+
+type Last = Parameters<typeof solveTrace>[1];
+const args = process.argv.slice(2);
+const count = args.includes("--count") ? Number(args[args.indexOf("--count") + 1]) : 6000;
+let failures = 0;
+const line = (ok: boolean, msg: string) => { if (!ok) failures++; console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`); };
+
+/** The direct solver. */
+function direct(steps: TraceStep[], last: Last): ReturnType<typeof solveTrace> {
+  for (let digits = 0; digits <= 6; digits++) {
+    const r = directAt(steps, last, 10 ** digits);
+    if (r) return { digits, scale: 10 ** digits, ...r };
+  }
+  return null;
+}
+function directAt(steps: TraceStep[], last: Last, scale: number):
+  { at: number[]; clock: Map<number, number> } | null {
+  // variables: 0 = T_0, then T_j and the clocks in the order they appear
+  const vars: string[] = ["T0"];
+  const idx = new Map<string, number>([["T0", 0]]);
+  const v = (name: string) => { if (!idx.has(name)) { idx.set(name, vars.length); vars.push(name); } return idx.get(name)!; };
+  const cons: [number, number, number][] = [];
+  // every value is a whole tick: a strict bound "< c" is "<= c - 1 tick", so the closed system has whole bounds
+  // and the earliest value of each instant leaves room for the ones after it
+  const S = (b: number) => (b === INF ? INF : le(bc(b) * scale - (bns(b) ? 0 : 1)));
+  /** u - w <= bound, with the constant in ms */
+  const add = (u: number, w: number, bound: number) => cons.push([u, w, S(bound)]);
+  const order: number[] = [];
+  const stepAt = (j: number, inv: { h: number; b: number }[], ops: ClockOp[]) => {
+    const T = v(`T${j}`);
+    order.push(T);
+    if (j > 0) add(v(`T${j - 1}`), T, le(0));
+    for (const x of inv) add(T, v(`c${x.h}`), le(x.b));
+    for (const o of ops) {
+      if (o.k === "make") {
+        const c = v(`c${o.h}`);
+        add(c, T, le(o.hi));
+        add(T, c, le(-o.lo));
+        if (o.lo !== o.hi) order.push(c);
+      } else {
+        // x_h = T - t_h; x_0 = 0
+        const X = (h: number) => (h === 0 ? null : v(`c${h}`));
+        const a = X(o.a), b = X(o.b);
+        if (a !== null && b !== null) add(b, a, o.bound); // (T - ta) - (T - tb) = tb - ta
+        else if (a !== null) add(T, a, o.bound); // T - ta
+        else if (b !== null) add(b, T, o.bound); // tb - T
+      }
+    }
+  };
+  steps.forEach((st, j) => stepAt(j + 1, st.inv, st.ops));
+  if (last) {
+    const j = steps.length + 1;
+    const T = v(`T${j}`);
+    order.push(T);
+    add(v(`T${j - 1}`), T, le(0));
+    for (const x of last.inv) add(T, v(`c${x.h}`), le(x.b));
+    add(v(`c${last.h}`), T, lt(-last.b));
+  }
+  const z = new Zone(new Array(vars.length * vars.length).fill(INF), vars.map((_x, i) => i));
+  for (let i = 0; i < vars.length; i++) z.m[i * vars.length + i] = 1;
+  for (const [u, w, b] of cons) z.m[u * vars.length + w] = Math.min(z.m[u * vars.length + w], b);
+  z.close();
+  if (z.empty()) return null;
+  const value = new Map<number, number>([[0, 0]]);
+  for (const x of order) {
+    if (value.has(x)) continue;
+    // x - T0 <= hi; T0 - x <= -lo
+    const up = z.at(x, 0), down = z.at(0, x);
+    // the earliest value (all bounds are whole ticks and non-strict)
+    let g = down === INF ? 0 : -bc(down);
+    if (g < 0) g = 0;
+    if (up !== INF && (g > bc(up) || (g === bc(up) && !bns(up)))) return null;
+    z.constrain(x, 0, le(g)).constrain(0, x, le(-g));
+    if (z.empty()) return null;
+    value.set(x, g);
+  }
+  // the clocks made at an exact offset follow from their step's instant
+  for (let i = 0; i < vars.length; i++) {
+    if (value.has(i)) continue;
+    const up = z.at(i, 0), down = z.at(0, i);
+    if (up === INF || down === INF || bc(up) !== -bc(down)) return null;
+    value.set(i, bc(up));
+  }
+  const at = order.filter((x) => vars[x].startsWith("T")).map((x) => value.get(x)!);
+  const clock = new Map<number, number>();
+  vars.forEach((name, i) => { if (name.startsWith("c")) clock.set(Number(name.slice(1)), value.get(i)!); });
+  return { at, clock };
+}
+
+const show = (r: ReturnType<typeof solveTrace>) => JSON.stringify(r && { ...r, clock: [...r.clock].sort((a, b) => a[0] - b[0]) });
+
+console.log("[the instants of a trace: the solver against the direct one]");
+{
+  const rnd = rng(23), int = (a: number, b: number) => a + Math.floor(rnd() * (b - a + 1));
+  let differ = 0, none = 0, whole = 0, fine = 0, first = "";
+  for (let i = 0; i < count; i++) {
+    // half of the traces have constants of 1 ms at most and many strict bounds: their instants need fractions
+    const near = i % 2 === 1, steps: TraceStep[] = [];
+    let live: { h: number; b: number | null }[] = [], next = 0;
+    const invariants = () => live.filter((x) => x.b !== null).map((x) => ({ h: x.h, b: x.b! }));
+    for (let j = int(1, 7); j > 0; j--) {
+      const inv = invariants(), ops: ClockOp[] = [];
+      for (let k = int(0, 3); k > 0; k--) {
+        const roll = rnd();
+        if (roll < 0.45 || !live.length) {
+          const lo = near ? int(-1, 1) : int(-6, 6), hi = rnd() < 0.3 ? lo + int(1, 5) : lo;
+          ops.push({ k: "make", h: ++next, lo, hi, ...(hi > lo ? { w: true as const } : {}) });
+          live.push({ h: next, b: rnd() < 0.5 ? int(0, 3) : null });
+        } else {
+          const x = live[int(0, live.length - 1)].h, y = live[int(0, live.length - 1)].h, b = near ? int(0, 1) : int(-7, 7), bound = rnd() < (near ? 0.9 : 0.4) ? lt(b) : le(b);
+          ops.push(roll < 0.65 ? { k: "bound", a: 0, b: x, bound } : roll < 0.8 ? { k: "bound", a: x, b: 0, bound } : { k: "bound", a: x, b: y, bound });
+        }
+      }
+      steps.push({ inv, ops });
+      if (live.length > 3) live = live.slice(int(0, 2));
+    }
+    const last: Last = live.length && rnd() < 0.3 ? { h: live[0].h, b: int(0, 9), inv: invariants().filter((x) => x.h !== live[0].h) } : null;
+    const a = solveTrace(steps, last), b = direct(steps, last);
+    if (show(a) !== show(b)) { differ++; first ||= `${JSON.stringify(steps)} ${JSON.stringify(last)}: ${show(a)} and ${show(b)}`; }
+    if (!b) none++; else if (b.digits) fine++; else whole++;
+  }
+  line(differ === 0 && none > count / 20 && whole > count / 20 && fine > count / 200, `${count} random traces: ${whole} with whole instants, ${fine} with fractions of 1 ms, ${none} with none; ${differ} different${first ? `: ${first}` : ""}`);
+}
+
+console.log("[the cost of a long trace]");
+{
+  // a heartbeat of 5 ms, with a second clock that bounds the whole trace, and one instant that has to be late
+  const beat = (n: number): TraceStep[] => [{ inv: [], ops: [{ k: "make", h: 1, lo: 5, hi: 5 }, { k: "make", h: 2, lo: 5 * n + 3, hi: 5 * n + 3 }] },
+    ...Array.from({ length: n }, (_, i): TraceStep => ({ inv: [{ h: i ? i + 2 : 1, b: 1 }, { h: 2, b: 1 }], ops: [{ k: "bound", a: 0, b: i ? i + 2 : 1, bound: le(0) }, { k: "make", h: i + 3, lo: 5, hi: 5 }] })),
+    { inv: [{ h: n + 2, b: 1 }, { h: 2, b: 1 }], ops: [{ k: "bound", a: 0, b: 2, bound: le(0) }] }];
+  const t0 = Date.now(), r = solveTrace(beat(20_000), null), took = Date.now() - t0;
+  // (the direct one takes about 10 s for 400 steps and 80 s for 800)
+  line(!!r && r.at.length === 20_002 && r.at[20_001] === 100_003 && took < 20_000, `20,000 periods: solved (~${(took / 1000).toFixed(1)} s), the last instant at ${r?.at[20_001]} ms`);
+  line(show(solveTrace(beat(12), null)) === show(direct(beat(12), null)), "12 periods: the instants of the direct one");
+}
+console.log(failures ? `\n${failures} FAILED` : "\nall checks passed");
+process.exit(failures ? 1 : 0);

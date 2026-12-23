@@ -315,78 +315,93 @@ export function solveTrace(steps: TraceStep[], last: { h: number; b: number; inv
   return null;
 }
 
+/** The least solution of the trace's bounds, each of the form w >= u - c: every instant at the longest path to it from
+ *  T_0 = 0, and none before 0. Bounds of differences have one least solution, which gives every instant its earliest value
+ *  at once, so it is also the earliest in order. The edges are relaxed until none raises a value, forwards and backwards
+ *  in turn: a trace's bounds join near steps, so a few passes do, and the cost grows with the steps and not with their
+ *  cube. There is no solution when a value depends on itself (a cycle of `from`) or T_0 would have to rise. */
 function trySolve(steps: TraceStep[], last: { h: number; b: number; inv: { h: number; b: number }[] } | null, scale: number):
   { at: number[]; clock: Map<number, number> } | null {
   // variables: 0 = T_0, then T_j and the clocks in the order they appear
-  const vars: string[] = ["T0"];
-  const idx = new Map<string, number>([["T0", 0]]);
-  const v = (name: string) => { if (!idx.has(name)) { idx.set(name, vars.length); vars.push(name); } return idx.get(name)!; };
-  const cons: [number, number, number][] = [];
-  // every value is a whole tick: a strict bound "< c" is "<= c - 1 tick", so the closed system has whole bounds
-  // and the earliest value of each instant leaves room for the ones after it
-  const S = (b: number) => (b === INF ? INF : le(bc(b) * scale - (bns(b) ? 0 : 1)));
-  /** u - w <= bound, with the constant in ms */
-  const add = (u: number, w: number, bound: number) => cons.push([u, w, S(bound)]);
-  const order: number[] = [];
-  const stepAt = (j: number, inv: { h: number; b: number }[], ops: ClockOp[]) => {
-    const T = v(`T${j}`);
-    order.push(T);
-    if (j > 0) add(v(`T${j - 1}`), T, le(0));
-    for (const x of inv) add(T, v(`c${x.h}`), le(x.b));
-    for (const o of ops) {
-      if (o.k === "make") {
-        const c = v(`c${o.h}`);
-        add(c, T, le(o.hi));
-        add(T, c, le(-o.lo));
-        if (o.lo !== o.hi) order.push(c);
-      } else {
-        // x_h = T - t_h; x_0 = 0
-        const X = (h: number) => (h === 0 ? null : v(`c${h}`));
-        const a = X(o.a), b = X(o.b);
-        if (a !== null && b !== null) add(b, a, o.bound); // (T - ta) - (T - tb) = tb - ta
-        else if (a !== null) add(T, a, o.bound); // T - ta
-        else if (b !== null) add(b, T, o.bound); // tb - T
-      }
-    }
+  let n = 1;
+  const clocks = new Map<number, number>(), made = new Set<number>();
+  const c = (h: number) => { let i = clocks.get(h); if (i === undefined) clocks.set(h, i = n++); return i; };
+  const from0: number[] = [], to: number[] = [], less: number[] = [];
+  let contradiction = false;
+  /** u - w <= bound, with the constant in ms, as w >= u - c in whole ticks: a strict bound "< c" is "<= c - 1 tick", so
+   *  the earliest value of each instant leaves room for the ones after it */
+  const add = (u: number, w: number, bound: number) => {
+    if (bound === INF) return;
+    const k = bc(bound) * scale - (bns(bound) ? 0 : 1);
+    if (u !== w) { from0.push(u); to.push(w); less.push(k); } else if (k < 0) contradiction = true;
   };
-  steps.forEach((st, j) => stepAt(j + 1, st.inv, st.ops));
+  /** the instants to choose, in order: T_1 … T_k and the clocks made in a window */
+  const order: number[] = [], at: number[] = [];
+  let before = 0;
+  const instant = (): number => { const T = n++; order.push(T); at.push(T); add(before, T, le(0)); before = T; return T; };
+  for (const st of steps) {
+    const T = instant();
+    for (const x of st.inv) add(T, c(x.h), le(x.b));
+    for (const o of st.ops) {
+      if (o.k === "make") {
+        const x = c(o.h);
+        made.add(x);
+        add(x, T, le(o.hi));
+        add(T, x, le(-o.lo));
+        if (o.lo !== o.hi) order.push(x);
+      } else if (o.a !== 0 && o.b !== 0) add(c(o.b), c(o.a), o.bound); // x_h = T - t_h: (T - ta) - (T - tb) = tb - ta
+      else if (o.a !== 0) add(T, c(o.a), o.bound); // T - ta
+      else if (o.b !== 0) add(c(o.b), T, o.bound); // tb - T
+    }
+  }
   if (last) {
-    const j = steps.length + 1;
-    const T = v(`T${j}`);
-    order.push(T);
-    add(v(`T${j - 1}`), T, le(0));
-    for (const x of last.inv) add(T, v(`c${x.h}`), le(x.b));
-    add(v(`c${last.h}`), T, lt(-last.b));
+    const T = instant();
+    for (const x of last.inv) add(T, c(x.h), le(x.b));
+    add(c(last.h), T, lt(-last.b));
   }
-  const z = new Zone(new Array(vars.length * vars.length).fill(INF), vars.map((_x, i) => i));
-  for (let i = 0; i < vars.length; i++) z.m[i * vars.length + i] = 1;
-  for (const [u, w, b] of cons) z.m[u * vars.length + w] = Math.min(z.m[u * vars.length + w], b);
-  z.close();
-  if (z.empty()) return null;
-  const value = new Map<number, number>([[0, 0]]);
-  for (const x of order) {
-    if (value.has(x)) continue;
-    // x - T0 <= hi; T0 - x <= -lo
-    const up = z.at(x, 0), down = z.at(0, x);
-    // the earliest value (all bounds are whole ticks and non-strict)
-    let g = down === INF ? 0 : -bc(down);
-    if (g < 0) g = 0;
-    if (up !== INF && (g > bc(up) || (g === bc(up) && !bns(up)))) return null;
-    z.constrain(x, 0, le(g)).constrain(0, x, le(-g));
-    if (z.empty()) return null;
-    value.set(x, g);
+  if (contradiction) return null;
+  for (const x of clocks.values()) if (!made.has(x)) return null;
+  const value = new Array<number>(n).fill(-INF), from = new Array<number>(n).fill(0);
+  value[0] = 0;
+  for (const x of order) value[x] = 0;
+  const edges = to.length;
+  for (let pass = 0, moved = true; moved; pass++) {
+    moved = false;
+    for (let i = 0; i < edges; i++) {
+      const e = pass % 2 ? edges - 1 - i : i, w = to[e], v = value[from0[e]] - less[e];
+      if (v <= value[w]) continue;
+      if (w === 0) return null;
+      value[w] = v;
+      from[w] = from0[e];
+      moved = true;
+    }
+    if (moved && cyclic(from)) return null;
   }
-  // the clocks made at an exact offset follow from their step's instant
-  for (let i = 0; i < vars.length; i++) {
-    if (value.has(i)) continue;
-    const up = z.at(i, 0), down = z.at(0, i);
-    if (up === INF || down === INF || bc(up) !== -bc(down)) return null;
-    value.set(i, bc(up));
+  // a value of 0 that no bound asks for is a choice, made in order: an instant that has to wait for a later choice was
+  // chosen too early, and there is no solution at this scale
+  const out: number[][] = Array.from({ length: n }, () => []);
+  for (let e = 0; e < edges; e++) if (value[to[e]] === value[from0[e]] - less[e]) out[from0[e]].push(to[e]);
+  const chosen = new Array<number>(n).fill(-1);
+  [0, ...order].forEach((s, rank) => {
+    if (value[s] !== 0 || chosen[s] >= 0) return;
+    chosen[s] = rank;
+    for (const todo = [s]; todo.length;) for (const w of out[todo.pop()!]) if (chosen[w] < 0) { chosen[w] = rank; todo.push(w); }
+  });
+  if (order.some((x, i) => chosen[x] > i + 1)) return null;
+  return { at: at.map((x) => value[x]), clock: new Map([...clocks].map(([h, x]) => [h, value[x]])) };
+}
+
+/** Whether following `from` from some variable comes back to it (0 is the end of every path). */
+function cyclic(from: number[]): boolean {
+  const seen = new Array<number>(from.length).fill(0);
+  seen[0] = -1;
+  for (let i = 1; i < from.length; i++) {
+    let x = i;
+    while (seen[x] === 0) { seen[x] = i; x = from[x]; }
+    if (seen[x] === i) return true;
+    for (x = i; seen[x] === i; x = from[x]) seen[x] = -1;
   }
-  const at = order.filter((x) => vars[x].startsWith("T")).map((x) => value.get(x)!);
-  const clock = new Map<number, number>();
-  vars.forEach((name, i) => { if (name.startsWith("c")) clock.set(Number(name.slice(1)), value.get(i)!); });
-  return { at, clock };
+  return false;
 }
 
 export { Disabled };

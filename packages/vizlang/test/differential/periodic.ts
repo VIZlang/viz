@@ -3,12 +3,14 @@
 import type { check as Check } from "../../src/check/oracle.js";
 
 /** `verdict`: the result without acceleration, or null when that search ran out of `maxStates`; `why`: how the two
- *  differ, or null; `jumps`, `tails`, `stepped`: what the accelerated search did. */
-export interface Compared { verdict: string | null; why: string | null; jumps: number; tails: number; stepped: number }
+ *  differ, or null; `jumps`, `tails`, `stepped`: what the accelerated search did; `periods`: the firings that its own
+ *  counterexample has for the periods it skipped (gate G5). */
+export interface Compared { verdict: string | null; why: string | null; jumps: number; tails: number; stepped: number; periods: number }
 
 export function comparePeriodic(check: typeof Check, service: string, component: string, maxStates: number): Compared {
   const stats = { jumps: 0, tails: 0, stepped: 0 };
-  const out = (verdict: string | null, why: string | null): Compared => ({ verdict, why, ...stats });
+  const out = (verdict: string | null, why: string | null): Compared => ({ verdict, why, ...stats, periods });
+  let periods = 0;
   const plainStates = new Set<string>(), fastStates = new Set<string>();
   // a counterexample of either search was replayed by `viz run` inside it: one it cannot replay is thrown
   let plain: ReturnType<typeof Check>, fast: ReturnType<typeof Check>;
@@ -21,7 +23,16 @@ export function comparePeriodic(check: typeof Check, service: string, component:
   if (plain.result === "violation" && fast.result === "violation" && plain.kind !== fast.kind) return out(verdict, `${plain.kind} without acceleration, ${fast.kind} with it`);
   if (plain.result === "violation" && plain.kind !== "unreachable_goal") {
     // a counterexample is the one of the search without acceleration, byte for byte (Q2 (b))
-    return out(verdict, JSON.stringify(plain) === JSON.stringify(fast) ? null : "the counterexamples differ");
+    if (JSON.stringify(plain) !== JSON.stringify(fast)) return out(verdict, "the counterexamples differ");
+    if (!stats.jumps && !stats.tails) return out(verdict, null);
+    // G5: the accelerated search's own, which it gives when the other search stops at a limit, replayed by `viz run` inside
+    // the check. It may be another violation of the program: the first in the order of the accelerated search (section 8)
+    const own: { periods?: number } = {};
+    let r: ReturnType<typeof Check>;
+    try { r = check(service, component, { maxStates, accelerate: true, ownTrace: true, stats: own }); } catch (e) { return out(verdict, `its own counterexample: ${(e as Error).message}`); }
+    periods = own.periods ?? 0;
+    if (r.result !== "violation") return out(verdict, `its own counterexample: ${r.result}${r.result === "inconclusive" ? `, ${r.reason}` : ""}`);
+    return out(verdict, r.acceleration?.counterexample === "accelerated" && r.acceleration.note ? null : "its own counterexample is not marked");
   }
   // both explored to the end: the same discrete states (Theorem C)
   const only = [...fastStates].filter((x) => !plainStates.has(x)), missing = [...plainStates].filter((x) => !fastStates.has(x));

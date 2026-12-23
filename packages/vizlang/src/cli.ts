@@ -54,7 +54,9 @@ Options:
                    periodic timer), a period in which something else can happen (a
                    message, another timer) is not accelerated yet: "acceleration" in
                    the output counts each kind. A counterexample is the one found
-                   without the option, which runs the search again without it.
+                   without the option, which runs the search again without it;
+                   if that search stops at a limit, the accelerated one's own,
+                   marked in "acceleration".
   --brokers MODE   how the search treats brokers (ports with redeliver or
                    dead_letter): "reference" (the default) or "native". Given, the
                    output has "search": the mode and, for native, each broker port

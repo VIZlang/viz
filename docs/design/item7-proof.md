@@ -4,7 +4,7 @@ The proof document of item 7 of the 0.2 design (docs/design/0.2-design.md, "Acce
 PO10). It defines when a timer that re-arms itself can be accelerated, proves that the accelerated zone search, explored
 to the end, reaches the same discrete states, and gives the same verdicts as the search of 0.1 whenever both conclude,
 and states exactly what changes in the output and what does not. **Status: reviewed, section 14 decided
-(2026-12-19); milestones M1 and M2 built (section 13).**
+(2026-12-19); milestones M1 to M3 built (section 13).**
 
 ## 1. Goal
 
@@ -249,36 +249,93 @@ regression gate runs the corpus at 0 differences.
 | violation | it is a violation of the program; `viz run` replays it | which violation is reported, when several are reachable: the first found in the accelerated order, which counts a tail or a jump as one level |
 | counterexample | concrete, in the trace format of 0.1, with every period as its own `timer` step | the run itself, its length, and its instants; with acceleration it is shortest in accelerated levels, not in steps |
 | counts | — | `states` and `transitions`; `cut`, the first run past 12 external results of an `inconclusive`, may name another run |
-| the key `acceleration` | absent with the option off, on a counterexample, and when the search met no periodic cycle | otherwise present: `jumps` (chains skipped, Theorem B); `tails` (firings of a cycle, with something else possible in the period, whose later periods were taken as one more zone, Theorem A); `stepped` (such firings with no tail, taken one at a time: the lag is 0, O4, or another deadline leaves no room for a tail, section 7 and O6) and, when there are any of these, `note`, which says that they are not accelerated yet, and why |
+| the key `acceleration` | absent with the option off, on a counterexample of the search without acceleration, and when the search met no periodic cycle | otherwise present: `jumps` (chains skipped, Theorem B); `tails` (firings of a cycle, with something else possible in the period, whose later periods were taken as one more zone, Theorem A); `stepped` (such firings with no tail, taken one at a time: the lag is 0, O4, or another deadline leaves no room for a tail, section 7 and O6) and, when there are any of these, `note`, which says that they are not accelerated yet, and why; on a counterexample of the accelerated search, `counterexample: "accelerated"`, and the `note` says why it is that one |
 | semantics, `viz run`, the generated code, the runtime | unchanged | — |
 
-**The counterexample, concretely.** The solver of counterexamples (`solveTrace`, `check/timed.ts`) treats a jump or a
-tail as two parts: first ρ's own firing from (s, Z), an ordinary step whose delay d₀ is solved as today, from that
-step's recorded clock operations (T's due guard on its existing deadline, whichever `start` set it, and the invariants
-of s; the window [P, P + L] is not imposed, since the arming before the cycle may be for another duration: started
-after 100 ms and re-armed after 1 ms, T first fires 100 ms after its arming), which reaches R₁; then the periods after
-R₁, one step whose delay d is a variable with the bounds of Lemma 1 measured from R₁ (d ∈ [mP, m(P + L)] for a jump
-past m periods; d ≥ n₀P for a tail). It picks the earliest instants as today. Then the second part is expanded: j = m
-for a jump; for a tail, j is the least integer with j ≥ n₀ and jP ≤ d ≤ j(P + L), which exists by Theorem A; d is
-split into j amounts in [P, P + L] (P each, the remainder spread from the first, each amount staying within its
-bounds). The trace has the first firing's `advance` and `timer` steps, then one `advance` and one `timer` step per
-further period, j + 1 firings in all (from a freshly armed T with P = 1 s, L = 0 and m = 3, the destination is 4 s
-after the arming), so `viz run` replays it as it replays any trace (Q4). A counterexample through a long chain is as
-long as the run it describes: the plain search's would be as well.
+**The counterexample, concretely.** A jump or a tail is one level of the search and many steps of a run. A stored state
+reached by one keeps its *skip*: the cycle (T's canonical position and P) and m for a jump, or that it is a tail. The
+trace is built from the chain of stored states as in 0.1 (`violationTimed`), with three differences.
+
+1. *Two parts for a skip.* First ρ's own firing from (s, Z), an ordinary step: its delay is solved from its recorded
+   clock operations (T's due guard on its existing deadline, whichever `start` set it, and the invariants of s; the
+   window [P, P + L] is not imposed, since the arming before the cycle may be for another duration: started after 100 ms
+   and re-armed after 1 ms, T first fires 100 ms after its arming). It reaches R₁. Then the periods after R₁, one
+   *compact step* whose delay d has the bounds of Lemma 1 measured from R₁ (d ∈ [mP, m(P + L)] for a jump; d ≥ n₀P for a
+   tail), which re-arms T at its end.
+2. *The number of periods.* For a jump it is m. For a tail the compact trace is solved, and j is the least integer with
+   j ≥ n₀ and d ≤ j(P + L).
+3. *The expansion.* The trace is built again with j ordinary firings of T in the place of the compact step, each a step
+   of the component's own handler from the state before it, with its own `advance` and `timer` steps. All of its
+   instants are solved together, as those of any trace. So there are j + 1 firings in all (from a freshly armed T with P
+   = 1 s, L = 0 and m = 3, the destination is 4 s after the arming), and `viz run` replays it as it replays any trace
+   (Q4).
+
+*The compact trace has instants.* The violation is one of the program (Theorem C, completeness): a concrete run takes
+the chain's steps, with j′ traversals of ρ after R₁ at each skip, j′ = m or j′ ≥ n₀, and the same guards after it. By
+Lemma 1 its delay at the skip is within the compact step's bounds, and T was armed P after the last firing. The
+invariants of s on the other clocks hold all along when they hold at the end, as in Lemma 1. So its instants solve the
+compact trace.
+
+*The expansion has instants.* Take a solution of the compact trace, with delay d at a skip. For a jump d ∈ [mP, m(P +
+L)]. For a tail d ≥ n₀P, and j is least: if j = n₀, then jP ≤ d ≤ j(P + L); if j > n₀, then d > (j − 1)(P + L) ≥ jP,
+since j − 1 ≥ n₀ ≥ P / L. So d is a sum of j delays in [P, P + L], and those are the instants of the j firings;
+everything before and after the skip keeps its instants. The bounds of each period (T's due guard and the invariants of
+s at each firing) hold by Lemma 1's proof, and T's last arming is P after the last firing, as in the compact step. The
+solution of the expanded trace is the earliest one (below), at or before this one at every step.
+
+*The names.* C1 compares canonical forms, so a cycle may make a value with `new` in each period and forget the one
+before: its names change from one firing to the next, and the state after j firings has the discrete part of the stored
+state only up to a bijection of the values. The expansion therefore steps the handler j times and does not copy the
+first firing. Each state has the canonical form of s (C1, and a step commutes with a bijection), so ρ is a run from it,
+and the build checks the canonical form after the last. This is the same construction as that of the trace of a program
+that forgets values (docs/design/item9-proof.md, 6.12), and for such a program it runs under the same notes `N`: each
+firing is one of its steps, so its argument covers it unchanged.
+
+*The alarms.* An alarm is not an invariant: time may pass its bound. The search stops at the first stored state whose
+elapsed zone passes one, but in a tail the solved run may pass it in an earlier period than the last, and with two
+alarms the first that passes may be of another property than the one the search met first. The counterexample given is
+then the run up to the first violation that `viz run` reports, with its property: it is a violation of the program on
+that run. In a jump no alarm passes in the periods skipped (they are pass-through), and no other kind of violation can
+come first: every firing but the last step of the trace is a step the search took with no violation.
+
+*What stays as it was.* A program with a clock of dates has no cycle (section 5.1), so the start of a run at a date is
+solved as before. The timer of an entry of a map is a cycle's timer as any other, by its canonical position; the handles
+of an entry are found by it too. A program with collections may list its entries in another order after some periods,
+and the trace after the skip is then another run to the same stored state, with its own bounds: the build repeats 2 and
+3 from the trace it has just built until j is the one it was built with, so that the two arguments above speak of one
+trace.
+
+**The solver.** Every bound of a trace is on a difference of two instants, w ≥ u − c. If such a system has a solution
+with every instant that the solver chooses (the steps', and those in a window) at least 0, it has a least one, which
+gives every instant its smallest value at once (the pointwise minimum of two solutions is a solution), and it is the
+longest path to each instant from T₀ = 0. 0.1 closed the matrix of all pairs by shortest paths, once and then again
+after each instant it fixed, which is cubic in the steps: 9.7 s for 400 steps and 82 s for 800, in the plain search's
+long counterexamples too. The solver now finds the longest paths by relaxing the bounds until none raises a value; a
+value that depends on itself is a cycle of positive weight, so there is no solution. The instants are the same as
+before: fixing the instants in order, each at its earliest value given the ones before, gives each the least solution's
+value, by induction. That order fails where an instant is raised only by the choice of 0 for a later one, and the solver
+finds this case (no path to the instant starts at T₀ or at a choice made before it) and tries the next number of
+decimals, as before. `test/solve-trace.ts` compares the two on random traces. 20,000 periods take 0.1 s.
+
+**The bound.** A trace of the accelerated search has at most 100,000 firings in its skips, in all. The cost is about
+even per firing: 1,000 take 0.3 s, 20,000 take 1.6 s and 7.5 MB of output, 99,000 take 7.6 s and 37 MB, most of it the
+steps as `viz run` prints them; ten times as many would come near the longest text the platform holds. Past it the check
+answers `inconclusive` with the code `limit.accelerated_trace`, and says that a violation was found: a violation is
+never given without a run that `viz run` reproduces.
 
 **Q2 (b), decided**, keeps counterexamples byte for byte: on a violation, the search is re-run without acceleration
 and its result reported, so the rows "violation" and "counterexample" above differ from 0.1 only when that search
 exceeds the budget, and then the accelerated counterexample is reported, marked as such. A proved program, where
 acceleration saves the most, differs from 0.1 only in its counts.
 
-**As built in M1 and M2.** The accelerated counterexample (the solver's delay variable and the expansion into periods)
-is M3's. Until then, once a jump or a tail was taken, a violation is always reported by the search without
-acceleration (Q2 (b)); when that search stops at a limit first, the result is `inconclusive` with the code
-`limit.accelerated_trace`, whose reason names the violation found. When neither happened the search is that of 0.1, and it
-reports the violation itself.
-`unreachable_goal` has no trace and is decided by exploring to the end, so it is reported by the accelerated search
-(Theorem C), with its own `states`. If the search without acceleration ever concluded without a violation, the check
-would end as an internal error, never as a verdict.
+**As built.** When a jump or a tail was taken, a violation is reported by the search without acceleration (Q2 (b)), byte
+for byte. When that search stops at a limit first, the accelerated search's own counterexample is given, replayed by
+`viz run` as every one, and marked: the result has the key `acceleration`, with `counterexample: "accelerated"` and a
+`note` that says why the other search stopped and that a shorter counterexample may exist. When neither a jump nor a
+tail was taken the search is that of 0.1, and it reports the violation itself. `unreachable_goal` has no trace and is
+decided by exploring to the end, so it is reported by the accelerated search (Theorem C), with its own `states`. If the
+search without acceleration ever concluded without a violation, the check would end as an internal error, never as a
+verdict.
 
 ## 9. Effect on the search and the counts
 
@@ -404,6 +461,16 @@ Acceleration adds no assumption: T-LAG is the lag every timed verdict of 0.1 alr
   short deadlines too; the checker with the rule off and nothing else changed must agree with the plain search on every
   program, which also holds that the rule is one of cost alone.
 
+- **Built in M3** (the same files, and `test/solve-trace.ts`): G5. For every violation of G1 found after a jump or a
+  tail, the accelerated search's own counterexample is built as well (the option `ownTrace`, for tests), and `viz run`
+  replays it inside the check; `run-timed.ts --periodic` asks for enough of them with periods skipped. Directed
+  programs: a value made with `new` in each period, one also asked about, two bounds that pass in one tail, a first
+  arming other than P, an entry put back in each period; a jump and a tail of about 5,000 periods, and one past the
+  bound. Mutations: one period less than the delay needs; a tail's delay with no lower bound; the first firing counted
+  as a period; its delay solved in [P, P + L]; the names of the first firing kept; another bound that passes first
+  refused; and the first number of periods of a tail kept. A j below n₀ alone cannot show: j is the least with d ≤ j(P +
+  L), and d ≥ n₀P > (n₀ − 1)(P + L) for a tail, so it is at least n₀ already.
+
 ## 13. Milestones
 
 | | Milestone | Content |
@@ -411,7 +478,7 @@ Acceleration adds no assumption: T-LAG is the lag every timed verdict of 0.1 alr
 | M0 | This document reviewed, section 14 decided (2026-12-19) | — |
 | M1 (built, 2026-12-21) | Detection and Theorem B | the cycle test (C1 to C4) on the clock log, the pass-through test, the closed form of Lemma 1 and the binary search for m, the option of Q1; G1 (the pass-through part), G3's poll |
 | M2 (built, 2026-12-23) | Theorem A | section 5.1; the tail, its normalization and its place in the order; G1 complete, G2, G3's heartbeat |
-| M3 | Counterexamples | the solver's delay variable, the expansion into periods, Q2's re-run without acceleration on a violation (and the marked fallback); G5 |
+| M3 (built, 2026-12-23) | Counterexamples | the solver's delay variable, the expansion into periods, Q2's re-run without acceleration on a violation (and the marked fallback); the solver by longest paths; G5 |
 | M4 | Regression and documentation | G4's list for the owner; docs/spec.md ("What the checker explores with time") and docs/limitations.md (the cost entry rewritten with the new bounds) |
 
 M1 alone removes the growth of every program in which nothing else can happen between periods; M2 adds the programs

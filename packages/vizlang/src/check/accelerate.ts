@@ -83,6 +83,26 @@ export function tail(R: Zone, c: Cycle, L: number, k: { shift: number; M: number
   return later(R, c, inv, Math.min(n0 * c.P, k.M + k.shift + 1), null);
 }
 
+/** What a stored state reached by a jump or a tail skips, after the firing that leads to `R`: `m` periods of the cycle, or for
+ *  null those of the tail. */
+export interface Skip { c: Cycle; m: number | null }
+
+/** The zone a skip leads to from `R` (`iterate` or `tail`), null if it is empty. */
+export function skipped(R: Zone, k: Skip, L: number, K: { shift: number; M: number }, inv: Inv): Zone | null {
+  return k.m === null ? tail(R, k.c, L, K, inv) : iterate(R, k.c, L, K.M, inv, k.m);
+}
+
+/** The bounds of the delay of a skip, for the solver of counterexamples (Lemma 1; Theorem A for a tail). */
+export function delayOf(k: Skip, L: number): { lo: number; hi: number | null } {
+  return k.m === null ? { lo: firstInTail(k.c, L) * k.c.P, hi: null } : { lo: k.m * k.c.P, hi: k.m * (k.c.P + L) };
+}
+
+/** The number of periods of a skip whose delay is `d` ticks (`scale` per ms): the least j with j >= n0 (or `m`) and
+ *  d <= j(P + L) (item7-proof.md, section 8). */
+export function periodsOf(k: Skip, L: number, d: number, scale: number): number {
+  return k.m ?? Math.max(firstInTail(k.c, L), Math.ceil(d / ((k.c.P + L) * scale)));
+}
+
 /** The least j in [lo, hi] where `p` holds, for a `p` that is monotone in j and holds at `hi`. */
 function least(lo: number, hi: number, p: (j: number) => boolean): number {
   while (lo < hi) {
