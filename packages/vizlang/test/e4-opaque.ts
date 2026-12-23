@@ -23,13 +23,16 @@ console.log("[the corpus: the examples, the conformance and exactness cases, the
 {
   const corpus = [...corpusPrograms(), ...gatePrograms()];
   const old = golden().corpus;
-  // the programs with opaque values that E4 takes since M1, with E4's verdict; a program added to the corpus is added here
+  // the programs with opaque values that E4 takes since M1, and with dates since M2, with E4's verdict; a program added
+  // to the corpus is added here
   const NEW: Record<string, string> = {
     "examples/room-booking/component-fixed.viz": "proved",
     "examples/room-booking/component.viz": "violation property/no_room_first in 3 steps",
+    "cases/calendar-domain": "violation runtime_error in 3 steps",
     "cases/every-form": "violation send_outside_protocol in 9 steps",
     "exactness/opaque-third-value": "violation property/no_error in 9 steps",
   };
+  const ADDED: ReadonlySet<string> = new Set(["opaque", "date", "duration"]);
   const digests: Record<string, string> = {};
   let same = 0, taken = 0;
   for (const p of corpus) {
@@ -43,7 +46,7 @@ console.log("[the corpus: the examples, the conformance and exactness cases, the
     taken++;
     const e2 = check(p.svc, p.comp);
     const c = compareE4(p.svc, p.comp, e2);
-    const isNew = p.component.vars.some((v) => v.type.k === "opaque") || p.service.ports.some((x) => [...x.contract.messages.values()].some((m) => m.fields.some((f) => f.type.k === "opaque")));
+    const isNew = p.component.vars.some((v) => ADDED.has(v.type.k)) || p.service.ports.some((x) => [...x.contract.messages.values()].some((m) => m.fields.some((f) => ADDED.has(f.type.k))));
     const sizes = `E4 ${"states" in r ? r.states : "-"}, E2 ${"states" in e2 ? e2.states : "-"} states`;
     line(!c.bad && isNew === (p.name in NEW) && (!isNew || showResult(r) === NEW[p.name]), `${p.name}${isNew ? " (refused before item 5)" : ""}: ${showResult(r)}, as E2; ${sizes}${c.bad ? `: ${c.bad.why} (${c.bad.gate})` : ""}`);
   }
@@ -170,12 +173,12 @@ for (const d of DIRECTED) {
   line(!why, `${d.name}: ${showResult(e4)}${d.states ? `; E4 ${d.states[0]}, E2 ${d.states[1]} states` : ""}${puts(e4).length ? `, ${puts(e4).map((x) => `(${x})`).join(" ")}` : ""}${why ? `: ${why}` : ""}`);
 }
 
-console.log("[the programs still outside E4]");
+console.log("[opaque values beside the types that milestone M2 added]");
 {
   const dur = check("type T = opaque\ntype G = duration { 3d, 7d }\ncontract Front {\n  message Put(x: T, g: G)\n  queue 1\n  protocol { initial I  I ? Put -> I }\n}\nservice S { provides cli: Front }\n", "component C for S { on cli?Put(x, g) { } }", { engine: "bdd" });
-  line(/outside engine E4 in 0\.1: it has values of a duration type/.test(refusal(dur)), `an opaque value beside a duration (milestone M2): ${refusal(dur)}`);
+  line(dur.result === "proved", `an opaque value beside a duration: ${dur.result}${refusal(dur)}`);
   const date = check("type T = opaque\ntype Day = date 1d in @2027-01-01 .. @2027-01-31 zone +00:00\ncontract Front {\n  message Put(x: T, d: Day)\n  queue 1\n  protocol { initial I  I ? Put -> I }\n}\nservice S { provides cli: Front }\n", "component C for S { on cli?Put(x, d) { } }", { engine: "bdd" });
-  line(/it uses forms of 0\.1 \(keys, time/.test(refusal(date)), `an opaque value beside a date (milestone M2): ${refusal(date)}`);
+  line(date.result === "proved", `an opaque value beside a date: ${date.result}${refusal(date)}`);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -210,7 +213,7 @@ const MUTATIONS: Mutation[] = [
   { name: "detail-wrong", what: "a detail that is not that of the failure", gates: ["G1", "directed"], seeds: 30,
     edits: [["detail: detailOf(dsl, steps, f),", "detail: \"a failure\","]] },
   { name: "none-refused", what: "none assigned to an opaque variable raises the error of sending it", gates: ["G1", "directed"],
-    edits: [["st[s.name] = t.k === \"opaque\" && (v === null || v === undefined) ? null : this.checked(", "st[s.name] = this.checked("]] },
+    edits: [["st[s.name] = (t.k === \"opaque\" || t.k === \"date\") && (v === null || v === undefined) ? null : this.checked(", "st[s.name] = t.k === \"date\" && (v === null || v === undefined) ? null : this.checked("]] },
 ];
 console.log("[the mutations of section 9 on opaque values]");
 {

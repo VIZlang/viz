@@ -747,7 +747,8 @@ on cli?Cancel { if now(Day) < end { send cli!Refund(round_div(price * (end - now
 
 ### Named zones
 
-**In 0.2.** `--engine bdd` has no dates and refuses it (`type.outside_e4`).
+**In 0.2.** `--engine bdd` takes the values of these types and refuses a program that reads their clock, as with any
+date type (`type.outside_e4`).
 
 ```
 type Hour = date 1h in @2027-03-01T00:00 .. @2027-03-31T23:00 zone Europe/Paris
@@ -1157,21 +1158,29 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
   placeholders. The handlers run over bit-vectors: `+` and `-` are circuits, and each comparison, each range check
   and each check that an external's argument is an exact integer is tried both ways, each under its condition. The
   verdict is the default engine's. The differential test compares
-  both on random programs (`test/differential/run-e4.ts`, with `--opaque` on programs with opaque values, and with
-  `--edge` on ranges at 2^53 - 1 and -(2^53 - 1)).
+  both on random programs (`test/differential/run-e4.ts`, with `--opaque` on programs with opaque values, with `--dates`
+  on programs with dates, and with `--edge` on ranges at 2^53 - 1 and -(2^53 - 1)).
 - **Opaque values.** They are not in the sets: a skeleton (a state without its integers) keeps them, renamed as in the
   default search ("Values"), so two states that differ only by a renaming have one skeleton. A peer's message takes, in
   each opaque field, a value present in the state, a new one that an earlier field of the message took, or one more new
   one. `==` and `!=` between opaque values are decided on the skeleton. The proof is in
   [design/item5-proof.md](design/item5-proof.md) (PO7).
+- **Dates.** A date is the index of its unit, so its range costs bits, not units; `none` and the values of `duration`
+  types stay in the skeleton, as an enum's do. The arithmetic, the comparisons and the range checks are those of
+  integers. A calendar function is a table, made with the calendar itself and checked at every date of the interval its
+  argument can take (for `add_months`, for every number of months of its interval too); its errors are the default
+  engine's, a date beyond the calendar included. The calls that a check's tables take are counted before they are made:
+  beyond `--max-states`, the search stops as `inconclusive` (`limit.e4_calendar_calls`). The dates of a named zone are
+  values like the others. The proof is in [design/item5-proof.md](design/item5-proof.md) (PO8).
 - **Counterexamples.** A failure is found at the first breadth-first level where it is possible. Its witness picks
   values in the failing set and a predecessor at each level before. `viz run` replays it, so the counterexample has
   the usual format, with concrete values, such as `Set(n=500000001)`. At one level, E4 reports a check on a state
   before a step's failure.
 - **Output.** The result has `"engine": "bdd"`; `states` counts skeletons.
 - **Subset.** The forms of 0.x: integers, enums, bools and opaque values, `+` and `-`, plain ports, faults, externals
-  that are not `pure`, and properties that bind no integer field (they may bind opaque ones). Any other program, one
-  with dates or values of a `duration` type included, is refused with an error that says why, and is checked without `--engine`.
+  that are not `pure`, dates and values of `duration` types, and properties that bind no integer and no date field (they
+  may bind opaque ones). A program that reads the clock of dates (`now(D)`, or a window `D[a..b]` of a received field)
+  is refused, and so is any other program, with an error that says why; it is checked without `--engine`.
 - **Cost.** Sets that relate many integers can grow large. The search stops as `inconclusive`, with `"engine":
   "bdd"`, beyond 4,000,000 BDD nodes (checked as each node is made), beyond 64 integer places in a state, or beyond
   `--max-states` skeletons (the same default as the other engines).
@@ -1568,23 +1577,25 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   run of the service, also one that stopped cleanly, may have handed: it stays in flight, and is handed again until it
   is taken), and at the first try
   with no such answer its outcome is not known: it stays in flight, and the runtime hands it again after
-  `retryDelay`. An error of the store or of the clock at any entry (a request, a timer, a settlement, a wake, or the
-  restart once every instance has passed its check) is reported (to `onError` for a timer, else on standard error, also
-  when the client got a 500 or no answer), and the instance is woken after `retryDelay`, again
-  while the store goes on failing: its timers are then armed, its breaches reported and its units handed. The same
-  wake follows a `copies` of the host that throws before a hand-off, and a timer whose step is refused meanwhile is
-  armed again by that wake, not at once. (A host with
-  its own transport is told by `onOwed`, and calls `wake` once, later, each time.) The adapter never tries a unit again after a try with no
-  answer itself, since the receiver may have taken it: a unit handed again is a copy, which the runtime counts first
-  (below). An answer counts as one that does not take the unit only when it proves it: a 3xx or 4xx, or any answer of a
-  durable receiver (with its fencing headers) but the 500 `runtime.recorded_not_run`; a 5xx of a receiver outside VIZ
-  may come after it took the unit, and counts as no answer, as does that 500 (reported through `onNotice`; its unit is
-  not handed again in that run, and its queue waits). A unit that an earlier attempt may have handed is never settled
-  lost: while its receiver goes on refusing it, it is handed again after `retryDelay`, then after waits that double up
-  to 1,024 times that, reported once per unit in a run. A durable receiver never refuses an input past its take point
-  (the commit of the input begun, or the input found in its response index): there only the step's own answer is
-  written, and any other failure (a check after the commit, say) closes the connection, so that its sender sees no
-  answer.
+  `retryDelay`, counted from that attempt. No wake hands it sooner, one the host asks for (`wake`) included; a step
+  taken meanwhile does, and the wait then starts again. An error of the store or of the clock at any entry (a request, a
+  timer, a settlement, a wake, or the restart once every instance has passed its check) is reported (to `onError` for a
+  timer, else on standard error, also when the client got a 500 or no answer), and the instance is woken after
+  `retryDelay`, again while the store goes on failing: its timers are then armed, its breaches reported and its units
+  handed. The same wake follows a `copies` of the host that throws before a hand-off, and a timer whose step is refused
+  meanwhile is armed again by that wake, not at once. (A host with its own transport is told by `onOwed`, and calls
+  `wake` once, later, each time. For the pause after an unknown outcome it calls the hand-off's `hold(true)` in
+  `onUnknown`, which keeps the unit from every hand-off but a step's until the function it returns is called, and then
+  `wake`: without it, every wake hands the unit again.) The adapter never tries a unit again after a try with no answer
+  itself, since the receiver may have taken it: a unit handed again is a copy, which the runtime counts first (below).
+  An answer counts as one that does not take the unit only when it proves it: a 3xx or 4xx, or any answer of a durable
+  receiver (with its fencing headers) but the 500 `runtime.recorded_not_run`; a 5xx of a receiver outside VIZ may come
+  after it took the unit, and counts as no answer, as does that 500 (reported through `onNotice`; its unit is not handed
+  again in that run, and its queue waits). A unit that an earlier attempt may have handed is never settled lost: while
+  its receiver goes on refusing it, it is handed again after `retryDelay`, then after waits that double up to 1,024
+  times that, reported once per unit in a run. A durable receiver never refuses an input past its take point (the commit
+  of the input begun, or the input found in its response index): there only the step's own answer is written, and any
+  other failure (a check after the commit, say) closes the connection, so that its sender sees no answer.
 - Authenticated peers (docs/design/durable-op6.md section 11). The fencing headers are taken only from a VIZ peer
   that signs its request. The option `peerAuth: { key, peers, ports? }` gives this store's Ed25519 private key, each
   peer store's public key by its store id (`Viz-Store`), and optionally, per port, the store its peer URL reaches (the

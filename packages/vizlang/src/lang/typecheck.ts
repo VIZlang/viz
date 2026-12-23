@@ -246,8 +246,9 @@ function dur(ms: number): string {
 
 /** Whether a service and component use a form that 0.x does not have: keys, `per`, `max`, `dedup`, `new`, `~`
  *  events, `for each`, `first`, `order none`, `loss any`, `reorder` or a fault with `on`. Those programs are checked by the search over the step function (check/keyed.ts);
- *  every other program keeps the 0.x checker, byte for byte. */
-export function newForms(service: RService, component: RComponent | null): boolean {
+ *  every other program keeps the 0.x checker, byte for byte. `dates` false: date values (variables, fields and the
+ *  calendar functions) do not count, only what else the program uses, their clock included. */
+export function newForms(service: RService, component: RComponent | null, dates = true): boolean {
   if (service.time) return true;
   // item 9: request/response contracts, reads and senders
   if (service.ports.some((p) => p.from || p.contract.requests || p.contract.reads)) return true;
@@ -267,7 +268,7 @@ export function newForms(service: RService, component: RComponent | null): boole
   if (component.lines?.length) return true;
   if (component.vars.some((v) => v.type.k === "map" || v.type.k === "set")) return true;
   // dates (F5b), in a variable, an entry or a message
-  const hasDate = (t: RType): boolean => t.k === "date" || (t.k === "map" && (t.key.k === "date" || t.fields.some((f) => f.type.k === "date"))) || (t.k === "set" && t.key.k === "date");
+  const hasDate = (t: RType): boolean => (dates && t.k === "date") || (t.k === "map" && (t.key.k === "date" || t.fields.some((f) => f.type.k === "date"))) || (t.k === "set" && t.key.k === "date");
   if (component.vars.some((v) => hasDate(v.type))) return true;
   // a date clock (F5b): now(D) read, a timer at a date or a window of a received field, also with no date place;
   // the 0.x checker has no date clock
@@ -278,7 +279,7 @@ export function newForms(service: RService, component: RComponent | null): boole
   if (service.ports.some((p) => [...p.contract.messages.values()].some((m) => m.fields.some((f) => hasOrd(f.type))))) return true;
   if (service.ports.some((p) => [...p.contract.messages.values()].some((m) => m.fields.some((f) => hasDate(f.type))))) return true;
   const expr = (e: Expr): boolean => e.k === "new" || (e.k === "un" && expr(e.e)) || (e.k === "bin" && (["*", "/", "%"].includes(e.op) || expr(e.l) || expr(e.r))) || (e.k === "call" && e.args.some(expr))
-    || e.k === "field" || e.k === "in" || e.k === "size" || e.k === "agg" || e.k === "fn";
+    || e.k === "field" || e.k === "in" || e.k === "size" || e.k === "agg" || (e.k === "fn" && (dates || !e.spec || e.args.some(expr)));
   const stmt = (x: Stmt): boolean => x.k === "assign" ? expr(x.e)
     : x.k === "send" ? !!x.key || x.args.some(expr)
     : x.k === "if" ? expr(x.cond) || x.then.some(stmt) || x.else.some(stmt)

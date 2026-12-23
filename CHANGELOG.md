@@ -19,6 +19,14 @@ breaking changes.
 - **`viz run` listed steps that no trace may take at the end of a trace (item O6 of docs/design/item4-proof.md).** With a
   clock of dates, `enabled` held the checker's `tick`, and at the end of the range the steps that are refused there. It
   now lists what the stop of a seeded run lists. No verdict and no step of a run changes.
+- **The durable runtime: a `copies` that commits an entry at every call kept a step from ending
+  (docs/design/durable-proof.md, 3.9 (4)).** After such an entry a publisher read its instance again and asked `copies`
+  again, without a bound. It now asks once in a turn, uses that answer on the state it reads again, and leaves the
+  queue alone when the entry has handed its unit. Nothing is handed any more when an entry taken from `copies`
+  quarantined the instance. An error of the host with thousands of causes behind it is thrown as it is, where a stack
+  overflow took its place, and the HTTP adapter writes each error of such a chain. The new gate `edges` of
+  `test/durable-runtime.ts` holds these; the gate `nested` now fails on a quarantine or a stop the test did not cause,
+  on a store breach an entry does not give, and on an error only an entry already dealt with has met.
 - **The durable runtime: an episode that a refused unit found was reported twice, or the next one never
   (docs/design/po11-proof.md, section 9).** A unit refused whole kept nothing of what its attempt observed of the clock,
   of the host's tz data and of the counters. An episode of `outside_date_range` or of `tz_rules_differ`, or a timeline's
@@ -157,6 +165,17 @@ breaking changes.
   `test/differential/run-e4.ts --opaque` (G1 and G3: 3,000 random programs of `generate-opaque.ts` against the default
   engine) and `test/e4-opaque.ts` (the corpus, directed programs and 13 mutations). Open item O7: the ids of copied
   messages on a requires port can give E4 more skeletons than the default search has states.
+- **Engine E4 takes dates, without their clock (item 5 of 0.2, milestone M2; docs/design/item5-proof.md, PO8).** `viz
+  check --engine bdd` accepts date types and values of `duration` types in variables, message fields and the arguments
+  of externals that are not `pure`; it refused such programs before (`type.outside_e4`). A range of a hundred years of
+  minutes costs 26 bits a place, where the default engine lists its units. The four calendar functions are tables made
+  with the calendar and checked at every point before they are used; every error of a date is the default engine's, with
+  its text and line. The dates of a named zone are taken too. The new code `limit.e4_calendar_calls` (`inconclusive`)
+  says that the tables of a check would take more calls of the calendar than `--max-states`. A program that reads the
+  clock of dates (`now(D)`, a window) is still refused, now with that reason, and so is a property that binds a date
+  (open item O8). No result of a program E4 took before changes (gate G4). New gates: `test/differential/run-e4.ts
+  --dates` (G2: random programs of `generate-dates.ts` against the default engine and the reference explorer) and
+  `test/e4-dates.ts` (G6: the tables; directed programs and the mutations).
 - **A coded error for the calendar outside its domain (item 5 of 0.2, owner decision O6 (a);
   docs/design/item5-proof.md section 12).** **Verdicts change for programs that reach it.** `add_months`,
   `month_start`, `day_start` and `weekday` of an intermediate date outside the instants the calendar covers (wall time
@@ -1031,17 +1050,32 @@ breaking changes.
   (`hostError`, or a StepError's `hookError`), and the adapter writes each to standard error, also one of the store the
   client got as a 500. A `copies` that throws before a hand-off, and a clock of the host that went back at a timer's
   step, leave the instance owed too: the unit is handed, and the timer armed, at a later wake. While an error lasts, an
-  instance is tried again at most once per `retryDelay` for each cause. The notice of a 412 is
-  given once the answer is judged (one of a stale run of the receiver said the run stopped), also when the stop record
-  cannot be written; the longer waits of a refused unit go on through a 2xx that settles nothing, and grow from 1 ms
-  with `retryDelay` 0; `peerAuth` refuses a private key as encoded PEM too; a wall clock that stepped back by less than
-  the time since its last reading is reported (beyond 50 ms and an eighth of that time, more than a clock slewed at the
-  usual rates loses); a storage engine that was closed refuses a fence. New gates `owes`, `owes-rate`, `peer-waits`,
-  `refused` (`test/durable-runtime.ts`) and `edges` (`test/durable-engine.ts`), and mutations in the three suites; the
-  check of L0 compares the peer's side too, also one the runtime does not keep, and fails on a pair with no run; the
-  durable suites refuse an option they do not know. The design documents record as open, with solutions: the operator's
-  command for a unit that waits for ever, the monitor of a finite `reorder` budget, and a cut frame of an id made to
-  hold a header's hash.
+  instance is tried again at most once per `retryDelay` for each cause. **A unit whose outcome is unknown is handed
+  again `retryDelay` after its last attempt**, by one wake per queue: such wakes added up with each step taken in an
+  outage and with each queue, and every copy was counted and reported. For a host: `wake` on the runtime of
+  `serveDurable` no longer hands such a unit before its pause ends (a step taken does), and a host with its own
+  transport can ask for the same pause (`HandOff.hold(true)`). A timer whose step a throwing `outside` cuts is no longer
+  fired again without a pause, the error a Q10 finding refuses a request with goes with a store breach found after it,
+  and the error of a clock gone back holds no runtime that a log would write out. A clock that fails in a step on
+  another instance, taken from an external, no longer marks the instance of the external as owed too, and a recovery
+  whose transport answers at once runs one publisher for each queue and one for each unit settled, not one for each pair
+  of queues. An error of an entry on another instance (its store's, its clock's, a store breach) that a callback lets
+  through no longer cuts the entry the callback is of, and it brings every error that came with it. A `copies` that
+  takes an entry on the instance no longer has a unit in flight handed again, nor the count's commit in conflict; a
+  `schedule` or `unschedule` that takes one leaves the timers it started armed; an answer that comes while a settlement
+  of the instance is going on is taken at its end; and neither a rejected request nor a second publisher of one step
+  hands a unit in its pause. An error of the host that is frozen, or whose setter throws, is thrown as it is, and a
+  notice gives those it cannot hold; a `stop()` called from a callback of a payment ends it there, and the next run
+  gives the rest. The notice of a 412 is given once the answer is judged (one of a stale run of the receiver
+  said the run stopped), also when the stop record cannot be written; the longer waits of a refused unit go on through a
+  2xx that settles nothing, and grow from 1 ms with `retryDelay` 0; `peerAuth` refuses a private key as encoded PEM too;
+  a wall clock that stepped back by less than the time since its last reading is reported (beyond 50 ms and an eighth of
+  that time, more than a clock slewed at the usual rates loses); a storage engine that was closed refuses a fence. New
+  gates `owes`, `owes-rate`, `nested`, `peer-waits`, `refused` (`test/durable-runtime.ts`) and `edges`
+  (`test/durable-engine.ts`), and mutations in the three suites; the check of L0 compares the peer's side too, also one
+  the runtime does not keep, and fails on a pair with no run; the durable suites refuse an option they do not know. The
+  design documents record as open, with solutions: the operator's command for a unit that waits for ever, the monitor of
+  a finite `reorder` budget, and a cut frame of an id made to hold a header's hash.
 - **Hand-offs between durable services over HTTP, at the edges of what HTTP and a host carry (item 1 of 0.2, after
   milestone M4c; docs/design/durable-op6.md 11.2, 11.5).** With `peerAuth` keys, a hand-off whose message id (which
   holds the instance's name) or `Conversation-Key` has a character of U+0080 to U+00FF now verifies: the body was

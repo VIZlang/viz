@@ -23,12 +23,19 @@
 // fields of the message took, and one new fresh value; == and != are decided on the names. The witness gives them back
 // the names of a trace: a new value gets a name not used before in it.
 //
+// Dates (PO8) are integers too: the index of the unit, in the range of the type. `none` and the values of `duration`
+// types stay in the skeleton, as an enum's do. A calendar function is a table of affine pieces (calendar-table.ts),
+// selected on the bits; the operands outside its domain, and those where it raises an error, are choices.
+//
 // The subset (E4 refuses the rest): the forms of 0.x (integers, enums, bools and opaque values; + and -; plain ports;
-// faults; externals that are not pure), and properties that bind no integer field.
-import { errorCode } from "../codes/index.js";
+// faults; externals that are not pure), date values without their clock and values of `duration` types, and properties
+// that bind no integer and no date field.
+import { errorCode, type RuntimeCode } from "../codes/index.js";
+import { DateSpec, datesOf } from "../lang/dates.js";
 import { EventSet, Expr, LangError, Stmt, propEvents, eventText } from "../lang/ast.js";
 import { RComponent, RService, RType, Value, newForms, typeName } from "../lang/typecheck.js";
 import { Bdd, BddLimit, Node, Vec } from "./bdd.js";
+import { CalendarTable, Piece, buildTable, calendarDomain, callsOf } from "./calendar-table.js";
 import { ComponentImpl, DslComponent, NeedChoice, RuntimeErr, Send, Vars, Chooser, checkValue } from "./impl.js";
 import { Action, MAX_EXTERNAL_CALLS, NeedTest, Semantics, State, StepResult, entryTimersOf } from "../run/step.js";
 import { Renderer } from "../run/render.js";
@@ -45,27 +52,23 @@ const MAX_NODES = 4_000_000;
 
 /** Why a program is outside E4, or null. */
 export function e4Refusal(service: RService, comp: RComponent): string | null {
-  if (service.tz) return `it names a time zone (${service.tz.zones.join(", ")}), and E4 has no dates yet`;
   if (service.ports.some((p) => p.from || p.contract.requests || p.contract.reads)) return "it uses request clauses, reads or senders";
-  if (newForms(service, comp)) return "it uses forms of 0.1 (keys, time, maps and sets, * / %, dates, ordered values, timelines, brokers, pure externals, outcome events or only if)";
-  const types: RType[] = [
-    ...comp.vars.map((v) => v.type),
-    ...service.ports.flatMap((p) => [...p.contract.messages.values()].flatMap((m) => m.fields.map((f) => f.type))),
-    ...[...service.externals.values()].flat(),
-  ];
-  // milestone M2 of item 5 takes the values of duration types, with the dates
-  if (types.some((t) => t.k === "duration")) return "it has values of a duration type";
+  // a program without `time` that reads a clock of dates: milestone M3 of item 5 takes it
+  if (!service.time && comp.clocks?.length) return `it reads the clock of dates (now(…) or a window of a received field) of ${comp.clocks.map(typeName).join(" and ")}, which E4 does not take yet`;
+  if (newForms(service, comp, false)) return "it uses forms of 0.1 (keys, time, maps and sets, * / %, dates, ordered values, timelines, brokers, pure externals, outcome events or only if)";
   for (const pr of service.properties) {
     for (const e of propEvents(pr.p)) {
       if (!e.binds || e.dir === "~" || e.dir === "is") continue;
       const fs = service.portByName.get(e.port)!.contract.messages.get(e.msg)!.fields;
       if (e.binds.some((b, i) => b !== null && fs[i]?.type.k === "int")) return `property '${pr.name}' binds an integer field (${eventText(e)})`;
+      if (e.binds.some((b, i) => b !== null && fs[i]?.type.k === "date")) return `property '${pr.name}' binds a date field (${eventText(e)})`;
     }
   }
   const okExpr = (e: Expr): boolean => {
     switch (e.k) {
-      case "int": case "bool": case "none": case "id": return true;
+      case "int": case "bool": case "none": case "id": case "dur": case "datelit": return true;
       case "call": return e.args.every(okExpr);
+      case "fn": return !!e.spec && e.args.every(okExpr);
       case "un": return okExpr(e.e);
       case "bin": return ["+", "-", "==", "!=", "<", "<=", ">", ">=", "and", "or"].includes(e.op) && okExpr(e.l) && okExpr(e.r);
       default: return false;
@@ -91,6 +94,28 @@ function widthOf(lo: bigint, hi: bigint): number {
   return w;
 }
 
+/** the values of an integer or date type */
+const rangeOf = (t: Extract<RType, { k: "int" | "date" }>): { lo: bigint; hi: bigint } => (t.k === "int" ? { lo: BigInt(t.lo), hi: BigInt(t.hi) } : { lo: 0n, hi: BigInt(t.n - 1) });
+
+/** The calendar tables of a check, each built once; their calls are counted, and charged to one budget, before any is
+ *  made (docs/design/item5-proof.md 3.3). */
+class CalendarTables {
+  private made = new Map<string, CalendarTable>();
+  private calls = 0n;
+  constructor(private budget: number) {}
+  get(name: string, spec: DateSpec, lo: bigint, hi: bigint, nlo: bigint, nhi: bigint): CalendarTable {
+    const key = [name, spec.g, spec.a, lo, hi, nlo, nhi].join(" ");
+    let t = this.made.get(key);
+    if (!t) {
+      const calls = this.calls + callsOf(lo, hi, nlo, nhi);
+      if (calls > BigInt(this.budget)) throw new E4Limit(`the table of '${name}' over ${hi - lo + 1n} dates${nhi > nlo ? ` and ${nhi - nlo + 1n} numbers of months` : ""} takes the calls of the calendar to ${calls}, more than the state budget of ${this.budget}`, "limit.e4_calendar_calls");
+      this.calls = calls;
+      this.made.set(key, t = buildTable(name, spec, Number(lo), Number(hi), nlo, nhi));
+    }
+    return t;
+  }
+}
+
 /** The interpreter of the handlers over symbolic integers (the subset of e4Refusal), the twin of DslComponent. */
 class SymComponent implements ComponentImpl {
   private varType: Map<string, RType>;
@@ -104,14 +129,18 @@ class SymComponent implements ComponentImpl {
   /** an error of E4 itself during the handler (a limit, or a bug): the step function would report any error of a
    *  handler as a runtime_error, so the search rethrows this one instead */
   internal: unknown = null;
-  constructor(private c: RComponent, private s: RService, private bdd: Bdd, private slotSym: (j: number) => SymInt) {
+  /** the interval of each place the handler reads, by placeholder: the range of its type, which the range checks keep */
+  private ranges = new Map<string, { lo: bigint; hi: bigint }>();
+  /** the results of the calendar tables, by table and operand (a node keeps its meaning for the whole search) */
+  private looked = new Map<CalendarTable, Map<string, { errors: [RuntimeCode, Node][]; x: SymInt }>>();
+  constructor(private c: RComponent, private s: RService, private bdd: Bdd, private slotSym: (j: number) => SymInt, private tables: CalendarTables) {
     this.varType = new Map(c.vars.map((v) => [v.name, v.type]));
   }
   variables() { return this.c.vars.map((v) => ({ name: v.name, type: v.type })); }
   declaration() { return this.c; }
   init(): Vars {
     const o: Vars = {};
-    for (const v of this.c.vars) o[v.name] = v.type.k === "int" ? `$c${v.init}` : v.init;
+    for (const v of this.c.vars) o[v.name] = v.type.k === "int" || (v.type.k === "date" && typeof v.init === "number") ? `$c${v.init}` : v.init;
     return o;
   }
   hasHandler(port: string, msg: string) { return this.c.handlers.has(`${port}?${msg}`); }
@@ -125,7 +154,7 @@ class SymComponent implements ComponentImpl {
       const m = this.made.get(x);
       if (m) return m;
       if (x.startsWith("$c")) return this.cst(BigInt(x.slice(2)));
-      return this.slotSym(Number(x.slice(1)));
+      return { ...this.slotSym(Number(x.slice(1))), ...this.ranges.get(x) };
     }
     if (typeof x === "number") return this.cst(BigInt(x));
     throw new Error(`internal error: E4: ${JSON.stringify(x)} is not an integer`);
@@ -174,20 +203,79 @@ class SymComponent implements ComponentImpl {
     }
     return this.place(x);
   }
-  /** the value of type t, checked as DslComponent checks it; an integer within its range on this path */
+  /** the value of type t, checked as DslComponent checks it; an integer or a date within its range on this path (a
+   *  none is checked below, as any value that is not a set) */
   private checked(t: RType, v: Value | SymInt, what: string, where: string): Value {
-    if (t.k === "int") {
-      const x = this.int(v);
-      const ok = this.bdd.and(this.cmp(x, ">=", this.cst(BigInt(t.lo))), this.cmp(x, "<=", this.cst(BigInt(t.hi))));
-      if (!this.branch(ok)) throw new RuntimeErr(`${what} is outside ${typeName(t)}`, where, { code: "runtime.out_of_range" });
+    if (t.k === "int" || (t.k === "date" && v !== null && v !== undefined)) {
+      const x = this.int(v), { lo, hi } = rangeOf(t);
+      const ok = this.bdd.and(this.cmp(x, ">=", this.cst(lo)), this.cmp(x, "<=", this.cst(hi)));
+      if (!this.branch(ok)) throw new RuntimeErr(`${what} is outside ${typeName(t)}`, where, { code: t.k === "int" ? "runtime.out_of_range" : "runtime.date_out_of_range" });
       // a place copied as it is keeps its placeholder: the next state takes it by the cheap relation of a copy
-      return typeof v === "string" ? v : this.place(x);
+      return typeof v === "string" ? v : this.place({ v: x.v, lo: x.lo > lo ? x.lo : lo, hi: x.hi < hi ? x.hi : hi });
     }
     try { return checkValue(t, v, what); } catch (e) { if (e instanceof RuntimeErr) e.where = where; throw e; }
   }
 
+  /** A calendar function of a date (Lemma 8): the choice on the calendar's domain, then one on each error the function
+   *  raises there, then its value, read from its table. `d` and `n` as evaluated; `n` 0 for a function of the date
+   *  alone. */
+  private calendar(name: string, d: Value | SymInt, n: SymInt, spec: DateSpec, where: string): SymInt {
+    if (d === null || d === undefined) throw new RuntimeErr(`'${name}' of a date that is none`, where, { code: "runtime.date_none" });
+    const x = this.int(d), D = calendarDomain(spec);
+    if (x.lo < D.lo || x.hi > D.hi) {
+      const inside = this.bdd.and(this.cmp(x, ">=", this.cst(D.lo)), this.cmp(x, "<=", this.cst(D.hi)));
+      if (!this.branch(inside)) throw new RuntimeErr(`'${name}' of a date beyond the dates the calendar covers`, where, { code: "runtime.calendar_out_of_range" });
+    }
+    const t = this.tables.get(name, spec, x.lo > D.lo ? x.lo : D.lo, x.hi < D.hi ? x.hi : D.hi, n.lo, n.hi);
+    const r = this.look(t, x, n);
+    for (const [code, at] of r.errors) if (this.branch(at)) throw new RuntimeErr(`'${name}' raises an error`, where, { code });
+    return r.x;
+  }
+  /** the table as a function of the bits: where each error is raised, and the value elsewhere */
+  private look(t: CalendarTable, x: SymInt, n: SymInt): { errors: [RuntimeCode, Node][]; x: SymInt } {
+    let of = this.looked.get(t);
+    if (!of) this.looked.set(t, of = new Map());
+    const key = `${x.v.join(" ")}/${n.v.join(" ")}`;
+    const had = of.get(key);
+    if (had) return had;
+    const b = this.bdd, all = t.rows.flat(), good = all.filter((p) => !p.code);
+    const codes = [...new Set(all.flatMap((p) => (p.code ? [p.code] : [])))];
+    const least = (xs: number[]) => BigInt(xs.reduce((a, c) => Math.min(a, c), 0)), most = (xs: number[]) => BigInt(xs.reduce((a, c) => Math.max(a, c), 0));
+    // what the table says at (x, n): whether x is added, each code, then the bits of c
+    const cw = widthOf(least(good.map((p) => p.c)), most(good.map((p) => p.c)));
+    const says = (p: Piece): Vec => [p.add ? 1 : 0, ...codes.map((c): Node => (p.code === c ? 1 : 0)), ...b.constVec(BigInt(p.c), cw)];
+    /** the leaf of the first index i of [from, to] whose guard holds, the last one if none before it does */
+    const first = (from: number, to: number, guard: (i: number) => Node, leaf: (i: number) => Vec): Vec => {
+      if (from === to) return leaf(from);
+      const mid = (from + to) >> 1, g = guard(mid);
+      if (g === 1) return first(from, mid, guard, leaf);
+      if (g === 0) return first(mid + 1, to, guard, leaf);
+      const l = first(from, mid, guard, leaf), r = first(mid + 1, to, guard, leaf);
+      return l.map((y, i) => b.ite(g, y, r[i]));
+    };
+    const at = first(0, t.rows.length - 1, (i) => this.cmp(n, "<=", this.cst(t.nlo + BigInt(i))),
+      (i) => first(0, t.rows[i].length - 1, (k) => this.cmp(x, "<=", this.cst(BigInt(t.rows[i][k].hi))), (k) => says(t.rows[i][k])));
+    // the values lie in [lo, hi]: the sum, exact on its width, is cut to theirs
+    let lo: bigint | null = null, hi: bigint | null = null;
+    for (const row of t.rows) row.forEach((p, k) => {
+      if (p.code) return;
+      const a = BigInt(p.add ? (k ? row[k - 1].hi + 1 : t.lo) + p.c : p.c), z = BigInt(p.add ? p.hi + p.c : p.c);
+      if (lo === null || a < lo) lo = a;
+      if (hi === null || z > hi) hi = z;
+    });
+    const w = Math.max(x.v.length, cw) + 1;
+    const sum = b.add(b.sext(x.v, w).map((y) => b.and(y, at[0])), b.sext(at.slice(1 + codes.length), w));
+    const res = { errors: codes.map((c, i): [RuntimeCode, Node] => [c, at[1 + i]]), x: { v: sum.slice(0, widthOf(lo ?? 0n, hi ?? 0n)), lo: lo ?? 0n, hi: hi ?? 0n } };
+    of.set(key, res);
+    return res;
+  }
+
   run(vars: Vars, port: string, msg: string, args: Value[], choose: Chooser) {
     const h = this.c.handlers.get(`${port}?${msg}`)!;
+    const place = (t: RType, v: Value) => { if ((t.k === "int" || t.k === "date") && typeof v === "string") this.ranges.set(v, rangeOf(t)); };
+    this.ranges.clear();
+    for (const v of this.c.vars) place(v.type, vars[v.name] as Value);
+    this.s.portByName.get(port)!.contract.messages.get(msg)!.fields.forEach((f, i) => place(f.type, args[i]));
     const env = new Map<string, Value | SymInt>();
     h.params.forEach((p, i) => env.set(p, args[i]));
     const st: Record<string, Value | SymInt> = { ...(vars as Record<string, Value>) };
@@ -208,8 +296,8 @@ class SymComponent implements ComponentImpl {
       if (s.k === "assign") {
         const v = this.eval(s.e, st, env, sends, choose);
         const t = this.varType.get(s.name)!;
-        // an opaque variable may hold none, as in impl.ts; only sending none is an error
-        st[s.name] = t.k === "opaque" && (v === null || v === undefined) ? null : this.checked(t, v, `'${s.name}'`, where);
+        // an opaque or date variable may hold none, as in impl.ts; only sending none is an error
+        st[s.name] = (t.k === "opaque" || t.k === "date") && (v === null || v === undefined) ? null : this.checked(t, v, `'${s.name}'`, where);
       } else if (s.k === "send") {
         const msg = this.s.portByName.get(s.port)!.contract.messages.get(s.msg)!;
         const args = s.args.map((a, i) => this.checked(msg.fields[i].type, this.eval(a, st, env, sends, choose), `field '${msg.fields[i].name}' of ${s.port}!${s.msg}`, where));
@@ -226,6 +314,13 @@ class SymComponent implements ComponentImpl {
       case "int": return this.cst(BigInt(e.v));
       case "bool": return e.v;
       case "none": return null;
+      case "dur": return e.v;
+      case "datelit": return this.cst(BigInt(e.idx!));
+      case "fn": {
+        // the calendar functions: every argument is evaluated before the date is found to be none, as in impl.ts
+        const [d, n] = e.args.map((a) => this.eval(a, st, env, sends, choose));
+        return this.calendar(e.name, d, n === undefined ? this.cst(0n) : this.int(n), e.spec!, `line ${e.loc.line}`);
+      }
       case "id":
         if (env.has(e.name)) return env.get(e.name)!;
         if (Object.prototype.hasOwnProperty.call(st, e.name)) return st[e.name]; // own properties only, as in impl.ts
@@ -246,7 +341,13 @@ class SymComponent implements ComponentImpl {
       case "bin": {
         if (e.op === "and") return (this.eval(e.l, st, env, sends, choose) as boolean) && (this.eval(e.r, st, env, sends, choose) as boolean);
         if (e.op === "or") return (this.eval(e.l, st, env, sends, choose) as boolean) || (this.eval(e.r, st, env, sends, choose) as boolean);
-        const l = this.eval(e.l, st, env, sends, choose), r = this.eval(e.r, st, env, sends, choose);
+        const l = this.eval(e.l, st, env, sends, choose);
+        let r = this.eval(e.r, st, env, sends, choose);
+        if (e.date) {
+          // none only in == and !=, which decide it on the skeleton below; a duration counts units
+          if ((l === null || r === null) && e.op !== "==" && e.op !== "!=") throw new RuntimeErr(`a date in '${e.op}' is none; test it with '== none' first`, `line ${e.loc.line}`, { code: "runtime.date_none" });
+          if (e.unit) r = (r as number) / e.unit;
+        }
         const num = (x: unknown) => isSym(x) || typeof x === "number" || (typeof x === "string" && x.startsWith("$"));
         if (e.op === "+" || e.op === "-") return this.add(this.int(l), this.int(r), e.op === "-");
         if ((e.op === "==" || e.op === "!=") && !(num(l) && num(r))) return e.op === "==" ? l === r : l !== r;
@@ -323,8 +424,11 @@ class Places {
 
 interface Failure { level: number; kind: string; property?: string; key: string; set: Node; step?: { a: Action; ext: boolean[]; dec: boolean[] } }
 
-/** A resource limit of E4 (BDD nodes, integer places): the search ends `inconclusive`, never with a verdict. */
-class E4Limit extends Error {}
+/** A resource limit of E4 (BDD nodes, integer places, calls of the calendar): the search ends `inconclusive`, never with
+ *  a verdict. */
+class E4Limit extends Error {
+  constructor(message: string, readonly code: "limit.e4_resources" | "limit.e4_calendar_calls" = "limit.e4_resources") { super(message); }
+}
 
 /** The search of E4. Throws a LangError for a program outside it; every result has `"engine": "bdd"`. */
 export function exploreBdd(service: RService, impl: ComponentImpl, opts: CheckOptions = {}): CheckResult & { engine: "bdd" } {
@@ -339,7 +443,7 @@ export function exploreBdd(service: RService, impl: ComponentImpl, opts: CheckOp
     const why = e instanceof BddLimit ? `the integer sets grew beyond ${e.limit} BDD nodes` : e.message;
     return {
       result: "inconclusive", reason: `${why}; this is a resource limit of engine E4, not a verdict: check without --engine`,
-      states: progress.states, max_states: maxStates, code: "limit.e4_resources" as const, ...(opts.timing ? { ms: Date.now() - t0 } : {}), engine: "bdd",
+      states: progress.states, max_states: maxStates, code: e instanceof E4Limit ? e.code : "limit.e4_resources" as const, ...(opts.timing ? { ms: Date.now() - t0 } : {}), engine: "bdd",
     };
   }
 }
@@ -350,13 +454,13 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
   if (why) throw new LangError("type", `viz check --engine bdd: the program is outside engine E4 in 0.1: ${why}; check it without --engine`, { line: 1, col: 1 }, "component", { code: "type.outside_e4" });
   const ms = (): { ms?: number } => (opts.timing ? { ms: Date.now() - t0 } : {});
 
-  // ---- the encoding: every integer place as an offset from the smallest bound of the program, on W bits
+  // ---- the encoding: every integer or date place as an offset from the smallest bound of the program, on W bits
   const ints = [
     ...comp.vars.map((v) => v.type),
     ...service.ports.flatMap((p) => [...p.contract.messages.values()].flatMap((m) => m.fields.map((f) => f.type))),
-  ].filter((t): t is Extract<RType, { k: "int" }> => t.k === "int");
-  const L = ints.length ? ints.reduce((a, t) => (BigInt(t.lo) < a ? BigInt(t.lo) : a), BigInt(ints[0].lo)) : 0n;
-  const H = ints.length ? ints.reduce((a, t) => (BigInt(t.hi) > a ? BigInt(t.hi) : a), BigInt(ints[0].hi)) : 0n;
+  ].flatMap((t) => (t.k === "int" || t.k === "date" ? [rangeOf(t)] : []));
+  const L = ints.length ? ints.reduce((a, t) => (t.lo < a ? t.lo : a), ints[0].lo) : 0n;
+  const H = ints.length ? ints.reduce((a, t) => (t.hi > a ? t.hi : a), ints[0].hi) : 0n;
   let W = 1;
   while ((1n << BigInt(W)) <= H - L) W++;
   const bdd = new Bdd(opts.e4MaxNodes ?? MAX_NODES);
@@ -370,7 +474,7 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
     const u = bdd.sext([...bitsOf(j, next), 0], w);
     return { v: bdd.add(u, bdd.constVec(L, w)), lo: L, hi: H };
   };
-  const sym = new SymComponent(comp, service, bdd, (j) => placeSym(j));
+  const sym = new SymComponent(comp, service, bdd, (j) => placeSym(j), new CalendarTables(maxStates));
   const places = new Places(service, comp);
   /** the skeleton of a state: its opaque values in canonical form, then its integers numbered */
   const skeleton = (s: State): Canon => canon(places.opaque.length ? places.rename(s).state : s);
@@ -380,7 +484,8 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
     switch (t.k) {
       case "bool": return [false, true];
       case "enum": return t.values;
-      case "int": return [`$f${t.lo}:${t.hi}:${fresh++}`];
+      case "duration": return t.values;
+      case "int": case "date": { const { lo, hi } = rangeOf(t); return [`$f${lo}:${hi}:${fresh++}`]; }
       case "opaque": return ["#"]; // filled in by `choices`
       default: throw new Error(`internal error: E4: a field of type ${typeName(t)}`);
     }
@@ -586,7 +691,9 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
     // the concrete run: viz run's trace format, and the detail from the concrete step function
     const dsl = new DslComponent(comp, service);
     if (places.opaque.length) nameValues(dsl, steps, reach);
-    const r = runTrace(service, dsl, { trace: steps, maxStates: opts.maxStates });
+    // a date in a message as viz run reads it
+    const trace = steps.map((s) => (s.act.type === "env_send" ? { ...s, act: { ...s.act, values: datesOf(service.portByName.get(s.act.port)!.contract.messages.get(s.act.msg)!.fields, s.act.values, "out") as Value[] } } : s));
+    const r = runTrace(service, dsl, { trace, maxStates: opts.maxStates });
     const kindOk = f.kind === "deadlock" || f.kind === "obligation"
       ? r.result !== "error"
       : r.result === "violation" && r.kind === f.kind && (f.property === undefined || r.property === f.property);
@@ -621,7 +728,7 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
       const r = cs.step(s, st.act, st.externals.map((x) => x.result));
       if (r.k !== "ok") throw new Error(`internal error: E4: step ${k + 1} of the witness gave ${r.k}`);
       s = r.state;
-      const c = canon(places.map(places.rename(s).state, (t, v) => (t.k === "int" ? `$=${v}` : v)));
+      const c = canon(places.map(places.rename(s).state, (t, v) => (t.k === "int" || (t.k === "date" && v !== null) ? `$=${v}` : v)));
       const want = reach[k];
       if (c.key !== want.key || c.src.some((x, j) => BigInt(x.slice(2)) !== want.vals[j])) throw new Error(`internal error: E4: step ${k + 1} of the witness leads to another state than the search's`);
     });

@@ -425,6 +425,11 @@ export function inCalendar(i: number | bigint, spec: Pick<DateSpec, "g" | "a">):
   const t = localOf(i, spec);
   return t >= -DATE_MAX + 31 * DAY && t < DATE_MAX;
 }
+/** The first and the last unit of the calendar's domain: `inCalendar` holds of the units between them, and of no other */
+export function calendarRange(spec: Pick<DateSpec, "g" | "a">): { lo: number; hi: number } {
+  // the numerators are exact: DATE_MAX plus the first unit's ms is below 2^53
+  return { lo: Math.ceil((31 * DAY - DATE_MAX - spec.a) / spec.g), hi: Math.ceil((DATE_MAX - spec.a) / spec.g) - 1 };
+}
 
 /** `add_months(d, n)`: the same day of the month n months later, clamped to that month's last day, the time of day
  *  kept */
