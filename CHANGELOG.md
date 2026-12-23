@@ -10,6 +10,10 @@ breaking changes.
 
 ### Fixed
 
+- **A counterexample with a pure external had names that `viz run` does not give.** The checker forgets an answer with
+  its value and `viz run` keeps it, so a value made later had another name there: the trace did not break the property in
+  `viz run`, or, with time, the check ended in an internal error. When `viz run` does not give a counterexample name by
+  name, it is now built again with its names; every other one is as before.
 - **A list of values with a hole is malformed (item 9).** `receive` and `read` took `new Array(1)` for a list of one
   value, and the handler ran with `undefined`; it is a `BadMessage`, as `[undefined]` is.
 - **`viz run` with a `scale` below 1** wrote ticks where it says ms: 10 ms read "time passes: 1 ms".

@@ -4,6 +4,7 @@
 // stale copy discarded), and what the typechecker rejects.
 import { check, runComponent as runAny } from "../src/check/oracle.js";
 import type { Step } from "../src/check/explore.js";
+import { eachMutant } from "./mutant.js";
 
 /** `viz run` on a trace: the steps it printed, and the result (an error has a message) */
 type Run = { result: string; message?: string; steps: Step[] };
@@ -333,6 +334,96 @@ service S { provides p: C max 2 dedup  faults { dup 1 on p } }
     const copy = req("#a", "a1");
     line(copy.outcome === "replayed" && rt.snapshot("e").variables.n === 65, `after 64 requests on #b, a copy of #a's request is replayed (${copy.outcome}, n = ${rt.snapshot("e").variables.n})`);
   }
+}
+
+// ---- a counterexample with a pure external: viz run keeps each answer, so `new` and the environment may give other names
+console.log("[the names of a counterexample with a pure external]");
+{
+  // the value that `new` makes third is the token; the two before it were asked about and dropped
+  const TOKEN = [`type L = opaque
+contract C {
+  message Go
+  message Tok(l: L)
+  message No(l: L)
+  message Use(l: L)
+  message Hit
+  protocol { initial I  I ? Go -> W  W ! Tok -> U  W ! No -> I  U ? Use -> V  V ! Hit -> I  V ! No -> I }
+}
+service S {
+  provides cli: C
+  external pure good(l: L): bool
+  property p: never cli!Hit
+}
+`, `component X for S {
+  var tok: L
+  var x: L
+  var n: int[0..2] = 0
+  on cli?Go { x = new  if good(x) { if n == 2 { tok = x  send cli!Tok(x) } else { send cli!No(x) } } else { if n < 2 { n = n + 1 }  send cli!No(x) } }
+  on cli?Use(l) { if l == tok { send cli!Hit } else { send cli!No(l) } }
+}
+`];
+  // an ordered value in the gap where a dropped one was, with time
+  const GAP = [`type K = opaque
+type O = ordered
+contract C {
+  key k: K
+  message Ask(o: O)
+  message Yes
+  message Busy
+  protocol { initial I  I ? Ask -> W  W ! Yes -> E  W ! Busy -> E }
+  request Ask -> Yes within 1ms else Busy
+}
+service S {
+  provides cli: C max 1
+  external pure ok(o: O): bool
+  property p: never cli!Busy
+  time { timer lag 0ms }
+}
+`, `component X for S {
+  var tok: K
+  timer t
+  on t { if tok == none { tok = new } }
+  on cli[k]?Ask(o) { if ok(o) { start t after 1ms  send cli[k]!Yes } else { if k == tok { send cli[k]!Busy } else { send cli[k]!Yes } } }
+}
+`];
+  // the environment brings a value after another was made, asked about and dropped in one step
+  const dropped = (time: string) => [`type L = opaque
+contract C {
+  message Go
+  message Did
+  message Use(l: L)
+  message Hit
+  protocol { initial I  I ? Go -> W  W ! Did -> U  U ? Use -> V  V ! Hit -> I }
+}
+service S {
+  provides cli: C
+  external pure good(l: L): bool
+  property p: never cli!Hit
+${time}}
+`, `component X for S {
+  var x: L
+  on cli?Go { x = new  if good(x) { x = none }  x = none  send cli!Did }
+  on cli?Use(l) { send cli!Hit }
+}
+`];
+  const wrong = (c: typeof check): string => {
+    for (const [what, [s, x], used] of [["a value made after two were dropped", TOKEN, ""], ["an ordered value, with time", GAP, ""], ["a value brought after one was dropped", dropped(""), "#1"], ["a value brought after one was dropped, with time", dropped("  time { timer lag 0ms }\n"), "#1"]] as [string, string[], string][]) {
+      let r: R;
+      try { r = c(s, x); } catch (e) { return `${what}: ${(e as Error).message.slice(0, 100)}`; }
+      if (r.result !== "violation" || r.property !== "p") return `${what}: ${show(r)}`;
+      const v = runComponent(s, x, { trace: r.steps });
+      if (v.result !== "violation" || JSON.stringify(v.steps) !== JSON.stringify(r.steps)) return `${what}: viz run gives ${v.result}, or other names`;
+      const use = r.steps.map((y) => y.act as { msg?: string; values?: unknown[] } | undefined).find((y) => y?.msg === "Use");
+      if (used && use?.values?.[0] !== used) return `${what}: it is named ${String(use?.values?.[0])}`;
+    }
+    return "";
+  };
+  const bad = wrong(check);
+  line(!bad, bad || "viz run gives each counterexample, name by name");
+  await eachMutant([
+    { name: "the counterexample keeps the names of the search", file: "check/keyed.ts", from: "      stepper = noting;\n    }", to: "    }" },
+    { name: "every counterexample is built again", file: "check/keyed.ts", from: "ran.result === \"violation\" && ran.kind === r.kind", to: "false as boolean && ran.result === \"violation\" && ran.kind === r.kind" },
+  ], (m, mutated) => { const why = wrong(mutated); line(!!why, `the mutation '${m.name}' fails: ${why || "nothing fails"}`); });
 }
 
 console.log(failures ? `\n${failures} FAILED, ${passes} passed` : `\nall ${passes} checks passed`);

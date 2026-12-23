@@ -370,6 +370,8 @@ function choices(present: string[], fresh: string[], ordered: () => string[] = (
 /** A counterexample that its replay did not rebuild (an internal error, unless a replay that lists every run past a
  *  cut rebuilds it). */
 class ReplayMiss extends Error {}
+/** `viz run` does not give the rebuilt counterexample. */
+class NotReproduced extends Error {}
 /** The code of a failure's runtime_error (item 10), from the violating step's result, or of a read without a value in the state
  *  (item 9). */
 function stepCode(g: Failure): ReturnType<typeof errorCode> {
@@ -842,13 +844,15 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     return chain.reverse();
   };
 
+  /** The numbered names of a state that a later value may not take: its values, and those it forgot (6.12) */
+  const namesIn = (s: State): string[] => [...canonical(s, colls, owidth).values, ...(s.fg ?? []).filter((x) => x[0] === "#")];
   /** The trace to state `id`, with real values: from the initial state, the successor that led to each state of the
    *  chain. A value the environment brings in is one the trace never used before. */
   const replay = (id: number): { state: State; steps: Step[]; top: number } => {
     const chain = chainTo(id);
     let cur = init;
     let top = 0;
-    const saw = (s: State) => { for (const v of canonical(s, colls, owidth).values) { const n = Number(v.slice(1)); if (Number.isInteger(n)) top = Math.max(top, n); } };
+    const saw = (s: State) => { for (const v of namesIn(s)) { const n = Number(v.slice(1)); if (Number.isInteger(n)) top = Math.max(top, n); } };
     saw(cur);
     const steps: Step[] = [view.step(cur, 0, "initial state")];
     for (let j = 1; j < chain.length; j++) {
@@ -902,8 +906,25 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     }
   };
   const violationOnce = (id: number, f: Failure, count: number): CheckResult => {
-    if (timed) return violationTimed(id, f, count);
-    if (lined) return violationLines(id, f, count);
+    const build = timed ? violationTimed : lined ? violationLines : violationPlain;
+    // `viz run` keeps every used key and every answer of a pure external, and its `new` takes no name that they hold: the
+    // steps then note the values that the search forgets (Lemma K, the counterexample). With a pure external alone the
+    // names are the search's own as long as `viz run` gives the counterexample with them
+    const noting = new Semantics(service, impl, { ...sem.opts, noteForgotten: true });
+    if (ports.some((p) => p.contract.key?.fresh)) stepper = noting;
+    else if (sem.pure.size) {
+      stepper = sem;
+      try {
+        const r = build(id, f, count);
+        if (timed || lined || r.result !== "violation") return r;
+        const ran = runTrace(service, impl, { trace: r.steps, maxStates });
+        if (ran.result === "violation" && ran.kind === r.kind && ran.property === r.property && JSON.stringify(ran.steps) === JSON.stringify(r.steps)) return r;
+      } catch (e) { if (!(e instanceof NotReproduced)) throw e; }
+      stepper = noting;
+    }
+    return build(id, f, count);
+  };
+  const violationPlain = (id: number, f: Failure, count: number): CheckResult => {
     const { state, steps, top } = replay(id);
     const g = expand(state, null, valuesOf(state, fresh(top)), () => {}, undefined, undefined, colls.size ? same(f) : undefined);
     if (!g || g.kind !== f.kind || g.property !== f.property) throw new ReplayMiss("internal error: the replay does not reproduce the violation");
@@ -920,7 +941,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const chain = chainTo(id);
     let cur = init;
     let top = 0;
-    const saw = (s: State) => { for (const v of canonical(s, colls, owidth).values) { const n = Number(v.slice(1)); if (Number.isInteger(n)) top = Math.max(top, n); } };
+    const saw = (s: State) => { for (const v of namesIn(s)) { const n = Number(v.slice(1)); if (Number.isInteger(n)) top = Math.max(top, n); } };
     saw(cur);
     const path: { a: Action; ext: boolean[]; lp: PathStep }[] = [];
     for (let j = 1; j < chain.length; j++) {
@@ -959,7 +980,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     });
     const r = runTrace(service, impl, { trace: acts, maxStates });
     const kindOk = r.result === "violation" && r.kind === g.kind && (r.property ?? undefined) === (g.property ?? undefined);
-    if (!kindOk) throw new Error(`internal error: viz run does not reproduce the counterexample on the timelines (${r.result === "violation" ? `${r.kind} ${r.property ?? ""}` : r.result === "error" ? r.message : r.reason}) ${JSON.stringify(acts)}`);
+    if (!kindOk) throw new NotReproduced(`internal error: viz run does not reproduce the counterexample on the timelines (${r.result === "violation" ? `${r.kind} ${r.property ?? ""}` : r.result === "error" ? r.message : r.reason}) ${JSON.stringify(acts)}`);
     return { result: "violation", kind: g.kind, detail: g.detail, ...(g.property !== undefined ? { property: g.property } : {}), steps: r.steps, states: count, ...ms(), ...stepCode(g) };
   };
 
@@ -968,12 +989,11 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   const violationTimed = (id: number, f: Failure, count: number): CheckResult => {
     const chain = chainTo(id);
     // item 9: viz run keeps every used key, and its `new` takes no name that it holds (Lemma K, the counterexample)
-    if (ports.some((p) => p.contract.key?.fresh)) stepper = new Semantics(service, impl, { ...sem.opts, noteForgotten: true });
     let next = 0;
     const ids = () => ++next;
     let cur = init, zone = new Zone();
     let top = 0;
-    const saw = (s: State) => { for (const v of [...canonical(s, colls, owidth).values, ...(s.fg ?? []).filter((x) => x[0] === "#")]) { const n = Number(v.slice(1)); if (Number.isInteger(n)) top = Math.max(top, n); } };
+    const saw = (s: State) => { for (const v of namesIn(s)) { const n = Number(v.slice(1)); if (Number.isInteger(n)) top = Math.max(top, n); } };
     saw(cur);
     const trace: { act: Action; ext: boolean[]; windows: number[] }[] = [];
     const tsteps: TraceStep[] = [];
@@ -1044,7 +1064,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     if (last) acts.push({ act: { type: "advance", ms: ms2(T[T.length - 1] - T[T.length - 2]) } });
     const r = runTrace(service, impl, { trace: acts, maxStates, scale: sol.scale, ...(start !== undefined ? { start } : {}) });
     const kindOk = r.result === "violation" && r.kind === g.kind && (r.property ?? undefined) === (g.property ?? undefined);
-    if (!kindOk) throw new Error(`internal error: viz run does not reproduce the counterexample (${r.result === "violation" ? `${r.kind} ${r.property ?? ""}` : r.result === "error" ? r.message : r.reason}; the checker: ${g.kind} ${g.property ?? ""}) ${JSON.stringify(acts)}`);
+    if (!kindOk) throw new NotReproduced(`internal error: viz run does not reproduce the counterexample (${r.result === "violation" ? `${r.kind} ${r.property ?? ""}` : r.result === "error" ? r.message : r.reason}; the checker: ${g.kind} ${g.property ?? ""}) ${JSON.stringify(acts)}`);
     return { result: "violation", kind: g.kind, detail: g.detail, ...(g.property !== undefined ? { property: g.property } : {}), steps: r.steps, states: count, ...ms(), ...stepCode(g) };
   };
 

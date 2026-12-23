@@ -1354,7 +1354,10 @@ each step:
   steps, and its last one breaks the same property. `viz run` replays the whole trace before it is given, and another
   result is an internal error.
 
-A program without `key fresh` has its trace rebuilt as before, name by name (OI-20).
+A program with a pure external and without `key fresh` has its trace built with the search's own names first, and
+rebuilt as above only when `viz run` does not give that one name by name (OI-20): the argument is the same, with no used
+keys. Every other program has its trace built with the search's own names, as `viz run` keeps nothing that the search
+forgets.
 
 *(3) The number of states.* `V(p) ⊆ |t|`, a set of values that are in the state already, so a state of the program without
 `fresh` has at most `2^(|t|)` forms for each port, and finitely many up to the names. The canonical form writes the used
@@ -1971,17 +1974,16 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   trip or a secret, and of the server's clock. Recommendation: (b) with M3, where the records' age gives it with no new state,
   and (a) as an option for a component whose properties compare the lives of a key; (c) only if a client that is not the
   generated one has to be served with a bounded state.
-- **OI-20, the names of a counterexample with a pure external and without `key fresh`.** `viz run` keeps every answer of
+- **OI-20, the names of a counterexample with a pure external and without `key fresh`. Closed** (decided by the owner,
+  2026-12-23: only the counterexamples that `viz run` does not give name by name change). `viz run` keeps every answer of
   a pure external, and the search forgets one with its value, so 6.12's argument applies to the memo too: a `new` made
-  after such a value was dropped takes its name in the counterexample and another in `viz run`, which then does not
+  after such a value was dropped took its name in the counterexample and another in `viz run`, which then did not
   reproduce the trace; so with an ordered value that the environment brings (F6), chosen in a gap where a dropped one
-  was. The violation is one of the program; its trace has a wrong name, and with time, where `viz run` replays it before
-  it is given, the check ends in an internal error. The rebuilding of 6.12 is used
-  only where there is `key fresh`, so that no other counterexample changes. Proposed: (a) the same rebuilding for every
-  program with a pure external. It changes also counterexamples that `viz run` gives name by name: where a value made and
-  dropped in one step has its name again for one that the environment brings, which no pure external is asked about; (b)
-  the same rebuilding only when `viz run` does not give the trace name by name, which costs a run of each and changes no
-  other. Recommendation: (b), with the owner's review of the counterexamples that change.
+  was. With time, where `viz run` replays the trace before it is given, the check ended in an internal error. Two forms
+  were weighed: (a) the rebuilding of 6.12 for every program with a pure external; (b) the same rebuilding only when
+  `viz run` does not give the trace name by name, which costs a run of each counterexample. Built: (b), since (a) also
+  changed traces that `viz run` gives: where a value was made, asked about and dropped in one step, one that the
+  environment brings later took another name.
 - **OI-21, a pure external asked about `none`.** The search forgets an answer of a pure external with the first of its
   opaque or ordered arguments that the state no longer holds, since such a value never comes back. `none`, the value of a
   variable that is not set, is in no state's values, so the answer about it is forgotten at once, and it does come back:
