@@ -197,8 +197,8 @@ class RegionClock implements StepClock {
 
 /** One run of the component's interpreter in a step: of a handler (its port or timer, and its message) or of a read, with
  *  what it was given, and what it returned (nothing: an error of the program, or a choice not made yet). `fresh`: it made a
- *  new value */
-export interface Ran { what: "run" | "read"; name: string; msg: string; vars: Vars; args: Value[]; key?: Value; inst?: Value; out?: { vars: Vars; sends: Send[]; timers?: TimerOp[] }; value?: Value; failed: boolean; fresh?: true }
+ *  new value, and `error` is what it threw */
+export interface Ran { what: "run" | "read"; name: string; msg: string; vars: Vars; args: Value[]; key?: Value; inst?: Value; out?: { vars: Vars; sends: Send[]; timers?: TimerOp[] }; value?: Value; failed: boolean; error?: unknown; fresh?: true }
 /** a copy of what the interpreter was given or gave, which no later write of the step function changes */
 const asWas = <T>(x: T): T => (x === null || typeof x !== "object" ? x : Array.isArray(x) ? x.map(asWas) as T : Object.fromEntries(Object.entries(x).map(([k, y]) => [k, asWas(y)])) as T);
 /** The interpreter, which keeps its runs in `ran`, and with `beside` compares each with the generated module's */
@@ -210,7 +210,8 @@ export const recorded = (Own: typeof DslComponent) => class extends Own {
     this.ran.push(x);
     const given = ctx.fresh ? { ...ctx, fresh: (t: string) => { x.fresh = true; return ctx.fresh!(t); } } : ctx;
     const own = (ch: Chooser, cx: RunContext) => super.run(vars, port, msg, args, ch, cx);
-    const out = this.beside ? this.beside.run(own, vars, port, msg, args, choose, given) : own(choose, given);
+    let out: ReturnType<typeof own>;
+    try { out = this.beside ? this.beside.run(own, vars, port, msg, args, choose, given) : own(choose, given); } catch (e) { x.error = e; throw e; }
     x.out = asWas(out);
     x.failed = false;
     return out;

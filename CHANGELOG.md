@@ -10,6 +10,9 @@ breaking changes.
 
 ### Fixed
 
+- **A list of values with a hole is malformed (item 9).** `receive` and `read` took `new Array(1)` for a list of one
+  value, and the handler ran with `undefined`; it is a `BadMessage`, as `[undefined]` is.
+- **`viz run` with a `scale` below 1** wrote ticks where it says ms: 10 ms read "time passes: 1 ms".
 - **The durable runtime: an episode that a refused unit found was reported twice, or the next one never
   (docs/design/po11-proof.md, section 9).** A unit refused whole kept nothing of what its attempt observed of the clock,
   of the host's tz data and of the counters. An episode of `outside_date_range` or of `tz_rules_differ`, or a timeline's
@@ -44,8 +47,9 @@ breaking changes.
   docs/design/item9-proof.md, 6.12).** `key fresh k: K` says that a key is used by one conversation only. The checker's client
   never opens a conversation with a used key, and its state keeps a used key only while the program can compare it (Lemma
   K, checked against the search that keeps them all). The runtime refuses such an opening while it remembers the key
-  (`runtime.key_reuse`, reported as `client_deviation`). New codes `type.key_fresh` and `runtime.key_reuse`. A program without
-  `key fresh` has the same verdict, the same states and the same module.
+  (`runtime.key_reuse`, reported as `client_deviation`). A counterexample gives each new value, one that `new` makes
+  included, the name that `viz run` gives it, which keeps every used key. New codes `type.key_fresh` and
+  `runtime.key_reuse`. A program without `key fresh` has the same verdict, the same states and the same module.
 - **Requests, reads and senders in the generated code and the runtime, in process (item 9 of 0.2, milestone M2;
   docs/spec.md, "In the runtime"; docs/design/item9-proof.md, 3.8).** `viz gen` and `Runtime` take programs with request
   clauses, reads and senders. A request is answered once: `Delivery` has its `reply` (and `replies`, those of the step,

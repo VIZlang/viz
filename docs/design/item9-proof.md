@@ -639,28 +639,44 @@ and what the text above left open or said otherwise:
   or of none, a reply's name included, and any values, sender, id and key. In this order, each refusal answered before
   anything after it runs:
 
-  | | `receive` checks | when it fails | what it leaves |
-  |---|---|---|---|
-  | 1 | the port, the name (one of the contract's messages; the name of a read is not one) and the form of the values | `BadMessage` | nothing |
-  | 2 | the sender, on a port with `from`: one is given, and is a value of the type | the breach `sender_form` (A7), thrown | nothing |
-  | 3 | `allow` lists it for the message. It lists the messages received only, so a reply's name has no sender | `runtime.sender_refused`, thrown | nothing |
-  | 4 | no other entry of the instance is going on | `runtime.reentrant_delivery` | nothing |
-  | 5 | with request clauses, an id, a string; on a keyed port, a key, an opaque value | `BadMessage` | nothing |
-  | 6 | the id is not on record (check 8 of 3.4) | the record's answer, or `runtime.id_reuse` | nothing, or the record's mark and A6, once |
-  | 7 | the instant is inside the ranges of dates, and a request's bound ends before their end (RR-H; a reply's name has no bound) | `violation`, `outside_date_range` | the instance, if there was none, the ledgers of A3 and A9, the readings; no id, no record |
-  | 8 | under `key fresh`, the request opens no conversation with a used key (RR-K) | `rejected`, `runtime.key_reuse` | the id and its record, and A6, once |
-  | 9 | an entry is free for a new conversation (`max + 1`) | `deferred` | the instance and the readings; no id, no record |
-  | 10 | each timeline value is in its window | `rejected`, `window` | the id and its record |
-  | 11 | the gate: the message is one the component's state takes; its instants are in their windows; `max` | `rejected`, `protocol` with A6, or `late`; `refused` | the id and its record |
+  | | `receive` checks | on a port | when it fails | what it leaves |
+  |---|---|---|---|---|
+  | 1 | the port, the name (one of the contract's messages; the name of a read is not one) and the form of the values, one for each field | any | `BadMessage` | nothing |
+  | 2 | `allow` lists the sender for the message. It lists the messages received only, so a reply's name has no sender | with `from`, for a sender that is a value of the type | `runtime.sender_refused`, thrown | nothing |
+  | 3 | no other entry of the instance is going on | any | `runtime.reentrant_delivery` | nothing |
+  | 4 | a sender is given, and is a value of the type | with `from` | the breach `sender_form` (A7), thrown | nothing |
+  | 5 | with request clauses, an id, a string; on a keyed port, a key, an opaque value | as said | `BadMessage` | nothing |
+  | 6 | the id is not on record (check 8 of 3.4) | with request clauses | the record's answer, or `runtime.id_reuse` | nothing, or the record's mark and A6, once |
+  | 7 | the instant is inside the ranges of dates | any | `violation`, `outside_date_range` | what is observed (below), and A3 once a stretch; no id, no record |
+  | 8 | a request's bound ends before the end of the ranges (RR-H; a reply's name has no bound) | with request clauses | the same | what is observed, and A9 once a stretch; no id, no record |
+  | 9 | under `key fresh`, the request opens no conversation with a used key (RR-K) | with request clauses | `rejected`, `runtime.key_reuse` | what is observed, the id and its record, and A6, once |
+  | 10 | an entry is free for a new conversation (`max + 1`) | keyed, without request clauses | `deferred` | what is observed; no id |
+  | 11 | each timeline value is in its window | any | `rejected`, `window` | what is observed; with request clauses, the id and its record |
+  | 12 | each instant and each date is in its window | any | `rejected`, `late` or `window` | the same |
+  | 13 | the message is one the component's state takes | any | `rejected`, `protocol` | the same; with request clauses, A6 |
+  | 14 | the conversation is one of the `max` | keyed, or `per` | `refused` | the same, and the event `~Refused` that the monitors read |
 
-  `read` makes checks 1 to 4, the parameters in place of the values, and the names of the contract's reads in place of
-  the messages'. On a port without `from`, `receive` makes check 4 before 1 and 2, which leaves nothing either way. A
-  `sender` given on a port without `from` fails check 2 as `BadMessage`. So a sender that is refused, or a message that
-  is malformed, makes no instance, no id and no record, whatever it names, and the same id is then free for the request
-  of a sender that may; and a reply's name from a peer that may send is a request out of the protocol, on record and
-  reported, with dates and without. (Check 3 reads a table in which an event that is not there has no sender, and not
-  every sender: with the second, a sender refused for every request could name a reply, make the instance, learn its
-  state, and take the id of another's request.)
+  *What is observed* from check 7 on is the instance, made if there was none, with the counters' readings and the
+  ledgers of the environment's monitors: a reading that a monitor had not is one more in its count, and one that agrees
+  ends its stretch, whatever the message is answered. So a message that is deferred, inside the ranges, ends a stretch
+  of A3, and one that check 8 refuses is an observation of A3 and of A5 too (po11-proof.md).
+
+  On a port without `from` a sender that is given is refused before all of these (`BadMessage`), and check 3 stands
+  before check 1, which leaves nothing either way. A sender that is no value of the type is refused by check 3 while an
+  entry is going on, and is then not reported: nothing is taken of such a call, and A7 is about the senders of what is
+  taken. `read` makes checks 1 to 4, the parameters in place of the values and the names of the contract's reads in
+  place of the messages'; on a port without `from`, check 1 before check 3 too. Check 10 does not fail on a port with
+  request clauses: its entries are its open conversations, for no reply is in flight there (RR-S), so they are at most
+  `max`, and one opening more reaches check 14.
+
+  So a sender that is refused, or a message that is malformed, makes no instance, no id and no record, whatever it
+  names, and the same id is then free for the request of a sender that may; and a reply's name from a peer that may send
+  is a request out of the protocol, on record and reported, with dates and without, as a request that the state does not
+  take is. Either, with an instant, a date or a timeline value outside its window, is answered for that, and is on
+  record but not reported: check 13 is not made. Nothing rests on the report: the request is refused, and the client's
+  state goes back to the component's, by either check (RR-R). (Check 2 reads a table in which an event that is not there
+  has no sender, and not every sender: with the second, a sender refused for every request could name a reply, make the
+  instance, learn its state, and take the id of another's request.)
 - **Check 8 stands before the readings.** It runs after the message is found well formed and its sender allowed, and before
   the counters, the clock and the ranges of dates are read: a retry changes nothing and observes nothing but A6, also at an
   instant where a step would be refused. A request without an id is refused as malformed (`BadMessage`).
@@ -698,6 +714,11 @@ and what the text above left open or said otherwise:
   model in which the key's second life has another name, so every property holds that does not compare the two lives, and
   one that does, a `for each` of that key such as `at_most 1`, may be false, as may what the host or a backend concludes
   from having seen the key once. The options that remember longer, and what each costs, are OI-19.
+  *A retry past the retention.* A request whose id left the records is a new one to the runtime (OI-11), so a retry of
+  an opening that was taken, and whose conversation closed, is refused here as a key used again when the state still
+  holds the key: a client that keeps its contract gets `runtime.key_reuse`, which it reads as "not taken" though its
+  request was, and is reported. It runs nothing, where without `key fresh` the same retry would be taken a second time.
+  What ends it is OI-11's: a bound on how long a client asks again, within the retention.
 - **The generated properties** `p.Req.answered` of a keyed port are `for each`, which the runtime does not monitor (0.1); on
   an unkeyed port a late reply is reported as every timed response.
 
@@ -1305,8 +1326,31 @@ brings a value that is not in `|t|`, let `F` bring one that never was in the run
 `V = π(U ∩ |s|)` at every state: a value that left `|s|` never comes back in this run, so a used key that is in `|s|` was in
 it at every state since its conversation closed, and `A` never cut it. An opening that `A` takes has a key that is not in
 `V`: if it is in `|t|`, its key in `F` is not in `U`, by that equality; if it is not, the key in `F` is new. So `F` takes it
-too, and the checks agree as above. So what `A` reports, `F` has, and the counterexample is a run of `viz run`, which
-keeps every used key and to which the trace gives a new name for each new value.
+too, and the checks agree as above. So what `A` reports, `F` has.
+
+*The counterexample is a run of `viz run`*, which is an `F` that keeps every result of a pure external too. Its trace
+names the values that the environment brings, and not those that `new` makes: `viz run` gives those the smallest name
+that its state does not hold, so the trace must use the names that `viz run` will give. The search's own names will not
+do: it gives a new value the name of a used key that it forgot. So, for a program with `key fresh`, the trace is rebuilt
+as a run of `A` whose states carry one thing more, `N`: the values that were forgotten with a used key or with an entry
+of the memo. In it `new` takes the smallest name that is neither in the state nor in `N`, and the environment brings a
+name above every one that the states and `N` had so far, or, for a new ordered value, one of the same gap of the values
+present that is not in `N`: a gap has values without end, and nothing compares a new value with one of `N`. Then, at
+each step:
+
+- *The names in `viz run`'s state are those in `A`'s and in `N`.* The two states differ in the used keys and the memo
+  only. Both add to these the same entries, by the same step, and `A` moves to `N` each value that it takes out of them.
+  So `new` makes the same name in both, also within a step, where `A` has taken nothing out yet.
+- *A value in `N` never comes back*: `new` avoids it, and the environment brings a value of the state, where a value of
+  `N` is not when it enters `N`, or a name never used. So `V = U ∩ |s|` as above, and likewise the memo of `A` is the
+  part of `viz run`'s whose values the state still holds: `viz run` takes each opening of the trace, and answers a pure
+  call as the trace says, for a call with a value of `N` is never made again.
+- *It is the run that the search found, renamed.* Each state has the canonical form of the search's state at that step,
+  which the replay compares, so a bijection of the values takes the one to the other: the trace has the same number of
+  steps, and its last one breaks the same property. `viz run` replays the whole trace before it is given, and another
+  result is an internal error.
+
+A program without `key fresh` has its trace rebuilt as before, name by name (OI-20).
 
 *(3) The number of states.* `V(p) ⊆ |t|`, a set of values that are in the state already, so a state of the program without
 `fresh` has at most `2^(|t|)` forms for each port, and finitely many up to the names. The canonical form writes the used
@@ -1321,10 +1365,12 @@ cli[k]?Open` is proved for the reason one would give. **`respond`** and the prop
 taken, and RR-K takes none away once it is sent. **`max`** counts conversations that are open; the used keys are of those
 that are not. **A conversation that ends by a refusal, or by the loss of its opening**, never began for the component, and
 does not use its key. **A copy** of an opening that arrives after the conversation closed opens nothing: its record is
-kept while the copy may arrive (rule 5, RR5). **The memo of the pure externals** (F7) forgets an entry whose key is nowhere
-else, and the used keys do not count as a place, nor would they be forgotten otherwise: each would keep the other.
-**The proof engine E4** takes no program with request clauses, and the generated code differs in the service's data alone:
-no handler reads whether a key was used.
+kept while the copy may arrive (rule 5, RR5). **The memo of the pure externals** (F7) is a place of a used key's value,
+and a used key is no place of the memo's: an entry goes when no other part of the state, the used keys left out, holds
+its value. Were each a place of the other's, both would stay for ever. A step drops the entries before it closes
+conversations, so an entry that only a closing conversation held goes one step later, and the used key with it. **The
+proof engine E4** takes no program with request clauses, and the generated code differs in the service's data alone: no
+handler reads whether a key was used.
 
 *Why only on a port that the component provides.* On a `requires` port the component opens, and step (1) fails: `A` forgets
 a used key, the environment of `F` may send that very value to the component again, and the component then opens it: `F`
@@ -1332,7 +1378,12 @@ has a run that `A` calls an opening with a new key. This is OI-18.
 
 *The gate.* `test/frontend.ts` runs the two searches side by side to a depth, on programs that keep the key of a closed
 conversation in a variable, in a message and in a monitor, and compares each level, the used keys cut to what the state
-holds.
+holds; and the violations and the checks on a state that each search met, on programs in which a key that came
+back breaks a property or leaves a read without a value. The counterexamples have a gate of their own: random programs
+(`generateForgotten`) with `key fresh` on one port, on two or in a `per` component, whose violation needs a new value
+after a key, or a value that a pure external was asked about, was forgotten: one that the client opens with, or one that
+`new` makes, of the key's type or of another, in a handler or in a timer. Each counterexample is replayed by `viz run`,
+and each kind of value must be met.
 
 ## 7. The closed loop: the ledger rows of item 9
 
@@ -1545,10 +1596,11 @@ not happened: the peer of a request refused is not back in its state, no record 
 and a message whose own event breaks a property has no handler run.
 
 **Every field of a result is held, there or not**: a violation names a property when a property is broken and only then,
-and the send that failed when a send failed and only then; an error of the program has its text and its code; and a field
-that no kind of result has is an error. The same is held of what is said of a state alone (a read, an obligation, a
-deadlock). A read that a step takes has a value, since it had one in the state. The words of the texts, and which code
-and values an error has, are not held (OI-16).
+and the send that failed when a send failed and only then; an error of the program has the text, the place, the code and
+the values of its text that the interpreter's error has, and that of a read the name and the arguments before them; and
+a field that no kind of result has, or no event has, is an error. The same is held of what is said of a state alone (a
+read, an obligation, a deadlock). A read that a step takes has a value, since it had one in the state. The words that
+`step.ts` adds for an amount beyond its bound are not held (OI-16).
 
 **A fault on the way to a backend** (`loss` and `dup` on a `requires` port, and `idempotent`) is read too: each message
 of both queues may be lost, and copied unless it is a copy; the first copy gives the message an identity; the first copy
@@ -1558,20 +1610,20 @@ discards a copy of an `idempotent` message, and takes or ignores any other (rule
 **What the claim rests on: the sweep.** `test/differential/sweep-rules.ts` makes every mutant of `src/run/step.ts` that
 a fixed set of operators gives (a statement left out; a condition, or a part of one, always or never so; a comparison
 that takes or loses its equal case; + for -; a number one more or one less, that of a loop's header too; a result, an
-outcome or a violation that is another of its kind; a result with a field less, or with one of another kind of result),
-and runs the reference under the rules, on the programs written by hand and the first 95 random ones, with each mutant
-that some program reaches. A mutant must be caught, by a rule or by a crash, or be in `sweep-accepted.ts` with a proof
-that it changes nothing for any program the rules read, or with what is not held (OI-16). The run fails otherwise; when
-a mutant of that list is caught, or no program reaches it; when one with a proof has another search on some program
+outcome or a violation that is another of its kind; a result with a field less, or with one of another kind of
+result, or with no events; an error with another code, place, read or arguments; an event with a field that no event
+has), and runs the reference under the rules, on the programs written by hand and the first 95 random ones, with each
+mutant that some program reaches. A mutant must be caught, by a rule or by a crash, or be in `sweep-accepted.ts` with a
+proof that it changes nothing for any program the rules read, or with what is not held (OI-16). The run fails otherwise;
+when a mutant of that list is caught, or no program reaches it; when one with a proof has another search on some program
 (where the proof is that only names differ, the two are compared with their identities and opaque values numbered as
 they come); when no random program has a fault on the way to a backend; when no mutant is run; and when the numbers of
-the next sentence are not its own. As of this version it makes 3081 mutants, and 1746 are in a place that a program
-reaches: all are caught but 86 that have a proof and 92 that are not held. The others are in a place that no program of
+the next sentence are not its own. As of this version it makes 3142 mutants, and 1774 are in a place that a program
+reaches: all are caught but 85 that have a proof and 84 that are not held. The others are in a place that no program of
 it reaches (`--unreached` lists them): forms that the rules do not read or no program has (OI-16), tests of an action
-that no search asks for, what an earlier check stops first, and conditions that have one value in all of these
-programs. **So 11.1 claims the rules above for the mutants of those operators on those programs, and nothing of the
-places not reached.** It is not in `npm test`; run it when `step.ts` or the rules change, in two processes, about
-fifteen minutes:
+that no search asks for, what an earlier check stops first, and conditions that have one value in all of these programs.
+**So 11.1 claims the rules above for the mutants of those operators on those programs, and nothing of the places not
+reached.** It is not in `npm test`; run it when `step.ts` or the rules change, in two processes, about fifteen minutes:
 
 ```
 npx tsx packages/vizlang/test/differential/sweep-rules.ts --part 1/2
@@ -1875,15 +1927,14 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   for …: at_most`, and `always` over a sum or a first have one written by hand, and no cell for their sender. (2)
   *Forms of a program that the rules refuse or no program has*, so what `step.ts` does for them is not held here:
   dates, timelines, externals and brokers, collections and the order of a loop, `new`, a timer at a stored instant, a
-  contract's timeouts, `reorder` and `order none` (so `newTexts` too), an instant in a
-  backend's message, and a `provides` port without request clauses. (3) *What the interpreter computes*: the value of a
-  read, and what a handler returns from what it is given. (4) *Around the verdict*: the text of a message (the
-  amount beyond its bound, the arguments of a read that fails, the place of an error, which code it has and the values of its text), the resource limit on the
-  arguments of the reads, a step that runs inside another one, -0 and an instant given by a host, and how the
-  variables are copied (`test/share.ts` and `test/clone.ts` hold that). The mutants that show each point of (2) and
-  (4) in a place the programs reach are the `open` ones of `sweep-accepted.ts`. Other tests run most of these forms
-  (`run-faults.ts`, `run-timed.ts --zones`, `test/brokers.ts`, `test/externals.ts`), several of them against a
-  reference that shares the step function. Proposed: (a) each form added to `frontend-rules.ts` and to the programs,
+  contract's timeouts, `reorder` and `order none` (so `newTexts` too), and a `provides` port without request clauses.
+  (3) *What the interpreter computes*: the value of a read, and what a handler returns from what it is given. (4)
+  *Around the verdict*: the text of a message (the amount beyond its bound; and no program has an error with values),
+  the resource limit on the arguments of the reads, a step that runs inside another one, -0 and an instant given by a
+  host, and how the variables are copied (`test/share.ts` and `test/clone.ts` hold that). The mutants that show each
+  point of (2) and (4) in a place the programs reach are the `open` ones of `sweep-accepted.ts`. Other tests run most of
+  these forms (`run-faults.ts`, `run-timed.ts --zones`, `test/brokers.ts`, `test/externals.ts`), several of them against
+  a reference that shares the step function. Proposed: (a) each form added to `frontend-rules.ts` and to the programs,
   with the sweep to say when it is held; (b) the second writing generated from the grammar of properties; (c) a second
   evaluator of a handler's expressions; (d) the texts compared with ones recorded. Recommendation: (a), a form at a
   time, `reorder` and `order none` first, which change what every queue offers; (b) if the forms grow; (c) after (a);
@@ -1915,6 +1966,16 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   trip or a secret, and of the server's clock. Recommendation: (b) with M3, where the records' age gives it with no new state,
   and (a) as an option for a component whose properties compare the lives of a key; (c) only if a client that is not the
   generated one has to be served with a bounded state.
+- **OI-20, the names of a counterexample with a pure external and without `key fresh`.** `viz run` keeps every answer of
+  a pure external, and the search forgets one with its value, so 6.12's argument applies to the memo too: a `new` made
+  after such a value was dropped takes its name in the counterexample and another in `viz run`, which then does not
+  reproduce the trace; so with an ordered value that the environment brings (F6), chosen in a gap where a dropped one
+  was. The violation is one of the program; its trace has a wrong name, and with time, where `viz run` replays it before
+  it is given, the check ends in an internal error. The rebuilding of 6.12 is used
+  only where there is `key fresh`, so that no other counterexample changes. Proposed: (a) the same rebuilding for every
+  program with a pure external: the only counterexamples that change are those that `viz run` does not give name by
+  name; (b) only when `viz run` does not reproduce the trace, which costs a run of each. Recommendation: (a), with the
+  owner's review of the counterexamples that change.
 
 ## 14. Decisions for the owner
 
@@ -2066,4 +2127,4 @@ the id, the dates and RR-H, and before the room for a new conversation, so it do
    before the record on a retry (unknown, not "not taken").
 8. Check Lemma K's list of the places a value may be (6.12) against `State` in step.ts, field by field: a field that holds
    an opaque value and is not a place would let a used key be forgotten while the program can still compare it. The memo
-   of a pure external is on the list for the other reason: it is no place, nor is `uk` one for it.
+   of a pure external is a place, and `uk` is not one for it (6.12, "What it costs").

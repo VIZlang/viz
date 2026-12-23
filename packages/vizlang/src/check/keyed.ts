@@ -340,13 +340,13 @@ export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: numb
 /** The values the environment may choose for a field of each type: every value of a bool, an enum or an int range;
  *  for an opaque type, the values present in the state (in canonical order) and `fresh`, the values absent from it:
  *  as many as one action can bring in, so that a message may carry two new values at once. */
-function choices(present: string[], fresh: string[], ordered: () => string[] = () => [], ow = 0): (t: RType) => Value[] {
+function choices(present: string[], fresh: string[], ordered: () => string[] = () => [], ow = 0, avoid: readonly string[] = []): (t: RType) => Value[] {
   const opaque = [...present, ...fresh];
   // F6: a value equal to a present one, or `ow` values in each gap between them. Made at the first field of an
   // ordered type (item 11): `ordered` reads the state expanded, which no step writes into, so it gives what it gave
   // before the expansion, and a program without ordered fields never walks the state for them
   let ordv: string[] | null = null;
-  const ord = (): string[] => { if (!ordv) { const o = ordered(); ordv = [...o, ...gaps(o, ow).flat()]; } return ordv; };
+  const ord = (): string[] => { if (!ordv) { const o = ordered(); ordv = [...o, ...gaps(o, ow, avoid).flat()]; } return ordv; };
   return (t) => {
     switch (t.k) {
       case "bool": return [false, true];
@@ -432,6 +432,9 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   // F6b: in the checker a move is symbolic: forward by any whole amount, or back by 1 to R, on the timeline's zone
   const lined = !!decl.lines?.length;
   const sem = new Semantics(service, impl, { ...(per ? { per: per.type } : {}), timers: decl.timers ?? [], entryTimers: entryTimersOf(impl.variables()), ...(lined ? { moves: { forward: [1], back: [1] } } : {}) });
+  /** what makes the steps of `expand`: `sem`, or in the replay of a counterexample with `key fresh` the same semantics
+   *  noting what it forgets (item9-proof.md, 6.12) */
+  let stepper = sem;
   const lineC = lineConstants(service, decl);
   const lineK = lineC.K;
   const view = new Renderer(sem, impl.variables());
@@ -538,7 +541,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     .filter((x) => x[2] > 0));
   ports.forEach((p, i) => { for (const r of sem.readNames[i]) { const n = sem.readSent(p, r).filter((f) => f.type.k === "ordered").length; if (n) ordMsgs.push([p.name, r, n, true]); } });
   /** the values the environment may choose in `s` (`fr`: the fresh opaque ones) */
-  const valuesOf = (s: State, fr: string[], present: string[] = canonical(s, colls, owidth).values) => choices(present, fr, () => orderedIn(s), owidth);
+  const valuesOf = (s: State, fr: string[], present: string[] = canonical(s, colls, owidth).values) => choices(present, fr, () => orderedIn(s), owidth, s.fg?.filter((v) => v[0] !== "#"));
   /** `width` values absent from a state whose values are #1 … #top */
   const fresh = (top: number) => { const a: string[] = new Array(width); for (let k = 0; k < width; k++) a[k] = opaqueName(top + 1 + k); return a; };
 
@@ -594,7 +597,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         // in step.ts writes into the action or the options. A copy of the action (of many shapes) per step was most of
         // the time of `expand` (item 11).
         const given = watch.length || order.length ? { ...a, watch, order } : a;
-        const r = sem.step(s, given, ext, !clock && !lines ? plainStep : { ...plainStep, ...(clock ? { clock } : {}), ...(lines ? { lines } : {}) });
+        const r = stepper.step(s, given, ext, !clock && !lines ? plainStep : { ...plainStep, ...(clock ? { clock } : {}), ...(lines ? { lines } : {}) });
         if (r.k === "need_external") { stack.push({ ext: [...ext, true], watch, tests, order }, { ext: [...ext, false], watch, tests, order }); continue; }
         // D6 (PO9): a run that needs a 13th result is cut, and no other run of this action at this state is listed
         if (r.k === "cut") {
@@ -964,11 +967,13 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
    *  replayed by `viz run`, whose steps are the counterexample. */
   const violationTimed = (id: number, f: Failure, count: number): CheckResult => {
     const chain = chainTo(id);
+    // item 9: viz run keeps every used key, and its `new` takes no name that it holds (Lemma K, the counterexample)
+    if (ports.some((p) => p.contract.key?.fresh)) stepper = new Semantics(service, impl, { ...sem.opts, noteForgotten: true });
     let next = 0;
     const ids = () => ++next;
     let cur = init, zone = new Zone();
     let top = 0;
-    const saw = (s: State) => { for (const v of canonical(s, colls, owidth).values) { const n = Number(v.slice(1)); if (Number.isInteger(n)) top = Math.max(top, n); } };
+    const saw = (s: State) => { for (const v of [...canonical(s, colls, owidth).values, ...(s.fg ?? []).filter((x) => x[0] === "#")]) { const n = Number(v.slice(1)); if (Number.isInteger(n)) top = Math.max(top, n); } };
     saw(cur);
     const trace: { act: Action; ext: boolean[]; windows: number[] }[] = [];
     const tsteps: TraceStep[] = [];
@@ -1002,7 +1007,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     else if (g.step) {
       // the violating step needs its clock operations: run it again with a recording clock
       let clk: ZoneClock | null = null;
-      const r = sem.step(cur, g.step.full, g.step.ext, { fork: true, clock: () => (clk = new ZoneClock(elapse(sem, cur, zone), g.step!.tests, ids)) });
+      const r = stepper.step(cur, g.step.full, g.step.ext, { fork: true, clock: () => (clk = new ZoneClock(elapse(sem, cur, zone), g.step!.tests, ids)) });
       if (r.k !== "violation") throw new Error("internal error: the violating step does not violate again");
       const c = clk as ZoneClock | null;
       tsteps.push({ inv, ops: c ? c.log : [] });

@@ -412,9 +412,9 @@ breadth-first search (`src/check/keyed.ts`):
 - Each keyed port has at most `max + 1` conversations in the state at once: the open ones and one opening
   that may be refused. A `key exchange` port and a port keyed by the instance key have one.
 - With `key fresh`, the state also has the used keys, each while its value is somewhere else in the state (a variable, a
-  monitor, a message, another conversation). The peer opens none of them. A used key that is nowhere else is forgotten: nothing
-  of the program could tell it from a new value, so the search stays finite and its verdict is the one with every key
-  remembered (docs/design/item9-proof.md, 6.12).
+  monitor, a message, another conversation, an answer of a pure external that is remembered). The peer opens none of
+  them. A used key that is nowhere else is forgotten: nothing of the program could tell it from a new value, so the
+  search stays finite and its verdict is the one with every key remembered (docs/design/item9-proof.md, 6.12).
 - A `for each k:` monitor decides to watch a key when a new value of the key's type enters the state (a
   peer's key or field, or `new`); the checker tries both choices. One watched key stands for all of them.
 - `act` gains `key` on a keyed port (`{"type": "env_send", "port": "cli", "key": "#1", "msg": "Open",
@@ -1036,15 +1036,18 @@ rt.read("cart-7", "cli", "Line", ["#milk"], { sender: "Customer" });
   backend's message. They are not in `sent`, not handed to `output`, and need no `settle`.
 - **A client that leaves its contract** is refused, changes nothing, and is reported as the breach `client_deviation`, once
   per request id for each of its kinds: a request the protocol does not take in its state, the name of a reply included
-  (`rejected`, `reason: "protocol"`), and an id used again with another content, conversation or sender
-  (`rejected`, `code: "runtime.id_reuse"`; never the other request's reply).
+  (`rejected`, `reason: "protocol"`; one with an instant, a date or a timeline value outside its window is `late` or
+  `window` whatever the state is, and is not reported), and an id used again with another content, conversation or
+  sender (`rejected`, `code: "runtime.id_reuse"`; never the other request's reply).
 - **A used key**, under `key fresh`: a request that opens a conversation with the key of one that closed is refused
   (`rejected`, `code: "runtime.key_reuse"`), changes nothing else, and is reported as `client_deviation`, once per
   request id. The key is remembered while a request taken in its conversation is on record, or the instance's state
   holds it: without `retention`, for ever; with it, as long as its requests' ids. A key that is not remembered is taken
   as a new one, with no report. The proof assumes that no client does this: the checker's never opens a used key. A
   property that compares the two conversations of the key, such as `at_most 1` for each key, may be false of such a run.
-  The generated client draws a new key for each conversation; where other clients call, leave `retention` out.
+  The generated client draws a new key for each conversation; where other clients call, leave `retention` out. With
+  `retention`, a retry that comes after its request's id was dropped is a new request, so a late retry of an opening
+  that was taken may be refused, and reported, as a used key: a client must not ask again past the retention.
 - **The end of the range of dates.** A request whose `within` does not end before the range does is refused as a violation of kind
   `outside_date_range`, and reported once per stretch, by port and message; it is not remembered.
 - **The sender** is given by the host, which authenticated it, to `receive` and `read` on a port with `from`. It is
@@ -1053,8 +1056,9 @@ rt.read("cart-7", "cli", "Line", ["#milk"], { sender: "Customer" });
   value of the type, or none, is the breach `sender_form`, and the call throws.
 - **A read** gives the value on the state between steps (the initial state for an entity that has received nothing). It
   changes nothing, and calls nothing of the host but `instanceKey`, for the key of a `per` component's entity that has
-  received nothing, and `onBreach`, for a sender that is no value of its type. One made by a host callback during a step
-  of the same entity is refused (`runtime.reentrant_delivery`); `onViolation` of a refused step and `onBreach` may read.
+  received nothing, and `onOccurrences` and `onBreach`, for a sender that is no value of its type. One made by a host
+  callback during a step of the same entity is refused (`runtime.reentrant_delivery`); `onViolation` of a refused step
+  and `onBreach` may read.
 
 ## Semantics (what the checker explores)
 

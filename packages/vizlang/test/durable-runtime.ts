@@ -4069,8 +4069,9 @@ const KEPT_OF_REFUSED_STATE: Record<Exclude<keyof RtT.InstanceData["state"], "tl
   "tl.h": "attempt", "tl.r": "attempt",
   // the queues to the component are empty between entries, and no entry moves the peers' protocol states or spends a
   // fault budget (durable-l0.md, I1 and I2); an instance keeps its key, the zones of a timeline are the checker's, and the
-  // used keys are those of ports with request clauses, which this runtime refuses until item 9's M3
-  ci: "fixed", ev: "fixed", fb: "fixed", ik: "fixed", "tl.z": "fixed", uk: "fixed",
+  // used keys are those of ports with request clauses, which this runtime refuses until item 9's M3; what was
+  // forgotten is noted only by the checker, in the replay of a counterexample
+  ci: "fixed", ev: "fixed", fb: "fixed", ik: "fixed", "tl.z": "fixed", uk: "fixed", fg: "fixed",
 };
 /** what the watch of the refused units found wrong, and the fields it saw the attempt of one change; null: not watching */
 let refusedUnits: { wrong: string[]; changed: Set<string>; kept: number } | null = null;

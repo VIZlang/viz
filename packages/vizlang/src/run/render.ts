@@ -46,6 +46,8 @@ export class Renderer {
     const scale = this.sem.opts.scale ?? 1;
     const digits = Math.round(Math.log10(scale));
     if (!digits) return String(t);
+    // (a tick of 10 ms or more: its zeros are after the digits)
+    if (digits < 0) return t ? `${t}${"0".repeat(-digits)}` : "0";
     if (10 ** digits !== scale || !Number.isSafeInteger(t)) return String(Number((t / scale).toFixed(digits)));
     // (a power of 10 ticks per ms: the digits of the ticks, with the point put in, which no division rounds)
     const d = String(Math.abs(t)).padStart(digits + 1, "0"), part = d.slice(-digits).replace(/0+$/, "");

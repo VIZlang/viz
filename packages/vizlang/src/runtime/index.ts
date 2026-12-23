@@ -788,7 +788,8 @@ export class Runtime {
   private wireValues(what: string, fields: { name: string; type: LangType }[], values: unknown[]): Value[] {
     if (!Array.isArray(values)) throw new BadMessage(`the values of ${what} must be a list, one per field`);
     if (values.length !== fields.length) throw new BadMessage(`${what} has ${fields.length} field(s), got ${values.length}`);
-    return values.map((v, k) => {
+    // (a place that the list does not have is a value that is undefined: `map` would pass it by)
+    return Array.from(values, (v, k) => {
       const t = fields[k].type;
       if (t.k === "opaque" && typeof v !== "string") throw new BadMessage(`field '${fields[k].name}' must be a string`);
       if (t.k === "time" && !Number.isInteger(v)) throw new BadMessage(`field '${fields[k].name}' is an instant: whole ms of the runtime's clock`);

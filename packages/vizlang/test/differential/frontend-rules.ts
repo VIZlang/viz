@@ -275,8 +275,9 @@ type StepKind = "read" | "send" | "fault" | "turned away" | "taken by the peer" 
 const CHANGES: Record<keyof State, "computed" | readonly StepKind[]> = {
   mv: "computed", ev: "computed", ci: "computed", co: "computed", last: "computed", cv: "computed", dd: "computed", uk: "computed", fb: "computed",
   mon: "computed", tc: "computed", goal: "computed", v: "computed", tm: "computed",
-  // a program with a pure external, with dates or with timelines is not one the rules read
-  now: ["time"], ik: [], px: [], dk: [], tl: [],
+  // a program with a pure external, with dates or with timelines is not one the rules read; what was forgotten is noted
+  // only in the replay of a counterexample
+  now: ["time"], ik: [], px: [], dk: [], tl: [], fg: [],
 };
 const FIELDS = Object.entries(CHANGES).filter((x): x is [keyof State, readonly StepKind[]] => x[1] !== "computed");
 const kindOfStep = (a: Action, outcome: string | undefined): StepKind =>
@@ -288,6 +289,15 @@ const NONE: Map<string, Value> = new Map();
 const holds = (x: unknown, v: Value): boolean => { if (x === v) return true; if (x && typeof x === "object") for (const y of Object.values(x)) if (holds(y, v)) return true; return false; };
 /** the fields of a runtime error: its text, its place when it is known, its code and the values of its text */
 const ERROR = ["message", "where?", "code", "values?"];
+/** The rest of a runtime error is what the interpreter's error says: its text (after `before`), its place, its code and the
+ *  values of its text; where it has none, the result has none */
+const sayAs = (r: object, e: unknown, before = ""): string => {
+  const x = e as { message: string; where?: string; coded?: { code?: string; values?: unknown } }, got = r as Record<string, unknown>;
+  for (const [f, want] of Object.entries({ message: before + x.message, where: x.where, code: x.coded?.code, values: x.coded?.values })) if (!equal(got[f], want)) return `an error has the ${f} ${JSON.stringify(got[f])}, and what failed says ${JSON.stringify(want)}`;
+  return "";
+};
+/** the fields of an event that no event has */
+const odd = (e: Event): string => { const f = Object.entries(e).find(([k, x]) => x !== undefined && !["port", "dir", "msg", "values", "key"].includes(k)); return f ? `the event ${showEvent(e)} has the field ${f[0]}, and the design has none` : ""; };
 /** whether a result of the step function has these fields and no other ('?': one that may be absent) */
 const only = (r: object, fields: string[]): string => {
   const has = Object.entries(r).flatMap(([k, x]) => (x === undefined ? [] : [k]));
@@ -519,7 +529,8 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
   const nameOf = (a: Action): string => `${a.type} ${a.port ?? ""} ${JSON.stringify(a.key ?? null)} ${"timer" in a ? a.timer : "queue" in a ? `${a.queue} ${a.index}` : "msg" in a ? `${a.msg} ${JSON.stringify(a.type === "env_send" ? a.values : null)}` : "index" in a ? a.index ?? 0 : 0}${a.late ? " late" : ""}`;
   const left = (s: State, kind: string, p: Port) => service.faults.list.findIndex((f, x) => f.kind === kind && f.ports.includes(p.name) && s.fb[x] !== 0);
   /** Every action that is possible in a state, but the client's requests and reads: the oldest message of each queue is
-   *  taken, one with an instant also outside its window; each fault left, on each message; each armed timer; and what the
+   *  taken, one with an instant also outside its window (but a copy of a backend's answer, which is discarded and never
+   *  looked at, rule 3); each fault left, on each message; each armed timer; and what the
    *  peer of another port may send */
   let seen: State | null = null, can: Set<string> = new Set();
   const possible = (s: State): Set<string> => {
@@ -531,7 +542,7 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
       for (const c of cs) {
         const at = `${p.name} ${keyIn(p, c.k)}`;
         if (c.co.length) out.add(`env_receive ${at} 0`);
-        if (c.ci.length) { out.add(`deliver ${at} 0`); if (timed(p, c.ci[0].m)) out.add(`deliver ${at} 0 late`); }
+        if (c.ci.length) { out.add(`deliver ${at} 0`); if (timed(p, c.ci[0].m) && !(c.ci[0].d && !p.provided)) out.add(`deliver ${at} 0 late`); }
         for (const [name, q] of [["to_component", c.ci], ["from_component", c.co]] as const) q.forEach((m, k) => { if (loss) out.add(`lose ${at} ${name} ${k}`); if (dup && !m.d) out.add(`dup ${at} ${name} ${k}`); });
         if (dup && c.last) out.add(`resend ${at} 0`);
       }
@@ -545,7 +556,9 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
   /** the first read, in their order, that has no value in a state for some arguments, and whether it has one for `args`:
    *  an argument of an opaque type is each value that the variables have or an earlier argument is, and one new */
   const failing = new Map<string, string | null>();
-  const valueless = (s: State, name: string, args: Value[]): boolean => { try { impl.read!(s.v, name, args, s.ik); return false; } catch { return true; } };
+  /** the error of a read in a state; null: it has a value */
+  const errorOf = (s: State, name: string, args: Value[]): { e: unknown } | null => { try { impl.read!(s.v, name, args, s.ik); return null; } catch (e) { return { e }; } };
+  const valueless = (s: State, name: string, args: Value[]): boolean => !!errorOf(s, name, args);
   const noValue = (s: State): string | null => {
     if (!component.reads?.size) return null;
     const at = JSON.stringify([s.v, s.ik]), known = failing.get(at);
@@ -585,7 +598,8 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
     checked(s, said) {
       const read = noValue(s), extra = said && only(said, ["kind", ...(said.kind === "runtime_error" ? ["read", "args", ...ERROR] : said.kind === "obligation" ? ["property"] : [])]);
       if (extra) return extra;
-      if (read !== null) return said?.kind === "runtime_error" && said.read === read && valueless(s, read, said.args) ? "" : `the read ${read} has no value in a state, and the step function says ${JSON.stringify(said)}`;
+      const fails = read !== null && said?.kind === "runtime_error" && said.read === read && errorOf(s, read, said.args);
+      if (read !== null) return fails ? sayAs(said as object, fails.e, `the read ${read}${(said as { args: Value[] }).args.length ? `(${(said as { args: Value[] }).args.join(", ")})` : ""}: `) : `the read ${read} has no value in a state, and the step function says ${JSON.stringify(said)}`;
       // what is possible beside a fault: with no message of the client's, and with one
       const quiet = ![...possible(s)].some((x) => !/^(lose|dup|resend) /.test(x));
       const asks = (p: Port, st: string) => [...p.contract.trans.get(st)!.keys()].some((e) => e[0] === sent(p));
@@ -745,6 +759,8 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
       const handled = a.type !== "read" && ran.length > 0;
       const extra = only(r, ["k", "state", "events", ...(handled ? ["calls"] : []), ...(r.k === "ok" ? (r.outcome ? ["outcome"] : []) : ["kind", ...(broken ? ["property", ...(broken.past ? ["message"] : [])] : []), ...(!broken && plan.attempted ? ["attempted"] : []), ...(r.kind === "runtime_error" ? ERROR : [])])]);
       if (extra) return extra;
+      if (r.k === "violation" && r.kind === "runtime_error") { const bad = sayAs(r, plan.ran?.error); if (bad) return bad; }
+      for (const e of [...r.events, ...(r.k === "violation" && r.attempted ? [r.attempted] : [])]) if (odd(e)) return odd(e);
       if (r.calls?.length) return `${a.type} calls ${r.calls[0].name}, and no program read here has an external`;
       // ---- the state after the step. Of a step that breaks a property it is the state at that event: every property has
       // read it, and no later send is made. Of any violation it is the last one that a counterexample shows

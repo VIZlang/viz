@@ -56,7 +56,6 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     proof: "this checks an action that a caller made up (viz run, the runtime). The search asks only for actions that are listed, and the rules hold the list",
     names: [
       "allowed: !p.from -> true",
-      "step: a.type === \"env_send\" -> true",
       "stepConv: a.type === \"env_send\" -> true (2)",
     ],
   },
@@ -296,15 +295,6 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     ],
   },
   {
-    open: "no program has an instant in a backend's message",
-    names: [
-      "delivers: this.timed && !(m.d && !this.ports[i].provided) -> true",
-      "delivers: (m.d && !this.ports[i].provided) -> false",
-      "delivers: !(m.d && !this.ports[i].provided) -> true",
-      "delivers: m.d -> true",
-    ],
-  },
-  {
     open: "no program has a 'provides' port without request clauses",
     names: [
       "stepConv: !p.provided -> true (2)",
@@ -341,13 +331,9 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
       "step: r.kind === \"property\" -> true",
       "step: r.k === \"violation\" -> true",
       "step: note -> true",
-      "handle: e instanceof RuntimeErr && e.where -> false",
       "amountText: a.x !== undefined -> true",
       "amountText: a.bound !== undefined -> false",
       "amountText: a.x !== undefined -> false",
-      "readError: t.k === \"date\" -> true",
-      "readError: args.length -> false",
-      "readError: args.length -> true",
     ],
   },
   {

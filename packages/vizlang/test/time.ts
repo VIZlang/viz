@@ -571,16 +571,19 @@ console.log("[viz run --seed near 2^53: a step that would pass it is drawn again
   }
   line(!short, short || "a run to the end of a range takes the exact number of ticks");
   // the end of a day past 2^53 ticks away, whose number of ms is rounded to one beyond it: the time to it passes in parts,
-  // the first at once. A run may end with every step left past 2^53, when more than half of that has passed
+  // the first at once. A run may end with every step left past 2^53, when more than half of that has passed, and not
+  // when the whole day is within it, as at the 1e7 ticks per ms of a start with fewer decimals
   let thrown = "";
   const ended = new Set<string>();
   for (let k = 1; k < 400; k += 7) for (let seed = 1; seed <= 3; seed++) {
     const start = `@2027-01-01T00:00:00.${String(k * 1234568).padStart(12, "0")}`;
+    // the ticks per ms of this run: the start's decimals, without the zeros at their end
+    const scale = 10 ** start.slice(-9).replace(/0+$/, "").length;
     try {
-      const r = runAny(svc(day), dated, { seed, steps: 12, trace: [{ action: "initial state", start }] as never }) as R, passed = ((r.steps ?? []) as { act?: { type: string; ms: number } }[]).flatMap((x) => (x.act?.type === "advance" ? [ticksOf(x.act.ms, 1e9) ?? 0] : []));
+      const r = runAny(svc(day), dated, { seed, steps: 12, trace: [{ action: "initial state", start }] as never }) as R, passed = ((r.steps ?? []) as { act?: { type: string; ms: number } }[]).flatMap((x) => (x.act?.type === "advance" ? [ticksOf(x.act.ms, scale) ?? 0] : []));
       ended.add(r.code!);
       if (!passed.length || passed.some((n) => !(n > 0))) thrown ||= `from ${start}, seed ${seed}: no time passes, or not whole ticks: ${JSON.stringify(r.steps)}`;
-      else if (r.code === "trace.decimals" ? !(passed.reduce((x, y) => x + y) > 2 ** 52) : r.code !== "stop.no_action" && r.code !== "stop.step_limit") thrown ||= `from ${start}, seed ${seed}: ${r.code} after ${passed.join(" + ")} ticks: ${r.message}`;
+      else if (r.code === "trace.decimals" ? scale * 86_400_000 < 2 ** 53 || !(passed.reduce((x, y) => x + y) > 2 ** 52) : r.code !== "stop.no_action" && r.code !== "stop.step_limit") thrown ||= `from ${start}, seed ${seed}: ${r.code} after ${passed.join(" + ")} ticks: ${r.message}`;
     } catch (e) { thrown ||= `from ${start}, seed ${seed}: ${(e as Error).message}`; }
   }
   if (!ended.has("stop.no_action") || !ended.has("trace.decimals")) thrown ||= `the runs end only with ${[...ended].join(", ")}`;
@@ -626,6 +629,18 @@ console.log("[a number of ms in ticks]");
     if (ticksOf((k * 7 + 1) / scale, scale) !== k * 7 + 1) bad.push(`${k * 7 + 1} ticks at ${scale}`);
   }
   line(!bad.length, bad.length ? bad.slice(0, 3).join("; ") : "the decimals of ms are read as they are written, at any size");
+}
+
+console.log("[a clock whose tick is more than 1 ms]");
+{
+  // 'scale' is a power of ten, also one below 1: the text of a step and its instant are the ms, not the ticks
+  const service = "contract C { message Go  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> F } }\nservice S {\n  provides cli: C\n  time { timer lag 0ms }\n}\n";
+  const said: string[] = [];
+  for (const [ms, scale] of [[10, 0.1], [100, 0.1], [300, 0.01], [1230, 0.1], [0, 0.1], [7, 1], [0.7, 10]] as const) {
+    const at = (runAny(service, "component X for S { on cli?Go { send cli!Ok } }", { scale, trace: [{ act: { type: "advance", ms } }] as never }) as { steps?: { action: string; now?: string }[] }).steps?.at(-1);
+    if (at?.action !== `time passes: ${ms} ms` || at.now !== `@${ms}ms`) said.push(`${ms} ms at ${scale} ticks per ms reads '${at?.action}', now ${at?.now}`);
+  }
+  line(!said.length, said.join("; ") || "an advance and its instant read in ms at a scale below 1");
 }
 
 console.log("[a crash of the checker in a trace's step]");

@@ -70,6 +70,10 @@ export interface State {
   /** item 9, RR-K: by port, the keys of the conversations that closed, on a port whose contract has `key fresh` (present
    *  only when there is one); a key leaves when its value is nowhere else in the state (item9-proof.md, 6.12) */
   uk?: Value[][];
+  /** the opaque and ordered values forgotten with a used key or a memo entry, the ordered ones without their `~` (present
+   *  only with `noteForgotten`, once there is one): no part of what the state is, so `canonical` leaves it out, and no new
+   *  value takes a name in it */
+  fg?: string[];
   /** the results of the pure externals (F7) seen so far (present only when an external is pure); an entry leaves when
    *  an opaque or ordered argument of it is nowhere else in the state */
   px?: Memo[];
@@ -210,6 +214,9 @@ export interface SemanticsOptions {
   keepMemo?: boolean;
   /** item 9, RR-K: keep every used key: `viz run`, whose traces name the keys */
   keepUsed?: boolean;
+  /** item 9, Lemma K: note in the state (`fg`) each value that it forgets with a used key or a memo entry: the replay of
+   *  a counterexample, whose `new` must take the names that `viz run`, which forgets nothing, will give */
+  noteForgotten?: boolean;
   /** where `new` takes its values (the runtime: values that never repeat). Default: the smallest `#n` not present in
    *  the state, nor made before in the same step. `n` counts the `new`s of the step, from 0. */
   fresh?: (type: string, n: number) => Value;
@@ -1835,9 +1842,16 @@ export class Semantics {
     }
     // item 9: a used key whose value nothing else holds is forgotten (item9-proof.md, Lemma K)
     if (s.uk && !this.opts.keepUsed) {
-      const present = textsIn({ ...s, uk: null });
+      const present = textsIn({ ...s, uk: null, fg: null });
+      if (this.opts.noteForgotten) this.note(s, s.uk.flat().filter((k) => !present.has(k as string)));
       s.uk = s.uk.map((ks) => ks.filter((k) => present.has(k as string)));
     }
+  }
+
+  /** Notes in `s` the opaque and ordered values among `vs` as forgotten (`noteForgotten`). */
+  private note(s: State, vs: Value[]): void {
+    const own = [...opaqueIn(vs), ...orderedIn(vs).map((v) => v.slice(1))];
+    if (own.length) s.fg = [...new Set([...(s.fg ?? []), ...own])];
   }
 
   /** The smallest message id not used in `s`. */
@@ -1962,8 +1976,9 @@ export class Semantics {
     const px = s.px!;
     delete s.px;
     // (a used key is no place of its value: it is forgotten itself when no other holds it)
-    const present = textsIn({ ...s, uk: null });
+    const present = textsIn({ ...s, uk: null, fg: null });
     s.px = px.filter((m) => this.pure.get(m.n)!.every((k) => present.has(m.a[k] as string)));
+    if (this.opts.noteForgotten) this.note(s, px.filter((m) => !s.px!.includes(m)).flatMap((m) => m.a));
   }
 
   /** `B only if C` (F7) on one event: a B fails unless a C of the same step came before it with the same values for

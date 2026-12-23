@@ -61,17 +61,28 @@ export function inProcessOnly(name: string, service: RService): boolean {
 
 /** Small domains: both booleans, every enum value, two opaque values (one more than the most conversations a
  *  keyed port takes, if that is more: so that an opening beyond `max` is refused), and for an int range its ends and
- *  every integer literal of the component (and the one on each side) inside the range. */
+ *  every integer literal of the component (and the one on each side) inside the range, with its sign; and of a comparison in
+ *  a read, the sums and the differences of its literals, where `abs(n - 50) <= 5` turns. */
 export function domains(pair: Pair): (t: RType) => Value[] {
   const lits = new Set<number>();
   const expr = (e: Expr) => {
     if (e.k === "int") lits.add(e.v);
-    if (e.k === "un") expr(e.e);
+    if (e.k === "un") { expr(e.e); if (e.op === "-" && e.e.k === "int") lits.add(-e.e.v); }
+    if (e.k === "fn") e.args.forEach(expr);
     if (e.k === "bin") { expr(e.l); expr(e.r); }
     if (e.k === "call") e.args.forEach(expr);
     if (e.k === "field") expr(e.key);
     if (e.k === "in") expr(e.e);
     if (e.k === "agg") { expr(e.e); if (e.where) expr(e.where); }
+  };
+  /** the literals of an expression of integers, each with its sign */
+  const ints = (e: Expr): number[] => (e.k === "int" ? [e.v] : e.k === "un" ? ints(e.e).map((v) => (e.op === "-" ? -v : v)) : e.k === "bin" ? [...ints(e.l), ...ints(e.r)] : e.k === "fn" ? e.args.flatMap(ints) : []);
+  const turns = (e: Expr) => {
+    if (e.k === "un") turns(e.e);
+    if (e.k !== "bin") return;
+    if (["==", "!=", "<", "<=", ">", ">="].includes(e.op)) { const vs = [...new Set(ints(e))].slice(0, 4); for (const a of vs) for (const b of vs) if (a !== b) for (const d of [a + b, a - b]) lits.add(d); }
+    turns(e.l);
+    turns(e.r);
   };
   const stmt = (s: Stmt) => {
     if (s.k === "assign") expr(s.e);
@@ -84,7 +95,7 @@ export function domains(pair: Pair): (t: RType) => Value[] {
     else if (s.k === "for") s.body.forEach(stmt);
   };
   for (const h of pair.component.handlers.values()) h.body.forEach(stmt);
-  for (const r of pair.component.reads?.values() ?? []) expr(r.e);
+  for (const r of pair.component.reads?.values() ?? []) { expr(r.e); turns(r.e); }
   for (const v of pair.component.vars) if (typeof v.init === "number") lits.add(v.init);
   const opaque = Array.from({ length: Math.max(2, ...pair.service.ports.map((p) => (p.max ?? 0) + 1)) }, (_x, n) => `#${n + 1}`);
   return (t) => {
