@@ -1517,6 +1517,10 @@ const MUTATIONS: Mutation[] = [
     edits: [["(isA(cause, StoreBreach) && heldBy(cause, \"hookFailed\") === true));", "isA(cause, StoreBreach));"]] },
   { name: "http-stop-told", what: "a wake that stops the run written as an error", file: HTTP,
     edits: [["if ((k || own) && !(isA(x, RunStopped))) console", "if (k || own) console"]] },
+  { name: "owes-read-marks", what: "rule O: a read whose store throws leaves the instance owed, and its host told (it takes no step)", file: DUR,
+    edits: [["      const D = this.store.read(x);\n      this.checkX(x, D);\n      none", "      const { D } = this.readFor(x);\n      this.checkX(x, D);\n      none"]] },
+  { name: "owes-read-clock", what: "a read asks the host's clock, whose error it then has", file: DUR,
+    edits: [["      const D = this.store.read(x);\n      this.checkX(x, D);\n      none", "      const D = this.store.read(x);\n      this.opts.clock?.();\n      this.checkX(x, D);\n      none"]] },
   { name: "owes-cut-at-once", what: "rule O: the same, for a firing whose commit a callback of the host cuts (`outside`)", file: DUR,
     edits: [["      yield* this.guardSteps(errs, this.restSteps(x, failed || this.later(x, inp)));\n      throw (refusal as", "      yield* this.guardSteps(errs, this.restSteps(x, failed));\n      throw (refusal as"]] },
   { name: "owed-wake-halved", what: "rule O: the wake of an owed instance comes after half the pause", file: HTTP,
@@ -9704,9 +9708,12 @@ interface OwesEntry {
   run: (h: OwesHost) => void;
   opts?: Partial<DurT.DurableOptions>;
   internal?: DurT.InternalOptions;
-  svc?: "strict" | "zoned";
+  svc?: "strict" | "zoned" | "reading";
   /** `before` is an earlier run's: the entry is the restart, or the first one after it */
   restart?: "itself" | "before";
+  /** it takes no step (item 9: a read, or a question about a sender): an error in it is the caller's alone, so nobody is told
+   *  and the instance owes nothing by it; `asks`: whether it reads the store at all */
+  still?: { asks: boolean };
 }
 const answered1 = (how: DurT.Answer) => (h: OwesHost) => { h.handed.shift()!.done(how, how === "fenced" ? { store: "SV", generation: 1 } : { store: "SV", generation: 2 }); };
 const owesEntries: OwesEntry[] = [
@@ -9735,12 +9742,15 @@ const owesEntries: OwesEntry[] = [
   { name: "a unit over the capacity", via: "receiveUnit", at: 1300, internal: { aged: { cli: { expiry: 5000, skew: 0, capacity: 1 } } }, before: (h) => h.send("Go", "a1"), run: (h) => h.send("Go+Beat", "u1") },
   { name: "the restart", via: "start", at: 1300, restart: "itself", before: (h) => { h.send("Go", "a1"); h.handed.splice(0); }, run: (h) => h.dr.start() },
   { name: "the first message after a restart", via: "receive", at: 1300, restart: "before", before: (h) => { h.send("Go", "a1"); h.handed.splice(0); }, run: (h) => h.send("Beat", "b2") },
+  { name: "a read", via: "read", svc: "reading", at: 1300, still: { asks: true }, before: (h) => h.send("Go", "a1"), run: (h) => { h.dr.read("x", "cli", "Held", []); } },
+  { name: "a question about a sender", via: "authorize", svc: "reading", at: 1300, still: { asks: false }, before: (h) => h.send("Go", "a1"), run: (h) => h.dr.authorize("x", "cli", "Go", undefined) },
 ];
 
 async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const gens = {
     roomy: await generatedFor(mod, load(OWES_SVC, OWES_COMP), "owes"),
     strict: await generatedFor(mod, load(OWES_SVC.replace("dup 9 on log", "dup 0 on log"), OWES_COMP), "owes-strict"),
+    reading: await generatedFor(mod, load(OWES_SVC.replace("  message Worst\n", "  message Worst\n  read Held: bool\n"), OWES_COMP.replace("  timer U\n", "  timer U\n  read Held = true\n")), "owes-reading"),
     // 1000 ms after 1970-01-01T00:00Z is 01:00:01 in Paris
     zoned: await generatedFor(mod, load(`type Ms = date 1ms in @1970-01-01T01:00:00.000 .. @1970-01-01T01:00:09.000 zone Europe/Paris\n${OWES_SVC.replace("service S {", `service S {\n  tz ${tzRelease()}`)}`, OWES_COMP.replaceAll("start T after 100ms", "start T at now(Ms) + 100")), "owes-zoned"),
   };
@@ -9897,7 +9907,7 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
   // an entry that makes no operation of the store and reads no clock is played with no error at all
   for (const e of owesEntries) {
     const made = play(e, closings[0]!, 0).ops + play(e, closings[0]!, 0, "clock").ops;
-    f.ok(made > 0, `[${b}] ${e.name} makes an operation of the store or reads the clock, so that one can throw (${made})`);
+    f.ok(e.still ? made === (e.still.asks ? 1 : 0) : made > 0, `[${b}] ${e.name} makes ${e.still ? (e.still.asks ? "one operation of the store" : "no operation of the store") : "an operation of the store or reads the clock, so that one can throw"} (${made})`);
   }
   for (const e of owesEntries) for (const at of ["store", "clock"] as const) for (const close of closings) {
     if (f.full) return;
@@ -9910,7 +9920,7 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
       n++;
       kinds.add(got.failed);
       // (the error reaches the caller, but the stop record's, whose failure is a notice)
-      f.ok(got.failed !== "" && (got.error !== "" || got.failed === "stopRecord") && got.told > 0 && !got.owing && !got.left.length && !got.wrong.length && got.hands <= want.hands + 1 && got.text === want.text,
+      f.ok(got.failed !== "" && (got.error !== "" || got.failed === "stopRecord") && (e.still ? got.told === 0 : got.told > 0) && !got.owing && !got.left.length && !got.wrong.length && got.hands <= want.hands + 1 && got.text === want.text,
         `[${b}] ${e.name}, the ${at} throwing at operation ${k} of ${want.ops} (${got.failed}), then ${how}: the next entry gives the host what is owed, and the host gets what the run without the error gives (${got.error ? "" : "no error at the caller; "}${got.told ? "" : "not told; "}${got.owing ? "still owing; " : ""}${[...got.left, ...got.wrong].join("; ")}; ${got.hands} hand-offs, ${want.hands} without the error; ${firstDiff(got.text, want.text)})`);
     }
   }
@@ -12885,6 +12895,7 @@ const OWN_GATE: Record<string, string[]> = {
     "restart-breach-let-through", "tick-refusal-lost", "pause-rejected-step",
   ],
   "owes": [
+    "owes-read-marks", "owes-read-clock",
     "steperror-ids-none",
     "tick-told-not-owed",
     "tick-clock-back-unmarked", "pause-unit-no-step", "pause-timer-no-step", "covered-any-mark",
