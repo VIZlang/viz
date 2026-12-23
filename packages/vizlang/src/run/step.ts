@@ -924,8 +924,11 @@ export class Semantics {
   }
   /** Item 9, SN2: `ev` of port `p` with these values comes from a sender `allow` lists. */
   allowed(p: RPort, ev: string, values: Value[]): boolean {
-    const by = p.from?.allow.find((a) => a.ev === ev)?.by;
-    return !by || by === "any" || by.includes(values[values.length - 1] as string);
+    if (!p.from) return true;
+    // allow lists every message and read the component receives (typecheck.ts); what it does not list, a reply that a peer
+    // names all the same, nobody may send
+    const by = p.from.allow.find((a) => a.ev === ev)?.by;
+    return !!by && (by === "any" || by.includes(values[values.length - 1] as string));
   }
 
   /** A delivery of `m` (the action `a`), and with time, when `m` carries instants, the same message arriving with an

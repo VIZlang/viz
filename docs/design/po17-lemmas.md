@@ -807,7 +807,7 @@ the typechecker's.
 | R68 | §5, V11 | `module.handlers`, `entry timer handler` (38) |
 | R69 | §5 | `module.reads` |
 | V2 | §2 V2 | `V2.reduction` (a three-level search, every step compared) |
-| G3 | SH | `shared helpers` (25 helpers, the same function objects) |
+| G3 | SH | `shared helpers` (26 helpers, the same function objects) |
 
 **Results** (the script run on a scratch copy of `origin/fix/po17-m2` at 142ec74, Node 20):
 

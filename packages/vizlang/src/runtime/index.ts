@@ -400,10 +400,13 @@ export interface RuntimeOptions {
 /** A message the runtime cannot take: unknown port or message, a value outside its type, or no key on a keyed
  *  port. */
 export class BadMessage extends Error {}
-/** A step refused because the clock reads less than the instance's last instant; `runtime`: whose clock (the durable
- *  runtime tells its own apart from one that an external passes on). */
+/** A step refused because the clock reads less than the instance's last instant; `isOf`: whether it is the clock of
+ *  `runtime` (the durable runtime tells its own apart from one that an external passes on). The runtime is no property
+ *  of the error, which a host may print or serialize. */
 export class ClockWentBack extends Error {
-  constructor(message: string, readonly runtime: object) { super(message); }
+  readonly #runtime: object;
+  constructor(message: string, runtime: object) { super(message); this.#runtime = runtime; }
+  isOf(runtime: object): boolean { return this.#runtime === runtime; }
 }
 
 /** A thrown value as text, never throwing itself (a bigint, a circular object, an object whose toString throws). */
@@ -783,6 +786,7 @@ export class Runtime {
   }
   /** the values of `what` (a message, or a read's parameters) from their wire form, each checked against its field */
   private wireValues(what: string, fields: { name: string; type: LangType }[], values: unknown[]): Value[] {
+    if (!Array.isArray(values)) throw new BadMessage(`the values of ${what} must be a list, one per field`);
     if (values.length !== fields.length) throw new BadMessage(`${what} has ${fields.length} field(s), got ${values.length}`);
     return values.map((v, k) => {
       const t = fields[k].type;
@@ -839,8 +843,9 @@ export class Runtime {
   private noSenders(port: string): never { throw new BadMessage(`port '${port}' has no senders ('from'): give none`); }
 
   /** Item 9 (PO13): the value of the read `read` of `port`, a function of the instance's committed state and of `args`,
-   *  both in the wire form of a message's fields. It runs no step and no monitor, reads no clock and no counter, records
-   *  nothing, and makes no instance: an entity that has received nothing is read in its initial state. Refused
+   *  both in the wire form of a message's fields. It runs no step and no monitor of the instance, reads no clock and no
+   *  counter, records nothing, and makes no instance: an entity that has received nothing is read in its initial state (its
+   *  key is the host's `instanceKey`). Its sender is checked as a message's is, A7 included (`sender`). Refused
    *  (`runtime.reentrant_delivery`) while an entry of the instance is going on (see `exclusive`). */
   read(entity: string, port: string, read: string, args: unknown[] = [], opts: { sender?: Value } = {}): Value {
     const i = this.port(port), p = this.sem.ports[i];
@@ -937,9 +942,10 @@ export class Runtime {
   /** Item 9, RR-H (3.2): the refusal of a request at `now` whose reply may be due only at or after the end of the range
    *  of dates; reported once per stretch, by port and message (A9). */
   private pastEnd(inst: Instance, p: RPort, msg: string, now: number, fresh: string[]): Violation | null {
-    const cl = this.sem.clocks;
-    if (!cl) return null;
-    const { within } = p.contract.requests!.find((r) => r.msg === msg)!, end = cl.from + cl.span, name = `${p.name}?${msg}`;
+    const cl = this.sem.clocks, clause = p.contract.requests!.find((r) => r.msg === msg);
+    // the name of a message the component sends is no request, and has no bound: the gate refuses it (A6)
+    if (!cl || !clause) return null;
+    const { within } = clause, end = cl.from + cl.span, name = `${p.name}?${msg}`;
     const n = this.observation(inst, "A9");
     if (now + within < end) { if (inst.rr) inst.rr.end = inst.rr.end.filter((x) => x !== name); return null; }
     const v: Violation = { kind: "outside_date_range", message: `the reply to ${name} at ${new Date(now).toISOString()} may be due ${within} ms later, not before the range ends at ${new Date(end).toISOString()}` };
@@ -959,7 +965,7 @@ export class Runtime {
     // item 9: the sender (`receive` checked it) is the last value of the message, as the step function has it
     if (p.from) vals.push(opts.sender!);
     const rr = pairsReplies(p);
-    if (rr && opts.id === undefined) throw new BadMessage(`port '${port}' has request clauses: a request needs an id, the same on every retry`);
+    if (rr && typeof opts.id !== "string") throw new BadMessage(`port '${port}' has request clauses: a request needs an id, a string, the same on every retry`);
     if (kind === "keyed" && (typeof opts.key !== "string" || !opts.key.startsWith("#"))) {
       throw new BadMessage(`port '${port}' is keyed: the message needs its conversation's key, an opaque value such as "#a1"`);
     }

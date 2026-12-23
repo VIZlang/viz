@@ -1363,6 +1363,17 @@ and it ends when its release is called, at a later hold of the unit or with the 
 under 4.7's rule, and one beyond the port's `dup` budget still reports its breach: the waits bound their rate, not
 their number (PA-3).
 
+**A unit whose outcome is unknown for any other reason** (no answer to a try, an answer that is none, a settlement the
+store or the clock cut) has a pause of `retryDelay` after that attempt. The adapter holds the unit from every hand-off
+but those of a step taken (`HandOff.hold(true)`), and arms one wake, which ends the hold. So the wake that rule O asks
+for, the one of another queue of the instance, one of the host's, a retry answered from the index, a step refused or a
+request the protocol rejects hands it no sooner. A step taken (durable-proof.md 3.9 says which) hands it all the same,
+as it hands every queue, and ends the hold. **A queue has one wake to come, whatever its unit waits for** (this pause,
+the wait after a refusal, a deferral's instant): the last attempt moves it to its own wait after itself, and what an
+earlier attempt had asked for is taken back. Under a steady flow of steps the steps hand the unit, and the wake comes
+when they stop. Nothing is lost by it: the hold and the wake are made together at the attempt's end, and end together,
+and a wake that an error cuts leaves the instance owed (rule O of durable-proof.md 3.9).
+
 A **500** answer of a VIZ receiver with the code `runtime.recorded_not_run` is `unknown`. The receiver gives it to a
 request it did not run because it has recorded an id of it and has no record that answers it (Q10's findings, and a unit
 only partly in the index: durable-proof.md 3.7), so it is no proof that the unit was not taken: most often the unit was,
@@ -1648,6 +1659,13 @@ when the stop record cannot be written; (27) the
 waits of 11.5 kept through a 2xx that settles nothing, and growing from 1 ms with `retryDelay` 0; (28) a private key
 given for a peer as encoded PEM refused.
 
+**Fourth item (2026-12-23)**, reported in the same way: (29) PA-4, the wakes of units with no known outcome, closed.
+Each such attempt asked for a wake of its own, and a wake hands the unit of every queue: a step taken in an outage, or a
+second queue, added wakes that went on by themselves while the receiver was away (with `retryDelay` 200 ms, ten messages
+taken in an outage made about 26 hand-offs a second of one unit in place of 5, each counted against the port's `dup`
+budget). Of its two solutions, one wake per instance or one per queue, the second is built (11.5): it alone keeps the
+pause after each attempt.
+
 ### 11.10 Open items
 
 - **PA-1, a signed refusal replayed to a later try.** Found on the merged code (2026-12-22), with keys and without
@@ -1680,13 +1698,3 @@ given for a peer as encoded PEM refused.
   the unit was taken by any run of its store (an entry kept beyond the horizon, a hash per unit), which ends the wait
   with no operator where every receiver is VIZ's. Recommended: (a) and (b), and (c) with retention by age, which keeps
   the ids long enough.
-- **PA-4, the wakes of a unit whose receiver does not answer add up.** Found on the merged code (2026-12-23). Each
-  hand-off with no known outcome asks for a wake after `retryDelay`, and a step taken meanwhile hands the unit again, so
-  asks for another: each goes on by itself while the receiver is away. So do two queues of one instance, with no step
-  taken: the wake one asked for hands the other's unit too. With `retryDelay` 200 ms, ten messages taken in
-  an outage make about 26 hand-offs a second of one unit in place of 5, each counted against the port's `dup` budget; a
-  wake that finds the unit in flight ends its round, so there are at most as many as the tries of one hand-off fit in a
-  `retryDelay`. Nothing is lost. Solutions: (a) one such wake per instance at a time, as rule O's (durable-proof.md
-  3.9): the unit then may be handed sooner than `retryDelay` after its last attempt, by the wake an earlier one asked
-  for; (b) one per queue, which the last attempt moves to `retryDelay` after itself; under a steady flow of steps the
-  steps hand the unit. Recommended: (b), which keeps the pause after each attempt.

@@ -14,7 +14,7 @@ import type * as HttpT from "../src/runtime/http.js";
 import * as http from "../src/runtime/http.js";
 import type * as RuntimeT from "../src/runtime/index.js";
 import * as runtime from "../src/runtime/index.js";
-import { load, loadGenerated } from "../../../test/conformance/harness.js";
+import { compare, domains, inProcess, load, loadGenerated, traces } from "../../../test/conformance/harness.js";
 import { Beside } from "./differential/beside.js";
 import { rng } from "./differential/generate-timed.js";
 import { referenceTimed } from "./differential/regions.js";
@@ -103,11 +103,41 @@ const ONLY: [string, string, string][] = [
   ["a request clause", CLIENT.replace("provides cli: Cli  requires desk", "provides desk"), "component C for S { on desk?Go { send desk!Ok } }"],
 ];
 
+// the desk with and without a key, senders and dates, for the table of what may come from outside
+interface Variant { keyed: boolean; senders: boolean; dates: boolean }
+const VARIANTS: Variant[] = [false, true].flatMap((keyed) => [false, true].flatMap((senders) => [false, true].map((dates) => ({ keyed, senders, dates }))));
+const variant = ({ keyed, senders, dates }: Variant): [string, string] => {
+  let s = keyed ? KEYED : SERVICE, c = keyed ? KCOMP : COMP;
+  if (!senders) { s = s.replace(" from Role", "").replace(ALLOW, ""); c = c.replaceAll(" from who", ""); }
+  if (dates) { s = `type Day = date 1d in @2026-01-01 .. @2026-01-02 zone +00:00\n${s}`; c = c.replace("timer T", "var d: Day  timer T").replace(/(on cli\S*\?Ask\(n\)[^{]*\{)/, "$1 d = now(Day) "); }
+  return [s, c];
+};
+
+// the shapes of a program that the desk does not have, one each
+const RR = "protocol { initial I  I ? Ask -> W  W ! Yes -> I  W ! Late -> I }  request Ask -> Yes within 5ms else Late";
+const ASKS = `contract C { message Ask  message Yes  message Late  ${RR} }`, GO = "contract G { message Go  protocol { initial I  I ? Go -> I } }", LAG = "time { timer lag 0ms }";
+const SHAPES = {
+  fields: [`contract C { message Ask  message Yes(a: int[0..3], b: int[0..3])  message Late  ${RR} }\nservice S { provides cli: C  ${LAG} }`, "component X for S { on cli?Ask { send cli!Yes(1, 2) } }"],
+  // the second conversation's request answers the first's, and its own
+  both: [`type K = opaque\ncontract C { key k: K  message Ask  message Yes(n: int[0..1])  message Late  ${RR} }\nservice S { provides cli: C max 3  ${LAG} }`,
+    "component X for S { var w: K  on cli[c]?Ask { if w == none { w = c } else { send cli[w]!Yes(0)  w = none  send cli[c]!Yes(1) } } }"],
+  ports: [`${ASKS.replace("message Yes", "message Yes(n: int[0..1])")}\n${GO}\nservice S { provides cli: C  provides web: C  provides go: G  ${LAG} }`,
+    "component X for S { var w: bool = false  on cli?Ask { w = true }  on web?Ask { send web!Yes(1) }  on go?Go { if w { w = false  send cli!Yes(0) } } }"],
+  line: [`type H = timeline back 2 max 1\ncontract C { message Ask(h: H[0..1])  message Yes  message Late  ${RR} }\nservice S { provides cli: C  ${LAG} }`, "component X for S { on cli?Ask(h) { send cli!Yes } }"],
+  instant: [`contract C { message Ask(at: time[0ms..1ms])  message Yes  message Late  ${RR} }\nservice S { provides cli: C  ${LAG} }`, "component X for S { on cli?Ask(at) { send cli!Yes } }"],
+  mine: ["type K = opaque\ncontract C { key k: K  message Go  message Ok  protocol { initial I  I ? Go -> W  W ! Ok -> I }  read Mine(x: K): bool }\nservice S { provides cli: C }", "component X for S per q: K { read Mine(x) = x == q  on cli?Go { send cli!Ok } }"],
+  waits: [`${ASKS}\n${GO}\nservice S { provides cli: C  provides go: G  ${LAG} }`, "component X for S { var w: bool = false  on cli?Ask { w = true }  on go?Go { if w { w = false  send cli!Yes } } }"],
+  end: [`${ROLES}\ntype Day = date 1d in @2026-01-01 .. @2026-01-02 zone +00:00\ncontract C { message Ask(n: int[0..1])  message Yes  message Late  ${RR} }\nservice S { provides cli: C from Role  allow { cli?Ask by A }  ${LAG} }`, "component X for S { var d: Day  on cli?Ask(n) { d = now(Day)  send cli!Yes } }"],
+} satisfies Record<string, [string, string]>;
+
 let made = 0;
 const gen = (svc: string, comp: string) => loadGenerated(load(svc, comp), tmp, `m${++made}`);
 const plain = await gen(SERVICE, COMP), keyed = await gen(KEYED, KCOMP), dated = await gen(DATED, DCOMP);
 const fresh = await gen(FRESH, FCOMP), once = await gen(ONCE, ONCECOMP);
 const only = await Promise.all(ONLY.map(async ([what, s, c]) => [what, await gen(s, c)] as const));
+const variants = await Promise.all(VARIANTS.map(async (v) => [v, await gen(...variant(v))] as const));
+const openPlain = variants.find(([v]) => !v.keyed && !v.senders && !v.dates)![1], openKeyed = variants.find(([v]) => v.keyed && !v.senders && !v.dates)![1];
+const shapes = Object.fromEntries(await Promise.all(Object.entries(SHAPES).map(async ([k, [s, c]]) => [k, await gen(s, c)] as const))) as Record<keyof typeof SHAPES, RuntimeT.Generated>;
 const asClient = await Promise.all([[CLIENT, CLIENTCOMP], [READER, READERCOMP]].map(([s, c]) => gen(s, c)));
 
 interface Host { clock: number; ok: () => boolean; calls: string[]; breaches: string[]; ids: (string | null)[]; out: RuntimeT.Outbound[]; due: RuntimeT.Scheduled[]; hook?: (where: string) => void }
@@ -340,6 +370,161 @@ function freshKeys(R: Rt) {
   }
 }
 
+// ---------------------------------------------------------------- replies, refusals before the step, two ports
+
+function edges(R: Rt) {
+  const ask = (rt: RuntimeT.Runtime, id: string, values: unknown[] = [], port = "cli", more: object = {}) => rt.receive("e", port, "Ask", values, { id, ...more });
+  // each field of a reply has its own value, and the host's copy of a reply is not the record
+  const f = hosted(R, shapes.fields).rt, first = ask(f, "r");
+  must(json(first.reply?.fields) === '{"a":1,"b":2}', `a reply of two fields gives ${json(first.reply)}`);
+  for (const d of [first, ask(f, "r")]) { d.reply!.fields.a = 3; if (d.replies) d.replies[0].reply.fields.b = 3; }
+  must(json(ask(f, "r").reply?.fields) === '{"a":1,"b":2}', "a host that changes the reply it got changes the record");
+  // a step that answers two conversations
+  const b = hosted(R, shapes.both).rt;
+  ask(b, "a", [], "cli", { key: "#a" });
+  const two = ask(b, "b", [], "cli", { key: "#b" });
+  must(two.reply?.fields.n === 1 && json(two.replies?.map((x) => [x.request, x.key, x.reply.fields.n])) === '[["a","#a",0],["b","#b",1]]', `a step that answers two conversations gives ${json([two.reply, two.replies])}`);
+  must(ask(b, "a", [], "cli", { key: "#a" }).reply?.fields.n === 0, "the reply to the other conversation is not on its record");
+  // the ids of two ports are apart, also while one waits
+  const { rt: p, h: ph } = hosted(R, shapes.ports);
+  must(ask(p, "r").outcome === "received" && ask(p, "r", [], "web").reply?.fields.n === 1 && ask(p, "r").outcome === "pending", "the same id on two ports is taken for one request");
+  must(p.receive("e", "go", "Go", [], { id: "g" }).replies?.[0].request === "r" && ask(p, "r").reply?.fields.n === 0 && ask(p, "r", [], "web").reply?.fields.n === 1 && !ph.breaches.length && records(p, "e") === null, "a request of one port has the other's reply");
+  // refused for its window, of a timeline before the step or of an instant in it: on record, and no breach of the client
+  let at = 0;
+  const line = hosted(R, shapes.line, { counters: { H: () => at } }), late = hosted(R, shapes.instant);
+  for (const [what, { rt, h }, value, later, reason] of [["a timeline", line, 5, () => { at = 5; }, "window"], ["an instant", late, 9, () => { late.h.clock = 9; }, "late"]] as const) {
+    const d = ask(rt, "r", [value]);
+    must(d.outcome === "rejected" && d.reason === reason && !d.replayed && !d.breach && !h.breaches.length, `a request outside its window of ${what} gives ${json(d)}`);
+    later();
+    const again = ask(rt, "r", [value]);
+    must(again.outcome === "rejected" && again.reason === reason && again.replayed === true && !h.breaches.length && records(rt, "e") === null, `its retry, inside the window, gives ${json(again)}`);
+    must(ask(rt, "s", [value]).outcome === "received", `another request with ${what} in its window is refused`);
+  }
+  // the instance's key in a read
+  const m = hosted(R, shapes.mine).rt;
+  must(m.read("a", "cli", "Mine", ["#a"]) === true && m.read("a", "cli", "Mine", ["#b"]) === false, "a read does not have the instance's key");
+  // an id is any text: with '|', and retention that takes it from the record's name
+  const w = hosted(R, shapes.waits, { retention: { ids: 3, records: 1 } }).rt;
+  ask(w, "a|b");
+  must(ask(w, "a|b").outcome === "pending" && records(w, "e") === null && w.receive("e", "go", "Go", [], { id: "g" }).replies?.[0].request === "a|b", "an id with '|' loses its record");
+  // a request refused at the end of the dates has its sender in the event, as every event of its port
+  const end = hosted(R, shapes.end, {}, Date.parse("2026-01-03T00:00Z") - 1).rt, x = ask(end, "r", [1], "cli", A);
+  must(x.violation?.kind === "outside_date_range" && json(x.events.map((e) => e.values)) === '[[1,"A"]]', `the event of a request refused at the end of the dates is ${json(x.events)}`);
+  // a reply past its bound is given, and reported once, by the step that gives it; a tick before says that it is late
+  for (const tick of [false, true]) {
+    const said: string[] = [], { rt, h } = hosted(R, shapes.waits, { onViolation: (_e, v) => { said.push(`${v.kind} ${v.property}`); } });
+    ask(rt, "r");
+    h.clock = 5;
+    must(!rt.tick("e").late.length && !said.length, "a request at its bound is late");
+    h.clock = 9;
+    if (tick) { const { late } = rt.tick("e"); must(json(late) === '["cli.Ask.answered"]' && !said.length, `a tick past a request's bound gives ${json(late)}, and reports ${json(said)}`); }
+    must(rt.receive("e", "go", "Go", [], { id: "g" }).replies?.length === 1 && json(said) === '["property cli.Ask.answered"]', `a reply past its bound is reported as ${json(said)}`);
+  }
+}
+
+/** the conformance comparison on two replies of two fields: it holds a reply's values, which no other part of it sees */
+async function conforms(R: Rt) {
+  const pair = load(...SHAPES.fields);
+  for (const [k, t] of traces(pair).traces.entries()) {
+    const d = await compare(pair, t, inProcess(shapes.fields, pair.service, `t${k}`, R.Runtime));
+    must(d === null, `the conformance comparison: ${d}`);
+  }
+}
+
+// ---------------------------------------------------------------- everything a peer may write
+
+/** The table of 3.8: every name, values, sender, id and key that may come from outside, on each kind of port and at each
+ *  moment of the conversation, against the answer that the order of the checks gives. What a check before the records
+ *  refuses leaves the instance as it was, and makes none; and no input is an internal error. */
+function inputs(R: Rt): Record<string, number> {
+  const did: Record<string, number> = {};
+  const START = Date.parse("2026-01-01T00:00Z"), END = Date.parse("2026-01-03T00:00Z");
+  type Sender = unknown;
+  interface Input { msg: string; values: unknown; sender?: Sender; id: unknown; key?: unknown }
+  const NAMES: [string, unknown][] = [["Ask", [1]], ["Ask", [2]], ["Stop", []], ["Yes", [1]], ["No", []], ["Late", []], ["Bye", []], ["Sum", []], ["Near", [1]],
+    ["Nope", []], ["", []], ["constructor", []], ["__proto__", []], ["toString", []], ["ask", [1]], ["?Ask", [1]]];
+  const SHAPES: [string, unknown][] = [["Ask", []], ["Ask", [4]], ["Ask", ["1"]], ["Ask", [null]], ["Ask", [1, 1]], ["Ask", [1, "A"]], ["Ask", "1"], ["Ask", null], ["Ask", undefined], ["Ask", { 0: 1, length: 1 }], ["Yes", []], ["Stop", [1]]];
+  const SENDERS: Sender[] = ["A", "B", undefined, null, "Z", "", 1, {}, "constructor", "__proto__"], IDS = ["n", "", "a|b", "__proto__", "constructor", undefined, null, 5, {}], KEYS = ["#a", "#", "#a|b", undefined, null, "a", "", 5, {}, "__proto__"];
+  const isRole = (x: unknown) => x === "A" || x === "B";
+  const received = (m: string) => m === "Ask" || m === "Stop", reply = (m: string) => ["Yes", "No", "Late", "Bye"].includes(m);
+  const shaped = (m: string, v: unknown) => Array.isArray(v) && (m === "Ask" || m === "Yes" ? v.length === 1 && Number.isInteger(v[0]) && v[0] >= 0 && v[0] <= 3 : v.length === 0);
+  /** what the checks that read no instance say, in their order; null: nothing */
+  const first = (v: Variant, ev: string, known: boolean, sender: Sender, id: unknown, key: unknown): string | null => {
+    if (!known) return "malformed";
+    if (!v.senders) { if (sender !== undefined) return "malformed"; } else {
+      if (!isRole(sender)) return "sender_form";
+      if (!({ "?Ask": "A", "?Stop": "B", "@Sum": "AB", "@Near": "B" } as Record<string, string>)[ev]?.includes(sender as string)) return "not allowed";
+    }
+    if (ev[0] === "@") return null;
+    return typeof id !== "string" || (v.keyed && !(typeof key === "string" && key.startsWith("#"))) ? "malformed" : null;
+  };
+  for (const [v, g] of variants) {
+    const by = (m: string) => (v.senders ? { sender: m === "Stop" ? "B" : "A" } : {}), key = v.keyed ? { key: "#a" } : {};
+    // the moments: no instance; one that answered; one whose request waits; one that answered the id that comes again; and,
+    // with dates, the end of the range, with an instance and without
+    for (const when of ["first contact", "answered", "waiting", "the id again", ...(v.dates ? ["the end", "the end, first contact"] : [])]) {
+      const { rt: from } = hosted(R, g, {}, START);
+      const taken = when === "waiting" ? 2 : 1;
+      if (!when.includes("first")) must(from.receive("e", "cli", "Ask", [taken], { id: "r", ...key, ...by("Ask") }).outcome === "received", `${json(v)}: no request is taken`);
+      const data = from.exportInstance("e");
+      // each input on an entity of its own, in the state of the moment
+      const { rt, h } = hosted(R, g, {}, when.startsWith("the end") ? END - 5 : START), was = json(data);
+      let e = "", n = 0;
+      const check = (what: string, x: Input, want: string, run: () => unknown) => {
+        e = `e${++n}`;
+        h.breaches.length = 0;
+        if (data) rt.importInstance(e, structuredClone(data));
+        let got: string;
+        try {
+          const d = run() as Delivery | Value;
+          got = what === "read" ? `read ${json(d)}` : ((d) => (d.code ? d.code : d.violation ? d.violation.kind : d.reason ?? d.outcome))(d as Delivery);
+        } catch (e) {
+          const c = (e as { code?: string }).code;
+          got = e instanceof R.BadMessage ? "malformed" : c === "runtime.sender_refused" ? "not allowed" : (e as Error).message.startsWith("sender_form: ") ? "sender_form" : `an error: ${(e as Error).message}`;
+        }
+        const at = `${json(v)}, ${when}: ${what} ${json(x)}`;
+        must(got === want, `${at} gives '${got}', where the order of the checks gives '${want}'`);
+        const early = what === "read" || ["malformed", "not allowed", "sender_form", "replayed"].includes(want);
+        if (early) must(json(rt.exportInstance(e)) === was, `${at}, ${want}, changes the instance, or makes one`);
+        // the gate's refusal leaves its record alone: no conversation opens, and the client's state is the component's
+        const s = rt.exportInstance(e)?.state, side = (x: RuntimeT.InstanceData["state"]) => json([x.v, x.mv, x.ev, x.cv]);
+        if (want === "protocol") must(data ? side(s!) === side(data.state) : !s!.cv?.some((cs) => cs.length), `${at}, refused, changes the conversation: ${json([s!.mv, s!.cv])}`);
+        must(records(rt, e) === null, `${at}: ${records(rt, e)}`);
+        const reports = { sender_form: "sender_form", protocol: "client_deviation", "runtime.id_reuse": "client_deviation", outside_date_range: "outside_date_range" }[want];
+        must(json(h.breaches.map((b) => b.split(":")[0])) === json(reports ? [reports] : []), `${at} is reported as ${json(h.breaches)}`);
+        did[want.startsWith("read") ? "read" : want] = (did[want.startsWith("read") ? "read" : want] ?? 0) + 1;
+      };
+      const receive = (x: Input) => {
+        const conv = v.keyed ? x.key : "#a", known = (received(x.msg) || reply(x.msg)) && shaped(x.msg, x.values);
+        const same = x.msg === "Ask" && json(x.values) === json([taken]) && conv === "#a" && (!v.senders || x.sender === "A");
+        const want = first(v, `?${x.msg}`, known, x.sender, x.id, x.key)
+          ?? (when === "the id again" && x.id === "r" ? (same ? "replayed" : "runtime.id_reuse")
+            : when.startsWith("the end") && received(x.msg) ? "outside_date_range"
+            : reply(x.msg) || (when === "waiting" && conv === "#a") ? "protocol" : "received");
+        check("receive", x, want, () => rt.receive(e, "cli", x.msg, x.values as unknown[], { id: x.id as string, ...("key" in x ? { key: x.key as string } : {}), ...(x.sender === undefined ? {} : { sender: x.sender as Value }) }));
+      };
+      const id = when === "the id again" ? "r" : "n", senders = v.senders ? SENDERS : [undefined, "A", null];
+      for (const [msg, values] of [...NAMES, ...SHAPES]) for (const sender of senders) receive({ msg, values, sender, id, ...key });
+      for (const [msg, values] of NAMES) for (const sender of senders.slice(0, 3)) {
+        for (const x of IDS) receive({ msg, values, sender, id: x, ...key });
+        for (const x of KEYS) receive({ msg, values, sender, id, key: x });
+      }
+      const sum = data ? (data.state.v.sum as number) : 0;
+      for (const [read, args] of [...NAMES, ["Near", []], ["Near", [4]], ["Near", null], ["Sum", [1]]] as [string, unknown][]) for (const sender of senders) {
+        const known = read === "Sum" ? json(args) === "[]" : read === "Near" && json(args) === "[1]";
+        const want = first(v, `@${read}`, known, sender, "n", "#a") ?? `read ${read === "Sum" ? sum : sum - 1 <= 1}`;
+        check("read", { msg: read, values: args, sender, id: "" }, want, () => rt.read(e, "cli", read, args as unknown[], sender === undefined ? {} : { sender: sender as Value }));
+      }
+      // no port of that name
+      for (const port of ["nope", "", "constructor", "__proto__"]) {
+        check("receive", { msg: port, values: [], id }, "malformed", () => rt.receive(e, port, "Ask", [1], { id, ...key }));
+        check("read", { msg: port, values: [], id }, "malformed", () => rt.read(e, port, "Sum", []));
+      }
+    }
+  }
+  return did;
+}
+
 // ---------------------------------------------------------------- RR-H
 
 function rangeEnd(R: Rt) {
@@ -475,7 +660,7 @@ function walks(R: Rt, seeds: number): Record<string, number> {
   const did: Record<string, number> = {};
   const note = (w: string) => { did[w] = (did[w] ?? 0) + 1; };
   for (let seed = 1; seed <= seeds; seed++) {
-    const r = rng(seed), below = (n: number) => Math.floor(r() * n), byKey = seed % 2 === 0, single = seed % 4 === 0, g = single ? fresh : byKey ? keyed : plain;
+    const r = rng(seed), below = (n: number) => Math.floor(r() * n), byKey = seed % 2 === 0, single = seed % 8 === 0, noFrom = seed % 8 >= 4, g = single ? fresh : noFrom ? (byKey ? openKeyed : openPlain) : byKey ? keyed : plain;
     // the keys whose conversation closed (a conversation closes with the reply to Stop)
     const used = new Set<string>();
     const said: string[] = [];
@@ -497,7 +682,9 @@ function walks(R: Rt, seeds: number): Record<string, number> {
       if (what < 7) {
         const ids = [...book.keys()], old = ids.length > 0 && r() < 0.45, id = old ? ids[below(ids.length)] : `r${seed}.${n}`;
         const stop = below(byKey ? 4 : 14) === 0;
-        let q = { msg: stop ? "Stop" : "Ask", values: stop ? [] : [below(4)], key, ...(stop ? B : A) };
+        const named = noFrom && below(6) === 0 ? ([["Yes", [below(4)]], ["No", []], ["Late", []], ["Bye", []]] as [string, unknown[]][])[below(4)] : null;
+        let q: { msg: string; values: unknown[]; key: string; sender?: string } = { msg: named?.[0] ?? (stop ? "Stop" : "Ask"), values: named?.[1] ?? (stop ? [] : [below(4)]), key, ...(noFrom ? {} : stop ? B : A) };
+        if (named) note("a reply's name");
         if (old && r() < 0.7) q = JSON.parse(book.get(id)!.q) as typeof q;
         const b = book.get(id), d = rt.receive("e", "cli", q.msg, q.values, { id, sender: q.sender, ...(byKey ? { key: q.key } : {}) });
         if (b && b.q !== json(q)) {
@@ -521,6 +708,13 @@ function walks(R: Rt, seeds: number): Record<string, number> {
       else if (what === 8) {
         const due = rt.exportInstance("e")?.due.find(([t]) => t === "T")?.[1];
         if (due) { clock = h.clock = Math.max(clock, due.at); settle(rt.fire("e", "T", due.generation)); }
+      } else if (what === 9 && below(3)) {
+        // a sender that may not, or a name that is no request: nothing of the instance changes, and nothing is reported
+        const msg = ["Ask", "Yes", "Bye", "Sum", "Near", "Nope", "constructor", "__proto__"][below(8)], id = r() < 0.5 ? `r${seed}.${below(n + 1)}` : `odd${n}`;
+        const was = json(rt.exportInstance("e")), x = thrown(() => rt.receive("e", "cli", msg, msg === "Ask" || msg === "Yes" ? [1] : [], { id, sender: "B", ...(byKey ? { key } : {}) }));
+        const forbids = !noFrom && ["Ask", "Yes", "Bye"].includes(msg);
+        must((forbids ? x?.code === "runtime.sender_refused" : x instanceof R.BadMessage) && json(rt.exportInstance("e")) === was, `seed ${seed}: '${msg}' from B gives ${x?.message ?? "no error"}, or changes the instance`);
+        note("an odd input");
       } else if (what === 9) { const d = rt.exportInstance("e"); ({ rt, h } = host()); if (d) rt.importInstance("e", JSON.parse(json(d)) as never); note("a restart"); }
       const bad = records(rt, "e");
       must(bad === null, `seed ${seed}: ${bad}`);
@@ -547,12 +741,15 @@ async function refusals(R: Rt, H: typeof HttpT, D: typeof DurableT) {
 
 // ---------------------------------------------------------------- run
 
-type Gate = "exchange" | "deviations" | "freshKeys" | "twoSenders" | "rangeEnd" | "senders" | "reads" | "walks" | "refusals";
+type Gate = "exchange" | "edges" | "conforms" | "deviations" | "freshKeys" | "inputs" | "twoSenders" | "rangeEnd" | "senders" | "reads" | "walks" | "refusals";
 const SAYS: Record<Gate, string> = {
   exchange: "check 8: a request is answered once, and every retry from its record, which lives as long as its id",
+  edges: "a reply's fields, a step that answers two conversations, two ports, a refusal for a window, a reply past its bound",
+  conforms: "the conformance comparison holds the fields of a reply",
   deviations: "G9-8: a request in a pending state and an id used again are refused, change nothing, and are reported once, across retries and a restart",
   freshKeys: "G9-8: under 'key fresh' an opening with a used key is refused and reported once while the key is remembered, and taken as any key's after",
   twoSenders: "G9-8: a retry by another sender gets no reply, and is reported",
+  inputs: "every name, sender, id and key from outside, at each moment of a conversation, gets the answer of the order of the checks, and one refused before the records leaves nothing",
   rangeEnd: "RR-H: a request is taken only when its bound ends before the range of dates, refused with one report a stretch, and a retry is answered at any instant",
   senders: "G9-4: a sender not allowed, or outside its type, is refused at every message and read with nothing of the instance read",
   reads: "G9-3: a read gives the state between steps, changes nothing, and is refused during one",
@@ -560,14 +757,14 @@ const SAYS: Record<Gate, string> = {
   refusals: "serveHttp, the durable runtime and a component that is the client refuse the forms (runtime.frontend_forms)",
 };
 const gates = (R: Rt, H: typeof HttpT, D: typeof DurableT, seeds: number): Record<Gate, () => unknown> => ({
-  exchange: () => exchange(R), deviations: () => deviations(R), freshKeys: () => freshKeys(R), twoSenders: () => twoSenders(R), rangeEnd: () => rangeEnd(R), senders: () => senders(R), reads: () => reads(R), walks: () => walks(R, seeds), refusals: () => refusals(R, H, D),
+  exchange: () => exchange(R), edges: () => edges(R), conforms: () => conforms(R), deviations: () => deviations(R), freshKeys: () => freshKeys(R), twoSenders: () => twoSenders(R), inputs: () => inputs(R), rangeEnd: () => rangeEnd(R), senders: () => senders(R), reads: () => reads(R), walks: () => walks(R, seeds), refusals: () => refusals(R, H, D),
 });
 console.log("[the gates]");
 for (const [name, f] of Object.entries(gates(runtime, http, durable, 400)) as [Gate, () => unknown][]) {
   try {
     const did = await f() as Record<string, number> | undefined;
     line(true, SAYS[name]);
-    if (did) { console.log(`        ${Object.entries(did).map(([k, n]) => `${k}: ${n}`).join("; ")}`); line(["a reply", "a retry", "taken", "an id reused", "out of the protocol", "beyond max", "a restart", "a used key"].every((k) => did[k] > 20), "the random clients do each of these more than 20 times"); }
+    if (did) { console.log(`        ${Object.entries(did).map(([k, n]) => `${k}: ${n}`).join("; ")}`); if (name === "walks") line(["a reply", "a retry", "taken", "an id reused", "out of the protocol", "beyond max", "a restart", "a reply's name", "an odd input", "a used key"].every((k) => did[k] > 20), "the random clients do each of these more than 20 times"); }
   } catch (e) { line(false, `${name}: ${(e as Error).stack?.split("\n").slice(0, e instanceof Fails ? 1 : 4).join(" ")}`); }
 }
 {
@@ -579,14 +776,25 @@ for (const [name, f] of Object.entries(gates(runtime, http, durable, 400)) as [G
 // ---------------------------------------------------------------- the module beside the interpreter
 
 // run-timed.ts --frontend compares them on its random programs; here, on COMP, a changed module must differ
+// the conformance runs try each read on both sides of a boundary that only the read names
+{
+  const pair = load("contract C { message Go  protocol { initial I  I ? Go -> I }  read Big(n: int[0..100]): bool }\nservice S { provides cli: C }", "component X for S { read Big(n) = n > 50  on cli?Go { } }");
+  const vs = domains(pair)({ k: "int", lo: 0, hi: 100 });
+  line([49, 50, 51].every((n) => vs.includes(n)), `the arguments of a read have the integers of its expression (${vs.join(", ")})`);
+}
 console.log("[the module beside the interpreter]");
 {
-  const search = (edit?: (code: string) => string): Beside => {
+  const search = (edit?: (code: string) => string, svc = SERVICE, comp = COMP): Beside => {
     let b: Beside | undefined;
-    try { referenceTimed(SERVICE, COMP, { maxStates: 400, target: { kind: "none" }, module: (s, c) => (b = new Beside(s, c, edit)) }); } catch (e) { if (!b?.differs) throw e; }
+    try { referenceTimed(svc, comp, { maxStates: 400, target: { kind: "none" }, module: (s, c) => (b = new Beside(s, c, edit)) }); } catch (e) { if (!b?.differs) throw e; }
     return b!;
   };
   const right = search();
+  // -0 and 0 are two arguments of an external
+  const zero = [SHAPES.fields[0].replace("provides cli: C", "provides cli: C  external ok(n: int[0..1]): bool"), "component X for S { var n: int[0..1] = 0  on cli?Ask { if ok(n) { n = 0 }  send cli!Yes(1, 2) } }"], arg = 'x.call("ok", [v["n"]])';
+  let had = false;
+  const same = search(undefined, zero[0], zero[1]), minus = search((c) => { had = c.includes(arg); return c.replace(arg, 'x.call("ok", [-v["n"]])'); }, zero[0], zero[1]);
+  line(had && !same.differs && same.runs > 0 && /number -0/.test(minus.differs), `a module that asks an external about -0 for 0 differs: ${minus.differs.slice(0, 160)}`);
   line(!right.differs && right.runs > 200, right.differs || `they agree on ${right.runs} runs and reads`);
   for (const [what, from, to] of [
     ["a reply of another kind", 'x.send("cli", "No", []);\n      } else', 'x.send("cli", "Late", []);\n      } else'],
@@ -618,7 +826,29 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "exchange", name: "the records are not restored", file: RT, from: "    ...(x.rr ? { rr: exchangesOf(x.rr) } : {}),\n", to: "" },
   { gate: "exchange", name: "a request out of the protocol is its client's last message, so the pending one's record may be dropped", file: RT, from: "    if (to === undefined) return;\n    const last", to: "    if (to === undefined) { if (conv) conv.last = { m: m.m, a: [...m.a], id: m.id! }; return; }\n    const last" },
   { gate: "exchange", name: "a record outlives its id", file: RT, from: ".has(k.slice(k.indexOf(\"|\") + 1))) { inst.rr.x.delete(k);", to: ".has(k.slice(k.indexOf(\"|\") + 1))) { void 0;" },
-  { gate: "exchange", name: "a request without an id is taken", file: RT, from: "if (rr && opts.id === undefined) throw", to: "if (false) throw" },
+  { gate: "exchange", name: "a request without an id is taken", file: RT, from: "if (rr && typeof opts.id !== \"string\") throw", to: "if (false) throw" },
+  { gate: "edges", name: "the fields of a reply are swapped", file: RT, from: "[f.name, values[k] as Value]", to: "[f.name, values[fields.length - 1 - k] as Value]" },
+  { gate: "conforms", name: "the comparison, the fields of a reply swapped", file: RT, from: "[f.name, values[k] as Value]", to: "[f.name, values[fields.length - 1 - k] as Value]" },
+  { gate: "conforms", name: "the comparison, a reply with no values", file: RT, from: "[f.name, values[k] as Value]", to: "[f.name, null as Value]" },
+  { gate: "edges", name: "the host has the record's own reply", file: RT, from: "reply: structuredClone(x.reply), ...none", to: "reply: x.reply, ...none" },
+  { gate: "edges", name: "the request's reply is the step's first", file: RT, from: "answered.find((x) => x.port === act.port && x.request === att.request!.id)", to: "answered[0]" },
+  { gate: "edges", name: "a step gives one reply", file: RT, from: "{ replies: answered } : {})", to: "{ replies: answered.slice(0, 1) } : {})" },
+  { gate: "edges", name: "the ports share their ids", file: "runtime/frontend.ts", from: "=> `${port}|${id}`;", to: "=> `${port * 0}|${id}`;" },
+  { gate: "edges", name: "a request refused for its timeline's window is not on record", file: RT, from: "if (rr) this.refuseEarly(entity, inst, i, opts.id!, rk, h, { outcome: \"rejected\", reason: \"window\" }, fresh);", to: "void rk;" },
+  { gate: "edges", name: "a late request is on record with another reason", file: RT, from: "act.late ? \"late\" as const : win", to: "act.late ? \"window\" as const : win" },
+  { gate: "edges", name: "every rejection is a deviation", file: RT, from: "if (ref.reason === \"protocol\") this.deviation(", to: "if (ref.outcome === \"rejected\") this.deviation(" },
+  { gate: "edges", name: "a read has no key of its instance", file: RT, from: "read!(s.v, read, vals, s.ik)", to: "read!(s.v, read, vals, undefined)" },
+  { gate: "edges", name: "an id ends at its last '|'", file: RT, from: "has(k.slice(k.indexOf(\"|\") + 1))) { inst.rr", to: "has(k.slice(k.lastIndexOf(\"|\") + 1))) { inst.rr" },
+  { gate: "edges", name: "the event of a request at the end of the dates has no sender", file: RT, from: "values: [...values, ...(p.from ? [opts.sender!] : [])] as Value[]", to: "values: [...values] as Value[]" },
+  { gate: "edges", name: "a step reports no late reply", file: RT, from: "if (now - x.h > x.b && !inst.late", to: "if (!x.property.endsWith(\".answered\") && now - x.h > x.b && !inst.late" },
+  { gate: "edges", name: "a tick reports no late reply", file: RT, from: "this.sem.alarms(s).filter((x) => now - x.h > x.b).map(", to: "this.sem.alarms(s).filter((x) => !x.property.endsWith(\".answered\") && now - x.h > x.b).map(" },
+  { gate: "inputs", name: "nobody is asked for a name that allow does not list", file: "run/step.ts", from: "return !!by && (by === \"any\"", to: "return !by || (by === \"any\"" },
+  { gate: "inputs", name: "a reply's name has a bound at the end of the dates", file: RT, from: "if (!cl || !clause) return null;\n    const { within } = clause,", to: "if (!cl) return null;\n    const { within } = clause!," },
+  { gate: "inputs", name: "an id is any value", file: RT, from: "if (rr && typeof opts.id !== \"string\") throw", to: "if (rr && opts.id === undefined) throw" },
+  { gate: "inputs", name: "the values are any value", file: RT, from: "if (!Array.isArray(values)) throw new BadMessage(", to: "if (false) throw new BadMessage(" },
+  { gate: "inputs", name: "a key is any text", file: RT, from: "(typeof opts.key !== \"string\" || !opts.key.startsWith(\"#\"))", to: "(typeof opts.key !== \"string\")" },
+  { gate: "inputs", name: "the sender is asked after the instance is made", file: RT, from: "    if (p?.from) {\n      this.message(", to: "    if (p?.from) this.instance(entity);\n    if (p?.from) {\n      this.message(" },
+  { gate: "walks", name: "random clients: nobody is asked for a name that allow does not list", file: "run/step.ts", from: "return !!by && (by === \"any\"", to: "return !by || (by === \"any\"" },
   { gate: "deviations", name: "the content is not compared", file: RT, from: "if (x.h !== h) {", to: "if (false) {" },
   { gate: "deviations", name: "the conversation is not part of the content", file: RT, from: "(v === 0 ? 0 : v)), rk]) : \"\";", to: "(v === 0 ? 0 : v))]) : \"\";" },
   { gate: "deviations", name: "-0 and 0 are two contents", file: RT, from: "JSON.stringify([msg, vals.map((v) => (v === 0 ? 0 : v)), rk])", to: "JSON.stringify([msg, vals.map((v) => (Object.is(v, -0) ? \"-0\" : v)), rk])" },
@@ -644,7 +874,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "rangeEnd", name: "RR-H is not checked", file: RT, from: "if (!out && rr) out = this.pastEnd(", to: "if (false) out = this.pastEnd(" },
   { gate: "rangeEnd", name: "a request due at the end is taken", file: RT, from: "if (now + within < end) {", to: "if (now + within <= end) {" },
   { gate: "rangeEnd", name: "a request due 1 ms before the end is refused", file: RT, from: "if (now + within < end) {", to: "if (now + within < end - 1) {" },
-  { gate: "rangeEnd", name: "the bound of another request", file: RT, from: "p.contract.requests!.find((r) => r.msg === msg)!", to: "p.contract.requests!.at(-1)!" },
+  { gate: "rangeEnd", name: "the bound of another request", file: RT, from: "p.contract.requests!.find((r) => r.msg === msg);", to: "p.contract.requests!.at(-1);" },
   { gate: "rangeEnd", name: "each refusal is reported", file: RT, from: "if (!rr.end.includes(name)) {", to: "if (true) {" },
   { gate: "rangeEnd", name: "a stretch that never ends", file: RT, from: "{ if (inst.rr) inst.rr.end = inst.rr.end.filter((x) => x !== name); return null; }", to: "return null;" },
   { gate: "rangeEnd", name: "A9 is not absorbed by its count", file: RT, from: "/^A[2359]\\|/", to: "/^A[235]\\|/" },
