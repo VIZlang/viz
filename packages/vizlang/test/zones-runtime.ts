@@ -338,5 +338,5 @@ await eachMutant(MUTANTS, async (x, _check, loadFile) => {
 line(run === MUTANTS.length, `${run} copies played`);
 
 fs.rmSync(tmp, { recursive: true, force: true });
-console.log(`${failures ? `${failures} FAILED, ${passes} ok` : `all ${passes} ok`} in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+console.log(`${failures ? `${failures} FAILED, ${passes} ok` : `all ${passes} ok`} in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 process.exitCode = failures ? 1 : 0;
