@@ -1184,6 +1184,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["mute || runtime.isOwedError(cause) ||", "mute ||"]] },
   { name: "http-request-host-error-silent", what: "rule H: an error that came with an entry's own written nowhere (a request, a hand-off, a wake, the restart)", file: HTTP,
     edits: [["    errorsOf(e).forEach((x, k) => { if ((k || own)", "    errorsOf(e).slice(0, 1).forEach((x, k) => { if ((k || own)"]] },
+  { name: "entry-undefined-lost", what: "rule H: a thrown undefined that came with an entry's own error, read as none", file: DUR,
+    edits: [["h = all.length > 1 || all[0] === undefined ? new SeveralErrors(all) : all[0];", "h = all.length > 1 ? new SeveralErrors(all) : all[0];"]] },
   { name: "http-timer-host-error-silent", what: "rule H: an error of the host that a refused timer brought with it not reported", file: HTTP,
     edits: [["errorsOf(e).forEach((x, k) => { report(", "errorsOf(e).slice(0, 1).forEach((x, k) => { report("]] },
   { name: "http-timer-error-silent", what: "an error of a timer's step not reported", file: HTTP,
@@ -6902,6 +6904,19 @@ async function gatePeerWaits(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const owing = w.runtime.owing("Q4"), r4 = await post(w.url, "/v0/Q4/cli/Beat", {}, { "message-id": "q3", "viz-store": "SW", "viz-generation": "4" });
       f.ok(owing && r4.status === 412 && !broken && !w.runtime.owing("Q4") && said.filter((x) => x.includes("of 'Q4', another error with it") && /onBreach is down/.test(x)).length === 1, `[${b}] a request refused as fenced on an owed instance whose host's report throws: 412, and that error on standard error (owed ${owing}; ${r4.status}; ${JSON.stringify(said.filter((x) => x.includes("'Q4'")))})`);
       await w.close();
+      // the same, a schedule that throws undefined: an error thrown, though its value reads as none
+      const beU = backendOf(mod, b);
+      let mute = false;
+      const v = await run(timed, beU, { peers: { cli: cli.url, log: fake.url, bank: fake.url }, retryDelay: 100_000, clock: () => 1000, schedule: () => { if (mute) throw undefined; } });
+      fake.by.set("Q5", (_q, res) => { answer(res, 200, {}); });
+      v.runtime.receive("Q5", "cli", "Go", [], { id: "q1", from: "SW", generation: 5 });
+      await until(() => open(beU, "Q5") === 0);
+      v.runtime.owe("Q5");
+      mute = true;
+      const r5 = await post(v.url, "/v0/Q5/cli/Beat", {}, { "message-id": "q2", "viz-store": "SW", "viz-generation": "4" });
+      const none = said.filter((x) => x.includes("of 'Q5', another error with it") && /undefined/.test(x)).length;
+      f.ok(r5.status === 412 && none === 1, `[${b}] the same with a schedule that throws undefined: 412, and that error on standard error (${r5.status}; ${none} lines; ${JSON.stringify(said.filter((x) => x.includes("'Q5'")))})`);
+      await v.close();
     }
     {
       // a `copies` of the host that throws at a wake (three times): the unit is not handed there, and the wake is armed again
@@ -9056,7 +9071,7 @@ const OWN_GATE: Record<string, string[]> = {
     "http-several-first", "http-wake-host-error-silent", "http-timer-breach-hook-silent",
     "http-answered-error-told", "http-breach-told-twice", "http-stop-told",
     "http-breach-past-take-silent", "http-breach-report-silent", "http-breach-hook-silent", "http-owed-hook-first",
-    "restart-store-error-first", "http-restart-clock-fails", "http-restart-host-serves", "http-restart-silent", "http-request-error-silent", "http-request-store-error-silent", "http-request-host-error-silent", "http-timer-host-error-silent", "http-timer-error-silent", "http-owed-hook-dropped", "no-peer-constant-delay", "dot-segment-keys-silent",
+    "restart-store-error-first", "http-restart-clock-fails", "http-restart-host-serves", "http-restart-silent", "http-request-error-silent", "http-request-store-error-silent", "http-request-host-error-silent", "entry-undefined-lost", "http-timer-host-error-silent", "http-timer-error-silent", "http-owed-hook-dropped", "no-peer-constant-delay", "dot-segment-keys-silent",
     "http-clock-timer-lost", "http-arm-clock-lost", "http-restart-one-read", "stale-fenced-silent", "fence-said-early", "rounds-forgotten-on-answer", "rounds-forgotten-on-unknown", "rounds-unbounded", "rounds-bound-low", "rounds-zero-delay", "no-peer-at-retry-delay", "refused-told-once-a-run", "dot-segment-signed", "leap-second-short", "leap-second-to-come-unread", "retry-after-century-unread", "error-after-answer-silent",
     "recorded-not-run-again", "recorded-not-run-unheld", "refused-at-retry-delay", "refused-unheld", "refused-silent",
     "refused-each-round", "step-error-coded", "refusal-500-unknown", "recorded-not-run-none",
