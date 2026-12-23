@@ -1464,7 +1464,7 @@ a mutant of that list is caught, or no program reaches it; when one with a proof
 (where the proof is that only names differ, the two are compared with their identities and opaque values numbered as
 they come); when no random program has a fault on the way to a backend; when no mutant is run; and when the numbers of
 the next sentence are not its own. As of this version it makes 3052 mutants, and 1707 are in a place that a program
-reaches: all are caught but 83 that have a proof and 92 that are not held. The others are in a place that no program of
+reaches: all are caught but 82 that have a proof and 92 that are not held. The others are in a place that no program of
 it reaches (`--unreached` lists them): forms that the rules do not read or no program has (OI-16), tests of an action
 that no search asks for, what an earlier check stops first, and conditions that have one value in all of these
 programs. **So 11.1 claims the rules above for the mutants of those operators on those programs, and nothing of the
