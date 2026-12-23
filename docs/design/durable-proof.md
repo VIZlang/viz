@@ -697,10 +697,16 @@ PAY(x)                                       before the publishers of any entry 
   5  report each breach the payload holds as pending and this run has not reported (F3)
 then, but for the exception below
   6  PUBLISH every queue of x (3.5)
-  7  if x is still marked `units`: drop the mark; run the settlements that waited for the window
+  7  if x is still marked `units`, and nothing marked it again since line 5: drop the mark; run the settlements that
+     waited for the window
 ```
 
-Such an error marks `x` `all` again, wherever it falls in these lines: line 7 then leaves the mark. An entry the host
+Such an error marks `x` `all` again, wherever it falls in these lines: line 7 then leaves the mark, also when an entry
+taken meanwhile has paid, since the queue the error cut may have had its turn: the wake the host was asked for hands it.
+An error of the clock counts for the entry that met it: one in a step on another instance, taken from a callback of a
+step on `x`, marks that instance and not `x`. A settlement that comes within line 6 (a transport that answers at once),
+with `x` at `units`, hands the next unit of its own queue only, since line 6 goes on with the others: each queue has two
+publishers in a recovery, not one for each queue before it. An entry the host
 takes from a callback of lines 4 and 5 finds `units`, and does not drop it: the payment is not done. The mark is
 made where the store and the clock are called, and where a publisher ends, not in each entry, so an entry added later is
 covered; and it is in memory only, since a crash ends in a restart, which marks every instance `all` and pays.

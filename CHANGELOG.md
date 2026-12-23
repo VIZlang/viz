@@ -981,12 +981,14 @@ breaking changes.
   `serveDurable` no longer hands such a unit before its pause ends (a step taken does), and a host with its own
   transport can ask for the same pause (`HandOff.hold(true)`). A timer whose step a throwing `outside` cuts is no longer
   fired again without a pause, the error a Q10 finding refuses a request with goes with a store breach found after it,
-  and the error of a clock gone back holds no runtime that a log would write out. The notice of a 412 is given once the
-  answer is judged (one of a stale run of the receiver said the run stopped), also when the stop record cannot be
-  written; the longer waits of a refused unit go on through a 2xx that settles nothing, and grow from 1 ms with
-  `retryDelay` 0; `peerAuth` refuses a private key as encoded PEM too; a wall clock that stepped back by less than the
-  time since its last reading is reported (beyond 50 ms and an eighth of that time, more than a clock slewed at the
-  usual rates loses); a storage engine that was closed refuses a fence. New gates `owes`, `owes-rate`, `peer-waits`,
+  and the error of a clock gone back holds no runtime that a log would write out. A clock that fails in a step on
+  another instance, taken from an external, no longer marks the instance of the external as owed too, and a recovery
+  whose transport answers at once runs two publishers for each queue, not one for each pair of queues. The notice of a
+  412 is given once the answer is judged (one of a stale run of the receiver said the run stopped), also when the stop
+  record cannot be written; the longer waits of a refused unit go on through a 2xx that settles nothing, and grow from 1
+  ms with `retryDelay` 0; `peerAuth` refuses a private key as encoded PEM too; a wall clock that stepped back by less
+  than the time since its last reading is reported (beyond 50 ms and an eighth of that time, more than a clock slewed at
+  the usual rates loses); a storage engine that was closed refuses a fence. New gates `owes`, `owes-rate`, `peer-waits`,
   `refused` (`test/durable-runtime.ts`) and `edges` (`test/durable-engine.ts`), and mutations in the three suites; the
   check of L0 compares the peer's side too, also one the runtime does not keep, and fails on a pair with no run; the
   durable suites refuse an option they do not know. The design documents record as open, with solutions: the operator's

@@ -402,8 +402,9 @@ export class StoreBreach extends Error {
  */
 interface HostErrors { first: { e: unknown } | null; x?: string }
 /** the errors kept in an entry, and those thrown by the entries the host took from its callbacks (what these carry came
- *  with them, and stays) */
-interface Frame { kept: unknown[]; through: Set<unknown> }
+ *  with them, and stays); `clock`: how many errors of the clock the entry itself has met (rule O: one met by an entry the
+ *  host took from a callback of this one, on another instance, is that one's) */
+interface Frame { kept: unknown[]; through: Set<unknown>; clock: number }
 /** several errors that go with the one an entry throws (rule H): its `hostError`, or a StepError's `hookError` */
 export class SeveralErrors extends AggregateError {
   constructor(errors: unknown[]) {
@@ -445,6 +446,9 @@ interface Mem {
    *  the committed state may not be armed, a breach not reported, a unit not handed; `units` once a payment has armed and
    *  reported (`pay`), until the publishers of every queue have run (`pumpAll`) */
   owes: "nothing" | "units" | "all";
+  /** how many times x was marked, and how many `pumpAll` are going through its queues now */
+  marks: number;
+  pumps: number;
   /** a payment is arming and reporting: an entry the host takes from its callbacks does not drop the mark */
   paying: boolean;
 }
@@ -605,9 +609,6 @@ export class DurableRuntime {
   private t0 = 0;
   private lastWall = -Infinity;
   private lastMono = 0;
-  /** how many times the host's clock has thrown, or given a reading that was refused (rule O: a step's window compares
-   *  it at its end) */
-  private clockErrors = 0;
   /** retention by age (3.2): this run's ports that have it, with their `E`, `σ`, capacity, index and kind */
   private readonly agedPorts = new Map<string, { E: number; skew: number; C: number; pi: number; dedup: boolean }>();
   /** retention by age: the newest reading this run has taken on each port of each instance (with the mark, the floor) */
@@ -752,7 +753,7 @@ export class DurableRuntime {
     return t;
   }
   /** an error of the clock (rule O): the step it cuts leaves its instance owing (`enter`) */
-  private clockError(e: unknown): unknown { this.clockErrors++; this.owedError(e); return e; }
+  private clockError(e: unknown): unknown { if (this.frame) this.frame.clock++; this.owedError(e); return e; }
   private owedError(e: unknown): void { if (typeof e === "object" && e !== null) this.owedErrors.add(e); else this.owedValue = { e }; }
   /** rule O (3.9): whether an error of the store or of the clock left `entity` with something its committed state owes the
    *  host (a timer, a breach, a unit), which the next entry on it that reads the store gives */
@@ -761,6 +762,7 @@ export class DurableRuntime {
   owe(entity: string): void {
     const m = this.mem(entity);
     m.owes = "all";
+    m.marks++;
     if (this.stopped || m.quarantined) return;
     try { this.opts.onOwed?.(entity); } catch { /* its error is no answer of the entry */ }
   }
@@ -803,7 +805,7 @@ export class DurableRuntime {
 
   /** rule H: an entry, `steps`, whose errors are kept in one place while it runs, and thrown whole at its one end */
   private *entry<T>(x: string, steps: Gen<T>): Gen<T> {
-    const frame: Frame = { kept: [], through: new Set() };
+    const frame: Frame = { kept: [], through: new Set(), clock: 0 };
     for (;;) {
       const outer = this.frame;
       this.frame = frame;
@@ -857,7 +859,7 @@ export class DurableRuntime {
 
   private mem(x: string): Mem {
     let m = this.mems.get(x);
-    if (!m) this.mems.set(x, (m = { acked: new Set(), handed: new Set(), effects: [], committed: false, listed: false, waits: false, quarantined: false, reported: new Set(), occ: new Map(), again: new Set(), unknown: new Set(), owes: "nothing", paying: false }));
+    if (!m) this.mems.set(x, (m = { acked: new Set(), handed: new Set(), effects: [], committed: false, listed: false, waits: false, quarantined: false, reported: new Set(), occ: new Map(), again: new Set(), unknown: new Set(), owes: "nothing", marks: 0, pumps: 0, paying: false }));
     return m;
   }
 
@@ -869,18 +871,18 @@ export class DurableRuntime {
   }
 
   /** the exclusive window of `x` (3.1): one entry at a time on an instance; a nested one is refused. Its release says
-   *  whether the clock failed within it (rule O: x is owed then) */
+   *  whether the clock failed in this entry within it (rule O: x is owed then) */
   private enter(x: string): () => boolean {
     if (this.held.has(x)) {
       throw new RuntimeError(`an entry on entity '${x}' while another on that instance is going on: one message at a time per instance; deliver after the call returns`,
         undefined, { code: "runtime.reentrant_delivery", values: { entity: x, entry: "durable" } });
     }
     this.held.add(x);
-    const at = this.clockErrors;
+    const f = this.frame!, at = f.clock;
     return () => {
       this.held.delete(x);
       this.ageCtx.delete(x);
-      const failed = this.clockErrors !== at;
+      const failed = f.clock !== at;
       if (failed) this.owe(x);
       return failed;
     };
@@ -2069,10 +2071,15 @@ export class DurableRuntime {
     this.pay(x, keep);
     if (this.stopped || m.quarantined) { this.rethrow(errs); return; }
     const qs = this.queuesOf(this.readOf(x));
-    for (const qk of qs) try { yield* this.publishSteps(x, qk, step); } catch (e) { keep(e); }
-    // rule O: every publisher has run, so nothing is owed, unless an error marked x again since; a wake nested in a step's
-    // window counts no copy, and so may have left a unit: the step's own end drops the mark
-    if (m.owes === "units" && !m.paying && !this.held.has(x)) m.owes = "nothing";
+    const marks = m.marks;
+    m.pumps++;
+    try {
+      for (const qk of qs) try { yield* this.publishSteps(x, qk, step); } catch (e) { keep(e); }
+    } finally { m.pumps--; }
+    // rule O: every publisher has run, so nothing is owed, unless an error marked x again since (also one paid meanwhile:
+    // it may have cut a publisher that had its turn here, whose unit the wake asked for then hands); a wake nested in a
+    // step's window counts no copy, and so may have left a unit: the step's own end drops the mark
+    if (m.owes === "units" && m.marks === marks && !m.paying && !this.held.has(x)) m.owes = "nothing";
     try { yield* this.drainWaiting(x); } catch (e) { keep(e); }
     this.rethrow(errs);
   }
@@ -2478,8 +2485,10 @@ export class DurableRuntime {
     yield "pi3";
     // a wake nested at π3 may have handed the next unit: its attempt is not this one's to end
     if (p.token === token) p.busy = false;
-    // (rule O: what x owes first, the breaches and the timers before the units; then every queue, this one included)
-    yield* this.owing(x) ? this.pumpAll(x) : this.publishSteps(x, qk);
+    // (rule O: what x owes first, the breaches and the timers before the units; then every queue, this one included; once
+    // these are given, a `pumpAll` that goes on, in whose hand-off this answer came, runs the other queues itself)
+    const covered = m.owes === "units" && m.pumps > 0;
+    yield* this.owing(x) && !covered ? this.pumpAll(x) : this.publishSteps(x, qk);
   }
 }
 
