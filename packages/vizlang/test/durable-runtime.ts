@@ -7764,7 +7764,9 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const PLANS: [string, Read[], number][] = [["the callback's reading throws", ["throws", "ok"], 1], ["it throws three times", ["throws", "throws", "throws", "ok"], 3], ["the firing's reading throws", ["ok", "throws", "ok"], 1],
     ["the reading after an early one throws", ["early", "throws", "ok"], 1], ["no whole ms", ["NaN", "ok"], 1], ["no whole ms at the firing", ["ok", "NaN", "ok"], 1], ["a clock back at the firing", ["ok", "back", "ok"], 1],
     ["a clock back by some ms at the firing, before the deadline alone", ["ok", "early", "ok"], 1], ["the firing's reading throws twice", ["ok", "throws", "ok", "throws", "ok"], 2],
-    ["one low reading in the callback", ["back", "ok"], 0], ["two low readings in a row", ["back", "back", "ok"], 0], ["a clock low for a while", ["back", "back", "back", "back", "ok"], 0]];
+    ["one low reading in the callback", ["back", "ok"], 0], ["two low readings in a row", ["back", "back", "ok"], 0], ["a clock low for a while", ["back", "back", "back", "back", "ok"], 0],
+    // (six: a wait that doubles from the first one is then 16 pauses, past the 6 allowed below whatever the machine's speed; after four it is 4)
+    ["a clock low for longer", ["back", "back", "back", "back", "back", "back", "ok"], 0]];
   for (const how of ["serveHttp", "serveDurable"] as const) for (const getter of [false, true]) for (const [what, plan, reports] of PLANS) {
     cases.push((async () => {
       const s = await made(how, getter);
