@@ -351,7 +351,7 @@ STEP(x, a)                                   a: a delivery (port, message, value
   2  CHECK(x, D) or stop                     the check before acting
   3  P := the payload of D (or the initial instance, as Runtime.instance makes it)
   4  r := the 0.1 step on P and a            receiveIn / fireIn / timeoutIn, then apply: Semantics.step (PO17)
-  5  if r is refused or throws:              violation, runtime error, reentrant, the clock went back
+  5  if r is refused or throws:              violation, runtime error, reentrant, the clock went back (x owed, 3.9)
        if the monitors changed P's ledgers: an observation commit (3.7); report; return
   6  T := S' (v+1, c, P', man), C' (response, trace entry), O'1..O'n (the messages r appended, in order),
           K = the keys of live(D) that the deletion rule releases (3.4);
@@ -465,7 +465,8 @@ already judged to settle `u` (before that it may be a stale run's, R3, which is 
 that came before a check of line 5 that could not read. The attempt is heard as any other (4.7). When the store or
 the clock throws in the count of line 3, nothing was handed either, and the publisher is free: the next wake counts
 again, unless the count was committed (what threw came after its commit, in the check). A count committed stands for
-the next hand-off of `u` in this run, which is the one it counted, and its breach, if any, is reported then, once.
+the next hand-off of `u` in this run, which is the one it counted, and its breach, if any, is reported at the next entry
+on `x` that reads the store, once (rule O, 3.9).
 (A crash there loses the note, and the next run counts one copy more: a count too high, never too low.) The count's
 breach is reported before line 4, and the
 host may take steps from that report: line 1 is made again after it, and only what is left of `u` is handed. A 503
@@ -531,8 +532,23 @@ instance that only a partial first commit created: `list` returns it by the reco
 entry a host makes before step 4 has noted every head unit, from the report of a breach of step 3 say, is refused:
 Lemma U rests on those notes. The same holds for ever when the store throws in steps 1 to 3: the run takes no entry. The
 timers are armed before the reports, since a step the host takes from a report may start a timer again, with a later
-generation. An error in step 4 on one instance (the store cannot read it) does not cut the others': it is thrown at
-the end.
+generation. An error in step 4 on one instance does not cut the others'. A store breach (the store gives another
+state than the one step 3 checked) quarantines that instance and is reported, as in step 3, and the restart returns. An
+error of the store or of the clock is thrown at the end, and that instance stays owed (rule O, 3.9); the run takes
+entries all the same: the HTTP adapter reports the error, serves, and wakes the instance after `retryDelay`. An error
+of the host in step 4 is thrown in its place when there are both, and the adapter then does not start.
+
+**The wall clock (Q7).** Without a clock of the host, a step back of the wall clock is a notice, one for each. It is
+found at a reading, against the monotonic clock: the wall clock reads less than at the last reading, or it advanced
+since by less than the monotonic clock did, by more than 50 ms plus an eighth of the time passed. The tolerance is what
+a clock that nobody set back can lose. One that is slewed runs slow by a bounded rate. Two figures are taken here, and
+both are assumptions, not checked against a source: at most 500 parts per million where the kernel's clock discipline
+sets the rate, and about 8% for a daemon that sets it itself. An eighth is above both. A clock slewed faster than that
+gives notices that say it went back; nothing else would change. The 50 ms cover a wall clock that moves in ticks (up to
+16 ms) and rounding; a pause between the two reads makes the time passed look shorter, never longer. A step back within
+the tolerance that still leaves the clock ahead of the last reading is not told from a slew, so it gives no notice. A
+host that reads the clock from the notice does not get it again. No step rests on the notice: model time is monotonic
+whatever the wall clock does. Gate `clock`, with a mutation for each part of the tolerance and for its size.
 
 ### 3.7 The other entries
 
@@ -651,6 +667,118 @@ the end.
 | π2 | after a hand-off, before the settlement commit | the unit, unsettled | whether the peer took it |
 | π3 | after the settlement commit | the unit, settled | nothing |
 | ρ1, ρ2 | inside the restart | what the store held | the restart's work, which starts again |
+
+### 3.9 What a run owes after an error of the store
+
+A commit may be made and the run then fail to read it: the store throws in the check after the commit, or in the read a
+later entry begins with; or the commit throws before it is applied; or the clock throws in a step. Nothing is lost in
+the store. What may be missing is what the host was to get from the committed state, and three things are its due: the
+timers and timeouts armed, the breaches reported, the units handed. (A timer whose own firing is cut is one of them: the
+host's timer has gone off, and the timer is still due.)
+
+**Rule O (what a run owes).** *What a run owes the host for an instance is a function of the committed state and of what
+this run has done: every timer and timeout of `due(x)`, with its persisted generation; every pending breach of the
+payload whose id this run has not reported; the head unit of each queue, under 3.5's rules. An operation of the store
+for `x` that throws (a read, a commit, a listing of the stop records), a clock that throws, or gives a reading the
+runtime refuses (not whole ms, or before the instance's last instant), in a step on `x` or, in the HTTP adapter, at a
+timer, and an error of whatever origin that cuts a publisher of `x` before its hand-off (a `copies` of the host that
+throws) mark `x` as owed, whatever entry it cut, and the host is told (`onOwed`). The next entry that reads `x`, passes
+its check and is not cut so itself pays, but for the exceptions below (a firing whose step is refused, say): after its own commit's timers and reports it runs PAY, then hands the units, as
+steps 3 and 4 of RESTART do. The mark is dropped once the publisher of every queue has run, not before.*
+
+```
+PAY(x)                                       before the publishers of any entry run
+  1  if x is not marked `all`: return
+  2  D := read(x); CHECK(x, D) or stop       a read that throws leaves the mark
+  3  mark x `units`
+  4  arm each timer and timeout of due(x) with its generation; once the host has taken a step from line 4 itself (a late
+     timer fired at once), read and check again, and leave out those no longer due at that generation
+  5  report each breach the payload holds as pending and this run has not reported (F3)
+then, but for the exception below
+  6  PUBLISH every queue of x (3.5)
+  7  if x is still marked `units`: drop the mark; run the settlements that waited for the window
+```
+
+Such an error marks `x` `all` again, wherever it falls in these lines: line 7 then leaves the mark. An entry the host
+takes from a callback of lines 4 and 5 finds `units`, and does not drop it: the payment is not done. The mark is
+made where the store and the clock are called, and where a publisher ends, not in each entry, so an entry added later is
+covered; and it is in memory only, since a crash ends in a restart, which marks every instance `all` and pays.
+
+*Which entries pay.* Every entry that has read and checked `x`, whatever its end: a step taken; one refused, or refused
+by an error (a violation whose report throws, a message its port does not have); a request answered from the index, one
+of a stale run (R3), a finding, a deferral, a unit over the capacity; a stale firing; a tick, also one whose report
+throws; a wake; a settlement that commits, before it hands the next unit. The exception: a settlement whose outcome is
+unknown makes lines 1 to 5 only. Its unit is one a later wake hands, at the wait of durable-op6.md 11.5, and the host
+has been told of it (`onUnknown`): the units and the mark stay for that wake. An entry that reads no state to act on it
+(an answer `unknown` or `deferred` as it comes, an entry refused before its read) pays nothing, and the mark stays. So
+does one that was itself cut by the store or by the clock, and a firing whose step is refused on an instance marked
+`all`: the mark stays, and the wake the host was asked for (`onOwed`), or an entry before it, pays.
+
+*How often.* Under errors that persist, an instance is tried again at most once per `retryDelay` for each cause of a
+retry, whatever callback, operation of the store or clock goes on failing. A mark is one cause: the adapter keeps one
+wake for it per instance, `retryDelay` after the mark. A unit whose outcome is unknown is the other: each hand-off that
+ends so asks for one wake (`onUnknown`), at the wait of durable-op6.md 11.5, and those of one instance add up (PA-4,
+durable-op6.md 11.10). What a wake arms goes off at most once for
+it, since no timer's own entry arms it again while the error lasts: not one cut by the store or the clock, nor one whose
+step is refused, as said above. (Its end would arm the timer, due already; it would go off at once, be refused again,
+and find the mark an error had made again, a `copies` that throws at every hand-off, say: without end, and without a
+pause.) Nothing is lost: the mark stays until an entry pays. A request, and a firing whose step is taken, are the
+instance's work and no retry: they pay, and a timer due goes off once for each.
+
+*Where an error goes.* One of the store or of the clock is thrown by the entry it cut, and `x` is marked. One of the
+host's callbacks in lines 4 to 6 is an error of the host (rule H): it cuts nothing else, a timer or a breach it refused
+is not marked again (the host has its error), and the first is thrown at the end. *An entry loses no error.* Each one it
+meets is noted for the entry, in whatever order: one of the store, of the clock, of a callback in the work above, and
+the error its own step or request is refused with, also when the store, the clock or a store breach cuts the entry after
+it. The entry ends in one place: with the error it throws goes every other it met, as a StepError's `hookError`, the
+`hostError` of any other (several as one `SeveralErrors`, in both), or a notice when it cannot hold one. (Two callbacks
+are outside it, by design: an `onOwed` and an `onNotice` that throw are ignored, being no part of the work.) A store
+breach found on `x` quarantines it, and nothing more is given (Q12); one of another instance, thrown through a callback,
+is an error of the host here. The HTTP adapter writes to standard error, or gives `onError` for a timer, each error no
+answer carries to the operator: one of the store or of the clock at any entry, any error past the take point (the client
+sees a cut connection), a store breach whose report to the host threw, and every error that came with another.
+
+The host has one duty: each time it is told, it wakes the instance once, later, whatever other entry it expects, since
+that one may not pay (a firing whose step is refused, as said above). A wake that such an error cuts tells it again. The
+HTTP adapter does so after `retryDelay`, again while the store (or what cut the publisher) goes on throwing, one such wake per instance at a
+time: so, while the run acts on `x`, a unit in the store has an attempt in flight, a wake to come, or a hold the host
+was told of. At the restart an error of the store or of the clock on one instance, once every instance has passed its
+check, is such an error too: that one stays owed, the others are paid, and the adapter serves.
+
+*Why it is right.* (1) *Nothing due is left out.* Each of the three is read from the state line 2 or a publisher
+checked, and not from the memory of the entry that was cut; an entry that throws before its commit changed nothing, and
+one that throws after it left its timers, breaches and units in that state (3.2). While `x` is marked, `owing` says so,
+and the mark leaves only at line 7, when lines 4 to 6 have been made on a state no older than the last error: so an
+instance that owes something is marked, but for a timer or a breach the host itself refused by throwing and a unit an
+answer left to a wake the host was told of. (2) *Nothing is done twice that matters.* A timer armed already is armed
+again with the same generation, and the second firing is stale: it commits nothing (3.7). One started again meanwhile is
+not armed at its old generation, which a host whose timers go by name would keep in place of the new. A breach is
+reported once in a run, since the ids reported are kept, by the step that commits it and by the payment alike. A unit in
+flight is not handed again (the publisher is busy), and one handed before is handed under 3.5's rules, a count committed
+standing for the hand-off it counted. An entry the host makes from a callback of line 4 or 5 finds the mark at `units`
+and does not pay again, so the payment ends. (3) *Nothing is done unchecked.* Lines 4 and 5 follow a check of the state
+they read, as line 12 of STEP follows line 11, and each publisher makes its own, so the schedule of 5.4 is kept: no
+effect rests on a commit no check has seen. A run that a later one has fenced arms, reports and hands nothing: line 2
+stops it. (4) *It ends.* A payment is made on the mark `all` only, which an error or a restart makes and line 3 changes
+before the host is called: there are at most as many payments as errors, and one more; and while errors go on, they come
+at the pace above. (5) *Not marked:* a step the runtime refuses for what it is, and not for the clock's reading, or whose handler or external throws. That timer fired
+and its step was refused: the host has its answer, and the timer fired again would be refused again, without end. (A
+payment made for another error arms it once more, since the state holds it as due; its step is refused once more.)
+
+*What the rule does not cover: a commit that is applied and then throws.* The run does not know that it was written, so
+its expectation is the commit before, and the next read finds a state K0 refuses: the instance is quarantined, reported
+as a store breach, and nothing is given from it in this run (Q12). The next run's restart, which has no expectation,
+checks that state and gives everything. Nothing is lost, and nothing is acknowledged or handed from a commit the run
+could not vouch for. The engine of section 6 does not do this within a run: after an operation that fails it refuses
+every later one, until it is opened again; so only another `Store` can.
+
+Gate `owes` plays each kind of entry of the runtime with a store, then a clock, that throws once at each operation the
+entry makes. After the next entry, one of each kind that pays, and before any other, it reads the store itself and
+compares: no timer due that the host does not hold, no pending breach not reported, no head unit not in flight, and
+`owing` never false before that; then, the host having gone on, the timers, reports, hand-offs (each unit once, those
+after it marked `again`) and state are those of the run without the error. It takes the list of the entries from the
+runtime itself, so that a new one must be added to it. Gate `peer-waits` does it over HTTP, and gate `owes-rate` plays
+what fails for ever: every callback, the clock and every operation of the store, at every kind of entry.
 
 ## 4. PO1: the reduction theorem
 
@@ -1888,7 +2016,9 @@ amplification. Reported, not promised (the design's step 9).
 | G8 | the lock: many starters racing on a stale `LOCK-g`, with every interleaving of their file operations up to a bound (on an emulated directory) and real processes on Linux and Windows: no two hold one generation (Lemma G0); with fencing, a writer paused at every file operation of the commit path, the roll and compaction while a new run fences and seals: every frame it appends is either within a seal or answered `fenced` (durable-op6.md, Lemmas E1 to E3) | section 7 |
 | G7 | L0's bounded check (`packages/vizlang/test/durable-l0.ts`, `npm run test:durable-l0 --workspace vizlang`; `npm test` runs it reduced, with `--late-settle` and `--findings`): the reference explorer's runs on every example and conformance case, played on the model and on the runtime side by side (late sends, settlements, the virtual clock and counters, the firings), `α` compared strictly after every action the runtime sees, and every external call matched with the model's by external and arguments, also with `viz run`'s step function; with `--late-settle`, every settlement after the runtime's next step, `α` compared up to `G` while they are held back; with `--findings`, the reproductions of L0-F1 to L0-F7, CX1 and CX2 as checks of their fixes (durable-l0.md, section 8) | L0 |
 | `retention` | retention by age (Q10 amended, L9a), in `test/durable-runtime.ts`, on the reference store and on the engine: a port with the option `aged`, its retries within `E + σ` of their commit answered from the response index (a single message and a unit), never run again and never reported; a full port (in `seen`, in the index, in the `dedup` records, and in all of them) deferring a new id, 503 `deferred` with `Retry-After` and `retry_in` from the earliest stored `ξ` of the counted entries, nothing committed and the id not recorded (its retry a first delivery at this receiver, not a copy); new ids taken once entries have expired, at the first reading past their stored `ξ` and not at it; the payload bounded by the capacity at every commit; the instants, the mark and the deferrals the same across a restart (a crash at every crash point of a step that drops expired entries); a host clock (`clock`) stepping back: reported through `onNotice`, no entry kept for a shorter time, none dropped early, and after a deferral at a reading of 100 (nothing committed) a host clock back at 50 read as 100 by the next admission of the run (the floor in memory); a unit of `k` messages taking `k` slots in each store; a unit of 2 messages on a port of capacity 1: 422 `runtime.unit_over_capacity`, nothing committed or recorded, reported through `onNotice`, and at the VIZ sender settled as a refusal (`lost` after its tries, against the loss budget), the next unit of its queue then handed and taken (no stall); a unit of 2 messages committed on a port of capacity 2, its answer lost (the sender's attempt `unknown`), a restart with capacity 1: the retry answered from the unit's record (no 422, nothing run, the sender settles it `taken` and its queue goes on), the two counted ids kept until their `ξ` and a new id deferred meanwhile, then taken; a unit of 3 messages two of whose ids are in the index: reported as a breach, not run, never 422; a unit of 2 messages committed under capacity 2 and `E` = 10 s and dropped past its `ξ`, then a restart with capacity 1 and `E` = 60 s: its retry within `B + E` deferred, not refused; on a `dedup` port with the option, a copy within `E + σ` answered from its record as the model answers it, a record the model keeps staying past `τ + E + σ` with its id and its commit's entry, the records beyond the model's leaving with their ids and entries at the first reading past it and never by count (`recordHorizon` not applied), and no Q10 `record` or horizon finding from the port's own commits; on `DEDUP_SVC`'s plain `dedup` port with capacity 1, repeated request and reply exchanges: the second request deferred while the first commit is within `E + σ`, taken at the first reading past it although the model still keeps the first record in `last`, the first commit's id, entry and record leaving at that take, and so on for every later request (no stall); a restart that raises `E` (60 s to 600 s): a retry of an id the earlier run dropped, and a new id, both deferred until the first reading past the drop bound `B` plus the new `E`, nothing committed, then the new id taken; on a keyed `dedup` port of capacity 1 (`E` = 60 s, `σ` = 5 s), conversation 1's request committed at 0 (`ξ` = 65 s) and kept by the model, conversation 2's taken at 66 s (`ξ` = 131 s), a restart at 100 s with `E` = 600 s: after every commit at most one counted id (conversation 1's entry outside the count), a new id of conversation 3 deferred until 131 s and taken at the first reading past it; a restart that lowers `σ`: no entry dropped before its commit's instant plus `E` and the larger `σ`; a restart that raises `σ` alone (5 s to 50 s, `E` unchanged): no new id deferred by `B` (`B` from each dropped commit's own `σ̂_c`); `σ̂` and `B` the same across a restart and a takeover; what a run without the option left (an entry with no `ξ`, ids seen with no entry) stamped by an observation commit at the first request that meets it, so a new id it defers, retried alone, is taken at the first reading past the fixed `ξ`; a hand-off answered from `onNotice` while a unit over the capacity holds the window settled once the window is released, the 422's `OverCapacity` still thrown; requests with no id committed with no entry of the index; `expiry + skew` beyond 2^48 ms refused when the runtime is made, and a reading whose `ξ` is not a safe integer refused before the step (no handler run), nothing committed, while a retry the response index answers at such a reading is answered (nothing run or committed) and the reading raises the floor; the option set through the internal entry only, `serveDurable` refusing it and the public option types without it; the option refused on a `requires` port, an unknown port, without `E` or `σ`, and with a capacity that is not a whole number of at least 1; the ports without the option judged as before (`idHorizon`, `R`, `evicted`), the existing gates of Q10 unchanged | L9a, Q10 amended |
-| `settle` | the publisher and the copy monitors past one hand-off and one run, in `test/durable-runtime.ts`, on the reference store and on the engine: Lemma U (a unit handed by a run that stopped cleanly, its hold lifted, then answered `lost`; a step taken from a report of the restart; a held unit behind the head one); a unit a lazy receipt settled in part, or the host settled from the report of its count; a store that throws once at the count, at a settlement or at the check after a hand-off; copies under `order none` and `reorder`; `lastId` after a copy out of place; a unit deferred before the port learned its peer; a count committed whose check cannot read, not counted again; an entry from a report of the restart's checks, refused; an error of the store on one instance at the restart, which cuts no other; a mutation for each | Lemma U, 3.6, 4.7 |
+| `settle` | the publisher and the copy monitors past one hand-off and one run, in `test/durable-runtime.ts`, on the reference store and on the engine: Lemma U (a unit handed by a run that stopped cleanly, its hold lifted, then answered `lost`; a step taken from a report of the restart; a held unit behind the head one); a unit a lazy receipt settled in part, or the host settled from the report of its count; a store that throws once at the count, at a settlement or at the check after a hand-off; copies under `order none` and `reorder`; `lastId` after a copy out of place; a unit deferred before the port learned its peer; a count committed whose check cannot read, not counted again; an entry from a report of the restart's checks (a read that throws, a store breach), refused; an error of the store on one instance at the restart, which cuts no other; a mutation for each | Lemma U, 3.6, 4.7 |
+| `owes` | what a run owes after an error, in `test/durable-runtime.ts`, on the reference store and on the engine: every kind of entry (a message, a retry from the index, a finding, a deferral, a violation, a unit, a unit refused whole, a timer, a timeout, a tick, a wake, a count beyond the budget, each answer of a settlement, the restart), the store throwing once at each of its operations and the clock at each of its readings, then one next entry of each kind that pays: judged at its end, before any other, by the test's own reading of the store, it has armed, reported and handed all that is owed; then the same timers, breaches, hand-offs (none in flight handed again, each marked `again` or not) and state as in the run without the error; the entries are listed from the runtime's code. A payment from a state a later run fenced, or an older one, gives nothing; an error of the host in a payment reaches it whatever the entry throws; a restart whose store goes back on one instance recovers the others; an entry that meets several errors gives each; a publisher cut by a callback of the host leaves its unit owed; an entry that makes no operation and reads no clock fails the gate; a 412 whose stop record cannot be written is told; a clock whose reading is refused; what `onOwed` is told. A mutation for each place that marks or pays | rule O (3.9), rule H, Q12, F3, Q7 |
+| `owes-rate` | how often an instance is tried again, in `test/durable-runtime.ts`, over HTTP, on the reference store and on the engine: each callback of the host, the clock (it throws, or goes back) and each operation of the store failing for ever, crossed with a request, a firing whose step is taken, one whose step is refused, a wake, a settlement and the restart; over five `retryDelay`s the firings, the wakes and the calls are counted and bounded, a cell in which what fails is never called says why, and once the failure ends all that is owed is given. A mutation for each pause removed | rule O (3.9) |
 | `refused` | what the other gates do not ask of the runtime, in `test/durable-runtime.ts`: a refused or deferred step is not recorded and its retry runs; a stale firing commits nothing; an answer of an earlier hand-off, or a second one, settles nothing; an entry inside another entry's window on its instance is refused; a store that misbehaves (a commit answered `ok` and not made, a store that goes back) at each point where an effect follows: nothing acknowledged or handed after the check that finds it; a mutation for each | 3.3, 3.5, 5.4 |
 | `peer-auth` | authenticated peers, durable-op6.md 11.7 | OI-13 (a), Lemmas AP and AR |
 | `peer-handoffs` | the hand-offs of authenticated peers at the edges of what HTTP and a host carry, durable-op6.md 11.7 | 11.2, 11.5, D-FT-1 |
@@ -1995,12 +2125,19 @@ M4c needs M4b-2, and item 9's M3 needs M4c.
   (0.4, N3), where one more write per group is affordable.
 - **OP-8, a finite `reorder` budget is not monitored.** EA2 assumes the overtakings of a port stay within it. The
   runtime takes every message in the order it arrives and cannot tell which one it overtook, so neither an original
-  nor a copy beyond the budget is reported. Solutions: (a) a monitor that counts, for each arrival, the overtakings
-  its order proves (a copy of `m` that arrives after `k` messages first taken after `m` was overtaken by each of them:
-  at least `k`), a lower bound that never reports a run the model has; it needs the order in which each queue's
-  kept ids came (`seen` has it per port, so a keyed port needs the conversation too); (b) a sequence number per queue in the hand-off (a header VIZ senders write), which makes
-  the count exact for VIZ senders and leaves the others assumed. Recommended: (a) now, as one more ledger of the fault
-  budgets, and (b) with the brokers' work.
+  nor a copy beyond the budget is reported. The order of arrivals proves less than it seems. A copy of `m` that arrives
+  after `k` messages first taken after `m` need not have been overtaken by any: it may be the client's resend of its
+  last message (rule 8), pushed at the end of the queue; and one arrival that overtakes several messages spends one
+  `reorder`, not one for each. (The run: `dup 1`, `reorder 1`; A, B, M sent; M arrives first, then A and B; the client
+  resends M, which arrives. The model has it, and a count of 2 overtakings would report it.) So a monitor that counts
+  those overtakings reports runs the model has. Solutions: (a) a monitor that searches the explanations of the arrivals
+  (which copy is a resend, which a copy of the network, which arrival overtook) for the one that spends the least, and
+  reports when the least is beyond the budget: never wrong, a set that grows with the messages in flight, and still a
+  lower bound; (b) a sequence number per queue in the hand-off (a header VIZ senders write, signed with the others), the
+  same on a resend: the receiver sees which message each arrival overtook, so the count is exact for VIZ senders, in
+  memory bounded by the queue, and the other senders stay assumed; (c) nothing in the runtime, and the exact check
+  offline: the checker of traces of item 2 already keeps the set of explanations of (a). Recommended: (b), with the
+  brokers' work, and (c) until then.
 - **OP-9, a cut frame of an id made to hold a header's hash stops recovery** (6.5). Nothing is lost and nothing wrong
   is recovered; a client that chooses its instance's id, and an error of the disk in the middle of that instance's
   append, make every later start stop until the operator removes the tail. Solutions: (a) at the tried length, require

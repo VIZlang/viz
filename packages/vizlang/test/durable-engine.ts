@@ -77,6 +77,10 @@ const argOf = (n: string) => { const i = process.argv.indexOf(`--${n}`); return 
 
 interface Mutation { name: string; what: string; file: string; from: string; to: string; more?: [string, string][] }
 const MUTATIONS: Mutation[] = [
+  { name: "unlink-error-swallowed", what: "an error of a deletion (a compaction's, a fence's) ignored, and the engine goes on (6.4)", file: "engine.ts",
+    from: "catch (e) { if (codeOf(e) !== \"ENOENT\" && codeOf(e) !== \"EPERM\") throw e; }", to: "catch { /* any error */ }" },
+  { name: "fence-after-close", what: "a fence taken by a closed engine (it writes a segment to the log)", file: "engine.ts",
+    from: "    if (this.broken || this.closed) this.usable();", to: "    if (this.broken) this.usable();" },
   { name: "no-version-check", what: "no version check in the engine (6.4 step 1, SA2)", file: "engine.ts",
     from: "if (this.idx.version(x) !== expect || g !== this.F) return \"conflict\";", to: "if (g !== this.F) return \"conflict\";" },
   { name: "no-dir-fsync", what: "no directory fsync after a new segment (6.4)", file: "engine.ts",
@@ -638,7 +642,7 @@ function gateEdges(E: Eng, f: Fails): void {
     { const emu = new Emu(), e = run(emu, "w", 1).e; put(e, "a"); emu.before = (ev) => { ops.push(ev.op); }; act(e); emu.before = undefined; }
     const bad: string[] = [];
     for (const [k, op] of ops.entries()) {
-      if (op === "exists" || op === "unlink") continue; // (an error of `exists` counts as a name; `unlink`'s are of names only)
+      if (op === "exists") continue; // (an error of `exists` counts as a name)
       const emu = new Emu(), e = run(emu, "w", 1).e;
       put(e, "a");
       const v0 = e.version("a");
@@ -712,8 +716,8 @@ function gateEdges(E: Eng, f: Fails): void {
     const kept = emu.images({ dirBound: 4, sectorBound: 1, max: 64 }).map((i) => i.fs.list().includes("STOP-1"));
     f.ok(kept.length > 0 && kept.every(Boolean), `a stop record is durable once written (${kept.filter(Boolean).length} of ${kept.length} images have it)`);
     a.close();
-    const after = [attempt(() => a.list().length), put(a, "a"), attempt(() => { a.read("a"); return "ok"; }), attempt(() => a.compact())].map(String);
-    f.ok(after.every((x) => x.startsWith("throws")), `an operation after close is refused (${after.join(", ")})`);
+    const after = [attempt(() => a.list().length), put(a, "a"), attempt(() => { a.read("a"); return "ok"; }), attempt(() => a.compact()), attempt(() => a.fence(5))].map(String);
+    f.ok(after.every((x) => x.startsWith("throws")) && !emu.list().includes(E.segName(2)), `an operation after close is refused, a fence among them, and writes nothing (${after.join(", ")}; ${emu.list().join()})`);
     E.release(emu, 1);
     const l2 = E.acquire(emu, { pid: 2, nonce: "c2", alive: () => true });
     f.ok(l.ok && l2.ok && l2.g === 2, `a run that stopped cleanly left its release mark (${l2.ok ? l2.g : l2.why})`);
