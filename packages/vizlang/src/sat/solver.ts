@@ -1,11 +1,15 @@
 // A CDCL SAT solver (docs/design/0.3-m0-solver.md, section 3). It is untrusted: an "unsat" that VIZ relies on is checked
-// through its proof, a "sat" by evaluating the clauses. There are no assumptions, cores or clauses added after a call yet
-// (M0.5).
+// through its proof, a "sat" by evaluating the clauses.
+//
+// Between calls the trail is at level 0, and everything learned stays: it follows from the clauses alone, since the
+// assumptions are decisions (3.9). They are the first decisions, one level each; one that is true at its turn has a level
+// with nothing in it. No clause is ever learned at such a level, nor does a backjump end there: both need a literal of it.
 //
 // The proof (the option `proof`; 3.8). A step is written where the clause that it adds or deletes changes: a learned
 // clause (`logLearned`), a literal of level 0 (`logUnits`), a clause shortened or removed at level 0 or by a reduction
 // (`strengthen`, `remove`), and the empty clause (`refute`). Each clause added is numbered with the solver's next id, so
-// the ids of the proof have no gaps, as the checker asks. With the option off or on, the search is the same.
+// the ids of the proof have no gaps, as the checker asks. With the option off or on, the search is the same. The proof is
+// for one formula without assumptions (decision Q5): with the option on, assumptions and clauses after a call are refused.
 //
 // Inside, a variable is an index from 0 and a literal is 2v + s (s = 1: negative), so l ^ 1 is the complement.
 // A clause is a run of cells of the arena: its size, its flags, its id, then its literals. Its reference is the offset
@@ -71,7 +75,7 @@ export interface SolverOptions {
 /** The DIMACS literal of an internal one. */
 const outside = (l: number): number => ((l & 1) === 0 ? (l >> 1) + 1 : -(l >> 1) - 1);
 
-export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "melt"> {
+export class CdclSolver implements Solver {
   // internal: the variables
   vars = 0;
   /** per literal: 1 true, -1 false, 0 not assigned */
@@ -154,6 +158,11 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
     satisfied: 0, strengthened: 0, learnedLiterals: 0, minimizedLiterals: 0, clauses: 0, learned: 0,
   };
   private model: Int8Array | null = null;
+  /** the failed assumptions of the last call, as DIMACS literals; null: it did not end in "unsat", or something changed */
+  private failures: Set<number> | null = null;
+  /** internal: the assumptions of the call, each once */
+  assumed: number[] = [];
+  private frozen = new Int32Array(0);
   private solved = false;
   /** a limit was reached: every later answer is "unknown" */
   private limited = false;
@@ -190,16 +199,16 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
       this.broken = false;
     }
     this.order.insert(this.vars++);
-    this.model = null;
+    this.forget();
     return this.vars;
   }
 
   addClause(lits: readonly number[]): void {
     this.enter();
-    if (this.solved) throw new Error("clauses cannot be added after a call of solve yet (M0.5)");
+    if (this.solved && this.proof !== null) throw new Error("with a proof, no clause can be added after a call of solve");
     const given: number[] = [];
     for (const l of lits) given.push(this.inside(l)); // all of them, before anything is changed
-    this.model = null;
+    this.forget();
     this.broken = true;
     this.formulaCells += given.length + 1;
     const clause: number[] = [];
@@ -223,7 +232,9 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
 
   solve(assumptions: readonly number[] = [], budget: Budget = {}): Answer {
     this.enter();
-    if (assumptions.length > 0) throw new Error("assumptions are not supported yet (M0.5)");
+    const assumed = new Set<number>();
+    for (const l of assumptions) assumed.add(this.inside(l));
+    if (assumed.size > 0 && this.proof !== null) throw new Error("with a proof, there are no assumptions");
     const bound = (name: keyof Budget): number => {
       const n = budget[name];
       if (n === undefined) return Infinity;
@@ -231,15 +242,20 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
       return this.counts[name] + n;
     };
     const conflicts = bound("conflicts"), propagations = bound("propagations"), ticks = bound("ticks");
-    this.model = null;
+    this.forget();
     this.solved = true;
-    if (this.refuted >= 0) return "unsat";
+    this.assumed = [...assumed];
+    if (this.refuted >= 0) {
+      this.failures = new Set();
+      return "unsat";
+    }
     if (this.limited) return "unknown";
     this.broken = true;
     if (this.proof !== null) this.proof.limit = this.maxProof - this.formulaCells;
     let answer: Answer;
     try {
       answer = this.load() ? this.search(conflicts, propagations, ticks) : "unsat";
+      if (this.refuted >= 0) this.failures = new Set(); // the clauses alone have no model
     } catch (e) {
       this.reach(e);
       answer = "unknown";
@@ -252,6 +268,25 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
     const l = this.inside(lit);
     const v = this.model === null ? 0 : this.model[l >> 1]!;
     return v === 0 ? undefined : v > 0 === ((l & 1) === 0);
+  }
+
+  core(): number[] {
+    return [...this.coreSet()];
+  }
+
+  failed(lit: number): boolean {
+    this.inside(lit);
+    return this.coreSet().has(lit);
+  }
+
+  freeze(v: number): void {
+    this.frozen[this.variable(v)]!++;
+  }
+
+  melt(v: number): void {
+    const i = this.variable(v);
+    if (this.frozen[i] === 0) throw new Error(`the variable ${v} is not frozen`);
+    this.frozen[i]!--;
   }
 
   /** The phase to try first for a variable that was never assigned. */
@@ -268,6 +303,22 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
   takeProof(): Int32Array {
     if (this.proof === null) throw new Error("the solver was made without the option proof");
     return this.proof.take();
+  }
+
+  private coreSet(): Set<number> {
+    if (this.failures === null) throw new Error("there is a core only after \"unsat\", until the next call");
+    return this.failures;
+  }
+
+  /** What the last call found is over. */
+  private forget(): void {
+    this.model = null;
+    this.failures = null;
+  }
+
+  private variable(v: number): number {
+    if (v < 0) throw new RangeError(`not a variable: ${v}`);
+    return this.inside(v) >> 1;
   }
 
   /** Refuses a call after one that ended in an exception (no memory, for example). */
@@ -307,6 +358,13 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
         continue;
       }
       if (this.level === 0 && this.trailSize > this.simplifiedTo && n.ticks >= this.simplifyAt) this.simplify();
+      // the assumptions whose turn it is: also when every variable has a value, for one may be false
+      while (this.level < this.assumed.length && this.values[this.assumed[this.level]!]! > 0) this.levelStart[this.level++] = this.trailSize;
+      if (this.level < this.assumed.length && this.values[this.assumed[this.level]!]! < 0) {
+        this.fail(this.assumed[this.level]!);
+        this.backtrack(0);
+        return "unsat";
+      }
       if (this.trailSize === this.vars) {
         this.model = new Int8Array(this.vars);
         for (let v = 0; v < this.vars; v++) this.model[v] = this.values[2 * v]!;
@@ -325,16 +383,41 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
     return "unknown";
   }
 
+  /** The core, at the turn of an assumption that is false. Every decision so far is an assumption; those that the false one
+   *  rests on, by the reasons, are in it. */
+  private fail(l: number): void {
+    const { arena, levels, marks, trail } = this;
+    this.mark(l >> 1, KEPT);
+    const found = new Set([l]), first = this.level === 0 ? this.trailSize : this.levelStart[0]!;
+    for (let i = this.trailSize - 1; i >= first; i--) {
+      const x = trail[i]!, ref = this.reasons[x >> 1]!;
+      if (marks[x >> 1] === 0) continue;
+      if (ref === NO_REASON) {
+        found.add(x);
+        continue;
+      }
+      const end = ref + HEADER + arena[ref]!;
+      for (let at = ref + HEADER; at < end; at++) {
+        const v = arena[at]! >> 1;
+        if (marks[v] === 0 && levels[v]! > 0) this.mark(v, KEPT);
+      }
+    }
+    this.unmark();
+    this.failures = new Set(this.assumed.filter((x) => found.has(x)).map(outside));
+  }
+
   /** Takes in the clauses given since the last call. False: one is falsified at level 0. */
   private load(): boolean {
     if (this.loadedTo === this.arenaUsed) return true;
     const arena = this.arena, values = this.values;
+    let untidy = this.counts.simplifications === 0;
     for (let ref = this.loadedTo; ref < this.arenaUsed; ref += HEADER + arena[ref]!) {
       const base = ref + HEADER, end = base + arena[ref]!;
       let open = 0, satisfied = false;
       for (let at = base; at < end; at++) {
         const l = arena[at]!;
         if (values[l]! > 0) satisfied = true;
+        if (values[l]! !== 0) untidy = true;
         if (values[l]! >= 0 && open < 2) { // the first two that are not false go to the cells that are watched
           arena[at] = arena[base + open]!;
           arena[base + open++] = l;
@@ -358,7 +441,8 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
       this.refute(conflict);
       return false;
     }
-    this.simplify();
+    // a pass over all the clauses: not for a call that only adds clauses without a literal of level 0
+    if (untidy || this.trailSize > this.simplifiedTo) this.simplify();
     return true;
   }
 
@@ -372,12 +456,17 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
     this.trail[this.trailSize++] = l;
   }
 
+  /** The next assumption, or the first variable of the order in its phase. */
   private decide(): void {
-    let v: number;
-    do v = this.order.pop(); while (this.values[2 * v] !== 0);
+    let l = this.assumed[this.level];
+    if (l === undefined) {
+      let v: number;
+      do v = this.order.pop(); while (this.values[2 * v] !== 0);
+      l = 2 * v + ((this.phases[v]! & 1) ^ 1);
+    }
     this.counts.decisions++;
     this.levelStart[this.level++] = this.trailSize;
-    this.assign(2 * v + ((this.phases[v]! & 1) ^ 1), NO_REASON);
+    this.assign(l, NO_REASON);
   }
 
   /** Undoes every level above `to`. */
@@ -542,6 +631,11 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
     this.marked[this.markedCount++] = v;
   }
 
+  private unmark(): void {
+    for (let i = 0; i < this.markedCount; i++) this.marks[this.marked[i]!] = 0;
+    this.markedCount = 0;
+  }
+
   /** The number of levels of some literals. The levels keep the stamp of the last count. */
   private countLevels(cells: Int32Array, from: number, to: number): number {
     const stamp = ++this.stamp, stamps = this.levelStamp, levels = this.levels;
@@ -610,8 +704,7 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
   /** Takes the analyzed clause in: back to the level where it implies its first literal, and that literal. */
   learn(): void {
     if (this.proof !== null) this.logLearned(this.proof);
-    for (let i = 0; i < this.markedCount; i++) this.marks[this.marked[i]!] = 0;
-    this.markedCount = 0;
+    this.unmark();
     if (this.learntSize === 1) {
       const id = this.newId(); // of the unit clause, which level 0 holds
       if (this.proof !== null) this.unitIds[this.learnt[0]! >> 1] = id;
@@ -906,6 +999,7 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
     this.reasons = larger(this.reasons, n);
     this.positions = larger(this.positions, n);
     this.phases = larger(this.phases, n);
+    this.frozen = larger(this.frozen, n);
     this.trail = larger(this.trail, n);
     this.levelStart = larger(this.levelStart, n);
     this.watchStart = larger(this.watchStart, 2 * n);

@@ -1,5 +1,5 @@
-// The gates of the SAT solver and of the proofs it writes (M0.3 and M0.4; docs/design/0.3-m0-solver.md, 6.1 without the BMC
-// unrollings and the incremental sequences, which come with their milestones), and the mutations that each must find.
+// The gates of the SAT solver and of the proofs it writes (M0.3 to M0.5; docs/design/0.3-m0-solver.md, 6.1 without the BMC
+// unrollings, which test/sat-aig.ts has), and the mutations that each must find.
 //   tsx test/sat-cdcl.ts            the gates, and each mutation on the programs that find it
 //   tsx test/sat-cdcl.ts --find     each mutation on every program of every gate; prints the gates that find it (minutes;
 //                                   --only TEXT: the mutations whose name has it, or one of A|B)
@@ -22,7 +22,8 @@ import { foundBy } from "./mutant.js";
 import type { FoundBy, MutantGate, Program } from "./mutant.js";
 import { enumerate, parity, pigeonhole, random, random3, randomCnf, unsatisfied } from "./sat-cnf.js";
 import type { Cnf, Known } from "./sat-cnf.js";
-import { byDefinition } from "./sat-lib.js";
+import type { Budget } from "../src/sat/types.js";
+import { byDefinition, pick } from "./sat-lib.js";
 import { watch } from "./sat-watch.js";
 
 type Module = { CdclSolver: typeof CdclSolver; VarOrder: typeof VarOrder; ProofLog: typeof ProofLog; solveWithProof: typeof solveWithProof };
@@ -109,7 +110,11 @@ const hash = createHash("sha256");
 const HASHED = 200;
 const hashRun = (proof: Int32Array, outcome: string): void => { hash.update(new Uint8Array(proof.buffer, proof.byteOffset, proof.byteLength)).update(outcome); };
 
-type GateName = "random" | "families" | "watched" | "budgets" | "limits" | "phases" | "order" | "log" | "edits" | "calls";
+type GateName = "random" | "families" | "watched" | "budgets" | "limits" | "phases" | "order" | "log" | "edits" | "calls" | "incremental";
+
+/** the pigeons that are assumed to be there, of 7 in 6 holes: pigeon p has a hole, or its literal is false */
+const GROUPS = "pigeonhole 7 in 6, a group for each pigeon";
+const HARDER = ["3-SAT, 60 variables, ratio 4, growing", "3-SAT, 90 variables, ratio 3.8, growing"];
 
 function gates(mod: Module): Record<GateName, MutantGate> {
   /** a failure is a wrong result, or an exception */
@@ -136,7 +141,111 @@ function gates(mod: Module): Record<GateName, MutantGate> {
     if (outcome(u, f.vars, u.solve([], ENOUGH)) !== first || !sameNumbers(u.takeProof(), proof)) return "two runs differ";
     return null;
   };
+  /** One solver and the clauses it was given, kept here. `ask` compares an answer with a solver of its own on the clauses
+   *  and the assumptions as units, and certifies a core as 0.3-m0-proof.md, K1', says. */
+  const incremental = (s: CdclSolver, clauses: number[][], small: boolean) => {
+    const refused = (f: () => unknown): boolean => { try { f(); return false; } catch { return true; } };
+    let answered = false;
+    const none = (): boolean => refused(() => s.core()) && refused(() => s.failed(1)) && s.value(1) === undefined;
+    const add = (c: number[]): string | null => {
+      clauses.push(c);
+      s.addClause(c);
+      const first = answered; // after a call
+      answered = false;
+      return !first || none() ? null : "a core or a model outlives a new clause";
+    };
+    const ask = (assumptions: number[], budget: Budget = ENOUGH): string | null => {
+      const got = s.solve(assumptions, budget), units = assumptions.map((l) => [l]);
+      answered = true;
+      if (got === "unknown") {
+        reach({ "calls with assumptions cut": assumptions.length > 0 ? 1 : 0 });
+        return budget === ENOUGH ? got : none() ? null : "a core or a model after unknown";
+      }
+      const fresh = build(mod, { vars: s.vars, clauses: [...clauses, ...units] }, {}).solve([], ENOUGH);
+      if (got !== fresh || (small && s.vars <= 14 && got !== (enumerate({ vars: s.vars, clauses: [...clauses, ...units] }) ? "sat" : "unsat"))) return `${got} with ${assumptions}, and a fresh solver says ${fresh}`;
+      if (got === "sat") {
+        const c = unsatisfied([...clauses, ...units], (l) => s.value(l));
+        if (c) return `the model does not satisfy ${c}`;
+        return refused(() => s.core()) ? null : "a core after sat";
+      }
+      const core = s.core(), at = core.map((l) => assumptions.indexOf(l));
+      if (at.includes(-1) || at.some((n, i) => i > 0 && n <= at[i - 1]!)) return `the core ${core} is not some of ${assumptions}, each once and in order`;
+      if (s.value(1) !== undefined || assumptions.some((l) => s.failed(l) !== core.includes(l))) return "a model after unsat, or failed is not the core";
+      // K1': the clauses kept here, not those of the solver, and the core as units
+      const F = [...clauses, ...core.map((l) => [l])], r = solveWithProof(F); // of the real solver, for a mutant too: the core is what is tested
+      if (r.result !== "unsat" || !checkLrat(F, r.proof).accepted) return `the core ${core} of ${assumptions} is not certified`;
+      reach({ "cores certified": 1, "cores smaller than the assumptions": core.length < new Set(assumptions).size ? 1 : 0, "literals of cores": core.length });
+      return null;
+    };
+    /** the core alone is refuted again */
+    const again = (): string | null => {
+      const core = s.core();
+      return s.solve(core, ENOUGH) === "unsat" && s.core().every((l) => core.includes(l)) ? null : `the core ${core} alone is not unsat`;
+    };
+    return { add, ask, again, none };
+  };
   return {
+    // sequences of new clauses and variables, groups and their retirement, and calls with assumptions and budgets
+    incremental: gate((x) => {
+      const clauses: number[][] = [];
+      if (x === GROUPS) {
+        const s = new mod.CdclSolver({ restartBase: 5, reduceBase: 20, reduceStep: 5 }), f = pigeonhole(7, 6), here = (p: number): number => f.vars + p + 1;
+        for (let v = 0; v < f.vars + 7; v++) s.newVar();
+        const seen = watch(s, [], 10, { restartBase: 5, reduceBase: 20, reduceStep: 5 }), { add, ask } = incremental(s, clauses, false);
+        for (const [i, c] of f.clauses.entries()) add(i < 7 ? [...c, -here(i)] : c);
+        const all = seeds(7).map(here);
+        const bad = ask(all) ?? (s.core().length === 7 ? null : "a core with too few pigeons") ?? ask(all.slice(1)) ?? ask([...all].reverse())
+          ?? add([-here(3)]) ?? ask(all) ?? (s.core().join() === String(here(3)) ? null : "a retired group is not the core") ?? ask(all.filter((l) => l !== here(3)))
+          ?? add([here(3), 1]) ?? ask([-1]) ?? ask([]);
+        seen.counted();
+        return bad;
+      }
+      if (typeof x === "string") { // conflicts at every length of the assumptions, with clauses added after learned ones
+        const vars = x === HARDER[0] ? 60 : 90, f = random3(vars, x === HARDER[0] ? 240 : 342, false, 9), rnd = random(3), o = { restartBase: 4, reduceBase: 15, reduceStep: 3 };
+        const s = new mod.CdclSolver(o);
+        for (let v = 0; v < vars; v++) s.newVar();
+        const seen = watch(s, [], 20, o), { add, ask } = incremental(s, clauses, false);
+        for (const [i, c] of f.clauses.entries()) {
+          const bad = add(c) ?? (i > vars && i % 12 === 0 ? ask(Array.from({ length: 1 + rnd(12) }, () => (1 + rnd(vars)) * (rnd(2) ? 1 : -1)), i % 24 === 0 ? { conflicts: 1 + rnd(8) } : ENOUGH) : null);
+          if (bad) return bad;
+        }
+        seen.counted();
+        return ask([]);
+      }
+      const rnd = random(x + 77), o = options(x), s = new mod.CdclSolver(o), pool = randomCnf(x + 4000), groups: number[] = [];
+      const watched = x % 2 === 0 ? watch(s, [], 3, o) : null, { add, ask, again, none } = incremental(s, clauses, true);
+      while (s.vars < pool.vars) s.newVar();
+      const literal = (): number => (1 + rnd(s.vars)) * (rnd(2) ? 1 : -1);
+      for (let step = 0; step < 24; step++) {
+        const what = rnd(10);
+        let bad: string | null = null;
+        if (what < 4) {
+          for (let k = 1 + rnd(8); k > 0 && bad === null; k--) bad = add(pool.clauses.pop() ?? [literal(), literal(), literal()]);
+        } else if (what === 4 && s.vars < 14) {
+          const a = s.newVar();
+          if (!none()) return "a core or a model outlives a new variable";
+          if (rnd(3) > 0) {
+            groups.push(a);
+            for (let k = 1 + rnd(3); k > 0; k--) bad ??= add([literal(), literal(), -a].filter((l) => l !== a));
+          }
+        } else if (what === 5 && groups.length > 0) {
+          bad = add([-groups.splice(rnd(groups.length), 1)[0]!]);
+          reach({ "groups retired": 1 });
+        } else {
+          const list = [...groups.filter(() => rnd(3) > 0), ...Array.from({ length: rnd(6) }, literal)];
+          if (list.length > 0 && rnd(4) === 0) list.push(pick(rnd, list)); // repeated
+          if (list.length > 0 && rnd(12) === 0) list.push(-pick(rnd, list)); // one and its complement
+          for (let i = list.length - 1; i > 0; i--) { const j = rnd(i + 1), l = list[i]!; list[i] = list[j]!; list[j] = l; }
+          if (rnd(3) === 0) bad = ask(list.map((l) => (rnd(2) ? l : -l)), { [pick(rnd, ["conflicts", "propagations", "ticks"])]: rnd(12) }); // cut, and then others
+          bad ??= ask(list);
+          if (bad === null && s.value(1) === undefined) bad = again();
+        }
+        if (bad) return `step ${step}: ${bad}`;
+      }
+      watched?.counted();
+      return null;
+    }, [...seeds(600), GROUPS, ...HARDER]),
+
     random: gate((x) => {
       const f = formula(x);
       return solved(f, optionsOf(x), (x as number) < 500 ? (enumerate(f) ? "sat" : "unsat") : null, (x as number) < HASHED, (x as number) < HASHED);
@@ -357,9 +466,43 @@ function gates(mod: Module): Record<GateName, MutantGate> {
       t.addClause([1, -1]);
       t.addClause([2, 2, 2]);
       t.addClause([-2, 1, -2]);
-      bad.push(refused("an assumption", () => t.solve([1])), refused("a negative budget", () => t.solve([], { conflicts: -1 })), refused("a budget that is no number", () => t.solve([], { ticks: NaN })));
+      bad.push(refused("a core before any call", () => t.core()), refused("failed before any call", () => t.failed(1)));
       if (t.solve() !== "sat" || t.value(1) !== true || t.value(-2) !== false) return "a unit and its implication";
-      bad.push(refused("a clause after a call", () => t.addClause([1])));
+      // a call that is refused changes nothing: the model, and the core, stay
+      const wrongCalls = (): void => {
+        for (const l of [0, 3, -3, 1.5, NaN, "1" as never]) bad.push(refused(`the assumption ${String(l)}`, () => t.solve([1, l])));
+        bad.push(refused("a negative budget", () => t.solve([], { conflicts: -1 })), refused("a budget that is no number", () => t.solve([], { ticks: NaN })));
+        bad.push(refused("a clause with an unknown variable", () => t.addClause([3])));
+      };
+      wrongCalls();
+      if (t.value(1) !== true) return "a refused call took the model";
+      if (t.solve([-1, 2, -1]) !== "unsat" || t.core().join() !== "-1" || !t.failed(-1) || t.failed(2) || t.failed(1)) return "the core of an assumption that level 0 falsifies";
+      wrongCalls();
+      if (t.core().join() !== "-1") return "a refused call took the core";
+      if (t.solve([2, -2, 2]) !== "unsat" || !t.core().includes(-2)) return "an assumption and its complement";
+      // free variables: neither of the two is implied by a clause
+      const w = new mod.CdclSolver();
+      for (let v = 0; v < 3; v++) w.newVar();
+      if (w.solve([3, 1, 2, -1]) !== "unsat" || w.core().join() !== "1,-1") return "the core of an assumption and its complement";
+      if (w.solve([3, 3, -2]) !== "sat" || w.value(3) !== true || w.value(2) !== false) return "assumptions without clauses";
+      w.addClause([]);
+      if (w.solve([1]) !== "unsat" || w.core().length !== 0 || w.solve() !== "unsat" || w.core().length !== 0) return "the core of a formula without a model";
+      w.addClause([1]);
+      bad.push(refused("the core after a clause", () => w.core()));
+      if (w.solve([2]) !== "unsat" || w.core().length !== 0) return "a clause after the end";
+      // the proof is for one formula, without assumptions
+      const p = new mod.CdclSolver({ proof: true });
+      p.newVar();
+      p.addClause([1]);
+      bad.push(refused("an assumption with a proof", () => p.solve([1])));
+      if (p.solve() !== "sat") return "a refused assumption changed the solver";
+      bad.push(refused("a clause after a call, with a proof", () => p.addClause([-1])));
+      // freezing counts, and has no other effect yet
+      w.freeze(1);
+      w.freeze(1);
+      w.melt(1);
+      w.melt(1);
+      bad.push(refused("a melt too many", () => w.melt(1)), refused("the variable 4", () => w.freeze(4)), refused("the variable -1", () => w.freeze(-1)), refused("melting the variable 0", () => w.melt(0)));
       const e = new mod.CdclSolver();
       e.newVar();
       e.addClause([]);
@@ -435,7 +578,7 @@ const MUTATIONS: Case[] = [
   { part: "budgets", name: "the ticks are not counted against the budget", file: S, from: " || n.ticks >= ticks;", to: ";", by: { budgets: [4] } },
   { part: "budgets", name: "a call that is cut stays above level 0", file: S, from: `this.backtrack(0);\n    return "unknown";`, to: `return "unknown";`, by: { budgets: [4] } },
   { part: "budgets", name: "the budget counts from the first call", file: S, from: "return this.counts[name] + n;", to: "return n;", by: { budgets: [3] } },
-  { part: "budgets", name: "the next call takes the learned clauses in again", file: S, from: "this.loadedTo = this.arenaUsed; //", to: "//", by: { budgets: [102], watched: [20], calls: [] } },
+  { part: "budgets", name: "the next call takes the learned clauses in again", file: S, from: "this.loadedTo = this.arenaUsed; //", to: "//", by: { budgets: [5], watched: [20], incremental: [24], calls: [] } },
   { part: "log: learned", name: "a learned clause does not name the units of level 0", file: S, from: "if (mark === ROOT) proof.push(this.unitIds[v]!);", to: "if (mark === ROOT) continue;", by: { random: [42], budgets: [8], families: ["parity 9, differ"] } },
   { part: "log: learned", name: "the reasons that minimization used are not named", file: S, from: "mark === RESOLVED || mark === IMPLIED) chain", to: "mark === RESOLVED) chain", by: { random: [24], budgets: [24], families: ["parity 9, differ"] } },
   { part: "log: learned", name: "the reasons are not in the order of the trail", file: S, from: "chain.subarray(0, n).sort();", to: "", by: { random: [26], budgets: [3], families: ["parity 9, differ"] } },
@@ -471,8 +614,8 @@ const MUTATIONS: Case[] = [
   { part: "limits", name: "the limit of the ids comes too early", file: S, from: "if (this.nextId > this.maxId)", to: "if (this.nextId >= this.maxId)", by: { limits: ["pigeonhole 6 in 5"] } },
   { part: "calls", name: "a variable added after a call loses the watches", file: S, from: "this.watchStart = larger(this.watchStart, 2 * n);", to: "this.watchStart = new Int32Array(2 * n);", by: { watched: [69], budgets: [2] } },
   { part: "calls", name: "a solver whose call failed is used on", file: S, from: `if (this.broken) throw new Error("the solver cannot be used after a call that failed");`, to: "", by: { calls: [] } },
-  { part: "calls", name: "a model outlives the next call of solve", file: S, from: "this.model = null;\n    this.solved = true;", to: "this.solved = true;", by: { calls: [] } },
-  { part: "calls", name: "a model outlives a new variable", file: S, from: "this.model = null;\n    return this.vars;", to: "return this.vars;", by: { calls: [] } },
+  { part: "calls", name: "a model outlives the next call of solve", file: S, from: "this.forget();\n    this.solved = true;", to: "this.solved = true;", by: { incremental: [5], calls: [] } },
+  { part: "calls", name: "a model outlives a new variable", file: S, from: "this.forget();\n    return this.vars;", to: "return this.vars;", by: { incremental: [2], calls: [] } },
   { part: "budgets", name: "only one budget of a call counts", file: S, from: "n.conflicts >= conflicts || n.propagations >= propagations || n.ticks >= ticks;", to: "n.conflicts >= conflicts || (conflicts === Infinity && (n.propagations >= propagations || n.ticks >= ticks));", by: { budgets: [6] } },
   { part: "budgets", name: "a learned unit is propagated past the budget", file: S, from: "if (over()) break;\n        continue;", to: "if (over() && this.level > 0) break;\n        continue;", by: { budgets: [2] } },
   { part: "statistics", name: "a propagation counts once for all its literals", file: S, from: "this.counts.propagations += head - first;", to: "this.counts.propagations += 1;", by: { watched: [2] } },
@@ -509,6 +652,37 @@ const MUTATIONS: Case[] = [
   { part: "EVSIDS", name: "going down, always the left child", file: O, from: "if (child + 1 < size && this.before(heap[child + 1]!, heap[child]!)) child++;", to: "", by: { order: [0], watched: [6] } },
   { part: "log: blocks", name: "the length leaves the last block out", file: P, from: "return this.before + this.at;", to: "return this.before;", by: { random: [6], log: [] } },
   { part: "log: blocks", name: "a number is written past its block", file: P, from: "if (this.at === this.block.length) this.next();", to: "if (this.at > this.block.length) this.next();", by: { random: [10], log: [] } },
+  { part: "assumptions", name: "the core is every assumption before the false one", file: S, from: "if (marks[x >> 1] === 0) continue;", to: "if (ref !== NO_REASON && marks[x >> 1] === 0) continue;", by: { incremental: [8], calls: [] } },
+  { part: "assumptions", name: "the core leaves out the assumption that is false", file: S, from: "const found = new Set([l]), first", to: "const found = new Set<number>(), first", by: { incremental: [9], calls: [] } },
+  { part: "assumptions", name: "the core stops at the first reason", file: S, from: "if (marks[v] === 0 && levels[v]! > 0) this.mark(v, KEPT);", to: "if (this.reasons[v]! === NO_REASON && marks[v] === 0 && levels[v]! > 0) this.mark(v, KEPT);", by: { incremental: [17] } },
+  { part: "assumptions", name: "the walk of the core leaves out the assumptions of the first level", file: S, from: "this.trailSize : this.levelStart[0]!;", to: "this.trailSize : this.levelStart[1] ?? 0;", by: { incremental: [6] } },
+  { part: "analysis", name: "the list of the marks is not emptied (slower)", file: S, from: "this.markedCount = 0;\n  }", to: "}", by: { watched: [3], incremental: [6] } },
+  { part: "assumptions", name: "a learned clause does not name the assumptions it rests on", file: S, from: "if (levels[v] === 0) {", to: "if (levels[v]! <= this.assumed.length && levels[v]! < this.level) {", by: { incremental: [17] } },
+  { part: "assumptions", name: "the marks of the core stay", file: S, from: "this.unmark();\n    this.failures", to: "this.failures", by: { incremental: [8] } },
+  { part: "assumptions", name: "the core has the complements", file: S, from: "found.has(x)).map(outside));", to: "found.has(x)).map((x) => outside(x ^ 1)));", by: { incremental: [6], calls: [] } },
+  { part: "assumptions", name: "a false assumption ends the solver for good", file: S, from: "this.fail(this.assumed[this.level]!);", to: "this.fail(this.assumed[this.level]!);\n        this.refuted = 0;", by: { incremental: [3], calls: [] } },
+  { part: "assumptions", name: "a full trail is a model before the last assumptions are looked at", file: S, from: "while (this.level < this.assumed.length && this", to: "while (this.trailSize < this.vars && this.level < this.assumed.length && this", by: { incremental: [23], calls: [] } },
+  { part: "assumptions", name: "a true assumption has no level, and the next one is skipped", file: S, from: "> 0) this.levelStart[this.level++] = this.trailSize;\n      if (this.level < this.assumed.length && ", to: "> 0) { this.levelStart[this.level++] = this.trailSize; if (this.level < this.assumed.length) this.levelStart[this.level++] = this.trailSize; }\n      if (this.level < this.assumed.length && ", by: { incremental: [24], calls: [] } },
+  { part: "assumptions", name: "a false assumption is no obstacle", file: S, from: "this.values[this.assumed[this.level]!]! < 0) {", to: "false) {", by: { incremental: [3], calls: [] } },
+  { part: "assumptions", name: "the assumptions are decided in the saved phase", file: S, from: "let l = this.assumed[this.level];", to: "let l = this.assumed[this.level] as number | undefined;\n    if (l !== undefined) l = (l & ~1) | ((this.phases[l >> 1]! & 1) ^ 1);", by: { incremental: [5], calls: [] } },
+  { part: "assumptions", name: "a repeated assumption is not one", file: S, from: "this.assumed = [...assumed];", to: "this.assumed = assumptions.map((l) => this.inside(l));", by: { incremental: [6] } },
+  { part: "assumptions", name: "the assumptions of the last call stay", file: S, from: "this.assumed = [...assumed];", to: "if (assumed.size > 0) this.assumed = [...assumed];", by: { incremental: [7] } },
+  { part: "assumptions", name: "assumptions are taken with a proof", file: S, from: "if (assumed.size > 0 && this.proof !== null) throw", to: "if (false) throw", by: { calls: [] } },
+  { part: "assumptions", name: "a call that ends at an assumption stays above level 0", file: S, from: "this.fail(this.assumed[this.level]!);\n        this.backtrack(0);", to: "this.fail(this.assumed[this.level]!);", by: { incremental: [3], calls: [] } },
+  { part: "calls", name: "the core is not in the order given", file: S, from: "return [...this.coreSet()];", to: "return [...this.coreSet()].reverse();", by: { incremental: [3], calls: [] } },
+  { part: "calls", name: "failed says yes to every assumption", file: S, from: "return this.coreSet().has(lit);", to: "return this.coreSet().size > 0;", by: { incremental: [3], calls: [] } },
+  { part: "calls", name: "a model outlives a new clause", file: S, from: "this.forget();\n    this.broken = true;", to: "this.broken = true;", by: { incremental: [1], calls: [] } },
+  { part: "calls", name: "a core outlives what comes after", file: S, from: "this.model = null;\n    this.failures = null;", to: "this.model = null;", by: { incremental: [2], calls: [] } },
+  { part: "calls", name: "without a core, the empty one is given", file: S, from: `if (this.failures === null) throw new Error("there is a core only after \\"unsat\\", until the next call");\n    return this.failures;`, to: "return this.failures ?? new Set();", by: { incremental: [3], calls: [] } },
+  { part: "calls", name: "a formula without a model gives no core", file: S, from: "if (this.refuted >= 0) this.failures = new Set();", to: "", by: { incremental: [2], calls: [] } },
+  { part: "calls", name: "a formula without a model gives no core the second time", file: S, from: "this.failures = new Set();\n      return \"unsat\";", to: "return \"unsat\";", by: { incremental: [2], calls: [] } },
+  { part: "calls", name: "the clauses added after a call are not taken in", file: S, from: "if (this.loadedTo === this.arenaUsed) return true;", to: "if (this.counts.simplifications > 0 || this.loadedTo === this.arenaUsed) return true;", by: { incremental: [5] } },
+  { part: "calls", name: "a satisfied clause that is added stays, without a watch", file: S, from: "if (values[l]! !== 0) untidy = true;", to: "", by: { incremental: [38] } },
+  { part: "calls", name: "each clause added costs a pass over all of them (slower)", file: S, from: "let untidy = this.counts.simplifications === 0;", to: "let untidy = true;", by: { incremental: [6] } },
+  { part: "calls", name: "a clause added after a call is taken with a proof", file: S, from: "if (this.solved && this.proof !== null) throw", to: "if (false) throw", by: { calls: [] } },
+  { part: "calls", name: "freezing twice counts once", file: S, from: "this.frozen[this.variable(v)]!++;", to: "this.frozen[this.variable(v)] = 1;", by: { calls: [] } },
+  { part: "calls", name: "melting has no end", file: S, from: "if (this.frozen[i] === 0) throw", to: "if (false) throw", by: { calls: [] } },
+  { part: "calls", name: "a negative number is a variable", file: S, from: "if (v < 0) throw", to: "if (false) throw", by: { calls: [] } },
 ];
 
 /** Two loops of the solver end because its data are right. In a mutant they must end too: these edits make them throw. */
@@ -623,7 +797,7 @@ for (const [name, g] of Object.entries(gates(module))) {
   const bad = programs.map((x) => [x, g.bad(x)] as const).filter(([, b]) => b !== null);
   line(bad.length === 0, `${name}: ${programs.length} programs${bad.length ? `; ${bad.length} fail, the first is ${bad[0]![0]}: ${bad[0]![1]}` : ""}${process.argv.includes("--time") ? ` (${Date.now() - started} ms)` : ""}`);
 }
-const idle = ["sat", "unsat", "restarts", "reduced", "satisfied", "strengthened", "minimizedLiterals", "numbers of proofs", "conflicts watched", "fixpoints checked", "edited proofs accepted", "edited proofs refused", "edited formulas with a model", "scores scaled down", "calls cut by a budget", "runs cut by a limit"].filter((k) => !((reached[k] ?? 0) >= 5));
+const idle = ["sat", "unsat", "restarts", "reduced", "satisfied", "strengthened", "minimizedLiterals", "numbers of proofs", "conflicts watched", "fixpoints checked", "edited proofs accepted", "edited proofs refused", "edited formulas with a model", "scores scaled down", "cores certified", "cores smaller than the assumptions", "groups retired", "calls with assumptions cut", "calls cut by a budget", "runs cut by a limit"].filter((k) => !((reached[k] ?? 0) >= 5));
 line(idle.length === 0, `every part was at work: ${idle.length ? `too few of ${idle.join(", ")}; ` : ""}${JSON.stringify(reached)}`);
 
 {

@@ -4,11 +4,13 @@
 //   - minimization, LBD, the level to go back to, the scores, the decisions and their phases, the restarts, what a
 //     reduction removes, and when a restart, a reduction or a simplification is due;
 //   - the statistics, which budgets are measured by, against counts of its own;
+//   - the assumptions, each at its level and its turn, and the core;
 //   - the invariants of the data at a fixpoint: trail, levels, reasons, watches, heap.
 // That each clause follows from the ones before it is not looked at here: the proof says so, and the checker judges it.
 // The first difference is thrown as an error.
 import { GARBAGE, HEADER, LBD_SHIFT, LEARNED, RESOLVED, USED } from "../src/sat/solver.js";
 import type { CdclSolver, SolverOptions } from "../src/sat/solver.js";
+import type { Answer, Budget } from "../src/sat/types.js";
 import { random } from "./sat-cnf.js";
 
 /** the methods that are wrapped, the private ones too */
@@ -16,6 +18,8 @@ type Inside = {
   propagate(): number; analyze(conflict: number): void; learn(): void; backtrack(to: number): void; decide(): void;
   restart(): void; reduce(): void; compact(): void; strengthen(ref: number): void; simplify(): void;
   watch(l: number, blocker: number, clause: number): void; refute(ref: number): void;
+  addClause(lits: readonly number[]): void; solve(assumptions?: readonly number[], budget?: Budget): Answer;
+  load(): boolean; fail(l: number): void;
 };
 
 /** `what` is a function where the text would cost more than the check. */
@@ -37,18 +41,21 @@ export interface Watched {
   counted: () => void;
 }
 
-/** Watches a solver to which `clauses` were added and that has not run yet. The invariants of the data are checked at one
- *  fixpoint of `every`, drawn from a seed, and after every compaction. */
+/** Watches a solver to which `clauses` were added and that has not run yet; it sees those added later. The invariants of
+ *  the data are checked at one fixpoint of `every`, drawn from a seed, and after every compaction. */
 export function watch(s: CdclSolver, clauses: number[][], every: number, options: SolverOptions): Watched {
   const inner = s as unknown as Inside, rnd = random(7);
   const inside = (l: number): number => 2 * (Math.abs(l) - 1) + (l < 0 ? 1 : 0);
   const known = new Map<number, Set<number>>(); // the clauses, by id
   const due = new Set<number>(); // the clauses given that must be there, unless level 0 satisfies them
-  clauses.forEach((c, i) => {
+  const given = (c: readonly number[], id: number): void => {
     const lits = new Set(c.map(inside));
-    known.set(i + 1, lits);
-    if (![...lits].some((l) => lits.has(l ^ 1))) due.add(i + 1);
-  });
+    known.set(id, lits);
+    if (![...lits].some((l) => lits.has(l ^ 1))) due.add(id);
+  };
+  clauses.forEach((c, i) => given(c, i + 1));
+  let assumed: number[] = []; // of the call that runs, each once
+  let loading = false; // the clauses added since the last call are being taken in: the data are between two states
   const units = new Set<number>(); // the literals of level 0
   let unitsTo = 0;
   const learnedUnits = new Set<number>();
@@ -101,10 +108,12 @@ export function watch(s: CdclSolver, clauses: number[][], every: number, options
     }
     must(assigned === s.trailSize && s.markedCount === 0, "the trail does not hold the assigned variables");
     const refs = live(), alive = new Set(refs);
+    for (let level = 0; level < Math.min(s.level, assumed.length); level++) must(s.values[assumed[level]!] === 1 && s.levels[assumed[level]! >> 1]! <= level + 1, () => `assumption ${level + 1} is not true at its level`);
+    for (let level = assumed.length; level < s.level; level++) must(s.levelStart[level]! < (level + 1 < s.level ? s.levelStart[level + 1]! : s.trailSize), "a level that is no assumption's is empty");
     for (let i = 0, level = 0; i < s.trailSize; i++) {
       const l = s.trail[i]!, v = l >> 1;
       const decision = level < s.level && s.levelStart[level] === i;
-      if (decision) level++;
+      while (level < s.level && s.levelStart[level] === i) level++;
       must(s.values[l] === 1 && s.positions[v] === i && s.levels[v] === level, () => `the trail is wrong at ${i}`);
       const reason = s.reasons[v]!;
       if (level === 0 && i < s.simplifiedTo) must(reason === -1, () => `level 0: a reason outlived the simplification at ${i}`);
@@ -177,22 +186,58 @@ export function watch(s: CdclSolver, clauses: number[][], every: number, options
     inner[name] = f((inner[name] as (...a: never[]) => unknown).bind(s) as Inside[K]);
   };
 
+  wrap("addClause", (original) => (lits) => {
+    const next = s.nextId;
+    original(lits);
+    must(s.nextId === next + 1, "a clause given did not take the next id");
+    given(lits, next);
+  });
+  wrap("solve", (original) => (assumptions = [], budget = {}) => {
+    assumed = [...new Set(assumptions.map(inside))];
+    const r = original(assumptions, budget);
+    must(s.level === 0, "a call ended above level 0");
+    return r;
+  });
+  wrap("load", (original) => () => {
+    loading = true;
+    const r = original();
+    loading = false;
+    if (r && s.head === s.trailSize) invariants(); // without new clauses, a unit learned at the end of the last call may wait
+    return r;
+  });
+  wrap("fail", (original) => (l) => {
+    must(l === assumed[s.level] && s.values[l] === -1, "the search ends at an assumption that is not false, or not at its turn");
+    // the assumptions that the false one rests on, by the reasons
+    const core = new Set([l]), met = new Set<number>(), open = [l >> 1];
+    for (let v = open.pop(); v !== undefined; v = open.pop()) {
+      if (met.has(v) || s.levels[v] === 0) continue;
+      met.add(v);
+      const true_ = s.values[2 * v] === 1 ? 2 * v : 2 * v + 1;
+      if (s.reasons[v]! < 0) core.add(true_);
+      else open.push(...[...clauseOf(s.reasons[v]!)].map((x) => x >> 1));
+    }
+    original(l);
+    must([...core].every((x) => assumed.includes(x)), "a decision before the last assumption is not an assumption");
+    must(s.core().map(inside).join() === assumed.filter((x) => core.has(x)).join(), () => `the core is ${s.core().join()}`);
+    must(s.markedCount === 0 && s.marks.every((m) => m === 0), "a mark of the core stays");
+  });
+
   // a list gets watches only before its own turn comes: from then on its literal is false
-  let given = new Map<number, number>();
+  let added = new Map<number, number>();
   wrap("watch", (original) => (l, blocker, clause) => {
-    given.set(l, (given.get(l) ?? 0) + 1);
+    added.set(l, (added.get(l) ?? 0) + 1);
     original(l, blocker, clause);
   });
 
   wrap("propagate", (original) => () => {
     const from = s.head, before = s.watchSize.slice();
-    given = new Map();
+    added = new Map();
     const conflict = original();
     readUnits();
     mine.propagations += s.head - from;
     for (let i = from; i < s.head; i++) {
       const gone = s.trail[i]! ^ 1;
-      mine.ticks += before[gone]! / 2 + (given.get(gone) ?? 0);
+      mine.ticks += before[gone]! / 2 + (added.get(gone) ?? 0);
       if (conflict < 0 || i < s.head - 1) continue;
       // the visit ended at the falsified clause: what follows it in the list was not visited
       const end = s.watchStart[gone]! + s.watchSize[gone]!;
@@ -202,7 +247,7 @@ export function watch(s: CdclSolver, clauses: number[][], every: number, options
       mine.ticks -= (end - at) / 2 - 1;
     }
     if (conflict >= 0) must([...clauseOf(conflict)].every((l) => s.values[l] === -1), () => `clause ${id(conflict)} is not falsified`);
-    else if (s.stats().simplifications > 0 && rnd(every) === 0) invariants();
+    else if (!loading && rnd(every) === 0) invariants();
     return conflict;
   });
 
@@ -286,6 +331,8 @@ export function watch(s: CdclSolver, clauses: number[][], every: number, options
 
   let simplifyAt = 0; // the ticks of the next simplification
   wrap("simplify", (original) => () => {
+    // it goes over all the clauses, so a call that adds a few does not pay for it without a reason
+    must(mine.simplifications === 0 || s.trailSize > s.simplifiedTo || live().some((ref) => cells(ref).some((l) => s.values[l] !== 0)), "a simplification with nothing to do");
     mine.simplifications++;
     mine.satisfied += live().filter((ref) => cells(ref).some((l) => units.has(l))).length;
     original();
@@ -298,8 +345,9 @@ export function watch(s: CdclSolver, clauses: number[][], every: number, options
     must(s.level > 0 || s.trailSize === s.simplifiedTo || s.stats().ticks < simplifyAt, "a simplification is due");
     mine.decisions++;
     let best = -1;
+    must(s.level >= assumed.length || s.values[assumed[s.level]!] === 0, "the assumption whose turn it is has a value");
     for (let v = 0; v < s.vars; v++) if (s.values[2 * v] === 0 && (best < 0 || s.order.score[v]! > s.order.score[best]!)) best = v;
-    const expected = phase.get(best) ?? 2 * best + (s.phases[best]! ^ 1);
+    const expected = assumed[s.level] ?? phase.get(best) ?? 2 * best + (s.phases[best]! ^ 1);
     original();
     must(s.trail[s.trailSize - 1] === expected, () => `the decision is ${s.trail[s.trailSize - 1]}, not ${expected}: the highest score, with the phase it had last`);
   });
