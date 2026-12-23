@@ -168,7 +168,7 @@
       "code": "runtime.frontend_forms",
       "area": "runtime",
       "rule": "spec.md#requests-reads-and-senders-01",
-      "summary": "The runtime was given a component that requires a contract with request clauses or reads, or the durable runtime a program with request clauses, or serveDurable one with request clauses, reads or senders, whose rules they do not run yet.",
+      "summary": "The runtime was given a component that requires a contract with request clauses or reads, or the durable runtime a program with request clauses, whose rules they do not run yet.",
       "values": [
         "port"
       ]
@@ -297,7 +297,13 @@
       "code": "runtime.peer_unauthenticated",
       "area": "runtime",
       "rule": "spec.md#generating-code-and-running-it",
-      "summary": "A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with neither peerAuth keys nor peerAuth \"none\"; refused with 403, nothing read or recorded."
+      "summary": "A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with neither peerAuth keys nor peerAuth \"none\", or that has an Origin, which no VIZ peer sends; refused with 403, nothing read or recorded."
+    },
+    {
+      "code": "runtime.received_before",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "A request to serveDurable with an id received before its host gave 'authenticate', so nobody knows from whom; answered with 409. It is not run, and what became of the first one is not told."
     },
     {
       "code": "runtime.recorded_not_run",

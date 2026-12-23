@@ -913,9 +913,8 @@ docs/design/item9-proof.md. `examples/cart` uses all of them.
 
 `viz check`, `viz run`, `viz gen` and `new Runtime`, in process, take these programs (see "In the runtime" below), and
 `serveHttp` those without request clauses ("Over HTTP"): a reply's record must outlive the process, and it keeps nothing
-on disk (`runtime.rr_needs_durable`). `DurableRuntime` takes those without request clauses too ("In the durable runtime").
-It does not keep a reply's record yet and refuses request clauses, and `serveDurable` refuses a program with a request clause, a
-read or a sender (`runtime.frontend_forms`); a component that is the client of a contract with request clauses or reads (a
+on disk (`runtime.rr_needs_durable`). `DurableRuntime` and `serveDurable` take those without request clauses too ("In the durable runtime",
+"Over HTTP"). They do not keep a reply's record yet and refuse request clauses (`runtime.frontend_forms`); a component that is the client of a contract with request clauses or reads (a
 `requires` port) is refused by `viz gen` (`gen.frontend_forms`) and `new Runtime` too. None runs without the rules.
 
 ### Request clauses
@@ -1149,6 +1148,31 @@ this section says; every other program as "Generating code and running it" does.
 - **`Conversation-Key`** is needed on a keyed port, but not on one keyed by the instance (a `provides` port of a `per`
   component), whose conversation is the entity's. One given there, with a message or a read, must be the instance's own key: another is 400, after
   `allow`, and nothing is run or told.
+
+**`serveDurable`** answers the same programs in the same way (docs/design/item9-proof.md, 3.11), but for this:
+
+- **A read** is of the last committed state, and its `version` the instance's count of commits over every run of the store
+  ("In the durable runtime"). Nothing is read from the store before `allow`, and a request refused before it writes nothing.
+- **A unit** (`POST {base}/v0/{entity}/{port}`) is asked for once, with `event` empty and its messages in the body; `allow` is asked
+  for each of its messages before any of them runs.
+- **A VIZ peer** is asked for too: with `peerAuth` keys, `request.peer` is the store that its signature verified, and
+  `request.headers` has only those that the signature covers (the string signed has `Viz-Contract` and `Authorization` when the
+  request does). Under `"none"` nothing is verified, and `peer` is absent. A host that could not say who a peer is (a throw, no
+  answer in 10 s) gives it a 503, so that it keeps its unit; a client gets a 500.
+- **A fencing header with an `Origin`** is 403 `runtime.peer_unauthenticated`, for every program and under `"none"` too: no VIZ
+  peer is a page. A VIZ sender keeps the unit.
+- **Ids.** `Message-Id` and `Idempotency-Key` are one id, on record in the store, and each caller's ids are its own when the host gives `authenticate`: no
+  text given as an id names another's, and the id of a message of a unit that begins with a line feed is refused (400). A
+  retry is answered from the record, as in the adapter's section. An id used again for another message or content is 409
+  `runtime.id_reuse`, and nothing runs. A store written by an earlier version has no hash to compare, and its retries are answered as
+  they were; an earlier version reads a store of this one, and answers a retry without the comparison.
+- **When a host starts to give `authenticate`**, the ids already on record are of nobody known. A request with one of them does not
+  run, and is answered 409 `runtime.received_before`, with nothing of what became of the first: who asks may be another
+  caller. The client then does not know the outcome of its request: it finds out by a read, or asks its user, and does not send the
+  request with a new id before that, which may do it twice. A unit of a VIZ peer whose store the record names is answered
+  as a retry. Without `authenticate` a retry is answered as it was.
+- **Answers written before the body is read** (404, 405, 413, a preflight, `runtime.origin_refused`) have no fencing header with
+  `peerAuth` keys. A run that a later one fenced answers nothing, and closes the connection.
 
 How many requests a caller may make is the host's to limit. Each costs its own size, and a message that is taken one step.
 
@@ -1763,7 +1787,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   record that answers it (below, Q10's bounds). The 500's `code` is `runtime.recorded_not_run`: it does not say that the
   request was not taken.
 - Every request and every response carries `Viz-Store` (the store's id) and `Viz-Generation` (the generation of the
-  run that sends or answers; with `peerAuth` keys, below, the 404, 405 and 413 written before the body is read carry
+  run that sends or answers; with `peerAuth` keys, below, the answers written before the body is read, as 404, 405 and 413, carry
   neither); a request from a durable runtime also carries `Viz-Fence` and `Viz-Fence-Store`, the
   generation of the receiving store its instance has taken and that store's id. The headers of a pair go together,
   and a generation is a positive integer, else 400. A request of a store at a generation below the one the instance
@@ -1809,10 +1833,10 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   peer store's public key by its store id (`Viz-Store`), and optionally, per port, the store its peer URL reaches (the
   port is then bound to it) or `"outside"` (never bound). These three are plain objects; another field, a `Map` or a
   private key given for a peer is refused with a `TypeError`. A port bound only by what it learned takes the verified
-  answer of any store of `peers`: with more than one, name each port's store in `ports`. A request with a fencing header passes only if its
+  answer of any store of `peers`: with more than one, name each port's store in `ports`. A request with a fencing header passes only if it has no `Origin` and its
   `Viz-Signature` (64 bytes in base64) verifies with the key bound to its `Viz-Store` over the request's string
   (`requestString`: the method, the path as sent, the four fencing headers, `Viz-Try`, `Message-Id`, `Idempotency-Key`,
-  `Conversation-Key` and the body's bytes, length-prefixed; `Viz-Try`, 32 lowercase hex digits, holds 128
+  `Conversation-Key`, `Viz-Contract` and `Authorization` when the request has them, and the body's bytes, length-prefixed; `Viz-Try`, 32 lowercase hex digits, holds 128
   random bits that the sender draws for each try, so that a signed answer is of one try only); else it gets 403
   (`"outcome": "refused"`, `"code": "runtime.peer_unauthenticated"`), checked before the body is parsed and before
   anything of the instance is read, and nothing is recorded; the receiver reports it through `onNotice`, once in a run

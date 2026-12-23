@@ -27,7 +27,7 @@ export const RUNTIME = {
   "runtime.reentrant_delivery": { rule: "spec.md#generating-code-and-running-it", summary: "A delivery (or another entry that runs a step or changes the state) to an instance while a step of that instance is going on, from a host callback; refused, nothing changes.", values: ["entity", "entry"] },
   // not a step's error: the durable HTTP adapter's answer (403) to a request whose fencing headers it cannot
   // authenticate (docs/design/durable-op6.md 11.2), before anything of the instance is read
-  "runtime.peer_unauthenticated": { rule: "spec.md#generating-code-and-running-it", summary: "A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with neither peerAuth keys nor peerAuth \"none\"; refused with 403, nothing read or recorded." },
+  "runtime.peer_unauthenticated": { rule: "spec.md#generating-code-and-running-it", summary: "A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with neither peerAuth keys nor peerAuth \"none\", or that has an Origin, which no VIZ peer sends; refused with 403, nothing read or recorded." },
   // not a step's error: the runtime's constructor throws it, and no handler runs
   "runtime.named_zones": { rule: "spec.md#named-zones", summary: "Retired: before it computed the clock of a named zone, the runtime refused a program whose date types name one.", values: ["zone"] },
   // not a step's error either: the runtime's constructor throws it (A-TZ3 of docs/design/item4-proof.md), and no handler runs
@@ -35,7 +35,7 @@ export const RUNTIME = {
   // not a step's error: the runtime takes no step on such an instance (docs/design/item4-proof.md 5.8); the durable HTTP
   // adapter answers it with 503
   "runtime.tz_stored_mismatch": { rule: "spec.md#named-zones", summary: "An instance was stored under other rules of a time zone than the module's: no step is taken on it, and what is stored is kept as it is. The version that stored it can go on with it.", values: ["entity", "zone", "stored", "module"] },
-  "runtime.frontend_forms": { rule: "spec.md#requests-reads-and-senders-01", summary: "The runtime was given a component that requires a contract with request clauses or reads, or the durable runtime a program with request clauses, or serveDurable one with request clauses, reads or senders, whose rules they do not run yet.", values: ["port"] },
+  "runtime.frontend_forms": { rule: "spec.md#requests-reads-and-senders-01", summary: "The runtime was given a component that requires a contract with request clauses or reads, or the durable runtime a program with request clauses, whose rules they do not run yet.", values: ["port"] },
   "runtime.rr_needs_durable": { rule: "spec.md#requests-reads-and-senders-01", summary: "serveHttp was given a program with request clauses: it keeps its records in memory, and a reply's must outlive the process.", values: ["port"] },
   // not a step's error, like the two after it: an answer of serveHttp to a request, before anything of the instance is read
   "runtime.origin_refused": { rule: "spec.md#requests-reads-and-senders-01", summary: "A request from a page whose origin is not one of the option cors.origins; refused with 403, nothing read or recorded." },
@@ -46,6 +46,8 @@ export const RUNTIME = {
   "runtime.instance_key_taken": { rule: "spec.md#generating-code-and-running-it", summary: "An entry on a name of an entity that has no instance, whose instance key is another instance's: two instances never have one key. Nothing is run, made or recorded; refused with 409 over HTTP.", values: ["entity", "key"] },
   "runtime.key_reuse": { rule: "spec.md#requests-reads-and-senders-01", summary: "A request that opens a conversation, under 'key fresh', with the key of a conversation that closed. It is not run (the 'code' of a rejected Delivery)." },
   "runtime.id_reuse": { rule: "spec.md#requests-reads-and-senders-01", summary: "A request whose id was another request's: another content, conversation or sender. It is not run (the 'code' of a rejected Delivery)." },
+  // not a step's error: an answer of serveDurable to a request whose id, as it came, is on record (docs/design/item9-proof.md 3.11)
+  "runtime.received_before": { rule: "spec.md#requests-reads-and-senders-01", summary: "A request to serveDurable with an id received before its host gave 'authenticate', so nobody knows from whom; answered with 409. It is not run, and what became of the first one is not told." },
   // not a step's error: the durable HTTP adapter's answer (422) to a unit with more ids than the capacity of a port
   // with retention by age, none of them recorded (docs/design/durable-proof.md 3.7), after the response index is read
   "runtime.unit_over_capacity": { rule: "spec.md#generating-code-and-running-it", summary: "A unit of messages to the durable HTTP adapter, none of whose ids the instance has recorded, with more ids than the capacity of a port with retention by age: it can never be taken, so it is refused with 422, nothing committed or recorded." },

@@ -405,13 +405,14 @@ async function overHttp({ R, H, D }: Mod) {
     const authenticate = (r: HttpT.AuthRequest) => { auths.push(r.entity); return r.headers.authorization ?? null; };
     const st = new MemoryStore();
     const plainS = await keep(H.serveHttp(one, opts(), quiet)), roledS = await keep(H.serveHttp(roled, opts(), { ...quiet, authenticate })),
-      durableS = await keep(H.serveDurable(one, { ...opts(), ...quiet, store: st, generation: 1, peerAuth: "none", onNotice: (n: string) => { notices.push(n); } }));
+      durableS = await keep(H.serveDurable(one, { ...opts(), ...quiet, store: st, generation: 1, peerAuth: "none", onNotice: (n: string) => { notices.push(n); } })),
+      bothS = await keep(H.serveDurable(roled, { ...opts(), ...quiet, authenticate, store: new MemoryStore(), generation: 1, peerAuth: "none", onNotice: () => {} }));
     let id = 0;
     const post = async (s: { url: string }, e: string, more: Record<string, string> = {}): Promise<[number, string]> => {
       const r = await fetch(`${s.url}/v0/${encodeURIComponent(e)}/cli/Go`, { method: "POST", headers: { "content-type": "application/json", "message-id": `m${++id}`, "conversation-key": e.startsWith("#") ? e : `#${e}`, ...more }, body: '{"n":1}' });
       return [r.status, await r.text()];
     };
-    for (const [what, s, more] of [["serveHttp", plainS, {}], ["serveHttp of a program with senders", roledS, { authorization: "A" }], ["serveDurable", durableS, {}]] as const) {
+    for (const [what, s, more] of [["serveHttp", plainS, {}], ["serveHttp of a program with senders", roledS, { authorization: "A" }], ["serveDurable", durableS, {}], ["serveDurable of a program with senders", bothS, { authorization: "A" }]] as const) {
       const first = await post(s, "a", more);
       must(first[0] === 200, `${what}: the first name gives ${first.join(" ")}`);
       const was = bytes(st);
@@ -432,12 +433,13 @@ async function overHttp({ R, H, D }: Mod) {
       }
     }
     // with senders: who may not send learns nothing of the key, and a read is refused as a message is
-    for (const [e, who] of [["#a", "B"], ["free", "B"], ["#a", ""], ["free", ""]]) {
-      const [status, text] = await post(roledS, e, who ? { authorization: who } : {});
+    for (const at of [roledS, bothS]) for (const [e, who] of [["#a", "B"], ["free", "B"], ["#a", ""], ["free", ""]]) {
+      const [status, text] = await post(at, e, who ? { authorization: who } : {});
       must(status === (who ? 403 : 401) && !text.includes(TAKEN), `a caller who may not send to '${e}' gets ${status} ${text}`);
     }
-    const read = async (e: string) => { const r = await fetch(`${roledS.url}/v0/${encodeURIComponent(e)}/cli/N`, { headers: { authorization: "A", "conversation-key": e.startsWith("#") ? e : `#${e}` } }); return `${r.status} ${await r.text()}`; };
+    const read = async (e: string, at: { url: string } = roledS) => { const r = await fetch(`${at.url}/v0/${encodeURIComponent(e)}/cli/N`, { headers: { authorization: "A", "conversation-key": e.startsWith("#") ? e : `#${e}` } }); return `${r.status} ${await r.text()}`; };
     must(await read("#a") === `409 ${BODY}` && (await read("a")).startsWith("200") && (await read("new")).startsWith("200"), `a read of a second name gives ${await read("#a")}`);
+    must(await read("#a", bothS) === `409 ${BODY}` && (await read("a", bothS)).startsWith("200") && (await read("new", bothS)).startsWith("200"), `serveDurable: a read of a second name gives ${await read("#a", bothS)}`);
 
     // a VIZ sender whose message is refused so: lost after its tries, and its host is told the code
     const told: string[] = [], lost: string[] = [];
@@ -530,9 +532,10 @@ const MUTANTS: (Mutation & { gate: string | null })[] = [
   { gate: "overHttp", name: "serveDurable answers the refusal as an error", file: HTTP, from: "        if (taken) { reply(409, KEY_TAKEN_ANSWER); return; }\n", to: "" },
   { gate: "overHttp", name: "the refusal of another name is this request's", file: HTTP, from: " && heldBy(e, \"entity\") === entity;", to: ";" },
   { gate: "overHttp", name: "the refusal of this name by another runtime is this one's", file: HTTP, from: " && heldBy(e, \"runtime\") === runtime && heldBy", to: " && heldBy" },
+  { gate: "overHttp", name: "serveDurable answers the refusal as an error, with senders", file: HTTP, from: "    if (keyTaken(e, runtime.inner, entity)) return { status: 409, body: KEY_TAKEN_ANSWER };\n", to: "" },
   { gate: "overHttp", name: "the refusal of another runtime is this one's", file: HTTP, from: " && heldBy(e, \"runtime\") === runtime && heldBy(e, \"entity\") === entity;", to: ";" },
   { gate: "overHttp", name: "a message with a sender is answered as an error", file: FRONT, from: "if (!other(e)) fault(e, \"the step failed\");", to: "fault(e, \"the step failed\");" },
-  { gate: "overHttp", name: "a read is answered as an error", file: FRONT, from: "if (!other(e)) failed(e, \"the read failed\");", to: "failed(e, \"the read failed\");" },
+  { gate: "overHttp", name: "a read is answered as an error", file: FRONT, from: "if (!refusal(e) && !other(e)) failed(e, \"the read failed\");", to: "if (!refusal(e)) failed(e, \"the read failed\");" },
   { gate: "overHttp", name: "serveHttp's sender takes the refusal for an answer", file: HTTP, from: "if (res.status < 500 && !none) {", to: "if (res.status < 500) {" },
   { gate: "overHttp", name: "serveHttp's sender does not tell the code", file: HTTP, from: "why = `HTTP ${res.status}${none ?", to: "why = `HTTP ${res.status}${false ?" },
   { gate: "overHttp", name: "serveDurable's sender is not told of a unit lost", file: DUR, from: "    if (c) this.tellLost(x, m);\n", to: "" },

@@ -1019,11 +1019,11 @@ async function refusals(R: Rt, H: typeof HttpT, D: typeof DurableT) {
     // (one with a sender does not start without `authenticate`, one with a read alone does)
     must(code === (what === "a request clause" ? "runtime.rr_needs_durable" : what === "a sender" ? undefined : "none"), `serveHttp of a program with ${what} gives ${String(code)}`);
     const x = thrown(() => new D.DurableRuntime(g, { store: {} as never, generation: 1 } as never));
-    // the durable runtime refuses the request clauses alone, and serveDurable all three (3.10)
+    // the durable runtime refuses the request clauses alone, and serveDurable with it (3.11)
     must(what === "a request clause" ? x?.code === forms : x === null, `the durable runtime of a program with ${what} gives ${x?.message ?? "no error"}`);
     let served: unknown = "none";
     try { await (await D2(g, { store: new MemoryStore(), generation: 1, port: 0, peers: {}, peerAuth: "none", onNotice: () => {} })).close(); } catch (e) { served = (e as { code?: string }).code; }
-    must(served === forms, `serveDurable of a program with ${what} gives ${String(served)}`);
+    must(served === (what === "a request clause" ? forms : what === "a sender" ? undefined : "none"), `serveDurable of a program with ${what} gives ${String(served)}`);
   }
   for (const g of asClient) must(thrown(() => new R.Runtime(g))?.code === forms, "the runtime takes a component that requires a contract with these forms");
 }
@@ -1045,7 +1045,7 @@ const SAYS: Record<Gate, string> = {
   reads: "G9-3: a read gives the state between steps, changes nothing, and is refused during one",
   walks: "random clients: every id has one answer",
   stored: "G9-3 and G9-4 in the durable runtime: a read is one read of the store and leaves nothing, is refused during a step and by a fenced run or a broken store; a refused sender asks nothing of the store",
-  refusals: "the durable runtime refuses the request clauses, serveDurable and a component that is the client the forms (runtime.frontend_forms), and serveHttp the request clauses",
+  refusals: "the durable runtime, and serveDurable with it, refuse the request clauses, a component that is the client all the forms (runtime.frontend_forms), and serveHttp the request clauses",
 };
 const gates = (R: Rt, H: typeof HttpT, D: typeof DurableT, seeds: number): Record<Gate, () => unknown> => ({
   exchange: () => exchange(R), edges: () => edges(R), conforms: () => conforms(R), deviations: () => deviations(R), freshKeys: () => freshKeys(R), freshPlaces: () => freshPlaces(R), twoSenders: () => twoSenders(R), inputs: () => inputs(R), rangeEnd: () => rangeEnd(R), senders: () => senders(R), reads: () => reads(R), walks: () => walks(R, seeds), stored: () => stored(D), refusals: () => refusals(R, H, D),
@@ -1239,7 +1239,6 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "refusals", name: "the adapters take a port that has senders alone", file: "lang/typecheck.ts", from: "p.contract.requests || p.contract.reads || p.from) ?? null", to: "p.contract.requests || p.contract.reads) ?? null" },
   { gate: "refusals", name: "serveHttp takes the request clauses", file: "runtime/http.ts", from: "  refusePairs(generated.service);\n", to: "" },
   { gate: "refusals", name: "the durable runtime takes the forms", file: "runtime/durable/index.ts", from: "    refuseClauses(generated.service);\n", to: "" },
-  { gate: "refusals", name: "serveDurable takes the forms", file: "runtime/http.ts", from: "  refuseForms(generated.service, \"serveDurable\");\n", to: "" },
   { gate: "stored", name: "a durable read without the check of the store (the fence)", file: DUR, from: "      this.checkX(x, D);\n      none = D.state === null;", to: "      none = D.state === null;" },
   { gate: "stored", name: "a durable read during a step", file: DUR, from: "    const release = this.enter(x);\n    let none = true;", to: "    const release = () => {};\n    let none = true;" },
   { gate: "stored", name: "a durable read that makes the instance owed", file: DUR, from: "      const D = this.store.read(x);\n      none = false; // (a breach that the check finds is kept)\n", to: "      const { D } = this.readFor(x);\n      none = false;\n" },

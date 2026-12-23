@@ -2,6 +2,7 @@
 // (docs/design/item9-proof.md 3.3 to 3.6 and 3.9): path and method, Origin, size and shape, Viz-Contract, authenticate,
 // allow, and only then the instance. Checks 1 to 6 are functions of the request and the configuration (PO14, Lemma X), a
 // caller learns nothing of another's request (Lemma S), and no request costs more than its size (Lemma W).
+// `serveDurable` has the same checks here, and does the rest its own way (`Wire`; item9-proof.md 3.11).
 import { createHash, randomUUID } from "node:crypto";
 import type http from "node:http";
 import { compDir, frontendPort, type RPort, type RService, type RType, type Value } from "../lang/typecheck.js";
@@ -9,6 +10,7 @@ import { causeOf, errorsOf } from "./errors.js";
 import { pairsReplies } from "./frontend.js";
 import { breachOf, isA } from "./hooks.js";
 import { RuntimeError, StepError, describeThrown, type Delivery, type Runtime, type Violation } from "./index.js";
+import type { ReceiveOptions } from "./durable/index.js";
 import { sha256 } from "./store/canonical.js";
 
 /** What `authenticate` is asked with: the request, before anything of the instance is read. `event`: the message or read. */
@@ -19,7 +21,11 @@ export interface AuthRequest {
   body: Buffer;
   entity: string;
   port: string;
+  /** the message or the read; empty for a unit of `serveDurable`, whose messages are in the body */
   event: string;
+  /** `serveDurable` with `peerAuth` keys: the store of the VIZ peer that sent the request, as its signature says. `headers` then has
+   *  only those that the signature covers */
+  peer?: string;
 }
 export interface FrontendOptions {
   /** who sends the request: a value of the sender type of the port, or `null` to refuse it (401). Asked for every request
@@ -52,6 +58,41 @@ export interface Adapter {
   /** whether the host's `onBreach` or `onViolation` was called with it */
   told: (x: object) => boolean;
   refused: (v: Violation) => Error;
+}
+
+/** What a VIZ peer says of itself (./durable/index.ts, `Sender`) */
+type Peer = Pick<ReceiveOptions, "from" | "generation" | "echo">;
+/** A request that passed the checks, for the runtime to take. `by`: who sent it, when the host is asked */
+export interface Taken {
+  entity: string;
+  port: string;
+  msgs: { msg: string; values: Value[]; id?: string }[];
+  unit: boolean;
+  key?: string;
+  by?: [Value];
+  /** whether the port has senders, and whether the component provides it */
+  from: boolean;
+  provided: boolean;
+  sender: Peer;
+  /** what a caller is told of a delivery; and what the host is told of one that no hook was */
+  body: (d: Delivery) => Record<string, unknown>;
+  met: (d: Delivery) => void;
+}
+/** What `serveDurable` does its own way with a request: its answers are signed, its peers known by their signature, its instances in
+ *  the store */
+export interface Wire {
+  reply: (status: number, body: Record<string, unknown>, headers?: Record<string, string>) => void;
+  /** whether a fencing header is there: check 2 then leaves an `Origin` to `peer` */
+  fenced: boolean;
+  /** check 7 (a), once the body is read, whose bytes the signature covers; undefined when it was answered */
+  peer: (raw: Buffer) => { sender: Peer; store?: string; headers: http.IncomingHttpHeaders } | undefined;
+  authorize: Runtime["authorize"];
+  ownConversation: Runtime["ownConversation"];
+  read: Runtime["read"];
+  version: Runtime["version"];
+  /** the answer to an error of the runtime that has one of its own; "stopped": the run is over, and answers nothing */
+  failed: (e: unknown, entity: string) => { status: number; body: Record<string, unknown>; headers?: Record<string, string>; own?: boolean } | "stopped" | undefined;
+  take: (t: Taken) => void;
 }
 
 const AUTH_WAIT = 10_000;
@@ -124,24 +165,39 @@ function argumentsOf(read: string, params: readonly { name: string; type: RType 
   });
 }
 
-/** The handler of `serveHttp` for such a program; null for any other, whose requests are answered as in 0.1. */
-export function frontendOf(service: RService, opts: FrontendOptions, adapter: () => Adapter): ((req: http.IncomingMessage, res: http.ServerResponse) => void) | null {
+/** The messages of a unit (`{"messages": [{"message", "id", "fields"}, ...]}`), each with an id of its own */
+function messagesOf(body: unknown, valuesOf: (msg: string, fields: unknown) => Value[]): Taken["msgs"] {
+  const list = body && typeof body === "object" && !Array.isArray(body) ? (body as { messages?: unknown }).messages : undefined;
+  if (!Array.isArray(list) || !list.length) throw new Malformed('a unit\'s body is {"messages": [{"message", "id", "fields"}, ...]}, with at least one message');
+  const msgs = list.map((e: unknown, k) => {
+    const { message, id, fields } = (e ?? {}) as { message?: unknown; id?: unknown; fields?: unknown };
+    if (typeof message !== "string" || typeof id !== "string" || !id) throw new Malformed(`message ${k + 1} of the unit needs "message" and a non-empty "id"`);
+    return { msg: message, id, values: valuesOf(message, fields ?? {}) };
+  });
+  if (new Set(msgs.map((m) => m.id)).size !== msgs.length) throw new Malformed("the messages of a unit have different ids");
+  return msgs;
+}
+
+/** The handler of `who`, an adapter, for such a program; null for any other, whose requests are answered as before. `serveDurable` gives
+ *  each request its `Wire`. */
+export function frontendOf(service: RService, opts: FrontendOptions, adapter: () => Adapter, who: "serveHttp" | "serveDurable"): ((req: http.IncomingMessage, res: http.ServerResponse, wire?: Wire) => void) | null {
   if (opts.authenticate !== undefined && typeof opts.authenticate !== "function") throw new Error("authenticate is a function of the request that gives its sender, or null");
   if (!frontendPort(service) && !opts.authenticate && !opts.cors) return null;
   const origins = originsOf(opts.cors), maxAge = opts.cors?.maxAge;
   /** decided at the start: one taken away later is a 500, and not a port open to everyone */
   const asks = opts.authenticate !== undefined;
   const from = service.ports.find((p) => p.from);
-  if (from && !opts.authenticate) throw new Error(`port '${from.name}' has senders ('from'): give serveHttp the option authenticate, which says who sends each request`);
+  if (from && !opts.authenticate) throw new Error(`port '${from.name}' has senders ('from'): give ${who} the option authenticate, which says who sends each request`);
   const contracts = new Map(service.ports.map((p) => [p.name, contractHash(p)]));
   const shapes = new Map<string, Shape>(service.ports.map((p) => [p.name, { contract: { messages: new Map([...p.contract.messages].map(([k, m]) => [k, { fields: wireFields(p, m) }])) } }]));
   /** this run: what the versions of its instances are counted in */
   const store = randomUUID();
   const kept = new Map<string, Map<string, { h: string; status: number; body: string }>>();
 
-  return (req, res) => {
+  return (req, res, wire) => {
     const { runtime, closed, maxBody, readBody, fieldsOf, statusOf, keyTaken, violation, told, refused } = adapter();
     const answer = (status: number, body: Record<string, unknown> | string, headers: Record<string, string> = {}): string => {
+      if (wire) { wire.reply(status, body as Record<string, unknown>, headers); return ""; }
       const text = typeof body === "string" ? body : JSON.stringify(body);
       if (!res.headersSent) res.writeHead(status, { "content-type": "application/json", ...headers }).end(text);
       return text;
@@ -159,12 +215,15 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
     const m = /^\/v0\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(path);
     let entity = "", port = "", event = "";
     try { if (m) [entity, port, event] = [m[1], m[2], m[3]].map(decodeURIComponent); } catch { refuse(400, { error: "the path is not percent-encoded UTF-8" }); return; }
+    // a unit of messages, in `serveDurable`
+    const u = wire && !m ? /^\/v0\/([^/]+)\/([^/]+)$/.exec(path) : null;
+    try { if (u) [entity, port] = [u[1], u[2]].map(decodeURIComponent); } catch { refuse(400, { error: "the path is not percent-encoded UTF-8" }); return; }
     const p = service.portByName.get(port), read = p?.provided ? p.contract.reads?.find((r) => r.name === event) : undefined;
-    if (!p || !(read || compDir(p, event) === "?")) { refuse(404, { error: "not found: POST /v0/{entity}/{port}/{message}, or GET /v0/{entity}/{port}/{read}?{parameters}" }); return; }
+    if (!p || !(u || read || compDir(p, event) === "?")) { refuse(404, { error: `not found: POST /v0/{entity}/{port}/{message}, or GET /v0/{entity}/{port}/{read}?{parameters}${wire ? ", or a unit: POST /v0/{entity}/{port}" : ""}` }); return; }
     const method = read ? "GET" : "POST", preflight = req.method === "OPTIONS" && origin !== undefined && req.headers["access-control-request-method"] !== undefined;
     if (req.method !== method && !preflight) { refuse(405, { error: `only ${method}` }, { allow: method }); return; }
     // check 2: a page of another origin causes nothing; the layer answers a preflight itself
-    if (origin !== undefined && !listed) { refuse(403, { code: "runtime.origin_refused", error: "the page's origin is not one of cors.origins" }); return; }
+    if (origin !== undefined && !listed && !(wire?.fenced && !preflight)) { refuse(403, { code: "runtime.origin_refused", error: "the page's origin is not one of cors.origins" }); return; }
     if (preflight) {
       res.writeHead(204, { ...(long ? { connection: "close" } : {}), "access-control-allow-methods": "GET, POST", "access-control-allow-headers": REQUEST_HEADERS, ...(maxAge !== undefined ? { "access-control-max-age": String(maxAge) } : {}) }).end();
       return;
@@ -182,22 +241,37 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
         if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function") (r as PromiseLike<unknown>).then(undefined, (x: unknown) => { console.error(`${name}: onRequestError rejected with ${say(x)} on: ${say(e)}`); });
       } catch (x) { console.error(`${name}: onRequestError threw ${say(x)} on: ${say(e)}`); }
     };
-    const failed = (e: unknown, error: string) => { report(e); answer(500, { outcome: "error", error }); };
+    const failed = (e: unknown, error: string, [status, headers]: [number, Record<string, string>] = [500, {}]) => { report(e); answer(status, { outcome: "error", error }, headers); };
     /** what the runtime threw: its breaches, unless `onBreach` had them, and each error that came with them (rule H);
      *  `cause`, whether the step's own error is one more than its breaches */
-    const fault = (e: unknown, error: string, cause = true) => {
+    const fault = (e: unknown, error: string, cause = true, [status, headers]: [number, Record<string, string>] = [500, {}]) => {
       const breach = isA(e, StepError) ? breachOf(e) : undefined, own = causeOf(e);
       if (breach && !told(breach)) report(new StepError(breach));
       for (const x of errorsOf(e)) if (cause || !breach || x !== own) report(x);
-      answer(500, { outcome: "error", error });
+      answer(status, { outcome: "error", error }, headers);
+    };
+
+    /** a refusal of the runtime that has an answer of its own (`serveDurable`): given, and what came with it told to the host */
+    const refusal = (e: unknown): boolean => {
+      const r = wire?.failed(e, entity);
+      if (!r) return false;
+      if (r === "stopped") { req.socket.destroy(); return true; }
+      for (const [k, x] of errorsOf(e).entries()) if (k || r.own) report(x);
+      answer(r.status, r.body, r.headers);
+      return true;
     };
 
     readBody(req, read ? 0 : maxBody, () => {
       if (read) answer(400, { error: "a read has no body" }, { connection: "close" });
       else answer(413, { error: `the body is larger than ${maxBody} bytes` }, { connection: "close" });
     }, (raw) => {
+      // a run that stopped answers nothing; and check 7 (a), before the body is looked at
+      if (wire && closed()) { req.socket.destroy(); return; }
+      const peer = wire?.peer(raw);
+      if (wire && !peer) return;
+      const fenced = peer?.sender.from !== undefined;
       // check 3: the shape of the request, by the contract alone
-      let values: Value[];
+      let values: Value[] = [], msgs: Taken["msgs"] = [];
       const header = (h: string) => (typeof req.headers[h] === "string" ? req.headers[h] as string : undefined);
       const key = header("conversation-key"), id = header("message-id"), idem = p.provided ? header("idempotency-key") : undefined;
       try {
@@ -205,8 +279,14 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
         else {
           let body: unknown;
           try { const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw); body = text.trim() ? JSON.parse(text) : {}; } catch { throw new Malformed("the body is not JSON in UTF-8"); }
-          values = fieldsOf(shapes.get(port)!, port, event, body);
-          runtime.message(port, event, values);
+          if (u) msgs = messagesOf(body, (msg, fields) => { const v = fieldsOf(shapes.get(port)!, port, msg, fields); if (compDir(p, msg) !== "?") throw new Malformed(`${msg} is not a message that '${port}' receives`); return runtime.message(port, msg, v) && v; });
+          else {
+            values = fieldsOf(shapes.get(port)!, port, event, body);
+            runtime.message(port, event, values);
+            if (wire && id !== undefined && idem !== undefined && id !== idem) throw new Malformed("Message-Id and Idempotency-Key differ: in durable mode the key is the message id");
+            msgs = [{ msg: event, values, ...(id ?? idem) !== undefined ? { id: id ?? idem } : {} }];
+          }
+          if (msgs.some((x) => x.id?.startsWith("\n"))) throw new Malformed("a message's id does not begin with a line feed");
           if (runtime.needsKey(port) && (key === undefined || !key.startsWith("#"))) throw new Malformed(`port '${port}' is keyed: the message needs its conversation's key in Conversation-Key, an opaque value such as "#a1"`);
         }
       } catch (e) { answer(400, { error: clip((e as Error).message) }); return; }
@@ -216,14 +296,20 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
 
       /** a name with no instance whose key is another's (3.12): the answer, which tells nothing of the other */
       const other = (e: unknown): boolean => { const a = keyTaken(e, entity); if (a) answer(409, a); return a !== undefined; };
+      /** what a caller is told of a step (3.9, 3) */
+      const bodyOf = (d: Delivery): Record<string, unknown> => ({ outcome: d.outcome, ...(d.reason ? { reason: d.reason } : {}), ...(d.code ? { code: d.code } : {}), ...(d.reason === "retention" ? { retry_in: d.retryIn } : {}), ...(d.violation ? { violation: violation(d.violation) } : {}) });
+      /** a host that cannot say who a VIZ peer is: "not taken yet", so that the peer keeps its unit (3.11, 3) */
+      const unsaid: [number, Record<string, string>] = fenced ? [503, { "retry-after": "1" }] : [500, {}];
       /** from here on one synchronous turn: check 6, and the instance */
       const run = (sender: Value | undefined) => {
         // check 6: `allow`, before any response kept, and before the instance
-        const who = p.from ? { sender } : {};
+        const who = p.from ? { sender } : {}, on = wire ?? runtime;
         if (p.from) {
-          try { runtime.authorize(entity, port, event, sender); } catch (e) {
-            if (isA(e, RuntimeError) && e.code === "runtime.sender_refused") { answer(403, { code: "runtime.sender_refused", error: `the sender may not use ${port}/${event}` }); return; }
-            fault(e, "the sender could not be established", false);
+          let ev = event;
+          try { for (ev of u ? new Set(msgs.map((x) => x.msg)) : [event]) on.authorize(entity, port, ev, sender); } catch (e) {
+            if (refusal(e)) return;
+            if (isA(e, RuntimeError) && e.code === "runtime.sender_refused") { answer(403, { code: "runtime.sender_refused", error: `the sender may not use ${port}/${ev}` }); return; }
+            fault(e, "the sender could not be established", false, unsaid);
             return;
           }
         }
@@ -231,13 +317,23 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
         // asked for it here, and not before check 5
         if (key !== undefined) {
           let own: Value;
-          try { own = runtime.ownConversation(entity, port); } catch (e) { failed(e, "the instance's key could not be established"); return; }
+          try { own = on.ownConversation(entity, port); } catch (e) { if (refusal(e)) return; failed(e, "the instance's key could not be established"); return; }
           if (own !== null && key !== own) { answer(400, { error: `the conversation of '${port}' is the instance's: Conversation-Key is its key, or is not given` }); return; }
         }
         if (read) {
           let value: Value, version: number;
-          try { value = runtime.read(entity, port, event, values, who); version = runtime.version(entity); } catch (e) { if (!other(e)) failed(e, "the read failed"); return; }
-          answer(200, { read: event, value, version }, { "viz-store": store, "viz-generation": "1" });
+          try { value = on.read(entity, port, event, values, who); version = on.version(entity); } catch (e) { if (!refusal(e) && !other(e)) failed(e, "the read failed"); return; }
+          answer(200, { read: event, value, version }, wire ? {} : { "viz-store": store, "viz-generation": "1" });
+          return;
+        }
+        const told2 = (d: Delivery) => {
+          if (d.breach?.length && !told(d.breach)) report(new StepError(d.breach));
+          if (d.violation && !told(d.violation)) report(refused(d.violation));
+        };
+        if (wire) {
+          try {
+            wire.take({ entity, port, msgs, unit: u !== null, ...(key !== undefined ? { key } : {}), ...(asks ? { by: [sender!] as [Value] } : {}), from: !!p.from, provided: p.provided, sender: peer!.sender, body: bodyOf, met: told2 });
+          } catch (e) { if (!refusal(e)) fault(e, "the step failed"); }
           return;
         }
         // the response kept for the same request of the same sender: what `authenticate` gave, on a port without `from` too
@@ -257,10 +353,9 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
           if (!other(e)) fault(e, "the step failed");
           return;
         }
-        if (d.breach?.length && !told(d.breach)) report(new StepError(d.breach));
-        if (d.violation && !told(d.violation)) report(refused(d.violation));
+        told2(d);
         const status = statusOf(d);
-        const text = answer(status, { outcome: d.outcome, ...(d.reason ? { reason: d.reason } : {}), ...(d.code ? { code: d.code } : {}), ...(d.violation ? { violation: violation(d.violation) } : {}) }, d.outcome === "deferred" ? { "retry-after": "1" } : {});
+        const text = answer(status, bodyOf(d), d.outcome === "deferred" ? { "retry-after": "1" } : {});
         if (slot !== null && d.outcome !== "violation" && d.outcome !== "deferred") {
           let of = kept.get(mine);
           if (!of) kept.set(mine, of = new Map());
@@ -270,18 +365,20 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
       };
       // check 5: who sends; nothing of the runtime is entered while the host is asked, or once the adapter is closed
       if (!asks) { run(undefined); return; }
-      const unknown = (e: unknown) => { failed(e, "the sender could not be established"); };
+      const unknown = (e: unknown) => { failed(e, "the sender could not be established", unsaid); };
+      /** `f`, unless the adapter was closed, or its run ended, while the host was asked */
+      const still = (f: () => void) => { if (!closed()) f(); else if (wire) req.socket.destroy(); };
       const known = (sender: Value | undefined) => {
         if (sender === null) { answer(401, { code: "runtime.unauthenticated", error: "the request's sender is not authenticated" }, { "www-authenticate": "Bearer" }); return; }
         if (!p.from && typeof sender !== "string" && typeof sender !== "boolean" && !Number.isFinite(sender)) { unknown(new Error("authenticate gives a string, a number or a boolean, the same for each request of one caller, or null to refuse the request")); return; }
         run(sender);
       };
       let asked: Value | undefined | Promise<Value | undefined>;
-      try { asked = opts.authenticate!({ method, path: url, headers: req.headers, body: raw, entity, port, event }); } catch (e) { unknown(e); return; }
-      if (asked === null || typeof asked !== "object") { if (!closed()) known(asked); return; }
+      try { asked = opts.authenticate!({ method, path: url, headers: peer?.headers ?? req.headers, body: raw, entity, port, event, ...(peer?.store !== undefined ? { peer: peer.store } : {}) }); } catch (e) { unknown(e); return; }
+      if (asked === null || typeof asked !== "object") { still(() => { known(asked as Value | undefined); }); return; }
       let timer: ReturnType<typeof setTimeout>;
       const late = new Promise<never>((_r, no) => { timer = setTimeout(() => no(new Error(`authenticate gave no answer in ${AUTH_WAIT} ms`)), AUTH_WAIT); });
-      Promise.race([asked, late]).finally(() => clearTimeout(timer)).then((s) => { if (!closed()) known(s); }, (e: unknown) => { if (!closed()) unknown(e); }).catch(unknown);
+      Promise.race([asked, late]).finally(() => clearTimeout(timer)).then((s) => { still(() => { known(s); }); }, (e: unknown) => { still(() => { unknown(e); }); }).catch(unknown);
     });
   };
 }

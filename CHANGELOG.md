@@ -182,11 +182,18 @@ breaking changes.
 
 ### Added
 
+- **Reads and senders over HTTP: `serveDurable` (item 9 of 0.2, milestone M3; docs/spec.md, "Over HTTP"; docs/design/item9-proof.md,
+  3.11 and 6.13).** The checks and the options `authenticate`, `cors` and `onRequestError` of `serveHttp`; `authenticate` is asked
+  for a VIZ peer too, and is given the store its signature verified (`peer`). The ids of two callers are apart in the store. An
+  id used again for another request is 409 `runtime.id_reuse`, by a hash in the commit's record (`input.content`, optional: a store
+  without it is read as before, and the version before reads one with it). An id received before the host gave `authenticate` is not
+  run again: 409 `runtime.received_before` (new), which tells nothing of the first. The signed string of a request has a line for
+  `Viz-Contract` and one for `Authorization` when it has them. *Answers that change*: a request with a fencing header and an `Origin` is
+  403 `runtime.peer_unauthenticated`, for every program and under `peerAuth: "none"` too, where it was taken. Tested by `test/frontend-durable.ts` and its mutations.
 - **Reads and senders in `DurableRuntime` (item 9 of 0.2, milestone M3; docs/spec.md, "In the durable runtime";
   docs/design/item9-proof.md, 3.10).** `read` gives a value on the last committed state, with the instance's count of commits, and
   is refused on a fenced run; `receive` and `receiveUnit` take `sender`, checked before the store is read; `authorize` asks
-  `allow` alone. `DurableRuntime` refuses only request clauses now, and `serveDurable` the three forms as before
-  (`runtime.frontend_forms`). Tested by `test/frontend-runtime.ts` and `test/zones-runtime.ts`, with mutations.
+  `allow` alone. `DurableRuntime` refuses only request clauses now (`runtime.frontend_forms`). Tested by `test/frontend-runtime.ts` and `test/zones-runtime.ts`, with mutations.
 - **Reads and senders over HTTP: `serveHttp` (item 9 of 0.2, milestone M3, the first of its parts; docs/spec.md, "Over HTTP";
   docs/design/item9-proof.md, 3.9 and 6.13).** `GET {base}/v0/{entity}/{port}/{Read}` gives a read's value and version. New
   options: `authenticate`, which says who sends each request (a service with `from` does not start without it), `cors`, the

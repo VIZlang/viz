@@ -164,7 +164,8 @@ are this document's.
   commit id of the commit that wrote it; `payload`, the persisted instance (section 3.2); `man`, the manifest (2.2).
 - **The commit record** `C(x, v, c)`: the design's inbox record, written by every commit, also one without an input
   (a timer, a settlement). Fields: the kind of step; the input's id, when there is one (a message id, or a timer's
-  name and generation; the ids of a unit's messages, for a unit receipt, 3.7); the response given to the input (its
+  name and generation; the ids of a unit's messages, for a unit receipt, 3.7), with, when an adapter gives them, a hash of what each
+  asked (`content`, item9-proof.md 3.11: an optional field, absent from a record of a version before it); the response given to the input (its
   outcome, events and the ids it sent), so that an acknowledgement can be given again, which is why a commit record
   with an input is kept through a response horizon (3.4); the step's trace entry, one per delivery of a unit (for
   PO4, section 8); `hprev`, the SHA-256 of the state record it replaced; `hstate`, the SHA-256 of the state record it

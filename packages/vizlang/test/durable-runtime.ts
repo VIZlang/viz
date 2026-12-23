@@ -951,7 +951,7 @@ const MUTATIONS: Mutation[] = [
   { name: "peer-sign-no-body", what: "11.2: the body left out of the request's string m(q)", file: HTTP,
     edits: [["  return Buffer.concat([Buffer.from(`${head}\\n`, \"latin1\"), body]);", "  return Buffer.from(`${head}\\n`, \"latin1\");"]] },
   { name: "peer-sign-no-body-length", what: "11.2: the body's length prefix left out of m(q)", file: HTTP,
-    edits: [["opt(h(\"conversation-key\")), String(body.length)].join(\"\\n\");", "opt(h(\"conversation-key\"))].join(\"\\n\");"]] },
+    edits: [["opt(h(\"conversation-key\")), ...more, String(body.length)].join(\"\\n\");", "opt(h(\"conversation-key\"))].join(\"\\n\");"]] },
   { name: "peer-answer-no-request", what: "11.2: the request's string left out of the answer's string a(q, r)", file: HTTP,
     edits: [["  return Buffer.concat([Buffer.from(`${head}\\n`, \"latin1\"), mq, Buffer.from(", "  return Buffer.concat([Buffer.from(`${head}\\n`, \"latin1\"), Buffer.from("]] },
   { name: "peer-sign-no-generation", what: "11.2: Viz-Generation left out of m(q)", file: HTTP,
@@ -959,7 +959,7 @@ const MUTATIONS: Mutation[] = [
   { name: "peer-sign-no-echo", what: "11.2: the echo (Viz-Fence, Viz-Fence-Store) left out of m(q)", file: HTTP,
     edits: [["h(\"viz-generation\") ?? \"\", opt(h(\"viz-fence\")), opt(h(\"viz-fence-store\")),\n", "h(\"viz-generation\") ?? \"\",\n"]] },
   { name: "peer-sign-no-ckey", what: "11.2: Conversation-Key left out of m(q)", file: HTTP,
-    edits: [["opt(h(\"idempotency-key\")), opt(h(\"conversation-key\")), String", "opt(h(\"idempotency-key\")), String"]] },
+    edits: [["opt(h(\"idempotency-key\")), opt(h(\"conversation-key\")), ...more, String", "opt(h(\"idempotency-key\")), String"]] },
   { name: "peer-any-key", what: "11.2: a signature taken with any trusted key, whatever store the request names", file: HTTP,
     edits: [["        const key = auth.peers.get(sender.from);\n", "        const key = auth.peers.has(sender.from) ? [...auth.peers.values()].find((k) => verifies(mq!, k, typeof sig === \"string\" ? sig : undefined)) ?? auth.peers.get(sender.from) : undefined;\n"]] },
   { name: "peer-check-after-read", what: "11.6: the check made after the instance is read", file: HTTP,
@@ -5241,7 +5241,7 @@ async function hooksAreMethods(mod: Mod, f: Fails, b: Backend): Promise<void> {
         u?.done("taken", { store: "SQ", generation: 1 }); v?.done("lost", undefined, undefined, true);
       });
       // (a request over HTTP, whose step throws)
-      if (how === "serveHttp") await play(g, [], async (_rt, _go, x, _st, url) => {
+      if (how === "serveHttp" || how === "serveDurable") await play(g, [], async (_rt, _go, x, _st, url) => {
         h.down = true;
         const r = await fetch(`${url}/v0/${x}/cli/Ask`, { method: "POST" });
         h.down = false;
@@ -5333,22 +5333,27 @@ async function hooksTakenAway(mod: Mod, f: Fails, b: Backend): Promise<void> {
       ["rejects", (o, told) => { o.onRequestError = (e: unknown) => { told.push(says(e)); return Promise.reject(new Error("the sink is closed")); }; }, [/onRequestError rejected with the sink is closed on: .*the lookup is down/, /onRequestError rejected with the sink is closed on: .*the lookup is down/]],
       ["cannot be read", (o) => { unread(o, "onRequestError"); }, [/onRequestError threw onRequestError cannot be read on: .*the lookup is down/, /onRequestError threw onRequestError cannot be read on: .*the lookup is down/]],
     ];
+    // (serveDurable has one object of options: the adapter's hooks are among the runtime's)
+    const adapter = (how: HowRun, o: Record<string, unknown>) => how === "serveHttp" ? madeAs(mod, how, g, {}, o) : madeAs(mod, how, g, Object.assign(o, { store: backendOf(mod, b).forRun(), generation: 1, peerAuth: "none", onNotice: () => {} }));
+    const inst = (rt: RtT.Runtime | DurT.DurableRuntime) => (rt as { inner?: RtT.Runtime }).inner ? ((rt as DurT.DurableRuntime).payload("e") as { inst: { state: { v: unknown } } | null } | null)?.inst : (rt as RtT.Runtime).exportInstance("e");
+    for (const how of ["serveHttp", "serveDurable"] as const) {
     for (const [what, put, want] of hooks) {
       const told: string[] = [], lines: string[] = [], o: Record<string, unknown> = { peers: {}, authenticate: () => { throw new Error("the lookup is down"); } }, say = console.error;
       put(o, told);
-      const { rt, close, url } = await madeAs(mod, "serveHttp", g, {}, o), got: number[] = [];
+      const { rt, close, url } = await adapter(how, o), got: number[] = [];
       console.error = (x: unknown) => { lines.push(String(x)); };
       try { for (let k = 0; k < 2; k++) got.push((await fetch(`${url}/v0/e/cli/Go`, { method: "POST" })).status); await new Promise((r) => setTimeout(r, 5)); } finally { console.error = say; await close(); }
       const calls = what === "cannot be read" ? 0 : what === "goes away" ? 1 : 2;
-      f.ok(got.join() === "500,500" && told.length === calls && told.every((x) => lost.test(x)) && lines.length === want.length && want.every((w, k) => w.test(lines[k])) && !(rt as RtT.Runtime).exportInstance("e"), `[${b}] serveHttp: an onRequestError that ${what}, at two requests: the error is told each time, to it or on standard error (${got.join()}; ${JSON.stringify(told)}; ${JSON.stringify(lines)})`);
+      f.ok(got.join() === "500,500" && told.length === calls && told.every((x) => lost.test(x)) && lines.length === want.length && want.every((w, k) => w.test(lines[k])) && !inst(rt), `[${b}] ${how}: an onRequestError that ${what}, at two requests: the error is told each time, to it or on standard error (${got.join()}; ${JSON.stringify(told)}; ${JSON.stringify(lines)})`);
     }
     const seen: string[] = [], o: Record<string, unknown> = { peers: {}, authenticate(this: Record<string, unknown>) { delete this.authenticate; return "a"; }, onRequestError: (e: unknown) => { seen.push(says(e)); } };
-    const { rt, close, url } = await madeAs(mod, "serveHttp", g, {}, o), got: string[] = [];
-    const n = () => ((rt as RtT.Runtime).exportInstance("e")?.state.v as { n?: number } | undefined)?.n ?? 0;
+    const { rt, close, url } = await adapter(how, o), got: string[] = [];
+    const n = () => (inst(rt)?.state.v as { n?: number } | undefined)?.n ?? 0;
     try {
       for (const put of [() => {}, () => {}, () => { unread(o, "authenticate"); }, () => { Object.defineProperty(o, "authenticate", { value: () => "b", writable: true, configurable: true }); }]) { put(); got.push(`${(await fetch(`${url}/v0/e/cli/Go`, { method: "POST" })).status} ${n()} ${seen.length}`); }
     } finally { await close(); }
-    f.ok(got.join() === "200 1 0,500 1 1,500 1 2,200 2 2", `[${b}] serveHttp: an authenticate that takes itself away, one that cannot be read, then another: read at each request, none run without it, each told (status, steps, reports: ${got.join()}; ${JSON.stringify(seen)})`);
+    f.ok(got.join() === "200 1 0,500 1 1,500 1 2,200 2 2", `[${b}] ${how}: an authenticate that takes itself away, one that cannot be read, then another: read at each request, none run without it, each told (status, steps, reports: ${got.join()}; ${JSON.stringify(seen)})`);
+    }
   }
   // counters, and externals, that are a class with static methods: an object of them as any other, for each runtime
   for (const how of HOW_RUN) {
@@ -7495,7 +7500,8 @@ const tOpt = (v: string | undefined) => (v === undefined ? "-" : `+${v}`);
 /** m(q), from 11.2 */
 function tReq(method: string, p: string, h: Hd, body: Buffer): Buffer {
   const lines = ["viz-request-2", method, p, h["viz-store"] ?? "", h["viz-generation"] ?? "", tOpt(h["viz-fence"]), tOpt(h["viz-fence-store"]),
-    tOpt(h["viz-try"]), tOpt(h["message-id"]), tOpt(h["idempotency-key"]), tOpt(h["conversation-key"]), String(body.length)];
+    tOpt(h["viz-try"]), tOpt(h["message-id"]), tOpt(h["idempotency-key"]), tOpt(h["conversation-key"]),
+    ...["viz-contract", "authorization"].filter((n) => h[n] !== undefined).map((n) => `${n}:${h[n]}`), String(body.length)];
   return Buffer.concat([Buffer.from(lines.map((l) => `${l}\n`).join(""), "latin1"), body]);
 }
 /** m(q) in the earlier form (11.2), which has no `Viz-Try` */
@@ -9712,7 +9718,7 @@ interface OwesEntry {
   run: (h: OwesHost) => void;
   opts?: Partial<DurT.DurableOptions>;
   internal?: DurT.InternalOptions;
-  svc?: "strict" | "zoned" | "reading";
+  svc?: "strict" | "zoned" | "reading" | "keyed";
   /** `before` is an earlier run's: the entry is the restart, or the first one after it */
   restart?: "itself" | "before";
   /** it takes no step (item 9: a read, or a question about a sender): an error in it is the caller's alone, so nobody is told
@@ -9750,6 +9756,8 @@ const owesEntries: OwesEntry[] = [
   { name: "a question about a sender", via: "authorize", svc: "reading", at: 1300, still: { asks: false }, before: (h) => h.send("Go", "a1"), run: (h) => h.dr.authorize("x", "cli", "Go", undefined) },
   ...(["B", "C"] as const).map((who): OwesEntry => ({ name: `a question about a sender ${who === "B" ? "that is refused" : "of no value of the type"}`, via: "authorize", svc: "reading", at: 1300, still: { asks: false }, before: (h) => h.send("Go", "a1"),
     run: (h) => { try { h.dr.authorize("x", "who", "Hello", who); } catch (e) { if (who === "B" ? (e as { code?: string }).code !== "runtime.sender_refused" : !/sender_form/.test(String(e))) throw e; return; } throw new Error(`the sender ${who} is allowed`); } })),
+  { name: "a question about an instance's key", via: "ownConversation", svc: "keyed", at: 1300, still: { asks: true }, opts: { instanceKey: () => "#x" }, before: (h) => h.send("Go", "a1"), run: (h) => { h.dr.ownConversation("x", "cli"); } },
+  { name: "the same of a port without one", via: "ownConversation", at: 1300, still: { asks: false }, before: (h) => h.send("Go", "a1"), run: (h) => { h.dr.ownConversation("x", "cli"); } },
 ];
 
 async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
@@ -9757,6 +9765,7 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
     roomy: await generatedFor(mod, load(OWES_SVC, OWES_COMP), "owes"),
     strict: await generatedFor(mod, load(OWES_SVC.replace("dup 9 on log", "dup 0 on log"), OWES_COMP), "owes-strict"),
     reading: await generatedFor(mod, load(OWES_SVC.replace("  message Worst\n", "  message Worst\n  read Held: bool\n").replace("service S {", "type Role = enum { A, B }\ncontract Who { message Hello  protocol { initial I  I ? Hello -> I } }\nservice S {\n  provides who: Who from Role\n  allow { who?Hello by A }"), OWES_COMP.replace("  timer U\n", "  timer U\n  read Held = true\n  on who?Hello from by { }\n")), "owes-reading"),
+    keyed: await generatedFor(mod, load(`type Id = opaque\n${OWES_SVC.replace("contract Front {\n", "contract Front {\n  key c: Id\n")}`, OWES_COMP.replace("component C for S {", "component C for S per id: Id {")), "owes-keyed"),
     // 1000 ms after 1970-01-01T00:00Z is 01:00:01 in Paris
     zoned: await generatedFor(mod, load(`type Ms = date 1ms in @1970-01-01T01:00:00.000 .. @1970-01-01T01:00:09.000 zone Europe/Paris\n${OWES_SVC.replace("service S {", `service S {\n  tz ${tzRelease()}`)}`, OWES_COMP.replaceAll("start T after 100ms", "start T at now(Ms) + 100")), "owes-zoned"),
   };

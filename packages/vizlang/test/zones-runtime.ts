@@ -789,7 +789,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "stored", name: "a read of an instance of other rules", file: "runtime/durable/index.ts", from: "this.inner.importInstance(x, inst);\n      return { value", to: "this.inner.importInstance(x, inst, true);\n      return { value" },
   { gate: "stored", name: "a snapshot passes time to it", file: "runtime/durable/index.ts", from: "if (!view.otherRules(entity, inst)) try", to: "try" },
   { gate: "storedHttp", name: "the refusal over HTTP is a 500", file: "runtime/http.ts", from: "const stored = isA(e, OtherRules) && heldBy(e, \"runtime\") === runtime.inner;", to: "const stored = false;" },
-  { gate: "storedHttp", name: "the refusal has no Retry-After", file: "runtime/http.ts", from: '{ "retry-after": STORED_RULES_WAIT }', to: "{}" },
+  { gate: "storedHttp", name: "the refusal has no Retry-After", file: "runtime/http.ts", from: 'error: (e as OtherRules).message }, { "retry-after": STORED_RULES_WAIT }', to: "error: (e as OtherRules).message }, {}" },
   { gate: "monitor", name: "each zone compared with the first clock's offset", file: "runtime/index.ts", from: "cl.offsetAt(i, now)!", to: "cl.offsetAt(0, now)!" },
   { gate: "monitor", name: "only the first zone compared", file: "runtime/index.ts", from: "seen.has(c.zone.name)) return;", to: "seen.size) return;" },
   { gate: "monitor", name: "an entity's episode hidden by another's", file: "runtime/index.ts", from: "      this.found(fresh, `tz_rules_differ", to: "      if ([...this.instances.values()].some((x) => x !== inst && x.tz?.length)) return;\n      this.found(fresh, `tz_rules_differ" },

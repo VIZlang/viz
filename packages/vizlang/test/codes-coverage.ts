@@ -590,6 +590,20 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
       }
     } finally { await s.close(); }
   }
+  // and serveDurable: an id on record from before the host gave `authenticate`
+  {
+    const { serveDurable } = await import("../src/runtime/http.js");
+    const { MemoryStore } = await import("../src/runtime/store/index.js");
+    const g = await loadGenerated(load(svc(), comp(h("x = n"), "  var x: int[0..3]")), dir, `case${++k}`), store = new MemoryStore();
+    for (const generation of [1, 2]) {
+      const s = await serveDurable(g, { store, generation, peers: {}, onBreach: () => {}, onNotice: () => {}, ...(generation === 2 ? { authenticate: () => "a" } : {}) });
+      try {
+        const r = await fetch(`${s.url}/v0/e/cli/Ping`, { method: "POST", body: JSON.stringify({ n: 1 }), headers: { "message-id": "m" } });
+        const b = await r.json() as { code?: unknown };
+        if (generation === 2) expect("runtime.received_before", `a retry of a request from before the host gave authenticate (${r.status})`, { code: String(b.code) });
+      } finally { await s.close({ stop: false } as never); }
+    }
+  }
   // and, under 'key fresh', an opening with a used key
   {
     const clause = echo({ extra: "  key fresh k: Id\n  message Busy\n  request Ping -> Pong within 1s else Busy", proto: "    I ? Ping -> W\n    W ! Pong -> E\n    W ! Busy -> E" });

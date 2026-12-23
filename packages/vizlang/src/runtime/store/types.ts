@@ -43,8 +43,9 @@ export function parseKey(k: RecordKey): ParsedKey {
 export interface Queue { port: string; conv?: Json }
 
 /** The input of a commit record: its id (one, or the ids of a unit, 3.7), its port, and, when the request carried
- *  one, the sending store's id (`Viz-Store`, durable-op6.md 2.2). */
-export interface Input { ids: string[]; port: string; from?: string }
+ *  one, the sending store's id (`Viz-Store`, durable-op6.md 2.2). `content`: a hash of what each id asked for, when an
+ *  adapter gives it (item9-proof.md 3.11); a record of an earlier version has none, and such a version reads one that does. */
+export interface Input { ids: string[]; port: string; from?: string; content?: string[] }
 
 /** `C(x, v, c)` (2.1; `gen` and the input's `from` by durable-op6.md 2.2) */
 export interface CommitRecord {
