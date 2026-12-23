@@ -9,34 +9,42 @@ export interface Dimacs {
   /** the number of variables: the header's, or the largest one used if that is more */
   variables: number;
   clauses: number[][];
-  /** where the header disagrees with the contents */
+  /** where the header disagrees with the contents, and a last clause that is not closed */
   warnings: string[];
 }
 
-/** Reads a `p cnf V C` file: comments anywhere, clauses across lines, a last clause without its 0. The `%` that ends
- *  the files of an old benchmark library ends the file here too: what follows it there is not a clause. */
+/** Reads a `p cnf V C` file by the grammar of the design's 5.1, and refuses every other. */
 export function parseDimacs(bytes: Uint8Array): Dimacs {
   const r = new TextReader(bytes);
-  if (!r.more() || !r.starts("p")) r.fail("the header 'p cnf VARIABLES CLAUSES' is missing");
-  if (r.word() !== "p" || !r.more(false) || r.word() !== "cnf") r.fail("the header is not 'p cnf VARIABLES CLAUSES'");
+  if (!r.more() || !r.is("p")) r.fail("the header 'p cnf VARIABLES CLAUSES' is missing");
+  r.word();
+  if (!r.moreOnLine() || r.word() !== "cnf") r.fail("the header is not 'p cnf VARIABLES CLAUSES'");
   const count = (what: string): number => {
-    if (!r.more()) r.fail(`the header has no number of ${what}`);
+    if (!r.moreOnLine()) r.fail(`the header has no number of ${what}`);
     const n = r.int();
     if (n < 0) r.fail(`the header has a negative number of ${what}`);
     return n;
   };
   const declared = count("variables"), expected = count("clauses");
+  if (r.moreOnLine()) r.fail("the header has more than its two numbers");
   if (declared > MAX_VAR) r.fail(`more than ${MAX_VAR} variables`);
   const clauses: number[][] = [], warnings: string[] = [];
   let clause: number[] = [], used = 0;
-  while (r.more() && !r.starts("%")) {
+  while (r.more()) {
+    if (r.is("%")) {
+      const inside = clause.length > 0 || !r.startsLine();
+      r.word();
+      if (inside || r.moreOnLine()) r.fail("'%' stands on a line of its own, after a closed clause");
+      if (r.more() && (r.word() !== "0" || r.more())) { r.word(); r.fail("after '%' there may be one 0 and nothing else"); }
+      break;
+    }
     const l = r.int();
     if (l === 0) { clauses.push(clause); clause = []; continue; }
     if (Math.abs(l) > MAX_VAR) r.fail(`the variable ${Math.abs(l)} is over ${MAX_VAR}`);
     used = Math.max(used, Math.abs(l));
     clause.push(l);
   }
-  if (clause.length > 0) clauses.push(clause);
+  if (clause.length > 0) { clauses.push(clause); warnings.push("the last clause has no 0: the file may be cut"); }
   if (used > declared) warnings.push(`the header declares ${declared} variables, and the variable ${used} is used`);
   if (clauses.length !== expected) warnings.push(`the header declares ${expected} clauses, and there are ${clauses.length}`);
   return { variables: Math.max(declared, used), clauses, warnings };
