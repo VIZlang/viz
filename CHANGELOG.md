@@ -10,6 +10,14 @@ breaking changes.
 
 ### Fixed
 
+- **The durable runtime: a `copies` that commits an entry at every call kept a step from ending
+  (docs/design/durable-proof.md, 3.9 (4)).** After such an entry a publisher read its instance again and asked `copies`
+  again, without a bound. It now asks once in a turn, uses that answer on the state it reads again, and leaves the
+  queue alone when the entry has handed its unit. Nothing is handed any more when an entry taken from `copies`
+  quarantined the instance. An error of the host with thousands of causes behind it is thrown as it is, where a stack
+  overflow took its place, and the HTTP adapter writes each error of such a chain. The new gate `edges` of
+  `test/durable-runtime.ts` holds these; the gate `nested` now fails on a quarantine or a stop the test did not cause,
+  on a store breach an entry does not give, and on an error only an entry already dealt with has met.
 - **The durable runtime: an episode that a refused unit found was reported twice, or the next one never
   (docs/design/po11-proof.md, section 9).** A unit refused whole kept nothing of what its attempt observed of the clock,
   of the host's tz data and of the counters. An episode of `outside_date_range` or of `tz_rules_differ`, or a timeline's

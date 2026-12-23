@@ -1045,16 +1045,23 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     void run.finally(() => sending.delete(run));
   };
 
-  /** rule H: the error an entry threw (a StepError's cause), then every other it came with, each once */
-  const errorsOf = (e: unknown, seen = new Set<unknown>()): unknown[] => {
-    if (seen.has(e)) return [];
-    seen.add(e);
-    if (e instanceof SeveralErrors) return e.errors.flatMap((x) => errorsOf(x, seen));
-    return [
-      ...(e instanceof StepError ? errorsOf(e.cause, seen) : [e]),
-      ...((e instanceof StepError || e instanceof StoreBreach) && e.hookFailed ? errorsOf(e.hookError, seen) : []),
-      ...(typeof e === "object" && e !== null && "hostError" in e && e.hostError !== undefined ? errorsOf(e.hostError, seen) : []),
-    ];
+  /** rule H: the error an entry threw (a StepError's cause), then every other it came with, each once (a walk, and
+   *  one that ends, as the runtime's own: the host's errors may be a chain of any length, or make another at each reading) */
+  const errorsOf = (thrown: unknown): unknown[] => {
+    const out: unknown[] = [], next = [thrown], seen = new Set<unknown>();
+    while (next.length && seen.size < 100_000) {
+      const e = next.pop();
+      if (seen.has(e)) continue;
+      seen.add(e);
+      const held = e instanceof SeveralErrors ? [...e.errors] : [
+        ...(e instanceof StepError ? [e.cause] : []),
+        ...((e instanceof StepError || e instanceof StoreBreach) && e.hookFailed ? [e.hookError] : []),
+        ...(typeof e === "object" && e !== null && "hostError" in e && e.hostError !== undefined ? [e.hostError] : []),
+      ];
+      if (!(e instanceof SeveralErrors || e instanceof StepError)) out.push(e);
+      for (const c of held.reverse()) next.push(c);
+    }
+    return out;
   };
   /** writes the errors of an entry to standard error: its own (`own` false: an answer tells it), and those that came with
    *  it. The run's stop is not an error to tell */
