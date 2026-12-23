@@ -1189,8 +1189,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       } catch (e) {
         // a step that threw after its monitors found a breach (a hook that threw, say): the breach went to onBreach;
         // its cause, and the errors of the host's callbacks with it, are reported here
+        // (an error of the clock is not reported after a close, which that reading may have made)
         const room = roomFor();
-        errorsOf(e).forEach((x, k) => { report(!k || isA(x, Error) ? x : new Error(`a callback of the host threw ${say(x, room)}`), t, room); });
+        errorsOf(e).filter((x) => !closed || !runtime.isClockError(x)).forEach((x, k) => { report(!k || isA(x, Error) ? x : new Error(`a callback of the host threw ${say(x, room)}`), t, room); });
       }
     }, partOf(a, left, Math.max(1, retryDelay))));
   };

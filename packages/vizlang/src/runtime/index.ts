@@ -58,7 +58,7 @@ import { type Exchanges, type ExchangesData, type Refusal, type Reply, type Sent
 import { Renderer } from "../run/render.js";
 import { mapZones, serviceFromData } from "../gen/model.js";
 import { ageOf, type AgeOf } from "./age.js";
-import { isA } from "./hooks.js";
+import { heldBy, isA } from "./hooks.js";
 import { VERSION } from "../version.js";
 
 /** A type as a generated module writes it: a date of a named zone has the hash of its rules, not their table */
@@ -435,9 +435,13 @@ export function describeThrown(v: unknown, room?: Room): string {
 function textOf(v: unknown, room?: Room): string {
   let of = v;
   if (isA(v, Error)) { try { of = v.message; } catch { return "an error whose message cannot be read"; } }
+  // (a message that is an error is given by its own)
+  if (of !== v && isA(of, Error)) { const m = heldBy(of, "message"); if (typeof m === "string") return m; }
   if (typeof of === "string") return of;
   if (typeof of === "object" && of !== null) {
     if (room && !room.left) return "an object, not written out";
+    // (a message with a text of its own is that text)
+    if (of !== v && ownText(of)) try { return String(of); } catch { /* written as any other object */ }
     const j = jsonOf(of, !room || room.left > 0.9 * ROOM ? LARGE : SMALL, room);
     if (j !== undefined) return j;
   }
@@ -445,29 +449,38 @@ function textOf(v: unknown, room?: Room): string {
   try { if (!Array.isArray(of)) return String(of); } catch { /* no text of its own */ }
   try { return Object.prototype.toString.call(of); } catch { return "a value whose description throws"; }
 }
-/** the JSON of the object `v`, or its first fields when it takes more than `most`; none when it has none (a bigint, a cycle) */
+/** whether the object `v` has a function of its own for its text, not one that every object, list or error has: those give none, or
+ *  go through all it holds */
+function ownText(v: object): boolean {
+  try { const f: unknown = v.toString; return !Array.isArray(v) && (typeof (v as { [Symbol.toPrimitive]?: unknown })[Symbol.toPrimitive] === "function" || (typeof f === "function" && ![Object, Array, Error].some((c) => f === c.prototype.toString))); } catch { return false; }
+}
+/** the JSON of the object `v`, or its first fields when it takes more than `most`; of a list with none (a bigint, a cycle), the
+ *  members before that; none for another object that has none */
 function jsonOf(v: object, most: number, room?: Room): string | undefined {
   const STOP = {}, seen: string[] = [], use = (n: number) => { if (room) room.left = Math.max(0, room.left - n); };
-  let left = most, root: unknown = STOP;
+  let left = most, root: unknown = STOP, list = false;
   const spend = (n: number) => { left -= n; use(n); if (left < 0) throw STOP; };
   try {
     return JSON.stringify(v, function (this: unknown, k: string, x: unknown) {
-      if (root === STOP) root = x;
+      const top = root === STOP;
+      if (top) { root = x; list = Array.isArray(x); }
       else if (this === root && seen.length < SMALL) {
-        const s = typeof x === "string" ? JSON.stringify(x.length > SMALL ? `${x.slice(0, SMALL)}...` : x) : typeof x === "object" && x !== null ? "..." : typeof x === "function" || typeof x === "symbol" || typeof x === "bigint" ? "..." : String(x);
-        seen.push(Array.isArray(root) ? s : `${JSON.stringify(k.slice(0, SMALL))}:${s}`);
+        const s = typeof x === "string" ? JSON.stringify(x.length > SMALL ? `${x.slice(0, SMALL)}...` : x) : typeof x === "bigint" ? (BigInt.asIntN(64, x) === x ? String(x) : "...") : (typeof x === "object" && x !== null) || typeof x === "function" || typeof x === "symbol" ? "..." : String(x);
+        seen.push(list ? s : `${JSON.stringify(k.slice(0, SMALL))}:${s}`);
       }
-      // (an object's fields are listed whole before the first is read: they count too; a list, which its own `toJSON` may have
-      // made whole, counts for the texts written together alone, since its members are read one by one)
-      if (Array.isArray(x)) use(x.length);
-      spend(1 + k.length + (typeof x === "string" ? x.length : typeof x === "object" && x !== null && !Array.isArray(x) ? Object.keys(x).length : 0));
+      // (an object's fields are listed whole before the first is read, those that are not enumerable too, which no text shows: they
+      // all count. The fields of `v` itself, and a list, which its own `toJSON` may have made whole, count for the texts written
+      // together alone, since they are read one by one)
+      const lists = typeof x !== "object" || x === null ? 0 : Array.isArray(x) ? x.length : Reflect.ownKeys(x).length, once = top || Array.isArray(x);
+      if (once) use(lists);
+      spend(1 + k.length + (typeof x === "string" ? x.length : once ? 0 : lists));
       return x;
     });
   } catch (e) {
     // (a depth the stack does not hold is too large too)
-    if (e !== STOP && !(isA(e, RangeError) && seen.length)) return undefined;
+    if (e !== STOP && !((list || isA(e, RangeError)) && seen.length)) return undefined;
     const all = [...seen, "..."].join();
-    return Array.isArray(root) ? `[${all}]` : `{${all}}`;
+    return list ? `[${all}]` : `{${all}}`;
   }
 }
 

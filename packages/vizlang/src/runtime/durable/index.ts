@@ -61,7 +61,7 @@
 import { performance } from "node:perf_hooks";
 import { ClockWentBack, Runtime, RuntimeError, StepError, checkModuleVersion, clocksOff, describeThrown, recordDropped, recordElsewhere, roomFor, recordsTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
 import { ageOf, type AgeOf } from "../age.js";
-import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds } from "../errors.js";
+import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds, same } from "../errors.js";
 import { refuseForms } from "../frontend.js";
 import { breachOf, heldBy, isA, optionsOver } from "../hooks.js";
 import {
@@ -419,10 +419,10 @@ interface HostErrors { first: { e: unknown } | null; x?: string }
 /** the errors kept in an entry; `came`: what each error thrown by an entry the host took from its callbacks came with (given
  *  with it, also when another entry has thrown the same object since, and taken it off); `clock`: how many errors of the
  *  clock the entry itself has met (rule O: one met by an entry the host took from a callback of this one, on another
- *  instance, is that one's), and `timed`, which; `own`: the errors of the store and of the clock the entry itself has met
- *  (one of another entry, let through by a callback, is the host's); `since`: the count of the errors given to carry when
- *  the entry began */
-interface Frame { kept: unknown[]; came: Map<unknown, Set<unknown>>; clock: number; timed: Set<unknown>; own: Set<unknown>; since: number }
+ *  instance, is that one's); `own`: the errors of the store and of the clock the entry itself has met (one of another
+ *  entry, let through by a callback, is the host's), and `cut`, those of them the store threw, also when the clock threw
+ *  the same; `since`: the count of the errors given to carry when the entry began */
+interface Frame { kept: unknown[]; came: Map<unknown, Set<unknown>>; clock: number; own: Set<unknown>; cut: Set<unknown>; since: number }
 /** the entry going on, of whatever runtime of the process: a callback of one may take an entry of another */
 let going: Frame | undefined;
 /** the messages of `es`, each once, for a notice */
@@ -610,11 +610,12 @@ export class DurableRuntime {
   private readonly commitIds = new WeakMap<object, CommitId>();
   /** the store breaches this run found (rule H: a peer's, thrown through a transport, is a host error) */
   private readonly ownBreaches = new WeakSet<StoreBreach>();
-  /** the errors of the store and of the clock that left an instance owed (rule O); one that is no object, the last only */
-  private readonly owedErrors = new WeakSet<object>();
+  /** the errors of the store and of the clock that left an instance owed (rule O), and whether it is the clock's; of those that are no
+   *  object, the last only */
+  private readonly owedErrors = new WeakMap<object, boolean>();
   /** rule H: the errors met by the entry going on (`entry`) */
   private frame: Frame | null = null;
-  private owedValue: { e: unknown } | null = null;
+  private owedValue: { e: unknown; clock: boolean } | null = null;
   /** R6: the stop records found and the generations that fenced the store, as of the last listing */
   private found = new Set<number>();
   private fenced: number[] = [];
@@ -803,7 +804,7 @@ export class DurableRuntime {
     return t;
   }
   /** an error of the clock (rule O): the step it cuts leaves its instance owing (`enter`) */
-  private clockError(e: unknown): unknown { this.owedError(e); if (this.frame) { this.frame.clock++; this.frame.timed.add(e); } return e; }
+  private clockError(e: unknown): unknown { this.owedError(e, true); if (this.frame) this.frame.clock++; return e; }
   /** rule O: a reading below the instance's last instant, or the deadline of the timer fired, is one the 0.1 runtime refuses:
    *  the clock's error, of the entry on `x`; one of an entry on another instance, or of another runtime, which a callback
    *  passes on, is an error of the host */
@@ -811,7 +812,15 @@ export class DurableRuntime {
     const c = causeOf(e);
     if (isA(c, ClockWentBack) && this.inner.cutByClock(x, c)) this.clockError(c);
   }
-  private owedError(e: unknown): void { this.frame?.own.add(e); if (typeof e === "object" && e !== null) this.owedErrors.add(e); else this.owedValue = { e }; }
+  private owedError(e: unknown, clock = false): void {
+    this.frame?.own.add(e);
+    if (!clock) this.frame?.cut.add(e);
+    // (one the store threw is the store's, also when the clock throws the same)
+    const its = clock && (!this.isOwedError(e) || this.isClockError(e));
+    if (typeof e === "object" && e !== null) this.owedErrors.set(e, its); else this.owedValue = { e, clock: its };
+  }
+  /** whether `e` is an error of this run's clock, and not of its store */
+  isClockError(e: unknown): boolean { return typeof e === "object" && e !== null ? this.owedErrors.get(e) === true : this.isOwedError(e) && this.owedValue!.clock; }
   /** rule O (3.9): whether an error of the store or of the clock left `entity` with something its committed state owes the
    *  host (a timer, a breach, a unit), which the next entry on it that reads the store gives */
   owing(entity: string): boolean { return (this.mems.get(entity)?.owes ?? "nothing") !== "nothing"; }
@@ -866,7 +875,7 @@ export class DurableRuntime {
 
   /** rule H: an entry, `steps`, whose errors are kept in one place while it runs, and thrown whole at its one end */
   private *entry<T>(x: string, steps: Gen<T>): Gen<T> {
-    const frame: Frame = { kept: [], came: new Map(), clock: 0, timed: new Set(), own: new Set(), since: giftsSoFar() };
+    const frame: Frame = { kept: [], came: new Map(), clock: 0, own: new Set(), cut: new Set(), since: giftsSoFar() };
     for (;;) {
       const mine = this.frame, outer = going;
       this.frame = going = frame;
@@ -884,7 +893,7 @@ export class DurableRuntime {
    *  read here, once; what is done with them after goes over what was read */
   private whole(x: string, e: unknown, { kept, came, since }: Frame, outer: Frame | undefined): void {
     const met = new ErrorsRead([e, ...kept], since), its = met.held.get(e)!;
-    const others = [...new Set(kept)].filter((k) => !Object.is(k, e) && !(its.step && Object.is(k, its.cause)));
+    const others = [...new Set(kept)].filter((k) => !same(k, e) && !(its.step && same(k, its.cause)));
     for (const k of met.held.keys()) for (const c of came.get(k) ?? []) if (!met.held.has(c)) { others.push(c); met.add(c); }
     const given = others.length > 0 && met.give(e, others);
     if (others.length && !given) giveNotice(this.opts, `an error in an entry on '${x}' that threw another: ${saysOf(met.list(others, true))}`);
@@ -1074,7 +1083,7 @@ export class DurableRuntime {
   private cuts(e: unknown, x: string | undefined): boolean { return (this.stopped && isA(e, RunStopped)) || (isA(e, StoreBreach) && this.ownBreaches.has(e) && e.entity === x); }
   /** an error that cuts the entry going on, on `x`, whole: of the store, met by the entry itself (x is marked, rule O), or this
    *  run's own lifecycle error there. One of the clock ends its work, and the settlements that waited are made */
-  private cutsEntry(e: unknown, x: string): boolean { return (this.frame!.own.has(e) && !this.frame!.timed.has(e)) || this.cuts(e, x); }
+  private cutsEntry(e: unknown, x: string): boolean { return this.frame!.cut.has(e) || this.cuts(e, x); }
   /** rule H, at the end of the work: the first host error, if any, thrown; as a StepError with the breaches and the id
    *  of the commit on `x` that recorded them when that commit recorded any and no onBreach was told them, else unchanged */
   private rethrow(errs: HostErrors, done?: { x: string; id: string; breach: string[] }): void {
@@ -2196,7 +2205,7 @@ export class DurableRuntime {
     const p = this.pub(x, qk);
     const m = this.mem(x);
     // what `copies` answered: the host is asked once, whatever it commits then, so this goes round once at most (3.9)
-    let asked: boolean | undefined;
+    let asked: boolean | undefined, binds: boolean | undefined;
     for (;;) {
       if (this.stopped || m.quarantined) return;
       if (p.busy && p.handing) return;
@@ -2244,9 +2253,11 @@ export class DurableRuntime {
       const learned = p.heard.ok && p.heard.store !== undefined && (peer === undefined || p.heard.store === peer);
       const at = m.expect, turn = p.token;
       const count = again && (asked ??= !!(this.opts.copies ? this.opts.copies(u.queue) : !learned));
-      // (the host may have taken an entry from `copies`. One that handed a unit of this queue has done this publisher's
-      // work, and what its answer leaves is the next wake's; after a commit this read is of the past: line 1 again, with
-      // the answer the host gave, which is of the queue's receiver and not of the unit)
+      // (asked before anything is reserved, as `copies` is: one that throws leaves the publisher free, and x owed)
+      binds ??= this.opts.binds?.(u.queue.port) === true;
+      // (the host may have taken an entry from `copies` or `binds`. One that handed a unit of this queue has done this
+      // publisher's work, and what its answer leaves is the next wake's; after a commit this read is of the past: line 1
+      // again, with the answers the host gave, which are of the queue's receiver and not of the unit)
       if (this.stopped || m.quarantined || p.token !== turn) return;
       if (m.expect !== at) continue;
       if (count && this.held.has(x)) return;
@@ -2305,7 +2316,7 @@ export class DurableRuntime {
         entity: x, queue: u.queue, messages: u.entries.map(messageOf), keys: [...u.keys], generation: this.g, store: this.sid, again,
         ...(to !== undefined && echo !== undefined ? { echo: { store: to, generation: echo } } : {}),
         ...(to !== undefined ? { peer: to } : {}),
-        ...(this.binding(P, u.queue.port) ? { bound: true as const } : {}),
+        ...(this.binding(P, u.queue.port, binds) ? { bound: true as const } : {}),
         live: () => !this.stopped && p.over !== token,
         hold: (steps = false) => (p.token === token ? this.holdUnit(p, h.keys, steps) : () => {}),
         done: (how, from, seen, bare) => this.answered(x, qk, token, how, from, seen, bare),
@@ -2479,8 +2490,8 @@ export class DurableRuntime {
   /** durable-op6.md 11.2, the one rule, at the hand-off and at the settlement: the learned VIZ peer that binds `port`, if
    *  any: where the transport says that a learned peer binds (`binds`), and unless this one was learned from an answer
    *  taken as it came (under "none"). One of which the store does not say how it was learned binds: a wait, not a loss */
-  private binding(P: Payload, port: string): string | undefined {
-    return own(P.verified, port) !== false && this.opts.binds?.(port) === true ? own(P.peers, port) : undefined;
+  private binding(P: Payload, port: string, binds = this.opts.binds?.(port) === true): string | undefined {
+    return own(P.verified, port) !== false && binds ? own(P.peers, port) : undefined;
   }
 
   /** the transport's answer for the unit handed with `token` */

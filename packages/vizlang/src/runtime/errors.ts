@@ -23,11 +23,14 @@ export function causeOf(e: unknown): unknown {
   try { return e.cause; } catch { return e; }
 }
 
+/** whether two thrown values are one: NaN is itself, and 0 is -0, as in the sets and maps they are kept in */
+export const same = (a: unknown, b: unknown): boolean => a === b || (a !== a && b !== b);
+
 /** gives `e` the value `v` as `key` (`undefined`: takes `key` off), and says whether it holds it: an error of the host may
  *  be frozen, or have a setter that throws or does nothing, and that is no error to throw in its place */
 export function holds(e: unknown, key: string, v: unknown): boolean {
   if (typeof e !== "object" || e === null) return false;
-  try { return (v === undefined ? Reflect.deleteProperty(e, key) : Reflect.set(e, key, v)) && (e as Record<string, unknown>)[key] === v; } catch { return false; }
+  try { return (v === undefined ? Reflect.deleteProperty(e, key) : Reflect.set(e, key, v)) && same((e as Record<string, unknown>)[key], v); } catch { return false; }
 }
 
 /** what each error thrown was given to carry (`give`), and when (`gifts`, their count); `own`: the `hostError` it had of the
@@ -53,7 +56,7 @@ interface Held { own: unknown[]; came: unknown[]; bare: boolean; step: boolean; 
  * as absent.
  */
 export class ErrorsRead {
-  readonly held = new Map<unknown, Held>();
+  readonly held = new Map<unknown, Readonly<Held>>();
   cut = false;
   private left = CHAIN;
   private readonly tops: Set<unknown>;
@@ -95,13 +98,13 @@ export class ErrorsRead {
   }
   /** reads the fields of `e`, `first`: one the entry itself met */
   private read(e: unknown, next: unknown[], first: boolean): Held {
-    if (typeof e !== "object" || e === null) return NONE;
+    if (typeof e !== "object" || e === null) return none();
     const h: Held = { own: [], came: [], bare: false, step: isA(e, StepError), cause: causeOf(e), failed: heldBy(e, "hookFailed") === true, host: heldBy(e, "hostError") };
     let hook = h.failed ? heldBy(e, "hookError") : undefined;
     const top = this.tops.has(e), had = top ? carried.get(e) : undefined;
     if (had && had.at <= this.since) {
-      if ("host" in had && h.host === had.host && holds(e, "hostError", had.own)) h.host = had.own;
-      if ("hook" in had && h.step && h.failed && hook === had.hook && holds(e, "hookFailed", false)) { h.failed = false; hook = undefined; holds(e, "hookError", undefined); }
+      if ("host" in had && same(h.host, had.host) && holds(e, "hostError", had.own)) h.host = had.own;
+      if ("hook" in had && h.step && h.failed && same(hook, had.hook) && holds(e, "hookFailed", false)) { h.failed = false; hook = undefined; holds(e, "hookError", undefined); }
       carried.delete(e);
     }
     // (a StepError whose cause cannot be read, or is past the bound, is an error as any other)
@@ -116,7 +119,7 @@ export class ErrorsRead {
   /** gives `e` the errors `others` to carry, as a StepError's `hookError`, or as the `hostError` of any other (several as a
    *  `SeveralErrors`); false when it cannot hold them (it is no object, it is frozen, a setter of it throws) */
   give(e: unknown, others: unknown[]): boolean {
-    const h = this.held.get(e)!, one = (all: unknown[]): unknown => (all.length > 1 ? new SeveralErrors(all) : all[0]);
+    const h: Held = this.held.get(e)!, one = (all: unknown[]): unknown => (all.length > 1 ? new SeveralErrors(all) : all[0]);
     const note = (gift: { hook: unknown } | { host: unknown; own: unknown }): true => { h.came = h.came.concat(others); carried.set(e as object, { ...carried.get(e as object), ...gift, at: ++gifts }); return true; };
     if (h.step && !h.failed && holds(e, "hookFailed", true)) {
       const hook = one(others);
@@ -126,7 +129,7 @@ export class ErrorsRead {
     // (a thrown `undefined` alone goes in a SeveralErrors: as the `hostError` itself it would read as none)
     const all = h.host === undefined ? others : [h.host, ...others], host = all[0] === undefined && all.length === 1 ? new SeveralErrors(all) : one(all);
     // (given twice before it is taken off: the host's own is still the one of before the first)
-    const had = typeof e === "object" && e !== null ? carried.get(e) : undefined, own = had && "host" in had && had.host === h.host ? had.own : h.host;
+    const had = typeof e === "object" && e !== null ? carried.get(e) : undefined, own = had && "host" in had && same(had.host, h.host) ? had.own : h.host;
     return holds(e, "hostError", host) && note({ host, own });
   }
   /** the errors of the record from those of `from` on, each once, in order: with those that came with them, and, with
@@ -150,7 +153,10 @@ export class ErrorsRead {
   /** keeps the record for whoever catches `e` */
   keepFor(e: unknown): void { if (typeof e === "object" && e !== null) records.set(e, this); }
 }
-const NONE: Held = { own: [], came: [], bare: false, step: false, cause: undefined, failed: false, host: undefined };
+/** the record of a value that holds nothing: one for each reading, which what is read next may write on (a function may be a list) */
+const none = (): Held => ({ own: [], came: [], bare: false, step: false, cause: undefined, failed: false, host: undefined });
+/** the place of a value not read yet, one for all of them: nothing writes on it */
+const NONE: Readonly<Held> = Object.freeze({ ...none(), own: Object.freeze([]) as unknown as unknown[], came: Object.freeze([]) as unknown as unknown[] });
 
 /** the error an entry threw (a StepError's cause), then every other it came with, each once (`list`) */
 export function errorsOf(e: unknown): unknown[] {

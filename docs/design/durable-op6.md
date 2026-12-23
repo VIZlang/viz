@@ -1368,7 +1368,14 @@ builds the try's request. So an answer recorded at one try fails at every other.
 signed the refusal of an arrival `a` of the try's bytes. `a` itself took nothing: `serveDurable` gives an answer of
 these statuses only to a request it did not take (D-FT-1; past the take point it writes the step's answer or none).
 There is no other arrival, by NR; the sender's own later tries are none, since by (a) their bytes differ. So the try was
-not taken, and is not later. A sender that settles `lost` has such an answer for every try, or never wrote it. ∎
+not taken, and is not later. On a bound port, a sender that settles `lost` has such an answer for every try, or never
+wrote it. ∎
+
+On a port that is not bound, keys on both sides or not, the sender also takes an answer without fencing headers for its
+receiver's refusal (above), and no lemma covers that one: it is PD (11.3) that says it is the receiver's. A party on the
+path that drops the 200 of a VIZ receiver and gives a bare 404 in its place, at every try, has the unit settled `lost`
+although it was taken. `ports`, which binds the port before its first hand-off, or `https:` between the two, excludes
+it.
 
 NR says what `Viz-Try` cannot: with one try, a party that can write to the receiver may keep the refusal back, send the
 same bytes again once the receiver would take them, and then give the refusal to the sender, which verifies: it is the

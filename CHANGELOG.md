@@ -39,7 +39,8 @@ breaking changes.
   read low when a timer was armed, or at its callback, held the timer for as long as that reading asked, up to 24.8
   days, with nothing reported: both adapters now read it again, and the timer is late by one pause after the clock reads
   right, or by as long as the readings were wrong (docs/spec.md); after a reading that is high, or on a clock that
-  stands, it is not read at every pause until the deadline. An error of the clock is not reported after `close`. A clock
+  stands, it is not read at every pause until the deadline. An error of the clock that a timer's callback or its firing
+  meets, or a step that arms a timer, is not reported after `close`. A clock
   that stepped back below the deadline between the callback's reading and the firing's lost the timer; it is now tried
   again. An error of the clock that a hook lets through from an entry on another instance does not have the firing made
   again.
@@ -80,18 +81,20 @@ breaking changes.
   through a callback, kept the process for the square of their number, and a list of more than 100,000, or what came
   with a `SeveralErrors`, was not written. What is written is bounded too: thousands of plain objects, each with the
   next as its cause, were written out whole at each of them, and kept the process for minutes; a value that is no error
-  is now written by its first fields when it is large, and the texts of one notice, or of one report, have a bound
-  together. An error with 100,000 members no longer hides the error of a step met beside it, an error of the host thrown
-  again keeps the `hostError` the host had given it, and a thrown `NaN` is told once. An error of the host that cannot
-  be read (a getter or a proxy that throws, a `SeveralErrors` whose list throws or has no end) no longer takes the place
-  of the errors of the entry, hides a store breach or ends the process. An error let through by an entry of another
-  runtime keeps what came with it, also when a third has thrown the same object since. An attempt reported unknown after
-  a later one of its queue no longer takes back that one's wait. An `onBreach` that cannot be read no longer cuts a
-  payment, a reply given from the notice of a stale answer no longer has the next hand-off ended with the one before, a
-  tick the clock cuts settles the answers that waited for it, and a `RuntimeError` of an external whose message cannot
-  be read is a violation. The new gate `edges` of `test/durable-runtime.ts` holds these; the gate `nested` now fails on
-  a quarantine or a stop the test did not cause, on a store breach an entry does not give, and on an error only an entry
-  already dealt with has met.
+  is now written by its first fields when it is large, however many it has, a list that JSON cannot write by its first
+  members, and the texts of one notice, or of one report, have a bound together, in which fields that are not enumerable
+  count too. An error with 100,000 members no longer hides the error of a step met beside it, an error of the host
+  thrown again keeps the `hostError` the host had given it, and a thrown `NaN` or `-0` is told once, also beside an
+  `Error` that carries it. An error of the host that cannot be read (a getter or a proxy that throws, a `SeveralErrors`
+  whose list throws or has no end) no longer takes the place of the errors of the entry, hides a store breach or ends
+  the process. An error let through by an entry of another runtime keeps what came with it, also when a third has thrown
+  the same object since. An attempt reported unknown after a later one of its queue no longer takes back that one's
+  wait. An `onBreach` that cannot be read no longer cuts a payment, a reply given from the notice of a stale answer no
+  longer has the next hand-off ended with the one before, a tick the clock cuts settles the answers that waited for it,
+  an error the store throws cuts the entry also when the clock had thrown the same one in it, and a `RuntimeError` of an
+  external whose message cannot be read is a violation. The new gate `edges` of
+  `test/durable-runtime.ts` holds these; the gate `nested` now fails on a quarantine or a stop the test did not cause,
+  on a store breach an entry does not give, and on an error only an entry already dealt with has met.
 - **The durable runtime: an episode that a refused unit found was reported twice, or the next one never
   (docs/design/po11-proof.md, section 9).** A unit refused whole kept nothing of what its attempt observed of the clock,
   of the host's tz data and of the counters. An episode of `outside_date_range` or of `tz_rules_differ`, or a timeline's
