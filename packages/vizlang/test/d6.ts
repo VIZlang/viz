@@ -9,7 +9,8 @@ import { check, runComponent } from "../src/check/oracle.js";
 import { Runtime } from "../src/runtime/index.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { compareE4 } from "./differential/compare-e4.js";
-import { cutBad, cutText, generateCuts } from "./differential/generate-cuts.js";
+import { E2_CUTS, cutBad, cutText, cutsOfE2, generateCuts } from "./differential/generate-cuts.js";
+import { eachMutant } from "./mutant.js";
 
 let failures = 0, passes = 0;
 const line = (ok: boolean, what: string) => {
@@ -87,13 +88,15 @@ console.log("[E4: a cut is of one action at one state, as in E2]");
   }
   const n = new Map<string, number>();
   let bad: string | null = null, goals = 0;
-  for (let seed = 1; seed <= 300 && !bad; seed++) {
-    const g = generateCuts(seed, false), e2 = check(g.service, g.component);
-    const why = cutBad(compareE4(g.service, g.component, e2), e2, g.component);
-    if (why) bad = `random program ${seed}: ${why}`;
-    n.set(e2.result, (n.get(e2.result) ?? 0) + 1);
-    if (e2.result === "inconclusive" && g.service.includes("goal ")) goals++;
-  }
+  await eachMutant([E2_CUTS], (_m, told) => {
+    for (let seed = 1; seed <= 300 && !bad; seed++) {
+      const g = generateCuts(seed, false), { e2, cuts } = cutsOfE2(told, g.service, g.component);
+      const why = cutBad(compareE4(g.service, g.component, e2), e2, cuts);
+      if (why) bad = `random program ${seed}: ${why}`;
+      n.set(e2.result, (n.get(e2.result) ?? 0) + 1);
+      if (e2.result === "inconclusive" && g.service.includes("goal ")) goals++;
+    }
+  });
   const of = (k: string) => n.get(k) ?? 0;
   line(!bad && of("violation") > 50 && of("inconclusive") > 50 && of("proved") > 10 && goals > 20, bad ?? `300 random programs with runs of more than 12 results: ${of("violation")} violations, ${of("inconclusive")} cuts (${goals} with a goal) and ${of("proved")} proofs, the same in E2 and E4`);
 }

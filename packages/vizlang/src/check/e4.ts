@@ -104,28 +104,50 @@ const rangeOf = (t: Extract<RType, { k: "int" | "date" }>): { lo: bigint; hi: bi
 
 /** The calendar tables of a search; their calls are counted, and charged to its budget, before any is made
  *  (docs/design/item5-proof.md 3.3). `made`: the tables of the check, each built once. The search by levels charges its
- *  own budget for one that the first search built, so that its result does not depend on that search. */
+ *  own budget for one that the first search built, so that its result does not depend on that search.
+ *
+ *  A table that only a dropped listing read is not charged, but its calls were made: they are counted apart (`idle`), up
+ *  to the budget once more. So a search makes at most twice the budget. */
 class CalendarTables {
-  private own = new Set<string>();
+  /** the tables charged, with their calls */
+  private own = new Map<string, bigint>();
   private calls = 0n;
+  /** the tables that a dropped listing built, and their calls */
+  private idle = new Set<string>();
+  private idleCalls = 0n;
+  /** while the first listing of an action runs, which may be dropped: the calls of the tables it built */
+  private tried: bigint | null = null;
   constructor(private budget: number, private made: Map<string, CalendarTable>) {}
   get(name: string, spec: DateSpec, lo: bigint, hi: bigint, nlo: bigint, nhi: bigint): CalendarTable {
     const key = [name, spec.g, spec.a, lo, hi, nlo, nhi].join(" ");
     if (!this.own.has(key)) {
-      const calls = this.calls + callsOf(lo, hi, nlo, nhi);
+      const its = callsOf(lo, hi, nlo, nhi), calls = this.calls + its;
       if (calls > BigInt(this.budget)) throw new E4Limit(`the table of '${name}' over ${hi - lo + 1n} dates${nhi > nlo ? ` and ${nhi - nlo + 1n} numbers of months` : ""} takes the calls of the calendar to ${calls}, more than the state budget of ${this.budget}`, "limit.e4_calendar_calls");
+      if (this.tried !== null && !this.idle.has(key)) {
+        if (this.idleCalls + this.tried + its > BigInt(this.budget)) throw new GivenUp();
+        this.tried += its;
+      }
       this.calls = calls;
-      this.own.add(key);
+      this.own.set(key, its);
       if (!this.made.has(key)) this.made.set(key, buildTable(name, spec, Number(lo), Number(hi), nlo, nhi));
     }
     return this.made.get(key)!;
   }
-  /** what takes back the charges made from now on: those of runs that the search does not list */
-  mark(): () => void {
-    const own = new Set(this.own), calls = this.calls;
-    return () => { this.own = own; this.calls = calls; };
+  /** The first listing of an action, `list`: what it gives, or the error it threw, and what drops it: the charges it
+   *  made are taken back, and the tables it built are idle. */
+  first<T>(list: () => T): { got: T | null; error: unknown; drop: () => void } {
+    const own = new Map(this.own), calls = this.calls;
+    const drop = () => {
+      for (const [key, its] of this.own) if (!own.has(key) && !this.idle.has(key)) { this.idle.add(key); this.idleCalls += its; }
+      this.own = own;
+      this.calls = calls;
+    };
+    this.tried = 0n;
+    try { return { got: list(), error: null, drop }; } catch (error) { return { got: null, error, drop }; } finally { this.tried = null; }
   }
 }
+/** a first listing stops: a table more, and the calls of those that dropped listings built could pass the budget */
+class GivenUp extends Error {}
 
 /** The interpreter of the handlers over symbolic integers (the subset of e4Refusal), the twin of DslComponent. */
 class SymComponent implements ComponentImpl {
@@ -656,14 +678,19 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
   const cutRuns = new Set<string>();
   /** whether the last listing of an action met a cut */
   let cutMet = false;
+  /** the first limit of the calendar's budget that it met, with `cuts` */
+  let over: E4Limit | null = null;
   /** the runs of action `a` from the values `set` of a skeleton. With `cuts` false, null when one of them is cut. With
    *  `cuts`, the runs that the default search lists: at each state, false before true for each result, those before the
-   *  first that needs a 13th result, which cuts the action at that state and not at the others of the skeleton (D6, PO9) */
+   *  first that needs a 13th result, which cuts the action at that state and not at the others of the skeleton (D6, PO9).
+   *  Past the budget of the calendar, that listing goes on without the run it stopped, only to see whether one is cut, and
+   *  then throws that limit */
   function runsOf(state: Placed, a: Action, set: Node, now: ((type: string) => SymInt) | undefined, cuts: boolean): Run[] | null {
     const runs: Run[] = [];
     /** the values at which the action is cut */
     let cut: Node = 0;
     cutMet = false;
+    over = null;
     /** the runs to list: the results given so far, and the values that take them */
     const stack: { ext: boolean[]; from: Node }[] = [{ ext: [], from: set }];
     while (stack.length) {
@@ -673,7 +700,11 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
       if (G0 === 0) continue;
       sym.begin(G0, now);
       const r = sem.step(state, a, ext);
-      if (sym.internal) throw limitOf(sym.internal) ?? sym.internal;
+      if (sym.internal) {
+        const e = limitOf(sym.internal);
+        if (cuts && e instanceof E4Limit && e.code === "limit.e4_calendar_calls") { over ??= e; continue; }
+        throw e ?? sym.internal;
+      }
       if (r.k === "disabled") continue;
       const G = sym.path;
       if (G === 0) continue;
@@ -693,6 +724,7 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
       if (r.k !== "ok" && r.k !== "violation") throw new Error(`internal error: E4: a step gave ${r.k}`);
       runs.push({ a, ext, G, r, made: sym.made });
     }
+    if (over) throw over;
     return runs;
   }
   /** the successors of a skeleton and its set, per action and per path through the handler */
@@ -713,15 +745,18 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
     }
     // the order of the runs of an action is seen only at a cut; elsewhere it is true before false
     for (const a of choices(state)) {
-      const back = calendar.mark();
-      let runs: Run[] | null = null, limit: unknown = null;
-      try { runs = runsOf(state, a, set, now, false); } catch (e) { if (!limitOf(e)) throw e; limit = e; }
+      const first = calendar.first(() => runsOf(state, a, set, now, false));
+      const givenUp = first.error instanceof GivenUp, limit = givenUp ? null : first.error;
+      if (limit && !limitOf(limit)) throw limit;
+      let runs = first.got;
       if (!runs) {
         // a limit met by a run after a cut is none of the search: this listing does not take that run. Where no run is
         // cut, the limit is the result, as the first listing met it
-        back();
-        try { runs = runsOf(state, a, set, now, true)!; } catch (e) { throw limit && !cutMet ? limit : e; }
+        first.drop();
+        try { runs = runsOf(state, a, set, now, true)!; } catch (e) { throw !limitOf(e) ? e : limit && !cutMet ? limit : over ?? e; }
         if (limit && !cutMet) throw limit;
+        // the first listing given up, and no run cut: every run is listed and its tables are built, so it can be taken
+        if (givenUp && !cutMet) runs = runsOf(state, a, set, now, false)!;
       }
       yield* runs;
     }

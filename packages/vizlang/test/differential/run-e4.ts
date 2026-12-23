@@ -95,7 +95,7 @@ for (const seed of sh.seeds) {
     const broken = (ticking ? [...ticking.loose, ...ticking.tight] : changed ?? []).map(loadError).find((x) => x !== null);
     if (broken) { fail(`a program that differs in the focus does not load: ${broken}`); continue; }
     const cell = `cell: ${dated.focus}, ${proof ? "proved" : "trapped"}`, quiet = kind === "deadlock" || kind === "obligation";
-    const own = proof ? !ticking || ticking.trap || ticking.silent : quiet ? ticking?.silent : e2.result === "violation" && ((e2.property === "p0" && ticking?.trap !== false) || (kind === "runtime_error" && ["send", "argument", "an external"].includes(dated.focus)));
+    const own = proof ? !ticking || ticking.trap || ticking.silent : quiet ? ticking?.silent : e2.result === "violation" && ((e2.property === "p0" && ticking?.trap !== false) || (kind === "runtime_error" && (dated.focus === "an external" ? e2.code === "runtime.beyond_exact" : ["send", "argument"].includes(dated.focus))));
     const cells = [cell, ...(ticking && quiet ? [`cell: ${kind}`] : []), ...(ticking?.negative ? [`cell: negative integers, ${proof ? "proved" : "trapped"}`] : [])];
     const depends = (o: { service: string; component: string }) => { const r = check(o.service, o.component); return proof ? r.result === "violation" && r.kind !== "unreachable_goal" : r.result === "proved"; };
     const wanted = (xs: string[]) => xs.some((x) => (tally.get(x) ?? 0) < ENOUGH);

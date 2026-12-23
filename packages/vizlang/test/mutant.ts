@@ -1,5 +1,6 @@
 // The checker with one edit of its source, for the mutation checks of a test: a copy of src/ whose file `file` has
-// `from` replaced by `to` (`from` occurs exactly once; `also`: more edits of that file), imported as a module of its own.
+// `from` replaced by `to` (`from` occurs exactly once; `also`: more edits, of that file or of the one named), imported as
+// a module of its own.
 // And the gates that must find a mutation, each on a short list of programs.
 import fs from "node:fs";
 import os from "node:os";
@@ -7,7 +8,8 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { check } from "../src/check/oracle.js";
 
-export interface Mutation { name: string; file: "check/e4.ts" | "check/calendar-table.ts" | "check/clock-list.ts" | "check/encode.ts" | "check/timed.ts" | "lang/typecheck.ts" | "lang/dates.ts" | "lang/zones.ts" | "gen/model.ts" | "gen/validate/index.ts" | "runtime/index.ts" | "runtime/host-zone.ts" | "run/step.ts" | "run/render.ts" | "run/run.ts" | "check/keyed.ts"; from: string; to: string; also?: [from: string, to: string][] }
+type SourceFile = "check/e4.ts" | "check/calendar-table.ts" | "check/clock-list.ts" | "check/encode.ts" | "check/timed.ts" | "lang/typecheck.ts" | "lang/dates.ts" | "lang/zones.ts" | "gen/model.ts" | "gen/validate/index.ts" | "runtime/index.ts" | "runtime/host-zone.ts" | "run/step.ts" | "run/render.ts" | "run/run.ts" | "check/keyed.ts" | "check/explore.ts";
+export interface Mutation { name: string; file: SourceFile; from: string; to: string; also?: [from: string, to: string, file?: SourceFile][] }
 
 /** Runs `f` with the `check` of each mutant, and `load`, which imports another file of its copy ("check/encode.ts");
  *  the copies are removed at the end. With `tz`, the copies find the vendored tz data (lang/zones.ts). */
@@ -19,13 +21,11 @@ export async function eachMutant(mutations: Mutation[], f: (m: Mutation, mutated
     for (const [i, m] of mutations.entries()) {
       const dir = path.join(tmp, `m${i}`);
       fs.cpSync(src, dir, { recursive: true });
-      let text = fs.readFileSync(path.join(dir, m.file), "utf8").replace(/\r\n/g, "\n");
-      for (const [from, to] of [[m.from, m.to], ...(m.also ?? [])]) {
-        const n = text.split(from).length - 1;
-        if (n !== 1) throw new Error(`mutation ${m.name}: the text to replace occurs ${n} times in ${m.file}`);
-        text = text.replace(from, () => to);
+      for (const [from, to, file = m.file] of [[m.from, m.to] as [string, string], ...(m.also ?? [])]) {
+        const text = fs.readFileSync(path.join(dir, file), "utf8").replace(/\r\n/g, "\n"), n = text.split(from).length - 1;
+        if (n !== 1) throw new Error(`mutation ${m.name}: the text to replace occurs ${n} times in ${file}`);
+        fs.writeFileSync(path.join(dir, file), text.replace(from, () => to));
       }
-      fs.writeFileSync(path.join(dir, m.file), text);
       const load = (file: string): Promise<unknown> => import(pathToFileURL(path.join(dir, file)).href);
       await f(m, ((await load("check/oracle.ts")) as { check: typeof check }).check, load);
     }
@@ -38,8 +38,9 @@ export type Program = number | string;
  *  `programs` is one check, run whole. */
 export interface MutantGate { programs?: () => readonly Program[]; bad: (x: Program) => string | null }
 /** The gates that must find a mutation, each with the programs that do, found once and written down: the unmutated
- *  checker is run on all the programs, and a mutant on these only. None that finds it any more (a generator changed) is
- *  a failure of the test: `--find` tries every program on every mutation and prints the lists to write. */
+ *  checker is run on all the programs, and a mutant on these only. None that finds it any more (a generator changed), or
+ *  one that is no program of its gate (a directed program renamed), is a failure of the test: `--find` tries every program
+ *  on every mutation and prints the lists to write. */
 export type FoundBy<G extends string> = Partial<Record<G, Program[]>>;
 export function foundBy<G extends string>(name: string, by: FoundBy<G>, gates: Record<G, MutantGate>, find = false): { ok: boolean; text: string } {
   const all = Object.keys(by) as G[];
@@ -54,8 +55,10 @@ export function foundBy<G extends string>(name: string, by: FoundBy<G>, gates: R
   }
   const got = all.map((g) => {
     if (!gates[g].programs) return [g, gates[g].bad("")] as const;
+    const gone = by[g]!.filter((y) => !gates[g].programs!().includes(y));
+    if (gone.length) return [g, null, `no such program: ${gone.join("; ")}`] as const;
     const x = by[g]!.find((y) => gates[g].bad(y) !== null);
     return [g, x === undefined ? null : typeof x === "number" ? `random program ${x}` : x] as const;
   });
-  return { ok: got.length > 0 && got.every(([, w]) => w !== null), text: `mutation "${name}" fails ${got.map(([g, w]) => `${g} (${w ?? "NOT FOUND"})`).join(", ")}` };
+  return { ok: got.length > 0 && got.every(([, w]) => w !== null), text: `mutation "${name}" fails ${got.map(([g, w, why]) => `${g} (${w ?? why ?? "NOT FOUND"})`).join(", ")}` };
 }

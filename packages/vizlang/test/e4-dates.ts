@@ -257,7 +257,7 @@ console.log("[the mutations of section 9 on dates]");
     { name: "a piece built one unit longer", file: "check/calendar-table.ts", from: "pieces.push({ hi: lo + end - 1, add,", to: "pieces.push({ hi: lo + end - (end < out.length ? 0 : 1), add,", by: { check: [] } },
     { name: "a value piece built with the wrong constant", file: "check/calendar-table.ts", from: "c: add ? first - (lo + k) : first", to: "c: add ? first - (lo + k) : first + 1", by: { check: [] } },
     { name: "the table budget skipped", file: E, from: "if (calls > BigInt(this.budget)) throw", to: "if (calls < 0n) throw", by: { budget: [] } },
-    { name: "each table charged alone", file: E, from: "const calls = this.calls + callsOf(", to: "const calls = callsOf(", by: { budget: [] } },
+    { name: "each table charged alone", file: E, from: "calls = this.calls + its;", to: "calls = its;", by: { budget: [] } },
     { name: "a table charged at each use", file: E, from: "if (!this.own.has(key)) {", to: "if (this.own.has(key)) this.calls += callsOf(lo, hi, nlo, nhi);\n    if (!this.own.has(key)) {", by: { budget: [] } },
     { name: "the interval of every place that of the program", file: E, from: "return { ...this.slotSym(Number(x.slice(1))), ...this.ranges.get(x) };", to: "return this.slotSym(Number(x.slice(1)));", by: { directed: ["a table of the date's range, beside an integer of range 10^9"] } },
     { name: "'== none' that ignores the none", file: E, from: UNIT, to: `${UNIT} if (r === null && l !== null) r = this.cst(0n);`, by: { G2: [673], directed: ["a none is not a date, on either side"] } },

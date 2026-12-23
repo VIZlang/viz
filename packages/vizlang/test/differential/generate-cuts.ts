@@ -4,6 +4,8 @@
 // of them after 13 more questions, to that external or to a second one. Which runs a state lists, and so whether the
 // answer Err is met, depends on the values of the state and on the order of the results, false before true. Err is
 // forbidden by a property or, in some programs, what a goal reaches. For test/d6.ts and test/e4-clock.ts.
+import { check } from "../../src/check/oracle.js";
+import type { Mutation } from "../mutant.js";
 import { type compareE4, type E4Result } from "./compare-e4.js";
 import { rng } from "./generate-timed.js";
 
@@ -43,14 +45,38 @@ service S {
 
 /** the run that a search which met a cut and nothing else names: `inconclusive`, with the code of that limit */
 const cutOf = (r: E4Result | undefined) => (r?.result === "inconclusive" && r.code === "limit.external_calls" ? r.cut : undefined);
-/** What is wrong with E4 on a program whose client's Req is the only message to the component: compareE4's reason, or
- *  null. Where both engines say only that a run was cut, E4 must name that action and one of the externals asked 13 times
- *  (each engine names the first cut of its search, and two of one level may come in another order). */
-export function cutBad(c: ReturnType<typeof compareE4>, e2: E4Result, component: string): string | null {
+/** what E4 says of a cut of the handler of a message of `port` by a call to `external` */
+export const cutText = (external: string, port = "cli") => `deliver on '${port}': a call to ${external} needs a result beyond the 12th of the run`;
+
+/** The default engine with its cuts told, for `cutsOfE2`: each cut it meets, and the level of each state it expands. The
+ *  search of the programs of 0.x does not name the external of a cut, so every program takes the search over the step
+ *  function here. */
+export const E2_CUTS: Mutation = { name: "the cuts of the default engine told", file: "check/keyed.ts", from: "          cutHere ??= cutText(s, a, r);\n",
+  to: "          cutHere ??= cutText(s, a, r);\n          (globalThis as { e2Cut?: (x: string) => void }).e2Cut?.(cutText(s, a, r));\n",
+  also: [["    const keepCut: string | null = firstCut;\n", "    const keepCut: string | null = firstCut;\n    { let level = 0; for (let k = parentOf(id); k >= 0; k = parentOf(k)) level++; (globalThis as { e2Level?: (n: number) => void }).e2Level?.(level); }\n"],
+    ["  if (newForms(service, impl.declaration())) return exploreKeyed(service, impl, opts);\n", "  if (impl) return exploreKeyed(service, impl, opts);\n", "check/explore.ts"]] };
+/** The result of the default engine, and every cut that it lists at the first level with one, as E4 tells them. `told`: the
+ *  checker with E2_CUTS. */
+export function cutsOfE2(told: typeof check, service: string, component: string): { e2: E4Result; cuts: string[] } {
+  const g = globalThis as { e2Cut?: (x: string) => void; e2Level?: (n: number) => void }, cuts = new Set<string>();
+  let level = 0, first = Infinity;
+  g.e2Level = (n) => { level = n; };
+  g.e2Cut = (x) => {
+    const m = /^delivers (\w+)\?\w+.* to the component: the call (\w+)\(/.exec(x);
+    if (!m) throw new Error(`a cut told in another way: ${x}`);
+    if (level > first) return;
+    first = level;
+    cuts.add(cutText(m[2], m[1]));
+  };
+  const e2 = check(service, component);
+  try { if (told(service, component).result !== e2.result) throw new Error(`the default engine with its cuts told does not give ${e2.result}`); } finally { delete g.e2Cut; delete g.e2Level; }
+  return { e2, cuts: [...cuts] };
+}
+/** What is wrong with E4 on a program: compareE4's reason, or null. Where both engines say only that a run was cut, E4 must
+ *  name one of the cuts that E2 lists at the first level with one (each engine names the first of its search, and two of
+ *  one level may come in another order). */
+export function cutBad(c: ReturnType<typeof compareE4>, e2: E4Result, cuts: string[]): string | null {
   const [e2cut, cut] = [cutOf(e2), cutOf(c.e4)];
   if (!e2cut || !cut) return c.bad?.why ?? null;
-  const asked = [...component.matchAll(/(?:if (\w+)\(\) \{ \} ){13}/g)].map((m) => m[1]);
-  return /cli\?Req/.test(e2cut) && asked.some((x) => cut === cutText(x)) ? null : `E4 names the cut "${cut}", and E2 "${e2cut}"`;
+  return cuts.includes(cut) ? null : `E4 names the cut "${cut}", and E2 lists ${cuts.map((x) => `"${x}"`).join(", ")}`;
 }
-/** what E4 says of a cut of the handler of Req by a call to `external` */
-export const cutText = (external: string) => `deliver on 'cli': a call to ${external} needs a result beyond the 12th of the run`;

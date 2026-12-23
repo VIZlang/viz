@@ -160,6 +160,25 @@ zone as they are, with no table of E4 for it, and only the clock (3.4) needs ite
   Rows of consecutive n that are equal are kept once. Only 119,988 numbers of months take one operand to a date in the
   years 0001 to 9999, so the rows kept are at most those, the months of the interval and one for each side, whatever n's
   interval is, and the budget bounds the memory of a table too.
+  **The work of a dropped listing.** At a skeleton with a cut run, E4 takes runs that no state lists (section 5, "The
+  cut of a run"). A table that only such a run reads must not be charged, since it would decide the result; but when it
+  was built, its calls were made. So they are counted apart. Let C be the calls charged, those of the tables that listed
+  runs read, and I those of the tables that dropped listings built. Every table is charged when a run reads it, and
+  refused where C would pass the budget B. The first listing of an action, the only one that can be dropped, may also
+  build a table only where I and the calls of the tables it built itself, with this one, stay within B: otherwise it is
+  *given up*, which says nothing of the program, and the action is listed again, false before true, where only listed
+  runs are taken. When that listing meets no cut, every run of the action is listed and its tables are built and
+  charged, so the first listing is taken again, to its end, and gives the runs in the order they always have. So
+  reaching the bound I ≤ B has no answer of its own: the check answers what it answers without the bound. (Only where
+  two tables of that action pass the budget can the reason name the other one, the first in the order false before
+  true.)
+  *The bound.* When a listing is dropped, the calls it charged are taken off C and those of the tables it built are
+  added to I, which was the test at each of them: I ≤ B always. A table built and not in I was built by a listing that
+  was not dropped, or by one that cannot be, and is charged. So a search makes at most C + I ≤ 2B calls, and a check,
+  which has at most two searches (3.4), at most 4B, however many actions are cut. (Before this rule C alone was kept,
+  and set back at each drop: a message with 200 values of a duration made 4,000,000 calls with a budget of 25,000.) A
+  program where no run is cut drops no listing before it ends, so I = 0 there, and no first listing is given up: the
+  calls it built are among those charged, within B. ∎
 - A window `D[a..b]` on a message field is a comparison with `now(D) + a` and `now(D) + b`, tried both ways, the
   outside branch being the rejection of 0.1 (`Delivery.reason` `"window"`).
 
@@ -530,15 +549,20 @@ for each result, and keeps the set K of the states cut so far; a run with the se
 of the set, the runs whose set holds s come in the order in which the default search lists them at s: at each result the
 whole subtree of false comes before that of true, and a choice on the integers only separates s from other states. So s
 is in G less K exactly when the run comes before the first cut run at s, which is when the default search lists it. A
-run is taken from its set less K, the states cut before it, and not at all when none is left: a run that stands for no
-state meets no limit, and the calls of a calendar table that only such a run reads are not charged. Whether a skeleton
-has a cut run is found by a first listing, in the order true before false; when it does, that listing is dropped with
-the tables it charged, and a limit it met is none of the search, since it may be of a run that the second listing does
-not take. A limit of a run that is listed is met again by the second listing, which takes that run too. When the second
-listing meets no cut, the limit of the first is the result. The BDD nodes of the dropped listing stay counted (open item
-O11). A skeleton is thus never cut as a whole: the states with other integers, or at other positions of the clock, go
-on. Where no run is cut the order changes nothing, and E4 keeps the one it had (gate G4). Both engines then end
-`inconclusive`, with `limit.external_calls`, on the same programs: those with a cut and no failure in what is listed.
+run is taken from its set less K, the states cut before it, and not at all when none is left. Whether a skeleton has a
+cut run is found by a first listing, in the order true before false, which can take runs that stand for no state. When
+one is cut, that listing is dropped with the tables it charged, and a limit it met is none of the search, since it may
+be of a run that the second listing does not take: the budget of the calendar's calls is that of the runs that are
+listed (the calls that the dropped listing made have a bound of their own, 3.3), and only its BDD nodes stay counted
+(open item O11). A limit of a run that is listed is met again by the second listing, which takes that run too. The
+second listing goes on past a run stopped by the calendar's budget, without its successors, only to see whether another
+run is cut. If one is, the result is the limit it met first, which is that of a listed run: every cut before it was
+seen. If none is, it is the limit of the first listing, as for a program with no cut. (A cut that comes later in the
+very run that was stopped is not seen; the limit named can then be that of a run after it. The result is `inconclusive`
+with the same code either way: open item O11.) A skeleton is thus never cut as a whole: the states with other integers,
+or at other positions of the clock, go on. Where no run is cut the order changes nothing, and E4 keeps the one it had
+(gate G4). Both engines then end `inconclusive`, with `limit.external_calls`, on the same programs: those with a cut and
+no failure in what is listed.
 
 **Theorem 2 (PO8).** For every program P in the subset, E4(P) ≡ E2(P).
 
@@ -583,11 +607,12 @@ never a verdict. ∎
 
 ## 6. Effect on the search and the counts
 
-- **Programs E4 accepted before** (no opaque value, no date; not a value of a `duration` type, which E4 now refuses): the renaming is the identity and the new code paths are
-  not entered, so E4's output is unchanged, byte for byte (gate G4), but for a program with a cut run. There the output
-  is the default search's where it was not (section 5, "The cut of a run"; section 12): with an integer field, a
-  violation at the values that are not cut where E4 said `inconclusive`, or `inconclusive` where E4 found a violation
-  that only a run after the cut meets.
+- **Programs E4 accepted before** (no opaque value, no date; not a value of a `duration` type, which E4 now refuses):
+  the renaming is the identity and the new code paths are not entered, so E4's output is unchanged, byte for byte (gate
+  G4), but for a program with a cut run. There the output is the default search's where it was not (section 5, "The cut
+  of a run"; section 12): a violation where E4 said `inconclusive`, at the values of an integer that are not cut, or,
+  with no integer in the program, on the false side of a result whose true side is cut; or `inconclusive` where E4 found
+  a violation that only a run after the cut meets.
 - **The default engines** are not changed: E4 stays opt-in (`--engine bdd`), so PO18 holds for them trivially.
 - **E4's `states`** counts skeletons, as today. On a search that runs to the end (`proved`, `unreachable_goal`), every
   skeleton E4 stores is the projection (integers forgotten, the event position dropped) of some state E2 stores, so
@@ -695,20 +720,25 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
   alone passes the budget of skeletons, or the nodes; an overflow of the stack, put in); a cut taken for the whole set
   of a skeleton, or for no state, or the results listed true first, an unreachable goal claimed past a cut, or another
   port or external named in it (random programs with runs of more than 12 results, `generate-cuts.ts`, here and in
-  `test/d6.ts`); a run after a cut taken, its limit the result, or its calendar table charged (directed programs); an
-  error of JavaScript's for a full stack, map, array or memory not taken for a limit, in the first search or in a
-  handler, or any other `RangeError` taken for one (put in); the argument of an external taken as 0, and no proof with a
-  window on a requires port (G2, directed programs); a deadlock of the state before the start written as one after it, a
-  boundary's time one ms longer, the results of the externals left out of the trace, only the first window of a message
-  or only those of the provides ports looked at, a position read from 0 where the integers are negative (G2, directed
-  programs); each search with tables of its own, or a table of the first not charged to the second; the list made before
-  its budget; a duration literal, or a value of a `duration` type, added in ms instead of in units (G2); the
-  environment's choices of a `duration` field restricted to one value of its type (G2, on a handler that fails only for
-  another value); the choice on the calendar's domain skipped, or its ends moved by one, or the budget skipped (G6); the
-  witness's `begin` or a boundary step left in the trace given to `viz run` (G2, on any violation of a program with a
-  clock); two boundary events at one instant taken in one step, or another action allowed between them (G2, with two
-  clocks whose boundaries coincide and a property that sees the state between them); a clock's boundaries at one instant
-  (an empty unit of a named zone) taken as two events (G2, on an hourly Europe/Paris clock across 2027-03-28).
+  `test/d6.ts`); a run after a cut taken, its limit the result, or its calendar table charged, or not charged when a
+  listed run reads it later; the calls of dropped listings without their bound, or not kept, counted at each point of a
+  table; a listing given up told as a limit, or its runs left in the other order; the reason taken from a run after a
+  cut (directed programs); the cut named by the first listing, or as one of the service's first port, and another count
+  of skeletons at a cut (random programs, against every cut that E2 lists at its first level with one, and against E4's
+  search by levels alone); an error of JavaScript's for a full stack, map, array or memory not taken for a limit, in the
+  first search or in a handler, or any other `RangeError` taken for one (put in); the argument of an external taken as
+  0, and no proof with a window on a requires port (G2, directed programs); a deadlock of the state before the start
+  written as one after it, a boundary's time one ms longer, the results of the externals left out of the trace, only the
+  first window of a message or only those of the provides ports looked at, a position read from 0 where the integers are
+  negative (G2, directed programs); each search with tables of its own, or a table of the first not charged to the
+  second; the list made before its budget; a duration literal, or a value of a `duration` type, added in ms instead of
+  in units (G2); the environment's choices of a `duration` field restricted to one value of its type (G2, on a handler
+  that fails only for another value); the choice on the calendar's domain skipped, or its ends moved by one, or the
+  budget skipped (G6); the witness's `begin` or a boundary step left in the trace given to `viz run` (G2, on any
+  violation of a program with a clock); two boundary events at one instant taken in one step, or another action allowed
+  between them (G2, with two clocks whose boundaries coincide and a property that sees the state between them); a
+  clock's boundaries at one instant (an empty unit of a named zone) taken as two events (G2, on an hourly Europe/Paris
+  clock across 2027-03-28).
 
 ## 10. Milestones
 
@@ -805,10 +835,12 @@ Lemma 9 holds for item 4's boundaries as they are.
 - **O11. The BDD nodes of runs that no state lists.** At a skeleton with a cut run, the first listing (section 5, "The
   cut of a run") can take runs that come after the cut at every state, and the nodes their sets make stay in the node
   table, so a check near the 4,000,000 nodes can end with `limit.e4_resources` for a run that the default search does
-  not list. No verdict depends on it. Solutions: (a) list once, false before true, which takes no such run, and put the
-  runs back in the order true before false where none is cut; (b) a mark of the node table, and its return to the mark
-  when the listing is dropped, with the memo tables cleared of what came after. Impact: (a) is one listing in place of
-  two; where no run is cut and two limits are in reach it can name the other one, which changes the reason of an
+  not list. The time of the tables that only such a run reads is spent too, within the bound of 3.3. And a cut that
+  comes later in a run that the calendar's budget stopped is not seen, so the reason can name the table of a run after
+  it. No verdict depends on any of these. Solutions: (a) list once, false before true, which takes no such run, and put
+  the runs back in the order true before false where none is cut; (b) a mark of the node table, and its return to the
+  mark when the listing is dropped, with the memo tables cleared of what came after. Impact: (a) is one listing in place
+  of two; where no run is cut and two limits are in reach it can name the other one, which changes the reason of an
   `inconclusive` for programs with no cut (a review by a human); (b) changes no other output and costs a scan of the
   memo tables at each cut. **Recommended: (a)**, in its own change.
 
@@ -884,7 +916,8 @@ or exactness case that existed before changes its verdict: none reaches a date o
   programs with a run that is cut** (section 5, "The cut of a run"). E4 cut the whole skeleton, and listed the results
   true first, so it could end `inconclusive` where the default search gives a violation, and the reverse. This is older
   than the clock (a program with an integer field shows it), and no recorded output of E4 changes with it. A run that
-  comes after the cut at every state is not taken, so it meets no limit either.
+  comes after the cut at every state decides neither the result nor the calls charged to the calendar's budget; its BDD
+  nodes are still counted, and can end a check with `limit.e4_resources` (open item O11).
 - **A first search that passes the time at once** (3.4, Lemma 10). Without it a window over ten years of minutes ends
   `inconclusive`, and gate G5 does not hold for a program with a clock. It decides at a cut too, but where it met cuts
   of two texts: there the search by levels says which one is named, as in a program without a clock.
