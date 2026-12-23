@@ -630,6 +630,29 @@ async function bounds(h: H) {
   }, g);
 }
 
+/** a timer waits at most 2^31 - 1 ms, and fires at once when given more: what serveHttp sends to a peer with longer options */
+async function waits(h: H) {
+  const real = globalThis.setTimeout, long: NodeJS.Timeout[] = [];
+  // (the wait before a next try goes on after close: a timer that long is dropped at the end, for the process to end)
+  globalThis.setTimeout = ((f: () => void, ms?: number, ...a: unknown[]) => { const t = real(f, ms, ...a) as unknown as NodeJS.Timeout; if (ms! > 1e6) long.push(t); return t; }) as typeof setTimeout;
+  try {
+    for (const ms of [2 ** 31, 2 ** 32, 1e12]) for (const [what, options, status] of [["retryDelay", { retryDelay: ms }, 500], ["timeout", { timeout: ms, attempts: 1 }, 200]] as const) {
+      let n = 0;
+      const lost: string[] = [];
+      const peer = nodeHttp.createServer((q, r) => { n++; q.resume(); real(() => { r.writeHead(status); r.end("{}"); }, 30); });
+      await new Promise<void>((r) => peer.listen(0, "127.0.0.1", r));
+      try {
+        await withServer(h, { peers: { bank: `http://127.0.0.1:${(peer.address() as net.AddressInfo).port}` }, ...options, onLost: (_o: unknown, why: string) => { lost.push(why); } } as never, async (s) => {
+          await s.ask("POST", "/v0/e/cli/End", { authorization: "A" }, "{}");
+          for (let i = 0; i < 100 && !n && !lost.length; i++) await new Promise((r) => real(r, 5));
+          await new Promise((r) => real(r, 80));
+          must(n === 1 && !lost.length, `a ${what} of ${ms} ms: ${n} requests in 80 ms, 1 expected, and lost ${json(lost)}`);
+        }, open);
+      } finally { peer.closeAllConnections(); peer.close(); }
+    }
+  } finally { globalThis.setTimeout = real; for (const t of long) clearTimeout(t); }
+}
+
 /** 2.5: the hash is of what a client relies on, and of nothing else */
 async function contracts(h: H) {
   const hash = (svc: string) => { const p = load(`${svc}\nservice S { requires cli: Desk }`, HASHCOMP).service.ports[0]; return h.contractHash(p); };
@@ -672,7 +695,7 @@ async function contracts(h: H) {
   });
 }
 
-type Gate = "starts" | "order" | "cors" | "reads" | "senders" | "apart" | "others" | "bounded" | "kept" | "bounds" | "contracts";
+type Gate = "starts" | "order" | "cors" | "reads" | "senders" | "apart" | "others" | "bounded" | "kept" | "bounds" | "contracts" | "waits";
 const SAYS: Record<Gate, string> = {
   starts: "the options are checked at the start, and a program without the forms keeps its answers",
   order: "G9-4, PO14: every request gets the answer of the first check it fails, before the host is asked and the instance is read",
@@ -684,9 +707,10 @@ const SAYS: Record<Gate, string> = {
   bounded: "Lemma W: a request costs its size, and one refused leaves nothing",
   kept: "Lemma W: the responses kept have a bound, for each sender",
   bounds: "the same with senders, and without authenticate",
+  waits: "a retryDelay and a timeout over the longest timer: the next try does not follow at once, and no try is cut short",
   contracts: "the contract's hash is of what a client relies on",
 };
-const GATES: Record<Gate, (h: H) => Promise<unknown>> = { starts, order, cors, reads, senders, apart, others, bounded, kept, bounds, contracts };
+const GATES: Record<Gate, (h: H) => Promise<unknown>> = { starts, order, cors, reads, senders, apart, others, bounded, kept, bounds, contracts, waits };
 // a mutant of the adapter's two files is these two, beside the others in one copy of the source (a copy for each takes
 // longer than its gate); one of another file is a copy of its own
 const edited = (text: string, m: Mutation) => [[m.from, m.to] as [string, string], ...(m.also ?? [])].reduce((t, [a, b]) => { if (t.split(a).length !== 2) throw new Error(`mutation ${m.name}: the text to replace occurs ${t.split(a).length - 1} times`); return t.replace(a, () => b); }, text);
@@ -847,6 +871,8 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "contracts", name: "the hash has the names of the types", file: F, from: "const { name: _name, ...rest } = t as", to: "const rest = t as" },
   { gate: "contracts", name: "the hash has the sender", file: F, from: "fields(wireFields(p, m))", to: "fields(m.fields)" },
   { gate: "contracts", name: "the hash leaves out the reads", file: F, from: "...(reads ? { reads:", to: "...(false ? { reads:" , also: [["Object.fromEntries(reads.map(", "Object.fromEntries((reads ?? []).map("]] },
+  { gate: "waits", name: "the wait before a try over the longest timer", file: HTTP, from: "setTimeout(r, Math.min(MAX_WAIT, retryDelay))", to: "setTimeout(r, retryDelay)" },
+  { gate: "waits", name: "a try cut at once by a timeout over the longest timer", file: HTTP, from: "AbortSignal.timeout(Math.min(MAX_WAIT, timeout))", to: "AbortSignal.timeout(timeout)" },
 ];
 console.log("[the mutations: each must fail its gate]");
 let run = 0;

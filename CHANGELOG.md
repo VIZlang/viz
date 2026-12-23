@@ -10,6 +10,9 @@ breaking changes.
 
 ### Fixed
 
+- **`serveHttp` with a `retryDelay` or a `timeout` over 2^31 - 1 ms.** Node.js fires a timer that long after 1 ms, so every try of a message
+  followed at once, and with such a `timeout` each try was given up before its answer, or never made, and the message lost. Both are now cut to
+  that longest wait, as `serveDurable` does. Tested by `test/frontend-http.ts`.
 - **Two names of an entity with one instance key made two instances (an answer that changes).** In a `per` component `a` and `#a`, or
   two names for which `instanceKey` gives one key, each had an instance, so a property proved for each key, such as `at_most 1`,
   was false of the key. An instance is now made only when no other has its key: an entry on a second name throws

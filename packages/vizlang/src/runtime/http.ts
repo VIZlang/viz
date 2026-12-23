@@ -162,7 +162,8 @@ function readBody(req: http.IncomingMessage, cap: number, tooLarge: () => void, 
   req.on("end", () => { if (!over) body(Buffer.concat(chunks)); });
 }
 
-/** the longest wait of setTimeout: a longer one is taken in parts */
+/** the longest wait of setTimeout, which fires at once when given more: the wait for a timer's deadline is taken in parts, and
+ *  the pauses and timeouts of the options are cut to it (about 24 days) */
 const MAX_WAIT = 2 ** 31 - 1;
 /** a timer the adapter holds. Each reading of the clock puts its deadline at an instant of the process's monotonic clock: `due` is
  *  the least of these still to come, `past` the last `due` that came with the timer not due by the clock (the arming, before any).
@@ -217,7 +218,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     let taken = false;
     // after close, no request is started (a first try or a retry): the message is lost, settled and reported
     for (let k = 0; k < attempts; k++) {
-      if (k) await new Promise((r) => setTimeout(r, retryDelay));
+      if (k) await new Promise((r) => setTimeout(r, Math.min(MAX_WAIT, retryDelay)));
       let unread = false;
       try { base ??= peerUrl(opts.peers, o.port); } catch (e) { unread = true; why = `the peer URL of port '${o.port}' cannot be read: ${say(e)}`; }
       if (!base && !unread) { why = `no peer URL for port '${o.port}'`; break; }
@@ -228,7 +229,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
           method: "POST",
           headers: { "content-type": "application/json", "message-id": o.id, "idempotency-key": o.id, ...(o.key !== undefined && o.key !== null ? { "conversation-key": String(o.key) } : {}) },
           body,
-          signal: AbortSignal.timeout(timeout),
+          signal: AbortSignal.timeout(Math.min(MAX_WAIT, timeout)),
         });
         const text = await res.text();
         // (a name whose key is another instance's made no instance: nothing took the message, item9-proof.md 3.12)
