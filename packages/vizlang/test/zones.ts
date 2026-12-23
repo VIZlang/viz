@@ -92,7 +92,7 @@ console.log("[the language]");
   no("a day that the zone skipped", "type.date_range_empty", "date 1d", service("type D = date 1d in @2011-12-30 .. @2011-12-30 zone Pacific/Apia"));
   no("ranges that meet only by their labels", "type.date_ranges_disjoint", "component", service("type D = date 1h in @2027-01-01T00:00 .. @2027-01-01T05:00 zone Asia/Tokyo\ntype E = date 1h in @2027-01-01T00:00 .. @2027-01-01T05:00 zone Europe/Paris"),
     { c: "component X for S {\n  var e: E\n  on cli?Go { e = now(E)  send cli!Ok(now(D)) }\n}\n" });
-  no("--engine bdd", "type.outside_e4", "component", service(days("Europe/Paris")), { engine: "bdd", says: /Europe\/Paris/ });
+  no("--engine bdd", "type.outside_e4", "component", service(days("Europe/Paris")), { engine: "bdd", says: /it uses forms of 0\.1 \(keys, time/ });
   // a type written in place is shown with its zone, in every message
   no("a type written in place", "type.date_out_of_range", "@2030", service(days("Europe/Paris")), { c: `component X for S {\n  var v: ${days("Asia/Tokyo").slice(9)}\n  on cli?Go { v = @2030-01-01  send cli!Ok(now(D)) }\n}\n`, says: /zone Asia\/Tokyo/ });
   for (const [what, r] of [["in the service", generate(service(days("Europe/Paris")), TODAY)], ["in the component", generate(service(days("+01:00")), `${days("Asia/Tokyo").replace("type D", "type F")}\n${TODAY}`)]] as const) line(r.result === "generated", `viz gen takes a zone ${what}: ${(r as Outcome).errors?.[0].message ?? r.result}`);
