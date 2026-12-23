@@ -68,6 +68,8 @@ const BUDGET = frontend ? 12_000 : 100_000;
 /** the port of a program of generate-frontend.ts */
 const kindOf = (g: { service: string; component: string }) => (/ max \d/.test(g.service) ? "keyed" : / per id/.test(g.component) ? "per" : "plain");
 
+/** the forms of generate-periodic.ts that came after the proof of Theorem A */
+const FORMS: [string, RegExp][] = [["a period in a variable", /start hb after per /], ["a period in an entry of a map", /start hb after m\[0\]\.per /], ["a request clause", / request Req /]];
 const tally = new Map<string, number>();
 const bump = (k: string) => tally.set(k, (tally.get(k) ?? 0) + 1);
 let disagreements = 0;
@@ -112,7 +114,7 @@ if (frontend && sh.first) for (const p of PROGRAMS) {
   console.log(`DISAGREE '${p.what}': ${why}`);
 }
 for (const seed of sh.seeds) {
-  const g = periodic ? generatePeriodic(seed) : entries ? generateEntryTime(seed) : frontend ? generateFrontend(seed) : zones ? generateZones(seed) : generateTimed(seed);
+  const g = periodic ? generatePeriodic(seed, true) : entries ? generateEntryTime(seed) : frontend ? generateFrontend(seed) : zones ? generateZones(seed) : generateTimed(seed);
   const fail = (why: string) => {
     disagreements++;
     console.log(`DISAGREE seed ${seed}: ${why}`);
@@ -124,7 +126,9 @@ for (const seed of sh.seeds) {
     if (r.verdict === null) { bump("skipped: checker budget exhausted"); continue; }
     bump(`agree: ${r.verdict === "proved" || r.verdict === "inconclusive" ? r.verdict : `violation/${r.verdict}`}`);
     if (r.jumps) bump(`periods skipped: ${r.verdict === "proved" ? "proved" : "violation"}`);
+    if (r.tails) bump(`later periods as one zone: ${r.verdict === "proved" ? "proved" : "violation"}`);
     if (r.stepped) bump("periods explored one at a time");
+    if (r.jumps || r.tails) for (const [what, has] of FORMS) if (has.test(g.service + g.component)) bump(`accelerated, with ${what}`);
     continue;
   }
   if (zones) {
@@ -233,9 +237,15 @@ if (zones) {
   if (empty < count / 20 || longer < count / 10) { console.log(`timed differential test FAILED: too few programs compared where a unit is empty (${empty}) or longer than G (${longer})`); process.exit(1); }
 }
 if (periodic) {
-  // the gate is about programs where periods are skipped: enough of them, with each kind of verdict
-  const skips = (k: string) => tally.get(`periods skipped: ${k}`) ?? 0;
-  if (skips("proved") < count / 20 || skips("violation") < count / 50) { console.log(`timed differential test FAILED: too few programs where periods are skipped (${skips("proved")} proofs, ${skips("violation")} violations)`); process.exit(1); }
+  // the gate is about programs where periods are skipped, or taken as one zone: enough of each, with each kind of verdict
+  for (const what of ["periods skipped", "later periods as one zone"]) {
+    const [proofs, violations] = ["proved", "violation"].map((k) => tally.get(`${what}: ${k}`) ?? 0);
+    if (proofs < count / 20 || violations < count / 50) { console.log(`timed differential test FAILED: too few programs with ${what} (${proofs} proofs, ${violations} violations)`); process.exit(1); }
+  }
+  for (const [what] of FORMS) {
+    const n = tally.get(`accelerated, with ${what}`) ?? 0;
+    if (n < count / 50) { console.log(`timed differential test FAILED: too few accelerated programs with ${what} (${n})`); process.exit(1); }
+  }
   console.log("timed differential test PASSED: the checker with and without acceleration agree on every program");
   process.exit(0);
 }
