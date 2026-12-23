@@ -32,7 +32,7 @@
       "code": "gen.named_zones",
       "area": "gen",
       "rule": "spec.md#named-zones",
-      "summary": "viz gen refused a program whose date types name a time zone: the generated code does not compute its clock yet.",
+      "summary": "Retired: before the generated code computed the clock of a named zone, viz gen refused a program whose date types name one.",
       "values": [
         "zone"
       ]
@@ -215,7 +215,7 @@
       "code": "runtime.named_zones",
       "area": "runtime",
       "rule": "spec.md#named-zones",
-      "summary": "The runtime was given a program whose date types name a time zone, whose clock it does not compute yet.",
+      "summary": "Retired: before it computed the clock of a named zone, the runtime refused a program whose date types name one.",
       "values": [
         "zone"
       ]
@@ -280,6 +280,17 @@
       "area": "runtime",
       "rule": "spec.md#timelines-01",
       "summary": "A timeline value that is none, compared."
+    },
+    {
+      "code": "runtime.tz_mismatch",
+      "area": "runtime",
+      "rule": "spec.md#named-zones",
+      "summary": "The runtime was given a module generated under other rules of a time zone than the ones it has: another release of the tz database, or another hash of the zone's rules.",
+      "values": [
+        "zone",
+        "module",
+        "runtime"
+      ]
     },
     {
       "code": "runtime.unit_over_capacity",

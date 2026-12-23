@@ -9,7 +9,7 @@ this proof is reviewed.
 
 A breach is a monitored assumption found false: the proof of a verdict rests on the assumption, the world broke it,
 and the run is no longer covered (the closed loop, in the 0.2 design). The runtime of 0.1 (`src/runtime/index.ts`)
-finds breaches in four places, and reports them in three ways:
+found breaches in four places, and reported them in three ways:
 
 | Source | Found in | Reported |
 |---|---|---|
@@ -42,6 +42,7 @@ instance of an assumption being false, with an identity:
 | A1, lag: a deadline fires within the lag | (the deadline's name, its arming). An arming starts when the runtime gives the deadline a new generation (it is armed anew, or fired and re-armed) and ends when the deadline fires or is forgotten. |
 | A2, timeline budget | (the timeline, the reading that moved it back). Every reading is a new event. |
 | A3, date ranges | (the date clocks, the episode). An episode starts with the first observation outside the ranges and ends with the next observation inside them. |
+| A5, tz rules (item 4, A-TZ1a of docs/design/item4-proof.md) | (the zone, the episode). An episode starts with the first observation, inside the ranges, where the host's tz data gives the zone another offset than the pinned table, or has no data for it, and ends with the next observation that agrees. |
 | A4, purity (with `checkPure`) | (the external, its arguments, the attempt): each pair of calls that answers two ways is one event. A refused step keeps no result, so a retry calls the external again, and a new mismatch is a new event, as a new reading is for A2. |
 
 **Entry points.** The calls that run a step or let time pass: `receive`, `fire`, `timeout` and `tick`. The HTTP
@@ -94,6 +95,8 @@ The ledger forgets an identity only when its occurrence can no longer be observe
 - A2: never needed: the reading that moved the counter back is not read again, so its identity cannot recur. The
   ledger does not store A2 identities at all.
 - A3: when an observation inside the ranges ends the episode.
+- A5: when an observation where the host agrees ends the zone's episode (`Instance.tz` holds the zones whose episode
+  is going on). An attempt outside the ranges observes nothing for A5, so it neither starts nor ends one.
 - A4: never needed, as for A2: each mismatch is one event, not read again. The ledger does not store A4 identities.
 
 The same rule classifies D4: leaving the date ranges is an A3 breach in a step as in `tick`, and the step outside
@@ -112,6 +115,8 @@ By cases on the assumption, an identity leaves the ledger only when its occurren
   identity recurs.
 - A3: while the episode lasts, every observation outside the ranges belongs to it; one inside ends it, and a later
   one outside starts a new episode, a new identity.
+- A5: the same, for each zone: while the zone is in the ledger, an observation that differs belongs to the episode,
+  whatever offset the host gives; one that agrees takes the zone out, and a later one that differs is a new identity.
 - A4: each mismatch is observed once, in the attempt that made the two calls, so no identity recurs.
 
 ## 5. Theorem: PO11 holds
@@ -278,10 +283,10 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
   occurrence identity and absorption:
   - *Identity.* An occurrence is identified by its monitor, what it found and its place in the committed history.
     The monitors that number their observations (A2 the timelines' counters, A3 the clock against the ranges of the
-    date clocks) each have their own count in the instance (`Instance.obs`), which moves only when that monitor
+    date clocks, A5 the host's tz data against the pinned rules) each have their own count in the instance (`Instance.obs`), which moves only when that monitor
     observes: `observeLines` at every reading of the counters, `observeRange` at every check of the clock against
-    the ranges; their occurrence is placed by the number of the observation that found it (A2: with the timeline and
-    the readings it moved between; A3: nothing more). A1 (the lags) places its occurrence by the deadline's arming:
+    the ranges, `observeZones` at every one inside them; their occurrence is placed by the number of the observation that found it (A2: with the timeline and
+    the readings it moved between; A3: nothing more; A5: with the zone). A1 (the lags) places its occurrence by the deadline's arming:
     the deadline and its handle, with the name of its generations and the generation the runtime gave it (`arming`;
     a timer's, an entry timer's, a timeout's; the end of a date unit is its own), which moves only when the deadline
     is armed again or forgotten, never by an observation: a retry of a refused unit whose clock moved on, finding the
@@ -298,8 +303,8 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
     monitor numbers none apart (a tick reads the dates and the lags and no timeline; a timeline-window rejection and
     a keyed deferral read the timelines and the dates and run no lag monitor).
   - *Absorption.* An occurrence recorded is kept in the payload (`known`: each identity with its id) until the
-    committed instance has passed its place (`Runtime.absorbed`, applied at every commit by `unabsorbed`): for A2 and
-    A3, its monitor's count has reached its number; for A1, the instance no longer holds the arming (its deadline at
+    committed instance has passed its place (`Runtime.absorbed`, applied at every commit by `unabsorbed`): for A2, A3
+    and A5, its monitor's count has reached its number; for A1, the instance no longer holds the arming (its deadline at
     that handle and generation: armed again, fired or forgotten), or its lag ledger holds it. No later attempt from
     that instance finds it again. A payload written before the counts has none, and its instance counts
     from 0.

@@ -10,7 +10,7 @@
 import crypto from "node:crypto";
 import { Expr, Stmt } from "../lang/ast.js";
 import { RComponent, RService, RType, typeName } from "../lang/typecheck.js";
-import { serviceToData } from "./model.js";
+import { inModule, serviceToData } from "./model.js";
 import { VERSION } from "../version.js";
 
 export interface GenOptions {
@@ -93,7 +93,7 @@ export function generateTs(service: RService, component: RComponent, opts: GenOp
   const varType = new Map(component.vars.map((v) => [v.name, v.type]));
   const types: string[] = [];
   const typeRef = (t: RType) => {
-    const s = js(t);
+    const s = js(inModule(t));
     let i = types.indexOf(s);
     if (i < 0) { types.push(s); i = types.length - 1; }
     return `T${i}`;
@@ -417,14 +417,14 @@ export function generateTs(service: RService, component: RComponent, opts: GenOp
   w(" *  sends through `x`, and throws a RuntimeError when a value leaves its declared bounds. */");
   w("export const component: Generated[\"component\"] = {");
   w(`  name: ${q(component.name)},`);
-  w(`  variables: ${js(component.vars.map((v) => ({ name: v.name, type: v.type })))},`);
+  w(`  variables: ${js(inModule(component.vars.map((v) => ({ name: v.name, type: v.type }))))},`);
   // a map or a set starts as an empty list, which the runtime's Value type does not name (F3)
   w(`  init: () => (${js(Object.fromEntries(component.vars.map((v) => [v.name, v.init])))})${colls ? " as Record<string, any>" : ""},`);
   // PO9, Q2: the handlers take each map and set as an insertion-ordered Map while they run
   if (colls) w(`  collections: "map",`);
-  if (component.per) w(`  per: ${js(component.per)},`);
+  if (component.per) w(`  per: ${js(inModule(component.per))},`);
   if (component.timers.length) w(`  timers: ${js(component.timers)},`);
-  if (component.clocks?.length) w(`  clocks: ${js(component.clocks)},`);
+  if (component.clocks?.length) w(`  clocks: ${js(inModule(component.clocks))},`);
   if (component.lines?.length) w(`  lines: ${js(component.lines.map((l) => ({ name: l.name, R: l.R, N: l.N })))},`);
   w("  handlers: {");
   for (const h of handlers) w(h);

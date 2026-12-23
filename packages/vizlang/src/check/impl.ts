@@ -1,6 +1,6 @@
 import { Expr, Stmt } from "../lang/ast.js";
 import type { RuntimeCode } from "../codes/index.js";
-import { DateSpec, addMonths, dayStart, format, inCalendar, monthStart, weekday } from "../lang/dates.js";
+import { DateSpec, InModule, addMonths, dayStart, format, inCalendar, monthStart, weekday } from "../lang/dates.js";
 import { compare as ordCompare, isOrdered } from "../lang/ordered.js";
 import { MapValue, RComponent, RService, RType, SetValue, Value, typeName } from "../lang/typecheck.js";
 
@@ -66,8 +66,9 @@ export interface ComponentImpl {
 /** The kind checks below (a bool, an integer, an enum value, …) are guards without a code (item 10): the interpreter
  *  and the generated code only make values of the declared kind, and the runtime refuses a message with a bad value
  *  before it runs a handler (test/codes-coverage.ts, UNREACHABLE). The range, none and opaque checks have codes. `use`:
- *  what is done with the value, for the text of a none. */
-export function checkValue(t: RType, v: unknown, what: string, use = "sent"): Value {
+ *  what is done with the value, for the text of a none. The type may be a module's, whose named zones have no table: a
+ *  date is checked by its label alone. */
+export function checkValue(t: RType | InModule<RType>, v: unknown, what: string, use = "sent"): Value {
   switch (t.k) {
     case "bool":
       if (typeof v !== "boolean") throw new RuntimeErr(`${what} should be bool, it is ${JSON.stringify(v)}`);
@@ -115,12 +116,12 @@ export function checkValue(t: RType, v: unknown, what: string, use = "sent"): Va
 const showKey = (k: Value) => JSON.stringify(k);
 
 /** A key of map `name` or an element of set `name`, checked against the key type (F3). `where`: the line. */
-export function checkKey(t: RType, v: unknown, name: string, where: string): Value {
+export function checkKey(t: RType | InModule<RType>, v: unknown, name: string, where: string): Value {
   if (v === null || v === undefined) throw new RuntimeErr(`the key of '${name}' is none`, where, { code: "runtime.key_none", values: { collection: name } });
   return checkField(t, v, `the key of '${name}'`, where);
 }
 /** A value stored in a collection, checked against its type (an opaque field may hold none). */
-export function checkField(t: RType, v: unknown, what: string, where: string): Value {
+export function checkField(t: RType | InModule<RType>, v: unknown, what: string, where: string): Value {
   if ((t.k === "opaque" || t.k === "date" || t.k === "ordered") && (v === null || v === undefined)) return null;
   try { return checkValue(t, v, what); } catch (e) { if (e instanceof RuntimeErr) e.where = where; throw e; }
 }

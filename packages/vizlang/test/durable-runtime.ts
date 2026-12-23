@@ -206,6 +206,7 @@ import { Emu } from "./durable-engine-fs.js";
 import type { Delivery, Generated, Outbound } from "../src/runtime/index.js";
 import type { RecordKey, Txn } from "../src/runtime/store/index.js";
 import type { Value } from "../src/lang/typecheck.js";
+import { tzRelease } from "../src/lang/zones.js";
 import {
   MODEL_OPTIONS, VirtualTime, compare, dateBase, load, notRunYet, observed, traces, watchSends,
   type CopyPlan, type ExtCall, type Extended, type Pair, type Trace, type Transport,
@@ -1052,6 +1053,10 @@ const MUTATIONS: Mutation[] = [
     edits: [["      if (this.agedPorts.size && !fromIndex && !found) this.agedSafe(x, P);\n", ""]] },
   { name: "aged-max-unchecked", what: "3.2: expiry + skew beyond AGED_MAX taken when the runtime is made", file: DUR,
     edits: [["        if (a.expiry + a.skew > AGED_MAX) throw new RangeError(", "        if (a.expiry < 0) throw new RangeError("]] },
+  { name: "zone-ledger-not-compared", what: "PO11, A5: a tick that ends or begins an episode of another host's tz rules does not store it", file: DUR,
+    edits: [["tz: i?.tz ?? [], ", ""]] },
+  { name: "zone-occurrence-absorbed", what: "PO11 (i): an occurrence of A5 taken as absorbed at once (a refused unit's episode is reported again)", file: "runtime/index.ts",
+    edits: [["if (/^A[235]\\|/.test(occ)) return", "if (/^A[23]\\|/.test(occ)) return"]] },
   { name: "owes-read-unmarked", what: "rule O: a read of the store that throws leaves the instance owing nothing (the timer whose firing met it is lost)", file: DUR,
     edits: [["return this.ofStore(x, () => this.store.read(x)); }", "return this.store.read(x); }"]] },
   { name: "owes-commit-unmarked", what: "rule O: a commit of the store that throws leaves the instance owing nothing", file: DUR,
@@ -1330,6 +1335,8 @@ async function loadMod(mu?: Mutation): Promise<Mod> {
   if (mu && mu.file !== HARNESS) {
     src = path.join(tmp(), "src", mu.name);
     fs.cpSync(srcDir, src, { recursive: true });
+    // (the vendored tz data, two levels above lang/zones.ts)
+    fs.cpSync(path.join(srcDir, "..", "tz"), path.join(tmp(), "src", "tz"), { recursive: true });
     const f = path.join(src, mu.file);
     fs.writeFileSync(f, mutated(mu, fs.readFileSync(f, "utf8")));
   }
@@ -3524,6 +3531,49 @@ component C for W {
         `[${b}] an occurrence a refused unit recorded, its report gone from the payload: a later run's tick reports it under no new id (${left}; ${JSON.stringify(kCalls)})`);
       f.ok(Object.keys(k3.payload("k")?.known ?? {}).length === 0,
         `[${b}] the tick's commit observed it, and drops what the payload knew (${JSON.stringify(k3.payload("k")?.known)})`);
+    }
+    // A5 (item 4): the same, of a host whose tz data differs from the pinned rules. The episode a refused unit observed is
+    // the one a tick, a taken step, a retry and a later run observe; a tick stores it, and one that agrees ends it
+    {
+      const zoned = await generatedFor(mod, load(DATED_SVC.replace("+00:00", "Europe/Rome").replace("message Ping", "message Ping\n  message Go\n  message Nope").replace("I ? Ping -> I", "I ? Ping -> I  I ? Go -> K  K ? Nope -> I").replace("service S {", `service S {\n  tz ${tzRelease()}`),
+        DATED_COMP.replace("on cli?Ping { d = now(Day) }", "on cli?Ping { d = now(Day) }  on cli?Go { }  on cli?Nope { }")), "dated-zoned");
+      const at = Date.parse("2027-01-02T00:00:00.000Z"), real = Intl.DateTimeFormat.prototype.formatToParts;
+      let now = at, off = 3_600_000;
+      Intl.DateTimeFormat.prototype.formatToParts = function (this: Intl.DateTimeFormat, d?: Date | number) { return real.call(this, Number(d) + off); } as typeof real;
+      try {
+        const zCalls: { breach: string[]; id?: string }[] = [];
+        const beZ = backendOf(mod, b);
+        const runZ = (g: number) => {
+          const dz = new mod.D.DurableRuntime(zoned, { store: beZ.forRun(), generation: g, clock: () => now, transport: () => {},
+            onBreach: (_x, br, _d, id) => { zCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); } });
+          dz.start();
+          return dz;
+        };
+        const ids = () => [...new Set(zCalls.map((c) => c.id))];
+        const z1 = runZ(1);
+        tryIt(() => z1.receiveUnit("z", "cli", [{ msg: "Ping", values: [], id: "p1" }, { msg: "Nope", values: [], id: "n1" }], { ack: () => {} }));
+        z1.tick("z");
+        z1.receive("z", "cli", "Ping", [], { id: "p2", ack: () => {} });
+        const one = zCalls.length === 1 && ids()[0] !== undefined && zCalls[0].breach.length === 1 && /^tz_rules_differ: at 2027-01-02T00:00:00\.000Z/.test(zCalls[0].breach[0]);
+        f.ok(one, `[${b}] a host with other rules of a zone, found by a refused unit, then a tick and a taken step: reported once, under one id (${JSON.stringify(zCalls)})`);
+        // a tick alone finds the next episode, and stores it
+        off = 0; now += 1000; z1.tick("z");
+        off = -3_600_000; now += 1000; z1.tick("z");
+        const z2 = runZ(2);
+        z2.tick("z");
+        z2.receive("z", "cli", "Ping", [], { id: "p3", ack: () => {} });
+        f.ok(ids().length === 2 && zCalls.slice(0, 2).every((c, i) => c.id === ids()[i]), `[${b}] a tick where the host agrees ends the episode, and the next one, found by a tick, is stored: a later run finds no other (${JSON.stringify(zCalls)})`);
+        // known from a refused unit alone, its report gone from the payload (a finding's commit): a later run's tick
+        // finds it under no new id
+        off = 0; zCalls.length = 0;
+        z2.receive("w", "cli", "Ping", [], { id: "w0", ack: () => {} });
+        off = 3_600_000;
+        tryIt(() => z2.receiveUnit("w", "cli", [{ msg: "Ping", values: [], id: "w1" }, { msg: "Nope", values: [], id: "w2" }], { ack: () => {} }));
+        tryIt(() => runZ(3).receiveUnit("w", "cli", [{ msg: "Ping", values: [], id: "w0" }, { msg: "Ping", values: [], id: "w9" }], { ack: () => {} }));
+        const z4 = runZ(4), left = (z4.payload("w")?.breaches ?? []).filter((r) => r.breach.some((t) => /^tz_rules_differ/.test(t))).length;
+        z4.tick("w");
+        f.ok(left === 0 && new Set(zCalls.filter((c) => c.breach.some((t) => /^tz_rules_differ/.test(t))).map((c) => c.id)).size === 1, `[${b}] the episode a refused unit found, its report gone from the payload: a later run's tick reports it under no new id (${left}; ${JSON.stringify(zCalls)})`);
+      } finally { Intl.DateTimeFormat.prototype.formatToParts = real; }
     }
     // an episode a refused unit observed on a new instance, ended by a tick inside the ranges: the tick commits, so the
     // next episode, again observed only by a refused unit, is a new occurrence, reported under its own id
@@ -7454,7 +7504,7 @@ interface OwesEntry {
   run: (h: OwesHost) => void;
   opts?: Partial<DurT.DurableOptions>;
   internal?: DurT.InternalOptions;
-  svc?: "strict";
+  svc?: "strict" | "zoned";
   /** `before` is an earlier run's: the entry is the restart, or the first one after it */
   restart?: "itself" | "before";
 }
@@ -7463,6 +7513,9 @@ const owesEntries: OwesEntry[] = [
   { name: "a message", via: "receive", at: 1300, before: (h) => h.send("Go", "a1"), run: (h) => h.send("Beat", "b1") },
   { name: "a retry answered from the index", via: "receive", at: 1300, before: (h) => { h.send("Go", "a1"); h.send("Beat", "b1"); }, run: (h) => h.send("Beat", "b1", { retry: true }) },
   { name: "a finding", via: "receive", at: 1300, opts: { horizon: 1 }, before: (h) => { h.send("Go", "a1"); h.send("Beat", "b1"); }, run: (h) => h.send("Go", "a1", { retry: true }) },
+  // T at a date of a named zone (item 4): the committed state arms it again, at the same instant
+  { name: "a message, its timer at a date", via: "receive", svc: "zoned", at: 1050, before: (h) => h.send("Go", "a1"), run: (h) => h.send("Beat", "b1") },
+  { name: "a timer at a date", via: "fire", svc: "zoned", at: 1300, before: (h) => h.send("Go", "a1"), run: (h) => h.fire("T") },
   { name: "a deferral", via: "receive", at: 1300, internal: { aged: { cli: { expiry: 5000, skew: 0, capacity: 1 } } }, before: (h) => h.send("Go", "a1"), run: (h) => h.send("Beat", "b1", { retry: true }) },
   { name: "a violation", via: "receive", at: 1300, before: (h) => h.send("Go", "a1"), run: (h) => h.send("Bad", "x1") },
   { name: "a unit", via: "receiveUnit", at: 1300, before: (h) => h.send("Go", "a1"), run: (h) => h.send("Go+Beat", "u1") },
@@ -7488,6 +7541,8 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const gens = {
     roomy: await generatedFor(mod, load(OWES_SVC, OWES_COMP), "owes"),
     strict: await generatedFor(mod, load(OWES_SVC.replace("dup 9 on log", "dup 0 on log"), OWES_COMP), "owes-strict"),
+    // 1000 ms after 1970-01-01T00:00Z is 01:00:01 in Paris
+    zoned: await generatedFor(mod, load(`type Ms = date 1ms in @1970-01-01T01:00:00.000 .. @1970-01-01T01:00:09.000 zone Europe/Paris\n${OWES_SVC.replace("service S {", `service S {\n  tz ${tzRelease()}`)}`, OWES_COMP.replaceAll("start T after 100ms", "start T at now(Ms) + 100")), "owes-zoned"),
   };
   // every entry of the runtime is played: what `drive` runs, read from the code itself
   const proto = mod.D.DurableRuntime.prototype as unknown as Record<string, unknown>;

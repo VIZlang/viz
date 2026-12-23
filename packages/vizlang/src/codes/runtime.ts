@@ -29,7 +29,9 @@ export const RUNTIME = {
   // authenticate (docs/design/durable-op6.md 11.2), before anything of the instance is read
   "runtime.peer_unauthenticated": { rule: "spec.md#generating-code-and-running-it", summary: "A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with neither peerAuth keys nor peerAuth \"none\"; refused with 403, nothing read or recorded." },
   // not a step's error: the runtime's constructor throws it, and no handler runs
-  "runtime.named_zones": { rule: "spec.md#named-zones", summary: "The runtime was given a program whose date types name a time zone, whose clock it does not compute yet.", values: ["zone"] },
+  "runtime.named_zones": { rule: "spec.md#named-zones", summary: "Retired: before it computed the clock of a named zone, the runtime refused a program whose date types name one.", values: ["zone"] },
+  // not a step's error either: the runtime's constructor throws it (A-TZ3 of docs/design/item4-proof.md), and no handler runs
+  "runtime.tz_mismatch": { rule: "spec.md#named-zones", summary: "The runtime was given a module generated under other rules of a time zone than the ones it has: another release of the tz database, or another hash of the zone's rules.", values: ["zone", "module", "runtime"] },
   "runtime.frontend_forms": { rule: "spec.md#requests-reads-and-senders-01", summary: "The runtime was given a program with request clauses, reads or senders, whose rules it does not run yet.", values: ["port"] },
   // not a step's error: the durable HTTP adapter's answer (422) to a unit with more ids than the capacity of a port
   // with retention by age, none of them recorded (docs/design/durable-proof.md 3.7), after the response index is read

@@ -37,9 +37,8 @@ suggests. The language reference is [spec.md](spec.md).
   the model's counter cannot reach, and a step that would store a timeline value beyond 2^53 - 1 as an absolute
   number, are refused (the step throws; over HTTP a 500). The first changes nothing; the second changes nothing but
   the counters, which keep their reading, as after any refused step (it is what the world did).
-- **Named time zones are checked, and not generated yet.** `viz check` and `viz run` take a date type in a zone with
-  daylight saving (docs/spec.md, "Named zones"); `viz gen`, the runtime and `--engine bdd` refuse it. The milestones
-  that remain are in docs/design/item4-proof.md, section 10. Each type has one zone, fixed in the program.
+- **A named time zone is fixed in the program** (docs/spec.md, "Named zones"): each date type has one zone, and a zone
+  chosen per instance is O1 of docs/design/item4-proof.md, section 11. `--engine bdd` refuses dates.
 
 ## Checks that are narrower than they look
 
