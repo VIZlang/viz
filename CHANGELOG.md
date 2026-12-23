@@ -58,6 +58,14 @@ breaking changes.
   the same instance that has the hook took it as told. Such a run now enters none, and the later one reports the
   response while it is owed. The entry of a run without the hook that a store already holds cannot be told from a
   reported one: it hides that one response until it is answered.
+- **Engine E4 cut an action for every state of a skeleton when one of them needed more than 12 external results.** `viz
+  check --engine bdd` could answer `inconclusive` (`limit.external_calls`) where the default engine finds a violation at
+  another value of an integer or, since it listed the results true before false, for the other result of an external,
+  and the reverse. It now cuts the action at that state only, in the order of the default engine, and both give the same
+  result (docs/design/item5-proof.md, section 5; `test/d6.ts`, 300 random programs). A calendar table that only a run
+  after the cut reads no longer ends the check with `limit.e4_calendar_calls`; the calls made for such tables have a
+  bound of their own, `--max-states` again. **Results of `--engine bdd` change for programs with such a run**, those
+  without dates or opaque values included.
 - **A run started at an instant with decimals of ms ran from another one, far into its range (item O7 of
   docs/design/item4-proof.md).** One day in, `…:59.9999` was run and shown as `…:59.999900000006`, in `viz run` and in
   the first step of a counterexample whose start has decimals. Every start of at most 9 decimals of ms is now the one
@@ -224,28 +232,38 @@ breaking changes.
   option and only when the search met such a timer, says what was skipped and what is not accelerated yet: periods in
   which something else can happen (milestone M2). `test/accelerate.ts`, with 12 mutations, and
   `test/differential/run-timed.ts --periodic`.
-- **Engine E4 takes opaque values (item 5 of 0.2, milestone M1; docs/design/item5-proof.md, PO7).** `viz check
-  --engine bdd` accepts opaque types in variables, message fields and the arguments of externals that are not `pure`,
-  and properties that bind opaque fields; it refused such programs before (`type.outside_e4`). An opaque value stays in
-  the skeleton, in the default search's canonical names; a peer's message takes its opaque fields one after the other
-  (a value of the state, one a field before it took new, or one more new one); a counterexample gives each new value a
-  name not used before, and is replayed by `viz run`. Dates, durations beside opaque values, and the other forms of 0.1
-  are still refused. No result of a program E4 took before changes (gate G4: 1,000 random programs, those of
-  `test/e4.ts` and the corpus, byte for byte against outputs recorded with the engine as it was). New gates:
-  `test/differential/run-e4.ts --opaque` (G1 and G3: 3,000 random programs of `generate-opaque.ts` against the default
-  engine) and `test/e4-opaque.ts` (the corpus, directed programs and 13 mutations). Open item O7: the ids of copied
-  messages on a requires port can give E4 more skeletons than the default search has states.
+- **Engine E4 takes opaque values (item 5 of 0.2, milestone M1; docs/design/item5-proof.md, PO7).** `viz check --engine
+  bdd` accepts opaque types in variables, message fields and the arguments of externals that are not `pure`, and
+  properties that bind opaque fields; it refused such programs before (`type.outside_e4`). An opaque value stays in the
+  skeleton, in the default search's canonical names; a peer's message takes its opaque fields one after the other (a
+  value of the state, one a field before it took new, or one more new one); a counterexample gives each new value a name
+  not used before, and is replayed by `viz run`. Dates, durations beside opaque values, and the other forms of 0.1 are
+  still refused. No result of a program E4 took before changes, but at a cut (Fixed, above; gate G4: 1,000 random
+  programs, those of `test/e4.ts` and the corpus, byte for byte against outputs recorded with the engine as it was). New
+  gates: `test/differential/run-e4.ts --opaque` (G1 and G3: 3,000 random programs of `generate-opaque.ts` against the
+  default engine) and `test/e4-opaque.ts` (the corpus, directed programs and 13 mutations). Open item O7: the ids of
+  copied messages on a requires port can give E4 more skeletons than the default search has states.
+- **Engine E4 takes the clock of dates (item 5 of 0.2, milestone M3; docs/design/item5-proof.md, PO8, Lemmas 9 and
+  10).** `viz check --engine bdd` accepts `now(D)` and the windows of received fields, in fixed offsets and in named
+  zones, in a program without `time`; it refused such programs before (`type.outside_e4`). The boundaries of the clocks
+  are one list, and a state holds the number of those passed. Ten years of minutes with a window and a stored `now(D)`
+  are proved in seconds, where the default engine lists every start. A range with more stretches than `--max-states`
+  ends `inconclusive` (`limit.date_stretches`), as without it. The verdicts, the `range` of a proof and the `start` of a
+  counterexample are the default engine's. No result of a program E4 took before changes, but at a cut (Fixed, above;
+  gate G4). New gates: `test/differential/run-e4.ts --clock` (G2: random programs of `generate-clock.ts` against the
+  default engine and the reference explorer, which walks every instant) and `test/e4-clock.ts` (the list of boundaries,
+  directed programs, wide ranges, the mutations).
 - **Engine E4 takes dates, without their clock (item 5 of 0.2, milestone M2; docs/design/item5-proof.md, PO8).** `viz
   check --engine bdd` accepts date types and values of `duration` types in variables, message fields and the arguments
   of externals that are not `pure`; it refused such programs before (`type.outside_e4`). A range of a hundred years of
   minutes costs 26 bits a place, where the default engine lists its units. The four calendar functions are tables made
   with the calendar and checked at every point before they are used; every error of a date is the default engine's, with
   its text and line. The dates of a named zone are taken too. The new code `limit.e4_calendar_calls` (`inconclusive`)
-  says that the tables of a check would take more calls of the calendar than `--max-states`. A program that reads the
-  clock of dates (`now(D)`, a window) is still refused, now with that reason, and so is a property that binds a date
-  (open item O8). No result of a program E4 took before changes (gate G4). New gates: `test/differential/run-e4.ts
-  --dates` (G2: random programs of `generate-dates.ts` against the default engine and the reference explorer) and
-  `test/e4-dates.ts` (G6: the tables; directed programs and the mutations).
+  says that the tables of a check would take more calls of the calendar than `--max-states`; equal rows of a table are
+  kept once, so a table within the budget does not exhaust the memory. A property that binds a date is refused (open
+  item O8). No result of a program E4 took before changes, but at a cut (Fixed, above; gate G4). New gates:
+  `test/differential/run-e4.ts --dates` (G2: random programs of `generate-dates.ts` against the default engine and the
+  reference explorer) and `test/e4-dates.ts` (G6: the tables; directed programs and the mutations).
 - **A coded error for the calendar outside its domain (item 5 of 0.2, owner decision O6 (a);
   docs/design/item5-proof.md section 12).** **Verdicts change for programs that reach it.** `add_months`,
   `month_start`, `day_start` and `weekday` of an intermediate date outside the instants the calendar covers (wall time

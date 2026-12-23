@@ -81,6 +81,10 @@ export function referenceCheck(serviceSrc: string, componentSrc: string, maxStat
   const start = sem.initial();
   if (start.k !== "ok") return { result: "violation", kind: "runtime_error", failures: [{ kind: "runtime_error" }], level: 0, states: 0 };
   const init = start.state;
+  // clocks of dates (F5b) without `time`: this explorer's own list of what happens to them, and the state a step of the
+  // component is taken in shows the units of the list, with every end ahead
+  const clock = service.time || !sem.dclocks.length ? null : refEvents(sem.dclocks as DateType[]);
+  const placed = (s: State, p: number): State => ({ ...s, now: 0, dk: { t: clock!.units[p], h: sem.dclocks.map(() => 1), ta: [] }, pos: p } as State);
 
   const seen = new Set<string>();
   let level: State[] = [init];
@@ -95,7 +99,11 @@ export function referenceCheck(serviceSrc: string, componentSrc: string, maxStat
       service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goalReached[i] = true; });
       const succ: State[] = [];
       const fail = (kind: string, property?: string) => { failures.push(property === undefined ? { kind } : { kind, property }); };
-      const actions = sem.enabled(s, domain);
+      const p = (s as { pos?: number }).pos;
+      // a run starts between two boundaries; a boundary is one step, and another step comes before the next one is due
+      if (clock && p === undefined) clock.starts.forEach((yes, q) => { if (yes) succ.push(placed(s, q)); });
+      else if (clock && p! + 1 < clock.units.length) succ.push(placed(s, p! + 1));
+      const actions = clock ? (p !== undefined && clock.starts[p] ? sem.enabled(s, domain).filter((a) => a.type !== "tick") : []) : sem.enabled(s, domain);
       let failed = false;
       expand: for (const a of actions) {
         // every combination of external results is a separate successor (rule 5.3)
@@ -340,6 +348,19 @@ export function refUnits(d: DateType, step: number): RefUnit[] {
     shown = unit;
     out.push({ unit, from: t, to: NaN });
   }
+}
+
+/** What happens to clocks of dates while a run passes the instants where all their ranges overlap: one step for each unit
+ *  that begins after the first of these instants, in time and then in the order of the clocks. The units of every clock
+ *  after each number of steps, and whether a run may start, and time pass, there. */
+export function refEvents(clocks: DateType[]): { units: number[][]; starts: boolean[] } {
+  const step = clocks.map(gridOf).reduce(gcd), all = clocks.map((d) => refUnits(d, step));
+  const from = Math.max(...all.map((us) => us[0].from)), to = Math.min(...all.map((us) => us[us.length - 1].to));
+  const steps: { at: number; c: number; unit: number }[] = [];
+  for (let at = from + step; at < to; at += step) all.forEach((us, c) => { const u = us.find((x) => x.from === at); if (u) steps.push({ at, c, unit: u.unit }); });
+  const units = [all.map((us) => us.find((x) => x.from <= from && from < x.to)!.unit)];
+  for (const s of steps) units.push(units[units.length - 1].map((u, c) => (c === s.c ? s.unit : u)));
+  return { units, starts: units.map((_x, p) => p === 0 || p === steps.length || steps[p - 1].at < steps[p].at) };
 }
 
 /** Every constant of time of a program, in ms: durations, windows, timeouts, bounds and the lag, but not the units of its
