@@ -913,8 +913,9 @@ docs/design/item9-proof.md. `examples/cart` uses all of them.
 
 `viz check`, `viz run`, `viz gen` and `new Runtime`, in process, take these programs (see "In the runtime" below), and
 `serveHttp` those without request clauses ("Over HTTP"): a reply's record must outlive the process, and it keeps nothing
-on disk (`runtime.rr_needs_durable`). The durable runtime does not run their rules yet and refuses a program with a request
-clause, a read or a sender (`runtime.frontend_forms`); a component that is the client of a contract with request clauses or reads (a
+on disk (`runtime.rr_needs_durable`). `DurableRuntime` takes those without request clauses too ("In the durable runtime").
+It does not keep a reply's record yet and refuses request clauses, and `serveDurable` refuses a program with a request clause, a
+read or a sender (`runtime.frontend_forms`); a component that is the client of a contract with request clauses or reads (a
 `requires` port) is refused by `viz gen` (`gen.frontend_forms`) and `new Runtime` too. None runs without the rules.
 
 ### Request clauses
@@ -1076,6 +1077,19 @@ rt.read("cart-7", "cli", "Line", ["#milk"], { sender: "Customer" });
   received nothing, and `onOccurrences` and `onBreach`, for a sender that is no value of its type. One made by a host
   callback during a step of the same entity is refused (`runtime.reentrant_delivery`); `onViolation` of a refused step
   and `onBreach` may read.
+
+### In the durable runtime
+
+```ts
+const { value, version } = dr.read("cart-7", "cli", "Total", [], { sender: "Customer" });
+```
+
+`DurableRuntime` runs reads and senders as above, with these differences. The sender is checked before the store is read, also
+for each message of `receiveUnit`, before any of them runs; one that is no value of the type is reported to `onBreach` with no id
+and is in no commit. A read gives the value on the state of the last commit and its `version`, the number of commits of the
+instance over every run (0: none). It writes nothing, and is refused when another run has taken the store over (this one then stops),
+when the store does not hold what was committed (the instance is quarantined), and when the instance was stored under other
+rules of a time zone (`runtime.tz_stored_mismatch`).
 
 ### Over HTTP
 

@@ -270,7 +270,7 @@ const onEngine = () => { const emu = new Emu(); return () => new Engine(emu, { n
 const inBuild = <X,>(name: string, file: string): Promise<X> => import(pathToFileURL(path.join(tmp, name, "src", "runtime", file)).href) as Promise<X>;
 /** the module of the program, as the build with other rules generates it, and as the one with another release does */
 const othersHash = String(thrown(() => new other.Runtime(gParis))?.coded?.values?.runtime);
-const asBuilt = (of: Generated, f: (s: string) => string): Generated => { const g = edited(of, f); return { ...g, component: { ...g.component, handlers: of.component.handlers, init: of.component.init } }; };
+const asBuilt = (of: Generated, f: (s: string) => string): Generated => { const g = edited(of, f); return { ...g, component: { ...g.component, handlers: of.component.handlers, init: of.component.init, ...(of.component.reads ? { reads: of.component.reads } : {}) } }; };
 const others = (g: Generated) => asBuilt(g, (s) => s.replace(/("sha256":")[0-9a-f]{64}/g, `$1${othersHash}`));
 /** the same dates, with a contract timeout an hour after a message, and two messages sent on a queue */
 const gLapse = await loadGenerated(load(`${PARIS}
@@ -285,6 +285,8 @@ service S {
   time { timer lag 0ms }
 }
 `, "component X for S {\n  var d: D\n  on cli?Go { d = now(D)  send be!Req  send down!Out }\n  on cli?Beat { d = now(D)  send down!Out }\n  on be?Ok { }\n  on be?Late { }\n}\n"), tmp, `m${++made}`);
+/** the same dates, with a read of what is stored of them */
+const gReads = await loadGenerated(load(service(PARIS).replace("protocol { initial I  I ? Go -> I  I ? Ping -> I  I ! Fired -> I } }", "protocol { initial I  I ? Go -> I  I ? Ping -> I  I ! Fired -> I }  read Late(x: D): bool }"), COMP.replace("  timer T\n", "  timer T\n  read Late(x) = d < x\n")), tmp, `m${++made}`);
 const gOther = others(gParis), gOlder = asBuilt(gParis, (s) => s.replaceAll(`"release":"${REL}"`, '"release":"2026a"'));
 const durOther = await inBuild<Dur>("other", "durable/index.ts"), durOlder = await inBuild<Dur>("older", "durable/index.ts");
 const STORED = "runtime.tz_stored_mismatch";
@@ -362,6 +364,16 @@ function storedRules(R: Rt, D: Dur, stores: () => () => StoreT.Store): string | 
     if (instOf(b, x) !== before.get(x)) return `${what} to '${x}' changed what is stored`;
   }
   if (b.due.length || b.notes.length !== before.size) return `refused entries arm ${b.due.length} timers, and leave ${b.notes.length} notices`;
+  // nor is a value of it read, whose variables are dates of the old rules
+  {
+    const run = stores(), a = turn(durOther, others(gReads), run(), 1, at), late = (t: Turn, x: string) => t.dr.read(x, "cli", "Late", [`${H}4:00`]);
+    a.dr.receive("e", "cli", "Ping", [], { id: "p" });
+    if (late(a, "e").value !== true) return "the version that stored an instance does not read it";
+    const b = turn(D, gReads, run(), 2, at + MIN), was = instOf(b, "e"), e = thrown(() => late(b, "e"));
+    if (e?.code !== STORED || instOf(b, "e") !== was) return `a read of an instance stored under other rules: ${e ? `${String(e.code)} ${e.message}` : "a value"}`;
+    b.dr.receive("f", "cli", "Ping", [], { id: "p" });
+    if (late(b, "f").value !== true) return "a read of another instance beside it is refused";
+  }
   // a retry of what the old run took is answered from its record
   const acks: boolean[] = [], again = b.dr.receive("armed", "cli", "Go", [`${H}4:00`], { id: "g1", retry: true, ack: (_d, replayed) => { acks.push(replayed === true); } });
   if (again.outcome !== "received" || acks.join() !== "true") return `a retry of a message taken before: ${JSON.stringify(again)}, ${acks.join()}`;
@@ -774,6 +786,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "renamed", name: "a refused unit takes a ledger stored by names for a new observation", file: "runtime/index.ts", from: "clocksOff(d), d.origin,", to: "d.tz ?? [], d.origin," },
   { gate: "stored", name: "the restart says nothing", file: "runtime/durable/index.ts", from: "if (other && !m.told) {", to: "if (false) {" },
   { gate: "stored", name: "a settlement is refused", file: "runtime/durable/index.ts", from: "this.inner.importInstance(x, P.inst, true);", to: "this.inner.importInstance(x, P.inst);" },
+  { gate: "stored", name: "a read of an instance of other rules", file: "runtime/durable/index.ts", from: "this.inner.importInstance(x, this.payloadOf(D).inst);", to: "this.inner.importInstance(x, this.payloadOf(D).inst, true);" },
   { gate: "stored", name: "a snapshot passes time to it", file: "runtime/durable/index.ts", from: "if (!view.otherRules(entity, inst)) try", to: "try" },
   { gate: "storedHttp", name: "the refusal over HTTP is a 500", file: "runtime/http.ts", from: "const stored = isA(e, OtherRules) && heldBy(e, \"runtime\") === runtime.inner;", to: "const stored = false;" },
   { gate: "storedHttp", name: "the refusal has no Retry-After", file: "runtime/http.ts", from: '{ "retry-after": STORED_RULES_WAIT }', to: "{}" },

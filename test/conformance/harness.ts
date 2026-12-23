@@ -30,7 +30,7 @@ import { RComponent, RService, RType, Value, buildModel, frontendPort } from "..
 import { DslComponent } from "../../packages/vizlang/src/check/impl.js";
 import { Action, Msg, Semantics, State, StepResult, entryTimersOf } from "../../packages/vizlang/src/run/step.js";
 import { RunResult, run } from "../../packages/vizlang/src/run/run.js";
-import { refuseForms } from "../../packages/vizlang/src/runtime/frontend.js";
+import { refuseClauses } from "../../packages/vizlang/src/runtime/frontend.js";
 import { generateTs } from "../../packages/vizlang/src/gen/ts.js";
 import { Delivery, Generated, Outbound, Runtime, Scheduled } from "../../packages/vizlang/src/runtime/index.js";
 import { REPO_ROOT } from "../lib/run.js";
@@ -48,17 +48,17 @@ export function load(serviceSrc: string, componentSrc: string): Pair {
   return { service: m.service, component: m.component!, serviceSrc, componentSrc };
 }
 
-/** Item 9: whether the program has request clauses, reads or senders, which the durable runtime does not run yet: a suite
+/** Item 9: whether the program has request clauses, which the durable runtime does not run yet: a suite
  *  that runs it, or an HTTP adapter, leaves the program out. It is checked that the durable runtime refuses it, by the
- *  function it calls (`refuseForms`; that it calls it is tested in test/frontend-runtime.ts), so once it takes such a program
+ *  function it calls (`refuseClauses`; that it calls it is tested in test/frontend-runtime.ts), so once it takes such a program
  *  this throws, or does not compile. `serveHttp` refuses the request clauses alone (`refusePairs`), and every example and case with
- *  these forms has one; its reads and senders are tested in test/frontend-http.ts. */
+ *  a read or a sender has one; those are tested in test/frontend-http.ts and, for the durable runtime, in test/frontend-runtime.ts. */
 export function inProcessOnly(name: string, service: RService): boolean {
   if (!frontendPort(service)) return false;
   if (!service.ports.some((p) => p.contract.requests)) throw new Error(`${name}: serveHttp takes a program without request clauses, and no suite here runs one with reads or senders`);
   let code: unknown;
-  try { refuseForms(service, "this suite"); } catch (e) { code = (e as { code?: unknown }).code; }
-  if (code !== "runtime.frontend_forms") throw new Error(`${name}: the adapters should refuse a program with a request clause, a read or a sender`);
+  try { refuseClauses(service); } catch (e) { code = (e as { code?: unknown }).code; }
+  if (code !== "runtime.frontend_forms") throw new Error(`${name}: the durable runtime should refuse a program with a request clause`);
   console.log(`  ${name}: in process only: the durable runtime refuses it (runtime.frontend_forms)`);
   return true;
 }

@@ -168,7 +168,7 @@
       "code": "runtime.frontend_forms",
       "area": "runtime",
       "rule": "spec.md#requests-reads-and-senders-01",
-      "summary": "The runtime was given a component that requires a contract with request clauses or reads, or the durable runtime a program with request clauses, reads or senders, whose rules it does not run yet.",
+      "summary": "The runtime was given a component that requires a contract with request clauses or reads, or the durable runtime a program with request clauses, or serveDurable one with request clauses, reads or senders, whose rules they do not run yet.",
       "values": [
         "port"
       ]

@@ -300,7 +300,7 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.date_none` | An operation on a date that is none. |  | [dates-01](spec.md#dates-01) |
 | `runtime.date_out_of_range` | A date outside the range of its type. |  | [dates-01](spec.md#dates-01) |
 | `runtime.division_by_zero` | A division or a remainder by zero. |  | [arithmetic-01](spec.md#arithmetic-01) |
-| `runtime.frontend_forms` | The runtime was given a component that requires a contract with request clauses or reads, or the durable runtime a program with request clauses, reads or senders, whose rules it does not run yet. | `port` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `runtime.frontend_forms` | The runtime was given a component that requires a contract with request clauses or reads, or the durable runtime a program with request clauses, or serveDurable one with request clauses, reads or senders, whose rules they do not run yet. | `port` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `runtime.id_reuse` | A request whose id was another request's: another content, conversation or sender. It is not run (the 'code' of a rejected Delivery). |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `runtime.impure_answer` | A pure external answered two ways for the same arguments (checkPure). | `external` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.instant_none` | An instant that is none, where an instant is needed. |  | [time-01](spec.md#time-01) |

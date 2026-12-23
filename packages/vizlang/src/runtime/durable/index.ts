@@ -62,7 +62,7 @@ import { performance } from "node:perf_hooks";
 import { ClockWentBack, Runtime, RuntimeError, StepError, checkModuleVersion, clocksOff, describeThrown, recordDropped, recordElsewhere, recordsTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
 import { ageOf, type AgeOf } from "../age.js";
 import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds } from "../errors.js";
-import { refuseForms } from "../frontend.js";
+import { refuseClauses } from "../frontend.js";
 import { breachOf, heldBy, isA, optionsOver } from "../hooks.js";
 import {
   canonical, check, commitId, commitKey, holdsWait, newNonce, outboxKey, prepare, sha256, stopLifts, type StepSpec,
@@ -237,16 +237,17 @@ export type Answer = "taken" | "lost" | "unknown" | "fenced" | "deferred";
  *  of it committed). */
 export interface UnitAnswer { outcome: "taken" | "refused"; deliveries: Delivery[] }
 
-/** The options of a delivery: its id, its conversation's key, its sender (a VIZ sender, for D2's holds), whether it is
+/** The options of a delivery: its id, its conversation's key, its store (a VIZ sender, for D2's holds), who sends it on a port
+ *  with `from` (`sender`, as the host authenticated it), whether it is
  *  a retry of a request that may have been answered already (the HTTP adapter's `Idempotency-Key`, Q8: answered from
  *  the response index when its commit is there), and the acknowledgement. */
-export interface ReceiveOptions extends Sender { id?: string; key?: string; retry?: boolean; ack?: (d: Delivery, replayed?: boolean) => void }
+export interface ReceiveOptions extends Sender { id?: string; key?: string; sender?: Value; retry?: boolean; ack?: (d: Delivery, replayed?: boolean) => void }
 /** What a request says of its sender (durable-op6.md 2.2): its store (`Viz-Store`; set only for a VIZ sender, D2), the
  *  generation of its run (`Viz-Generation`, R3), and its echo of this store's generation (`Viz-Fence`, with the store
  *  it is of: R4's lift). A client outside VIZ sends none. */
 export interface Sender { from?: string; generation?: number; echo?: Peer }
-/** The options of a unit receipt (3.7): its conversation's key, its sender, and the acknowledgement. */
-export interface UnitOptions extends Sender { key?: string; ack?: (a: UnitAnswer, replayed?: boolean) => void }
+/** The options of a unit receipt (3.7): its conversation's key, its store, who sends it on a port with `from`, and the acknowledgement. */
+export interface UnitOptions extends Sender { key?: string; sender?: Value; ack?: (a: UnitAnswer, replayed?: boolean) => void }
 /** the sender's fields of an entry's options, only those it gives */
 const senderOf = (o: Sender): Sender => ({
   ...(o.from !== undefined ? { from: o.from } : {}), ...(o.generation !== undefined ? { generation: o.generation } : {}), ...(o.echo !== undefined ? { echo: o.echo } : {}),
@@ -625,9 +626,9 @@ export class DurableRuntime {
   private readonly ageCtx = new Map<string, { P: Payload; at: Map<string, number> }>();
 
   constructor(readonly generated: Generated, readonly opts: DurableOptions, internal: InternalOptions = {}) {
-    // item 9: this runtime does not run request clauses, reads and senders until M3
+    // item 9: this runtime does not run request clauses yet
     checkModuleVersion(generated);
-    refuseForms(generated.service, "the durable runtime");
+    refuseClauses(generated.service);
     this.store = opts.store;
     this.g = opts.generation;
     this.R = opts.horizon ?? 64;
@@ -734,6 +735,19 @@ export class DurableRuntime {
   /** a unit receipt (3.7): the messages of one queue, taken in one commit, whole or not at all */
   receiveUnit(entity: string, port: string, msgs: { msg: string; values: unknown[]; id: string }[], o: UnitOptions = {}): UnitAnswer {
     return this.drive(entity, this.unitSteps(entity, port, msgs, o));
+  }
+  /** Item 9: `allow`, for an adapter that has an answer of its own to give before the instance is read, as `Runtime.authorize` */
+  authorize(entity: string, port: string, event: string, sender: Value | undefined): void { this.drive(entity, this.authorizeSteps(entity, port, event, sender)); }
+  /**
+   * Item 9, RF (item9-proof.md 3.10, PO13 (b)): the value of the read `read` of `port` on the state of the last commit, and
+   * that state's version, the count of the instance's commits over every run of the store (0: none). One snapshot read gives
+   * the records, the state and the store's generation, and the check of a step's read must pass on them: a run that a later
+   * one fenced stops, an instance whose store broke its word is quarantined, and neither gives a value. It commits nothing,
+   * tells the host nothing but a refused sender or a store breach, reads no clock, and gives the instance nothing it is owed.
+   * Refused while an entry of the instance is going on, as `Runtime.read` is.
+   */
+  read(entity: string, port: string, read: string, args: unknown[] = [], o: { sender?: Value } = {}): { value: Value; version: number } {
+    return this.drive(entity, this.readSteps(entity, port, read, args, o.sender));
   }
   fire(entity: string, timer: string, generation: number, key?: Value): Delivery { return this.drive(entity, this.fireSteps(entity, timer, generation, key)); }
   timeout(entity: string, port: string, msg: string, generation: number, key?: Value): Delivery { return this.drive(entity, this.timeoutSteps(entity, port, msg, generation, key)); }
@@ -1212,12 +1226,54 @@ export class DurableRuntime {
   // -----------------------------------------------------------------------------------------------------------------
   // STEP (3.3)
 
+  /** Item 9 (PO14): the sender of `event`, a function of the request and the program: nothing of the instance is read. The breach of
+   *  one that is no value of the type (A7) is not of the instance either: it is told to the host at once, with no id, and
+   *  no commit records it */
+  private *authorizeSteps(x: string, port: string, event: string, sender: Value | undefined): Gen<void> {
+    // (the 0.1 runtime tells a breach through the capture of the entry on x: here one of its own, beside that of a step
+    // that a callback is called from)
+    const going = this.cap.get(x), own = this.capture(x);
+    try { this.inner.authorize(x, port, event, sender); } catch (e) {
+      if (own.breach.length) this.guard({ first: null, x }, () => this.opts.onBreach?.(x, own.breach));
+      throw e;
+    } finally { if (going) this.cap.set(x, going); else this.cap.delete(x); }
+  }
+  private *readSteps(x: string, port: string, read: string, args: unknown[], sender: Value | undefined): Gen<{ value: Value; version: number }> {
+    this.inner.readArguments(port, read, args);
+    yield* this.authorizeSteps(x, port, read, sender);
+    const known = this.mems.has(x);
+    this.alive(x);
+    const release = this.enter(x);
+    let none = false;
+    try {
+      // (an error of the store here is the read's alone: x is owed nothing for it, rule O)
+      const D = this.store.read(x);
+      this.checkX(x, D);
+      none = D.state === null;
+      this.inner.importInstance(x, this.payloadOf(D).inst);
+      return { value: this.inner.read(x, port, read, args, sender === undefined ? {} : { sender }), version: D.state?.v ?? 0 };
+    } finally {
+      release();
+      // (Lemma W: a name that nobody has sent to leaves nothing in this run's memory)
+      if (none && !known) this.mems.delete(x);
+    }
+  }
+
   private *receiveSteps(x: string, port: string, msg: string, values: unknown[], o: ReceiveOptions): Gen<Delivery> {
+    yield* this.admitSteps(x, port, [{ msg, values }], o.sender);
     const ids = o.id !== undefined ? [o.id] : [];
-    return yield* this.stepSteps(x, { port, conv: this.convOf(port, o.key), ...(o.key !== undefined ? { key: o.key } : {}), ids, ...senderOf(o), retry: o.retry === true }, () => [this.inner.receive(x, port, msg, values, { ...(o.id !== undefined ? { id: o.id } : {}), ...(o.key !== undefined ? { key: o.key } : {}) })],
+    return yield* this.stepSteps(x, { port, conv: this.convOf(port, o.key), ...(o.key !== undefined ? { key: o.key } : {}), ids, ...senderOf(o), retry: o.retry === true }, () => [this.inner.receive(x, port, msg, values, { ...(o.id !== undefined ? { id: o.id } : {}), ...(o.key !== undefined ? { key: o.key } : {}), ...(o.sender !== undefined ? { sender: o.sender } : {}) })],
       (a, entryIds) => asDelivery(a, o.id, entryIds), o.ack, false);
   }
+  /** Item 9: the messages of an entry on a port with `from`, and their sender, checked before the store is read (check 6), in
+   *  the order of `Runtime.receive`; a sender given on another port is refused too */
+  private *admitSteps(x: string, port: string, msgs: { msg: string; values: unknown[] }[], sender: Value | undefined): Gen<void> {
+    if (sender === undefined && !this.inner.sem.ports.find((p) => p.name === port)?.from) return;
+    for (const m of msgs) this.inner.message(port, m.msg, m.values);
+    for (const m of msgs) yield* this.authorizeSteps(x, port, m.msg, sender);
+  }
   private *unitSteps(x: string, port: string, msgs: { msg: string; values: unknown[]; id: string }[], o: UnitOptions): Gen<UnitAnswer> {
+    yield* this.admitSteps(x, port, msgs, o.sender);
     const ids = msgs.map((m) => m.id);
     // a unit of any size, one message included, is taken whole or refused whole (3.7): a unit of one message whose
     // delivery does not take it (a violation, a deferral, a rejection, a refusal beyond `max`) is refused, nothing of it
@@ -1229,7 +1285,7 @@ export class DurableRuntime {
           // Q10 within the unit: the check before any step reads the instance before the unit; an earlier member may
           // have dropped this one's record since (an id repeated in the unit): not run, the unit refused whole
           if (this.inner.recordDroppedNow(x, port, m.id, o.key)) throw new RecordGone(m.id);
-          const d = this.inner.receive(x, port, m.msg, m.values, { id: m.id, ...(o.key !== undefined ? { key: o.key } : {}) });
+          const d = this.inner.receive(x, port, m.msg, m.values, { id: m.id, ...(o.key !== undefined ? { key: o.key } : {}), ...(o.sender !== undefined ? { sender: o.sender } : {}) });
           ds.push(d);
           if (!takes(d)) break;
         }

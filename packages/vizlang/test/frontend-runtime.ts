@@ -1,6 +1,6 @@
 // Request clauses, reads and senders in the runtime, in process (item 9, milestone M2; docs/design/item9-proof.md 3.8):
 // the gates G9-3 (reads between and during steps), G9-4 (senders) and G9-8 (clients that leave their contract), check 8
-// and its records, RR-H, and the refusals that stay until M3 is done (serveHttp's requests: frontend-http.ts). Each guard has a mutation that fails here. That the
+// and its records, RR-H, and the refusals that stay until M3 is done; reads and senders in the durable runtime, by the store's log (3.10) (serveHttp's requests: frontend-http.ts). Each guard has a mutation that fails here. That the
 // runtime's steps are those of `viz run` is the conformance suite's (examples/cart, cases/frontend-*), and that the
 // module computes what the interpreter does is run-timed.ts --frontend's, whose comparison is tried here on changed modules.
 //   npx tsx test/frontend-runtime.ts
@@ -14,6 +14,9 @@ import type * as HttpT from "../src/runtime/http.js";
 import * as http from "../src/runtime/http.js";
 import type * as RuntimeT from "../src/runtime/index.js";
 import * as runtime from "../src/runtime/index.js";
+import { FaultyStore } from "../src/runtime/store/faulty.js";
+import { MemoryStore, canonical } from "../src/runtime/store/index.js";
+import type * as StoreT from "../src/runtime/store/index.js";
 import { compare, domains, inProcess, load, loadGenerated, traces } from "../../../test/conformance/harness.js";
 import { Beside } from "./differential/beside.js";
 import { rng } from "./differential/generate-timed.js";
@@ -119,6 +122,23 @@ const ONLY: [string, string, string][] = [
   ["a request clause", CLIENT.replace("provides cli: Cli  requires desk", "provides desk"), "component C for S { on desk?Go { send desk!Ok } }"],
 ];
 
+// reads and senders without request clauses, for the durable runtime: a step that asks the host, answers and sends on
+const SHELF = [`${ROLES}
+contract Shelf { message Put(n: int[0..3])  message Stop  message Ok  protocol { initial I  I ? Put -> W  I ? Stop -> W  W ! Ok -> I }  read Sum: int[0..9]  read Near(n: int[0..3]): bool }
+contract Log { message Tell(n: int[0..3])  queue 4  protocol { initial I  I ? Tell -> I } }
+service S { provides cli: Shelf from Role  requires log: Log  external ok(n: int[0..3]): bool  allow { cli?Put by A  cli?Stop by B  cli@Sum by A or B  cli@Near by B } }`,
+`component C for S {
+  var sum: int[0..9] = 0
+  read Sum = sum
+  read Near(n) = sum - n <= 1
+  on cli?Put(n) from who { if ok(n) { sum = min(sum + n, 9) }  send cli!Ok  send log!Tell(n) }
+  on cli?Stop from who { send cli!Ok }
+}`] as const;
+// a read that asks the host for the instance's key
+const PERKEY = [`type K = opaque
+contract C { key k: K  message Go  message Ok  protocol { initial I  I ? Go -> W  W ! Ok -> I }  read Mine(x: K): bool }
+service S { provides cli: C }`, "component X for S per q: K { read Mine(x) = x == q  on cli?Go { send cli!Ok } }"] as const;
+
 // the desk with and without a key, senders and dates, for the table of what may come from outside
 interface Variant { keyed: boolean; senders: boolean; dates: boolean }
 const VARIANTS: Variant[] = [false, true].flatMap((keyed) => [false, true].flatMap((senders) => [false, true].map((dates) => ({ keyed, senders, dates }))));
@@ -159,6 +179,7 @@ const only = await Promise.all(ONLY.map(async ([what, s, c]) => [what, await gen
 const variants = await Promise.all(VARIANTS.map(async (v) => [v, await gen(...variant(v))] as const));
 const openPlain = variants.find(([v]) => !v.keyed && !v.senders && !v.dates)![1], openKeyed = variants.find(([v]) => v.keyed && !v.senders && !v.dates)![1];
 const shapes = Object.fromEntries(await Promise.all(Object.entries(SHAPES).map(async ([k, [s, c]]) => [k, await gen(s, c)] as const))) as Record<keyof typeof SHAPES, RuntimeT.Generated>;
+const shelf = await gen(...SHELF), pureShelf = await gen(SHELF[0].replace("external ok", "external pure ok"), SHELF[1]), perKey = await gen(...PERKEY);
 const asClient = await Promise.all([[CLIENT, CLIENTCOMP], [READER, READERCOMP]].map(([s, c]) => gen(s, c)));
 
 interface Host { clock: number; ok: () => boolean; calls: string[]; breaches: string[]; ids: (string | null)[]; out: RuntimeT.Outbound[]; due: RuntimeT.Scheduled[]; hook?: (where: string) => void }
@@ -849,10 +870,128 @@ function walks(R: Rt, seeds: number): Record<string, number> {
   return did;
 }
 
+// ---------------------------------------------------------------- the durable runtime (3.10)
+
+/** a store that writes down each operation asked of it */
+function logged(st: StoreT.Store): { store: StoreT.Store; log: string[] } {
+  const log: string[] = [];
+  return { log, store: new Proxy(st, { get: (o, k) => { const f = Reflect.get(o, k) as unknown; return typeof f === "function" ? (...a: unknown[]) => { log.push(String(k)); return (f as (...x: unknown[]) => unknown).apply(o, a); } : f; } }) };
+}
+const bytes = (st: StoreT.Store) => json(st.list().map((x) => { const s = st.read(x); return [x, canonical(s.state as never), [...s.records].map(([k, r]) => [k, canonical(r as never)])]; }));
+interface DHost { calls: string[]; breaches: [string, string | undefined][]; units: DurableT.HandOff[]; hook?: (where: string) => void }
+function durableRun(D: typeof DurableT, g: RuntimeT.Generated, st: StoreT.Store, generation: number, more: Partial<DurableT.DurableOptions> = {}): { dr: DurableT.DurableRuntime; h: DHost } {
+  const h: DHost = { calls: [], breaches: [], units: [] };
+  const at = (w: string) => { h.calls.push(w); h.hook?.(w); };
+  const dr = new D.DurableRuntime(g, { store: st, generation, clock: () => { at("clock"); return 0; }, externals: { ok: () => { at("external"); return true; } },
+    transport: (u) => { h.units.push(u); at("transport"); }, onBreach: (_e, b, _d, id) => { for (const x of b) h.breaches.push([x, id]); at("onBreach"); }, ...more });
+  dr.start();
+  h.calls.length = 0;
+  return { dr, h };
+}
+function stored(D: typeof DurableT) {
+  const base = new MemoryStore(), { store, log } = logged(base), { dr, h } = durableRun(D, shelf, store, 1);
+  const put = (r: DurableT.DurableRuntime, n: number, id: string, more: object = A) => r.receive("e", "cli", "Put", [n], { id, ...more });
+  const sum = (r = dr, e = "e") => r.read(e, "cli", "Sum", [], A);
+  const mems = () => (dr as unknown as { mems: Map<string, unknown> }).mems.size;
+  /** `f` changes no byte of the store, and calls no function of the host but those named; what it asked of the store */
+  const quiet = (what: string, f: () => unknown, host: string[] = []): string => {
+    const was = bytes(base), kept = mems();
+    log.length = 0; h.calls.length = 0;
+    f();
+    const ops = log.join();
+    must(bytes(base) === was, `${what} changes the store`);
+    must(json(h.calls) === json(host), `${what} calls the host (${h.calls.join()})`);
+    must(mems() === kept, `${what} leaves ${mems() - kept} entries in the memory of the run`);
+    return ops;
+  };
+  // G9-3: a read of a name that has no instance, and after each commit; one read of the store each, and nothing else
+  for (let k = 0; k < 3; k++) must(quiet("a read of no instance", () => must(json(sum(dr, `none${k}`)) === '{"value":0,"version":0}', "a read of no instance is not of the initial state")) === "read", `a read of no instance asks the store for ${log.join()}`);
+  const vs: number[] = [];
+  let want = 0;
+  for (const n of [1, 0, 3, 3, 3]) {
+    put(dr, n, `p${vs.length}`);
+    want = Math.min(want + n, 9);
+    must(quiet("a read", () => {
+      const r = sum();
+      must(r.value === want && r.version === base.read("e").state!.v, `the read gives ${json(r)}, and the last commit is ${base.read("e").state!.v} with ${want}`);
+      vs.push(r.version);
+    }) === "read", `a read asks the store for ${log.join()}`);
+    must(json([0, 1, 2, 3].map((x) => dr.read("e", "cli", "Near", [x], B).value)) === json([0, 1, 2, 3].map((x) => want - x <= 1)), "a read's argument is lost");
+    h.units.at(-1)!.done("taken");
+  }
+  must(vs.every((v, i) => !i || v > vs[i - 1]), `the versions are ${vs.join()}`);
+  // during a step, from the host's functions and at each point of the commit: refused, and the step is as it would be
+  const seen = new Map<string, Set<string>>(), look = (w: string) => { const x = thrown(() => sum()); if (!seen.has(w)) seen.set(w, new Set()); seen.get(w)!.add(x === null ? "read" : x.code ?? x.message); };
+  h.hook = look;
+  const at = durableRun(D, shelf, new MemoryStore(), 1, { hook: (p) => { if (/^chi[0-4]/.test(p)) { const x = thrown(() => at.dr.read("e", "cli", "Sum", [], A)); must(x?.code === "runtime.reentrant_delivery", `a read at ${p} gives ${x?.message ?? "a value"}`); seen.set("points", new Set(["refused"])); } } });
+  put(at.dr, 1, "q");
+  put(dr, 0, "p9");
+  h.hook = undefined;
+  must(json([...seen.get("external") ?? []]) === '["runtime.reentrant_delivery"]' && json([...seen.get("transport") ?? []]) === '["read"]' && seen.has("points"), `reads during a step give ${json([...seen].map(([w, s]) => [w, ...s]))}`);
+  // G9-4: a sender not allowed, or no value of the type: no operation of the store, on an instance and on none, for a new
+  // id and for one on record, alone and in a unit after a message that is allowed
+  const unit = (e: string, who: unknown, msgs: [string, unknown[]][]) => dr.receiveUnit(e, "cli", msgs.map(([msg, values], i) => ({ msg, values, id: `u${i}` })), who === undefined ? {} : { sender: who as Value });
+  const events: [string, (e: string, o: { sender?: Value }, id: string) => unknown, string][] = [
+    ["Put", (e, o, id) => dr.receive(e, "cli", "Put", [1], { id, ...o }), "B"], ["Stop", (e, o, id) => dr.receive(e, "cli", "Stop", [], { id, ...o }), "A"], ["Near", (e, o) => dr.read(e, "cli", "Near", [1], o), "A"],
+    ["authorize", (e, o) => dr.authorize(e, "cli", "Put", o.sender), "B"], ["a unit", (e, o) => unit(e, o.sender, o.sender === "A" ? [["Put", [1]], ["Stop", []]] : [["Stop", []], ["Put", [1]]]), "A"], ["a unit", (e, o) => unit(e, o.sender, [["Stop", []], ["Put", [1]]]), "B"],
+  ];
+  for (const e of ["e", "nobody"]) for (const id of ["p0", "new"]) for (const [what, go, other] of events) {
+    const ops = quiet(`${what} by ${other}`, () => { const x = thrown(() => go(e, { sender: other }, id)); must(x?.code === "runtime.sender_refused", `${what} by ${other} gives ${x?.message ?? "no error"}`); });
+    must(ops === "", `${what} by ${other}, refused, asks the store for ${ops}`);
+    for (const bad of ["C", 1, null, undefined, {}]) {
+      const n = h.breaches.length;
+      const o2 = quiet(`${what} by ${json(bad)}`, () => { const x = thrown(() => go(e, bad === undefined ? {} : { sender: bad as Value }, id)); must(x?.name === "StepError", `${what} by ${json(bad)} gives ${x?.message ?? "no error"}`); }, ["onBreach"]);
+      must(o2 === "" && h.breaches.length === n + 1 && h.breaches[n][0].startsWith("sender_form: ") && h.breaches[n][1] === undefined, `${what} by ${json(bad)} asks the store for ${o2 || "nothing"}, reports ${json(h.breaches.slice(n))}`);
+    }
+  }
+  // one reported from within a step of the same instance leaves that step whole
+  const inStep = durableRun(D, shelf, new MemoryStore(), 1);
+  inStep.h.hook = (w) => { if (w === "external") thrown(() => inStep.dr.authorize("e", "cli", "Put", "B")); };
+  must(put(inStep.dr, 2, "i").outcome === "received" && inStep.h.units.length === 2 && sum(inStep.dr).value === 2, "a sender asked about during a step breaks the step");
+  // and a breach that the step meets after it is the step's still: on record, with its id
+  const met = (ask: boolean) => {
+    let yes = false; // (an external that is not pure, asked twice)
+    const { dr: r, h: its } = durableRun(D, pureShelf, new MemoryStore(), 1, { checkPure: true, externals: { ok: () => { if (ask) thrown(() => r.authorize("e", "cli", "Put", "B")); return (yes = !yes); } } });
+    thrown(() => put(r, 2, "i"));
+    return json(its.breaches.map(([x, id]) => [x, id !== undefined]));
+  };
+  must(met(false).includes("true") && met(true) === met(false), `a breach of a step in which a sender was asked about is ${met(true)}, not ${met(false)}`);
+  // the form of the message first; a sender where none is taken; then the ones allowed are taken, and a retry answered
+  for (const [what, f, says] of [["a message", () => dr.receive("e", "cli", "Put", [7], { id: "f", sender: "B" }), "outside int"], ["a message to a port without senders", () => dr.receive("e", "log", "Tell", [1], { id: "f", ...A }), "has no senders"], ["a read", () => dr.read("e", "cli", "Near", [7], A), "outside int"]] as [string, () => unknown, string][])
+    must(thrown(f)?.message.includes(says) === true, `the form of ${what} is not checked before its sender: ${thrown(f)?.message ?? "taken"}`);
+  const again = put(dr, 1, "p0", { ...A, retry: true });
+  must(again.outcome === "received" && json(again.events[0].values) === '[1,"A"]' && dr.receive("e", "cli", "Stop", [], { id: "s", ...B }).outcome === "received", `an allowed retry gives ${json(again)}`);
+  must(unit("e", "A", [["Put", [0]]]).outcome === "taken", "a unit of an allowed sender is refused");
+  // the host's `instanceKey` is asked for a name with no instance alone, and may not enter it meanwhile
+  const asked: string[] = [], k = durableRun(D, perKey, new MemoryStore(), 1, { instanceKey: (e) => { asked.push(e); const x = thrown(() => k.dr.receive(e, "cli", "Go", [], { id: "n" })); asked.push(x?.code ?? "taken"); return `#${e}`; } });
+  must(k.dr.read("f", "cli", "Mine", ["#f"]).value === true && json(asked) === '["f","runtime.reentrant_delivery"]', `a read of a key asks ${asked.join()}`);
+  // PO13 (b): a run that a later one fenced gives no value, and stops
+  const two = durableRun(D, shelf, base, 2);
+  put(two.dr, 0, "z");
+  const v2 = sum(two.dr).version;
+  must(v2 > vs.at(-1)!, `the version goes back across a run: ${vs.at(-1)}, ${v2}`);
+  const late = thrown(() => sum());
+  must(late?.name === "RunStopped" && dr.isStopped, `a read of a fenced run gives ${late?.message ?? "a value"}`);
+  // a store that lost a commit: quarantined
+  const f = new FaultyStore(), q = durableRun(D, shelf, f, 1);
+  put(q.dr, 1, "a");
+  const old = f.read("e");
+  put(q.dr, 1, "b");
+  const lost = f.read.bind(f);
+  f.read = (x) => (x === "e" ? old : lost(x));
+  must(thrown(() => sum(q.dr))?.name === "StoreBreach" && q.dr.quarantined("e") && thrown(() => sum(q.dr)) !== null, "a read of a state that lost a commit gives a value");
+  // an error of the store in a read is the caller's alone
+  let down = true;
+  const s3 = new MemoryStore(), r3 = durableRun(D, shelf, new Proxy(s3, { get: (o, key) => { const g = Reflect.get(o, key) as unknown; return typeof g !== "function" ? g : key === "read" ? (x: string) => { if (down) throw new Error("disk"); return o.read(x); } : (g as (...a: unknown[]) => unknown).bind(o); } }), 1);
+  must(thrown(() => sum(r3.dr))?.message === "disk" && !r3.dr.owing("e"), "an error of the store in a read marks the instance owed");
+  down = false;
+  must(sum(r3.dr).value === 0, "a read after an error of the store is refused");
+}
+
 // ---------------------------------------------------------------- what still refuses, until M3
 
 async function refusals(R: Rt, H: typeof HttpT, D: typeof DurableT) {
-  const forms = "runtime.frontend_forms";
+  const forms = "runtime.frontend_forms", D2 = H.serveDurable;
   for (const [what, g] of only) {
     must(thrown(() => new R.Runtime(g)) === null, `the runtime refuses ${what}`);
     let code: unknown = "none";
@@ -860,14 +999,18 @@ async function refusals(R: Rt, H: typeof HttpT, D: typeof DurableT) {
     // (one with a sender does not start without `authenticate`, one with a read alone does)
     must(code === (what === "a request clause" ? "runtime.rr_needs_durable" : what === "a sender" ? undefined : "none"), `serveHttp of a program with ${what} gives ${String(code)}`);
     const x = thrown(() => new D.DurableRuntime(g, { store: {} as never, generation: 1 } as never));
-    must(x?.code === forms, `the durable runtime of a program with ${what} gives ${x?.message ?? "no error"}`);
+    // the durable runtime refuses the request clauses alone, and serveDurable all three (3.10)
+    must(what === "a request clause" ? x?.code === forms : x === null, `the durable runtime of a program with ${what} gives ${x?.message ?? "no error"}`);
+    let served: unknown = "none";
+    try { await (await D2(g, { store: new MemoryStore(), generation: 1, port: 0, peers: {}, peerAuth: "none", onNotice: () => {} })).close(); } catch (e) { served = (e as { code?: string }).code; }
+    must(served === forms, `serveDurable of a program with ${what} gives ${String(served)}`);
   }
   for (const g of asClient) must(thrown(() => new R.Runtime(g))?.code === forms, "the runtime takes a component that requires a contract with these forms");
 }
 
 // ---------------------------------------------------------------- run
 
-type Gate = "exchange" | "edges" | "conforms" | "deviations" | "freshKeys" | "freshPlaces" | "inputs" | "twoSenders" | "rangeEnd" | "senders" | "reads" | "walks" | "refusals";
+type Gate = "exchange" | "edges" | "conforms" | "deviations" | "freshKeys" | "freshPlaces" | "inputs" | "twoSenders" | "rangeEnd" | "senders" | "reads" | "walks" | "stored" | "refusals";
 const SAYS: Record<Gate, string> = {
   exchange: "check 8: a request is answered once, and every retry from its record, which lives as long as its id",
   edges: "a reply's fields, a step that answers two conversations, two ports, a refusal for a window, a reply past its bound",
@@ -881,10 +1024,11 @@ const SAYS: Record<Gate, string> = {
   senders: "G9-4: a sender not allowed, or outside its type, is refused at every message and read with nothing of the instance read",
   reads: "G9-3: a read gives the state between steps, changes nothing, and is refused during one",
   walks: "random clients: every id has one answer",
-  refusals: "the durable runtime and a component that is the client refuse the forms (runtime.frontend_forms), and serveHttp the request clauses",
+  stored: "G9-3 and G9-4 in the durable runtime: a read is one read of the store and leaves nothing, is refused during a step and by a fenced run or a broken store; a refused sender asks nothing of the store",
+  refusals: "the durable runtime refuses the request clauses, serveDurable and a component that is the client the forms (runtime.frontend_forms), and serveHttp the request clauses",
 };
 const gates = (R: Rt, H: typeof HttpT, D: typeof DurableT, seeds: number): Record<Gate, () => unknown> => ({
-  exchange: () => exchange(R), edges: () => edges(R), conforms: () => conforms(R), deviations: () => deviations(R), freshKeys: () => freshKeys(R), freshPlaces: () => freshPlaces(R), twoSenders: () => twoSenders(R), inputs: () => inputs(R), rangeEnd: () => rangeEnd(R), senders: () => senders(R), reads: () => reads(R), walks: () => walks(R, seeds), refusals: () => refusals(R, H, D),
+  exchange: () => exchange(R), edges: () => edges(R), conforms: () => conforms(R), deviations: () => deviations(R), freshKeys: () => freshKeys(R), freshPlaces: () => freshPlaces(R), twoSenders: () => twoSenders(R), inputs: () => inputs(R), rangeEnd: () => rangeEnd(R), senders: () => senders(R), reads: () => reads(R), walks: () => walks(R, seeds), stored: () => stored(D), refusals: () => refusals(R, H, D),
 });
 console.log("[the gates]");
 for (const [name, f] of Object.entries(gates(runtime, http, durable, 400)) as [Gate, () => unknown][]) {
@@ -970,7 +1114,7 @@ console.log("[the module beside the interpreter]");
 
 // ---------------------------------------------------------------- the mutations
 
-const RT = "runtime/index.ts" as const;
+const RT = "runtime/index.ts" as const, DUR = "runtime/durable/index.ts" as const;
 /** the block of `receiveIn` that refuses a used key, moved whole by two mutations */
 const USED = `    // item 9, RR-K: an opening with a used key, which no peer of the model sends
     if (rr && this.opensUsed(inst, i, msg, key, rk)) {
@@ -1074,14 +1218,28 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "refusals", name: "the runtime takes a component that is the client", file: RT, from: "if (fp) throw new RuntimeErr(`port '${fp.name}' requires", to: "if (false) throw new RuntimeErr(`port '${fp!.name}' requires" },
   { gate: "refusals", name: "the adapters take a port that has senders alone", file: "lang/typecheck.ts", from: "p.contract.requests || p.contract.reads || p.from) ?? null", to: "p.contract.requests || p.contract.reads) ?? null" },
   { gate: "refusals", name: "serveHttp takes the request clauses", file: "runtime/http.ts", from: "  refusePairs(generated.service);\n", to: "" },
-  { gate: "refusals", name: "the durable runtime takes the forms", file: "runtime/durable/index.ts", from: "    refuseForms(generated.service, \"the durable runtime\");\n", to: "" },
+  { gate: "refusals", name: "the durable runtime takes the forms", file: "runtime/durable/index.ts", from: "    refuseClauses(generated.service);\n", to: "" },
+  { gate: "refusals", name: "serveDurable takes the forms", file: "runtime/http.ts", from: "  refuseForms(generated.service, \"serveDurable\");\n", to: "" },
+  { gate: "stored", name: "a durable read without the check of the store (the fence)", file: DUR, from: "      this.checkX(x, D);\n      none = D.state === null;", to: "      none = D.state === null;" },
+  { gate: "stored", name: "a durable read during a step", file: DUR, from: "    const release = this.enter(x);\n    let none = false;", to: "    const release = () => {};\n    let none = false;" },
+  { gate: "stored", name: "a durable read that makes the instance owed", file: DUR, from: "      const D = this.store.read(x);\n      this.checkX(x, D);\n      none", to: "      const { D } = this.readFor(x);\n      this.checkX(x, D);\n      none" },
+  { gate: "stored", name: "a durable read of no instance stays in memory", file: DUR, from: "if (none && !known) this.mems.delete(x);", to: "" },
+  { gate: "stored", name: "the version of a durable read is of the run", file: DUR, from: "version: D.state?.v ?? 0 };", to: "version: this.inner.version(x) };" },
+  { gate: "stored", name: "a durable read's sender is not checked before the store", file: DUR, from: "    yield* this.authorizeSteps(x, port, read, sender);\n", to: "" },
+  { gate: "stored", name: "a message's sender is not checked before the store", file: DUR, from: "    yield* this.admitSteps(x, port, [{ msg, values }], o.sender);\n", to: "" },
+  { gate: "stored", name: "a unit's senders are not checked before the store", file: DUR, from: "    yield* this.admitSteps(x, port, msgs, o.sender);\n", to: "" },
+  { gate: "stored", name: "the first message's sender alone is checked", file: DUR, from: "for (const m of msgs) yield* this.authorizeSteps(", to: "for (const m of msgs.slice(0, 1)) yield* this.authorizeSteps(" },
+  { gate: "stored", name: "the sender is checked before the message's form", file: DUR, from: "    for (const m of msgs) this.inner.message(port, m.msg, m.values);\n", to: "" },
+  { gate: "stored", name: "the breach of a sender is told to no one", file: DUR, from: "if (own.breach.length) this.guard({ first: null, x }", to: "if (false) this.guard({ first: null, x }" },
+  { gate: "stored", name: "a sender asked about in a step takes the step's reports", file: DUR, from: "finally { if (going) this.cap.set(x, going); else this.cap.delete(x); }", to: "finally { this.cap.delete(x); }" },
+  { gate: "stored", name: "the sender of a durable message is lost", file: DUR, from: "...(o.key !== undefined ? { key: o.key } : {}), ...(o.sender !== undefined ? { sender: o.sender } : {}) })],", to: "...(o.key !== undefined ? { key: o.key } : {}) })]," },
 ];
 console.log("[the mutations: each must fail its gate]");
 let run = 0;
 await eachMutant(MUTANTS, async (x, _check, loadFile) => {
   const m = x as (typeof MUTANTS)[number];
   // the adapters' files are loaded for their gate alone
-  const adapters = m.gate === null || m.gate === "refusals";
+  const adapters = m.gate === null || m.gate === "refusals" || m.gate === "stored";
   const all = gates((await loadFile(RT)) as Rt, (adapters ? await loadFile("runtime/http.ts") : http) as typeof HttpT, (adapters ? await loadFile("runtime/durable/index.ts") : durable) as typeof DurableT, 60);
   const bad = async (g: Gate): Promise<string | null> => { try { await all[g](); return null; } catch (e) { return (e as Error).message; } };
   run++;

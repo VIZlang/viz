@@ -34,8 +34,13 @@ export const exchangesOf = (d: ExchangesData): Exchanges => ({ x: new Map(d.x), 
 /** Whether a reply of the port is owed to the component's client: a `provides` port with request clauses. */
 export const pairsReplies = (p: RPort): boolean => p.provided && !!p.contract.requests;
 
-/** Until item 9's M3 is done, the durable runtime runs no program with request clauses, reads or senders: `who` refuses it. */
+/** Until the second part of item 9's M3 is done, `serveDurable` serves no program with request clauses, reads or senders: `who` refuses it. */
 export function refuseForms(service: unknown, who: string): void {
   const p = frontendPort(service as { ports: RPort[] });
   if (p) throw new RuntimeErr(`port '${p.name}' has request clauses, reads or senders, and ${who} does not run their rules yet; Runtime does, in process`, undefined, { code: "runtime.frontend_forms", values: { port: p.name } });
+}
+/** Until its third part is done, the durable runtime keeps no reply on record: it refuses the request clauses alone. */
+export function refuseClauses(service: unknown): void {
+  const p = (service as { ports: RPort[] }).ports.find(pairsReplies);
+  if (p) throw new RuntimeErr(`port '${p.name}' has request clauses, and the durable runtime does not keep the record of a reply yet; Runtime does, in process`, undefined, { code: "runtime.frontend_forms", values: { port: p.name } });
 }

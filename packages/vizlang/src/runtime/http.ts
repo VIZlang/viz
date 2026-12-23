@@ -862,6 +862,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   /** the largest answer body the sender keeps to verify its signature: its own maxBody, as for a request's body (a
    *  VIZ answer is small); a larger answer cannot be verified, and is taken as one whose signature does not verify */
   const answerCap = maxBody;
+  // item 9: the checks of a request with a sender or a read are not in this adapter yet (item9-proof.md 3.10)
+  checkModuleVersion(generated);
+  refuseForms(generated.service, "serveDurable");
   let closed = false;
   /** the hand-offs being tried */
   const sending = new Set<Promise<void>>();
