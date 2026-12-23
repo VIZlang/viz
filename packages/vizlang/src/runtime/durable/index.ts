@@ -836,7 +836,8 @@ export class DurableRuntime {
       return e;
     }
     const held = typeof e === "object" && e !== null ? (e as { hostError?: unknown }).hostError : undefined;
-    const all = held === undefined ? others : [held, ...others], h = all.length > 1 ? new SeveralErrors(all) : all[0];
+    // (a thrown `undefined` alone goes in a SeveralErrors: as the `hostError` itself it would read as none)
+    const all = held === undefined ? others : [held, ...others], h = all.length > 1 || all[0] === undefined ? new SeveralErrors(all) : all[0];
     if (typeof e !== "object" || e === null || !Reflect.set(e, "hostError", h)) giveNotice(this.opts, `an error in an entry on '${x}' that threw another: ${describeThrown(h)}`);
     else this.carried.set(e, { ...this.carried.get(e), host: h });
     return e;
