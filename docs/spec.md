@@ -1616,21 +1616,24 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   timer fires, went back below the instance's last instant or below the timer's deadline) is such an error: the timer is
   kept, not fired, and tried again after a pause of `retryDelay` (200 ms by default, at least 1 ms), until the clock can
   be read or the adapter closes, so it is fired once, and reported at most once in each pause. One that cannot be read
-  when a step arms a timer cuts nothing of the step: it is reported after the step, once for each step that meets it,
-  whatever happens to the timer meanwhile. Whether an error is the clock's, the entry that read it says: one that a hook
-  of the host lets through from an entry on another instance is the hook's, and the step it ends is not made again.
+  when a step arms a timer cuts nothing of the step: it is reported after the step, once for each timer whose
+  reading fails, whatever happens to the timer meanwhile, and not after `close`. Whether an error is the clock's, the
+  entry that read it says: one that a hook of the host lets through from an entry on another instance is the hook's, and
+  the step it ends is not made again.
 
   A timer's callback that finds the deadline still to come is no error, and nothing is reported. It may be right (a
   `setTimeout` that ends a ms early, a part of a wait beyond its limit) or the clock may be low, once or for a while,
   and the reading does not say which. So no reading alone decides a long wait. The next one comes after what is left by
-  this reading, or sooner: when the deadline comes by any reading made since the timer was armed, or when the timer has
-  been held twice as long as now, whichever is first, but no sooner than one pause. From the instant at which the clock
-  reads right and goes on so, a timer is then fired no later than one pause after that instant or its deadline,
-  whichever is later, if one reading since it was armed was right; if all were low, no later than after a time as long
-  as it had been held by then, if that is more than the pause (and as late as `setTimeout` itself is). One or two low
-  readings, or a clock low for an hour, so cost no more than a pause or that hour. A timer far ahead has its clock read
-  a number of times that grows as the logarithm of its wait, not as the wait. The adapter of the durable runtime does
-  the same.
+  this reading, or sooner: at the first instant still to come at which an earlier reading put the deadline, or when the
+  timer has been held twice as long as now, whichever is first, but no sooner than one pause. When such an instant comes
+  and the clock is not yet at the deadline, that reading was high or this one is low: the time held is counted again
+  from there. From the instant at which the clock reads right and goes on so, a timer is then fired no later than its
+  deadline or one pause after that instant, whichever is later; when several readings in a row had been wrong by then,
+  no later than after as long again as they were, and a pause (and as late as `setTimeout` itself is). One low reading
+  so costs a pause, and a clock wrong for an hour that hour at most. A timer far ahead has its clock read a number of
+  times that grows as the logarithm of its wait, not as the wait, and as many again after each reading that is high. A
+  clock that stands still just before the deadline is read at waits that double too; one that moves there is read at
+  most once each time it moves. The adapter of the durable runtime does the same.
 - **Breaches** (0.2, PO11; the proof is docs/design/po11-proof.md). A breach is a monitored assumption found false:
   a deadline passed beyond the lag, a timeline moved back beyond its budget, the clock outside the ranges of the
   date clocks, a host whose tz data differs from the program's release ("Named zones"), a client that leaves its contract or
@@ -1799,31 +1802,33 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   private key given for a peer is refused with a `TypeError`. A port bound only by what it learned takes the verified
   answer of any store of `peers`: with more than one, name each port's store in `ports`. A request with a fencing header passes only if its
   `Viz-Signature` (64 bytes in base64) verifies with the key bound to its `Viz-Store` over the request's string
-  (`requestString`: the method, the path as sent, the four fencing headers, `Message-Id`, `Idempotency-Key`,
-  `Conversation-Key` and the body's bytes, length-prefixed); else it gets 403 (`"outcome": "refused"`, `"code":
-  "runtime.peer_unauthenticated"`), checked before the body is parsed and before anything of the instance is read,
-  and nothing is recorded; the receiver reports it through `onNotice`, once in a run per store and cause (for stores not in
-  `peers`, a bounded number of times). A `Viz-Signature` without fencing headers gets 400. With keys every answer written once the
-  body is read is signed over the answer's string (`answerString`: its status, `Viz-Store`, `Viz-Generation`,
-  `Retry-After`, `Idempotent-Replayed`, the request's string and the body). The sender signs its hand-offs and
-  verifies each answer that carries fencing headers; one that does not verify, or, on a port bound to a VIZ peer
-  (named in `ports`, or learned from a verified answer), any answer not verified, one without fencing headers
-  included, is no answer: the unit's outcome is unknown, it is handed again (counted as a copy), and the adapter
+  (`requestString`: the method, the path as sent, the four fencing headers, `Viz-Try`, `Message-Id`, `Idempotency-Key`,
+  `Conversation-Key` and the body's bytes, length-prefixed; `Viz-Try`, 32 lowercase hex digits, holds 128
+  random bits that the sender draws for each try, so that a signed answer is of one try only); else it gets 403
+  (`"outcome": "refused"`, `"code": "runtime.peer_unauthenticated"`), checked before the body is parsed and before
+  anything of the instance is read, and nothing is recorded; the receiver reports it through `onNotice`, once in a run
+  per store and cause (for stores not in `peers`, a bounded number of times). A `Viz-Signature` without fencing headers
+  gets 400. With keys every answer written once the body is read is signed over the answer's string (`answerString`: its
+  status, `Viz-Store`, `Viz-Generation`, `Retry-After`, `Idempotent-Replayed`, the request's string and the body). The
+  sender signs its hand-offs and verifies each answer that carries fencing headers (use `https:` between the peers: on
+  plain `http:` a party on the path can send a refused request again, and give the sender the refusal of a unit that was
+  then taken); one that does not verify, or, on a port bound to a VIZ peer (named in `ports`, or learned from a verified
+  answer; not one learned under `"none"`, which the store tells apart), any answer not verified, one without fencing
+  headers included, is no answer: the unit's outcome is unknown, it is handed again (counted as a copy), and the adapter
   reports it through `onNotice`. A 503 or a 403 `runtime.peer_unauthenticated` of a VIZ receiver (verified; under
-  `"none"`, with its fencing headers) keeps the unit in flight, outside the tries, never lost: it is handed again at
-  the body's `retry_in` (ms) or `Retry-After` (a 503; whole seconds or an HTTP date, in any other form `retryDelay`), or
+  `"none"`, with its fencing headers) keeps the unit in flight, outside the tries, never lost: it is handed again at the
+  body's `retry_in` (ms) or `Retry-After` (a 503; whole seconds or an HTTP date, in any other form `retryDelay`), or
   after `retryDelay` (a 403, reported). A hand-off whose header values HTTP does not carry as they are is never written,
   and its unit is lost after its tries, with a notice that names the cause: a `Conversation-Key`, or the id of a unit of
   one message (which holds the sending instance's name), with a space or tab at an end, a control character or a
-  character beyond Latin-1 (U+00FF). **Without `peerAuth`
-  every request with a fencing header gets 403, and the sender takes no answer with fencing headers**: two durable
-  services that exchange hand-offs configure keys, or `peerAuth: "none"`, which takes the fencing headers from anyone
-  (a forged one can raise a fence or lift a hold) and says so in a notice at the start; it is set on both sides or on
-  neither (a sender with keys, or without `peerAuth`, takes no unsigned answer). A fence taken under `"none"` stays in the
-  store after a switch to keys, a forged one too: the real peer's hand-offs then get 412 and its run stops, until it is
-  started with a generation above that fence, which the 412 names. With keys, the store's id and
-  public key are written in a notice at the start (`onNotice`, or standard error without it), for the peers'
-  configuration.
+  character beyond Latin-1 (U+00FF). **Without `peerAuth` every request with a fencing header gets 403, and the sender
+  takes no answer with fencing headers**: two durable services that exchange hand-offs configure keys, or `peerAuth:
+  "none"`, which takes the fencing headers from anyone (a forged one can raise a fence or lift a hold) and says so in a
+  notice at the start; it is set on both sides or on neither (a sender with keys, or without `peerAuth`, takes no
+  unsigned answer). A fence taken under `"none"` stays in the store after a switch to keys, a forged one too: the real
+  peer's hand-offs then get 412 and its run stops, until it is started with a generation above that fence, which the 412
+  names. With keys, the store's id and public key are written in a notice at the start (`onNotice`, or standard error
+  without it), for the peers' configuration.
 - Retention by age (docs/design/durable-proof.md 3.2, 3.7, L9a) is built in the durable runtime as an internal option
   that no host sets before item 9's milestone M3 (`serveDurable` refuses an option `aged` with a TypeError). On a
   port that has it, a request none of whose ids is recorded is answered 503, nothing committed or recorded, when it

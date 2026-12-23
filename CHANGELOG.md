@@ -67,9 +67,11 @@ breaking changes.
   durable runtime, a clock given by a getter that throws counts as one that throws: its timer was lost too. A clock that
   read low when a timer was armed, or at its callback, held the timer for as long as that reading asked, up to 24.8
   days, with nothing reported: both adapters now read it again, and the timer is late by one pause after the clock reads
-  right, or by as long as every reading was low (docs/spec.md). A clock that stepped back below the deadline between the
-  callback's reading and the firing's lost the timer; it is now tried again. An error of the clock that a hook lets
-  through from an entry on another instance does not have the firing made again.
+  right, or by as long as the readings were wrong (docs/spec.md); after a reading that is high, or on a clock that
+  stands, it is not read at every pause until the deadline. An error of the clock is not reported after `close`. A clock
+  that stepped back below the deadline between the callback's reading and the firing's lost the timer; it is now tried
+  again. An error of the clock that a hook lets through from an entry on another instance does not have the firing made
+  again.
 - **An HTTP adapter and the errors of its server.** `serveHttp` on a port already taken gave no answer, and its error
   went uncaught: it now rejects, as `serveDurable` does. The first error of `serveDurable`'s server after it listened
   was swallowed, and ended the run in silence: it is now the host's, on `server`, in both adapters.
@@ -113,15 +115,20 @@ breaking changes.
   that came with another, up to 100,000, and says when there are more. What an entry's errors hold is read once, at its
   end, for the entry, the one it lets the error into and the adapter alike: an error with 100,000 others behind it, let
   through a callback, kept the process for the square of their number, and a list of more than 100,000, or what came
-  with a `SeveralErrors`, was not written. An error of the host that cannot be read (a getter or a proxy that throws, a
-  `SeveralErrors` whose list throws or has no end) no longer takes the place of the errors of the entry, hides a store
-  breach or ends the process. An error let through by an entry of another runtime keeps what came with it, also when a
-  third has thrown the same object since. An attempt reported unknown after a later one of its queue no longer takes
-  back that one's wait. An `onBreach` that cannot be read no longer cuts a payment, a reply given from the notice of a
-  stale answer no longer has the next hand-off ended with the one before, a tick the clock cuts settles the answers that
-  waited for it, and a `RuntimeError` of an external whose message cannot be read is a violation. The new gate `edges`
-  of `test/durable-runtime.ts` holds these; the gate `nested` now fails on a quarantine or a stop the test did not
-  cause, on a store breach an entry does not give, and on an error only an entry already dealt with has met.
+  with a `SeveralErrors`, was not written. What is written is bounded too: thousands of plain objects, each with the
+  next as its cause, were written out whole at each of them, and kept the process for minutes; a value that is no error
+  is now written by its first fields when it is large, and the texts of one notice, or of one report, have a bound
+  together. An error with 100,000 members no longer hides the error of a step met beside it, an error of the host thrown
+  again keeps the `hostError` the host had given it, and a thrown `NaN` is told once. An error of the host that cannot
+  be read (a getter or a proxy that throws, a `SeveralErrors` whose list throws or has no end) no longer takes the place
+  of the errors of the entry, hides a store breach or ends the process. An error let through by an entry of another
+  runtime keeps what came with it, also when a third has thrown the same object since. An attempt reported unknown after
+  a later one of its queue no longer takes back that one's wait. An `onBreach` that cannot be read no longer cuts a
+  payment, a reply given from the notice of a stale answer no longer has the next hand-off ended with the one before, a
+  tick the clock cuts settles the answers that waited for it, and a `RuntimeError` of an external whose message cannot
+  be read is a violation. The new gate `edges` of `test/durable-runtime.ts` holds these; the gate `nested` now fails on
+  a quarantine or a stop the test did not cause, on a store breach an entry does not give, and on an error only an entry
+  already dealt with has met.
 - **The durable runtime: an episode that a refused unit found was reported twice, or the next one never
   (docs/design/po11-proof.md, section 9).** A unit refused whole kept nothing of what its attempt observed of the clock,
   of the host's tz data and of the counters. An episode of `outside_date_range` or of `tz_rules_differ`, or a timeline's
@@ -143,6 +150,17 @@ breaking changes.
   next. The commit of a refused unit now keeps, in the ledger of the responses reported late, those that the instance
   before the unit owes, so each is reported once; one of a trigger inside the unit goes with the unit. The statement and
   its proof are in docs/design/po11-proof.md, section 9.
+- **A signed refusal of one try could be given to a later one (docs/design/durable-op6.md 11.2, Lemma AT).** With
+  `peerAuth` keys and no `https:`, a party on the path could record the refusal of a hand-off's first try and give it in
+  the place of the answer to the next, which the receiver had taken: the unit was settled `lost`. Each try is now signed
+  with a value of its own, the new header `Viz-Try` (128 random bits), so an answer verifies for its own try only. **The
+  signed string changes** (`viz-request-2`): two services with keys are upgraded together, and until then each hand-off
+  between them stays in flight, reported on both sides. Without keys nothing on the wire changes. `https:` between the
+  peers is still needed against a party that sends a refused request again itself (the assumption NR).
+- **A peer learned under `peerAuth: "none"` bound its port after the switch to keys.** If the receiver there was by then
+  one outside VIZ, no answer of it settled a unit, and the queue waited. The durable store now says how each peer was
+  learned (`Payload.verified`), and one learned under `"none"` binds nothing (`HandOff.bound`). One of a store written
+  before binds, as it did, until an answer says more.
 - **The ledger of the responses reported late grew with each of them, in the runtime and in the durable store (OP-11).** An
   instance now keeps the entries of what it still owes, at most one for each `respond … within` property. What is
   reported does not change.

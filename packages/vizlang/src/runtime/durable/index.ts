@@ -59,7 +59,7 @@
 // themselves, so that a test can pause a run at any point and resume it later (a pause is a delay, durable-op6.md
 // Lemma D). Everything is synchronous (decision Q13): the store's operations, the step, the checks.
 import { performance } from "node:perf_hooks";
-import { ClockWentBack, Runtime, RuntimeError, StepError, checkModuleVersion, clocksOff, describeThrown, recordDropped, recordElsewhere, recordsTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
+import { ClockWentBack, Runtime, RuntimeError, StepError, checkModuleVersion, clocksOff, describeThrown, recordDropped, recordElsewhere, roomFor, recordsTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
 import { ageOf, type AgeOf } from "../age.js";
 import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds } from "../errors.js";
 import { refuseClauses } from "../frontend.js";
@@ -144,6 +144,10 @@ export interface Payload {
   /** per port, the id of the store that last answered a hand-off on it that this instance took: the store whose
    *  generation the instance echoes (`Viz-Fence`) in its hand-offs on that port */
   peers: Record<string, string>;
+  /** per port of `peers`, whether its store was learned from an answer whose signature verified (`true`, with `peerAuth`
+   *  keys) or taken as it came (`false`, under "none"): only the first binds the port (durable-op6.md 11.2). None for a
+   *  peer whose transport did not say, or of a store written before this was kept: it binds, the safe side */
+  verified: Record<string, boolean>;
   /** the monitors of Theorem 1' (4.7) */
   mon: Monitors;
   /** PO11 (i): each occurrence recorded (its identity, the id it was recorded under) whose place the committed
@@ -159,7 +163,7 @@ export interface Payload {
 /** The store keeps every value in a canonical form, objects with their keys sorted (../store/canonical.ts), while a
  *  record value of VIZ has its fields in declaration order. So what the runtime must read back as it wrote it is kept
  *  as JSON text: the payload's instance, a commit record's response and trace, and an outbox entry's message. */
-interface StoredPayload { inst: string | null; index: Record<string, IndexEntry[]>; breaches: PendingBreach[]; evicted?: Record<string, number>; fence?: Record<string, number>; peers?: Record<string, string>; mon?: Monitors; known?: Record<string, string>; aged?: Record<string, AgedState> }
+interface StoredPayload { inst: string | null; index: Record<string, IndexEntry[]>; breaches: PendingBreach[]; evicted?: Record<string, number>; fence?: Record<string, number>; peers?: Record<string, string>; verified?: Record<string, boolean>; mon?: Monitors; known?: Record<string, string>; aged?: Record<string, AgedState> }
 /** the message of an outbox entry the durable runtime wrote */
 export const messageOf = (e: OutboxEntry): Outbound => JSON.parse(e.message as string) as Outbound;
 /** the response of a commit record the durable runtime wrote (a delivery's, or a unit's) */
@@ -172,13 +176,15 @@ export function payloadOf(S: StateRecord | null): Payload | null {
   // monitors of 4.7 (M4b-2) has counted no copy
   return {
     inst: p.inst === null ? null : JSON.parse(p.inst) as InstanceData, index: json(p.index), breaches: json(p.breaches), evicted: json(p.evicted ?? {}),
-    fence: json(p.fence ?? {}), peers: json(p.peers ?? {}), mon: json(p.mon ?? emptyMon()), known: json(p.known ?? {}), aged: json(p.aged ?? {}),
+    fence: json(p.fence ?? {}), peers: json(p.peers ?? {}), verified: json(p.verified ?? {}), mon: json(p.mon ?? emptyMon()), known: json(p.known ?? {}), aged: json(p.aged ?? {}),
   };
 }
 
 /** Who answered a hand-off, or sent a message: a store's id (`Viz-Store`) and the generation of its run that answered
- *  or sent (`Viz-Generation`, durable-op6.md 2.2). */
-export interface Peer { store: string; generation: number }
+ *  or sent (`Viz-Generation`, durable-op6.md 2.2). With an answer, `verified`: whether the transport verified its
+ *  signature (`true`) or took it as it came (`false`); a peer learned from the second binds no port (11.2). Absent: the
+ *  transport does not say, and the peer learned binds */
+export interface Peer { store: string; generation: number; verified?: boolean }
 
 /** A unit handed to the transport (3.5): the messages of one queue that one commit sent, in order. */
 export interface HandOff {
@@ -195,9 +201,11 @@ export interface HandOff {
    *  when it has taken an answer of that port's receiver; none before */
   echo?: Peer;
   /** the store this port's receiver was learned to be, from an answer that took a unit with its fencing headers (the
-   *  instance's `peers`, 2.2; with `peerAuth` keys, headers whose signature verified: durable-op6.md 11.2, where it
-   *  binds the port); none before */
+   *  instance's `peers`, 2.2; with `peerAuth` keys, headers whose signature verified: durable-op6.md 11.2); none before */
   peer?: string;
+  /** true when `peer` binds the port (11.2): `DurableOptions.binds` says that a learned peer does there, and this one was
+   *  not learned from an answer taken as it came: an answer without verified fencing headers is then no answer */
+  bound?: true;
   /** the unit was at the head of its queue when an earlier run stopped, or was handed before by this run: its
    *  receiver may have taken it already. To a receiver that acts on copies (`DurableOptions.copies`) it is handed only
    *  once a commit has counted its copies against the `dup` budgets (4.7) */
@@ -308,10 +316,10 @@ export interface DurableOptions extends Omit<RuntimeOptions, "output" | "onBreac
    *  for, then wakes the entity). Without it, the unit is handed again at the next wake. One that throws leaves the
    *  unit unheld, and its error is thrown as `onUnknown`'s is */
   onDeferred?: (entity: string, h: HandOff, release: () => void) => void;
-  /** durable-op6.md 11.2: whether a VIZ peer learned on a port binds it (the HTTP adapter's: with `peerAuth` other than
-   *  "none", a port not declared "outside"). On such a port, an answer without verified fencing headers (`bare`) to a
-   *  hand-off made before the peer was learned is no answer when it is settled after: its outcome is unknown, and it is
-   *  reported (`onNotice`). By default no port is bound so */
+  /** durable-op6.md 11.2: whether a VIZ peer learned on a port binds it, unless it was learned from an answer taken as it
+   *  came (the HTTP adapter's: with `peerAuth` other than "none", a port not declared "outside"). On such a port, an
+   *  answer without verified fencing headers (`bare`) to a hand-off made before the port was bound is no answer when it
+   *  is settled after: its outcome is unknown, and it is reported (`onNotice`). By default no port is bound so */
   binds?: (port: string) => boolean;
   /** notices of the run: the wall clock went back, or is behind the store's largest instant at the restart (model time
    *  goes on with the monotonic clock), an answer a port's binding made no
@@ -415,7 +423,7 @@ interface Frame { kept: unknown[]; came: Map<unknown, Set<unknown>>; clock: numb
 /** the entry going on, of whatever runtime of the process: a callback of one may take an entry of another */
 let going: Frame | undefined;
 /** the messages of `es`, each once, for a notice */
-const saysOf = (es: unknown[]): string => [...new Set(es.map(describeThrown))].join("; ");
+const saysOf = (es: unknown[]): string => { const room = roomFor(); return [...new Set(es.map((e) => describeThrown(e, room)))].join("; "); };
 export { SeveralErrors };
 
 /** What the executor remembers of an instance, all lost at a crash. */
@@ -511,7 +519,7 @@ interface Capture { out: Outbound[]; sched: { t: Scheduled; un: boolean }[]; bre
 /** The 0.1 runtime's queue of an outbound message: its port and, on a keyed port, its conversation. */
 const queueKey = (q: Queue) => canonical(q as unknown as Json);
 const emptyMon = (): Monitors => ({ seen: {}, last: {}, dup: [] });
-const emptyPayload = (): Payload => ({ inst: null, index: {}, breaches: [], evicted: {}, fence: {}, peers: {}, mon: emptyMon(), known: {}, aged: {} });
+const emptyPayload = (): Payload => ({ inst: null, index: {}, breaches: [], evicted: {}, fence: {}, peers: {}, verified: {}, mon: emptyMon(), known: {}, aged: {} });
 /** an option that is a whole number of at least `min`, when given; throws otherwise */
 function wholeOption(name: string, v: number | undefined, min: number): void {
   if (v !== undefined && (!Number.isSafeInteger(v) || v < min)) throw new RangeError(`${name} is a whole number of at least ${min}, not ${String(v)}`);
@@ -872,7 +880,7 @@ export class DurableRuntime {
    *  read here, once; what is done with them after goes over what was read */
   private whole(x: string, e: unknown, { kept, came, since }: Frame, outer: Frame | undefined): void {
     const met = new ErrorsRead([e, ...kept], since), its = met.held.get(e)!;
-    const others = [...new Set(kept)].filter((k) => k !== e && !(its.step && k === its.cause));
+    const others = [...new Set(kept)].filter((k) => !Object.is(k, e) && !(its.step && Object.is(k, its.cause)));
     for (const k of met.held.keys()) for (const c of came.get(k) ?? []) if (!met.held.has(c)) { others.push(c); met.add(c); }
     const given = others.length > 0 && met.give(e, others);
     if (others.length && !given) giveNotice(this.opts, `an error in an entry on '${x}' that threw another: ${saysOf(met.list(others, true))}`);
@@ -1962,18 +1970,27 @@ export class DurableRuntime {
     // a choice where the design is silent, the port's store is learned only from an answer that took a unit, never
     // from a request that came in on the port (a client is not the receiver of its port's hand-offs)
     const fence: Record<string, number> = json(P.fence);
-    const peers: Record<string, string> = json(P.peers);
+    const peers: Record<string, string> = json(P.peers), verified: Record<string, boolean> = json(P.verified);
     const by = o.took ?? o.answeredOn?.by;
     if (by) setEntries(fence, by.store, Math.max(own(fence, by.store) ?? by.generation, by.generation));
-    // a receiver that took a unit without fencing headers is outside VIZ: the port's VIZ peer is forgotten (Q16: its
-    // hand-offs are counted again, and no echo is sent to it)
-    if (o.answeredOn?.by) setEntries(peers, o.answeredOn.port, o.answeredOn.by.store);
-    else if (o.answeredOn && Object.hasOwn(peers, o.answeredOn.port)) delete peers[o.answeredOn.port];
+    // a receiver that took a unit without fencing headers is outside VIZ: the port's VIZ peer is forgotten, with its mark
+    // (Q16: its hand-offs are counted again, and no echo is sent to it)
+    // 11.2, how the peer was learned: a verified answer says so whatever was there; one taken as it came ("none"), or a
+    // transport that does not say, changes nothing of a store the port had learned already (keys may have proved it)
+    if (o.answeredOn?.by) {
+      const { port, by: { store, verified: sure } } = o.answeredOn;
+      if (sure === true) setEntries(verified, port, true);
+      else if (own(peers, port) !== store) { if (sure === false) setEntries(verified, port, false); else if (Object.hasOwn(verified, port)) delete verified[port]; }
+      setEntries(peers, port, store);
+    } else if (o.answeredOn && Object.hasOwn(peers, o.answeredOn.port)) {
+      delete peers[o.answeredOn.port];
+      if (Object.hasOwn(verified, o.answeredOn.port)) delete verified[o.answeredOn.port];
+    }
     // PO11 (i): the occurrences recorded (`Payload.known`) with this commit's, less those its instance absorbed
     const known: Record<string, string> = json(P.known);
     for (const occ of o.occ ?? []) setEntries(known, occ, o.id ?? c);
     const kept = this.unabsorbed(known, inst);
-    const payload: StoredPayload = { inst: inst === null ? null : JSON.stringify(inst), index, breaches, evicted, fence, peers, mon, ...(Object.keys(kept).length ? { known: kept } : {}), ...(Object.keys(aged).length ? { aged } : {}) };
+    const payload: StoredPayload = { inst: inst === null ? null : JSON.stringify(inst), index, breaches, evicted, fence, peers, ...(Object.keys(verified).length ? { verified } : {}), mon, ...(Object.keys(kept).length ? { known: kept } : {}), ...(Object.keys(aged).length ? { aged } : {}) };
     // the outbox entries the step found taken (its lazy receipts), or a timeout dropped: settled in this commit. A held
     // unit settled so keeps its hold (R4), and so is kept (D2): a lazy receipt is not an answer of the receiver's store,
     // and R4's answered lifts (its own answered hand-off's settlement, an echo, which lifts commit records) do not reach
@@ -2326,6 +2343,7 @@ export class DurableRuntime {
         entity: x, queue: u.queue, messages: u.entries.map(messageOf), keys: [...u.keys], generation: this.g, store: this.sid, again,
         ...(to !== undefined && echo !== undefined ? { echo: { store: to, generation: echo } } : {}),
         ...(to !== undefined ? { peer: to } : {}),
+        ...(this.binding(P, u.queue.port) ? { bound: true as const } : {}),
         live: () => !this.stopped,
         hold: (steps = false) => (p.token === token ? this.holdUnit(p, h.keys, steps) : () => {}),
         done: (how, from, seen, bare) => this.answered(x, qk, token, how, from, seen, bare),
@@ -2421,12 +2439,23 @@ export class DurableRuntime {
     }
   }
 
+  /** durable-op6.md 11.2, the one rule, at the hand-off and at the settlement: the learned VIZ peer that binds `port`, if
+   *  any: where the transport says that a learned peer binds (`binds`), and unless this one was learned from an answer
+   *  taken as it came (under "none"). One of which the store does not say how it was learned binds: a wait, not a loss */
+  private binding(P: Payload, port: string): string | undefined {
+    return own(P.verified, port) !== false && this.opts.binds?.(port) === true ? own(P.peers, port) : undefined;
+  }
+
   /** the transport's answer for the unit handed with `token` */
   private answered(x: string, qk: string, token: number, how: Answer, from?: Peer, seen?: Peer[], bare?: boolean): void {
     const p = this.pub(x, qk);
     if (this.stopped || p.token !== token || !p.busy) return; // an answer to a hand-off of an earlier attempt
     // the answering run, kept as the transport gave it (a copy: the transport's object is the host's)
-    const copy = (a: Peer | undefined) => (a && typeof a.store === "string" && Number.isSafeInteger(a.generation) ? { store: a.store, generation: a.generation } : undefined);
+    const copy = (a: Peer | undefined): Peer | undefined => {
+      if (!a || typeof a.store !== "string" || !Number.isSafeInteger(a.generation)) return undefined;
+      const { store, generation, verified } = a;
+      return { store, generation, ...(typeof verified === "boolean" ? { verified } : {}) };
+    };
     const by = copy(from);
     const also = Array.isArray(seen) ? seen.flatMap((a) => { const c = copy(a); return c ? [c] : []; }) : [];
     // whether the deciding answer carried no verified fencing headers: the transport's word, else no `from`
@@ -2544,16 +2573,15 @@ export class DurableRuntime {
       // (with `lost`, the earlier tries' answering runs too: an answer that is no answer cannot show the unit was not
       // taken; with `taken`, the answer that took it decides)
       const stale = (a: Peer) => { const had = own(P.fence, a.store); return had !== undefined && a.generation < had; };
-      // durable-op6.md 11.2: where a learned VIZ peer binds the port (`binds`: not under "none", not a port declared
-      // "outside"), on a bound port an answer without the peer's verified fencing headers is no answer. The transport
-      // judged the binding when the hand-off started; the answer that decided this one (the last try's, with `lost`:
-      // `bare`, its own headers, not `from`, an earlier try's), without them, to a hand-off made before the peer was
-      // learned (by another conversation's settlement on the port since) is no answer either: it settles nothing and
-      // forgets no peer, and it is reported
-      const learnt = own(P.peers, p.queue.port);
-      const unbound = bare && p.h?.peer === undefined && learnt !== undefined && this.opts.binds?.(p.queue.port) === true;
+      // durable-op6.md 11.2: where a learned VIZ peer binds the port (`binding`), an answer without the peer's verified
+      // fencing headers is no answer. The transport judged this when the hand-off started (`bound`); the answer that
+      // decided this one (the last try's, with `lost`: `bare`, its own headers, not `from`, an earlier try's), without
+      // them, to a hand-off made before the port was bound (another conversation's settlement on it since learned the
+      // peer, or marked it verified) is no answer either: it settles nothing and forgets no peer, and it is reported
+      const learnt = this.binding(P, p.queue.port);
+      const unbound = bare && p.h?.bound !== true && learnt !== undefined;
       // (reported whichever rule makes the outcome unknown: R3 for an earlier try's stale answer, or this binding)
-      const lateOf = () => `a hand-off of '${x}' on '${p.queue.port}' got an answer (${how}) without verified fencing headers, settled after the port was bound to its VIZ peer '${learnt}', learned since the hand-off started: it asserts nothing; its outcome is unknown, and it is handed again`;
+      const lateOf = () => `a hand-off of '${x}' on '${p.queue.port}' got an answer (${how}) without verified fencing headers, settled after the port was bound to its VIZ peer '${learnt}', learned since the hand-off started, or first verified since: it asserts nothing; its outcome is unknown, and it is handed again`;
       if (open.length && [...(from ? [from] : []), ...(how === "lost" ? seen : [])].some(stale)) {
         for (const k of open) m.unknown.add(k);
         p.busy = false;

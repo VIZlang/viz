@@ -47,7 +47,7 @@
 //
 // The durable mode (`serveDurable`, below) serves the same wire with the durable runtime; its differences are listed
 // where it is defined.
-import { KeyObject, createPrivateKey, createPublicKey, sign as edSign, verify as edVerify } from "node:crypto";
+import { KeyObject, createPrivateKey, createPublicKey, randomBytes, sign as edSign, verify as edVerify } from "node:crypto";
 import http from "node:http";
 import https from "node:https";
 import { Value } from "../lang/typecheck.js";
@@ -56,7 +56,7 @@ import { causeOf, errorsOf } from "./errors.js";
 import { refuseForms } from "./frontend.js";
 import { frontendOf, refusePairs, type FrontendOptions } from "./http-frontend.js";
 import { breachOf, heldBy, isA, optionsOver } from "./hooks.js";
-import { BadMessage, Delivery, Generated, OtherRules, Outbound, Runtime, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown } from "./index.js";
+import { BadMessage, Delivery, Generated, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
 export { contractHash, type AuthRequest, type FrontendOptions } from "./http-frontend.js";
 
 export interface HttpOptions extends FrontendOptions {
@@ -112,23 +112,23 @@ class Told {
 }
 
 /** a thrown value as text, for a report, which never throws */
-const say = (x: unknown): string => { try { return String(describeThrown(x)); } catch { return "a value whose description throws"; } };
+const say = (x: unknown, room?: Room): string => { try { return String(describeThrown(x, room)); } catch { return "a value whose description throws"; } };
 /**
  * PO11: what the step of a timer that an adapter fires has to report, `e`, to the host's onError, or to standard error. The
  * one report of both adapters: it never throws, and leaves no rejection behind. An onError that cannot be read (a getter that
  * throws), that throws, or that returns a promise that rejects, is written to standard error with what it was to be given, and
- * not called again for it
+ * not called again for it. `room`: what the texts of the errors reported together may take (rule H)
  */
-function reportOf(opts: { onError?: (error: Error, timer: Scheduled) => void }, t: Scheduled, e: unknown): void {
-  const err = isA(e, Error) ? e : new Error(`the step threw ${say(e)}`);
+function reportOf(opts: { onError?: (error: Error, timer: Scheduled) => void }, t: Scheduled, e: unknown, room = roomFor()): void {
+  const err = isA(e, Error) ? e : new Error(`the step threw ${say(e, room)}`);
   const where = `viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}'`;
   try {
     const tell = opts.onError;
-    if (!tell) { console.error(`${where}: ${say(err)}`); return; }
+    if (!tell) { console.error(`${where}: ${say(err, room)}`); return; }
     const r: unknown = tell.call(opts, err, t);
     if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function")
-      (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { console.error(`${where}: onError rejected with ${say(h)} on: ${say(err)}`); });
-  } catch (h) { console.error(`${where}: onError threw ${say(h)} on: ${say(err)}`); }
+      (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { console.error(`${where}: onError rejected with ${say(h, room)} on: ${say(err, room)}`); });
+  } catch (h) { console.error(`${where}: onError threw ${say(h, room)} on: ${say(err, room)}`); }
 }
 
 const PATH = /^\/v0\/([^/]+)\/([^/]+)\/([^/]+)$/;
@@ -164,22 +164,29 @@ function readBody(req: http.IncomingMessage, cap: number, tooLarge: () => void, 
 
 /** the longest wait of setTimeout: a longer one is taken in parts */
 const MAX_WAIT = 2 ** 31 - 1;
-/** a timer the adapter holds: when it was armed, and the least instant at which a reading of the clock put its deadline, both by
- *  the process's monotonic clock */
-interface Armed { since: number; due: number }
-const armedNow = (): Armed => ({ since: performance.now(), due: Infinity });
+/** a timer the adapter holds. Each reading of the clock puts its deadline at an instant of the process's monotonic clock: `due` is
+ *  the least of these still to come, `past` the last `due` that came with the timer not due by the clock (the arming, before any).
+ *  `left` is how far away the last reading put the deadline, and `still` the first reading that found the clock where the one
+ *  before had, of those that go on so to the last (`Infinity`: the last found it moved) */
+interface Armed { past: number; due: number; still: number; left: number }
+const armedNow = (): Armed => ({ past: performance.now(), due: Infinity, still: Infinity, left: Infinity });
 /**
  * How long the callback of the timer `a` waits, whose deadline is `left` ms away by the reading of the clock just made. A
  * callback that finds its deadline to come may be early by setTimeout's rounding, the end of one part of a long wait, or right
- * about a clock that was, or is, low: they look the same, so no reading is trusted with a wait it alone asks for. The wait is
- * `left` at most, and ends at `a.due`, or once the timer has been held twice as long as now, if that is sooner (`pause` at the
- * least): so, from the instant the clock reads right, a timer due is late by `pause` at most, and one whose every reading since
- * it was armed was low, by as long as they were (docs/spec.md, "The HTTP adapter fires timers")
+ * about a clock that was, or is, low or high: they look the same, so no reading is trusted with a wait it alone asks for. The
+ * wait is `left` at most, and ends at `a.due`, or once as long again has gone by as since `a.past`, if that is sooner (`pause` at
+ * the least). So, from the instant the clock reads right, a timer due is late by `pause` at most, or by as long as the readings
+ * before were wrong and a pause; and each wait doubles the time since `a.past`, which bounds their number (docs/spec.md, "The
+ * HTTP adapter fires timers"). A clock that stands has its readings spread in the same way, however near the deadline it stands
  */
 function partOf(a: Armed, left: number, pause: number): number {
   const now = performance.now();
+  a.still = left !== a.left ? Infinity : Math.min(a.still, now);
+  a.left = left;
+  if (a.due <= now) { a.past = a.due; a.due = Infinity; }
   a.due = Math.min(a.due, now + left);
-  return Math.max(0, Math.min(MAX_WAIT, left, Math.max(pause, Math.min(a.due, 2 * now - a.since) - now)));
+  const part = Math.min(a.due - now, now - a.past);
+  return Math.max(0, Math.min(MAX_WAIT, Math.max(now - a.still, Math.min(left, Math.max(pause, part)))));
 }
 
 export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "output">, opts: HttpOptions): Promise<HttpRuntime> {
@@ -282,7 +289,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     // the clock is read again after a pause
     const a = armedNow();
     let wait = pause;
-    try { wait = partOf(a, t.at - clock(), pause); } catch (e) { queueMicrotask(() => { reportOf(opts, t, e); }); }
+    try { wait = partOf(a, t.at - clock(), pause); } catch (e) { queueMicrotask(() => { if (!closed) reportOf(opts, t, e); }); }
     hold(t, wait, a);
   };
   /** the one handle of `t`, whose callback comes after `wait` ms (none after close, nor once a step that the host took
@@ -295,7 +302,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       // the clock could not be read: the timer, not fired, is tried again after `retryDelay`, as a message is, so a clock
       // that never can be is reported once in each pause for each timer.
       // Held first, then reported: onError may close the adapter, or take a step that arms the timer anew or drops it
-      const later = (e: unknown) => { hold(t, pause, a); reportOf(opts, t, e); };
+      const later = (e: unknown) => { if (closed) return; hold(t, pause, a); reportOf(opts, t, e); };
       let now: number;
       try { now = clock(); } catch (e) { later(e); return; }
       if (closed) return;
@@ -586,15 +593,16 @@ export function scheduledName(t: Scheduled): string {
 //   - Timers are armed on the runtime's clock (Q7) and re-armed by the restart from the payload.
 //   - Authenticated peers (durable-op6.md section 11, OI-13 (a)). The fencing headers are taken only from a VIZ peer
 //     that signs its request: `peerAuth` gives this store's Ed25519 private key and binds each peer store's id to that
-//     store's public key. A request that carries a fencing header passes only if its `Viz-Signature` verifies over the
-//     request's string m(q) (`requestString`) with the key bound to its Viz-Store; otherwise it is answered 403
+//     store's public key. A request that carries a fencing header passes only if its `Viz-Signature` verifies, with the
+//     key bound to its Viz-Store, over the request's string m(q) (`requestString`), which holds `Viz-Try`, 128 random
+//     bits drawn for each try, so that an answer is of one try only; otherwise it is answered 403
 //     {"outcome": "refused", "code": "runtime.peer_unauthenticated"}, checked after the fencing headers are found well
 //     formed and before anything else of the request is used (its JSON, its fields, the runtime: no instance or store is
 //     read, nothing recorded). With keys, every answer written once the body is read is signed over the answer's string
 //     a(q, r) (`answerString`); the answers written before (404, 405, 413) carry no fencing header and no signature. The
 //     sender signs each hand-off and verifies each answer that carries fencing headers; on a port bound to a VIZ peer
-//     (named in `peerAuth.ports`, or learned from a verified answer, unless the port is declared "outside") every
-//     answer must verify. An answer that does not (or, without keys, any with fencing headers) is no answer: the try's
+//     (named in `peerAuth.ports`, or learned from a verified answer, not under "none", unless the port is declared
+//     "outside") every answer must verify. An answer that does not (or, without keys, any with fencing headers) is no answer: the try's
 //     outcome is unknown, reported through `onNotice`. A 503 or a 403 `runtime.peer_unauthenticated` of a VIZ receiver
 //     (its headers verified; under "none", present) keeps the unit in flight, outside `attempts`: it is handed again at
 //     the answer's `retry_in` or `Retry-After` (a 503) or after `retryDelay` (a 403, reported, or a 503 with neither
@@ -730,17 +738,17 @@ const headerOf = (h: http.IncomingHttpHeaders | http.OutgoingHttpHeaders): Heade
 const opt = (v: string | undefined) => (v === undefined ? "-" : `+${v}`);
 
 /**
- * The request's string m(q) (durable-op6.md 11.2), a byte string: the lines `viz-request-1`, the method, the path as
- * sent on the wire (with its query), `Viz-Store`, `Viz-Generation`, then `Viz-Fence`, `Viz-Fence-Store`, `Message-Id`,
- * `Idempotency-Key` and `Conversation-Key` each `-` or `+value`, and the body's length in bytes, each followed by a
- * line feed; then the body's bytes. Header values and the path are taken as the bytes that travel (latin1, as Node
+ * The request's string m(q) (durable-op6.md 11.2), a byte string: the lines `viz-request-2`, the method, the path as
+ * sent on the wire (with its query), `Viz-Store`, `Viz-Generation`, then `Viz-Fence`, `Viz-Fence-Store`, `Viz-Try`,
+ * `Message-Id`, `Idempotency-Key` and `Conversation-Key` each `-` or `+value`, and the body's length in bytes, each
+ * followed by a line feed; then the body's bytes. Header values and the path are taken as the bytes that travel (latin1, as Node
  * writes and reads them). A choice where the design is silent: an absent `Viz-Store` or `Viz-Generation` (a request
  * without fencing headers, whose answer is signed all the same) is written as an empty line; a VIZ sender always sends
  * both, non-empty, so no string of its requests is one of these.
  */
 export function requestString(method: string, path: string, h: HeaderOf, body: Buffer): Buffer {
-  const head = ["viz-request-1", method, path, h("viz-store") ?? "", h("viz-generation") ?? "", opt(h("viz-fence")), opt(h("viz-fence-store")),
-    opt(h("message-id")), opt(h("idempotency-key")), opt(h("conversation-key")), String(body.length)].join("\n");
+  const head = ["viz-request-2", method, path, h("viz-store") ?? "", h("viz-generation") ?? "", opt(h("viz-fence")), opt(h("viz-fence-store")),
+    opt(h("viz-try")), opt(h("message-id")), opt(h("idempotency-key")), opt(h("conversation-key")), String(body.length)].join("\n");
   return Buffer.concat([Buffer.from(`${head}\n`, "latin1"), body]);
 }
 
@@ -754,6 +762,11 @@ export function answerString(status: number, h: HeaderOf, mq: Buffer, body: Buff
   const head = ["viz-answer-1", String(status), h("viz-store") ?? "", h("viz-generation") ?? "", opt(h("retry-after")), opt(h("idempotent-replayed")), String(mq.length)].join("\n");
   return Buffer.concat([Buffer.from(`${head}\n`, "latin1"), mq, Buffer.from(`\n${body.length}\n`, "latin1"), body]);
 }
+
+/** a try's `Viz-Try` (durable-op6.md 11.2): 128 bits of the operating system's generator, so that no two tries have the
+ *  same m(q) and an answer verifies for its own try only (Lemma AT; NT of 11.3) */
+const newTry = () => randomBytes(16).toString("hex");
+const TRY = /^[0-9a-f]{32}$/;
 
 /** an Ed25519 signature of `data`, as `Viz-Signature` carries it: 64 bytes in base64 */
 const signed = (data: Buffer, key: KeyObject) => edSign(null, data, key).toString("base64");
@@ -878,9 +891,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     if (!heldBy(opts, "onNotice")) { console.error(`viz runtime: ${text}`); return; }
     giveNotice(opts, text);
   };
-  /** 11.2: whether a VIZ peer learned on `port` binds it: not under "none", and not on a port `ports` declares
-   *  "outside" (one `ports` binds to a store is bound whatever is learned); the transport judges it when a hand-off
-   *  starts, the runtime again when its answer is settled */
+  /** 11.2: whether a VIZ peer learned with keys on `port` binds it: not under "none", and not on a port `ports` declares
+   *  "outside" (one `ports` binds to a store is bound whatever is learned); the runtime judges it when a hand-off
+   *  starts (`HandOff.bound`), and again when its answer is settled */
   const binds = (port: string): boolean => auth.mode !== "none" && auth.ports.get(port) !== "outside";
 
   /**
@@ -923,7 +936,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     }
     let req: http.ClientRequest;
     // 11.2: the request's string m(q), over the path as it goes on the wire and the body's bytes; signed with keys (the
-    // fencing headers are sent in every mode: without keys a VIZ receiver refuses them, and both sides report it)
+    // fencing headers are sent in every mode: without keys a VIZ receiver refuses them, and both sides report it), with a
+    // value of this try alone, drawn here
     let mq: Buffer, wire = "";
     // the body goes to the socket as bytes: with a string, Node writes the header block in the string's encoding (UTF-8)
     // together with it, and a header with a character of U+0080 to U+00FF would not travel as the latin1 bytes signed
@@ -931,6 +945,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     try {
       const url = new URL(`${base.replace(/\/$/, "")}${where}`);
       wire = `${url.pathname}${url.search}`;
+      if (auth.key) headers["viz-try"] = newTry();
       mq = requestString("POST", wire, headerOf(headers), bytes);
       if (auth.key) headers["viz-signature"] = signed(mq, auth.key);
       req = (url.protocol === "https:" ? https : http).request(url, { method: "POST", headers });
@@ -956,7 +971,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       res.on("end", () => {
         const status = res.statusCode ?? 0, body = size <= answerCap ? Buffer.concat(chunks) : null;
         const s = senderHeaders(res.headers);
-        const from = typeof s === "object" && s.from !== undefined && s.generation !== undefined ? { store: s.from, generation: s.generation } : undefined;
+        const from = typeof s === "object" && s.from !== undefined && s.generation !== undefined ? { store: s.from, generation: s.generation, verified: auth.mode === "keys" } : undefined;
         const ra = res.headers["retry-after"], retryAfter = typeof ra === "string" ? { retryAfter: ra } : {};
         const bare = !FENCING.some((n) => res.headers[n] !== undefined);
         // under "none", as built with M4b-1: the fencing headers taken as they come
@@ -970,7 +985,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         if (!body) { bad(`its body is larger than ${answerCap} bytes, so its signature cannot be verified`); return; }
         const sig = res.headers["viz-signature"];
         if (!verifies(answerString(status, headerOf(res.headers), mq, body), key, typeof sig === "string" ? sig : undefined)) {
-          bad(sig === undefined ? "it is not signed" : `its signature does not verify with the key of store '${from.store}'`);
+          bad(sig === undefined ? "it is not signed" : `its signature does not verify with the key of store '${from.store}': it is not signed with that key, or not for this try, or its service runs a version that signs another string`);
           return;
         }
         end({ status, body, bare, from, ...retryAfter });
@@ -1054,11 +1069,11 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     // with `bare`, whether the answer that decides carried no verified fencing headers (the runtime judges the
     // binding again with it at the settlement, 11.2)
     const done = (how: Answer, from?: Peer, seen?: Peer[], bare?: boolean) => { h.done(how, from, seen, bare); };
-    // 11.2: the port is bound to a VIZ peer when `peerAuth.ports` names its store, or, where a learned peer binds it
-    // (`binds`: not under "none", not a port declared "outside"), when the instance has learned its VIZ peer
-    // (`HandOff.peer`, from a verified answer); under "none" no port is bound (as built)
+    // 11.2: the port is bound to a VIZ peer when `peerAuth.ports` names its store, or when the peer the instance has
+    // learned binds it (`HandOff.bound`: by `binds`, and unless that peer was learned under "none"); under "none" no
+    // port is bound (as built)
     const decl = auth.ports.get(h.queue.port), named = decl !== undefined && decl !== "outside" ? decl : undefined;
-    const bound = (auth.mode !== "none" && named !== undefined) || (h.peer !== undefined && binds(h.queue.port));
+    const bound = (auth.mode !== "none" && named !== undefined) || h.bound === true;
     const where = `a hand-off of '${h.entity}' on '${h.queue.port}'`;
     const run = (async () => {
       const seen: Peer[] = [];
@@ -1144,12 +1159,13 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   /** writes the errors of an entry to standard error: its own (`own` false: an answer tells it), and those that came with
    *  it. The run's stop is not an error to tell */
   const tell = (where: string, e: unknown, own = true) => {
-    errorsOf(e).forEach((x, k) => { if ((k || own) && !(isA(x, RunStopped))) console.error(`viz runtime: ${where}${k ? ", another error with it" : ""}: ${say(x)}`); });
+    const room = roomFor();
+    errorsOf(e).forEach((x, k) => { if ((k || own) && !(isA(x, RunStopped))) console.error(`viz runtime: ${where}${k ? ", another error with it" : ""}: ${say(x, room)}`); });
   };
   const told = new Told();
   // timers on the runtime's clock, as the 0.1 adapter arms them
-  const report = (e: unknown, t: Scheduled) => {
-    if (!isA(e, RunStopped)) reportOf(opts, t, e);
+  const report = (e: unknown, t: Scheduled, room?: Room) => {
+    if (!isA(e, RunStopped)) reportOf(opts, t, e, room);
   };
   const arm = (t: Scheduled) => {
     if (closed) return;
@@ -1172,7 +1188,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       // here no step is there to take a clock that throws: it is reported, and the timer is not fired
       let now: number;
       // (the timer is still due: the instance owes it, and a wake after `retryDelay` arms it again)
-      try { now = runtime.now(); } catch (e) { report(e, t); runtime.owe(t.entity); return; }
+      try { now = runtime.now(); } catch (e) { if (closed) return; report(e, t); runtime.owe(t.entity); return; }
       if (closed) return;
       if (t.at - now > 0) { hold(t, t.at - now, a); return; }
       try {
@@ -1183,7 +1199,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       } catch (e) {
         // a step that threw after its monitors found a breach (a hook that threw, say): the breach went to onBreach;
         // its cause, and the errors of the host's callbacks with it, are reported here
-        errorsOf(e).forEach((x, k) => { report(!k || isA(x, Error) ? x : new Error(`a callback of the host threw ${say(x)}`), t); });
+        const room = roomFor();
+        errorsOf(e).forEach((x, k) => { report(!k || isA(x, Error) ? x : new Error(`a callback of the host threw ${say(x, room)}`), t, room); });
       }
     }, partOf(a, left, Math.max(1, retryDelay))));
   };
@@ -1358,6 +1375,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         const why = auth.mode === "default" ? no("no keys", "this service takes the fencing headers only from an authenticated VIZ peer, and has no peerAuth keys")
           : sig === undefined ? no("unsigned", "the request carries fencing headers and no Viz-Signature")
           : !key ? no("not a peer", "its store is not in peerAuth.peers")
+          : !TRY.test(headerOf(req.headers)("viz-try") ?? "") ? no("no try", "the request is signed and carries no Viz-Try of 32 hex digits, which the string signed holds: its service signs an earlier form of that string; both sides must run versions that sign the same one")
           : !verifies(mq, key, typeof sig === "string" ? sig : undefined) ? no("signature", "its signature does not verify with the key peerAuth.peers binds to its store") : undefined;
         // (answered first: a host that delivers from the notice takes an input, after which `reply` refuses nothing)
         if (why !== undefined) { reply(403, { outcome: "refused", code: PEER_UNAUTHENTICATED, error: why.text }); reportRefused(sender.from, why.cause, why.text); return; }
