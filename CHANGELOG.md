@@ -36,6 +36,9 @@ breaking changes.
   and the timer is kept and tried again after `retryDelay`, until the clock can be read or the adapter closes. `peers`
   that cannot be read (a getter that throws) ended the process at a message sent, and is now a try that failed. In the
   durable runtime, a clock given by a getter that throws counts as one that throws: its timer was lost too.
+- **An HTTP adapter and the errors of its server.** `serveHttp` on a port already taken gave no answer, and its error
+  went uncaught: it now rejects, as `serveDurable` does. The first error of `serveDurable`'s server after it listened
+  was swallowed, and ended the run in silence: it is now the host's, on `server`, in both adapters.
 - **A tick at a clock that went back lowered the instance's instant.** The next step could then be taken before one
   already taken, and `now(D)` go back. `Runtime.tick`, and the durable runtime's, now refuse such a reading inside the
   ranges of the date clocks as a step does; `snapshot` of the durable runtime then gives the state as committed.

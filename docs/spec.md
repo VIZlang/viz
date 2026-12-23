@@ -1570,6 +1570,10 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
   `onLost` queued before `close`, an in-process delivery) leaves its timers to the host, and a message it sends is
   lost (settled, and passed to `onLost`).
 
+In either mode, an adapter that cannot listen (its port taken, say) rejects, with nothing left running. Once it listens,
+an error of its server (the `server` it returns) is the host's: without an `error` listener, Node throws it, uncaught;
+with one, the adapter serves on.
+
 The durable mode of the adapter (`serveDurable`, item 1 of 0.2, opt-in; docs/design/durable-proof.md F4 and Q8, and
 docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable runtime, over a store. What differs:
 - The response is written after the step's commit and its check; a run that has stopped (fenced by a newer run, or

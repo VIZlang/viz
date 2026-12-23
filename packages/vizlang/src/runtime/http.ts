@@ -80,6 +80,7 @@ export interface HttpOptions {
 
 export interface HttpRuntime {
   runtime: Runtime;
+  /** the server, listening: an error of it from then on is the host's (with no `error` listener, Node throws it) */
   server: http.Server;
   /** the base URL the server listens on */
   url: string;
@@ -391,7 +392,12 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     });
   });
 
-  await new Promise<void>((resolve) => server.listen(opts.port ?? 0, opts.host ?? "127.0.0.1", resolve));
+  // a server that cannot listen (its port taken, say) is refused, with nothing left: it holds no socket, and no timer is armed
+  // before it listens. Its later errors are the host's, on `server`, and are not caught here
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(opts.port ?? 0, opts.host ?? "127.0.0.1", () => { server.off("error", reject); resolve(); });
+  });
   const addr = server.address() as { port: number; address: string };
   return {
     runtime,
@@ -784,6 +790,7 @@ const FENCING = ["viz-store", "viz-generation", "viz-fence", "viz-fence-store"];
 
 export interface DurableHttp {
   runtime: DurableRuntime;
+  /** the server, listening: an error of it from then on is the host's (with no `error` listener, Node throws it) */
   server: http.Server;
   url: string;
   /** resolves when no hand-off is being tried */
@@ -1449,8 +1456,10 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   // a server that cannot listen (its port taken, or refused at once): the run ends as at a crash (no stop record), with nothing armed
   // (an error emitted, or one `listen` throws at once, a bad port say: both)
   await new Promise<void>((resolve, reject) => {
-    server.once("error", (e) => { quiesce(); reject(e); });
-    try { server.listen(opts.port ?? 0, opts.host ?? "127.0.0.1", () => resolve()); } catch (e) { quiesce(); reject(e); }
+    const refused = (e: unknown) => { quiesce(); reject(e); };
+    server.once("error", refused);
+    // (once it listens, an error of the server is the host's, on `server`: it ends no run in silence)
+    try { server.listen(opts.port ?? 0, opts.host ?? "127.0.0.1", () => { server.off("error", refused); resolve(); }); } catch (e) { quiesce(); reject(e); }
   });
   const addr = server.address() as { port: number };
   return {

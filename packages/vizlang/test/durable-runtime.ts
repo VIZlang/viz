@@ -109,7 +109,11 @@
 //   timers    what both HTTP adapters read of the host outside a step, that cannot be read (both stores): the clock in a
 //             timer's callback, at the firing and when a timer is armed (it throws, also as a getter, gives no whole ms or
 //             goes back), and serveHttp's and serveDurable's `peers`: nothing uncaught, the timer kept and fired once, a
-//             pause between two reports, close ends it; the message sent at a later try, or lost and said so;
+//             pause between two reports, close ends it; the message sent at a later try, or lost and said so; and a port
+//             already taken refused with nothing left running, a later error of the server not swallowed;
+//   errors    rule H (both stores) on errors that a walk by recursion could not read, or that cannot be read: as many causes
+//             as the walk visits and one more, a circle, a list without end, getters that throw, over the runtime and at a
+//             wake and a request of the HTTP adapters;
 //   peer-auth authenticated peers (both stores; durable-op6.md 11.7, milestone M4c), over HTTP with durable services,
 //             scripted clients and a scripted receiver at the sender's peer URL, which sign and verify with the
 //             strings of 11.2 written here again from the design: the store's id and key in a notice at the start;
@@ -392,7 +396,13 @@ const MUTATIONS: Mutation[] = [
   { name: "http-start-leaves-timers", what: "a restart that fails leaves the timers it armed", file: HTTP,
     edits: [["!runtime.isOwedError(e)) { quiesce(); throw e; }", "!runtime.isOwedError(e)) throw e;"]] },
   { name: "http-listen-leaves-timers", what: "a server that cannot listen leaves its run's timers armed", file: HTTP,
-    edits: [["server.once(\"error\", (e) => { quiesce(); reject(e); });", "server.once(\"error\", (e) => { reject(e); });"]] },
+    edits: [["server.once(\"error\", refused);", "server.once(\"error\", reject);"], ["server.off(\"error\", refused);", "server.off(\"error\", reject);"]] },
+  { name: "listen-refused-uncaught", what: "serveHttp on a port already taken gives no answer, and its error goes uncaught", file: HTTP,
+    edits: [["    server.once(\"error\", reject);\n", ""]] },
+  { name: "listen-error-swallowed", what: "the first later error of serveHttp's server is swallowed", file: HTTP,
+    edits: [["server.off(\"error\", reject); ", ""]] },
+  { name: "listen-error-ends-durable", what: "the first later error of serveDurable's server is swallowed, and ends the run in silence", file: HTTP,
+    edits: [["server.off(\"error\", refused); ", ""]] },
   { name: "f3-schedule-cuts", what: "STEP line 12: a schedule that throws cuts the report of the committed breach", file: DUR,
     edits: [["this.guard(errs, () => { this.arm(x, m, cap.sched, (e) => { this.keep(errs, e); }); });", "this.arm(x, m, cap.sched, (e) => { throw e; });"]] },
   { name: "f3-restart-drops-unreported", what: "F3: without onBreach, the restart marks the pending breaches reported (the next commit drops them)", file: DUR,
@@ -7385,7 +7395,34 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     f.ok((times === 1 ? got.length === 2 && got[0]! < got[1]! && !lost.length : !got.length && lost.length === 2 && lost.every((x) => /cannot be read: the peers are down/.test(x))),
       `[${b}] ${how}, peers that cannot be read ${times === 1 ? "at the first try" : "at any"}: ${times === 1 ? "both messages arrive, in order" : "both messages lost, and said so"} (${got.join()} arrived; lost ${JSON.stringify(lost)})`);
   })());
-  try { await Promise.all(cases); await sleep(5); } finally { console.error = say; process.off("uncaughtException", catching); process.off("unhandledRejection", catching); }
+  // a port already taken, or none at all: refused, with nothing left running; and once an adapter listens, an error of its server
+  // is the host's: not swallowed (with no listener of the host's, the emitter throws it), and the adapter serves on
+  const listens = async () => {
+    const open = (how: "serveHttp" | "serveDurable", port?: number) => (how === "serveHttp" ? mod.H.serveHttp(out, {}, { peers: {}, ...(port === undefined ? {} : { port }) })
+      : mod.H.serveDurable(out, { store: backendOf(mod, b).forRun(), generation: 1, peers: {}, peerAuth: "none", onNotice: () => {}, ...(port === undefined ? {} : { port }) }));
+    const running = () => ({ servers: process.getActiveResourcesInfo().filter((r) => r === "TCPServerWrap").length, timers: process.getActiveResourcesInfo().filter((r) => r === "Timeout").length }), taken = http.createServer();
+    await new Promise<void>((r) => taken.listen(0, "127.0.0.1", r));
+    // (before any request of this case, whose connections and timers end when they will)
+    for (const how of ["serveHttp", "serveDurable"] as const) for (const [port, code] of [[(taken.address() as { port: number }).port, "EADDRINUSE"], [-1, "ERR_SOCKET_BAD_PORT"]] as const) {
+      const before = running();
+      let got = "no answer";
+      open(how, port).then((s) => { got = "it listens"; void s.close(); }, (e: { code?: string }) => { got = String(e.code); });
+      for (let k = 0; k < 100 && got === "no answer" && !uncaught.length; k++) await sleep(5);
+      const after = running();
+      f.ok(got === code && after.servers === before.servers && after.timers <= before.timers, `[${b}] ${how} on ${port === -1 ? "no port at all (-1)" : "a port already taken"}: refused (${got}, not ${code}), and nothing is left running (${JSON.stringify(after)}; before: ${JSON.stringify(before)})`);
+    }
+    for (const how of ["serveHttp", "serveDurable"] as const) {
+      const s = await open(how);
+      let thrown: unknown, status = 0;
+      try {
+        try { s.server.emit("error", new Error("accept failed")); } catch (e) { thrown = e; }
+        status = await fetch(`${s.url}/v0/e/cli/Go`, { method: "POST", body: "{}", headers: { "message-id": "m1" }, signal: AbortSignal.timeout(2000) }).then((r) => r.status, () => 0);
+      } finally { await s.close(); }
+      f.ok(says(thrown) === "accept failed" && status === 200, `[${b}] ${how}, an error of its server once it listens: not swallowed (${says(thrown)}), and a request then is answered (${status})`);
+    }
+    taken.close();
+  };
+  try { await Promise.all(cases); await sleep(5); await listens(); } finally { console.error = say; process.off("uncaughtException", catching); process.off("unhandledRejection", catching); }
   f.ok(!uncaught.length, `[${b}] nothing goes uncaught (${JSON.stringify(uncaught.slice(0, 3))})`);
 }
 
@@ -10402,24 +10439,11 @@ async function gateNested(mod: Mod, f: Fails, b: Backend): Promise<void> {
 // ---------------------------------------------------------------------------------------------------------------
 // The gate edges (durable-proof.md 3.9), one case at a time, each in a run of its own. (4) of 3.9, over the runtime and
 // over HTTP: with callbacks that take an entry at every call, an entry ends, and calls the host a counted number of times
-// (no instant is looked at). Then what an entry the host takes from a callback changes under the one going on, the kinds
-// of step that hand a unit in its pause, and rule H on errors no walk by recursion could read.
+// (no instant is looked at). Then what an entry the host takes from a callback changes under the one going on, and the kinds
+// of step that hand a unit in its pause.
 
 async function gateEdges(mod: Mod, f: Fails, b: Backend): Promise<void> {
-  const owes = await generatedFor(mod, load(OWES_SVC, OWES_COMP), "owes"), nest = await generatedFor(mod, load(NEST_SVC, NEST_COMP), "nested");
-  const nameOf = (s: RtT.Scheduled) => `${s.entity}.${"timer" in s && s.timer ? s.timer : (s as { msg?: string }).msg}`;
-  const tryIt = (fn: () => unknown): unknown => { try { fn(); return undefined; } catch (e) { return e; } };
-  const says = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 200);
-  type R = { dr: DurT.DurableRuntime; st: StoreT.Store; handed: DurT.HandOff[]; breaches: string[]; notes: string[]; reports: number; at: { t: number } };
-  const make = (be: ReturnType<typeof backendOf>, g: number, o: Partial<DurT.DurableOptions> = {}, of = owes, st = be.forRun()): R => {
-    const r = { st, handed: [], breaches: [], notes: [], reports: 0, at: { t: 1000 } } as unknown as R;
-    r.dr = new mod.D.DurableRuntime(of, { store: st, generation: g, clock: () => r.at.t, transport: (h) => { r.handed.push(h); }, onBreach: () => { r.reports++; }, onStoreBreach: (_x, k) => { r.breaches.push(k.failed.join()); }, onNotice: (m) => { r.notes.push(m); }, ...o });
-    return r;
-  };
-  const send = (r: { dr: DurT.DurableRuntime }, msg: string, id: string, x = "x") => r.dr.receive(x, "cli", msg, [], { id, ack: () => {} });
-  /** the store of `r` gives from now on the state `old`, at the generation it holds */
-  const goBack = (r: R, old: unknown) => { const o = r.st as unknown as Record<string, (x: unknown) => unknown>, real = o.read!.bind(r.st); o.read = (x) => ({ ...(old as object), F: (real(x) as { F: number }).F }); };
-  const LIMIT = 60;
+  const { owes, nest, nameOf, tryIt, says, make, send, goBack, LIMIT } = await edgeRuns(mod);
 
   // ---- (4) It ends: a `copies` that takes an entry at every call, whatever it answers, of a unit in its pause that a step
   // taken hands, and of one with no pause at a wake: the host is asked once for each hand-off, and each unit goes out once
@@ -10517,7 +10541,8 @@ async function gateEdges(mod: Mod, f: Fails, b: Backend): Promise<void> {
       on = false;
       if (srv.listening) { srv.closeAllConnections(); srv.close(); }
       if (d) await d.close();
-      f.ok(!endless && ends === each.length, `[${b}] over ${over}, every callback takes ${takes} at every call${works ? `, ${works} times` : ""}, the transport answering ${how}: each entry ends (${endless ? `${each[ends - 1]![0]} does not` : "all do"}; ${[...used].join()})`);
+      // (one that goes on without end is enough: the runs after it would each go on as long)
+      if (!f.ok(!endless && ends === each.length, `[${b}] over ${over}, every callback takes ${takes} at every call${works ? `, ${works} times` : ""}, the transport answering ${how}: each entry ends (${endless ? `${each[ends - 1]![0]} does not` : "all do"}; ${[...used].join()})`)) return;
     }
     f.ok(NEST_CALLS.every((k) => played.has(k)), `[${b}] over ${over}, every callback of the host is called there (${NEST_CALLS.filter((k) => !played.has(k)).join()} not)`);
   }
@@ -10674,6 +10699,56 @@ component C for S { on cli?Req { send log!Put send cli!Ok } }
     f.ok(again === "replayed" && puts().length === 2, `[${b}] a message replayed as a copy by the step hands a unit in its pause (${again}; ${puts().length} hand-offs, 2 expected)`);
   }
 
+  // ---- the HTTP adapter: the same `copies`, at a step within the pause of a unit
+  {
+    const srv = http.createServer((q) => { hits++; q.socket.destroy(); });
+    let hits = 0, asked = 0, on = false, inside = false;
+    await new Promise<void>((go) => srv.listen(0, "127.0.0.1", () => go()));
+    const url = `http://127.0.0.1:${(srv.address() as { port: number }).port}`, until = async (ok: () => boolean) => { for (let k = 0; k < 400 && !ok(); k++) await new Promise((go) => setTimeout(go, 5)); return ok(); };
+    const d: HttpT.DurableHttp = await mod.H.serveDurable(nest, { onNotice: () => {}, onBreach: () => {}, onViolation: () => {}, store: backendOf(mod, b).forRun(), generation: 1, externals: { ok: () => true }, peers: { log: url, aud: url }, attempts: 1, retryDelay: 60_000, peerAuth: "none",
+      copies: () => {
+        if (!on) return false;
+        if (++asked > LIMIT) throw new Error("copies is asked without end");
+        if (!inside) { inside = true; try { d.runtime.receive("x", "cli", "Stop", [], { id: `s${asked}`, ack: () => {} }); } finally { inside = false; } }
+        return false;
+      } });
+    try {
+      d.runtime.receive("x", "cli", "Go", [], { id: "g1", ack: () => {} });
+      await until(() => hits === 2);
+      const paused = () => [...(d.runtime as unknown as { pubs: Map<string, { hold?: unknown }> }).pubs.values()].filter((p) => p.hold !== undefined).length === 2;
+      const held = await until(paused);
+      on = true;
+      const e = tryIt(() => d.runtime.receive("x", "cli", "End", [], { id: "e1", ack: () => {} }));
+      on = false;
+      await until(() => hits === 4 && paused());
+      f.ok(held && e === undefined && asked === 2 && hits === 4, `[${b}] over HTTP, copies takes an entry at every call, at a step within the pause: asked once for each unit, each handed once more (asked ${asked}; ${hits} requests, 4 expected; ${says(e)})`);
+    } finally { await d.close(); srv.close(); }
+  }
+}
+
+/** the runs of the gates edges and errors */
+async function edgeRuns(mod: Mod) {
+  const owes = await generatedFor(mod, load(OWES_SVC, OWES_COMP), "owes"), nest = await generatedFor(mod, load(NEST_SVC, NEST_COMP), "nested");
+  const nameOf = (s: RtT.Scheduled) => `${s.entity}.${"timer" in s && s.timer ? s.timer : (s as { msg?: string }).msg}`;
+  const tryIt = (fn: () => unknown): unknown => { try { fn(); return undefined; } catch (e) { return e; } };
+  const says = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 200);
+  type R = { dr: DurT.DurableRuntime; st: StoreT.Store; handed: DurT.HandOff[]; breaches: string[]; notes: string[]; reports: number; at: { t: number } };
+  const make = (be: ReturnType<typeof backendOf>, g: number, o: Partial<DurT.DurableOptions> = {}, of = owes, st = be.forRun()): R => {
+    const r = { st, handed: [], breaches: [], notes: [], reports: 0, at: { t: 1000 } } as unknown as R;
+    r.dr = new mod.D.DurableRuntime(of, { store: st, generation: g, clock: () => r.at.t, transport: (h) => { r.handed.push(h); }, onBreach: () => { r.reports++; }, onStoreBreach: (_x, k) => { r.breaches.push(k.failed.join()); }, onNotice: (m) => { r.notes.push(m); }, ...o });
+    return r;
+  };
+  const send = (r: { dr: DurT.DurableRuntime }, msg: string, id: string, x = "x") => r.dr.receive(x, "cli", msg, [], { id, ack: () => {} });
+  /** the store of `r` gives from now on the state `old`, at the generation it holds */
+  const goBack = (r: R, old: unknown) => { const o = r.st as unknown as Record<string, (x: unknown) => unknown>, real = o.read!.bind(r.st); o.read = (x) => ({ ...(old as object), F: (real(x) as { F: number }).F }); };
+  const LIMIT = 60;
+  return { owes, nest, nameOf, tryIt, says, make, send, goBack, LIMIT };
+}
+
+/** The gate errors: rule H (durable-proof.md 3.9) on errors no walk by recursion could read, or that cannot be read at all,
+ *  over the runtime and at a wake or a request of the HTTP adapters */
+async function gateErrors(mod: Mod, f: Fails, b: Backend): Promise<void> {
+  const { nest, tryIt, says, make, send, goBack } = await edgeRuns(mod);
   // ---- rule H on an error of the host with 20,000 causes behind it, one in a circle, one that holds itself among several,
   // and one that makes a new cause at each reading: the entry throws it, with the other it met
   // (whatever the host throws, nothing of it that cannot be read ends the entry in its place: a list whose `errors` throws
@@ -10771,34 +10846,11 @@ component C for S { on cli?Req { send log!Put send cli!Ok } }
     const e = tryIt(() => send(r, "Go", "g1"));
     f.ok(e === top && /held at the far end/.test(says((e as { hostError?: unknown }).hostError)), `[${b}] an error with 99,990 causes let through a callback brings what the last of them held (${says(e)}; ${says((e as { hostError?: unknown }).hostError)})`);
   }
-  // ---- the HTTP adapter: the same `copies`, at a step within the pause of a unit; and an error with 20,000 others behind
-  // it at a wake, each written to standard error
+  // ---- the HTTP adapter: an error with 20,000 others behind it at a wake, each written to standard error
   {
-    const quiet = { onNotice: () => {}, onBreach: () => {}, onViolation: () => {} };
-    const srv = http.createServer((q) => { hits++; q.socket.destroy(); });
-    let hits = 0, asked = 0, on = false, inside = false, broken: unknown;
-    await new Promise<void>((go) => srv.listen(0, "127.0.0.1", () => go()));
-    const url = `http://127.0.0.1:${(srv.address() as { port: number }).port}`, until = async (ok: () => boolean) => { for (let k = 0; k < 400 && !ok(); k++) await new Promise((go) => setTimeout(go, 5)); return ok(); };
-    const d: HttpT.DurableHttp = await mod.H.serveDurable(nest, { ...quiet, store: backendOf(mod, b).forRun(), generation: 1, externals: { ok: () => true }, peers: { log: url, aud: url }, attempts: 1, retryDelay: 60_000, peerAuth: "none",
-      copies: () => {
-        if (broken !== undefined) { const e = broken; broken = undefined; throw e; }
-        if (!on) return false;
-        if (++asked > LIMIT) throw new Error("copies is asked without end");
-        if (!inside) { inside = true; try { d.runtime.receive("x", "cli", "Stop", [], { id: `s${asked}`, ack: () => {} }); } finally { inside = false; } }
-        return false;
-      } });
-    const real = console.error, lines: string[] = [];
-    try {
-      d.runtime.receive("x", "cli", "Go", [], { id: "g1", ack: () => {} });
-      await until(() => hits === 2);
-      const paused = () => [...(d.runtime as unknown as { pubs: Map<string, { hold?: unknown }> }).pubs.values()].filter((p) => p.hold !== undefined).length === 2;
-      const held = await until(paused);
-      on = true;
-      const e = tryIt(() => d.runtime.receive("x", "cli", "End", [], { id: "e1", ack: () => {} }));
-      on = false;
-      await until(() => hits === 4 && paused());
-      f.ok(held && e === undefined && asked === 2 && hits === 4, `[${b}] over HTTP, copies takes an entry at every call, at a step within the pause: asked once for each unit, each handed once more (asked ${asked}; ${hits} requests, 4 expected; ${says(e)})`);
-    } finally { console.error = real; await d.close(); srv.close(); }
+    const quiet = { onNotice: () => {}, onBreach: () => {}, onViolation: () => {} }, real = console.error, lines: string[] = [];
+    const until = async (ok: () => boolean) => { for (let k = 0; k < 400 && !ok(); k++) await new Promise((go) => setTimeout(go, 5)); return ok(); };
+    let broken: unknown;
     // (the wake of an owed instance, 1 ms after the mark, meets it)
     const e0 = deep(20_000, "hostError", new Error("the last of them")), be = backendOf(mod, b), r1 = make(be, 1, {}, nest);
     r1.dr.start();
@@ -10809,7 +10861,8 @@ component C for S { on cli?Req { send log!Put send cli!Ok } }
     // (the wake is a timer's: what it throws has no one to catch it)
     const uncaught = (e: unknown) => { lines.push(`uncaught: ${says(e)}`); };
     process.on("uncaughtException", uncaught);
-    const meets = async (e: unknown) => { await until(() => !d2.runtime.owing("x")); lines.length = 0; broken = e; d2.runtime.owe("x"); return until(() => lines.length > 0); };
+    // (the adapter writes what a wake threw in the turn that threw it: once `copies` has, the lines are written, or never are)
+    const meets = async (e: unknown) => { await until(() => !d2.runtime.owing("x")); lines.length = 0; broken = e; d2.runtime.owe("x"); await until(() => broken === undefined); return lines.length > 0; };
     try {
       const all = await meets(e0);
       f.ok(all && lines.length === 20_001 && lines.at(-1)!.includes("the last of them"), `[${b}] a wake over HTTP that throws an error with 20,000 others behind it: each is written, once (${lines.length} lines; the last: ${lines.at(-1)?.slice(0, 120)})`);
@@ -11872,7 +11925,7 @@ export const c: "age" extends keyof NonNullable<RuntimeOptions["retention"]> ? 1
 type Gate = (mod: Mod, f: Fails) => Promise<void>;
 const GATES: [string, Gate][] = [
   ["scenario", gateScenario], ["publish", gatePublish], ["unit", gateUnit], ["restart", gateRestart], ["fence", gateFence], ["r6", gateR6], ["clock", gateClock], ["ack", gateAck],
-  ["r3", both(gateR3)], ["ol", both(gateOL)], ["f3", both(gateF3)], ["copies", both(gateCopies)], ["settle", both(gateSettle)], ["owes", both(gateOwes)], ["edges", both(gateEdges)], ["nested", both(gateNested)], ["identity", gateIdentity], ["http", both(gateHttp)], ["timers", both(gateTimers)], ["peer-auth", both(gatePeerAuth)], ["peer-handoffs", both(gatePeerHandoffs)], ["peer-waits", both(gatePeerWaits)], ["retention", both(gateRetention)], ["refused", gateRefused], ["order", gateOrder], ["g1x", gateG1x], ["f1", gateF1], ["owes-rate", both(gateOwesRate)], ["g1-engine", gateG1Engine], ["g1", gateG1],
+  ["r3", both(gateR3)], ["ol", both(gateOL)], ["f3", both(gateF3)], ["copies", both(gateCopies)], ["settle", both(gateSettle)], ["owes", both(gateOwes)], ["edges", both(gateEdges)], ["errors", both(gateErrors)], ["nested", both(gateNested)], ["identity", gateIdentity], ["http", both(gateHttp)], ["timers", both(gateTimers)], ["peer-auth", both(gatePeerAuth)], ["peer-handoffs", both(gatePeerHandoffs)], ["peer-waits", both(gatePeerWaits)], ["retention", both(gateRetention)], ["refused", gateRefused], ["order", gateOrder], ["g1x", gateG1x], ["f1", gateF1], ["owes-rate", both(gateOwesRate)], ["g1-engine", gateG1Engine], ["g1", gateG1],
 ];
 
 
@@ -11930,14 +11983,17 @@ const OWN_GATE: Record<string, string[]> = {
     "owes-refused-dropped", "owed-wake-at-once", "clock-back-others",
   ],
   "edges": [
-    "copies-asked-again", "copies-answer-undefined", "copies-step-unseen", "copies-hand-off-unseen", "copies-quarantine-unseen",
-    "chain-recursion", "chain-cut-short", "several-in-a-ring", "http-chain-recursion",
-    "error-members-thrown", "error-members-endless", "errors-in-errors-endless", "error-class-thrown", "entry-through-another-runtime",
-    "error-message-thrown", "http-error-getter-thrown", "http-walk-unbounded", "http-walk-cut-unsaid", "http-answer-unreadable",
-    "http-durable-answer-unreadable", "chain-own-cause-given", "getter-cause-given", "chain-cut-near",
-    "copies-reread-uncounted", "copies-reread-counted", "clock-asked-until-still", "clock-cut-drains-nothing", "answer-settled-twice",
-    "disarm-restarted", "pause-timeout-no-step", "pause-replay-no-step", "quarantine-reports-the-rest",
-    "quarantine-arms-the-rest", "breach-listing-no-error",
+    "copies-asked-again", "copies-answer-undefined", "copies-step-unseen", "copies-hand-off-unseen",
+    "copies-quarantine-unseen", "copies-reread-uncounted", "copies-reread-counted", "clock-asked-until-still",
+    "clock-cut-drains-nothing", "answer-settled-twice", "disarm-restarted", "pause-timeout-no-step",
+    "pause-replay-no-step", "quarantine-reports-the-rest", "quarantine-arms-the-rest", "breach-listing-no-error",
+  ],
+  "errors": [
+    "chain-recursion", "chain-cut-short", "several-in-a-ring", "http-chain-recursion", "error-members-thrown",
+    "error-members-endless", "errors-in-errors-endless", "error-class-thrown", "entry-through-another-runtime",
+    "error-message-thrown", "http-error-getter-thrown", "http-walk-unbounded", "http-walk-cut-unsaid",
+    "http-answer-unreadable", "http-durable-answer-unreadable", "chain-own-cause-given", "getter-cause-given",
+    "chain-cut-near",
   ],
   "nested": [
     "entry-errors-swallowed-given", "entry-breach-dropped", "breach-stops-run",
@@ -11982,6 +12038,7 @@ const OWN_GATE: Record<string, string[]> = {
     "receiver-403-late", "dot-segment-sent", "fence-unsaid", "retry-after-leap-second", "owed-no-wake",
   ],
   "timers": [
+    "listen-refused-uncaught", "listen-error-swallowed", "listen-error-ends-durable",
     "timer-clock-uncaught", "timer-clock-lost", "timer-clock-at-once", "timer-clock-silent", "timer-clock-two-handles",
     "timer-clock-firing-lost", "timer-clock-back-lost", "timer-clock-cuts-step", "timer-clock-part-ms",
     "peers-uncaught", "peers-lost-at-once", "clock-getter-unmarked",
