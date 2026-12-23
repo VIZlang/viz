@@ -15,7 +15,14 @@ breaking changes.
   property that `viz check` proves was broken. Such a scale is now refused (`trace.invalid`), for programs with and without
   dates: those with a timer, lag, window, timeout, bound, duration type or unit of dates that is no whole number of ticks.
   Where each is whole, the comparison of two instants no longer misses by the error of a product (300 s at 0.00001), the
-  `ms` of a seeded step is exact, and an `advance` that is between two ticks by less than a millionth of one is refused.
+  `ms` of a seeded step is exact, and an `advance` between two ticks is refused, but for the error of a product: 2^-50 of its
+  size, and a millionth of a tick at most.
+- **`viz run` broke a property that `viz check` proves, for two instants plus durations.** At 9 decimals of ms, two instants
+  1e-9 ms apart, each plus one day, were compared as equal: the sums pass 2^53 ticks, and both rounded to one number. They
+  are now compared exactly (docs/design/item4-proof.md, Lemma 9).
+- **A counterexample with a map or a set of opaque values ended the check in an internal error.** Where only a message told
+  two entries apart, the replay kept them in another order than the search, and found no way to the violation. It now
+  follows the search entry by entry (docs/design/item3-proof.md, 9.1). Every counterexample given before is the same.
 - **A counterexample with a pure external had names that `viz run` does not give.** The checker forgets an answer with
   its value and `viz run` keeps it, so a value made later had another name there: the trace did not break the property in
   `viz run`, or, with time, the check ended in an internal error. When `viz run` does not give a counterexample name by
