@@ -48,7 +48,8 @@ import http from "node:http";
 import https from "node:https";
 import { Value } from "../lang/typecheck.js";
 import { DurableRuntime, OverCapacity, RunStopped, SeveralErrors, StaleGeneration, StoreBreach, giveNotice, internalOf, type DurableOptions, type Answer, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
-import { BadMessage, Delivery, Generated, Outbound, Runtime, RuntimeOptions, Scheduled, StepError, Violation, describeThrown } from "./index.js";
+import { BadMessage, Delivery, Generated, Outbound, Runtime, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown } from "./index.js";
+import { refuseForms } from "./frontend.js";
 
 export interface HttpOptions {
   /** where to listen (default: port 0, any free port, on 127.0.0.1) */
@@ -120,6 +121,8 @@ function readBody(req: http.IncomingMessage, cap: number, tooLarge: () => void, 
 }
 
 export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "output">, opts: HttpOptions): Promise<HttpRuntime> {
+  checkModuleVersion(generated);
+  refuseForms(generated.service, "serveHttp");
   const attempts = opts.attempts ?? 3, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000, maxBody = bodyCap(opts.maxBody);
   /** the sends not yet settled, by message id: several when a `dedup` replay sent copies with the id (F1) */
   const pending = new Map<string, Promise<void>[]>();

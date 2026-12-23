@@ -889,9 +889,10 @@ The forms a frontend's port needs: a contract says which reply answers which req
 client may read of the component's state, and a service says who may send and read. The design and its proofs are in
 docs/design/item9-proof.md. `examples/cart` uses all of them.
 
-`viz check` and `viz run` take these programs. The runtime does not run their rules yet, so a program with a port that
-has a request clause, a read or a sender is refused by `viz gen` (`gen.frontend_forms`) and by `new Runtime`,
-`serveHttp` and the durable runtime (`runtime.frontend_forms`); it never runs without them.
+`viz check`, `viz run`, `viz gen` and `new Runtime`, in process, take these programs (see "In the runtime" below).
+`serveHttp` and the durable runtime do not run their rules yet and refuse a program with a request clause, a read or a
+sender (`runtime.frontend_forms`); a component that is the client of a contract with request clauses or reads (a
+`requires` port) is refused by `viz gen` (`gen.frontend_forms`) and `new Runtime` too. None runs without the rules.
 
 ### Request clauses
 
@@ -1004,6 +1005,36 @@ or `any`, the only form for an opaque `T` (`type.sender_value`).
   name that is neither would match every sender, and is refused (`type.sender_value`).
 - The sender type has no value named `any`, and no message the component receives there and no read has a field named `from`.
 - In a trace the sender is the last value of the message or the read, shown as `from=…`.
+
+### In the runtime
+
+```ts
+const d = rt.receive("cart-7", "cli", "Add", ["#milk", 2], { id: "r1", key: "#tab", sender: "Customer" });
+d.reply;                                                     // { message: "Added", id, fields: { total: 2 } }, or absent while it waits
+rt.read("cart-7", "cli", "Line", ["#milk"], { sender: "Customer" });
+```
+
+- **A request has an id**, the same on every retry; one without it is malformed (`BadMessage`). The first arrival runs a
+  step. A later one runs nothing, whatever the clock reads: `outcome` is `replayed` with the same `reply`; `pending`
+  while the request has none; or the refusal it got, with `replayed: true`. The runtime remembers a request as long as its
+  id: with `retention`, by its count, and never drops one that waits.
+- **A reply is given, not sent.** `Delivery.reply` is the reply to the request just received; `Delivery.replies` has
+  every reply the step sent, each with its `port`, `key` and `request` (the id), also from `fire`, `timeout` and a
+  backend's message. They are not in `sent`, not handed to `output`, and need no `settle`.
+- **A client that leaves its contract** is refused, changes nothing, and is reported as the breach `client_deviation`, once
+  per request id for each of two kinds: a request the protocol does not take in its state, the name of a reply included
+  (`rejected`, `reason: "protocol"`), and an id used again with another content, conversation or sender
+  (`rejected`, `code: "runtime.id_reuse"`; never the other request's reply).
+- **The end of the range of dates.** A request whose `within` does not end before the range does is refused as a violation of kind
+  `outside_date_range`, and reported once per stretch, by port and message; it is not remembered.
+- **The sender** is given by the host, which authenticated it, to `receive` and `read` on a port with `from`. It is
+  checked before anything of the instance is read. One that `allow` does not list for the message, as nobody is for the name
+  of a reply, is a `RuntimeError` of code `runtime.sender_refused`, and leaves nothing, its id included; one that is no
+  value of the type, or none, is the breach `sender_form`, and the call throws.
+- **A read** gives the value on the state between steps (the initial state for an entity that has received nothing). It
+  changes nothing, and calls nothing of the host but `instanceKey`, for the key of a `per` component's entity that has
+  received nothing, and `onBreach`, for a sender that is no value of its type. One made by a host callback during a step
+  of the same entity is refused (`runtime.reentrant_delivery`); `onViolation` of a refused step and `onBreach` may read.
 
 ## Semantics (what the checker explores)
 
@@ -1323,8 +1354,8 @@ per external predicate, the service as data (ports, protocol tables, properties)
 variables with their initial values and one function per `on`. Each function does what the checker's
 interpreter does for that handler: the same order of evaluation, the same bound checks, the same runtime
 errors. The module imports only the runtime, `vizlang/runtime` (or MODULE), and is the same, byte for byte,
-for the same sources and the same version of vizlang. A program with request clauses, reads or senders is refused (see
-"Requests, reads and senders").
+for the same sources and the same version of vizlang. A component that is the client of a contract with request clauses
+or reads (on a `requires` port) is refused (see "Requests, reads and senders").
 
 - **The version** (0.2, PO17). The module exports `version`, the version of vizlang that generated it (also in
   `generated.version` and in its first line). The runtime takes only a module of its own version: `new Runtime`
@@ -1351,7 +1382,7 @@ for the same sources and the same version of vizlang. A program with request cla
   backed by a lemma of docs/design/po17-lemmas.md), and that the module's data (the service, the variables, the
   initial values, the timers, clocks and timelines) are the component's. A module that fails is not written and not
   printed: `viz gen` prints `{"result": "refused", "code": "gen.validation_failed", "message", "findings"}`, each
-  finding with `rule` (`R1` to `R68`, with a suffix for the form, such as `R9.plain`; `subset` for text outside the
+  finding with `rule` (`R1` to `R69`, with a suffix for the form, such as `R9.plain`; `subset` for text outside the
   parser's subset), `handler` (the handler's key, or null for the module's data), `line` (the line in the component,
   or null) and `message`, and exits with code 4. A refusal is a bug of `viz gen`, never of the component.
 
@@ -1370,7 +1401,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
 
 - **Routing.** One instance per entity identifier, created on its first message; one message at a time
   per instance. The entity is the runtime's routing key; there are no ids in the model. A call that runs a step
-  or changes an instance's state (`receive`, `fire`, `timeout`, `tick`, `settle`), made by a host callback while
+  or changes an instance's state (`receive`, `fire`, `timeout`, `tick`, `settle`), or a `read`, made by a host callback while
   another call on the same entity is going on, is refused: it throws a `RuntimeError` of code
   `runtime.reentrant_delivery` (`values`: `entity`, `entry`) before it reads or records anything, so the
   instance, the ids it has seen and its timers are unchanged; had it committed, the going-on step would then have
@@ -1378,7 +1409,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   instance's state is final (the step committed and its timers were passed to `schedule` and `unschedule`, or it
   was refused, or the call threw), every such call is refused, from an external's adapter, `fresh`, `clock`,
   `counters`, `schedule`, `unschedule` or `onViolation` for a late response; while a committed step hands its
-  messages to `output`, `receive`, `fire` and `timeout` are still refused (their messages would reach the
+  messages to `output`, `read`, `receive`, `fire` and `timeout` are still refused (the messages of the last three would reach the
   transport before the rest of the step's, out of the queue's order), and `settle` and `tick` are taken. After
   that, `onViolation` for a refused step and `onBreach` may deliver to the entity, unless the call itself is
   nested in one of these windows (a `tick` taken from `output`: its `onBreach` is still within the hand-off). A stale `fire` or `timeout` (of a
@@ -1445,7 +1476,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   timer, reports a timer's error to `onError`, and puts `breach` in its responses.
 - **Breaches** (0.2, PO11; the proof is docs/design/po11-proof.md). A breach is a monitored assumption found false:
   a deadline passed beyond the lag, a timeline moved back beyond its budget, the clock outside the ranges of the
-  date clocks, a host whose tz data differs from the program's release ("Named zones"), or a pure external answering two
+  date clocks, a host whose tz data differs from the program's release ("Named zones"), a client that leaves its contract or
+  a sender that is no value of its type ("In the runtime", under "Requests, reads and senders"), or a pure external answering two
   ways under `checkPure`. Each is reported exactly once, whatever
   found it (`receive`, `fire`, `timeout`, `tick`): a deadline once per arming, a timeline once per reading that
   moved it back, the date ranges once per stretch outside them, a zone once per stretch in which the host differs, and a pure external once per pair of calls that

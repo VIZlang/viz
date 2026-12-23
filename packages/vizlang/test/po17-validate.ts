@@ -20,6 +20,7 @@ import { generate as genCommand } from "../src/check/oracle.js";
 import { validateModule, findingsText } from "../src/gen/validate/index.js";
 import { parseExpr, parseModule, parseStmt, SubsetError, type Node, type Stmt, type Top } from "../src/gen/validate/parse.js";
 import { MUTATIONS, writeMutantSources } from "./po17-mutants.js";
+import { eachMutant } from "./mutant.js";
 import { corpusPrograms, gatePrograms, randomPrograms } from "./po17-programs.js";
 
 const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -84,6 +85,26 @@ fs.mkdirSync(mutDir);
   for (const [what, edit] of edits) {
     const changed = edit(code);
     line(changed !== code && validateModule(base.service, base.component, changed).findings.length > 0, `text: ${what} rejected`);
+  }
+}
+
+// R69: the module has the source's reads, each once, and no other. The module of a component with two reads is changed so
+// that R69 alone fails; without the check of the validator that says so, it is accepted
+{
+  const base = corpus.find((p) => p.name === "examples/cart/component.viz")!, code = generateTs(base.service, base.component);
+  const settled = /\n {4}\/\/ read Settled\n {4}"Settled": .*\n/.exec(code)![0];
+  const none = corpus.find((p) => p.name === "cases/every-form")!, bare = generateTs(none.service, none.component);
+  const cases: { what: string; p: typeof base; changed: string; mutant: [string, string] }[] = [
+    { what: "a read written twice", p: base, changed: code.replace(settled, () => settled + settled.slice(1)), mutant: ["p.short || genReads.has(p.k) || !reads.has(p.k)", "p.short || !reads.has(p.k)"] },
+    { what: "a read that the source does not have", p: base, changed: code.replace(settled, () => settled + settled.slice(1).replaceAll("Settled", "Other")), mutant: ["p.short || genReads.has(p.k) || !reads.has(p.k)", "p.short || genReads.has(p.k)"] },
+    { what: "reads in the module of a component with none", p: none, changed: bare.replace(/\n {2}\},\n\};\n/, "\n  },\n  reads: {\n  },\n};\n"), mutant: ["if (rs && (rs.t !== \"obj\" || !reads.size)) fail(", "if (rs && rs.t !== \"obj\") fail("] },
+    { what: "a read missing", p: base, changed: code.replace(settled, "\n"), mutant: ["if (!genReads.has(k)) fail(\"R69\", `@${k}`, null, \"the source's read is missing\");", "if (!genReads.has(k)) reads.delete(k);"] },
+  ];
+  for (const { what, p, changed, mutant } of cases) {
+    const { findings } = validateModule(p.service, p.component, changed);
+    line(changed !== code && changed !== bare && findings.length > 0 && findings.every((x) => x.rule === "R69"), `R69: ${what} is rejected by its own check (${JSON.stringify(findings)})`);
+    const file = "gen/validate/index.ts" as const;
+    await eachMutant([{ name: what, file, from: mutant[0], to: mutant[1] }], async (_m, _c, load) => { const mutated = ((await load(file)) as { validateModule: typeof validateModule }).validateModule; line(!mutated(p.service, p.component, changed).findings.length, `R69: without its check, ${what} is accepted`); }, true, false);
   }
 }
 

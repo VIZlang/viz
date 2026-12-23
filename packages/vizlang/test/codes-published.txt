@@ -317,3 +317,5 @@ type.date_range_empty
 type.tz_release
 type.unknown_zone
 type.zone_needs_tz
+runtime.sender_refused
+runtime.id_reuse
