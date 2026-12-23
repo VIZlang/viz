@@ -113,7 +113,7 @@ export function domains(pair: Pair): (t: RType) => Value[] {
 /** The semantics of a pair: a `per` component has its instance key. */
 export function semantics(pair: Pair, impl = new DslComponent(pair.component, pair.service)): Semantics {
   // with date clocks (F5b): a trace starts at the first instant where their ranges overlap, as viz run's default
-  const clocks = pair.component.clocks?.length ? { clocks: pair.component.clocks, dateStart: 0 } : {};
+  const clocks = pair.component.clocks?.length ? { clocks: pair.component.clocks, dateStart: { ms: 0, dec: "" } } : {};
   return new Semantics(pair.service, impl, { ...(pair.component.per ? { per: pair.component.per.type } : {}), timers: pair.component.timers, entryTimers: entryTimersOf(pair.component.vars), ...clocks });
 }
 

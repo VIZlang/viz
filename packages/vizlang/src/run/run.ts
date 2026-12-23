@@ -10,7 +10,7 @@ import { DEFAULT_MAX_STATES, type Step } from "../check/explore.js";
 import { ComponentImpl, checkValue } from "../check/impl.js";
 import { Renderer } from "./render.js";
 import { Action, AnswerStop, Call, Semantics, State, StepResult, entryTimersOf, readLimitText, inexact, ticksOf } from "./step.js";
-import { Clocks, parseUnit } from "../lang/dates.js";
+import { Clocks, type RunStart, parseUnit, startOf } from "../lang/dates.js";
 import { gaps, ordOf, orderedIn } from "../lang/ordered.js";
 
 export interface RunOptions {
@@ -113,24 +113,29 @@ function traceDigits(trace: unknown[]): number {
   return digits;
 }
 
+/** a start in ms after the first instant, in decimals */
+const msOf = (s: RunStart): string => `${s.ms}${s.dec && `.${s.dec}`}`;
+
 export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {}): RunResult {
   const decl = impl.declaration();
   const per = decl.per;
   // F5b: where a run with date clocks starts; its decimals of ms count with the trace's
   const clocks = decl.clocks?.length ? new Clocks(decl.clocks) : null;
-  let dateStart: number | undefined;
+  let dateStart: RunStart | undefined;
   if (clocks) {
     const given = opts.start ?? (opts.trace?.[0] as { start?: unknown } | undefined)?.start;
-    const parsed = given === undefined ? 0 : typeof given === "number" ? given : clocks.parseStart(given);
+    const at = given === undefined ? 0 : given;
+    const parsed = typeof at === "number" ? null : clocks.parseStart(at);
     if (typeof parsed === "string") return { result: "error", message: parsed, code: "trace.start" };
     // a written start has the decimals it writes, below 1 ms after its three of ms
-    const sub = typeof given === "string" ? (/\.\d{3}(\d+)/.exec(given)?.[1].length ?? 0) : decimals(parsed);
+    const sub = typeof given === "string" ? (/\.\d{3}(\d+)/.exec(given)?.[1].length ?? 0) : decimals(at as number);
     if (sub > MAX_DIGITS) return { result: "error", message: `the run's start has ${sub} decimals of ms; at most ${MAX_DIGITS} are exact`, code: "trace.decimals" };
-    const st = Number(parsed.toFixed(sub));
-    if (!(st >= 0 && st < clocks.span)) return { result: "error", message: `the run starts ${st} ms after ${clocks.startText(0)}, outside ${clocks.text().replace(/^runs inside /, "")}`, code: "trace.start" };
+    // (a number below 0, or not one at all, is no start)
+    const st = parsed ?? ((at as number) >= 0 && (at as number) < clocks.span ? startOf(at as number, sub) : null);
+    if (!st) return { result: "error", message: `the run starts ${at as number} ms after ${clocks.startText(startOf(0, 0))}, outside ${clocks.text().replace(/^runs inside /, "")}`, code: "trace.start" };
     dateStart = st;
   }
-  const digits = Math.max(traceDigits(opts.trace ?? []), dateStart !== undefined ? decimals(dateStart) : 0);
+  const digits = Math.max(traceDigits(opts.trace ?? []), dateStart ? dateStart.dec.length : 0);
   if (opts.scale === undefined && digits > MAX_DIGITS) {
     return { result: "error", message: `the trace writes an instant with ${digits} decimals of ms; at most ${MAX_DIGITS} are exact`, code: "trace.decimals" };
   }
@@ -138,14 +143,14 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
   // F5b: with a scale given, the start is one of its ticks (an inferred scale counts the start's decimals). With 10^k
   // ticks per ms, a tick has at most k decimals of ms, which needs no product of floating-point numbers; with another
   // scale, the product is compared relative to its size
-  const onTick = (at: number): boolean => {
+  const onTick = (at: RunStart): boolean => {
     const k = Math.log10(scale);
-    if (Number.isInteger(k)) return decimals(at) <= k;
-    const x = at * scale;
+    if (Number.isInteger(k)) return at.dec.length <= k;
+    const x = Number(msOf(at)) * scale;
     return Math.abs(x - Math.round(x)) <= 1e-9 * Math.max(1, Math.abs(x));
   };
   if (opts.scale !== undefined && dateStart !== undefined && !onTick(dateStart)) {
-    return { result: "error", message: `the run starts ${dateStart} ms after ${clocks!.startText(0)}, between two ticks of the clock (${scale} per ms)`, code: "trace.start" };
+    return { result: "error", message: `the run starts ${msOf(dateStart)} ms after ${clocks!.startText(startOf(0, 0))}, between two ticks of the clock (${scale} per ms)`, code: "trace.start" };
   }
   // F7: a run (a trace or a seed) may send again a value that left the state, so it keeps every result of a pure
   // external; only the checker, whose values never come back, drops them
@@ -338,10 +343,10 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
   const unnamed = sem.ports.flatMap((p, i): Action[] => (p.provided ? p.contract.reads ?? [] : []).filter((r) => !sem.readNames[i].includes(r.name)).map((r) => ({ type: "read", port: p.name, read: r.name, values: [] })));
   /** a move back keeps the counter of its timeline an exact integer (the step function refuses one that does not) */
   const fits = (s: State, a: Action) => a.type !== "move" || Number.isSafeInteger(s.tl!.h[sem.lines.findIndex((l) => l.name === a.line)] + a.delta);
-  /** `seeded`: at the stop of a seeded run, the list leaves out the end of a unit of dates (the checker's tick), which is
-   *  no action of a trace, and at the end of a range of dates every step but a move, which is refused. At the end of a trace
-   *  it has them still (item4-proof.md, O6). */
-  const listEnabled = (s: State, seeded = false): Enabled[] => [...sem.enabled(s, () => [null]).filter((a) => due(s, a)), ...openings(s), ...unnamed].filter((a) => !seeded || (fits(s, a) && (a.type === "move" || (a.type !== "tick" && sem.ended(s) < 0)))).flatMap((a): Enabled[] => {
+  /** The actions possible in `s`, those that a trace may take: not the end of a unit of dates (the checker's tick), which
+   *  time that passes takes, and at the end of a range of dates none but a move, since every other step is refused there
+   *  (item4-proof.md, O6) */
+  const listEnabled = (s: State): Enabled[] => [...sem.enabled(s, () => [null]).filter((a) => due(s, a)), ...openings(s), ...unnamed].filter((a) => fits(s, a) && (a.type === "move" || (a.type !== "tick" && sem.ended(s) < 0))).flatMap((a): Enabled[] => {
     if (a.type !== "env_send" && a.type !== "read") return [a];
     const p = portOf(a.port)[0];
     /** each field with its type, and the sender (item 9) with the values `allow` lists */
@@ -480,7 +485,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
     const limit = opts.steps ?? DEFAULT_SEED_STEPS;
     for (let k = 0; k < limit; k++) {
       // at the end of a range of dates every step is refused but the move of a timeline, which nothing can see any more
-      if (sem.ended(s) >= 0) return { result: "stopped", reason: "no action enabled", steps, enabled: listEnabled(s, true), code: "stop.no_action" };
+      if (sem.ended(s) >= 0) return { result: "stopped", reason: "no action enabled", steps, enabled: listEnabled(s), code: "stop.no_action" };
       // one entry per message for a peer's send (its values are drawn below), so that wide fields do not crowd out
       // the other actions; the end of a unit of dates (the checker's tick) is no action of a run: time that passes takes it
       const choices = [...sem.enabled(s, () => [null]).filter((a) => a.type !== "tick" && due(s, a) && fits(s, a)), ...openings(s)];
@@ -494,7 +499,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
         if (part > 0 && Number.isFinite(part)) choices.push({ type: "advance", ms: part / scale });
       }
       // a read no property names is still possible and is listed; it is not drawn, since it changes nothing
-      if (!choices.length) return { result: "stopped", reason: "no action enabled", steps, enabled: listEnabled(s, true), code: "stop.no_action" };
+      if (!choices.length) return { result: "stopped", reason: "no action enabled", steps, enabled: listEnabled(s), code: "stop.no_action" };
       // the part of a field's window that the timeline's counter reaches in exact integers (none: the window, refused)
       const within = (name: string, w: { lo: number; hi: number }) => {
         const h = s.tl!.h[sem.lines.findIndex((l) => l.name === name)];
@@ -545,7 +550,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
       }
       if (end) return end;
     }
-    return { result: "stopped", reason: "step limit", steps, enabled: listEnabled(s, true), code: "stop.step_limit" };
+    return { result: "stopped", reason: "step limit", steps, enabled: listEnabled(s), code: "stop.step_limit" };
   } catch (e) {
     if (e instanceof BadInput) return { result: "error", message: e.message, steps, code: "trace.invalid" };
     throw e;
