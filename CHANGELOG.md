@@ -140,10 +140,11 @@ breaking changes.
   docs/design/item9-proof.md, 3.9 and 6.13).** `GET {base}/v0/{entity}/{port}/{Read}` gives a read's value and version. New
   options: `authenticate`, which says who sends each request (a service with `from` does not start without it), `cors`, the
   pages that may call, and `onRequestError`. A request is refused by the first check it fails, before anything of the instance
-  is read; its answer says nothing of other callers' requests or of the host's errors. `Viz-Contract` refuses a client
+  is read; its answer says nothing of other callers' requests or of the host's errors. The responses kept and the ids are by
+  what `authenticate` gives, on a port without `from` too; without it, a port's callers share them. `Viz-Contract` refuses a client
   made for another version of the contract (`contractHash`). New codes `runtime.unauthenticated`, `runtime.origin_refused`,
   `runtime.contract_mismatch` and `runtime.rr_needs_durable`: `serveHttp` refuses request clauses, whose records must outlive the
-  process. New in `Runtime`: `version`, `authorize` and `readArguments`. A program without these forms, whose host gives none of
+  process. New in `Runtime`: `version`, `authorize`, `readArguments`, `ownConversation` and `needsKey`. A program without these forms, whose host gives none of
   these options, is answered as before. Tested by `test/frontend-http.ts` and its mutations.
 - **`key fresh` in a contract with request clauses (item 9 of 0.2, decision Q17 (a); docs/spec.md, "Fresh keys";
   docs/design/item9-proof.md, 6.12).** `key fresh k: K` says that a key is used by one conversation only. The checker's client

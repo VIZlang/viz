@@ -1099,14 +1099,21 @@ this section says; every other program as "Generating code and running it" does.
 - **`authenticate(request)`** gives the request's sender (`"Customer"`, or an opaque value, `"#ana"`), or a promise of it, and
   `null` to refuse it. It is given the method, the
   path, the headers, the body's bytes, and the entity, port and message or read: the place to say who may use which
-  instance. It is asked for every request, also on a port without `from` (a backend's, say), where only `null` counts:
-  without it, any client that reaches the server may answer in a backend's place. A value outside the port's sender type, or
-  none, is the breach `sender_form`; that, a throw, and no answer in 10 s are a 500, and the request is not run. A service
-  with `from` does not start without it.
-- **`cors`**: the pages that may call, each origin as a browser writes it; none without the option, a page of the server's own
-  origin included (a browser sends `Origin` with its `POST` too). A preflight is answered with no other check. Every answer to
-  such a page has the CORS headers, whatever its status, and never allows credentials: a cookie is not sent. No answer may be kept
-  by a cache.
+  instance. It is asked for every request, also on a port without `from` (a backend's, say): without it, any client that
+  reaches the server may answer in a backend's place. There, what it gives is a string, a number or a boolean, which the
+  component does not see: it tells one caller from another. **The same caller must get the same value each time** (its name,
+  not a time or a token that is renewed): its retries are known by it. A value outside the port's sender type, or none, is
+  the breach `sender_form`; that, a value of another kind on a port without `from`, a throw, and no answer in 10 s are a
+  500, and the request is not run. A service with `from` does not start without it.
+- **`cors`**: the pages that may call, each origin as a browser writes it; none without the option. What is refused is a
+  request that has an `Origin` not on the list: a browser sends one with every `POST`, that of a page of the server's own origin
+  included, and with each request whose answer a script of another origin could read. It sends none with a `GET` from a page of the server's own origin,
+  nor with one whose answer no script can read (an image's address, say): such a read is answered as any client's, so what
+  keeps a read from those who may not have it is `authenticate` and `allow`, not `cors`. A preflight is answered with no other
+  check. Every answer that the adapter gives to a page on the list has the CORS headers, whatever its status, and never allows
+  credentials: a cookie is not sent. No answer of the adapter may be kept by a cache. A request that Node.js refuses before the
+  adapter has it (400, 408, or 431 for a request line and headers over 16 KiB, a read's parameters included) has neither: to a
+  page it is a network error.
 - **`Viz-Contract`**, when a client sends it, is the hash of the contract it was made for (`contractHash(port)`, of
   `vizlang/runtime/http`), over what a client relies on: not the names of types, nor the senders.
 - **An answer to a message** has `outcome`, and `reason`, `code` or the violation's kind, property and code when there are, and
@@ -1114,10 +1121,15 @@ this section says; every other program as "Generating code and running it" does.
   other callers. The statuses are those of the adapter's section. What the caller is not told goes to
   `onRequestError(e, request)`, by default standard error: an error of `authenticate`, of a step or of a hook the step called,
   and a breach or a refused step that no `onBreach` or `onViolation` was told of.
-- **A retry** with the same `Idempotency-Key` gets the first response, as in the adapter's section, but on a port with `from` only
-  for the same sender: another's request with that key is a request of its own, and so is a `Message-Id`. The key of another
-  request, of another message or content, is 409 `runtime.id_reuse`. The adapter keeps the last 1,024 responses of each
-  sender on each instance's port.
+- **A retry** with the same `Idempotency-Key` gets the first response, as in the adapter's section, but only for the same
+  sender, the one that `authenticate` gave, on a port with `from` or without: another's request with that key is a request of
+  its own, and so is a `Message-Id`. The key of another request, of another message or content, is 409 `runtime.id_reuse`. The
+  adapter keeps the last 1,024 responses of each sender on each instance's port. Without `authenticate` nothing tells one
+  caller from another: they share the keys, the ids and the 1,024 responses of the port, so one may get, or push out,
+  another's. Give `authenticate` where callers do not trust each other.
+- **`Conversation-Key`** is needed on a keyed port, but not on one keyed by the instance (a `provides` port of a `per`
+  component), whose conversation is the entity's. One given there must be the instance's own key: another is 400, after
+  `allow`, and nothing is run.
 
 How many requests a caller may make is the host's to limit. Each costs its own size, and a message that is taken one step.
 
@@ -1670,7 +1682,8 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   `Idempotency-Key` of a `provides` port keeps only the response of a step the runtime took (200, 409, 429): the
   500 of a refused step, of any code, and the 503 of a deferred message are not kept, as the 500 of a step that
   threw is not, so a retry with the same key is delivered again.
-- On a keyed port, `Conversation-Key`: the conversation's key (required). On a `requires` port with
+- On a keyed port, `Conversation-Key`: the conversation's key (required, but on a port keyed by the instance, a `provides` port
+  of a `per` component, which needs none and reads none). On a `requires` port with
   `key exchange`, it carries the exchange id the runtime sent.
 - Responses: 200 (`received`, `discarded` or `replayed`, with the `events` and the ids `sent`), 409
   (`rejected`, with the protocol `state`), 429 (`refused`: an opening beyond the port's `max`), 503 with

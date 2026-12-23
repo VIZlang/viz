@@ -868,6 +868,12 @@ export class Runtime {
   }
   private noSenders(port: string): never { throw new BadMessage(`port '${port}' has no senders ('from'): give none`); }
 
+  /** Item 9: the key of the conversation of every message to `entity` on `port`, when it is the instance's own (a `provides`
+   *  port of a `per` component): such a message needs no key. Null on any other port */
+  ownConversation(entity: string, port: string): Value { return this.sem.kind[this.port(port)] === "inst" ? this.instances.get(entity)?.state.ik ?? this.keyOf(entity) : null; }
+  /** Item 9: whether a message on `port` needs its conversation's key (`receive`'s `key`) */
+  needsKey(port: string): boolean { return this.sem.kind[this.port(port)] === "keyed"; }
+
   /** Item 9: `allow`, for an adapter that has an answer of its own to give before the instance is entered (a response it
    *  kept): throws what `receive` or `read` would for this sender of the message or read `event`. */
   authorize(entity: string, port: string, event: string, sender: Value | undefined): void {
@@ -1010,7 +1016,7 @@ export class Runtime {
     if (p.from) vals.push(opts.sender!);
     const rr = pairsReplies(p);
     if (rr && typeof opts.id !== "string") throw new BadMessage(`port '${port}' has request clauses: a request needs an id, a string, the same on every retry`);
-    if (kind === "keyed" && (typeof opts.key !== "string" || !opts.key.startsWith("#"))) {
+    if (this.needsKey(port) && (typeof opts.key !== "string" || !opts.key.startsWith("#"))) {
       throw new BadMessage(`port '${port}' is keyed: the message needs its conversation's key, an opaque value such as "#a1"`);
     }
     // item 9: a request the instance has on record is answered from it, before the counters and the clock are read. `h`:

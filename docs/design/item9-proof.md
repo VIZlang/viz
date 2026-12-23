@@ -476,7 +476,7 @@ message fields (3.8).
 ### 3.4 Senders, and the order of the checks
 
 The adapter takes a host function `authenticate(request) → sender | refusal` (on a port without `from` its value is no
-sender, and only a refusal counts: 3.9, 4). The checks of a request run in this
+sender to the component, and tells the adapter one caller from another: 3.9, 4). The checks of a request run in this
 order; each refusal is answered before anything after it runs:
 
 | # | check | answer when it fails | reads the instance |
@@ -487,6 +487,7 @@ order; each refusal is answered before anything after it runs:
 | 4 | `Viz-Contract` | 409 `runtime.contract_mismatch` | no |
 | 5 | `authenticate` | 401 `runtime.unauthenticated`; a sender outside `T`: 500 and breach A7 | no |
 | 6 | `allow` (PO14) | 403 `runtime.sender_refused` | no |
+| 6a | on a port keyed by the instance, a `Conversation-Key` that is given and is not the instance's key (3.9, 11) | 400 | its key alone |
 | 7 | fencing (durable mode): (a) a request with a fencing header carries a `Viz-Signature` of the store it names (OI-13 (a), durable-op6.md 11; from item 1's M4c); (b) R3, its generation not below the instance's fence of that store | (a) 403 `runtime.peer_unauthenticated`; (b) 412 | (a) no; (b) yes (the fence) |
 | 8 | request id (3.2) | 200 replayed, the recorded refusal, 409 id_reuse, wait | yes |
 | 9 | `receive`: routing, the protocol gate, windows, `max`, the range of dates (RR-H, 3.2), the step | today's table | yes |
@@ -782,17 +783,24 @@ that M3 is split into.
    with the one the entry threw (rule H of docs/design/durable-proof.md 3.9), a hook's own included.
 4. *Who may post on a port without `from`.* A `requires` port has no sender, and its messages arrive at the same server: on
    a public one, any client could answer in the backend's place. `authenticate`, when the host gives it, is asked for every
-   request, with the port's name: on a port without `from` its value is not a sender, and only its refusal (`null`) counts.
-   It is asked with the entity too, so a host can keep one identity's instance from another. A service with a port that has
-   `from` does not start without it.
+   request, with the port's name: on a port without `from`, `null` refuses, and any other value says who the caller is to the
+   adapter alone, for decision 6; the component never sees it. It is then a string, a number or a boolean, compared by value: an object
+   would tell callers apart by what JSON makes of it, which may be the same for two (a `Map`), so it is an error of the host's, a
+   500, as `undefined` is. The host's promise is one more: the same caller gets the same value each time, since a retry with another
+   value is another caller's request, and runs. It is asked with the entity too, so a host can keep one identity's instance from
+   another. A service with a port that has `from` does not start without it, and none starts with an `authenticate` that is
+   given and is no function, `null` included.
 5. *An answer of `authenticate` that is not one.* `null` refuses: 401. `undefined`, or a value outside `T`, is A7: 500, and
    reported. A throw, a rejection, or no answer in 10 s is 500, and reported: the request is not run (fail closed). Whether the
    host is asked is decided at the start: an `authenticate` taken away later is a throw, not an open port.
-6. *A retry on `serveHttp`.* The responses kept for `Idempotency-Key` are kept by sender: the same key from another sender
-   is another request, never answered with the first one's response. The key names one request: with another message or
+6. *A retry on `serveHttp`.* The responses kept for `Idempotency-Key` are kept by sender, whatever `authenticate` gave, on a
+   port with `from` or without: the same key from another sender is another request, never answered with the first one's response. The key names one request: with another message or
    content it is 409 `runtime.id_reuse` (it would else be told that a request was taken which never ran). They are the last
    1,024 of each sender on each instance's port, so no caller can push out another's. `Message-Id` is the runtime's id
-   within a sender, for the same reason.
+   within a sender, for the same reason: the adapter gives the runtime the sender and the id as one text, and the runtime's memory of ids
+   is as it was. **Without `authenticate`** there is no identity, and the callers of a port are one: they share its keys, its ids
+   and its 1,024 responses. (Rejected: no response kept there, which would run a retry twice; and a bound for the connection or the
+   address, which is no identity: a retry may come from another.)
 7. *`version` in process.* The number of steps that the instance committed in this run (0: none). A read never sees
    anything else change, so two answers with one version are one state, and of two versions the higher is the later. The count begins again
    with the process, so the answer names the run: `Viz-Store`, drawn at the start, and `Viz-Generation: 1`, which are what
@@ -805,6 +813,14 @@ that M3 is split into.
 10. *Check 3 until M4.* The body's size, UTF-8, JSON, one key for each field, and the form of each value; a read's
     parameters, each once, strictly decoded, and no body. Two equal keys in one object, which I-JSON refuses, are still taken as
     `JSON.parse` does, the last one: M4's table replaces this check (PO15).
+11. *`Conversation-Key` on a port keyed by the instance.* It is not needed: the conversation is the entity's, which the path
+    names. One that is given and is not the instance's key is refused (400): a caller that means another conversation must not
+    have its message taken in this one. The key is the host's `instanceKey` of the entity, or the stored instance's own, so the
+    comparison stands after `allow` (check 6a), where a caller may learn of the instance, and it makes no instance. The key given
+    and the key left out are one request to a retry.
+12. *A request that never reaches the adapter.* Node.js answers a request it cannot parse, or whose request line and headers pass
+    16 KiB, itself (400, 408, 431), with no CORS header: spec.md says so. (Rejected: an answer of the adapter's own there: the
+    request has no parsed `Origin` to answer to, and one read from the raw bytes would be a second parser.)
 
 **The pull requests**, each useful and proven alone, in this order:
 
@@ -1488,13 +1504,15 @@ They are about `serveHttp` with the order of 3.4 (3.9, 1).
 *Lemma S (a caller learns nothing of another's request). The answer to a request is a function of the request, the
 configuration, the answer of `authenticate` to it, and: for a request refused by checks 1 to 6, nothing else; for a read
 taken, the instance's variables and its version; for a message taken, the outcome of its own step, or the response kept for
-the same sender's own request.* *Proof.* Checks 1 to 4 read the request and the configuration alone. `authenticate` is
+the same sender's own request, the sender being what `authenticate` gave, on a port with `from` or without. When the host gives no
+`authenticate`, the callers of a port are one sender, and the lemma says nothing between them.* *Proof.* Checks 1 to 4 read the request and the configuration alone. `authenticate` is
 asked once, after them, with that request. Check 6 compares its answer with `allow`; both ways out of it say the port and the event,
 which the request names. Nothing before that point reads an instance, a kept response, or whether an instance exists: an
 entity that has received nothing gives the same refusal, and the same answer of a read as one in the initial state but for
-the version. After it, a read is PO13 (a), on what `allow` lets this sender read. A kept response is found by the entity, the port, the *sender*,
-the conversation and the id, so it is of a request of this sender; the id that the runtime sees holds the sender too, so
-`dedup` finds no other's record. The body is made from `outcome`, `reason`, `code` and the violation's kind, property and
+the version. (Check 6a stands after `allow`, and reads the instance's key.) After it, a read is PO13 (a), on what `allow` lets this sender read. A kept response is found by the entity, the port, the *sender*,
+the conversation and the id, so it is of a request of this sender; the id that the runtime sees holds the sender too (the JSON text
+of the pair, which is one text for one pair, since the sender is a string, a finite number or a boolean), so
+`dedup` finds no other's record, and a copy on a `requires` port is one of the same sender's. The body is made from `outcome`, `reason`, `code` and the violation's kind, property and
 code (3.9, 3): the program's constants, with no value of the state. The two in-memory waits are not shared: the only
 suspension is that of `authenticate`, and what follows it, up to the answer, is one synchronous turn. ∎
 
@@ -1508,7 +1526,7 @@ nothing. A message taken runs one step, and leaves at most that step's instance,
 The body is kept up to the cap and no further. JSON is parsed once; each field is looked at once: an opaque value or an enum's by
 its text, a number, a date by a pattern without repetition, an ordered value by its digits, once from each end
 (`lang/ordered.ts`: it was turned into an integer and divided by ten for each zero at its end, which is quadratic). An
-error's text is cut before it is sent. Of a request refused before its body is read, the body is
+error's text is cut before it is sent. Of a request refused before its body is read, and of a preflight, the body is
 dropped, and the connection closed when the body may be larger than the cap. No check of 1 to 6 writes, but to `onBreach`
 or `onRequestError`, once for each breach or error. `authenticate` is the host's, given up after 10 s. A read makes no instance (3.8). The kept
 responses are at most 1,024 for each sender on each instance's port, without the request's content (its hash). ∎

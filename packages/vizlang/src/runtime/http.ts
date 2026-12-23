@@ -10,7 +10,8 @@
 //   Message-Id       on a requires port: the id of the reply; a second message with an id already received is a
 //                    network copy, and is discarded (docs/spec.md, rule 3). On a provides port with `dedup`: a
 //                    second message with an id already handled is answered with the replies recorded for it.
-//   Conversation-Key on a keyed port: the key of the message's conversation (required). On a requires port with
+//   Conversation-Key on a keyed port: the key of the message's conversation (required, but not on a port keyed by the
+//   instance, whose conversation is the entity's). On a requires port with
 //                    `key exchange`: the exchange id the runtime gave the request; a reply with another one than
 //                    the open exchange's is stale, and is discarded.
 // For a `per` component, {entity} is the instance key ("#" is added in front unless it is there).

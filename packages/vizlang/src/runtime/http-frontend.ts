@@ -23,8 +23,10 @@ export interface AuthRequest {
 }
 export interface FrontendOptions {
   /** who sends the request: a value of the sender type of the port, or `null` to refuse it (401). Asked for every request
-   *  that is well formed, also on a port without `from`, where only `null` counts. It may be a promise; one that throws,
-   *  rejects or gives nothing in 10 s is a 500, and the request is not run. A service with a port `from` needs it. */
+   *  that is well formed, also on a port without `from`, where it is a string, a number or a boolean that tells one caller from
+   *  another. A caller's ids and the responses kept for it are its own by this value, so it is the same each time that the caller
+   *  asks: not a time, nor a token that is renewed. It may be a promise; one that throws, rejects or gives nothing in 10 s is a 500,
+   *  and the request is not run. A service with a port `from` needs it. */
   authenticate?: (request: AuthRequest) => Value | undefined | Promise<Value | undefined>;
   /** the origins whose pages may call (each as a browser writes it, `https://shop.example`; none without this option), and
    *  the seconds a browser may keep the answer to a preflight */
@@ -51,7 +53,7 @@ export interface Adapter {
 }
 
 const AUTH_WAIT = 10_000;
-/** the responses kept for `Idempotency-Key`, for each sender on each instance's port */
+/** the responses kept for `Idempotency-Key`, for each sender on each instance's port (for all, when the host is not asked who sends) */
 const KEPT = 1024;
 const REQUEST_HEADERS = "Content-Type, Idempotency-Key, Message-Id, Conversation-Key, Viz-Contract, Authorization";
 const ANSWER_HEADERS = "Viz-Store, Viz-Generation, Idempotent-Replayed, Retry-After";
@@ -122,9 +124,9 @@ function argumentsOf(read: string, params: readonly { name: string; type: RType 
 
 /** The handler of `serveHttp` for such a program; null for any other, whose requests are answered as in 0.1. */
 export function frontendOf(service: RService, opts: FrontendOptions, adapter: () => Adapter): ((req: http.IncomingMessage, res: http.ServerResponse) => void) | null {
+  if (opts.authenticate !== undefined && typeof opts.authenticate !== "function") throw new Error("authenticate is a function of the request that gives its sender, or null");
   if (!frontendPort(service) && !opts.authenticate && !opts.cors) return null;
   const origins = originsOf(opts.cors), maxAge = opts.cors?.maxAge;
-  if (opts.authenticate !== undefined && typeof opts.authenticate !== "function") throw new Error("authenticate is a function of the request that gives its sender, or null");
   /** decided at the start: one taken away later is a 500, and not a port open to everyone */
   const asks = opts.authenticate !== undefined;
   const from = service.ports.find((p) => p.from);
@@ -162,7 +164,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
     // check 2: a page of another origin causes nothing; the layer answers a preflight itself
     if (origin !== undefined && !listed) { refuse(403, { code: "runtime.origin_refused", error: "the page's origin is not one of cors.origins" }); return; }
     if (preflight) {
-      res.writeHead(204, { "access-control-allow-methods": "GET, POST", "access-control-allow-headers": REQUEST_HEADERS, ...(maxAge !== undefined ? { "access-control-max-age": String(maxAge) } : {}) }).end();
+      res.writeHead(204, { ...(long ? { connection: "close" } : {}), "access-control-allow-methods": "GET, POST", "access-control-allow-headers": REQUEST_HEADERS, ...(maxAge !== undefined ? { "access-control-max-age": String(maxAge) } : {}) }).end();
       return;
     }
 
@@ -203,7 +205,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
           try { const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw); body = text.trim() ? JSON.parse(text) : {}; } catch { throw new Malformed("the body is not JSON in UTF-8"); }
           values = fieldsOf(shapes.get(port)!, port, event, body);
           runtime.message(port, event, values);
-          if (p.contract.key && !p.contract.exchange && (key === undefined || !key.startsWith("#"))) throw new Malformed(`port '${port}' is keyed: the message needs its conversation's key in Conversation-Key, an opaque value such as "#a1"`);
+          if (runtime.needsKey(port) && (key === undefined || !key.startsWith("#"))) throw new Malformed(`port '${port}' is keyed: the message needs its conversation's key in Conversation-Key, an opaque value such as "#a1"`);
         }
       } catch (e) { answer(400, { error: clip((e as Error).message) }); return; }
       // check 4: the contract the client was made for
@@ -227,8 +229,15 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
           answer(200, { read: event, value, version }, { "viz-store": store, "viz-generation": "1" });
           return;
         }
-        // the response kept for the same request of the same sender
-        const mine = JSON.stringify([entity, port, ...(p.from ? [sender] : [])]), slot = idem === undefined ? null : createHash("sha256").update(JSON.stringify([idem, key ?? null])).digest("base64");
+        // a port keyed by the instance: a key given is the instance's own. The host is asked for it here, and not before check 5
+        let own: Value = null;
+        if (key !== undefined) {
+          try { own = runtime.ownConversation(entity, port); } catch (e) { failed(e, "the instance's key could not be established"); return; }
+          if (own !== null && key !== own) { answer(400, { error: `the conversation of '${port}' is the instance's: Conversation-Key is its key, or is not given` }); return; }
+        }
+        // the response kept for the same request of the same sender: what `authenticate` gave, on a port without `from` too
+        const by = asks ? [sender] : [];
+        const mine = JSON.stringify([entity, port, ...by]), slot = idem === undefined ? null : createHash("sha256").update(JSON.stringify([idem, own === null ? key ?? null : null])).digest("base64");
         const h = slot === null ? "" : createHash("sha256").update(JSON.stringify([event, values])).digest("base64");
         const was = slot === null ? undefined : kept.get(mine)?.get(slot);
         if (was) {
@@ -238,7 +247,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
         }
         let d: Delivery;
         try {
-          d = runtime.receive(entity, port, event, values, { ...who, ...(id !== undefined ? { id: p.from ? JSON.stringify([sender, id]) : id } : {}), ...(key !== undefined ? { key } : {}) });
+          d = runtime.receive(entity, port, event, values, { ...who, ...(id !== undefined ? { id: asks ? JSON.stringify([...by, id]) : id } : {}), ...(key !== undefined ? { key } : {}) });
         } catch (e) {
           fault(e, "the step failed");
           return;
@@ -259,12 +268,12 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
       const unknown = (e: unknown) => { failed(e, "the sender could not be established"); };
       const known = (sender: Value | undefined) => {
         if (sender === null) { answer(401, { code: "runtime.unauthenticated", error: "the request's sender is not authenticated" }, { "www-authenticate": "Bearer" }); return; }
-        if (sender === undefined && !p.from) { unknown(new Error("authenticate gave nothing: it gives null to refuse a request")); return; }
+        if (!p.from && typeof sender !== "string" && typeof sender !== "boolean" && !Number.isFinite(sender)) { unknown(new Error("authenticate gives a string, a number or a boolean, the same for each request of one caller, or null to refuse the request")); return; }
         run(sender);
       };
       let asked: Value | undefined | Promise<Value | undefined>;
       try { asked = opts.authenticate!({ method, path: url, headers: req.headers, body: raw, entity, port, event }); } catch (e) { unknown(e); return; }
-      if (asked === null || typeof asked !== "object") { known(asked); return; }
+      if (asked === null || typeof asked !== "object") { if (!closed()) known(asked); return; }
       let timer: ReturnType<typeof setTimeout>;
       const late = new Promise<never>((_r, no) => { timer = setTimeout(() => no(new Error(`authenticate gave no answer in ${AUTH_WAIT} ms`)), AUTH_WAIT); });
       Promise.race([asked, late]).finally(() => clearTimeout(timer)).then((s) => { if (!closed()) known(s); }, (e: unknown) => { if (!closed()) unknown(e); }).catch(unknown);

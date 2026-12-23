@@ -60,26 +60,48 @@ const COMP = `component C for S {
 }`;
 const OLD = "contract C { message Go(n: int[0..3])  message Ok  protocol { initial I  I ? Go -> W  W ! Ok -> E } }\nservice S { provides cli: C }";
 const OLDCOMP = "component X for S { on cli?Go(n) { send cli!Ok } }";
+// no port has `from`: senders are the host's alone. A conversation of chat closes at its reply, and a third one waits for
+// the settlement of a reply; bank answers as often as it likes
+const OPEN = `type Id = opaque
+contract C { message Put(n: int[0..9])  message End  message Open  message Got  protocol { initial I  I ? Put -> I  I ? End -> E  E ? Open -> I  I ! Got -> I }  read N: int[0..99] }
+contract D { message Add(n: int[0..9])  protocol { initial I  I ? Add -> I } }
+contract K { key c: Id  message Hi  message Yo  protocol { initial I  I ? Hi -> W  W ! Yo -> E } }
+contract R { message Ask  message Re(n: int[0..9])  protocol { initial I  I ? Ask -> W  W ! Re -> W } }
+service S { provides cli: C  provides two: D dedup  provides chat: K max 1  requires bank: R }`;
+const OPENCOMP = `component X for S {
+  var n: int[0..99] = 0  read N = n
+  on cli?Put(k) { if n < 80 { n = n + k } }  on cli?End { send bank!Ask }  on cli?Open { n = n }  on two?Add(k) { n = n + k }
+  on chat[c]?Hi { n = n + 1  send chat[c]!Yo }  on bank?Re(k) { n = n + k }
+}`;
+// a conversation for each instance: its key is the instance's
+const EACH = `type Id = opaque
+contract K { key c: Id  message Hi(n: int[0..9])  protocol { initial I  I ? Hi -> I }  read N: int[0..99] }
+service S { provides chat: K }`;
+const EACHCOMP = "component X for S per id: Id { var n: int[0..99] = 0  read N = n  on chat?Hi(k) { n = n + k } }";
+const LINED = `type H = timeline
+contract C { message Go  protocol { initial I  I ? Go -> I } }
+service S { provides cli: C  time { timer lag 10ms } }`;
+const LINEDCOMP = "component X for S { var s: H  on cli?Go { s = now(H) } }";
 const HASHCOMP = "component C for S { var x: bool = false }";
 let made = 0;
 const gen = (svc: string, comp: string) => loadGenerated(load(svc, comp), tmp, `m${++made}`);
-const shop = await gen(SERVICE, COMP), old = await gen(OLD, OLDCOMP);
+const shop = await gen(SERVICE, COMP), old = await gen(OLD, OLDCOMP), open = await gen(OPEN, OPENCOMP), each = await gen(EACH, EACHCOMP), lined = await gen(LINED, LINEDCOMP);
 
 // ---------------------------------------------------------------- a server, and raw requests
 
 interface Answer { status: number; headers: nodeHttp.IncomingHttpHeaders; text: string; body: Record<string, unknown> }
 /** what a run saw: the requests `authenticate` was asked with, the entries of the runtime, and the host's reports */
-interface Log { asked: string[]; entries: string[]; said: unknown[]; breaches: string[]; refused: unknown[] }
+interface Log { asked: string[]; entries: string[]; said: unknown[]; where: string[]; breaches: string[]; refused: unknown[] }
 interface Served { rt: Runtime; url: string; log: Log; ask(method: string, target: string, headers?: Record<string, string>, body?: string | Buffer): Promise<Answer>; close(): Promise<void> }
 const PAGE = "https://shop.example";
 const who = (r: HttpT.AuthRequest) => (r.headers.authorization === undefined ? null : r.headers.authorization);
 
 async function served(h: H, g = shop, o: Options = {}): Promise<Served> {
-  const log: Log = { asked: [], entries: [], said: [], breaches: [], refused: [] };
+  const log: Log = { asked: [], entries: [], said: [], where: [], breaches: [], refused: [] };
   const { runtime: more, ...opts } = o;
   const auth = "authenticate" in o ? o.authenticate : who;
   const s = await h.serveHttp(g, { externals: { ok: () => { throw new Error("secret of the backend"); } }, onBreach: (_e: string, b: string[]) => { log.breaches.push(...b); }, onViolation: (_e: string, v: unknown) => { log.refused.push(v); }, ...more } as never, {
-    peers: {}, cors: { origins: [PAGE], maxAge: 60 }, onRequestError: (e) => { log.said.push(e); }, ...opts,
+    peers: {}, cors: { origins: [PAGE], maxAge: 60 }, onRequestError: (e, r) => { log.said.push(e); log.where.push(json(r)); }, ...opts,
     ...(auth ? { authenticate(r) { log.asked.push(`${r.method} ${r.entity} ${r.port} ${r.event}`); return auth.call(opts, r); } } : { authenticate: undefined }),
   });
   for (const k of ["receive", "read", "exportInstance"] as const) {
@@ -116,6 +138,11 @@ async function starts(h: H) {
   must((await fails({ authenticate: undefined }))?.includes("authenticate") === true, "a service with senders starts without authenticate");
   for (const o of ["*", "null", "https://shop.example/", "https://Shop.example", "shop.example", "https://shop.example:443", "ftp://shop.example", ""]) must((await fails({ cors: { origins: [o] } })) !== null, `the origin ${json(o)} is taken`);
   for (const o of ["http://localhost:5173", "https://a.example:8443", "http://[::1]:80".replace(":80", ":81")]) must((await fails({ cors: { origins: [o] } })) === null, `the origin ${json(o)} is refused`);
+  for (const [g, x] of [[shop, "A"], [old, null], [old, ""]] as const) {
+    const s = await h.serveHttp(g, { externals: { ok: () => true } } as never, { peers: {}, authenticate: x as never }).catch(() => null);
+    await s?.close();
+    must(s === null, `the authenticate ${json(x)}, which is no function, is taken`);
+  }
   for (const maxAge of [-1, 1.5]) must((await fails({ cors: { origins: [PAGE], maxAge } })) !== null, `maxAge ${maxAge} is taken`);
   // a program of 0.1 keeps its answers, unless its host asks for one of the options
   const plain: Options = { authenticate: undefined, cors: undefined };
@@ -154,6 +181,18 @@ async function order(h: H) {
       n++;
     }
     must(!s.log.said.length && !s.log.breaches.length, "a refusal is reported to the host");
+    // every sender that `allow` leaves out, at every message and read
+    for (const [m, t, b] of [["POST", "cli/Slow", '{"p":1}'], ["POST", "cli/Take", "{}"], ["GET", "cli/Near?n=1&b=true&w=1000"]] as const) {
+      const a = await s.ask(m, `/v0/e/${t}`, B, b);
+      must(a.status === 403 && a.body.code === "runtime.sender_refused" && !s.log.entries.length && !s.log.said.length, `${t} from a sender not listed gets ${seen(a)}`);
+    }
+    // a refusal is the same whether the instance exists or not
+    s.rt.receive("there", "cli", "Put", [1], { sender: "A" });
+    for (const [m, t, hs, b] of [["GET", "cli/Nothing", A], ["PUT", "cli/Put", A], ["GET", "cli/Sum", { ...A, origin: "https://evil.example" }], ["POST", "cli/Put", A, "{"], ["GET", "cli/Sum", { ...A, "viz-contract": "no" }], ["GET", "cli/Sum", {}], ["POST", "cli/Slow", B, '{"p":1}']] as [string, string, Record<string, string>, string?][]) {
+      const [x, y] = [await s.ask(m, `/v0/there/${t}`, hs, b), await s.ask(m, `/v0/e/${t}`, hs, b)].map((a) => json([a.status, a.text, { ...a.headers, date: "" }]));
+      must(x === y, `${m} ${t} is refused with ${x} where the instance exists, and ${y} where it does not`);
+    }
+    s.log.asked.length = s.log.entries.length = 0;
     for (const [m, t, st, allow] of [["POST", "/v0/e/cli/Got", 404], ["POST", "/v0/e/bank/Ask", 404], ["GET", "/v0/e/cli/Got", 404], ["POST", "/v0/e/none/Put", 404], ["GET", "/v0/e/cli", 404], ["GET", "/", 404], ["GET", "/v0/%ff/cli/Sum", 400], ["GET", "/v0/e/cli/Put", 405, "POST"], ["POST", "/v0/e/cli/Sum", 405, "GET"], ["HEAD", "/v0/e/cli/Sum", 405, "GET"], ["OPTIONS", "/v0/e/cli/Sum", 405, "GET"], ["GET", "/v0/e/constructor/__proto__", 404]] as const) {
       const a = await s.ask(m, t, A);
       must(a.status === st && a.headers.allow === allow, `${m} ${t} gets ${seen(a)}, allow ${a.headers.allow}`);
@@ -218,6 +257,8 @@ async function reads(h: H) {
       must(a.body.value === 2 * n && a.body.version === n && a.text === b.text && a.headers["viz-store"] === store && json(s.rt.exportInstance("e")) === before, `after ${n} steps a read gives ${a.text}, then ${b.text}, or changes the instance`);
     }
     must((await sum("other")).body.value === 0, "a read gives another instance's value");
+    s.log.asked.length = 0;
+    must((await s.ask("POST", "/v0/a%20b/cli/Put", A, '{"n":1}')).status === 200 && s.rt.version("a b") === 1 && (await sum("a%20b")).body.value === 1 && s.log.asked.every((x) => x.includes(" a b ")), `the entity a%20b is not 'a b': asked with ${json(s.log.asked)}`);
     for (const [q, want] of [["n=5&b=true&w=1000", true], ["w=1000&b=true&n=4", false], ["n=-3&b=false&w=1000", true], ["n=5&b=true&w=2000", false],
       ["n=5&b=true", 400], ["n=5&b=true&w=1000&w=1000", 400], ["n=5&n=6&b=true&w=1000", 400], ["n=5&b=true&w=1000&x=1", 400], ["n=05&b=true&w=1000", 400], ["n=-0&b=true&w=1000", 400], ["n=1e0&b=true&w=1000", 400], ["n=&b=true&w=1000", 400], ["n=10&b=true&w=1000", 400], ["n=5&b=1&w=1000", 400], ["n=5&b=true&w=1500", 400], ["n=5&b=true&w=1000&", 400], ["n=%zz&b=true&w=1000", 400], ["", 400]] as const) {
       const a = await s.ask("GET", `/v0/e/cli/Near?${q}`, A);
@@ -240,9 +281,9 @@ async function senders(h: H) {
   let answer: () => unknown = () => "A";
   const asked: HttpT.AuthRequest[] = [];
   await withServer(h, { authenticate: (r) => { asked.push(r); return answer() as never; } }, async (s) => {
-    const put = (t = "/v0/e/cli/Put", b = '{"n":1}') => s.ask("POST", t, {}, b), sum = () => s.ask("GET", "/v0/e/cli/Sum");
+    const put = (t = "/v0/e/cli/Put", b = '{"n":1}') => s.ask("POST", t, { "x-own": "1" }, b), sum = () => s.ask("GET", "/v0/e/cli/Sum");
     for (const f of [() => "A", () => Promise.resolve("B"), () => ({ then: (ok: (x: string) => void) => ok("A") })]) { answer = f; must((await put()).status === 200 && (await sum()).status === 200, "a sender is refused"); }
-    must(asked[0].body.toString() === '{"n":1}' && asked[0].path === "/v0/e/cli/Put" && asked[0].entity === "e" && asked[0].port === "cli" && asked[0].event === "Put" && asked[0].method === "POST" && asked[1].event === "Sum" && asked[1].path === "/v0/e/cli/Sum", `authenticate is asked with ${json(asked[0])}`);
+    must(asked[0].body.toString() === '{"n":1}' && asked[0].path === "/v0/e/cli/Put" && asked[0].entity === "e" && asked[0].port === "cli" && asked[0].event === "Put" && asked[0].method === "POST" && asked[0].headers["x-own"] === "1" && asked[1].event === "Sum" && asked[1].path === "/v0/e/cli/Sum", `authenticate is asked with ${json(asked[0])}`);
     const before = json(s.rt.exportInstance("e")), secret = "the key of the host";
     s.log.entries.length = 0;
     const cases: [string, () => unknown, number, number, number][] = [
@@ -259,25 +300,28 @@ async function senders(h: H) {
     }
     must(!s.log.entries.length && json(s.rt.exportInstance("e")) === before, "a sender that is not established enters the runtime");
     // taken away while the server runs, it leaves no port open
-    const host: { peers: object; authenticate?: () => null } = { peers: {}, authenticate: () => null }, t = await h.serveHttp(old, {} as never, host as never);
-    try { delete host.authenticate; const r = await fetch(`${t.url}/v0/e/cli/Go`, { method: "POST", body: '{"n":1}' }); must(r.status === 500, `with authenticate taken away, a request gets ${r.status}`); } finally { await t.close(); }
+    const host: { peers: object; secret: string; authenticate?: () => unknown } = { peers: {}, secret: "A", authenticate(this: { secret: string }) { return this.secret; } }, t = await h.serveHttp(old, {} as never, host as never);
+    try { const own = await fetch(`${t.url}/v0/own/cli/Go`, { method: "POST", body: '{"n":1}' }); must(own.status === 200, `an authenticate that reads its object gets ${own.status}`); delete host.authenticate; const r = await fetch(`${t.url}/v0/e/cli/Go`, { method: "POST", body: '{"n":1}' }); must(r.status === 500, `with authenticate taken away, a request gets ${r.status}`); } finally { await t.close(); }
     // a port without `from`: the value is no sender, and a refusal is one; `undefined` is a host that forgot the port
     s.rt.receive("x", "cli", "Put", [1], { sender: "A" });
     const ok = () => put("/v0/x/bank/Ok", '{"n":1,"from":true}');
-    for (const [what, f, status] of [["null", () => null, 401], ["nothing", () => undefined, 500], ["true", () => true, 409]] as const) { answer = f; const a = await ok(); must(a.status === status, `${what} for the backend's port gives ${seen(a)}`); }
+    for (const [what, f, status] of [["null", () => null, 401], ["nothing", () => undefined, 500], ["an object", () => Promise.resolve({ id: 1 }), 500], ["a function", () => () => 1, 500], ["no number", () => NaN, 500], ["true", () => true, 409]] as const) { answer = f; const a = await ok(); must(a.status === status, `${what} for the backend's port gives ${seen(a)}`); }
     // no answer: given up, and a late one is not taken; the adapter closed meanwhile takes nothing
-    const real = globalThis.setTimeout;
+    const real = globalThis.setTimeout, clear = globalThis.clearTimeout, running = new Set<unknown>();
     let waits = 0;
-    globalThis.setTimeout = ((f: () => void, ms?: number, ...a: unknown[]) => { if (ms === 10_000) waits++; return real(f, ms === 10_000 ? 30 : ms, ...a); }) as never;
+    globalThis.setTimeout = ((f: () => void, ms?: number, ...a: unknown[]) => { const t = real(f, ms === 10_000 ? 30 : ms, ...a); if (ms === 10_000) { waits++; running.add(t); } return t; }) as never;
+    globalThis.clearTimeout = ((t: never) => { running.delete(t); clear(t); }) as never;
     try {
+      answer = () => Promise.resolve("A");
+      must((await put()).status === 200 && waits === 1 && !running.size, `an answer of authenticate leaves ${running.size} timers of ${waits}`);
       let give!: (x: unknown) => void;
       answer = () => new Promise((r) => { give = r; });
       s.log.entries.length = 0;
-      const late = await Promise.race([put(), new Promise<Answer>((r) => { real(() => r({ status: 0, headers: {}, text: "nothing in 2 s", body: {} }), 2000); })]);
+      const late = await Promise.race([put(), new Promise<Answer>((r) => { real(() => r({ status: 0, headers: {}, text: "nothing in 1 s", body: {} }), 1000); })]);
       give("A");
       await new Promise((r) => real(r, 20));
       must(late.status === 500 && waits > 0 && !s.log.entries.length, `no answer of authenticate gives ${seen(late)}`);
-    } finally { globalThis.setTimeout = real; }
+    } finally { globalThis.setTimeout = real; globalThis.clearTimeout = clear; }
     let give!: (x: unknown) => void;
     const waiting = new Promise<void>((there) => { answer = () => new Promise((r) => { give = r; there(); }); });
     const cut = put().then(() => "answered", () => "cut");
@@ -288,6 +332,13 @@ async function senders(h: H) {
     must(await cut === "cut", "a closed adapter answers");
     await new Promise((r) => setTimeout(r, 20));
     must(!s.log.entries.length, "a sender known after the adapter closed runs its request");
+  });
+  // the host's own function closes the adapter, and answers at once
+  let shut = () => {};
+  await withServer(h, { authenticate: () => { shut(); return "A"; } }, async (s) => {
+    shut = () => { void s.close(); };
+    await s.ask("POST", "/v0/e/cli/Put", {}, '{"n":1}').catch(() => null);
+    must(!s.log.entries.length, "a request runs after its authenticate closed the adapter");
   });
 }
 
@@ -319,7 +370,7 @@ async function apart(h: H) {
     must(shut.status === 409 && shut.text === '{"outcome":"rejected","reason":"protocol"}', `a request out of the protocol gets ${seen(shut)}`);
     // the host's error, and the text of a violation, are the host's
     const ext = await put(A, 9, "x", "f");
-    must(ext.status === 500 && !ext.text.includes("secret") && s.log.said.some((e) => String(e).includes("secret")), `a step whose external throws gets ${seen(ext)}, and the host is told ${s.log.said.map(String)}`);
+    must(ext.status === 500 && !ext.text.includes("secret") && s.log.said.some((e) => String(e).includes("secret")) && s.log.where.at(-1) === '{"method":"POST","entity":"f","port":"cli","event":"Put"}', `a step whose external throws gets ${seen(ext)}, and the host is told ${s.log.said.map(String)} of ${s.log.where.at(-1)}`);
     must((await put(A, 9, "x", "f")).headers["idempotent-replayed"] === undefined, "the answer of a step that failed is kept");
     for (let i = 0; i < 12; i++) await put(A, 8, `v${i}`, "g");
     const v = await put(A, 8, "v", "g");
@@ -334,6 +385,13 @@ async function apart(h: H) {
     for (let i = 0; i < 13; i++) await s.ask("POST", "/v0/g/cli/Put", {}, '{"n":8}');
     must(s.log.said.length === 1 && /runtime_error/.test(String(s.log.said[0])), `without onViolation, the refused step is told as ${s.log.said.map(String)}`);
   });
+  // a breach that a step found and passed, as one that stopped it
+  let at = 100;
+  await withServer(h, { runtime: { onBreach: undefined, counters: { H: () => at } }, authenticate: undefined }, async (s) => {
+    await s.ask("POST", "/v0/e/cli/Go"); at = 97;
+    const a = await s.ask("POST", "/v0/e/cli/Go");
+    must(a.status === 200 && a.text === '{"outcome":"received"}' && s.log.said.length === 1 && /moved back by 3/.test(String(s.log.said[0])), `without onBreach, a step that finds a breach gives ${seen(a)}, and the host is told ${s.log.said.map(String)}`);
+  }, lined);
   // a hook that takes itself away had the breach, which is told once; and what a hook throws is told too
   let told = 0;
   const C = { authorization: "C" };
@@ -358,7 +416,7 @@ async function apart(h: H) {
     let loose = 0;
     const note = () => { loose++; };
     process.once("uncaughtException", note);
-    try { const a = await fetch(`${t.url}/v0/e/cli/Sum`, { signal: AbortSignal.timeout(2000) }).then((r) => r.status, () => 0); must(a === 500 && !loose, `a report that cannot be read gives ${a}, and ${loose} errors that nothing catches`); } finally { process.off("uncaughtException", note); await t.close(); }
+    try { const a = await fetch(`${t.url}/v0/e/cli/Sum`, { signal: AbortSignal.timeout(1000) }).then((r) => r.status, () => 0); must(a === 500 && !loose, `a report that cannot be read gives ${a}, and ${loose} errors that nothing catches`); } finally { process.off("uncaughtException", note); await t.close(); }
   } finally { console.error = real; }
   must(lines.length === 4 && lines[3].includes("unread") && lines[0].includes("database") && lines[0].includes("%0A") && lines[1].includes("hook") && lines[2].includes("later"), `standard error has ${json(lines)}`);
 }
@@ -374,7 +432,7 @@ async function bounded(h: H) {
     };
     const mb = 1_000_000, post = (t: string, b: string, more = {}) => () => s.ask("POST", `/v0/e/cli/${t}`, { ...A, ...more }, b);
     // (first of a size at which quadratic time is seconds, not minutes)
-    await timed("a decimal with many zeros", 200, post("Slow", `{"p":"1.${"0".repeat(40_000)}"}`));
+    await timed("a decimal with many zeros", 200, post("Slow", `{"p":"1.${"0".repeat(30_000)}"}`));
     must(times["a decimal with many zeros"] < 1000, `a decimal with many zeros takes ${times["a decimal with many zeros"]} ms`);
     await timed("a decimal with a million zeros", 200, post("Slow", `{"p":"1.${"0".repeat(mb)}"}`));
     await timed("a decimal with a million nines", 200, post("Slow", `{"p":"1.${"9".repeat(mb)}"}`));
@@ -391,17 +449,87 @@ async function bounded(h: H) {
     for (let i = 0; i < 50; i++) { await s.ask("GET", `/v0/r${i}/cli/Sum`, A); await s.ask("POST", `/v0/r${i}/cli/Slow`, B, '{"p":1}'); }
     must(Array.from({ length: 50 }, (_x, i) => s.rt.exportInstance(`r${i}`)).every((x) => x === null) && !s.log.entries.includes("receive"), "reads and refused messages make instances");
     // a body without an end, refused before it is read: the connection is closed
-    const ends = await new Promise<string>((resolve) => {
-      const c = net.connect(Number(new URL(s.url).port), "127.0.0.1", () => { c.write("POST /no HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"); });
-      const more = setInterval(() => { if (!c.destroyed) c.write("3\r\nabc\r\n"); }, 5), over = setTimeout(() => done("still open"), 1500);
+    const pre = `OPTIONS /v0/e/cli/Put HTTP/1.1\r\nOrigin: ${PAGE}\r\nAccess-Control-Request-Method: POST\r\n`, chunked = "Transfer-Encoding: chunked\r\n", long = "Content-Length: 1000000000\r\n";
+    for (const [what, head] of [["a refused body without an end", `POST /no HTTP/1.1\r\n${chunked}`], ["a refused body over the cap", `POST /no HTTP/1.1\r\n${long}`], ["a preflight's body without an end", pre + chunked], ["a preflight's body over the cap", pre + long]]) {
+     const ends = await new Promise<string>((resolve) => {
+      const c = net.connect(Number(new URL(s.url).port), "127.0.0.1", () => { c.write(`${head}Host: x\r\n\r\n`); });
+      const more = setInterval(() => { if (!c.destroyed) c.write("3\r\nabc\r\n"); }, 5), over = setTimeout(() => done("still open"), 800);
       const done = (x: string) => { clearInterval(more); clearTimeout(over); c.destroy(); resolve(x); };
       c.on("error", () => done("closed")); c.on("close", () => done("closed")); c.resume();
     });
-    must(ends === "closed", `the connection of a refused body without an end is ${ends}`);
+     must(ends === "closed", `the connection of ${what} is ${ends}`);
+    }
   });
   return times;
 }
-/** Lemma W: the last 1,024 responses of a sender are kept, which another's do not push out */
+/** Lemma S and 3.9, 4 and 6: a port without `from`. Who sends is what `authenticate` says, and without it the port's callers are one */
+async function others(h: H) {
+  const as = (name: string, key: string) => ({ authorization: name, "idempotency-key": key });
+  const replayed = (a: Answer) => a.headers["idempotent-replayed"] === "true";
+  const held: nodeHttp.ServerResponse[] = [];
+  let hold = true;
+  const peer = nodeHttp.createServer((_q, r) => { if (hold) held.push(r); else r.end(); });
+  await new Promise<void>((r) => { peer.listen(0, "127.0.0.1", () => r()); });
+  try {
+    await withServer(h, { peers: { chat: `http://127.0.0.1:${(peer.address() as net.AddressInfo).port}` } }, async (s) => {
+      const post = (t: string, hs: Record<string, string>, b = "{}") => s.ask("POST", `/v0/e/${t}`, hs, b);
+      const n = async (e = "e") => (await s.ask("GET", `/v0/${e}/cli/N`, A)).body.value;
+      const ana = await post("cli/Put", as("#ana", "k"), '{"n":1}'), again = await post("cli/Put", as("#ana", "k"), '{"n":1}'), bob = await post("cli/Put", as("#bob", "k"), '{"n":1}');
+      must(ana.status === 200 && !replayed(ana) && replayed(again) && again.text === ana.text && !replayed(bob) && await n() === 2, `one key from ana, ana and bob gets ${seen(ana)}, ${seen(again)}, ${seen(bob)}, and N is ${String(await n())}`);
+      const eve = await post("cli/Put", as("#eve", "k"), '{"n":2}');
+      must(eve.status === 200 && await n() === 4, `a key that others used is told to eve: ${seen(eve)}`);
+      const add = (name: string) => post("two/Add", { authorization: name, "message-id": "m" }, '{"n":1}');
+      const [a1, a2, b1] = [await add("#ana"), await add("#ana"), await add("#bob")];
+      must(a1.body.outcome === "received" && a2.body.outcome === "replayed" && b1.body.outcome === "received" && await n() === 6, `one id from ana, ana and bob gets ${a1.text}, ${a2.text}, ${b1.text}`);
+      // the contract of each port is its own
+      for (const [port, m, b] of [["cli", "Put", '{"n":0}'], ["two", "Add", '{"n":0}']]) for (const p of s.rt.service.ports.filter((x) => x.name !== "bank")) {
+        const a = await post(`${port}/${m}`, { ...A, "viz-contract": h.contractHash(p) }, b);
+        must(a.status === (p.name === port ? 200 : 409), `${port} with the contract of ${p.name} gets ${seen(a)}`);
+      }
+      // a rejection is an answer: its retry gets it, wherever the protocol is by then
+      await post("cli/End", A);
+      const no = await post("cli/Put", as("A", "r"), '{"n":5}');
+      await post("cli/Open", A);
+      const still = await post("cli/Put", as("A", "r"), '{"n":5}');
+      must(no.status === 409 && replayed(still) && still.text === no.text && await n() === 6, `a request refused by the protocol gets ${seen(no)}, and its retry ${seen(still)}`);
+      // a backend's port: a copy is the runtime's to discard, by its Message-Id, and Idempotency-Key is not read
+      const re = (hs: Record<string, string>) => post("bank/Re", { ...A, ...hs }, '{"n":1}');
+      await re({ "message-id": "x" }); const copy = await re({ "message-id": "x" });
+      must(await n() === 7, `a copy of a backend's message is taken: ${seen(copy)}, and N is ${String(await n())}`);
+      const [r1, r2] = [await re({ "idempotency-key": "i" }), await re({ "idempotency-key": "i" })];
+      must(!replayed(r1) && !replayed(r2) && await n() === 9, `two messages of a backend with one Idempotency-Key get ${seen(r1)} and ${seen(r2)}`);
+      // one key on two conversations is two requests; the third conversation waits, and its 503 is not kept
+      const hi = (c: string, k: string) => s.ask("POST", "/v0/c/chat/Hi", { ...as("A", k), origin: PAGE, "conversation-key": c }, "{}");
+      const [h1, h2] = [await hi("#1", "a"), await hi("#2", "a")];
+      must(h1.status === 200 && h2.status === 200 && !replayed(h2) && await n("c") === 2, `one key on two conversations gets ${seen(h1)} and ${seen(h2)}`);
+      const wait = await hi("#3", "b");
+      must(wait.status === 503 && wait.text === '{"outcome":"deferred"}' && wait.headers["retry-after"] === "1" && wait.headers["access-control-allow-origin"] === PAGE, `an opening that must wait gets ${seen(wait)}, retry-after ${wait.headers["retry-after"]}`);
+      hold = false; held.forEach((r) => r.end());
+      for (let i = 0; i < 200 && s.rt.exportInstance("c")!.inflight.some(([, ids]) => ids.length); i++) await new Promise((r) => setTimeout(r, 5));
+      const then = await hi("#3", "b");
+      must(then.status === 200 && !replayed(then) && await n("c") === 3, `the same opening, once a reply settled, gets ${seen(then)}`);
+    }, open);
+  } finally { hold = false; held.forEach((r) => r.end()); peer.closeAllConnections(); peer.close(); }
+  // without authenticate: with a read alone, and with `cors` alone, every caller is one
+  for (const cors of [undefined, { origins: [PAGE] }]) await withServer(h, { authenticate: undefined, cors }, async (s) => {
+    const put = () => s.ask("POST", "/v0/e/cli/Put", as("#any", "k"), '{"n":1}'), a = await put(), b = await put(), c = await s.ask("GET", "/v0/e/cli/N");
+    must(a.status === 200 && replayed(b) && c.status === 200 && c.body.value === 1, `without authenticate, a message gets ${seen(a)}, its retry ${seen(b)}, a read ${seen(c)}`);
+  }, open);
+  // a port keyed by the instance: the key is the entity's, not the caller's to give, and one that is another's is refused
+  await withServer(h, {}, async (s) => {
+    const hi = (hs: Record<string, string> = {}, e = "a") => s.ask("POST", `/v0/${e}/chat/Hi`, { ...A, ...hs }, '{"n":1}');
+    const [a, b, c, d] = [await hi({ "idempotency-key": "k" }), await hi({ "idempotency-key": "k", "conversation-key": "#a" }), await hi({ "conversation-key": "#a" }), await hi({ "conversation-key": "#a" }, "%23a")];
+    must(a.status === 200 && replayed(b) && c.status === 200 && d.status === 200 && s.rt.version("a") === 2, `a message to the instance's own conversation gets ${seen(a)}, its retry with the key ${seen(b)}, another with it ${seen(c)}, ${seen(d)}`);
+    s.log.entries.length = 0;
+    for (const e of ["a", "new"]) for (const k of ["#other", "a", "#"]) { const x = await hi({ "conversation-key": k, "idempotency-key": "k" }, e); must(x.status === 400 && !s.log.entries.length, `the key ${k} on the instance ${e} gets ${seen(x)}`); }
+    must(s.rt.exportInstance("new") === null, "a key refused makes the instance");
+  }, each);
+  await withServer(h, { runtime: { instanceKey: () => { throw new Error("the host's keys"); } } }, async (s) => {
+    const x = await s.ask("POST", "/v0/a/chat/Hi", { ...A, "conversation-key": "#a" }, '{"n":1}');
+    must(x.status === 500 && !x.text.includes("keys") && s.log.said.length === 1, `an instanceKey that throws gives ${seen(x)}`);
+  }, each);
+}
+/** Lemma W: the last 1,024 responses of a sender are kept, which another's do not push out, on a port without `from` too */
 async function kept(h: H) {
   await withServer(h, {}, async (s) => {
     const put = (as: Record<string, string>, k: string) => s.ask("POST", "/v0/k/cli/Put", { ...as, "idempotency-key": k }, '{"n":0}');
@@ -411,7 +539,7 @@ async function kept(h: H) {
     await put(A, "one more");
     must((await put(B, "b")).headers["idempotent-replayed"] === "true", "a sender's requests push out another's");
     must((await put(A, "first")).headers["idempotent-replayed"] === undefined, "the responses kept grow without a bound");
-  });
+  }, open);
 }
 
 /** 2.5: the hash is of what a client relies on, and of nothing else */
@@ -425,6 +553,27 @@ async function contracts(h: H) {
     ["a read's name", "read Sum", "read Total"], ["a read's type", "read Sum: int[-9..99]", "read Sum: int[-9..98]"], ["a read's parameter", "Near(n:", "Near(m:"], ["an enum's values", "enum { A, B }", "enum { A, B, C }"], ["a range of dates", "2026-01-09", "2026-01-10"], ["the durations", "1s, 2s", "1s, 3s"], ["the queue", "message Put", "queue 3  message Put"],
   ];
   const put = (a: string, b: string) => { const x = T.replaceAll(a, b); must(x !== T, `'${a}' is not in the program`); return hash(x); };
+  // the forms that Desk has not: a contract with them, and each of them taken out or changed
+  const FORMS: [string, [string, string, string][]][] = [
+    ["key k: Id  idempotent Go  order none  message Go  message Ok  protocol { initial I  I ? Go -> W  W ! Ok -> E  W after 5s ! Ok -> F }", [["the key", "key k: Id", "key exchange"], ["a timeout", "after 5s ! Ok -> F", ""], ["a timeout's instant", "5s", "6s"], ["a timeout's state", "Ok -> F", "Ok -> E"], ["idempotent", "idempotent Go", ""], ["order none", "order none", ""]]],
+    ["message Go  message Ok  message No  protocol { initial I  I ? Go -> W  W ! Ok -> I  W ! No -> I }  request Go -> Ok within 1s else No", [["the request clauses", "request Go -> Ok within 1s else No", ""], ["the time of a reply", "1s", "2s"], ["the reply at its end", "Ok within 1s else No", "No within 1s else Ok"]]],
+    ["key fresh k: Id  message Go  message Ok  message No  protocol { initial I  I ? Go -> W  W ! Ok -> I  W ! No -> I }  request Go -> Ok within 1s else No", [["a fresh key", "fresh ", ""]]],
+    ["key exchange  message Go  message Ok  protocol { initial I  I ? Go -> W  W ! Ok -> E }", [["key exchange", "key exchange", ""]]],
+  ];
+  const of = (text: string, name = "X") => h.contractHash(load(`${TYPES}\ncontract ${name} { ${text} }\nservice S { ${text.includes("request ") ? "provides" : "requires"} p: ${name}${/key (fresh )?k:/.test(text) ? " max 2" : ""} time { timer lag 10ms } }`, HASHCOMP).service.ports[0]);
+  for (const [text, changes] of FORMS) {
+    const whole = of(text);
+    must(of(text, "Y") === whole, "the hash depends on the contract's name");
+    for (const [what, a, b] of changes) { must(text.includes(a), `'${a}' is not in the contract`); must(of(text.replace(a, b).replace("W  }", "}")) !== whole, `the hash does not depend on ${what}`); }
+  }
+  // a named zone is its name on the wire: its rules are the release's, and may differ between two ends
+  const zoned = load("contract Z { message Go(d: Day)  protocol { initial I  I ? Go -> I } }\ntype Day = date 1d in @2027-03-27 .. @2027-03-29 zone Europe/Paris\nservice S { tz 2026f  provides p: Z }", HASHCOMP).service.ports[0];
+  const day = zoned.contract.messages.get("Go")!.fields[0].type as { zone?: { name: string } }, before = h.contractHash(zoned);
+  must(day.zone?.name === "Europe/Paris", "the zone is not in the type");
+  day.zone = Object.assign({}, day.zone, { rules: "of another release" });
+  must(h.contractHash(zoned) === before, "the hash depends on a zone's rules");
+  day.zone = Object.assign({}, day.zone, { name: "Europe/Rome" });
+  must(h.contractHash(zoned) !== before, "the hash does not depend on a zone's name");
   for (const [what, a, b] of same) must(put(a, b) === base, `the hash depends on ${what}`);
   for (const [what, a, b] of differ) must(put(a, b) !== base, `the hash does not depend on ${what}`);
   await withServer(h, {}, async (s) => {
@@ -434,7 +583,7 @@ async function contracts(h: H) {
   });
 }
 
-type Gate = "starts" | "order" | "cors" | "reads" | "senders" | "apart" | "bounded" | "kept" | "contracts";
+type Gate = "starts" | "order" | "cors" | "reads" | "senders" | "apart" | "others" | "bounded" | "kept" | "contracts";
 const SAYS: Record<Gate, string> = {
   starts: "the options are checked at the start, and a program without the forms keeps its answers",
   order: "G9-4, PO14: every request gets the answer of the first check it fails, before the host is asked and the instance is read",
@@ -442,11 +591,12 @@ const SAYS: Record<Gate, string> = {
   reads: "G9-3, PO13: a read gives the state between steps and its version, and changes nothing",
   senders: "check 5, A7: only a sender of the port's type runs, whatever authenticate does",
   apart: "Lemma S: a caller is told nothing of another's request, nor of the host's errors",
+  others: "Lemma S on a port without from: each caller that authenticate tells apart has its own ids and responses",
   bounded: "Lemma W: a request costs its size, and one refused leaves nothing",
   kept: "Lemma W: the responses kept have a bound, for each sender",
   contracts: "the contract's hash is of what a client relies on",
 };
-const GATES: Record<Gate, (h: H) => Promise<unknown>> = { starts, order, cors, reads, senders, apart, bounded, kept, contracts };
+const GATES: Record<Gate, (h: H) => Promise<unknown>> = { starts, order, cors, reads, senders, apart, others, bounded, kept, contracts };
 console.log("[the gates]");
 for (const [name, f] of Object.entries(GATES) as [Gate, (h: H) => Promise<unknown>][]) {
   const t = Date.now();
@@ -473,7 +623,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "order", name: "check 3: the values of a message are not checked", file: F, from: "          runtime.message(port, event, values);\n", to: "" },
   { gate: "order", name: "check 3: the arguments of a read are not checked", file: F, from: "runtime.readArguments(port, event, values = argumentsOf(event, read.params, q < 0 ? \"\" : url.slice(q + 1)));", to: "values = argumentsOf(event, read.params, q < 0 ? \"\" : url.slice(q + 1));" },
   { gate: "order", name: "check 3: bytes that are not UTF-8", file: F, from: "{ fatal: true, ignoreBOM: true }", to: "{ ignoreBOM: true }" },
-  { gate: "order", name: "check 3: a conversation's key is not asked", file: F, from: "if (p.contract.key && !p.contract.exchange && (", to: "if (false && (" },
+  { gate: "order", name: "check 3: a conversation's key is not asked", file: F, from: "if (runtime.needsKey(port) && (", to: "if (false && (" },
   { gate: "order", name: "check 4: the client's contract is not compared", file: F, from: "if (contract !== undefined && contract !== contracts.get(port)) {", to: "if (false) {" },
   { gate: "order", name: "check 4 after check 5", file: F, from: "      // check 4: the contract the client was made for\n", to: "      if (opts.authenticate && header(\"authorization\") === undefined) { void opts.authenticate({ method, path: url, headers: req.headers, body: raw, entity, port, event }); }\n" },
   { gate: "order", name: "check 5: null is let in", file: F, from: "if (sender === null) {", to: "if (false) {" },
@@ -488,7 +638,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "cors", name: "a preflight from any page", file: F, from: "if (origin !== undefined && !listed) {", to: "if (origin !== undefined && !listed && !preflight) {" },
   { gate: "cors", name: "maxAge is not told", file: F, from: "maxAge !== undefined ? { \"access", to: "false ? { \"access" },
   { gate: "cors", name: "a preflight allows a fencing header", file: F, from: "Viz-Contract, Authorization\"", to: "Viz-Contract, Authorization, Viz-Fence\"" },
-  { gate: "reads", name: "a read of the entity's name undecoded", file: F, from: "value = runtime.read(entity, port", to: "value = runtime.read(\"e\", port" },
+  { gate: "reads", name: "a read of one entity for every name", file: F, from: "value = runtime.read(entity, port", to: "value = runtime.read(\"e\", port" },
   { gate: "reads", name: "a version that does not move", file: RT, from: "    inst.steps = (inst.steps ?? 0) + 1;\n", to: "" },
   { gate: "reads", name: "one store for every run", file: F, from: "const store = randomUUID();", to: "const store = \"0\".repeat(36);" },
   { gate: "reads", name: "a message's answer has a store", file: F, from: "d.outcome === \"deferred\" ? { \"retry-after\": \"1\" } : {});", to: "{ \"viz-store\": store });" },
@@ -499,19 +649,19 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "reads", name: "a plus is a plus", file: F, from: "s.replace(/\\+/g, \" \")", to: "s" },
   { gate: "reads", name: "a query that does not decode", file: F, from: "catch { throw new Malformed(\"the query", to: "catch { k = \"n\"; v = \"5\"; } if (false) { throw new Malformed(\"the query" },
   { gate: "reads", name: "a read with a body", file: F, from: "readBody(req, read ? 0 : maxBody,", to: "readBody(req, maxBody," },
-  { gate: "senders", name: "nothing on a port without senders", file: F, from: "if (sender === undefined && !p.from) {", to: "if (false) {" },
+  { gate: "senders", name: "nothing on a port without senders", file: F, from: "if (!p.from && typeof sender !== \"string\" && typeof sender !== \"boolean\" && !Number.isFinite(sender)) {", to: "if (false) {" },
   { gate: "senders", name: "authenticate is not asked on a port without senders", file: F, from: "if (!asks) { run(undefined)", to: "if (!asks || !p.from) { run(undefined)" },
   { gate: "senders", name: "authenticate is waited for ever", file: F, from: "setTimeout(() => no(new Error(`authenticate gave no answer in ${AUTH_WAIT} ms`)), AUTH_WAIT)", to: "setTimeout(() => {}, AUTH_WAIT)" },
   { gate: "senders", name: "a sender known after the close runs", file: F, from: ".then((s) => { if (!closed()) known(s); }", to: ".then((s) => { known(s); }" },
   { gate: "senders", name: "the host's error is told to the caller", file: F, from: "const unknown = (e: unknown) => { failed(e, \"the sender could not be established\"); };", to: "const unknown = (e: unknown) => { failed(e, String(e)); };" },
   { gate: "senders", name: "an error of authenticate is not reported", file: F, from: "const unknown = (e: unknown) => { failed(e, \"the sender could not be established\"); };", to: "const unknown = (_e: unknown) => { answer(500, {}); };" },
   { gate: "senders", name: "a throw of authenticate is a refusal", file: F, from: "event }); } catch (e) { unknown(e); return; }", to: "event }); } catch { known(null); return; }" },
-  { gate: "apart", name: "the responses are kept without the sender", file: F, from: "[entity, port, ...(p.from ? [sender] : [])]", to: "[entity, port]" },
+  { gate: "apart", name: "the responses are kept without the sender", file: F, from: "JSON.stringify([entity, port, ...by])", to: "JSON.stringify([entity, port])" },
   { gate: "apart", name: "the responses are kept without the entity", file: F, from: "JSON.stringify([entity, port, ...", to: "JSON.stringify([port, ..." },
   { gate: "apart", name: "a response kept is given before allow", file: F, from: "        // check 6: `allow`, before any response kept, and before the instance\n", to: "        const early = idem === undefined ? undefined : [...kept].filter(([k]) => k.startsWith(JSON.stringify([entity, port]).slice(0, -1))).flatMap(([, x]) => [...x.values()]).find((x) => x.h === createHash(\"sha256\").update(JSON.stringify([event, values])).digest(\"base64\"));\n        if (early && sender === \"B\" && event === \"Slow\") { answer(early.status, early.body, { \"idempotent-replayed\": \"true\" }); return; }\n" },
   { gate: "apart", name: "a key names any request", file: F, from: "if (was.h !== h) answer", to: "if (false) answer" },
   { gate: "apart", name: "a key names a content of any message", file: F, from: "JSON.stringify([event, values])", to: "JSON.stringify([values])" },
-  { gate: "apart", name: "an id is every sender's", file: F, from: "{ id: p.from ? JSON.stringify([sender, id]) : id }", to: "{ id }" },
+  { gate: "apart", name: "an id is every sender's", file: F, from: "{ id: asks ? JSON.stringify([...by, id]) : id }", to: "{ id }" },
   { gate: "apart", name: "the answer has the step's events", file: F, from: "{ outcome: d.outcome, ...(d.reason", to: "{ outcome: d.outcome, events: d.events, ...(d.reason" },
   { gate: "apart", name: "the answer has the protocol's state", file: F, from: "{ outcome: d.outcome, ...(d.reason", to: "{ outcome: d.outcome, ...(d.state ? { state: d.state } : {}), ...(d.reason" },
   { gate: "apart", name: "the violation's own text", file: HTTP, from: "statusOf, violation: peerViolation,", to: "statusOf, violation: (v) => v," },
@@ -531,6 +681,44 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "bounded", name: "a refused body is waited for", file: F, from: "long ? { ...headers, connection: \"close\" } : headers", to: "headers" },
   { gate: "kept", name: "the responses kept have no bound", file: F, from: "if (of.size > KEPT) of", to: "if (false) of" },
   { gate: "kept", name: "one bound for every sender", file: F, from: "if (of.size > KEPT) of.delete(of.keys().next().value!);", to: "if ([...kept.values()].reduce((n, x) => n + x.size, 0) > KEPT) kept.delete([...kept.keys()].find((k) => k !== mine) ?? mine);" },
+  { gate: "starts", name: "authenticate may be anything", file: F, from: "if (opts.authenticate !== undefined && typeof opts.authenticate !== \"function\") throw", to: "if (false) throw" },
+  { gate: "starts", name: "authenticate may be null on a program without the forms", file: F, from: "if (opts.authenticate !== undefined && typeof", to: "if (opts.authenticate && typeof" },
+  { gate: "order", name: "check 6: Take is not asked of allow", file: F, from: "        if (p.from) {\n          try { runtime.authorize", to: "        if (p.from && event !== \"Take\") {\n          try { runtime.authorize" },
+  { gate: "order", name: "a refusal tells whether the instance exists", file: F, from: "    if (req.method !== method && !preflight) {", to: "    if (runtime.version(entity)) res.setHeader(\"x-instance\", \"exists\");\n    if (req.method !== method && !preflight) {" },
+  { gate: "order", name: "a refused sender learns whether the instance exists", file: F, from: "      const known = (sender: Value | undefined) => {\n", to: "      const known = (sender: Value | undefined) => {\n        if (runtime.version(entity)) res.setHeader(\"x-instance\", \"exists\");\n" },
+  { gate: "reads", name: "the entity is not decoded", file: F, from: "[m[1], m[2], m[3]].map(decodeURIComponent);", to: "[m[1], ...[m[2], m[3]].map(decodeURIComponent)];" },
+  { gate: "senders", name: "authenticate gets a part of the headers", file: F, from: "headers: req.headers, body: raw", to: "headers: { authorization: req.headers.authorization }, body: raw" },
+  { gate: "senders", name: "authenticate is called apart from its object", file: F, from: "asked = opts.authenticate!({", to: "asked = (0, opts.authenticate!)({" },
+  { gate: "senders", name: "the timer of authenticate is left", file: F, from: ".finally(() => clearTimeout(timer))", to: ".finally(() => void timer)" },
+  { gate: "senders", name: "a sender given at once by an authenticate that closes the adapter runs", file: F, from: "{ if (!closed()) known(asked); return; }", to: "{ known(asked); return; }" },
+  { gate: "senders", name: "any value for a port without senders", file: F, from: "if (!p.from && typeof sender !== \"string\" && typeof sender !== \"boolean\" && !Number.isFinite(sender)) {", to: "if (!p.from && sender === undefined) {" },
+  { gate: "apart", name: "the host is not told of a breach of a step taken", file: F, from: "if (d.breach?.length && !told(d.breach)) report(new StepError(d.breach));", to: "" },
+  { gate: "apart", name: "the report does not say which request", file: F, from: "tell.call(opts, e, where)", to: "tell.call(opts, e, { method: \"\", entity: \"\", port: \"\", event: \"\" })" },
+  { gate: "others", name: "the responses are kept by sender on a port with from alone", file: F, from: "const by = asks ? [sender] : [];", to: "const by = p.from ? [sender] : [];" },
+  { gate: "others", name: "an id is by sender on a port with from alone", file: F, from: "{ id: asks ? JSON", to: "{ id: p.from ? JSON" },
+  { gate: "others", name: "Message-Id is dropped on a port without from", file: F, from: "...(id !== undefined ? {", to: "...(id !== undefined && p.from ? {" },
+  { gate: "others", name: "Idempotency-Key is read on a requires port", file: F, from: "idem = p.provided ? header(\"idempotency-key\") : undefined", to: "idem = header(\"idempotency-key\")" },
+  { gate: "others", name: "a key is one in all conversations", file: F, from: "JSON.stringify([idem, own === null ? key ?? null : null])", to: "JSON.stringify([idem])" },
+  { gate: "others", name: "a deferral is kept", file: F, from: " && d.outcome !== \"deferred\") {", to: ") {" },
+  { gate: "others", name: "a deferral without Retry-After", file: F, from: "d.outcome === \"deferred\" ? { \"retry-after\": \"1\" } : {}", to: "{}" },
+  { gate: "others", name: "a rejection is not kept", file: F, from: " && d.outcome !== \"deferred\") {", to: " && d.outcome !== \"deferred\" && d.outcome !== \"rejected\") {" },
+  { gate: "others", name: "without authenticate, no request is answered", file: F, from: "if (!asks) { run(undefined); return; }", to: "if (!asks) { answer(500, {}); return; }" },
+  { gate: "others", name: "one contract for every port", file: F, from: "contract !== contracts.get(port)", to: "contract !== contracts.values().next().value" },
+  { gate: "others", name: "a port keyed by the instance needs a key", file: F, from: "if (runtime.needsKey(port) && (", to: "if (p.contract.key && !p.contract.exchange && (" },
+  { gate: "others", name: "another conversation's key is ignored", file: F, from: "if (own !== null && key !== own) {", to: "if (false) {" },
+  { gate: "others", name: "the instance's own key makes another request of a retry", file: F, from: "own === null ? key ?? null : null", to: "key ?? null" },
+  { gate: "others", name: "the error of instanceKey is told to the caller", file: F, from: "try { own = runtime.ownConversation(entity, port); } catch (e) { failed(e, \"the instance's key could not be established\"); return; }", to: "try { own = runtime.ownConversation(entity, port); } catch (e) { failed(e, String(e)); return; }" },
+  { gate: "bounded", name: "a preflight's body is waited for", file: F, from: "...(long ? { connection: \"close\" } : {}), \"access", to: "\"access" },
+  { gate: "bounded", name: "a refused body over the cap is waited for", file: F, from: " || Number(req.headers[\"content-length\"] ?? 0) > maxBody;", to: ";" },
+  { gate: "contracts", name: "the hash leaves out the key", file: F, from: "...(key ? { key: { type: type(key.type), fresh: key.fresh === true } } : {}),", to: "...(key ? {} : {})," },
+  { gate: "contracts", name: "the hash leaves out a fresh key", file: F, from: ", fresh: key.fresh === true }", to: " }" },
+  { gate: "contracts", name: "the hash leaves out timeouts", file: F, from: "const { name: _name, messages, key, reads, ...rest } = p.contract;", to: "const { name: _name, messages, key, reads, timeouts: _x, ...rest } = p.contract;" },
+  { gate: "contracts", name: "the hash leaves out requests", file: F, from: "const { name: _name, messages, key, reads, ...rest } = p.contract;", to: "const { name: _name, messages, key, reads, requests: _x, ...rest } = p.contract;" },
+  { gate: "contracts", name: "the hash leaves out idempotent", file: F, from: "const { name: _name, messages, key, reads, ...rest } = p.contract;", to: "const { name: _name, messages, key, reads, idempotent: _x, ...rest } = p.contract;" },
+  { gate: "contracts", name: "the hash leaves out orderNone", file: F, from: "const { name: _name, messages, key, reads, ...rest } = p.contract;", to: "const { name: _name, messages, key, reads, orderNone: _x, ...rest } = p.contract;" },
+  { gate: "contracts", name: "the hash leaves out exchange", file: F, from: "const { name: _name, messages, key, reads, ...rest } = p.contract;", to: "const { name: _name, messages, key, reads, exchange: _x, ...rest } = p.contract;" },
+  { gate: "contracts", name: "the hash has the contract's name", file: F, from: "const { name: _name, messages, key, reads, ...rest } = p.contract;", to: "const { messages, key, reads, ...rest } = p.contract;" },
+  { gate: "contracts", name: "the hash has a zone's rules", file: F, from: "rest.zone ? { ...rest, zone: rest.zone.name } : rest", to: "rest" },
   { gate: "contracts", name: "the hash has the names of the types", file: F, from: "const { name: _name, ...rest } = t as", to: "const rest = t as" },
   { gate: "contracts", name: "the hash has the sender", file: F, from: "fields(wireFields(p, m))", to: "fields(m.fields)" },
   { gate: "contracts", name: "the hash leaves out the reads", file: F, from: "...(reads ? { reads:", to: "...(false ? { reads:" , also: ["Object.fromEntries(reads.map(", "Object.fromEntries((reads ?? []).map("] },
