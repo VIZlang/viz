@@ -8,9 +8,13 @@
 // action, it says whether the step is possible, its events, whether a request is refused, and what the whole state after
 // must be: what no rule computes is listed by the kind of step that may change it (`CHANGES`), and is as it was in every
 // other. So a wrong monitor, or an event with a wrong sender, is seen in the step that makes it, not when a verdict needs it.
+// What a handler computes is the interpreter's, which the reference records (`recorded` in regions.ts): the handler that
+// must run did, once, with the values of the message and of the state, and the step is what it returned. The first state,
+// and in each state the checks on it and the bounds of time, are computed here too.
 import type { RComponent, RService, RType, Value } from "../../src/lang/typecheck.js";
 import type { Action, Conv, Ded, Event, Msg, State, StepResult } from "../../src/run/step.js";
-import type { Inspect, Taken } from "./regions.js";
+import type { ComponentImpl, Send } from "../../src/check/impl.js";
+import type { Inspect, Ran, Taken } from "./regions.js";
 import { canon } from "./reference.js";
 
 type Port = RService["ports"][number];
@@ -24,8 +28,8 @@ type Form =
   | { k: "never"; e: Ref } | { k: "at_most"; n: number; e: Ref } | { k: "at_most within"; n: number; e: Ref; d: number }
   | { k: "precedes" | "precedes each" | "first precedes each" | "precedes each within"; a: Ref; b: Ref; d?: number }
   | { k: "after never"; a: Ref; b: Ref } | { k: "respond" | "respond within"; a: Ref; b: Ref; or?: Ref[]; d?: number }
-  | { k: "per at_most"; s: Ref; n: number; e: Ref } | { k: "after until"; s: Ref; t: Ref; e: Ref } | { k: "after for"; s: Ref; d: number; e: Ref }
-  | { k: "always"; op: string; e: Ref; x?: string; bound?: number; max: number } | { k: "only if"; b: Ref; c: Ref };
+  | { k: "per at_most"; s: Ref; n: number; e: Ref } | { k: "after until"; s: Ref; t: Ref; e: Ref; n?: number } | { k: "after for"; s: Ref; d: number; e: Ref; n?: number }
+  | { k: "always"; op: string; e: Ref; x?: string; bound?: number; cmp: string; max: number } | { k: "only if"; b: Ref; c: Ref };
 interface Prop { name: string; each: boolean; form: Form; i: number; key: string | null; row: string | null }
 
 const ref = (text: string): Ref => {
@@ -48,7 +52,9 @@ const FORMS: [string, (m: string[]) => Form][] = [
   [`per ${E}: at_most (\\d+) ${E}`, (m) => ({ k: "per at_most", s: ref(m[1]), n: +m[2], e: ref(m[3]) })],
   [`after ${E} until ${E}: never ${E}`, (m) => ({ k: "after until", s: ref(m[1]), t: ref(m[2]), e: ref(m[3]) })],
   [`after ${E} for (\\d+)ms: never ${E}`, (m) => ({ k: "after for", s: ref(m[1]), d: +m[2], e: ref(m[3]) })],
-  [`always (\\w+)\\(${E}(?:: (\\w+))?\\)(?: bound (\\d+))? <= (\\d+)`, (m) => ({ k: "always", op: m[1], e: ref(m[2]), ...(m[3] ? { x: m[3] } : {}), ...(m[4] ? { bound: +m[4] } : {}), max: +m[5] })],
+  [`after ${E} until ${E}: at_most (\\d+) ${E}`, (m) => ({ k: "after until", s: ref(m[1]), t: ref(m[2]), n: +m[3], e: ref(m[4]) })],
+  [`after ${E} for (\\d+)ms: at_most (\\d+) ${E}`, (m) => ({ k: "after for", s: ref(m[1]), d: +m[2], n: +m[3], e: ref(m[4]) })],
+  [`always (\\w+)\\(${E}(?:: (\\w+))?\\)(?: bound (\\d+))? (<=|==) (\\d+)`, (m) => ({ k: "always", op: m[1], e: ref(m[2]), ...(m[3] ? { x: m[3] } : {}), ...(m[4] ? { bound: +m[4] } : {}), cmp: m[5], max: +m[6] })],
   [`${E} only if ${E}`, (m) => ({ k: "only if", b: ref(m[1]), c: ref(m[2]) })],
 ];
 const RULES = FORMS.map(([re, make]) => [new RegExp(`^${re}$`), make] as const);
@@ -103,39 +109,49 @@ export const CELLS: string[] = [
 ];
 
 // ---------------------------------------------------------------- the monitors
-/** What a property keeps: whether its A (or its scope) is open, a count or an amount, the sender bound, and the instants
- *  it measures from, each the state's own or "new". `rest`: the place of the sender, which keeps the last one when the
- *  property is not open, and is not read then */
-interface Mon { on: boolean; n: number | null; v: Value; at: (number | "new")[]; rest: Value }
+/** What a property keeps: whether its A (or its scope) is open, a count or an amount, the values its A bound (its sender
+ *  among them), and the instants it measures from, each the state's own or "new". `rest`: the places of those values, which
+ *  keep the last ones when the property is not open, and are not read then */
+interface Mon { on: boolean; n: number | null; v: Value[]; at: (number | "new")[]; rest: Value[] }
 const TIMED = new Set(["at_most within", "precedes each within", "respond within", "after for"]);
+/** the names an event binds, each with its value in an event (the sender is the last one) */
+const bound = (r: Ref): { name: string; of: (e: Event) => Value }[] => [...r.binds.map((name, k) => ({ name, of: (e: Event) => e.values[k] })),
+  ...(r.from !== undefined && !isValue(r.from) ? [{ name: r.from, of: (e: Event) => e.values[e.values.length - 1] }] : [])];
+/** the values bound by the first event of a form that compares them with those of a later one */
+const binding = (f: Form) => (f.k === "precedes each" || f.k === "precedes each within" || f.k === "first precedes each" || f.k === "respond" || f.k === "respond within" ? bound(f.a) : []);
+const NOTHING: Value[] = [];
 /** the monitor of property `p` as the state keeps it */
 function kept(p: Prop, s: State): Mon {
   const m = s.mon[p.i], a = typeof m === "number" ? [m] : p.each ? m.slice(2) : m, k = p.form.k;
-  const at = TIMED.has(k) ? s.tc![p.i].filter((x): x is number => x !== null) : [], rest = null;
+  const at = TIMED.has(k) ? s.tc![p.i].filter((x): x is number => x !== null) : [], rest = NOTHING, v = NOTHING;
   switch (k) {
-    case "never": case "only if": case "at_most within": return { on: false, n: 0, v: null, at, rest };
-    case "at_most": case "always": return { on: false, n: a[0] as number | null, v: null, at, rest };
-    case "per at_most": return { on: false, n: a[1] as number, v: null, at, rest };
-    case "precedes": case "after never": case "after until": case "after for": return { on: a[0] === 1, n: 0, v: null, at, rest };
-    default: return { on: a[0] === 1, n: 0, v: a[0] === 1 ? a[1] ?? null : null, at, rest: a[1] ?? null };
+    case "never": case "only if": case "at_most within": return { on: false, n: 0, v, at, rest };
+    case "at_most": case "always": return { on: false, n: a[0] as number | null, v, at, rest };
+    case "per at_most": return { on: false, n: a[1] as number, v, at, rest };
+    case "precedes": case "after never": return { on: a[0] === 1, n: 0, v, at, rest };
+    case "after until": case "after for": return { on: a[0] === 1, n: a[1] as number, v, at, rest };
+    default: { const vs = a.length > 1 ? a.slice(1) : NOTHING; return { on: a[0] === 1, n: 0, v: a[0] === 1 ? vs : v, at, rest: vs }; }
   }
 }
-/** the monitor `m` of property `p` as a state writes it, all of it: `first` gives its length, `watched` the key of a 'for
- *  each' (undefined when it watches none); and its instants, the empty places before them */
-function written(p: Prop, m: Mon, first: State, watched: Value | undefined): { mon: number | Value[]; tc: (number | "new" | null)[] } {
-  const on = m.on ? 1 : 0, was = first.mon[p.i], binds = typeof was === "number" ? 0 : was.length - (p.each ? 2 : 0) - 1;
-  const body = ((): Value[] => {
-    switch (p.form.k) {
-      case "never": case "only if": case "at_most within": return [0];
-      case "at_most": case "always": return [m.n];
+/** the monitor before any event */
+const unmoved = (p: Prop): Mon => ({ on: false, n: p.form.k === "always" && (p.form.op === "first" || p.form.op === "last") ? null : 0, v: NOTHING, at: [], rest: binding(p.form).map(() => null) });
+/** the monitor `m` of property `p` as a state writes it, all of it: `watched` is the key of a 'for each' (undefined when it
+ *  watches none); and its instants, the empty places before them */
+function written(p: Prop, m: Mon, watched: Value | undefined): { mon: number | Value[]; tc: (number | "new" | null)[] } {
+  const on = m.on ? 1 : 0, f = p.form;
+  const body = ((): number | Value[] => {
+    switch (f.k) {
+      case "never": case "only if": case "at_most within": return 0;
+      case "at_most": return m.n!;
+      case "always": return [m.n];
       case "per at_most": return [1, m.n];
-      case "precedes": case "after never": return [on];
-      case "after until": case "after for": return [on, 0];
-      default: return binds ? [on, m.rest] : [on];
+      case "precedes": case "after never": return on;
+      case "after until": case "after for": return [on, m.n];
+      default: return [on, ...m.rest];
     }
   })();
-  const slots = first.tc?.[p.i].length ?? 0;
-  return { mon: p.each ? [watched === undefined ? 0 : 1, watched ?? null, ...body] : typeof was === "number" ? body[0] as number : body, tc: [...Array.from({ length: slots - m.at.length }, () => null), ...m.at] };
+  const empty = (f.k === "at_most within" ? f.n : TIMED.has(f.k) ? 1 : 0) - m.at.length;
+  return { mon: p.each ? [watched === undefined ? 0 : 1, watched ?? null, ...(typeof body === "number" ? [body] : body)] : body, tc: empty ? [...Array.from({ length: empty }, () => null), ...m.at] : m.at };
 }
 /** how the sender of an event is read: as the design says, not at all, or as one no event has */
 type Reading = "right" | "blind" | "deaf";
@@ -147,7 +163,6 @@ function after(p: Prop, before: Mon, events: Event[], watched: Value | undefined
   const m: Mon = { ...before, at: [...before.at] }, f = p.form;
   const recent = (d: number) => m.at[0] === "new" || within(m.at[0], d);
   for (const [j, e] of events.entries()) {
-    const sender = e.values[e.values.length - 1];
     const is = (r: Ref, x = e): boolean => {
       if (r.port !== x.port || r.dir !== x.dir || r.msg !== x.msg) return false;
       if (r.key !== undefined && (watched === undefined || x.key !== watched)) return false;
@@ -171,31 +186,35 @@ function after(p: Prop, before: Mon, events: Event[], watched: Value | undefined
           if (is(f.b) || ("or" in f && f.or!.some((x) => is(x)))) {
             if (!m.on) bad = !answer;
             else {
-              if (f.b.from !== undefined && !isValue(f.b.from) && how !== "blind" && f.a.from === f.b.from && m.v !== sender) bad = true;
+              const of = binding(f);
+              for (const b of of.length ? bound(f.b) : []) { const k = of.findIndex((a) => a.name === b.name); if (k >= 0 && !(how === "blind" && b.name === f.b.from) && m.v[k] !== b.of(e)) bad = true; }
               if (f.k === "precedes each within" && !recent(f.d!)) bad = true;
-              if (!first) { m.on = false; m.v = null; m.at = []; }
+              if (!first) { m.on = false; m.v = NOTHING; m.at = []; }
             }
           }
           if (is(f.a) && !(first && m.on)) {
             // an answer is owed from the oldest A without one, and an A counts from the latest
             if (TIMED.has(f.k) && !(answer && m.on)) m.at = ["new"];
             m.on = true;
-            m.v = m.rest = f.a.from !== undefined && !isValue(f.a.from) ? sender : null;
+            m.v = m.rest = binding(f).map((b) => b.of(e));
           }
           return bad;
         }
         case "per at_most": if (is(f.s)) m.n = 0; return is(f.e) && ++m.n! > f.n;
-        case "after until": if (is(f.s)) m.on = true; if (is(f.t)) m.on = false; return is(f.e) && m.on;
+        case "after until": if (is(f.s)) { m.on = true; m.n = 0; } if (is(f.t)) m.on = false; return is(f.e) && m.on && (f.n === undefined || ++m.n! > f.n);
         case "after for":
-          if (is(f.s)) { m.on = true; m.at = ["new"]; }
+          if (is(f.s)) { m.on = true; m.n = 0; m.at = ["new"]; }
           if (!is(f.e) || !m.on) return false;
-          if (recent(f.d)) return true;
+          if (recent(f.d)) return f.n === undefined || ++m.n! > f.n;
           m.on = false; m.at = [];
           return false;
         case "always":
-          if (is(f.e)) m.n = f.op === "count" ? m.n! + 1 : e.values[f.e.binds.indexOf(f.x!)] as number;
-          return m.n !== null && ((f.bound !== undefined && m.n > f.bound) || m.n > f.max);
-        case "only if": return is(f.b) && !events.slice(0, j).some((x) => is(f.c, x));
+          if (is(f.e)) { const x = f.op === "count" ? 1 : e.values[f.e.binds.indexOf(f.x!)] as number; m.n = f.op === "last" ? x : f.op === "first" ? m.n ?? x : m.n! + x; }
+          return m.n !== null && ((f.bound !== undefined && Math.abs(m.n) > f.bound) || (f.cmp === "==" ? m.n !== f.max : m.n > f.max));
+        case "only if": {
+          const cs = bound(f.c);
+          return is(f.b) && !events.slice(0, j).some((x) => is(f.c, x) && bound(f.b).every((b) => { const c = cs.find((y) => y.name === b.name); return !c || (how === "blind" && b.name === f.b.from) || c.of(x) === b.of(e); }));
+        }
       }
     })();
     if (broken) return { mon: m, bad: true, at: j };
@@ -203,7 +222,7 @@ function after(p: Prop, before: Mon, events: Event[], watched: Value | undefined
   return { mon: m, bad: false, at: -1 };
 }
 const show = (m: Mon) => JSON.stringify(m);
-const sameMon = (x: Mon, y: Mon) => x.on === y.on && x.n === y.n && x.v === y.v && same(x.at, y.at);
+const sameMon = (x: Mon, y: Mon) => x.on === y.on && x.n === y.n && same(x.v, y.v) && same(x.at, y.at);
 
 // ---------------------------------------------------------------- the conversations
 type Side = Pick<Conv, "k" | "o" | "mv" | "ev" | "ci" | "co" | "last">;
@@ -241,10 +260,9 @@ type StepKind = "read" | "send" | "fault" | "turned away" | "taken by the peer" 
  *  compile, and fails at the first step. */
 const CHANGES: Record<keyof State, "computed" | readonly StepKind[]> = {
   mv: "computed", ev: "computed", ci: "computed", co: "computed", last: "computed", cv: "computed", dd: "computed", fb: "computed",
-  mon: "computed", tc: "computed", goal: "computed",
-  // what a handler does is the interpreter's: its variables, the timers it starts, the results it remembers
-  v: ["handled"], tm: ["handled"], px: ["handled"],
-  now: ["time"], ik: [], dk: [], tl: [],
+  mon: "computed", tc: "computed", goal: "computed", v: "computed", tm: "computed",
+  // a program with a pure external, with dates or with timelines is not one the rules read
+  now: ["time"], ik: [], px: [], dk: [], tl: [],
 };
 const FIELDS = Object.entries(CHANGES).filter((x): x is [keyof State, readonly StepKind[]] => x[1] !== "computed");
 const kindOfStep = (a: Action, outcome: string | undefined): StepKind =>
@@ -260,14 +278,23 @@ const idsIn = (x: unknown, out: Set<number> = new Set()): Set<number> => {
   return out;
 };
 
+/** The step the design has for an action: its events in their order; at which of them, or after them, it stops, and why (a
+ *  property is judged on its own); the conversations after it, before the final ones end; and what the handler returned */
+interface Plan { events: Event[]; stop?: string; attempted?: Event; sides: (Side[] | null)[]; ran?: Ran }
+
 /** The rules for one program: `listed` takes the actions the step function offers in a state, `stepped` a step of it from
- *  `s`, and `overdue` the properties it says have an answer owed beyond its bound in a state. Each returns what is wrong,
- *  or "". `domain` gives the values the client may choose for a field, the ones the step function was given; `component`
- *  its timers and handlers; `reached` gets the cells of the table that this program needs. */
-export function rulesOf(text: string, service: RService, first: State, domain: (t: RType) => Value[], component: Pick<RComponent, "timers" | "handlers">, reached: Set<string> = new Set()): ReturnType<Inspect> {
+ *  `s`, `checked` what it says of a state alone, `bounds` the bounds it gives to the time that passes there, and `overdue`
+ *  the properties it says have an answer owed beyond its bound. Each returns what is wrong, or "". `first` is the first
+ *  state, held here (an error); `domain` gives the values the client may choose for a field, the ones the step function was
+ *  given; `component` its timers and handlers, and `impl` its interpreter; `reached` gets the cells of the table that this
+ *  program needs. */
+export function rulesOf(text: string, service: RService, first: State, domain: (t: RType) => Value[], component: RComponent, impl: Pick<ComponentImpl, "init" | "read">, reached: Set<string> = new Set()): ReturnType<Inspect> {
   for (const p of service.ports) if (!requestPort(p) && (p.provided || p.dedup || p.max !== undefined || p.contract.timeouts?.size) || p.contract.orderNone) throw new Error(`frontend-rules: the port ${p.name} is not one it reads`);
   for (const f of service.faults.list) if ((f.kind !== "loss" && f.kind !== "dup") || f.ports.some((n) => !requestPort(service.ports.find((p) => p.name === n)!))) throw new Error(`frontend-rules: a fault it does not read: ${f.kind} on ${f.ports.join(", ")}`);
-  const { allow, props, goals, reads } = textOf(text, service, first.ik !== undefined);
+  const other = service.externals.size ? "an external" : component.clocks?.length ? "a clock of dates" : component.lines?.length ? "a timeline" : component.vars.some((v) => v.type.k === "map" || v.type.k === "set") ? "a collection" : "";
+  if (other) throw new Error(`frontend-rules: a program with ${other} is not one it reads`);
+  const perKey = !!component.per;
+  const { allow, props, goals, reads } = textOf(text, service, perKey);
   /** the values an event of the client may have, its sender one that 'allow' lists (SN2) */
   const choices = new Map<string, string[]>();
   const choicesOf = (p: Port, ev: string): string[] => {
@@ -280,9 +307,9 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
     choices.set(p.name + ev, all);
     return all;
   };
-  const kindOf = (p: Port): Kind => (p.max !== undefined ? "keyed" : first.ik !== undefined && p.contract.key ? "per" : first.cv ? "plain beside a keyed port" : "plain");
   /** whether a port keeps its conversations apart: one by key, by instance or by exchange */
   const apart = service.ports.map((p) => p.max !== undefined || !!p.contract.key || !!p.contract.exchange);
+  const kindOf = (p: Port): Kind => (p.max !== undefined ? "keyed" : perKey && p.contract.key ? "per" : apart.includes(true) ? "plain beside a keyed port" : "plain");
   /** the directions of the peer's messages and of the component's */
   const sent = (p: Port) => (p.provided ? "?" : "!"), back = (p: Port) => (p.provided ? "!" : "?");
   const conversations = (s: State, i: number): Side[] => {
@@ -302,6 +329,10 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
       const n = p.contract.reads!.find((x) => x.name === a.read)!.params.length;
       return { head: { port: p.name, dir: "@", msg: a.read, values: [...a.values.slice(0, n), null, ...a.values.slice(n)] } };
     }
+    if (a.type === "env_receive") {
+      const c = conversations(s, i).find((x) => keyIn(p, x.k) === keyIn(p, a.key ?? null))!;
+      return { head: null, outcome: p.contract.trans.get(c.ev)!.has(`${back(p)}${c.co[a.index ?? 0].m}`) ? "received" : "ignored" };
+    }
     if (a.type !== "deliver") return { head: null };
     const cs = conversations(s, i), c = cs.find((x) => keyIn(p, x.k) === keyIn(p, a.key ?? null))!, m = c.ci[a.index ?? 0];
     const key = kindOf(p) === "keyed" ? { key: c.k } : {};
@@ -312,57 +343,91 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
     if (kindOf(p) === "keyed" && c.o === 0 && cs.filter((x) => x.o === 1).length >= p.max!) return { head: { port: p.name, dir: "~", msg: "Refused", values: [], ...key }, outcome: "refused" };
     return { head: { port: p.name, dir: "?", msg: m.m, values: m.a, ...key }, outcome: "received" };
   };
-  /** What the events of a step must be: the one of its action, first and alone, and then replies only */
-  const eventsAre = (a: Action, head: Event | null, events: Event[], windows: Taken["windows"]): string => {
-    const taken = events.filter((e) => e.dir !== "!" && service.ports.some((p) => p.name === e.port));
-    let want = head;
-    if (head && head.dir !== "~") {
-      const p = service.ports.find((x) => x.name === head.port)!, got = events[0]?.values ?? [];
-      if (head.dir === "@") { const n = p.contract.reads!.find((x) => x.name === head.msg)!.params.length; want = { ...head, values: head.values.map((v, k) => (k === n ? got[k] : v)) }; }
-      else {
-        // each instant is one of its whole window, chosen in this step
-        const at = p.contract.messages.get(head.msg)!.fields.flatMap((f, k) => (f.type.k === "time" ? [{ k, lo: f.type.lo!, hi: f.type.hi! }] : []));
-        if (windows && !same(windows.map((w) => [w.lo, w.hi]), at.map((x) => [x.lo, x.hi]))) return `the instants of ${showEvent(head)} are chosen in ${JSON.stringify(windows.map((w) => [w.lo, w.hi]))}, and the windows are ${JSON.stringify(at.map((x) => [x.lo, x.hi]))}`;
-        want = { ...head, values: head.values.map((v, k) => { const j = at.findIndex((x) => x.k === k); return j < 0 ? v : windows ? windows[j].h : got[k]; }) };
-      }
+  /** The event a step takes, with what the state before does not say: each instant of a message is one of its whole window,
+   *  chosen in this step, and a read has the value the component's read gave for its arguments */
+  const taking = (s: State, a: Action, head: Event, events: Event[], windows: Taken["windows"], ran: Ran[]): Event | string => {
+    if (head.dir === "~") return head;
+    const p = service.ports.find((x) => x.name === head.port)!, got = events[0]?.values ?? [];
+    if (head.dir === "@") {
+      const n = p.contract.reads!.find((x) => x.name === head.msg)!.params.length, r = ran[0];
+      if (ran.length !== 1 || r.what !== "read" || r.name !== head.msg || !same(r.args, head.values.slice(0, n)) || r.inst !== s.ik || !equal(r.vars, s.v)) return `the read ${showEvent(head)} is not evaluated once, on the state and with its arguments`;
+      return { ...head, values: head.values.map((v, k) => (k === n ? (r.value as Value) : v)) };
     }
-    if (taken.length !== (want ? 1 : 0) || (want && (events[0] !== taken[0] || !sameEvent(want, taken[0])))) return `${a.type} gives ${showEvents(events)}, and what it takes is ${want ? showEvent(want) : "no event"}`;
-    return "";
+    const at = p.contract.messages.get(head.msg)!.fields.flatMap((f, k) => (f.type.k === "time" ? [{ k, lo: f.type.lo!, hi: f.type.hi! }] : []));
+    if (windows && !same(windows.map((w) => [w.lo, w.hi]), at.map((x) => [x.lo, x.hi]))) return `the instants of ${showEvent(head)} are chosen in ${JSON.stringify(windows.map((w) => [w.lo, w.hi]))}, and the windows are ${JSON.stringify(at.map((x) => [x.lo, x.hi]))}`;
+    return at.length ? { ...head, values: head.values.map((v, k) => { const j = at.findIndex((x) => x.k === k); return j < 0 ? v : windows ? windows[j].h : got[k]; }) } : head;
   };
-  /** The conversations of port `i` after the events of a step: moved by the contract for the peer's message, for its
-   *  delivery (or its refusal: RR-R) and for each send, which both sides of a request port take at once (RR-S). `id`: the
-   *  identity of a new request. */
-  const moved = (s: State, i: number, a: Action, events: Event[], outcome: string | undefined, id: number | undefined): Side[] | string => {
-    const p = service.ports[i], { initial, trans } = p.contract, requests = requestPort(p);
-    const cs = conversations(s, i).map((c): Side => ({ ...c, ci: [...c.ci], co: [...c.co] }));
-    const of = (key: Value | undefined) => cs.find((c) => keyIn(p, c.k) === keyIn(p, key ?? null));
-    const opened = (key: Value | undefined, o: 0 | 1): Side => { const c: Side = { k: kindOf(p) === "per" ? s.ik! : key ?? null, o, mv: initial, ev: initial, ci: [], co: [], last: null }; cs.push(c); return c; };
-    if ("port" in a && a.port === p.name && a.type !== "read") {
-      const c = of(a.key) ?? opened(a.key, 0);
-      if (a.type === "env_send") {
-        const m: Msg = { m: a.msg, a: a.values, ...(requests ? { id } : {}) };
-        if (p.provided) c.last = m;
-        c.ci.push(m);
-        c.ev = trans.get(c.ev)!.get(`${sent(p)}${a.msg}`)!;
-      }
-      if (a.type === "lose") c.ci.splice(a.index, 1);
-      if (a.type === "dup") c.ci.push(copy(c.ci[a.index]));
-      if (a.type === "resend") c.ci.push(copy(c.last!));
-      if (a.type === "env_receive") { const [m] = c.co.splice(a.index ?? 0, 1); c.ev = trans.get(c.ev)!.get(`${back(p)}${m.m}`) ?? c.ev; }
-      if (a.type === "deliver") {
-        const [m] = c.ci.splice(a.index ?? 0, 1);
-        if (outcome === "received") { c.o = apart[i] ? 1 : 0; c.mv = trans.get(c.mv)!.get(`${sent(p)}${m.m}`)!; }
-        if (requests && (outcome === "rejected" || outcome === "refused")) c.ev = c.mv;
-      }
+  const find = (p: Port, cs: Side[], key: Value | undefined) => { const k = keyIn(p, key ?? null); return cs.find((c) => keyIn(p, c.k) === k); };
+  const opened = (s: State, p: Port, key: Value | undefined, o: 0 | 1): Side => ({ k: kindOf(p) === "per" ? s.ik! : key ?? null, o, mv: p.contract.initial, ev: p.contract.initial, ci: [], co: [], last: null });
+  const own = (cs: Side[]): Side[] => cs.map((c) => ({ ...c, ci: [...c.ci], co: [...c.co] }));
+  /** The conversations of port `i` after its own part of a step: moved by the contract for the peer's message, and for its
+   *  delivery (or its refusal: RR-R). `id`: the identity of a new request. */
+  const moved = (s: State, i: number, a: Extract<Action, { port: string }>, outcome: string | undefined, id: number | undefined): Side[] => {
+    const p = service.ports[i], { trans } = p.contract, requests = requestPort(p), cs = own(conversations(s, i));
+    let c = find(p, cs, a.key)!;
+    if (!c) cs.push((c = opened(s, p, a.key, 0)));
+    if (a.type === "env_send") {
+      const m: Msg = { m: a.msg, a: a.values, ...(requests ? { id } : {}) };
+      if (p.provided) c.last = m;
+      c.ci.push(m);
+      c.ev = trans.get(c.ev)!.get(`${sent(p)}${a.msg}`)!;
     }
-    for (const e of events) if (e.port === p.name && e.dir === "!") {
-      const c = of(e.key) ?? opened(e.key, 1), to = trans.get(c.mv)!.get(`${back(p)}${e.msg}`);
-      if (!to || (requests && c.ev !== c.mv)) return `${showEvent(e)} is sent with the component in ${c.mv} and the peer in ${c.ev}`;
-      c.mv = to;
-      if (requests) c.ev = to;
-      else { c.co.push({ m: e.msg, a: e.values }); if (apart[i]) c.o = 1; }
+    if (a.type === "lose") c.ci.splice(a.index, 1);
+    if (a.type === "dup") c.ci.push(copy(c.ci[a.index]));
+    if (a.type === "resend") c.ci.push(copy(c.last!));
+    if (a.type === "env_receive") { const [m] = c.co.splice(a.index ?? 0, 1); c.ev = trans.get(c.ev)!.get(`${back(p)}${m.m}`) ?? c.ev; }
+    if (a.type === "deliver") {
+      const [m] = c.ci.splice(a.index ?? 0, 1);
+      if (outcome === "received") { c.o = apart[i] ? 1 : 0; c.mv = trans.get(c.mv)!.get(`${sent(p)}${m.m}`)!; }
+      if (requests && (outcome === "rejected" || outcome === "refused")) c.ev = c.mv;
     }
     return cs;
+  };
+  /** One send of a handler: its event, and why the step stops there, if it does: the contract does not have it in the
+   *  component's state, it opens one conversation too many, or the queue is full. Both sides of a request port move at once
+   *  (RR-S), and on another port the message joins the queue. */
+  const sends = (s: State, plan: Plan, snd: Send): string => {
+    const i = service.ports.findIndex((p) => p.name === snd.port), p = service.ports[i], kind = kindOf(p), { trans, initial } = p.contract;
+    const key = kind === "keyed" ? snd.key ?? null : undefined, e: Event = { port: p.name, dir: "!", msg: snd.msg, values: snd.args, ...(key === undefined ? {} : { key }) };
+    const cs = (plan.sides[i] ??= own(conversations(s, i)));
+    let c = find(p, cs, key);
+    const to = trans.get(c?.mv ?? initial)!.get(`${back(p)}${snd.msg}`), full = !!c && c.co.filter((m) => !m.d).length >= p.contract.queue;
+    const why = !to ? "send_outside_protocol" : apart[i] && !c?.o && cs.filter((x) => x.o === 1).length >= (kind === "keyed" ? p.max! : 1) ? "too_many_conversations" : !requestPort(p) && full ? "queue_full" : "";
+    if (why) { plan.attempted = e; return why; }
+    if (!c) cs.push((c = opened(s, p, key, 1)));
+    if (requestPort(p) && c.ev !== c.mv) return `the peer is in ${c.ev}, and the component replies in ${c.mv}`;
+    c.mv = to!;
+    if (apart[i]) c.o = 1;
+    if (requestPort(p)) c.ev = to!; else c.co.push({ m: snd.msg, a: snd.args });
+    plan.events.push(e);
+    return "";
+  };
+  /** What the step must be. A message with no handler stops it. Its handler, or the timer's, runs once, on the variables
+   *  of the state and with the values of the message; and its sends follow in their order. */
+  const planOf = (s: State, a: Action, head: Event | null, outcome: string | undefined, id: number | undefined, ran: Ran[]): Plan | string => {
+    const plan: Plan = { events: head ? [head] : [], sides: service.ports.map((p, i) => ("port" in a && a.port === p.name && a.type !== "read" ? moved(s, i, a, outcome, id) : null)) };
+    if (kindOfStep(a, outcome) !== "handled") { if (a.type !== "read" && ran.length) return `${a.type}${outcome ? ` (${outcome})` : ""} runs a handler`; return plan; }
+    const name = head ? `${head.port}?${head.msg}` : `${(a as { timer: string }).timer}?`;
+    if (!component.handlers.has(name)) { plan.stop = "missing_handler"; return ran.length ? `the handler of ${name} runs, and there is none` : plan; }
+    if (!ran.length) { plan.stop = "no handler"; return plan; }
+    const r = (plan.ran = ran[0]), p = head && service.ports.find((x) => x.name === head.port)!;
+    if (r.fresh) throw new Error("frontend-rules: a handler that makes a new value is not one it reads");
+    const key = !p || p.contract.exchange || !apart[service.ports.indexOf(p)] ? undefined : kindOf(p) === "per" ? s.ik : head!.key;
+    if (ran.length !== 1 || r.what !== "run" || `${r.name}?${r.msg}` !== name || !same(r.args, head?.values ?? []) || r.key !== key || r.inst !== s.ik || !equal(r.vars, s.v)) return `the handler of ${name} does not run once, on the state and with the values of its message (${JSON.stringify(ran)})`;
+    if (!r.out) { plan.stop = "runtime_error"; return plan; }
+    for (const snd of r.out.sends) { const why = sends(s, plan, snd); if (why) { plan.stop = why; break; } }
+    return plan;
+  };
+  /** The timers after a step: as they were, but for the one that fires, and then as each statement of the handler says: armed
+   *  for an instant from this step's, a deadline already past being now, or not armed */
+  const timersAre = (s: State, a: Action, ran: Ran | undefined): (number | null | { after: number })[] => {
+    const tm: (number | null | { after: number })[] = [...(s.tm ?? [])];
+    if (a.type === "timer") tm[component.timers.indexOf(a.timer)] = null;
+    for (const op of ran?.out?.timers ?? []) {
+      if ("date" in op || ("at" in op && op.at.base !== "now")) throw new Error("frontend-rules: a timer at a stored instant or a date is not one it reads");
+      tm[component.timers.indexOf(op.timer)] = "at" in op ? { after: Math.max(op.at.off, 0) } : null;
+    }
+    return tm;
   };
   /** The same at the end of the step: a final state ends the conversation of its side, and one with no side is forgotten */
   const ended = (i: number, cs: Side[]): Side[] => {
@@ -373,20 +438,6 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
       if (over(p, c.ev)) c.ev = initial;
     }
     return cs.filter((c) => c.o === 1 || c.ci.length || c.co.length);
-  };
-  /** Whether a step that stops at a violation other than a property's has to stop there, "" when it does: a send must be
-   *  one the contract does not have, or find its queue full, and a message must have no handler. A runtime error is the
-   *  interpreter's to say. */
-  const stops = (s: State, a: Action, r: Extract<StepResult, { k: "violation" }>, outcome: string | undefined): string => {
-    if (kindOfStep(a, outcome) !== "handled") return `${a.type} ends with ${r.kind}, and it runs no handler`;
-    if (r.kind === "runtime_error") return "";
-    if (r.kind === "missing_handler") { const m = r.events[0]; return m && component.handlers.has(`${m.port}?${m.msg}`) ? `${showEvent(m)} has a handler` : ""; }
-    const e = r.attempted!, i = service.ports.findIndex((p) => p.name === e.port), p = service.ports[i], cs = moved(s, i, a, r.events, outcome, undefined);
-    if (typeof cs === "string") return cs;
-    const c = cs.find((x) => keyIn(p, x.k) === keyIn(p, e.key ?? null)), legal = p.contract.trans.get(c?.mv ?? p.contract.initial)!.has(`${back(p)}${e.msg}`);
-    const full = !requestPort(p) && (c?.co.filter((m) => !m.d).length ?? 0) >= p.contract.queue;
-    if (r.kind === "send_outside_protocol" ? !legal : r.kind === "queue_full" && legal && full) return "";
-    return `${showEvent(e)} is called ${r.kind}, and the component's state ${c?.mv ?? p.contract.initial} ${legal ? "takes it" : "does not have it"}`;
   };
   /** The keys a step may start to watch, in order: each property for each key asks once for each value of its key's type
    *  that the client's event brings into the state, until it watches one (docs/spec.md, "for each"). */
@@ -422,8 +473,11 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
   /** Every action that is possible in a state, but the client's requests and reads: the oldest message of each queue is
    *  taken, one with an instant also outside its window; each fault left, on each message; each armed timer; and what the
    *  peer of another port may send */
+  let seen: State | null = null, can: Set<string> = new Set();
   const possible = (s: State): Set<string> => {
-    const out = new Set<string>();
+    if (seen === s) return can;
+    const out = (can = new Set<string>());
+    seen = s;
     for (const [i, p] of service.ports.entries()) {
       const cs = conversations(s, i), loss = left(s, "loss", p) >= 0, dup = left(s, "dup", p) >= 0;
       for (const c of cs) {
@@ -440,9 +494,67 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
     component.timers.forEach((t, k) => { if (s.tm![k] !== null) out.add(`timer  null ${t}`); });
     return out;
   };
+  /** the first read, in their order, that has no value in a state for some arguments, and whether it has one for `args`:
+   *  an argument of an opaque type is each value that the variables have or an earlier argument is, and one new */
+  const failing = new Map<string, string | null>();
+  const valueless = (s: State, name: string, args: Value[]): boolean => { try { impl.read!(s.v, name, args, s.ik); return false; } catch { return true; } };
+  const noValue = (s: State): string | null => {
+    if (!component.reads?.size) return null;
+    const at = JSON.stringify([s.v, s.ik]), known = failing.get(at);
+    if (known !== undefined) return known;
+    const mine = [...new Set(JSON.stringify([s.v, s.ik ?? null]).match(/#\d+/g) ?? [])];
+    const some = (name: string, types: RType[], args: Value[]): boolean => {
+      if (args.length === types.length) return valueless(s, name, args);
+      const t = types[args.length], had = [...new Set([...mine, ...args.filter((x): x is string => typeof x === "string" && x.startsWith("#"))])];
+      return (t.k === "opaque" ? [...had, `#${1 + Math.max(0, ...had.map((x) => +x.slice(1)))}`] : domain(t)).some((v) => some(name, types, [...args, v]));
+    };
+    const found = [...component.reads.values()].find((r) => some(r.name, r.params.map((x) => x.type), []))?.name ?? null;
+    failing.set(at, found);
+    return found;
+  };
+  // ---- the first state: every side in its first state, nothing in flight, every fault left, and no event seen
+  {
+    const none = service.ports.map((): Msg[] => []), at = service.ports.map((p) => p.contract.initial), mons = props.map((p) => written(p, unmoved(p), undefined));
+    const want: State = {
+      v: impl.init(), mv: at, ev: at, ci: none, co: none, last: at.map(() => null), fb: service.faults.list.map((f) => (f.n === "any" ? -1 : f.n)), mon: mons.map((m) => m.mon), goal: goals.map(() => 0),
+      ...(apart.includes(true) ? { cv: at.map(() => []) } : {}), ...(perKey ? { ik: "#1" } : {}), ...(service.ports.some((p) => p.dedup) ? { dd: [] } : {}),
+      ...(service.time ? { now: 0, tm: component.timers.map(() => null), tc: mons.map((m) => m.tc as null[]) } : {}),
+    };
+    if (!equal(want, first)) throw new Error(`a rule of the design is broken: the first state is ${JSON.stringify(first)}, and the design says ${JSON.stringify(want)}`);
+  }
   return {
+    named(types) {
+      const of = (r: Ref, name: string): RType => {
+        const p = service.ports.find((x) => x.name === r.port)!, k = r.binds.indexOf(name);
+        if (k < 0) return p.from!.type;
+        if (r.dir !== "@") return p.contract.messages.get(r.msg)!.fields[k].type;
+        const rd = p.contract.reads!.find((x) => x.name === r.msg)!;
+        return [...rd.params.map((x) => x.type), rd.type][k];
+      };
+      const want = props.flatMap((p) => [...(p.each ? [service.ports.find((x) => x.name === refsOf(p.form)[0].port)!.contract.key!.type] : []), ...("a" in p.form ? binding(p.form).map((b) => of((p.form as { a: Ref }).a, b.name)) : [])]);
+      return equal(types, want) ? "" : `the properties keep values of the types ${JSON.stringify(types)}, and the design says ${JSON.stringify(want)}`;
+    },
+    checked(s, said) {
+      const read = noValue(s);
+      if (read !== null) return said?.kind === "runtime_error" && said.read === read && valueless(s, read, said.args) ? "" : `the read ${read} has no value in a state, and the step function says ${JSON.stringify(said)}`;
+      // what is possible beside a fault: with no message of the client's, and with one
+      const quiet = ![...possible(s)].some((x) => !/^(lose|dup|resend) /.test(x));
+      const asks = (p: Port, st: string) => [...p.contract.trans.get(st)!.keys()].some((e) => e[0] === sent(p));
+      const still = quiet && !service.ports.some((p, i) => requestPort(p) && (conversations(s, i).some((c) => c.ci.length < p.contract.queue && asks(p, c.ev)) || (apart[i] && s.cv![i].length <= (kindOf(p) === "keyed" ? p.max! : 0) && asks(p, p.contract.initial))));
+      const owed = quiet && props.find((p) => p.form.k === "respond" && kept(p, s).on);
+      const owes = (p: Port, st: string) => { const out = [...p.contract.trans.get(st)!.keys()]; return out.length > 0 && out.every((e) => e[0] === "!"); };
+      const want = owed ? `obligation ${owed.name}` : still && service.ports.some((p, i) => p.provided && conversations(s, i).some((c) => (!apart[i] || c.o === 1) && owes(p, c.mv))) ? "deadlock" : "no violation";
+      const got = said ? `${said.kind}${said.kind === "obligation" ? ` ${said.property}` : ""}` : "no violation";
+      return got === want ? "" : `a state is called ${got}, and the design says ${want}`;
+    },
+    bounds(s, invariants, alarms) {
+      const lag = service.time?.lag ?? 0, timers = (s.tm ?? []).flatMap((h) => (h === null ? [] : [[h, lag]]));
+      const answers = props.flatMap((p) => { const f = p.form, m = f.k === "respond within" ? kept(p, s) : null; return m?.on ? [[m.at[0] as number, f.k === "respond within" ? f.d! : 0, p.name]] : []; });
+      if (!same(invariants.map((x) => [x.h, x.b]), timers)) return `time is bounded by ${JSON.stringify(invariants)}, and the armed timers are ${JSON.stringify(timers)}`;
+      return same(alarms.map((x) => [x.h, x.b, x.property]), answers) ? "" : `the answers owed are ${JSON.stringify(alarms)}, and the design says ${JSON.stringify(answers)}`;
+    },
     listed(s, actions) {
-      const others = possible(s);
+      const others = new Set(possible(s));
       for (const a of actions) {
         if (a.type === "read" || (a.type === "env_send" && requestPort(service.ports.find((p) => p.name === a.port)!))) continue;
         if (!others.delete(nameOf(a))) return `${nameOf(a)} is offered, and it is not possible`;
@@ -467,7 +579,8 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
           const by = offers.get(k);
           if (!by) return `${p.name}${k} is not offered to the client`;
           const all = choicesOf(p, ev);
-          if (!same([...new Set(by)].sort(), all)) return `${p.name}${k} is offered with ${[...new Set(by)].join(" ")}, and the client may send it with ${all.join(" ")}`;
+          if (new Set(by).size !== by.length) return `${p.name}${k} is offered twice with the same values`;
+          if (!same([...by].sort(), all)) return `${p.name}${k} is offered with ${by.join(" ")}, and the client may send it with ${all.join(" ")}`;
           if (!p.from) return "";
           cell(ev[0] === "@" ? "SN2: a read" : "SN2: a request", p);
           if (p.from.type.k === "opaque") cell(ev[0] === "@" ? "SN2: an identity reads" : "SN2: an identity asks", p);
@@ -501,34 +614,40 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
       for (const x of late) cell(`a deadline passed: ${x.includes(".") ? "a clause" : "a property"}`, main);
       return same([...said].sort(), late.sort()) ? "" : `an answer is owed beyond its bound by ${late.join(", ") || "no property"}, and the step function says ${said.join(", ") || "none"}`;
     },
-    stepped(s, a, r, { within, fresh, watch, windows }) {
+    stepped(s, a, r, { within, fresh, watch, windows, ran }) {
       // an action that is offered is possible, but for a timer before its deadline (F5)
       const early = a.type === "timer" && component.timers.includes(a.timer) && within(s.tm![component.timers.indexOf(a.timer)]!, 0, true);
       if (r.k === "disabled" ? !early : early) return `${nameOf(a)} is ${r.k === "disabled" ? "possible" : "not due"}, and the step function says ${r.k}`;
       if (r.k !== "ok" && r.k !== "violation") return "";
       // a read without a value has no event (RD2)
-      if (r.k === "violation" && a.type === "read" && r.kind === "runtime_error") return r.events.length ? "a read that fails has an event" : "";
-      // ---- the events: those of the action and of the message taken, the sender in them; and whether a refusal is due
-      const { head, outcome, never } = due(s, a);
+      if (a.type === "read" && ran[0]?.failed) return r.k === "violation" && r.kind === "runtime_error" && !r.events.length ? "" : `the read ${a.read} has no value, and its step is ${r.k}`;
+      // ---- the events: those of the action and of the message taken, the sender in them; whether a refusal is due; and
+      // the handler, with what it sends
+      const { head: one, outcome, never } = due(s, a);
       if (never) return never;
-      if (outcome !== undefined && (r.k === "ok" ? r.outcome !== outcome : outcome === "replayed" || outcome === "rejected")) return `a request of ${"port" in a ? a.port : ""} is ${r.k === "ok" ? r.outcome : r.kind} by ${a.type}, and the design says ${outcome}`;
-      const wrong = eventsAre(a, head, r.events, windows);
-      if (wrong) return wrong;
+      if (r.k === "ok" ? r.outcome !== (a.type === "timer" ? "received" : outcome) : outcome === "replayed" || outcome === "rejected") return `a message of ${"port" in a ? a.port : a.type} is ${r.k === "ok" ? r.outcome : r.kind} by ${a.type}, and the design says ${outcome}`;
+      const head = one && taking(s, a, one, r.events, windows, ran);
+      if (typeof head === "string") return head;
+      const asks = a.type === "env_send" ? service.ports.findIndex((p) => p.name === a.port && requestPort(p)) : -1;
+      const id = asks >= 0 ? find(service.ports[asks], conversations(r.state, asks), (a as { key?: Value }).key)?.last?.id : undefined;
+      if (asks >= 0 && (id === undefined || idsIn([s.ci, s.last, s.cv ?? [], s.dd ?? []]).has(id))) return "a new request has no identity of its own";
+      const plan = planOf(s, a, head, outcome, id, ran);
+      if (typeof plan === "string") return plan;
+      for (const [k, x] of r.events.entries()) if (!plan.events[k] || !sameEvent(x, plan.events[k])) return `${a.type} gives ${showEvents(r.events)}, and the design says ${showEvents(plan.events)}`;
       const watches = watch && watching(s, a, watch);
       if (typeof watches === "string") return watches;
-      if (r.k === "violation" && r.kind !== "property") { const why = stops(s, a, r, outcome); if (why) return why; }
       // ---- SN3: the monitors of the properties, and the goals
       let broken: { name: string; at: number } | null = null;
       for (const p of props) {
         const mon = r.state.mon[p.i], was = s.mon[p.i];
         const watched = p.each && (mon as Value[])[0] === 1 ? (mon as Value[])[1] : undefined;
         if (p.each && (watches ? watches.get(p.name) !== watched : (was as Value[])[0] === 1 && (was as Value[])[1] !== watched)) return `${p.name} watches another key after ${a.type}`;
-        const old = kept(p, s), now = after(p, old, r.events, watched, within, "right");
+        const old = kept(p, s), now = after(p, old, plan.events, watched, within, "right");
         // of the properties the same event breaks, the first is the one named
         if (now.bad && (!broken || now.at < broken.at)) broken = { name: p.name, at: now.at };
         if (r.k === "ok" && !now.bad) {
           // the whole monitor, and its instants: one the design starts now is the instant of this step
-          const want = written(p, now.mon, first, watched), tc = r.state.tc?.[p.i] ?? [];
+          const want = written(p, now.mon, watched), tc = r.state.tc?.[p.i] ?? [];
           if (!equal(want.mon, mon) || want.tc.length !== tc.length || want.tc.some((x, k) => (x === "new" ? tc[k] === null || !fresh(tc[k]!) : x !== tc[k]))) return `${p.name} keeps ${show(kept(p, r.state))} (${JSON.stringify([mon, tc])}) after ${r.events.length ? showEvents(r.events) : a.type}, and the design says ${show(now.mon)}${want.tc.includes("new") ? ", from the instant of the step" : ""}`;
         }
         if (r.events.length && p.row !== null) {
@@ -547,6 +666,11 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
         if (!broken) return `${r.property} is violated by an event that does not break it (${a.type})`;
         if (broken.name !== r.property) return `${r.property} is violated, and the design says ${broken.name}`;
       } else if (broken) return `${broken.name} holds after an event that breaks it (${a.type})`;
+      // the step ends at the event that breaks a property, or where the plan stops, or with all of it
+      const last = broken ? broken.at + 1 : plan.events.length;
+      if (r.events.length !== last) return `${a.type} gives ${showEvents(r.events)}, and the design says ${showEvents(plan.events.slice(0, last))}`;
+      if (!broken && (r.k === "ok" ? plan.stop !== undefined : r.kind !== plan.stop)) return `${a.type} gives ${r.k === "ok" ? "a step" : r.kind}, and the design says ${plan.stop ?? "a step"}${plan.attempted ? ` at ${showEvent(plan.attempted)}` : ""}`;
+      if (r.k === "violation" && !broken && plan.attempted && (!r.attempted || !sameEvent(r.attempted, plan.attempted))) return `the send that fails is ${r.attempted ? showEvent(r.attempted) : "not named"}, and the design says ${showEvent(plan.attempted)}`;
       if (r.k !== "ok") return "";
       for (const [j, g] of goals.entries()) {
         if (s.goal[j] > 0) { if (r.state.goal[j] !== s.goal[j]) return `the goal ${g.port}${g.dir}${g.msg} was reached, and ${a.type} forgets it`; continue; }
@@ -559,7 +683,9 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
       const kind = kindOfStep(a, outcome);
       for (const f in r.state) if (!Object.hasOwn(CHANGES, f)) return `the state has a field ${f} that no rule reads`;
       for (const [f, by] of FIELDS) if (!by.includes(kind) && !equal(s[f], r.state[f])) return `${a.type}${outcome ? ` (${outcome})` : ""} changes ${f} from ${JSON.stringify(s[f])} to ${JSON.stringify(r.state[f])}`;
-      if (a.type === "timer") { const k = component.timers.indexOf(a.timer); if (r.state.tm![k] !== null && r.state.tm![k] === s.tm![k]) return `the timer ${a.timer} fires, and is still armed`; }
+      if (!equal(r.state.v, plan.ran?.out ? plan.ran.out.vars : s.v)) return `the variables after ${a.type} are ${JSON.stringify(r.state.v)}, and ${plan.ran ? `its handler gives ${JSON.stringify(plan.ran.out!.vars)}` : `were ${JSON.stringify(s.v)}`}`;
+      const tm = timersAre(s, a, plan.ran);
+      if (tm.length !== (r.state.tm?.length ?? 0) || tm.some((x, k) => { const h = r.state.tm![k]; return x !== null && typeof x === "object" ? h === null || !fresh(h, x.after) : x !== h; })) return `the timers after ${a.type} are ${JSON.stringify(r.state.tm)}, and the design says ${JSON.stringify(tm)}`;
       const spent = kind === "fault" ? left(s, a.type === "lose" ? "loss" : "dup", service.ports.find((p) => p.name === a.port)!) : -1;
       if (r.state.fb.length !== s.fb.length || r.state.fb.some((n, x) => n !== (x === spent && s.fb[x] > 0 ? s.fb[x] - 1 : s.fb[x]))) return `the faults left are ${r.state.fb.join(", ")} after ${a.type}, and were ${s.fb.join(", ")}`;
       // ---- the conversations: RR-S and RR-R
@@ -568,11 +694,7 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
         // the place of the other kind of port is never used
         for (const f of ["mv", "ev", "ci", "co", "last"] as const) if (apart[i] && !equal(r.state[f][i], first[f][i])) return `${a.type} changes ${f} of ${p.name}, which keeps its conversations apart`;
         if (!apart[i] && r.state.cv?.[i].length) return `${a.type} opens a conversation of ${p.name}, which has one only`;
-        const id = "port" in a && a.port === p.name && a.type === "env_send" && requestPort(p) ? conversations(r.state, i).find((x) => keyIn(p, x.k) === keyIn(p, a.key ?? null))?.last?.id : undefined;
-        if (a.type === "env_send" && a.port === p.name && requestPort(p) && (id === undefined || idsIn([s.ci, s.last, s.cv ?? [], s.dd ?? []]).has(id))) return "a new request has no identity of its own";
-        const sides = moved(s, i, a, r.events, outcome, id), got = conversations(r.state, i);
-        if (typeof sides === "string") return `${p.name} after ${a.type}: ${sides}`;
-        const want = ended(i, sides);
+        const sides = plan.sides[i], got = conversations(r.state, i), want = sides ? ended(i, sides) : conversations(s, i);
         if (!equal(want, got)) return `the conversations of ${p.name} after ${a.type} are ${showSides(got)}, and the contract says ${showSides(want)}`;
         if (!requestPort(p)) continue;
         // each request taken or refused leaves a record, with no reply (RR-S), while a copy of it may arrive; no other step

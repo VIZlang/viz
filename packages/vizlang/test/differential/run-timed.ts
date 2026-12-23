@@ -29,7 +29,7 @@ import { check } from "../../src/check/oracle.js";
 import { generateTimed } from "./generate-timed.js";
 import { generateEntryTime } from "./generate-entry-time.js";
 import { generatePeriodic } from "./generate-periodic.js";
-import { generateFrontend } from "./generate-frontend.js";
+import { PROGRAMS, generateFrontend } from "./generate-frontend.js";
 import { generateZones } from "./generate-zones.js";
 import { compareZones } from "./zones.js";
 import { comparePeriodic } from "./periodic.js";
@@ -75,6 +75,24 @@ const reached: Set<string>[] = [];
 const t0 = Date.now();
 // a search throws once for each choice of a step, and only the messages of its errors are read: no stacks
 if (frontend) Error.stackTraceLimit = 0;
+const HAND = "agree: written by hand", SMALL = 1_000;
+if (frontend && sh.first) for (const p of PROGRAMS) {
+  // the programs for the rules that no random one needs: both searches give the verdict written beside each, and the
+  // rules hold on every step, and past the first violation or the budget on a part of each level
+  const inspect: Inspect = (service, first, domain, component, impl) => rulesOf(p.service, service, first, domain, component, impl);
+  const said = (r: { result: string; kind?: string; property?: string }) => (r.result === "violation" ? `${r.kind}${r.property ? `/${r.property}` : ""}` : r.result);
+  let why = "";
+  try {
+    const main = check(p.service, p.component, { maxStates: BUDGET }), ref = referenceTimed(p.service, p.component, { maxStates: SMALL, inspect });
+    if (ref.result !== "proved") referenceTimed(p.service, p.component, { maxStates: SMALL, inspect, narrow: { width: 12, depth: 8 }, target: { kind: "none" } });
+    const theirs = ref.result === "violation" ? said({ result: "violation", ...ref.failures![0] }) : ref.result;
+    // the reference keeps every opaque name, and may stop at its budget
+    if (said(main) !== p.verdict || (theirs !== p.verdict && theirs !== "inconclusive")) why = `the checker says ${said(main)}, the reference ${theirs}, and it is ${p.verdict}`;
+  } catch (e) { why = (e as Error).message; }
+  if (!why) { bump(HAND); continue; }
+  disagreements++;
+  console.log(`DISAGREE '${p.what}': ${why}`);
+}
 for (const seed of sh.seeds) {
   const g = periodic ? generatePeriodic(seed) : entries ? generateEntryTime(seed) : frontend ? generateFrontend(seed) : zones ? generateZones(seed) : generateTimed(seed);
   const fail = (why: string) => {
@@ -105,7 +123,7 @@ for (const seed of sh.seeds) {
   let ref: ReturnType<typeof referenceTimed>;
   const cells = new Set<string>();
   reached.push(cells);
-  const inspect: Inspect = (service, first, domain, component) => rulesOf(g.service, service, first, domain, component, cells);
+  const inspect: Inspect = (service, first, domain, component, impl) => rulesOf(g.service, service, first, domain, component, impl, cells);
   try {
     ref = over ? { result: "inconclusive", states: 0 } : referenceTimed(g.service, g.component, { maxStates: BUDGET, discrete: theirs, ...(frontend ? { inspect } : {}) });
     // a program too large to search, or whose first violation comes at once, is held to the rules alone past that point,
@@ -167,6 +185,7 @@ if (disagreements) { console.log(`timed differential test FAILED: ${disagreement
 if (skipped > count / 5) { console.log(`timed differential test FAILED: too many skipped (${skipped})`); process.exit(1); }
 if (proved < count / 10 || violated < count / 10) { console.log(`timed differential test FAILED: too few proofs (${proved}) or violations (${violated})`); process.exit(1); }
 if (frontend) {
+  if (tally.get(HAND) !== PROGRAMS.length) { console.log(`timed differential test FAILED: ${tally.get(HAND) ?? 0} of the ${PROGRAMS.length} programs written by hand were compared`); process.exit(1); }
   // each rule on each kind of port, and each form of property that reads a sender (the table of G9-1): a rule no program
   // needs is not held. The table takes 150 programs: a run of fewer does not hold it, and says so
   const least = Math.floor(count / 150), empty = CELLS.filter((c) => (tally.get(`rule ${c}`) ?? 0) < Math.max(least, 1));
