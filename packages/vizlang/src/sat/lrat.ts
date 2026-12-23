@@ -13,6 +13,10 @@ const ADD = 1, DELETE = 2;
 const BYTE_A = 97, BYTE_D = 100;
 /** an id that no checked formula has: the checker answers `unknown_id` */
 const NO_ID = 2 ** 31 - 1;
+/** the id of a tautology that the proof adds, which the translation leaves out */
+const LEFT_OUT = 0;
+/** the largest number that the binary form holds here: the reader takes 2n + 1 exactly */
+const MAX_BINARY = 2 ** 52 - 1;
 
 // ---- reading ----
 
@@ -35,9 +39,8 @@ export function parseLratText(bytes: Uint8Array): Float64Array {
   while (r.more()) {
     const id = r.int();
     if (!r.more()) r.fail("the proof ends inside a step");
-    if (r.starts("d")) {
-      const w = r.word();
-      if (w !== "d") r.fail(`'d' is expected, not '${w}'`);
+    if (r.is("d")) {
+      r.word();
       out.push(DELETE);
       list();
     } else {
@@ -125,14 +128,15 @@ export function lratText(stream: ArrayLike<number>, clauses: number): Uint8Array
 
 export function lratBinary(stream: ArrayLike<number>): Uint8Array {
   const out = new Bytes();
-  const number = (n: number): void => {
+  const number = (n: number, at: number): void => {
+    if (Math.abs(n) > MAX_BINARY) throw new FormatError(`${n} is too large for the binary form`, at);
     let x = 2 * Math.abs(n) + (n < 0 ? 1 : 0);
     for (; x > 127; x = Math.floor(x / 128)) out.byte((x % 128) + 128);
     out.byte(x);
   };
-  const list = (from: number, to: number): void => { for (let i = from; i < to; i++) number(stream[i]!); out.byte(0); };
+  const list = (from: number, to: number): void => { for (let i = from; i < to; i++) number(stream[i]!, i); out.byte(0); };
   eachStep(stream, {
-    add(id, c, cEnd, hEnd) { out.byte(BYTE_A); number(id); list(c, cEnd); list(cEnd + 1, hEnd); },
+    add(id, c, cEnd, hEnd) { out.byte(BYTE_A); number(id, c - 1); list(c, cEnd); list(cEnd + 1, hEnd); },
     delete(from, to) { out.byte(BYTE_D); list(from, to); },
   });
   return out.take();
@@ -165,9 +169,11 @@ export function dratText(stream: ArrayLike<number>, clauses: Clauses): Uint8Arra
 
 /** The checker's stream of a proof with ids and variables of its own. It numbers the added clauses from the formula's
  *  last id, and the new variables from its last variable; sorts the RAT groups; and drops the hints that do nothing (one
- *  already satisfied, and those after a conflict), which it finds by following the hints as the checker does. A step that
- *  is wrong stays wrong: its hints are passed on, for the checker to refuse. It throws a FormatError where the proof is
- *  not a list of steps, or its ids do not grow. */
+ *  already satisfied, and those after a conflict), which it finds by following the hints as the checker does. An added
+ *  clause with a literal twice is written with it once, in its first place. A tautology that the proof adds is left out,
+ *  with its deletions, its RAT groups and the hints that name it: it can be neither unit nor falsified, so it takes part
+ *  in no step. Any other step that is wrong stays wrong: its hints are passed on, for the checker to refuse. It throws a
+ *  FormatError where the proof is not a list of steps, or its ids do not grow. */
 export function toChecker(clauses: Clauses, proof: ArrayLike<number>): Int32Array {
   const m = clauses.length;
   const out = new Numbers();
@@ -188,13 +194,19 @@ export function toChecker(clauses: Clauses, proof: ArrayLike<number>): Int32Arra
     if (n === undefined) fresh.set(v, n = ++variables);
     return l < 0 ? -n : n;
   };
-  // the ids of the added clauses, which grow: the one at index k is m + 1 + k here
-  const added = new Numbers();
-  const idOf = (id: number): number => {
-    if (id >= 1 && id <= m) return id;
+  // the ids of the added clauses, which grow, and the id that each one has here
+  const added = new Numbers(), given = new Numbers();
+  let last = m;
+  /** where an id is among them, or -1 */
+  const find = (id: number): number => {
     let lo = 0, hi = added.length;
     while (lo < hi) { const mid = (lo + hi) >> 1; if (added.at(mid) < id) lo = mid + 1; else hi = mid; }
-    return lo < added.length && added.at(lo) === id ? m + 1 + lo : NO_ID;
+    return lo < added.length && added.at(lo) === id ? lo : -1;
+  };
+  const idOf = (id: number): number => {
+    if (id >= 1 && id <= m) return id;
+    const k = find(id);
+    return k < 0 ? NO_ID : given.at(k);
   };
   const clauseOf = (id: number): number => (id === NO_ID ? -1 : start.at(id));
 
@@ -206,16 +218,18 @@ export function toChecker(clauses: Clauses, proof: ArrayLike<number>): Int32Arra
   /** follows the positive hints in [from, to), and passes on those that count; whether they reach a conflict */
   const run = (from: number, to: number): boolean => {
     for (let h = from; h < to; h++) {
-      const id = idOf(proof[h]!), c = clauseOf(id);
+      const id = idOf(proof[h]!);
+      if (id === LEFT_OUT) continue;
+      const c = clauseOf(id);
       let unit = 0, satisfied = false, wrong = c < 0;
-      for (let p = c; !wrong && !satisfied && store.at(p) !== 0; p++) {
+      for (let p = c; c >= 0 && !satisfied && store.at(p) !== 0; p++) {
         const l = store.at(p), v = value(l);
         if (v > 0) satisfied = true;
         else if (v === 0 && l !== unit) { if (unit !== 0) wrong = true; unit = l; }
       }
       if (satisfied) continue;
       out.push(id);
-      if (wrong) { for (let k = h + 1; k < to; k++) out.push(idOf(proof[k]!)); return false; }
+      if (wrong) { for (let k = h + 1; k < to; k++) if (idOf(proof[k]!) !== LEFT_OUT) out.push(idOf(proof[k]!)); return false; }
       if (unit === 0) return true;
       assign(unit);
     }
@@ -224,21 +238,27 @@ export function toChecker(clauses: Clauses, proof: ArrayLike<number>): Int32Arra
 
   eachStep(proof, {
     delete(from, to) {
-      out.push(DELETE);
+      const ids: number[] = [];
       for (let i = from; i < to; i++) {
         const id = idOf(proof[i]!);
-        out.push(id);
+        if (id === LEFT_OUT) { given.set(find(proof[i]!), NO_ID); continue; } // a second deletion is of an unknown clause
+        ids.push(id);
         if (id !== NO_ID) start.set(id, -1);
       }
-      out.push(0);
+      if (ids.length === 0 && to > from) return;
+      for (const x of [DELETE, ...ids, 0]) out.push(x);
     },
     add(id, c, cEnd, hEnd) {
       const before = added.length > 0 ? added.at(added.length - 1) : m;
       if (!(id > before)) throw new FormatError(`the id ${id} is not greater than the last one, ${before}`, c - 1);
+      const clause = new Set<number>();
+      let tautology = false;
+      for (let i = c; i < cEnd; i++) { if (clause.has(-proof[i]!)) tautology = true; clause.add(proof[i]!); }
+      if (tautology) { added.push(id); given.push(LEFT_OUT); return; }
       const at = store.length;
       out.push(ADD);
-      out.push(m + 1 + added.length);
-      for (let i = c; i < cEnd; i++) { const l = literal(proof[i]!); store.push(l); out.push(l); }
+      out.push(++last);
+      for (const x of clause) { const l = literal(x); store.push(l); out.push(l); }
       store.push(0);
       out.push(0);
       if (val.length <= variables) { const more = new Int8Array(2 * variables + 1); more.set(val); val = more; }
@@ -251,7 +271,7 @@ export function toChecker(clauses: Clauses, proof: ArrayLike<number>): Int32Arra
         while (h < hEnd) {
           const from = h + 1, j = idOf(-proof[h]!);
           for (h = from; h < hEnd && proof[h]! > 0;) h++;
-          groups.push({ id: j, from, to: h });
+          if (j !== LEFT_OUT) groups.push({ id: j, from, to: h });
         }
         groups.sort((a, b) => a.id - b.id);
         const base = trail.length, pivot = store.at(at);
@@ -272,6 +292,7 @@ export function toChecker(clauses: Clauses, proof: ArrayLike<number>): Int32Arra
       undo(0);
       out.push(0);
       added.push(id);
+      given.push(last);
       start.push(at);
     },
   }, true);

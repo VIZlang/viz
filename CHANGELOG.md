@@ -835,6 +835,18 @@ breaking changes.
   state after the confirmation (S1 to S3 and L, now the roadmap's N8 gate); the document sketches its proof by
   Theorems 2 and 3 and lists what the language lacks to state it. Gates, milestones and risks follow, and the
   owner's twelve decisions, each accepted as recommended. Nothing is implemented and no verdict changes.
+- **The certificate checker of 0.3's solver (milestone M0.8, first part; docs/design/0.3-m0-proof.md, K2).**
+  `src/trusted/certificate.ts`, as the proof document has it: given a sequential model, a candidate invariant and an
+  untrusted solver, it builds the three queries of an inductive invariant itself and accepts only if the LRAT checker
+  accepts a refutation of each. Gate `sat-certificate`: against an explicit search over the states of generated models,
+  with hostile certificates and provers, and 60 mutations, each found. The runs with the real solver and on published
+  models come later. Nothing of it is exported or used by a command, and no verdict changes.
+- **The AIG of 0.3's solver (milestone M0.6; docs/design/0.3-m0-proof.md, K3 and K4).** The two encoders of an
+  and-inverter graph, as the proof document has them: the reference one, trusted, and the fast one, with only the clauses
+  of the polarities used. And, not trusted: graphs with structural hashing and their evaluator, the cone of influence and
+  the unrolling of a sequential model, and AIGER files of version 1.9 read and written, in text and binary; justice and
+  fairness are refused. Gates `sat-encoders` and `sat-aig`. Nothing of it is exported or used by a command, and no
+  verdict changes.
 - **The LRAT checker of 0.3's solver, and its files (milestones M0.1 and M0.2; docs/design/0.3-m0-proof.md).** The proof
   document has the code of the trusted base and proves four claims against it (K1 to K4). Built from it:
   `src/trusted/lrat-check.ts`, the checker, with no imports, which accepts only refutations of unsatisfiable formulas

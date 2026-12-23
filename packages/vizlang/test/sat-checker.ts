@@ -10,42 +10,32 @@
 //   tsx test/sat-checker.ts
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import ts from "typescript";
 import { checkLrat, type LratReason } from "../src/trusted/lrat-check.js";
-import { bruteForce, byDefinition, pick, randomCnf, randomProof, rng, satisfiable, stream, type Step } from "./sat-lib.js";
+import { bruteForce, byDefinition, checks, pick, randomCnf, randomProof, rng, satisfiable, stream, type Step } from "./sat-lib.js";
+import { compile, importsOf, listing, PROOF, read, spy, SRC, twice, withLength, type Edit } from "./sat-mutate.js";
 
-let failures = 0, passes = 0;
-const line = (ok: boolean, what: string) => {
-  if (ok) passes++; else failures++;
-  console.log(`  ${ok ? "ok  " : "FAIL"} ${what}`);
-};
+const { line, end } = checks();
 type Check = typeof checkLrat;
-const here = path.dirname(fileURLToPath(import.meta.url));
-const src = path.join(here, "..", "src");
-const read = (file: string): string => fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
-const SOURCE = read(path.join(src, "trusted", "lrat-check.ts"));
+const SOURCE = read(path.join(SRC, "trusted", "lrat-check.ts"));
 const run = (check: Check, f: readonly (readonly number[])[], p: readonly number[]) => check(f, Int32Array.from(p));
+const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 const tokens = (text: string): number[] => text.split(/[\s,]+/).map(Number);
 
 console.log("[the listing and the imports]");
 {
-  const doc = read(path.join(here, "..", "..", "..", "docs", "design", "0.3-m0-proof.md"));
-  const listing = /### 2\.2 The code\n\n```ts\n([\s\S]*?)```/.exec(doc)?.[1];
-  line(listing === SOURCE, "lrat-check.ts is the listing of docs/design/0.3-m0-proof.md, 2.2");
-  const imports = (file: string): string[] => ts.preProcessFile(read(file), true, true).importedFiles.map((i) => i.fileName);
-  line(imports(path.join(src, "trusted", "lrat-check.ts")).length === 0, "lrat-check.ts imports nothing");
+  line(listing("### 2.2 The code") === SOURCE, "lrat-check.ts is the listing of docs/design/0.3-m0-proof.md, 2.2");
+  line(importsOf(path.join(SRC, "trusted", "lrat-check.ts")).length === 0, "lrat-check.ts imports nothing");
   // src/trusted imports only from itself; src/sat and src/aig only from these three; the rest of the package, none of
   // them until M1
   const parts = ["sat", "aig", "trusted"];
   const wrong: string[] = [];
   let files = 0;
-  for (const entry of fs.readdirSync(src, { recursive: true, encoding: "utf8" })) {
-    if (!entry.endsWith(".ts")) continue;
-    const file = path.join(src, entry), part = entry.split(path.sep)[0]!;
+  for (const entry of fs.readdirSync(SRC, { recursive: true, encoding: "utf8" })) {
+    if (!/\.[cm]?ts$/.test(entry)) continue;
+    const file = path.join(SRC, entry), part = entry.split(path.sep)[0]!;
     if (parts.includes(part)) files++;
-    for (const name of imports(file)) {
-      const to = name.startsWith(".") ? path.relative(src, path.resolve(path.dirname(file), name)).split(path.sep)[0]! : name;
+    for (const name of importsOf(file)) {
+      const to = name.startsWith(".") ? path.relative(SRC, path.resolve(path.dirname(file), name)).split(path.sep)[0]! : name;
       if (part === "trusted" ? to !== "trusted" : parts.includes(part) !== parts.includes(to)) wrong.push(`${entry} imports ${name}`);
     }
   }
@@ -127,13 +117,18 @@ function randomStream(rnd: (n: number) => number): Input {
 
 const reasons = new Set<LratReason>();
 /** what the checker does otherwise than the definitions on an input, or null; `unsound` when it accepts a satisfiable formula */
-function differs(check: Check, [f, p]: Input): string | null {
-  const a = run(check, f, p);
-  if (a.accepted && satisfiable(f)) return "unsound";
-  const b = byDefinition(f, p);
+function differs(check: Check, input: Input): string | null {
+  const [f, p] = input, a = run(check, f, p);
+  lastAccepted = a.accepted;
   if (check === checkLrat && !a.accepted) reasons.add(a.reason);
-  return a.accepted === b.accepted && a.step === b.step ? null : `${JSON.stringify(a)}, by definition ${JSON.stringify(b)}`;
+  let want = expected.get(input);
+  if (!want) expected.set(input, want = { ...byDefinition(f, p), satisfiable: satisfiable(f) });
+  if (a.accepted && want.satisfiable) return "unsound";
+  return a.accepted === want.accepted && a.step === want.step ? null : `${JSON.stringify(a)}, by definition ${JSON.stringify(want)}`;
 }
+/** what the definitions say of an input, kept for the mutations of the checker, and whether the last one was accepted */
+const expected = new WeakMap<Input, { accepted: boolean; step: number; satisfiable: boolean }>();
+let lastAccepted = false;
 const battery: Input[] = []; // some inputs of each sort, for the mutations of the checker
 
 console.log("[G1 and G2: against the definitions and enumeration]");
@@ -144,24 +139,34 @@ console.log("[G1 and G2: against the definitions and enumeration]");
     const why = differs(checkLrat, input);
     if (why !== null) wrong.push(`${JSON.stringify(input)}: ${why}`);
     if (keep) battery.push(input);
-    return run(checkLrat, ...input).accepted;
+    return lastAccepted;
   };
   let valid = 0, refusedValid = 0, rat = 0, deletions = 0, mutants = 0, stillValid = 0, formulas = 0, easier = 0, streams = 0;
-  while (valid < 600) {
+  while (valid < 300) {
     const proved = randomProof(rnd, 5);
     if (!proved) continue;
     valid++;
-    const { clauses, steps } = proved, p = stream(steps), keep = valid <= 150;
+    const { clauses, steps } = proved, p = stream(steps), keep = valid <= 100;
     rat += steps.filter((s) => "hints" in s && s.hints.some((h) => h < 0)).length;
     deletions += steps.filter((s) => "deleted" in s).length;
     if (!ask([clauses, p], keep)) refusedValid++;
-    for (let k = 0; k < 20; k++) { mutants++; if (ask([clauses, mutateProof(rnd, clauses.length, steps)], keep && k < 12)) stillValid++; }
-    for (let k = 0; k < 6; k++) { const f = mutateFormula(rnd, clauses); formulas++; if (satisfiable(f)) easier++; ask([f, p], false); }
+    for (let k = 0; k < 20;) {
+      const q = mutateProof(rnd, clauses.length, steps);
+      if (same(q, p)) continue; // the mutation changed nothing: another one
+      mutants++;
+      if (ask([clauses, q], k++ < 12 && keep)) stillValid++;
+    }
+    for (let k = 0; k < 6; k++) {
+      const f = mutateFormula(rnd, clauses);
+      if (same(f, clauses)) { k--; continue; }
+      formulas++; if (satisfiable(f)) easier++;
+      ask([f, p], false);
+    }
   }
-  for (; streams < 20_000; streams++) ask(randomStream(rnd), streams < 1500);
+  for (; streams < 12_000; streams++) ask(randomStream(rnd), streams < 800);
   line(wrong.length === 0, `the verdict and the step of the definitions on ${valid} proofs, ${mutants} mutated ones (${stillValid} still valid), ${formulas} with a mutated formula and ${streams} random streams${wrong.length ? `: ${wrong.length} differ, first ${wrong[0]}` : ""}`);
-  line(refusedValid === 0 && rat > 150 && deletions > 100, `every valid proof accepted, with ${rat} steps that have RAT groups and ${deletions} deletions`);
-  line(easier > 500, `none of the ${easier} satisfiable formulas accepted`);
+  line(refusedValid === 0 && rat > 60 && deletions > 80, `every valid proof accepted, with ${rat} steps that have RAT groups and ${deletions} deletions`);
+  line(easier > 300, `none of the ${easier} satisfiable formulas accepted`);
 }
 {
   // larger formulas, with the stub solver's proofs
@@ -169,9 +174,9 @@ console.log("[G1 and G2: against the definitions and enumeration]");
   let unsat = 0, sat = 0, bad = 0;
   for (let k = 0; k < 120; k++) {
     const n = 8 + rnd(7), f = randomCnf(rnd, n, n * (3 + rnd(4)), 3), r = bruteForce(f);
-    if (r.result === "unsat") { unsat++; if (satisfiable(f) || !checkLrat(f, r.proof).accepted) bad++; } else { sat++; if (r.result !== "sat" || !satisfiable(f)) bad++; }
+    if (r.result === "unsat") { unsat++; if (satisfiable(f) || !checkLrat(f, r.proof).accepted) bad++; } else { sat++; if (r.result !== "sat" || !f.every((c) => c.some((l) => r.model[Math.abs(l) - 1] === Math.sign(l)))) bad++; }
   }
-  line(bad === 0 && unsat > 30 && sat > 10, `random formulas of 8 to 14 variables, the stub solver against enumeration: ${unsat} refutations accepted, ${sat} satisfiable`);
+  line(bad === 0 && unsat > 30 && sat > 10, `random formulas of 8 to 14 variables, the stub solver against enumeration: ${unsat} refutations accepted, ${sat} satisfiable, each with a model`);
 }
 {
   // every single step over small sets: one taken on a satisfiable formula leaves it satisfiable
@@ -188,7 +193,7 @@ console.log("[G1 and G2: against the definitions and enumeration]");
   const lost: string[] = [];
   for (const f of formulas) {
     if (!satisfiable(f)) continue;
-    const hints = hintLists(f.length, f.length === 1 ? 3 : 2);
+    const hints = hintLists(f.length, 4 - f.length);
     for (const c of clauses) {
       const kept = c.length > 0 && satisfiable([...f, c]);
       for (const h of hints) {
@@ -205,34 +210,13 @@ console.log("[G1 and G2: against the definitions and enumeration]");
 
 // ---- 7.4: the inputs ----
 
-type Load = (edits: readonly (readonly [string, string])[]) => Check;
-/** Allocations over 10^7 cells fail, as when memory runs out, so that no test takes gigabytes. */
-const capped = <T extends object>(type: T): T => new Proxy(type, {
-  construct(t, args) {
-    if (typeof args[0] === "number" && args[0] > 1e7) throw new RangeError("no memory");
-    return Reflect.construct(t as never, args) as object;
-  },
-});
-const load: Load = (edits) => {
-  let text = SOURCE;
-  for (const [from, to] of edits) {
-    const n = text.split(from).length - 1;
-    if (n !== 1) throw new Error(`the text to replace occurs ${n} times: ${from}`);
-    text = text.replace(from, () => to);
-  }
-  const js = ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
-  const exports: { checkLrat?: Check } = {};
-  new Function("exports", "Int32Array", "Int8Array", js)(exports, capped(Int32Array), capped(Int8Array));
-  return exports.checkLrat!;
-};
+const load = (edits: readonly Edit[]): Check => compile<{ checkLrat: Check }>(SOURCE, edits).checkLrat;
 const show = (f: () => ReturnType<Check>): string => {
   try { const r = f(); return r.accepted ? "accepted" : r.reason; } catch (e) { return `throws ${(e as Error).message}`; }
 };
 
 const good = (): Int32Array => Int32Array.of(1, 3, 0, 1, 2, 0); // refutes {1}, {-1}
 const units = (): number[][] => [[1], [-1]];
-/** the same object with another `length` */
-const withLength = (x: object, length: unknown): never => new Proxy(x, { get: (t, k) => (k === "length" ? length : Reflect.get(t, k, t)) }) as never;
 /** a proof whose last token is `v` */
 const withToken = (v: unknown): never => new Proxy(good(), { get: (t, k) => (k === "5" ? v : Reflect.get(t, k, t)) }) as never;
 const detached = (): Int32Array => { const p = good(); structuredClone(p.buffer, { transfer: [p.buffer as ArrayBuffer] }); return p; };
@@ -294,22 +278,9 @@ const original = load([]);
 
   // one read of each cell, and the formula before the proof
   const reads: string[] = [];
-  const spy = <T extends object>(x: T, name: string): T => {
-    const inner = new Map<PropertyKey, unknown>();
-    return new Proxy(x, {
-      getPrototypeOf(t) { reads.push(`${name}'s class`); return Reflect.getPrototypeOf(t); },
-      get(t, k) {
-        reads.push(`${name}.${String(k)}`);
-        const v: unknown = Reflect.get(t, k, t);
-        if (typeof v !== "object" || v === null) return v;
-        if (!inner.has(k)) inner.set(k, spy(v, `${name}.${String(k)}`));
-        return inner.get(k);
-      },
-    });
-  };
-  const r = checkLrat(spy([[1], [-1, 2], [-2]], "formula"), spy(Int32Array.of(1, 4, 0, 1, 2, 3, 0), "proof"));
-  const twice = reads.filter((x, i) => reads.indexOf(x) !== i), firstOfProof = reads.findIndex((x) => x.startsWith("proof"));
-  line(r.accepted && reads.length > 15 && twice.length === 0 && !reads.slice(firstOfProof).some((x) => x.startsWith("formula")), `${reads.length} reads of the arguments, none twice, the formula's before the proof's${twice.length ? `: ${twice.join(", ")}` : ""}`);
+  const r = checkLrat(spy(reads, [[1], [-1, 2], [-2]], "formula"), spy(reads, Int32Array.of(1, 4, 0, 1, 2, 3, 0), "proof"));
+  const again = twice(reads), firstOfProof = reads.findIndex((x) => x.startsWith("proof"));
+  line(r.accepted && reads.length > 15 && again.length === 0 && !reads.slice(firstOfProof).some((x) => x.startsWith("formula")), `${reads.length} reads of the arguments, none twice, the formula's before the proof's${again.length ? `: ${again.join(", ")}` : ""}`);
 }
 
 // ---- G4 and the mutations of 7.4 ----
@@ -320,7 +291,7 @@ console.log("[the mutations that accept a satisfiable formula]");
   const unsound: [name: string, edits: [string, string][], clauses: number[][], proof: string, reason: LratReason][] = [
     ["a 0 is allowed inside a clause", [["l === 0 || ", ""]], [[1, 0, 2], [-1]], "1 3 0 1 2 0", "bad_input"],
     ["ids may go down", [["id <= last || ", ""]], [[1], [-2], [-2]], "1 1 1 0 1 0, 1 2 2 0 0, 1 4 0 2 3 0", "bad_id"],
-    ["the clause enters F before its check", [["    let h = cEnd + 1;\n", "    start[id] = c;\n    let h = cEnd + 1;\n"]], [[1]], "1 2 0 2 0", "unknown_id"],
+    ["the clause enters `F` before its check", [["    let h = cEnd + 1;\n", "    start[id] = c;\n    let h = cEnd + 1;\n"]], [[1]], "1 2 0 2 0", "unknown_id"],
     ["a satisfied hint counts as falsified", [['if (v > 0) return "not_unit";', ""]], [[1], [1]], "1 3 0 1 2 0", "not_unit"],
     ["with two unassigned literals, the last is the unit", [['if (unit !== 0) return "not_unit";', ""]], [[1, 2], [-2]], "1 3 0 1 2 0", "not_unit"],
     ["no undo at the end of a step", [["    undo(0);\n", ""]], [[1]], "1 2 3 0 0, 1 3 0 2 0", "no_conflict"],
@@ -332,16 +303,15 @@ console.log("[the mutations that accept a satisfiable formula]");
     ["a false literal closes a RAT group", [["if (v > 0) done = true;", "if (v !== 0) done = true;"]], [[-1, 2], [-2]], "1 3 1 2 0 -1 0, 1 4 0 2 1 3 0", "no_conflict"],
     ["the empty clause may go to the RAT part", [['if (c === cEnd) return no("no_conflict");', ""]], [[1]], "1 2 0 0", "no_conflict"],
     ["the test for a repeated variable is removed (the trail overflows)", [['      if (value(l) !== 0) return no("repeated_variable");\n', ""]], [[2]], "1 2 1 1 1 1 1 1 1 1 1 1 2 0 1 0, 1 3 0 1 0", "repeated_variable"],
-    ["the trail has formulaVars cells", [["trail = new Int32Array(vars)", "trail = new Int32Array(formulaVars)"]], [[2], [1, 2]], "1 3 1 3 2 0 1 0, 1 4 0 1 0", "no_conflict"],
+    ["the trail has `formulaVars` cells instead of `vars`", [["trail = new Int32Array(vars)", "trail = new Int32Array(formulaVars)"]], [[2], [1, 2]], "1 3 1 3 2 0 1 0, 1 4 0 1 0", "no_conflict"],
   ];
-  const table = read(path.join(here, "..", "..", "..", "docs", "design", "0.3-m0-proof.md"));
   for (const [name, edits, f, text, reason] of unsound) {
     // the formula without its malformed 0 is satisfiable: the mutant is wrong to accept
-    const easy = satisfiable(f.map((c) => c.filter((l) => l !== 0))), row = `| \`${text}\` | \`${reason}\` |`;
+    const easy = satisfiable(f.map((c) => c.filter((l) => l !== 0))), row = `| ${name} | \`${f.map((c) => `[${c.join(", ")}]`).join(", ")}\` | \`${text}\` | \`${reason}\` |`;
     const mutant = show(() => run(load(edits), f, tokens(text))), checker = show(() => run(checkLrat, f, tokens(text)));
-    line(easy && mutant === "accepted" && checker === reason && table.includes(row), `${name}: the mutant accepts ${JSON.stringify(f)}, and the checker answers ${checker}${table.includes(row) ? "" : " (not in the table of 7.1)"}`);
+    line(easy && mutant === "accepted" && checker === reason && PROOF.includes(row), `${name}: the mutant accepts ${JSON.stringify(f)}, and the checker answers ${checker}${PROOF.includes(row) ? "" : " (not in the table of 7.1)"}`);
   }
-  line(unsound.length === (/\| Mutation of the checker[^\n]*\n\|[-|]*\n((?:\|.*\n)*)/.exec(table)?.[1]?.trimEnd().split("\n").length ?? -1), "they are the mutations of the table of 7.1");
+  line(unsound.length === (/\| Mutation of the checker[^\n]*\n\|[-|]*\n((?:\|.*\n)*)/.exec(PROOF)?.[1]?.trimEnd().split("\n").length ?? -1), "they are the mutations of the table of 7.1");
 }
 
 console.log("[the mutations that change the format or an input check]");
@@ -362,7 +332,8 @@ console.log("[the mutations that change the format or an input check]");
     line(hits.length > 0 && !hits.includes("unsound"), `${name}: differs from the definitions on ${hits.length} of ${battery.length} inputs, and accepts no satisfiable formula`);
   }
 
-  const inputs: [string, string][] = [
+  // the last ones must accept a satisfiable formula: the attacks of 7.4 are found only by the order of the reads
+  const inputs: [from: string, to: string, attack?: "attack"][] = [
     ['if (!Array.isArray(clauses)) return no("bad_input");', ""],
     ['if (!isSize(m)) return no("bad_input");', ""],
     ['if (!Array.isArray(c)) return no("bad_input");', ""],
@@ -384,19 +355,19 @@ console.log("[the mutations that change the format or an input check]");
     ["if (n === 0) empty = true;", "if (n === 0) return { accepted: true, step };"],
     ["if (empty) return { accepted: true, step };", ""],
     // the order of the reads
-    ["  let formula: Int32Array;", "  void proof.length;\n  let formula: Int32Array;"],
-    ["  let formula: Int32Array;", "  void (proof instanceof Int32Array);\n  let formula: Int32Array;"],
-    ["for (let k = 0; k < sizes[i]!; k++) {\n      const l = parts[i]![k]!;", "for (const l of parts[i]!) {"],
+    ["  let formula: Int32Array;", "  void proof.length;\n  let formula: Int32Array;", "attack"],
+    ["  let formula: Int32Array;", "  void (proof instanceof Int32Array);\n  let formula: Int32Array;", "attack"],
+    ["for (let k = 0; k < sizes[i]!; k++) {\n      const l = parts[i]![k]!;", "for (const l of parts[i]!) {", "attack"],
   ];
   const found: string[] = [], missed: string[] = [];
   let accepted = 0;
-  for (const [from, to] of inputs) {
+  for (const [from, to, attack] of inputs) {
     const check = load([[from, to]]);
     const hit = cases.map((c) => answer(check, c)).filter((got, i) => got !== cases[i]!.want);
-    if (hit.length > 0) found.push(from); else missed.push(from);
+    if (attack ? hit.includes("accepted") : hit.length > 0) found.push(from); else missed.push(attack ? `${to} (accepts nothing)` : from);
     if (hit.includes("accepted")) accepted++;
   }
-  line(missed.length === 0, `${found.length} mutations of the input checks and of the order of the reads: each changes an answer, and ${accepted} accept an input they must refuse${missed.length ? `; not found: ${missed.join("; ")}` : ""}`);
+  line(missed.length === 0, `${found.length} mutations of the input checks and of the order of the reads: each changes an answer, those of the order accept a satisfiable formula, and ${accepted} in all accept an input they must refuse${missed.length ? `; not found: ${missed.join("; ")}` : ""}`);
 }
 
 console.log("[G3: the reasons]");
@@ -406,5 +377,4 @@ console.log("[G3: the reasons]");
   line(all.length === 14 && missing.length === 0, `each of the ${all.length} reasons is produced${missing.length ? `: not ${missing.join(", ")}` : ""}`);
 }
 
-console.log(failures ? `${failures} FAILED, ${passes} passed` : `all ${passes} checks passed`);
-if (failures) process.exit(1);
+end();

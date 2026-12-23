@@ -90,14 +90,16 @@ export function justify(live: Live, clause: readonly number[]): number[] | undef
 }
 
 /** Appends a refutation of the live clauses to `steps`: a decision tree, whose leaves are RUP clauses and whose inner
- *  nodes resolve their two children. False if the clauses are satisfiable. */
-export function refute(live: Live, nextId: number, steps: Step[], order: readonly number[]): boolean {
+ *  nodes resolve their two children. False if the clauses are satisfiable: then `model` gets the literals that the last
+ *  branch assumed and propagated. */
+export function refute(live: Live, nextId: number, steps: Step[], order: readonly number[], model?: Set<number>): boolean {
   const go = (decisions: number[]): boolean => {
     const a = new Set(decisions);
     let { ids: hints, conflict } = propagate(live, a);
     if (!conflict) {
       const v = order.find((x) => !a.has(x) && !a.has(-x));
-      if (v === undefined || !go([...decisions, v]) || !go([...decisions, -v])) return false;
+      if (v === undefined) { for (const l of a) model?.add(l); return false; }
+      if (!go([...decisions, v]) || !go([...decisions, -v])) return false;
       hints = propagate(live, new Set(decisions)).ids; // the clauses of the two children are live now
     }
     const clause = decisions.map((l) => -l);
@@ -119,6 +121,14 @@ export const bruteForce: SolveWithProof = (clauses) => {
     if (clauses.every((c) => c.some(holds))) return { result: "sat", model: Int8Array.from(upTo(n), (v) => (holds(v) ? 1 : -1)) };
   }
   return { result: "unknown" };
+};
+
+/** The stub solver for a formula whose variables all follow, by propagation, from those of `order` (the leaves of a
+ *  circuit): it decides these only, so the others may be many. */
+export const solveOn = (order: readonly number[]): SolveWithProof => (clauses) => {
+  const steps: Step[] = [], model = new Set<number>();
+  if (refute(liveOf(clauses), clauses.length + 1, steps, order, model)) return { result: "unsat", proof: Int32Array.from(stream(steps)) };
+  return { result: "sat", model: Int8Array.from(upTo(variablesOf(clauses)), (v) => (model.has(v) ? 1 : -1)) };
 };
 
 /** The rules of the stream, read from their definitions over sets (docs/design/0.3-m0-proof.md, 1, 2.1 and 2.3), and
@@ -219,4 +229,19 @@ export function randomProof(rnd: (n: number) => number, maxVariables: number): P
   }
   if (!refute(live, id, steps, top > n + 1 ? [top, ...upTo(top)] : upTo(n))) throw new Error("a step lost the refutation");
   return { clauses, steps, variables: top };
+}
+
+/** Prints each check of a test, and counts them. */
+export function checks(): { line: (ok: boolean, what: string) => void; end: () => void } {
+  let failures = 0, passes = 0;
+  return {
+    line(ok, what) {
+      if (ok) passes++; else failures++;
+      console.log(`  ${ok ? "ok  " : "FAIL"} ${what}`);
+    },
+    end() {
+      console.log(failures ? `${failures} FAILED, ${passes} passed` : `all ${passes} checks passed`);
+      if (failures) process.exit(1);
+    },
+  };
 }
