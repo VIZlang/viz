@@ -34,9 +34,10 @@ export type InModule<T> = T extends NamedZone ? ZoneRef : T extends object ? { [
 const DAY = 86_400_000;
 
 /** The local ms of a literal written after '@': 2026-01-01, 2026-01-01T09:30, …T09:30:15, …T09:30:15.250; or a
- *  message why it is not a date. */
-export function parseLocal(text: string): number | string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?$/.exec(text);
+ *  message why it is not a date. `start`: the start of a run, which may be after the year 9999, in the last unit of a
+ *  range (item4-proof.md 5.7) */
+export function parseLocal(text: string, start = false): number | string {
+  const m = (start ? /^(\d{4}|[1-9]\d{4,5})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?$/ : /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?$/).exec(text);
   if (!m) return `'${text}' is not a date: write 2026-01-31, or 2026-01-31T09:30 with a time`;
   const [y, mo, d, h = "0", mi = "0", s = "0", frac = "0"] = m.slice(1);
   const Y = +y, M = +mo, D = +d, H = +h, Mi = +mi, S = +s, F = +frac.padEnd(3, "0");
@@ -44,7 +45,10 @@ export function parseLocal(text: string): number | string {
   if (M < 1 || M > 12) return `'${text}': there is no month ${mo}`;
   if (D < 1 || D > daysIn(Y, M)) return `'${text}': ${y}-${mo} has ${daysIn(Y, M)} days`;
   if (H > 23 || Mi > 59 || S > 59) return `'${text}': the time of day is out of range`;
-  return utc(Y, M, D) + ((H * 60 + Mi) * 60 + S) * 1000 + F;
+  const day = utc(Y, M, D);
+  // (the days that a Date holds end in 275760)
+  if (Number.isNaN(day)) return `'${text}' is not a date: the year is past the last one there is`;
+  return day + ((H * 60 + Mi) * 60 + S) * 1000 + F;
 }
 
 /** ms since 1970-01-01 of the midnight of y-m-d (proleptic Gregorian) */
@@ -234,6 +238,22 @@ export function segmentBound(spec: Pick<DateSpec, "g" | "a" | "n">, z: ZoneTable
   return before(from + span) - before(from) + 1;
 }
 
+/** The first instant of a run: `ms` whole ms after `Clocks.from`, and `dec`, its decimals of a ms as digits ("5": half a ms;
+ *  "": none), with no zero at the end. Held apart, since far into a range one number does not hold both (item4-proof.md
+ *  5.7) */
+export interface RunStart { ms: number; dec: string }
+/** the start `ms` ms after the first instant, a number that stands for the decimal it is written as, of at most `digits`
+ *  decimals */
+export function startOf(ms: number, digits: number): RunStart {
+  const [whole, dec = ""] = ms.toFixed(digits).split(".");
+  return { ms: Number(whole), dec: dec.replace(/0+$/, "") };
+}
+/** the start `ticks` whole ticks of 10^-`digits` ms before the whole ms `end` */
+export function startBefore(end: number, ticks: number, digits: number): RunStart {
+  const scale = 10 ** digits, r = ticks % scale, ms = end - (ticks - r) / scale;
+  return r ? { ms: ms - 1, dec: String(scale - r).padStart(digits, "0").replace(/0+$/, "") } : { ms, dec: "" };
+}
+
 /** The clocks of a program (F5b) read one instant. A run lives where their ranges overlap, from `from` (ms since
  *  1970-01-01 UTC) for `span` ms; instants below are ms after `from`, exact with decimals. The boundaries of all
  *  their units cut the span into segments, in each of which every now(D) is fixed: the starts of a run, one per
@@ -320,19 +340,16 @@ export class Clocks {
   private get zoned(): boolean { return this.cs.some((c) => c.zone); }
   /** instant `at` as a trace writes a run's start: in the offset of the first clock, "@2027-01-05T13:20:00.000",
    *  with more decimals of ms when it has them; when a clock names a zone, with that offset ("…+01:00") */
-  startText(at: number): string {
-    const whole = Math.floor(at);
-    const c = this.cs[0], abs = this.from + whole, o = c.zone ? wallAt(abs, c.zone.table) - abs : c.off! * 60_000;
+  startText({ ms, dec }: RunStart): string {
+    const c = this.cs[0], abs = this.from + ms, o = c.zone ? wallAt(abs, c.zone.table) - abs : c.off! * 60_000;
     const t = format(0, { g: 1, a: abs + o });
-    // the decimals below 1 ms, in fixed-point form ("0.000000100" -> "0000001")
-    const frac = (at - whole).toFixed(9).slice(2).replace(/0+$/, "");
-    return `@${t}${frac}${this.zoned ? offsetText(o) : ""}`;
+    return `@${t}${dec}${this.zoned ? offsetText(o) : ""}`;
   }
   /** a start as `startText` writes it, in the first clock's offset or with its own ("…+01:00", "…Z"): an instant
    *  of the span, or a message. Without an offset, a wall time that the first clock's zone never shows, or shows more
    *  than once, is refused (Q6) */
-  parseStart(v: unknown): number | string {
-    const what = `'start' (the run's first instant, such as "${this.startText(0)}")`;
+  parseStart(v: unknown): RunStart | string {
+    const what = `'start' (the run's first instant, such as "${this.startText({ ms: 0, dec: "" })}")`;
     if (typeof v !== "string") return `${what} is a string`;
     const z = (this.zoned ? /^(.*?)(Z|[+-]\d\d:\d\d(?::\d\d)?)?$/ : /^(.*?)(Z|[+-]\d\d:\d\d)?$/).exec(v.startsWith("@") ? v.slice(1) : v);
     if (!z) return `${what}: '${v}' is not an instant`;
@@ -342,7 +359,7 @@ export class Clocks {
       : z[2] === "Z" ? 0 : (z[2][0] === "-" ? -1 : 1) * ((Number(z[2].slice(1, 3)) * 60 + Number(z[2].slice(4, 6))) * 60 + Number(z[2].slice(7, 9))) * 1000;
     const m = /^(.*?)(?:\.(\d{1,3})(\d*))?$/.exec(z[1]);
     if (!m) return `${what}: '${v}' is not an instant`;
-    const t = parseLocal(m[2] !== undefined ? `${m[1]}.${m[2]}` : m[1]);
+    const t = parseLocal(m[2] !== undefined ? `${m[1]}.${m[2]}` : m[1], true);
     if (typeof t === "string") return `${what}: ${t}`;
     if (off === null) {
       const zone = first.zone!, { at: rs, gap } = readings(t, zone.table), wrote = (o: number) => `@${z[1]}${offsetText(o)}`;
@@ -350,9 +367,9 @@ export class Clocks {
       if (rs.length > 1) return `${what}: the clock of ${zone.name} shows ${v} ${rs.length === 2 ? "twice" : `${rs.length} times`}: write ${rs.map((r) => wrote(r.o)).join(" or ")}`;
       off = rs[0].o;
     }
-    const at = (t - off - this.from) + (m[3] ? Number(`0.${m[3]}`) : 0);
-    if (!(at >= 0 && at < this.span)) return `${what} ${v} is outside ${this.text().replace(/^runs inside /, "")}`;
-    return at;
+    const ms = t - off - this.from;
+    if (!(ms >= 0 && ms < this.span)) return `${what} ${v} is outside ${this.text().replace(/^runs inside /, "")}`;
+    return { ms, dec: (m[3] ?? "").replace(/0+$/, "") };
   }
 }
 
