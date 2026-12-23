@@ -392,7 +392,9 @@ What the code needs beyond the text above, each with its argument.
   offsets are whole quarters of an hour, so that q is large; offsets in seconds are covered by the comparison of
   `Clocks` with `refUnits` alone (`test/zones.ts`).
 - **The record of G7** (`test/differential/dates-golden.json`) holds the texts of its programs and three digests of
-  each (the check, the generated module, and the runs: one of no time and, when the program reads a clock, four in which time passes), made with the checker of before M2. It depends on neither the
+  each (the check, the generated module, and the runs: one of no time and, when the program reads a clock, four in which time passes). Those of the checks and
+  the modules are of the checker of before M2; O4 and then O6 wrote runs again, 299 of the 305 as of now, each compared
+  with the output before and reviewed. The record depends on neither the
   vendored release nor the package's version, so a new one leaves it valid; a reviewed change of one output rewrites
   that digest and no other.
 - **G4 on named zones.** `test/tz-host.ts` runs the language, run and G5 parts of `test/zones.ts` under the three host
@@ -464,7 +466,7 @@ What the design left open for the generated code and the runtime, each with its 
 ### 5.7 The start of a run is the one written (O7)
 
 A start x is s + d: s the whole ms from `Clocks.from` to it, and 0 ≤ d < 1 its decimals of ms, at most 9. As one binary
-number it loses decimals when s is large (one day in, 0.9999 is held as 0.999900000006), so the two are held apart
+number it loses decimals when s is large (one day less 1 ms in, 0.9 is held as 0.90000000596), so the two are held apart
 (`RunStart` of `lang/dates.ts`): s as a number, d as the digits written. With k digits in d and 10^K ticks per ms, K ≥ k
 (`viz run` counts the start's decimals in its scale), D = d·10^K is a whole number of ticks.
 
@@ -620,7 +622,7 @@ it is built, takes them from there.
 | M0 | This document reviewed, section 12 decided (2026-12-19) | — |
 | M1 | The tz data | the build script, the vendored files, the TZif reader and footer expansion, f and M in `lang/dates.ts`; G1, G2, G4. **Built:** the build script (`scripts/tz.ts`), the 341 canonical zones of release 2026f (`packages/vizlang/tz`), the reader and the expansion (`lang/tz.ts`), f, M, W, `now(D)` at an instant, the empty unit and the bound on the segments (`lang/dates.ts`), G1 and G2 on every canonical zone, on zones written byte by byte and on synthetic tables, with their mutations (`test/tz.ts`), G4 (`test/tz-host.ts`; the whole test suite under the three zones is run by hand, `npm run test:tz-host:all --workspace vizlang`), and the CI step that compiles the zones again and compares. The release is 2026f, of 2026-10-27: 2026c, the one first written here, has rules for Cuba that are out of date from 2026-11-01 |
 | M2 | The language | the syntax of `zone` and `tz` (Q8, Q3), the typechecker (with `type.date_range_empty`, 5.2 (1)), labels, `viz run` (`advance`, `start`), the trace and wire formats. **Built** (5.5): the parser and the typechecker (`syntax.zone_name_form`, `syntax.tz_form`, `type.zone_needs_tz`, `type.tz_release`, `type.unknown_zone`, `type.date_range_empty`), the package's zones by name (`lang/zones.ts`), labels in every format as in 0.1, `viz run`; tested by `test/zones.ts`. There is no `viz format` command to extend. The wire is the runtime's, so its cases are M4's |
-| M3 | The checker | the ticker lengths and its guard at the last non-empty unit (5.2 (1)), `Clocks`, `timeConstants`; G5; the regression gate G7. **Built** (5.5): the five sites of 5.2 (1), `Clocks`, `longestUnit`, `Clocks.pass`; G5 (`run-timed.ts --zones` and the written programs of `test/zones.ts`); G7 (`differential/dates-golden.json`, recorded with the checker of before M2); the mutations of M2 and M3, each failing a gate |
+| M3 | The checker | the ticker lengths and its guard at the last non-empty unit (5.2 (1)), `Clocks`, `timeConstants`; G5; the regression gate G7. **Built** (5.5): the five sites of 5.2 (1), `Clocks`, `longestUnit`, `Clocks.pass`; G5 (`run-timed.ts --zones` and the written programs of `test/zones.ts`); G7 (`differential/dates-golden.json`, recorded with the checker of before M2; O4 and O6 wrote runs of it again); the mutations of M2 and M3, each failing a gate |
 | M4 | The code and the runtime | the module's data and the validator (PO17 part 2), the runtime's timer at a date (5.2 (5)), the runtime's check (`runtime.tz_mismatch`), the HTTP adapter; G3, G6; Q7's monitor, always on for a program with a named zone, and its gate (a host whose data differs from the pinned table at a step's instant, and one without the zone: each reported once). **Built** (5.6): the module's zones and their hash (`lang/zones.ts`, `zoneRef`), the validator, the load check, the timer at a date, the monitor (`runtime/host-zone.ts`), in the durable runtime too; G3 (`test/conformance/cases/zone-*`), G6 and the monitor's gate, with their mutations (`test/zones-runtime.ts`). `gen.named_zones` and `runtime.named_zones` are retired: they stay in the registry, and nothing gives them |
 | M5 | Documentation | docs/spec.md "Dates", docs/limitations.md (the entry "A named time zone is fixed in the program" checked against what is built), an example. **Built:** docs/spec.md, "Named zones"; `examples/daily-cutoff`, whose wrong component is proved with `zone +01:00` and has a counterexample in Paris (`test/examples/check-examples.ts` checks both), in the tour, the conformance tests and every test that walks the examples |
 
@@ -655,8 +657,10 @@ M1 is independent of everything else in 0.2. M3 and M4 need M2.
   counterexamples change, each in the dates of its last step only; no result, property, count or step does. In G7's record 25 programs of 305
   change, all with two clocks, in the digest of their runs only, and each difference was read as the `today` of one
   clock, one unit back, in the steps at the end instant; where the clock had shown its last unit, the list of enabled
-  steps also gains its `tick`, which it lists for every clock that has a later unit. Those 25 digests were written
-  again, and no other. To undo the change, remove the bound in `advance`, restore those digests, and
+  steps also gained its `tick`, listed then for every clock with a later unit (O6 has since taken every `tick` out of
+  that list). Those 25 digests were written
+  again, and no other. To undo the change, remove the bound in `advance`, write those digests again (with
+  O6's list), and
   with them the comparison of G5 at that instant and the cases and the mutation of `test/zones.ts`.
 
 - **O5. An instance stored under one release and restored by another.** A durable store keeps an instance across an

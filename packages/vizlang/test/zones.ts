@@ -440,6 +440,10 @@ function seededRuns(run1: Tool["runComponent"]): string | null {
     if (r.enabled?.length !== 0) return `at the end, with ${steps} steps left, ${r.message ?? JSON.stringify(r.enabled)}`;
     if (!l.enabled?.length || l.enabled.some((a) => a.type !== "move")) return `with a timeline, at the end: ${l.message ?? JSON.stringify(l.enabled)}`;
   }
+  // the move that would take the counter past the exact integers is not listed at the end of a trace either: it is refused
+  const far = run1(service(line), lined, { trace: [{ act: { type: "move", line: "L", delta: Number.MAX_SAFE_INTEGER } }] as never }) as Outcome & { enabled?: { type: string; delta?: number }[] };
+  const moves = far.enabled?.filter((a) => a.type === "move");
+  if (!moves?.length || moves.some((a) => a.delta! > 0)) return `at the last exact integer, the moves listed: ${far.message ?? JSON.stringify(moves)}`;
   if (ended < 10) return `${ended} runs reach the end of the range`;
   // D's range ends after 4 hours (02:00 is no hour that day), when a unit of E, declared first, ends too
   const at = run1(service(`${E}\n${D}`), two, { trace: [{ act: { type: "env_send", port: "cli", msg: "Go", values: [] } }, { act: { type: "advance", ms: 4 * HOUR } }, { act: { type: "deliver", port: "cli" } }] as never }) as Outcome;
@@ -475,6 +479,20 @@ const NEAR = (types: string) => ({
 }
 `,
 });
+/** A property broken only by 11 instants, each after the last, within 1 ms, and one more in the next unit: the start of
+ *  its counterexample needs two decimals of ms or more */
+const CLOSE = { service: NEAR("type D = date 1d in @2027-01-01 .. @2027-01-03 zone +00:00").service, component: `component X for S {
+  var t: time
+  var t0: time
+  var d: D
+  var k: int[0..11]
+  on cli?Go {
+    if k == 0 { t = now  t0 = now  d = now(D)  k = 1  send cli!Ok(now(D)) }
+    else { if k < 11 and now > t and now < t0 + 1ms and now(D) == d { t = now  k = k + 1  send cli!Ok(now(D)) }
+    else { if k == 11 and now > t and now < t0 + 1ms and now(D) != d { send cli!Bad } else { k = 0  send cli!Ok(now(D)) } } }
+  }
+}
+` };
 /** null, or the first start of at most 9 decimals of ms, however far into the range, that is not the one shown, run and
  *  read back; or a counterexample whose start is not the instant the checker solved */
 function startsAsWritten(run1: typeof runComponent, check1: typeof check, D: typeof DatesT): string | null {
@@ -489,7 +507,8 @@ function startsAsWritten(run1: typeof runComponent, check1: typeof check, D: typ
     ["1h in @2027-01-01T00:00 .. @2027-12-31T23:00 zone -03:00", "@2027-11-30T21:59:59.999", "", "@2027-11-30T21:00", "@2027-11-30T22:00"],
     ["7d in @0001-01-01 .. @9999-12-27 zone Europe/Paris", "@9999-12-26T23:59:59.999", "+01:00", "@9999-12-20", "@9999-12-27"],
   ];
-  const decs = ["5", "1", "07", "999", "0001", "123456", "00000001", "000000008", "999999999", "100000001"];
+  // (0.57 and 0.29 of 100 are just below their whole numbers of ticks: a product cut off, not rounded, is a tick less)
+  const decs = ["5", "1", "07", "57", "29", "999", "0001", "123456", "00000001", "000000008", "999999999", "100000001"];
   for (const [type, ms, off, before, after] of far) for (const dec of decs) {
     // to the end of the unit: 1 ms less the decimals, in ticks of 10^-k ms
     const k = dec.length, left = 10 ** k - Number(dec), start = `${ms}${dec}${off}`, text = (ticks: number) => Number(`${ticks}e-${k}`);
@@ -506,11 +525,26 @@ function startsAsWritten(run1: typeof runComponent, check1: typeof check, D: typ
     const again = run1(p.service, p.component, { trace: v.steps as never }) as Outcome;
     if (again.result !== "violation" || again.steps?.[0].start !== want) return `the counterexample replayed: ${again.result} from ${again.steps?.[0].start}`;
   }
+  {
+    const v = check1(CLOSE.service, CLOSE.component) as Outcome, start = v.steps?.[0]?.start ?? "";
+    if (v.result !== "violation" || !/^@2027-01-01T23:59:59\.999\d{2,}$/.test(start)) return `eleven instants in 1 ms: ${v.errors?.[0]?.message ?? v.result} from ${start}`;
+    const again = run1(CLOSE.service, CLOSE.component, { trace: v.steps as never }) as Outcome;
+    if (again.result !== "violation" || again.steps?.[0].start !== start) return `eleven instants in 1 ms, replayed: ${again.result} from ${again.steps?.[0].start}`;
+  }
+  // a start before the range, as a number or as a text, and one that no Date holds, are refused, each for its reason
+  for (const [zone, start, why] of [["+00:00", -1, / outside /], ["+00:00", -0.5, / outside /], ["+00:00", "@2026-12-31T23:59:59.9995", / is outside /], ["+00:00", "@275761-01-01", / is not a date: the year is past /], ["Europe/Paris", "@275760-09-14", / is not a date: the year is past /], ["Europe/Paris", "@999999-01-01", / is not a date: the year is past /]] as const) {
+    const r = run1(service(`type D = date 1d in @2027-01-01 .. @2027-01-03 zone ${zone}`), TODAY, { start }) as Outcome & { code?: string };
+    if (r.result !== "error" || r.code !== "trace.start" || !why.test(r.message ?? "")) return `the start ${start} in ${zone}: ${r.message ?? `${r.result} from ${r.steps?.[0].start}`}`;
+  }
   // the last unit of a range may end after the year 9999, the last one a literal writes: a start there is read as it is shown
   for (const [zone, off] of [["+00:00", ""], ["Europe/Paris", "+01:00"]]) {
     const svc = service(`type D = date 7d in @9999-12-13 .. @9999-12-27 zone ${zone}`), start = `@10000-01-02T23:59:59.9995${off}`;
     const r = run1(svc, TODAY, { start }) as Outcome, again = run1(svc, TODAY, { trace: r.steps as never }) as Outcome;
     if (r.steps?.[0].start !== start || JSON.stringify(again.steps) !== JSON.stringify(r.steps)) return `${start} runs as ${r.steps?.[0].start ?? r.message}, and again as ${again.steps?.[0].start ?? again.message}`;
+    // its end is 0.5 ms later: time passes up to it, and no step is taken there
+    const go = { act: { type: "env_send", port: "cli", msg: "Go", values: [] } }, deliver = { act: { type: "deliver", port: "cli" } }, advance = (ms: number) => ({ act: { type: "advance", ms } });
+    const inside = run1(svc, TODAY, { start, trace: [advance(0.4), go, deliver] as never }) as Outcome, ended = run1(svc, TODAY, { start, trace: [advance(0.4), advance(0.1), go] as never }) as Outcome, over = run1(svc, TODAY, { start, trace: [advance(0.4), advance(0.2)] as never }) as Outcome;
+    if (inside.result !== "stopped" || !/outside_date_range/.test(ended.message ?? "") || !/outside_date_range/.test(over.message ?? "")) return `from ${start}, a step before the end: ${inside.message ?? inside.result}; at it: ${ended.message ?? ended.result}; past it: ${over.message ?? over.result}`;
     const p = NEAR(`type D = date 7d in @9999-12-13 .. @9999-12-27 zone ${zone}`), last = "component X for S {\n  on cli?Go { if now(D) == @9999-12-27 { send cli!Bad } else { send cli!Ok(now(D)) } }\n}\n";
     const v = check1(p.service, last) as Outcome, replayed = run1(p.service, last, { trace: v.steps as never }) as Outcome;
     if (v.result !== "violation" || replayed.result !== "violation" || !v.steps?.[0].start?.startsWith("@10000-01-02T")) return `a counterexample in the last unit: ${v.result} from ${v.steps?.[0].start}, replayed ${replayed.result}`;
@@ -541,6 +575,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "seeds", name: "a seeded run goes on at the end of the range", file: "run/run.ts", from: "if (sem.ended(s) >= 0) return", to: "if (sem.ended(s) >= 9) return" },
   { gate: "seeds", name: "a seeded run passes the deadline of a timer that is due", file: "run/run.ts", from: "x.b * scale - s.now!));", to: "x.b * scale - s.now!).filter((d) => d > 0));" },
   { gate: "seeds", name: "the end of a trace lists what the search would try", file: "run/run.ts", from: 'reason: "end of trace", steps, enabled: listEnabled(s)', to: 'reason: "end of trace", steps, enabled: sem.enabled(s, () => [null])' },
+  { gate: "seeds", name: "a move past the exact integers is listed at the end of a trace", file: "run/run.ts", from: 'filter((a) => fits(s, a) && (a.type === "move"', to: 'filter((a) => (opts.seed === undefined || fits(s, a)) && (a.type === "move"' },
   { gate: "seeds", name: "the boundary step is listed as a step of a trace", file: "run/run.ts", from: '(a.type !== "tick" && sem.ended(s) < 0)', to: "sem.ended(s) < 0" },
   { gate: "seeds", name: "steps refused at the end of the range are listed", file: "run/run.ts", from: '(a.type !== "tick" && sem.ended(s) < 0)', to: 'a.type !== "tick"' },
   { gate: "seeds", name: "the reason of a refusal is of the clock declared first", file: "run/step.ts", from: "const over = opts.clock ? -1 : this.ended(n)", to: "const over = -1" },
@@ -582,12 +617,18 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "exact", name: "a start read as one number", file: "lang/dates.ts", from: 'return { ms, dec: (m[3] ?? "").replace(/0+$/, "") };', to: "return startOf(ms + Number(`0.${m[3] ?? 0}`), 9);" },
   { gate: "exact", name: "the ticks of a start's decimals taken from one number", file: "run/step.ts", from: "Math.round(Number(`0.${dec}`) * scale)", to: "Math.round((ms + Number(`0.${dec}`) - ms) * scale)" },
   { gate: "exact", name: "the checker's start as one number", file: "check/keyed.ts", from: "startBefore(sem.clocks!.segment(x.act.unit).hi, left, sol.digits)", to: '{ ms: sem.clocks!.segment(x.act.unit).hi - Math.ceil(left / sol.scale), dec: String(((sem.clocks!.segment(x.act.unit).hi - left / sol.scale) % 1).toFixed(9)).slice(2).replace(/0+$/, "") }' },
+  { gate: "exact", name: "the ticks of a start's decimals cut off, not rounded", file: "run/step.ts", from: "Math.round(Number(`0.${dec}`) * scale)", to: "Math.floor(Number(`0.${dec}`) * scale)" },
+  { gate: "exact", name: "the checker's start with one decimal at most", file: "check/keyed.ts", from: "left, sol.digits)", to: "left, Math.min(sol.digits, 1))" },
+  { gate: "exact", name: "a start after the year 9999 ends its unit a tick late", file: "run/step.ts", from: "(e - ms) * scale - part", to: "(e - ms) * scale - part + (cl.from + ms >= 253402300800000 ? 1 : 0)" },
+  { gate: "exact", name: "a number before the range is a start", file: "run/run.ts", from: "(at as number) >= 0 && ", to: "" },
+  { gate: "exact", name: "a text up to 1 ms before the range is a start", file: "lang/dates.ts", from: "if (!(ms >= 0 && ms < this.span)) return `${what} ${v}", to: "if (!(ms >= -1 && ms < this.span)) return `${what} ${v}" },
+  { gate: "exact", name: "a year that no Date holds is taken for a gap", file: "lang/dates.ts", from: "if (Number.isNaN(day)) return", to: "if (day === Infinity) return" },
   { gate: "exact", name: "the checker's start 1 ms late", file: "lang/dates.ts", from: "? { ms: ms - 1, dec:", to: "? { ms, dec:" },
   { gate: "exact", name: "the zeros before a start's decimals dropped", file: "lang/dates.ts", from: "String(scale - r).padStart(digits, \"0\")", to: "String(scale - r)" },
   { gate: "text", name: "the text of a boundary step names the empty unit", file: "run/render.ts", from: "this.sem.clocks!.next(i, s.dk!.t[i]).unit", to: "s.dk!.t[i] + 1" },
 ];
 const FIXED = recorded();
-console.log("[G7: programs in fixed offsets, against what they gave before named zones]");
+console.log("[G7: programs in fixed offsets, against the record: what they gave before named zones, with the reviewed changes O4 and O6]");
 {
   const at = process.argv.indexOf("--record"), tool = { check, generate, runComponent };
   if (at >= 0) console.log(`  recorded ${recordDates(tool, process.argv[at + 1] ?? "")} digests`);

@@ -45,7 +45,10 @@ export function parseLocal(text: string, start = false): number | string {
   if (M < 1 || M > 12) return `'${text}': there is no month ${mo}`;
   if (D < 1 || D > daysIn(Y, M)) return `'${text}': ${y}-${mo} has ${daysIn(Y, M)} days`;
   if (H > 23 || Mi > 59 || S > 59) return `'${text}': the time of day is out of range`;
-  return utc(Y, M, D) + ((H * 60 + Mi) * 60 + S) * 1000 + F;
+  const day = utc(Y, M, D);
+  // (the days that a Date holds end in 275760)
+  if (Number.isNaN(day)) return `'${text}' is not a date: the year is past the last one there is`;
+  return day + ((H * 60 + Mi) * 60 + S) * 1000 + F;
 }
 
 /** ms since 1970-01-01 of the midnight of y-m-d (proleptic Gregorian) */
