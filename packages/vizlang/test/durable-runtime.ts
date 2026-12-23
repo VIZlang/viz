@@ -10660,7 +10660,7 @@ async function gateEdges(mod: Mod, f: Fails, b: Backend): Promise<void> {
   for (const takes of ["Stop", "End", "a wake"]) for (const says1 of [true, false, undefined]) for (const by of ["a step", "a wake", "a wake, the outcome unknown at once"]) {
     let on = false, inside = false, asked = 0;
     const atOnce = by.endsWith("at once");
-    const r: R = make(backendOf(mod, b), 1, {
+    const r: EdgeRun = make(backendOf(mod, b), 1, {
       copies: () => {
         if (!on) return true;
         if (++asked > LIMIT) throw new Error("copies is asked without end");
@@ -10699,7 +10699,7 @@ async function gateEdges(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const g = await generatedFor(mod, load("type O = opaque\ncontract Shop {\n  key order: O\n  message Open\n  message Done\n  protocol { initial I  I ? Open -> B  B ! Done -> I }\n}\nservice S { provides cli: Shop }\n",
       "component C for S per order: O {\n  on cli?Open { send cli!Done }\n}\n"), "edges-key");
     const asked: string[] = [];
-    const r: R = make(backendOf(mod, b), 1, { instanceKey: (x) => { asked.push(x); if (asked.length < 4) for (const y of [x, `y${asked.length}`]) tryIt(() => r.dr.receive(y, "cli", "Open", [], { id: "k", key: `#${y}`, ack: () => {} })); return `#${x}`; } }, g);
+    const r: EdgeRun = make(backendOf(mod, b), 1, { instanceKey: (x) => { asked.push(x); if (asked.length < 4) for (const y of [x, `y${asked.length}`]) tryIt(() => r.dr.receive(y, "cli", "Open", [], { id: "k", key: `#${y}`, ack: () => {} })); return `#${x}`; } }, g);
     r.dr.start();
     const e = tryIt(() => r.dr.receive("x", "cli", "Open", [], { id: "k", key: "#x", ack: () => {} }));
     f.ok(e === undefined && asked.length < 10 && new Set(asked).size === asked.length, `[${b}] an instanceKey that takes entries: asked once for each instance, and the entry ends (${asked.join()}; ${says(e)})`);
@@ -10733,7 +10733,7 @@ async function gateEdges(mod: Mod, f: Fails, b: Backend): Promise<void> {
         schedule: () => { cb("schedule"); if (loud) throw new Error("the host's schedule is down"); }, unschedule: () => { cb("unschedule"); },
         onBreach: () => { cb("onBreach"); }, onViolation: () => { cb("onViolation"); }, onUnknown: () => { cb("onUnknown"); }, onDeferred: () => { cb("onDeferred"); },
         onOwed: () => { cb("onOwed"); }, onNotice: () => { cb("onNotice"); }, onStoreBreach: () => { cb("onStoreBreach"); } };
-      let r: R;
+      let r: EdgeRun;
       const srv = http.createServer((q, res) => {
         cb("transport");
         q.resume();
@@ -10744,7 +10744,7 @@ async function gateEdges(mod: Mod, f: Fails, b: Backend): Promise<void> {
       if (over === "HTTP") {
         await new Promise<void>((go) => srv.listen(0, "127.0.0.1", () => go()));
         const url = `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
-        r = { st: be.forRun(), handed: [], breaches: [], notes: [], reports: 0, at: { t: 0 } } as unknown as R;
+        r = { st: be.forRun(), handed: [], breaches: [], notes: [], reports: 0, at: { t: 0 } } as unknown as EdgeRun;
         d = await mod.H.serveDurable(all, { ...hooks, store: r.st, generation: 2, peers: { log: url, aud: url, bank: url }, attempts: 1, retryDelay: 60_000, peerAuth: "none" });
         r.dr = d.runtime;
       } else r = make(be, 2, { ...hooks, transport: (h) => { cb("transport"); if (how === "none") r.handed.push(h); else h.done(how, { store: "SV", generation: 2 }); } }, all);
@@ -10780,7 +10780,7 @@ async function gateEdges(mod: Mod, f: Fails, b: Backend): Promise<void> {
     let on = false;
     const be = backendOf(mod, b);
     let old: unknown, after = 0;
-    const r: R = make(be, 1, { copies: () => { if (on) { on = false; if (what === "stopped") r.dr.stop(); else { goBack(r, old); tryIt(() => r.dr.wake("x")); } } return count; }, transport: (h) => { if (r.dr.isStopped || r.dr.quarantined("x")) after++; r.handed.push(h); } });
+    const r: EdgeRun = make(be, 1, { copies: () => { if (on) { on = false; if (what === "stopped") r.dr.stop(); else { goBack(r, old); tryIt(() => r.dr.wake("x")); } } return count; }, transport: (h) => { if (r.dr.isStopped || r.dr.quarantined("x")) after++; r.handed.push(h); } });
     r.dr.start();
     send(r, "Go", "g1");
     old = r.st.read("x");
@@ -10796,7 +10796,7 @@ async function gateEdges(mod: Mod, f: Fails, b: Backend): Promise<void> {
   // copies takes the answer for the unit of another queue of x: a settlement commits, and no hand-off of this one was made
   {
     let on = false;
-    const r: R = make(backendOf(mod, b), 1, { copies: () => { if (on) { on = false; r.handed.find((h) => h.queue.port === "bank")!.done("taken", { store: "SV", generation: 2 }); } return true; } });
+    const r: EdgeRun = make(backendOf(mod, b), 1, { copies: () => { if (on) { on = false; r.handed.find((h) => h.queue.port === "bank")!.done("taken", { store: "SV", generation: 2 }); } return true; } });
     r.dr.start();
     send(r, "Go", "g1");
     send(r, "Ask", "g2");
@@ -10810,7 +10810,7 @@ async function gateEdges(mod: Mod, f: Fails, b: Backend): Promise<void> {
   // the next unit that settlement hands
   {
     let on = false;
-    const r: R = make(backendOf(mod, b), 1, { transport: (h) => { r.handed.push(h); if (on) throw new Error("the host's transport is down"); } }, nest);
+    const r: EdgeRun = make(backendOf(mod, b), 1, { transport: (h) => { r.handed.push(h); if (on) throw new Error("the host's transport is down"); } }, nest);
     r.dr.start();
     send(r, "Go", "g1");
     send(r, "Go", "g2");
@@ -10826,7 +10826,7 @@ async function gateEdges(mod: Mod, f: Fails, b: Backend): Promise<void> {
   for (const [cut, by] of [["the clock", "a step"], ["the clock", "a tick"], ["a read", "a step"], ["a read", "a tick"], ["a commit", "a step"]] as const) {
     let on = false;
     const fails = () => { if (!on) return; on = false; r.handed[0]!.done("taken", { store: "SV", generation: 2 }); throw new Error(`${cut} is down`); };
-    const r: R = make(backendOf(mod, b), 1, { clock: () => { if (cut === "the clock") fails(); return 1000; } }), st = r.st as unknown as Record<string, (...a: unknown[]) => unknown>;
+    const r: EdgeRun = make(backendOf(mod, b), 1, { clock: () => { if (cut === "the clock") fails(); return 1000; } }), st = r.st as unknown as Record<string, (...a: unknown[]) => unknown>;
     r.dr.start();
     send(r, "Go", "g1");
     if (cut !== "the clock") { const k = cut === "a read" ? "read" : "commit", real = st[k]!.bind(r.st); st[k] = (...a) => { fails(); return real(...a); }; }
@@ -10862,7 +10862,7 @@ async function gateEdges(mod: Mod, f: Fails, b: Backend): Promise<void> {
       "component C for S {\n  on cli?Go { send log!Req }\n  on log?Ok { send log!Req }\n}\n"), "edges-stale");
     const unknown: number[] = [];
     let on = false;
-    const r: R = make(backendOf(mod, b), 1, { copies: () => false, onUnknown: (_x, h) => { unknown.push(r.handed.indexOf(h)); }, onNotice: () => { if (!on) return; on = false; r.dr.receive("x", "log", "Ok", [], { id: "ok2" }); } }, g);
+    const r: EdgeRun = make(backendOf(mod, b), 1, { copies: () => false, onUnknown: (_x, h) => { unknown.push(r.handed.indexOf(h)); }, onNotice: () => { if (!on) return; on = false; r.dr.receive("x", "log", "Ok", [], { id: "ok2" }); } }, g);
     r.dr.start();
     send(r, "Go", "g1");
     r.handed[0]!.done("taken", { store: "SV", generation: 2 });
@@ -10878,7 +10878,7 @@ async function gateEdges(mod: Mod, f: Fails, b: Backend): Promise<void> {
   // the queue of answers that waited is live: each commit of an entry brings the answer for one more unit in flight, and each
   // reading of the store every answer given so far, again. A token admits one settlement, so the entry makes one for each of the three units in flight, and ends
   {
-    const r: R = make(backendOf(mod, b), 1, {}, nest), st = r.st as unknown as Record<string, (...a: unknown[]) => unknown>, commit = st.commit!.bind(r.st), read = st.read!.bind(r.st);
+    const r: EdgeRun = make(backendOf(mod, b), 1, {}, nest), st = r.st as unknown as Record<string, (...a: unknown[]) => unknown>, commit = st.commit!.bind(r.st), read = st.read!.bind(r.st);
     r.dr.start();
     send(r, "Go", "g1");
     send(r, "Ask", "g2");
@@ -10902,7 +10902,7 @@ async function gateEdges(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const g = await generatedFor(mod, load(NEST_SVC, NEST_COMP.replace("on cli?End { cancel T }", "on cli?End { start U after 60ms cancel T }")), "edges-disarm");
     const timers = new Map<string, number>();
     let on = false;
-    const r: R = make(backendOf(mod, b), 1, { externals: { ok: () => true }, schedule: (s) => { timers.set(nameOf(s), s.generation); if (on) { on = false; send(r, "Go", "e2"); } }, unschedule: (s) => { timers.delete(nameOf(s)); } }, g);
+    const r: EdgeRun = make(backendOf(mod, b), 1, { externals: { ok: () => true }, schedule: (s) => { timers.set(nameOf(s), s.generation); if (on) { on = false; send(r, "Go", "e2"); } }, unschedule: (s) => { timers.delete(nameOf(s)); } }, g);
     r.dr.start();
     send(r, "Go", "e0");
     on = true;
@@ -10922,7 +10922,7 @@ async function gateEdges(mod: Mod, f: Fails, b: Backend): Promise<void> {
     for (const t of [1120, 1200]) { r1.at.t = t; r1.dr.tick("x"); }
     let n = 0, after = 0;
     const cb = () => { if (r.dr.quarantined("x")) after++; if (++n === 1) { goBack(r, old); tryIt(() => r.dr.wake("x")); } };
-    const r: R = make(be, 2, { clock: () => 1210, [from]: cb });
+    const r: EdgeRun = make(be, 2, { clock: () => 1210, [from]: cb });
     tryIt(() => r.dr.start());
     f.ok(n === 1 && r.dr.quarantined("x") && after === 0, `[${b}] an entry taken from ${from} in a payment quarantines the instance: that call is the last (${n} calls, ${after} after the quarantine)`);
   }
@@ -10994,21 +10994,22 @@ component C for S { on cli?Req { send log!Put send cli!Ok } }
   }
 }
 
+/** one run of them */
+type EdgeRun = { dr: DurT.DurableRuntime; st: StoreT.Store; handed: DurT.HandOff[]; breaches: string[]; notes: string[]; reports: number; at: { t: number } };
 /** the runs of the gates edges and errors */
 async function edgeRuns(mod: Mod) {
   const owes = await generatedFor(mod, load(OWES_SVC, OWES_COMP), "owes"), nest = await generatedFor(mod, load(NEST_SVC, NEST_COMP), "nested");
   const nameOf = (s: RtT.Scheduled) => `${s.entity}.${"timer" in s && s.timer ? s.timer : (s as { msg?: string }).msg}`;
   const tryIt = (fn: () => unknown): unknown => { try { fn(); return undefined; } catch (e) { return e; } };
   const says = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 200);
-  type R = { dr: DurT.DurableRuntime; st: StoreT.Store; handed: DurT.HandOff[]; breaches: string[]; notes: string[]; reports: number; at: { t: number } };
-  const make = (be: ReturnType<typeof backendOf>, g: number, o: Partial<DurT.DurableOptions> = {}, of = owes, st = be.forRun()): R => {
-    const r = { st, handed: [], breaches: [], notes: [], reports: 0, at: { t: 1000 } } as unknown as R;
+  const make = (be: ReturnType<typeof backendOf>, g: number, o: Partial<DurT.DurableOptions> = {}, of = owes, st = be.forRun()): EdgeRun => {
+    const r = { st, handed: [], breaches: [], notes: [], reports: 0, at: { t: 1000 } } as unknown as EdgeRun;
     r.dr = new mod.D.DurableRuntime(of, { store: st, generation: g, clock: () => r.at.t, transport: (h) => { r.handed.push(h); }, onBreach: () => { r.reports++; }, onStoreBreach: (_x, k) => { r.breaches.push(k.failed.join()); }, onNotice: (m) => { r.notes.push(m); }, ...o });
     return r;
   };
   const send = (r: { dr: DurT.DurableRuntime }, msg: string, id: string, x = "x") => r.dr.receive(x, "cli", msg, [], { id, ack: () => {} });
   /** the store of `r` gives from now on the state `old`, at the generation it holds */
-  const goBack = (r: R, old: unknown) => { const o = r.st as unknown as Record<string, (x: unknown) => unknown>, real = o.read!.bind(r.st); o.read = (x) => ({ ...(old as object), F: (real(x) as { F: number }).F }); };
+  const goBack = (r: EdgeRun, old: unknown) => { const o = r.st as unknown as Record<string, (x: unknown) => unknown>, real = o.read!.bind(r.st); o.read = (x) => ({ ...(old as object), F: (real(x) as { F: number }).F }); };
   const LIMIT = 60;
   return { owes, nest, nameOf, tryIt, says, make, send, goBack, LIMIT };
 }
@@ -11099,7 +11100,7 @@ async function gateErrors(mod: Mod, f: Fails, b: Backend): Promise<void> {
     class Lazy extends Error { constructor() { super("lazy"); Object.defineProperty(this, "cause", { get: () => new Error("made at each reading") }); } }
     for (const [what, e0] of [["99,999 causes", deep(99_999, "cause", new Error("the first"))], ["100,000 causes", deep(100_000, "cause", new Error("the first"))], ["a new cause at each reading", new Endless()], ["one cause, new at each reading", new Lazy()]] as [string, unknown][]) {
       const next: Record<string, string> = { x: "y", y: "z" };
-      const r: R = make(backendOf(mod, b), 1, { schedule: (s) => { if (s.entity === "z") throw e0; send(r, "Go", "g1", next[s.entity]!); } });
+      const r: EdgeRun = make(backendOf(mod, b), 1, { schedule: (s) => { if (s.entity === "z") throw e0; send(r, "Go", "g1", next[s.entity]!); } });
       r.dr.start();
       const e = tryIt(() => send(r, "Go", "g1")), h = (e as { hostError?: unknown }).hostError;
       f.ok(e === e0 && h === undefined, `[${b}] an error with ${what}, let through two callbacks: thrown as it is, with none of its own causes as an error beside it (the same: ${e === e0}; with it: ${h === undefined ? "nothing" : h instanceof mod.D.SeveralErrors ? `${h.errors.length} errors` : says(h)})`);
@@ -11112,7 +11113,7 @@ async function gateErrors(mod: Mod, f: Fails, b: Backend): Promise<void> {
     }
     // (let through a callback of another entry, what an entry gave its far end taken off by the host since)
     const far = new Error("the far end"), top = deep(99_990, "cause", far);
-    const r: R = make(backendOf(mod, b), 1, { schedule: (s) => {
+    const r: EdgeRun = make(backendOf(mod, b), 1, { schedule: (s) => {
       if (s.entity === "x") { const e = tryIt(() => send(r, "Go", "g2", "y")); delete (far as { hostError?: unknown }).hostError; throw e; }
       if (s.entity === "y") { tryIt(() => send(r, "Go", "g3", "z")); throw top; }
       throw far;
@@ -11136,7 +11137,7 @@ async function gateErrors(mod: Mod, f: Fails, b: Backend): Promise<void> {
       ["two lists of 51,000 errors with it", new Counted(undefined, listOf([listOf(many(51_000)), listOf(many(51_000))])), 102_001, 102_002],
       ["2,000 errors, each held by 40 lists", new Counted(undefined, listOf(Array.from({ length: 40 }, () => listOf(shared)))), 2001, 80_040],
     ] as [string, unknown, number, number][]) {
-      const r: R = make(backendOf(mod, b), 1, { schedule: (s) => { if (s.entity === "y") throw e0; send(r, "Go", "g1", "y"); } });
+      const r: EdgeRun = make(backendOf(mod, b), 1, { schedule: (s) => { if (s.entity === "y") throw e0; send(r, "Go", "g1", "y"); } });
       r.dr.start();
       reads = 0;
       const e = tryIt(() => send(r, "Go", "g1"));
@@ -11146,7 +11147,7 @@ async function gateErrors(mod: Mod, f: Fails, b: Backend): Promise<void> {
     }
     // (a list made anew at each reading is what the host gave: it is given once, as it is)
     const list = Object.defineProperty(new mod.D.SeveralErrors([]), "errors", { get: () => [new Error("made anew")] }), E = Object.assign(new Error("E"), { hostError: list });
-    const r: R = make(backendOf(mod, b), 1, { schedule: (s) => { if (s.entity === "y") throw E; send(r, "Go", "g1", "y"); } });
+    const r: EdgeRun = make(backendOf(mod, b), 1, { schedule: (s) => { if (s.entity === "y") throw E; send(r, "Go", "g1", "y"); } });
     r.dr.start();
     const e = tryIt(() => send(r, "Go", "g1"));
     f.ok(e === E && heldOf(e) === list, `[${b}] an error whose list makes another member at each reading, let through a callback: thrown as it is (the same: ${e === E}; its list: ${heldOf(e) === list})`);
