@@ -1,0 +1,20 @@
+// G3 of item 4: the same range, declared after a clock with a boundary at the instant where it ends.
+type Five = date 1h in @2027-03-28T03:00 .. @2027-03-28T09:00 zone +05:00
+type Hour = date 1h in @2027-03-28T00:00 .. @2027-03-28T02:00 zone Europe/Paris
+contract Clock {
+  message Go(k: int[0..2])
+  message Now(five: Five, hour: Hour)
+  message Due(at: Hour)
+  queue 1
+  protocol {
+    initial Idle
+    Idle ? Go    -> Wait
+    Wait ! Now   -> Armed
+    Armed ! Due  -> Idle
+  }
+}
+service Zones {
+  tz 2026f
+  provides cli: Clock
+  time { timer lag 0ms }
+}

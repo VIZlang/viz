@@ -1990,7 +1990,7 @@ export class DurableRuntime {
       out = { ...out, breach: sifted.breach };
       const inst = this.inner.exportInstance(x);
       // 3.7: a tick commits only when a ledger of PO11 changed (an observation commit)
-      const ledgers = (i: InstanceData | null) => canonical({ lagged: i?.lagged ?? [], outside: i?.outside ?? false, late: i?.late ?? [], origin: i?.origin ?? null, tl: (i?.state.tl ?? null) as unknown as Json });
+      const ledgers = (i: InstanceData | null) => canonical({ lagged: i?.lagged ?? [], outside: i?.outside ?? false, tz: i?.tz ?? [], late: i?.late ?? [], origin: i?.origin ?? null, tl: (i?.state.tl ?? null) as unknown as Json });
       // an entity with no stored instance commits one when its tick found a breach (its first tick outside the date
       // ranges, say): otherwise the next tick starts from no instance again, and reports the same episode again
       // and one commits when it absorbed an occurrence the payload knows (`known`, `unabsorbed`): its observation passed

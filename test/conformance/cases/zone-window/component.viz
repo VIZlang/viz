@@ -1,0 +1,12 @@
+component ZonesImpl for Zones {
+  var h: Hour
+  var asked: map int[0..0] -> { at: Hour } max 1
+  timer T
+  on cli?Go(d) {
+    h = d
+    asked[0] = { at: d }
+    start T at h
+    send cli!Now(now(Hour))
+  }
+  on T { send cli!Due(now(Hour)) }
+}

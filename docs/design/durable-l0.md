@@ -126,7 +126,7 @@ empty); the others (`discarded`, `rejected`, `replayed`) are **invisible**.
 
 The runtime's state for `x` is the `Instance` of `Runtime.instances` (none before the first entry), plus, outside it,
 the transport's messages and the host's scheduled firings. An `Instance` holds `state` (a `State`), `inflight`,
-`seen`, `exch`, `gen`, `due`, `peer` (L0-F1's fix), the ledgers of PO11 (`late`, `lagged`, `outside`), and `origin`, the counters' first readings (L0-F7's fix).
+`seen`, `exch`, `gen`, `due`, `peer` (L0-F1's fix), the ledgers of PO11 (`late`, `lagged`, `outside`, and `tz` since item 4), and `origin`, the counters' first readings (L0-F7's fix).
 Only `state` is the model's; the rest is the runtime's bookkeeping, and six invariants tie it to `state`. Each holds after every entry
 returns (or throws), by induction over the entries of section 2.3.
 
@@ -345,7 +345,9 @@ For a configuration `K` (the instance `I` of `x`, the set `G`, the run `ρ` so f
   - `px`: the model's memo along `ρ` (a ghost of the proof, lemma M: `I.state.px` holds every entry of it, with the
     same results, and may hold more);
   - with date clocks, a timer waiting for a date is written the model's way (`tm[k] = null`, `dk.ta[k] = {c, d}`)
-    where the runtime arms it at the first instant of its unit (`epoch`, `handle`);
+    where the runtime arms it at the first instant of its unit (`epoch`, `handle`); an instance whose first step was
+    refused has read no date clock yet, and `α` gives `dk.t` and `dk.h` at its `now`, which `syncDates` computes at the
+    start of every step whatever they held;
 - **the environment part**: `ci` empty but for the early sends of lemma F; `last` that of `I.state` (I2); `ev`, `fb` as
   `ρ` left them (`ev` the state of the explanation `ρ` follows, which I6's configurations reach).
 
@@ -388,7 +390,7 @@ the clock (`ConcreteClock`: `make(off) = now + off`, `test` compares, `window` a
 and with date clocks τ is the fixed translation that makes the model's instants the runtime's relative to
 `Clocks.from`, which is what `syncDates` with `epoch` and the model's `advance` compute alike (the date units of
 `dk.t` are the same, the ends of the units `dk.h` translate). A timer at a date: the model arms it at its unit's
-boundary (`boundary`, at the instant `dk.h` of the end of the unit before), the runtime at `absStart + d * g`
+boundary (`boundary`, at the instant `dk.h` of the end of the unit before), the runtime at `unitStart(d)`
 (`handle`, `epoch`), the same instant; between, the model's `tm[k]` is null and the runtime's is that instant, and
 both forbid time to pass it beyond the lag (`invariants`; the model's `dk.h` is urgent). (η) The step function reads a
 counter only through `lineClocks` (`make` adds an offset, `test` compares big integers) and `deliver`'s window (`h +

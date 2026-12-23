@@ -747,9 +747,7 @@ on cli?Cancel { if now(Day) < end { send cli!Refund(round_div(price * (end - now
 
 ### Named zones
 
-**In 0.2, in progress: `viz check` and `viz run` take a named zone; `viz gen` and the runtime refuse it
-(`gen.named_zones`, `runtime.named_zones`) until they compute its clock, and so does `--engine bdd`
-(`type.outside_e4`).**
+**In 0.2.** `--engine bdd` has no dates and refuses it (`type.outside_e4`).
 
 ```
 type Hour = date 1h in @2027-03-01T00:00 .. @2027-03-31T23:00 zone Europe/Paris
@@ -792,6 +790,13 @@ service S {
 - **A proof** names the rules it rests on: `"range": "runs inside @2027-03-01T00:00 .. @2027-03-31T23:00, the range of
   Hour, under the rules of tz 2026f for Europe/Paris"`,
   and as data, for every program that names a zone, `"tz": { "release": "2026f", "zones": ["Europe/Paris"] }`.
+- **In the runtime.** A generated module records each zone's name, the release and a hash of the rules its dates read.
+  `new Runtime` computes them from its own data and throws `runtime.tz_mismatch` on any difference (`values`: `zone`, and
+  the release or the hash of the `module` and of the `runtime`): check the program and generate the module again. The
+  clock never reads the host's tz data. It is only compared: when the host gives a zone of the component's clocks another
+  offset at the instant of a step, or does not know the zone, the breach `tz_rules_differ` is reported (see "Breaches"),
+  and the step follows the program's release all the same. Such a breach says that the pinned rules, or the host's, may be
+  out of date.
 - The rules and their proof are in [docs/design/item4-proof.md](design/item4-proof.md).
 
 ## Ordered values (0.1)
@@ -1411,9 +1416,10 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   timer, reports a timer's error to `onError`, and puts `breach` in its responses.
 - **Breaches** (0.2, PO11; the proof is docs/design/po11-proof.md). A breach is a monitored assumption found false:
   a deadline passed beyond the lag, a timeline moved back beyond its budget, the clock outside the ranges of the
-  date clocks, or a pure external answering two ways under `checkPure`. Each is reported exactly once, whatever
+  date clocks, a host whose tz data differs from the program's release ("Named zones"), or a pure external answering two
+  ways under `checkPure`. Each is reported exactly once, whatever
   found it (`receive`, `fire`, `timeout`, `tick`): a deadline once per arming, a timeline once per reading that
-  moved it back, the date ranges once per stretch outside them, and a pure external once per pair of calls that
+  moved it back, the date ranges once per stretch outside them, a zone once per stretch in which the host differs, and a pure external once per pair of calls that
   disagree. The report goes to `onBreach(entity, breach, delivery?)` when it is set, and in every case in the
   call's own result: `Delivery.breach`, `tick`'s `breach`, or, when the call throws after it found breaches, a
   `StepError` with the list (`breach`) and the value the step threw (`cause`); with no breach, a thrown value

@@ -1,0 +1,20 @@
+// G3 of item 4: a field in a window of units from now(Hour), over the empty 02:00 of 28 March 2027 in Paris: the window
+// counts labels. The date asked for is kept in a map too, whose field is in the zone.
+type Hour = date 1h in @2027-03-28T00:00 .. @2027-03-28T05:00 zone Europe/Paris
+contract Clock {
+  message Go(hour: Hour[0..2])
+  message Now(hour: Hour)
+  message Due(at: Hour)
+  queue 1
+  protocol {
+    initial Idle
+    Idle ? Go    -> Wait
+    Wait ! Now   -> Armed
+    Armed ! Due  -> Idle
+  }
+}
+service Zones {
+  tz 2026f
+  provides cli: Clock
+  time { timer lag 0ms }
+}
