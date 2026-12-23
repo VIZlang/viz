@@ -759,6 +759,9 @@ service S {
 `;
   const vars = Array.from({ length: 65 }, (_, i) => `  var v${i}: Big = 0\n`).join("");
   limit("limit.e4_resources", big, `component C for S {\n${vars}  on cli?Set(n) { send cli!Ok }\n}\n`, { engine: "bdd" });
+  // and a calendar table of a billion months (test/e4-dates.ts)
+  limit("limit.e4_calendar_calls", big.replace("contract Front", "type Day = date 1d in @2027-01-01 .. @2027-01-05 zone +00:00\ncontract Front").replace("(n: Big)", "(n: Big, d: Day)"),
+    "component C for S {\n  on cli?Set(n, d) { if add_months(d, n) == d { send cli!Err } else { send cli!Ok } }\n}\n", { engine: "bdd" });
 }
 {
   // six ordered fields: more orders than the budget (test/ordered.ts)

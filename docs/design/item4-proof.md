@@ -379,7 +379,8 @@ What the code needs beyond the text above, each with its argument.
 - **The record of a proof.** The checker has no ledger object yet (item 10). As section 8 says, a proof of a program
   with a named zone names the release and the zones: in `range`, when a clock of the program is in one, and as data in
   the key `tz`, always, a zone that no clock reads included, since its rules decided that its range is not empty.
-- **What is refused.** Engine E4, which has no dates (`type.outside_e4`). `viz gen` and the runtime refused a named zone
+- **What is refused.** Engine E4, for a program that reads the clock of a date type (`type.outside_e4`; it takes their
+  values, docs/design/item5-proof.md, 3.2). `viz gen` and the runtime refused a named zone
   until M4 (5.6).
 - **The reference of G5** (`test/differential/reference.ts`, `refUnits`, and `regions.ts`) shares nothing with
   `Clocks`, f or the peaks: it walks the instants of the span on a grid and keeps the greatest label shown so far, the
@@ -491,7 +492,8 @@ The release is the input every proof above takes as given. What VIZ does with it
   choice per non-empty segment (empty units remove choices), and a program whose only date is `now(D)` has a fixed
   number of states per unit. The extrapolation constant grows from G to max ℓ_i (25 h instead of 24 h for days in a
   zone with a one-hour overlap), which can only refine zones where a constant of the program lies between the two.
-- **E4** (item 5) has no dates yet and refuses them (`type.outside_e4`). Its proof treats the clock of dates by its
+- **E4** (item 5) takes the values of dates, those of a named zone included, and refuses their clock for now
+  (`type.outside_e4`). Its proof treats the clock of dates by its
   boundary list (docs/design/item5-proof.md, section 3.4), so named zones need no further change there.
 - **Acceleration of periodic timers** (item 7) does not touch the tickers in 0.2 (docs/design/item7-proof.md, open
   item O3).

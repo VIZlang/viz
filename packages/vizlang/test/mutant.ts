@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { check } from "../src/check/oracle.js";
 
-export interface Mutation { name: string; file: "check/e4.ts" | "check/encode.ts" | "check/timed.ts" | "lang/typecheck.ts" | "lang/dates.ts" | "lang/zones.ts" | "gen/model.ts" | "gen/validate/index.ts" | "runtime/http.ts" | "runtime/durable/index.ts" | "runtime/index.ts" | "runtime/frontend.ts" | "runtime/host-zone.ts" | "run/step.ts" | "run/render.ts" | "run/run.ts"; from: string; to: string;
+export interface Mutation { name: string; file: "check/e4.ts" | "check/calendar-table.ts" | "check/encode.ts" | "check/timed.ts" | "lang/typecheck.ts" | "lang/dates.ts" | "lang/zones.ts" | "gen/model.ts" | "gen/validate/index.ts" | "runtime/http.ts" | "runtime/durable/index.ts" | "runtime/index.ts" | "runtime/frontend.ts" | "runtime/host-zone.ts" | "run/step.ts" | "run/render.ts" | "run/run.ts"; from: string; to: string;
   /** a second edit of the same file, made after the first (a block that moves) */
   also?: [from: string, to: string] }
 

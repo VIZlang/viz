@@ -13,6 +13,14 @@ breaking changes.
 - **A list of values with a hole is malformed (item 9).** `receive` and `read` took `new Array(1)` for a list of one
   value, and the handler ran with `undefined`; it is a `BadMessage`, as `[undefined]` is.
 - **`viz run` with a `scale` below 1** wrote ticks where it says ms: 10 ms read "time passes: 1 ms".
+- **The durable runtime: a `copies` that commits an entry at every call kept a step from ending
+  (docs/design/durable-proof.md, 3.9 (4)).** After such an entry a publisher read its instance again and asked `copies`
+  again, without a bound. It now asks once in a turn, uses that answer on the state it reads again, and leaves the
+  queue alone when the entry has handed its unit. Nothing is handed any more when an entry taken from `copies`
+  quarantined the instance. An error of the host with thousands of causes behind it is thrown as it is, where a stack
+  overflow took its place, and the HTTP adapter writes each error of such a chain. The new gate `edges` of
+  `test/durable-runtime.ts` holds these; the gate `nested` now fails on a quarantine or a stop the test did not cause,
+  on a store breach an entry does not give, and on an error only an entry already dealt with has met.
 - **The durable runtime: an episode that a refused unit found was reported twice, or the next one never
   (docs/design/po11-proof.md, section 9).** A unit refused whole kept nothing of what its attempt observed of the clock,
   of the host's tz data and of the counters. An episode of `outside_date_range` or of `tz_rules_differ`, or a timeline's
@@ -170,6 +178,17 @@ breaking changes.
   `test/differential/run-e4.ts --opaque` (G1 and G3: 3,000 random programs of `generate-opaque.ts` against the default
   engine) and `test/e4-opaque.ts` (the corpus, directed programs and 13 mutations). Open item O7: the ids of copied
   messages on a requires port can give E4 more skeletons than the default search has states.
+- **Engine E4 takes dates, without their clock (item 5 of 0.2, milestone M2; docs/design/item5-proof.md, PO8).** `viz
+  check --engine bdd` accepts date types and values of `duration` types in variables, message fields and the arguments
+  of externals that are not `pure`; it refused such programs before (`type.outside_e4`). A range of a hundred years of
+  minutes costs 26 bits a place, where the default engine lists its units. The four calendar functions are tables made
+  with the calendar and checked at every point before they are used; every error of a date is the default engine's, with
+  its text and line. The dates of a named zone are taken too. The new code `limit.e4_calendar_calls` (`inconclusive`)
+  says that the tables of a check would take more calls of the calendar than `--max-states`. A program that reads the
+  clock of dates (`now(D)`, a window) is still refused, now with that reason, and so is a property that binds a date
+  (open item O8). No result of a program E4 took before changes (gate G4). New gates: `test/differential/run-e4.ts
+  --dates` (G2: random programs of `generate-dates.ts` against the default engine and the reference explorer) and
+  `test/e4-dates.ts` (G6: the tables; directed programs and the mutations).
 - **A coded error for the calendar outside its domain (item 5 of 0.2, owner decision O6 (a);
   docs/design/item5-proof.md section 12).** **Verdicts change for programs that reach it.** `add_months`,
   `month_start`, `day_start` and `weekday` of an intermediate date outside the instants the calendar covers (wall time
