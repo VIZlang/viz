@@ -6,7 +6,7 @@
 // properties) are handles of clocks of its zone (src/check/dbm.ts). A guard that the zone does not decide is a
 // choice: the search tries each side that the zone allows, and each piece is a separate successor.
 import { MapValue, RComponent, RService, RType } from "../lang/typecheck.js";
-import { Expr, Property } from "../lang/ast.js";
+import { Expr } from "../lang/ast.js";
 import { longestUnit } from "../lang/dates.js";
 import { TimeRef } from "./impl.js";
 import { Disabled, NeedTest, Semantics, State, StepClock } from "../run/step.js";
@@ -89,33 +89,44 @@ export class ZoneClock implements StepClock {
   }
 }
 
-/** The constants of time of a program, for the extrapolation: `shift`, the largest offset of an instant in the
- *  future, and `M`, the largest constant of a guard, a bound or a reset once every clock is shifted by it. */
-export function timeConstants(service: RService, component: RComponent): { shift: number; M: number; K: number[] } {
-  let big = service.time?.lag ?? 0;
-  const see = (ms: number) => { if (Math.abs(ms) > big) big = Math.abs(ms); };
+/** Every duration of a program, in ms, with what it is: the lag, the windows of instants, the values of duration types, the
+ *  timeouts, the bounds of properties (of the request clauses too) and the durations its handlers write. The units of its
+ *  dates are not among them (`longestUnit`, `Clocks.between`) */
+export function eachDuration(service: RService, component: RComponent, see: (ms: number, what: string) => void): void {
+  if (service.time) see(service.time.lag, "the lag of its timers");
   // the durations a map's fields hold (F3) count as those of a variable
-  const type = (t: RType): void => { if (t.k === "time" && t.hi !== undefined) see(t.hi); if (t.k === "duration") t.values.forEach(see); if (t.k === "map") t.fields.forEach((f) => type(f.type)); };
-  for (const p of service.ports) {
-    for (const m of p.contract.messages.values()) m.fields.forEach((f) => type(f.type));
-    for (const list of p.contract.timeouts?.values() ?? []) list.forEach((x) => see(x.d));
-  }
-  const prop = (p: Property) => {
-    if ((p.k === "respond" || p.k === "precedes" || p.k === "at_most") && p.within !== undefined) see(p.within);
-    if ((p.k === "never" || p.k === "at_most") && p.scope?.k === "for") see(p.scope.d);
+  const type = (t: RType, of: string): void => {
+    if (t.k === "time" && t.hi !== undefined) { see(t.lo!, `the window of ${of}`); see(t.hi, `the window of ${of}`); }
+    if (t.k === "duration") t.values.forEach((v) => see(v, `a value of ${t.name}`));
+    if (t.k === "map") t.fields.forEach((f) => type(f.type, f.name));
   };
-  service.properties.forEach((pr) => prop(pr.p));
-  component.vars.forEach((v) => type(v.type));
-  // F5b: the longest unit of each date clock is its ticker's largest reset (G, or with a named zone the greatest length,
-  // item4-proof.md 5.2 (3))
-  for (const c of component.clocks ?? []) see(longestUnit(c));
+  for (const p of service.ports) {
+    for (const m of p.contract.messages.values()) m.fields.forEach((f) => type(f.type, `${p.name}.${m.name}.${f.name}`));
+    for (const list of p.contract.timeouts?.values() ?? []) list.forEach((x) => see(x.d, `a timeout of ${p.name}`));
+  }
+  for (const { name, p } of service.properties) {
+    if ((p.k === "respond" || p.k === "precedes" || p.k === "at_most") && p.within !== undefined) see(p.within, `the bound of ${name}`);
+    if ((p.k === "never" || p.k === "at_most") && p.scope?.k === "for") see(p.scope.d, `the bound of ${name}`);
+  }
+  component.vars.forEach((v) => type(v.type, v.name));
   const walk = (x: unknown) => {
     if (!x || typeof x !== "object") return;
     const o = x as Record<string, unknown>;
-    if (o.k === "dur" && typeof o.v === "number") see(o.v);
+    if (o.k === "dur" && typeof o.v === "number") see(o.v, "a duration of a handler");
     for (const y of Object.values(o)) walk(y);
   };
   for (const h of component.handlers.values()) walk(h.body);
+}
+
+/** The constants of time of a program, for the extrapolation: `shift`, the largest offset of an instant in the
+ *  future, and `M`, the largest constant of a guard, a bound or a reset once every clock is shifted by it. */
+export function timeConstants(service: RService, component: RComponent): { shift: number; M: number; K: number[] } {
+  let big = 0;
+  const see = (ms: number) => { if (Math.abs(ms) > big) big = Math.abs(ms); };
+  eachDuration(service, component, see);
+  // F5b: the longest unit of each date clock is its ticker's largest reset (G, or with a named zone the greatest length,
+  // item4-proof.md 5.2 (3))
+  for (const c of component.clocks ?? []) see(longestUnit(c));
   const lag = service.time?.lag ?? 0;
   const K = diagonalConstants(service, component);
   // a guard compares two offsets, each at most `big`, and a timeout's bound adds the lag. With comparisons of two

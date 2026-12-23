@@ -110,7 +110,8 @@ carries a statement on one instance to many. Everything below is about one entit
 
 `M(P)` is the transition system of `Semantics` (step.ts) with the options `viz check` gives it for the program
 (`check/keyed.ts`): no `keepRecords` (a `dedup` record goes once no copy of its message can arrive, `tidy`), no
-`keepMemo` (a memo entry goes once an opaque or ordered argument of it is nowhere in the state, `forget`), no `fresh`
+`keepMemo` (a memo entry goes once an opaque or ordered argument of it, other than `none`, is nowhere in the state,
+`forget`), no `fresh`
 (a `new` value is the smallest `#n` absent from the state, `freshValue`), no `epoch`. `viz run` (run/run.ts) differs
 only by `keepMemo: true` and by where a run with date clocks starts (`dateStart`); section 8 checks both.
 
@@ -647,8 +648,8 @@ mapped by σ. ∎
 *`I.state.px` holds every entry of the model's `px` along `ρ`, with the same result, and every call the handler makes
 gets the same result on both sides.*
 
-*Proof.* Both drop an entry when one of its opaque or ordered arguments is nowhere in their state (`forget`, called by
-`tidy`). The runtime's state is `α`'s component part with `last` (I2), plus the records of D's surplus, the copies and
+*Proof.* Both drop an entry when one of its opaque or ordered arguments, other than `none`, is nowhere in their state
+(`forget`, called by `tidy`); neither drops one for an argument that is `none`. The runtime's state is `α`'s component part with `last` (I2), plus the records of D's surplus, the copies and
 the conversations `α` leaves out, and the messages of `G`; the model's adds to `α` only its `ev`s and `fb`, which
 hold no value, and the early sends of lemma F waiting in `ci`, whose only opaque value is a key that a conversation
 of both holds. So every value

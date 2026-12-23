@@ -500,8 +500,9 @@ run has reached, below 2^53, so it is exact or at least 2^53 by the same argumen
 *What changes for a program.* Where one number held the start exactly, or to the 9 decimals shown, s, D and the text are
 what they were. Elsewhere the start shown was not the one written, or not the one the checker solved: a counterexample
 whose start has decimals, one day into the range, was shown at `…:59.999900000006` for `…:59.9999`. Its verdict, steps
-and count do not change, and its start is now the one solved. A given scale that is not a power of 10 keeps its own rule
-(the start is on a tick up to the error of its product).
+and count do not change, and its start is now the one solved. A given scale is a power of 10. One below 1 has ticks of
+10, 100, … ms, and is refused when the end of a unit of a clock is on none of them (`Clocks.between`), so that D is a whole
+number of ticks there too.
 
 ## 6. The tz data and its provenance
 

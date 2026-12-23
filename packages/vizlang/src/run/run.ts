@@ -8,8 +8,9 @@ import { errorCode, type RuntimeCode, type StopCode, type TraceCode } from "../c
 import { RPort, RService, RType, Value, typeName } from "../lang/typecheck.js";
 import { DEFAULT_MAX_STATES, type Step } from "../check/explore.js";
 import { ComponentImpl, checkValue } from "../check/impl.js";
+import { eachDuration } from "../check/timed.js";
 import { Renderer } from "./render.js";
-import { Action, AnswerStop, Call, Semantics, State, StepResult, entryTimersOf, readLimitText, inexact, ticksOf } from "./step.js";
+import { Action, AnswerStop, Call, Semantics, State, StepResult, entryTimersOf, readLimitText, inexact, ticksInMs, ticksOf, whole } from "./step.js";
 import { Clocks, type RunStart, parseUnit, startOf } from "../lang/dates.js";
 import { gaps, ordOf, orderedIn } from "../lang/ordered.js";
 
@@ -20,7 +21,8 @@ export interface RunOptions {
   seed?: number;
   /** with a seed, the most steps to add after the trace (default 100) */
   steps?: number;
-  /** with time (F5): ticks of the virtual clock per ms, a power of 10. Default: enough for every decimal of the
+  /** with time (F5): ticks of the virtual clock per ms, a power of 10. Another is an error, and so is one below 1 at which
+   *  a duration of the program or a unit of its dates is no whole number of ticks. Default: enough for every decimal of the
    *  trace's `advance` and `times` */
   scale?: number;
   /** with date clocks (F5b): the run's first instant, as "@2027-01-05T13:20:00.000" in the first clock's offset
@@ -119,6 +121,9 @@ const msOf = (s: RunStart): string => `${s.ms}${s.dec && `.${s.dec}`}`;
 export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {}): RunResult {
   const decl = impl.declaration();
   const per = decl.per;
+  if (opts.scale !== undefined && Number(`1e${Math.round(Math.log10(opts.scale))}`) !== opts.scale) {
+    return { result: "error", message: `the scale of the run, ${opts.scale} ticks per ms, is not a power of 10`, code: "trace.invalid" };
+  }
   // F5b: where a run with date clocks starts; its decimals of ms count with the trace's
   const clocks = decl.clocks?.length ? new Clocks(decl.clocks) : null;
   let dateStart: RunStart | undefined;
@@ -141,20 +146,28 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
   }
   const scale = opts.scale ?? 10 ** digits;
   // F5b: with a scale given, the start is one of its ticks (an inferred scale counts the start's decimals). With 10^k
-  // ticks per ms, a tick has at most k decimals of ms, which needs no product of floating-point numbers; with another
-  // scale, the product is compared relative to its size
+  // ticks per ms, a tick has at most k decimals of ms, or for k below 0 is a multiple of 10^-k ms, which needs no
+  // product of floating-point numbers
   const onTick = (at: RunStart): boolean => {
-    const k = Math.log10(scale);
-    if (Number.isInteger(k)) return at.dec.length <= k;
-    const x = Number(msOf(at)) * scale;
-    return Math.abs(x - Math.round(x)) <= 1e-9 * Math.max(1, Math.abs(x));
+    const k = Math.round(Math.log10(scale));
+    return at.dec.length <= Math.max(k, 0) && (k >= 0 || at.ms % Number(`1e${-k}`) === 0);
   };
   if (opts.scale !== undefined && dateStart !== undefined && !onTick(dateStart)) {
     return { result: "error", message: `the run starts ${msOf(dateStart)} ms after ${clocks!.startText(startOf(0, 0))}, between two ticks of the clock (${scale} per ms)`, code: "trace.start" };
   }
+  // the clock holds whole ticks: a timer of 4 ms on ticks of 10 ms would fire at once, and before one of 1 ms. The language's
+  // durations are whole ms, so only a scale below 1 has one that is between two ticks
+  if (scale < 1 && (service.time || clocks)) {
+    const tick = Number(`1e${-Math.round(Math.log10(scale))}`);
+    let bad = "";
+    eachDuration(service, decl, (ms, what) => { if (!bad && ms % tick !== 0) bad = `${ms} ms (${what})`; });
+    const end = bad ? null : clocks?.between(tick);
+    if (end) bad = `${end.ms} ms (the end of a unit of ${end.name}, from ${clocks!.startText(startOf(0, 0))})`;
+    if (bad) return { result: "error", message: `the scale of the run, ${scale} ticks per ms, has no whole number of ticks for ${bad}`, code: "trace.invalid" };
+  }
   // F7: a run (a trace or a seed) may send again a value that left the state, so it keeps every result of a pure
-  // external; only the checker, whose values never come back, drops them
-  const sem = new Semantics(service, impl, { ...(per ? { per: per.type } : {}), timers: decl.timers ?? [], entryTimers: entryTimersOf(impl.variables()), scale, ...(dateStart !== undefined ? { dateStart } : {}), keepMemo: true });
+  // external; only the checker, whose values never come back, drops them (and so for the used keys of 'key fresh')
+  const sem = new Semantics(service, impl, { ...(per ? { per: per.type } : {}), timers: decl.timers ?? [], entryTimers: entryTimersOf(impl.variables()), scale, ...(dateStart !== undefined ? { dateStart } : {}), keepMemo: true, keepUsed: true });
   const ports = service.ports;
   const portOf = (name: string): [RPort, number] => {
     const i = ports.findIndex((p) => p.name === name);
@@ -491,13 +504,14 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
       const choices = [...sem.enabled(s, () => [null]).filter((a) => a.type !== "tick" && due(s, a) && fits(s, a)), ...openings(s)];
       // with time: time may pass to the next deadline (the end of a unit of dates is one), and not when something is at
       // its own, which comes first
-      if (sem.timed) {
-        const next = Math.min(...sem.invariants(s).map((x) => x.h + x.b * scale - s.now!));
+      const next = sem.timed ? Math.min(...sem.invariants(s).map((x) => x.h + whole(x.b, scale) - s.now!)) : 0;
+      const passes = (ticks: number) => {
         // (near 2^53 ticks and past it, two instants a tick apart may be one number of ms: a part that is exact passes, then the rest)
-        let part = next;
-        while (Number.isFinite(part) && part > 0 && (!Number.isSafeInteger(part) || ticksOf(part / scale, scale) !== part)) part = Math.floor(part / 2);
-        if (part > 0 && Number.isFinite(part)) choices.push({ type: "advance", ms: part / scale });
-      }
+        let part = ticks;
+        while (Number.isFinite(part) && part > 0 && (!Number.isSafeInteger(part) || ticksOf(ticksInMs(part, scale), scale) !== part)) part = Math.floor(part / 2);
+        if (part > 0 && Number.isFinite(part)) choices.push({ type: "advance", ms: ticksInMs(part, scale) });
+      };
+      passes(next);
       // a read no property names is still possible and is listed; it is not drawn, since it changes nothing
       if (!choices.length) return { result: "stopped", reason: "no action enabled", steps, enabled: listEnabled(s), code: "stop.no_action" };
       // the part of a field's window that the timeline's counter reaches in exact integers (none: the window, refused)
@@ -507,8 +521,13 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
         return lo <= hi ? { lo, hi } : w;
       };
       // a step that would leave the exact integers is refused; another one is drawn, and when none is left the run ends
-      let end: RunResult | null, far = "";
+      let end: RunResult | null, far = "", bounded = false;
       for (;;) {
+        // before that, the time to a deadline past the exact integers passes as far as they go
+        if (!choices.length && !bounded && Number.isFinite(next)) {
+          bounded = true;
+          passes(Math.min(next, Number.MAX_SAFE_INTEGER - (s.now ?? 0)));
+        }
         if (!choices.length) return { result: "error", message: `${far}: no other step is left to draw`, steps, code: "trace.decimals" };
         const drawn = below(choices.length);
         let a = choices[drawn];
@@ -526,7 +545,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
             // an opening: a key that no conversation of the port has, an earlier one of the run or a new one
             const kt = p.contract.key!.type;
             let k = value(kt);
-            while (s.cv![i].some((c) => c.k === k)) k = `#${++top}`;
+            while (s.cv![i].some((c) => c.k === k) || sem.usedKey(s, i, k)) k = `#${++top}`;
             note(kt, k);
             a = { ...a, key: k };
           }

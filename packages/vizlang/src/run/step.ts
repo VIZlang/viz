@@ -67,6 +67,13 @@ export interface State {
   ik?: Value;
   /** the records of the `dedup` ports (present only when a port has `dedup`) */
   dd?: Ded[];
+  /** item 9, RR-K: by port, the keys of the conversations that closed, on a port whose contract has `key fresh` (present
+   *  only when there is one); a key leaves when its value is nowhere else in the state (item9-proof.md, 6.12) */
+  uk?: Value[][];
+  /** the opaque and ordered values forgotten with a used key or a memo entry, the ordered ones without their `~` (present
+   *  only with `noteForgotten`, once there is one): no part of what the state is, so `canonical` leaves it out, and no new
+   *  value takes a name in it */
+  fg?: string[];
   /** the results of the pure externals (F7) seen so far (present only when an external is pure); an entry leaves when
    *  an opaque or ordered argument of it is nowhere else in the state */
   px?: Memo[];
@@ -205,6 +212,11 @@ export interface SemanticsOptions {
   /** F7: keep every memo entry of the pure externals: `viz run`, whose traces and seeded runs may send a value again
    *  after it left the state, and the reference explorer */
   keepMemo?: boolean;
+  /** item 9, RR-K: keep every used key: `viz run`, whose traces name the keys */
+  keepUsed?: boolean;
+  /** item 9, Lemma K: note in the state (`fg`) each value that it forgets with a used key or a memo entry: the replay of
+   *  a counterexample, whose `new` must take the names that `viz run`, which forgets nothing, will give */
+  noteForgotten?: boolean;
   /** where `new` takes its values (the runtime: values that never repeat). Default: the smallest `#n` not present in
    *  the state, nor made before in the same step. `n` counts the `new`s of the step, from 0. */
   fresh?: (type: string, n: number) => Value;
@@ -253,26 +265,31 @@ export class Disabled extends Error {}
 
 /** `ms` in ticks, `scale` per ms, or null when it is between two. A number of ms stands for the decimal it is written as,
  *  the shortest that reads back as it: with a power of 10 ticks per ms, its digits are shifted, which is exact at any
- *  size. Otherwise, or when it has more decimals than the scale, the product is taken as whole up to the error of binary
- *  floating point (0.07 * 100 = 7.000000000000001). */
+ *  size, and a whole number of ms is a whole number of ticks or it is not. Otherwise the product is taken as whole up to the
+ *  error of binary floating point: 0.1 + 0.2 ms, which is written 0.30000000000000004, is 3 ticks of a tenth. */
 export function ticksOf(ms: number, scale: number): number | null {
-  const k = Math.round(Math.log10(scale)), m = 10 ** k === scale ? /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]\d+))?$/.exec(String(ms)) : null;
+  const k = Math.round(Math.log10(scale)), ten = Number(`1e${k}`) === scale, m = ten ? /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]\d+))?$/.exec(String(ms)) : null;
   if (m) {
     const zeros = k - (m[3]?.length ?? 0) + Number(m[4] ?? 0);
     if (zeros >= 0) return Number(`${m[1]}${m[2]}${m[3] ?? ""}e${zeros}`);
   }
   const ticks = Math.round(ms * scale);
-  return Math.abs(ms * scale - ticks) > 1e-6 ? null : ticks;
+  if (ten && k < 0 && Number.isInteger(ms)) return ms % Number(`1e${-k}`) === 0 ? ticks : null;
+  return Math.abs(ms * scale - ticks) > Math.min(1e-6, Math.abs(ticks) * 2 ** -50) ? null : ticks;
 }
+/** `ticks` in ms: the inverse, with a power of 10 ticks per ms. (3 / 0.1 is 29.999999999999996) */
+export const ticksInMs = (ticks: number, scale: number): number => (scale < 1 ? Number(`${ticks}e${-Math.round(Math.log10(scale))}`) : ticks / scale);
+/** a duration of the program in ticks. It is a whole number of them (`run` refuses another scale), which the product with
+ *  a scale below 1 may miss by the error of floating point (30 * 0.1 = 3.0000000000000004) */
+export const whole = (ms: number, scale: number): number => Math.round(ms * scale);
 /** whether a refusal says that a number would leave the exact integers: of the clock, or of a timeline's counter */
 export const inexact = (why: string): boolean => /2\^53|beyond the exact integers/.test(why);
 
 /** The concrete clock: instants are whole ticks (`scale` per ms), `now` is the state's. */
 export class ConcreteClock implements StepClock {
   constructor(private s: State, private scale: number) {}
-  private at(r: TimeRef) { return (r.base === "now" ? this.s.now! : r.base) + r.off * this.scale; }
-  // the language's offsets are whole ms, so this is whole ticks; rounded all the same, as `window` does
-  make(off: number) { return exact(this.s.now! + Math.round(off * this.scale)); }
+  private at(r: TimeRef) { return (r.base === "now" ? this.s.now! : r.base) + whole(r.off, this.scale); }
+  make(off: number) { return exact(this.s.now! + whole(off, this.scale)); }
   test(a: TimeRef, op: string, b: TimeRef) { return cmp(this.at(a), op, this.at(b)); }
   require(a: TimeRef, op: string, b: TimeRef) { return this.test(a, op, b); }
   window(lo: number, hi: number, given: number | undefined) {
@@ -489,6 +506,13 @@ export function opaqueIn(x: unknown, out: Set<string> = new Set()): Set<string> 
   if (typeof x === "string") { if (x.startsWith("#")) out.add(x); }
   else if (Array.isArray(x)) for (const y of x) opaqueIn(y, out);
   else if (x && typeof x === "object") for (const y of Object.values(x)) opaqueIn(y, out);
+  return out;
+}
+
+/** Every text in a part of a state. */
+function textsIn(x: unknown, out: Set<string> = new Set()): Set<string> {
+  if (typeof x === "string") out.add(x);
+  else if (x && typeof x === "object") for (const y of Object.values(x)) textsIn(y, out);
   return out;
 }
 
@@ -774,6 +798,7 @@ export class Semantics {
     if (this.keyed) state.cv = ports.map(() => []);
     if (this.opts.per) state.ik = opts.key ?? "#1";
     if (this.dedup) state.dd = [];
+    if (ports.some((p) => p.contract.key?.fresh)) state.uk = ports.map(() => []);
     if (this.pure.size) state.px = [];
     if (this.lines.length) state.tl = { h: this.lines.map(() => 0), r: this.lines.map((l) => l.N) };
     if (this.timed) {
@@ -796,7 +821,7 @@ export class Semantics {
         // (an end is whole ms: the ticks from the start's whole ms to it, less the start's decimals, are exact below 2^53,
         // item4-proof.md 5.7. The ticks of either from the start of the range may be past it)
         const part = Math.round(Number(`0.${dec}`) * scale);
-        state.dk.h = end.map((e) => (e - ms) * scale - part);
+        state.dk.h = end.map((e) => whole(e - ms, scale) - part);
       }
     }
     return { k: "ok", state };
@@ -812,6 +837,11 @@ export class Semantics {
     const cs = s.cv![i];
     if (this.kind[i] === "exchange") return cs.length ? 0 : -1;
     return cs.findIndex((c) => c.k === key);
+  }
+
+  /** Item 9, RR-K: the key `k` of port `i` was used by a conversation that closed, so it opens no other. */
+  usedKey(s: State, i: number, k: Value | undefined): boolean {
+    return !!s.uk && s.uk[i].includes(k!);
   }
 
   /** Every action enabled in `s`, in the fixed order of docs/spec.md "Search": ports in declaration order, rules in
@@ -944,10 +974,10 @@ export class Semantics {
         for (const vs of product(this.offered(p, dm, fields, values))) out.push({ type: "env_send", port, ...key, msg, values: vs });
       }
     };
-    for (const c of cs) if (used(c.ci) < p.contract.queue) sends(c.ev, this.keyProp(i, c.k));
+    for (const c of cs) if (used(c.ci) < p.contract.queue && !this.usedKey(s, i, c.k)) sends(c.ev, this.keyProp(i, c.k));
     if (cs.length < this.cap(i)) {
       const keys = kind === "exchange" ? [null] : kind === "inst" ? [s.ik!] : values(p.contract.key!.type).filter((v) => v !== null && !cs.some((c) => c.k === v));
-      for (const k of keys) sends(p.contract.initial, this.keyProp(i, k));
+      for (const k of keys) if (!this.usedKey(s, i, k)) sends(p.contract.initial, this.keyProp(i, k));
     }
     for (const c of cs) if (c.co.length) out.push({ type: "env_receive", port, ...this.keyProp(i, c.k) });
     for (const c of cs) if (c.ci.length) this.delivers(i, c.ci[0], { type: "deliver", port, ...this.keyProp(i, c.k) }, out);
@@ -1193,12 +1223,12 @@ export class Semantics {
       const dk = n.dk;
       // no boundary step is taken at the end of the first range that ends, nor passed at once (item4-proof.md O4): every
       // clock still shows there the unit that ends, as in the checker, whether a timer waits for the next one or not
-      const over = Math.min(...dk.h.map((h, i) => h! + cl.toEnd(i, dk.t[i]) * scale)), till = Math.min(target, over - 1);
+      const over = Math.min(...dk.h.map((h, i) => h! + whole(cl.toEnd(i, dk.t[i]), scale))), till = Math.min(target, over - 1);
       this.dclocks.forEach((_c, i) => {
         const h = dk.h[i]!;
         if (h > till) return;
-        const to = cl.pass(i, dk.t[i], Math.floor((till - h) / scale), dk.ta.flatMap((x) => (x !== null && x.c === i ? [x.d] : [])));
-        if (to) { dk.t[i] = to.unit; dk.h[i] = h + to.ms * scale; }
+        const to = cl.pass(i, dk.t[i], Math.floor(ticksInMs(till - h, scale)), dk.ta.flatMap((x) => (x !== null && x.c === i ? [x.d] : [])));
+        if (to) { dk.t[i] = to.unit; dk.h[i] = h + whole(to.ms, scale); }
       });
     }
     while (n.dk && n.dk.t[0] >= 0) {
@@ -1214,15 +1244,15 @@ export class Semantics {
       }
       n.now = at;
       const to = cl.next(due[0], dk.t[due[0]]);
-      this.boundary(n, due[0], to.unit, at + to.ms * scale, at);
+      this.boundary(n, due[0], to.unit, at + whole(to.ms, scale), at);
     }
     n.now = target;
     if (!Number.isSafeInteger(n.now!)) throw new Error(`advance ${ms} ms: the clock would pass 2^53 ticks, beyond which a small step is lost; use fewer decimals of ms or a shorter run`);
     for (const x of this.invariants(n)) {
-      if (n.now! - x.h > x.b * scale) throw new Error(`advance ${ms} ms: time cannot pass beyond the deadline of ${x.what} plus the lag; it must fire first`);
+      if (n.now! - x.h > whole(x.b, scale)) throw new Error(`advance ${ms} ms: time cannot pass beyond the deadline of ${x.what} plus the lag; it must fire first`);
     }
     for (const x of this.alarms(n)) {
-      if (n.now! - x.h > x.b * scale) return { k: "violation", kind: "property", property: x.property, state: n, events: [] };
+      if (n.now! - x.h > whole(x.b, scale)) return { k: "violation", kind: "property", property: x.property, state: n, events: [] };
     }
     return { k: "ok", state: n, events: [] };
   }
@@ -1408,6 +1438,7 @@ export class Semantics {
     if (kind === "inst" && a.key !== undefined && a.key !== n.ik) throw new Error(`${a.type} ${a.port}: the key of this instance is ${JSON.stringify(n.ik)}`);
     const cs = n.cv![i];
     let ci = this.convIndex(n, i, key);
+    if (a.type === "env_send" && this.usedKey(n, i, key)) throw new Error(`env_send ${a.port}: a conversation of the key ${JSON.stringify(key)} closed, and 'key fresh' opens no other with it`);
     if (a.type === "env_send" && ci < 0) { // a new conversation
       if (cs.length >= this.cap(i)) throw new Error(`env_send ${a.port}: no room for another conversation`);
       cs.push({ k: key!, o: 0, mv: p.contract.initial, ev: p.contract.initial, ci: [], co: [], last: null });
@@ -1787,7 +1818,7 @@ export class Semantics {
    *  conversation of that key: a late copy of an opening opens a new one, unless a `dedup` record answers it. The
    *  entry goes once the component is out of it and nothing is in flight (an opening that was lost or refused
    *  leaves nothing either). A record of a `dedup` port goes once no copy of its message can arrive, even after its
-   *  conversation closed. */
+   *  conversation closed. With `key fresh`, the key of a conversation that closes is a used one (item 9, RR-K). */
   tidy(s: State): void {
     if (s.px?.length && !this.opts.keepMemo) this.forget(s);
     if (s.cv) {
@@ -1798,6 +1829,7 @@ export class Semantics {
           if (x.o === 1 && final(c, x.mv)) {
             x.o = 0;
             x.mv = c.initial;
+            if (c.key?.fresh) s.uk![i].push(x.k);
             delete x.te;
           }
           if (x.ev !== c.initial && final(c, x.ev)) x.ev = c.initial;
@@ -1813,6 +1845,18 @@ export class Semantics {
         return !!c && (c.ci.some((m) => m.id === r.id) || c.last?.id === r.id || c.rd?.id === r.id);
       });
     }
+    // item 9: a used key whose value nothing else holds is forgotten (item9-proof.md, Lemma K)
+    if (s.uk && !this.opts.keepUsed) {
+      const present = textsIn({ ...s, uk: null, fg: null });
+      if (this.opts.noteForgotten) this.note(s, s.uk.flat().filter((k) => !present.has(k as string)));
+      s.uk = s.uk.map((ks) => ks.filter((k) => present.has(k as string)));
+    }
+  }
+
+  /** Notes in `s` the opaque and ordered values among `vs` as forgotten (`noteForgotten`). */
+  private note(s: State, vs: Value[]): void {
+    const own = [...opaqueIn(vs), ...orderedIn(vs).map((v) => v.slice(1))];
+    if (own.length) s.fg = [...new Set([...(s.fg ?? []), ...own])];
   }
 
   /** The smallest message id not used in `s`. */
@@ -1870,7 +1914,8 @@ export class Semantics {
     this.ports.forEach((p, i) => {
       if (this.kind[i] !== "plain") {
         const cs = s.cv![i];
-        const can = (cs.length < this.cap(i) && peerSends(p, p.contract.initial)) || cs.some((c) => used(c.ci) < p.contract.queue && peerSends(p, c.ev));
+        // (a new key is never a used one; the key of an instance may be)
+        const can = (cs.length < this.cap(i) && peerSends(p, p.contract.initial) && !(this.kind[i] === "inst" && this.usedKey(s, i, s.ik))) || cs.some((c) => used(c.ci) < p.contract.queue && peerSends(p, c.ev) && !this.usedKey(s, i, c.k));
         if (can) { free = true; if (!p.provided) quiet = true; }
         if (cs.some((c) => c.ci.length || c.co.length)) free = quiet = true;
         return;
@@ -1931,18 +1976,14 @@ export class Semantics {
 
   /** F7: drops each memo entry with an opaque or ordered argument that is nowhere else in the state. Such a value
    *  never comes back (the environment sends values of the state or new ones), so the entry would never be read. An
-   *  entry with only enum, bool and int arguments stays. */
+   *  entry with only enum, bool and int arguments stays, and `none` drops none: a variable that is not set gives it again. */
   private forget(s: State): void {
     const px = s.px!;
     delete s.px;
-    const present = new Set<string>();
-    const walk = (x: unknown): void => {
-      if (typeof x === "string") present.add(x);
-      else if (Array.isArray(x)) x.forEach(walk);
-      else if (x && typeof x === "object") Object.values(x).forEach(walk);
-    };
-    walk(s);
-    s.px = px.filter((m) => this.pure.get(m.n)!.every((k) => present.has(m.a[k] as string)));
+    // (a used key is no place of its value: it is forgotten itself when no other holds it)
+    const present = textsIn({ ...s, uk: null, fg: null });
+    s.px = px.filter((m) => this.pure.get(m.n)!.every((k) => m.a[k] === null || present.has(m.a[k] as string)));
+    if (this.opts.noteForgotten) this.note(s, px.filter((m) => !s.px!.includes(m)).flatMap((m) => m.a));
   }
 
   /** `B only if C` (F7) on one event: a B fails unless a C of the same step came before it with the same values for

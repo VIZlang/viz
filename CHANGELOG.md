@@ -10,6 +10,24 @@ breaking changes.
 
 ### Fixed
 
+- **`viz run` with a `scale` below 1 reported violations that are not of the program.** Only the API has that option. A
+  duration that is no whole number of ticks was rounded: at 0.1 ticks per ms a timer of 4 ms fired with one of 1 ms, and a
+  property that `viz check` proves was broken. Such a scale is now refused (`trace.invalid`), for programs with and without
+  dates: those with a timer, lag, window, timeout, bound, duration type or unit of dates that is no whole number of ticks.
+  Where each is whole, the comparison of two instants no longer misses by the error of a product (300 s at 0.00001), the
+  `ms` of a seeded step is exact, and an `advance` that is between two ticks by less than a millionth of one is refused.
+- **A counterexample with a pure external had names that `viz run` does not give.** The checker forgets an answer with
+  its value and `viz run` keeps it, so a value made later had another name there: the trace did not break the property in
+  `viz run`, or, with time, the check ended in an internal error. When `viz run` does not give a counterexample name by
+  name, it is now built again with its names, and replayed before it is given; every other one is as before. With time or a
+  timeline the text of the violation names each key as the steps do.
+- **A pure external asked about `none` was asked again.** The checker forgot the answer about a variable that is not set
+  after each step, so a second answer could differ from the first: `viz check` reported a violation that is not one of
+  the program, ended in an internal error with time, or proved a goal that only two different answers reach. The answer
+  now stays, as in `viz run`, and the runtime asks the host once.
+- **A list of values with a hole is malformed (item 9).** `receive` and `read` took `new Array(1)` for a list of one
+  value, and the handler ran with `undefined`; it is a `BadMessage`, as `[undefined]` is.
+- **`viz run` with a `scale` below 1** wrote ticks where it says ms: 10 ms read "time passes: 1 ms".
 - **A run started at an instant with decimals of ms ran from another one, far into its range (item O7 of
   docs/design/item4-proof.md).** One day in, `…:59.9999` was run and shown as `…:59.999900000006`, in `viz run` and in
   the first step of a counterexample whose start has decimals. Every start of at most 9 decimals of ms is now the one
@@ -57,6 +75,13 @@ breaking changes.
 
 ### Added
 
+- **`key fresh` in a contract with request clauses (item 9 of 0.2, decision Q17 (a); docs/spec.md, "Fresh keys";
+  docs/design/item9-proof.md, 6.12).** `key fresh k: K` says that a key is used by one conversation only. The checker's client
+  never opens a conversation with a used key, and its state keeps a used key only while the program can compare it (Lemma
+  K, checked against the search that keeps them all). The runtime refuses such an opening while it remembers the key
+  (`runtime.key_reuse`, reported as `client_deviation`). A counterexample gives each new value, one that `new` makes
+  included, the name that `viz run` gives it, which keeps every used key. New codes `type.key_fresh` and
+  `runtime.key_reuse`. A program without `key fresh` has the same verdict, the same states and the same module.
 - **Requests, reads and senders in the generated code and the runtime, in process (item 9 of 0.2, milestone M2;
   docs/spec.md, "In the runtime"; docs/design/item9-proof.md, 3.8).** `viz gen` and `Runtime` take programs with request
   clauses, reads and senders. A request is answered once: `Delivery` has its `reply` (and `replies`, those of the step,
@@ -105,7 +130,9 @@ breaking changes.
   crash of the checker inside a trace's step is no longer reported as an invalid trace. A start with many decimals of a
   ms no longer ends a seeded run with a plain error: a number of ms is read as the decimal it is written as, in an
   `advance` and in the `times` of a delivery alike, a step that would pass the exact integers is not taken (another is
-  drawn), and a run with no other step left gives `trace.decimals`, with its steps.
+  drawn), when only time is left it passes up to the last exact instant, and a run with no other step left gives
+  `trace.decimals`, with its steps. The API's `scale` of a run must be a power of 10, as it says: another is refused
+  (`trace.invalid`), and one below 1 now runs a program with dates.
 - **The last instant of a run with several clocks of dates (docs/design/item4-proof.md, O4).** When `viz run` advances
   to the exact end of a date range, every other clock now shows the unit that ends there, as in the checker; before, a
   clock with a boundary at that instant showed its next unit unless a timer waited for it. The same holds
