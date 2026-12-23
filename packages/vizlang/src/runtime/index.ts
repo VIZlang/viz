@@ -845,9 +845,11 @@ export class Runtime {
   /** The instance key of an entity of a `per` component: the entity, as an opaque value. */
   static instanceKey(entity: string): string { return entity.startsWith("#") ? entity : `#${entity}`; }
 
+  /** refuses `entity` when another name has the key `key` */
+  private freeFor(entity: string, key: string): void { if (this.owners.get(key)?.some((x) => x !== entity)) throw new InstanceKeyTaken(this, entity, key); }
   private initial(entity: string): State {
     const s = this.initialOf(entity);
-    if (s.k === "ok" && s.state.ik !== undefined && this.owners.get(s.state.ik as string)?.some((x) => x !== entity)) throw new InstanceKeyTaken(this, entity, s.state.ik as string);
+    if (s.k === "ok" && s.state.ik !== undefined) this.freeFor(entity, s.state.ik as string);
     if (s.k !== "ok") throw new RuntimeErr(`error creating the initial state of '${entity}'`);
     return s.state;
   }
@@ -863,6 +865,8 @@ export class Runtime {
       // (an entry made from the clock may have made the instance: it is the one, with the key that it has)
       const there = this.instances.get(entity);
       if (there) { if (mine) this.freeKey(entity, key); return there; }
+      // (one made from the clock and removed by the host has freed the key: the test and the claim again, with no call of the host after)
+      if (key !== undefined) { this.freeFor(entity, key); this.ownKey(entity, key); }
       this.instances.set(entity, inst);
     }
     return inst;
@@ -903,8 +907,9 @@ export class Runtime {
   private wireValues(what: string, fields: { name: string; type: LangType }[], values: unknown[]): Value[] {
     if (!Array.isArray(values)) throw new BadMessage(`the values of ${what} must be a list, one per field`);
     if (values.length !== fields.length) throw new BadMessage(`${what} has ${fields.length} field(s), got ${values.length}`);
-    // (a place that the list does not have is a value that is undefined: `map` would pass it by)
-    return Array.from(values, (v, k) => {
+    // (each place read once, by its number, one per field: a list's own iterator may give others, and `map` passes by a place that it does not have)
+    return fields.map((_, k) => {
+      const v = values[k];
       const t = fields[k].type;
       if (t.k === "opaque" && typeof v !== "string") throw new BadMessage(`field '${fields[k].name}' must be a string`);
       if (t.k === "time" && !Number.isInteger(v)) throw new BadMessage(`field '${fields[k].name}' is an instant: whole ms of the runtime's clock`);
@@ -2262,11 +2267,12 @@ export class Runtime {
     if (!d) { this.instances.delete(entity); this.freeKey(entity, had); return; }
     const other = this.otherRules(entity, d);
     if (other && !settling) throw other;
+    // (the same rules, under this module's release and names; made first: data of another shape throws here, and takes no key)
+    const inst: Instance = { ...instanceOf(d), ...(other || !this.rules.length ? {} : { rules: this.rules }), past: { owed: this.owedLate(d.state), dropped: [] } };
     // (a pair that a version without 3.12 made goes on, and is told: once, as the first import of the second name)
     const pair = d.state.ik !== undefined ? this.ownKey(entity, d.state.ik as string) : [];
     if (pair.length && !settling) console.error(`viz runtime: ${pairText(d.state.ik as string, [...pair, entity])}`);
-    // (the same rules, under this module's release and names)
-    this.instances.set(entity, { ...instanceOf(d), ...(other || !this.rules.length ? {} : { rules: this.rules }), past: { owed: this.owedLate(d.state), dropped: [] } });
+    this.instances.set(entity, inst);
     this.freeKey(entity, had); // (one that it has no more)
   }
   /** The durable runtime's view of an instance: the keys that `other`'s instances have, so that a second name is refused here too */

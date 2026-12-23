@@ -1,0 +1,24 @@
+// Item 9: a reply whose value rests on a pure external, asked of again with a value that the state does not hold: the runtime
+// answers from its memo, and so does the model that the harness reads the replies' values from.
+type Card = opaque
+contract Gate {
+  message Show(card: Card)
+  message Open(step: int[0..2])
+  message Twice(step: int[0..2])
+  message Shut
+  message Slow
+  protocol {
+    initial Idle
+    Idle ? Show -> Asked
+    Asked ! Open -> Idle
+    Asked ! Twice -> Idle
+    Asked ! Shut -> Idle
+    Asked ! Slow -> Idle
+  }
+  request Show -> Open, Twice, Shut within 5ms else Slow
+}
+service Doors {
+  provides gate: Gate
+  external pure valid(card: Card): bool
+  time { timer lag 0ms }
+}

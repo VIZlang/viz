@@ -558,7 +558,8 @@ const sorted = (o: Record<string, unknown>) => JSON.stringify(Object.fromEntries
 export async function compare(pair: Pair, trace: Trace, net: Transport): Promise<string | null> {
   const ports = pair.service.ports;
   const impl = new DslComponent(pair.component, pair.service);
-  const sem = semantics(pair, impl);
+  // (the replies' values come from its steps: it keeps what `traces` and viz run keep)
+  const sem = semantics(pair, impl, true);
   // the trace as viz run reads it: a date as a string (F5b)
   const written = (a: Action): Action => writtenOf(pair, a);
   // G6: viz run's calls with their arguments as values and their position among the sends, which its output does not

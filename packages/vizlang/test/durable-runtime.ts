@@ -1523,6 +1523,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["      const D = this.store.read(x);\n      none = false;", "      const D = this.store.read(x);\n      this.opts.clock?.();\n      none = false;"]] },
   { name: "owes-refused-sender", what: "rule O: a sender that 'allow' does not list, or of no value of the type, leaves the instance owed (it takes no step)", file: DUR,
     edits: [["      if (own.breach.length) this.guard({ first: null, x }", "      if (this.mems.has(x)) this.owe(x);\n      if (own.breach.length) this.guard({ first: null, x }"]] },
+  { name: "owes-sender-allowed", what: "a sender that 'allow' does not list, or of no value of the type, is allowed (the entry of `owes` that asks about it must say so)", file: DUR,
+    edits: [["      throw e;\n    } finally { if (going) this.cap.set(x, going);", "    } finally { if (going) this.cap.set(x, going);"]] },
   { name: "owes-cut-at-once", what: "rule O: the same, for a firing whose commit a callback of the host cuts (`outside`)", file: DUR,
     edits: [["      yield* this.guardSteps(errs, this.restSteps(x, failed || this.later(x, inp)));\n      throw (refusal as", "      yield* this.guardSteps(errs, this.restSteps(x, failed));\n      throw (refusal as"]] },
   { name: "owed-wake-halved", what: "rule O: the wake of an owed instance comes after half the pause", file: HTTP,
@@ -1808,7 +1810,7 @@ const MUTATIONS: Mutation[] = [
   { name: "avoid-detached", what: "fresh.avoid called apart from its object", file: "runtime/index.ts",
     edits: [["for (const v of f.avoid())", "for (const v of (0, f.avoid)())"]] },
   { name: "snapshot-throws-back", what: "a snapshot at a clock that went back throws", file: DUR,
-    edits: [["try { view.tick(entity); } catch (e) { if (isA(e, InstanceKeyTaken)) throw e; /* else a clock that went back, say: the state as committed */ }", "view.tick(entity);"]] },
+    edits: [["try { view.tick(entity); } catch { /* a clock that went back, say: the state as committed */ }", "view.tick(entity);"]] },
   { name: "snapshot-tells-occurrences", what: "a snapshot whose view finds a breach tells the host its occurrences", file: DUR,
     edits: [["onBreach: undefined, onOccurrences: undefined, onViolation: undefined", "onBreach: undefined, onViolation: undefined"]] },
   { name: "unknown-hook-destructured", what: "onUnknown taken from the options by a pattern, and called apart from them", file: DUR,
@@ -9716,6 +9718,8 @@ interface OwesEntry {
   /** the instant of the entry; at 1300, T of an earlier Go is late: any step commits a breach */
   at: number;
   run: (h: OwesHost) => void;
+  /** how a message it sends is answered, when not taken */
+  out?: RegExp;
   opts?: Partial<DurT.DurableOptions>;
   internal?: DurT.InternalOptions;
   svc?: "strict" | "zoned" | "reading" | "keyed";
@@ -9729,14 +9733,14 @@ const answered1 = (how: DurT.Answer) => (h: OwesHost) => { h.handed.shift()!.don
 const owesEntries: OwesEntry[] = [
   { name: "a message", via: "receive", at: 1300, before: (h) => h.send("Go", "a1"), run: (h) => h.send("Beat", "b1") },
   { name: "a retry answered from the index", via: "receive", at: 1300, before: (h) => { h.send("Go", "a1"); h.send("Beat", "b1"); }, run: (h) => h.send("Beat", "b1", { retry: true }) },
-  { name: "a finding", via: "receive", at: 1300, opts: { horizon: 1 }, before: (h) => { h.send("Go", "a1"); h.send("Beat", "b1"); }, run: (h) => h.send("Go", "a1", { retry: true }) },
+  { name: "a finding", via: "receive", at: 1300, out: /left the response horizon/, opts: { horizon: 1 }, before: (h) => { h.send("Go", "a1"); h.send("Beat", "b1"); }, run: (h) => h.send("Go", "a1", { retry: true }) },
   // T at a date of a named zone (item 4): the committed state arms it again, at the same instant
   { name: "a message, its timer at a date", via: "receive", svc: "zoned", at: 1050, before: (h) => h.send("Go", "a1"), run: (h) => h.send("Beat", "b1") },
   { name: "a timer at a date", via: "fire", svc: "zoned", at: 1300, before: (h) => h.send("Go", "a1"), run: (h) => h.fire("T") },
-  { name: "a deferral", via: "receive", at: 1300, internal: { aged: { cli: { expiry: 5000, skew: 0, capacity: 1 } } }, before: (h) => h.send("Go", "a1"), run: (h) => h.send("Beat", "b1", { retry: true }) },
-  { name: "a violation", via: "receive", at: 1300, before: (h) => h.send("Go", "a1"), run: (h) => h.send("Bad", "x1") },
+  { name: "a deferral", via: "receive", at: 1300, out: /^deferred$/, internal: { aged: { cli: { expiry: 5000, skew: 0, capacity: 1 } } }, before: (h) => h.send("Go", "a1"), run: (h) => h.send("Beat", "b1", { retry: true }) },
+  { name: "a violation", via: "receive", at: 1300, out: /^violation$/, before: (h) => h.send("Go", "a1"), run: (h) => h.send("Bad", "x1") },
   { name: "a unit", via: "receiveUnit", at: 1300, before: (h) => h.send("Go", "a1"), run: (h) => h.send("Go+Beat", "u1") },
-  { name: "a unit refused whole", via: "receiveUnit", at: 1300, before: (h) => h.send("Go", "a1"), run: (h) => h.send("Go+Bad", "u1") },
+  { name: "a unit refused whole", via: "receiveUnit", at: 1300, out: /^refused$/, before: (h) => h.send("Go", "a1"), run: (h) => h.send("Go+Bad", "u1") },
   { name: "a timer", via: "fire", at: 1300, before: (h) => h.send("Go", "a1"), run: (h) => h.fire("T") },
   { name: "a timeout", via: "timeout", at: 1300, before: (h) => h.send("Ask", "q1"), run: (h) => h.fire("Gone") },
   { name: "a tick", via: "tick", at: 1300, before: (h) => h.send("Go", "a1"), run: (h) => { h.dr.tick("x"); } },
@@ -9749,7 +9753,7 @@ const owesEntries: OwesEntry[] = [
     name: `a settlement ${how}`, via: "answered", at: 1000,
     before: (h) => { h.send("Go", "a0"); answered1("taken")(h); h.send("Go", "a1"); h.send("Go", "a2"); }, run: answered1(how),
   })),
-  { name: "a unit over the capacity", via: "receiveUnit", at: 1300, internal: { aged: { cli: { expiry: 5000, skew: 0, capacity: 1 } } }, before: (h) => h.send("Go", "a1"), run: (h) => h.send("Go+Beat", "u1") },
+  { name: "a unit over the capacity", via: "receiveUnit", at: 1300, out: /more than the port's capacity/, internal: { aged: { cli: { expiry: 5000, skew: 0, capacity: 1 } } }, before: (h) => h.send("Go", "a1"), run: (h) => h.send("Go+Beat", "u1") },
   { name: "the restart", via: "start", at: 1300, restart: "itself", before: (h) => { h.send("Go", "a1"); h.handed.splice(0); }, run: (h) => h.dr.start() },
   { name: "the first message after a restart", via: "receive", at: 1300, restart: "before", before: (h) => { h.send("Go", "a1"); h.handed.splice(0); }, run: (h) => h.send("Beat", "b2") },
   { name: "a read", via: "read", svc: "reading", at: 1300, still: { asks: true }, before: (h) => h.send("Go", "a1"), run: (h) => { h.dr.read("x", "cli", "Held", []); } },
@@ -9783,16 +9787,16 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
   type Closing = { name: string; run: (h: OwesHost) => void; some?: boolean; out?: RegExp; is?: RegExp; opts?: Partial<DurT.DurableOptions>; internal?: DurT.InternalOptions };
   const six = "Go+Beat+Go+Beat+Go+Beat";
   const closings: Closing[] = [
-    { name: "a wake", run: (h) => h.dr.wake("x") }, { name: "a tick", run: (h) => { h.dr.tick("x"); } }, { name: "a retry from the index", run: (h) => h.send("Go", "z1", { retry: true }) },
+    { name: "a wake", run: (h) => h.dr.wake("x") }, { name: "a tick", run: (h) => { h.dr.tick("x"); } }, { name: "a retry from the index", out: /^received$|left the response horizon/, run: (h) => h.send("Go", "z1", { retry: true }) },
     { name: "a refused step", out: /^violation$/, run: (h) => h.send("Worse", "z2") }, { name: "a step refused by throwing", out: /onViolation is down/, run: (h) => { h.loud = true; h.send("Worse", "z2"); h.loud = false; } },
     { name: "a tick whose report throws", some: true, is: /onBreach is down/, run: (h) => { h.sore = true; try { h.dr.tick("x"); } catch (e) { h.out = `threw ${String(e)}`; throw e; } } },
-    { name: "a message the port does not have", some: true, run: (h) => h.send("Nope", "z3") },
-    { name: "a request of a stale run", some: true, run: (h) => { h.dr.receive("x", "cli", "Beat", [], { id: "z4", from: "SV", generation: 1 }); } },
+    { name: "a message the port does not have", some: true, out: /has no message/, run: (h) => h.send("Nope", "z3") },
+    { name: "a request of a stale run", some: true, out: /refused \(R3\)$/, run: (h) => { try { h.dr.receive("x", "cli", "Beat", [], { id: "z4", from: "SV", generation: 1 }); } catch (e) { h.out = String(e); throw e; } } },
     { name: "an answer", some: true, is: /^answered$/, run: (h) => { const u = [...h.live][0]; if (!u) { h.dr.wake("x"); return; } h.out = "answered"; h.handed.splice(h.handed.indexOf(u), 1); u.done("taken", { store: "SV", generation: 2 }); } },
-    { name: "a stale firing", some: true, run: (h) => { h.dr.fire("x", "T", 999); } },
-    { name: "a finding", some: true, opts: { horizon: 1 }, run: (h) => h.send("Go", "z1", { retry: true }) },
-    { name: "a deferral", some: true, internal: { aged: { cli: { expiry: 5000, skew: 0, capacity: 6 } } }, run: (h) => h.send(six, "z5") },
-    { name: "a unit over the capacity", some: true, internal: { aged: { cli: { expiry: 5000, skew: 0, capacity: 5 } } }, run: (h) => h.send(six, "z5") },
+    { name: "a stale firing", some: true, out: /^discarded$/, run: (h) => { h.out = h.dr.fire("x", "T", 999).outcome; } },
+    { name: "a finding", some: true, out: /left the response horizon/, opts: { horizon: 1 }, run: (h) => h.send("Go", "z1", { retry: true }) },
+    { name: "a deferral", some: true, out: /^refused$/, internal: { aged: { cli: { expiry: 5000, skew: 0, capacity: 6 } } }, run: (h) => h.send(six, "z5") },
+    { name: "a unit over the capacity", some: true, out: /more than the port's capacity/, internal: { aged: { cli: { expiry: 5000, skew: 0, capacity: 5 } } }, run: (h) => h.send(six, "z5") },
   ];
   /** what the committed state of x owes the host and the host has not (rule O), by the test's own reading of the store:
    *  a timer of `due` the host does not hold, a pending breach not reported, a queue whose head unit is not in flight
@@ -9812,7 +9816,7 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
     return out;
   };
   const were = new Map<string, number>();
-  type Got = { ops: number; failed: string; text: string; error: string; owing: boolean; told: number; hands: number; left: string[]; wrong: string[] };
+  type Got = { ops: number; failed: string; text: string; error: string; owing: boolean; told: number; hands: number; left: string[]; wrong: string[]; errors: string[] };
   const play = (e: OwesEntry, close: Closing, n: number, at: "store" | "clock" = "store"): Got => {
     const be = backendOf(mod, b);
     let t = 1000, ops = -1, failed = "", error = "", told = 0;
@@ -9883,8 +9887,11 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
     t = e.at;
     reports.length = 0;
     ops = 0;
+    h.out = undefined;
     guarded(() => e.run(h));
     const made = ops;
+    // (with no error of the store or the clock, the entry ends as its name says: an error that every play has is no difference between them)
+    if (n === 0 && !(h.out === undefined ? !e.out : (e.out ?? /^(received|taken)$/).test(h.out))) errors.push(`the entry ended with ${h.out}`);
     ops = -1;
     // a restart cut before it takes entries is made again, by a new run
     if (e.restart && error && !h.dr.isStarted) { h = host(be.now(), 3, false); h.dr.start(); told++; }
@@ -9915,7 +9922,7 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
       timers: [...h.timers].map(([m, s]) => `${m} ${s.generation} at ${s.at}`).sort(),
       due: [...(P?.inst?.due ?? [])].map(([, s]) => `${s.generation} at ${s.at}`).sort(),
     });
-    return { ops: made, failed, text, error, owing, told, hands: tried.length, left, wrong: h.wrong };
+    return { ops: made, failed, text, error, owing, told, hands: tried.length, left, wrong: h.wrong, errors };
   };
   let n = 0;
   const kinds = new Set<string>();
@@ -9930,7 +9937,7 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
     if (close.some && !["a message", "a timer", "a timeout", "a tick", "a settlement taken", "the restart"].includes(e.name)) continue;
     const how = close.name;
     const want = play(e, close, 0, at);
-    f.ok(!want.error && !want.left.length && !want.wrong.length, `[${b}] ${e.name}, then ${how}: played with no error, everything is given (${want.error}; ${[...want.left, ...want.wrong].join("; ")})`);
+    f.ok(!want.error && !want.left.length && !want.wrong.length && !want.errors.length, `[${b}] ${e.name}, then ${how}: played with no error, everything is given (${want.error}; ${[...want.left, ...want.wrong, ...want.errors].join("; ")})`);
     for (let k = 1; k <= want.ops && !f.full; k++) {
       const got = play(e, close, k, at);
       n++;
@@ -12911,7 +12918,7 @@ const OWN_GATE: Record<string, string[]> = {
     "restart-breach-let-through", "tick-refusal-lost", "pause-rejected-step",
   ],
   "owes": [
-    "owes-read-marks", "owes-read-clock", "owes-refused-sender",
+    "owes-read-marks", "owes-read-clock", "owes-refused-sender", "owes-sender-allowed",
     "steperror-ids-none",
     "tick-told-not-owed",
     "tick-clock-back-unmarked", "pause-unit-no-step", "pause-timer-no-step", "covered-any-mark",

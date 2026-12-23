@@ -158,12 +158,17 @@ export interface Payload {
   known: Record<string, string>;
   /** retention by age (3.2): per port that has had it, its mark, σ̂, drop bound and the ids it stamped (`AgedState`) */
   aged: Record<string, AgedState>;
+  /** the units settled `lost` that no run had told its host of when this was committed (item9-proof.md 3.12) */
+  lost: Lost[];
 }
+
+/** A unit settled `lost`: the commit that settled it, its messages, their port, and the transport's words. */
+export interface Lost { id: CommitId; ids: string[]; port: string; why?: string }
 
 /** The store keeps every value in a canonical form, objects with their keys sorted (../store/canonical.ts), while a
  *  record value of VIZ has its fields in declaration order. So what the runtime must read back as it wrote it is kept
  *  as JSON text: the payload's instance, a commit record's response and trace, and an outbox entry's message. */
-interface StoredPayload { inst: string | null; index: Record<string, IndexEntry[]>; breaches: PendingBreach[]; evicted?: Record<string, number>; fence?: Record<string, number>; peers?: Record<string, string>; verified?: Record<string, boolean>; mon?: Monitors; known?: Record<string, string>; aged?: Record<string, AgedState> }
+interface StoredPayload { inst: string | null; index: Record<string, IndexEntry[]>; breaches: PendingBreach[]; evicted?: Record<string, number>; fence?: Record<string, number>; peers?: Record<string, string>; verified?: Record<string, boolean>; mon?: Monitors; known?: Record<string, string>; aged?: Record<string, AgedState>; lost?: Lost[] }
 /** the message of an outbox entry the durable runtime wrote */
 export const messageOf = (e: OutboxEntry): Outbound => JSON.parse(e.message as string) as Outbound;
 /** the response of a commit record the durable runtime wrote (a delivery's, or a unit's) */
@@ -176,7 +181,7 @@ export function payloadOf(S: StateRecord | null): Payload | null {
   // monitors of 4.7 (M4b-2) has counted no copy
   return {
     inst: p.inst === null ? null : JSON.parse(p.inst) as InstanceData, index: json(p.index), breaches: json(p.breaches), evicted: json(p.evicted ?? {}),
-    fence: json(p.fence ?? {}), peers: json(p.peers ?? {}), verified: json(p.verified ?? {}), mon: json(p.mon ?? emptyMon()), known: json(p.known ?? {}), aged: json(p.aged ?? {}),
+    fence: json(p.fence ?? {}), peers: json(p.peers ?? {}), verified: json(p.verified ?? {}), mon: json(p.mon ?? emptyMon()), known: json(p.known ?? {}), aged: json(p.aged ?? {}), lost: json(p.lost ?? []),
   };
 }
 
@@ -478,9 +483,10 @@ interface Mem {
   owes: "nothing" | "units" | "all";
   /** the notice of an instance stored under other rules of a named zone was given (3.7) */
   told?: boolean;
-  /** the units settled lost that the host is still to be told of, and the settlement last looked at (item9-proof.md 3.12) */
-  lost?: Lost[];
-  lostSeen?: CommitId;
+  /** the units settled lost that the host is still to be told of, by the commit that settled each, and those it has been told of
+   *  that the committed payload may still have (item9-proof.md 3.12) */
+  lost: Map<CommitId, Lost>;
+  lostTold: Set<CommitId>;
   /** how many times x was marked, and how many `pumpAll` are going through its queues now */
   marks: number;
   pumps: number;
@@ -527,9 +533,6 @@ interface Pub {
  *  to be one that settles the unit. */
 interface Settling { at?: CommitId | null; judged?: boolean }
 
-/** The trace of a settlement `lost`: the messages it settled, their port, and the transport's words. */
-interface Lost { ids: string[]; port: string; why?: string }
-
 /** A step's commit: its id, the breaches it records with the id of their report (`PendingBreach`), and (a delivery's)
  *  its delivery. */
 interface Committed { c: CommitId; id: string; breach: string[]; occ?: string[]; d?: Delivery }
@@ -542,7 +545,7 @@ interface Capture { out: Outbound[]; sched: { t: Scheduled; un: boolean }[]; bre
 /** The 0.1 runtime's queue of an outbound message: its port and, on a keyed port, its conversation. */
 const queueKey = (q: Queue) => canonical(q as unknown as Json);
 const emptyMon = (): Monitors => ({ seen: {}, last: {}, dup: [] });
-const emptyPayload = (): Payload => ({ inst: null, index: {}, breaches: [], evicted: {}, fence: {}, peers: {}, verified: {}, mon: emptyMon(), known: {}, aged: {} });
+const emptyPayload = (): Payload => ({ inst: null, index: {}, breaches: [], evicted: {}, fence: {}, peers: {}, verified: {}, mon: emptyMon(), known: {}, aged: {}, lost: [] });
 /** an option that is a whole number of at least `min`, when given; throws otherwise */
 function wholeOption(name: string, v: number | undefined, min: number): void {
   if (v !== undefined && (!Number.isSafeInteger(v) || v < min)) throw new RangeError(`${name} is a whole number of at least ${min}, not ${String(v)}`);
@@ -874,10 +877,17 @@ export class DurableRuntime {
     // (a view tells the host nothing: what the tick finds is for the step that commits it)
     const view = this.runtimeOf(this.innerOptions({ output: undefined, schedule: undefined, unschedule: undefined, onBreach: undefined, onOccurrences: undefined, onViolation: undefined }));
     const inst = this.payload(entity)?.inst ?? null;
-    if (!inst) { this.sureOthers(entity); view.knowKeys(this.inner); }
+    if (!inst) {
+      this.sureOthers(entity);
+      view.knowKeys(this.inner);
+      // (before the restart has read them, the keys are those that the store holds now)
+      if (!this.started && view.sem.opts.per) for (const x of this.store.list()) { const k = this.payload(x)?.inst?.state.ik; if (k !== undefined) view.ownKey(x, k as string); }
+      // (it is made at the clock's now, so no time is to pass; and the host is asked for its key once, with its error)
+      return view.snapshot(entity);
+    }
     view.importInstance(entity, inst, true);
     // (one stored under other rules of a named zone: as committed, 3.7)
-    if (!view.otherRules(entity, inst)) try { view.tick(entity); } catch (e) { if (isA(e, InstanceKeyTaken)) throw e; /* else a clock that went back, say: the state as committed */ }
+    if (!view.otherRules(entity, inst)) try { view.tick(entity); } catch { /* a clock that went back, say: the state as committed */ }
     return view.snapshot(entity);
   }
 
@@ -953,18 +963,14 @@ export class DurableRuntime {
     if (!had && isA(e, InstanceKeyTaken)) this.mems.delete(x);
     return e;
   }
-  /** the messages that the settlement of record `D` settled `lost`, when it is the last commit of `x` and this run has not told it: kept to be told */
-  private lostIn(x: string, m: Mem, D: Snapshot): void {
-    const st = D.state, r = st ? D.records.get(commitKey(st.v, st.c)) : undefined;
-    if (r?.kind !== "commit" || r.step !== "settlement" || typeof r.trace !== "string" || m.lostSeen === r.c) return;
-    const { lost } = JSON.parse(r.trace) as { lost?: Lost };
-    m.lostSeen = r.c;
-    if (lost) (m.lost ??= []).push(lost);
-  }
-  /** item9-proof.md 3.12: tells the host of the unit of `x` that is settled lost, and why: its messages are gone from their queue */
+  /** the units settled `lost` that a committed payload says nobody was told of, less those this run has told: kept to be told */
+  private toTell(m: Mem, lost: Lost[]): void { for (const t of lost) if (!m.lostTold.has(t.id)) m.lost.set(t.id, t); }
+  /** item9-proof.md 3.12: tells the host of each unit of `x` settled lost, and why: its messages are gone from their queue */
   private tellLost(x: string, m: Mem): void {
     // (each taken off before it is told: the host may enter from the notice)
-    for (let t = m.lost?.shift(); t; t = m.lost?.shift()) {
+    for (const t of m.lost.values()) {
+      m.lost.delete(t.id);
+      m.lostTold.add(t.id);
       const { ids, port, why } = t;
       giveNotice(this.opts, `a hand-off of '${x}' on '${port}': its unit (${ids.length === 1 ? "the message" : `${ids.length} messages, the last`} '${ids[ids.length - 1]}') is settled lost, no receiver having taken it${why !== undefined ? `: ${why}` : ""}`);
     }
@@ -978,7 +984,7 @@ export class DurableRuntime {
   }
   private mem(x: string): Mem {
     let m = this.mems.get(x);
-    if (!m) this.mems.set(x, (m = { acked: new Set(), handed: new Set(), effects: [], committed: false, listed: false, waits: false, quarantined: false, reported: new Set(), occ: new Map(), again: new Set(), unknown: new Set(), owes: "nothing", marks: 0, pumps: 0, paying: false }));
+    if (!m) this.mems.set(x, (m = { acked: new Set(), handed: new Set(), effects: [], committed: false, listed: false, waits: false, quarantined: false, reported: new Set(), occ: new Map(), again: new Set(), unknown: new Set(), lost: new Map(), lostTold: new Set(), owes: "nothing", marks: 0, pumps: 0, paying: false }));
     return m;
   }
 
@@ -1102,7 +1108,7 @@ export class DurableRuntime {
     this.opts.observe?.({ t: "check", x, result, D });
     if (result.verdict === "pass") {
       m.expect = result.c;
-      this.lostIn(x, m, D);
+      this.toTell(m, this.payloadOf(D).lost);
       m.effects = [];
       m.handed = new Set();
       // a hold waits too (O2 (b), `holdsWait`): a stop record found later lifts it, as one lifts a tombstone
@@ -1115,6 +1121,8 @@ export class DurableRuntime {
     }
     m.quarantined = true;
     result.named.operator = this.operatorRecords();
+    // (this run acts on x no more, and a record in breach may be readable all the same: what it says was lost is told now)
+    try { this.toTell(m, this.payloadOf(D).lost); } catch { /* not readable */ }
     throw this.storeBreach(x, result);
   }
 
@@ -1125,6 +1133,7 @@ export class DurableRuntime {
     this.ownBreaches.add(sb);
     this.frame?.own.add(sb);
     try { this.opts.onStoreBreach?.(x, result); } catch (e) { sb.hookError = e; sb.hookFailed = true; }
+    this.tellLost(x, this.mem(x));
     return sb;
   }
 
@@ -1377,6 +1386,8 @@ export class DurableRuntime {
     for (const m of msgs) yield* this.authorizeSteps(x, port, m.msg, sender);
   }
   private *unitSteps(x: string, port: string, msgs: { msg: string; values: unknown[]; id: string }[], o: UnitOptions): Gen<UnitAnswer> {
+    // (read once, by their places: the list's own iterator may give others)
+    msgs = Array.from({ length: msgs.length }, (_, k) => ({ msg: msgs[k].msg, values: msgs[k].values, id: msgs[k].id }));
     yield* this.admitSteps(x, port, msgs, o.sender);
     const ids = msgs.map((m) => m.id);
     // a unit of any size, one message included, is taken whole or refused whole (3.7): a unit of one message whose
@@ -2037,7 +2048,7 @@ export class DurableRuntime {
    * Returns the new commit's id. A commit answered `fenced` stops the run (a crash at χ2); a conflict is a breach.
    */
   private *commitSteps(x: string, D: Snapshot, r6: { outside: (q: Queue) => boolean; fenced: readonly number[]; stopped: ReadonlySet<number> }, P: Payload, inst: InstanceData | null,
-    o: { step: string; breach: string[]; id?: string; occ?: string[]; mon?: Monitors; sent?: Outbound[]; input?: { ids: string[]; port: string; from?: string }; conv?: Json; response?: Json; trace?: Json; settles?: RecordKey[]; took?: Peer; echo?: { from: string; of: Peer }; answeredOn?: { port: string; by?: Peer } }): Gen<CommitId> {
+    o: { step: string; breach: string[]; id?: string; occ?: string[]; mon?: Monitors; sent?: Outbound[]; input?: { ids: string[]; port: string; from?: string }; conv?: Json; response?: Json; trace?: Json; settles?: RecordKey[]; lost?: Omit<Lost, "id">; took?: Peer; echo?: { from: string; of: Peer }; answeredOn?: { port: string; by?: Peer } }): Gen<CommitId> {
     const m = this.mem(x);
     const c = commitId(this.nonce, ++this.n);
     const v = D.state?.v ?? 0;
@@ -2123,7 +2134,9 @@ export class DurableRuntime {
     const known: Record<string, string> = json(P.known);
     for (const occ of o.occ ?? []) setEntries(known, occ, o.id ?? c);
     const kept = this.unabsorbed(known, inst);
-    const payload: StoredPayload = { inst: inst === null ? null : JSON.stringify(inst), index, breaches, evicted, fence, peers, ...(Object.keys(verified).length ? { verified } : {}), mon, ...(Object.keys(kept).length ? { known: kept } : {}), ...(Object.keys(aged).length ? { aged } : {}) };
+    // (a unit settled lost stays here until a commit after its telling)
+    const lost: Lost[] = [...P.lost.filter((t) => !m.lostTold.has(t.id)), ...(o.lost ? [{ id: c, ...o.lost }] : [])];
+    const payload: StoredPayload = { inst: inst === null ? null : JSON.stringify(inst), index, breaches, evicted, fence, peers, ...(Object.keys(verified).length ? { verified } : {}), mon, ...(Object.keys(kept).length ? { known: kept } : {}), ...(Object.keys(aged).length ? { aged } : {}), ...(lost.length ? { lost } : {}) };
     // the outbox entries the step found taken (its lazy receipts), or a timeout dropped: settled in this commit. A held
     // unit settled so keeps its hold (R4), and so is kept (D2): a lazy receipt is not an answer of the receiver's store,
     // and R4's answered lifts (its own answered hand-off's settlement, an echo, which lifts commit records) do not reach
@@ -2155,6 +2168,8 @@ export class DurableRuntime {
       m.expect = c;
       m.committed = true;
       m.acked = new Set();
+      m.lostTold.clear();
+      this.toTell(m, lost);
       // PO11 (i): the occurrences this run reported that the committed instance has absorbed (the one rule,
       // `Runtime.absorbed`, as `Payload.known` drops them) are forgotten: no attempt from it finds them again
       for (const occ of [...m.occ.keys()]) if (this.inner.absorbed(inst, occ)) m.occ.delete(occ);
@@ -2748,7 +2763,7 @@ export class DurableRuntime {
         // R3: the settlement that takes a receiver's answer, `taken` or `lost`, sets fence[S]; one that took the unit
         // also names S as the port's receiver (for the echo, and Q16's default), or none when S is outside VIZ
         c = yield* this.commitSteps(x, D, r6, P, this.inner.exportInstance(x), {
-          step: "settlement", breach: [...cap.breach], settles: open, ...(how === "lost" ? { trace: { lost: { ids, port: p.queue.port, ...(words !== undefined ? { why: words } : {}) } satisfies Lost } as unknown as Json } : {}), ...(from ? { took: from } : {}), ...(how === "taken" ? { answeredOn: { port: p.queue.port, ...(from ? { by: from } : {}) } } : {}),
+          step: "settlement", breach: [...cap.breach], settles: open, ...(how === "lost" ? { lost: { ids, port: p.queue.port, ...(words !== undefined ? { why: words } : {}) } } : {}), ...(from ? { took: from } : {}), ...(how === "taken" ? { answeredOn: { port: p.queue.port, ...(from ? { by: from } : {}) } } : {}),
         });
       }
     } finally {

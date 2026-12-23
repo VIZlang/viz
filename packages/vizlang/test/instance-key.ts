@@ -106,6 +106,10 @@ function inProcess({ R }: Mod) {
   try { rt.importInstance("a", kept); rt.importInstance("a", kept); rt.importInstance("b", rt.exportInstance("b")); } finally { console.error = err; }
   must(said.length === 1 && said[0].includes("'#a' and 'a'"), `a pair is told as ${json(said)}`);
   must(thrown(() => rt.tick("a")) === null && thrown(() => rt.tick("#a")) === null, "an instance of a pair does not go on");
+  // data of another shape makes no instance, and takes no key
+  const odd = made1(R, one).rt;
+  for (const more of [{ inflight: 5 }, { seen: 5 }, { due: 5 }, { gen: 5 }]) must(thrown(() => odd.importInstance("a", { ...kept, ...more } as never)) !== null && odd.exportInstance("a") === null, `an instance with ${json(more)} is imported`);
+  must(go(odd, "#a") === null, "an import that threw has the key");
   // an import that changes the key of an instance frees the one it had
   const moved = made1(R, one, { key: (e) => (e === "x" ? "#k1" : e === "y" ? "#k2" : e) }).rt;
   go(moved, "x"); go(moved, "y");
@@ -160,6 +164,26 @@ async function races({ R }: Mod) {
     const f = made1(R, timed, { key: (e) => (e === "a" ? `#k${++n2}` : e), clock: () => { if (k++ === 0) f.rt.snapshot("a"); return 0; } });
     must(go(f.rt, "a") === null && f.rt.exportInstance("a")?.state.ik === "#k2" && go(f.rt, "#k2")?.code === TAKEN && go(f.rt, "#k1") === null, `an instance made from the clock with another key: ${json(f.rt.exportInstance("a")?.state.ik)}`);
   }
+  // an inner entry makes the instance, and the host removes it and gives its key to another name: the outer is refused
+  {
+    let k = 0, other: Thrown | null | undefined;
+    const f = made1(R, timed, { clock: () => { if (k++ === 0) { f.rt.snapshot("a"); f.rt.importInstance("a", null); other = go(f.rt, "#a"); } return 0; } });
+    const x = thrown(() => f.rt.snapshot("a")), later = go(f.rt, "a");
+    must(other === null && x?.code === TAKEN && later?.code === TAKEN && f.rt.exportInstance("a") === null && json(f.h.oks) === '["#a"]', `a key freed from the clock of an entry that was making its instance: ${json([x?.code, later?.code, f.h.oks])}`);
+  }
+  // (and given to nobody, it is the outer's again)
+  {
+    let k = 0;
+    const f = made1(R, timed, { clock: () => { if (k++ === 0) { f.rt.snapshot("a"); f.rt.importInstance("a", null); } return 0; } });
+    f.rt.snapshot("a");
+    must(go(f.rt, "#a")?.code === TAKEN && go(f.rt, "a") === null, "an instance made after its key was freed has not its key");
+  }
+  // check 6a twice in one turn: the key is asked for once
+  {
+    let n4 = 0;
+    const f = made1(R, one, { key: () => `#k${++n4}` }), said = [f.rt.ownConversation("a", "cli"), f.rt.ownConversation("a", "cli")];
+    must(go(f.rt, "a") === null && json(said) === '["#k1","#k1"]' && f.rt.exportInstance("a")?.state.ik === "#k1" && n4 === 1, `two questions in one turn give ${json(said)}, and the instance's key is ${json(f.rt.exportInstance("a")?.state.ik)}`);
+  }
   // the key that check 6a asked for is the one of the instance made in its turn, whatever the host enters meanwhile, and of no later one
   {
     let n3 = 0;
@@ -204,6 +228,17 @@ function stored({ D }: Mod) {
   must(mems() === m0, `a refused tick leaves ${mems() - m0} entries in the memory of the run`);
   h.asked.length = 0;
   must(thrown(() => dr.snapshot("#a"))?.code === TAKEN && json(h.asked) === '["#a"]' && thrown(() => dr.snapshot("a")) === null && thrown(() => dr.snapshot("free")) === null && h.asked.length === 2 && thrown(() => dr.snapshot("#free")) === null, `a snapshot of a second name gives ${thrown(() => dr.snapshot("#a"))?.message ?? "a state"}, asked for ${h.asked.join()}`);
+  // (its host's error comes to the caller, also one that comes once)
+  for (const times of [1, 9]) {
+    let n = 0;
+    const sore = run(D, one, new MemoryStore(), 1, { instanceKey: () => { if (++n <= times) throw new Error("no key"); return "#z"; } });
+    must(thrown(() => sore.dr.snapshot("z"))?.message.includes("no key") === true && n === 1, `a snapshot whose instanceKey throws ${times} times asks it ${n} times`);
+  }
+  // (a run that has not started yet looks in the store)
+  {
+    const early = new D.DurableRuntime(one, { store: st, generation: 1, transport: () => {}, instanceKey: (e) => (e.startsWith("#") ? e : `#${e}`), externals: { ok: () => true } });
+    must(thrown(() => early.snapshot("#a"))?.code === TAKEN && thrown(() => early.snapshot("free")) === null && thrown(() => early.snapshot("a")) === null, "a snapshot of a second name before the start gives a state");
+  }
   for (const [what, f] of [["a timer", () => dr.fire("#a", "T", 1)], ["a timeout", () => dr.timeout("#a", "cli", "Ok", 1)]] as const) must(thrown(f)?.code === TAKEN, `${what} of a second name gives ${thrown(f)?.message ?? "an answer"}`);
   must(bytes(st) === was && !h.ran.length, "the refusal ran or stored something");
   must(mems() === m0, `the refusals leave ${mems() - m0} entries in the memory of the run`);
@@ -317,7 +352,9 @@ function losses({ D }: Mod) {
       must(lost(a.h).length === 1 && lost(a.h)[0].includes("the last answer 404") && lost(a.h)[0].includes("the message 'a"), `${how}: the host is told ${json(a.h.notices)}`);
     }
     const b = run(D, one, st, 2);
-    must(lost(b.h).length === (next ? 1 : 0) && (!next || lost(b.h)[0].includes("404")), `${how}: the next run says ${json(b.h.notices)}`);
+    // (told again by a run that starts while the last commit is one from before the telling)
+    const again = how !== "as it is";
+    must(lost(b.h).length === (again ? 1 : 0) && (!again || lost(b.h)[0].includes("404")), `${how}: the next run says ${json(b.h.notices)}`);
     b.dr.receive("a", "cli", "Go", [2], { id: "a3" });
     must(!lost(run(D, one, st, 3).h).length, `${how}: told again once more was committed`);
   }
@@ -347,6 +384,85 @@ function losses({ D }: Mod) {
   fail = "x"; thrown(() => each[0].done("lost"));
   each[1].done("lost");
   must(lost(w.h).length === 2 && new Set(lost(w.h)).size === 2, `two units lost, the first settlement not checked: ${json(w.h.notices)}`);
+  lossesTogether(D);
+}
+/** what befalls the run at a commit: it is not applied; its answer is lost; the next read throws; the store loses a record of
+ *  the instance, for good; the run ends, or does and the store loses one */
+const FAULTS = ["not applied", "answer lost", "read", "broken", "end", "end, broken"] as const;
+/** one fault or two, at the commits of two runs on two instances of two queues each, whose host does nothing from a notice, sends to
+ *  the other instance, or answers another unit: each unit settled lost is told at least once, and at most once in a run */
+function lossesTogether(D: typeof DurableT) {
+  type Plan = Map<number, (typeof FAULTS)[number]>;
+  let played = 0, units = 0;
+  const play = (plan: Plan, host: "nothing" | "sends" | "answers"): { n: number; at: number[] } => {
+    const at: number[] = [], wrong: string[] = [], st = new MemoryStore(), answered = new Map<string, "lost" | "taken">(), due = new Map<string, string>(), told = new Set<string>(), broken = new Set<string>(), earlier = new Set<string>();
+    const idOf = (e: StoreT.OutboxEntry) => JSON.parse(e.message as string) as { id: string; port: string };
+    const what = () => `${json([...plan])}, a host that ${host} from a notice`;
+    let n = 0;
+    for (let g = 1; g <= 4; g++) {
+      let dead = false, down = false, once = true, id = 0;
+      const s = new Proxy(st, { get: (o, k) => {
+        const f = Reflect.get(o, k) as unknown;
+        if (typeof f !== "function") return f;
+        return (...a: unknown[]) => {
+          if (dead) throw new Error("the run is over");
+          if (k === "read" && down) { down = false; throw new Error("disk"); }
+          if (k === "commit") {
+            const x = a[0] as string, fault = g <= 2 ? plan.get(n) : undefined, open = () => new Map(st.outbox(x).filter((e) => e.status === "unsettled").map((e) => [idOf(e.entry).id, idOf(e.entry).port])), was = open();
+            n++;
+            if (fault === "not applied") throw new Error("disk");
+            const res = (f as (...z: unknown[]) => unknown).apply(o, a), now = open();
+            for (const [i, port] of was) if (!now.has(i) && answered.get(`${x} ${i}`) === "lost") { due.set(`${x} ${i}`, port); if (at.at(-1) !== n - 1) at.push(n - 1); }
+            if (fault === "read") down = true;
+            if (fault?.endsWith("broken")) broken.add(x);
+            if (fault?.startsWith("end")) dead = true;
+            if (fault?.startsWith("end") || fault === "answer lost") throw new Error("disk");
+            return res;
+          }
+          const d = (f as (...z: unknown[]) => unknown).apply(o, a);
+          if (k !== "read" || !broken.has(a[0] as string)) return d;
+          const D0 = d as StoreT.Snapshot, cut = [...D0.records].find(([, r]) => r.kind === "outbox")?.[0];
+          return { ...D0, records: new Map([...D0.records].filter(([k0]) => k0 !== cut)) };
+        };
+      } }) as unknown as StoreT.Store;
+      const mine: DurableT.HandOff[] = [], here = new Set<string>(), handed = new Set<string>();
+      const answer = () => { const u = mine.shift(); if (!u) return false; const ids = u.messages.map((m) => `${u.entity} ${m.id}`); const how = ids.some((i) => earlier.has(i)) ? "taken" : "lost"; for (const i of ids) answered.set(i, how); thrown(() => u.done(how)); return true; };
+      const send = (x: string) => thrown(() => dr.receive(x, "top", "Do", [], { id: `${g}-${++id}` }));
+      const dr = new D.DurableRuntime(both, { store: s, generation: g, clock: () => 0, onBreach: () => {}, onError: () => {}, transport: (u: DurableT.HandOff) => { if (dead) return; for (const m of u.messages) handed.add(`${u.entity} ${m.id}`); mine.push(u); }, onNotice: (t: string) => {
+        const m = /^a hand-off of '(.*?)' on '(.*?)': its unit \(.*'(.*?)'\) is settled lost/.exec(t);
+        if (dead || !m) return;
+        const i = `${m[1]} ${m[3]}`;
+        // (kept, not thrown: the runtime ignores an error of a notice)
+        if (due.get(i) !== m[2]) wrong.push(`${what()}: told of ${i} on '${m[2]}', settled lost on '${due.get(i)}'`);
+        if (here.has(i)) wrong.push(`${what()}: ${i} is told twice in run ${g}`);
+        here.add(i); told.add(i);
+        if (!once) return;
+        if (host === "sends") { once = false; send(m[1] === "x1" ? "x2" : "x1"); }
+        if (host === "answers" && answer()) once = false;
+      } } as DurableT.DurableOptions);
+      thrown(() => dr.start());
+      if (g <= 2) { send("x1"); send("x2"); }
+      for (let k = 0; k < 12 && (answer() || k < 2); k++) { thrown(() => dr.wake("x1")); thrown(() => dr.wake("x2")); }
+      for (const i of handed) earlier.add(i);
+    }
+    must(!wrong.length, wrong.join("; "));
+    const never = [...due.keys()].filter((i) => !told.has(i));
+    must(!never.length, `${what()}: settled lost and never told: ${never.join(", ")}`);
+    played++; units += due.size;
+    return { n, at };
+  };
+  const all = process.argv.includes("--all");
+  for (const host of ["answers", "sends", "nothing"] as const) {
+    const { n, at } = play(new Map(), host);
+    // (every pair with --all, some minutes; else each fault at the first settlements, with each at one of the two commits after)
+    const from = all ? Array.from({ length: n }, (_, i) => i) : at.slice(0, 2);
+    for (const i of from) for (const a of all ? FAULTS : FAULTS.slice(1)) {
+      play(new Map([[i, a]]), host);
+      if (!all && host === "nothing") continue; // (its pairs with --all alone)
+      for (let j = i + 1; j < (all ? n : i + 3); j++) for (const b of all ? FAULTS : FAULTS.slice(1)) if (all || (i + j + a.length + b.length) % 2 === 0) play(new Map([[i, a], [j, b]]), host);
+    }
+  }
+  must(played > 50 && units > played, `${played} runs played, with ${units} units lost`);
 }
 
 function pairs({ D }: Mod) {
@@ -501,23 +617,35 @@ const MUTANTS: (Mutation & { gate: string | null })[] = [
   { gate: "races", name: "a clock that throws frees the key of an instance that there is", file: RT, from: " || this.instances.get(entity)?.state.ik === key) return;", to: ") return;" },
   { gate: "races", name: "an inner entry that the clock cut frees the claim of the outer", file: RT, from: "catch (e) { if (mine) this", to: "catch (e) { this" },
   { gate: "races", name: "the instance made from the clock is replaced", file: RT, from: "      if (there) { if (mine) this.freeKey(entity, key); return there; }\n", to: "" },
+  { gate: "races", name: "a key freed from the clock is not tested again", file: RT, from: "if (key !== undefined) { this.freeFor(entity, key); this.ownKey(entity, key); }", to: "if (key !== undefined) this.ownKey(entity, key);" },
+  { gate: "races", name: "a key freed from the clock is not claimed again", file: RT, from: "if (key !== undefined) { this.freeFor(entity, key); this.ownKey(entity, key); }", to: "if (key !== undefined) this.freeFor(entity, key);" },
+  { gate: "races", name: "check 6a asks for the key at each call", file: RT, from: "    if (was) return was.key;\n", to: "" },
   { gate: "races", name: "a claim that made no instance is kept", file: RT, from: "      if (there) { if (mine) this.freeKey(entity, key); return there; }\n", to: "      if (there) return there;\n" },
   { gate: "races", name: "the key asked for is lost to another name's entry", file: RT, from: "    const a = this.asked.get(entity);\n    this.asked.delete(entity);\n", to: "    const a = this.asked.get(entity);\n    this.asked.clear();\n" },
   { gate: "races", name: "the key asked for is kept after the turn", file: RT, from: "    queueMicrotask(() => { if (this.asked.get(entity) === a) this.asked.delete(entity); });\n", to: "" },
+  { gate: "inProcess", name: "an import that throws has the key", file: RT, from: "    const inst: Instance = { ...instanceOf(d), ", to: "    if (d.state.ik !== undefined) this.ownKey(entity, d.state.ik as string);\n    const inst: Instance = { ...instanceOf(d), " },
   { gate: "inProcess", name: "an import that changes the key keeps the old one", file: RT, from: "    this.freeKey(entity, had); // (one that it has no more)\n", to: "" },
   { gate: "stored", name: "the restart does not read the keys", file: DUR, from: "others = k === undefined ? [] : this.inner.ownKey(x, k);", to: "others: string[] = [];" },
-  { gate: "stored", name: "a snapshot of a second name gives a state", file: DUR, from: "    if (!inst) { this.sureOthers(entity); view.knowKeys(this.inner); }\n", to: "" },
-  { gate: "stored", name: "a snapshot's refusal is swallowed, and the key asked for again", file: DUR, from: "if (isA(e, InstanceKeyTaken)) throw e; /*", to: "/*" },
-  { gate: "crashes", name: "a snapshot does not settle the keys not sure", file: DUR, from: "    if (!inst) { this.sureOthers(entity); view", to: "    if (!inst) { view" },
+  { gate: "stored", name: "a snapshot of a second name gives a state", file: DUR, from: "      view.knowKeys(this.inner);\n", to: "" },
+  { gate: "stored", name: "a snapshot asks for the key twice when it throws", file: DUR, from: "      return view.snapshot(entity);\n    }\n", to: "      try { view.tick(entity); } catch { /* */ }\n      return view.snapshot(entity);\n    }\n" },
+  { gate: "stored", name: "a snapshot before the start does not look in the store", file: DUR, from: "      if (!this.started && view", to: "      if (false && view" },
+  { gate: "crashes", name: "a snapshot does not settle the keys not sure", file: DUR, from: "      this.sureOthers(entity);\n      view", to: "      view" },
   { gate: "crashes", name: "a read does not settle the keys not sure", file: DUR, from: "      if (!inst) this.sureKeys(x);\n", to: "" },
   { gate: "crashes", name: "a tick does not settle the keys not sure", file: DUR, from: "      this.mem(x).none = !P.inst;\n      if (!P.inst) this.sureKeys(x);\n", to: "      this.mem(x).none = !P.inst;\n" },
   { gate: "crashes", name: "an instance with no state record is not told of", file: DUR, from: "        if (!D.state && D.records.size) throw new Error(\"no state record\");\n", to: "" },
   { gate: "crashes", name: "a record that cannot be read is not told of", file: DUR, from: "} catch { giveNotice(this.opts, `the record of the instance", to: "} catch { if (false) giveNotice(this.opts, `the record of the instance" },
   { gate: "crashes", name: "the key of an instance quarantined at the restart is free", file: DUR, from: "      if (this.inner.sem.opts.per) try {", to: "      let sound = true; try { this.checkX(x, D, false); } catch { sound = false; m.quarantined = false; }\n      if (sound && this.inner.sem.opts.per) try {" },
   { gate: "losses", name: "a unit lost whose check failed is told to no one", file: DUR, from: "    this.tellLost(x, m);\n  }\n", to: "  }\n" },
-  { gate: "losses", name: "a unit lost is told at every check", file: DUR, from: " || m.lostSeen === r.c) return;", to: ") return;" },
-  { gate: "losses", name: "a message that was taken is told as lost", file: DUR, from: "trace: { lost: { ids, port", to: "trace: { lost: { ids: (p.h?.messages ?? []).map((o) => o.id), port" },
-  { gate: "losses", name: "only the last unit lost is told", file: DUR, from: "    for (let t = m.lost?.shift(); t; t = m.lost?.shift()) {", to: "    for (let t = m.lost?.pop(); t; t = void (m.lost = [])) {" },
+  { gate: "losses", name: "a unit lost is told at every check", file: DUR, from: "for (const t of lost) if (!m.lostTold.has(t.id)) m", to: "for (const t of lost) m" },
+  { gate: "losses", name: "the next commit drops a unit lost that was not told", file: DUR, from: "const lost: Lost[] = [...P.lost.filter((t) => !m.lostTold.has(t.id)), ", to: "const lost: Lost[] = [" },
+  { gate: "losses", name: "a unit lost and told stays in the payload", file: DUR, from: "P.lost.filter((t) => !m.lostTold.has(t.id))", to: "P.lost" },
+  { gate: "losses", name: "a store breach hides a unit lost", file: DUR, from: "    this.tellLost(x, this.mem(x));\n    return sb;", to: "    return sb;" },
+  { gate: "losses", name: "a record in breach is not read for the units lost", file: DUR, from: "    try { this.toTell(m, this.payloadOf(D).lost); } catch { /* not readable */ }\n", to: "" },
+  { gate: "losses", name: "the restart does not read the units lost", file: DUR, from: "      this.toTell(m, this.payloadOf(D).lost);\n", to: "" },
+  { gate: "losses", name: "a unit lost is told, then taken off", file: DUR, from: "      m.lost.delete(t.id);\n      m.lostTold.add(t.id);\n      const { ids, port, why } = t;\n", to: "      const { ids, port, why } = t;\n", also: [["is settled lost, no receiver having taken it${why !== undefined ? `: ${why}` : \"\"}`);\n", "is settled lost, no receiver having taken it${why !== undefined ? `: ${why}` : \"\"}`);\n      m.lost.delete(t.id);\n      m.lostTold.add(t.id);\n"]] },
+  { gate: "losses", name: "a unit lost is told on another port", file: DUR, from: "{ lost: { ids, port: p.queue.port,", to: "{ lost: { ids, port: \"nowhere\"," },
+  { gate: "losses", name: "a message that was taken is told as lost", file: DUR, from: "{ lost: { ids, port", to: "{ lost: { ids: (p.h?.messages ?? []).map((o) => o.id), port" },
+  { gate: "losses", name: "only the last unit lost is told", file: DUR, from: "    for (const t of m.lost.values()) {\n", to: "    const all = [...m.lost.values()];\n    m.lost.clear();\n    for (const t of all) m.lostTold.add(t.id);\n    for (const t of all.slice(-1)) {\n" },
   { gate: "stored", name: "a refused name stays in the memory of the run", file: DUR, from: "throw this.unkept(x, known0, thrown);", to: "throw thrown;" },
   { gate: "stored", name: "a refused tick stays in the memory of the run", file: DUR, from: "throw this.unkept(x, known0, (refusal as { e: unknown }).e);", to: "throw (refusal as { e: unknown }).e;" },
   { gate: "crashes", name: "the claim of a commit that threw is never given up", file: DUR, from: "      if (!this.payloadOf(D).inst) this.inner.importInstance(y, null);\n", to: "" },

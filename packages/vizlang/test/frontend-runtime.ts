@@ -574,7 +574,9 @@ function inputs(R: Rt): Record<string, number> {
   interface Input { msg: string; values: unknown; sender?: Sender; id: unknown; key?: unknown }
   const NAMES: [string, unknown][] = [["Ask", [1]], ["Ask", [2]], ["Stop", []], ["Yes", [1]], ["No", []], ["Late", []], ["Bye", []], ["Sum", []], ["Near", [1]],
     ["Nope", []], ["", []], ["constructor", []], ["__proto__", []], ["toString", []], ["ask", [1]], ["?Ask", [1]]];
-  const SHAPES: [string, unknown][] = [["Ask", []], ["Ask", new Array(1)], ["Ask", [4]], ["Ask", ["1"]], ["Ask", [null]], ["Ask", [1, 1]], ["Ask", [1, "A"]], ["Ask", "1"], ["Ask", null], ["Ask", undefined], ["Ask", { 0: 1, length: 1 }], ["Yes", []], ["Stop", [1]]];
+  /** a list whose iterator gives nothing: what it holds is what its places say */
+  const odd = (...x: unknown[]) => Object.assign(x, { [Symbol.iterator]: function* () { /* nothing */ } });
+  const SHAPES: [string, unknown][] = [["Ask", odd(7)], ["Ask", odd(1)], ["Ask", []], ["Ask", new Array(1)], ["Ask", [4]], ["Ask", ["1"]], ["Ask", [null]], ["Ask", [1, 1]], ["Ask", [1, "A"]], ["Ask", "1"], ["Ask", null], ["Ask", undefined], ["Ask", { 0: 1, length: 1 }], ["Yes", []], ["Stop", [1]]];
   const SENDERS: Sender[] = ["A", "B", undefined, null, "Z", "", 1, {}, "constructor", "__proto__"], IDS = ["n", "", "a|b", "__proto__", "constructor", undefined, null, 5, {}], KEYS = ["#a", "#", "#a|b", undefined, null, "a", "", 5, {}, "__proto__"];
   const isRole = (x: unknown) => x === "A" || x === "B";
   const received = (m: string) => m === "Ask" || m === "Stop", reply = (m: string) => ["Yes", "No", "Late", "Bye"].includes(m);
@@ -641,7 +643,7 @@ function inputs(R: Rt): Record<string, number> {
         for (const x of KEYS) receive({ msg, values, sender, id, key: x });
       }
       const sum = data ? (data.state.v.sum as number) : 0;
-      for (const [read, args] of [...NAMES, ["Near", []], ["Near", new Array(1)], ["Near", [4]], ["Near", null], ["Sum", [1]]] as [string, unknown][]) for (const sender of senders) {
+      for (const [read, args] of [...NAMES, ["Near", []], ["Near", new Array(1)], ["Near", odd(7)], ["Near", [4]], ["Near", null], ["Sum", [1]]] as [string, unknown][]) for (const sender of senders) {
         const known = read === "Sum" ? json(args) === "[]" : read === "Near" && json(args) === "[1]";
         const want = first(v, `@${read}`, known, sender, "n", "#a") ?? `read ${read === "Sum" ? sum : sum - 1 <= 1}`;
         check("read", { msg: read, values: args, sender, id: "" }, want, () => rt.read(e, "cli", read, args as unknown[], sender === undefined ? {} : { sender: sender as Value }));
@@ -958,10 +960,28 @@ function stored(D: typeof DurableT) {
     bad = "broken";
     must(thrown(() => sum(r3.dr, "found"))?.name === "StoreBreach" && r3.dr.quarantined("found"), "a breach that a read finds is not kept");
   }
-  // an `onBreach` that throws does not hide the breach of the sender
+  // nor does it drop what the run remembers of an instance it has met: a unit answered `unknown` is not settled `lost` after it (Lemma U)
+  {
+    let down = false;
+    const own4 = new MemoryStore(), s4 = new Proxy(own4, { get: (o, k) => { const f = Reflect.get(o, k) as unknown; return k === "read" ? (x: string) => { if (down) throw new Error("disk"); return o.read(x); } : typeof f === "function" ? (f as (...z: unknown[]) => unknown).bind(o) : f; } }) as unknown as StoreT.Store;
+    const { dr: r4, h: h4 } = durableRun(D, shelf, s4, 1);
+    put(r4, 1, "m");
+    const first = h4.units.at(-1)!;
+    first.done("unknown");
+    down = true;
+    must(thrown(() => sum(r4))?.message.includes("disk") === true, "a read that the store cannot answer gives a value");
+    down = false;
+    r4.wake("e");
+    const later = h4.units.at(-1)!;
+    must(later !== first && later.keys.join() === first.keys.join(), "the unit is not handed again");
+    later.done("lost");
+    must(own4.outbox("e").some((x) => first.keys.includes(x.key) && x.status === "unsettled"), "a unit answered `unknown` is settled `lost` after a read that the store could not answer");
+  }
+  // an `onBreach` that throws does not hide the breach of the sender, and its error reaches the caller too (rule H)
   {
     const sore = durableRun(D, shelf, new MemoryStore(), 1, { onBreach: () => { throw new Error("the sink is closed"); } });
-    const x = thrown(() => put(sore.dr, 1, "z", { sender: "C" })) as (Error & { breach?: string[] }) | null;
+    const x = thrown(() => put(sore.dr, 1, "z", { sender: "C" })) as (Error & { breach?: string[]; hookError?: unknown }) | null;
+    must(String(x?.hookError).includes("the sink is closed"), `the error of an onBreach that throws at a sender is ${String(x?.hookError)}`);
     must(x?.name === "StepError" && x.breach?.length === 1 && x.breach[0].startsWith("sender_form: "), `an onBreach that throws at a sender of no value of the type gives ${x?.name}: ${x?.message}`);
   }
   // one reported from within a step of the same instance leaves that step whole
@@ -982,6 +1002,9 @@ function stored(D: typeof DurableT) {
   const again = put(dr, 1, "p0", { ...A, retry: true });
   must(again.outcome === "received" && json(again.events[0].values) === '[1,"A"]' && dr.receive("e", "cli", "Stop", [], { id: "s", ...B }).outcome === "received", `an allowed retry gives ${json(again)}`);
   must(unit("e", "A", [["Put", [0]]]).outcome === "taken", "a unit of an allowed sender is refused");
+  // a unit is what the places of its list hold, whatever its iterator gives
+  const strange = dr.receiveUnit("e", "cli", Object.assign([{ msg: "Put", values: [0], id: "odd" }], { [Symbol.iterator]: function* () { /* nothing */ } }) as never, A);
+  must(strange.outcome === "taken" && strange.deliveries.length === 1, `a unit whose iterator gives nothing is ${json(strange)}`);
   // the host's `instanceKey` is asked for a name with no instance alone, and may not enter it meanwhile
   const asked: string[] = [], k = durableRun(D, perKey, new MemoryStore(), 1, { instanceKey: (e) => { asked.push(e); const x = thrown(() => k.dr.receive(e, "cli", "Go", [], { id: "n" })); asked.push(x?.code ?? "taken"); return `#${e}`; } });
   must(k.dr.read("f", "cli", "Mine", ["#f"]).value === true && json(asked) === '["f","runtime.reentrant_delivery"]', `a read of a key asks ${asked.join()}`);
@@ -1176,7 +1199,9 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "edges", name: "without request clauses, nobody is asked for a name that allow does not list", file: "run/step.ts", from: "return !!by && (by === \"any\"", to: "return (!by && !p.contract.requests) || !!by && (by === \"any\"" },
   { gate: "edges", name: "a read of an entity with no state has the key of its name, not the host's", file: RT, from: "const s = inst ? inst.state : this.initial(entity);", to: "const s = inst ? inst.state : (this.sem.initial(this.sem.opts.per ? { key: Runtime.instanceKey(entity) } : {}) as { state: State }).state;" },
   { gate: "edges", name: "the window of a timeline is asked in the initial state alone", file: RT, from: "if (!t.win || o < BigInt(t.win.lo) || o > BigInt(t.win.hi)) {", to: "if ((!rr || inst.state.mv[i] === p.contract.initial) && (!t.win || o < BigInt(t.win.lo) || o > BigInt(t.win.hi))) {" },
-  { gate: "inputs", name: "a list with a hole is a list of values", file: RT, from: "return Array.from(values, (v, k) => {", to: "return values.map((v, k) => {" },
+  { gate: "inputs", name: "a list with a hole is a list of values", file: RT, from: "    return fields.map((_, k) => {\n      const v = values[k];\n", to: "    return values.map((v, k) => {\n" },
+  { gate: "inputs", name: "the values of a message are those that the list's iterator gives", file: RT, from: "    return fields.map((_, k) => {\n      const v = values[k];\n", to: "    return Array.from(values, (v, k) => {\n" },
+  { gate: "stored", name: "the messages of a unit are those that the list's iterator gives", file: DUR, from: "    msgs = Array.from({ length: msgs.length }, (_, k) => ({ msg: msgs[k].msg, values: msgs[k].values, id: msgs[k].id }));\n", to: "" },
   { gate: "inputs", name: "nobody is asked for a name that allow does not list", file: "run/step.ts", from: "return !!by && (by === \"any\"", to: "return !by || (by === \"any\"" },
   { gate: "inputs", name: "a reply's name has a bound at the end of the dates", file: RT, from: "if (!cl || !clause) return null;\n    const { within } = clause,", to: "if (!cl) return null;\n    const { within } = clause!," },
   { gate: "inputs", name: "an id is any value", file: RT, from: "if (rr && typeof opts.id !== \"string\") throw", to: "if (rr && opts.id === undefined) throw" },
@@ -1245,6 +1270,8 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "stored", name: "a durable read that the store cannot answer stays in memory", file: DUR, from: "    const release = this.enter(x);\n    let none = true;", to: "    const release = this.enter(x);\n    let none = false;" },
   { gate: "stored", name: "a breach that a durable read finds is forgotten", file: DUR, from: "      none = false; // (a breach that the check finds is kept)\n", to: "" },
   { gate: "stored", name: "an onBreach that throws hides the breach of a sender", file: DUR, from: "this.guard({ first: null, x }, () => this.opts.onBreach?.(x, own.breach));", to: "this.opts.onBreach?.(x, own.breach);" },
+  { gate: "stored", name: "a durable read that the store cannot answer drops what the run knows of the instance", file: DUR, from: "if (none && !known) this", to: "if (none) this" },
+  { gate: "stored", name: "the error of an onBreach that throws at a sender is lost", file: DUR, from: "this.guard({ first: null, x }, () => this.opts.onBreach?.(x, own.breach));", to: "try { this.opts.onBreach?.(x, own.breach); } catch { /* lost */ }" },
   { gate: "stored", name: "a durable read of no instance stays in memory", file: DUR, from: "if (none && !known) this.mems.delete(x);", to: "" },
   { gate: "stored", name: "the version of a durable read is of the run", file: DUR, from: "version: D.state?.v ?? 0 };", to: "version: this.inner.version(x) };" },
   { gate: "stored", name: "a durable read's sender is not checked before the store", file: DUR, from: "    yield* this.authorizeSteps(x, port, read, sender);\n", to: "" },
