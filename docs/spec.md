@@ -1274,7 +1274,9 @@ the clock, so the same input gives the same output, byte for byte.
   call order. A step without `act` (the initial state) is skipped. Replaying a counterexample prints its
   steps again.
 - Then, without `--seed`, the run stops: `{"result": "stopped", "reason": "end of trace", "steps",
-  "enabled"}`, where `enabled` lists the actions possible next (a peer's send lists its `fields`).
+  "enabled"}`, where `enabled` lists the actions possible next (a peer's send lists its `fields`), those that a trace
+  may take: the end of a unit of dates is none, since time that passes takes it. A step that would make an instant past
+  2^53 ticks is listed, and refused when it is taken.
 - With `--seed S`, the run goes on with actions, values and external results chosen pseudo-randomly from
   S, for at most `--steps N` steps (default 100), and stops with `reason` `step limit` or `no action enabled`.
   It does not draw the reads that no property or goal names, which change nothing: at a stop, `enabled` lists them too.
