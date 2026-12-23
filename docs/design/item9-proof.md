@@ -407,7 +407,7 @@ an rr port (`runtime.rr_needs_durable`); its reads, senders and CORS are as belo
 A request is `POST {base}/v0/{entity}/{port}/{Req}` with the fields as today, and:
 - `Idempotency-Key`: required on an rr port (400 without it; D-E2E-5); it is the request id `r`. `Message-Id`, if
   present, must equal it (as in the durable mode today).
-- `Conversation-Key` on a keyed port, as today.
+- `Conversation-Key` on a keyed port, as today; on one keyed by the instance it may be left out (3.9, 11).
 - Optional: `Viz-Contract` (section 2.5), the fencing headers of a VIZ sender (`Viz-Store` with `Viz-Generation`, and
   the echo `Viz-Fence` with `Viz-Fence-Store`, as item 1 built them; the generated client sends none of them: 3.7;
   that the adapter takes them from any client is open item OI-13, closed by its form (a), decided: from item 1's M4c
@@ -487,7 +487,7 @@ order; each refusal is answered before anything after it runs:
 | 4 | `Viz-Contract` | 409 `runtime.contract_mismatch` | no |
 | 5 | `authenticate` | 401 `runtime.unauthenticated`; a sender outside `T`: 500 and breach A7 | no |
 | 6 | `allow` (PO14) | 403 `runtime.sender_refused` | no |
-| 6a | on a port keyed by the instance, a `Conversation-Key` that is given and is not the instance's key (3.9, 11) | 400 | its key alone |
+| 6a | on a port keyed by the instance, for a message and for a read, a `Conversation-Key` that is given and is not the instance's key (3.9, 11) | 400 | its key alone |
 | 7 | fencing (durable mode): (a) a request with a fencing header carries a `Viz-Signature` of the store it names (OI-13 (a), durable-op6.md 11; from item 1's M4c); (b) R3, its generation not below the instance's fence of that store | (a) 403 `runtime.peer_unauthenticated`; (b) 412 | (a) no; (b) yes (the fence) |
 | 8 | request id (3.2) | 200 replayed, the recorded refusal, 409 id_reuse, wait | yes |
 | 9 | `receive`: routing, the protocol gate, windows, `max`, the range of dates (RR-H, 3.2), the step | today's table | yes |
@@ -796,8 +796,11 @@ that M3 is split into.
 6. *A retry on `serveHttp`.* The responses kept for `Idempotency-Key` are kept by sender, whatever `authenticate` gave, on a
    port with `from` or without: the same key from another sender is another request, never answered with the first one's response. The key names one request: with another message or
    content it is 409 `runtime.id_reuse` (it would else be told that a request was taken which never ran). They are the last
-   1,024 of each sender on each instance's port, so no caller can push out another's. `Message-Id` is the runtime's id
-   within a sender, for the same reason: the adapter gives the runtime the sender and the id as one text, and the runtime's memory of ids
+   1,024 of each sender on each instance's port, so no caller can push out another's response. `Message-Id` is the runtime's id
+   within a sender, so that no caller's message is taken for a copy of another's. *That is all that holds of it*: how many ids and `dedup`
+   records the runtime remembers is counted for the port, all senders together, so the messages of one caller can make it forget the id
+   of another's, whose late retry by `Message-Id` alone is then run a second time (OI-22). A retry by `Idempotency-Key` is not touched by it.
+   The adapter gives the runtime the sender and the id as one text, and the runtime's memory of ids
    is as it was. **Without `authenticate`** there is no identity, and the callers of a port are one: they share its keys, its ids
    and its 1,024 responses. (Rejected: no response kept there, which would run a retry twice; and a bound for the connection or the
    address, which is no identity: a retry may come from another.)
@@ -815,7 +818,10 @@ that M3 is split into.
     `JSON.parse` does, the last one: M4's table replaces this check (PO15).
 11. *`Conversation-Key` on a port keyed by the instance.* It is not needed: the conversation is the entity's, which the path
     names. One that is given and is not the instance's key is refused (400): a caller that means another conversation must not
-    have its message taken in this one. The key is the host's `instanceKey` of the entity, or the stored instance's own, so the
+    have its message taken in this one, nor be told by a read the state of this one as that of the other. So the rule is one for
+    messages and reads. On any other port a read names no conversation, and the header is not read; nor is it with a message on a port
+    without a key. Where it is not read it does not tell two requests apart: a retry with it and one without are one request, here and in
+    the handler of 0.1. The key is the host's `instanceKey` of the entity, or the stored instance's own, so the
     comparison stands after `allow` (check 6a), where a caller may learn of the instance, and it makes no instance. The key given
     and the key left out are one request to a retry.
 12. *A request that never reaches the adapter.* Node.js answers a request it cannot parse, or whose request line and headers pass
@@ -1198,13 +1204,16 @@ value. N is printed in the description: the root extension `x-viz-numbers: "json
 | timeline value `H[A..B]` | a whole number of the counter of either sign, a safe integer (`message` checks `Number.isSafeInteger`); the window, `[A, B]` from the step's reading of the counter, is checked at arrival: 409 `rejected`, not 400 (a reading of `-10` takes `-9` in `H[1..1]`) | the same |
 | `ordered` | both wire forms `ordOf` reads (F6): a JSON number that `JSON.parse` reads as finite, so of magnitude below `L = 2^1024 - 2^970` (from `L` on it reads `±Infinity`, which `ordOf` refuses; below it, the nearest double, `1e-400` included as 0), or a string matching δ = `^-?(0\|[1-9][0-9]*)(\.[0-9]+)?$` (`ordOf`'s `DECIMAL`; its rewrite of `"-0"` and `"-0.0…"` to `"0"` changes no answer, since `DECIMAL` matches them) | `{"type": ["number", "string"], "exclusiveMinimum": -L, "exclusiveMaximum": L, "pattern": δ}`, `L` written as its exact integer |
 | message body | an object with exactly the fields | `{"type": "object", "required": [all], "properties": {…}, "additionalProperties": false}` |
-| keyed port | `Conversation-Key` present | a required header parameter |
+| port keyed by the message (a keyed port, but the next row's) | `Conversation-Key` present, starting with `#` | a required header parameter, `{"type": "string", "pattern": "^#"}` |
+| port keyed by the instance (a `provides` port of a `per` component), its messages and its reads | `Conversation-Key` absent, or any string: whether it is the instance's key is check 6a, which reads the instance | an optional header parameter, `{"type": "string"}` |
 | rr port | `Idempotency-Key` present | a required header parameter |
 | `Viz-Contract` | absent, or the hash (check 4; a mismatch is a 409, not a 400) | an optional header with `{"const": hash}` |
 
 *Lemma O1.* OpenAPI request validation is the conjunction of the validations of the path, the method, each
 parameter and the body; the adapter's checks 1, 3 and 4 are the conjunction of the same parts over `Sh(P)` (the order
-of the parts changes which 4xx is answered, never whether the request is accepted). *Lemma O2*, by constructor, from
+of the parts changes which 4xx is answered, never whether the request is accepted). Checks 5, 6 and 6a are outside both
+sides: who sends, what `allow` lets it send, and the instance's own key are not functions of the request and `Sh(P)`, and
+the description names their answers (401, 403, and the 400 of 6a). *Lemma O2*, by constructor, from
 JSON Schema 2020-12's definitions, each applied to the value N gives: each fragment accepts exactly the values its
 row's middle column accepts. Both sides see one value per number token, so no token is read two ways. The
 `integer` rows need I-JSON: JSON Schema's `integer` takes any number with a zero fraction (`1.0`), which the adapter
@@ -1504,7 +1513,8 @@ They are about `serveHttp` with the order of 3.4 (3.9, 1).
 *Lemma S (a caller learns nothing of another's request). The answer to a request is a function of the request, the
 configuration, the answer of `authenticate` to it, and: for a request refused by checks 1 to 6, nothing else; for a read
 taken, the instance's variables and its version; for a message taken, the outcome of its own step, or the response kept for
-the same sender's own request, the sender being what `authenticate` gave, on a port with `from` or without. When the host gives no
+the same sender's own request, the sender being what `authenticate` gave, on a port with `from` or without; and for one with a
+`Message-Id` that this sender gave before, also whether the runtime still remembers it. When the host gives no
 `authenticate`, the callers of a port are one sender, and the lemma says nothing between them.* *Proof.* Checks 1 to 4 read the request and the configuration alone. `authenticate` is
 asked once, after them, with that request. Check 6 compares its answer with `allow`; both ways out of it say the port and the event,
 which the request names. Nothing before that point reads an instance, a kept response, or whether an instance exists: an
@@ -1512,7 +1522,9 @@ entity that has received nothing gives the same refusal, and the same answer of 
 the version. (Check 6a stands after `allow`, and reads the instance's key.) After it, a read is PO13 (a), on what `allow` lets this sender read. A kept response is found by the entity, the port, the *sender*,
 the conversation and the id, so it is of a request of this sender; the id that the runtime sees holds the sender too (the JSON text
 of the pair, which is one text for one pair, since the sender is a string, a finite number or a boolean), so
-`dedup` finds no other's record, and a copy on a `requires` port is one of the same sender's. The body is made from `outcome`, `reason`, `code` and the violation's kind, property and
+`dedup` finds no other's record, and a copy on a `requires` port is one of the same sender's. Whether the runtime still remembers
+the id is a function of how many messages the port took since, from all senders (3.9, 6): the lemma does not say that a sender's record
+outlives another's messages, and it does not (OI-22). The body is made from `outcome`, `reason`, `code` and the violation's kind, property and
 code (3.9, 3): the program's constants, with no value of the state. The two in-memory waits are not shared: the only
 suspension is that of `authenticate`, and what follows it, up to the answer, is one synchronous turn. ∎
 
@@ -1679,7 +1691,7 @@ G9-2, the retry after the window has opened is taken, a second transition of a r
 whose expression calls an external accepted (G9-1), a read's opaque parameters checked with one new value shared by
 all (G9-1), a read served during a step (G9-3), a durable read without the fence (G9-3); the sender check after check 7 (G9-4: a store read for a refused
 request) or after the protocol gate; the schema's `minimum` off by one, a required field dropped, `additionalProperties`
-allowed, `Conversation-Key` optional, the `ordered` fragment string-only (`12.5` as a number taken by the adapter, refused by the schema) or number-only (`"12.5"`), δ unanchored (`"x1"`), or the bound `L` inclusive or dropped (`1e400`), the `time` or timeline fragment with `minimum: 0` (`-9` in `H[1..1]` at a reading of `-10` taken by the adapter, refused by the schema), the evaluator reading number tokens as exact decimals instead of rule N (`1.00000000000000001` for `int[0..1]` taken by the adapter, refused by the evaluator), or the I-JSON rule tested on the token's exact value instead of N's (`9007199254740991.5` in an `ordered` field taken) (G9-5); the client giving a new id to a retry, taking a 5xx or a hidden response as
+allowed, `Conversation-Key` optional on a port keyed by the message or required on one keyed by the instance, the `ordered` fragment string-only (`12.5` as a number taken by the adapter, refused by the schema) or number-only (`"12.5"`), δ unanchored (`"x1"`), or the bound `L` inclusive or dropped (`1e400`), the `time` or timeline fragment with `minimum: 0` (`-9` in `H[1..1]` at a reading of `-10` taken by the adapter, refused by the schema), the evaluator reading number tokens as exact decimals instead of rule N (`1.00000000000000001` for `int[0..1]` taken by the adapter, refused by the evaluator), or the I-JSON rule tested on the token's exact value instead of N's (`9007199254740991.5` in an `ordered` field taken) (G9-5); the client giving a new id to a retry, taking a 5xx or a hidden response as
 not taken, taking a refusal before the record on a retry as not taken, the image mapping a reply after a 202 to no
 action, the image mapping a request RR-H refused, its answer taken (case NS2 of 6.9), to a send left in flight (the next request on the conversation is no
 transition of the model's peer), the check of (v) accepting only a send in flight or delivered with its reply pending (it fails on case (c), the lost answer of a taken and replied request followed by a give-up, which the image has replied), the client treating an unknown outcome whose request the server took and replied to as known (moving `s` past the reply, or admitting a new `request` on the conversation, before a definite answer), the image omitting the send of a request with no attempt taken or refused by the gate outside cases NS1 and NS2 of 6.9 (every attempt lost before the server, or an RR-H answer lost, then the application giving up: an unknown outcome with no send in the image, against (v)), the image fixing a request's case at its give-up (a request given up on mapped to a send in flight whatever its later answer: after an RR-H answer taken by `resolve()` or by a resume, the next request on the conversation is no transition of the model's peer), sending on a conversation that is `unknown`, taking a reply twice, an outcome dropped from the entry before the
@@ -2137,6 +2149,35 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   and for each argument `none` or one of the values that the state holds, which are finitely many; (b) refuse a pure
   external's argument that may be `none`, which would refuse programs that are right. Built: (a). The number of states of
   a program that asks about `none` may differ from before.
+- **OI-22, a sender whose `Message-Id` the runtime forgot because of another's messages.** The runtime remembers, of each port of an
+  instance, the `dedup` records that the model keeps and the last 64 besides (or `retention`'s `records`), and with `retention` the last
+  `ids` ids, whoever sent them. Two callers that `authenticate` tells apart share that memory: after enough messages of the one, a
+  retry of the other by `Message-Id` alone runs again. It is so for every client of 0.1 too; what is new is that callers are told
+  apart, and so might expect more. The records of the model are not to change: they are what the checker's `dedup` stands for. The solutions:
+  (a) *A window for each sender.* `receive` is told a group for the id (the adapter gives the sender's text), and the records beyond the
+  model's, and `retention`'s ids, are counted for each group. Of the records, docs/design/durable-l0.md uses only that the model's own are among
+  those kept (its condition C1), which this leaves as it is; the copy that it leaves out, one that comes after 64 newer records of its port
+  (docs/limitations.md, "Keys (0.1)"), is then one that comes after 64 newer ones of its own sender. So the theorems stay as they are, and
+  Lemma S loses its last clause. What Lemma W says of memory changes: a port keeps 64 records for each caller,
+  as it keeps 1,024 responses, bounded by the callers that `authenticate` lets in. In the durable mode the group must be in the payload, a
+  change of the store's format.
+  (b) *Retention by age* (OI-12 (b)): a record stays `E + σ`, whatever else arrives, and a full port defers a new id. L9a then
+  proves it for every sender, with no group and no change of a lemma; but one caller can fill the port, and the others are deferred until
+  it empties: nothing runs twice, and somebody waits. It exists in the durable runtime alone.
+  (c) *A share for each caller*, kept by the host (OI-7): no change here, and no proof.
+  Recommendation: (b) where retention by age is on (rr ports, M3-5), and (a) for the other ports, in process first. Until then the documents
+  say what holds: a client that must be able to retry late sends `Idempotency-Key`.
+- **OI-23, two names of an entity with one instance key.** By default the key of an instance of a `per` component is its entity's name
+  with `#` in front, or the name itself when it begins with one, so `a` and `#a` are two instances with the key `#a`; so are any two names
+  for which the host's `instanceKey` gives one key. The model has one instance for each key, and a property that is proved `for each` of
+  them, such as `at_most 1`, is then false of the key: each of the two instances keeps it, and both together do not. It is so in process, over
+  HTTP and in the durable runtime, since 0.1. The solutions: (a) an instance is made only when no other has its key: the runtime keeps
+  the entity of each key, the durable one from the instances it reads at the restart, and a first message (or a read) for a second name is refused
+  with a code of its own. Every program whose names have different keys is as before, also with an `instanceKey` of the host's; two that are
+  stored already with one key go on, with a notice at the restart. (b) A default that is one to one (`#` before every name): `#a`
+  has the key `##a` then, which changes the key of each instance that a host names by the opaque value itself, and leaves an `instanceKey`
+  that is not one to one. (c) The second name is another name of the first instance: a host that decides by the entity's name in
+  `authenticate` would let in by one name whom it keeps out by the other. Recommendation: (a). To be decided by the owner: it touches the names of instances.
 
 ## 14. Decisions for the owner
 

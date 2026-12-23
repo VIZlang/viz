@@ -78,6 +78,21 @@ const EACH = `type Id = opaque
 contract K { key c: Id  message Hi(n: int[0..9])  protocol { initial I  I ? Hi -> I }  read N: int[0..99] }
 service S { provides chat: K }`;
 const EACHCOMP = "component X for S per id: Id { var n: int[0..99] = 0  read N = n  on chat?Hi(k) { n = n + k } }";
+// the same with senders, and a backend whose messages need their conversation's key; and two that the 0.1 handler answers
+const OWNED = `type Id = opaque  type Role = enum { A, B }
+contract K { key c: Id  message Hi(n: int[0..9])  protocol { initial I  I ? Hi -> I }  read N: int[0..99] }
+contract Q { key c: Id  message Ask  message Re  protocol { initial I  I ? Ask -> W  W ! Re -> E } }
+service S { provides chat: K from Role  requires desk: Q max 2  allow { chat?Hi by A  chat@N by A } }`;
+const OWNEDCOMP = "component X for S per id: Id { var n: int[0..99] = 0  read N = n  on chat?Hi(k) from who { n = n + k }  on desk[c]?Re { n = n + 1 } }";
+const EACHOLD = `type Id = opaque
+contract K { key c: Id  message Hi  protocol { initial I  I ? Hi -> I } }
+service S { provides chat: K }`;
+const EACHOLDCOMP = "component X for S per id: Id { var n: int[0..99] = 0  on chat?Hi { n = n + 1 } }";
+const TWOOLD = `type Id = opaque
+contract P { message Hi  protocol { initial I  I ? Hi -> I } }
+contract M { key c: Id  message Hi  protocol { initial I  I ? Hi -> I } }
+service S { provides cli: P  provides many: M max 2 }`;
+const TWOOLDCOMP = "component X for S { var n: int[0..99] = 0  on cli?Hi { n = n + 1 }  on many[c]?Hi { n = n + 1 } }";
 const LINED = `type H = timeline
 contract C { message Go  protocol { initial I  I ? Go -> I } }
 service S { provides cli: C  time { timer lag 10ms } }`;
@@ -85,7 +100,7 @@ const LINEDCOMP = "component X for S { var s: H  on cli?Go { s = now(H) } }";
 const HASHCOMP = "component C for S { var x: bool = false }";
 let made = 0;
 const gen = (svc: string, comp: string) => loadGenerated(load(svc, comp), tmp, `m${++made}`);
-const shop = await gen(SERVICE, COMP), old = await gen(OLD, OLDCOMP), open = await gen(OPEN, OPENCOMP), each = await gen(EACH, EACHCOMP), lined = await gen(LINED, LINEDCOMP);
+const shop = await gen(SERVICE, COMP), old = await gen(OLD, OLDCOMP), open = await gen(OPEN, OPENCOMP), each = await gen(EACH, EACHCOMP), owned = await gen(OWNED, OWNEDCOMP), eachOld = await gen(EACHOLD, EACHOLDCOMP), twoOld = await gen(TWOOLD, TWOOLDCOMP), lined = await gen(LINED, LINEDCOMP);
 
 // ---------------------------------------------------------------- a server, and raw requests
 
@@ -128,6 +143,7 @@ async function withServer<T>(h: H, o: Options, f: (s: Served) => Promise<T>, g =
   try { return await f(s); } finally { await s.close(); }
 }
 const A = { authorization: "A" }, B = { authorization: "B" };
+const replayedOf = (a: Answer) => a.headers["idempotent-replayed"] === "true";
 const seen = (a: Answer) => `${a.status} ${a.text.slice(0, 200)}`;
 
 // ---------------------------------------------------------------- the gates
@@ -153,6 +169,16 @@ async function starts(h: H) {
     must(b.status === 409 && b.body.state === "E", `a program without the forms is refused with ${seen(b)}`);
     must((await s.ask("POST", "/v0/e/none/Go")).status === 400, "a program without the forms gets 404 for a port");
   }, old);
+  // a retry is known by the entity, the port and the Idempotency-Key, and by the Conversation-Key where the port reads one
+  for (const [g, port, keys] of [[eachOld, "chat", [undefined, "#a", "#zz", undefined]], [twoOld, "cli", ["#a", undefined, "#zz"]], [twoOld, "many", ["#a", "#b", "#a"]]] as const) await withServer(h, plain, async (s) => {
+    const given = new Set<string>();
+    for (const k of keys) {
+      const reads = port === "many" ? k! : "", want = given.has(reads), a = await s.ask("POST", `/v0/a/${port}/Hi`, { "idempotency-key": "z", ...(k !== undefined ? { "conversation-key": k } : {}) }, "{}");
+      given.add(reads);
+      must(a.status === 200 && replayedOf(a) === want, `one Idempotency-Key on ${port} with the Conversation-Key ${k} is ${want ? "another request" : "a retry"}: ${seen(a)}`);
+    }
+    must(s.rt.snapshot("a").variables.n === given.size, `${given.size} requests on ${port} ran ${String(s.rt.snapshot("a").variables.n)} times`);
+  }, g);
   for (const o of [{ ...plain, cors: { origins: [PAGE] } }, { ...plain, authenticate: who }]) await withServer(h, o, async (s) => {
     const a = await s.ask("POST", "/v0/e/cli/Go", { origin: "https://evil.example", ...A }, '{"n":1}');
     must(a.status === 403, `with ${Object.keys(o).filter((k) => o[k as keyof typeof o])}, another origin gets ${seen(a)}`);
@@ -305,7 +331,7 @@ async function senders(h: H) {
     // a port without `from`: the value is no sender, and a refusal is one; `undefined` is a host that forgot the port
     s.rt.receive("x", "cli", "Put", [1], { sender: "A" });
     const ok = () => put("/v0/x/bank/Ok", '{"n":1,"from":true}');
-    for (const [what, f, status] of [["null", () => null, 401], ["nothing", () => undefined, 500], ["an object", () => Promise.resolve({ id: 1 }), 500], ["a function", () => () => 1, 500], ["no number", () => NaN, 500], ["true", () => true, 409]] as const) { answer = f; const a = await ok(); must(a.status === status, `${what} for the backend's port gives ${seen(a)}`); }
+    for (const [what, f, status] of [["null", () => null, 401], ["nothing", () => undefined, 500], ["an object", () => Promise.resolve({ id: 1 }), 500], ["a function", () => () => 1, 500], ["no number", () => NaN, 500], ["no end", () => Infinity, 500], ["no end below", () => -Infinity, 500], ["true", () => true, 409], ["a number", () => 7, 409], ["a fraction", () => -0.5, 409]] as const) { answer = f; const a = await ok(); must(a.status === status, `${what} for the backend's port gives ${seen(a)}`); }
     // no answer: given up, and a late one is not taken; the adapter closed meanwhile takes nothing
     const real = globalThis.setTimeout, clear = globalThis.clearTimeout, running = new Set<unknown>();
     let waits = 0;
@@ -465,7 +491,7 @@ async function bounded(h: H) {
 /** Lemma S and 3.9, 4 and 6: a port without `from`. Who sends is what `authenticate` says, and without it the port's callers are one */
 async function others(h: H) {
   const as = (name: string, key: string) => ({ authorization: name, "idempotency-key": key });
-  const replayed = (a: Answer) => a.headers["idempotent-replayed"] === "true";
+  const replayed = replayedOf;
   const held: nodeHttp.ServerResponse[] = [];
   let hold = true;
   const peer = nodeHttp.createServer((_q, r) => { if (hold) held.push(r); else r.end(); });
@@ -496,8 +522,13 @@ async function others(h: H) {
       const re = (hs: Record<string, string>) => post("bank/Re", { ...A, ...hs }, '{"n":1}');
       await re({ "message-id": "x" }); const copy = await re({ "message-id": "x" });
       must(await n() === 7, `a copy of a backend's message is taken: ${seen(copy)}, and N is ${String(await n())}`);
+      const bobs = await re({ "message-id": "x", authorization: "#bob" });
+      must(bobs.body.outcome === "received" && await n() === 8, `another's message with the id of one before gets ${seen(bobs)}`);
       const [r1, r2] = [await re({ "idempotency-key": "i" }), await re({ "idempotency-key": "i" })];
-      must(!replayed(r1) && !replayed(r2) && await n() === 9, `two messages of a backend with one Idempotency-Key get ${seen(r1)} and ${seen(r2)}`);
+      must(!replayed(r1) && !replayed(r2) && await n() === 10, `two messages of a backend with one Idempotency-Key get ${seen(r1)} and ${seen(r2)}`);
+      // one key on two ports is two requests; and on a port that reads no Conversation-Key one, whatever is given
+      const [p1, p2, p3] = [await post("cli/Put", as("A", "z"), '{"n":1}'), await post("two/Add", as("A", "z"), '{"n":1}'), await post("cli/Put", { ...as("A", "z"), "conversation-key": "#q" }, '{"n":1}')];
+      must(!replayed(p1) && p2.status === 200 && !replayed(p2) && replayed(p3) && await n() === 12, `one key on two ports, and with a Conversation-Key, gets ${seen(p1)}, ${seen(p2)}, ${seen(p3)}`);
       // one key on two conversations is two requests; the third conversation waits, and its 503 is not kept
       const hi = (c: string, k: string) => s.ask("POST", "/v0/c/chat/Hi", { ...as("A", k), origin: PAGE, "conversation-key": c }, "{}");
       const [h1, h2] = [await hi("#1", "a"), await hi("#2", "a")];
@@ -510,10 +541,26 @@ async function others(h: H) {
       must(then.status === 200 && !replayed(then) && await n("c") === 3, `the same opening, once a reply settled, gets ${seen(then)}`);
     }, open);
   } finally { hold = false; held.forEach((r) => r.end()); peer.closeAllConnections(); peer.close(); }
+  // callers whose values have one text, or are nothing in a test of truth, are callers apart; and a caller and an id are no text joined
+  await withServer(h, { authenticate: (r) => JSON.parse(r.headers.authorization!) as never }, async (s) => {
+    const post = async (t: string, who: unknown, hs: Record<string, string>) => s.ask("POST", `/v0/e/${t}`, { authorization: json(who), ...hs }, '{"n":1}');
+    const callers = [1, "1", true, "true", 0, "0", false, "false", ""];
+    for (const again of [false, true]) for (const c of callers) {
+      const [a, b] = [await post("cli/Put", c, { "idempotency-key": "k" }), await post("two/Add", c, { "message-id": "m" })];
+      must(replayed(a) === again && b.body.outcome === (again ? "replayed" : "received"), `the caller ${json(c)}${again ? " again" : ""} gets ${seen(a)}, replayed ${replayed(a)}, and ${seen(b)}`);
+    }
+    for (const [c, id] of [["a", "bc"], ["ab", "c"]]) must((await post("two/Add", c, { "message-id": id })).body.outcome === "received", `the id ${id} of ${c} is another's`);
+    must((await s.ask("GET", "/v0/e/cli/N", { authorization: "1" })).body.value === 2 * callers.length + 2, "a request of one of them is lost");
+  }, open);
   // without authenticate: with a read alone, and with `cors` alone, every caller is one
   for (const cors of [undefined, { origins: [PAGE] }]) await withServer(h, { authenticate: undefined, cors }, async (s) => {
     const put = () => s.ask("POST", "/v0/e/cli/Put", as("#any", "k"), '{"n":1}'), a = await put(), b = await put(), c = await s.ask("GET", "/v0/e/cli/N");
     must(a.status === 200 && replayed(b) && c.status === 200 && c.body.value === 1, `without authenticate, a message gets ${seen(a)}, its retry ${seen(b)}, a read ${seen(c)}`);
+    const add = () => s.ask("POST", "/v0/e/two/Add", { "message-id": "m" }, '{"n":1}'), [d, e] = [await add(), await add()];
+    must(d.body.outcome === "received" && e.body.outcome === "replayed", `without authenticate, one Message-Id twice gets ${seen(d)} and ${seen(e)}`);
+    await s.ask("POST", "/v0/e/cli/End", {}, "{}");
+    for (let i = 0; i < 2; i++) await s.ask("POST", "/v0/e/bank/Re", { "message-id": "r" }, '{"n":1}');
+    must((await s.ask("GET", "/v0/e/cli/N")).body.value === 3, "without authenticate, a copy of a backend's message is taken");
   }, open);
   // a port keyed by the instance: the key is the entity's, not the caller's to give, and one that is another's is refused
   await withServer(h, {}, async (s) => {
@@ -522,12 +569,38 @@ async function others(h: H) {
     must(a.status === 200 && replayed(b) && c.status === 200 && d.status === 200 && s.rt.version("a") === 2, `a message to the instance's own conversation gets ${seen(a)}, its retry with the key ${seen(b)}, another with it ${seen(c)}, ${seen(d)}`);
     s.log.entries.length = 0;
     for (const e of ["a", "new"]) for (const k of ["#other", "a", "#"]) { const x = await hi({ "conversation-key": k, "idempotency-key": "k" }, e); must(x.status === 400 && !s.log.entries.length, `the key ${k} on the instance ${e} gets ${seen(x)}`); }
+    must((await hi({ "conversation-key": "#other" })).status === 400 && !s.log.entries.length, "another conversation's key is taken in a request with no Idempotency-Key");
+    // the same rule for a read
+    const get = (k: string | undefined, e: string) => s.ask("GET", `/v0/${e}/chat/N`, { ...A, ...(k !== undefined ? { "conversation-key": k } : {}) });
+    for (const e of ["a", "new"]) for (const k of ["#other", "a", "#"]) { const x = await get(k, e); must(x.status === 400 && x.body.value === undefined && !s.log.entries.length, `a read of ${e} with the key ${k} gets ${seen(x)}`); }
+    for (const [e, k, want] of [["a", "#a", 2], ["a", undefined, 2], ["new", "#new", 0]] as const) must((await get(k, e)).body.value === want, `a read of ${e} with the key ${k} is refused`);
     must(s.rt.exportInstance("new") === null, "a key refused makes the instance");
   }, each);
   await withServer(h, { runtime: { instanceKey: () => { throw new Error("the host's keys"); } } }, async (s) => {
     const x = await s.ask("POST", "/v0/a/chat/Hi", { ...A, "conversation-key": "#a" }, '{"n":1}');
     must(x.status === 500 && !x.text.includes("keys") && s.log.said.length === 1, `an instanceKey that throws gives ${seen(x)}`);
   }, each);
+  // its place: who is not known, or not allowed, gets one answer for the right key and a wrong one, and the host is not asked
+  // for it; the refusal does not say the key; and an instance keeps the key that it was made with
+  let ik = "#secret1", asked = 0;
+  await withServer(h, { runtime: { instanceKey: () => { asked++; return ik; } } }, async (s) => {
+    const go = (k: string | undefined, hs: Record<string, string>, read: boolean) => s.ask(read ? "GET" : "POST", `/v0/a/chat/${read ? "N" : "Hi"}`, { ...hs, ...(k !== undefined ? { "conversation-key": k } : {}) }, read ? undefined : '{"n":1}');
+    must((await go(undefined, A, false)).status === 200, "a message without the key is refused");
+    asked = 0;
+    for (const read of [false, true]) for (const [hs, status] of [[{}, 401], [B, 403]] as const) {
+      const [x, y] = [await go("#secret1", hs, read), await go("#secret3", hs, read)];
+      must(x.status === status && y.status === status && x.text === y.text && !asked, `the right key and a wrong one get ${seen(x)} and ${seen(y)}, and the host is asked ${asked} times`);
+    }
+    ik = "#secret2";
+    for (const read of [false, true]) {
+      const [x, y] = [await go("#secret1", A, read), await go("#secret2", A, read)];
+      must(x.status === 200 && y.status === 400 && !y.text.includes("#secret"), `the instance's key gets ${seen(x)}, and the one of the moment ${seen(y)}`);
+    }
+    // a backend's message without its conversation's key is malformed: nobody is asked who sends it
+    s.log.asked.length = 0;
+    const re = await s.ask("POST", "/v0/a/desk/Re", A, "{}");
+    must(re.status === 400 && !s.log.asked.length && !s.log.said.length, `a backend's message without its key gets ${seen(re)}`);
+  }, owned);
 }
 /** Lemma W: the last 1,024 responses of a sender are kept, which another's do not push out, on a port without `from` too */
 async function kept(h: H) {
@@ -540,6 +613,21 @@ async function kept(h: H) {
     must((await put(B, "b")).headers["idempotent-replayed"] === "true", "a sender's requests push out another's");
     must((await put(A, "first")).headers["idempotent-replayed"] === undefined, "the responses kept grow without a bound");
   }, open);
+}
+/** the same bound where a port has senders and where nobody is asked who calls, on a copy that keeps `BOUND` responses (1,024 for
+ *  each would take longer than all else) */
+const BOUND = 4;
+async function bounds(h: H) {
+  for (const [what, g, o] of [["with from", shop, {}], ["without authenticate", open, { authenticate: undefined }]] as [string, typeof shop, Options][]) await withServer(h, o, async (s) => {
+    const put = async (as: Record<string, string>, k: string) => replayedOf(await s.ask("POST", "/v0/k/cli/Put", { ...as, "idempotency-key": k }, '{"n":0}'));
+    if (g === shop) await put(B, "b");
+    await put(A, "first");
+    for (let i = 1; i < BOUND; i++) await put(A, `k${i}`);
+    must(await put(A, "first"), `${what}, a response of the last ${BOUND} is gone`);
+    await put(A, "one more");
+    must(g !== shop || await put(B, "b"), `${what}, a sender's requests push out another's`);
+    must(!await put(A, "first"), `${what}, the responses kept grow without a bound`);
+  }, g);
 }
 
 /** 2.5: the hash is of what a client relies on, and of nothing else */
@@ -558,6 +646,7 @@ async function contracts(h: H) {
     ["key k: Id  idempotent Go  order none  message Go  message Ok  protocol { initial I  I ? Go -> W  W ! Ok -> E  W after 5s ! Ok -> F }", [["the key", "key k: Id", "key exchange"], ["a timeout", "after 5s ! Ok -> F", ""], ["a timeout's instant", "5s", "6s"], ["a timeout's state", "Ok -> F", "Ok -> E"], ["idempotent", "idempotent Go", ""], ["order none", "order none", ""]]],
     ["message Go  message Ok  message No  protocol { initial I  I ? Go -> W  W ! Ok -> I  W ! No -> I }  request Go -> Ok within 1s else No", [["the request clauses", "request Go -> Ok within 1s else No", ""], ["the time of a reply", "1s", "2s"], ["the reply at its end", "Ok within 1s else No", "No within 1s else Ok"]]],
     ["key fresh k: Id  message Go  message Ok  message No  protocol { initial I  I ? Go -> W  W ! Ok -> I  W ! No -> I }  request Go -> Ok within 1s else No", [["a fresh key", "fresh ", ""]]],
+    ["key k: Id  message Go  message Ok  protocol { initial I  I ? Go -> W  W ! Ok -> E }", [["whether there is a key", "key k: Id", ""]]],
     ["key exchange  message Go  message Ok  protocol { initial I  I ? Go -> W  W ! Ok -> E }", [["key exchange", "key exchange", ""]]],
   ];
   const of = (text: string, name = "X") => h.contractHash(load(`${TYPES}\ncontract ${name} { ${text} }\nservice S { ${text.includes("request ") ? "provides" : "requires"} p: ${name}${/key (fresh )?k:/.test(text) ? " max 2" : ""} time { timer lag 10ms } }`, HASHCOMP).service.ports[0]);
@@ -583,7 +672,7 @@ async function contracts(h: H) {
   });
 }
 
-type Gate = "starts" | "order" | "cors" | "reads" | "senders" | "apart" | "others" | "bounded" | "kept" | "contracts";
+type Gate = "starts" | "order" | "cors" | "reads" | "senders" | "apart" | "others" | "bounded" | "kept" | "bounds" | "contracts";
 const SAYS: Record<Gate, string> = {
   starts: "the options are checked at the start, and a program without the forms keeps its answers",
   order: "G9-4, PO14: every request gets the answer of the first check it fails, before the host is asked and the instance is read",
@@ -594,13 +683,28 @@ const SAYS: Record<Gate, string> = {
   others: "Lemma S on a port without from: each caller that authenticate tells apart has its own ids and responses",
   bounded: "Lemma W: a request costs its size, and one refused leaves nothing",
   kept: "Lemma W: the responses kept have a bound, for each sender",
+  bounds: "the same with senders, and without authenticate",
   contracts: "the contract's hash is of what a client relies on",
 };
-const GATES: Record<Gate, (h: H) => Promise<unknown>> = { starts, order, cors, reads, senders, apart, others, bounded, kept, contracts };
+const GATES: Record<Gate, (h: H) => Promise<unknown>> = { starts, order, cors, reads, senders, apart, others, bounded, kept, bounds, contracts };
+// a mutant of the adapter's two files is these two, beside the others in one copy of the source (a copy for each takes
+// longer than its gate); one of another file is a copy of its own
+const edited = (text: string, m: Mutation) => [[m.from, m.to] as [string, string], ...(m.also ?? [])].reduce((t, [a, b]) => { if (t.split(a).length !== 2) throw new Error(`mutation ${m.name}: the text to replace occurs ${t.split(a).length - 1} times`); return t.replace(a, () => b); }, text);
+const copy = path.join(tmp, "src");
+fs.cpSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src"), copy, { recursive: true });
+const SMALL: [string, string] = ["const KEPT = 1024;", `const KEPT = ${BOUND};`];
+/** the adapter of the copy, its two files with the edits that `edit` makes, under the name `as` */
+const adapterOf = async (as: string, edit: (text: string, f: string) => string): Promise<H> => {
+  const text = (f: string) => edit(fs.readFileSync(path.join(copy, f), "utf8").replace(/\r\n/g, "\n"), f);
+  fs.writeFileSync(path.join(copy, "runtime", `http-frontend-${as}.ts`), text("runtime/http-frontend.ts"));
+  fs.writeFileSync(path.join(copy, "runtime", `http-${as}.ts`), text("runtime/http.ts").replaceAll("./http-frontend.js", `./http-frontend-${as}.js`));
+  return (await import(pathToFileURL(path.join(copy, "runtime", `http-${as}.ts`)).href)) as H;
+};
+const small = await adapterOf("small", (x, f) => (f === "runtime/http-frontend.ts" ? x.replace(...SMALL) : x));
 console.log("[the gates]");
 for (const [name, f] of Object.entries(GATES) as [Gate, (h: H) => Promise<unknown>][]) {
   const t = Date.now();
-  try { const did = await f(http) as object | undefined; line(true, `${SAYS[name]} (${Date.now() - t} ms)`); if (did) console.log(`        ${json(did)}`); } catch (e) { line(false, `${name}: ${(e as Error).stack?.split("\n").slice(0, e instanceof Fails ? 1 : 4).join(" ")}`); }
+  try { const did = await f(name === "bounds" ? small : http) as object | undefined; line(true, `${SAYS[name]} (${Date.now() - t} ms)`); if (did) console.log(`        ${json(did)}`); } catch (e) { line(false, `${name}: ${(e as Error).stack?.split("\n").slice(0, e instanceof Fails ? 1 : 4).join(" ")}`); }
 }
 
 // ---------------------------------------------------------------- the mutations
@@ -679,8 +783,29 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "bounded", name: "an error's text is not cut", file: F, from: "answer(400, { error: clip((e as Error).message) })", to: "answer(400, { error: (e as Error).message })" },
   { gate: "bounded", name: "a body of any size", file: F, from: "readBody(req, read ? 0 : maxBody,", to: "readBody(req, read ? 0 : Infinity," },
   { gate: "bounded", name: "a refused body is waited for", file: F, from: "long ? { ...headers, connection: \"close\" } : headers", to: "headers" },
-  { gate: "kept", name: "the responses kept have no bound", file: F, from: "if (of.size > KEPT) of", to: "if (false) of" },
-  { gate: "kept", name: "one bound for every sender", file: F, from: "if (of.size > KEPT) of.delete(of.keys().next().value!);", to: "if ([...kept.values()].reduce((n, x) => n + x.size, 0) > KEPT) kept.delete([...kept.keys()].find((k) => k !== mine) ?? mine);" },
+  { gate: "kept", name: "the bound of the responses is another", file: F, from: "const KEPT = 1024;", to: "const KEPT = 1025;" },
+  { gate: "bounds", name: "the responses kept have no bound", file: F, from: "if (of.size > KEPT) of", to: "if (false) of" },
+  { gate: "bounds", name: "one bound for every sender", file: F, from: "if (of.size > KEPT) of.delete(of.keys().next().value!);", to: "if ([...kept.values()].reduce((n, x) => n + x.size, 0) > KEPT) kept.delete([...kept.keys()].find((k) => k !== mine) ?? mine);" },
+  { gate: "bounds", name: "no bound on a port with from", file: F, from: "if (of.size > KEPT) of", to: "if (of.size > KEPT && !p.from) of" },
+  { gate: "bounds", name: "no bound without authenticate", file: F, from: "if (of.size > KEPT) of", to: "if (of.size > KEPT && asks) of" },
+  { gate: "senders", name: "a number without end is a caller", file: F, from: "&& !Number.isFinite(sender)) {", to: "&& (typeof sender !== \"number\" || Number.isNaN(sender))) {" },
+  { gate: "senders", name: "no number is a caller", file: F, from: " && !Number.isFinite(sender)) {", to: ") {" },
+  { gate: "starts", name: "0.1: the Conversation-Key makes another request where none is read", file: HTTP, from: "runtime.needsKey(port) && typeof ckey === \"string\" ? ckey : null", to: "typeof ckey === \"string\" ? ckey : null" },
+  { gate: "starts", name: "0.1: one Idempotency-Key in all conversations", file: HTTP, from: "runtime.needsKey(port) && typeof ckey === \"string\" ? ckey : null", to: "null" },
+  { gate: "others", name: "callers are told apart by their texts", file: F, from: "const by = asks ? [sender] : [];", to: "const by = asks ? [String(sender)] : [];" },
+  { gate: "others", name: "a caller that is false is none", file: F, from: "const by = asks ? [sender] : [];", to: "const by = asks && sender ? [sender] : [];" },
+  { gate: "others", name: "a caller and an id joined", file: F, from: "{ id: asks ? JSON.stringify([...by, id]) : id }", to: "{ id: asks ? `${String(sender)}${id}` : id }" },
+  { gate: "others", name: "an id is by sender on a provides port alone", file: F, from: "{ id: asks ? JSON", to: "{ id: asks && p.provided ? JSON" },
+  { gate: "others", name: "an id is dropped without authenticate", file: F, from: "...(id !== undefined ? {", to: "...(id !== undefined && asks ? {" },
+  { gate: "others", name: "the responses are kept without the port", file: F, from: "JSON.stringify([entity, port, ...by])", to: "JSON.stringify([entity, ...by])" },
+  { gate: "others", name: "the instance's key is asked before authenticate", file: F, from: "      // check 5: who sends; nothing", to: "      if (key !== undefined) { let o: Value; try { o = runtime.ownConversation(entity, port); } catch (e) { failed(e, \"no key\"); return; } if (o !== null && key !== o) { answer(400, {}); return; } }\n      // check 5: who sends; nothing" },
+  { gate: "others", name: "the instance's key is asked before allow", file: F, from: "        const who = p.from ? { sender } : {};\n", to: "        const who = p.from ? { sender } : {};\n        if (key !== undefined) { let o: Value; try { o = runtime.ownConversation(entity, port); } catch (e) { failed(e, \"no key\"); return; } if (o !== null && key !== o) { answer(400, {}); return; } }\n" },
+  { gate: "others", name: "the key is compared with the host's of the moment", file: RT, from: "this.instances.get(entity)?.state.ik ?? this.keyOf(entity) : null; }", to: "this.keyOf(entity) : null; }" },
+  { gate: "others", name: "the refusal says the instance's key", file: F, from: "Conversation-Key is its key, or is not given` }", to: "Conversation-Key is ${String(own)}, or is not given` }" },
+  { gate: "others", name: "a wrong key is refused with an Idempotency-Key alone", file: F, from: "if (own !== null && key !== own) {", to: "if (own !== null && key !== own && (read || idem !== undefined)) {" },
+  { gate: "others", name: "a read with another conversation's key is answered", file: F, from: "if (own !== null && key !== own) {", to: "if (!read && own !== null && key !== own) {" },
+  { gate: "others", name: "a backend's message without its key is not malformed", file: F, from: "if (runtime.needsKey(port) && (", to: "if (p.provided && runtime.needsKey(port) && (" },
+  { gate: "contracts", name: "the hash leaves out a key that is not fresh", file: F, from: "...(key ? { key:", to: "...(key?.fresh ? { key:" },
   { gate: "starts", name: "authenticate may be anything", file: F, from: "if (opts.authenticate !== undefined && typeof opts.authenticate !== \"function\") throw", to: "if (false) throw" },
   { gate: "starts", name: "authenticate may be null on a program without the forms", file: F, from: "if (opts.authenticate !== undefined && typeof", to: "if (opts.authenticate && typeof" },
   { gate: "order", name: "check 6: Take is not asked of allow", file: F, from: "        if (p.from) {\n          try { runtime.authorize", to: "        if (p.from && event !== \"Take\") {\n          try { runtime.authorize" },
@@ -698,7 +823,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "others", name: "an id is by sender on a port with from alone", file: F, from: "{ id: asks ? JSON", to: "{ id: p.from ? JSON" },
   { gate: "others", name: "Message-Id is dropped on a port without from", file: F, from: "...(id !== undefined ? {", to: "...(id !== undefined && p.from ? {" },
   { gate: "others", name: "Idempotency-Key is read on a requires port", file: F, from: "idem = p.provided ? header(\"idempotency-key\") : undefined", to: "idem = header(\"idempotency-key\")" },
-  { gate: "others", name: "a key is one in all conversations", file: F, from: "JSON.stringify([idem, own === null ? key ?? null : null])", to: "JSON.stringify([idem])" },
+  { gate: "others", name: "a key is one in all conversations", file: F, from: "JSON.stringify([idem, runtime.needsKey(port) ? key : null])", to: "JSON.stringify([idem])" },
   { gate: "others", name: "a deferral is kept", file: F, from: " && d.outcome !== \"deferred\") {", to: ") {" },
   { gate: "others", name: "a deferral without Retry-After", file: F, from: "d.outcome === \"deferred\" ? { \"retry-after\": \"1\" } : {}", to: "{}" },
   { gate: "others", name: "a rejection is not kept", file: F, from: " && d.outcome !== \"deferred\") {", to: " && d.outcome !== \"deferred\" && d.outcome !== \"rejected\") {" },
@@ -706,7 +831,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "others", name: "one contract for every port", file: F, from: "contract !== contracts.get(port)", to: "contract !== contracts.values().next().value" },
   { gate: "others", name: "a port keyed by the instance needs a key", file: F, from: "if (runtime.needsKey(port) && (", to: "if (p.contract.key && !p.contract.exchange && (" },
   { gate: "others", name: "another conversation's key is ignored", file: F, from: "if (own !== null && key !== own) {", to: "if (false) {" },
-  { gate: "others", name: "the instance's own key makes another request of a retry", file: F, from: "own === null ? key ?? null : null", to: "key ?? null" },
+  { gate: "others", name: "the instance's own key makes another request of a retry", file: F, from: "runtime.needsKey(port) ? key : null", to: "key ?? null" },
   { gate: "others", name: "the error of instanceKey is told to the caller", file: F, from: "try { own = runtime.ownConversation(entity, port); } catch (e) { failed(e, \"the instance's key could not be established\"); return; }", to: "try { own = runtime.ownConversation(entity, port); } catch (e) { failed(e, String(e)); return; }" },
   { gate: "bounded", name: "a preflight's body is waited for", file: F, from: "...(long ? { connection: \"close\" } : {}), \"access", to: "\"access" },
   { gate: "bounded", name: "a refused body over the cap is waited for", file: F, from: " || Number(req.headers[\"content-length\"] ?? 0) > maxBody;", to: ";" },
@@ -730,25 +855,18 @@ const play = async (m: (typeof MUTANTS)[number], h: H) => {
   run++;
   if (m.gate === null) {
     const fails: string[] = [];
-    for (const g of Object.keys(GATES) as Gate[]) { const b = await bad(g); if (b !== null) fails.push(`${g}: ${b}`); }
+    // (`bounds` ran on a copy already: the one that keeps few)
+    for (const g of (Object.keys(GATES) as Gate[]).filter((x) => x !== "bounds")) { const b = await bad(g); if (b !== null) fails.push(`${g}: ${b}`); }
     line(!fails.length, `the control, a copy with no mutation, ${fails.length ? `fails ${fails.join("; ").slice(0, 400)}` : "passes every gate"}`);
     return;
   }
   const b = await bad(m.gate);
   line(b !== null, `the mutation '${m.name}' ${b !== null ? "fails" : "passes"} the gate ${m.gate}${b ? `: ${b.slice(0, 150)}` : ""}`);
 };
-// a mutant of the adapter's two files is these two, beside the others in one copy of the source (a copy for each takes
-// longer than its gate); one of another file is a copy of its own
-const edited = (text: string, m: Mutation) => [[m.from, m.to] as [string, string], ...(m.also ?? [])].reduce((t, [a, b]) => { if (t.split(a).length !== 2) throw new Error(`mutation ${m.name}: the text to replace occurs ${t.split(a).length - 1} times`); return t.replace(a, () => b); }, text);
-const copy = path.join(tmp, "src");
-fs.cpSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src"), copy, { recursive: true });
 const own = (m: Mutation) => m.file === F || m.file === HTTP;
 for (const [i, m] of MUTANTS.entries()) {
   if (!own(m)) continue;
-  const text = (f: string) => { const t = fs.readFileSync(path.join(copy, f), "utf8").replace(/\r\n/g, "\n"); return m.file === f ? edited(t, m) : t; };
-  fs.writeFileSync(path.join(copy, "runtime", `http-frontend-m${i}.ts`), text(F));
-  fs.writeFileSync(path.join(copy, "runtime", `http-m${i}.ts`), text(HTTP).replaceAll("./http-frontend.js", `./http-frontend-m${i}.js`));
-  await play(m, (await import(pathToFileURL(path.join(copy, "runtime", `http-m${i}.ts`)).href)) as H);
+  await play(m, await adapterOf(`m${i}`, (x, f) => { const y = m.gate === "bounds" && f === F ? x.replace(...SMALL) : x; return m.file === f ? edited(y, m) : y; }));
 }
 await eachMutant(MUTANTS.filter((m) => !own(m)), async (m, _check, loadFile) => { await play(m as (typeof MUTANTS)[number], (await loadFile(HTTP)) as H); }, false, false);
 line(run === MUTANTS.length, `${run} copies played`);

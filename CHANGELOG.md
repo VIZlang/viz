@@ -10,6 +10,10 @@ breaking changes.
 
 ### Fixed
 
+- **`serveHttp` ran a retry again when its `Conversation-Key` differed, on a port that reads none.** On a port without a key, or
+  keyed by the instance, the header was a part of what a retry is known by, so a request with one `Idempotency-Key`, sent once with it and
+  once without, ran twice. It now gets the first response, as docs/spec.md says. A client that used one `Idempotency-Key` for two requests
+  on such a port, told apart by that header alone, has to use two.
 - **`viz run` with a `scale` below 1 reported violations that are not of the program.** Only the API has that option. A
   duration that is no whole number of ticks was rounded: at 0.1 ticks per ms a timer of 4 ms fired with one of 1 ms, and a
   property that `viz check` proves was broken. Such a scale is now refused (`trace.invalid`), for programs with and without
@@ -152,7 +156,8 @@ breaking changes.
   what `authenticate` gives, on a port without `from` too; without it, a port's callers share them. `Viz-Contract` refuses a client
   made for another version of the contract (`contractHash`). New codes `runtime.unauthenticated`, `runtime.origin_refused`,
   `runtime.contract_mismatch` and `runtime.rr_needs_durable`: `serveHttp` refuses request clauses, whose records must outlive the
-  process. New in `Runtime`: `version`, `authorize`, `readArguments`, `ownConversation` and `needsKey`. A program without these forms, whose host gives none of
+  process. New in `Runtime`: `version`, `authorize`, `readArguments`, `ownConversation` and `needsKey`. A `Conversation-Key` that is not the instance's own is refused on
+  a port keyed by the instance, for a message and for a read. A program without these forms, whose host gives none of
   these options, is answered as before. Tested by `test/frontend-http.ts` and its mutations.
 - **`key fresh` in a contract with request clauses (item 9 of 0.2, decision Q17 (a); docs/spec.md, "Fresh keys";
   docs/design/item9-proof.md, 6.12).** `key fresh k: K` says that a key is used by one conversation only. The checker's client

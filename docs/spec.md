@@ -1126,13 +1126,15 @@ this section says; every other program as "Generating code and running it" does.
   and a breach or a refused step that no `onBreach` or `onViolation` was told of.
 - **A retry** with the same `Idempotency-Key` gets the first response, as in the adapter's section, but only for the same
   sender, the one that `authenticate` gave, on a port with `from` or without: another's request with that key is a request of
-  its own, and so is a `Message-Id`. The key of another request, of another message or content, is 409 `runtime.id_reuse`. The
-  adapter keeps the last 1,024 responses of each sender on each instance's port. Without `authenticate` nothing tells one
+  its own, and no `Message-Id` is taken for a copy of another sender's. The key of another request, of another message or content, is 409 `runtime.id_reuse`. The
+  adapter keeps the last 1,024 responses of each sender on each instance's port. The runtime's memory of a `Message-Id` is not
+  kept by sender: it has a number of ids and `dedup` records for the port, which the messages of every caller fill, so a retry
+  by `Message-Id` alone that comes after many others' messages may run again. A client that may retry late sends `Idempotency-Key`. Without `authenticate` nothing tells one
   caller from another: they share the keys, the ids and the 1,024 responses of the port, so one may get, or push out,
   another's. Give `authenticate` where callers do not trust each other.
 - **`Conversation-Key`** is needed on a keyed port, but not on one keyed by the instance (a `provides` port of a `per`
-  component), whose conversation is the entity's. One given there must be the instance's own key: another is 400, after
-  `allow`, and nothing is run.
+  component), whose conversation is the entity's. One given there, with a message or a read, must be the instance's own key: another is 400, after
+  `allow`, and nothing is run or told.
 
 How many requests a caller may make is the host's to limit. Each costs its own size, and a message that is taken one step.
 
@@ -1685,7 +1687,7 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
 `POST {base}/v0/{entity}/{port}/{Msg}` whose body has one key per field (what a program with reads or senders, or a host
 that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Requests, reads and senders"):
 - Incoming, on a `provides` port, `Idempotency-Key`: a second request with the same key for the same entity
-  and port is not delivered again; the first response is replayed, with `Idempotent-Replayed: true`. On a
+  and port (on a port that needs `Conversation-Key`, below, for the same conversation) is not delivered again; the first response is replayed, with `Idempotent-Replayed: true`. On a
   `requires` port, `Message-Id`: a message with an id already received is a copy, and is discarded. The id of a
   message whose step is refused (500) or throws before it commits is not kept, so a retry with the same id is
   delivered again (a delivery to the same entity during the step is refused, see "Routing", so the id is still

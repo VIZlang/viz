@@ -359,7 +359,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   }));
 
   const front = frontendOf(runtime.service, opts, () => ({ runtime, closed: () => closed, maxBody, readBody, fieldsOf, statusOf, violation: peerViolation, told: (x) => told.has(x), refused: (v) => new RefusedStep(v) }));
-  /** responses kept for Idempotency-Key, per entity, port and key */
+  /** responses kept for Idempotency-Key, per entity, port and key, and, on a keyed port, conversation */
   const replies = new Map<string, { status: number; body: string }>();
 
   const server = http.createServer((req, res) => {
@@ -380,7 +380,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       if (!p) { reply(400, { error: `no port '${port}'` }); return; }
       const ckey = req.headers["conversation-key"];
       const key = p.provided ? req.headers["idempotency-key"] : undefined;
-      const slot = typeof key === "string" ? JSON.stringify([entity, port, key, typeof ckey === "string" ? ckey : null]) : null;
+      // (a port whose conversation is not the caller's to name reads no Conversation-Key: it does not make a retry another request)
+      const slot = typeof key === "string" ? JSON.stringify([entity, port, key, runtime.needsKey(port) && typeof ckey === "string" ? ckey : null]) : null;
       if (slot && replies.has(slot)) {
         const r = replies.get(slot)!;
         reply(r.status, r.body, { "idempotent-replayed": "true" });

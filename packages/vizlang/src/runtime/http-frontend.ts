@@ -223,21 +223,22 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
             return;
           }
         }
+        // check 6a, of a message and of a read: on a port keyed by the instance, a key given is the instance's own. The host is
+        // asked for it here, and not before check 5
+        if (key !== undefined) {
+          let own: Value;
+          try { own = runtime.ownConversation(entity, port); } catch (e) { failed(e, "the instance's key could not be established"); return; }
+          if (own !== null && key !== own) { answer(400, { error: `the conversation of '${port}' is the instance's: Conversation-Key is its key, or is not given` }); return; }
+        }
         if (read) {
           let value: Value, version: number;
           try { value = runtime.read(entity, port, event, values, who); version = runtime.version(entity); } catch (e) { failed(e, "the read failed"); return; }
           answer(200, { read: event, value, version }, { "viz-store": store, "viz-generation": "1" });
           return;
         }
-        // a port keyed by the instance: a key given is the instance's own. The host is asked for it here, and not before check 5
-        let own: Value = null;
-        if (key !== undefined) {
-          try { own = runtime.ownConversation(entity, port); } catch (e) { failed(e, "the instance's key could not be established"); return; }
-          if (own !== null && key !== own) { answer(400, { error: `the conversation of '${port}' is the instance's: Conversation-Key is its key, or is not given` }); return; }
-        }
         // the response kept for the same request of the same sender: what `authenticate` gave, on a port without `from` too
         const by = asks ? [sender] : [];
-        const mine = JSON.stringify([entity, port, ...by]), slot = idem === undefined ? null : createHash("sha256").update(JSON.stringify([idem, own === null ? key ?? null : null])).digest("base64");
+        const mine = JSON.stringify([entity, port, ...by]), slot = idem === undefined ? null : createHash("sha256").update(JSON.stringify([idem, runtime.needsKey(port) ? key : null])).digest("base64");
         const h = slot === null ? "" : createHash("sha256").update(JSON.stringify([event, values])).digest("base64");
         const was = slot === null ? undefined : kept.get(mine)?.get(slot);
         if (was) {
