@@ -1338,29 +1338,37 @@ is refused, not read in part.
 message, record, variable and timer of it is what the design gives at the event where the step ends. When a property is
 broken, every other one is judged at that event too, and no later send is made. A send that finds its queue full has
 moved the component's side (docs/spec.md, rule 5.4), and its message is in no queue. What comes after the last event has
-not happened: the peer of a request refused is not back in its state, no record is left, and no conversation is
-forgotten.
+not happened: the peer of a request refused is not back in its state, no record is left, no conversation is forgotten,
+and a message whose own event breaks a property has no handler run.
+
+**Every field of a result is held, there or not**: a violation names a property when a property is broken and only then,
+and the send that failed when a send failed and only then; an error of the program has its text and its code; and a field
+that no kind of result has is an error. The same is held of what is said of a state alone (a read, an obligation, a
+deadlock). A read that a step takes has a value, since it had one in the state. The words of the texts, and which code
+and values an error has, are not held (OI-16).
 
 **A fault on the way to a backend** (`loss` and `dup` on a `requires` port, and `idempotent`) is read too: each message
 of both queues may be lost, and copied unless it is a copy; the first copy gives the message an identity; the first copy
 of a message that is lost is the message now; the runtime discards a copy of an answer (rule 3); and the provider
 discards a copy of an `idempotent` message, and takes or ignores any other (rule 2).
 
-**What the claim rests on: the sweep.** `test/differential/sweep-rules.ts` makes every mutant of `src/run/step.ts`
-that a fixed set of operators gives (a statement left out; a condition, or a part of one, always or never so; a
-comparison that takes or loses its equal case; + for -; a number one more or one less, that of a loop's header too; a
-result, an outcome or a violation that is another of its kind), and runs the reference under the rules, on the
-programs written by hand and the first 95 random ones, with each mutant that some program reaches. A mutant must be
-caught, by a rule or by a crash, or be in `sweep-accepted.ts` with a proof that it changes nothing for any program the rules read, or with what
-is not held (OI-16). The run fails otherwise; when a mutant of that list is caught, or no program reaches it; when one
-with a proof has another search on some program (but for the names in it, where that is the proof); when no mutant is
-run; and when the numbers of the next sentence are not its own. As of this version it makes
-2977 mutants, and 1659 are in a place that a program reaches: all are caught but 83 that have a proof and 109 that are not
-held. The others are in a place that no program of it reaches (`--unreached` lists them): forms that the rules do not
-read or no program has (OI-16), tests of an action that no search asks for, what an
-earlier check stops first, and conditions that have one value in all of these programs. **So 11.1 claims the rules
-above for the mutants of those operators on those programs, and nothing of the places not reached.** It is not in `npm
-test`; run it when `step.ts` or the rules change, in two processes, about fifteen minutes:
+**What the claim rests on: the sweep.** `test/differential/sweep-rules.ts` makes every mutant of `src/run/step.ts` that
+a fixed set of operators gives (a statement left out; a condition, or a part of one, always or never so; a comparison
+that takes or loses its equal case; + for -; a number one more or one less, that of a loop's header too; a result, an
+outcome or a violation that is another of its kind; a result with a field less, or with one of another kind of result),
+and runs the reference under the rules, on the programs written by hand and the first 95 random ones, with each mutant
+that some program reaches. A mutant must be caught, by a rule or by a crash, or be in `sweep-accepted.ts` with a proof
+that it changes nothing for any program the rules read, or with what is not held (OI-16). The run fails otherwise; when
+a mutant of that list is caught, or no program reaches it; when one with a proof has another search on some program
+(where the proof is that only names differ, the two are compared with their identities and opaque values numbered as
+they come); when no random program has a fault on the way to a backend; when no mutant is run; and when the numbers of
+the next sentence are not its own. As of this version it makes 3047 mutants, and 1705 are in a place that a program
+reaches: all are caught but 83 that have a proof and 92 that are not held. The others are in a place that no program of
+it reaches (`--unreached` lists them): forms that the rules do not read or no program has (OI-16), tests of an action
+that no search asks for, what an earlier check stops first, and conditions that have one value in all of these
+programs. **So 11.1 claims the rules above for the mutants of those operators on those programs, and nothing of the
+places not reached.** It is not in `npm test`; run it when `step.ts` or the rules change, in two processes, about
+fifteen minutes:
 
 ```
 npx tsx packages/vizlang/test/differential/sweep-rules.ts --part 1/2
@@ -1423,11 +1431,12 @@ with the sender bound in both events, `first … precedes each` with a value and
 `respond`, `respond … within`, `per …: at_most`, `after … until …: never`, `after … for …: never`, `always`,
 `only if`, and `reach`. That is 210 cells.
 
-The faults on a backend's port have a table of their own, each row by **a plain backend** and **an exchange**, 16 cells
+The faults on a backend's port have a table of their own, each row by **a plain backend** and **an exchange**, 18 cells
 that the programs written by hand reach: a call lost; an answer lost; a call copied; an answer copied; a copy of a lost
-message that is the message; a copy that the runtime discards (rule 3); a copy that the provider takes, or ignores
-(rule 2); a copy of an `idempotent` call that it discards (rule 2). Every run has these programs, and fails when one is
-empty.
+message that is the message; a copy that the runtime discards (rule 3); a copy that the provider takes; one that it
+ignores (rule 2); a copy of an `idempotent` call that it discards (rule 2). Every run has these programs, and fails when
+one is empty. One random program of three with a backend has such faults too, and calls the backend where its form lets
+it: a run of 150 random ones fails when none reaches one of the 8 cells of an exchange with no `idempotent` message.
 
 **The run fails on an empty cell.** `generate-frontend.ts` makes four programs of five for one form on one kind of
 port, each in turn, and one of ten for the refusals; `run-timed.ts --frontend` counts the programs that reach each
@@ -1663,7 +1672,7 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   contract's timeouts, `reorder` and `order none` (so `newTexts` too), an instant in a
   backend's message, and a `provides` port without request clauses. (3) *What the interpreter computes*: the value of a
   read, and what a handler returns from what it is given. (4) *Around the verdict*: the text of a message (the
-  amount beyond its bound, the arguments of a read that fails, the place of an error), the resource limit on the
+  amount beyond its bound, the arguments of a read that fails, the place of an error, which code it has and the values of its text), the resource limit on the
   arguments of the reads, a step that runs inside another one, -0 and an instant given by a host, and how the
   variables are copied (`test/share.ts` and `test/clone.ts` hold that). The mutants that show each point of (2) and
   (4) in a place the programs reach are the `open` ones of `sweep-accepted.ts`. Other tests run most of these forms

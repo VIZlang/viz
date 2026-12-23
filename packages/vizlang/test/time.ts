@@ -570,16 +570,24 @@ console.log("[viz run --seed near 2^53: a step that would pass it is drawn again
     }
   }
   line(!short, short || "a run to the end of a range takes the exact number of ticks");
-  // the end of a day past 2^53 ticks away, whose number of ms is rounded to one beyond it: the time to it passes in parts
+  // the end of a day past 2^53 ticks away, whose number of ms is rounded to one beyond it: the time to it passes in parts,
+  // the first at once. A run may end with every step left past 2^53, when more than half of that has passed
   let thrown = "";
+  const ended = new Set<string>();
   for (let k = 1; k < 400; k += 7) for (let seed = 1; seed <= 3; seed++) {
     const start = `@2027-01-01T00:00:00.${String(k * 1234568).padStart(12, "0")}`;
-    try { runAny(svc(day), dated, { seed, steps: 12, trace: [{ action: "initial state", start }] as never }); } catch (e) { thrown ||= `from ${start}, seed ${seed}: ${(e as Error).message}`; }
+    try {
+      const r = runAny(svc(day), dated, { seed, steps: 12, trace: [{ action: "initial state", start }] as never }) as R, passed = ((r.steps ?? []) as { act?: { type: string; ms: number } }[]).flatMap((x) => (x.act?.type === "advance" ? [ticksOf(x.act.ms, 1e9) ?? 0] : []));
+      ended.add(r.code!);
+      if (!passed.length || passed.some((n) => !(n > 0))) thrown ||= `from ${start}, seed ${seed}: no time passes, or not whole ticks: ${JSON.stringify(r.steps)}`;
+      else if (r.code === "trace.decimals" ? !(passed.reduce((x, y) => x + y) > 2 ** 52) : r.code !== "stop.no_action" && r.code !== "stop.step_limit") thrown ||= `from ${start}, seed ${seed}: ${r.code} after ${passed.join(" + ")} ticks: ${r.message}`;
+    } catch (e) { thrown ||= `from ${start}, seed ${seed}: ${(e as Error).message}`; }
   }
-  line(!thrown, thrown || "the time to a deadline past 2^53 ticks away is never past it");
+  if (!ended.has("stop.no_action") || !ended.has("trace.decimals")) thrown ||= `the runs end only with ${[...ended].join(", ")}`;
+  line(!thrown, thrown || "the time to a deadline past 2^53 ticks away is offered in parts, and never past it");
   // the text of a step and its instant say the ticks as they are, near 2^53 too
   const texts: string[] = [];
-  for (const [ms, want] of [[43199999.99999999, "43199999.99999999"], [0.07, "0.07"], [1500, "1500"], [8639999.999999993, "8639999.999999993"]] as const) {
+  for (const [ms, want] of [[43199999.99999999, "43199999.99999999"], [0.07, "0.07"], [1500, "1500"], [8639999.999999993, "8639999.999999993"], [1e-8, "1e-8"], [2.5e-7, "2.5e-7"]] as const) {
     const r = runAny(svc(day), dated, { trace: [{ action: "initial state", start: "@2027-01-01T00:00:00.000" }, { act: { type: "advance", ms } }] as never }) as { steps?: { action: string; now?: string }[]; message?: string };
     const at = r.steps?.at(-1);
     const said = /^time passes: (.*) ms$/.exec(at?.action ?? "")?.[1] ?? String(r.message);
