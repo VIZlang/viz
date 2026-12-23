@@ -2,7 +2,12 @@
 // literals, the calendar table (add_months across month ends and February in leap and common years, weekday,
 // month_start, day_start), arithmetic and comparisons, none, ranges, what the typechecker rejects, the wire and
 // trace forms, and a counterexample that names its date. `now(D)`, timers at a date and the horizon come with the
-// clock (step 10b).
+// clock (step 10b). The calendar's domain: the error outside it, and the mutations of the check that the gate refuses.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { RuntimeErr, calendar } from "../src/check/impl.js";
 import { check, runComponent } from "../src/check/oracle.js";
 import { addMonths, dayStart, datesOf, format, monthStart, parseLocal, parseUnit, weekday } from "../src/lang/dates.js";
 
@@ -47,6 +52,104 @@ console.log("[the calendar table]");
   line(format(monthStart(idx("2028-02-29"), D), D) === "2028-02-01" && format(monthStart(idx("2027-12-31T23:00", H), H), H) === "2027-12-01T00:00",
     "month_start, of days and of hours");
   line(format(dayStart(idx("2027-03-14T17:00", H), H), H) === "2027-03-14T00:00" && dayStart(idx("2027-03-14"), D) === idx("2027-03-14"), "day_start");
+}
+
+console.log("[the calendar's domain]");
+{
+  // the ends of the domain, computed here in exact integers: local ms in [-8.64e15 + 31 days, 8.64e15)
+  const big = (x: number | string) => BigInt(x);
+  const MAX = big("8640000000000000"), DAYS31 = big(31 * 86_400_000);
+  const ceil = (n: bigint, d: bigint) => { const q = n / d; return q * d < n ? q + big(1) : q; };
+  const specs = [
+    { ...D, name: "days" }, { ...H, name: "hours" },
+    { g: 60_000, a: day("2027-01-01T00:01"), n: 10, off: 0, name: "minutes" },
+    { g: 1, a: day("0001-01-01"), n: 10, off: 0, name: "ms from 0001" }, { g: 1, a: day("9999-12-31T23:59:59.999"), n: 1, off: 0, name: "ms at the end of 9999" },
+    { g: 86_400_000, a: day("0001-01-01"), n: 10, off: 0, name: "days from 0001" }, { g: 86_400_000, a: day("9999-12-31"), n: 1, off: 0, name: "days at 9999-12-31" },
+  ];
+  type Calendar = typeof calendar;
+  const OUT = "beyond the dates the calendar covers", MONTHS = "beyond the years 0001 to 9999";
+  const outcome = (cal: Calendar, name: string, i: number | bigint, n: number, s: (typeof specs)[number]): string => {
+    try { const r = cal(name, i as number, n, s, "line 7"); return Number.isSafeInteger(r) ? "value" : `not an integer: ${r}`; } catch (e) {
+      return e instanceof RuntimeErr ? `${[OUT, MONTHS].find((x) => e.message.includes(x)) ?? e.message} at ${e.where}` : `${(e as Error).name}: ${(e as Error).message}`;
+    }
+  };
+  let cases = 0;
+  /** the first wrong outcome of `cal`, or "" */
+  const gate = (cal: Calendar): string => {
+    cases = 0;
+    const want = (name: string, i: number | bigint, n: number, s: (typeof specs)[number], end: string): string => {
+      cases++;
+      const w = end === "value" ? end : `${end} at line 7`;
+      const got = outcome(cal, name, i, n, s);
+      return got === w ? "" : `${name}(${i}, ${n}) on ${s.name}: ${got}, want ${w}`;
+    };
+    for (const s of specs) {
+      const lo = Number(ceil(-MAX + DAYS31 - big(s.a), big(s.g))), hi = Number(ceil(MAX - big(s.a), big(s.g))) - 1;
+      const perDay = 86_400_000 / s.g;
+      const list: string[] = [];
+      for (const i of [lo, lo + 1, hi - 1, hi, 0]) {
+        for (const f of ["month_start", "day_start", "weekday"]) list.push(want(f, i, 0, s, "value"));
+        // the values: the start of the month is at most 30 days and a part before, the start of the day less than one
+        try {
+          const m = i - cal("month_start", i, 0, s), d = i - cal("day_start", i, 0, s), w = cal("weekday", i, 0, s);
+          if (!(m >= 0 && m < 31 * perDay && d >= 0 && d < perDay && w >= 0 && w <= 6)) list.push(`${s.name}, unit ${i}: month_start ${m} units before, day_start ${d}, weekday ${w}`);
+        } catch { /* refused: listed above */ }
+      }
+      // add_months from both ends: a result inside the years 0001 to 9999, and one beyond them
+      list.push(want("add_months", hi, -12 * 270_000, s, "value"), want("add_months", lo, 12 * 275_000, s, "value"),
+        want("add_months", hi, 0, s, MONTHS), want("add_months", lo, 0, s, MONTHS));
+      // one unit outside, and beyond, up to units that are bigints; add_months refuses the date before its months
+      const huge = big(Number.MAX_SAFE_INTEGER) + big(1);
+      for (const i of [lo - 1, hi + 1, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, -huge, huge, huge * huge]) {
+        for (const f of ["month_start", "day_start", "weekday"]) list.push(want(f, i, 0, s, OUT));
+        for (const n of [-12 * 270_000, 0, 1, 12 * 275_000]) list.push(want("add_months", i, n, s, OUT));
+      }
+      const bad = list.find((x) => x);
+      if (bad) return bad;
+    }
+    return "";
+  };
+  const bad = gate(calendar);
+  line(!bad, `inside the domain an integer (or a result beyond the years), outside the runtime error (${cases} calls over ${specs.length} date types)${bad ? ": " + bad : ""}`);
+
+  // the mutations: each a copy of the calendar and of check/impl.ts with one change; the gate refuses every one
+  const src = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-dates-"));
+  fs.writeFileSync(path.join(tmp, "package.json"), '{"type":"module"}\n');
+  const GUARD = "if (!inCalendar(i, spec)) throw";
+  const muts: [string, "check/impl.ts" | "lang/dates.ts", string, string][] = [
+    ["no check", "check/impl.ts", GUARD, "if (false) throw"],
+    ["day_start not checked", "check/impl.ts", GUARD, 'if (name !== "day_start" && !inCalendar(i, spec)) throw'],
+    ["weekday not checked", "check/impl.ts", GUARD, 'if (name !== "weekday" && !inCalendar(i, spec)) throw'],
+    ["month_start not checked", "check/impl.ts", GUARD, 'if (name !== "month_start" && !inCalendar(i, spec)) throw'],
+    ["add_months not checked", "check/impl.ts", GUARD, 'if (name !== "add_months" && !inCalendar(i, spec)) throw'],
+    ["no line", "check/impl.ts", "beyond the dates the calendar covers`, where)", "beyond the dates the calendar covers`)"],
+    ["one instant more at the end", "lang/dates.ts", "t < DATE_MAX;", "t <= DATE_MAX;"],
+    ["no end", "lang/dates.ts", " && t < DATE_MAX;", ";"],
+    ["the first month kept", "lang/dates.ts", "t >= -DATE_MAX + 31 * DAY", "t >= -DATE_MAX"],
+    ["no start", "lang/dates.ts", "t >= -DATE_MAX + 31 * DAY && ", ""],
+    ["a day less at the start", "lang/dates.ts", "+ 31 * DAY", "+ 32 * DAY"],
+    ["a bigint not refused", "lang/dates.ts", 'if (typeof i === "bigint") return false;', "i = i as number;"],
+  ];
+  const at = (rel: string) => pathToFileURL(path.join(src, rel)).href;
+  for (const [k, [name, file, from, to]] of muts.entries()) {
+    const dir = path.join(tmp, `m${k}`);
+    fs.mkdirSync(dir);
+    let applied = 0;
+    for (const f of ["check/impl.ts", "lang/dates.ts"]) {
+      let text = fs.readFileSync(path.join(src, f), "utf8");
+      if (f === file) { applied = text.split(from).length - 1; text = text.replace(from, () => to); }
+      // the copy reads the mutated calendar, and every other module (RuntimeErr's own is the copy's) from the sources
+      text = text.replace(/from "(\.[^"]*)"/g, (_m, rel: string) =>
+        `from ${JSON.stringify(rel === "../lang/dates.js" ? "./dates.ts" : at(path.posix.join(path.posix.dirname(f), rel)))}`);
+      fs.writeFileSync(path.join(dir, path.basename(f)), text);
+    }
+    const mod = (await import(pathToFileURL(path.join(dir, "impl.ts")).href)) as { calendar: Calendar; RuntimeErr: typeof RuntimeErr };
+    const cal: Calendar = (...a) => { try { return mod.calendar(...a); } catch (e) { throw e instanceof mod.RuntimeErr ? new RuntimeErr(e.message, e.where) : e; } };
+    const found = gate(cal);
+    line(applied === 1 && !!found, `mutation "${name}" refused: ${applied === 1 ? found || "NOT caught" : `the text occurs ${applied} times`}`);
+  }
+  fs.rmSync(tmp, { recursive: true, force: true });
 }
 
 console.log("[literals, the wire and the trace]");
@@ -157,6 +260,24 @@ console.log("[what is rejected]");
   for (const [what, t, frag] of decl) {
     const r = check(svc(t, "d: Day"), comp("", "(d) { send cli!Ok(d) }"));
     line(r.result === "error" && errs(r).includes(frag), `${what}: ${errs(r)}`);
+  }
+  // a calendar function outside its domain (0.1.1): the same error whatever reads the result, in check and viz run.
+  // Without the check the first was a violation of never cli!Bad and the second proved, both from a comparison with NaN,
+  // and the third an error of the JavaScript engine
+  const never = svc(DAY, "d: Day", "  property no_bad: never cli!Bad");
+  for (const [f, body] of [
+    ["add_months", "if add_months(d + 100000000, 1) > d { send cli!Ok(d) } else { send cli!Bad }"],
+    ["add_months", "if add_months(d + 100000000, 1) > d { send cli!Bad } else { send cli!Ok(d) }"],
+    ["add_months", "if add_months(d + 100000000, 1) - d > 0 { send cli!Ok(d) } else { send cli!Bad }"],
+    ["month_start", "if month_start(d + 9007199254740991 + 1) > d { send cli!Ok(d) } else { send cli!Bad }"],
+    ["day_start", "if day_start(d - 200000000) < d { send cli!Ok(d) } else { send cli!Bad }"],
+    ["weekday", "if weekday(d + 100000000) <= 6 { send cli!Bad } else { send cli!Ok(d) }"],
+  ]) {
+    const c = comp("", `(d) {\n  ${body}\n}`);
+    const r = check(never, c) as R;
+    const x = r.result === "violation" ? runComponent(never, c, { trace: r.steps } as never) as { result: string; message?: string } : undefined;
+    line(r.result === "violation" && r.kind === "runtime_error" && r.detail!.includes("beyond the dates the calendar covers") && /line 5\)/.test(r.detail ?? "")
+      && x?.result === "violation" && !!x.message && (r.detail ?? "").endsWith(`(line 5): ${x.message}`), `${f} outside the calendar's domain: ${show(r)}; viz run: ${x?.result}`);
   }
   // `date` stays a name elsewhere
   const r = check(svc(DAY, "date: Day"), comp("", "(date) { send cli!Ok(date) }"));

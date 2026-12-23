@@ -94,10 +94,11 @@ hashing, not for a permission that can be revoked during a run.
 - The state keeps the result of each pure call, by external and arguments (the memo). A later call with the same
   arguments is answered from it: the call takes no result from a trace and makes no choice, and a trace's
   `externals` lists it with `"memo": true`.
-- In `viz check`, an entry leaves the memo when an opaque or ordered argument of it is nowhere else in the state: the
-  checker's environment sends values of the state or new ones, so such a value never comes back and the entry would
-  never be read again. Entries whose arguments are enums, bools and integers stay; there are finitely many. `viz
-  run` keeps every entry, since a trace or a seeded run may send a value again after it left.
+- In `viz check`, an entry leaves the memo when an opaque or ordered argument of it, other than `none`, is nowhere
+  else in the state: the checker's environment sends values of the state or new ones, so such a value never comes back
+  and the entry would never be read again. `none` does come back, so it drops no entry. Entries whose arguments are
+  enums, bools and integers stay; there are finitely many. `viz run` keeps every entry, since a trace or a seeded run
+  may send a value again after it left.
 - A program with a pure external is checked by the 0.1 search (see "What the checker explores with keys"): it renames
   opaque values with the rest of the state, memo included, and no integers, so equal arguments stay equal and
   different ones stay different.
@@ -621,6 +622,11 @@ send cli!Due(add_months(d, 1), weekday(d))
     day n months later, clamped to that month's last day, with the time of day kept (Jan 31 plus one month is
     Feb 28, or Feb 29 in a leap year); `month_start(d)` and `day_start(d)`, the first unit of d's month or day;
     `weekday(d)`, an integer, 0 for Monday to 6 for Sunday.
+  - The calendar covers more than the years 0001 to 9999 for its operand, so that intermediate dates have a value: the
+    units whose wall time is from -271821-05-21T00:00 up to, not including, +275760-09-13T00:00 (the instants a
+    JavaScript `Date` holds, less 31 days at the start). A calendar function of a date outside them is a runtime
+    error, whatever reads the result, in the checker, `viz run`, the runtime and the generated code. The test of none comes
+    before it, and after it the one of the result of `add_months`, which is in the years 0001 to 9999 or a runtime error.
   - Intermediate dates may lie outside the range (`add_months(d, 1) - d`); the range is checked where a date is
     stored or sent. Arithmetic on the integer results is the arithmetic of "Arithmetic".
 - **In traces and on the wire.** A trace writes a date as its literal, `"@2027-01-31"` (or `"@2027-01-31T09:30"` when
@@ -1029,8 +1035,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   timeline values as whole numbers, exactly.
 - **Pure externals** (0.1, F7). An instance keeps the result of each call to a pure external, as the memo of the
   semantics, and answers a later call with the same arguments from it, without calling the adapter. An entry leaves
-  when its opaque or ordered argument is no longer in the instance's state (a message on its way to the runtime is
-  not), so a pure adapter may be called again with arguments it saw: it must answer alike. With `checkPure: true`
+  when an opaque or ordered argument of it, other than none, is no longer in the instance's state (a message on its
+  way to the runtime is not), so a pure adapter may be called again with arguments it saw: it must answer alike. With `checkPure: true`
   the runtime calls a pure external twice with the same arguments and refuses the step as a `runtime_error` when
   the results differ; the conformance suite runs with it. It compares only those two calls, one right after the
   other: an adapter whose answer changes between steps (true twice, then false twice) passes it, so it is a test of

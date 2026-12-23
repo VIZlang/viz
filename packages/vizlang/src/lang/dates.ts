@@ -185,6 +185,20 @@ export function datesOf(fields: readonly { name: string; type: { k: string } }[]
 }
 
 // ---------------------------------------------------------------- the calendar (G divides one day)
+// Defined on the units of its domain only (`inCalendar`): there every function gives an integer, or add_months the
+// error of a result beyond the years 0001 to 9999. `calendar` in check/impl.ts, the one caller, refuses any other
+// operand first.
+
+/** The last instant a Date holds, in ms from 1970-01-01T00:00 on either side */
+const DATE_MAX = 8_640_000_000_000_000;
+/** Whether unit `i` is in the calendar's domain: its local ms in [-DATE_MAX + 31 days,
+ *  DATE_MAX), so that the first day of its month is a Date too. A bigint is beyond 2^53 units, outside whatever G is;
+ *  inside, a + i * g is below 2^53 and exact. */
+export function inCalendar(i: number | bigint, spec: Pick<DateSpec, "g" | "a">): boolean {
+  if (typeof i === "bigint") return false;
+  const t = localOf(i, spec);
+  return t >= -DATE_MAX + 31 * DAY && t < DATE_MAX;
+}
 
 /** `add_months(d, n)`: the same day of the month n months later, clamped to that month's last day, the time of day
  *  kept */

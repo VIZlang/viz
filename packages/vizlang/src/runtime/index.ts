@@ -220,7 +220,7 @@ export type Scheduled =
 
 export interface RuntimeOptions {
   /** the external predicates, by name. A `pure` one (F7) is called once per instance and arguments: the instance keeps
-   *  its results while an opaque or ordered argument is still in its state */
+   *  its results while each opaque or ordered argument, other than none, is still in its state */
   externals?: Record<string, (...args: Value[]) => boolean>;
   /** F7: calls a `pure` external twice with the same arguments, and refuses the step (runtime_error) when the two
    *  results differ: a test of the promise that `pure` makes (the conformance suite turns it on) */

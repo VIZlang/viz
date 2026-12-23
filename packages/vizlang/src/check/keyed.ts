@@ -99,7 +99,7 @@ function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow = 0): { 
   if (s.tl) out.tl = s.tl;
   if (s.dd) out.dd = s.dd.map((r): Ded => ({ p: r.p, k: rv(r.k) as Value, id: rid(r.id), r: r.r.map((m) => rm(m)!) }));
   // F7: the memo of the pure externals, renamed with the rest of the state (each opaque or ordered argument is
-  // elsewhere in it, so it has its name already) and sorted: the order of its entries changes nothing
+  // none, or elsewhere in it, so it has its name already) and sorted: the order of its entries changes nothing
   if (s.px) out.px = s.px.map((m) => ({ n: m.n, a: m.a.map(rv) as Value[], r: m.r })).sort((a, b) => { const x = JSON.stringify(a), y = JSON.stringify(b); return x < y ? -1 : x > y ? 1 : 0; });
   return { key: JSON.stringify(out), values: [...vmap.keys()] };
 }

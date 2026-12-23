@@ -8,6 +8,7 @@ import path from "node:path";
 import { check, runComponent } from "../src/check/oracle.js";
 import { Runtime } from "../src/runtime/index.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
+import { eachMutant } from "./mutant.js";
 import { referenceKeyed } from "./differential/reference.js";
 
 let failures = 0, passes = 0;
@@ -270,6 +271,82 @@ console.log("[pure externals in the runtime]");
   line(fine.receive("e", "cli", "Req", ["#a"]).outcome === "received", "checkPure accepts a pure adapter");
   const gen = fs.readFileSync(path.join(dir, fs.readdirSync(dir).find((f) => f.startsWith("pure"))!), "utf8");
   line(/pure: one fixed function/.test(gen), "the generated Externals interface marks the pure ones");
+}
+
+console.log("[a pure external asked about none answers the same again]");
+{
+  const S = (type: string, timed: boolean, item: string) => `type L = ${type}
+contract C {
+  message Ask(l: L)
+  message Yes
+  message Busy
+  queue 1
+  protocol { initial I  I ? Ask -> W  W ! Yes -> I  W ! Busy -> I }
+}
+service S {
+  provides cli: C
+  external pure ok(l: L): bool
+  external pure two(l: L, m: L): bool
+${timed ? "  time { timer lag 0ms }\n" : ""}  ${item}
+}
+`;
+  // Busy when the second answer is not the first
+  const X = (call: string, set = "") => `component X for S {
+  var x: L
+  var y: L
+  var asked: bool = false
+  var s: bool = false
+  on cli?Ask(l) {
+    if not asked { asked = true ${set} if ${call} { s = true } send cli!Yes }
+    else { if ${call} == s { send cli!Yes } else { send cli!Busy } }
+  }
+}
+`;
+  const NEVER = "property p: never cli!Busy", REACH = "goal g: reach cli!Busy";
+  const cases: [what: string, service: string, component: string, want: string][] = [];
+  for (const type of ["opaque", "ordered"]) for (const timed of [false, true]) {
+    const of = `${type}${timed ? ", with time" : ""}`;
+    cases.push([`none, ${of}`, S(type, timed, NEVER), X("ok(x)"), "proved"], [`none and none, ${of}`, S(type, timed, NEVER), X("two(x, y)"), "proved"],
+      [`none and a value kept, ${of}`, S(type, timed, NEVER), X("two(x, y)", "y = l"), "proved"], [`a value kept, ${of}`, S(type, timed, NEVER), X("ok(x)", "x = l"), "proved"],
+      [`none and a value that changes, ${of}`, S(type, timed, NEVER), X("two(x, l)"), "violation property"],
+      // a goal that only two different answers reach
+      [`none, for a goal, ${of}`, S(type, timed, REACH), X("ok(x)"), "violation unreachable_goal"]);
+  }
+  const wrong = (c: typeof check): string => {
+    for (const [what, s, x, want] of cases) {
+      let got: string;
+      try { const r = c(s, x); got = r.result === "violation" ? `violation ${r.kind}` : r.result; } catch (e) { got = (e as Error).message; }
+      if (got !== want) return `${what}: ${got.slice(0, 120)}, not ${want}`;
+    }
+    return "";
+  };
+  const bad = wrong(check);
+  line(!bad, bad || `${cases.length} programs that ask twice, about none and about values: the second answer is the first's`);
+
+  // the runtime, as generated code runs: the host is asked once over three steps, and again for a value that left the state
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-none-"));
+  const each = (l: string) => `component X for S {\n  var x: L\n  on cli?Ask(l) { if ok(${l}) { } send cli!Yes }\n}\n`;
+  const service = S("opaque", false, NEVER);
+  const none = await loadGenerated(load(service, each("x")), dir, "none"), value = await loadGenerated(load(service, each("l")), dir, "value");
+  const asked = (R: typeof Runtime, g: typeof none): number => {
+    let calls = 0;
+    const sent: string[] = [];
+    const rt = new R(g, { externals: { ok: () => { calls++; return true; }, two: () => true }, output: (o) => { sent.push(o.id); } });
+    for (const v of ["#a", "#b", "#a"]) { const d = rt.receive("e", "cli", "Ask", [v]); if (d.outcome !== "received") throw new Error(JSON.stringify(d)); for (const id of sent.splice(0)) rt.settle("e", "cli", id); }
+    return calls;
+  };
+  line(asked(Runtime, none) === 1 && asked(Runtime, value) === 3, `the runtime asks the host ${asked(Runtime, none)} time about none, ${asked(Runtime, value)} about values that left the state, over three steps`);
+
+  const KEEP = "m.a[k] === null || present.has(";
+  await eachMutant([
+    { name: "none is forgotten after each step", file: "run/step.ts", from: KEEP, to: "present.has(" },
+    { name: "none is forgotten by the runtime alone", file: "run/step.ts", from: KEEP, to: "(m.a[k] === null && !this.opts.fresh) || present.has(" },
+  ], async (m, c, read) => {
+    const R = ((await read("runtime/index.ts")) as { Runtime: typeof Runtime }).Runtime, by = wrong(c), n = asked(R, none);
+    const alone = m.name.includes("alone");
+    line(n === 3 && alone === !by, `mutation "${m.name}": ${by ? `the checker, ${by}; ` : ""}the runtime asks ${n} times`);
+  });
+  fs.rmSync(dir, { recursive: true, force: true });
 }
 
 console.log("");

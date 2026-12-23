@@ -7,9 +7,10 @@
 // of each place (variable order: bit by bit from the most significant, the places interleaved, each place's bit next
 // to its bit in the next state). The step function moves the placeholders like any value; the handlers run in
 // `SymComponent`, a twin of the interpreter (impl.ts, DslComponent) whose integers are bit-vectors over those bits:
-// + and - are circuits, and every comparison and range check is a choice, which the search tries both ways (through
-// the step function's channel for symbolic tests, NeedTest), each under its condition. A step from a skeleton and a
-// set gives, per path through the handler, the next skeleton and the image of the set.
+// + and - are circuits, and every comparison, range check and check of an external's argument (an exact integer) is a
+// choice, which the search tries both ways (through the step function's channel for symbolic tests, NeedTest), each
+// under its condition. A step from a skeleton and a set gives, per path through the handler, the next skeleton and the
+// image of the set.
 //
 // The search is breadth-first over the sets: a level holds, per skeleton, the values reached there for the first
 // time. A failure is found at the first level where it is possible, as in the default engines. Its witness is
@@ -69,6 +70,8 @@ export function e4Refusal(service: RService, comp: RComponent): string | null {
 
 /** an integer of a handler: a bit-vector and the interval its values lie in */
 interface SymInt { v: Vec; lo: bigint; hi: bigint }
+/** the largest integer a value outside a handler can be: 2^53 - 1 (F4) */
+const EXACT = BigInt(Number.MAX_SAFE_INTEGER);
 const isSym = (x: unknown): x is SymInt => typeof x === "object" && x !== null && "v" in x && "lo" in x;
 /** the bits of two's complement that hold every value of [lo, hi] */
 function widthOf(lo: bigint, hi: bigint): number {
@@ -151,6 +154,15 @@ class SymComponent implements ComponentImpl {
     this.made.set(p, x);
     return p;
   }
+  /** the placeholder of a computed argument of external `name`, checked as DslComponent checks it: an integer beyond
+   *  2^53 - 1 never leaves the handler. No choice for an expression whose interval lies within */
+  private exact(x: SymInt, name: string): string {
+    if (x.lo < -EXACT || x.hi > EXACT) {
+      const ok = this.bdd.and(this.cmp(x, ">=", this.cst(-EXACT)), this.cmp(x, "<=", this.cst(EXACT)));
+      if (!this.branch(ok)) throw new RuntimeErr(`argument of '${name}' is beyond the exact integers`);
+    }
+    return this.place(x);
+  }
   /** the value of type t, checked as DslComponent checks it; an integer within its range on this path */
   private checked(t: RType, v: Value | SymInt, what: string, where: string): Value {
     if (t.k === "int") {
@@ -208,7 +220,8 @@ class SymComponent implements ComponentImpl {
       case "call": {
         const args = e.args.map((a) => {
           const v = this.eval(a, st, env, sends, choose);
-          return isSym(v) ? this.place(v) : v;
+          if (!isSym(v)) return v;
+          return this.exact(v, e.name);
         });
         return choose(e.name, args as Value[], sends.length);
       }
