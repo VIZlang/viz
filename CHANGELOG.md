@@ -16,12 +16,13 @@ breaking changes.
   move back, that began on a later message of the unit was reported again, under a second id, by the next step; a new one
   could get the id of the recorded one and be left unreported; and a counter's reading made by a refused unit was
   forgotten, so a move back from it was not seen. The refused unit's observation commit now keeps those ledgers,
-  readings and counts, and nothing the unit did, as a single refused step's does; on an entity with no stored instance it
-  stores the initial one. A refused unit in which one of these changed and no breach was found commits too. The ids of
+  readings and counts, and nothing the unit did; on an entity with no stored instance it stores the initial one, of the
+  instant its attempt made it. A refused unit in which one of these changed and no breach was found commits too. The ids of
   the occurrences that a store already holds are not changed; one that only a refused unit had found, in a store written
   before, keeps the defect until the instance's count of observations passes it. A deadline past its lag keeps its
   identity.
-  Gates `f3` and `identity` of the durable runtime, whose oracle now follows every observation, of the host's tz data too.
+  Gates `f3` and `identity` of the durable runtime, whose oracle now computes every observation itself, of the host's tz
+  data too.
 - **`runtime.tz_mismatch` of a zone the runtime's release does not have** gave the release as both `module` and
   `runtime`; it gives the hash the module has, and `none`.
 

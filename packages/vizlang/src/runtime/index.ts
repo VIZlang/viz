@@ -490,6 +490,9 @@ interface Hold { p: "step" | "out" | null; outer?: Hold }
 
 interface Instance {
   state: State;
+  /** with time: the clock's reading when this runtime made the instance, before any step of it (none: an instance taken
+   *  from the durable payload). Not a part of what is persisted: `observed` alone reads it */
+  made?: number;
   /** the ids of the messages in flight from the component, per port and conversation (see `qkey`), in queue order */
   inflight: Map<string, string[]>;
   /** per port, the ids received (requires ports, to tell copies; `dedup` ports, to tell copies and number them), each
@@ -707,7 +710,7 @@ export class Runtime {
       const s = this.initialOf(entity);
       if (s.k !== "ok") throw new RuntimeErr(`error creating the initial state of '${entity}'`);
       inst = this.instanceIn(s.state);
-      if (this.sem.timed) inst.state.now = this.now();
+      if (this.sem.timed) inst.state.now = inst.made = this.now();
       this.instances.set(entity, inst);
     }
     return inst;
@@ -1841,9 +1844,11 @@ export class Runtime {
   /**
    * The durable runtime, PO11 (i): the instance `before` a unit refused whole (null: none), with what the unit's
    * attempt observed of the world, the instance of `entity` being the attempt's: the ledgers of A3 and A5, the counters'
-   * readings and moves back spent (A2), as an attempt of a single refused step leaves them, and the counts of the
-   * observations. Nothing the unit did is in it. When the attempt found nothing these monitors report (`found`: its
-   * occurrences' identities) and left their ledgers as they were, it is `before` itself.
+   * readings and moves back spent (A2), as the attempt's observations left them, and the counts of the observations.
+   * Nothing the unit did is in it: with no instance before the unit, the rest is the initial one, whose instant is the
+   * clock's reading when the attempt made it, before any member of the unit; the time a member passed is no more kept there
+   * than on an instance the unit found, whose instant stays the one before the unit. When the attempt found nothing these
+   * monitors report (`found`: its occurrences' identities) and left their ledgers as they were, it is `before` itself.
    */
   observed(entity: string, before: InstanceData | null, found: (string | null)[]): InstanceData | null {
     const i = this.instances.get(entity);
@@ -1853,7 +1858,7 @@ export class Runtime {
     if (!b) {
       const s = this.initialOf(entity);
       if (s.k !== "ok") return before;
-      b = dataOf(this.instanceIn({ ...s.state, ...(i.state.now !== undefined ? { now: i.state.now } : {}) }));
+      b = dataOf(this.instanceIn({ ...s.state, ...(i.made !== undefined ? { now: i.made } : {}) }));
     }
     const seen = (d: InstanceData) => JSON.stringify([d.outside, d.tz ?? [], d.origin, d.state.tl ?? null]);
     if (seen(a) === seen(b) && !found.some((o) => o !== null && /^A[235]\|/.test(o))) return before;

@@ -1409,7 +1409,7 @@ export class DurableRuntime {
       // PO11: a StepError whose breaches are all recorded carries the id of their record: the refused step's own
       // observation commit's (the one its report has, and a later run reports them with) when that commit recorded any
       // of them, also when the others were recorded before (a retry of a unit refused whole that finds an occurrence
-      // recorded by an earlier attempt and a new one); else, every one recorded before (a retry that commits nothing),
+      // recorded by an earlier attempt and a new one); else, every one recorded before (a retry that records none),
       // the id its first one was recorded under (the one id they share, when they do). One some breach of which was
       // not committed has none. `ids`, the exact one: the id each breach was recorded under, index for index (every one
       // is: a refused step commits its new breaches before this, and the others were recorded before it). Each breach

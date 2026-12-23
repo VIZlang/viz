@@ -1439,7 +1439,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   recorded the breach; for an occurrence a unit refused whole found, it is derived from the occurrence's identity, and
   what the unit's attempt observed of the clock, the host's tz data and the counters is kept, though nothing the unit
   did is: a retry of the unit, and any step or tick after it, reports nothing again, and the next episode is reported
-  under its own id; for what the runtime
+  under its own id (a pure external that answers two ways is the exception: each attempt asks it again, so each mismatch
+  is a new occurrence, with an id of its own); for what the runtime
   finds about a request before any step (a retry beyond the response horizon, a unit partly taken before, a copy
   whose `dedup` record left the retention, also one a unit's earlier member dropped: the unit is then refused
   whole), from the instance, the port, the conversation, the sorted message ids
@@ -1536,7 +1537,8 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   the receiver's fence and lets its `Viz-Fence` lift holds; one it rejects, committed as in 0.1, does neither.
 - The messages a step sends on one queue are handed as one unit. A unit of one message is POSTed as above, and a
   durable receiver takes such a request, when it carries the fencing headers and an id, as a unit of one: whole or
-  not at all (a message its step rejects, refuses or defers commits nothing, and gets that step's status). A unit
+  not at all (a message its step rejects, refuses or defers is not taken and changes nothing of the component, and gets that
+  step's status; what the attempt observed of the clock, the host's tz data and the counters may be committed). A unit
   of several is one `POST {base}/v0/{entity}/{port}` with body `{"messages": [{"message", "id", "fields"}, ...]}`,
   taken whole in one step (200, `"outcome": "taken"`, with each message's delivery) or not at all (`"outcome":
   "refused"`, with the status of the first message not taken, and its `Retry-After` when that is a 503). A unit is taken only on a 2xx answer (a redirect is

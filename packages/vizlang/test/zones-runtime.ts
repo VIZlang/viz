@@ -257,10 +257,10 @@ console.log("[G6: the runtime refuses other rules]");
 // ---------------------------------------------------------------- the monitor of A-TZ1a (Q7)
 
 const RealFormat = Intl.DateTimeFormat, realParts = RealFormat.prototype.formatToParts;
-/** Runs `f` on a host whose tz data gives `zone` an offset `skew(t)` ms above the real one, or (null) has no such zone */
-function onHost<X>(zone: string, skew: ((t: number) => number) | null, f: () => X): X {
+/** Runs `f` on a host whose tz data gives `zone` (or each zone of a list) an offset `skew(t)` ms above the real one, or (null) has no such zone */
+function onHost<X>(zone: string | string[], skew: ((t: number) => number) | null, f: () => X): X {
   if (skew) RealFormat.prototype.formatToParts = function (this: Intl.DateTimeFormat, d?: Date | number) {
-    const t = Number(d); return realParts.call(this, this.resolvedOptions().timeZone === zone ? t + skew(t) : t);
+    const t = Number(d); return realParts.call(this, [zone].flat().includes(this.resolvedOptions().timeZone) ? t + skew(t) : t);
   } as typeof realParts;
   else (Intl as { DateTimeFormat: unknown }).DateTimeFormat = function (l: string, o: Intl.DateTimeFormatOptions) { if (o.timeZone === zone) throw new RangeError(`Invalid time zone specified: ${zone}`); return new RealFormat(l, o); };
   try { return f(); } finally { RealFormat.prototype.formatToParts = realParts; (Intl as { DateTimeFormat: unknown }).DateTimeFormat = RealFormat; }
@@ -332,6 +332,15 @@ function monitored(R: Rt, which: number): string | null {
     return b.calls.length === 1 && / \+02:00, and tz .* \+01:00$/.test(b.calls[0]) ? null : `a zone beside a fixed offset: ${said(b)}`;
   });
   if (bad) return bad;
+  // two zones that differ at the same time are two episodes, begun by one step and going on by the next
+  bad = onHost(["Europe/Helsinki", "Europe/Dublin"], () => HOUR, () => {
+    const h = host(R, gTwo, at);
+    h.rt.receive("e", "cli", "Ping", []);
+    h.rt.receive("e", "cli", "Ping", []);
+    const names = h.calls.map((c) => /gives (\S+) /.exec(c)?.[1]).join();
+    return names === "Europe/Helsinki,Europe/Dublin" ? null : `two zones that differ at once: ${said(h)}`;
+  });
+  if (bad) return bad;
   { const b = host(R, gBeside, at); b.rt.receive("e", "cli", "Ping", []); if (b.calls.length) return `a zone beside a fixed offset, a host that agrees: ${said(b)}`; }
   // a timer, and a timeout, that find the difference first
   bad = onHost("Europe/Rome", (t) => (t >= at + HOUR ? HOUR : 0), () => {
@@ -355,23 +364,30 @@ function monitored(R: Rt, which: number): string | null {
     return d.outcome === "received" && said(h) === JSON.stringify([want]) ? null : `a host without the zone: ${JSON.stringify(d)}, ${said(h)}`;
   });
 }
+/** a timer the HTTP adapter fires finds the difference first (no other path of the adapter's own): the clock is the test's,
+ *  and stands before the difference until the request that arms the timer is answered */
+async function adapterTimer(serve: typeof serveHttp): Promise<string | null> {
+  const errors: string[] = [], seen: string[] = [], at = T("2024-06-01T10:59:59.950Z");
+  let now = at;
+  RealFormat.prototype.formatToParts = function (this: Intl.DateTimeFormat, d?: Date | number) { return realParts.call(this, Number(d) + (Number(d) >= at + 50 ? HOUR : 0)); } as typeof realParts;
+  try {
+    const srv = await serve(gRome, { clock: () => now, onBreach: (_e, b) => { seen.push(...b); } }, { peers: {}, onError: (e) => { errors.push(e.message); } });
+    try {
+      const res = await fetch(`${srv.url}/v0/e/cli/Go`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ d: "2024-06-01T13:00" }) });
+      await res.arrayBuffer();
+      if (res.status !== 200 || seen.length) return `the request that arms the timer: ${res.status}, ${JSON.stringify(seen)}`;
+      now = at + 50;
+      for (let k = 0; k < 50 && !seen.length; k++) await new Promise((r) => setTimeout(r, 20));
+    } finally { await srv.close(); }
+    return seen.length === 1 && /^tz_rules_differ: at 2024-06-01T11:00:00\.000Z/.test(seen[0]) && !errors.length ? null : `a timer the HTTP adapter fires where the host differs: ${JSON.stringify(seen)}; ${JSON.stringify(errors)}`;
+  } finally { RealFormat.prototype.formatToParts = realParts; }
+}
 console.log("[Q7: the host's tz data against the pinned table]");
 {
   const bad = monitored(runtime, 0);
   line(bad === null, bad ?? "an hour apart, or no data: reported once an episode of an entity and a zone, by a message, a timer, a timeout, a tick or a restored instance, and no step follows the host");
-  // a timer the HTTP adapter fires finds it first (no other path of the adapter's own)
-  {
-    const errors: string[] = [], seen: string[] = [], at = T("2024-06-01T10:59:59.950Z");
-    RealFormat.prototype.formatToParts = function (this: Intl.DateTimeFormat, d?: Date | number) { return realParts.call(this, Number(d) + (Number(d) >= at + 50 ? HOUR : 0)); } as typeof realParts;
-    try {
-      const begun = Date.now(), srv = await serveHttp(gRome, { clock: () => at + (Date.now() - begun), onBreach: (_e, b) => { seen.push(...b); } }, { peers: {}, onError: (e) => { errors.push(e.message); } });
-      const res = await fetch(`${srv.url}/v0/e/cli/Go`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ d: "2024-06-01T13:00" }) });
-      for (let k = 0; k < 100 && !seen.length; k++) await new Promise((r) => setTimeout(r, 20));
-      await srv.close();
-      const tz = seen.filter((x) => /^tz_rules_differ/.test(x));
-      line(res.status === 200 && tz.length === 1 && errors.every((x) => !/tz_rules/.test(x)), `a timer the HTTP adapter fires finds the difference: reported once (${res.status}; ${JSON.stringify(seen)}; ${JSON.stringify(errors)})`);
-    } finally { RealFormat.prototype.formatToParts = realParts; }
-  }
+  const late = await adapterTimer(serveHttp);
+  line(late === null, late ?? "a timer the HTTP adapter fires finds the difference, which the request before it did not: reported once");
   // the reading itself, against instants whose offsets every release has had for decades
   const known: [string, string, string][] = [["Europe/Paris", "2020-07-01T00:00Z", "+02:00"], ["Europe/Paris", "1911-03-01T00:00Z", "+00:09:21"], ["America/St_Johns", "2020-01-01T00:00Z", "-03:30"], ["Asia/Kolkata", "2020-01-01T23:59:59.999Z", "+05:30"], ["America/New_York", "1000-01-01T00:00Z", "-04:56:02"], ["America/New_York", "0001-01-01T00:00Z", "-04:56:02"]];
   const wrong = known.filter(([z, t, o]) => { const h = hostOffset(z, T(t)); return h === null || dates.offsetText(h) !== o; });
@@ -381,7 +397,7 @@ console.log("[Q7: the host's tz data against the pinned table]");
 
 // ---------------------------------------------------------------- the mutations
 
-type Gate = "module" | "rules" | "timers" | "edges" | "loads" | "monitor";
+type Gate = "module" | "rules" | "timers" | "edges" | "loads" | "monitor" | "adapter";
 const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: null, name: "none", file: "lang/zones.ts", from: '.digest("hex")', to: '.digest("hex")' },
   { gate: "rules", name: "the hash without the first instant", file: "lang/zones.ts", from: "[r.from, r.u, r.o]", to: "[r.u, r.o]" },
@@ -408,9 +424,11 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "monitor", name: "only the first zone compared", file: "runtime/index.ts", from: "seen.has(c.zone.name)) return;", to: "seen.size) return;" },
   { gate: "monitor", name: "an entity's episode hidden by another's", file: "runtime/index.ts", from: "      this.found(fresh, `tz_rules_differ", to: "      if ([...this.instances.values()].some((x) => x !== inst && x.tz?.includes(name))) return;\n      this.found(fresh, `tz_rules_differ" },
   { gate: "monitor", name: "a timer or a timeout does not look at the host", file: "runtime/index.ts", from: "if (this.sem.timed) this.observeClock(inst, now, v, fresh);", to: "if (this.sem.timed) this.observeRange(inst, v, fresh);" },
+  { gate: "adapter", name: "a timer the HTTP adapter fires does not look at the host", file: "runtime/index.ts", from: "if (this.sem.timed) this.observeClock(inst, now, v, fresh);", to: "if (this.sem.timed) this.observeRange(inst, v, fresh);" },
   { gate: "monitor", name: "a step outside the ranges ends the episode", file: "runtime/index.ts", from: "if (!out) this.observeZones(inst, now, fresh);", to: "if (!out) this.observeZones(inst, now, fresh); else delete inst.tz;" },
   { gate: "monitor", name: "the monitor off", file: "runtime/index.ts", from: "if (!out) this.observeZones(inst, now, fresh);", to: "" },
   { gate: "monitor", name: "an episode reported at each step", file: "runtime/index.ts", from: "if (inst.tz?.includes(name)) return;", to: "" },
+  { gate: "monitor", name: "an episode of one zone hides another's", file: "runtime/index.ts", from: "if (inst.tz?.includes(name)) return;", to: "if (inst.tz?.length) return;" },
   { gate: "monitor", name: "an episode that never ends", file: "runtime/index.ts", from: "if (host === pinned) { if (inst.tz) inst.tz = inst.tz.filter((z) => z !== name); return; }", to: "if (host === pinned) return;" },
   { gate: "monitor", name: "one report for each clock of the zone", file: "runtime/index.ts", from: "if (!c.zone || seen.has(c.zone.name)) return;", to: "if (!c.zone) return; if (seen.has(c.zone.name)) inst.tz = [];" },
   { gate: "monitor", name: "the episode lost when the instance is exported", file: "runtime/index.ts", from: "...(i.tz?.length ? { tz: i.tz } : {}), ", to: "" },
@@ -423,17 +441,19 @@ let run = 0;
 await eachMutant(MUTANTS, async (x, _check, loadFile) => {
   const m = x as (typeof MUTANTS)[number];
   const D = (await loadFile("lang/dates.ts")) as typeof DatesT, Z = (await loadFile("lang/zones.ts")) as typeof ZonesT, R = (await loadFile("runtime/index.ts")) as Rt, V = (await loadFile("gen/validate/index.ts")) as typeof ValidateT;
-  const gates: Record<Gate, () => string | null> = {
+  const gates: Record<Gate, () => string | null | Promise<string | null>> = {
     module: () => moduleChecks(V), rules: () => rulesHold(D, Z, 600, { changed: 0, jumped: 0, crossed: 0, outside: 0 }), timers: () => timersAtDates(R), edges: () => atEdges(R), loads: () => loads(R), monitor: () => monitored(R, 1),
+    adapter: async () => adapterTimer(((await loadFile("runtime/http.ts")) as { serveHttp: typeof serveHttp }).serveHttp),
   };
   run++;
   if (m.gate === null) {
-    const bad = (Object.keys(gates) as Gate[]).flatMap((g) => { try { const b = gates[g](); return b === null ? [] : [`${g}: ${b}`]; } catch (e) { return [`${g} throws: ${(e as Error).message}`]; } });
+    const bad: string[] = [];
+    for (const g of Object.keys(gates) as Gate[]) { try { const b = await gates[g](); if (b !== null) bad.push(`${g}: ${b}`); } catch (e) { bad.push(`${g} throws: ${(e as Error).message}`); } }
     line(!bad.length, `the control, a copy with no mutation, ${bad.length ? `fails ${bad.join("; ").slice(0, 400)}` : "passes every gate"}`);
     return;
   }
   let bad: string | null;
-  try { bad = gates[m.gate](); } catch (e) { bad = `throws: ${(e as Error).message}`; }
+  try { bad = await gates[m.gate](); } catch (e) { bad = `throws: ${(e as Error).message}`; }
   line(bad !== null, `the mutation '${m.name}' ${bad !== null ? "fails" : "passes"} the gate ${m.gate}${bad ? `: ${bad.slice(0, 150)}` : ""}`);
 }, true);
 line(run === MUTANTS.length, `${run} copies played`);
