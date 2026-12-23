@@ -11,9 +11,11 @@ import { validateModule } from "../../src/gen/validate/index.js";
 import type { RComponent, RService, Value } from "../../src/lang/typecheck.js";
 import * as runtime from "../../src/runtime/index.js";
 
+/** a value as text, with -0, which JSON writes as 0, NaN and the infinities (null), a bigint and undefined told apart */
+const text = (x: unknown) => JSON.stringify(x, (_k, v: unknown) => (typeof v === "bigint" ? `${v}n` : v === undefined ? "undefined" : typeof v === "number" && (Object.is(v, -0) || !Number.isFinite(v)) ? `number ${Object.is(v, -0) ? "-0" : v}` : v));
 /** what a run or a read did, as text */
 const ended = (f: () => unknown): string => {
-  try { return JSON.stringify(f()); } catch (e) {
+  try { return text(f()); } catch (e) {
     return e instanceof RuntimeErr ? `error ${JSON.stringify([e.message, e.code, e.where, e.coded?.values])}` : `stops: ${(e as Error).message}`;
   }
 };
@@ -40,12 +42,12 @@ export class Beside {
   run<T>(own: (choose: Chooser, ctx: RunContext) => T, vars: Vars, port: string, msg: string, args: Value[], choose: Chooser, ctx: RunContext): T {
     const log: { ask: string; got?: unknown; threw?: unknown }[] = [];
     const watch = <A extends unknown[], R>(name: string, f: (...a: A) => R) => (...a: A): R => {
-      const x: (typeof log)[number] = { ask: JSON.stringify([name, ...a]) };
+      const x: (typeof log)[number] = { ask: text([name, ...a]) };
       log.push(x);
       try { const r = f(...a); x.got = r; return r; } catch (e) { x.threw = e; throw e; }
     };
     const answer = (name: string) => (...a: unknown[]): never => {
-      const x = log[at++], ask = JSON.stringify([name, ...a]);
+      const x = log[at++], ask = text([name, ...a]);
       if (!x || x.ask !== ask) throw new Error(`asks ${ask}, where the interpreter asked ${x?.ask ?? "nothing"}`);
       if ("threw" in x) throw x.threw;
       return x.got as never;

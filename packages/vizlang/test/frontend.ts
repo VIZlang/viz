@@ -692,7 +692,7 @@ const MUTATIONS: { name: string; file: string; from: string; to: string }[] = [
   { name: "RR-R: a refusal is not recorded", file: "run/step.ts", from: "n.dd!.push({ p: i, k: conv ? conv.k : null, id: head.id!, r: [] });", to: "" },
   { name: "a copy of a request puts a reply in flight", file: "run/step.ts", from: "if (isRR(p)) return { k: \"ok\", state: n, events: [], outcome: \"replayed\" };", to: "if (isRR(p)) { (conv ? conv.co : n.co[i]).push({ m: \"Busy\", a: [] }); return { k: \"ok\", state: n, events: [], outcome: \"replayed\" }; }" },
   { name: "SN2: the environment sends from any sender", file: "run/step.ts", from: "values(f.type).filter((v) => v === null || by.includes(v as string))", to: "values(f.type)" },
-  { name: "SN2: a step takes any sender", file: "run/step.ts", from: "return !by || by === \"any\" || by.includes(values[values.length - 1] as string);", to: "return true;" },
+  { name: "SN2: a step takes any sender", file: "run/step.ts", from: "return !!by && (by === \"any\" || by.includes(values[values.length - 1] as string));", to: "return true;" },
   { name: "SN2: an unlisted event is allowed", file: "lang/typecheck.ts", from: "if (!allow.some((x) => x.ev === ev)) err(\"type.sender_unlisted\"", to: "if (false) err(\"type.sender_unlisted\"" },
   { name: "SN3: an event's sender is not compared", file: "run/step.ts", from: "(e.sender === undefined || values[values.length - 1] === e.sender)", to: "true" },
   { name: "read actions are not explored", file: "run/step.ts", from: "for (const read of this.readNames[i]) {", to: "for (const read of [] as string[]) {" },

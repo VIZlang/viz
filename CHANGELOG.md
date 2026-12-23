@@ -43,14 +43,15 @@ breaking changes.
 - **Requests, reads and senders in the generated code and the runtime, in process (item 9 of 0.2, milestone M2;
   docs/spec.md, "In the runtime"; docs/design/item9-proof.md, 3.8).** `viz gen` and `Runtime` take programs with request
   clauses, reads and senders. A request is answered once: `Delivery` has its `reply` (and `replies`, those of the step,
-  also from `fire` and `timeout`), and a retry with its id gets the same answer with nothing run (outcome `replayed`, or the new `pending`). An
-  id used again for another request is refused (`runtime.id_reuse`), and that and a request out of the protocol are
-  reported once, as the breach `client_deviation`. `Runtime.read` gives a read's value between steps. `receive` and `read` take the
-  `sender`, refused when `allow` does not list it (`runtime.sender_refused`), and reported when it is no value of its type
-  (`sender_form`). A request whose bound may pass the end of the range of dates is refused. `serveHttp` and the
-  durable runtime still refuse these programs (`runtime.frontend_forms`), and so do they, `viz gen` and `Runtime` a component that is the client of
-  such a contract. The validator has the rule R69, for reads. Tested by `test/frontend-runtime.ts` with its mutations, two conformance cases
-  and `examples/cart` in process, and `run-timed.ts --frontend`, which now runs the generated module beside the
+  also from `fire` and `timeout`), and a retry with its id gets the same answer with nothing run (outcome `replayed`, or
+  the new `pending`). An id used again for another request is refused (`runtime.id_reuse`), and that and a request out
+  of the protocol are each reported once, as the breach `client_deviation`. `Runtime.read` gives a read's value between
+  steps. `receive` and `read` take the `sender`, refused with nothing left behind when `allow` does not list it
+  (`runtime.sender_refused`), and reported when it is no value of its type (`sender_form`). A request whose bound may
+  pass the end of the range of dates is refused. `serveHttp` and the durable runtime still refuse these programs
+  (`runtime.frontend_forms`), and so do they, `viz gen` and `Runtime` a component that is the client of such a contract.
+  The validator has the rule R69, for reads. Tested by `test/frontend-runtime.ts` with its mutations, two conformance
+  cases and `examples/cart` in process, and `run-timed.ts --frontend`, which now runs the generated module beside the
   interpreter. A module of a program without these forms is the same, byte for byte.
 - **An example with a named time zone, `examples/daily-cutoff` (item 4 of 0.2, milestone M5)**: a daily collection at 16:00
   in Paris and a promise of 24 hours. Its wrong component is proved with a fixed offset, and has a counterexample on the

@@ -84,6 +84,7 @@ export function domains(pair: Pair): (t: RType) => Value[] {
     else if (s.k === "for") s.body.forEach(stmt);
   };
   for (const h of pair.component.handlers.values()) h.body.forEach(stmt);
+  for (const r of pair.component.reads?.values() ?? []) expr(r.e);
   for (const v of pair.component.vars) if (typeof v.init === "number") lits.add(v.init);
   const opaque = Array.from({ length: Math.max(2, ...pair.service.ports.map((p) => (p.max ?? 0) + 1)) }, (_x, n) => `#${n + 1}`);
   return (t) => {
@@ -582,7 +583,22 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
   // pending on each conversation; and that the reply the runtime gives is the one the model sends, to that request
   const answers = new Map<string, string>(), pend = new Map<string, string>();
   const domain = domains(pair);
-  const checkReplies = (got: Did, events: string[], i: number, sl: string, id: string | undefined): string | null => {
+  // the values of the replies, which viz run shows nowhere (a reply is in no queue): the step function's own events, on
+  // the trace's actions
+  const paired = ports.some((p) => p.provided && !!p.contract.requests), begin = paired ? sem.initial() : null;
+  let model: State | null = begin?.k === "ok" ? begin.state : null;
+  const modelReplies = (t: TraceStep): Record<string, Value>[] => {
+    if (!model) return [];
+    const r = sem.step(model, t.act, t.externals);
+    model = r.k === "ok" ? r.state : null;
+    return (r.k === "ok" || r.k === "violation" ? r.events : []).flatMap((e) => {
+      const p = ports.find((x) => x.name === e.port)!;
+      if (e.dir !== "!" || !p.provided || !p.contract.requests) return [];
+      const fields = p.contract.messages.get(e.msg)!.fields, vs = datesOf(fields, e.values, "out") as Value[];
+      return [Object.fromEntries(fields.map((f, k) => [f.name, vs[k]]))];
+    });
+  };
+  const checkReplies = (got: Did, events: string[], values: Record<string, Value>[], i: number, sl: string, id: string | undefined): string | null => {
     const rr = i >= 0 && ports[i].provided && !!ports[i].contract.requests;
     if (rr && got.outcome === "received" && !got.copy) pend.set(sl, id!);
     const want: string[] = [];
@@ -596,6 +612,8 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
     }
     const have = (got.replies ?? []).map(([r, t]) => { const x = JSON.parse(t) as { port: string; key?: string; reply: { message: string } }; answers.set(r, JSON.stringify(x.reply)); return `${r} ${x.port} ${x.key ?? ""} ${x.reply.message}`; });
     if (JSON.stringify(have) !== JSON.stringify(want)) return `the runtime replies ${JSON.stringify(have)}, viz run ${JSON.stringify(want)}`;
+    const fields = (got.replies ?? []).map(([, t]) => (JSON.parse(t) as { reply: { fields: Record<string, Value> } }).reply.fields);
+    if (!strictEqual(fields, values)) return `the runtime's replies have the fields ${strictText(fields)}, the model's ${strictText(values)}`;
     if (!rr) return null;
     const was = answers.get(id!);
     if (got.copy ? got.answer !== (was ?? "pending") : was !== undefined && was !== got.answer) return `the request ${id} is answered ${got.answer}, and was ${was ?? "pending"}`;
@@ -708,6 +726,7 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
       case "redeliver": q(toComp, sl).push({ ...delivered.get(sl)!, d: 1 }); break;
     }
     if (!want) return `step ${k + 1}: viz run stopped before it (${ir.result})`;
+    const replied = modelReplies(trace.steps[k]);
     // G6: the calls of the external predicates, by name, arguments and position among the sends
     const callDiff = callsDiffer(wantCalls[k], await net.calls(), pure);
     if (callDiff) return `step ${k + 1} (${JSON.stringify(act)}): ${callDiff}`;
@@ -738,7 +757,7 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
     }
     const wantEvents = want.events ?? [];
     if (JSON.stringify(got.events) !== JSON.stringify(wantEvents)) return `step ${k + 1} (${JSON.stringify(act)}): events ${JSON.stringify(got.events)}, viz run ${JSON.stringify(wantEvents)}`;
-    const badReply = got.outcome === undefined ? null : checkReplies(got as Did, wantEvents, act.type === "deliver" ? i : -1, sl, request);
+    const badReply = got.outcome === undefined ? null : checkReplies(got as Did, wantEvents, replied, act.type === "deliver" ? i : -1, sl, request);
     if (badReply) return `step ${k + 1} (${JSON.stringify(act)}): ${badReply}`;
     const snap = await net.snapshot();
     // item 9: every read with every choice of its parameters, against the interpreter's on the same variables
