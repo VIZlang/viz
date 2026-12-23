@@ -348,9 +348,31 @@ ${timed ? "  time { timer lag 0ms }\n" : ""}  ${item}
   };
   const bad = wrong(check);
   line(!bad, bad || `${cases.length} programs that ask twice, about none and about values: the second answer is the first's`);
+
+  // the runtime, as generated code runs: the host is asked once over three steps, and again for a value that left the state
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-none-"));
+  const each = (l: string) => `component X for S {\n  var x: L\n  on cli?Ask(l) { if ok(${l}) { } send cli!Yes }\n}\n`;
+  const service = S("opaque", false, NEVER);
+  const none = await loadGenerated(load(service, each("x")), dir, "none"), value = await loadGenerated(load(service, each("l")), dir, "value");
+  const asked = (R: typeof Runtime, g: typeof none): number => {
+    let calls = 0;
+    const sent: string[] = [];
+    const rt = new R(g, { externals: { ok: () => { calls++; return true; }, two: () => true }, output: (o) => { sent.push(o.id); } });
+    for (const v of ["#a", "#b", "#a"]) { const d = rt.receive("e", "cli", "Ask", [v]); if (d.outcome !== "received") throw new Error(JSON.stringify(d)); for (const id of sent.splice(0)) rt.settle("e", "cli", id); }
+    return calls;
+  };
+  line(asked(Runtime, none) === 1 && asked(Runtime, value) === 3, `the runtime asks the host ${asked(Runtime, none)} time about none, ${asked(Runtime, value)} about values that left the state, over three steps`);
+
+  const KEEP = "m.a[k] === null || present.has(";
   await eachMutant([
-    { name: "an answer about none is forgotten", file: "run/step.ts", from: "m.a[k] === null || present.has(", to: "present.has(" },
-  ], (m, mutated) => { const why = wrong(mutated); line(!!why, `the mutation '${m.name}' fails: ${why || "nothing fails"}`); });
+    { name: "none is forgotten after each step", file: "run/step.ts", from: KEEP, to: "present.has(" },
+    { name: "none is forgotten by the runtime alone", file: "run/step.ts", from: KEEP, to: "(m.a[k] === null && !this.opts.fresh) || present.has(" },
+  ], async (m, c, read) => {
+    const R = ((await read("runtime/index.ts")) as { Runtime: typeof Runtime }).Runtime, by = wrong(c), n = asked(R, none);
+    const alone = m.name.includes("alone");
+    line(n === 3 && alone === !by, `mutation "${m.name}": ${by ? `the checker, ${by}; ` : ""}the runtime asks ${n} times`);
+  });
+  fs.rmSync(dir, { recursive: true, force: true });
 }
 
 console.log("");

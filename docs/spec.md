@@ -1363,7 +1363,10 @@ the clock, so the same input gives the same output, byte for byte.
 With time, a `deliver` of a message with instants may have `times`, the offset of each instant after arrival in
 ms (default: the start of its window), or `late: true`: an instant is outside its window and the runtime rejects
 the message (a copy that a `dedup` record answers is replayed instead). `viz run` keeps a virtual clock that only `advance` moves; its ticks are as fine as the decimals of
-the trace.
+the trace. The option `scale` of the API sets them, a power of 10 per ms. With one below 1 a tick is 10 ms or more, and the
+run is refused (`trace.invalid`) when a duration of the program (the lag, a window, a timeout, the bound of a property, a
+value of a duration type or a duration in a handler) or the end of a unit of its dates is no whole number of ticks: a timer
+of 4 ms would fire with one of 1 ms. An `advance` or an offset of the trace that is none is refused at its step.
 
 On a keyed port every `act` but `read` has `key`, the conversation's key, and a step may have `watch` (see "Keys,
 conversations and instances").
@@ -1557,7 +1560,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   numbers, exactly.
 - **Pure externals** (0.1, F7). An instance keeps the result of each call to a pure external, as the memo of the
   semantics, and answers a later call with the same arguments from it, without calling the adapter. An entry leaves
-  when its opaque or ordered argument is no longer in the instance's state, which holds, as the semantics' does,
+  when an opaque or ordered argument of it, other than `none`, is no longer in the instance's state, which holds, as the semantics' does,
   the last message the runtime took from each client (a message on its way to the runtime is not in it), so the
   runtime asks the adapter again only where the semantics would; a pure adapter must answer alike. With `checkPure: true`
   the runtime calls a pure external twice with the same arguments and refuses the step as a `runtime_error` when

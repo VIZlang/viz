@@ -341,33 +341,41 @@ export function generateForgotten(seed: number): Program {
   const property = of(["never cli!Busy", "at_most 0 cli!Busy", ...(per ? [] : ["for each j: never cli[j]!Busy"])]);
   // the keys of the second port have a type of their own, or the first's: with one of their own the program is smaller
   const own = form === "two ports" && of([false, true]);
-  // a value that is asked about and dropped before the reply, so that the client, which sends after it, brings one that
-  // is not it: the one value that the state holds then, the key, breaks nothing
-  if (pure === "asked") return {
-    what: [per ? "per" : "one port", "a handler", "a key", pure].join(", "), verdict: "property p", service: `type K = opaque
-contract C {
+  const at = (p: string) => (per ? p : `${p}[c]`), ask = "tok = new  if ok(tok) { seen = true }  tok = none";
+  // a value that is asked about and dropped before the client brings its own, which is then not it. On one port, and in a
+  // `per` component, the client brings two in the conversation of the question, whose reply comes after it: the state holds
+  // one value then, the key, so one of the two is new. With a second port, which has the question, a conversation of the
+  // first goes on only once the value was asked about, and the client then brings one that is no key of the two
+  if (pure === "asked") {
+    const two = form === "two ports", asks = two ? "web" : "cli", of2 = two ? "K" : lease;
+    const put = `${ask}  send ${per ? asks : `${asks}[${late || two ? "who" : "c"}]`}!Yes`, who = !per && (late || two);
+    const shop = (name: string, use: string, no = false) => `contract ${name} {
   key fresh k: K
   message Open
-  message Use(l: K)
-  message Yes
+${use ? `  message ${use}\n` : ""}${no ? "  message No\n" : ""}  message Yes
   message Busy
-  protocol { initial I  I ? Open -> W  W ! Yes -> J  W ! Busy -> E  J ? Use -> U  U ! Yes -> E  U ! Busy -> E }
-  request Open -> Yes within 1ms else Busy
-  request Use -> Yes within 1ms else Busy
-}
-service S {
+  protocol { initial I  I ? Open -> W  W ! Yes -> ${use ? "J" : "E"}  ${no ? "W ! No -> E  " : ""}W ! Busy -> E  ${use ? `J ? Use -> U  U ! Yes -> E  U ! Busy -> E ` : ""}}
+  request Open -> Yes${no ? ", No" : ""} within 1ms else Busy
+${use ? "  request Use -> Yes within 1ms else Busy\n" : ""}}
+`;
+    return {
+      what: [form, late ? "a timer" : "a handler", of2 === "K" ? "a key" : "a lease", pure].join(", "), verdict: "property p", service: `type K = opaque
+type L = opaque
+${two ? shop("C", "Use(l: K)", true) + shop("D", "") : shop("C", `Use(l: ${lease}, m: ${lease})`)}service S {
   provides cli: C${per ? "" : " max 1"}
-  external pure ok(l: K): bool
+${two ? "  provides web: D max 1\n" : ""}  external pure ok(l: ${of2}): bool
   property p: ${property}
   time { timer lag 0ms }
 }
 `, component: `component X for S${per ? " per id: K" : ""} {
   var seen: bool = false
-  var tok: K
-  on ${per ? "cli" : "cli[c]"}?Open { tok = new  if ok(tok) { seen = true }  tok = none  send ${per ? "cli" : "cli[c]"}!Yes }
-  on ${per ? "cli" : "cli[c]"}?Use(l) { if not seen or l == ${per ? "id" : "c"} or ok(l) { send ${per ? "cli" : "cli[c]"}!Yes } else { send ${per ? "cli" : "cli[c]"}!Busy } }
-}
-` };
+  var tok: ${of2}
+${who ? "  var who: K\n" : ""}${late ? "  timer t\n" : ""}  on ${at(asks)}?Open { ${who ? "who = c  " : ""}${late ? "start t after 1ms" : put} }
+${two ? "  on cli[c]?Open { if seen { send cli[c]!Yes } else { send cli[c]!No } }\n" : ""}  on ${at("cli")}?Use(${two ? "l" : "l, m"}) { if ${two ? "l == c or l == who or ok(l)" : "not seen or l == m or ok(l) or ok(m)"} { send ${at("cli")}!Yes } else { send ${at("cli")}!Busy } }
+${late ? `  on t { ${put} }\n` : ""}}
+`,
+    };
+  }
   const contract = (name: string, open: boolean, use: boolean) => `contract ${name} {
   key fresh k: K
 ${open ? "  message Open\n" : ""}${use ? `  message Use(l: ${lease})\n` : ""}  message Yes
@@ -383,7 +391,6 @@ ${form === "one port" ? "" : `  provides web: D${per ? "" : " max 1"}\n`}${pure 
   time { timer lag 0ms }
 }
 `;
-  const at = (p: string) => (per ? p : `${p}[c]`), ask = "tok = new  if ok(tok) { seen = true }  tok = none";
   // the value is made once another was forgotten: by a timer that the first opening starts, or by the second opening; in
   // a `per` component, which has one, by the first. One that a pure external was asked about at the first is dropped
   const make = late ? "start t after 1ms" : "tok = new", once = late || per, told = `${asKey ? "c" : "l"} != tok`;

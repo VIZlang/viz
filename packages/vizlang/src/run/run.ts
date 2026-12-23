@@ -8,8 +8,9 @@ import { errorCode, type RuntimeCode, type StopCode, type TraceCode } from "../c
 import { RPort, RService, RType, Value, typeName } from "../lang/typecheck.js";
 import { DEFAULT_MAX_STATES, type Step } from "../check/explore.js";
 import { ComponentImpl, checkValue } from "../check/impl.js";
+import { eachDuration } from "../check/timed.js";
 import { Renderer } from "./render.js";
-import { Action, AnswerStop, Call, Semantics, State, StepResult, entryTimersOf, readLimitText, inexact, ticksOf } from "./step.js";
+import { Action, AnswerStop, Call, Semantics, State, StepResult, entryTimersOf, readLimitText, inexact, ticksInMs, ticksOf, whole } from "./step.js";
 import { Clocks, type RunStart, parseUnit, startOf } from "../lang/dates.js";
 import { gaps, ordOf, orderedIn } from "../lang/ordered.js";
 
@@ -20,7 +21,8 @@ export interface RunOptions {
   seed?: number;
   /** with a seed, the most steps to add after the trace (default 100) */
   steps?: number;
-  /** with time (F5): ticks of the virtual clock per ms, a power of 10 (another is an error). Default: enough for every decimal of the
+  /** with time (F5): ticks of the virtual clock per ms, a power of 10. Another is an error, and so is one below 1 at which
+   *  a duration of the program or a unit of its dates is no whole number of ticks. Default: enough for every decimal of the
    *  trace's `advance` and `times` */
   scale?: number;
   /** with date clocks (F5b): the run's first instant, as "@2027-01-05T13:20:00.000" in the first clock's offset
@@ -152,6 +154,16 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
   };
   if (opts.scale !== undefined && dateStart !== undefined && !onTick(dateStart)) {
     return { result: "error", message: `the run starts ${msOf(dateStart)} ms after ${clocks!.startText(startOf(0, 0))}, between two ticks of the clock (${scale} per ms)`, code: "trace.start" };
+  }
+  // the clock holds whole ticks: a timer of 4 ms on ticks of 10 ms would fire at once, and before one of 1 ms. The language's
+  // durations are whole ms, so only a scale below 1 has one that is between two ticks
+  if (scale < 1 && (service.time || clocks)) {
+    const tick = Number(`1e${-Math.round(Math.log10(scale))}`);
+    let bad = "";
+    eachDuration(service, decl, (ms, what) => { if (!bad && ms % tick !== 0) bad = `${ms} ms (${what})`; });
+    const end = bad ? null : clocks?.between(tick);
+    if (end) bad = `${end.ms} ms (the end of a unit of ${end.name}, from ${clocks!.startText(startOf(0, 0))})`;
+    if (bad) return { result: "error", message: `the scale of the run, ${scale} ticks per ms, has no whole number of ticks for ${bad}`, code: "trace.invalid" };
   }
   // F7: a run (a trace or a seed) may send again a value that left the state, so it keeps every result of a pure
   // external; only the checker, whose values never come back, drops them (and so for the used keys of 'key fresh')
@@ -492,12 +504,12 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
       const choices = [...sem.enabled(s, () => [null]).filter((a) => a.type !== "tick" && due(s, a) && fits(s, a)), ...openings(s)];
       // with time: time may pass to the next deadline (the end of a unit of dates is one), and not when something is at
       // its own, which comes first
-      const next = sem.timed ? Math.min(...sem.invariants(s).map((x) => x.h + x.b * scale - s.now!)) : 0;
+      const next = sem.timed ? Math.min(...sem.invariants(s).map((x) => x.h + whole(x.b, scale) - s.now!)) : 0;
       const passes = (ticks: number) => {
         // (near 2^53 ticks and past it, two instants a tick apart may be one number of ms: a part that is exact passes, then the rest)
         let part = ticks;
-        while (Number.isFinite(part) && part > 0 && (!Number.isSafeInteger(part) || ticksOf(part / scale, scale) !== part)) part = Math.floor(part / 2);
-        if (part > 0 && Number.isFinite(part)) choices.push({ type: "advance", ms: part / scale });
+        while (Number.isFinite(part) && part > 0 && (!Number.isSafeInteger(part) || ticksOf(ticksInMs(part, scale), scale) !== part)) part = Math.floor(part / 2);
+        if (part > 0 && Number.isFinite(part)) choices.push({ type: "advance", ms: ticksInMs(part, scale) });
       };
       passes(next);
       // a read no property names is still possible and is listed; it is not drawn, since it changes nothing

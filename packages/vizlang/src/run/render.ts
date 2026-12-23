@@ -7,7 +7,7 @@
 import { MapValue, RPort, RType, Value, isRR } from "../lang/typecheck.js";
 import type { Step } from "../check/explore.js";
 import { Vars } from "../check/impl.js";
-import { Action, Call, Conv, Event, Msg, Semantics, State, StepResult, ticksOf } from "./step.js";
+import { Action, Call, Conv, Event, Msg, Semantics, State, StepResult, ticksOf, whole } from "./step.js";
 import { format } from "../lang/dates.js";
 import { ordOut } from "../lang/ordered.js";
 
@@ -198,7 +198,7 @@ export class Renderer {
       const cv = s.cv![i].find((x) => x.te !== undefined && x.te !== null && (this.sem.kind[i] === "exchange" || x.k === k));
       const st = cv ? cv.mv : "?";
       const d = cv ? this.sem.cto[i].get(st)!.find((x) => x.msg === a.msg)!.d : 0;
-      return `runtime delivers ${lab}?${a.msg} to the component: the timeout of ${this.ms(d * (this.sem.opts.scale ?? 1))} ms in state '${st}' (the conversation closes; what is still in flight on it is discarded)`;
+      return `runtime delivers ${lab}?${a.msg} to the component: the timeout of ${this.ms(whole(d, this.sem.opts.scale ?? 1))} ms in state '${st}' (the conversation closes; what is still in flight on it is discarded)`;
     }
     switch (a.type) {
       case "read": {

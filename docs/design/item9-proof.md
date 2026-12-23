@@ -1356,7 +1356,9 @@ each step:
 
 A program with a pure external and without `key fresh` has its trace built with the search's own names first, and
 rebuilt as above only when `viz run` does not give that one name by name (OI-20): the argument is the same, with no used
-keys. Every other program has its trace built with the search's own names, as `viz run` keeps nothing that the search
+keys. `viz run` replays the rebuilt one too, and another result is an internal error. With time or a timeline the steps
+that are given are `viz run`'s and the text of the violation is the build's, which may name a key: so the names of each
+step of the build are compared with those of `viz run`'s, and a difference is another result in both forms. Every other program has its trace built with the search's own names, as `viz run` keeps nothing that the search
 forgets.
 
 *(3) The number of states.* `V(p) ⊆ |t|`, a set of values that are in the state already, so a state of the program without
@@ -1391,7 +1393,9 @@ back breaks a property or leaves a read without a value. The counterexamples hav
 after a key, or a value that a pure external was asked about, was forgotten: one that the client opens with, or one that
 `new` makes, of the key's type or of another, in a handler or in a timer. Each counterexample is replayed by `viz run`.
 Each program is listed with what it needs, a key of the first port, one of the second or an answer: without the notes of
-those values in `N`, its counterexample must be one that `viz run` does not give.
+those values in `N`, its counterexample must be one that `viz run` does not give. One program of each kind that the
+generator makes with one port or with `per` is listed, and one with two ports, whose search is longer; `--forgotten N` takes
+the others. `test/keyed.ts` has the programs without `key fresh`: each form of the rebuilding, and the text.
 
 ## 7. The closed loop: the ledger rows of item 9
 

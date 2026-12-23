@@ -358,8 +358,91 @@ service S {
   var tok: L
   var x: L
   var n: int[0..2] = 0
-  on cli?Go { x = new  if good(x) { if n == 2 { tok = x  send cli!Tok(x) } else { send cli!No(x) } } else { if n < 2 { n = n + 1 }  send cli!No(x) } }
+  on cli?Go { x = new  if good(x) { if n == 2 { tok = x  send cli!Tok(x) } else { send cli!No(x)  x = none } } else { if n < 2 { n = n + 1 }  send cli!No(x)  x = none } }
   on cli?Use(l) { if l == tok { send cli!Hit } else { send cli!No(l) } }
+}
+`];
+  // the same with a timeline, where the first build is no run of viz run
+  const LINE = [`type H = timeline back 1 max 1\n${TOKEN[0].replace("message Go\n", "message Go(h: H[0..2])\n")}`, TOKEN[1].replace("  var x: L\n", "  var x: L\n  var hh: H\n").replace("cli?Go { x", "cli?Go(h) { hh = h  x")];
+  // it breaks the property with either names, and only the steps say which are viz run's
+  const OWED = [TOKEN[0].replace("never cli!Hit", "after cli!Tok respond cli!Hit"), TOKEN[1].replace("if l == tok { send cli!Hit } else { send cli!No(l) }", "send cli!No(l)")];
+  // the environment brings a value that must not be the one dropped, whose answer was another
+  const OTHER = [`type L = opaque
+contract C {
+  message Go
+  message Did
+  message Use(l: L)
+  message Yes
+  message Hit
+  protocol { initial I  I ? Go -> W  W ! Did -> U  U ? Use -> V  V ! Hit -> I  V ! Yes -> I }
+}
+service S {
+  provides cli: C
+  external pure good(l: L): bool
+  property p: never cli!Hit
+}
+`, `component X for S {
+  var x: L
+  var seen: bool = false
+  on cli?Go { x = new  if good(x) { seen = true }  x = none  send cli!Did }
+  on cli?Use(l) { if not seen or good(l) { send cli!Yes } else { send cli!Hit } }
+}
+`];
+  // the text of the violation names a key, with time or a timeline too: the third value made, after one was dropped
+  const opens = (time: string, line = false) => [`type L = opaque
+${line ? "type H = timeline back 1 max 1\n" : ""}contract C {
+  message Go${line ? "(h: H[0..2])" : ""}
+  message Did
+  protocol { initial I  I ? Go -> W  W ! Did -> J  J ? Go -> V  V ! Did -> I }
+}
+contract U {
+  key k: L
+  message Open
+  message Done
+  protocol { initial I  I ? Open -> W  W ! Done -> E }
+}
+service S {
+  provides cli: C
+  requires up: U max 1
+  external pure good(l: L): bool
+${time}}
+`, `component X for S {
+  var x: L
+  var y: L
+${line ? "  var hh: H\n" : ""}  var n: bool = false
+  on cli?Go${line ? "(h)" : ""} { ${line ? "hh = h  " : ""}x = new  if not n { n = true  if good(x) { }  x = none } else { y = new  send up[x]!Open  send up[y]!Open }  send cli!Did }
+  on up[k]?Done { }
+}
+`];
+  // the runs past a cut (D6) that the first build lists, 4,097 of them, are not counted against the second
+  const CUT = [`type L = opaque
+contract C {
+  message Hi(v: int[2..5])
+  message Lo(v: int[2..5])
+  message Go
+  message Out
+  queue 2
+  protocol { initial I  I ? Hi -> J  J ? Lo -> K  K ? Go -> K  K ! Out -> K }
+}
+service S {
+  provides cli: C
+  external q(x: int[0..20]): bool
+  external pure good(l: L): bool
+  property p: never cli!Out
+}
+`, `component X for S {
+  var s: set int[2..5] max 2
+  var seen: bool
+  var first: int[0..5]
+  var hits: int[0..1]
+  var t: L
+  on cli?Hi(v) { if v == 5 { add v to s }  t = new  if good(t) { }  t = none }
+  on cli?Lo(v) { if v == 2 { add v to s }  t = new }
+  on cli?Go {
+    seen = false
+    for x in s { if not seen { first = x  seen = true } }
+    if size(s) == 2 { if first == 5 { ${Array.from({ length: 13 }, (_, i) => `if q(${i + 1}) { hits = 1 }`).join("  ")} }  send cli!Out }
+  }
 }
 `];
   // an ordered value in the gap where a dropped one was, with time
@@ -407,7 +490,8 @@ ${time}}
 }
 `];
   const wrong = (c: typeof check): string => {
-    for (const [what, [s, x], used] of [["a value made after two were dropped", TOKEN, ""], ["an ordered value, with time", GAP, ""], ["a value brought after one was dropped", dropped(""), "#1"], ["a value brought after one was dropped, with time", dropped("  time { timer lag 0ms }\n"), "#1"]] as [string, string[], string][]) {
+    for (const [what, [s, x], used] of [["a value made after two were dropped", TOKEN, ""], ["the same, with a timeline", LINE, ""], ["the same, with an answer owed", OWED, ""],
+      ["a value brought with another answer", OTHER, ""], ["an ordered value, with time", GAP, ""], ["a value brought after one was dropped", dropped(""), "#1"], ["a value brought after one was dropped, with time", dropped("  time { timer lag 0ms }\n"), "#1"]] as [string, string[], string][]) {
       let r: R;
       try { r = c(s, x); } catch (e) { return `${what}: ${(e as Error).message.slice(0, 100)}`; }
       if (r.result !== "violation" || r.property !== "p") return `${what}: ${show(r)}`;
@@ -416,14 +500,36 @@ ${time}}
       const use = r.steps.map((y) => y.act as { msg?: string; values?: unknown[] } | undefined).find((y) => y?.msg === "Use");
       if (used && use?.values?.[0] !== used) return `${what}: it is named ${String(use?.values?.[0])}`;
     }
+    for (const [what, [s, x]] of [["", opens("")], [", with time", opens("  time { timer lag 0ms }\n")], [", with a timeline", opens("", true)]] as [string, string[]][]) {
+      let r: R;
+      try { r = c(s, x); } catch (e) { return `a key too many${what}: ${(e as Error).message.slice(0, 100)}`; }
+      if (r.result !== "violation" || r.kind !== "too_many_conversations") return `a key too many${what}: ${show(r)}`;
+      const key = /up\[(#\d+)\]!Open$/.exec(r.steps.at(-1)!.events!.at(-1)!)?.[1];
+      if (!r.detail!.includes(`with key "${key}" while 1 were open`)) return `a key too many${what}: the steps open ${key}, and the text says: ${r.detail}`;
+    }
+    const cut = c(CUT[0], CUT[1], { maxStates: 6_000 });
+    if (cut.result !== "violation") return `a trace built twice past a cut: ${cut.result} ${"reason" in cut ? cut.reason : ""}`;
     return "";
   };
   const bad = wrong(check);
-  line(!bad, bad || "viz run gives each counterexample, name by name");
+  line(!bad, bad || "viz run gives each counterexample, name by name, and the text of the violation has the same names");
   await eachMutant([
-    { name: "the counterexample keeps the names of the search", file: "check/keyed.ts", from: "      stepper = noting;\n    }", to: "    }" },
-    { name: "every counterexample is built again", file: "check/keyed.ts", from: "ran.result === \"violation\" && ran.kind === r.kind", to: "false as boolean && ran.result === \"violation\" && ran.kind === r.kind" },
+    { name: "the counterexample keeps the names of the search", file: "check/keyed.ts", from: "{ ...sem.opts, noteForgotten: true }", to: "{ ...sem.opts }" },
+    { name: "the runs past a cut of the first build are counted in the second", file: "check/keyed.ts", from: "not the second one's\n      cutRuns = 0;", to: "not the second one's" },
+    { name: "the names of a build with time or a timeline are not compared", file: "check/keyed.ts", from: "    if (!forgets) return;\n", to: "    return;\n" },
+    { name: "only what is broken is compared, not the steps", file: "check/keyed.ts", from: " && JSON.stringify(ran.steps) === JSON.stringify(r.steps)) return r;", to: ") return r;" },
+    { name: "the environment brings the name of a value that was dropped", file: "check/keyed.ts", from: "[...canonical(s, colls, owidth).values, ...(s.fg ?? []).filter((x) => x[0] === \"#\")]", to: "canonical(s, colls, owidth).values" },
+    { name: "the values forgotten at a step take the place of those before", file: "run/step.ts", from: "[...new Set([...(s.fg ?? []), ...own])]", to: "[...new Set(own)]" },
+    { name: "a build with a timeline that viz run does not give ends the check", file: "check/keyed.ts", from: "throw new NotReproduced(`internal error: viz run does not reproduce the counterexample on the timelines", to: "throw new Error(`internal error: viz run does not reproduce the counterexample on the timelines" },
+    { name: "every counterexample is built again", file: "check/keyed.ts", from: "try { return replayed(); }", to: "try { if (forgets) throw new NotReproduced(); return replayed(); }" },
   ], (m, mutated) => { const why = wrong(mutated); line(!!why, `the mutation '${m.name}' fails: ${why || "nothing fails"}`); });
+  // a second build that has wrong names (here one that notes nothing) is an internal error, never a counterexample
+  const unnoted = { name: "the second build notes nothing", file: "check/keyed.ts" as const, from: "{ ...sem.opts, noteForgotten: true }", to: "{ ...sem.opts }" };
+  await eachMutant([unnoted, { ...unnoted, name: "and is given as it is", also: ["    return replayed();\n  };", "    return build(id, f, count);\n  };"] }], (m, mutated) => {
+    let said: string;
+    try { const r = mutated(TOKEN[0], TOKEN[1]); said = r.result === "violation" ? `a counterexample, for which viz run gives ${runComponent(TOKEN[0], TOKEN[1], { trace: r.steps }).result}` : show(r); } catch (e) { said = (e as Error).message; }
+    line(m.also ? said === "a counterexample, for which viz run gives stopped" : /^internal error: viz run does not reproduce the counterexample step for step/.test(said), `${m.name}: ${said.slice(0, 120)}`);
+  });
 }
 
 console.log(failures ? `\n${failures} FAILED, ${passes} passed` : `\nall ${passes} checks passed`);

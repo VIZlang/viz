@@ -10,10 +10,17 @@ breaking changes.
 
 ### Fixed
 
+- **`viz run` with a `scale` below 1 reported violations that are not of the program.** Only the API has that option. A
+  duration that is no whole number of ticks was rounded: at 0.1 ticks per ms a timer of 4 ms fired with one of 1 ms, and a
+  property that `viz check` proves was broken. Such a scale is now refused (`trace.invalid`), for programs with and without
+  dates: those with a timer, lag, window, timeout, bound, duration type or unit of dates that is no whole number of ticks.
+  Where each is whole, the comparison of two instants no longer misses by the error of a product (300 s at 0.00001), the
+  `ms` of a seeded step is exact, and an `advance` that is between two ticks by less than a millionth of one is refused.
 - **A counterexample with a pure external had names that `viz run` does not give.** The checker forgets an answer with
   its value and `viz run` keeps it, so a value made later had another name there: the trace did not break the property in
   `viz run`, or, with time, the check ended in an internal error. When `viz run` does not give a counterexample name by
-  name, it is now built again with its names; every other one is as before.
+  name, it is now built again with its names, and replayed before it is given; every other one is as before. With time or a
+  timeline the text of the violation names each key as the steps do.
 - **A pure external asked about `none` was asked again.** The checker forgot the answer about a variable that is not set
   after each step, so a second answer could differ from the first: `viz check` reported a violation that is not one of
   the program, ended in an internal error with time, or proved a goal that only two different answers reach. The answer
