@@ -481,7 +481,6 @@ console.log("[the reader of compiled zones]");
     ["a last transition to the footer's offset, in daylight saving", tzif({ ...ok, named: [["LMT", 0], ["CET", 1], ["CEST", 1]] }), /last transition on daylight saving/],
     ["a last transition to the footer's offset, under another name", tzif({ ...ok, named: [["LMT", 0], ["MEZ", 0], ["CEST", 1]] }), /last transition on the name/],
     ["a last transition into daylight saving that has no mark", tzif({ ...ok, trans: ok.trans!.slice(0, 2), named: [["LMT", 0], ["CET", 0], ["CEST", 0]] }), /last transition on daylight saving/],
-    ["one offset for ever, under another name", tzif({ types: [0], named: [["GMT", 0]], footer: "UTC0" }), /last transition on the name/],
     ["two equal offsets, and a last transition in daylight saving to standard time", equal("AAA", 0), /last transition on daylight saving/],
     ["a rule with no transition before it", tzif({ types: [3600], footer: "CET-1CEST,M3.5.0,M10.5.0/3" }), /no transition to start from/],
     ["daylight saving without its days", tzif({ ...ok, footer: "CET-1CEST" }), /not one this reader takes/],
@@ -543,6 +542,13 @@ console.log("[the reader of compiled zones]");
   const days = tz.zoneTable(tz.readTzif(tzif({ types: [0], trans: [["2026-12-01T00:00", 0]], footer: "AAA0BBB,J59/0,J60/0" })), at("2029-01-01"));
   line(days.u.slice(0, 4).map(iso).join() === ["2027-02-28T00:00", "2027-02-28T23:00", "2028-02-28T00:00", "2028-02-29T23:00"].map((d) => iso(at(d))).join(),
     "day J59 is 28 February and J60 is 1 March, in every year");
+  // with no transition the footer gives the local time of every instant, and its type is compared with nothing (RFC 9636,
+  // 3.2 and 3.3)
+  for (const [what, types, named] of [["another name", [0], ["GMT", 0]], ["a mark of daylight saving", [0], ["UTC", 1]], ["another offset", [3600], ["CET", 0]]] as [string, number[], [string, number]][]) {
+    let got = "";
+    try { const x = tz.readTzif(tzif({ types, named: [named], footer: "UTC0" })); got = JSON.stringify([x.u, x.o, x.rule]); } catch (e) { got = (e as Error).message; }
+    line(got === '[[],[0],{"k":"fixed","o":0}]', `a file with no transition is read from its footer, whatever its type says: ${what}${got.startsWith("[") ? "" : ` (${got})`}`);
+  }
   const one = tz.readRule("AAA3BBB3,M3.5.0,M10.5.0", false);
   line(one.k === "fixed" && one.o === -3 * HOUR, "a rule whose two offsets are equal is one offset");
   const last = tz.readTzif(equal("BBB", 1));

@@ -470,7 +470,7 @@ type Gate = "seeds" | "runs" | "G7" | "definition" | "end" | "text" | "language"
 const GATES: Record<Gate, string> = { seeds: "the seeded runs", runs: "the runs with timers and decimals", G7: "G7", definition: "the clocks against the definition", end: "the end of a range in a gap", text: "the text of a boundary step", language: "the refusal of an empty range, and the text of a proof", start: "the start of a run (Q6)", G5: "G5" };
 const ALIVE = "readonly last: readonly number[];";
 const MUTANTS: (Mutation & { gate: Gate | null })[] = [
-  { gate: "seeds", name: "a seeded run draws the checker's boundary step", file: "run/run.ts", from: 'const choices = [...sem.enabled(s, () => [null]).filter((a) => a.type !== "tick" && due(s, a))', to: "const choices = [...sem.enabled(s, () => [null]).filter((a) => due(s, a))" },
+  { gate: "seeds", name: "a seeded run draws the checker's boundary step", file: "run/run.ts", from: 'const choices = [...sem.enabled(s, () => [null]).filter((a) => a.type !== "tick" && due(s, a) &&', to: "const choices = [...sem.enabled(s, () => [null]).filter((a) => due(s, a) &&" },
   { gate: "seeds", name: "a seeded run goes on at the end of the range", file: "run/run.ts", from: "if (sem.ended(s) >= 0) return", to: "if (sem.ended(s) >= 9) return" },
   { gate: "seeds", name: "a seeded run passes the deadline of a timer that is due", file: "run/run.ts", from: "x.b * scale - s.now!));", to: "x.b * scale - s.now!).filter((d) => d > 0));" },
   { gate: "seeds", name: "the boundary step is listed as a step of a trace", file: "run/run.ts", from: '(a.type !== "tick" && sem.ended(s) < 0)', to: "sem.ended(s) < 0" },

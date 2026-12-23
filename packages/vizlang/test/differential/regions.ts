@@ -15,7 +15,7 @@
 // of the constants divided by q is the same one with time read in another unit, so clocks count units of q, the greatest
 // common divisor.
 import { parse } from "../../src/lang/parser.js";
-import { RService, RType, Value, buildModel } from "../../src/lang/typecheck.js";
+import { RComponent, RService, RType, Value, buildModel } from "../../src/lang/typecheck.js";
 import { DslComponent, TimeRef } from "../../src/check/impl.js";
 import { Action, NeedTest, Semantics, State, StepClock, StepResult, entryTimersOf } from "../../src/run/step.js";
 import { handlesOf, renameHandles, timeConstants, timeSlots } from "../../src/check/timed.js";
@@ -195,32 +195,33 @@ class RegionClock implements StepClock {
 }
 
 /** Rules of a test's own (frontend-rules.ts), given the values the client chooses from, and then the actions the step
- *  function lists in each state, the answers it says are overdue there, and each step the search takes from it (`Within`:
- *  whether at most so many ms passed since an instant of the state): what they return, unless it is "", ends the search
- *  with an error */
-export type Inspect = (service: RService, first: State, domain: (t: RType) => Value[]) => {
+ *  function lists in each state, the answers it says are overdue there, and each action the search tries from it, also one
+ *  that the step function calls not possible (`Within`: whether at most so many ms passed since an instant of the state,
+ *  or fewer, with `strict`): what they return, unless it is "", ends the search with an error */
+export type Inspect = (service: RService, first: State, domain: (t: RType) => Value[], component: RComponent) => {
   listed: (s: State, actions: Action[]) => string;
-  stepped: (s: State, a: Action, r: StepResult, taken?: Taken) => string;
+  stepped: (s: State, a: Action, r: StepResult, taken: Taken) => string;
   /** `said`: the properties whose answer the step function says is owed beyond its bound */
   overdue: (s: State, within: Within, said: string[]) => string;
 };
-type Within = (handle: number, ms: number) => boolean;
-/** What a step was given beside its action: the clock of the state before (`within`), the keys that the `for each`
+type Within = (handle: number, ms: number, strict?: boolean) => boolean;
+/** What a step was given beside its action: the clock of the state before (`within`), whether an instant of the state
+ *  after is the step's own (`fresh`), the keys that the `for each`
  *  properties were asked to watch, each with the choice made, and the windows its instants were chosen in */
-export interface Taken { within?: Within; watch?: { property: string; value: Value; on: boolean }[]; windows?: { lo: number; hi: number; h: number }[] }
+export interface Taken { within: Within; fresh: (handle: number) => boolean; watch?: { property: string; value: Value; on: boolean }[]; windows?: { lo: number; hi: number; h: number }[] }
 
 /** With `target`, only that violation counts: a state or step with another one is a dead end, and the search goes on
  *  until it finds the target or ends. With `narrow`, the search is no reference: it keeps at most `width` states of each
  *  level, down to `depth`, and gives `inspect` the steps of a graph too large to search. */
 export function referenceTimed(serviceSrc: string, componentSrc: string, opts: { maxStates?: number; target?: { kind: string; property?: string }; discrete?: Set<string>; inspect?: Inspect; narrow?: { width: number; depth: number } } = {}): RefResult {
   const maxStates = opts.maxStates ?? 200_000;
-  let service: RService, sem: Semantics, vars: { name: string; type: RType }[], K: { shift: number; M: number; K: number[] };
+  let service: RService, component: RComponent, sem: Semantics, vars: { name: string; type: RType }[], K: { shift: number; M: number; K: number[] };
   // the clocks of dates: the units that have instants, of each clock, and its name; q ms are one unit of the clocks
   let units: RefUnit[][] = [], dates: string[] = [], q = 1;
   try {
     const model = buildModel(parse(serviceSrc, "service"), parse(componentSrc, "component"));
     service = model.service;
-    const c = model.component!;
+    const c = component = model.component!;
     sem = new Semantics(service, new DslComponent(c, service), { ...(c.per ? { per: c.per.type } : {}), timers: c.timers, entryTimers: entryTimersOf(c.vars) });
     vars = c.vars;
     K = timeConstants(service, c);
@@ -270,7 +271,7 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
   };
   const st = sem.initial();
   if (st.k !== "ok") return { result: "violation", kind: "runtime_error", failures: [{ kind: "runtime_error" }], level: 0, states: 0 };
-  const rules = opts.inspect?.(service, st.state, domain);
+  const rules = opts.inspect?.(service, st.state, domain, component);
   const obeyed = (why: string | undefined) => { if (why) throw new Error(`a rule of the design is broken: ${why}`); };
   const first = norm(st.state, new Region());
   const seen = new Set<string>([first.key]);
@@ -360,10 +361,11 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
           if (r.k === "need_watch") { const w = { property: r.property, value: r.value }; stack.push({ ext, watch: [...watch, { ...w, on: true }], tests, order }, { ext, watch: [...watch, { ...w, on: false }], tests, order }); continue; }
           if (r.k === "need_test") { stack.push({ ext, watch, tests: [...tests, true], order }, { ext, watch, tests: [...tests, false], order }); continue; }
           if (r.k === "need_order") { for (let i = r.n - 1; i >= 0; i--) stack.push({ ext, watch, tests, order: [...order, i] }); continue; }
+          const then = clk as RegionClock | null;
+          obeyed(rules?.stepped(s, a, r, { within: (h, ms, strict) => holds(reg, h, strict ? "<" : "<=", ms), fresh: (h) => holds(then?.reg ?? reg, h, "==", 0), watch, windows: then?.windows ?? [] }));
           if (r.k === "disabled") continue;
-          obeyed(rules?.stepped(s, a, r, { within: (h, ms) => holds(reg, h, "<=", ms), watch, windows: (clk as RegionClock | null)?.windows ?? [] }));
           if (r.k === "violation") { fail(r.kind, r.property); if (opts.target) continue; break outer; }
-          succ.push({ s: r.state, reg: (clk as RegionClock | null)?.reg ?? reg });
+          succ.push({ s: r.state, reg: then?.reg ?? reg });
         }
       }
       if (failures.length > before) continue;
