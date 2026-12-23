@@ -402,9 +402,9 @@ export class StoreBreach extends Error {
  * error thrown every other it met, whoever threw them and in whatever order.
  */
 interface HostErrors { first: { e: unknown } | null; x?: string }
-/** the errors kept in an entry, and those thrown by the entries the host took from its callbacks, each with all that came
- *  with it (which stays, and is given with it); `clock`: how many errors of the clock the entry itself has met (rule O: one
- *  met by an entry the host took from a callback of this one, on another instance, is that one's); `own`: the errors of the
+/** the errors kept in an entry, and those thrown by the entries the host took from its callbacks, each with those it held
+ *  then (which stay, and are given with it, with what they held); `clock`: how many errors of the clock the entry itself
+ *  has met (rule O: one met by an entry the host took from a callback of this one, on another instance, is that one's); `own`: the errors of the
  *  store and of the clock the entry itself has met, the only ones that cut it (one of another entry, let through by a
  *  callback, is the host's); `since`: the count of the errors given to carry (`carried`) when the entry began */
 interface Frame { kept: unknown[]; through: Map<unknown, Set<unknown>>; clock: number; own: Set<unknown>; since: number }
@@ -413,13 +413,33 @@ interface Frame { kept: unknown[]; through: Map<unknown, Set<unknown>>; clock: n
 const carried = new WeakMap<object, { at: number; hook?: unknown; host?: unknown }>();
 let gifts = 0;
 /** adds to `all` the error `e` and every one it carries: its cause, the hook's and the host's errors with it, and theirs (of
- *  a `SeveralErrors`, its members) */
+ *  a `SeveralErrors`, its members). A walk, not a recursion: a client that wraps its last error at each retry makes a chain
+ *  of any length. It ends in a circle too; and after `CHAIN` errors, since a getter of the host may make a new cause at
+ *  each reading: what lies further stays where the host has it, in the error itself */
 function carriedBy(e: unknown, all = new Set<unknown>()): Set<unknown> {
-  if (all.has(e)) return all;
-  if (e instanceof SeveralErrors) { for (const k of e.errors) carriedBy(k, all); return all; }
-  all.add(e);
-  for (const k of ["cause", "hookError", "hostError"].map((n) => heldBy(e, n))) if (k !== undefined) carriedBy(k, all);
+  const next = apart([e]);
+  for (let left = CHAIN; next.length && left > 0;) {
+    const k = next.pop();
+    if (all.has(k)) continue;
+    all.add(k);
+    left--;
+    for (const c of heldIn(k).reverse()) next.push(c);
+  }
   return all;
+}
+const CHAIN = 100_000;
+/** the errors `e` holds itself: its cause, and the hook's and the host's with it */
+const heldIn = (e: unknown): unknown[] => apart(["cause", "hookError", "hostError"].map((n) => heldBy(e, n)).filter((k) => k !== undefined));
+/** `es`, with the members of each `SeveralErrors` in its place */
+function apart(es: unknown[]): unknown[] {
+  if (!es.some((k) => k instanceof SeveralErrors)) return es;
+  const out: unknown[] = [], next = [...es].reverse(), seen = new Set<unknown>();
+  while (next.length) {
+    const k = next.pop();
+    if (!(k instanceof SeveralErrors)) out.push(k);
+    else if (!seen.has(k)) { seen.add(k); for (const c of [...k.errors].reverse()) next.push(c); }
+  }
+  return out;
 }
 /** what `e` holds as `key`; an error of the host may be any value, also one whose getter throws */
 function heldBy(e: unknown, key: string): unknown {
@@ -865,8 +885,8 @@ export class DurableRuntime {
       let r: IteratorResult<Point, T>;
       try { r = steps.next(); } catch (e) {
         const all = this.whole(x, e, frame);
-        // (each with what it carries itself: a callback may let its cause alone through)
-        if (outer) for (const k of carriedBy(all)) outer.through.set(k, new Set([...outer.through.get(k) ?? [], ...carriedBy(k)]));
+        // (each with what it holds itself now, and so with all it carries: a callback may let its cause alone through)
+        if (outer) for (const k of carriedBy(all)) outer.through.set(k, new Set([...outer.through.get(k) ?? [], ...heldIn(k)]));
         throw all;
       } finally { this.frame = outer; }
       if (r.done) return r.value;
@@ -889,7 +909,7 @@ export class DurableRuntime {
     // and taken it off)
     const given = new Set<unknown>();
     for (const k of [e, ...others]) carriedBy(k, given);
-    for (const k of [...given]) for (const c of through.get(k) ?? []) if (!given.has(c)) { others.push(c); carriedBy(c, given); }
+    for (const k of given) for (const c of through.get(k) ?? []) if (!given.has(c)) { others.push(c); carriedBy(c, given); }
     if (!others.length) return e;
     if (e instanceof StepError && !heldBy(e, "hookFailed")) {
       const hook = others.length > 1 ? new SeveralErrors(others) : others[0];
@@ -2193,6 +2213,8 @@ export class DurableRuntime {
   private *publishUnit(s: { handed: boolean }, x: string, qk: string, step: number | undefined): Gen<void> {
     const p = this.pub(x, qk);
     const m = this.mem(x);
+    // what `copies` answered: the host is asked once, whatever it commits then, so this goes round once at most (3.9)
+    let asked: boolean | undefined;
     for (;;) {
       if (this.stopped || m.quarantined) return;
       if (p.busy && p.handing) return;
@@ -2239,9 +2261,12 @@ export class DurableRuntime {
       if (p.heard?.unit !== u.keys.join()) p.heard = { unit: u.keys.join(), ok: !again };
       const learned = p.heard.ok && p.heard.store !== undefined && (peer === undefined || p.heard.store === peer);
       const at = m.expect, turn = p.token;
-      const count = again && (this.opts.copies ? this.opts.copies(u.queue) : !learned);
-      // (the host may have taken an entry from `copies`: a step since, or a hand-off, and this publisher's read is of the past)
-      if (m.expect !== at || p.token !== turn) continue;
+      const count = again && (asked ??= !!(this.opts.copies ? this.opts.copies(u.queue) : !learned));
+      // (the host may have taken an entry from `copies`. One that handed a unit of this queue has done this publisher's
+      // work, and what its answer leaves is the next wake's; after a commit this read is of the past: line 1 again, with
+      // the answer the host gave, which is of the queue's receiver and not of the unit)
+      if (this.stopped || m.quarantined || p.token !== turn) return;
+      if (m.expect !== at) continue;
       if (count && this.held.has(x)) return;
       m.again.delete(qk);
       // the attempt is reserved before the count and π1: a wake nested there finds the publisher busy, and hands nothing

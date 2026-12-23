@@ -730,12 +730,15 @@ the host for the entry on `x`, whose end (the settlements that waited, what `x` 
 settlement that comes within line 6 (a transport that answers at once), with `x` at `units`, hands the next unit of its
 own queue only, since line 6 goes on with the others: a queue of k units has at most k + 1 publishers in a recovery, one
 of line 6 and one for each settlement, not one more for each queue before it. Line 6 takes the queues from a read of `x`
-that has passed its check, as each publisher does its unit; and a publisher whose `copies` the host took an entry from
-reads again, since a step may have been committed or the unit handed meanwhile. A host may as well take a step from the
+that has passed its check, as each publisher does its unit; and once the host has taken an entry from a `copies`, a
+publisher whose queue that entry has handed a unit of is done, and one that finds a commit made meanwhile reads again,
+with the answer the host gave ((4) below). A host may as well take a step from the
 call that arms or disarms a timer, in line 4 and in line 12 of STEP: that step has armed its own, so the rest of the
 list is compared with a checked read, a timer no longer due at its generation is not armed, and one that is due again is
 not disarmed. An answer that waited for the window of a settlement is taken at its end, as at the end of any entry on
-the instance, whatever the settlement's outcome. An entry the host takes from a callback of lines 4 and 5 finds `units`,
+the instance, whatever the settlement's outcome and whatever a callback throws; but an entry that the store or the clock
+cuts takes none, a settlement or a step, and the answer waits for the next entry on the instance, at the latest the wake
+the host is asked for. An entry the host takes from a callback of lines 4 and 5 finds `units`,
 and does not drop it: the payment is not done. The mark is made where the store and the clock are called, and where a
 publisher ends, not in each entry, so an entry added later is covered; and it is in memory only, since a crash ends in a
 restart, which marks every instance `all` and pays.
@@ -755,16 +758,17 @@ retry, whatever callback, operation of the store or clock goes on failing. A mar
 wake for it per instance, `retryDelay` after the mark. A unit whose outcome is unknown is the other, one for each queue:
 the adapter keeps one wake for it, which the last attempt moves to `retryDelay` (or its wait of durable-op6.md 11.5)
 after itself, and until then holds the unit, so that no other wake, the mark's or another queue's, hands it sooner. Only
-a step taken does, once (not an attempt made since its publishers began), as its own work. (*A step taken* is a commit
-that takes an input or a firing: a message received, or discarded or replayed as a copy by the step, a unit taken whole,
-a timer or a timeout fired. A step refused, a request the protocol rejects or one beyond `max`, whose rejection is
-committed all the same, a stale firing, a tick, a retry answered from the index and a settlement are none.) What a wake
-arms goes off at most once for it, since no timer's own entry arms it again while the error lasts: not one cut by the
-store or the clock, nor one whose step is refused, by an answer or by any error, as said above. (Its end would arm the
-timer, due already; it would go off at once, be refused again, and find the mark an error had made again, a `copies`
-that throws at every hand-off, say: without end, and without a pause.) Nothing is lost: the mark stays until an entry
-pays. A request, and a firing whose step is taken, are the instance's work and no retry: they pay, and a timer due goes
-off once for each.
+a step taken does, once (not an attempt made since its publishers began), as its own work, and only in the pause of a
+unit whose outcome is unknown: one its receiver refused, or deferred, waits its time out, for a step too (11.5). (*A
+step taken* is a commit that takes an input or a firing: a message received, or discarded or replayed as a copy by the
+step, a unit taken whole, a timer or a timeout fired. A step refused, a request the protocol rejects or one beyond
+`max`, whose rejection is committed all the same, a stale firing, a tick, a retry answered from the index and a
+settlement are none.) What a wake arms goes off at most once for it, since no timer's own entry arms it again while the
+error lasts: not one cut by the store or the clock, nor one whose step is refused, by an answer or by any error, as said
+above. (Its end would arm the timer, due already; it would go off at once, be refused again, and find the mark an error
+had made again, a `copies` that throws at every hand-off, say: without end, and without a pause.) Nothing is lost: the
+mark stays until an entry pays. A request, and a firing whose step is taken, are the instance's work and no retry: they
+pay, and a timer due goes off once for each.
 
 *Where an error goes.* One of the store or of the clock is thrown by the entry it cut, and `x` is marked. One of the
 host's callbacks in lines 4 to 6 is an error of the host (rule H): it cuts nothing else, a timer or a breach it refused
@@ -775,15 +779,18 @@ after it. The entry ends in one place: with the error it throws goes every other
 the `hostError` of any other (several as one `SeveralErrors`, in both), or a notice when it cannot hold one (it is no
 object, it is frozen, or a setter of it throws: the error thrown is still the first), with all
 that came with each. An error object thrown again, by this run or a later one of the process, keeps nothing an earlier
-entry gave it, if it can be taken off. The restart, which goes on after a store breach on one instance, throws an error
-met before the breach there. An error of an entry the host took from a callback, let through, brings what that entry met
-with it, through any number of entries (also one an external throws and the step makes a violation of: in a notice).
-(Two callbacks are outside it, by design: an `onOwed` and an `onNotice` that throw are ignored, being no part of the
-work.) A store breach found on `x` quarantines it, and nothing more is given (Q12); one of another instance, thrown
-through a callback, is an error of the host here. The HTTP adapter writes to standard error, or gives `onError` for a
-timer, each error no answer carries to the operator: one of the store or of the clock at any entry, any error past the
-take point (the client sees a cut connection), a store breach whose report to the host threw, and every error that came
-with another.
+entry gave it, if it can be taken off. (One that an entry within this one threw, and this one then meets, keeps what it
+was given there, whether the callback let it through or threw it anew: the two look the same.) What came with an error
+is found by a walk over what each holds, of any length, a circle too. It ends after 100,000 errors, for a getter of the
+host may make a new cause at each reading; what lies further stays in the error itself, where the host has it. The
+restart, which goes on after a store breach on one instance, throws an error met before the breach there. An error of an
+entry the host took from a callback, let through, brings what that entry met with it, through any number of entries
+(also one an external throws and the step makes a violation of: in a notice). (Two callbacks are outside it, by design:
+an `onOwed` and an `onNotice` that throw are ignored, being no part of the work.) A store breach found on `x`
+quarantines it, and nothing more is given (Q12); one of another instance, thrown through a callback, is an error of the
+host here. The HTTP adapter writes to standard error, or gives `onError` for a timer, each error no answer carries to
+the operator: one of the store or of the clock at any entry, any error past the take point (the client sees a cut
+connection), a store breach whose report to the host threw, and every error that came with another.
 
 The host has one duty: each time it is told, it wakes the instance once, later (once no entry on the instance is going
 on: a wake inside another's window finds the instance held), whatever other entry it expects, since that one may not pay
@@ -811,11 +818,27 @@ stops it. A run that stops within a payment, also by a `stop()` the host calls f
 nothing more: what is left is in the state (a timer due, a breach still pending, since only one reported leaves it, an
 unsettled unit), and the next run's restart, which marks every instance `all`, gives it. (4) *It ends.* A payment is
 made on the mark `all` only, which an error or a restart makes and line 3 changes before the host is called: there are
-at most as many payments as errors, and one more; and while errors go on, they come at the pace above. (5) *Not marked:*
-a step the runtime refuses for what it is, and not for the clock's reading, or whose handler or external throws. That
-timer fired and its step was refused: the host has its answer, and the timer fired again would be refused again, without
-end. (A payment made for another error arms it once more, since the state holds it as due; its step is refused once
-more.)
+at most as many payments as errors, and one more; and while errors go on, they come at the pace above. Nor can a
+callback that takes an entry at every call, and commits one, keep an entry going. Each loop in which an entry calls the
+host goes through a list read once, and an entry taken meanwhile only shortens it: the timers of line 4 or of line 12 of
+STEP (each re-reading leaves out one more), the breaches of line 5, the queues of line 6, the answers that waited. Each
+hand-off is followed by at most one report of its outcome, or by a settlement and one more turn of the publisher, for
+another unit: one settled does not come back. The one loop that has no list is a publisher's re-reading after `copies`.
+It asks the host once in a turn. If the entry taken there has handed a unit of the queue, the turn ends: that attempt is
+in flight, or settled (and its settlement has handed the next), or its outcome is unknown and the host was told, or an
+error cut it and marked `x`; a second hand-off here would be a copy no wake asked for. If it has made a commit alone,
+the publisher reads and checks `x` again and uses the answer it has, which is about the receiver of the queue, all that
+`copies` is given, and so holds for whatever unit is now at its head. No callback runs between that second reading and
+the reservation of the attempt, so nothing can have moved, and there is no third: the count, if any, is committed on the
+state just read, no unit is handed twice, and none is left but where a publisher always leaves one (in flight, held, to
+the step whose window is open, or marked by an error). So the calls an entry makes are bounded by what it finds, and by
+what the entries the host takes add to it: a host that adds a unit at each hand-off, to a transport that takes it at
+once, gives itself work without end, and each turn does some of it; and one that takes entries from the callbacks of
+those entries, without end, is a recursion of its own. Over HTTP the callbacks are these, and the adapter's own come
+from timers, at the pace above. (5) *Not marked:* a step the runtime refuses for what it is, and not for the clock's
+reading, or whose handler or external throws. That timer fired and its step was refused: the host has its answer, and
+the timer fired again would be refused again, without end. (A payment made for another error arms it once more, since
+the state holds it as due; its step is refused once more.)
 
 *What the rule does not cover: a commit that is applied and then throws.* The run does not know that it was written, so
 its expectation is the commit before, and the next read finds a state K0 refuses: the instance is quarantined, reported
@@ -831,13 +854,18 @@ compares: no timer due that the host does not hold, no pending breach not report
 after it marked `again`) and state are those of the run without the error. It takes the list of the entries from the
 runtime itself, so that a new one must be added to it. Gate `peer-waits` does it over HTTP, and gate `owes-rate` plays
 what fails for ever: every callback a retry calls, the clock and every operation of the store, at every kind of entry.
-Gate `nested` holds the rules of this section as they are stated, not on listed cases: in seeded random runs of three
-instances, each callback of the host takes entries on any of them, up to three deep, and lets their errors through or
-not, while the store, the clock and the callbacks throw at random. By its own account of what happened it asks: once the
-wakes the host was told to make have run, and no other entry, nothing is owed and every unit is settled or in flight;
-each entry gives every error it met, with what came with it, and none it did not meet, some of them frozen, or no
-object; a run a callback stops gives no timer and no unit after it, and the next run gives them; and a unit in its pause
-is handed by a step taken alone, once for each.
+Gate `edges` plays (4) with a `copies`, then every callback of the host, that takes an entry at every call, over the
+runtime and over HTTP, and counts the calls; and, one at a time, what an entry taken from a callback changes under the
+one going on (its instance quarantined, a timer started again, a commit for another queue), and errors with 20,000
+causes or a circle of them. Gate `nested` holds the rules of this section as they are stated, not on listed cases: in
+seeded random runs of three instances, each callback of the host takes entries on any of them, up to three deep, and
+lets their errors through or not, while the store, the clock and the callbacks throw at random. By its own account of
+what happened it asks: once the wakes the host was told to make have run, and no other entry, nothing is owed and every
+unit is settled or in flight; each entry gives every error it met, with what came with it, a store breach it found among
+them, and none it did not meet, nor one that only an entry its callback dealt with has met, some of them frozen, or no
+object; no instance is quarantined unless the test took its store back, and no run stops but by a callback; a run a
+callback stops gives no timer and no unit after it, and the next run gives them; and a unit in its pause is handed by a
+step taken alone, once for each.
 
 ## 4. PO1: the reduction theorem
 
@@ -2078,7 +2106,8 @@ amplification. Reported, not promised (the design's step 9).
 | `settle` | the publisher and the copy monitors past one hand-off and one run, in `test/durable-runtime.ts`, on the reference store and on the engine: Lemma U (a unit handed by a run that stopped cleanly, its hold lifted, then answered `lost`; a step taken from a report of the restart; a held unit behind the head one); a unit a lazy receipt settled in part, or the host settled from the report of its count; a store that throws once at the count, at a settlement or at the check after a hand-off; copies under `order none` and `reorder`; `lastId` after a copy out of place; a unit deferred before the port learned its peer; a count committed whose check cannot read, not counted again; an entry from a report of the restart's checks (a read that throws, a store breach), refused; an error of the store on one instance at the restart, which cuts no other; a mutation for each | Lemma U, 3.6, 4.7 |
 | `owes` | what a run owes after an error, in `test/durable-runtime.ts`, on the reference store and on the engine: every kind of entry (a message, a retry from the index, a finding, a deferral, a violation, a unit, a unit refused whole, a timer, a timeout, a tick, a wake, a count beyond the budget, each answer of a settlement, the restart), the store throwing once at each of its operations and the clock at each of its readings, then one next entry of each kind that pays: judged at its end, before any other, by the test's own reading of the store, it has armed, reported and handed all that is owed; then the same timers, breaches, hand-offs (none in flight handed again, each marked `again` or not) and state as in the run without the error; the entries are listed from the runtime's code. A payment from a state a later run fenced, or an older one, gives nothing; an error of the host in a payment reaches it whatever the entry throws; a restart whose store goes back on one instance recovers the others; an entry that meets several errors gives each; a publisher cut by a callback of the host leaves its unit owed; an entry that makes no operation and reads no clock fails the gate; a 412 whose stop record cannot be written is told; a clock whose reading is refused; what `onOwed` is told. A mutation for each place that marks or pays | rule O (3.9), rule H, Q12, F3, Q7 |
 | `owes-rate` | how often an instance is tried again, in `test/durable-runtime.ts`, over HTTP, on the reference store and on the engine: each callback of the host a retry calls, the clock (it throws, or goes back) and each operation of the store failing for ever, crossed with a request, ten of them, a firing whose step is taken, one whose step is refused, a wake, a settlement and the restart, each seen to be made; the instance has two queues, whose peers take nothing meanwhile. Over five `retryDelay`s each wake has a cause of its own a `retryDelay` before it (a mark, or the last attempt of a queue), no unit is handed again sooner but by a step taken, the firings are no more than the payments, and the calls are bounded; a cell in which what fails is never called says why, and once the failure ends all that is owed is given, by the committed state. A mutation for each pause removed, and for each halved | rule O (3.9) |
-| `nested` | the rules of 3.9 on random runs, in `test/durable-runtime.ts`, on the reference store and on the engine: three instances after a restart, entries of every kind (a request, a unit, a retry, a refusal, a rejection, one beyond `max`, a firing, a tick, a wake asked for, an answer), taken by the host and, up to three deep, by each of its callbacks (the clock and the externals included), which let the errors of these through or not; the store, the clock and the callbacks throwing at random, at times one error object again and again, or what can hold no other error, and a store that goes back. (a) Nothing owed once the wakes asked for have run; (b) every error met given by the entry that met it, with all that came with it, and none else; (c) no unit handed while in flight, nor in its pause but by a step taken. Every callback is seen to take entries, to let an error through and to throw; a mutation for each rule | rules O and H, 11.5 |
+| `edges` | 3.9 (4) in `test/durable-runtime.ts`, on the reference store and on the engine: callbacks that take an entry at every call, over the runtime and over HTTP, their calls counted; and single cases of rules O and H and of 11.5: a quarantine, a stop, a commit or a timer's restart from within a callback, a timeout and a replayed copy that hand a paused unit, errors with 20,000 causes, in a circle, or without end; a mutation for each | rules O and H, 11.5, Q12 |
+| `nested` | the rules of 3.9 on random runs, in `test/durable-runtime.ts`, on the reference store and on the engine: three instances after a restart, entries of every kind (a request, a unit, a retry, a refusal, a rejection, one beyond `max`, a firing, a tick, a wake asked for, an answer), taken by the host and, up to three deep, by each of its callbacks (the clock and the externals included), which let the errors of these through or not; the store, the clock and the callbacks throwing at random, at times one error object again and again, or what can hold no other error, and a store that goes back. (a) Nothing owed once the wakes asked for have run, no instance quarantined whose store did not go back, no run stopped but by a callback; (b) every error met given by the entry that met it, with all that came with it, a store breach too, and none else; (c) no unit handed while in flight, nor in its pause but by a step taken. Every callback is seen to take entries, to let an error through and to throw, on each store; a mutation for each rule | rules O and H, 11.5 |
 | `refused` | what the other gates do not ask of the runtime, in `test/durable-runtime.ts`: a refused or deferred step is not recorded and its retry runs; a stale firing commits nothing; an answer of an earlier hand-off, or a second one, settles nothing; an entry inside another entry's window on its instance is refused; a store that misbehaves (a commit answered `ok` and not made, a store that goes back) at each point where an effect follows: nothing acknowledged or handed after the check that finds it; a mutation for each | 3.3, 3.5, 5.4 |
 | `peer-auth` | authenticated peers, durable-op6.md 11.7 | OI-13 (a), Lemmas AP and AR |
 | `peer-handoffs` | the hand-offs of authenticated peers at the edges of what HTTP and a host carry, durable-op6.md 11.7 | 11.2, 11.5, D-FT-1 |
