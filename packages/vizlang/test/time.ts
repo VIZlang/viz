@@ -577,6 +577,15 @@ console.log("[viz run --seed near 2^53: a step that would pass it is drawn again
     try { runAny(svc(day), dated, { seed, steps: 12, trace: [{ action: "initial state", start }] as never }); } catch (e) { thrown ||= `from ${start}, seed ${seed}: ${(e as Error).message}`; }
   }
   line(!thrown, thrown || "the time to a deadline past 2^53 ticks away is never past it");
+  // the text of a step and its instant say the ticks as they are, near 2^53 too
+  const texts: string[] = [];
+  for (const [ms, want] of [[43199999.99999999, "43199999.99999999"], [0.07, "0.07"], [1500, "1500"], [8639999.999999993, "8639999.999999993"]] as const) {
+    const r = runAny(svc(day), dated, { trace: [{ action: "initial state", start: "@2027-01-01T00:00:00.000" }, { act: { type: "advance", ms } }] as never }) as { steps?: { action: string; now?: string }[]; message?: string };
+    const at = r.steps?.at(-1);
+    const said = /^time passes: (.*) ms$/.exec(at?.action ?? "")?.[1] ?? String(r.message);
+    if (said !== want || at?.now !== `@${said}ms`) texts.push(`${ms} ms reads '${at?.action}', now ${at?.now}`);
+  }
+  line(!texts.length, texts.join("; ") || "an advance reads as the ms it is, and so does the instant after it");
   // a delivery whose window passes the exact integers in part: its offset is drawn from the rest
   const edge = "type L = timeline back 1 max 1\ncontract C { message Go(x: L[-10..10])  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> F } }\nservice S {\n  provides cli: C\n}\n";
   const upTo = [{ act: { type: "move", line: "L", delta: 1 } }, { act: { type: "move", line: "L", delta: -1 } }, { act: { type: "move", line: "L", delta: Number.MAX_SAFE_INTEGER } }, { act: { type: "env_send", port: "cli", msg: "Go", values: [null] } }];
