@@ -495,17 +495,23 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
       }
       // a read no property names is still possible and is listed; it is not drawn, since it changes nothing
       if (!choices.length) return { result: "stopped", reason: "no action enabled", steps, enabled: listEnabled(s, true), code: "stop.no_action" };
+      // the part of a field's window that the timeline's counter reaches in exact integers (none: the window, refused)
+      const within = (name: string, w: { lo: number; hi: number }) => {
+        const h = s.tl!.h[sem.lines.findIndex((l) => l.name === name)];
+        const lo = Math.max(w.lo, Number.MIN_SAFE_INTEGER - h), hi = Math.min(w.hi, Number.MAX_SAFE_INTEGER - h);
+        return lo <= hi ? { lo, hi } : w;
+      };
       // a step that would leave the exact integers is refused; another one is drawn, and when none is left the run ends
       let end: RunResult | null, far = "";
       for (;;) {
-        if (!choices.length) return { result: "error", message: `${far}: no step of the run is left`, steps, code: "trace.decimals" };
+        if (!choices.length) return { result: "error", message: `${far}: no other step is left to draw`, steps, code: "trace.decimals" };
         const drawn = below(choices.length);
         let a = choices[drawn];
         // F6b: a message with timeline values takes each in its window, drawn at random
         if (a.type === "deliver" && s.tl && sem.kind[portOf(a.port)[1]] === "plain") {
           const [p, i] = portOf(a.port);
           const head = s.ci[i][a.index ?? 0];
-          const ws = head ? p.contract.messages.get(head.m)!.fields.flatMap((f) => (f.type.k === "timeline" ? [f.type.win!] : [])) : [];
+          const ws = head ? p.contract.messages.get(head.m)!.fields.flatMap((f) => (f.type.k === "timeline" ? [within(f.type.name, f.type.win!)] : [])) : [];
           if (ws.length) a = { ...a, lines: ws.map((w) => w.lo + below(w.hi - w.lo + 1)) };
         }
         if (a.type === "env_send" || a.type === "read") {

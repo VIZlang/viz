@@ -361,7 +361,7 @@ In `"result": "error"` of viz run: a trace it cannot follow.
 
 | code | meaning | values | rule |
 |---|---|---|---|
-| `trace.decimals` | An instant of the trace has more decimals of ms than are exact, or every step left to a seeded run would pass the exact integers. |  | [time-01](spec.md#time-01) |
+| `trace.decimals` | An instant of the trace has more decimals of ms than are exact, or each step that a seeded run could draw, with the values drawn for it, would pass the exact integers. |  | [time-01](spec.md#time-01) |
 | `trace.invalid` | A step of the trace cannot happen (an action not enabled, a value outside its type, more results than calls). |  | [running-a-component](spec.md#running-a-component) |
 | `trace.start` | The start of the run is not an instant the clock can take. |  | [the-clock-of-dates](spec.md#the-clock-of-dates) |
 

@@ -1250,7 +1250,7 @@ the clock, so the same input gives the same output, byte for byte.
   results than calls) gives `{"result": "error", "message", "steps"}`, with the steps run before it.
 - Every `stopped` result and every such error also has `code` (0.2, see "Checker output"): `stop.end_of_trace`,
   `stop.step_limit`, `stop.no_action` or `stop.external_needed`; `trace.invalid`, `trace.start` or `trace.decimals`
-  (also for a seeded run when every step left would pass the exact integers).
+  (also for a seeded run when each step it could draw, with the values drawn, would pass the exact integers).
 
 `act` is one of these objects (rule numbers from "Actions"):
 

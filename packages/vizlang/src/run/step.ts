@@ -793,9 +793,10 @@ export class Semantics {
         if (!(at >= 0 && at < cl.span)) throw new Error(`the run's first instant is outside ${cl.text().replace(/^runs inside /, "")}`);
         const { t, end } = cl.at(at);
         state.dk.t = t;
-        const from = ticksOf(at, scale) ?? Math.round(at * scale);
-        // (an end is whole ms: its ticks less the start's are exact, where the ticks of the difference may not be)
-        state.dk.h = end.map((e) => e * scale - from);
+        // (an end is whole ms: the ticks from the start's whole ms to it, less the start's decimals, are exact below 2^53.
+        // The ticks of either from the start of the range may be past it, and the difference in ms may be rounded)
+        const whole = Math.floor(at), part = Math.round((at - whole) * scale);
+        state.dk.h = end.map((e) => (e - whole) * scale - part);
       }
     }
     return { k: "ok", state };

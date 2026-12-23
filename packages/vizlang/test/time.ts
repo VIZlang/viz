@@ -544,6 +544,46 @@ console.log("[viz run --seed near 2^53: a step that would pass it is drawn again
     const bad = runs(service, component, start, steps, want);
     line(!bad, bad ? `${what}: ${bad}` : what);
   }
+  // the last tick of a day, far into the range: its end is counted from the start's whole ms and its decimals, since the
+  // ticks of either from the start of the range are past 2^53
+  const far = "component X for S {\n  var d: D\n  on cli?Go { d = now(D)  send cli!Ok }\n}\n", twoYears = svc("type D = date 1d in @2027-01-01 .. @2028-12-31 zone +00:00");
+  let wrong = "";
+  for (let day = 0; day < 700; day += 7) {
+    const iso = (k: number) => new Date(Date.UTC(2027, 0, 1 + day + k)).toISOString().slice(0, 10);
+    for (const [ms, want] of [[[0.999999999], iso(0)], [[0.999999999, 0.000000001], iso(1)]] as const) {
+      const trace = [{ action: "initial state", start: `@${iso(0)}T23:59:59.999` }, ...ms.map((x) => ({ act: { type: "advance", ms: x } })), { act: { type: "env_send", port: "cli", msg: "Go", values: [] } }, { act: { type: "deliver", port: "cli" } }];
+      const last = JSON.stringify((runAny(twoYears, far, { trace: trace as never }) as R).steps?.at(-1));
+      if (!last?.includes(`"d":"@${want}"`)) wrong ||= `after ${ms.join(" and ")} ms from @${iso(0)}T23:59:59.999, now(D) is not ${want}: ${last}`;
+    }
+  }
+  line(!wrong, wrong || "the last tick of a day and the first of the next, 9 decimals of ms, on 100 days of two years");
+  // a run to the end of the range: its advances add up to the ticks from the start to the end, not to one more or less
+  let short = "";
+  for (const [ms, scale] of [["1008.29348951", 1e8], ["5000.00000007", 1e8], ["3456.123456789", 1e9], ["77.000000008", 1e9]] as const) {
+    const type = scale === 1e8 ? day : "type D = date 144min in @2027-01-01T00:00 .. @2027-01-01T00:00 zone +00:00", [whole, part] = ms.split(".");
+    const start = `@2027-01-01T00:00:${String(Math.floor(Number(whole) / 1000)).padStart(2, "0")}.${String(Number(whole) % 1000).padStart(3, "0")}${part}`;
+    const want = BigInt(scale) * (scale === 1e8 ? 86_400_000n : 8_640_000n) - BigInt(whole) * BigInt(scale) - BigInt(part);
+    for (let seed = 1; seed <= 10; seed++) {
+      const r = runAny(svc(type), dated, { seed, steps: 60, trace: [{ action: "initial state", start }] as never }) as R;
+      const sum = ((r.steps ?? []) as { act?: { type: string; ms: number } }[]).reduce((n, x) => n + (x.act?.type === "advance" ? BigInt(ticksOf(x.act.ms, scale)!) : 0n), 0n);
+      if (r.code !== "stop.no_action" || sum !== want) short ||= `from ${start}, seed ${seed}: ${r.code}, ${sum} ticks, ${want} expected`;
+    }
+  }
+  line(!short, short || "a run to the end of a range takes the exact number of ticks");
+  // a delivery whose window passes the exact integers in part: its offset is drawn from the rest
+  const edge = "type L = timeline back 1 max 1\ncontract C { message Go(x: L[-10..10])  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> F } }\nservice S {\n  provides cli: C\n}\n";
+  const upTo = [{ act: { type: "move", line: "L", delta: 1 } }, { act: { type: "move", line: "L", delta: -1 } }, { act: { type: "move", line: "L", delta: Number.MAX_SAFE_INTEGER } }, { act: { type: "env_send", port: "cli", msg: "Go", values: [null] } }];
+  let ends = "";
+  for (let seed = 1; seed <= 40; seed++) {
+    const r = runAny(edge, takes, { trace: upTo as never, seed, steps: 5 }) as R;
+    if (r.result !== "stopped") ends ||= `seed ${seed}: ${r.result} ${r.message}`;
+  }
+  line(!ends, ends || "a delivery with a part of its window past the exact integers is drawn in the other part");
+  const step = Semantics.prototype.step;
+  let hidden = "";
+  Semantics.prototype.step = function (...a: Parameters<typeof step>) { if (a[1].type === "deliver") throw new TypeError("boom 2^53"); return step.apply(this, a); };
+  try { hidden = JSON.stringify(runAny(svc(days), dated, { seed: 1, steps: 20 })).slice(0, 160); } catch (e) { if ((e as Error).message !== "boom 2^53") hidden = (e as Error).message; } finally { Semantics.prototype.step = step; }
+  line(!hidden, hidden || "a crash in a seeded step is not passed over as a step past the exact integers");
   const offset = runAny(svc("", "message Go(t: time[0ms..2h])"), "component X for S {\n  var e: time\n  on cli?Go(t) { e = t  send cli!Ok }\n}\n", { trace: [{ act: { type: "env_send", port: "cli", msg: "Go", values: [null] } }, { act: { type: "deliver", port: "cli", times: [33202.2715604] } }] as never }) as R;
   line(offset.result === "stopped", `an offset with 7 decimals of ms is taken, as an advance is: ${offset.result} ${offset.message ?? ""}`);
 }
