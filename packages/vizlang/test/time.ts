@@ -697,12 +697,15 @@ service S {
 `;
   const TESTS = ["a + 1d < b + 1d", "b + 3h > a + 3h", "a + 1d != now + 1d"];
   type M = { runs: typeof runAny; Clock: typeof ConcreteClock };
+  const MAX_TICK = Number.MAX_SAFE_INTEGER;
   const wrong = ({ runs, Clock }: M): string => {
     for (const test of TESTS) {
       const go = [{ act: { type: "env_send", port: "cli", msg: "Go", values: [] } }, { act: { type: "deliver", port: "cli" } }];
       const r = runs(service, compared(test), { trace: [...go, { act: { type: "env_receive", port: "cli" } }, { act: { type: "advance", ms: 1e-9 } }, ...go] as never }) as { result: string; property?: string; message?: string };
       if (r.result !== "stopped") return `${test}, 1e-9 ms apart: ${r.result} ${r.property ?? r.message ?? ""}`;
     }
+    // at a scale below 1 an offset is no whole number of ticks to the big integers, which are not asked
+    try { if (!new Clock({ now: MAX_TICK } as State, 0.1).test({ base: -5, off: 0 }, "<", { base: "now", off: 0 })) return "-5 < 2^53 - 1 at 0.1: false"; } catch (e) { return `-5 < 2^53 - 1 at 0.1: ${(e as Error).message}`; }
     // against the definition, on integers of any size: instants near both ends of the exact ones, and offsets of every size
     let x = 12345;
     const rnd = () => (x = (Math.imul(x, 1103515245) + 12345) >>> 0) / 2 ** 32, MAX = Number.MAX_SAFE_INTEGER;
@@ -724,6 +727,7 @@ service S {
   const fast = "if (Number.isSafeInteger(x - y) || Number.isSafeInteger(off)) return cmp(x - y, op, off);";
   await eachMutant([
     { name: "each sum is rounded", file: "run/step.ts", from: fast, to: "return cmp(x + whole(a.off, this.scale), op, y + whole(b.off, this.scale));" },
+    { name: "a scale below 1 goes to the big integers", file: "run/step.ts", from: fast, to: "if (Number.isSafeInteger(x - y)) return cmp(x - y, op, off);" },
     { name: "two differences past the exact integers are compared rounded", file: "run/step.ts", from: fast, to: "return cmp(x - y, op, off);" },
   ], async (m, _check, load) => {
     const why = wrong({ runs: ((await load("check/oracle.ts")) as { runComponent: typeof runAny }).runComponent, Clock: ((await load("run/step.ts")) as { ConcreteClock: typeof ConcreteClock }).ConcreteClock });
@@ -850,6 +854,13 @@ ${o.handlers ?? ""}}
     const weeks = "type D = date 7d in @2027-01-04 .. @2027-01-04 zone +00:00\ntype E = date 7d in @2027-01-04 .. @2027-01-04 zone +01:20\n" + DAYS;
     const over = runs(weeks, `component X for S {\n${today}  var e: E\n  on cli?Go { d = now(D)  e = now(E)  send cli!Ok }\n}\n`, { scale: 1e-7, trace: [pass(610_000_000)] as never }) as Out;
     if (!over.message?.includes("the end of the range of E,")) return `the range that ends first: ${over.message ?? over.result}`;
+    // and so where the units pass in the run, several at once and one at a timer
+    const units = "type D = date 7d in @2027-01-04 .. @2027-01-11 zone +01:20\ntype E = date 20000min in @2027-01-04T00:00 .. @2027-01-04T00:00 zone +00:00\ncontract C {\n  message Go\n  message Ok\n  protocol { initial I  I ? Go -> W  W ! Ok -> I }\n}\nservice S { provides cli: C  time { timer lag 0ms } }\n";
+    const both = "component X for S {\n  var d: D\n  var e: E\n  timer t\n  on cli?Go { d = now(D)  e = now(E)  start t at now(D) + 1  send cli!Ok }\n  on t { }\n}\n";
+    for (const [how, trace] of [["at once", [pass(1.21e9)]], ["at a timer", [...go, pass(6e8), { act: { type: "timer", timer: "t" } }, pass(6.1e8)]]] as const) {
+      const r = runs(units, both, { scale: 1e-7, trace: trace as never }) as Out;
+      if (!r.message?.includes("the range of E")) return `the range that ends first, units passed ${how}: ${r.message ?? r.errors?.[0].message ?? r.result}`;
+    }
     // an instant compared at its very end: 3 ticks after another, where 300,000 * 0.00001 is 3.0000000000000004
     const s = "contract C {\n  message Go\n  message Ok\n  protocol { initial I  I ? Go -> W  W ! Ok -> I }\n}\nservice S {\n  provides cli: C\n  time { timer lag 0ms }\n}\n";
     const at = runs(s, "component X for S {\n  var t: time\n  var late: bool = false\n  on cli?Go { if t == none { t = now } else { if now >= t + 300s { late = true } }  send cli!Ok }\n}\n", { scale: 1e-5, trace: [...go, { act: { type: "env_receive", port: "cli" } }, pass(300_000), ...go] as never }) as Out;
@@ -881,6 +892,8 @@ ${o.handlers ?? ""}}
     { name: "the scopes of counts are not looked at", file: "check/timed.ts", from: '(p.k === "never" || p.k === "at_most") && p.scope?.k === "for"', to: 'p.k === "never" && p.scope?.k === "for"' },
     { name: "the end of a unit keeps the error of the product", file: "run/step.ts", from: "ticksOf(ms, scale) ?? Math.ceil(ms * scale)", to: "ms * scale" },
     { name: "the end of a unit between two ticks comes at the nearer one", file: "run/step.ts", from: "ticksOf(ms, scale) ?? Math.ceil(ms * scale)", to: "Math.round(ms * scale)" },
+    { name: "the end of a unit that passes with others comes at the nearer tick", file: "run/step.ts", from: "dk.h[i] = h + toUnitEnd(to.ms, scale)", to: "dk.h[i] = h + whole(to.ms, scale)" },
+    { name: "the end of the unit after a boundary comes at the nearer tick", file: "run/step.ts", from: "at + toUnitEnd(to.ms, scale), at", to: "at + whole(to.ms, scale), at" },
     { name: "the bounds of scopes are not looked at", file: "check/timed.ts", from: 'p.scope?.k === "for") see(p.scope.d, ', to: 'p.scope?.k === "for" && !name) see(p.scope.d, ' },
     { name: "a duration in ticks keeps the error of the product", file: "run/step.ts", from: "=> Math.round(ms * scale);", to: "=> ms * scale;" },
     { name: "a seeded run writes the ms of 3 ticks as 3 / 0.1", file: "run/step.ts", from: "(scale < 1 ? Number(", to: "(scale < 0 ? Number(" },

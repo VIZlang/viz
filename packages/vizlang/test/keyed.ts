@@ -567,11 +567,56 @@ ${o.vars ?? "  var s: set L max 2\n"}  on cli?Go${o.arg ?? ""} { ${o.go ?? ""}if
     ["a set that a 'for' reads", service(), component({ vars: "  var s: set L max 2\n  var y: L\n", use: "for e in s { y = e }  " })],
     ["a set, past a cut", service("  external q(x: int[0..20]): bool\n"), component({ vars: "  var s: set L max 2\n  var y: L\n  var hit: bool = false\n", use: `y = none  for e in s { if y == none { y = e } }  if size(s) == 2 { if y == l { ${calls} } }  y = none  ` })],
   ];
+  // tied entries whose place needs more: the names an earlier set gives (two), the ranks of ordered values (ranked), the
+  // second build, with the notes of forgotten values (noted), and the budget of the runs past a cut (late)
+  const hit = (msgs = "", trans = "", items = "") => `type L = opaque
+type O = ordered
+contract C {
+  message Go
+  message Use(l: L)
+${msgs}  message Yes
+  message Hit
+  protocol { initial I  I ? Go -> W  I ? Use -> W  ${trans}W ! Yes -> I  W ! Hit -> I }
+}
+service S {
+  provides cli: C
+  property p: never cli!Hit
+${items}}
+`;
+  const named = (o: { top?: number; vars?: string; end?: string } = {}) => `component X for S {
+  var n: int[0..${o.top ?? 2}] = 0
+${o.vars ?? ""}  var x: L
+  var y: L
+  var s: set L max 1
+  var m: map L -> { k: int[0..1] } max 2
+  on cli?Go { if n == 0 { x = new  y = new  m[y] = { k: 0 }  m[x] = { k: 0 }  add x to s  x = none  y = none  n = 1 }
+    ${o.end ?? "if n == 2 { send cli!Hit } else { send cli!Yes }"} }
+  on cli?Use(l) { if n == 1 and l in s { remove l from s  n = 2 }  send cli!Yes }
+}
+`;
+  const ranked = `component X for S {
+  var n: int[0..3] = 0
+  var w: O
+  var m: map L -> { o: O } max 2
+  on cli?Go { if n == 3 { send cli!Hit } else { send cli!Yes } }
+  on cli?Put(l, o) { if n == 0 { m[l] = { o: o }  w = o  n = 1 } else { if n == 1 and o < w and not (l in m) { m[l] = { o: o }  w = none  n = 2 } }  send cli!Yes }
+  on cli?Use(l) { if n == 2 and l in m { if (all e in m: m[e].o >= m[l].o) { for e in m { m[e].o = none }  n = 3 } }  send cli!Yes }
+}
+`;
+  const noted = "if n == 4 { send cli!Hit } else { if n == 2 { x = new  if good(x) { } else { n = 3 }  x = none } else { if n == 3 { x = new  if good(x) { y = x  n = 4 }  x = none } }  send cli!Yes }";
+  programs.push(
+    ["entries named by an earlier set", hit(), named()],
+    ["entries of ordered values", hit("  message Put(l: L, o: O)\n", "I ? Put -> W  "), ranked],
+    ["entries, and a pure external asked about values forgotten", hit("", "", "  external pure good(l: L): bool\n"), named({ top: 4, end: noted })],
+  );
+  const LATE = [hit("", "", "  external q(x: int[0..20]): bool\n"), named({ top: 3, vars: "  var hit: bool = false\n", end: `if n == 3 { send cli!Hit } else { if n == 2 { n = 3  if q(0) { ${calls} } }  send cli!Yes }` })] as const;
   const wrong = (c: typeof check): string => {
+    const late = c(LATE[0], LATE[1], { maxStates: 2000 });
+    if (late.result !== "inconclusive" || late.code !== "limit.trace_rebuild") return `more runs past a cut than the budget: ${show(late)}`;
     for (const [what, s, x] of programs) {
       let r: R;
       try { r = c(s, x); } catch (e) { return `${what}: ${(e as Error).message.slice(0, 100)}`; }
-      if (r.result !== "violation" || r.kind !== "runtime_error" || !r.detail?.includes("'s' is full (max 2)")) return `${what}: ${show(r)}`;
+      if (r.result !== "violation" || !(s.includes("property p") ? r.kind === "property" : r.kind === "runtime_error" && r.detail?.includes("'s' is full (max 2)"))) return `${what}: ${show(r)}`;
       const v = runComponent(s, x, { trace: r.steps });
       if (v.result !== "violation" || JSON.stringify(v.steps) !== JSON.stringify(r.steps)) return `${what}: viz run gives ${v.result}, or other steps`;
     }
@@ -583,8 +628,13 @@ ${o.vars ?? "  var s: set L max 2\n"}  on cli?Go${o.arg ?? ""} { ${o.go ?? ""}if
     { name: "the replay goes by the stored forms alone", file: "check/keyed.ts", from: "      paired = !cut;\n", to: "      paired = false;\n      if (!cut) throw new ReplayMiss(\"internal error: the counterexample cannot be replayed\");\n" },
     { name: "a replay past a cut that misses ends the check", file: "check/keyed.ts", from: "if (cut && e2 instanceof ReplayMiss && !(e2 instanceof ReplayBudget))", to: "if (cut && !e2)" },
     { name: "the mate keeps the order of the step, not the stored one", file: "check/keyed.ts", from: "mate = orderedAs(n, inStoredOrder(timed ? normalize(n, r.got.zone!, slots, K, true, r.got.atoms).state : n, colls, owidth))!;", to: "mate = n;" },
+    { name: "the ranks of ordered values are left out of the stored order", file: "check/keyed.ts", from: "v[k] = sortEntries(v[k] as unknown[], names, (y) => ranks.get(y));", to: "v[k] = sortEntries(v[k] as unknown[], names, () => undefined);" },
+    { name: "a map or a set names no value for the ones after it", file: "check/keyed.ts", from: "names, (y) => ranks.get(y));\n    name(v[k]);", to: "names, (y) => ranks.get(y));\n    if (!colls.has(k)) name(v[k]);" },
+    { name: "the replay by pairs has no bound", file: "check/keyed.ts", from: "else if (++cutRuns > maxStates)", to: "else if (!paired && ++cutRuns > maxStates)" },
+    { name: "the replay by pairs ends in an error at its bound", file: "check/keyed.ts", from: "if (!(e2 instanceof ReplayBudget)) throw e2;", to: "if (!(e2 instanceof ReplayBudget) || paired) throw e2;" },
+    { name: "the replay by pairs is not built again with the notes", file: "check/keyed.ts", from: "if (!(e instanceof NotReproduced)) throw e; }", to: "if (!(e instanceof NotReproduced) || paired) throw e; }" },
     { name: "the mate has the order of the run", file: "check/keyed.ts", from: "{ const y = orderedAs(x.n, to.n); if", to: "{ const y = orderedAs(x.n, x.n) && x.n; if" },
-  ], (m, mutated) => { const why = wrong(mutated); line(!!why, `the mutation '${m.name}' fails: ${why || "nothing fails"}`); });
+  ], (m, mutated) => { let why: string; try { why = wrong(mutated); } catch (e) { why = (e as Error).message.slice(0, 100); } line(!!why, `the mutation '${m.name}' fails: ${why || "nothing fails"}`); });
 }
 
 console.log(failures ? `\n${failures} FAILED, ${passes} passed` : `\nall ${passes} checks passed`);
