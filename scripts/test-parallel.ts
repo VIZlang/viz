@@ -14,6 +14,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { SAT_TESTS } from "../packages/vizlang/test/sat-list.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const pkgDir = path.join(root, "packages", "vizlang");
@@ -64,7 +65,9 @@ const mirrored: [Record<string, string>, string, string][] = [
 for (const [scripts, n, body] of mirrored) if (scripts[n] !== body) throw new Error(`test-parallel: the script '${n}' is not the one this runner does ('${body}'): update scripts/test-parallel.ts with it`);
 if (hooked.length) throw new Error(`test-parallel: npm hooks this runner does not run (${hooked.join(", ")}); run npm run check, or add their commands to the runner`);
 const tests: Job[] = [
-  ...commandsOf(vizPkg.scripts.test, pkgDir),
+  // test/sat.ts runs the solver's tests in one process; here each is a job
+  ...(/\btsx test\/sat\.ts(?= &&|$)/.test(vizPkg.scripts.test) ? commandsOf(vizPkg.scripts.test.replace(/\btsx test\/sat\.ts(?= &&|$)/, SAT_TESTS.map((t) => `tsx test/${t}.ts`).join(" && ")), pkgDir)
+    : (() => { throw new Error("test-parallel: 'tsx test/sat.ts' is not in npm test: update scripts/test-parallel.ts with it"); })()),
   ...["test:examples", "test:replay", "test:conformance"].flatMap((s) => commandsOf(rootPkg.scripts[s], root)),
 ];
 

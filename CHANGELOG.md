@@ -839,7 +839,7 @@ breaking changes.
   `src/trusted/certificate.ts`, as the proof document has it: given a sequential model, a candidate invariant and an
   untrusted solver, it builds the three queries of an inductive invariant itself and accepts only if the LRAT checker
   accepts a refutation of each. Gate `sat-certificate`: against an explicit search over the states of generated models,
-  with hostile certificates and provers, and 60 mutations, each found. The runs with the real solver and on published
+  with hostile certificates and provers, and 70 mutations, each found. The runs with the real solver and on published
   models come later. Nothing of it is exported or used by a command, and no verdict changes.
 - **The AIG of 0.3's solver (milestone M0.6; docs/design/0.3-m0-proof.md, K3 and K4).** The two encoders of an
   and-inverter graph, as the proof document has them: the reference one, trusted, and the fast one, with only the clauses

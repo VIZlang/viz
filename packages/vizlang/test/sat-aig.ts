@@ -5,12 +5,15 @@
 //   tsx test/sat-aig.ts
 import { parseAiger, Unsupported, writeAiger, type AigerFile } from "../src/aig/aiger.js";
 import { encodeFast } from "../src/aig/fast.js";
-import { evaluate, Graph, not, valueOf } from "../src/aig/graph.js";
+import * as graph from "../src/aig/graph.js";
+import { evaluate, Graph, not, slot, valueOf } from "../src/aig/graph.js";
 import { aigOf, coneOfInfluence, unroll, type Sequential } from "../src/aig/model.js";
+import * as bytesModule from "../src/sat/bytes.js";
 import { FormatError } from "../src/sat/bytes.js";
 import { checkLrat } from "../src/trusted/lrat-check.js";
 import { wellFormed, type Aig } from "../src/trusted/tseitin.js";
 import { checks, pick, rng, solveOn, upTo } from "./sat-lib.js";
+import { compile, read as source, SRC } from "./sat-mutate.js";
 
 const { line, end } = checks();
 type Rnd = (n: number) => number;
@@ -71,7 +74,29 @@ console.log("[the graph]");
   }
   line(wrong.length === 0 && ands > 1000 && shared > 20, `40 random graphs (${ands} ANDs): each literal has its truth table, no two ANDs have the same fanins and none is trivial (${shared} found again), and a copy is the composition${wrong.length ? `: ${wrong[0]}` : ""}`);
   const g = new Graph(), a = g.leaf(), cases: [number, number][] = [[a, 4], [-1, a], [a, 1.5], [NaN, a]];
-  line(cases.every(([x, y]) => message(() => g.and(x, y)).endsWith("is not a literal of the graph")), "a literal that is not one of the graph is refused");
+  const NOT = "is not a literal of the graph", strange: number[] = [6, -1, 1.5, NaN, 2 ** 32 + 2, undefined as never];
+  const calls: [string, (g: Graph, a: number, b: number, x: number) => unknown][] = [
+    ["and", (g, a, _, x) => g.and(a, x)], ["and, the first", (g, a, _, x) => g.and(x, a)], ["or", (g, a, _, x) => g.or(a, x)], ["or, the first", (g, a, _, x) => g.or(x, a)], ["xor", (g, a, _, x) => g.xor(a, x)], ["xor, the first", (g, a, _, x) => g.xor(x, a)],
+    ["mux, the condition", (g, a, b, x) => g.mux(x, a, b)], ["mux, then", (g, a, b, x) => g.mux(a, x, b)], ["mux, else", (g, a, b, x) => g.mux(a, b, x)], ["compact", (g, a, _, x) => g.compact([a, x])],
+    ["copy, a leaf", (g, a, _, x) => g.copy({ leaves: 2, ands: Int32Array.of(4, 2) }, [a, x], [6])],
+  ];
+  const got = calls.flatMap(([name, f]) => strange.map((x) => { const h = new Graph(), a = h.leaf(), b = h.leaf(); return `${name} of ${x}: ${message(() => f(h, a, b, x))}`; })), taken = got.filter((m) => !m.endsWith(NOT));
+  line(cases.every(([x, y]) => message(() => g.and(x, y)).endsWith(NOT)) && taken.length === 0, `a value that is not a literal of the graph is refused, by ${calls.length} ways in${taken.length ? `: ${taken.join("; ")}` : ""}`);
+  const b = g.leaf(), two: Aig = { leaves: 2, ands: Int32Array.of(4, 2) };
+  const roots = strange.map((x) => message(() => g.copy(two, [a, b], [x === 6 ? 8 : x])));
+  line([[a], [a, b, a]].every((leaves) => message(() => g.copy(two, leaves, [6])) === `RangeError: the AIG has 2 leaves, and ${leaves.length} literals are given`) && roots.every((m) => m.endsWith("is not a literal of the AIG")), `a copy takes one literal for each leaf, and roots that the AIG has${roots.find((m) => !m.endsWith("AIG")) ?? ""}`);
+}
+{
+  // the table of a large graph, without the graph: its cells for the fanins that a graph of 2^26 nodes may have
+  const rnd = rng(3), wrong: string[] = [];
+  for (const bits of [16, 24, 28, 31]) {
+    const mask = 2 ** bits - 1, N = 20_000, cells = Array.from({ length: N }, (_, k) => slot(2 * (2 ** 25 + k) + rnd(2), 2 * (2 ** 25 + k - 1 - rnd(3)) + rnd(2), mask));
+    const parts = Array.from({ length: 64 }, () => 0);
+    for (const c of cells) parts[Math.floor((c / (mask + 1)) * 64)]!++;
+    // at random, a part has 312 with a deviation of 18, and at 2^16 cells about 17,200 of them are met
+    if (cells.some((c) => c < 0 || c > mask) || parts.some((p) => p < 312 - 5 * 18 || p > 312 + 5 * 18) || new Set(cells).size < (bits === 16 ? 16_500 : 19_900)) wrong.push(`${bits} bits: ${new Set(cells).size} cells, parts from ${Math.min(...parts)} to ${Math.max(...parts)}`);
+  }
+  line(wrong.length === 0, `the hash of the graph uses all the cells of a table of up to 2^31${wrong.length ? `: ${wrong.join("; ")}` : ""}`);
 }
 
 /** a model with any fanins, next states, constraints and bad literals */
@@ -79,7 +104,7 @@ function randomModel(rnd: Rnd, most = { inputs: 2, latches: 3, ands: 10 }): Sequ
   const inputs = rnd(most.inputs + 1), latches = rnd(most.latches + 1), leaves = inputs + latches, count = rnd(most.ands + 1), ands: number[] = [];
   for (let k = 0; k < count; k++) { const a = rnd(2 * (1 + leaves + k)), b = rnd(2 * (1 + leaves + k)); ands.push(Math.max(a, b), Math.min(a, b)); }
   const literals = (n: number): Int32Array => Int32Array.from({ length: n }, () => rnd(2 * (1 + leaves + count)));
-  return { inputs, next: literals(latches), init: Int32Array.from({ length: latches }, () => rnd(3) - 1), ands: Int32Array.from(ands), outputs: literals(rnd(3)), bad: literals(rnd(3)), constraints: literals(rnd(4) === 0 ? 1 : 0) };
+  return { inputs, next: literals(latches), init: Int32Array.from({ length: latches }, () => rnd(3) - 1), ands: Int32Array.from(ands), outputs: literals(rnd(3)), bad: literals(rnd(3)), constraints: literals(rnd(3) === 0 ? 1 + rnd(3) : 0) };
 }
 const at = (v: Uint8Array, list: Int32Array): number[] => Array.from(list, (l) => valueOf(v, l));
 /** the values of a run, step by step, from its first state */
@@ -94,19 +119,30 @@ function simulate(m: Sequential, state: readonly number[], inputs: readonly (rea
 console.log("[models: the cone of influence and the unrolling]");
 {
   const rnd = rng(8), DEPTH = 3, wrong: string[] = [];
-  let reached = 0, unreached = 0, dropped = 0;
+  let reached = 0, unreached = 0, dropped = 0, several = 0;
   for (let i = 0; i < 250; i++) {
     const m = randomModel(rnd), latches = m.next.length, graph = new Graph(), frames = unroll(m, DEPTH, graph);
     // the unrolling and the part, against a run
-    const all = graph.compact(frames.flatMap((f) => [...f.latches, ...f.bad, ...f.constraints]));
+    const all = graph.compact(frames.flatMap((f) => [...f.inputs, ...f.latches, ...f.bad, ...f.constraints]));
+    if (m.constraints.length > 1) several++;
     const part = coneOfInfluence(m), again = coneOfInfluence(part.model);
     if (!wellFormed(aigOf(part.model)) || !same(again.model, part.model)) wrong.push("the cone of a cone is another model");
+    // what the bad literals and the constraints read, found from the definition: node by node, a latch by its next state
+    const reads = new Set<number>(), look = (l: number): void => {
+      const n = l >> 1, k = 2 * (n - 1 - m.inputs - latches);
+      if (n === 0 || reads.has(n)) return;
+      reads.add(n);
+      if (k >= 0) { look(m.ands[k]!); look(m.ands[k + 1]!); } else if (n > m.inputs) look(m.next[n - 1 - m.inputs]!);
+    };
+    [...m.bad, ...m.constraints].forEach(look);
+    const kept = [upTo(m.inputs).filter((n) => reads.has(n)).map((n) => n - 1), upTo(latches).filter((n) => reads.has(m.inputs + n)).map((n) => n - 1)];
+    if (!same([part.inputs, part.latches], kept) || part.model.inputs !== kept[0]!.length || part.model.next.length !== kept[1]!.length || part.model.outputs.length > 0 || part.model.ands.length / 2 !== [...reads].filter((n) => n > m.inputs + latches).length) wrong.push("the cone of influence is not what the definition reads");
     if (part.latches.some((j, k) => part.model.init[k] !== m.init[j])) wrong.push("the cone of influence has other initial values");
     if (part.model.ands.length < m.ands.length || part.latches.length < latches) dropped++;
     for (let k = 0; k < 12; k++) {
       const first = Array.from(m.init, (v) => (v < 0 ? rnd(2) : v)), inputs = Array.from({ length: DEPTH + 1 }, () => bitsOf(rnd(4), m.inputs)), run = simulate(m, first, inputs);
       const v = evaluate(all.aig, [...first.filter((_, j) => m.init[j]! < 0), ...inputs.flat()]);
-      if (!same(all.roots.map((r) => valueOf(v, r)), run.flatMap((s) => [...s.latches, ...s.bad, ...s.constraints]))) { wrong.push("the unrolling is not the run"); break; }
+      if (!same(all.roots.map((r) => valueOf(v, r)), run.flatMap((s, j) => [...inputs[j]!, ...s.latches, ...s.bad, ...s.constraints]))) { wrong.push("the unrolling is not the run"); break; }
       const small = simulate(part.model, part.latches.map((j) => first[j]!), inputs.map((x) => part.inputs.map((j) => x[j]!)));
       if (!same(small.map((s) => [s.bad, s.constraints]), run.map((s) => [s.bad, s.constraints]))) { wrong.push("the cone of influence has another run"); break; }
     }
@@ -132,7 +168,14 @@ console.log("[models: the cone of influence and the unrolling]");
       }
     }
   }
-  line(wrong.length === 0 && dropped > 50 && reached > 50 && unreached > 50, `250 random models, to depth ${DEPTH}: the unrolling and the cone of influence (smaller in ${dropped}) have the values of 3,000 runs; a solver on the unrolling reaches the ${reached} bad literals that a search by states reaches, and refutes the ${unreached} others${wrong.length ? `: ${wrong[0]}` : ""}`);
+  line(wrong.length === 0 && dropped > 50 && several > 30 && reached > 50 && unreached > 50, `250 random models, to depth ${DEPTH}: the unrolling and the cone of influence (smaller in ${dropped}) have the values of 3,000 runs, and the cone has what the definition reads (${several} models with more than one constraint); on the first 100, a solver on the unrolling reaches the ${reached} bad literals that a search by states reaches, and refutes the ${unreached} others${wrong.length ? `: ${wrong[0]}` : ""}`);
+}
+
+{
+  // a chain of latches, the bad one last: each is read only by the next, so a pass over the model for each takes minutes
+  const n = 50_000, chain: Sequential = { inputs: 1, next: Int32Array.from({ length: n }, (_, i) => 2 * (1 + i)), init: new Int32Array(n), ands: new Int32Array(0), outputs: new Int32Array(0), bad: Int32Array.of(2 * (1 + n)), constraints: new Int32Array(0) };
+  const start = performance.now(), part = coneOfInfluence(chain), ms = performance.now() - start;
+  line(part.latches.length === n && part.inputs.length === 1 && ms < 5000, `the cone of influence of a chain of ${n} latches is all of it, in time that grows with its size${ms < 5000 ? "" : `: ${Math.round(ms)} ms`}`);
 }
 
 console.log("[AIGER]");
@@ -151,7 +194,23 @@ const plain = (f: AigerFile): unknown => ({ ...Object.fromEntries(Object.entries
   const full = parseAiger(enc(extended));
   line(same(plain(full), { inputs: 1, next: [2, 4], init: [1, -1], ands: [], outputs: [], bad: [5], constraints: [7], text: "b0 wrong\nc0 always\nc\n" }) && dec(writeAiger(full, "text")) === extended, "version 1.9: initial values 1 and free, a bad state, a constraint, and their symbols");
   line(same(plain(parseAiger(enc("aig 0 0 0 1 0\n1\n"))), { inputs: 0, next: [], init: [], ands: [], outputs: [1], bad: [], constraints: [], text: "" }) && parseAiger(enc("aig 0 0 0 0 0 0 0 0 0\n")).model.inputs === 0, "no variable, and a header with no justice and no fairness");
-  line(parseAiger(enc(`aig ${2 ** 30 - 2} ${2 ** 30 - 2} 0 0 0\n`)).model.inputs === 2 ** 30 - 2, "2^30 - 2 inputs, in 33 bytes and as little memory");
+  // compiled apart, so that no array of over 10^7 cells can be made, and with a Map that holds 1,000 entries (that of the
+  // engine holds 2^24, and a text of so many variables has 145 MB)
+  class SmallMap<K, V> extends Map<K, V> { override set(k: K, v: V): this { if (this.size >= 1000) throw new RangeError("Map maximum size exceeded"); return super.set(k, v); } }
+  const code = source(`${SRC}/aig/aiger.ts`), imports = code.match(/^import .*$/gm)!.join("\n"), body = code.replace(/^import .*$/gm, "").replace(/^export /gm, "");
+  const tight = compile<{ within: (map: unknown) => { parseAiger: typeof parseAiger } }>(`${imports}\nexport const within = (Map: any) => {\n${body}\nreturn { parseAiger };\n};\n`, [], { "../sat/bytes.js": bytesModule, "./graph.js": graph });
+  const small = tight.within(SmallMap).parseAiger, most = `aig ${2 ** 30 - 2} ${2 ** 30 - 2} 0 0 0\n`, inputs = upTo(3000).map((n) => 2 * n);
+  line(most.length === 32 && message(() => small(enc(most))) === "accepted" && small(enc(most)).model.inputs === 2 ** 30 - 2, "2^30 - 2 inputs, in 32 bytes and with no large array");
+  const many = `aag ${2 ** 30 - 2} 3000 0 1 1\n${inputs.join("\n")}\n${2 ** 31 - 4}\n${2 ** 31 - 4} 6000 5999\n`;
+  line(message(() => small(enc(many))) === "accepted" && same(plain(small(enc(many))), { inputs: 3000, next: [], init: [], ands: [6000, 5999], outputs: [6002], bad: [], constraints: [], text: "" }), `a text with more variables than a Map would hold, and the largest one there is${message(() => small(enc(many))) === "accepted" ? "" : `: ${message(() => small(enc(many)))}`}`);
+  // differences of 1 to 5 bytes: the one input that the AND reads is the first
+  const far = [2 ** 6, 2 ** 13, 2 ** 20, 2 ** 27, 2 ** 28].map((n) => {
+    const m: Sequential = { inputs: n - 1, next: new Int32Array(0), init: new Int32Array(0), ands: Int32Array.of(3, 2), outputs: new Int32Array(0), bad: new Int32Array(0), constraints: new Int32Array(0) };
+    const bytes = writeAiger({ model: m, text: new Uint8Array(0) }), d = 2 * n - 3, groups: number[] = [];
+    for (let x = d; ; x = Math.floor(x / 128)) { groups.push((x % 128) + (x > 127 ? 128 : 0)); if (x <= 127) break; }
+    return same([...bytes], [...enc(`aig ${n} ${n - 1} 0 0 1\n`), ...groups, 1]) && same([...parseAiger(bytes).model.ands], [3, 2]) ? groups.length : 0;
+  });
+  line(same(far, [1, 2, 3, 4, 5]), `differences of 1 to 5 bytes, written and read${same(far, [1, 2, 3, 4, 5]) ? "" : `: ${far.join()}`}`);
 }
 {
   const rnd = rng(9), wrong: string[] = [];
@@ -166,6 +225,8 @@ const plain = (f: AigerFile): unknown => ({ ...Object.fromEntries(Object.entries
       if (!same(plain(back), plain(file))) wrong.push(`the ${how} form gives another model`);
       if (!same([...writeAiger(back)], [...b]) || !same([...writeAiger(back, "text")], [...t])) wrong.push(`the ${how} form is written in another way the second time`);
     }
+    const turned = m.ands.map((_, k) => m.ands[k ^ 1]!); // the smaller fanin first
+    for (const [how, bytes] of [["binary", b], ["text", t]] as const) if (!same([...writeAiger({ model: { ...m, ands: turned }, text: file.text }, how)], [...bytes])) wrong.push(`the ${how} form depends on the order of the fanins`);
     if (m.inputs > 100) continue;
     // the same model as another program may write it: any variables, the ANDs in any order, the fanins in any order
     const nodes = 1 + m.inputs + m.next.length + m.ands.length / 2, names = upTo(nodes - 1 + rnd(5)).map((v) => [v, rnd(1e6)] as const).sort((x, y) => x[1] - y[1]).map(([v]) => v), M = names.length;
@@ -231,7 +292,7 @@ function byRules(file: string): string | null {
     ands.set(lhs, [a, b]); own.push(lhs);
   }
   if (own.some((l) => l < 2 || l % 2 === 1) || new Set(own).size !== own.length) return null;
-  for (const [, kind, i] of (/^((?:[ilobc](?:0|[1-9][0-9]*) [^\n]*\n)*)(?:c(?:\n[^]*)?)?$/.exec(rest)?.[1]?.matchAll(/^(.)([0-9]+) .*$/gm) ?? [["", "!", "0"]])) if (!(Number(i) < ({ i: I, l: L, o: O, b: B, c: C }[kind!] ?? 0))) return null;
+  for (const [, kind, i] of (/^((?:[ilobc](?:0|[1-9][0-9]*) [^\n]*\n)*)(?:c\n(?:[^]*\n)?)?$/.exec(rest)?.[1]?.matchAll(/^(.)([0-9]+) .*$/gm) ?? [["", "!", "0"]])) if (!(Number(i) < ({ i: I, l: L, o: O, b: B, c: C }[kind!] ?? 0))) return null;
   // the values, by recursion on the definitions: a node that is met again below itself, or not defined, breaks a rule
   const table: number[][] = [];
   for (let x = 0; x < 1 << leaves.length; x++) {
@@ -254,14 +315,19 @@ function byRules(file: string): string | null {
 }
 {
   const latin = (s: string): Uint8Array => Uint8Array.from(s, (c) => c.charCodeAt(0));
-  const VALID = ["aag 5 1 1 1 2 1 1\n2\n4 10 1\n8\n5\n11\n10 8 3\n8 2 5\ni0 x y\nc0 z\nc\nany\n", "aag 3 1 2 0 0 1\n2\n4 2 4\n6 5\n7\n", "aig 4 1 1 1 2 0 1\n8 4\n6\n5\n\x02\x01\x02\x03l0 s\nc", "aig 2 2 0 1 0\n4\n"];
+  const VALID = ["aag 5 1 1 1 2 1 1\n2\n4 10 1\n8\n5\n11\n10 8 3\n8 2 5\ni0 x y\nc0 z\nc\nany\n", "aag 3 1 2 0 0 1\n2\n4 2 4\n6 5\n7\n", "aig 4 1 1 1 2 0 1\n8 4\n6\n5\n\x02\x01\x02\x03l0 s\nc\n", "aig 2 2 0 1 0\n4\n"];
   const files = new Set<string>();
   for (const f of VALID) {
-    for (let i = 0; i <= f.length; i++) for (const b of ["", " ", "\n", "\r", "0", "1", "3", "-", "c", "i", "\0", "\x01", "\x80"]) { files.add(f.slice(0, i) + b + f.slice(i)); files.add(f.slice(0, i) + b + f.slice(i + 1)); if (b === "") files.add(f.slice(0, i)); }
+    for (let i = 0; i <= f.length; i++) {
+      files.add(f.slice(0, i)).add(f.slice(0, i) + f.slice(i + 1));
+      for (let b = 0; b < 256; b++) { const c = String.fromCharCode(b); files.add(f.slice(0, i) + c + f.slice(i)).add(f.slice(0, i) + c + f.slice(i + 1)); }
+    }
     const parts = f.split(/([ \n])/);
     for (let i = 0; i < parts.length; i++) for (const t of ["", " ", "\n", "0", "00", "02", "4", "6", "11", "+2", "-2", "c", "aig", "1 0", "4294967298", parts[(i + 2) % parts.length]!]) files.add([...parts.slice(0, i), t, ...parts.slice(i + 1)].join(""));
   }
   let refused = 0, wrong = "";
+  const { stackTraceLimit } = Error;
+  Error.stackTraceLimit = 0; // most of the time of 70,000 refusals
   for (const f of files) {
     let got: string | null = null;
     try {
@@ -271,8 +337,11 @@ function byRules(file: string): string | null {
     const want = got?.endsWith('"large"]') ? got : byRules(f);
     if (got !== want && wrong === "") wrong = `${JSON.stringify(f)} is read as ${got}, and it is ${want}`;
   }
-  line(wrong === "" && refused > 2000 && files.size - refused > 300, `${files.size} files, each one byte or one token away from one of ${VALID.length} valid files: ${refused} refused, and the ${files.size - refused} others read as the rules say${wrong ? `: ${wrong}` : ""}`);
+  Error.stackTraceLimit = stackTraceLimit;
+  line(wrong === "" && refused > 2000 && files.size - refused > 300, `${files.size} files, from ${VALID.length} valid ones: every one a byte away, and with a token replaced by one of 16: ${refused} refused, and the ${files.size - refused} others read as the rules say${wrong ? `: ${wrong}` : ""}`);
 }
+/** the byte of each refusal below, in order: read once against the files */
+const PLACES = [0, 0, 0, 11, 4, 6, 21, 14, 22, 13, 13, 32, 14, 14, 14, 14, 16, 16, 18, 15, 18, 16, 16, 16, 18, 26, 20, 24, 34, 14, 14, 20, 19, 18, 13, 14, 14, 15, 14, 16, 20, 17, 18, 15, 18, 16];
 {
   const cases: [string, string | number[], string][] = [
     ["an empty file", "", "line 1: the header is not 'aag' or 'aig' with M I L O A"],
@@ -298,10 +367,15 @@ function byRules(file: string): string | null {
     ["an initial value that is another literal", "aag 2 0 2 0 0\n2 2 4\n4 2\n", "line 2: an initial value is 0, 1 or the latch 2, not 4"],
     ["the same in binary", "aig 2 1 1 0 0\n2 2\n", "line 2: an initial value is 0, 1 or the latch 4, not 2"],
     ["an output over M", "aag 1 1 0 1 0\n2\n4\n", "line 3: the literal 4 is over 2M + 1"],
-    ["a literal that nothing defines", "aag 2 1 0 1 0\n2\n4\n", "line 4: the literal 4 is used and not defined"],
-    ["a fanin that nothing defines", "aag 3 1 0 0 1\n2\n6 2 4\n", "line 4: the literal 4 is used and not defined"],
-    ["an AND of itself", "aag 1 0 0 0 1\n2 3 1\n", "line 3: the AND 2 depends on itself"],
-    ["a cycle of two ANDs", "aag 2 0 0 0 2\n2 4 1\n4 2 1\n", "line 4: the AND 2 depends on itself"],
+    ["a literal that nothing defines", "aag 2 1 0 1 0\n2\n4\n", "line 3: the literal 4 is used and not defined"],
+    ["a next state that nothing defines", "aag 3 1 1 0 0\n2\n4 6\n", "line 3: the literal 6 is used and not defined"],
+    ["a constraint that nothing defines", "aag 6 1 0 1 1 1 2\n2\n4\n2\n4\n13\n4 2 2\n", "line 6: the literal 13 is used and not defined"],
+    ["a fanin that nothing defines", "aag 3 1 0 0 1\n2\n6 2 4\n", "line 3: the literal 4 is used and not defined"],
+    ["the second fanin of the first of three ANDs", "aag 6 1 0 1 3\n2\n12\n12 2 8\n6 2 2\n10 2 2\nc\n", "line 4: the literal 8 is used and not defined"],
+    ["a fanin after a line of each other kind", "aag 8 1 1 1 1 1 1\n2\n4 2\n2\n2\n2\n6 2 16\n", "line 7: the literal 16 is used and not defined"],
+    ["an AND of itself", "aag 1 0 0 0 1\n2 3 1\n", "line 2: the AND 2 depends on itself"],
+    ["a cycle of two ANDs", "aag 2 0 0 0 2\n2 4 1\n4 2 1\n", "line 2: the AND 2 depends on itself"],
+    ["a cycle that the first AND leads to", "aag 3 0 0 0 3\n2 4 1\n4 6 1\n6 5 1\n", "line 3: the AND 4 depends on itself"],
     ["an AND with one fanin", "aag 2 1 0 0 1\n2\n4 2\n", "line 3: a space is expected"],
     ["a last line that does not end", "aag 5 1 0 1 0\n2\n11", "line 3: a new line is expected"],
     ["a Windows line end", "aag 1 1 0 0 0\r\n2\r\n", "line 1: a new line is expected"],
@@ -313,14 +387,32 @@ function byRules(file: string): string | null {
     ["more lines than the header says", "aag 2 2 0 1 0\n2\n4\n2\n4\n", "line 5: a symbol or a comment is expected"],
     ["a symbol of an input that is not there", "aag 1 1 0 0 0\n2\ni1 x\n", "line 3: there is no 'i1'"],
     ["a symbol with no name", "aag 1 1 0 0 0\n2\ni0\n", "line 3: a space is expected"],
+    ["a comment line with no line end", "aag 0 0 0 0 0\nc", "line 2: a new line is expected"],
+    ["a comment that does not end", "aag 0 0 0 0 0\nc\nab", "line 3: a new line is expected"],
     ["a symbol of a justice property", "aag 1 1 0 0 0\n2\nj0 x\n", "line 3: a symbol or a comment is expected"],
   ];
   const wrong = cases.map(([name, input, want]) => [name, want, message(() => parseAiger(typeof input === "string" ? enc(input) : Uint8Array.from(input)))]).filter(([, want, got]) => got !== `FormatError: ${want}`);
   line(wrong.length === 0, `${cases.length} malformed files, each refused with its place${wrong.map(([name, want, got]) => `; ${name}: ${got}, not ${want}`).join("")}`);
-  const live = ["aag 1 1 0 0 0 0 0 1 0\n2\n1\n2\n", "aag 1 1 0 0 0 0 0 0 1\n2\n2\n"].map((f) => { try { parseAiger(enc(f)); return false; } catch (e) { return e instanceof Unsupported && e.message === "unsupported: justice and fairness"; } });
+  // the byte of the error is on the line that the message names, and it is where the reader stopped
+  const places = cases.map(([, input]) => { const b = typeof input === "string" ? enc(input) : Uint8Array.from(input); try { parseAiger(b); } catch (e) { if (e instanceof FormatError) return e.at; } return -1; });
+  const away = cases.flatMap(([name, input, want], i) => {
+    const before = typeof input === "string" ? enc(input).subarray(0, places[i]) : Uint8Array.from(input).subarray(0, places[i]);
+    return places[i]! >= 0 && places[i]! <= input.length && 1 + before.filter((x) => x === 10).length === Number(/^line (\d+)/.exec(want)![1]) ? [] : [`${name}: byte ${places[i]}`];
+  });
+  line(away.length === 0 && same(places, PLACES), `and with its byte, which is on that line${away.length ? `; not so: ${away.join("; ")}` : same(places, PLACES) ? "" : `: ${JSON.stringify(places)}`}`);
+  const live = ["aag 1 1 0 0 0 0 0 1 0\n2\n1\n2\n", "aag 1 1 0 0 0 0 0 0 1\n2\n2\n"].map((f) => { try { parseAiger(enc(f)); return false; } catch (e) { return e instanceof Unsupported && e.message === "line 1: unsupported: justice and fairness"; } });
   line(live.every(Boolean), "justice and fairness are refused as unsupported");
-  const upwards: Aig = { leaves: 1, ands: Int32Array.of(6, 2, 2, 2) };
-  line(message(() => writeAiger({ model: { inputs: 1, next: new Int32Array(0), init: new Int32Array(0), ands: upwards.ands, outputs: new Int32Array(0), bad: new Int32Array(0), constraints: new Int32Array(0) }, text: new Uint8Array(0) })) === "RangeError: the AND 4 does not come after its fanins", "the writer refuses a model that is out of order");
+  const bare = (o: object, text = ""): AigerFile => ({ model: { inputs: 1, next: Int32Array.of(4), init: Int32Array.of(0), ands: Int32Array.of(4, 2), outputs: new Int32Array(0), bad: new Int32Array(0), constraints: new Int32Array(0), ...o }, text: enc(text) });
+  const malformed: [string, AigerFile, string][] = [
+    ["an AND after its fanin", bare({ ands: Int32Array.of(8, 2, 2, 2) }), "the AND 6 does not come after its fanins"], ["an AND of itself", bare({ ands: Int32Array.of(6, 2) }), "the AND 6 does not come after its fanins"], ["the second fanin", bare({ ands: Int32Array.of(2, 7) }), "the AND 6 does not come after its fanins"],
+    ["a fanin below 0", bare({ ands: Int32Array.of(2, -2) }), "the AND 6 does not come after its fanins"], ["half an AND", bare({ ands: Int32Array.of(2) }), "the last AND has one fanin"], ["fewer initial values", bare({ init: new Int32Array(0) }), "1 latches have 0 initial values"],
+    ["an initial value 2", bare({ init: Int32Array.of(2) }), "an initial value is 0, 1 or -1, not 2"], ["an initial value -2", bare({ init: Int32Array.of(-2) }), "an initial value is 0, 1 or -1, not -2"], ["inputs -1", bare({ inputs: -1 }), "-1 is not a number of inputs"], ["half an input", bare({ inputs: 1.5 }), "1.5 is not a number of inputs"],
+    ["too many inputs", bare({ inputs: 2 ** 30 - 3 }), "an AIG has at most 1073741823 nodes"],
+    ...(["next", "outputs", "bad", "constraints"] as const).flatMap((k): [string, AigerFile, string][] => [8, -1].map((l) => [`${k} ${l}`, bare({ [k]: Int32Array.of(l) }), `${l} is not a literal of the model`])),
+    ["a symbol that is not there", bare({}, "i5 x\n"), "the text after the model: line 1: there is no 'i5'"], ["text that is no symbol", bare({}, "i0 x\nhello\n"), "the text after the model: line 2: a symbol or a comment is expected"], ["a symbol with no line end", bare({}, "i0 x"), "the text after the model: line 1: a new line is expected"], ["a comment with no line end", bare({}, "c\nx"), "the text after the model: line 2: a new line is expected"],
+  ];
+  const written = malformed.flatMap(([name, file, want]) => (["binary", "text"] as const).map((how) => message(() => writeAiger(file, how))).filter((got) => got !== `RangeError: ${want}`).map((got) => `${name}: ${got}`));
+  line(message(() => writeAiger(bare({}, "i0 x\nl0 y\nc\nz\n"))) === "accepted" && written.length === 0, `${malformed.length} models that are malformed, or whose symbols are: the writer refuses each${written.length ? `: ${written.join("; ")}` : ""}`);
 }
 
 end();

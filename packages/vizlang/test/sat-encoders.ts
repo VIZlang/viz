@@ -42,6 +42,18 @@ function randomAig(rnd: (n: number) => number, leaves: number, ands: number): Ai
   }
   return { leaves, ands: Int32Array.from(a) };
 }
+/** An AIG whose last three nodes read every leaf: a chain through all of them, with other ANDs between. */
+function wideAig(rnd: (n: number) => number, leaves: number, ands: number): Aig {
+  const a = [...randomAig(rnd, leaves, ands).ands], last = (): number => 2 * (leaves + a.length / 2) + rnd(2);
+  let chain = 2 + rnd(2);
+  for (let j = 2; j <= leaves; j++) {
+    a.push(chain, 2 * j + rnd(2));
+    chain = last();
+    if (j % 2 === 0) { a.push(chain ^ 1, 2 * (1 + rnd(leaves + a.length / 2 - 1)) + rnd(2)); chain = last(); }
+  }
+  a.push(chain, 2 * (leaves + 1 + rnd(ands)), chain ^ 1, 2 * (leaves + 1 + rnd(ands)) + 1);
+  return { leaves, ands: Int32Array.from(a) };
+}
 /** whether an assignment, a mask with variable v at bit v - 1, satisfies the clauses */
 const holds = (f: Clauses, t: number): boolean => f.every((c) => c.some((l) => ((t >> (Math.abs(l) - 1)) & 1) === (l > 0 ? 1 : 0)));
 
@@ -77,6 +89,9 @@ function small(api: Api, seed: number, count: number, seen?: Seen): string | nul
       // K4: a CNF over declared uses, satisfiable exactly when it is over the nodes; the leaves of each model satisfy it
       const uses = literals(1 + rnd(4)), phi = Array.from({ length: 1 + rnd(3) }, () => Array.from({ length: 1 + rnd(2) }, () => pick(rnd, uses)));
       const e = api.encodeFast(g, uses), cnf = [...e.clauses];
+      // the variables that it says it has are those of its clauses and of the literals it answers for
+      const marked = upTo(2 * n).flatMap((l) => { try { const x = e.of(l - 1); return typeof x === "number" ? [Math.abs(x)] : []; } catch { return []; } });
+      if (e.variables !== new Set([...marked, ...e.clauses.flat().map(Math.abs)]).size || e.variables !== Math.max(0, ...marked)) return `K4: ${e.variables} variables, on ${text()}, ${uses}`;
       if (e.clauses.some((c) => new Set(c.map(Math.abs)).size < c.length)) return `K4: a clause repeats a variable, on ${text()}, ${uses}`;
       for (const c of phi) {
         const images = c.map(e.of);
@@ -112,11 +127,12 @@ console.log("[larger AIGs, with a solver]");
 {
   const rnd = rng(6);
   let sat = 0, unsat = 0, most = 0, ands = 0;
+  const widest: Record<string, number> = {}; // the queries of each encoding and answer whose cone has 12 inputs
   const wrong: string[] = [];
   for (let i = 0; i < 60; i++) {
     // two circuits of the same function, the second with every AND written in another way, so that they can only be told
     // apart by their leaves; "they differ" has no solution, and a constraint on one of them may have some
-    const wide = i % 20 === 0, leaves = wide ? 12 : 3 + rnd(6), first = randomAig(rnd, leaves, wide ? 60 : 20 + rnd(60)), n = tseitin.nodes(first);
+    const wide = i % 20 < 2, leaves = wide ? 12 : 3 + rnd(6), first = wide ? wideAig(rnd, leaves, 30) : randomAig(rnd, leaves, 20 + rnd(60)), n = tseitin.nodes(first);
     const same = [...first.ands], image = Array.from({ length: n }, (_, j) => (j <= leaves ? 2 * j : 0)), of = (l: number): number => image[l >> 1]! ^ (l & 1);
     const and = (a: number, b: number): number => { same.push(a, b); return 2 * (leaves + same.length / 2); };
     for (let k = 0; k < first.ands.length; k += 2) {
@@ -143,10 +159,11 @@ console.log("[larger AIGs, with a solver]");
         if (satisfied || !checkLrat(cnf, s.proof).accepted) wrong.push(`${i}: the refutation of the ${which} CNF`);
       } else wrong.push(`${i}: no answer`);
       most = Math.max(most, variablesOf(cnf));
+      if (cone(g, R).subarray(1, 1 + leaves).filter((x) => x !== 0).length === 12) widest[`${which} ${s.result}`] = (widest[`${which} ${s.result}`] ?? 0) + 1;
     }
     ands += g.ands.length / 2;
   }
-  line(wrong.length === 0 && sat > 15 && unsat > 50, `AIGs of up to 12 inputs (${ands} ANDs, CNFs of up to ${most} variables), both encodings: ${sat} models satisfy the constraint, ${unsat} refutations are accepted, each answer is that of the enumeration${wrong.length ? `: ${wrong.join("; ")}` : ""}`);
+  line(wrong.length === 0 && sat > 15 && unsat > 50 && ["reference sat", "reference unsat", "fast sat", "fast unsat"].every((k) => widest[k]! > 0), `AIGs of up to 12 inputs (${JSON.stringify(widest)} with all 12 in the cone; ${ands} ANDs, CNFs of up to ${most} variables), both encodings: ${sat} models satisfy the constraint, ${unsat} refutations are accepted, each answer is that of the enumeration${wrong.length ? `: ${wrong.join("; ")}` : ""}`);
 }
 
 console.log("[the two misuses of 5.3]");

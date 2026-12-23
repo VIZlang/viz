@@ -1,6 +1,6 @@
 // Sequential AIGs: the model of an AIGER file, its cone of influence, and its unrolling (docs/design/0.3-m0-solver.md,
 // 4.1). Untrusted, as graph.ts is.
-import { cone, Graph } from "./graph.js";
+import { Graph } from "./graph.js";
 
 /** The leaves are the inputs, then the latches; the ANDs follow, each after its fanins. */
 export interface Sequential {
@@ -20,13 +20,14 @@ export const aigOf = (m: Sequential): { leaves: number; ands: Int32Array } => ({
 /** The part of a model that its bad literals and its constraints depend on, through any number of steps. The outputs are
  *  dropped. `inputs` and `latches` give the old index of each one kept, to read a trace of the part as one of the model. */
 export function coneOfInfluence(m: Sequential): { model: Sequential; inputs: number[]; latches: number[] } {
-  const aig = aigOf(m), latches = m.next.length;
-  const kept = new Uint8Array(latches), roots = [...m.bad, ...m.constraints];
-  let need = cone(aig, roots);
-  for (let again = true; again;) {
-    again = false;
-    for (let i = 0; i < latches; i++) if (kept[i] === 0 && need[1 + m.inputs + i] !== 0) { kept[i] = 1; roots.push(m.next[i]!); again = true; }
-    if (again) need = cone(aig, roots);
+  const aig = aigOf(m), latches = m.next.length, need = new Uint8Array(1 + aig.leaves + m.ands.length / 2), open: number[] = [];
+  // each node once: an AND leads to its fanins, and a latch to its next state
+  const reach = (l: number): void => { const n = l >> 1; if (need[n] === 0) { need[n] = 1; open.push(n); } };
+  for (const l of m.bad) reach(l);
+  for (const l of m.constraints) reach(l);
+  while (open.length > 0) {
+    const n = open.pop()!, k = 2 * (n - aig.leaves - 1);
+    if (k >= 0) { reach(m.ands[k]!); reach(m.ands[k + 1]!); } else if (n > m.inputs) reach(m.next[n - 1 - m.inputs]!);
   }
   const to = new Int32Array(need.length), image = (l: number): number => to[l >> 1]! ^ (l & 1), ands: number[] = [];
   const range = (from: number, n: number): number[] => Array.from({ length: n }, (_, i) => i).filter((i) => need[from + i] !== 0);

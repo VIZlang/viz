@@ -8,6 +8,14 @@ export const MAX_NODES = 2 ** 30 - 1;
 
 export const not = (l: number): number => l ^ 1;
 
+/** Where the AND of a and b belongs in a table of mask + 1 cells, a power of two up to 2^31. Every bit of the two
+ *  multiplications takes part, so that a large table is used whole. */
+export function slot(a: number, b: number, mask: number): number {
+  let h = Math.imul(a, 0x9e3779b1) ^ Math.imul(b, 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
+  return (h ^ (h >>> 13)) & mask;
+}
+
 /** A graph under construction. Its leaves may come at any time; an AND comes after its fanins. No two ANDs have the same
  *  fanins, and none has one that is constant or two of the same node. */
 export class Graph {
@@ -47,13 +55,18 @@ export class Graph {
   /** the cell of the table that has the AND of a and b, or the free one where it belongs */
   private cell(a: number, b: number): number {
     const mask = this.table.length - 1;
-    let i = (Math.imul(a, 0x9e3779b1) ^ Math.imul(b, 0x85ebca6b)) >>> 7 & mask;
+    let i = slot(a, b, mask);
     for (let n; (n = this.table[i]!) !== 0 && (this.first[n] !== a || this.second[n] !== b);) i = (i + 1) & mask;
     return i;
   }
 
+  private check(l: number): void {
+    if (!Number.isInteger(l) || l < 0 || l >= 2 * this.size) throw new RangeError(`${l} is not a literal of the graph`);
+  }
+
   and(x: number, y: number): number {
-    for (const l of [x, y]) if (!Number.isInteger(l) || l < 0 || l >= 2 * this.size) throw new RangeError(`${l} is not a literal of the graph`);
+    this.check(x);
+    this.check(y);
     const a = Math.max(x, y), b = Math.min(x, y);
     // the only simplifications, each a boolean identity: 0 b = 0, 1 a = a, a a = a, a -a = 0
     if (b === 0 || a === not(b)) return 0;
@@ -67,14 +80,19 @@ export class Graph {
     }
     return 2 * (this.table[i] = this.add(a, b));
   }
-  or(x: number, y: number): number { return not(this.and(not(x), not(y))); }
+  // the complement of a value that is not a literal can be one, so they are checked before it
+  or(x: number, y: number): number { this.check(x); this.check(y); return not(this.and(not(x), not(y))); }
   xor(x: number, y: number): number { return this.and(this.or(x, y), not(this.and(x, y))); }
   /** if c then x else y */
-  mux(c: number, x: number, y: number): number { return this.or(this.and(c, x), this.and(not(c), y)); }
+  mux(c: number, x: number, y: number): number { this.check(c); this.check(x); this.check(y); return this.or(this.and(c, x), this.and(not(c), y)); }
 
   /** Copies the cone of `roots` of an AIG into this graph, with the literal `leaves[i]` in place of its leaf i + 1.
    *  Returns the literals of the roots. */
   copy(aig: Aig, leaves: ArrayLike<number>, roots: ArrayLike<number>): number[] {
+    if (leaves.length !== aig.leaves) throw new RangeError(`the AIG has ${aig.leaves} leaves, and ${leaves.length} literals are given`);
+    for (let i = 0; i < leaves.length; i++) this.check(leaves[i]!);
+    const top = 2 * (1 + aig.leaves + aig.ands.length / 2);
+    for (let i = 0; i < roots.length; i++) if (!Number.isInteger(roots[i]) || roots[i]! < 0 || roots[i]! >= top) throw new RangeError(`${roots[i]} is not a literal of the AIG`);
     const need = cone(aig, roots), to = new Int32Array(need.length);
     const image = (l: number): number => to[l >> 1]! ^ (l & 1);
     for (let n = 1; n < need.length; n++) {
@@ -87,6 +105,7 @@ export class Graph {
 
   /** The cone of `roots` in the form of the encoders and of the files, with all the leaves first. */
   compact(roots: readonly number[]): { aig: Aig; roots: number[] } {
+    for (const r of roots) this.check(r);
     const need = new Uint8Array(this.size), to = new Int32Array(this.size);
     for (const r of roots) need[r >> 1] = 1;
     for (let n = this.size - 1; n > 0; n--) if (need[n] !== 0 && this.isAnd(n)) need[this.first[n]! >> 1] = need[this.second[n]! >> 1] = 1;

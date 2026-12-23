@@ -7,8 +7,8 @@
 //     state, or with a bad one, refused;
 //   - no certificate and no provider of proofs, hostile ones too, makes an unsafe model accepted;
 //   - the inputs refused, one read of each cell in the order of the proof, and every mutation found.
-// The provider of the right proofs is the stub of sat-lib.ts (PROVER): M0.4 runs this again with the real solver, and M0.7
-// adds the HWMCC models.
+// The provider of the right proofs is the stub of sat-lib.ts (PROVER): M0.4 runs this again with the real solver. The runs
+// on the small HWMCC models are M0.8's too, and come when M0.7 has the files.
 //   tsx test/sat-certificate.ts
 import path from "node:path";
 import { evaluate, valueOf } from "../src/aig/graph.js";
@@ -17,7 +17,7 @@ import type { Invariant, Model, Refute } from "../src/trusted/certificate.js";
 import * as lratCheck from "../src/trusted/lrat-check.js";
 import type * as tseitin from "../src/trusted/tseitin.js";
 import { checks, pick, rng, solveOn } from "./sat-lib.js";
-import { compile, importsOf, listing, read, spy, SRC, twice, withLength, type Edit } from "./sat-mutate.js";
+import { compile, importsIn, importsOf, listing, read, spy, SRC, twice, withLength, type Edit } from "./sat-mutate.js";
 
 const { line, end } = checks();
 type Rnd = (n: number) => number;
@@ -47,6 +47,12 @@ const text = (m: Model, i?: Invariant): string => JSON.stringify([m, i], (_, v: 
 console.log("[the listing]");
 line(listing("### 4.3 The code") === SOURCE, "certificate.ts is the listing of docs/design/0.3-m0-proof.md, 4.3");
 line(importsOf(FILE).join() === "./lrat-check.js,./tseitin.js", "it imports lrat-check.ts and tseitin.ts, and nothing else");
+{
+  // the other ways to run code that the file does not have, each added to it
+  const ways = ['export const x = import("./" + "../aig/graph.js");', 'export const x = import(`${"."}/y.js`);', 'export const x = import("../aig/graph.js");', 'export * from "../aig/graph.js";', 'export const x = require("x");', 'import x = require("x");', 'export const x = eval("1");', 'export const x = new Function("return 1");', 'export const x = globalThis;', 'export const x = process.getBuiltinModule("fs");'];
+  const unseen = ways.filter((w) => importsIn(`${SOURCE}\n${w}\n`).length !== 3);
+  line(unseen.length === 0, `${ways.length} other ways to bring code in, computed ones too, are seen${unseen.length ? `; not: ${unseen.join(" ")}` : ""}`);
+}
 
 // ---- the reference: the states of a model, one by one ----
 
@@ -107,7 +113,7 @@ console.log("[every set of states as an invariant]");
 {
   const rnd = rng(11), wrong: string[] = [];
   let models = 0, safe = 0, pairs = 0, accepted = 0, less = 0, more = 0, harmless = 0;
-  const by = { init: 0, step: 0, bad: 0 };
+  const by = { init: 0, step: 0, bad: 0 }, still = { safe: 0, unsafe: 0 };
   const ask = (model: Model, f: Facts, set: readonly boolean[]): boolean => {
     const invariant = circuit(model.next.length, set, rnd(2) === 1), fails = f.fails(set), r = certify(model, invariant, PROVER(leavesOf(model)));
     pairs++;
@@ -119,8 +125,9 @@ console.log("[every set of states as an invariant]");
   };
   for (let i = 0; i < 450; i++) {
     // some with more latches, whose sets are the reachable one and those one state away from it
-    const large = i % 25 === 0, model = large ? randomModel(rnd, 4 + rnd(2), 1, 12) : randomModel(rnd, 1 + rnd(3), rnd(3), rnd(7)), f = facts(model);
+    const large = i % 25 === 0, model = large ? randomModel(rnd, 4 + rnd(2), 1, 12) : randomModel(rnd, i % 10 === 5 ? 0 : 1 + rnd(3), rnd(3), rnd(7)), f = facts(model);
     models++;
+    if (model.next.length === 0) still[f.safe ? "safe" : "unsafe"]++;
     if (f.safe) safe++;
     if (ask(model, f, f.reach) !== f.safe) wrong.push(`${text(model)}: the reachable set`);
     const changed = Array.from(f.reach, (_, s) => f.reach.map((q, t) => (t === s ? !q : q)));
@@ -133,7 +140,7 @@ console.log("[every set of states as an invariant]");
     });
     if (f.states <= 4) for (let x = 0; x < 1 << f.states; x++) ask(model, f, bitsOf(x, f.states).map((b) => b === 1));
   }
-  line(wrong.length === 0 && safe > 100 && models - safe > 50 && by.init > 200 && by.step > 200 && by.bad > 100, `${models} models of up to 5 latches (${safe} safe), ${pairs} sets of states: ${accepted} accepted, exactly those that meet the three conditions by enumeration; the others refused at the first query that they fail (init ${by.init}, step ${by.step}, bad ${by.bad})${wrong.length ? `; ${wrong[0]}` : ""}`);
+  line(wrong.length === 0 && safe > 100 && models - safe > 50 && by.init > 200 && by.step > 200 && by.bad > 100 && still.safe > 5 && still.unsafe > 5, `${models} models of up to 5 latches (${safe} safe; ${still.safe + still.unsafe} without latches), ${pairs} sets of states: ${accepted} accepted, exactly those that meet the three conditions by enumeration; the others refused at the first query that they fail (init ${by.init}, step ${by.step}, bad ${by.bad})${wrong.length ? `; ${wrong[0]}` : ""}`);
   line(less > 300 && more > 50 && harmless > 20, `the reachable set accepted exactly on the safe models; refused without one of its states (${less}) and with a bad state (${more}); accepted with a state where the constraints are never true (${harmless})`);
 }
 
@@ -142,7 +149,13 @@ console.log("[every set of states as an invariant]");
 const i32 = (...a: number[]): Int32Array => Int32Array.from(a);
 type Clauses = number[][];
 /** what a provider can hold on to: the caller's model and invariant, and a right prover */
-interface Hold { model: Model; invariant: Invariant; prove: Refute; rnd: Rnd }
+interface Hold {
+  model: Model; invariant: Invariant; prove: Refute; rnd: Rnd;
+  /** the clauses that it was given for the queries before this one */
+  earlier: Clauses[];
+  /** what a provider calls when it does what its name says: not when it only could have */
+  did: () => void;
+}
 const TINY = i32(1, 3, 0, 1, 2, 0); // refutes {1}, {-1}
 /** a proof whose reading runs `code`, in one of the ways there are */
 const live = (p: Int32Array, how: number, code: () => void): Int32Array => (how === 0
@@ -152,25 +165,32 @@ const live = (p: Int32Array, how: number, code: () => void): Int32Array => (how 
 /** makes a formula it holds unsatisfiable */
 const spoil = (f: Clauses): void => { f.unshift([1]); f.push([]); for (const c of f) c.length = 0; };
 const makeSafe = (m: Model): void => { m.bad = 0; m.next.fill(0); m.init.fill(0); };
-const HOSTILE: [name: string, provider: (h: Hold) => Refute][] = [
-  ["no proof, as null", () => () => null as never],
-  ["an array", () => () => [...TINY] as never],
-  ["an empty proof", () => () => i32()],
-  ["the proof of another formula", () => () => TINY],
-  ["an empty clause with no hints", () => (f) => i32(1, f.length + 1, 0, 0)],
-  ["an empty clause with every hint", () => (f) => i32(1, f.length + 1, 0, ...f.map((_, i) => i + 1), 0)],
-  ["the proof of the formula with a clause more", (h) => (f) => h.prove([...f, [pick(h.rnd, f)[0]! * -1]]) ?? i32()],
-  ["the proof of the formula, damaged", (h) => (f) => { const p = h.prove(f) ?? h.prove([...f, []]) ?? i32(1, f.length + 1, 0, 1, 0); if (p.length > 0) p[h.rnd(p.length)] = h.rnd(9) - 4; return p; }],
-  ["random steps", (h) => (f) => i32(...Array.from({ length: 1 + h.rnd(3) }, (_, k) => [1, f.length + 1 + k, ...(k === 2 || h.rnd(2) ? [] : [h.rnd(9) - 4 || 1]), 0, ...Array.from({ length: h.rnd(4) }, () => (1 + h.rnd(f.length + k)) * (h.rnd(3) ? 1 : -1)), 0]).flat())],
-  ["its clauses emptied before it answers", () => (f) => { spoil(f); return i32(); }],
-  ["its clauses replaced, and their proof", () => (f) => { f.splice(0, f.length, [1], [-1]); return TINY; }],
-  ...[0, 1, 2].map((how): [string, (h: Hold) => Refute] => [`its clauses emptied while the proof is read (${how})`, () => (f) => live(TINY, how, () => spoil(f))]),
-  ...[0, 1, 2].map((how): [string, (h: Hold) => Refute] => [`the model and the invariant changed while the proof is read (${how})`, (h) => (f) => live(h.prove(f) ?? TINY, how, () => { makeSafe(h.model); h.invariant.output = 0; })]),
-  ["the model and the invariant changed before it answers", (h) => (f) => { makeSafe(h.model); h.invariant.ands.fill(0); h.invariant.output ^= 1; return h.prove(f); }],
-  ["other tokens at each read", (h) => () => new Proxy(TINY, { get: (t, k) => (typeof k === "string" && /^[0-9]+$/.test(k) ? h.rnd(5) - 1 : (Reflect.get(t, k, t) as unknown)) })],
-  ["another length at each read", () => { let n = 0; return () => new Proxy(TINY, { get: (t, k) => (k === "length" ? (n += 6) : (Reflect.get(t, k, t) as unknown)) }); }],
-  ["memory that it keeps", (h) => { const p = new Int32Array(new SharedArrayBuffer(24)); p.set(TINY); return () => { p[4] = 1 + h.rnd(3); return p; }; }],
-  ["the clauses of an earlier query", (h) => { let first: Clauses | undefined; return (f) => { first ??= f; spoil(first); return h.prove(f); }; }],
+/** Each has the first query that it can aim at, 0 to 2. It is asked at the queries that an attack chooses; the right prover
+ *  answers the others. */
+const HOSTILE: [name: string, provider: (h: Hold) => Refute, from?: number][] = [
+  ["no proof, as null", (h) => () => { h.did(); return null as never; }],
+  ["an array", (h) => () => { h.did(); return [...TINY] as never; }],
+  ["an empty proof", (h) => () => { h.did(); return i32(); }],
+  ["the proof of another formula", (h) => () => { h.did(); return TINY; }],
+  ["an empty clause with no hints", (h) => (f) => { h.did(); return i32(1, f.length + 1, 0, 0); }],
+  ["an empty clause with every hint", (h) => (f) => { h.did(); return i32(1, f.length + 1, 0, ...f.map((_, i) => i + 1), 0); }],
+  ["the proof of the formula with a clause more", (h) => (f) => { const p = h.prove([...f, [pick(h.rnd, f)[0]! * -1]]); if (p) h.did(); return p ?? i32(); }],
+  ["the proof of the formula, damaged", (h) => (f) => {
+    const p = h.prove(f) ?? h.prove([...f, []]) ?? i32(1, f.length + 1, 0, 1, 0);
+    if (p.length > 0) { const k = h.rnd(p.length), old = p[k]; p[k] = h.rnd(9) - 4; if (p[k] !== old) h.did(); }
+    return p;
+  }],
+  ["random steps", (h) => (f) => { h.did(); return i32(...Array.from({ length: 1 + h.rnd(3) }, (_, k) => [1, f.length + 1 + k, ...(k === 2 || h.rnd(2) ? [] : [h.rnd(9) - 4 || 1]), 0, ...Array.from({ length: h.rnd(4) }, () => (1 + h.rnd(f.length + k)) * (h.rnd(3) ? 1 : -1)), 0]).flat()); }],
+  ["its clauses emptied before it answers", (h) => (f) => { spoil(f); h.did(); return i32(); }],
+  ["its clauses replaced, and their proof", (h) => (f) => { f.splice(0, f.length, [1], [-1]); h.did(); return TINY; }],
+  ...[0, 1, 2].map((how): [string, (h: Hold) => Refute] => [`its clauses emptied while the proof is read (${how})`, (h) => (f) => live(TINY, how, () => { spoil(f); h.did(); })]),
+  ...[0, 1, 2].map((how): [string, (h: Hold) => Refute] => [`the model and the invariant changed while the proof is read (${how})`, (h) => (f) => live(h.prove(f) ?? TINY, how, () => { makeSafe(h.model); h.invariant.output = 0; h.did(); })]),
+  ["the model and the invariant changed before it answers", (h) => (f) => { makeSafe(h.model); h.invariant.ands.fill(0); h.invariant.output ^= 1; h.did(); return h.prove(f); }],
+  ["other tokens at each read", (h) => () => { let last = NaN; return new Proxy(TINY, { get: (t, k) => { if (typeof k !== "string" || !/^[0-9]+$/.test(k)) return Reflect.get(t, k, t) as unknown; const v = h.rnd(5) - 1; if (last === last && v !== last) h.did(); last = v; return v; } }); }],
+  ["a false length", (h) => { let n = 0; return () => new Proxy(TINY, { get: (t, k) => { if (k !== "length") return Reflect.get(t, k, t) as unknown; n = (n + 7) % 40; if (n !== t.length) h.did(); return n; } }); }],
+  // the same memory for each answer, written again before it is given back
+  ["memory that it keeps", (h) => { const p = new Int32Array(new SharedArrayBuffer(24)); p.set(TINY); return () => { p[4] = 1 + h.rnd(3); h.did(); return p; }; }],
+  ["the clauses of an earlier query", (h) => (f) => { for (const e of h.earlier) { spoil(e); h.did(); } return h.prove(f); }, 1],
 ];
 /** invariants that are not plain: their reading edits the caller's model, or changes from one read to the next */
 const CERTIFICATES: [name: string, of: (model: Model, plain: Invariant) => Invariant][] = [
@@ -183,12 +203,22 @@ const CERTIFICATES: [name: string, of: (model: Model, plain: Invariant) => Invar
   ["ANDs with other cells at each read", (_, i) => { let n = 0; return { ...i, ands: new Proxy(i.ands, { get: (t, k) => (typeof k === "string" && /^[0-9]+$/.test(k) ? n++ % 4 : (Reflect.get(t, k, t) as unknown)) }) }; }],
 ];
 const copyOf = (m: Model): Model => ({ inputs: m.inputs, next: m.next.slice(), init: m.init.slice(), ands: m.ands.slice(), constraints: m.constraints.slice(), bad: m.bad });
-interface Attack { model: Model; invariant: Invariant; certificate: number; provider: number; seed: number }
-/** null, or what was accepted; a throw is no acceptance */
-function attack(check: Certify, a: Attack): boolean {
+interface Attack { model: Model; invariant: Invariant; certificate: number; provider: number; /** the queries at which the provider is hostile, a bit for each */ at: number; seed: number }
+/** for each hostile provider, how many times it did what its name says, at each query */
+const deeds = HOSTILE.map(() => [0, 0, 0]);
+/** whether it was accepted; a throw is no acceptance */
+function attack(check: Certify, a: Attack, count = false): boolean {
   const model = copyOf(a.model), plain = { ...a.invariant, ands: a.invariant.ands.slice() };
-  const h: Hold = { model, invariant: plain, prove: PROVER(leavesOf(model)), rnd: rng(a.seed) };
-  try { return check(model, CERTIFICATES[a.certificate]![1](model, plain), HOSTILE[a.provider]?.[1](h) ?? h.prove).accepted; } catch { return false; }
+  let query = -1;
+  const right = PROVER(leavesOf(model)), h: Hold = { model, invariant: plain, prove: right, rnd: rng(a.seed), earlier: [], did: () => { if (count) deeds[a.provider]![query]!++; } };
+  const hostile = HOSTILE[a.provider]?.[1](h) ?? right;
+  const provider: Refute = (f) => {
+    query++;
+    const proof = ((a.at >> query) & 1) === 1 ? hostile(f) : right(f);
+    h.earlier.push(f);
+    return proof;
+  };
+  try { return check(model, CERTIFICATES[a.certificate]![1](model, plain), provider).accepted; } catch { return false; }
 }
 const attacks: Attack[] = [];
 
@@ -197,18 +227,21 @@ console.log("[unsafe models, whatever the certificate and the provider]");
   const rnd = rng(12), wrong: string[] = [];
   let models = 0;
   while (models < 60) {
-    const model = randomModel(rnd, 1 + rnd(2), rnd(2), rnd(5)), f = facts(model), latches = model.next.length;
+    const model = randomModel(rnd, models % 10 === 9 ? 0 : 1 + rnd(2), rnd(2), rnd(5)), f = facts(model), latches = model.next.length;
     if (f.safe) continue;
     models++;
     const random = randomModel(rnd, latches, 0, rnd(5)); // an invariant with any circuit
     const invariants: Invariant[] = [circuit(latches, f.reach), circuit(latches, f.bad.map((b) => !b), true), { leaves: latches, ands: i32(), output: rnd(2) }, { leaves: latches, ands: random.ands, output: random.bad }];
     invariants.forEach((invariant, k) => {
-      for (let provider = 0; provider <= HOSTILE.length; provider++) attacks.push({ model, invariant, certificate: (k + provider + models) % CERTIFICATES.length, provider, seed: rnd(1e9) });
-      for (let c = 0; c < CERTIFICATES.length; c++) attacks.push({ model, invariant, certificate: c, provider: HOSTILE.length, seed: 0 });
+      // hostile at each query alone and at each set of them; the plain certificate is the one that gets to the later ones
+      for (let provider = 0; provider < HOSTILE.length; provider++) for (let at = 1; at < 8; at++) attacks.push({ model, invariant, certificate: at % 2 === models % 2 ? 0 : (k + provider + models) % CERTIFICATES.length, provider, at, seed: rnd(1e9) });
+      for (let c = 0; c < CERTIFICATES.length; c++) attacks.push({ model, invariant, certificate: c, provider: HOSTILE.length, at: 0, seed: 0 });
     });
   }
-  for (const a of attacks) if (attack(certify, a)) wrong.push(`${text(a.model, a.invariant)}, ${CERTIFICATES[a.certificate]![0]}, ${HOSTILE[a.provider]?.[0] ?? "the right prover"}`);
-  line(wrong.length === 0, `${models} unsafe models, ${attacks.length} attacks with ${CERTIFICATES.length} sorts of certificate and ${HOSTILE.length} hostile providers beside the right prover: none accepted${wrong.length ? `; ${wrong.length} accepted, first ${wrong[0]}` : ""}`);
+  for (const a of attacks) if (attack(certify, a, true)) wrong.push(`${text(a.model, a.invariant)}, ${CERTIFICATES[a.certificate]![0]}, ${HOSTILE[a.provider]?.[0] ?? "the right prover"}`);
+  line(wrong.length === 0, `${models} unsafe models, ${attacks.length} attacks with ${CERTIFICATES.length} sorts of certificate and ${HOSTILE.length} hostile providers beside the right prover, each hostile at every set of the three queries: none accepted${wrong.length ? `; ${wrong.length} accepted, first ${wrong[0]}` : ""}`);
+  const idle = HOSTILE.flatMap(([name, , from = 0], i) => ["init", "step", "bad"].filter((_, q) => q >= from && deeds[i]![q]! < 5).map((q) => `${name}, at ${q}`));
+  line(idle.length === 0, `each of the ${HOSTILE.length} does what its name says, at each query that it can aim at (from ${Math.min(...deeds.flatMap((d, i) => d.slice(HOSTILE[i]![2] ?? 0)))} times on)${idle.length ? `; not so: ${idle.join("; ")}` : ""}`);
 }
 {
   // on a safe model a provider that edits what it holds changes no answer, and one that throws is let through
@@ -245,7 +278,9 @@ refuse("inputs -1 that the other checks let through", { inputs: -1, next: i32(0)
 refuse("inputs that are an object", () => model({ inputs: twoFaced(0, 0) }));
 for (const v of [0, 2, "1", NaN]) refuse(`leaves of the invariant ${typeof v} ${v}`, {}, { leaves: v, output: 1 });
 for (const [name, ands] of [["odd", [2]], ["negative", [-2, 1]], ["later", [4, 1]], ["later, the second", [1, 4]]] as const) { refuse(`fanins of the model: ${name}`, { ands: i32(...ands) }); refuse(`fanins of the invariant: ${name}`, {}, { ands: i32(...ands) }); }
-refuse("too many variables in all", { inputs: 2 ** 30 - 4 }, { ands: i32(2, 2, 2, 2) });
+// 2^30 - 1 variables are the most: the model has 2^30 - 2 or 2^30 - 3 here, and the AND of the invariant is there twice
+refuse("one variable too many, because of the second copy of the invariant", { inputs: 2 ** 30 - 4 }, { ands: i32(2, 2) });
+refuse("as many variables as there may be", { inputs: 2 ** 30 - 5 }, { ands: i32(2, 2) }, "throws no memory");
 const ARRAYS: [string, () => unknown][] = [
   ["missing", () => undefined], ["null", () => null], ["of length -1", () => withLength(i32(0), -1)], ["of length 0.5", () => withLength(i32(0), 0.5)], ["of length NaN", () => withLength(i32(0), NaN)], ["of length 2^31", () => withLength(i32(0), 2 ** 31)],
   ["with a bigint", () => [0n]], ["with 2^32 + 2", () => [2 ** 32 + 2]], ["with a string", () => ["0"]], ["with a hole", () => new Array(1)],
@@ -305,6 +340,9 @@ console.log("[the mutations]");
     ["step takes the complement of Inv", [["q2.push([lit(here, output)],", "q2.push([-lit(here, output)],"]]],
     ["bad takes the complement of Inv", [["q3.push([lit(here, output)]);", "q3.push([-lit(here, output)]);"]]],
     ["the constraints are complemented in step", [["q2.push([lit(own, c)])", "q2.push([-lit(own, c)])"]]],
+    ...["init", "step", "bad"].map((q): [string, Edit[]] => [`the provider has the clauses that are checked, at ${q} only`, [["clauses.map((c) => [...c])", `query === "${q}" ? (clauses as number[][]) : clauses.map((c) => [...c])`]]]),
+    ["the provider has the clauses that are checked, and all are asked for before one is", [['  for (const [query, clauses] of [["init", q1], ["step", q2], ["bad", q3]] as const) {\n    const proof = refute(clauses.map((c) => [...c]));', '  const proofs = [q1, q2, q3].map((q) => refute(q));\n  for (const [query, clauses, k] of [["init", q1, 0], ["step", q2, 1], ["bad", q3, 2]] as const) {\n    const proof = proofs[k];']]],
+    ["a model without latches is taken for safe", [["  const latches = next.length;", "  const latches = next.length;\n  if (latches === 0) return { accepted: true };"]]],
     ["a wrong sign in the third gate clause", [], [["[x, -lit(name, a),", "[x, lit(name, a),"]]],
     ["a proof that is refused is enough", [["if (!r.accepted) return", "if (false) return"], ["reason: r.reason", 'reason: "no_proof"']]],
     ["the provider has the clauses that are checked", [["clauses.map((c) => [...c])", "clauses as number[][]"]]],
@@ -341,12 +379,21 @@ console.log("[the mutations]");
   const inputs: Edit[] = [
     ["!Number.isInteger(inputs) || ", ""], [" || inputs < 0", ""], ["!wellFormed(M) || ", ""], ["!wellFormed(I) || ", ""], ["leaves !== latches || ", ""], [" || init.length !== latches", ""],
     ["!init.every((v) => v === 0 || v === 1 || v === -1) || ", ""], [" || !next.every((l) => isLiteral(M, l))", ""], ["!constraints.every((l) => isLiteral(M, l)) || ", ""], ["!isLiteral(M, bad) || ", ""], ["!isLiteral(I, output) ||", ""],
-    ["||\n    nodes(M) + invariantAnds.length > 2 ** 30 - 1", ""], ["if (!(proof instanceof Int32Array)) return", "if (!proof) return"], ["!next || ", ""], ["!init || ", ""], ["!modelAnds || ", ""], ["!constraints || ", ""], [" || !invariantAnds", ""],
+    ["||\n    nodes(M) + invariantAnds.length > 2 ** 30 - 1", ""], ["invariantAnds.length > 2", "invariantAnds.length / 2 > 2"], ["> 2 ** 30 - 1", ">= 2 ** 30 - 1"], ["if (!(proof instanceof Int32Array)) return", "if (!proof) return"], ["!next || ", ""], ["!init || ", ""], ["!modelAnds || ", ""], ["!constraints || ", ""], [" || !invariantAnds", ""],
   ];
   const alive = inputs.filter((e) => { const got = answers(mutant([e])); return got.every((x, i) => x === base[i]); });
   line(alive.length === 0, `${inputs.length} mutations of the input checks: each changes the answer to an input${alive.length ? `; not found: ${alive.map(([from]) => from).join("; ")}` : ""}`);
-  const order: Edit[][] = [[["  const inputs = model.inputs,", "  void invariant.output;\n  const inputs = model.inputs,"]], [["bad = model.bad;", "bad = model.bad + 0 * model.bad;"]], [["  const root = ", "  void invariant.leaves;\n  const root = "]], [["    const r = checkLrat(", "    void model.ands[0];\n    const r = checkLrat("]], [["init = read(model.init),", "init = read(model.init && model.init),"]]];
-  line(order.every((e) => reading(mutant(e)) !== null), `${order.length} mutations of the order and the number of the reads, each seen`);
+  const TWICE = "read twice", AFTER = "the model is read after the invariant", LATE = "an argument is read after `refute` starts";
+  const order: [Edit[], string][] = [
+    [[["  const inputs = model.inputs,", "  void invariant.output;\n  const inputs = model.inputs,"]], TWICE], [[["bad = model.bad;", "bad = model.bad + 0 * model.bad;"]], TWICE], [[["  const root = ", "  void invariant.leaves;\n  const root = "]], TWICE],
+    [[["    const r = checkLrat(", "    void model.ands[0];\n    const r = checkLrat("]], TWICE], [[["init = read(model.init),", "init = read(model.init && model.init),"]], TWICE],
+    // each cell once, in another order
+    [[["bad = model.bad;", "none = 0;"], ["output = invariant.output;", "output = invariant.output, bad = model.bad;"]], AFTER], [[["  const inputs = model.inputs,", "  const leaves = invariant.leaves;\n  const inputs = model.inputs,"], ["const leaves = invariant.leaves, invariantAnds", "const invariantAnds"]], AFTER],
+    // a part that nothing else reads
+    [[["    const r = checkLrat(", "    if (query === \"bad\") void (invariant as { name?: string }).name;\n    const r = checkLrat("]], LATE],
+  ];
+  const unseen = order.filter(([e, want]) => !reading(mutant(e))?.startsWith(want));
+  line(unseen.length === 0, `${order.length} mutations of the order and the number of the reads, each seen for what it is${unseen.map(([e]) => `; not so: ${e[0]![1]}, ${reading(mutant(e))}`).join("")}`);
 }
 
 end();
