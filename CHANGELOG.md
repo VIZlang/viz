@@ -10,6 +10,8 @@ breaking changes.
 
 ### Fixed
 
+- **`close` of `serveHttp` left the waits between tries.** A message waiting for its next try held the process for up to `retryDelay` and was
+  told lost only then. The waits now end at `close`, and `onLost` is called for each such message before its promise resolves.
 - **`serveHttp` with a `retryDelay` or a `timeout` over 2^31 - 1 ms.** Node.js fires a timer that long after 1 ms, so every try of a message
   followed at once, and with such a `timeout` each try was given up before its answer, or never made, and the message lost. Both are now cut to
   that longest wait, as `serveDurable` does. Tested by `test/frontend-http.ts`.

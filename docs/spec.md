@@ -1744,7 +1744,9 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   then (a delivery the host made in between may have moved it on). Neither `idle` nor `settled` waits for `onLost`,
   and its error is written to stderr. After `close`, no timer is armed and no request is started: a step run then (an
   `onLost` queued before `close`, an in-process delivery) leaves its timers to the host, and a message it sends is
-  lost (settled, and passed to `onLost`).
+  lost (settled, and passed to `onLost`). A message that waits for its next try when the adapter closes is not kept waiting:
+  it is settled as lost and passed to `onLost`, once, and so is each one behind it on its queue, before the promise of `close` resolves. One whose try is in
+  flight goes on until its answer or its `timeout`, and `idle` waits for it. (`serveDurable` ends its waits in the same way; it settles nothing at `close`, and the next run hands the units again.)
 
 In either mode, an adapter that cannot listen (its port taken, say) rejects, with nothing left running. Once it listens,
 an error of its server (the `server` it returns) is the host's: without an `error` listener, Node throws it, uncaught;

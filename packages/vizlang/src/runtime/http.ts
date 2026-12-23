@@ -98,6 +98,8 @@ export interface HttpRuntime {
   /** resolves when the message `id` has settled (at once if it is not being sent), and every copy of it a `dedup`
    *  replay sent with the same id (F1) */
   settled(id: string): Promise<void>;
+  /** stops the server, the timers and the waits for a next try: each message that waited is lost, and `onLost` called, before
+   *  this resolves; one whose try is in flight goes on to its answer (`idle` waits for it) */
   close(): Promise<void>;
 }
 
@@ -208,6 +210,12 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   };
   let runtime: Runtime;
 
+  /** the waits for a next try: ended when the adapter closes, so that none holds the process */
+  const waits = new Map<() => void, ReturnType<typeof setTimeout>>();
+  const waitTry = () => new Promise<void>((go) => {
+    if (closed) { go(); return; }
+    waits.set(go, setTimeout(() => { waits.delete(go); go(); }, Math.min(MAX_WAIT, retryDelay)));
+  });
   /** sends `o`, settles it, and calls `done` right after (so that, with no peer URL, the next message of its queue
    *  starts inside the same call) */
   const send = async (o: Outbound, done: () => void) => {
@@ -219,7 +227,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     let taken = false;
     // after close, no request is started (a first try or a retry): the message is lost, settled and reported
     for (let k = 0; k < attempts; k++) {
-      if (k) await new Promise((r) => setTimeout(r, Math.min(MAX_WAIT, retryDelay)));
+      if (k) await waitTry();
       let unread = false;
       try { base ??= peerUrl(opts.peers, o.port); } catch (e) { unread = true; why = `the peer URL of port '${o.port}' cannot be read: ${say(e)}`; }
       if (!base && !unread) { why = `no peer URL for port '${o.port}'`; break; }
@@ -443,7 +451,15 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     url: `http://${opts.host ?? "127.0.0.1"}:${addr.port}`,
     async idle() { while (pending.size) await Promise.allSettled([...pending.values()].flat()); },
     async settled(id) { await Promise.all(pending.get(id) ?? []); },
-    close: () => new Promise((resolve) => { closed = true; for (const h of timers.values()) clearTimeout(h); timers.clear(); server.closeAllConnections(); server.close(() => resolve()); }),
+    close: () => new Promise((resolve) => {
+      closed = true;
+      for (const h of timers.values()) clearTimeout(h); timers.clear();
+      for (const [go, h] of waits) { clearTimeout(h); go(); }
+      waits.clear();
+      server.closeAllConnections();
+      // (a turn later: with no try to make, the messages that waited, and those behind them, are settled and told by then)
+      server.close(() => setImmediate(resolve));
+    }),
   };
 }
 

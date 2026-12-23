@@ -97,6 +97,10 @@ const LINED = `type H = timeline
 contract C { message Go  protocol { initial I  I ? Go -> I } }
 service S { provides cli: C  time { timer lag 10ms } }`;
 const LINEDCOMP = "component X for S { var s: H  on cli?Go { s = now(H) } }";
+const TELLS = `contract C { message Go  protocol { initial I  I ? Go -> I } }
+contract Q { message Out  queue 3  protocol { initial I  I ? Out -> I } }
+service S { provides cli: C  requires bank: Q }`;
+const TELLSCOMP = "component X for S { on cli?Go { send bank!Out } }";
 const HASHCOMP = "component C for S { var x: bool = false }";
 let made = 0;
 const gen = (svc: string, comp: string) => loadGenerated(load(svc, comp), tmp, `m${++made}`);
@@ -633,7 +637,7 @@ async function bounds(h: H) {
 /** a timer waits at most 2^31 - 1 ms, and fires at once when given more: what serveHttp sends to a peer with longer options */
 async function waits(h: H) {
   const real = globalThis.setTimeout, long: NodeJS.Timeout[] = [];
-  // (the wait before a next try goes on after close: a timer that long is dropped at the end, for the process to end)
+  // (what is left of them is dropped at the end, for the process to end)
   globalThis.setTimeout = ((f: () => void, ms?: number, ...a: unknown[]) => { const t = real(f, ms, ...a) as unknown as NodeJS.Timeout; if (ms! > 1e6) long.push(t); return t; }) as typeof setTimeout;
   try {
     for (const ms of [2 ** 31, 2 ** 32, 1e12]) for (const [what, options, status] of [["retryDelay", { retryDelay: ms }, 500], ["timeout", { timeout: ms, attempts: 1 }, 200]] as const) {
@@ -650,6 +654,25 @@ async function waits(h: H) {
         }, open);
       } finally { peer.closeAllConnections(); peer.close(); }
     }
+    // a close while messages wait for their next try: the waits end, no try is made, and each message is told lost, once and in the
+    // order of its queue, before the promise of close resolves
+    let n = 0;
+    const lost: string[] = [], ids: string[] = [], tells = await gen(TELLS, TELLSCOMP), of = globalThis.clearTimeout, before = long.length;
+    let cleared = 0;
+    globalThis.clearTimeout = ((t: NodeJS.Timeout) => { if (long.includes(t)) cleared++; of(t); }) as typeof clearTimeout;
+    const peer = nodeHttp.createServer((q, r) => { n++; q.resume(); r.writeHead(500); r.end("{}"); });
+    await new Promise<void>((r) => peer.listen(0, "127.0.0.1", r));
+    try {
+      const s = await h.serveHttp(tells, {}, { peers: { bank: `http://127.0.0.1:${(peer.address() as net.AddressInfo).port}` }, retryDelay: 3_600_000, onLost: (o, why) => { lost.push(`${o.id} ${why}`); } });
+      for (const e of ["e", "e", "f"]) ids.push(s.runtime.receive(e, "cli", "Go", []).sent[0].id);
+      for (let i = 0; i < 200 && long.length < before + 2; i++) await new Promise((r) => real(r, 5));
+      must(long.length === before + 2 && !lost.length, `${long.length - before} messages wait for their next try, 2 expected`);
+      await Promise.race([s.close(), new Promise((r) => real(r, 1000))]);
+      must(n === 2 && cleared === 2, `after close, ${n} tries, 2 expected, and ${2 - cleared} waits that hold the process`);
+      const told = ids.map((id) => lost.filter((x) => x === `${id} the HTTP adapter is closed`).length);
+      must(json(told) === "[1,1,1]" && lost.length === 3 && lost.findIndex((x) => x.startsWith(ids[0])) < lost.findIndex((x) => x.startsWith(ids[1])), `once close resolves, the messages told lost are ${json(lost)}`);
+      must(["e", "f"].every((e) => s.runtime.exportInstance(e)!.inflight.every(([, xs]) => !xs.length)), "a message told lost is in flight");
+    } finally { globalThis.clearTimeout = of; peer.closeAllConnections(); peer.close(); }
   } finally { globalThis.setTimeout = real; for (const t of long) clearTimeout(t); }
 }
 
@@ -707,7 +730,7 @@ const SAYS: Record<Gate, string> = {
   bounded: "Lemma W: a request costs its size, and one refused leaves nothing",
   kept: "Lemma W: the responses kept have a bound, for each sender",
   bounds: "the same with senders, and without authenticate",
-  waits: "a retryDelay and a timeout over the longest timer: the next try does not follow at once, and no try is cut short",
+  waits: "a retryDelay and a timeout over the longest timer: the next try does not follow at once, and no try is cut short; close ends the waits, and each message is told lost before it resolves",
   contracts: "the contract's hash is of what a client relies on",
 };
 const GATES: Record<Gate, (h: H) => Promise<unknown>> = { starts, order, cors, reads, senders, apart, others, bounded, kept, bounds, contracts, waits };
@@ -871,7 +894,10 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "contracts", name: "the hash has the names of the types", file: F, from: "const { name: _name, ...rest } = t as", to: "const rest = t as" },
   { gate: "contracts", name: "the hash has the sender", file: F, from: "fields(wireFields(p, m))", to: "fields(m.fields)" },
   { gate: "contracts", name: "the hash leaves out the reads", file: F, from: "...(reads ? { reads:", to: "...(false ? { reads:" , also: [["Object.fromEntries(reads.map(", "Object.fromEntries((reads ?? []).map("]] },
-  { gate: "waits", name: "the wait before a try over the longest timer", file: HTTP, from: "setTimeout(r, Math.min(MAX_WAIT, retryDelay))", to: "setTimeout(r, retryDelay)" },
+  { gate: "waits", name: "the wait before a try over the longest timer", file: HTTP, from: "go(); }, Math.min(MAX_WAIT, retryDelay)));", to: "go(); }, retryDelay));" },
+  { gate: "waits", name: "close leaves the waits for a next try", file: HTTP, from: "      for (const [go, h] of waits) { clearTimeout(h); go(); }\n", to: "" },
+  { gate: "waits", name: "close drops the messages that wait", file: HTTP, from: "      for (const [go, h] of waits) { clearTimeout(h); go(); }\n", to: "      for (const h of waits.values()) clearTimeout(h);\n" },
+  { gate: "waits", name: "close resolves before the messages are told", file: HTTP, from: "server.close(() => setImmediate(resolve));", to: "server.close(); resolve();" },
   { gate: "waits", name: "a try cut at once by a timeout over the longest timer", file: HTTP, from: "AbortSignal.timeout(Math.min(MAX_WAIT, timeout))", to: "AbortSignal.timeout(timeout)" },
 ];
 console.log("[the mutations: each must fail its gate]");
