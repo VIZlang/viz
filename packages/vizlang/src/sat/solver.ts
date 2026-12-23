@@ -197,7 +197,8 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
   addClause(lits: readonly number[]): void {
     this.enter();
     if (this.solved) throw new Error("clauses cannot be added after a call of solve yet (M0.5)");
-    const given = Array.from(lits, (l) => this.inside(l));
+    const given: number[] = [];
+    for (const l of lits) given.push(this.inside(l)); // all of them, before anything is changed
     this.model = null;
     this.broken = true;
     this.formulaCells += given.length + 1;
@@ -211,8 +212,12 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
       } else if (old !== mark) tautology = true;
     }
     for (const l of clause) this.marks[l >> 1] = 0;
-    if (tautology) this.newId(); // it has an id, as every clause given, but there is nothing to keep
-    else this.store(clause, clause.length, 0);
+    try {
+      if (tautology) this.newId(); // it has an id, as every clause given, but there is nothing to keep
+      else this.store(clause, clause.length, 0);
+    } catch (e) {
+      this.reach(e);
+    }
     this.broken = false;
   }
 
@@ -236,8 +241,7 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
     try {
       answer = this.load() ? this.search(conflicts, propagations, ticks) : "unsat";
     } catch (e) {
-      if (!(e instanceof Limit)) throw e;
-      this.limited = true;
+      this.reach(e);
       answer = "unknown";
     }
     this.broken = false;
@@ -269,6 +273,12 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
   /** Refuses a call after one that ended in an exception (no memory, for example). */
   private enter(): void {
     if (this.broken) throw new Error("the solver cannot be used after a call that failed");
+  }
+
+  /** An exception that is a limit ends in "unknown", from now on; any other goes on to the caller. */
+  private reach(e: unknown): void {
+    if (!(e instanceof Limit)) throw e;
+    this.limited = true;
   }
 
   /** The internal literal of a DIMACS one. */
@@ -332,6 +342,7 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
       }
       if (satisfied) continue; // the simplification below removes it
       if (open === 0) {
+        this.counts.conflicts++;
         this.logUnits();
         this.refute(ref);
         return false;

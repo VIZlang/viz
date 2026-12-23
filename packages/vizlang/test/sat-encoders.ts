@@ -2,14 +2,16 @@
 // (src/aig/fast.ts). The gates of K3 and K4 in docs/design/0.3-m0-proof.md, 7.2, 7.4 and 7.5, and 4.4 of the design:
 //   - the listings: the code is the text that the document proves;
 //   - K3 and K4 on small AIGs, by enumeration of the leaves and of all the assignments of the CNF;
-//   - larger AIGs, up to 12 inputs and 200 nodes: each model of a solver satisfies the constraint, and each refutation is
-//     accepted by the checker. The solver is the stub of sat-lib.ts: M0.4 runs this gate again with the real one (SOLVER);
+//   - larger AIGs, up to 12 inputs and 1,000 ANDs: each model of the solver (src/sat/prove.ts) satisfies the constraint, and
+//     each refutation is accepted by the checker. A part of the smaller ones is also given to the stub of sat-lib.ts, which
+//     shares nothing with the solver, so that a defect of the solver cannot hide one of an encoder;
 //   - the two misuses of 5.3, the inputs refused, one read of each cell, and every mutation found.
 //   tsx test/sat-encoders.ts
 import path from "node:path";
 import * as fast from "../src/aig/fast.js";
 import { cone, evaluate, valueOf } from "../src/aig/graph.js";
-import type { Clauses, SolveWithProof } from "../src/sat/types.js";
+import { solveWithProof } from "../src/sat/prove.js";
+import type { Clauses } from "../src/sat/types.js";
 import { checkLrat } from "../src/trusted/lrat-check.js";
 import * as tseitin from "../src/trusted/tseitin.js";
 import type { Aig } from "../src/trusted/tseitin.js";
@@ -19,8 +21,6 @@ import { compile, importsOf, listing, read, spy, SRC, twice, withLength, type Ed
 const { line, end } = checks();
 const REFERENCE = path.join(SRC, "trusted", "tseitin.ts"), FAST = path.join(SRC, "aig", "fast.ts");
 const REFERENCE_SOURCE = read(REFERENCE), FAST_SOURCE = read(FAST);
-/** the solver of the larger AIGs: it is told which variables are the leaves, which the stub needs */
-const SOLVER: (leaves: readonly number[]) => SolveWithProof = solveOn;
 
 console.log("[the listings]");
 line(listing("### 3.1 The code") === REFERENCE_SOURCE && importsOf(REFERENCE).length === 0, "tseitin.ts is the listing of docs/design/0.3-m0-proof.md, 3.1, and imports nothing");
@@ -111,12 +111,13 @@ console.log("[K3 and K4 on small AIGs, by enumeration]");
 console.log("[larger AIGs, with a solver]");
 {
   const rnd = rng(6);
-  let sat = 0, unsat = 0, most = 0, ands = 0;
+  let sat = 0, unsat = 0, most = 0, ands = 0, stubs = 0;
   const wrong: string[] = [];
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 100; i++) {
     // two circuits of the same function, the second with every AND written in another way, so that they can only be told
     // apart by their leaves; "they differ" has no solution, and a constraint on one of them may have some
-    const wide = i % 20 === 0, leaves = wide ? 12 : 3 + rnd(6), first = randomAig(rnd, leaves, wide ? 60 : 20 + rnd(60)), n = tseitin.nodes(first);
+    const large = i >= 60, wide = !large && i % 20 === 0, leaves = wide ? 12 : large ? 7 + rnd(3) : 3 + rnd(6);
+    const first = randomAig(rnd, leaves, wide ? 60 : large ? 150 + rnd(180) : 20 + rnd(60)), n = tseitin.nodes(first);
     const same = [...first.ands], image = Array.from({ length: n }, (_, j) => (j <= leaves ? 2 * j : 0)), of = (l: number): number => image[l >> 1]! ^ (l & 1);
     const and = (a: number, b: number): number => { same.push(a, b); return 2 * (leaves + same.length / 2); };
     for (let k = 0; k < first.ands.length; k += 2) {
@@ -124,7 +125,7 @@ console.log("[larger AIGs, with a solver]");
       image[1 + leaves + k / 2] = and(a, and(a, b ^ 1) ^ 1);
     }
     const g: Aig = { leaves, ands: Int32Array.from(same) }, r = 2 * (n - 1 - rnd(3)) + rnd(2);
-    if (tseitin.nodes(g) > 201 + leaves) continue;
+    if (!large && tseitin.nodes(g) > 201 + leaves) continue;
     const R = i % 2 === 0 ? [r, of(r) ^ 1] : [r, 2 * (leaves + 1 + rnd(n - leaves - 1)) + rnd(2)];
     const satisfied = Array.from({ length: 1 << leaves }, (_, x) => x).some((x) => { const v = evaluate(g, upTo(leaves).map((j) => (x >> (j - 1)) & 1)); return R.every((l) => valueOf(v, l) === 1); });
     const e = fast.encodeFast(g, R), units = R.map(e.of), folded = units.includes(false);
@@ -132,8 +133,11 @@ console.log("[larger AIGs, with a solver]");
     const encodings: [string, Clauses, number[]][] = [["reference", tseitin.reference(g, R), upTo(leaves).map((j) => j + 1)]];
     if (!folded) encodings.push(["fast", [...e.clauses, ...units.filter((u) => typeof u === "number").map((u) => [u])], upTo(leaves).map(name)]);
     else if (satisfied) wrong.push(`${i}: a use folded to false`);
-    for (const [which, cnf, names] of encodings) {
-      const s = SOLVER(names.filter((v) => v > 0))(cnf);
+    // the stub needs to know which variables are the leaves
+    const runs = encodings.flatMap(([which, cnf, names]) => [solveWithProof, ...(!large && i % 5 === 0 ? [solveOn(names.filter((v) => v > 0))] : [])].map((solve) => [which, cnf, names, solve] as const));
+    for (const [which, cnf, names, solve] of runs) {
+      const s = solve(cnf);
+      if (solve !== solveWithProof) stubs++;
       if (s.result === "sat") {
         sat++;
         const v = evaluate(g, names.map((x) => x > 0 && s.model[x - 1]! > 0));
@@ -146,7 +150,7 @@ console.log("[larger AIGs, with a solver]");
     }
     ands += g.ands.length / 2;
   }
-  line(wrong.length === 0 && sat > 15 && unsat > 50, `AIGs of up to 12 inputs (${ands} ANDs, CNFs of up to ${most} variables), both encodings: ${sat} models satisfy the constraint, ${unsat} refutations are accepted, each answer is that of the enumeration${wrong.length ? `: ${wrong.join("; ")}` : ""}`);
+  line(wrong.length === 0 && sat > 40 && unsat > 100 && stubs > 15 && most > 700, `AIGs of up to 12 inputs (${ands} ANDs, CNFs of up to ${most} variables), both encodings: ${sat} models satisfy the constraint, ${unsat} refutations are accepted, each answer is that of the enumeration; ${stubs} of the answers are the stub's${wrong.length ? `: ${wrong.join("; ")}` : ""}`);
 }
 
 console.log("[the two misuses of 5.3]");

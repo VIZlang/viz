@@ -1,19 +1,21 @@
 // An observer of the CDCL solver, for its tests only: it runs beside a search and compares each step with its definition,
 // computed again here in the plainest way. No production code calls it. It wraps methods of one solver object:
 //   - the clauses: a list of its own, by id, of every clause given, learned or shortened. The arena must agree with it;
-//   - minimization, LBD, the level to go back to, the scores, the decisions and their phases, the restarts, and what
-//     a reduction removes;
+//   - minimization, LBD, the level to go back to, the scores, the decisions and their phases, the restarts, what a
+//     reduction removes, and when a restart, a reduction or a simplification is due;
+//   - the statistics, which budgets are measured by, against counts of its own;
 //   - the invariants of the data at a fixpoint: trail, levels, reasons, watches, heap.
 // That each clause follows from the ones before it is not looked at here: the proof says so, and the checker judges it.
 // The first difference is thrown as an error.
 import { GARBAGE, HEADER, LBD_SHIFT, LEARNED, RESOLVED, USED } from "../src/sat/solver.js";
-import type { CdclSolver } from "../src/sat/solver.js";
+import type { CdclSolver, SolverOptions } from "../src/sat/solver.js";
 import { random } from "./sat-cnf.js";
 
 /** the methods that are wrapped, the private ones too */
 type Inside = {
   propagate(): number; analyze(conflict: number): void; learn(): void; backtrack(to: number): void; decide(): void;
-  restart(): void; reduce(): void; compact(): void; strengthen(ref: number): void;
+  restart(): void; reduce(): void; compact(): void; strengthen(ref: number): void; simplify(): void;
+  watch(l: number, blocker: number, clause: number): void; refute(ref: number): void;
 };
 
 /** `what` is a function where the text would cost more than the check. */
@@ -28,11 +30,16 @@ export function luby(i: number): number {
   return i === 2 ** k - 1 ? 2 ** (k - 1) : luby(i - 2 ** (k - 1) + 1);
 }
 
-export interface Watched { conflicts: number; fixpoints: number }
+export interface Watched {
+  conflicts: number;
+  fixpoints: number;
+  /** compares the statistics with the observer's own counts */
+  counted: () => void;
+}
 
 /** Watches a solver to which `clauses` were added and that has not run yet. The invariants of the data are checked at one
  *  fixpoint of `every`, drawn from a seed, and after every compaction. */
-export function watch(s: CdclSolver, clauses: number[][], every: number, restartBase: number): Watched {
+export function watch(s: CdclSolver, clauses: number[][], every: number, options: SolverOptions): Watched {
   const inner = s as unknown as Inside, rnd = random(7);
   const inside = (l: number): number => 2 * (Math.abs(l) - 1) + (l < 0 ? 1 : 0);
   const known = new Map<number, Set<number>>(); // the clauses, by id
@@ -46,7 +53,21 @@ export function watch(s: CdclSolver, clauses: number[][], every: number, restart
   let unitsTo = 0;
   const learnedUnits = new Set<number>();
   const phase = new Map<number, number>();
-  const seen: Watched = { conflicts: 0, fixpoints: 0 };
+  const { restartBase = 100, reduceBase = 2000, reduceStep = 300 } = options;
+  /** of each learned clause, by id: how often it was used since the last reduction (3 at most), and its LBD */
+  const rank = new Map<number, { used: number; lbd: number }>();
+  const mine = {
+    conflicts: 0, decisions: 0, propagations: 0, ticks: 0, restarts: 0, reductions: 0, reduced: 0, simplifications: 0,
+    satisfied: 0, strengthened: 0, learnedLiterals: 0, minimizedLiterals: 0,
+  };
+  const seen: Watched = {
+    conflicts: 0, fixpoints: 0,
+    counted: () => {
+      const stats = s.stats();
+      for (const name of Object.keys(mine) as (keyof typeof mine)[]) must(stats[name] === mine[name], () => `${name}: the solver counts ${stats[name]}, and there were ${mine[name]}`);
+    },
+  };
+  must(s.restartAt === restartBase && s.reduceAt === reduceBase, "the first restart or reduction is not due after its option");
 
   const cells = (ref: number): number[] => Array.from(s.arena.subarray(ref + HEADER, ref + HEADER + s.arena[ref]!));
   const id = (ref: number): number => s.arena[ref + 2]!;
@@ -68,6 +89,7 @@ export function watch(s: CdclSolver, clauses: number[][], every: number, restart
 
   const invariants = (): void => {
     seen.fixpoints++;
+    seen.counted();
     // the trail, the levels and the values
     must(s.head === s.trailSize, "a literal of the trail was not propagated");
     must(s.loadedTo === s.arenaUsed, "a clause was not taken in");
@@ -101,6 +123,11 @@ export function watch(s: CdclSolver, clauses: number[][], every: number, restart
     for (const ref of refs) {
       const c = clauseOf(ref), cs = cells(ref);
       must(cs.length >= 2 && cs.length === c.size && cs.every((l) => c.has(l)), () => `clause ${id(ref)} changed`);
+    }
+    for (const ref of refs) {
+      const flags = s.arena[ref + 1]!, r = rank.get(id(ref));
+      must((r !== undefined) === ((flags & LEARNED) !== 0), () => `clause ${id(ref)}: a learned one and a given one are confused`);
+      if (r) must((flags & USED) / 4 === r.used && flags >> LBD_SHIFT === r.lbd, () => `clause ${id(ref)}: used ${(flags & USED) / 4} times with LBD ${flags >> LBD_SHIFT}, not ${r.used} and ${r.lbd}`);
     }
     for (const i of due) must(ids.has(i) || [...known.get(i)!].some((l) => units.has(l)), () => `clause ${i} was lost`);
     const learned = refs.filter((ref) => s.arena[ref + 1]! & LEARNED).length, stats = s.stats();
@@ -150,9 +177,30 @@ export function watch(s: CdclSolver, clauses: number[][], every: number, restart
     inner[name] = f((inner[name] as (...a: never[]) => unknown).bind(s) as Inside[K]);
   };
 
+  // a list gets watches only before its own turn comes: from then on its literal is false
+  let given = new Map<number, number>();
+  wrap("watch", (original) => (l, blocker, clause) => {
+    given.set(l, (given.get(l) ?? 0) + 1);
+    original(l, blocker, clause);
+  });
+
   wrap("propagate", (original) => () => {
+    const from = s.head, before = s.watchSize.slice();
+    given = new Map();
     const conflict = original();
     readUnits();
+    mine.propagations += s.head - from;
+    for (let i = from; i < s.head; i++) {
+      const gone = s.trail[i]! ^ 1;
+      mine.ticks += before[gone]! / 2 + (given.get(gone) ?? 0);
+      if (conflict < 0 || i < s.head - 1) continue;
+      // the visit ended at the falsified clause: what follows it in the list was not visited
+      const end = s.watchStart[gone]! + s.watchSize[gone]!;
+      let at = s.watchStart[gone]!;
+      while (at < end && s.watches[at + 1] !== conflict && s.watches[at + 1] !== ~conflict) at += 2;
+      must(at < end, "the falsified clause is not in the last list");
+      mine.ticks -= (end - at) / 2 - 1;
+    }
     if (conflict >= 0) must([...clauseOf(conflict)].every((l) => s.values[l] === -1), () => `clause ${id(conflict)} is not falsified`);
     else if (s.stats().simplifications > 0 && rnd(every) === 0) invariants();
     return conflict;
@@ -163,6 +211,7 @@ export function watch(s: CdclSolver, clauses: number[][], every: number, restart
     const scores = s.order.score.slice(), increment = s.order.increment;
     original(conflict);
     seen.conflicts++;
+    mine.conflicts++;
     analyzed = Array.from(s.learnt.subarray(0, s.learntSize));
     const marked = Array.from(s.marked.subarray(0, s.markedCount)), level = (l: number): number => s.levels[l >> 1]!;
     must(new Set(marked).size === marked.length, "a variable was marked twice");
@@ -170,6 +219,12 @@ export function watch(s: CdclSolver, clauses: number[][], every: number, restart
     must(analyzed.filter((l) => level(l) === s.level).length === 1 && level(analyzed[0]!) === s.level, "the learned clause does not have one literal of the last level, in front");
     must(analyzed.length === 1 || level(analyzed[1]!) === Math.max(...analyzed.slice(1).map(level)), "the second literal is not of the level to go back to");
     must(s.learntLbd === new Set(analyzed.map(level)).size, "the LBD is wrong");
+    for (const ref of [conflict, ...marked.filter((v) => s.marks[v] === RESOLVED).map((v) => s.reasons[v]!)]) {
+      const r = rank.get(id(ref));
+      if (!r) continue;
+      r.used = Math.min(3, r.used + 1);
+      if (r.lbd > 2) r.lbd = Math.min(r.lbd, new Set([...clauseOf(ref)].map(level)).size);
+    }
 
     // what the resolution gives without minimization, and what may leave it: every path back ends in the clause or at level 0
     const met = new Set<number>();
@@ -186,6 +241,8 @@ export function watch(s: CdclSolver, clauses: number[][], every: number, restart
     };
     const minimal = [...kept].filter((v) => v === analyzed[0]! >> 1 || !fromOthers(v, true));
     must(minimal.length === analyzed.length && analyzed.every((l) => minimal.includes(l >> 1)), "minimization did not remove exactly what the others imply");
+    mine.learnedLiterals += minimal.length;
+    mine.minimizedLiterals += kept.size - minimal.length;
 
     // the scores: every variable met gets the increment, and the next increment is larger
     if (s.order.increment > increment) {
@@ -197,6 +254,7 @@ export function watch(s: CdclSolver, clauses: number[][], every: number, restart
     const next = s.nextId, to = analyzed.length === 1 ? 0 : s.levels[analyzed[1]! >> 1]!, lbd = s.learntLbd;
     known.set(next, new Set(analyzed));
     if (analyzed.length === 1) learnedUnits.add(analyzed[0]!);
+    else rank.set(next, { used: 1, lbd });
     original();
     const l = analyzed[0]!, reason = s.reasons[l >> 1]!;
     must(s.nextId === next + 1 && s.level === to && s.levels[l >> 1] === to && s.values[l] === 1, "the learned clause does not imply its first literal at the right level");
@@ -208,6 +266,9 @@ export function watch(s: CdclSolver, clauses: number[][], every: number, restart
     must(s.level === 0 && ![...before].some((l) => units.has(l)), () => `clause ${old} is shortened, but it is satisfied or this is not level 0`);
     known.set(next, after);
     if (due.delete(old)) due.add(next);
+    const r = rank.get(old);
+    if (r) rank.set(next, { used: r.used, lbd: Math.min(r.lbd, after.size) });
+    mine.strengthened++;
     original(ref);
     must(id(ref) === next && s.nextId === next + 1 && after.size < before.size, () => `clause ${old} was not shortened`);
   });
@@ -217,7 +278,25 @@ export function watch(s: CdclSolver, clauses: number[][], every: number, restart
     original(to);
   });
 
+  wrap("refute", (original) => (ref) => {
+    must(s.level === 0 && [...clauseOf(ref)].every((l) => s.values[l] === -1), "the clause that ends the search is not falsified at level 0");
+    mine.conflicts++;
+    original(ref);
+  });
+
+  let simplifyAt = 0; // the ticks of the next simplification
+  wrap("simplify", (original) => () => {
+    mine.simplifications++;
+    mine.satisfied += live().filter((ref) => cells(ref).some((l) => units.has(l))).length;
+    original();
+    simplifyAt = s.stats().ticks + s.arenaUsed;
+  });
+
   wrap("decide", (original) => () => {
+    must(s.stats().conflicts < s.restartAt, "a restart is due");
+    must(s.stats().conflicts < s.reduceAt, "a reduction is due");
+    must(s.level > 0 || s.trailSize === s.simplifiedTo || s.stats().ticks < simplifyAt, "a simplification is due");
+    mine.decisions++;
     let best = -1;
     for (let v = 0; v < s.vars; v++) if (s.values[2 * v] === 0 && (best < 0 || s.order.score[v]! > s.order.score[best]!)) best = v;
     const expected = phase.get(best) ?? 2 * best + (s.phases[best]! ^ 1);
@@ -228,28 +307,36 @@ export function watch(s: CdclSolver, clauses: number[][], every: number, restart
   let restarts = 0;
   wrap("restart", (original) => () => {
     must(s.stats().conflicts >= s.restartAt, "a restart came too early");
+    mine.restarts++;
     original();
     restarts++;
     must(s.level === 0 && s.restartAt - s.stats().conflicts === luby(restarts + 1) * restartBase, () => `restart ${restarts} is not followed by the Luby interval`);
   });
 
   wrap("reduce", (original) => () => {
+    must(s.stats().conflicts >= s.reduceAt, "a reduction came too early");
+    mine.reductions++;
     const reasons = new Set(Array.from(s.trail.subarray(0, s.trailSize), (l) => s.reasons[l >> 1]!));
     const rows = live().filter((ref) => s.arena[ref + 1]! & LEARNED).map((ref) => ({
-      id: id(ref), size: s.arena[ref]!, lbd: s.arena[ref + 1]! >> LBD_SHIFT, used: (s.arena[ref + 1]! & USED) / 4,
-      reason: reasons.has(ref),
+      id: id(ref), size: s.arena[ref]!, ...rank.get(id(ref))!, reason: reasons.has(ref),
     }));
     const weak = rows.filter((r) => !r.reason && r.lbd > 2 && !(r.lbd <= 6 && r.used > 0));
     weak.sort((a, b) => a.used - b.used || b.lbd - a.lbd || b.size - a.size || a.id - b.id);
     const gone = new Set(weak.slice(0, Math.floor(weak.length / 2)).map((r) => r.id));
+    mine.reduced += gone.size;
+    for (const r of rank.values()) if (r.lbd > 2) r.used = 0;
     original();
+    must(s.reduceAt === s.stats().conflicts + reduceBase + mine.reductions * reduceStep, "the next reduction is not due after its interval");
     const left = live().filter((ref) => s.arena[ref + 1]! & LEARNED);
     must(left.map(id).join() === rows.filter((r) => !gone.has(r.id)).map((r) => r.id).join(), "a reduction removed other clauses than the weaker half");
-    must(left.every((ref) => s.arena[ref + 1]! >> LBD_SHIFT <= 2 || (s.arena[ref + 1]! & USED) === 0), "a reduction kept the count of uses");
   });
 
   wrap("compact", (original) => () => {
     original();
+    for (let l = 0; l < 2 * s.vars; l++) {
+      const long = Array.from({ length: s.watchSize[l]! / 2 }, (_, i) => s.watches[s.watchStart[l]! + 2 * i + 1]! >= 0);
+      must(!long.includes(true) || long.slice(long.indexOf(true)).every(Boolean), "the clauses of two literals are not first in their lists");
+    }
     invariants();
   });
 

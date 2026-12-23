@@ -8,6 +8,7 @@ import { encodeFast } from "../src/aig/fast.js";
 import { evaluate, Graph, not, valueOf } from "../src/aig/graph.js";
 import { aigOf, coneOfInfluence, unroll, type Sequential } from "../src/aig/model.js";
 import { FormatError } from "../src/sat/bytes.js";
+import { solveWithProof } from "../src/sat/prove.js";
 import { checkLrat } from "../src/trusted/lrat-check.js";
 import { wellFormed, type Aig } from "../src/trusted/tseitin.js";
 import { checks, pick, rng, solveOn, upTo } from "./sat-lib.js";
@@ -93,10 +94,11 @@ function simulate(m: Sequential, state: readonly number[], inputs: readonly (rea
 
 console.log("[models: the cone of influence and the unrolling]");
 {
-  const rnd = rng(8), DEPTH = 3, wrong: string[] = [];
-  let reached = 0, unreached = 0, dropped = 0;
-  for (let i = 0; i < 250; i++) {
-    const m = randomModel(rnd), latches = m.next.length, graph = new Graph(), frames = unroll(m, DEPTH, graph);
+  const rnd = rng(8), wrong: string[] = [];
+  let reached = 0, unreached = 0, dropped = 0, stubs = 0, deep = 0, most = 0;
+  for (let i = 0; i < 280; i++) {
+    const large = i >= 250, DEPTH = large ? 10 : 3; // the large ones are the BMC family of 6.1: up to 64 states
+    const m = randomModel(rnd, large ? { inputs: 3, latches: 6, ands: 200 } : undefined), latches = m.next.length, graph = new Graph(), frames = unroll(m, DEPTH, graph);
     // the unrolling and the part, against a run
     const all = graph.compact(frames.flatMap((f) => [...f.latches, ...f.bad, ...f.constraints]));
     const part = coneOfInfluence(m), again = coneOfInfluence(part.model);
@@ -121,18 +123,24 @@ console.log("[models: the cone of influence and the unrolling]");
         next.add(at(v, m.next).reduce((y, b, j) => y | (b << j), 0));
       }
       states = next;
-      if (i >= 100) continue;
+      if (i >= 100 && !large) continue;
       for (const [j, can] of bad.entries()) {
         const query = graph.compact([frames[k]!.bad[j]!, ...frames.slice(0, k + 1).flatMap((f) => f.constraints)]), e = encodeFast(query.aig, query.roots), units = query.roots.map(e.of);
         const cnf = [...e.clauses, ...units.filter((u) => u !== true).map((u) => (u === false ? [] : [u as number]))];
         const names = upTo(query.aig.leaves).flatMap((n) => [2 * n, 2 * n + 1]).flatMap((l) => { try { return [Math.abs(e.of(l) as number)]; } catch { return []; } });
-        const r = cnf.some((c) => c.length === 0) ? { result: "unsat" as const, proof: new Int32Array(0) } : solveOn([...new Set(names)])(cnf);
-        if (r.result === "unsat" ? can || !checkLrat(cnf, r.proof).accepted : !can) wrong.push(`bad literal ${j} at step ${k}: ${r.result}, and it is ${can ? "" : "not "}reached`);
+        const stub = !large && i % 5 === 0; // the stub of sat-lib.ts shares nothing with the solver
+        for (const solve of [solveWithProof, ...(stub ? [solveOn([...new Set(names)])] : [])]) {
+          const r = stub && cnf.some((c) => c.length === 0) ? { result: "unsat" as const, proof: new Int32Array(0) } : solve(cnf);
+          if (r.result === "unsat" ? can || !checkLrat(cnf, r.proof).accepted : r.result !== "sat" || !can || !cnf.every((c) => c.some((l) => r.model[Math.abs(l) - 1] === Math.sign(l)))) wrong.push(`bad literal ${j} at step ${k}: ${r.result}, and it is ${can ? "" : "not "}reached`);
+        }
+        if (stub) stubs++;
+        if (large) deep++;
+        most = Math.max(most, query.aig.ands.length / 2);
         if (can) reached++; else unreached++;
       }
     }
   }
-  line(wrong.length === 0 && dropped > 50 && reached > 50 && unreached > 50, `250 random models, to depth ${DEPTH}: the unrolling and the cone of influence (smaller in ${dropped}) have the values of 3,000 runs; a solver on the unrolling reaches the ${reached} bad literals that a search by states reaches, and refutes the ${unreached} others${wrong.length ? `: ${wrong[0]}` : ""}`);
+  line(wrong.length === 0 && dropped > 50 && reached > 100 && unreached > 100 && stubs > 20 && deep > 100 && most > 150, `280 random models, to depth 3, or to 10 with up to 64 states: the unrolling and the cone of influence (smaller in ${dropped}) have the values of 3,360 runs; the solver on the unrolling reaches the ${reached} bad literals that a search by states reaches, and refutes the ${unreached} others (up to ${most} ANDs; the stub agrees on ${stubs})${wrong.length ? `: ${wrong[0]}` : ""}`);
 }
 
 console.log("[AIGER]");

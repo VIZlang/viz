@@ -26,6 +26,15 @@ import { byDefinition } from "./sat-lib.js";
 import { watch } from "./sat-watch.js";
 
 type Module = { CdclSolver: typeof CdclSolver; VarOrder: typeof VarOrder; ProofLog: typeof ProofLog; solveWithProof: typeof solveWithProof };
+/** From the review of M0.3: 56 of the 4096 assignments satisfy it. One call said "sat"; a call with a budget of two
+ *  conflicts and then one without a budget said "unsat", because the second took the learned clauses for given ones. */
+const REVIEWED: Cnf = {
+  vars: 12,
+  clauses: [
+    [6, 1, -5], [-9, -6, -9], [-6, 1, 3], [2, 7, 11], [-4, -11, -8], [-9, -11, 6], [-7, -7, 5], [-12, -2, 4], [10, 8, 2],
+    [-12, 10, 11], [-5, 12, -5], [-10, 9, -10], [-8, -1, 2], [7, -5, -10], [9, -4, 8], [-11, 7, -8], [-1, -9, -7], [-6, 9, -6],
+  ],
+};
 const seeds = (n: number): number[] => Array.from({ length: n }, (_, i) => i);
 
 const FAMILIES: Record<string, () => Known> = {
@@ -137,10 +146,14 @@ function gates(mod: Module): Record<GateName, MutantGate> {
 
     watched: gate((x) => {
       const o = { ...optionsOf(x), proof: typeof x === "number" && x % 2 === 0 }, f = formula(x), s = build(mod, f, o);
-      const seen = watch(s, f.clauses, typeof x === "number" ? 3 : 100, (o as SolverOptions).restartBase ?? 100);
+      const seen = watch(s, f.clauses, typeof x === "number" ? 3 : 100, o);
       let got = "unknown";
-      if (typeof x === "number" && x % 4 === 1) for (let n = 1; got === "unknown" && n < 200; n++) got = s.solve([], { conflicts: n }); // in short calls
-      else got = s.solve([], ENOUGH);
+      // in short calls, with new variables after the first ones
+      if (typeof x === "number" && x % 4 === 1) for (let n = 1; got === "unknown" && n < 200; n++) {
+        got = s.solve([], { conflicts: n });
+        for (let k = 0; n < 4 && k < 10; k++) s.newVar();
+      } else got = s.solve([], ENOUGH);
+      seen.counted();
       reach({ "conflicts watched": seen.conflicts, "fixpoints checked": seen.fixpoints });
       return got === "unknown" ? got : null;
     }, [...seeds(130), ...WATCHED]),
@@ -150,18 +163,27 @@ function gates(mod: Module): Record<GateName, MutantGate> {
       const f = formula(x);
       for (const kind of ["conflicts", "propagations", "ticks"] as const) {
         const s = build(mod, f, { ...optionsOf(x), proof: true });
-        const propagate = s.propagate.bind(s);
-        let got = "unknown", bound = 0, late = false;
-        s.propagate = () => { if (s.level > 0 && s.stats()[kind] >= bound) late = true; return propagate(); };
+        const propagate = s.propagate.bind(s), kinds = typeof x === "number" && x % 2 === 0;
+        let got = "unknown", bound = 0, late = false, first = true;
+        s.propagate = () => {
+          // past the bound nothing is propagated but what level 0 holds when the call begins
+          if (s.head < s.trailSize) {
+            if ((s.level > 0 || !first) && s.stats()[kind] >= bound) late = true;
+            first = false;
+          }
+          return propagate();
+        };
         for (let n = 0; got === "unknown"; n = kind === "conflicts" ? 1 + (n % 5) : 2 * n + 1) {
           const before = s.stats();
           bound = before[kind] + n;
-          got = s.solve([], { [kind]: n });
+          first = true;
+          got = s.solve([], { ...(kinds ? ENOUGH : {}), [kind]: n }); // two budgets: the first one reached counts
+          if (got === "unknown" && n < 4) for (let k = 0; k < 10; k++) s.newVar();
           if (late) return `the search went on after ${n} ${kind}`;
           const spent = s.stats()[kind] - before[kind];
           reach({ "calls cut by a budget": got === "unknown" ? 1 : 0 });
           if (got === "unknown" && spent < n) return `unknown after ${spent} ${kind} of ${n}`;
-          if (got === "unknown" && (s.value(1) !== undefined || s.level !== 0)) return "unknown, with a model or above level 0";
+          if (got === "unknown" && s.level !== 0) return "unknown, above level 0";
           // past the bound, a call may still find that level 0 has a conflict
           if (kind === "conflicts" && spent > n + (got === "unsat" ? 1 : n === 0 ? 1 : 0)) return `${spent} conflicts with a budget of ${n}`;
           if (s.stats().conflicts > ENOUGH.conflicts) return "no answer";
@@ -175,6 +197,35 @@ function gates(mod: Module): Record<GateName, MutantGate> {
     // a small arena, or few ids: "unknown" from then on, or the right answer; never an exception
     limits: gate((x) => {
       const f = FAMILIES[x]!(), free = build(mod, f, {}), cells = free.arenaUsed, ids = f.clauses.length;
+      // the exact numbers that a run without limits needs are enough, and one less is not
+      let most = 0;
+      for (const name of ["store", "watch", "rebuildWatches"] as const) {
+        const inner = free as unknown as Record<typeof name, (...a: unknown[]) => unknown>, original = inner[name].bind(free);
+        inner[name] = (...a) => { const r = original(...a); most = Math.max(most, free.arenaUsed, free.watchesUsed); return r; };
+      }
+      if (free.solve([], ENOUGH) !== f.answer) return "a wrong answer without limits";
+      for (const [o, want] of [[{ maxCells: most }, f.answer], [{ maxCells: most - 1 }, "unknown"], [{ maxId: free.nextId - 1 }, f.answer], [{ maxId: free.nextId - 2 }, "unknown"]] as const) {
+        const got = build(mod, f, o).solve([], ENOUGH);
+        if (got !== want) return `${got} with the limits ${JSON.stringify(o)}, and it should be ${want}`;
+      }
+      // a clause of 1022 literals needs 1025 cells, one more than the arena begins with
+      const long: Cnf = { vars: 1022, clauses: [Array.from({ length: 1022 }, (_, i) => i + 1)] };
+      for (const [maxCells, want] of [[1024, "unknown"], [1025, "sat"]] as const) {
+        const s = build(mod, long, { maxCells });
+        s.setPhase(1); // the first decision is a model, so that no watch moves
+        const got = s.solve();
+        if (got !== want) return `${got} with ${maxCells} cells for a clause of 1025`;
+      }
+      // a limit that the clauses given reach already
+      for (const o of [{ maxId: 1 }, { maxCells: 6 }] as SolverOptions[]) {
+        const s = new mod.CdclSolver(o);
+        s.newVar();
+        s.newVar();
+        for (const c of [[1, 2], [-1, 2], [-2], [1]]) s.addClause(c);
+        s.newVar();
+        if (s.solve() !== "unknown" || s.solve() !== "unknown" || s.value(1) !== undefined) return `an answer after the clauses given passed ${JSON.stringify(o)}`;
+        try { s.addClause([4]); return "a clause with an unknown variable is taken after a limit"; } catch { /* as it should be */ }
+      }
       for (const o of [{ maxCells: cells + 300 }, { maxCells: 4 * cells }, { maxId: ids }, { maxId: ids + 40 }, {}] as SolverOptions[]) {
         const s = build(mod, f, o), got = s.solve([], ENOUGH);
         if (got !== "unknown" && got !== f.answer) return `${got} with the limits ${JSON.stringify(o)}, and the answer is ${f.answer}`;
@@ -276,6 +327,28 @@ function gates(mod: Module): Record<GateName, MutantGate> {
       const refused = (what: string, f: () => unknown): string | null => { try { f(); return `${what} is accepted`; } catch { return null; } };
       const s = new mod.CdclSolver();
       if (s.solve() !== "sat" || s.stats().decisions !== 0) return "a formula without variables";
+      // the calls that the review of M0.3 found wrong: a satisfiable formula was "unsat" in the second one, or it never ended
+      const reviewed = build(mod, REVIEWED, {}), answers = [reviewed.solve([], { conflicts: 2 }), reviewed.solve(), build(mod, REVIEWED, {}).solve()].join();
+      if (answers !== "unknown,sat,sat" || wrongModel(reviewed, REVIEWED)) return `the formula of the review: ${answers}`;
+      for (const [x, o] of [[1992, {}], [7128, { restartBase: 1, reduceBase: 3, reduceStep: 0 }]] as [number, SolverOptions][]) {
+        const f = randomCnf(x), u = build(mod, f, o);
+        let got = "unknown";
+        for (let n = 0, k = 0; got === "unknown" && k < 2000; n = 1 + (n % 5), k++) got = u.solve([], { conflicts: n, ticks: ENOUGH.ticks });
+        if (got !== (enumerate(f) ? "sat" : "unsat")) return `${got} on the formula ${x} in short calls`;
+      }
+      // a model ends with the next call, whatever it does
+      const over: [string, (m: CdclSolver) => unknown][] = [["solve", (m) => m.solve([], { conflicts: 0 })], ["newVar", (m) => m.newVar()]];
+      for (const [what, f] of over) {
+        const m = build(mod, FAMILIES["pigeonhole 6 in 6"]!(), {});
+        if (m.solve() !== "sat" || m.value(1) === undefined) return "no model";
+        f(m);
+        if (m.value(1) !== undefined) return `the model outlives a call of ${what}`;
+      }
+      // conflicts at level 0 count, wherever they are found
+      for (const clauses of [[[1, 2], [-1], [-2]], [[-1], [-2], [1, 2]], [[1], [-1]], [[]]]) {
+        const u = build(mod, { vars: 2, clauses }, {});
+        if (u.solve() !== "unsat" || u.stats().conflicts !== 1) return `${u.stats().conflicts} conflicts in ${JSON.stringify(clauses)}`;
+      }
       const t = new mod.CdclSolver();
       if (t.newVar() !== 1 || t.newVar() !== 2 || t.value(1) !== undefined) return "newVar";
       const before = JSON.stringify([t.stats(), t.arenaUsed, t.nextId]);
@@ -291,6 +364,12 @@ function gates(mod: Module): Record<GateName, MutantGate> {
       e.newVar();
       e.addClause([]);
       if (e.solve() !== "unsat" || e.value(1) !== undefined) return "the empty clause";
+      // after a call that ended in an exception the data may be halfway through a change: nothing is answered any more
+      const failed = build(mod, FAMILIES["pigeonhole 6 in 6"]!(), {}), propagate = failed.propagate.bind(failed);
+      failed.propagate = () => { throw new RangeError("no memory"); };
+      bad.push(refused("a call without memory", () => failed.solve()));
+      failed.propagate = propagate;
+      bad.push(refused("solve after a call that failed", () => failed.solve()), refused("newVar after it", () => failed.newVar()));
       for (const o of [{ restartBase: 0 }, { reduceBase: 0.5 }, { reduceStep: -1 }, { maxCells: 2 ** 31 }, { maxId: NaN }]) bad.push(refused(JSON.stringify(o), () => new mod.CdclSolver(o)));
       bad.push(refused("takeProof without a proof", () => new mod.CdclSolver().takeProof()));
       // the one-shot call: its argument is read only
@@ -356,7 +435,7 @@ const MUTATIONS: Case[] = [
   { part: "budgets", name: "the ticks are not counted against the budget", file: S, from: " || n.ticks >= ticks;", to: ";", by: { budgets: [4] } },
   { part: "budgets", name: "a call that is cut stays above level 0", file: S, from: `this.backtrack(0);\n    return "unknown";`, to: `return "unknown";`, by: { budgets: [4] } },
   { part: "budgets", name: "the budget counts from the first call", file: S, from: "return this.counts[name] + n;", to: "return n;", by: { budgets: [3] } },
-  { part: "budgets", name: "the next call takes the learned clauses in again", file: S, from: "this.loadedTo = this.arenaUsed; //", to: "//", by: { budgets: [102], watched: [20] } },
+  { part: "budgets", name: "the next call takes the learned clauses in again", file: S, from: "this.loadedTo = this.arenaUsed; //", to: "//", by: { budgets: [102], watched: [20], calls: [] } },
   { part: "log: learned", name: "a learned clause does not name the units of level 0", file: S, from: "if (mark === ROOT) proof.push(this.unitIds[v]!);", to: "if (mark === ROOT) continue;", by: { random: [42], budgets: [8], families: ["parity 9, differ"] } },
   { part: "log: learned", name: "the reasons that minimization used are not named", file: S, from: "mark === RESOLVED || mark === IMPLIED) chain", to: "mark === RESOLVED) chain", by: { random: [24], budgets: [24], families: ["parity 9, differ"] } },
   { part: "log: learned", name: "the reasons are not in the order of the trail", file: S, from: "chain.subarray(0, n).sort();", to: "", by: { random: [26], budgets: [3], families: ["parity 9, differ"] } },
@@ -385,6 +464,51 @@ const MUTATIONS: Case[] = [
   { part: "log: blocks", name: "the last block is not joined", file: P, from: "all.set(last, to);", to: "", by: { random: [8], log: [], budgets: [0] } },
   { part: "log: blocks", name: "the limit of the proof is not checked", file: P, from: "Math.min(room, ", to: "Math.min(", by: { limits: ["pigeonhole 6 in 5"] } },
   { part: "log: blocks", name: "the formula is not counted in the limit", file: S, from: "this.formulaCells += given.length + 1;", to: "", by: { limits: ["pigeonhole 6 in 5"] } },
+  { part: "limits", name: "a limit reached by a clause given is thrown", file: S, from: "this.reach(e);\n    }", to: "throw e;\n    }", by: { limits: ["pigeonhole 6 in 5"] } },
+  { part: "limits", name: "a limit ends in one unknown only", file: S, from: "this.limited = true;", to: "", by: { limits: ["pigeonhole 6 in 5"] } },
+  { part: "limits", name: "any exception ends in unknown", file: S, from: "if (!(e instanceof Limit)) throw e;", to: "", by: { calls: [] } },
+  { part: "limits", name: "the limit of the cells comes too early", file: S, from: "if (need > this.maxCells)", to: "if (need + 1 > this.maxCells)", by: { limits: ["pigeonhole 6 in 5"] } },
+  { part: "limits", name: "the limit of the ids comes too early", file: S, from: "if (this.nextId > this.maxId)", to: "if (this.nextId >= this.maxId)", by: { limits: ["pigeonhole 6 in 5"] } },
+  { part: "calls", name: "a variable added after a call loses the watches", file: S, from: "this.watchStart = larger(this.watchStart, 2 * n);", to: "this.watchStart = new Int32Array(2 * n);", by: { watched: [69], budgets: [2] } },
+  { part: "calls", name: "a solver whose call failed is used on", file: S, from: `if (this.broken) throw new Error("the solver cannot be used after a call that failed");`, to: "", by: { calls: [] } },
+  { part: "calls", name: "a model outlives the next call of solve", file: S, from: "this.model = null;\n    this.solved = true;", to: "this.solved = true;", by: { calls: [] } },
+  { part: "calls", name: "a model outlives a new variable", file: S, from: "this.model = null;\n    return this.vars;", to: "return this.vars;", by: { calls: [] } },
+  { part: "budgets", name: "only one budget of a call counts", file: S, from: "n.conflicts >= conflicts || n.propagations >= propagations || n.ticks >= ticks;", to: "n.conflicts >= conflicts || (conflicts === Infinity && (n.propagations >= propagations || n.ticks >= ticks));", by: { budgets: [6] } },
+  { part: "budgets", name: "a learned unit is propagated past the budget", file: S, from: "if (over()) break;\n        continue;", to: "if (over() && this.level > 0) break;\n        continue;", by: { budgets: [2] } },
+  { part: "statistics", name: "a propagation counts once for all its literals", file: S, from: "this.counts.propagations += head - first;", to: "this.counts.propagations += 1;", by: { watched: [2] } },
+  { part: "statistics", name: "a quarter of the ticks is counted", file: S, from: "ticks += (from - start) >> 1;", to: "ticks += (from - start) >> 3;", by: { watched: [1] } },
+  { part: "statistics", name: "the ticks count the rest of the list after a conflict", file: S, from: "ticks += (from - start) >> 1;", to: "ticks += (end - start) >> 1;", by: { watched: [1] } },
+  { part: "statistics", name: "a decision counts twice", file: S, from: "this.counts.decisions++;", to: "this.counts.decisions += 2;", by: { watched: [4] } },
+  { part: "statistics", name: "a satisfied clause counts three times", file: S, from: "this.counts.satisfied++;", to: "this.counts.satisfied += 3;", by: { watched: [7] } },
+  { part: "statistics", name: "the literals are counted before minimization", file: S, from: "this.counts.learnedLiterals += kept;", to: "this.counts.learnedLiterals += size;", by: { watched: [24] } },
+  { part: "statistics", name: "a conflict in a clause given is not counted", file: S, from: "this.counts.conflicts++;\n        this.logUnits();", to: "this.logUnits();", by: { watched: [10], calls: [] } },
+  { part: "reduction", name: "no use of a clause is counted (slower)", file: S, from: "if ((flags & LEARNED) === 0) return;", to: "return;", by: { watched: [8] } },
+  { part: "reduction", name: "the LBD of a clause never falls (slower)", file: S, from: "if (now < lbd) flags", to: "if (false) flags", by: { watched: [26] } },
+  { part: "reduction", name: "a shortened clause keeps an LBD above its size (slower)", file: S, from: "if (flags >> LBD_SHIFT > size)", to: "if (false)", by: { watched: ["3-SAT, 100 variables, ratio 4.3"] } },
+  { part: "reduction", name: "the intervals between reductions do not grow (slower)", file: S, from: " + this.counts.reductions * this.reduceStep;", to: ";", by: { watched: [67] } },
+  { part: "restarts", name: "a restart comes too late (slower)", file: S, from: "if (n.conflicts >= this.restartAt) {", to: "if (n.conflicts >= 2 * this.restartAt) {", by: { watched: [20] } },
+  { part: "root", name: "nothing is simplified during the search (slower)", file: S, from: "n.ticks >= this.simplifyAt) this.simplify();", to: "n.ticks >= this.simplifyAt) {}", by: { watched: ["pigeonhole 6 in 5"] } },
+  { part: "watches", name: "the clauses of two literals come last in the lists (slower)", file: S, from: "for (const two of [true, false])", to: "for (const two of [false, true])", by: { watched: [3] } },
+  { part: "reduction", name: "the first reduction comes too late (slower)", file: S, from: "this.reduceAt = this.reduceBase;", to: "this.reduceAt = 2 * this.reduceBase;", by: { watched: [0] } },
+  { part: "calls", name: "value takes no notice of the sign", file: S, from: "v > 0 === ((l & 1) === 0)", to: "v > 0", by: { calls: [] } },
+  { part: "statistics", name: "the caller gets the solver's own counts", file: S, from: "return { ...this.counts };", to: "return this.counts;", by: { budgets: [3] } },
+  { part: "calls", name: "the proof is lost when it is taken", file: S, from: "return this.proof.take();", to: "this.proof.take();\n    return this.proof.take();", by: { random: [8] } },
+  { part: "calls", name: "a variable that is not declared is taken", file: S, from: "Math.abs(lit) > this.vars", to: "Math.abs(lit) > this.vars + 1", by: { calls: [] } },
+  { part: "propagation", name: "a decision keeps the level it had before", file: S, from: "this.levels[v] = this.level;", to: "", by: { random: [15], watched: [3] } },
+  { part: "analysis", name: "the mark of a variable of level 0 stays", file: S, from: "this.marked[this.markedCount++] = v;", to: "if (mark !== ROOT) this.marked[this.markedCount++] = v;", by: { random: [42], watched: [64], budgets: [8] } },
+  { part: "analysis", name: "each level counts twice in the LBD (slower)", file: S, from: "stamps[level] = stamp;\n        n++;", to: "stamps[level] = stamp;\n        n += 2;", by: { watched: [15] } },
+  { part: "statistics", name: "the clauses given are not counted", file: S, from: "else this.counts.clauses++;", to: "", by: { watched: [3] } },
+  { part: "watches", name: "a clause is watched by its first literal only", file: S, from: "this.watch(b, a, clause);", to: "", by: { random: [49], watched: [4], budgets: [34] } },
+  { part: "log: remove", name: "every second deletion is not written", file: S, from: "proof.push(DELETE);", to: "if (id % 2 === 0) return;\n    proof.push(DELETE);", by: { random: [24], budgets: [3] } },
+  { part: "EVSIDS", name: "new variables count as already in the heap", file: O, from: "new Int32Array(n).fill(-1)", to: "new Int32Array(n)", by: { order: [1], watched: [4] } },
+  { part: "EVSIDS", name: "equal scores have no order", file: O, from: " || (a === b && v < w)", to: "", by: { order: [0], watched: [9] } },
+  { part: "EVSIDS", name: "a variable is in the heap twice", file: O, from: "if (this.place[v]! >= 0) return;", to: "", by: { order: [0], watched: [3] } },
+  { part: "EVSIDS", name: "the variable that comes out still counts as in the heap", file: O, from: "this.place[first] = -1;", to: "", by: { order: [0], watched: [6] } },
+  { part: "EVSIDS", name: "the increment is constant (slower)", file: O, from: "this.increment *= GROWTH;", to: "", by: { order: [0], watched: [15] } },
+  { part: "EVSIDS", name: "going up, the wrong parent", file: O, from: "const parent = (i - 1) >> 1", to: "const parent = i >> 1", by: { order: [1], watched: [64] } },
+  { part: "EVSIDS", name: "going down, always the left child", file: O, from: "if (child + 1 < size && this.before(heap[child + 1]!, heap[child]!)) child++;", to: "", by: { order: [0], watched: [6] } },
+  { part: "log: blocks", name: "the length leaves the last block out", file: P, from: "return this.before + this.at;", to: "return this.before;", by: { random: [6], log: [] } },
+  { part: "log: blocks", name: "a number is written past its block", file: P, from: "if (this.at === this.block.length) this.next();", to: "if (this.at > this.block.length) this.next();", by: { random: [10], log: [] } },
 ];
 
 /** Two loops of the solver end because its data are right. In a mutant they must end too: these edits make them throw. */
@@ -482,13 +606,15 @@ console.log("[the sources]");
 {
   // 7.1: src/sat imports nothing outside itself; 3.10: no clock and no randomness
   const dir = sat, files = fs.readdirSync(dir).filter((f) => f.endsWith(".ts"));
+  // of `**` only a power of two with a whole exponent: an engine may choose the result of others, as of Math.pow
+  const uses = (text: string): string[] => text.replace(/\/\/.*|\/\*[^]*?\*\//g, "").match(/\b(?:Math\.(?!(?:min|max|abs|floor)\b)\w+|Date|performance|process|globalThis|crypto|setTimeout)\b|(?<!\b2 )\*\*|\*\*(?! \d+\b(?!\.))/g) ?? [];
   const bad = files.flatMap((f) => {
     const text = fs.readFileSync(path.join(dir, f), "utf8");
     const imports = [...text.matchAll(/(?:from|import)\s*\(?\s*["']([^"']+)["']/g)].map((m) => m[1]!).filter((m) => !/^\.\/[\w-]+\.js$/.test(m));
-    const uses = text.replace(/\/\/.*|\/\*[^]*?\*\//g, "").match(/\b(?:Math\.(?!(?:min|max|abs|floor)\b)\w+|Date|performance|process|globalThis|crypto|setTimeout)\b/g) ?? [];
-    return [...imports, ...uses].map((x) => `${f}: ${x}`);
+    return [...imports, ...uses(text)].map((x) => `${f}: ${x}`);
   });
-  line(files.length >= 3 && bad.length === 0, `src/sat imports only itself, and uses no clock, no randomness and no inexact function (${files.length} files)${bad.length ? `: ${bad.join(", ")}` : ""}`);
+  const missed = ["0.95 ** -1", "x ** 2", "2 ** 0.5", "2 ** n", "Math.exp(1)", "Date.now()"].filter((x) => uses(x).length === 0);
+  line(files.length >= 3 && bad.length === 0 && missed.length === 0 && uses("2 ** 31 - 1").length === 0, `src/sat imports only itself, and uses no clock, no randomness and no inexact function (${files.length} files)${bad.length ? `: ${bad.join(", ")}` : ""}`);
 }
 
 console.log("[the gates]");
@@ -508,16 +634,23 @@ line(idle.length === 0, `every part was at work: ${idle.length ? `too few of ${i
 console.log("[each mutation fails a gate]");
 const gatesDone = Date.now();
 const chosen = MUTATIONS.filter((m) => only.split("|").some((x) => m.name.includes(x) || m.part.includes(x))).map((c) => ({ c, files: sources(c) }));
+if (chosen.length === 0) line(false, `no mutation has "${only}" in its name`);
 const compiled = await compile(chosen.flatMap(({ files }) => [...files.values()]));
 for (const { c, files } of chosen) {
   const all = gates(mutant(files, compiled)), by = find ? Object.fromEntries(Object.keys(all).map((g) => [g, []])) as FoundBy<GateName> : c.by;
   const r = foundBy(c.name, by, all, find);
-  if (find) console.log(`  ${r.text}`);
+  if (find) line(Object.values(r.text.match(/: \[/g) ?? []).length > 0, r.text);
   else line(r.ok, `${c.part}: ${r.text}`);
 }
 {
-  const parts = ["arena", "watches", "propagation", "analysis", "minimization", "EVSIDS", "phases", "restarts", "reduction", "root", "budgets", "log: learned", "log: level 0", "log: strengthen", "log: remove", "log: last step", "log: blocks"];
-  line(parts.every((p) => MUTATIONS.some((m) => m.part === p)), `every part has a mutation (${MUTATIONS.length} mutations, ${parts.length} parts)`);
+  // read from the sources: a new method without a mutation fails here
+  const methods = ([S, O, P] as File[]).flatMap((file) => {
+    const text = fs.readFileSync(path.join(sat, file), "utf8").replace(/\r\n/g, "\n");
+    const places = MUTATIONS.filter((c) => c.file === file).map((c) => text.indexOf(c.from));
+    return [...text.matchAll(/^  (?:private |get )?(\w+)\(.*\{\n[^]*?^  \}$/gm)].map((m) => ({ name: `${file} ${m[1]!}`, from: m.index, to: m.index + m[0].length, places }));
+  });
+  const without = methods.filter((m) => !m.places.some((at) => at >= m.from && at < m.to)).map((m) => m.name);
+  line(methods.length > 40 && without.length === 0, `each of the ${methods.length} methods has a mutation (${MUTATIONS.length} mutations)${without.length ? `; without: ${without.join(", ")}` : ""}`);
 }
 
 if (process.argv.includes("--time")) console.log(`  gates ${gatesDone - began} ms, mutations ${Date.now() - gatesDone} ms`);

@@ -7,7 +7,10 @@ export type Clauses = readonly (readonly Literal[])[];
 
 export type Answer = "sat" | "unsat" | "unknown";
 
-/** A budget counts work, never time, so that a budget hit is the same on every machine. */
+/** A budget counts work, never time, so that a budget hit is the same on every machine. The answer is "unknown" once one
+ *  of its counts is reached. It is looked at after each conflict and before each decision, so a call can pass it by the
+ *  propagation of one level; and what level 0 holds when a call begins is propagated, and simplified, whatever the budget:
+ *  that work is at most linear in the literals of the clauses held. */
 export interface Budget { conflicts?: number; propagations?: number; ticks?: number }
 
 export interface SolverStats {
