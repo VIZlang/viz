@@ -403,7 +403,8 @@ The release is the input every proof above takes as given. What VIZ does with it
 - VIZ reads TZif and expands the footer rule with its own code (a few hundred lines in `lang/`), which joins the
   trusted base of the checker and is tested by G1 to G3. A file is refused when its second block of data or its footer
   is not what the format allows, or when the footer does not give the type of the last transition: its offset, its mark
-  of daylight saving and its name. Not looked at: the data of the first block, for readers of version 1, and the
+  of daylight saving and its name. With no transition the footer gives the local time of every instant (RFC 9636, 3.2 and
+  3.3), and the file's types are compared with nothing. Not looked at: the data of the first block, for readers of version 1, and the
   characters and length of a name that the footer does not have, which the format only recommends.
 - One vizlang release ships one tz release. A program states the release it was written against (`tz 2026f`, Q3);
   a program that states another one is refused with the release the package has. Updating the tz data is a vizlang

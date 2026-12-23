@@ -87,6 +87,8 @@ function rng(seed: number): () => number {
 }
 
 class BadInput extends Error {}
+/** a crash of the checker, which is never a step refused */
+const isCrash = (e: unknown): boolean => e instanceof TypeError || e instanceof RangeError || /^internal error/.test((e as Error).message);
 
 /** The decimals of the instants of a trace: `advance` and the `times` of a delivery. */
 /** The most decimals of ms a trace may use: ticks stay exact integers. */
@@ -306,7 +308,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
   /** Whether `a` is enabled in `s` (the step function throws on an action that is not). */
   const enabledIn = (s: State, a: Action): boolean => {
     if (a.type === "advance" || a.type === "timer" || a.type === "timeout" || (a.type === "deliver" && (a.times || a.late))) {
-      try { const r = sem.step(s, { ...a, watch: a.watch ?? [] }); return r.k !== "disabled"; } catch { return false; }
+      try { const r = sem.step(s, { ...a, watch: a.watch ?? [] }); return r.k !== "disabled"; } catch (e) { if (isCrash(e)) throw e; return false; }
     }
     if (a.type === "read") {
       // the checks of the action's form are done: what is left is its sender (a read that fails is a violation)
@@ -316,7 +318,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
       const [p, i] = portOf(a.port);
       if (!sem.allowed(p, `?${a.msg}`, a.values)) return false;
       if (sem.kind[i] !== "plain") {
-        try { sem.step(s, { ...a, watch: [] }); return true; } catch { return false; }
+        try { sem.step(s, { ...a, watch: [] }); return true; } catch (e) { if (isCrash(e)) throw e; return false; }
       }
       const to = p.contract.trans.get(s.ev[i])!.get(Semantics.peerSendDir(p) + a.msg);
       return !!to && s.ci[i].filter((m) => !m.d).length < p.contract.queue;
@@ -334,10 +336,12 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
   const due = (s: State, a: Action) => (a.type !== "timer" && a.type !== "timeout") || enabledIn(s, a);
   /** item 9: the reads no property or goal names, which the search does not explore (they change nothing) */
   const unnamed = sem.ports.flatMap((p, i): Action[] => (p.provided ? p.contract.reads ?? [] : []).filter((r) => !sem.readNames[i].includes(r.name)).map((r) => ({ type: "read", port: p.name, read: r.name, values: [] })));
+  /** a move back keeps the counter of its timeline an exact integer (the step function refuses one that does not) */
+  const fits = (s: State, a: Action) => a.type !== "move" || Number.isSafeInteger(s.tl!.h[sem.lines.findIndex((l) => l.name === a.line)] + a.delta);
   /** `seeded`: at the stop of a seeded run, the list leaves out the end of a unit of dates (the checker's tick), which is
    *  no action of a trace, and at the end of a range of dates every step but a move, which is refused. At the end of a trace
    *  it has them still (item4-proof.md, O6). */
-  const listEnabled = (s: State, seeded = false): Enabled[] => [...sem.enabled(s, () => [null]).filter((a) => due(s, a)), ...openings(s), ...unnamed].filter((a) => !seeded || a.type === "move" || (a.type !== "tick" && sem.ended(s) < 0)).flatMap((a): Enabled[] => {
+  const listEnabled = (s: State, seeded = false): Enabled[] => [...sem.enabled(s, () => [null]).filter((a) => due(s, a)), ...openings(s), ...unnamed].filter((a) => !seeded || (a.type === "move" && fits(s, a)) || (a.type !== "tick" && sem.ended(s) < 0)).flatMap((a): Enabled[] => {
     if (a.type !== "env_send" && a.type !== "read") return [a];
     const p = portOf(a.port)[0];
     /** each field with its type, and the sender (item 9) with the values `allow` lists */
@@ -434,7 +438,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
       let end: RunResult | null;
       try { end = apply(a, ext); } catch (e) {
         // (a crash is not an action refused)
-        if (e instanceof BadInput || !timeAct || e instanceof TypeError || e instanceof RangeError || /^internal error/.test((e as Error).message)) throw e;
+        if (e instanceof BadInput || !timeAct || isCrash(e)) throw e;
         throw new BadInput(`step ${steps.length}: ${JSON.stringify(a)} is not enabled: ${(e as Error).message}`);
       }
       if (end) return end;
@@ -479,11 +483,14 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
       if (sem.ended(s) >= 0) return { result: "stopped", reason: "no action enabled", steps, enabled: listEnabled(s, true), code: "stop.no_action" };
       // one entry per message for a peer's send (its values are drawn below), so that wide fields do not crowd out
       // the other actions; the end of a unit of dates (the checker's tick) is no action of a run: time that passes takes it
-      const choices = [...sem.enabled(s, () => [null]).filter((a) => a.type !== "tick" && due(s, a)), ...openings(s)];
+      const choices = [...sem.enabled(s, () => [null]).filter((a) => a.type !== "tick" && due(s, a) && fits(s, a)), ...openings(s)];
       // with time: time may pass to the next deadline (the end of a unit of dates is one), and not when something is at
       // its own, which comes first
       if (sem.timed) {
         const next = Math.min(...sem.invariants(s).map((x) => x.h + x.b * scale - s.now!));
+        if (Number.isFinite(next) && !Number.isSafeInteger(s.now! + next)) {
+          return { result: "error", message: `the next deadline is ${next} ticks away (${scale} per ms), and the clock would pass 2^53, beyond which a small step is lost: use fewer decimals of ms`, code: "trace.decimals" };
+        }
         if (next > 0 && Number.isFinite(next)) choices.push({ type: "advance", ms: next / scale });
       }
       // a read no property names is still possible and is listed; it is not drawn, since it changes nothing

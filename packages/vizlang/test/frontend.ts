@@ -22,7 +22,7 @@ import { disposePools, parStats, parallelHooks } from "../src/check/par.js";
 import { entryTimersOf } from "../src/run/step.js";
 import { parse } from "../src/lang/parser.js";
 import { Semantics, type Action, type State } from "../src/run/step.js";
-import type { RService, RType, Value } from "../src/lang/typecheck.js";
+import type { RComponent, RService, RType, Value } from "../src/lang/typecheck.js";
 
 const t0 = Date.now();
 const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -496,7 +496,7 @@ function lemma(a: Api, s: string, c: string, depth: number, values: (t: RType) =
   if (init.k !== "ok") return { ok: false, outcomes: new Set(), states: 0 };
   const outcomes = new Set<string>();
   let ok = true;
-  const rules = rulesOf(s, m.service, init.state, values);
+  const rules = rulesOf(s, m.service, init.state, values, comp1);
   const seen = new Set([JSON.stringify(init.state)]);
   let level = [init.state];
   for (let d = 0; d < depth && level.length && ok; d++) {
@@ -507,10 +507,10 @@ function lemma(a: Api, s: string, c: string, depth: number, values: (t: RType) =
       for (const x of [...acts, { type: "advance", ms: 1 } as Action]) {
         let r;
         try { r = sem.step(st, x); } catch (e) { if (x.type === "advance") continue; throw e; }
+        if (x.type !== "advance" || r.k !== "disabled") if (rules.stepped(st, x, r, { within: (h, ms, strict) => (strict ? st.now! - h < ms : st.now! - h <= ms), fresh: (h) => h === st.now })) ok = false;
         if (r.k !== "ok") { if (r.k === "disabled") continue; ok = false; continue; }
         if (r.outcome) outcomes.add(r.outcome);
         if (x.type === "lose") outcomes.add("lost");
-        if (rules.stepped(st, x, r)) ok = false;
         const k = JSON.stringify(r.state);
         if (!seen.has(k)) { seen.add(k); next.push(r.state); }
       }
@@ -780,7 +780,7 @@ try {
     return (seeds) => {
       for (const seed of seeds) {
         const g = generateFrontend(seed);
-        try { referenceTimed(g.service, g.component, { maxStates: 1_000, inspect: (service: RService, first: State, domain: (t: RType) => Value[]) => rules.rulesOf(g.service, service, first, domain) }); } catch (e) { return `seed ${seed}: ${(e as Error).message}`; }
+        try { referenceTimed(g.service, g.component, { maxStates: 1_000, inspect: (service: RService, first: State, domain: (t: RType) => Value[], component: RComponent) => rules.rulesOf(g.service, service, first, domain, component) }); } catch (e) { return `seed ${seed}: ${(e as Error).message}`; }
       }
       return "";
     };
@@ -793,7 +793,7 @@ try {
   for (const [what, text] of [["a property", "\n  property "], ["a goal", "\n  goal "]]) {
     const g = generateFrontend(madeFor(what === "a goal" ? "goal" : "never")[0]), moved = g.service.replace(text, text.slice(2)), m = buildModel(parse(moved, "service"), parse(g.component, "component"));
     let why = "";
-    try { rulesOf(moved, m.service, {} as State, () => []); } catch (e) { why = (e as Error).message; }
+    try { rulesOf(moved, m.service, {} as State, () => [], m.component!); } catch (e) { why = (e as Error).message; }
     line(moved !== g.service && /is not at the start of a line, and is not read/.test(why), `the rules refuse a program with ${what} that does not begin its line: ${why || "it is skipped"}`);
   }
   const refuse = "if (!isRR(p) || !p.provided) return;", offer = "for (const c of cs) if (used(c.ci) < p.contract.queue) sends(c.ev, this.keyProp(i, c.k));";
@@ -821,6 +821,20 @@ try {
     { name: "a request beyond 'max' is taken (RR-R)", seed: 95, file: "run/step.ts", from: ">= this.max(i)) {\n      const ev: Event = { port: p.name, dir: \"~\"", to: ">= this.max(i) + 1) {\n      const ev: Event = { port: p.name, dir: \"~\"" },
     { name: "an instant is chosen in part of its window", seed: 31, file: "run/step.ts", from: "this.clock.window(f.type.lo!, f.type.hi!,", to: "this.clock.window(f.type.lo!, Math.min(f.type.hi!, 1)," },
     { name: "a request is sent with another sender", file: "run/step.ts", from: "const m: Msg = { m: a.msg, a: zeroed(a.values) };\n        if (p.dedup) m.id = this.freshId(n);\n        n.ci[i].push(m);", to: "const m: Msg = { m: a.msg, a: zeroed(p.from?.type.k === \"enum\" && s.last[i] ? [...a.values.slice(0, -1), \"A\"] : a.values) };\n        if (p.dedup) m.id = this.freshId(n);\n        n.ci[i].push(m);" },
+    // what is possible, the sends, the instants, and the rest of the state
+    { name: "a request is not possible once the component counted two", file: "run/step.ts", from: "    if (p.dedup && head.id !== undefined) {\n", to: "    if (isRR(p) && n.v.n === 2) return { k: \"disabled\", why: \"\" };\n    if (p.dedup && head.id !== undefined) {\n" },
+    { name: "a timer that is due is not possible once a fault is spent", seed: 71, file: "run/step.ts", from: "    if (!this.clock.require(NOW, \">=\", { base: n.tm![k]!, off: 0 }))", to: "    if (n.fb.some((x) => x === 0) || !this.clock.require(NOW, \">=\", { base: n.tm![k]!, off: 0 }))" },
+    { name: "a reply No is outside the protocol once a fault is spent", file: "run/step.ts", from: "    if (!tj) return { k: \"send_outside_protocol\", ev };\n    if (isRR(pj) && pj.provided) { done.ev[j]", to: "    if (!tj || (isRR(pj) && snd.msg === \"No\" && done.fb.some((x) => x === 0))) return { k: \"send_outside_protocol\", ev };\n    if (isRR(pj) && pj.provided) { done.ev[j]" },
+    { name: "a request has no handler once a fault is spent", file: "run/step.ts", from: "if (!this.impl.hasHandler(p.name, m.m)) return", to: "if (!this.impl.hasHandler(p.name, m.m) || n.fb.some((x) => x === 0)) return" },
+    { name: "'after ... for' starts to measure 1 ms early", seed: 77, file: "run/step.ts", from: "if (hitF(sc.s)) { m[0] = 1; m[1] = 0; tc[0] = this.clock.make(0); }", to: "if (hitF(sc.s)) { m[0] = 1; m[1] = 0; tc[0] = this.clock.make(-1); }" },
+    { name: "a read disarms the timers", file: "run/step.ts", from: "    this.introduce(s, n, i, a, watch);\n    const ev: Event = { port: p.name, dir: \"@\"", to: "    if (n.tm) n.tm = n.tm.map(() => null);\n    this.introduce(s, n, i, a, watch);\n    const ev: Event = { port: p.name, dir: \"@\"" },
+    { name: "a read writes a field of the state that no rule lists", file: "run/step.ts", from: "    this.introduce(s, n, i, a, watch);\n    const ev: Event = { port: p.name, dir: \"@\"", to: "    (n as unknown as { seen: number }).seen = 1;\n    this.introduce(s, n, i, a, watch);\n    const ev: Event = { port: p.name, dir: \"@\"" },
+    { name: "a refusal disarms the timers", seed: 95, file: "run/step.ts", from: "    const refused = () => {\n", to: "    const refused = () => {\n      if (n.tm) n.tm = n.tm.map(() => null);\n" },
+    { name: "a copy answered from its record disarms the timers", seed: 71, file: "run/step.ts", from: "        if (isRR(p)) return { k: \"ok\", state: n, events: [], outcome: \"replayed\" };", to: "        if (n.tm) n.tm = n.tm.map(() => null);\n        if (isRR(p)) return { k: \"ok\", state: n, events: [], outcome: \"replayed\" };" },
+    { name: "a goal that was reached is forgotten", seed: 91, file: "run/step.ts", from: "      if (s.goal[i] < g.seq.length && matches(", to: "      if (s.goal[i] >= g.seq.length) s.goal[i] = 0;\n      else if (matches(" },
+    { name: "a fault left is not offered once the component counted one", file: "run/step.ts", from: "      if (this.budget(s, \"loss\", i) >= 0) {\n        s.ci[i]", to: "      if (this.budget(s, \"loss\", i) >= 0 && s.v.n !== 1) {\n        s.ci[i]" },
+    { name: "the backend's answer is lost when the client asks", seed: 35, file: "run/step.ts", from: "        n.ev[i] = to;\n        if (p.provided) n.last[i]", to: "        if (isRR(p) && n.cv) n.cv.forEach((cs) => { for (const c of cs) c.ci = []; });\n        n.ev[i] = to;\n        if (p.provided) n.last[i]" },
+    { name: "a lost request is free", seed: 20, file: "run/step.ts", from: "  private spend(n: State, x: number) { if (n.fb[x] > 0) n.fb[x]--; }", to: "  private spend(n: State, x: number) { if (n.fb[x] > 0 && n.last[0]) n.fb[x]--; }" },
     { name: "a goal does not read a sender (SN3)", seed: 91, file: "run/step.ts", from: "matches(g.seq[s.goal[i]], port", to: "matches({ ...g.seq[s.goal[i]], sender: undefined }, port" },
   ] as { name: string; seed?: number; file: string; from: string; to: string }[]).entries()) {
     // `seed`: the program that breaks a rule today, tried first
