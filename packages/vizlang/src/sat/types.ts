@@ -10,7 +10,8 @@ export type Answer = "sat" | "unsat" | "unknown";
 /** A budget counts work, never time, so that a budget hit is the same on every machine. The answer is "unknown" once one
  *  of its counts is reached. It is looked at after each conflict and before each decision, so a call can pass it by the
  *  propagation of one level; and what level 0 holds when a call begins is propagated, and simplified, whatever the budget:
- *  that work is at most linear in the literals of the clauses held. */
+ *  that work is at most linear in the literals of the clauses held. Ticks count watches visited, not literals read: the
+ *  visit of a long clause can read all of it, for one tick. */
 export interface Budget { conflicts?: number; propagations?: number; ticks?: number }
 
 export interface SolverStats {
@@ -43,13 +44,17 @@ export interface Solver {
   /** between calls */
   addClause(lits: readonly Literal[]): void;
   /** Whether the clauses have a model in which the assumptions, all of them, are true. An assumption may be repeated, and
-   *  one and its complement may both be given: the answer is then "unsat". "unsat" with an empty core is final. */
+   *  one and its complement may both be given: the answer is then "unsat". "unsat" with an empty core is final.
+   *  A call of solve, addClause or newVar with an argument that is refused, by an exception, changes nothing: what value and
+   *  core give stays. */
   solve(assumptions?: readonly Literal[], budget?: Budget): Answer;
-  /** After "sat": the model. Undefined after another answer, and from the next call of solve, addClause or newVar on. */
+  /** After "sat": the model. Undefined after another answer, and from the next call of solve, addClause or newVar on that is not
+   *  refused. */
   value(lit: Literal): boolean | undefined;
-  /** After "unsat": assumptions that the clauses contradict, each once, in the order given; none if the clauses have no
-   *  model at all. It is not the smallest such set. After another answer, and from the next call of solve, addClause or
-   *  newVar on, there is no core, and asking for it is an error: an old one is never given. It is untrusted: what is
+  /** After "unsat": assumptions that the clauses contradict, each once, in the order given. None when the search found that
+   *  the clauses alone have no model; it can also name assumptions when they have none, if it did not find that out. It is
+   *  not the smallest such set. After another answer, and from the next call of solve, addClause or newVar on that is not
+   *  refused, there is no core, and asking for it is an error: an old one is never given. It is untrusted: what is
    *  proved is what the checker accepts of the clauses with the core as unit clauses (0.3-m0-proof.md, K1'). */
   core(): number[];
   /** whether a literal is in the core; an error when there is none */

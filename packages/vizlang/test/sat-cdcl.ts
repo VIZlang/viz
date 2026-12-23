@@ -23,7 +23,7 @@ import type { FoundBy, MutantGate, Program } from "./mutant.js";
 import { enumerate, parity, pigeonhole, random, random3, randomCnf, unsatisfied } from "./sat-cnf.js";
 import type { Cnf, Known } from "./sat-cnf.js";
 import type { Budget } from "../src/sat/types.js";
-import { byDefinition, pick } from "./sat-lib.js";
+import { byDefinition, checks, pick } from "./sat-lib.js";
 import { watch } from "./sat-watch.js";
 
 type Module = { CdclSolver: typeof CdclSolver; VarOrder: typeof VarOrder; ProofLog: typeof ProofLog; solveWithProof: typeof solveWithProof };
@@ -110,7 +110,7 @@ const hash = createHash("sha256");
 const HASHED = 200;
 const hashRun = (proof: Int32Array, outcome: string): void => { hash.update(new Uint8Array(proof.buffer, proof.byteOffset, proof.byteLength)).update(outcome); };
 
-type GateName = "random" | "families" | "watched" | "budgets" | "limits" | "phases" | "order" | "log" | "edits" | "calls" | "incremental";
+type GateName = "random" | "families" | "watched" | "budgets" | "bounds" | "limits" | "phases" | "order" | "log" | "edits" | "calls" | "incremental";
 
 /** the pigeons that are assumed to be there, of 7 in 6 holes: pigeon p has a hole, or its literal is false */
 const GROUPS = "pigeonhole 7 in 6, a group for each pigeon";
@@ -184,66 +184,119 @@ function gates(mod: Module): Record<GateName, MutantGate> {
     };
     return { add, ask, again, none };
   };
+  /** Calls with one budget of `kind` (and, with `both`, the others far away): the answer, and what is wrong with the work
+   *  that the call did. */
+  const within = (s: CdclSolver, kind: "conflicts" | "propagations" | "ticks", both: boolean) => {
+    const propagate = s.propagate.bind(s);
+    let bound = 0, late = false, first = true;
+    s.propagate = () => {
+      // past the bound nothing is propagated but what level 0 holds when the call begins
+      if (s.head < s.trailSize) {
+        if ((s.level > 0 || !first) && s.stats()[kind] >= bound) late = true;
+        first = false;
+      }
+      return propagate();
+    };
+    return (assumptions: readonly number[], n: number): [got: string, bad: string | null] => {
+      const before = s.stats();
+      bound = before[kind] + n;
+      first = true;
+      const got = s.solve(assumptions, { ...(both ? ENOUGH : {}), [kind]: n }), spent = s.stats()[kind] - before[kind]; // of two budgets the first one reached counts
+      if (late) return [got, `the search went on after ${n} ${kind}`];
+      if (got === "unknown" && spent < n) return [got, `unknown after ${spent} ${kind} of ${n}`];
+      if (got === "unknown" && s.level !== 0) return [got, "unknown, above level 0"];
+      // past the bound, a call may still find that level 0 has a conflict
+      if (kind === "conflicts" && spent > n + (got === "unsat" || n === 0 ? 1 : 0)) return [got, `${spent} conflicts with a budget of ${n}`];
+      return [got, s.stats().conflicts > ENOUGH.conflicts ? "no answer" : null];
+    };
+  };
+  /** Writes down the calls that a new solver gets, and what each one gives; `replay` makes them again on another solver. */
+  const recorded = () => {
+    const calls: [name: "newVar" | "addClause" | "solve", args: unknown[], gives: string][] = [];
+    let options: SolverOptions = {};
+    const gives = (s: CdclSolver, r: unknown): string => JSON.stringify([r, r === "unsat" ? s.core() : r === "sat" ? Array.from({ length: s.vars }, (_, i) => s.value(i + 1)) : 0, s.stats()]);
+    return {
+      begin(o: SolverOptions): CdclSolver {
+        const s = new mod.CdclSolver(options = o), inner = s as unknown as Record<string, (...args: unknown[]) => unknown>;
+        for (const name of ["newVar", "addClause", "solve"] as const) {
+          const original = inner[name]!.bind(s);
+          inner[name] = (...args) => { const r = original(...args); calls.push([name, structuredClone(args), gives(s, r)]); return r; };
+        }
+        return s;
+      },
+      replay(): string | null {
+        const t = new mod.CdclSolver(options), inner = t as unknown as Record<string, (...args: unknown[]) => unknown>;
+        reach({ "calls made again": calls.length });
+        const at = calls.findIndex(([name, args, was]) => gives(t, inner[name]!(...args)) !== was);
+        return at < 0 ? null : `call ${at + 1}, ${calls[at]![0]}, gives something else the second time`;
+      },
+    };
+  };
   return {
-    // sequences of new clauses and variables, groups and their retirement, and calls with assumptions and budgets
-    incremental: gate((x) => {
-      const clauses: number[][] = [];
-      if (x === GROUPS) {
-        const s = new mod.CdclSolver({ restartBase: 5, reduceBase: 20, reduceStep: 5 }), f = pigeonhole(7, 6), here = (p: number): number => f.vars + p + 1;
-        for (let v = 0; v < f.vars + 7; v++) s.newVar();
-        const seen = watch(s, [], 10, { restartBase: 5, reduceBase: 20, reduceStep: 5 }), { add, ask } = incremental(s, clauses, false);
-        for (const [i, c] of f.clauses.entries()) add(i < 7 ? [...c, -here(i)] : c);
-        const all = seeds(7).map(here);
-        const bad = ask(all) ?? (s.core().length === 7 ? null : "a core with too few pigeons") ?? ask(all.slice(1)) ?? ask([...all].reverse())
-          ?? add([-here(3)]) ?? ask(all) ?? (s.core().join() === String(here(3)) ? null : "a retired group is not the core") ?? ask(all.filter((l) => l !== here(3)))
-          ?? add([here(3), 1]) ?? ask([-1]) ?? ask([]);
-        seen.counted();
-        return bad;
-      }
-      if (typeof x === "string") { // conflicts at every length of the assumptions, with clauses added after learned ones
-        const vars = x === HARDER[0] ? 60 : 90, f = random3(vars, x === HARDER[0] ? 240 : 342, false, 9), rnd = random(3), o = { restartBase: 4, reduceBase: 15, reduceStep: 3 };
-        const s = new mod.CdclSolver(o);
-        for (let v = 0; v < vars; v++) s.newVar();
-        const seen = watch(s, [], 20, o), { add, ask } = incremental(s, clauses, false);
-        for (const [i, c] of f.clauses.entries()) {
-          const bad = add(c) ?? (i > vars && i % 12 === 0 ? ask(Array.from({ length: 1 + rnd(12) }, () => (1 + rnd(vars)) * (rnd(2) ? 1 : -1)), i % 24 === 0 ? { conflicts: 1 + rnd(8) } : ENOUGH) : null);
-          if (bad) return bad;
+    // sequences of new clauses and variables, groups and their retirement, and calls with assumptions and budgets; and
+    // the same calls again on another solver, which give the same answers, models, cores and statistics
+    incremental: gate((program) => {
+      const { begin, replay } = recorded();
+      const sequence = (x: Program): string | null => {
+        const clauses: number[][] = [];
+        if (x === GROUPS) {
+          const s = begin({ restartBase: 5, reduceBase: 20, reduceStep: 5 }), f = pigeonhole(7, 6), here = (p: number): number => f.vars + p + 1;
+          for (let v = 0; v < f.vars + 7; v++) s.newVar();
+          const seen = watch(s, [], 10, { restartBase: 5, reduceBase: 20, reduceStep: 5 }), { add, ask } = incremental(s, clauses, false);
+          for (const [i, c] of f.clauses.entries()) add(i < 7 ? [...c, -here(i)] : c);
+          const all = seeds(7).map(here);
+          const bad = ask(all) ?? (s.core().length === 7 ? null : "a core with too few pigeons") ?? ask(all.slice(1)) ?? ask([...all].reverse())
+            ?? add([-here(3)]) ?? ask(all) ?? (s.core().join() === String(here(3)) ? null : "a retired group is not the core") ?? ask(all.filter((l) => l !== here(3)))
+            ?? add([here(3), 1]) ?? ask([-1]) ?? ask([]);
+          seen.counted();
+          return bad;
         }
-        seen.counted();
-        return ask([]);
-      }
-      const rnd = random(x + 77), o = options(x), s = new mod.CdclSolver(o), pool = randomCnf(x + 4000), groups: number[] = [];
-      const watched = x % 2 === 0 ? watch(s, [], 3, o) : null, { add, ask, again, none } = incremental(s, clauses, true);
-      while (s.vars < pool.vars) s.newVar();
-      const literal = (): number => (1 + rnd(s.vars)) * (rnd(2) ? 1 : -1);
-      for (let step = 0; step < 24; step++) {
-        const what = rnd(10);
-        let bad: string | null = null;
-        if (what < 4) {
-          for (let k = 1 + rnd(8); k > 0 && bad === null; k--) bad = add(pool.clauses.pop() ?? [literal(), literal(), literal()]);
-        } else if (what === 4 && s.vars < 14) {
-          const a = s.newVar();
-          if (!none()) return "a core or a model outlives a new variable";
-          if (rnd(3) > 0) {
-            groups.push(a);
-            for (let k = 1 + rnd(3); k > 0; k--) bad ??= add([literal(), literal(), -a].filter((l) => l !== a));
+        if (typeof x === "string") { // conflicts at every length of the assumptions, with clauses added after learned ones
+          const vars = x === HARDER[0] ? 60 : 90, f = random3(vars, x === HARDER[0] ? 240 : 342, false, 9), rnd = random(3), o = { restartBase: 4, reduceBase: 15, reduceStep: 3 };
+          const s = begin(o);
+          for (let v = 0; v < vars; v++) s.newVar();
+          const seen = watch(s, [], 20, o), { add, ask } = incremental(s, clauses, false);
+          for (const [i, c] of f.clauses.entries()) {
+            const bad = add(c) ?? (i > vars && i % 12 === 0 ? ask(Array.from({ length: 1 + rnd(12) }, () => (1 + rnd(vars)) * (rnd(2) ? 1 : -1)), i % 24 === 0 ? { conflicts: 1 + rnd(8) } : ENOUGH) : null);
+            if (bad) return bad;
           }
-        } else if (what === 5 && groups.length > 0) {
-          bad = add([-groups.splice(rnd(groups.length), 1)[0]!]);
-          reach({ "groups retired": 1 });
-        } else {
-          const list = [...groups.filter(() => rnd(3) > 0), ...Array.from({ length: rnd(6) }, literal)];
-          if (list.length > 0 && rnd(4) === 0) list.push(pick(rnd, list)); // repeated
-          if (list.length > 0 && rnd(12) === 0) list.push(-pick(rnd, list)); // one and its complement
-          for (let i = list.length - 1; i > 0; i--) { const j = rnd(i + 1), l = list[i]!; list[i] = list[j]!; list[j] = l; }
-          if (rnd(3) === 0) bad = ask(list.map((l) => (rnd(2) ? l : -l)), { [pick(rnd, ["conflicts", "propagations", "ticks"])]: rnd(12) }); // cut, and then others
-          bad ??= ask(list);
-          if (bad === null && s.value(1) === undefined) bad = again();
+          seen.counted();
+          return ask([]);
         }
-        if (bad) return `step ${step}: ${bad}`;
-      }
-      watched?.counted();
-      return null;
+        const rnd = random(x + 77), o = options(x), s = begin(o), pool = randomCnf(x + 4000), groups: number[] = [];
+        const watched = x % 2 === 0 ? watch(s, [], 3, o) : null, { add, ask, again, none } = incremental(s, clauses, true);
+        while (s.vars < pool.vars) s.newVar();
+        const literal = (): number => (1 + rnd(s.vars)) * (rnd(2) ? 1 : -1);
+        for (let step = 0; step < 24; step++) {
+          const what = rnd(10);
+          let bad: string | null = null;
+          if (what < 4) {
+            for (let k = 1 + rnd(8); k > 0 && bad === null; k--) bad = add(pool.clauses.pop() ?? [literal(), literal(), literal()]);
+          } else if (what === 4 && s.vars < 14) {
+            const a = s.newVar();
+            if (!none()) return "a core or a model outlives a new variable";
+            if (rnd(3) > 0) {
+              groups.push(a);
+              for (let k = 1 + rnd(3); k > 0; k--) bad ??= add([literal(), literal(), -a].filter((l) => l !== a));
+            }
+          } else if (what === 5 && groups.length > 0) {
+            bad = add([-groups.splice(rnd(groups.length), 1)[0]!]);
+            reach({ "groups retired": 1 });
+          } else {
+            const list = [...groups.filter(() => rnd(3) > 0), ...Array.from({ length: rnd(6) }, literal)];
+            if (list.length > 0 && rnd(4) === 0) list.push(pick(rnd, list)); // repeated
+            if (list.length > 0 && rnd(12) === 0) list.push(-pick(rnd, list)); // one and its complement
+            for (let i = list.length - 1; i > 0; i--) { const j = rnd(i + 1), l = list[i]!; list[i] = list[j]!; list[j] = l; }
+            if (rnd(3) === 0) bad = ask(list.map((l) => (rnd(2) ? l : -l)), { [pick(rnd, ["conflicts", "propagations", "ticks"])]: rnd(12) }); // cut, and then others
+            bad ??= ask(list);
+            if (bad === null && s.value(1) === undefined) bad = again();
+          }
+          if (bad) return `step ${step}: ${bad}`;
+        }
+        watched?.counted();
+        return null;
+      };
+      return sequence(program) ?? replay();
     }, [...seeds(600), GROUPS, ...HARDER]),
 
     random: gate((x) => {
@@ -271,37 +324,59 @@ function gates(mod: Module): Record<GateName, MutantGate> {
     budgets: gate((x) => {
       const f = formula(x);
       for (const kind of ["conflicts", "propagations", "ticks"] as const) {
-        const s = build(mod, f, { ...optionsOf(x), proof: true });
-        const propagate = s.propagate.bind(s), kinds = typeof x === "number" && x % 2 === 0;
-        let got = "unknown", bound = 0, late = false, first = true;
-        s.propagate = () => {
-          // past the bound nothing is propagated but what level 0 holds when the call begins
-          if (s.head < s.trailSize) {
-            if ((s.level > 0 || !first) && s.stats()[kind] >= bound) late = true;
-            first = false;
-          }
-          return propagate();
-        };
+        const s = build(mod, f, { ...optionsOf(x), proof: true }), call = within(s, kind, typeof x === "number" && x % 2 === 0);
+        let got = "unknown", wrong: string | null = null;
         for (let n = 0; got === "unknown"; n = kind === "conflicts" ? 1 + (n % 5) : 2 * n + 1) {
-          const before = s.stats();
-          bound = before[kind] + n;
-          first = true;
-          got = s.solve([], { ...(kinds ? ENOUGH : {}), [kind]: n }); // two budgets: the first one reached counts
+          [got, wrong] = call([], n);
+          if (wrong) return wrong;
           if (got === "unknown" && n < 4) for (let k = 0; k < 10; k++) s.newVar();
-          if (late) return `the search went on after ${n} ${kind}`;
-          const spent = s.stats()[kind] - before[kind];
           reach({ "calls cut by a budget": got === "unknown" ? 1 : 0 });
-          if (got === "unknown" && spent < n) return `unknown after ${spent} ${kind} of ${n}`;
-          if (got === "unknown" && s.level !== 0) return "unknown, above level 0";
-          // past the bound, a call may still find that level 0 has a conflict
-          if (kind === "conflicts" && spent > n + (got === "unsat" ? 1 : n === 0 ? 1 : 0)) return `${spent} conflicts with a budget of ${n}`;
-          if (s.stats().conflicts > ENOUGH.conflicts) return "no answer";
         }
         const bad = (got === "sat" ? wrongModel(s, f) : null) ?? judge(s, f, got, s.takeProof());
         if (bad) return bad;
       }
       return null;
     }, [...seeds(500), "pigeonhole 6 in 5", "parity 9, differ", "planted 3-SAT, 200 variables"]),
+
+    // the same bounds in calls with assumptions: a limit of the ids gives the answers of a run without one up to the call
+    // that needs more, and "unknown" from then on; a budget stops the assumptions too; and every answer is that of
+    // enumeration
+    bounds: gate((x) => {
+      const f = randomCnf(x as number + 9000), rnd = random(x as number), o = options(x as number);
+      const some = (n: number): number[] => Array.from({ length: n }, () => (1 + rnd(f.vars)) * (rnd(2) ? 1 : -1));
+      const answer = (a: number[]): string => (enumerate({ vars: f.vars, clauses: [...f.clauses, ...a.map((l) => [l])] }) ? "sat" : "unsat");
+      const asked = seeds(6).map(() => some(rnd(5))), free = build(mod, f, o), ids: number[] = [];
+      for (const a of asked) {
+        const got = free.solve(a, ENOUGH), want = answer(a);
+        if (got !== want) return `${got} with ${a}, and it is ${want}`;
+        ids.push(free.nextId - 1);
+      }
+      const given = f.clauses.length, most = ids[5]!;
+      for (const maxId of new Set([given - 1, given, given + 1, given + 3, (given + most) >> 1, most - 1, most].filter((n) => n >= 0))) {
+        const s = build(mod, f, { ...o, maxId });
+        for (const [i, a] of asked.entries()) {
+          const got = s.solve(a, ENOUGH), want = ids[i]! <= maxId ? answer(a) : "unknown";
+          if (got !== want) return `call ${i + 1} with ${maxId} ids says ${got}, and not ${want}`;
+          if (got !== "unknown") continue;
+          reach({ "calls with assumptions past a limit": 1 });
+          let core: unknown = null;
+          try { core = s.core(); } catch { /* as it should be */ }
+          if (core !== null || s.value(1) !== undefined) return "a core or a model after a limit";
+        }
+      }
+      for (const kind of ["conflicts", "propagations", "ticks"] as const) {
+        const s = build(mod, f, o), call = within(s, kind, (x as number) % 2 === 0);
+        for (const a of [some(f.vars), some(3)]) {
+          let got = "unknown", wrong: string | null = null;
+          for (let n = 0; got === "unknown"; n = kind === "conflicts" ? 1 + (n % 5) : 2 * n + 1) {
+            [got, wrong] = call(a, n);
+            if (wrong) return `${wrong}, with ${a}`;
+          }
+          if (got !== answer(a)) return `${got} in short calls with ${a}`;
+        }
+      }
+      return null;
+    }, seeds(300)),
 
     // a small arena, or few ids: "unknown" from then on, or the right answer; never an exception
     limits: gate((x) => {
@@ -317,8 +392,8 @@ function gates(mod: Module): Record<GateName, MutantGate> {
         const got = build(mod, f, o).solve([], ENOUGH);
         if (got !== want) return `${got} with the limits ${JSON.stringify(o)}, and it should be ${want}`;
       }
-      // a clause of 1022 literals needs 1025 cells, one more than the arena begins with
-      const long: Cnf = { vars: 1022, clauses: [Array.from({ length: 1022 }, (_, i) => i + 1)] };
+      // a clause of 1021 literals needs 1025 cells, one more than the arena begins with
+      const long: Cnf = { vars: 1021, clauses: [Array.from({ length: 1021 }, (_, i) => i + 1)] };
       for (const [maxCells, want] of [[1024, "unknown"], [1025, "sat"]] as const) {
         const s = build(mod, long, { maxCells });
         s.setPhase(1); // the first decision is a model, so that no watch moves
@@ -353,6 +428,24 @@ function gates(mod: Module): Record<GateName, MutantGate> {
         if (got !== want || (got === "unknown" && s.solve() !== got)) return `${got} with room for ${maxProof} of ${all} cells`;
         if (size > Math.max(maxProof, cellsOf)) return `${size} cells with room for ${maxProof}`;
       }
+      // the same with a part of the proof taken after a first call: the parts, joined, are the proof, and all count
+      const parts = (maxProof: number): [answers: string, proof: Int32Array] => {
+        const s = build(mod, f, { proof: true, maxProof }), first = s.solve([], { conflicts: 20 }), a = s.takeProof(), last = s.solve([], ENOUGH);
+        return [`${first} ${last}`, Int32Array.from([...a, ...s.takeProof()])];
+      };
+      const [answers, joined] = parts(2 ** 31 - 1), size = cellsOf + joined.length;
+      if (answers !== "unknown unsat" || !checkLrat(f.clauses, joined).accepted) return `the parts of a proof: ${answers}, ${JSON.stringify(checkLrat(f.clauses, joined))}`;
+      for (const [maxProof, want] of [[size - 1, "unknown unknown"], [size, "unknown unsat"]] as const) if (parts(maxProof)[0] !== want) return `${parts(maxProof)[0]} with room for ${maxProof} of ${size} cells, the proof taken in parts`;
+      // the checker counts a repeated literal each time
+      for (const [maxProof, want] of [[17, "unknown"], [18, "unsat"]] as const) {
+        const got = build(mod, { vars: 1, clauses: [[1, 1, 1, 1, 1, 1, 1, 1], [-1]] }, { proof: true, maxProof }).solve();
+        if (got !== want) return `${got} with room for ${maxProof} cells, and 18 are needed`;
+      }
+      // what is final stays so when a limit is reached after it
+      const last = build(mod, { vars: 1, clauses: [[1], [-1]] }, { maxId: 2 });
+      if (last.solve() !== "unsat") return "two ids are enough";
+      last.addClause([1]);
+      if (last.solve() !== "unsat" || last.core().length !== 0) return "a limit takes a final unsat back";
       return null;
     }, ["pigeonhole 6 in 5", "parity 13, differ"]),
 
@@ -501,8 +594,27 @@ function gates(mod: Module): Record<GateName, MutantGate> {
       w.freeze(1);
       w.freeze(1);
       w.melt(1);
+      for (let k = 0; k < 20; k++) w.newVar(); // the counts are kept when the tables grow
       w.melt(1);
-      bad.push(refused("a melt too many", () => w.melt(1)), refused("the variable 4", () => w.freeze(4)), refused("the variable -1", () => w.freeze(-1)), refused("melting the variable 0", () => w.melt(0)));
+      bad.push(refused("a melt too many", () => w.melt(1)), refused("the variable 24", () => w.freeze(24)), refused("the variable -1", () => w.freeze(-1)), refused("melting the variable 0", () => w.melt(0)));
+      // a preferred phase, and freezing, take neither the model nor the core
+      const kept = build(mod, { vars: 2, clauses: [[1, 2]] }, {}), touch = (): void => { kept.setPhase(-1); kept.freeze(1); kept.melt(1); };
+      if (kept.solve([1]) !== "sat") return "not sat";
+      touch();
+      if (kept.value(1) !== true) return "setPhase, freeze or melt takes the model";
+      if (kept.solve([-1, -2]) !== "unsat") return "not unsat";
+      touch();
+      if (kept.core().join() !== "-1,-2") return "setPhase, freeze or melt takes the core";
+      // 2,000 literals that become false one by one: the search for a new watch does not begin again each time
+      const n = 2000, chain: Cnf = { vars: n + 1, clauses: [...seeds(n - 1).map((i) => [-(i + 1), i + 2]), [...seeds(n).map((i) => -(i + 1)), n + 1], [1]] };
+      const slow = build(mod, chain, {});
+      let reads = 0;
+      slow.arena = new Proxy(slow.arena, {
+        get(cells, k) { reads++; const v: unknown = Reflect.get(cells, k, cells); return typeof v === "function" ? (v as () => unknown).bind(cells) : v; },
+        set(cells, k, v) { return Reflect.set(cells, k, v, cells); },
+      });
+      if (slow.solve() !== "sat") return "the chain";
+      if (reads > 100 * n) return `${reads} reads of the clauses for ${n} literals that become false one by one`;
       const e = new mod.CdclSolver();
       e.newVar();
       e.addClause([]);
@@ -513,6 +625,12 @@ function gates(mod: Module): Record<GateName, MutantGate> {
       bad.push(refused("a call without memory", () => failed.solve()));
       failed.propagate = propagate;
       bad.push(refused("solve after a call that failed", () => failed.solve()), refused("newVar after it", () => failed.newVar()));
+      const lost = new mod.CdclSolver(), cut = lost as unknown as { grown: unknown }, grown = cut.grown;
+      for (let v = 0; v < 1100; v++) lost.newVar();
+      cut.grown = () => { throw new RangeError("no memory"); };
+      bad.push(refused("a clause without memory", () => lost.addClause(seeds(1100).map((v) => v + 1))));
+      cut.grown = grown;
+      bad.push(refused("solve after a clause that was lost", () => lost.solve()), refused("another clause after it", () => lost.addClause([1])));
       for (const o of [{ restartBase: 0 }, { reduceBase: 0.5 }, { reduceStep: -1 }, { maxCells: 2 ** 31 }, { maxId: NaN }]) bad.push(refused(JSON.stringify(o), () => new mod.CdclSolver(o)));
       bad.push(refused("takeProof without a proof", () => new mod.CdclSolver().takeProof()));
       // the one-shot call: its argument is read only
@@ -526,6 +644,12 @@ function gates(mod: Module): Record<GateName, MutantGate> {
         [[], "sat "], [[[3], [-1, -3]], "sat -1,-1,1"], [[[1, -1], [2, 2], [-2, -2, 3]], "sat -1,1,1"], [[[]], `unsat {"accepted":true,"step":0}`],
         [[[1], [-1]], `unsat {"accepted":true,"step":1}`], [[[1, 1], [-1, 2, -1], [-2, -2], [1, -1]], `unsat {"accepted":true,"step":2}`],
       ] as [number[][], string][]) if (once(clauses) !== want) return `solveWithProof(${JSON.stringify(clauses)}) is ${once(clauses)}`;
+      // its options: the limits, and a proof whatever the caller says
+      const four = [[1, 2], [-1, 2], [1, -2], [-1, -2]];
+      for (const [o, want] of [[{ maxId: 4 }, "unknown"], [{ maxProof: 20 }, "unknown"], [{ proof: false }, "unsat"], [{}, "unsat"]] as [SolverOptions, string][]) {
+        const r = mod.solveWithProof(four, o);
+        if (r.result !== want || (r.result === "unsat" && !checkLrat(four, r.proof).accepted)) return `solveWithProof with ${JSON.stringify(o)} is ${r.result}`;
+      }
       for (const l of [0, 1.5, NaN, Infinity, "1" as never]) bad.push(refused(`solveWithProof with ${String(l)}`, () => mod.solveWithProof([[1, l]])));
       return bad.find((b) => b !== null) ?? null;
     }),
@@ -534,18 +658,18 @@ function gates(mod: Module): Record<GateName, MutantGate> {
 
 type File = "solver.ts" | "order.ts" | "proof.ts" | "prove.ts";
 type Case = { part: string; name: string; file: File; from: string; to: string; by: FoundBy<GateName> };
-const S = "solver.ts", O = "order.ts", P = "proof.ts";
+const S = "solver.ts", O = "order.ts", P = "proof.ts", V = "prove.ts";
 const MUTATIONS: Case[] = [
   { part: "arena", name: "growing the arena loses the clauses", file: S, from: "larger.set(cells.subarray(0, used));", to: "", by: { random: [11], phases: ["parity 60, equal"] } },
   { part: "arena", name: "a compaction does not move the reasons", file: S, from: "reasons[l >> 1] = to;", to: "{}", by: { random: [55], watched: [38], budgets: [95] } },
-  { part: "arena", name: "a compaction moves one cell too few", file: S, from: "for (let at = ref; at < next; at++) arena[to + at - ref]", to: "for (let at = ref; at < next - 1; at++) arena[to + at - ref]", by: { random: [27], watched: [3], phases: ["planted 3-SAT, 200 variables"] } },
+  { part: "arena", name: "a compaction moves one cell too few", file: S, from: "for (let at = ref; at < next; at++) arena[to + at - ref]", to: "for (let at = ref; at < next - 1; at++) arena[to + at - ref]", by: { random: [3], watched: [6], budgets: [24] } },
   { part: "arena", name: "the limit of the arena is not checked", file: S, from: `if (need > this.maxCells) throw new Limit("too many cells");`, to: "", by: { limits: ["pigeonhole 6 in 5"] } },
   { part: "arena", name: "the limit of the ids is not checked", file: S, from: `if (this.nextId > this.maxId) throw new Limit("too many clause ids");`, to: "", by: { limits: ["pigeonhole 6 in 5"] } },
   { part: "watches", name: "a moved watch is not added to the new list", file: S, from: "this.watch(next, implied, ref);", to: "", by: { random: [18], watched: [8], phases: ["planted 3-SAT, 200 variables"] } },
   { part: "watches", name: "a moved watch also stays in the old list", file: S, from: "watches = this.watches;\n              continue;", to: "watches = this.watches;", by: { random: [8], watched: [1], phases: ["pigeonhole 6 in 6"] } },
   { part: "watches", name: "a list that moves leaves its last watch behind", file: S, from: "this.watches.copyWithin(to, from, from + size);", to: "this.watches.copyWithin(to, from, from + size - 2);", by: { random: [24], watched: [20], phases: ["planted 3-SAT, 200 variables"] } },
   { part: "watches", name: "after a conflict the rest of the list is dropped", file: S, from: "while (from < end) watches[to++] = watches[from++]!;", to: "", by: { random: [450], watched: [11], phases: ["planted 3-SAT, 200 variables"] } },
-  { part: "propagation", name: "the search for a new watch skips a literal", file: S, from: "let at = base + 2;\n", to: "let at = base + 3;\n", by: { random: [18], watched: [8], phases: ["pigeonhole 6 in 6"] } },
+  { part: "propagation", name: "the search for a new watch skips a literal", file: S, from: "let at = last;", to: "let at = last + 1;", by: { random: [1], watched: [8], calls: [] } },
   { part: "propagation", name: "a falsified clause of two literals is no conflict", file: S, from: "if (now < 0) {", to: "if (now < 0 && ref < 0) continue;\n        if (now < 0) {", by: { random: [13], watched: [1], limits: ["pigeonhole 6 in 5"] } },
   { part: "propagation", name: "a backjump leaves the head of the trail", file: S, from: "this.head = start;", to: "", by: { random: [20], watched: [3], phases: ["planted 3-SAT, 200 variables"] } },
   { part: "analysis", name: "the analysis stops one literal early", file: S, from: "if (--open === 0) break;", to: "if (--open <= 1) break;", by: { random: [21], watched: [2], phases: ["planted 3-SAT, 200 variables"] } },
@@ -564,8 +688,8 @@ const MUTATIONS: Case[] = [
   { part: "restarts", name: "the intervals double without end (slower)", file: S, from: "if ((this.lubyU & -this.lubyU) === this.lubyV) {", to: "if (false) {", by: { watched: [8] } },
   { part: "restarts", name: "a restart keeps the assigned variables", file: S, from: "private restart(): void {\n    this.backtrack(0);", to: "private restart(): void {\n    this.level = 0;", by: { random: [20], watched: [26], phases: ["planted 3-SAT, 200 variables"] } },
   { part: "reduction", name: "a reason is removed", file: S, from: "if (this.isReason(ref) || (lbd", to: "if ((lbd", by: { random: [797], budgets: [308] } },
-  { part: "reduction", name: "only the first literal is looked at to know a reason", file: S, from: " || (this.values[b]! > 0 && this.reasons[b >> 1] === ref);", to: ";", by: { random: [1678] } },
-  { part: "reduction", name: "a clause given is removed", file: S, from: "if ((flags & LEARNED) === 0 || lbd <= TIER1) continue;", to: "if ((flags & LEARNED) !== 0 && lbd <= TIER1) continue;", by: { random: [8], watched: [8], phases: ["planted 3-SAT, 200 variables"] } },
+  { part: "reduction", name: "only the first literal is looked at to know a reason", file: S, from: " || (this.values[b]! > 0 && this.reasons[b >> 1] === ref);", to: ";", by: { random: [928], watched: [82] } },
+  { part: "reduction", name: "a clause given is removed", file: S, from: "if ((flags & LEARNED) === 0 || lbd <= TIER1) continue;", to: "if ((flags & LEARNED) !== 0 && lbd <= TIER1) continue;", by: { random: [8], watched: [8], budgets: [8] } },
   { part: "reduction", name: "the first tier is not kept (slower)", file: S, from: "const TIER1 = 2;", to: "const TIER1 = 1;", by: { watched: [28] } },
   { part: "reduction", name: "the second tier is not kept (slower)", file: S, from: "const TIER2 = 6;", to: "const TIER2 = 2;", by: { watched: [28] } },
   { part: "reduction", name: "the stronger half goes (slower)", file: S, from: "if (i < half) this.remove(weak[i]!);", to: "if (i >= weak.length - half) this.remove(weak[i]!);", by: { watched: [38] } },
@@ -603,7 +727,7 @@ const MUTATIONS: Case[] = [
   { part: "log: last step", name: "the empty clause is not written", file: S, from: "if (this.proof !== null) {\n      const id = this.newId();", to: "if (false) {\n      const id = this.newId();", by: { random: [8], budgets: [0], families: ["parity 9, differ"] } },
   { part: "log: last step", name: "a proof cut at its last step counts as given", file: S, from: "private refute(ref: number): void {", to: "private refute(ref: number): void {\n    this.refuted = ref;", by: { limits: ["pigeonhole 6 in 5"] } },
   { part: "log: last step", name: "the empty clause has the id of the last one", file: S, from: "this.proof.push(id);\n      this.logRootHints(this.proof, ref, -1);\n    }\n    this.refuted", to: "this.proof.push(id - 1);\n      this.logRootHints(this.proof, ref, -1);\n    }\n    this.refuted", by: { random: [8], budgets: [1], families: ["parity 9, differ"] } },
-  { part: "log: blocks", name: "a full block is lost", file: P, from: "if (this.at > 0) this.blocks.push(this.block);", to: "", by: { random: [95], log: [], budgets: [95] } },
+  { part: "log: blocks", name: "a full block is lost", file: P, from: "if (this.at > 0) this.blocks.push(this.block);", to: "", by: { random: [223], log: [], budgets: [95] } },
   { part: "log: blocks", name: "the last block is not joined", file: P, from: "all.set(last, to);", to: "", by: { random: [8], log: [], budgets: [0] } },
   { part: "log: blocks", name: "the limit of the proof is not checked", file: P, from: "Math.min(room, ", to: "Math.min(", by: { limits: ["pigeonhole 6 in 5"] } },
   { part: "log: blocks", name: "the formula is not counted in the limit", file: S, from: "this.formulaCells += given.length + 1;", to: "", by: { limits: ["pigeonhole 6 in 5"] } },
@@ -683,6 +807,23 @@ const MUTATIONS: Case[] = [
   { part: "calls", name: "freezing twice counts once", file: S, from: "this.frozen[this.variable(v)]!++;", to: "this.frozen[this.variable(v)] = 1;", by: { calls: [] } },
   { part: "calls", name: "melting has no end", file: S, from: "if (this.frozen[i] === 0) throw", to: "if (false) throw", by: { calls: [] } },
   { part: "calls", name: "a negative number is a variable", file: S, from: "if (v < 0) throw", to: "if (false) throw", by: { calls: [] } },
+  { part: "propagation", name: "the search for a new watch does not go round", file: S, from: "at = base + 2;\n              while", to: "at = last;\n              while", by: { random: [11], watched: [11], calls: [] } },
+  { part: "propagation", name: "each search for a new watch begins again (slower)", file: S, from: "arena[ref + FROM] = at - base;", to: "", by: { calls: [] } },
+  { part: "root", name: "a shortened clause keeps the place of the last search", file: S, from: "arena[ref + FROM] = 2;\n    if (flags", to: "if (flags", by: { random: [473], budgets: [295], bounds: [240] } },
+  { part: "arena", name: "a new clause has no place for the first search", file: S, from: "arena[ref + FROM] = 2;\n    for", to: "for", by: { random: [8], watched: [0], calls: [] } },
+  { part: "log: blocks", name: "the numbers already taken do not count for the limit", file: P, from: "this.taken += all.length;", to: "", by: { limits: ["pigeonhole 6 in 5"] } },
+  { part: "log: blocks", name: "a repeated literal does not count for the limit", file: S, from: "this.formulaCells += given.length + 1;", to: "this.formulaCells += new Set(given).size + 1;", by: { limits: ["pigeonhole 6 in 5"] } },
+  { part: "limits", name: "a limit in a call with assumptions is forgotten", file: S, from: "this.limited = true;", to: "this.limited = this.assumed.length === 0;", by: { bounds: [6] } },
+  { part: "limits", name: "a limit takes a final unsat back", file: S, from: "if (this.refuted >= 0) {\n      this.failures = new Set();\n      return", to: "if (this.refuted >= 0 && !this.limited) {\n      this.failures = new Set();\n      return", by: { limits: ["pigeonhole 6 in 5"] } },
+  { part: "budgets", name: "a budget waits for the last assumption", file: S, from: "if (over()) break;\n      if", to: "if (over() && this.level >= this.assumed.length) break;\n      if", by: { bounds: [6] } },
+  { part: "calls", name: "a clause that was lost for lack of memory is forgotten", file: S, from: "this.broken = true;\n    this.formulaCells", to: "this.formulaCells", by: { calls: [] } },
+  { part: "calls", name: "a search depends on what other solvers did", file: S, from: "if (untidy || this.trailSize > this.simplifiedTo) this.simplify();", to: "if (untidy || this.trailSize > this.simplifiedTo) this.simplify();\n    const all = globalThis as unknown as { loads?: number };\n    all.loads = (all.loads ?? 0) + 1;\n    if (this.counts.simplifications > 1) this.phases[all.loads % this.vars]! ^= 1;", by: { incremental: [GROUPS] } },
+  { part: "calls", name: "the counts of the frozen variables are lost when the tables grow", file: S, from: "this.frozen = larger(this.frozen, n);", to: "this.frozen = new Int32Array(n);", by: { calls: [] } },
+  { part: "calls", name: "setPhase takes the model", file: S, from: "if ((this.phases[l >> 1]! & 2) === 0) this", to: "this.forget();\n    if ((this.phases[l >> 1]! & 2) === 0) this", by: { calls: [] } },
+  { part: "calls", name: "freeze takes the model", file: S, from: "this.frozen[this.variable(v)]!++;", to: "this.frozen[this.variable(v)]!++;\n    this.forget();", by: { calls: [] } },
+  { part: "calls", name: "melt takes the model", file: S, from: "this.frozen[i]!--;", to: "this.frozen[i]!--;\n    this.forget();", by: { calls: [] } },
+  { part: "one shot", name: "solveWithProof ignores its options", file: V, from: "{ ...options, proof: true }", to: "{ proof: true }", by: { calls: [] } },
+  { part: "one shot", name: "the options can turn the proof off", file: V, from: "{ ...options, proof: true }", to: "{ proof: true, ...options }", by: { calls: [] } },
 ];
 
 /** Two loops of the solver end because its data are right. In a mutant they must end too: these edits make them throw. */
@@ -726,11 +867,7 @@ function mutant(files: Map<File, string>, compiled: Map<string, string>): Module
 }
 const began = Date.now();
 const find = process.argv.includes("--find"), only = process.argv.includes("--only") ? process.argv[process.argv.indexOf("--only") + 1]! : "";
-let failures = 0;
-const line = (ok: boolean, what: string): void => {
-  if (!ok) failures++;
-  console.log(`  ${ok ? "ok  " : "FAIL"} ${what}`);
-};
+const { line, end } = checks();
 
 const module: Module = { CdclSolver, VarOrder, ProofLog, solveWithProof };
 if (process.argv.includes("--speed")) {
@@ -797,7 +934,7 @@ for (const [name, g] of Object.entries(gates(module))) {
   const bad = programs.map((x) => [x, g.bad(x)] as const).filter(([, b]) => b !== null);
   line(bad.length === 0, `${name}: ${programs.length} programs${bad.length ? `; ${bad.length} fail, the first is ${bad[0]![0]}: ${bad[0]![1]}` : ""}${process.argv.includes("--time") ? ` (${Date.now() - started} ms)` : ""}`);
 }
-const idle = ["sat", "unsat", "restarts", "reduced", "satisfied", "strengthened", "minimizedLiterals", "numbers of proofs", "conflicts watched", "fixpoints checked", "edited proofs accepted", "edited proofs refused", "edited formulas with a model", "scores scaled down", "cores certified", "cores smaller than the assumptions", "groups retired", "calls with assumptions cut", "calls cut by a budget", "runs cut by a limit"].filter((k) => !((reached[k] ?? 0) >= 5));
+const idle = ["sat", "unsat", "restarts", "reduced", "satisfied", "strengthened", "minimizedLiterals", "numbers of proofs", "conflicts watched", "fixpoints checked", "edited proofs accepted", "edited proofs refused", "edited formulas with a model", "scores scaled down", "cores certified", "cores smaller than the assumptions", "groups retired", "calls with assumptions cut", "calls with assumptions past a limit", "calls made again", "calls cut by a budget", "runs cut by a limit"].filter((k) => !((reached[k] ?? 0) >= 5));
 line(idle.length === 0, `every part was at work: ${idle.length ? `too few of ${idle.join(", ")}; ` : ""}${JSON.stringify(reached)}`);
 
 {
@@ -818,15 +955,14 @@ for (const { c, files } of chosen) {
 }
 {
   // read from the sources: a new method without a mutation fails here
-  const methods = ([S, O, P] as File[]).flatMap((file) => {
+  const methods = ([S, O, P, V] as File[]).flatMap((file) => {
     const text = fs.readFileSync(path.join(sat, file), "utf8").replace(/\r\n/g, "\n");
     const places = MUTATIONS.filter((c) => c.file === file).map((c) => text.indexOf(c.from));
-    return [...text.matchAll(/^  (?:private |get )?(\w+)\(.*\{\n[^]*?^  \}$/gm)].map((m) => ({ name: `${file} ${m[1]!}`, from: m.index, to: m.index + m[0].length, places }));
+    return [...text.matchAll(/^  (?:private |get )?(\w+)\(.*\{\n[^]*?^  \}$|^export function (\w+)\(.*\{\n[^]*?^\}$/gm)].map((m) => ({ name: `${file} ${m[1] ?? m[2]!}`, from: m.index, to: m.index + m[0].length, places }));
   });
   const without = methods.filter((m) => !m.places.some((at) => at >= m.from && at < m.to)).map((m) => m.name);
-  line(methods.length > 40 && without.length === 0, `each of the ${methods.length} methods has a mutation (${MUTATIONS.length} mutations)${without.length ? `; without: ${without.join(", ")}` : ""}`);
+  line(methods.length > 40 && without.length === 0, `each of the ${methods.length} methods and functions has a mutation (${MUTATIONS.length} mutations)${without.length ? `; without: ${without.join(", ")}` : ""}`);
 }
 
 if (process.argv.includes("--time")) console.log(`  gates ${gatesDone - began} ms, mutations ${Date.now() - gatesDone} ms`);
-console.log(failures ? `sat-cdcl: ${failures} FAILED` : "sat-cdcl: all passed");
-process.exit(failures ? 1 : 0);
+end();
