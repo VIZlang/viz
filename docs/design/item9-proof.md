@@ -866,7 +866,7 @@ then an rr port keeps every id, which is safe and grows. M3-2 does not need M3-3
    quarantined and gives none; one stored under other rules of a named zone is refused with `runtime.tz_stored_mismatch` (3.9).
 4. *A read leaves nothing.* It commits nothing, makes no instance, reads no clock, lists no stop records (no commit is
    computed from what it read), pays nothing that the instance is owed, and leaves no entry in the run's memory for a name that has
-   no instance. An error of the store in a read is the caller's alone: the instance owes nothing for it.
+   no instance, or that the store could not read. An error of the store in a read is the caller's alone: the instance owes nothing for it.
 5. *A read during an entry of the same instance* is refused with `runtime.reentrant_delivery`, as in process, from the
    step's first check of the store until its answer and its commit are done. The transport is called after that, and may read. The one
    function of the host that a read calls, `instanceKey`, is asked only for a name with no instance, which has no hand-off to settle.
@@ -904,8 +904,11 @@ the owner's standing approval; all are for the owner's veto.
    adds an `Origin` loses no unit. It changes an answer that exists. It stands before the signature is looked at, and check 2 lets such a request pass to it.
    (Rejected: `runtime.origin_refused`, on which a sender settles the unit `lost` after its tries.)
 5. *The answers before the body is read* (checks 1 and 2, a preflight, 413) have no fencing header and no signature when there are keys.
-6. *The ids on record.* When the host gives `authenticate`, the id given to the runtime is the JSON text of `[sender, id]`, for a client's request
-   and for each message of a unit. Without it, the id is as it came.
+6. *The ids on record.* When the host gives `authenticate`, the id given to the runtime is a line feed and the JSON text of `[sender, id]`, for a client's request
+   and for each message of a unit. Without it, the id is as it came. *The two forms are never equal*: a header's value holds no line feed, and an id in the body of a unit that
+   begins with one is refused by check 3 (400, a constant), on every request of point 1. So who gives as an id the text of another's pair names no record of that other,
+   by either look-up. (Rejected: the JSON text alone, which any caller can give as an id: point 7's look-up of the id as it came would find the other's record, tell its
+   existence, and refuse a request that nobody has made; and a mark on the record, which the ids that are only `seen` do not have.)
 7. *An id taken before the host gave `authenticate`* is on record as it came, and nobody knows who sent it. A request whose id, as
    it came, is on record on that instance's port so, in the response index or among the ids seen, does not run. It is answered 409
    `runtime.received_before`, which says that a request with this id was received before and nothing of what became of it, whoever asks: the
@@ -913,13 +916,14 @@ the owner's standing approval; all are for the owner's veto.
    unit (`from`, durable-op6.md 2.2), and with keys the signature says that the same store asks; its unit, taken before, is
    answered as a retry of its own, or its queue would wait for ever behind a unit that was taken. (Under `"none"` the store is the one the
    request names, as in everything that option takes on trust. Such an answer is the same for every unit taken: that each message was received.)
+   The id as it came is looked up in the form it has, which no pair has (6): what is found was written without a sender.
    A unit whose ids are seen and whose commit left the response index is Q10's finding, 500 `runtime.recorded_not_run`, as before.
    Without `authenticate` a retry is answered as it is today. (Rejected: to run it, a second run after an upgrade, against E3; and to answer with the first
    response, which may be another's.)
 8. *An id used again for another request.* The commit's record gets one optional field, `input.content`: for each id, a hash of its
    sender (when the host is asked), its message and its content. A retry whose hash differs from the one on record is 409 `runtime.id_reuse`, and does
    not run. A record without the field is read as today, and nothing is compared. *With `authenticate`*, a record that has the pair of point 6 and no such field was not
-   written for that pair (a client chose the pair's text for its bare id, before): it is one of point 7. The hash is there only on the requests
+   written for that pair (a sender chose that text as the id of a message of its unit, before): it is one of point 7. The hash is there only on the requests
    of point 1, so the records of other programs do not change. *An earlier version reads a store with the field*: it compares no
    fields of a record but by the hash of the whole, and answers a retry from the record without the comparison, as it did.
 9. *A read* is `GET` as in 3.3, with the version of 3.10, 6; `Viz-Store` and `Viz-Generation` are those of every answer. An instance stored under other rules
@@ -942,6 +946,9 @@ points are for the owner's veto; it changes an answer that exists, and the chang
    and **its host is told why, with the code in the text**. `serveHttp` takes any other 4xx for an answer that took the message; this one says that no instance did, so it is tried again and then
    given to `onLost`, whose `why` is `HTTP 409 runtime.instance_key_taken` and what it means. `serveDurable` had no word for its host when it settled a unit `lost`: `onNotice` now has one for every
    such unit, whatever the cause (the message or the last of the unit, its queue, and the last answer or that nothing was sent), so this one is told by the same path as the others.
+   *What is promised.* The messages lost, their port and the cause are in the settlement's own record (its trace, a field that every commit has), so the notice does not rest on the run that made it. It is told once in a run: at the end of the settlement; when the check
+   after the commit throws, by the next entry on the instance, which pays what the instance is owed; when the commit's answer is lost, or the run ends there, by the next run at its restart, from the instance's last commit. A run that starts while the settlement is
+   still the last commit tells it again. One case is left without it: the check after the settlement threw, and the run ends after the commit of the next entry and before that entry's end. A message of the unit that the receiver was seen to take is not named as lost.
    Only the refusal of this runtime for this name is answered so: one that another runtime of the host gave, and that a hook passed on, is an error of the host.
 3. *Where it stands.* After the form, the contract, `authenticate`, `allow` and check 6a, and before the instance is made: a caller who may not send learns no more than today. One who may
    learns that the key has another name, and nothing of the instance: not its name, its state or whether it goes on. The refused entry runs no handler, commits nothing, records no id, arms nothing and takes no key.
@@ -949,15 +956,16 @@ points are for the owner's veto; it changes an answer that exists, and the chang
    `instanceKey` is before it, and one from inside the step is after it and refused. In the durable runtime an instance is made by its first commit. The entry that
    makes it has the key from its claim on, and loses it at its end when no instance was committed (a unit refused whole, a tick, a clock that threw; but a step that the host's error cut has its instance on record, as an
    observation, and so its key); after a commit that threw, once a read of the store says so.
+   An entry that the host makes from the clock on the same name may make the instance meanwhile: that is the one there is, and a claim is given up only by the entry that made it, and only when no instance has the key.
 5. *After a crash* the one with a commit in the store has the key. With none, neither has, and the first to come has it. A commit whose answer was lost is in the store or is not,
    and the restart reads which. A run that a later one fenced may hold a claim: its commit is refused, so the claim makes no instance.
 6. *An instance that ended* (its conversations closed, no handler left to run) is still the instance of its key: when its conversation opens again, the model has the same instance, with its variables, and so has the runtime. The durable runtime
    removes none, so a key stays with its name for as long as the store does. In process, a host that removes an instance (`importInstance` of `null`) frees its key, and says by it that the story of the key is over.
 7. *`instanceKey` is asked once* for each request to a name without an instance: the key that check 6a compared is the one the instance is made with. It is asked for no name that has one, at the restart neither. When it throws, the
-   entry fails as before, and nothing is claimed.
+   entry fails as before, and nothing is claimed. The key that was asked for is kept for its own name, whatever other names the host enters meanwhile, until the instance is made or the turn ends.
 8. *The restart finds the owner of each key without asking.* The key is on record in the instance (`state.ik`), and the restart reads every instance already, for its check: it fills a map from key to names,
-   and each first commit adds to it. A request looks in the map, and reads no other instance. **The store has no new field and no index, and every byte of it is as before.** The cost is one key and one name
-   in memory for each instance stored. An instance quarantined at the restart has its key all the same, when its record can be read; when not, a notice says that a second name of its key would not be refused.
+   and each first commit adds to it. A snapshot looks in it too, and takes no key. A request looks in the map, and reads no other instance. **The store has no new field and no index, and every byte of it is as before** (but for the trace of a settlement `lost`, which was null: 2). The cost is one key and one name
+   in memory for each instance stored. An instance quarantined at the restart has its key all the same, when its record can be read; when not, or when it is not there, a notice says that a second name of its key would not be refused.
 9. *Pairs stored already* go on, each under its own name, with their timers and hand-offs: to stop one would lose what it was given. The guarantee does not hold for their key, and the restart says so with one notice (`onNotice`) for each such key,
    which has the names. A third name of that key is refused. In process, where `importInstance` is the restart, the second of a pair is taken, and is told on standard error once, since that runtime has no notices.
 10. *What does not change*: a component without `per`, which has no key and no map; and one whose names have different keys, whose answers, records and calls of the host are the same, but for the second question that 7 leaves out.
@@ -1670,11 +1678,13 @@ suspension is that of `authenticate`, and what follows it, up to the answer, is 
 
 *Over `serveDurable`* the lemma holds with the response on record in place of the one kept, and one more answer: when the host now gives
 `authenticate`, a request learns also whether a request with its bare id was received on that port before it did (409
-`runtime.received_before`), and nothing of what became of it. *Proof.* A retry is answered from a record that the index
-finds by the id, which is the pair of the sender and the id. A record found by a pair's text was written for that pair, or is of a time without senders: the first has
+`runtime.received_before`), and nothing of what became of it. The records and ids of *another sender* are no part of any answer, also when a request gives as its id the text of the
+other's pair. *Proof.* Let `b` be the id as it came and `p` the form with the sender. `p` begins with a line feed and `b` never does (3.11, 6: a header's value cannot, and check 3 refuses it in a body
+before anything is read). A retry is answered from a record that the index
+finds by `p`. A record found by a pair's text was written for that pair, or is of a time without senders: the first has
 the hash of 3.11, 8, which holds the sender, equal to this request's; the second has none, or one without a
-sender, which differs. So what is answered from a record is this sender's own request, of this content. The bare id is looked for after
-that, and what it finds is told as one constant, but to a VIZ peer whose store the record names: with keys, by EU and PK of durable-op6.md 11.3, that
+sender, which differs. So what is answered from a record is this sender's own request, of this content. The bare id `b` is looked for after
+that. No record or id seen that was written with a sender equals it, so what it finds is of a time without senders; it is told as one constant, but to a VIZ peer whose store the record names: with keys, by EU and PK of durable-op6.md 11.3, that
 store asks, and it handed the unit on record. The store's
 errors are told as constants too: a finding, a quarantine and other rules by their code. A run fenced or stopped tells nothing. ∎
 
@@ -1723,8 +1733,10 @@ the signature fails (EU of durable-op6.md 11.3); and a signed answer to one of t
 one key; and for each key `k`, the steps of the instances with key `k`, over every run of `X`, are the steps of one instance.
 
 *Proof.* By induction on the instants at which an instance is made; between them nothing changes, since the key of an instance is written when it is made and by no step after.
-*In process.* The map `M` has exactly the pairs (key, name) of the instances there are: each is added with its instance and leaves with it. An instance of a name `x` is made when `x` has none and
-`M` has no name for its key `k`. The test, the claim and the making are in one synchronous sequence with no call of the host in it, so no other entry comes between.
+*In process.* The map `M` has the pair (key, name) of every instance there is, and beside them only the claims of entries that are still making theirs. An instance of a name `x` is made when `x` has none and
+`M` has no other name for its key `k`. The test and the claim are in one synchronous sequence with no call of the host in it. The clock is read between the claim and the making, and may enter the runtime: on another name with the key `k`, it finds the claim and is
+refused; on `x` itself, it may make the instance, with `k` or with another key that the host then gives, and the entry outside takes that instance and makes none. A pair leaves `M` by one function only, which does nothing while the instance of the name has the key;
+and an entry gives up a claim only when it added it, so the claim of the entry outside stands when one inside is cut. So no instance is without its pair, on any path, and two instances with `k` would need two names in `M` for `k`, the second added while the first was there.
 *In the durable runtime.* Let `g` be the generation of the run that makes `x` by a commit answered `ok` or lost and applied. The run fenced the store at its start and then read every instance. An instance made before that fence was read. One made
 after it was made by a run with a generation of at least `g`: the store applies no commit of a lower one (SA2g), and lists every instance that has a record (SA3). If one of a higher generation had fenced the store before the commit of `x`, that commit would be refused, against
 the assumption. So every instance there is at the commit was read at the restart or committed by this run, and is in `M`: this run adds a name at its claim, before the commit, and takes it out only when the store says that nothing of `x` was committed: a commit whose

@@ -1777,7 +1777,8 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   taken whole in one step (200, `"outcome": "taken"`, with each message's delivery) or not at all (`"outcome":
   "refused"`, with the status of the first message not taken, and its `Retry-After` when that is a 503). A unit is taken only on a 2xx answer (a redirect is
   not followed, and takes nothing); it is tried up to 3 times, each try bounded by the timeout from its start, the
-  connection included; a unit whose tries all had an answer that does not take it is lost, and `onNotice` says so, with the last answer (but for the answers of a
+  connection included; a unit whose tries all had an answer that does not take it is lost, and `onNotice` says so, with the last answer (once in a run; a run that
+  starts while that settlement is still the instance's last commit says it again) (but for the answers of a
   VIZ receiver that keep it in flight, below, and but for a unit that an attempt with no known outcome, or an earlier
   run of the service, also one that stopped cleanly, may have handed: it stays in flight, and is handed again until it
   is taken), and at the first try

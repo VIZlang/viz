@@ -463,6 +463,9 @@ interface Mem {
   owes: "nothing" | "units" | "all";
   /** the notice of an instance stored under other rules of a named zone was given (3.7) */
   told?: boolean;
+  /** the units settled lost that the host is still to be told of, and the settlement last looked at (item9-proof.md 3.12) */
+  lost?: Lost[];
+  lostSeen?: CommitId;
   /** how many times x was marked, and how many `pumpAll` are going through its queues now */
   marks: number;
   pumps: number;
@@ -508,6 +511,9 @@ interface Pub {
 /** How far a settlement went, for an error that cuts it: the commit its check read, and whether its answer was judged
  *  to be one that settles the unit. */
 interface Settling { at?: CommitId | null; judged?: boolean }
+
+/** The trace of a settlement `lost`: the messages it settled, their port, and the transport's words. */
+interface Lost { ids: string[]; port: string; why?: string }
 
 /** A step's commit: its id, the breaches it records with the id of their report (`PendingBreach`), and (a delivery's)
  *  its delivery. */
@@ -851,9 +857,10 @@ export class DurableRuntime {
     // (a view tells the host nothing: what the tick finds is for the step that commits it)
     const view = this.runtimeOf(this.innerOptions({ output: undefined, schedule: undefined, unschedule: undefined, onBreach: undefined, onOccurrences: undefined, onViolation: undefined }));
     const inst = this.payload(entity)?.inst ?? null;
+    if (!inst) { this.sureOthers(entity); view.knowKeys(this.inner); }
     view.importInstance(entity, inst, true);
     // (one stored under other rules of a named zone: as committed, 3.7)
-    if (!view.otherRules(entity, inst)) try { view.tick(entity); } catch { /* a clock that went back, say: the state as committed */ }
+    if (!view.otherRules(entity, inst)) try { view.tick(entity); } catch (e) { if (isA(e, InstanceKeyTaken)) throw e; /* else a clock that went back, say: the state as committed */ }
     return view.snapshot(entity);
   }
 
@@ -913,8 +920,11 @@ export class DurableRuntime {
   /** before an entry on a name with no instance: what the store says of those */
   private sureKeys(x: string): void {
     this.unsure.delete(x); // (x was read for this entry, and is imported as read)
+    this.sureOthers(x);
+  }
+  private sureOthers(x: string): void {
     for (const y of [...this.unsure]) {
-      if (this.held.has(y)) continue;
+      if (y === x || this.held.has(y)) continue;
       let D: Snapshot;
       try { D = this.store.read(y); } catch { continue; } // (it keeps its key until a read says that it has none)
       this.unsure.delete(y);
@@ -925,6 +935,22 @@ export class DurableRuntime {
   private unkept(x: string, had: boolean, e: unknown): unknown {
     if (!had && isA(e, InstanceKeyTaken)) this.mems.delete(x);
     return e;
+  }
+  /** the messages that the settlement of record `D` settled `lost`, when it is the last commit of `x` and this run has not told it: kept to be told */
+  private lostIn(x: string, m: Mem, D: Snapshot): void {
+    const st = D.state, r = st ? D.records.get(commitKey(st.v, st.c)) : undefined;
+    if (r?.kind !== "commit" || r.step !== "settlement" || typeof r.trace !== "string" || m.lostSeen === r.c) return;
+    const { lost } = JSON.parse(r.trace) as { lost?: Lost };
+    m.lostSeen = r.c;
+    if (lost) (m.lost ??= []).push(lost);
+  }
+  /** item9-proof.md 3.12: tells the host of the unit of `x` that is settled lost, and why: its messages are gone from their queue */
+  private tellLost(x: string, m: Mem): void {
+    // (each taken off before it is told: the host may enter from the notice)
+    for (let t = m.lost?.shift(); t; t = m.lost?.shift()) {
+      const { ids, port, why } = t;
+      giveNotice(this.opts, `a hand-off of '${x}' on '${port}': its unit (${ids.length === 1 ? "the message" : `${ids.length} messages, the last`} '${ids[ids.length - 1]}') is settled lost, no receiver having taken it${why !== undefined ? `: ${why}` : ""}`);
+    }
   }
   /** the end of an entry on `x`: the key it took is free again when no instance was made */
   private endKey(x: string): void {
@@ -1059,6 +1085,7 @@ export class DurableRuntime {
     this.opts.observe?.({ t: "check", x, result, D });
     if (result.verdict === "pass") {
       m.expect = result.c;
+      this.lostIn(x, m, D);
       m.effects = [];
       m.handed = new Set();
       // a hold waits too (O2 (b), `holdsWait`): a stop record found later lifts it, as one lifts a tombstone
@@ -1157,6 +1184,7 @@ export class DurableRuntime {
       const m = this.mem(x);
       m.listed = true;
       if (this.inner.sem.opts.per) try {
+        if (!D.state && D.records.size) throw new Error("no state record");
         const k = this.payloadOf(D).inst?.state.ik as string | undefined, others = k === undefined ? [] : this.inner.ownKey(x, k);
         if (others.length) pairs.set(k!, [...others, x]);
       } catch { giveNotice(this.opts, `the record of the instance '${x}' cannot be read, nor its key: a second name of that key would not be refused`); }
@@ -1238,6 +1266,7 @@ export class DurableRuntime {
       if (this.stopped || m.quarantined) return;
       try { this.reportCommitted(x, b); } catch (e) { kept(e); }
     }
+    this.tellLost(x, m);
   }
   /** gives the host the timers `list` of the committed state of `x`, to arm or (`un`) to disarm, in order. A step the host
    *  took from one of these calls (a late timer fired at once, say) has armed what it started: of the others, only those
@@ -1288,10 +1317,11 @@ export class DurableRuntime {
     const known = this.mems.has(x);
     this.alive(x);
     const release = this.enter(x);
-    let none = false;
+    let none = true;
     try {
       // (an error of the store here is the read's alone: x is owed nothing for it, rule O)
       const D = this.store.read(x);
+      none = false; // (a breach that the check finds is kept)
       this.checkX(x, D);
       none = D.state === null;
       const inst = this.payloadOf(D).inst;
@@ -1300,7 +1330,7 @@ export class DurableRuntime {
       return { value: this.inner.read(x, port, read, args, sender === undefined ? {} : { sender }), version: D.state?.v ?? 0 };
     } finally {
       release();
-      // (Lemma W: a name that nobody has sent to leaves nothing in this run's memory)
+      // (Lemma W: a name that nobody has sent to leaves nothing in this run's memory, nor one that the store could not read)
       if (none && !known) this.mems.delete(x);
     }
   }
@@ -2553,7 +2583,7 @@ export class DurableRuntime {
     const m = this.mem(x);
     if (m.quarantined) return;
     this.hear(p, from, bare);
-    const ids = (p.h?.messages ?? []).map((o) => o.id), words = p.h?.words;
+    const words = p.h?.words;
     // R3 first: a `fenced` or `deferred` answer of a run of the receiver at a generation below the one this instance
     // has taken of it is no answer (a stale run gave it): it stops and holds nothing, and the unit's outcome is unknown
     if ((how === "fenced" || how === "deferred") && from) {
@@ -2647,14 +2677,16 @@ export class DurableRuntime {
         s.judged = true;
         if (this.agedPorts.size) this.agedSafe(x, P);
         this.inner.importInstance(x, P.inst, true); // (a settlement reads no rule of a zone: 3.7)
+        const ids: string[] = [];
         for (const k of open) {
           const o = messageOf(D.records.get(k) as OutboxEntry);
+          ids.push(o.id);
           this.inner.settle(x, o.port, o.ref ?? o.id, how);
         }
         // R3: the settlement that takes a receiver's answer, `taken` or `lost`, sets fence[S]; one that took the unit
         // also names S as the port's receiver (for the echo, and Q16's default), or none when S is outside VIZ
         c = yield* this.commitSteps(x, D, r6, P, this.inner.exportInstance(x), {
-          step: "settlement", breach: [...cap.breach], settles: open, ...(from ? { took: from } : {}), ...(how === "taken" ? { answeredOn: { port: p.queue.port, ...(from ? { by: from } : {}) } } : {}),
+          step: "settlement", breach: [...cap.breach], settles: open, ...(how === "lost" ? { trace: { lost: { ids, port: p.queue.port, ...(words !== undefined ? { why: words } : {}) } satisfies Lost } as unknown as Json } : {}), ...(from ? { took: from } : {}), ...(how === "taken" ? { answeredOn: { port: p.queue.port, ...(from ? { by: from } : {}) } } : {}),
         });
       }
     } finally {
@@ -2669,8 +2701,7 @@ export class DurableRuntime {
       if (h) this.opts.onUnknown?.(x, h);
       return;
     }
-    // (the messages of the unit are gone from its queue: the host is told, and why)
-    if (c && how === "lost") giveNotice(this.opts, `a hand-off of '${x}' on '${p.queue.port}': its unit (${ids.length === 1 ? "the message" : `${ids.length} messages, the last`} '${ids[ids.length - 1]}') is settled lost, no receiver having taken it${words !== undefined ? `: ${words}` : ""}`);
+    if (c) this.tellLost(x, m);
     // as STEP lines 12 and 13: the timers of the committed state, and the reports (the 0.1 settle runs no monitor and
     // starts no timer, so neither list is filled today and no host callback is called here; one that ever is must free
     // the publisher, as STEP does, before its error is thrown)

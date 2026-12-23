@@ -944,6 +944,26 @@ function stored(D: typeof DurableT) {
       must(o2 === "" && h.breaches.length === n + 1 && h.breaches[n][0].startsWith("sender_form: ") && h.breaches[n][1] === undefined, `${what} by ${json(bad)} asks the store for ${o2 || "nothing"}, reports ${json(h.breaches.slice(n))}`);
     }
   }
+  // a read that the store cannot answer leaves nothing either, of a name with no instance or of one this run has not met; a
+  // breach that a read finds is kept
+  {
+    let bad: "" | "down" | "broken" = "down";
+    const own3 = new MemoryStore();
+    put(durableRun(D, shelf, own3, 1).dr, 1, "w");
+    const s3 = new Proxy(own3, { get: (o, k) => { const f = Reflect.get(o, k) as unknown; return k === "read" ? (x: string) => { if (bad === "down") throw new Error("disk"); const D0 = o.read("e"); return bad === "broken" ? { ...D0, records: new Map() } : o.read(x); } : typeof f === "function" ? (f as (...z: unknown[]) => unknown).bind(o) : f; } }) as unknown as StoreT.Store;
+    bad = "";
+    const r3 = durableRun(D, shelf, s3, 2), of = () => (r3.dr as unknown as { mems: Map<string, unknown> }).mems, m0 = of().size;
+    bad = "down";
+    for (let k = 0; k < 3; k++) must(thrown(() => sum(r3.dr, `up${k}`))?.message.includes("disk") === true && of().size === m0, `a read that the store cannot answer leaves ${of().size - m0} entries in the memory of the run`);
+    bad = "broken";
+    must(thrown(() => sum(r3.dr, "found"))?.name === "StoreBreach" && r3.dr.quarantined("found"), "a breach that a read finds is not kept");
+  }
+  // an `onBreach` that throws does not hide the breach of the sender
+  {
+    const sore = durableRun(D, shelf, new MemoryStore(), 1, { onBreach: () => { throw new Error("the sink is closed"); } });
+    const x = thrown(() => put(sore.dr, 1, "z", { sender: "C" })) as (Error & { breach?: string[] }) | null;
+    must(x?.name === "StepError" && x.breach?.length === 1 && x.breach[0].startsWith("sender_form: "), `an onBreach that throws at a sender of no value of the type gives ${x?.name}: ${x?.message}`);
+  }
   // one reported from within a step of the same instance leaves that step whole
   const inStep = durableRun(D, shelf, new MemoryStore(), 1);
   inStep.h.hook = (w) => { if (w === "external") thrown(() => inStep.dr.authorize("e", "cli", "Put", "B")); };
@@ -1221,8 +1241,11 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "refusals", name: "the durable runtime takes the forms", file: "runtime/durable/index.ts", from: "    refuseClauses(generated.service);\n", to: "" },
   { gate: "refusals", name: "serveDurable takes the forms", file: "runtime/http.ts", from: "  refuseForms(generated.service, \"serveDurable\");\n", to: "" },
   { gate: "stored", name: "a durable read without the check of the store (the fence)", file: DUR, from: "      this.checkX(x, D);\n      none = D.state === null;", to: "      none = D.state === null;" },
-  { gate: "stored", name: "a durable read during a step", file: DUR, from: "    const release = this.enter(x);\n    let none = false;", to: "    const release = () => {};\n    let none = false;" },
-  { gate: "stored", name: "a durable read that makes the instance owed", file: DUR, from: "      const D = this.store.read(x);\n      this.checkX(x, D);\n      none", to: "      const { D } = this.readFor(x);\n      this.checkX(x, D);\n      none" },
+  { gate: "stored", name: "a durable read during a step", file: DUR, from: "    const release = this.enter(x);\n    let none = true;", to: "    const release = () => {};\n    let none = true;" },
+  { gate: "stored", name: "a durable read that makes the instance owed", file: DUR, from: "      const D = this.store.read(x);\n      none = false; // (a breach that the check finds is kept)\n", to: "      const { D } = this.readFor(x);\n      none = false;\n" },
+  { gate: "stored", name: "a durable read that the store cannot answer stays in memory", file: DUR, from: "    const release = this.enter(x);\n    let none = true;", to: "    const release = this.enter(x);\n    let none = false;" },
+  { gate: "stored", name: "a breach that a durable read finds is forgotten", file: DUR, from: "      none = false; // (a breach that the check finds is kept)\n", to: "" },
+  { gate: "stored", name: "an onBreach that throws hides the breach of a sender", file: DUR, from: "this.guard({ first: null, x }, () => this.opts.onBreach?.(x, own.breach));", to: "this.opts.onBreach?.(x, own.breach);" },
   { gate: "stored", name: "a durable read of no instance stays in memory", file: DUR, from: "if (none && !known) this.mems.delete(x);", to: "" },
   { gate: "stored", name: "the version of a durable read is of the run", file: DUR, from: "version: D.state?.v ?? 0 };", to: "version: this.inner.version(x) };" },
   { gate: "stored", name: "a durable read's sender is not checked before the store", file: DUR, from: "    yield* this.authorizeSteps(x, port, read, sender);\n", to: "" },

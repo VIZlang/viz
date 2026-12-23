@@ -34,8 +34,9 @@
 // Outgoing. Each message the component sends is POSTed to the peer of its port, `peers[port]`, with Message-Id and
 // Idempotency-Key set to the message's id, so that the peer can drop the copies that retries make, and
 // Conversation-Key set to its conversation's key (or exchange id) on a keyed port. A 2xx or 4xx
-// answer settles it (the peer took it, or refused it); a network error, a timeout or a 5xx is retried, up to
-// `attempts`, and then the message is lost: it is settled as lost and reported to `onLost`. Until it settles, the
+// answer settles it (the peer took it, or refused it), but for a 409 `runtime.instance_key_taken`, which says that no
+// instance took it; that one, a network error, a timeout or a 5xx is retried, up to `attempts`, and then the message is
+// lost: it is settled as lost and reported to `onLost`. Until it settles, the
 // message is in flight and counts toward the contract's `queue` (unless the peer sends a message that it could send
 // only after taking it: the runtime then settles it first, L0-F1). The messages of one queue (a port, or a
 // conversation on a keyed or key exchange port) are POSTed one at a time, in the order the component sent them:

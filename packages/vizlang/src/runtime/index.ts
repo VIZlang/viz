@@ -825,8 +825,8 @@ export class Runtime {
   /** Item 9 (item9-proof.md 3.12, Lemma I): the names of the instances there are, by their key: one, but for the pairs that a version
    *  without this rule made. The durable runtime adds those of its store at the restart */
   private readonly owners = new Map<string, string[]>();
-  /** the key that check 6a asked the host for, for the instance made in the same turn (3.12, 7) */
-  private asked: { entity: string; key: string } | null = null;
+  /** the keys that check 6a asked the host for, each for the instance of its entity made in the same turn (3.12, 7) */
+  private readonly asked = new Map<string, { key: string }>();
   /** notes that `entity` has an instance with the key `key`: the other names of that key, when this one is new to it */
   ownKey(entity: string, key: string): string[] {
     const had = this.owners.get(key) ?? [];
@@ -836,7 +836,8 @@ export class Runtime {
   }
   /** `entity` has no instance with the key `key` (none: a component without keys) */
   private freeKey(entity: string, key: Value | undefined): void {
-    if (typeof key !== "string") return;
+    // (nor is it free while the instance of `entity` has it: whatever the path, a key is freed only when no instance has it)
+    if (typeof key !== "string" || this.instances.get(entity)?.state.ik === key) return;
     const left = (this.owners.get(key) ?? []).filter((x) => x !== entity);
     if (left.length) this.owners.set(key, left); else this.owners.delete(key);
   }
@@ -854,18 +855,23 @@ export class Runtime {
     let inst = this.instances.get(entity);
     if (!inst) {
       inst = this.instanceIn(this.initial(entity));
-      // (its key is its own from here, with no call of the host since the test: an entry made from the clock finds it)
-      if (inst.state.ik !== undefined) this.ownKey(entity, inst.state.ik as string);
-      try { if (this.sem.timed) inst.state.now = inst.made = this.now(entity); } catch (e) { this.freeKey(entity, inst.state.ik); throw e; }
+      // (its key is its own from here, with no call of the host since the test: an entry made from the clock finds it. Only the
+      // claim that is this call's is given up: an entry made from the clock on the same name finds the claim there)
+      const key = inst.state.ik as string | undefined, mine = key !== undefined && !this.owners.get(key)?.includes(entity);
+      if (key !== undefined) this.ownKey(entity, key);
+      try { if (this.sem.timed) inst.state.now = inst.made = this.now(entity); } catch (e) { if (mine) this.freeKey(entity, key); throw e; }
+      // (an entry made from the clock may have made the instance: it is the one, with the key that it has)
+      const there = this.instances.get(entity);
+      if (there) { if (mine) this.freeKey(entity, key); return there; }
       this.instances.set(entity, inst);
     }
     return inst;
   }
   /** The initial state of the instance of `entity`. */
   private initialOf(entity: string) {
-    const a = this.asked;
-    this.asked = null;
-    return this.sem.initial(this.sem.opts.per ? { key: a?.entity === entity ? a.key : this.keyOf(entity) } : {});
+    const a = this.asked.get(entity);
+    this.asked.delete(entity);
+    return this.sem.initial(this.sem.opts.per ? { key: a ? a.key : this.keyOf(entity) } : {});
   }
   /** An instance in state `state`, nothing else recorded. */
   private instanceIn(state: State): Instance {
@@ -958,9 +964,11 @@ export class Runtime {
     if (this.sem.kind[this.port(port)] !== "inst") return null;
     const had = this.instances.get(entity)?.state.ik;
     if (had !== undefined) return had;
-    const a = { entity, key: this.keyOf(entity) };
-    this.asked = a;
-    queueMicrotask(() => { if (this.asked === a) this.asked = null; });
+    const was = this.asked.get(entity);
+    if (was) return was.key;
+    const a = { key: this.keyOf(entity) };
+    this.asked.set(entity, a);
+    queueMicrotask(() => { if (this.asked.get(entity) === a) this.asked.delete(entity); });
     return a.key;
   }
   /** Item 9: whether a message on `port` needs its conversation's key (`receive`'s `key`) */
@@ -2251,16 +2259,18 @@ export class Runtime {
   importInstance(entity: string, d: InstanceData | null, settling = false): void {
     if (this.holds.has(entity)) throw new Error(`internal error: an instance replaced while an entry on '${entity}' is going on`);
     const had = this.instances.get(entity)?.state.ik;
-    if (!d) { this.freeKey(entity, had); this.instances.delete(entity); return; }
+    if (!d) { this.instances.delete(entity); this.freeKey(entity, had); return; }
     const other = this.otherRules(entity, d);
     if (other && !settling) throw other;
     // (a pair that a version without 3.12 made goes on, and is told: once, as the first import of the second name)
-    if (had !== d.state.ik) this.freeKey(entity, had);
     const pair = d.state.ik !== undefined ? this.ownKey(entity, d.state.ik as string) : [];
     if (pair.length && !settling) console.error(`viz runtime: ${pairText(d.state.ik as string, [...pair, entity])}`);
     // (the same rules, under this module's release and names)
     this.instances.set(entity, { ...instanceOf(d), ...(other || !this.rules.length ? {} : { rules: this.rules }), past: { owed: this.owedLate(d.state), dropped: [] } });
+    this.freeKey(entity, had); // (one that it has no more)
   }
+  /** The durable runtime's view of an instance: the keys that `other`'s instances have, so that a second name is refused here too */
+  knowKeys(other: Runtime): void { for (const [k, names] of other.owners) this.owners.set(k, [...names]); }
   /** item4-proof.md 5.8: the refusal of the instance `d` of `entity` when it was made under other rules than this module's,
    *  else null. The rules are the same when the hashes are, clock by clock (Lemma 7: a hash fixes all that a clock
    *  reads), whatever the release and the names; an instance with no record has none */
