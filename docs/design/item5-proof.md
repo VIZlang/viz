@@ -168,10 +168,8 @@ zone as they are, with no table of E4 for it, and only the clock (3.4) needs ite
   build a table only where I and the calls of the tables it built itself, with this one, stay within B: otherwise it is
   *given up*, which says nothing of the program, and the action is listed again, false before true, where only listed
   runs are taken. When that listing meets no cut, every run of the action is listed and its tables are built and
-  charged, so the first listing is taken again, to its end, and gives the runs in the order they always have. So
-  reaching the bound I ≤ B has no answer of its own: the check answers what it answers without the bound. (Only where
-  two tables of that action pass the budget can the reason name the other one, the first in the order false before
-  true.)
+  charged, so the first listing is taken again, to its end, and gives the runs in the order they always have. Reaching
+  the bound I ≤ B has no answer of its own.
   *The bound.* When a listing is dropped, the calls it charged are taken off C and those of the tables it built are
   added to I, which was the test at each of them: I ≤ B always. A table built and not in I was built by a listing that
   was not dropped, or by one that cannot be, and is charged. So a search makes at most C + I ≤ 2B calls, and a check,
@@ -179,6 +177,25 @@ zone as they are, with no table of E4 for it, and only the clock (3.4) needs ite
   and set back at each drop: a message with 200 values of a duration made 4,000,000 calls with a budget of 25,000.) A
   program where no run is cut drops no listing before it ends, so I = 0 there, and no first listing is given up: the
   calls it built are among those charged, within B. ∎
+  *What the bound can change.* Compare the check with the one that has no such bound.
+  (1) A proof, and an unreachable goal, are the same in both. A listing is given up only where I > 0, so after another
+  was dropped. That one was cut, or met a limit, or was given up in its turn. If the listing that followed it met no cut
+  after a limit, the search ended there; so the first listing dropped, of a search that goes on, was followed by one
+  that met a cut, and that cut is of a state the search reached. Past a cut no search claims a proof or an unreachable
+  goal (section 5), with the bound or without, and the other search of the check, if no limit stops it, reaches the same
+  state (Lemma 10).
+  (2) Any other violation is real in both: it is met by a listed run, from the values that the run stands for, neither
+  of which depends on the bound, and `viz run` replays it.
+  (3) If neither meets a limit of the BDD nodes or of JavaScript, the result and the code are the same. Where the second
+  listing meets a cut, it is the one that decides without the bound too. Where it meets none, the first is taken again,
+  as without the bound; or a table passes B, and so it does in the first listing without the bound, since the tables of
+  the action are the same in any order (a cut hidden in the stopped run apart: there both end with this limit too). Only
+  the table that the reason names can be another.
+  (4) Where another limit is in reach (the BDD nodes, the stack of JavaScript), it can be met in one and not in the
+  other: a listing given up does not make the nodes of its other runs, and the second listing makes some that the first
+  does not. So which limit is met first can differ, and the code with it (`limit.e4_resources` for
+  `limit.e4_calendar_calls`), and so can whether one is met: one check finds the violation, or tells the cut, where the
+  other ends with `limit.e4_resources`. By (1) and (2) the two never give two verdicts that disagree. ∎
 - A window `D[a..b]` on a message field is a comparison with `now(D) + a` and `now(D) + b`, tried both ways, the
   outside branch being the rejection of 0.1 (`Delivery.reason` `"window"`).
 
@@ -558,10 +575,11 @@ listed (the calls that the dropped listing made have a bound of their own, 3.3),
 second listing goes on past a run stopped by the calendar's budget, without its successors, only to see whether another
 run is cut. If one is, the result is the limit it met first, which is that of a listed run: every cut before it was
 seen. If none is, it is the limit of the first listing, as for a program with no cut. (A cut that comes later in the
-very run that was stopped is not seen; the limit named can then be that of a run after it. The result is `inconclusive`
-with the same code either way: open item O11.) A skeleton is thus never cut as a whole: the states with other integers,
-or at other positions of the clock, go on. Where no run is cut the order changes nothing, and E4 keeps the one it had
-(gate G4). Both engines then end `inconclusive`, with `limit.external_calls`, on the same programs: those with a cut and
+very run that was stopped is not seen; the limit told can then be that of a run after it: another table's, or that of
+the BDD nodes, with the code `limit.e4_resources` in place of `limit.e4_calendar_calls`. The result is `inconclusive`
+either way: open item O11.) A skeleton is thus never cut as a whole: the states with other integers, or at other
+positions of the clock, go on. Where no run is cut the order changes nothing, and E4 keeps the one it had (gate G4).
+Both engines then end `inconclusive`, with `limit.external_calls`, on the same programs: those with a cut and
 no failure in what is listed.
 
 **Theorem 2 (PO8).** For every program P in the subset, E4(P) ≡ E2(P).
@@ -721,10 +739,12 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
   of a skeleton, or for no state, or the results listed true first, an unreachable goal claimed past a cut, or another
   port or external named in it (random programs with runs of more than 12 results, `generate-cuts.ts`, here and in
   `test/d6.ts`); a run after a cut taken, its limit the result, or its calendar table charged, or not charged when a
-  listed run reads it later; the calls of dropped listings without their bound, or not kept, counted at each point of a
-  table; a listing given up told as a limit, or its runs left in the other order; the reason taken from a run after a
-  cut (directed programs); the cut named by the first listing, or as one of the service's first port, and another count
-  of skeletons at a cut (random programs, against every cut that E2 lists at its first level with one, and against E4's
+  listed run reads it later; the calls of dropped listings without their bound, in every program, in those with a clock
+  or in their search by levels alone, or not kept, or bounded without the tables that the listing built itself, counted
+  at each point of a table; the last limit met by the listed runs told at a cut in place of the first; a listing given
+  up told as a limit, or its runs left in the other order; the reason taken from a run after a cut (directed programs);
+  the cut named by the first listing, or as one of the service's first port, and another count of skeletons at a cut
+  (random programs, against every cut that E2 lists at its first level with one, and against E4's
   search by levels alone); an error of JavaScript's for a full stack, map, array or memory not taken for a limit, in the
   first search or in a handler, or any other `RangeError` taken for one (put in); the argument of an external taken as
   0, and no proof with a window on a requires port (G2, directed programs); a deadlock of the state before the start
@@ -836,10 +856,11 @@ Lemma 9 holds for item 4's boundaries as they are.
   cut of a run") can take runs that come after the cut at every state, and the nodes their sets make stay in the node
   table, so a check near the 4,000,000 nodes can end with `limit.e4_resources` for a run that the default search does
   not list. The time of the tables that only such a run reads is spent too, within the bound of 3.3. And a cut that
-  comes later in a run that the calendar's budget stopped is not seen, so the reason can name the table of a run after
-  it. No verdict depends on any of these. Solutions: (a) list once, false before true, which takes no such run, and put
-  the runs back in the order true before false where none is cut; (b) a mark of the node table, and its return to the
-  mark when the listing is dropped, with the memo tables cleared of what came after. Impact: (a) is one listing in place
+  comes later in a run that the calendar's budget stopped is not seen, so the limit told, its code included, can be
+  that of a run after it. None of these gives a wrong verdict: what they change is an `inconclusive`, or one in place of
+  a violation. Solutions: (a) list once, false before true, which takes no such run, and put the runs back in the order
+  true before false where none is cut; (b) a mark of the node table, and its return to the mark when the listing is
+  dropped, with the memo tables cleared of what came after. Impact: (a) is one listing in place
   of two; where no run is cut and two limits are in reach it can name the other one, which changes the reason of an
   `inconclusive` for programs with no cut (a review by a human); (b) changes no other output and costs a scan of the
   memo tables at each cut. **Recommended: (a)**, in its own change.

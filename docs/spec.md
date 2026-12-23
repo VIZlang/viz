@@ -1203,8 +1203,9 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
   engine's, a date beyond the calendar included. The calls that a check's tables take are counted before they are made:
   beyond `--max-states`, the search stops as `inconclusive` (`limit.e4_calendar_calls`). Tables that only runs after a
   cut read (rule 5.3), which the search does not list, are not in that count; their calls are bounded by as many again.
-  The dates of a named zone are values like the others. The proof is in [design/item5-proof.md](design/item5-proof.md)
-  (PO8).
+  A program with a clock of dates can take two searches, each with these two bounds: a check makes at most 4 times
+  `--max-states` calls. The dates of a named zone are values like the others. The proof is in
+  [design/item5-proof.md](design/item5-proof.md) (PO8).
 - **The clock of dates**, in a program without `time`. The boundaries of all the clocks are one list, and a state holds
   the number of those passed: one more integer of the sets. A run starts at any instant ("The clock of dates"), and
   `now(D)` and the windows are read from that number. The list is bounded as the default search bounds the starts of a
