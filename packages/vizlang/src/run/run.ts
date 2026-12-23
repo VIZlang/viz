@@ -10,7 +10,7 @@ import { DEFAULT_MAX_STATES, type Step } from "../check/explore.js";
 import { ComponentImpl, checkValue } from "../check/impl.js";
 import { Renderer } from "./render.js";
 import { Action, AnswerStop, Call, Semantics, State, StepResult, entryTimersOf, readLimitText, inexact, ticksOf } from "./step.js";
-import { Clocks, type RunStart, parseUnit, startOf } from "../lang/dates.js";
+import { Clocks, parseUnit } from "../lang/dates.js";
 import { gaps, ordOf, orderedIn } from "../lang/ordered.js";
 
 export interface RunOptions {
@@ -113,29 +113,24 @@ function traceDigits(trace: unknown[]): number {
   return digits;
 }
 
-/** a start in ms after the first instant, in decimals */
-const msOf = (s: RunStart): string => `${s.ms}${s.dec && `.${s.dec}`}`;
-
 export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {}): RunResult {
   const decl = impl.declaration();
   const per = decl.per;
   // F5b: where a run with date clocks starts; its decimals of ms count with the trace's
   const clocks = decl.clocks?.length ? new Clocks(decl.clocks) : null;
-  let dateStart: RunStart | undefined;
+  let dateStart: number | undefined;
   if (clocks) {
     const given = opts.start ?? (opts.trace?.[0] as { start?: unknown } | undefined)?.start;
-    const at = given === undefined ? 0 : given;
-    const parsed = typeof at === "number" ? null : clocks.parseStart(at);
+    const parsed = given === undefined ? 0 : typeof given === "number" ? given : clocks.parseStart(given);
     if (typeof parsed === "string") return { result: "error", message: parsed, code: "trace.start" };
     // a written start has the decimals it writes, below 1 ms after its three of ms
-    const sub = typeof given === "string" ? (/\.\d{3}(\d+)/.exec(given)?.[1].length ?? 0) : decimals(at as number);
+    const sub = typeof given === "string" ? (/\.\d{3}(\d+)/.exec(given)?.[1].length ?? 0) : decimals(parsed);
     if (sub > MAX_DIGITS) return { result: "error", message: `the run's start has ${sub} decimals of ms; at most ${MAX_DIGITS} are exact`, code: "trace.decimals" };
-    // (a number below 0, or not one at all, is no start)
-    const st = parsed ?? ((at as number) >= 0 && (at as number) < clocks.span ? startOf(at as number, sub) : null);
-    if (!st) return { result: "error", message: `the run starts ${at as number} ms after ${clocks.startText(startOf(0, 0))}, outside ${clocks.text().replace(/^runs inside /, "")}`, code: "trace.start" };
+    const st = Number(parsed.toFixed(sub));
+    if (!(st >= 0 && st < clocks.span)) return { result: "error", message: `the run starts ${st} ms after ${clocks.startText(0)}, outside ${clocks.text().replace(/^runs inside /, "")}`, code: "trace.start" };
     dateStart = st;
   }
-  const digits = Math.max(traceDigits(opts.trace ?? []), dateStart ? dateStart.dec.length : 0);
+  const digits = Math.max(traceDigits(opts.trace ?? []), dateStart !== undefined ? decimals(dateStart) : 0);
   if (opts.scale === undefined && digits > MAX_DIGITS) {
     return { result: "error", message: `the trace writes an instant with ${digits} decimals of ms; at most ${MAX_DIGITS} are exact`, code: "trace.decimals" };
   }
@@ -143,14 +138,14 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
   // F5b: with a scale given, the start is one of its ticks (an inferred scale counts the start's decimals). With 10^k
   // ticks per ms, a tick has at most k decimals of ms, which needs no product of floating-point numbers; with another
   // scale, the product is compared relative to its size
-  const onTick = (at: RunStart): boolean => {
+  const onTick = (at: number): boolean => {
     const k = Math.log10(scale);
-    if (Number.isInteger(k)) return at.dec.length <= k;
-    const x = Number(msOf(at)) * scale;
+    if (Number.isInteger(k)) return decimals(at) <= k;
+    const x = at * scale;
     return Math.abs(x - Math.round(x)) <= 1e-9 * Math.max(1, Math.abs(x));
   };
   if (opts.scale !== undefined && dateStart !== undefined && !onTick(dateStart)) {
-    return { result: "error", message: `the run starts ${msOf(dateStart)} ms after ${clocks!.startText(startOf(0, 0))}, between two ticks of the clock (${scale} per ms)`, code: "trace.start" };
+    return { result: "error", message: `the run starts ${dateStart} ms after ${clocks!.startText(0)}, between two ticks of the clock (${scale} per ms)`, code: "trace.start" };
   }
   // F7: a run (a trace or a seed) may send again a value that left the state, so it keeps every result of a pure
   // external; only the checker, whose values never come back, drops them

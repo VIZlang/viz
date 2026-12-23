@@ -18,11 +18,6 @@ breaking changes.
   HTTP adapter), its timers not armed, its sent messages still handed on, and the refusal changes nothing stored, so the
   version that stored it can go on with it. What a program with no named zone stores is the same, byte for byte.
   Statement and proof in 5.8 there; tested, with mutations, by `test/zones-runtime.ts`.
-- **A run started at an instant with decimals of ms ran from another one, far into its range (item O7 of
-  docs/design/item4-proof.md).** One day in, `…:59.9999` was run and shown as `…:59.999900000006`, in `viz run` and in
-  the first step of a counterexample whose start has decimals. Every start of at most 9 decimals of ms is now the one
-  written, or the one the checker solved. A start in the last unit of a range that ends after the year 9999 is read back
-  too: `viz run` refused the start it had shown. No verdict, count or step changes.
 - **A late response found by a run without `onViolation` was never reported (docs/design/po11-proof.md, section 9).**
   The run entered it in the ledger of the responses reported late, though it had reported nothing, so a later run over
   the same instance that has the hook took it as told. Such a run now enters none, and the later one reports the
