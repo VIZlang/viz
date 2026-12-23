@@ -8,16 +8,43 @@ breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The durable runtime: an episode that a refused unit found was reported twice, or the next one never
+  (docs/design/po11-proof.md, section 9).** A unit refused whole kept nothing of what its attempt observed of the clock,
+  of the host's tz data and of the counters. An episode of `outside_date_range` or of `tz_rules_differ`, or a timeline's
+  move back, that began on a later message of the unit was reported again, under a second id, by the next step; a new one
+  could get the id of the recorded one and be left unreported; and a counter's reading made by a refused unit was
+  forgotten, so a move back from it was not seen. The refused unit's observation commit now keeps those ledgers,
+  readings and counts, and nothing the unit did; on an entity with no stored instance it stores the initial one, of the
+  instant its attempt made it. A refused unit in which one of these changed and no breach was found commits too. The ids of
+  the occurrences that a store already holds are not changed; one that only a refused unit had found, in a store written
+  before, keeps the defect until the instance's count of observations passes it. A deadline past its lag keeps its
+  identity.
+  Gates `f3` and `identity` of the durable runtime, whose oracle now computes every observation itself, of the host's tz
+  data too.
+- **`runtime.tz_mismatch` of a zone the runtime's release does not have** gave the release as both `module` and
+  `runtime`; it gives the hash the module has, and `none`.
+
 ### Added
 
+- **Named time zones in the generated code and the runtime (item 4 of 0.2, milestone M4; docs/spec.md, "Named zones";
+  docs/design/item4-proof.md, 5.6).** `viz gen` and the runtime take a program whose date types name a zone. A module
+  records each zone's name, the release and a hash of the rules its dates read, and the validator compares them with the
+  source; `new Runtime` computes them from its own data and refuses a difference before any step (the new code
+  `runtime.tz_mismatch`). A timer at a date fires at the date's first instant, across a jump or a repeated hour too. The
+  runtime compares the host's tz data with the program's release at each step, and reports a difference, or a zone the
+  host does not know, once per stretch as the breach `tz_rules_differ`; no step reads the host's data. The codes
+  `gen.named_zones` and `runtime.named_zones` stay in the registry and are no longer given. Tested by
+  `test/zones-runtime.ts`, nine conformance cases (`test/conformance/cases/zone-*`) in process and over HTTP, and the
+  gates `f3` and `owes` of the durable runtime. A module of a program without a named zone is the same, byte for byte.
 - **Named time zones in the language and the checker (item 4 of 0.2, milestones M2 and M3; docs/spec.md, "Named
   zones"; docs/design/item4-proof.md).** A date type may name a zone of the IANA database, `date 1h in A .. B zone
   Europe/Paris`, and the service then states the release of its rules, `tz 2026f`. A unit begins the first time the
   wall clock reaches its label, so a day may last 23 or 25 hours and a unit inside a jump has no instant: the boundary
   step skips it. `viz check` proves such programs exactly, and the `range` of a proof names the release and the zones;
   `viz run` follows the same clock, writes `start` with its offset, and refuses a start without one that the clock
-  never shows or shows twice. `viz gen` and the runtime refuse these programs (`gen.named_zones`,
-  `runtime.named_zones`) until milestone M4. New codes `syntax.zone_name_form`, `syntax.tz_form`,
+  never shows or shows twice. New codes `syntax.zone_name_form`, `syntax.tz_form`,
   `type.zone_needs_tz`, `type.tz_release`, `type.unknown_zone` and `type.date_range_empty`. Tested by `test/zones.ts`,
   with its mutations, and `run-timed.ts --zones`, random programs around the transitions of random zones against a
   reference that computes the clocks by itself (G5). A program without a named zone that is accepted gives the same output, byte for
@@ -521,7 +548,7 @@ breaking changes.
   identity, its port, conversation key and id, so the same id in two conversations replays each one's own. The M2 row of durable-proof.md section 9 had listed F1 as
   fixed; it is fixed in this change. Where the design is silent, M4a chooses, each choice stated at the code that
   makes it: a copy with the id of a committed input, delivered as a retry, is answered from the response index, from
-  the last commit that holds the id; a refused unit commits nothing, not even its monitors' ledgers; the dates of a
+  the last commit that holds the id; a refused unit commits nothing of what it did (what its attempt observed is kept: see "Fixed"); the dates of a
   date clock come from model time, as in 0.1 (D-FT-3's wall clock for dates only is not applied); a held unit that a
   lazy receipt settles keeps its hold (M4b-1 keeps this choice); G1 counts as not comparable step by step, rather than failing, a
   run where a unit is settled part taken and part lost, settled out of order, lost while held, or lost before the
@@ -1081,8 +1108,8 @@ breaking changes.
   retry from it with the same rejection (item9-proof.md 3.1, `ref`, and check 8), that commit also recording any
   breach the attempt found before the window check (a timeline that moved back beyond its budget, say); a unit with
   a rejected member is refused whole: none of its input and none of its component changes are committed, but a
-  breach its attempt found is still recorded, by an observation commit with the ledgers before the unit and an id
-  from the occurrences, the same at every retry (po11-proof.md section 9).
+  breach its attempt found is still recorded, by an observation commit with an id
+  from the occurrences, and what the attempt observed is kept (po11-proof.md section 9).
 - **The runtime follows the model where the proof of L0 found it does not (findings L0-F1 to L0-F7 of
   docs/design/durable-l0.md).**
   - L0-F1: a message sent by the component counted toward `queue` until the transport's settlement was processed,

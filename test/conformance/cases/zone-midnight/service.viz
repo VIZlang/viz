@@ -1,0 +1,22 @@
+// G3 of item 4: a clock that goes back across midnight (Sao Paulo, 17 February 2019, 00:00 becomes 23:00 of the day before):
+// the later day starts at the first midnight and lasts 25 hours.
+type Day  = date 1d in @2019-02-16 .. @2019-02-18 zone America/Sao_Paulo
+type Hour = date 1h in @2019-02-16T21:00 .. @2019-02-17T02:00 zone America/Sao_Paulo
+type Half = date 30min in @2019-02-16T21:00 .. @2019-02-17T02:30 zone America/Sao_Paulo
+contract Clock {
+  message Go(k: int[0..5])
+  message Now(day: Day, hour: Hour, half: Half)
+  message Due(at: Hour)
+  queue 1
+  protocol {
+    initial Idle
+    Idle ? Go    -> Wait
+    Wait ! Now   -> Armed
+    Armed ! Due  -> Idle
+  }
+}
+service Zones {
+  tz 2026f
+  provides cli: Clock
+  time { timer lag 0ms }
+}

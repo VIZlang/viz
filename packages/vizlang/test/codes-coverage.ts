@@ -40,7 +40,10 @@ const REGISTRY = CODES as Record<string, CodeInfo>;
  *    (runtime.not_opaque), and a bad value received is refused before a handler runs (a BadMessage) or, in a trace,
  *    as trace.invalid.
  *  A new code goes in the registry only with a case here that raises it. */
-const UNREACHABLE: Record<string, string> = {};
+const UNREACHABLE: Record<string, string> = {
+  "gen.named_zones": "retired: viz gen takes a program with named zones (item 4, M4)",
+  "runtime.named_zones": "retired: the runtime takes a program with named zones (item 4, M4)",
+};
 
 const raised = new Set<string>();
 let cases = 0;
@@ -276,11 +279,6 @@ err("type.zone_needs_tz", svc("", PARIS));
 err("type.tz_release", svc("  tz 1999a", PARIS));
 err("type.unknown_zone", svc(TZ, PARIS.replace("Paris", "Lutetia")));
 err("type.date_range_empty", svc(TZ, "type D = date 1h in @2027-03-28T02:00 .. @2027-03-28T02:00 zone Europe/Paris"));
-{
-  // viz check takes the program and viz gen refuses it, until the generated code computes the clock of a zone
-  const g = generate(svc(TZ, PARIS), comp());
-  expect("gen.named_zones", "viz gen of a program with a named zone", g.result === "error" ? g.errors[0] : { code: g.result });
-}
 err("type.empty_date_range", svc("", "type D = date 1d in @2026-02-01 .. @2026-01-01 zone +00:00"));
 err("type.date_range_not_whole_units", svc("", "type D = date 2d in @2026-01-01 .. @2026-01-02 zone +00:00"));
 err("type.date_first_not_on_boundary", svc("", "type D = date 1h in @2026-01-01T00:30 .. @2026-01-01T05:30 zone +00:00"));
@@ -559,18 +557,13 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     try { new Runtime({ ...g, service } as typeof g); } catch (e) { got = e; }
     expect("runtime.frontend_forms", "new Runtime of a program with a read", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
   }
-  // item 4, until its runtime milestone: a program with named zones is refused when the runtime is made
+  // item 4: a module generated under other rules of a zone is refused when the runtime is made
   {
-    const g = await loadGenerated(load(svc(), comp()), dir, `case${++k}`);
-    const service = serviceToData(load(svc(TZ, PARIS), comp()).service);
+    const g = await loadGenerated(load(svc(TZ, PARIS), comp(h("d = now(Day)"), "  var d: Day")), dir, `case${++k}`);
+    const clocks = g.component.clocks!.map((c) => ({ ...c, zone: { ...c.zone!, sha256: "0" } }));
     let got: unknown;
-    try { new Runtime({ ...g, service } as typeof g); } catch (e) { got = e; }
-    expect("runtime.named_zones", "new Runtime of a program with a named zone", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
-    // edited data: the service names no zone, and a clock of the component is in one
-    const clocks = load(svc(TZ, PARIS), comp(h("d = now(Day)"), "  var d: Day")).component!.clocks!;
-    got = undefined;
-    try { new Runtime({ ...g, component: { ...g.component, clocks } } as typeof g); } catch (e) { got = e; }
-    expect("runtime.named_zones", "new Runtime of a component whose clock is in a named zone", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    try { new Runtime({ ...g, component: { ...g.component, clocks } }); } catch (e) { got = e; }
+    expect("runtime.tz_mismatch", "new Runtime of a module with another hash of a zone's rules", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
   }
   // one message at a time per instance: an adapter that delivers to the entity whose step runs is refused; an
   // adapter that lets the error out refuses its own step with the same code

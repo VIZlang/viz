@@ -14,7 +14,7 @@
 // whose data are the source's (PO17-D).
 import type { Expr, Stmt } from "../../lang/ast.js";
 import type { RComponent, RService, RType } from "../../lang/typecheck.js";
-import { fromData } from "../model.js";
+import { fromData, inModule } from "../model.js";
 import { VERSION } from "../../version.js";
 import { type Node, type Stmt as JStmt, type Top, SubsetError, parseExpr, parseModule, parseStmt } from "./parse.js";
 
@@ -212,7 +212,7 @@ export function validateModule(service: RService, component: RComponent, code: s
   if (order.filter((n) => want4.includes(n)).join() !== want4.join()) fail("R63", null, null, "service, component, version and generated are not each declared once, in that order");
   // the service, as the runtime rebuilds it (serviceFromData), is the typechecker's (R65, V3)
   const svc = dataOf(consts.get("service")?.init);
-  const sameService = (v: unknown) => { try { return eqData(fromData(v), plain(service, true)); } catch { return false; } };
+  const sameService = (v: unknown) => { try { return eqData(fromData(v), inModule(plain(service, true))); } catch { return false; } };
   if (!svc.ok || !sameService(svc.v)) fail("R65", null, null, "the service data differs from the source's service");
   else use("R65");
   const version = consts.get("version")?.init;
@@ -229,11 +229,11 @@ export function validateModule(service: RService, component: RComponent, code: s
   const colls = component.vars.some((v) => v.type.k === "map" || v.type.k === "set");
   const want: Record<string, unknown> = {
     name: component.name,
-    variables: component.vars.map((v) => ({ name: v.name, type: v.type })),
+    variables: inModule(component.vars.map((v) => ({ name: v.name, type: v.type }))),
     collections: colls ? "map" : undefined,
-    per: component.per,
+    per: inModule(component.per),
     timers: component.timers.length ? component.timers : undefined,
-    clocks: component.clocks?.length ? component.clocks : undefined,
+    clocks: component.clocks?.length ? inModule(component.clocks) : undefined,
     lines: component.lines?.length ? component.lines.map((l) => ({ name: l.name, R: l.R, N: l.N })) : undefined,
   };
   for (const [k, v] of Object.entries(want)) {
@@ -388,7 +388,7 @@ export function validateModule(service: RService, component: RComponent, code: s
     };
     /** a hole that names the type data `Ti` equal to `t` (R64) */
     const isType = (t: RType | undefined, rule: string, s: { loc: { line: number } }) => (n: Node) =>
-      (n.t === "id" && types.has(n.v) && deepEq(types.get(n.v), t)) || bad(rule, s, `the type is not ${js(t)}`);
+      (n.t === "id" && types.has(n.v) && deepEq(types.get(n.v), inModule(t))) || bad(rule, s, `the type is not ${js(t)}`);
     /** a hole that is a literal of the data `v` */
     const isData = (v: unknown, rule: string, s: { loc: { line: number } }) => (n: Node) => {
       const d = dataOf(n);

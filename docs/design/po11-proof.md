@@ -9,7 +9,7 @@ this proof is reviewed.
 
 A breach is a monitored assumption found false: the proof of a verdict rests on the assumption, the world broke it,
 and the run is no longer covered (the closed loop, in the 0.2 design). The runtime of 0.1 (`src/runtime/index.ts`)
-finds breaches in four places, and reports them in three ways:
+found breaches in four places, and reported them in three ways:
 
 | Source | Found in | Reported |
 |---|---|---|
@@ -42,6 +42,7 @@ instance of an assumption being false, with an identity:
 | A1, lag: a deadline fires within the lag | (the deadline's name, its arming). An arming starts when the runtime gives the deadline a new generation (it is armed anew, or fired and re-armed) and ends when the deadline fires or is forgotten. |
 | A2, timeline budget | (the timeline, the reading that moved it back). Every reading is a new event. |
 | A3, date ranges | (the date clocks, the episode). An episode starts with the first observation outside the ranges and ends with the next observation inside them. |
+| A5, tz rules (item 4, A-TZ1a of docs/design/item4-proof.md) | (the zone, the episode). An episode starts with the first observation, inside the ranges, where the host's tz data gives the zone another offset than the pinned table, or has no data for it, and ends with the next observation that agrees. |
 | A4, purity (with `checkPure`) | (the external, its arguments, the attempt): each pair of calls that answers two ways is one event. A refused step keeps no result, so a retry calls the external again, and a new mismatch is a new event, as a new reading is for A2. |
 
 **Entry points.** The calls that run a step or let time pass: `receive`, `fire`, `timeout` and `tick`. The HTTP
@@ -94,6 +95,8 @@ The ledger forgets an identity only when its occurrence can no longer be observe
 - A2: never needed: the reading that moved the counter back is not read again, so its identity cannot recur. The
   ledger does not store A2 identities at all.
 - A3: when an observation inside the ranges ends the episode.
+- A5: when an observation where the host agrees ends the zone's episode (`Instance.tz` holds the zones whose episode
+  is going on). An attempt outside the ranges observes nothing for A5, so it neither starts nor ends one.
 - A4: never needed, as for A2: each mismatch is one event, not read again. The ledger does not store A4 identities.
 
 The same rule classifies D4: leaving the date ranges is an A3 breach in a step as in `tick`, and the step outside
@@ -112,7 +115,13 @@ By cases on the assumption, an identity leaves the ledger only when its occurren
   identity recurs.
 - A3: while the episode lasts, every observation outside the ranges belongs to it; one inside ends it, and a later
   one outside starts a new episode, a new identity.
+- A5: the same, for each zone: while the zone is in the ledger, an observation that differs belongs to the episode,
+  whatever offset the host gives; one that agrees takes the zone out, and a later one that differs is a new identity.
 - A4: each mismatch is observed once, in the attempt that made the two calls, so no identity recurs.
+
+The lemma reads the ledger and the counters where the attempt left them, in the instance. The runtime of 0.1 never puts
+an instance back to an earlier one, so that holds. The durable runtime does, after a unit it refuses whole: section 9
+says what it keeps of that attempt, so that the cases A2, A3 and A5 stand, and how A1 and A4 stand without it.
 
 ## 5. Theorem: PO11 holds
 
@@ -153,9 +162,11 @@ The spec's paragraph on the runtime (it says `tick` "does not call `onBreach`") 
 
 PO11's test obligation is a test per breach kind and per path:
 
-- Every assumption (A1 to A4) on every path (`receive`, `fire`, `timeout`, `tick`, a timer the HTTP adapter fires):
-  `onBreach` is called once per occurrence, and the same occurrence observed again on later steps and ticks is not
-  reported again.
+- Every assumption (A1 to A5) on every path that runs its monitor (`receive`, `fire`, `timeout`, `tick`, a timer the
+  HTTP adapter fires; a tick reads no counter and calls no external, so it runs no monitor of A2 or A4): `onBreach` is
+  called once per occurrence, and the same occurrence observed again on later steps and ticks is not reported again.
+  (The tests are `test/breach.ts`, and `test/zones-runtime.ts` for A5. A firing that observes nothing, of a timer or of a
+  timeout, is a mutation of each.)
 - The exception paths: a timeline move back found by a step that then throws (the clock goes back; a timer fired
   before it was due; an `onViolation` hook that throws) is reported once, in `onBreach` and in the exception's
   `breach` field.
@@ -167,7 +178,8 @@ PO11's test obligation is a test per breach kind and per path:
   (to `onBreach` when set) and, in every case, its error to `onError` or standard error.
 - A purity mismatch, then a retry that mismatches again: two occurrences, each reported once.
 - A hook that calls the runtime again, and a hook that throws: each occurrence is still reported once.
-- A new arming of the same deadline, and a new episode outside the ranges, are reported again (new occurrences).
+- A new arming of the same deadline, and a new episode outside the ranges or of another host's tz data, are reported
+  again (new occurrences); each entity, and each zone, has episodes of its own.
 - Mutations that must fail the tests: the ledger removed (repeats), the `finally` removed (lost reports), the
   ledger written after the hook (a re-entrant repeat).
 
@@ -271,17 +283,42 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
 `http-listen-throw-leaves-timers`, `http-pause-not-cut`) fail `http`.
 
 **The two cases where the commit records no step (M4b-2).**
-- *A unit refused whole* (3.7: a member does not take its message). Nothing of the unit is committed, its monitors'
-  ledgers included (keeping them would commit part of what the unit did, which the unit receipt forbids), but an
-  occurrence its steps found is committed with the ledgers before the unit (an observation commit), and the
-  sender's retry starts from those ledgers and observes the same occurrence again. Solution (i), one rule of
-  occurrence identity and absorption:
+- *A unit refused whole* (3.7: a member does not take its message). Nothing of the unit is committed, but its attempt
+  observed the world: the clock, the host's tz data, the counters. Solution (i), one rule of what is kept, of occurrence
+  identity and of absorption:
+  - *What is kept.* The observation commit of a refused unit holds the instance before the unit with what the attempt
+    observed (`Runtime.observed`): the ledgers of A3 and A5 (whether an episode is going on, and for which zones), the
+    counters' readings with the moves back they spent and the origin (A2), and the counts of the observations (below).
+    So every attempt leaves these ledgers as the sequence of its observations does, whether its step is taken, refused
+    alone or refused in a unit, and Lemma 1's cases A2, A3 and A5 hold in the durable runtime as they stand. A refused
+    unit commits when they changed, or when it found an occurrence of theirs (an episode begun and ended inside it
+    leaves the ledgers as they were); on an entity with no stored instance it stores the initial one with them.
+    That one is the entity's (with the key of a `per` component), and its instant is the clock's reading when the attempt
+    made it, before any member of the unit. A later instant would be something the unit did: the time that a member taken
+    passed is dropped with it, as on a stored instance, which keeps the instant it had before the unit; with it kept, an
+    entry at an instant before that member's would be refused, the clock gone back from an instant of a step that was
+    never committed. An entry before the reading that made the instance is refused: the clock did go back
+    (durable-proof.md 1.3). (A refused step alone keeps the instance its attempt leaves, whose instant is the step's when
+    time passed in it.) None of this is a part of the unit: a refused step alone keeps the same ledgers (Q17), it binds
+    nothing of the model (durable-proof.md 4.6, case 8; the counters move by themselves there), and no step of the unit, no
+    input, output, timer or variable is in it.
+  - *Why the ledgers and not an identity alone.* Take an episode that a refused unit found, and drop its ledger. Then a
+    later attempt that finds the clock (or the host) still so has to give the episode the same identity, and one that
+    finds it so again after an observation that ended the episode another. The two differ only in the observation
+    between them, and when a second refused unit made that one, nothing committed tells them apart. So no identity
+    computed from the instance before the unit is right for both; the end of an episode has to be committed. Numbering
+    the observations, as this rule first did for a refused unit with its counts dropped, was wrong for one refused unit
+    too: with the clock read once by each member, an episode begun at the third observation of a refused unit was number
+    3 there and number 1 for the step after it (reported twice); and after two observations inside the ranges,
+    committed, a new episode was number 3 and taken for the recorded one (never reported). A move back read by the
+    unit's second member did the same for A2, and a reading a refused unit forgot hid a move back from it.
   - *Identity.* An occurrence is identified by its monitor, what it found and its place in the committed history.
     The monitors that number their observations (A2 the timelines' counters, A3 the clock against the ranges of the
-    date clocks) each have their own count in the instance (`Instance.obs`), which moves only when that monitor
-    observes: `observeLines` at every reading of the counters, `observeRange` at every check of the clock against
-    the ranges; their occurrence is placed by the number of the observation that found it (A2: with the timeline and
-    the readings it moved between; A3: nothing more). A1 (the lags) places its occurrence by the deadline's arming:
+    date clocks, A5 the host's tz data against the pinned rules) each have their own count in the instance
+    (`Instance.obs`), which moves only when that monitor observes; their occurrence is placed by the number of the
+    observation that found it (A2: with the timeline and the readings it moved between; A3: nothing more; A5: with the
+    zone). Each attempt that finds one commits its count, so no two occurrences have one number, and the id derived from
+    it (below) is of one occurrence. A1 (the lags) places its occurrence by the deadline's arming:
     the deadline and its handle, with the name of its generations and the generation the runtime gave it (`arming`;
     a timer's, an entry timer's, a timeout's; the end of a date unit is its own), which moves only when the deadline
     is armed again or forgotten, never by an observation: a retry of a refused unit whose clock moved on, finding the
@@ -289,37 +326,40 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
     attempt, is always new. The 0.1 runtime gives the identities before `onBreach`
     (`onOccurrences`; one that throws neither skips the report nor replaces the step's error, and with an `onBreach`
     that throws too, both are made and the first error is the one thrown, rule H).
-  - *Counts committed.* A count, like a generation, is kept only when the instance is committed: by a step, a
-    refused single step (its observation commit carries its attempt's instance), a timeline-window rejection, a keyed
-    deferral, a tick that commits; never by a unit refused whole, which keeps the instance before it. So a retry
-    starts from the same committed instance and places what it finds as the first attempt did; an observation of the same monitor
-    committed between two attempts numbers the next ones apart (two moves between the same readings, or two episodes
-    outside the ranges, each observed only by a refused unit, are two occurrences); and an observation of another
-    monitor numbers none apart (a tick reads the dates and the lags and no timeline; a timeline-window rejection and
-    a keyed deferral read the timelines and the dates and run no lag monitor).
+  - *A1 needs no more.* The timers, their generations and the lag ledger are the unit's own when it armed them, so they
+    are dropped with it, and a retry finds a deadline the instance before the unit holds past its lag again: the same
+    arming, the same identity, known (below). An arming made inside a refused unit is dropped, and its generation is
+    used again by the next one. The two have the same identity only with the same handle. A handle is never before its
+    arming: a timer's is the instant it is due, or the arming's when that has passed, and a timeout's is the arming's.
+    The lag of the dropped one was found after its handle, so while the clock does not go back (durable-proof.md 1.3), an
+    arming made after that has a later handle: another occurrence, with another identity. (A clock set back so that the
+    same timer is armed for the same millisecond gives the same deadline, and it is reported as one.)
   - *Absorption.* An occurrence recorded is kept in the payload (`known`: each identity with its id) until the
-    committed instance has passed its place (`Runtime.absorbed`, applied at every commit by `unabsorbed`): for A2 and
-    A3, its monitor's count has reached its number; for A1, the instance no longer holds the arming (its deadline at
-    that handle and generation: armed again, fired or forgotten), or its lag ledger holds it. No later attempt from
-    that instance finds it again. A payload written before the counts has none, and its instance counts
-    from 0.
+    committed instance has passed its place (`Runtime.absorbed`, applied at every commit by `unabsorbed`): for A2, A3
+    and A5, its monitor's count has reached its number, which the commit that records it does; for A1, the instance no
+    longer holds the arming (its deadline at that handle and generation: armed again, fired or forgotten), or its lag
+    ledger holds it. No later attempt from that instance finds it again. So `known` holds only deadlines past their lag
+    that a refused unit found and the instance still has armed. A payload written before the counts has none, and its
+    instance counts from 0. (A payload written while a refused unit's observations were dropped may know an occurrence
+    of A2, A3 or A5 whose episode its instance does not hold: it is dropped when the count passes its number. Until
+    then that episode, if it goes on, may be reported once more, under another id, and a new one that gets its number is
+    taken for it, as before. No version that writes such a payload was released.)
 
   The
   observation commit records the occurrences with their identities (`occ`) and the id derived from them (`o-…`, from
   the instance and the sorted identities); a retry records and reports only the occurrences not already recorded
   (pending in the payload, or reported by this run), so each is reported once within a run, and at least once across
   a crash with the same id, which the retries' `StepError`s carry (a retry whose occurrences were all recorded before
-  commits nothing, and its `StepError` carries the id they were recorded under, its first one's when they were
-  recorded under several; a retry that also finds a new one carries the id of its own commit, the one its report has;
+  records none, and commits only when what it observed changed a ledger or a reading; its `StepError` carries the id
+  they were recorded under, its first one's when they were recorded under several; a retry that also finds a new one carries the id of its own commit, the one its report has;
   its `ids` give each breach's own record). The one rule of this (`sift`)
   holds on every path that records or reports occurrences, not only a retry of the unit: a tick, or a refused or
-  taken step, at the same clock after the refused unit starts from the same ledgers and observes the same
-  occurrence again, and records and reports it no more (a refused step's `StepError` carrying the id it was
+  taken step, after the refused unit starts from the same timers and finds the same deadline past its lag
+  again, and records and reports it no more (a refused step's `StepError` carrying the id it was
   recorded under). By the absorption rule, the occurrences recorded are known after their report has left the pending
-  breaches, also to a later run; and a tick commits when it would drop one, so that an observation inside the ranges
-  that ends an episode only refused units observed numbers the next one apart, even on an instance not yet stored.
-  What `known` holds is bounded by the observations of refused units no committed observation of the same monitor has
-  passed. The run's memory of the occurrences it reported follows the same rule: each commit forgets those its
+  breaches, also to a later run.
+  What `known` holds is bounded by the deadlines armed in the instance.
+  The run's memory of the occurrences it reported follows the same rule: each commit forgets those its
   committed instance has absorbed (`Runtime.absorbed`), so it is bounded as `known` is.
 - *What the runtime itself finds about a request, before any step*: a retry whose commit left the response horizon
   (Q10), a unit some of whose messages were taken before, or a copy whose `dedup` record left the retention while its
@@ -334,22 +374,32 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
   never twice under different ids, whichever run or request finds it.
 
 Their gates are `f3` (a unit refused whole, retried within a run and after a crash before its report, and followed
-by a tick, a refused step and a taken step at the same clock; its report gone from the payload, a later run's tick;
-an episode on a new instance ended by a tick, then another; a timeline's move back a refused unit recorded, a tick,
-a restart, a step that observes it; with date clocks and a timeline, the same with a tick inside the ranges) and
+by a tick, a refused step and a taken step at the same clock; for A2, A3 and A5, an episode or a move back that begins,
+or ends, on a later member of a refused unit, its end or the next one seen by a step, a tick, another refused unit or a
+later run, also on a new entity; the instance its commit holds, compared field by field with the one before the unit
+and with the attempt's, by a list that a new field has to join, over attempts that change every field; an earlier entry,
+a timer armed before, the moves back left, a deferred member, two zones and a component's key after it; a deadline past its lag a refused unit found, its report gone from the
+payload, a later run's tick; a retry that finds it beside new occurrences, and beside another of the same text) and
 `copies`
 (a finding, retried within a run, in a later run, and after a crash before its report), on both stores, `unit`, and
 `identity` (on the reference store), which explores the rule: seeded random sequences (1,500 in `npm test`, 5,000 in a full run) of entries on
-one service with date clocks, a timeline and a lag (units refused whole and their retries, refused and taken steps,
-ticks inside and outside the ranges, restarts with fresh memory, timeline-window rejections, keyed deferrals, a
-timer's firings; the clock moving on between the members of a unit or not), checked against an oracle that numbers
-A2's and A3's observations itself, from the calls of the monitors and whether the entry's instance was committed, and
-follows A1's armings from the schedules the commits give: after every entry, every occurrence found has been reported
-(none suppressed), each under one id across every report and every retry's `StepError`, and `known` holds no
+one service with date clocks in a named zone, a timeline and a lag (units refused whole and their retries, refused and
+taken steps, ticks inside and outside the ranges, restarts with fresh memory, timeline-window rejections, keyed
+deferrals, a timer's firings; the clock moving on between the members of a unit or not, across the ends of the ranges and
+of the stretches where the host's offset differs), checked against an oracle that computes itself what each entry has
+to observe (its steps, their instants and readings, the ranges, the host's data) and follows it whatever became of the
+entry, and follows A1's armings from the schedules the commits give: after every entry, the monitors observed what the
+entry had to observe and nothing else, and found the episodes and the
+moves back that began in it and no other, every occurrence found has been reported
+(none suppressed), each under one id across every report and every retry's `StepError`, an id of A2, A3 or A5 never
+given before, and `known` holds no
 occurrence the committed history has absorbed. Their mutations (`occurrence-id-by-commit`, `occurrence-recorded-again`, `occurrence-identity-unstable`,
-`a3-episode-by-outside-only`, `a2-identity-by-readings`, `known-unit-error-no-id`, `tick-occurrences-unsifted`,
-`known-not-kept`, `known-never-dropped`, `known-all-dropped`, `tick-ends-no-episode`, `a2-shared-counter`,
-`a2-count-fallback`, `a1-by-count`, `a1-absorbed-unobserved`, `a1-rearmed-kept`,
+`a3-episode-unnumbered`, `unit-observations-dropped`, `unit-range-forgotten`, `unit-zones-forgotten`,
+`unit-reading-forgotten`, `unit-counts-forgotten`, `unit-found-uncounted`, `unit-end-uncommitted`,
+`unit-new-entity-forgotten`, `unit-time-kept`, `unit-made-at-zero`, `unit-key-forgotten`, `unit-key-default`,
+`unit-moves-unspent`, `unit-generations-kept`, `unit-deferral-forgotten`, `unit-one-zone`, `unit-responses-kept`,
+`instance-field-unlisted`, `a3-range-late`, `tick-observes-nothing`, `a5-host-instant`, `a5-never-absorbed`, `a2-identity-by-readings`, `known-unit-error-no-id`, `tick-occurrences-unsifted`,
+`known-not-kept`, `known-never-dropped`, `known-all-dropped`, `a2-shared-counter`, `a1-by-count`, `a1-absorbed-unobserved`, `a1-rearmed-kept`,
 `step-occurrences-unsifted`, `occurrences-skip-report`, `occurrences-second-error-wins`,
 `occurrences-replace-steperror`, `finding-id-per-run`, `finding-uncommitted`, `finding-reported-twice`,
 `unit-record-drop-unchecked`, `unit-finding-drops-earlier`, `unit-finding-before-earlier`, `mixed-steperror-no-id`,

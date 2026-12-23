@@ -14,7 +14,7 @@ import { codedOf, errorCode, type RuntimeCode } from "../codes/index.js";
 import { Dir, EvDir, EventRef, EventSet, Property, Term, amountsOf, eventText, propEvents } from "../lang/ast.js";
 import { MapValue, RFault, RPort, RReadDef, RService, RType, Value, isFinal, isRR, isTimed, readFields, typeName } from "../lang/typecheck.js";
 import { ComponentImpl, HandlerClock, Int, NeedChoice, RuntimeErr, Send, TimeRef, TimerOp, Vars, iadd, imul, isub, isOwnComponent } from "../check/impl.js";
-import { Clocks, absStart, format } from "../lang/dates.js";
+import { Clocks, format, unitStart } from "../lang/dates.js";
 import { compare, gaps, orderedIn } from "../lang/ordered.js";
 
 /** A message in flight. `d` marks a copy made by a fault (rules 7 and 8). `id` identifies a message from the client
@@ -1658,7 +1658,7 @@ export class Semantics {
         // F5b: a date not after now(D) is due now; a later one waits for its unit
         const c = this.dclocks.findIndex((x) => x.name === op.clock);
         if (op.date <= done.dk!.t[c]) done.tm![k] = this.clock.make(0);
-        else if (this.opts.epoch) done.tm![k] = this.clock.make(absStart(this.dclocks[c]) + op.date * this.dclocks[c].g - done.now!);
+        else if (this.opts.epoch) done.tm![k] = this.clock.make(unitStart(op.date, this.dclocks[c]) - done.now!);
         else { done.tm![k] = null; done.dk!.ta[k] = { c, d: op.date }; }
         continue;
       }

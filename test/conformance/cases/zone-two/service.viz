@@ -1,0 +1,21 @@
+// G3 of item 4: two clocks in different zones, each with a change in the range (New York goes back at 06:00 UTC on 7
+// November 2027, Havana at 05:00 UTC), and a timer at an hour of the first.
+type Hour = date 1h in @2027-11-07T00:00 .. @2027-11-07T03:00 zone America/New_York
+type Cuba = date 1h in @2027-11-07T00:00 .. @2027-11-07T03:00 zone America/Havana
+contract Clock {
+  message Go(k: int[0..3])
+  message Now(hour: Hour, cuba: Cuba)
+  message Due(at: Hour)
+  queue 1
+  protocol {
+    initial Idle
+    Idle ? Go    -> Wait
+    Wait ! Now   -> Armed
+    Armed ! Due  -> Idle
+  }
+}
+service Zones {
+  tz 2026f
+  provides cli: Clock
+  time { timer lag 0ms }
+}

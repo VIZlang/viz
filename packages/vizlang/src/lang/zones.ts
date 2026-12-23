@@ -1,8 +1,9 @@
 // The named zones a program may use (item 4, docs/design/item4-proof.md, section 6): the vendored data of the pinned
 // release (packages/vizlang/tz), by name. The one place that finds the files; tz.ts reads their bytes. A program states
 // the release it was written against (`tz 2026f`, Q3), and this package has one.
+import crypto from "node:crypto";
 import fs from "node:fs";
-import { DateSpec, NamedZone } from "./dates.js";
+import { DateSpec, NamedZone, ZoneRef, spanRules } from "./dates.js";
 import { ZoneData, readTzif, zoneTableOf } from "./tz.js";
 
 /** the vendored directory, two levels above this file in src/ and in dist/ */
@@ -25,4 +26,10 @@ export function namedZone(name: string, spec: Pick<DateSpec, "g" | "a" | "n">): 
   let z = data.get(name);
   if (!z) data.set(name, (z = readTzif(fs.readFileSync(file(`zoneinfo/${name}`)))));
   return { name, release, table: zoneTableOf(z, spec) };
+}
+
+/** The zone of a date type as a generated module records it: the hash is of the JSON of [from, u, o] (`spanRules`) */
+export function zoneRef(s: DateSpec & { zone: NamedZone }): ZoneRef {
+  const r = spanRules(s);
+  return { name: s.zone.name, release: s.zone.release, sha256: crypto.createHash("sha256").update(JSON.stringify([r.from, r.u, r.o])).digest("hex") };
 }

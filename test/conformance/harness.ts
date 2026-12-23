@@ -32,7 +32,8 @@ import { generate } from "../../packages/vizlang/src/check/oracle.js";
 import { generateTs } from "../../packages/vizlang/src/gen/ts.js";
 import { Delivery, Generated, Outbound, Runtime, Scheduled } from "../../packages/vizlang/src/runtime/index.js";
 import { REPO_ROOT } from "../lib/run.js";
-import { Clocks, absStart, datesOf, format, parseUnit } from "../../packages/vizlang/src/lang/dates.js";
+import { Clocks, DateSpec, datesOf, format, parseUnit, unitStart } from "../../packages/vizlang/src/lang/dates.js";
+import { namedZone } from "../../packages/vizlang/src/lang/zones.js";
 import { shown as shownValue } from "../../packages/vizlang/src/run/render.js";
 
 export interface TraceStep { act: Action; externals: boolean[] }
@@ -113,9 +114,10 @@ export function semantics(pair: Pair, impl = new DslComponent(pair.component, pa
   return new Semantics(pair.service, impl, { ...(pair.component.per ? { per: pair.component.per.type } : {}), timers: pair.component.timers, entryTimers: entryTimersOf(pair.component.vars), ...clocks });
 }
 
-/** With date clocks (F5b): the runtime's clock when a trace starts, ms since 1970-01-01 UTC; 0 without them. */
-export function dateBase(clocks: { g: number; a: number; n: number; off?: number; name: string }[] | undefined): number {
-  return clocks?.length ? new Clocks(clocks).from : 0;
+/** With date clocks (F5b): the runtime's clock when a trace starts, ms since 1970-01-01 UTC; 0 without them. The clocks
+ *  may be the module's, whose named zones have no table (item 4). */
+export function dateBase(clocks: (Omit<DateSpec, "zone"> & { name: string; zone?: { name: string } })[] | undefined): number {
+  return clocks?.length ? new Clocks(clocks.map((c): DateSpec & { name: string } => ({ ...c, zone: c.zone && namedZone(c.zone.name, c)! }))).from : 0;
 }
 
 /** With time: a delivery of a message with instants at the start of each window (the default), and also at its end;
@@ -148,7 +150,7 @@ function delays(sem: Semantics, s: State): Action[] {
   // F5b: the next boundary of each date clock, and the boundary each timer at a date waits for
   if (s.dk && s.dk.t[0] >= 0) {
     s.dk.h.forEach((h) => { if (h !== null) ds.add(h - s.now!); });
-    s.dk.ta.forEach((x) => { if (x !== null) ds.add(s.dk!.h[x.c]! + (x.d - s.dk!.t[x.c] - 1) * sem.dclocks[x.c].g - s.now!); });
+    s.dk.ta.forEach((x) => { if (x !== null) ds.add(s.dk!.h[x.c]! + unitStart(x.d, sem.dclocks[x.c]) - unitStart(s.dk!.t[x.c] + 1, sem.dclocks[x.c]) - s.now!); });
   }
   return [...ds].filter((d) => d > 0).sort((a, b) => a - b).map((ms) => ({ type: "advance", ms }));
 }
@@ -702,7 +704,7 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
       if (!v.startsWith("at @")) return v;
       for (const c of clocks) {
         const u = parseUnit(v.slice(3), c, "");
-        if (typeof u === "number" && `@${format(u, c)}` === v.slice(3)) return at(absStart(c) + u * c.g);
+        if (typeof u === "number" && `@${format(u, c)}` === v.slice(3)) return at(unitStart(u, c));
       }
       return v;
     };
