@@ -4,7 +4,7 @@ The proof document of item 7 of the 0.2 design (docs/design/0.2-design.md, "Acce
 PO10). It defines when a timer that re-arms itself can be accelerated, proves that the accelerated zone search, explored
 to the end, reaches the same discrete states, and gives the same verdicts as the search of 0.1 whenever both conclude,
 and states exactly what changes in the output and what does not. **Status: reviewed, section 14 decided
-(2026-12-19); milestones M1 to M3 built (section 13).**
+(2026-12-19); milestones M1 to M4 built (section 13).**
 
 ## 1. Goal
 
@@ -245,7 +245,7 @@ regression gate runs the corpus at 0 differences.
 
 | | Same | May differ |
 |---|---|---|
-| result | `proved`, `violation`, `unreachable_goal`: the same (Theorem C) | a search that ran out of its budget without acceleration may now finish (`inconclusive` becomes a verdict); the reverse is possible near the budget, since a tail is a zone that the search without acceleration does not store: the rule of section 7 leaves out the tails that cost more in every program measured, but it is not proven to for every program (section 9, O6) |
+| result | `proved`, `violation`, `unreachable_goal`: the same (Theorem C) | a search that ran out of its budget without acceleration may now finish (`inconclusive` becomes a verdict); the reverse is possible near the budget, since a tail is a zone that the search without acceleration does not store: the rule of section 7 leaves out most of the tails that cost more, but not all (section 9, O6) |
 | violation | it is a violation of the program; `viz run` replays it | which violation is reported, when several are reachable: the first found in the accelerated order, which counts a tail or a jump as one level |
 | counterexample | concrete, in the trace format of 0.1, with every period as its own `timer` step | the run itself, its length, and its instants; with acceleration it is shortest in accelerated levels, not in steps |
 | counts | — | `states` and `transitions`; `cut`, the first run past 12 external results of an `inconclusive`, may name another run |
@@ -371,9 +371,10 @@ verdict.
   | random programs with more states than the plain search | 0 | 1 | 1 | 1 | 1 | 0 | 0 | 0 |
 
   The random programs are those of the generator before it had longer waits (section 12); with them, 400 give one
-  program with more states for every tail and for n = 1, and none from n = 2 on. Four is the least with which no program
-  measured takes more states than without acceleration. It is a measure, not a proof (O6). It costs a constant: a wait
-  of at most four periods past the n₀-th is walked one period at a time.
+  program with more states for every tail and for n = 1, and none from n = 2 on. Four is the least with which none of
+  these programs takes more states than without acceleration. It is a measure, not a proof, and one directed program of
+  G1, with one timer, does take more: 166 states against 154, where n₀P is beyond the largest constant (O6, (c)). It
+  costs a constant: a wait of at most four periods past the n₀-th is walked one period at a time.
 - **The ratio P / L.** The zones of Theorem A grow with it: a period of 30 days with a lag of 1 ms has n₀ = 2.6 · 10⁹,
   and gains only from M, past which the iterates are one zone as in 0.1.
 - **The cost of the detection.** Checking C1 to C4 reads the run's clock log and compares the canonical discrete key,
@@ -471,6 +472,14 @@ Acceleration adds no assumption: T-LAG is the lag every timed verdict of 0.1 alr
   refused; and the first number of periods of a tail kept. A j below n₀ alone cannot show: j is the least with d ≤ j(P +
   L), and d ≥ n₀P > (n₀ − 1)(P + L) for a tail, so it is at least n₀ already.
 
+- **Built in M4.** G4 over the corpus of this repository (69 programs of the examples, the conformance cases and the
+  exactness cases, 26 of them with time), with the default budget and with 300 states: every output is the same with the
+  option and without it, byte for byte. No program of the corpus has a periodic cycle, so the corpus shows that the
+  option changes nothing without one, and nothing about the acceleration itself: that rests on G1, G3 and G5. Over 3,000
+  random programs with a periodic timer, `run-timed.ts --periodic` agrees on every one. What differs in programs with a
+  cycle is what section 8 lists: `states`, `transitions`, the key `acceleration`, and the marked counterexample when the
+  budget ends the other search.
+
 ## 13. Milestones
 
 | | Milestone | Content |
@@ -479,7 +488,7 @@ Acceleration adds no assumption: T-LAG is the lag every timed verdict of 0.1 alr
 | M1 (built, 2026-12-21) | Detection and Theorem B | the cycle test (C1 to C4) on the clock log, the pass-through test, the closed form of Lemma 1 and the binary search for m, the option of Q1; G1 (the pass-through part), G3's poll |
 | M2 (built, 2026-12-23) | Theorem A | section 5.1; the tail, its normalization and its place in the order; G1 complete, G2, G3's heartbeat |
 | M3 (built, 2026-12-23) | Counterexamples | the solver's delay variable, the expansion into periods, Q2's re-run without acceleration on a violation (and the marked fallback); the solver by longest paths; G5 |
-| M4 | Regression and documentation | G4's list for the owner; docs/spec.md ("What the checker explores with time") and docs/limitations.md (the cost entry rewritten with the new bounds) |
+| M4 (built, 2026-12-23) | Regression and documentation | G4's list for the owner (section 12); docs/spec.md ("What the checker explores with time") and docs/limitations.md (the cost entry rewritten with the new bounds) |
 
 M1 alone removes the growth of every program in which nothing else can happen between periods; M2 adds the programs
 with clients that may send at any time.
@@ -512,31 +521,45 @@ with clients that may send at any time.
 
 ## 15. Open items
 
-- **O1. Cycles of several actions.** Proposed: detect, at expansion, a path back to s whose clock operations touch
-  only one clock that is reset once; its total delay is an interval (the projection of a zone onto one variable), and
-  Lemma 1 and Theorems A to C hold with [P, P + L] replaced by that interval.
-- **O2. Cycles that reset other instants** (a heartbeat that stores the time of its last beat). Proposed: when every
-  other reset in the cycle is a copy of `now` into a variable not otherwise compared with clocks outside the cycle,
-  the reset clocks are a function of τ, and the cycle's zone stays one shape; this needs its own lemma.
-- **O3. The clocks of dates.** A ticker is a periodic timer (the boundary step), but it changes `now(D)`, so it is not
-  a cycle in the sense of C1. Proposed: treat a run of boundary steps that change nothing but `now(D)` as Theorem B's
-  pass-through, when no program expression reads `now(D)` in that stretch; E4 already handles the clock of dates
-  without `time` by the position in its list of boundary events (docs/design/item5-proof.md, 3.4).
-  A component's own periodic timer in a program with a clock of dates is left out too (section 5.1). Proposed: admit in C2
-  the guard "`now` is before the end of the unit" for each clock of dates. It is an upper bound (x_D < 0) on a clock the
-  cycle does not reset, so Lemma 1 holds with it added to Inv, and Theorems A and B with it; the cycle then lasts to the
-  end of the unit, and the state after the boundary, with another `now(D)`, starts its own. It needs the strict bound in
-  the closed form, and G1 on programs of the clock of dates.
-- **O4. Lag 0 with other actions possible.** Theorem A needs L > 0, and Theorem B needs nothing else possible. A poll
-  with lag 0 while clients may send at any time keeps the cost of 0.1. Proposed research: the exact periodicity of
+- **O1. Cycles of several actions.** (Open; Q3 (b).) Proposed: detect, at expansion, a path back to s whose clock
+  operations touch only one clock that is reset once; its total delay is an interval (the projection of a zone onto one
+  variable), and Lemma 1 and Theorems A to C hold with [P, P + L] replaced by that interval.
+- **O2. Cycles that reset other instants** (a heartbeat that stores the time of its last beat). (Open; Q3 (c).)
+  Proposed: when every other reset in the cycle is a copy of `now` into a variable not otherwise compared with clocks
+  outside the cycle, the reset clocks are a function of τ, and the cycle's zone stays one shape; this needs its own
+  lemma.
+- **O3. The clocks of dates.** (Open.) A ticker is a periodic timer (the boundary step), but it changes `now(D)`, so it
+  is not a cycle in the sense of C1. Proposed: treat a run of boundary steps that change nothing but `now(D)` as Theorem
+  B's pass-through, when no program expression reads `now(D)` in that stretch; E4 already handles the clock of dates
+  without `time` by the position in its list of boundary events (docs/design/item5-proof.md, 3.4). A component's own
+  periodic timer in a program with a clock of dates is left out too (section 5.1). Proposed: admit in C2 the guard
+  "`now` is before the end of the unit" for each clock of dates. It is an upper bound (x_D < 0) on a clock the cycle
+  does not reset, so Lemma 1 holds with it added to Inv, and Theorems A and B with it; the cycle then lasts to the end
+  of the unit, and the state after the boundary, with another `now(D)`, starts its own. It needs the strict bound in the
+  closed form, and G1 on programs of the clock of dates.
+- **O4. Lag 0 with other actions possible.** (Open.) Theorem A needs L > 0, and Theorem B needs nothing else possible. A
+  poll with lag 0 while clients may send at any time keeps the cost of 0.1. Proposed research: the exact periodicity of
   τ makes the other clocks matter only modulo P below M, which suggests a quotient of the iterates by their offset
   modulo P; it needs a proof that the discrete successors depend only on that offset.
-- **O6. Two periodic timers.** Where another periodic timer cuts the wait, no tail fits, and the cost grows with the
-  deadline as without acceleration (section 9); and that the accelerated search never stores more than the plain one is
-  measured, not proven. Proposed: (a) for the growth, the cycle of the pair: with periods P and Q, the runs in which
-  both timers fire and nothing else changes are a cycle of several actions (O1) that resets two clocks; its iterates are
-  the sums of windows [P, P + L] and [Q, Q + L] that keep the two deadlines in phase, and from some iterate on every
-  phase is reached, so their union should be one zone per order of the two deadlines; it needs a lemma that takes the
-  place of Lemma 1 for two reset clocks. (b) For the bound, when the accelerated search passes the state budget after
-  taking a tail, run the plain search with the same budget and give its result: a proof within the budget is then never
-  lost, at the cost of a second search where the answer would have been `inconclusive`.
+- **O5. On by default** (Q1). `--accelerate` stays an option in 0.2. Turning it on by default changes counts of programs
+  with a periodic timer, so it needs a release of use and a reviewed regression update. The corpus needs a program with
+  a periodic timer first: today it has none (section 12), so its regression would not show what changes.
+- **O6. Two periodic timers, and tails that cost more.** Three parts, each with its solution; none is built.
+  - (a) *The growth.* Where another periodic timer cuts the wait, no tail fits, and the cost grows with the deadline as
+    without acceleration (section 9). Proposed: the cycle of the pair. With periods P and Q, the runs in which both
+    timers fire and nothing else changes are a cycle of several actions (O1) that resets two clocks; from some wait D₀
+    on, a firing of one timer finds the other at every phase, so all the later iterates would be one zone per timer that
+    fires. A simulation on whole ms supports it: with (P, Q, L) = (10, 10, 3), (20, 20, 1) and (20, 30, 1), every phase
+    is reached from D₀ = 43, 401 and 901 ms on, for good (45 periods at most, in ten triples). It needs a lemma in the
+    place of Lemma 1 for two reset clocks, a proven D₀, a detection over a path and not one step, and an expansion of a
+    counterexample over two timers. It is the larger work, of the size of M2 and M3 together, and it waits for a program
+    that needs it; O1 is its first half.
+  - (b) *A proof lost near the budget.* That the accelerated search never stores more than the plain one is not proven.
+    Proposed: when it passes the state budget after taking a tail, run the plain search with the same budget and give
+    its result. The proof is one line (the result is then that of the search of 0.1), the code a few, since Q2 (b) runs
+    that search already; the cost is a second search only where the answer would have been `inconclusive`. Worth
+    building next: the option could then never turn a proof into `inconclusive`.
+  - (c) *A tail beyond the constants.* When n₀P > M + σ, the ordinary search reaches the last zone of the chain by
+    itself after about (M + σ) / P periods, fewer than n₀, so a tail saves nothing. Proposed: leave it out, one
+    condition in the rule of section 7, exact by the same argument. Measured in a copy: the directed program goes from
+    166 states to the 154 of the plain search, and nothing changes in 1,500 random programs. Worth building with (b).

@@ -628,8 +628,12 @@ component C for S {
 - A counterexample has concrete instants: the checker solves the trace's constraints for the earliest instants,
   in exact decimals of ms (at most 6 digits), and `viz run` replays it. Each step shows `now`, and `timers`, the
   armed timers and their deadlines; instants show as `"@5000ms"` from the start of the run.
-- Cost: a timer re-armed periodically inside a long deadline costs about deadline / period zones, unless
-  `--accelerate` skips the periods.
+- Cost: a timer re-armed periodically inside a long deadline costs about deadline / period zones (a 5 s poll inside 24
+  h: 17,284 states). With `--accelerate`, a constant while nothing else can happen (6 states); and with a client that
+  may send at any time and a timer lag L, at most ⌈P / L⌉ + 1 zones for each zone in which the timer's cycle is entered
+  (a 1 s heartbeat with a lag of 50 ms: 116 states, for a minute or a month; 301 without the option for the minute). Not
+  with a second periodic timer that comes soon after, nor with a lag of 0 while something else can happen: there the
+  cost still grows with the deadline. The next entry has the details.
 - **Acceleration** (0.2). `viz check --accelerate` (`accelerate: true` in the library, off by default) skips whole
   periods of a timer that re-arms itself for the same duration and changes nothing else, while nothing else can happen
   (no message, fault, other timer or timeout, and no bound of a timed property): a 5 s poll inside a deadline has the
