@@ -192,13 +192,16 @@
 //             of the harness `g1x-replay-short` does).
 //   g1-engine G1 (and G1') on the storage engine (one engine per run over one emulated directory), on six pairs.
 //
-//   tsx test/durable-runtime.ts [--quick] [--gate NAME] [--mutant NAME | --no-mutants] [--pair NAME] [--jobs N]
+//   tsx test/durable-runtime.ts [--quick] [--gate NAME] [--mutant NAME | --no-mutants] [--pair NAME] [--shard K/N] [--jobs N]
 // (--pair, with g1 or no --gate: g1 on one example or case only, such as examples/payment/component.viz or cases/time.)
 // With --quick (part of `npm test`), g1 runs a few examples and cases (at most 12 traces each) and its paired crashes on
 // a sample. A mutation for which a gate was written must fail that gate (`OWN_GATE` names it), and runs against no other;
 // another stops at the first gate it fails (they run in the order above, the cheapest first). The exit code is 1 when a gate
 // fails on the code, or a mutation passes its gate, or every gate when none is its own (with --gate, a mutation that survives
-// the one gate is reported, not failed). An unknown --gate, --mutant or --pair, or --mutant with --no-mutants, is an error.
+// the one gate is reported, not failed). --shard K/N runs the K-th of N parts of the
+// mutations, every N-th from the K-th, and the gates on the code in part 1 only: the N parts together run what one run
+// without it does (the CI runs them so, scripts/ci-parts.ts). It takes no --gate, --mutant, --no-mutants or --pair.
+// An unknown --gate, --mutant or --pair, or --mutant with --no-mutants, is an error.
 // --jobs N (default: the cores but one, at most 10) runs the suite on N worker processes: the gates on the code but
 // g1 and g1-engine as one unit, each mutation as one (its gates in order, up to the first it fails), and g1 and
 // g1-engine in parts of each pair's traces (traces are independent). It checks the same and prints the same as --jobs 1, the run
@@ -208,7 +211,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { checkArgs, passed } from "./durable-args.js";
+import { checkArgs, partOf, passed } from "./durable-args.js";
 import { fork, type ChildProcess } from "node:child_process";
 import { generateTs } from "../src/gen/ts.js";
 import type * as DurT from "../src/runtime/durable/index.js";
@@ -7662,7 +7665,10 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     ["the reading after an early one throws", ["early", "throws", "ok"], 1], ["no whole ms", ["NaN", "ok"], 1], ["no whole ms at the firing", ["ok", "NaN", "ok"], 1], ["a clock back at the firing", ["ok", "back", "ok"], 1],
     ["a clock back by some ms at the firing, before the deadline alone", ["ok", "early", "ok"], 1], ["the firing's reading throws twice", ["ok", "throws", "ok", "throws", "ok"], 2],
     ["one low reading in the callback", ["back", "ok"], 0], ["two low readings in a row", ["back", "back", "ok"], 0], ["a clock low for a while", ["back", "back", "back", "back", "ok"], 0],
-    // (six: a wait that doubles from the first one is then 16 pauses, past the 6 allowed below whatever the machine's speed; after four it is 4)
+    // (six, against a wait that doubles at each low reading; after four it would be too short to tell. serveDurable then fails by
+    // `late`: its polling reads the clock while the timer waits, and the wait is past the 6 pauses allowed below whatever the
+    // machine's speed. For serveHttp `late` is measured from the reading that fires the timer, so it stays small, and it is the
+    // 6 s of the test's own wait that end first)
     ["a clock low for longer", ["back", "back", "back", "back", "back", "back", "ok"], 0]];
   for (const how of ["serveHttp", "serveDurable"] as const) for (const getter of [false, true]) for (const [what, plan, reports] of PLANS) {
     cases.push((async () => {
@@ -13053,7 +13059,7 @@ const CODE_HEADER = "the durable runtime's code:";
 const MUTANTS_HEADER = "the mutations of G6 that M4a, M4b-1, M4b-2 and M4c carry; each must fail a gate (a mutation stops at the first gate it fails):";
 
 async function main(): Promise<number> {
-  checkArgs(["quick", "no-mutants"], { gate: GATES.map(([n]) => n), mutant: MUTATIONS.map((m) => m.name), pair: pairs().map((n) => n.name), jobs: /^[1-9]\d*$/ });
+  checkArgs(["quick", "no-mutants"], { gate: GATES.map(([n]) => n), mutant: MUTATIONS.map((m) => m.name), pair: pairs().map((n) => n.name), jobs: /^[1-9]\d*$/, shard: /^[1-9]\d*\/[1-9]\d*$/ });
   const only = argOf("gate"), onlyMutant = argOf("mutant");
   const noMutants = process.argv.includes("--no-mutants");
   // a selection that runs nothing is an error, never an empty pass
@@ -13066,17 +13072,20 @@ async function main(): Promise<number> {
   if (pair && only && only !== "g1") throw new Error(`--pair selects a pair of the gate g1, not of ${only}`);
   const lost = QUICK_G1.filter((q) => !pairs().some((n) => n.name === q));
   if (lost.length) throw new Error(`--quick names pairs that do not exist: ${lost.join(", ")}`);
+  const shard = argOf("shard");
+  if (shard && (only || onlyMutant || noMutants || pair)) throw new Error("--shard is a part of the whole suite: no --gate, --mutant, --no-mutants or --pair");
+  const part = shard ? partOf(MUTATIONS, shard) : undefined, code = !onlyMutant && (part?.k ?? 1) === 1;
   const jobsArg = argOf("jobs");
   if (jobsArg !== undefined && !/^[1-9]\d*$/.test(jobsArg)) throw new Error(`--jobs takes a whole number of workers, 1 or more (got ${jobsArg})`);
   const jobs = jobsArg ? Number(jobsArg) : Math.max(1, Math.min(10, os.availableParallelism() - 1));
   const gates = GATES.filter(([n]) => !only || n === only);
-  const mutants = noMutants ? [] : MUTATIONS.filter((m) => !onlyMutant || m.name === onlyMutant);
+  const mutants = noMutants ? [] : part ? part.list : MUTATIONS.filter((m) => !onlyMutant || m.name === onlyMutant);
   // every text to replace is in its file, said before anything runs: one that is not would end the suite at its turn
   for (const mu of mutants) mutated(mu, fs.readFileSync(mu.file === HARNESS ? harnessFile : path.join(srcDir, mu.file), "utf8"));
-  if (jobs > 1) return mainParallel(jobs, onlyMutant ? [] : gates.map(([n]) => n), gates.map(([n]) => n), mutants, only);
+  if (jobs > 1) return mainParallel(jobs, code ? gates.map(([n]) => n) : [], gates.map(([n]) => n), mutants, only, part);
   let failed = 0;
   const t0 = performance.now();
-  if (!onlyMutant) {
+  if (code) {
     console.log(CODE_HEADER);
     const mod = await loadMod();
     for (const [n, g] of gates) {
@@ -13090,7 +13099,7 @@ async function main(): Promise<number> {
     console.log(MUTANTS_HEADER);
     for (const mu of mutants) if (mutantLines(mu, await mutantRun(mu, gates.map(([n]) => n)), only)) failed++;
   }
-  console.log(failed ? `durable-runtime: ${failed} FAILED` : `durable-runtime: ${passed({ gate: only, code: !onlyMutant, mutants: mutants.length, one: onlyMutant })} (~${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+  console.log(failed ? `durable-runtime: ${failed} FAILED` : `durable-runtime: ${passed({ gate: only, code, mutants: mutants.length, one: onlyMutant, ...(part ? { part: { ...part, of: MUTATIONS.length } } : {}) })} (~${((performance.now() - t0) / 1000).toFixed(1)} s)`);
   return failed ? 1 : 0;
 }
 
@@ -13304,7 +13313,7 @@ async function g1InParts(pool: Pool, gate: string, jobs: number): Promise<{ line
   return { lines, failed: f.list.length > 0 };
 }
 
-async function mainParallel(jobs: number, codeGates: string[], gates: string[], mutants: Mutation[], only: string | undefined): Promise<number> {
+async function mainParallel(jobs: number, codeGates: string[], gates: string[], mutants: Mutation[], only: string | undefined, part?: { k: number; n: number }): Promise<number> {
   const t0 = performance.now();
   const pool = new Pool(jobs, (u) => (u.kind === "count" || u.kind === "part" ? G1_SPECS[u.gate]!.list()[u.pair]!.name : undefined));
   try {
@@ -13334,7 +13343,7 @@ async function mainParallel(jobs: number, codeGates: string[], gates: string[], 
         if (mutantLines(mu, r.kind === "mutant" ? r.res : null, only)) failed++;
       }
     }
-    console.log(failed ? `durable-runtime: ${failed} FAILED` : `durable-runtime: ${passed({ gate: only, code: codeGates.length > 0, mutants: mutants.length, one: argOf("mutant") })} (~${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+    console.log(failed ? `durable-runtime: ${failed} FAILED` : `durable-runtime: ${passed({ gate: only, code: codeGates.length > 0, mutants: mutants.length, one: argOf("mutant"), ...(part ? { part: { ...part, of: MUTATIONS.length } } : {}) })} (~${((performance.now() - t0) / 1000).toFixed(1)} s)`);
     return failed ? 1 : 0;
   } finally { pool.close(); }
 }
