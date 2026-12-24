@@ -637,12 +637,17 @@ const SMALL = 130;
 /** the one whose tail holds too few periods to be taken, and is taken with the rule of cost off: the mutations need it */
 const SHORT = "a gap after a firing at one instant";
 
+/** the directed programs whose own counterexample the first build does not give, but the one by the pairs of Lemma R */
+const PAIRS = ["two timers of entries put in out of order", "the same, and the entry put back in each period", TURN];
+const byPairs = (name: string, pairs: boolean): string | null => (pairs === PAIRS.includes(name) ? null : `its own counterexample is built by the pairs: ${pairs}`);
 /** G1 on the directed programs, then on the seeds, up to the first failure. */
 const gate = (chk: typeof check, n: number): { why: string | null; where: string; jumps: number; tails: number; ran: number } => {
   let jumps = 0, tails = 0;
   for (const [name, [s, c]] of Object.entries(directed)) {
     const r = comparePeriodic(chk, s, c, 20_000);
-    if (r.why) return { why: r.why, where: name, jumps, tails, ran: 0 };
+    // (a checker that skips nothing, as `no-tail`, needs none)
+    const why = r.why ?? (r.pairs ? byPairs(name, true) : null);
+    if (why) return { why, where: name, jumps, tails, ran: 0 };
     if (r.jumps) jumps++;
     if (r.tails) tails++;
   }
@@ -719,7 +724,8 @@ for (const [name, [s, c]] of Object.entries(directed)) {
   const r = comparePeriodic(check, s, c, 20_000);
   const [verdict, reach] = EXPECTED[name] ?? [];
   const does = r.jumps ? "jump" : r.tails ? "tail" : r.stepped ? "stepped" : "no cycle";
-  line(!r.why && r.verdict === verdict && does === reach, `${name}: ${r.verdict}, ${r.jumps} skipped, ${r.tails} with a tail, ${r.stepped} one at a time${r.periods ? `, ${r.periods} periods in its own counterexample` : ""}${r.why ? `: ${r.why}` : ""}`);
+  const why = r.why ?? byPairs(name, r.pairs);
+  line(!why && r.verdict === verdict && does === reach, `${name}: ${r.verdict}, ${r.jumps} skipped, ${r.tails} with a tail, ${r.stepped} one at a time${r.periods ? `, ${r.periods} periods in its own counterexample` : ""}${why ? `: ${why}` : ""}`);
 }
 {
   const [s, c] = directed["the heartbeat of the conformance cases"], a = check(s, c), b = check(s, c, { accelerate: true }), k = accel(b);
@@ -733,6 +739,25 @@ for (const [name, [s, c]] of Object.entries(DATED)) {
 
 /** `n` periods, each with a new value that a pure external is asked about */
 const asking = (n: number) => token(2, "  external pure ok(t: Tok): bool\n", "tok = new  if ok(tok) { }").map((x) => x.replace("after 98ms", `after ${5 * n + 3}ms`)) as unknown as readonly [string, string];
+/** G4: a program in which the search meets no periodic cycle gives the same bytes; in another, the key says what was done */
+const corpus = (chk: typeof check, maxStates?: number): { same: number; timed: number; stopped: number; met: string[]; wrong: string } => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+  const sum = { same: 0, timed: 0, stopped: 0, met: [] as string[], wrong: "" }, budget = maxStates === undefined ? {} : { maxStates };
+  for (const d of ["examples", "test/conformance/cases", "test/exactness"].flatMap((x) => fs.readdirSync(path.join(root, x)).sort().map((y) => `${x}/${y}`))) {
+    if (!fs.existsSync(path.join(root, d, "service.viz"))) continue;
+    const svc = fs.readFileSync(path.join(root, d, "service.viz"), "utf8");
+    for (const f of fs.readdirSync(path.join(root, d)).filter((x) => /^component.*\.viz$/.test(x)).sort()) {
+      const comp = fs.readFileSync(path.join(root, d, f), "utf8"), stats: { jumps?: number; tails?: number; stepped?: number } = {};
+      const plain = chk(svc, comp, budget), fast = chk(svc, comp, { ...budget, accelerate: true, stats });
+      if (plain.result === "inconclusive") sum.stopped++;
+      if (stats.jumps || stats.tails || stats.stepped) { sum.met.push(`${d}/${f}`); if (!accel(fast) && fast.result !== "violation") sum.wrong ||= `${d}/${f}: no key`; continue; }
+      if (JSON.stringify(plain) !== JSON.stringify(fast)) { sum.wrong ||= `${d}/${f}: other bytes`; continue; }
+      sum.same++;
+      if (stats.jumps !== undefined && / time \{/.test(svc)) sum.timed++;
+    }
+  }
+  return sum;
+};
 /** What no verdict shows: the two bounds of section 8, and the time and the tables of a check with two searches. Null, or
  *  what a checker does instead */
 const BOUNDS: Record<string, (chk: typeof check) => string | null> = {
@@ -775,6 +800,21 @@ component K for S {
       return stats.again && "ms" in r && r.ms === last - 1000 ? null : `${"ms" in r ? r.ms : "no"} ms of ${last - 1000}`;
     } finally { Date.now = real; }
   },
+  // (after a skip, the violation is the one of the search without acceleration, which runs then)
+  "the time is that of both searches, where the first finds a violation": (chk) => {
+    const real = Date.now;
+    let t = 0;
+    try {
+      Date.now = () => (t += 1000);
+      const stats: { jumps?: number } = {}, r = chk(...poll(50, { within: 249 }), { accelerate: true, timing: true, stats }), last = t;
+      return r.result === "violation" && stats.jumps && r.ms === last - 1000 ? null : `${r.result}, ${"ms" in r ? r.ms : "no"} ms of ${last - 1000}`;
+    } finally { Date.now = real; }
+  },
+  // (where many of its programs stop at the limit)
+  "the corpus gives the same bytes with 300 states too": (chk) => {
+    const c = corpus(chk, 300);
+    return c.wrong || (c.stopped > 10 ? null : `${c.stopped} programs stop at the limit`);
+  },
   "the tables of the search that stopped are released before the other one runs": (chk) => {
     const stats: { again?: boolean; kept?: number } = {};
     chk(...heartbeat(1000, 50, 60_000), { maxStates: 100, accelerate: true, stats });
@@ -790,20 +830,7 @@ component K for S {
 
 console.log("[G4: the corpus, with the option and without]");
 {
-  // a program in which the search meets no periodic cycle gives the same bytes; in another, the key says what was done
-  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-  let same = 0, timed = 0, wrong = "";
-  const met: string[] = [];
-  for (const d of ["examples", "test/conformance/cases", "test/exactness"].flatMap((x) => fs.readdirSync(path.join(root, x)).sort().map((y) => `${x}/${y}`))) {
-    if (!fs.existsSync(path.join(root, d, "service.viz"))) continue;
-    const svc = fs.readFileSync(path.join(root, d, "service.viz"), "utf8");
-    for (const f of fs.readdirSync(path.join(root, d)).filter((x) => /^component.*\.viz$/.test(x)).sort()) {
-      const comp = fs.readFileSync(path.join(root, d, f), "utf8"), stats: { jumps?: number; tails?: number; stepped?: number } = {};
-      const plain = check(svc, comp), fast = check(svc, comp, { accelerate: true, stats });
-      if (stats.jumps !== undefined && / time \{/.test(svc)) timed++;
-      if (stats.jumps || stats.tails || stats.stepped) { met.push(`${d}/${f}`); if (!accel(fast) && fast.result !== "violation") wrong ||= `${d}/${f}: no key`; } else if (JSON.stringify(plain) === JSON.stringify(fast)) same++; else wrong ||= `${d}/${f}: other bytes`;
-    }
-  }
+  const { same, timed, met, wrong } = corpus(check);
   line(!wrong && same > 50 && timed > 3 && met.join() === "test/conformance/cases/heartbeat/component.viz", `${same} programs give the same bytes, ${timed} of them with time; a periodic timer in ${met.join(", ")}${wrong ? `; ${wrong}` : ""}`);
 }
 
@@ -922,6 +949,12 @@ const MUTATIONS: Mutation[] = [
   { name: "other-limit", what: "nothing runs after another limit stops the accelerated search", budget: true, edits: [[K, "if (lim) return stopped(limitResult(lim));", "if (lim) return limitResult(lim);"]] },
   { name: "after-a-tail-only", what: "the other search runs only if a tail was taken", budget: true, edits: [[K, "if (!jumps && !tails) return own;", "if (!tails) return own;"]] },
   { name: "both-silent", what: "both searches stop, and the result does not say so", budget: true, edits: [[K, "if (plain.result !== \"inconclusive\") return plain;", "if (plain) return plain;"]] },
+  // the key of a marked result, the build of a counterexample, and what a limit gives
+  { name: "own-key-zero", what: "the key of the marked counterexample says that nothing was skipped", edits: [[K, "acceleration: { ...a, counterexample: \"accelerated\", note:", "acceleration: { ...a, jumps: 0, tails: 0, stepped: 0, counterexample: \"accelerated\", note:"]] },
+  { name: "both-key-more", what: "the key says more than was done when both searches stop", budget: true, edits: [[K, "return { ...plain, acceleration: { ...a, note:", "return { ...plain, acceleration: { ...a, jumps: a.jumps + 7, stepped: a.stepped + 7, note:"]] },
+  { name: "always-pairs", what: "the first build of a counterexample with a map or a set always fails", edits: [[K, "if (base.form !== form) throw new ReplayMiss(", "if (base.form !== form || (!paired && colls.size)) throw new ReplayMiss("]] },
+  { name: "violation-time", what: "the time of a violation after a skip is that of the last search alone", bound: "the time is that of both searches, where the first finds a violation", edits: [[K, "r.kind !== \"unreachable_goal\") return opts.timing ? { ...r, ...ms() } : r;", "r.kind !== \"unreachable_goal\") return r;"]] },
+  { name: "limit-key", what: "a search without time that stops at a limit gives the key", bound: "the corpus gives the same bytes with 300 states too", edits: [[K, "if (!jumps && !tails) return own;", "if (!jumps && !tails) return opts.accelerate && !timed ? { ...own, acceleration: { jumps, tails, stepped } } as Inconclusive : own;"]] },
   { name: "no-tail", what: "no tail is stored", cost: true, edits: [[K, "const next = t ? [k, as(t)] : [k];", "const next = [k];"]] },
 ];
 
@@ -933,6 +966,7 @@ console.log(`[the mutations; each must fail G1 on the directed programs or on ${
   const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-accelerate-"));
   try {
+    fs.cpSync(path.join(src, "..", "tz"), path.join(tmp, "tz"), { recursive: true }); // beside `src`, where its release is read
     for (const mu of MUTATIONS) {
       const root = path.join(tmp, mu.name);
       fs.cpSync(src, root, { recursive: true });

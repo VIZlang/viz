@@ -317,10 +317,8 @@ export function solveTrace(steps: TraceStep[], last: { h: number; b: number; inv
 
 /** The least solution of the trace's bounds, each of the form w >= u - c: every instant at the longest path to it from
  *  T_0 = 0, and none before 0. Bounds of differences have one least solution, which gives every instant its earliest value
- *  at once, so it is also the earliest in order. The bounds of one step are taken at a time, and every value settled before
- *  the next step, so a bound that goes back raises the instants near it and not all of them again (item7-proof.md, section
- *  8, "The order of the bounds"). There is no solution when a value depends on itself (a cycle of `from`) or T_0 would have
- *  to rise. */
+ *  at once, so it is also the earliest in order. `raised` finds it, or `eliminated` where that would take long
+ *  (item7-proof.md, section 8, "The order of the bounds"). */
 function trySolve(steps: TraceStep[], last: { h: number; b: number; inv: { h: number; b: number }[] } | null, scale: number):
   { at: number[]; clock: Map<number, number> } | null {
   // variables: 0 = T_0, then T_j and the clocks in the order they appear
@@ -366,24 +364,53 @@ function trySolve(steps: TraceStep[], last: { h: number; b: number; inv: { h: nu
   }
   if (contradiction) return null;
   for (const x of clocks.values()) if (!made.has(x)) return null;
+  const bounds: Bounds = { n, order, from: from0, to, less, ends };
+  let value = raised(bounds);
+  if (value === "long") value = eliminated(bounds);
+  if (!value) return null;
+  // a value of 0 that no bound asks for is a choice, made in order: an instant that has to wait for a later choice was
+  // chosen too early, and there is no solution at this scale
+  const out: number[][] = Array.from({ length: n }, () => []);
+  for (let e = 0; e < to.length; e++) if (value[to[e]] === value[from0[e]] - less[e]) out[from0[e]].push(to[e]);
+  const chosen = new Array<number>(n).fill(-1);
+  [0, ...order].forEach((s, rank) => {
+    if (value[s] !== 0 || chosen[s] >= 0) return;
+    chosen[s] = rank;
+    for (const todo = [s]; todo.length;) for (const w of out[todo.pop()!]) if (chosen[w] < 0) { chosen[w] = rank; todo.push(w); }
+  });
+  if (order.some((x, i) => chosen[x] > i + 1)) return null;
+  return { at: at.map((x) => value[x]), clock: new Map([...clocks].map(([h, x]) => [h, value[x]])) };
+}
+
+/** The bounds of a trace: value[to] >= value[from] - less, in the order of the steps (`ends`: where those of each
+ *  step end). Value 0 is T_0 = 0, and those of `order` are at least 0. */
+interface Bounds { n: number; order: number[]; from: number[]; to: number[]; less: number[]; ends: number[] }
+/** `raised` stops when it has looked at this many times the bounds and the values */
+const WORK = 16;
+
+/** The least solution, null when there is none, or "long" past `WORK`. The bounds of one step are taken at a time,
+ *  and every value settled before the next step, so a bound that goes back raises the instants near it and not all of
+ *  them again. There is no solution when a value depends on itself (a cycle of `from`) or T_0 would have to rise. */
+function raised({ n, order, from: from0, to, less, ends }: Bounds): number[] | null | "long" {
+  const edges = to.length, most = WORK * (edges + n);
   const value = new Array<number>(n).fill(-INF), from = new Array<number>(n).fill(0);
   value[0] = 0;
   for (const x of order) value[x] = 0;
-  const edges = to.length;
   // the bounds taken so far, by the variable that each starts from, and the variables whose value rose
   const next = new Array<number>(edges).fill(-1), first = new Array<number>(n).fill(-1), waits = new Array<boolean>(n).fill(false);
-  /** the rises since `from` was last looked at */
-  let raised = 0;
+  /** the rises since `from` was last looked at, and the bounds looked at */
+  let rises = 0, work = 0;
   for (let e = 0, step = 0; step < ends.length; step++) {
     const todo: number[] = [];
     /** false when T_0 would have to rise */
     const relax = (i: number): boolean => {
+      work++;
       const w = to[i], v = value[from0[i]] - less[i];
       if (v <= value[w]) return true;
       if (w === 0) return false;
       value[w] = v;
       from[w] = from0[i];
-      raised++;
+      rises++;
       if (!waits[w]) { waits[w] = true; todo.push(w); }
       return true;
     };
@@ -395,21 +422,52 @@ function trySolve(steps: TraceStep[], last: { h: number; b: number; inv: { h: nu
     for (let k = 0; k < todo.length; k++) {
       waits[todo[k]] = false;
       for (let i = first[todo[k]]; i >= 0; i = next[i]) if (!relax(i)) return null;
-      if (raised >= n) { if (cyclic(from)) return null; raised = 0; }
+      if (rises >= n) { if (cyclic(from)) return null; rises = 0; }
+      if (work > most) return "long";
     }
   }
-  // a value of 0 that no bound asks for is a choice, made in order: an instant that has to wait for a later choice was
-  // chosen too early, and there is no solution at this scale
-  const out: number[][] = Array.from({ length: n }, () => []);
-  for (let e = 0; e < edges; e++) if (value[to[e]] === value[from0[e]] - less[e]) out[from0[e]].push(to[e]);
-  const chosen = new Array<number>(n).fill(-1);
-  [0, ...order].forEach((s, rank) => {
-    if (value[s] !== 0 || chosen[s] >= 0) return;
-    chosen[s] = rank;
-    for (const todo = [s]; todo.length;) for (const w of out[todo.pop()!]) if (chosen[w] < 0) { chosen[w] = rank; todo.push(w); }
-  });
-  if (order.some((x, i) => chosen[x] > i + 1)) return null;
-  return { at: at.map((x) => value[x]), clock: new Map([...clocks].map(([h, x]) => [h, value[x]])) };
+  return value;
+}
+
+/** The least solution, or null when there is none. The values are eliminated one by one, each once the steps no
+ *  longer name it: its bounds become bounds between the values beside it. Then they are read back, the last one
+ *  first. Only the clocks that later steps still name are beside a value, so the cost grows with the steps, whatever
+ *  the shape of the paths, and with the square of the clocks alive at once. There is no solution when a value has to
+ *  be above itself. */
+function eliminated({ n, order, from, to, less }: Bounds): number[] | null {
+  const edges = to.length;
+  // the bounds between the values not eliminated: into each (u: the largest d of w >= u + d), and out of each
+  const into = Array.from({ length: n }, () => new Map<number, number>());
+  const out = Array.from({ length: n }, () => new Set<number>());
+  /** adds the bound w >= u + d; false when w would have to be above itself */
+  const bind = (u: number, w: number, d: number): boolean => {
+    if (u === w) return d <= 0;
+    const was = into[w].get(u);
+    if (was === undefined) out[u].add(w);
+    if (was === undefined || was < d) into[w].set(u, d);
+    return true;
+  };
+  for (const x of order) bind(0, x, 0);
+  /** the last bound that names each value: it is eliminated then, T_0 never */
+  const last = new Array<number>(n).fill(-1), gone: number[] = [];
+  for (let e = 0; e < edges; e++) last[from[e]] = last[to[e]] = e;
+  for (let e = 0; e < edges; e++) {
+    if (!bind(from[e], to[e], -less[e])) return null;
+    for (const x of [from[e], to[e]]) {
+      if (x === 0 || last[x] !== e) continue;
+      gone.push(x);
+      for (const w of out[x]) {
+        const d = into[w].get(x)!;
+        into[w].delete(x);
+        for (const [u, c] of into[x]) if (!bind(u, w, c + d)) return null;
+      }
+      for (const u of into[x].keys()) out[u].delete(x);
+    }
+  }
+  const value = new Array<number>(n).fill(-INF);
+  value[0] = 0;
+  for (const x of gone.reverse()) for (const [u, d] of into[x]) value[x] = Math.max(value[x], value[u] + d);
+  return value;
 }
 
 /** Whether following `from` from some variable comes back to it (0 is the end of every path). */

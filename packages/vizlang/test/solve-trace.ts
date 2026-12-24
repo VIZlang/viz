@@ -100,10 +100,37 @@ function directAt(steps: TraceStep[], last: Last, scale: number):
   return { at, clock };
 }
 
+/** the solver with a text of timed.ts replaced */
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-solve-"));
+process.on("exit", () => fs.rmSync(tmp, { recursive: true, force: true }));
+let copies = 0;
+async function changed(...edits: [from: string, to: string][]): Promise<typeof solveTrace> {
+  const dir = path.join(tmp, String(copies++)), file = path.join(dir, "check", "timed.ts");
+  fs.cpSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src"), dir, { recursive: true });
+  let text = fs.readFileSync(file, "utf8");
+  for (const [from, to] of edits) {
+    if (text.split(from).length !== 2) throw new Error(`the text to replace occurs ${text.split(from).length - 1} times in timed.ts: ${from}`);
+    text = text.replace(from, () => to);
+  }
+  fs.writeFileSync(file, text);
+  return (await import(pathToFileURL(file).href) as { solveTrace: typeof solveTrace }).solveTrace;
+}
+// `raised` alone, whatever it costs, and `eliminated` alone, which short traces do not reach otherwise
+const WORK = "const WORK = 16;", ALONE: [string, string] = [WORK, "const WORK = -1;"];
+const raisedAlone = await changed([WORK, "const WORK = Infinity;"]), eliminatedAlone = await changed(ALONE);
+
 const show = (r: ReturnType<typeof solveTrace>) => JSON.stringify(r && { ...r, clock: [...r.clock].sort((a, b) => a[0] - b[0]) });
 
 console.log("[the instants of a trace: the solver against the direct one]");
 {
+  // the mutations of `eliminated`, each with the first trace that shows it
+  const broken = [
+    ["a value eliminated leaves no bound between those beside it", "if (!bind(u, w, c + d)) return null;", ";"],
+    ["a value above itself is not seen", "if (u === w) return d <= 0;", "if (u === w) return true;"],
+    ["the smaller of two bounds is kept", "was === undefined || was < d) into", "was === undefined || was > d) into"],
+    ["the values are read back in the order they were eliminated", "gone.reverse()", "gone"],
+  ] as const;
+  const mutants = await Promise.all(broken.map(async ([what, from, to]) => ({ what, solve: await changed(ALONE, [from, to]), shown: 0 })));
   const rnd = rng(23), int = (a: number, b: number) => a + Math.floor(rnd() * (b - a + 1));
   let differ = 0, none = 0, whole = 0, fine = 0, first = "";
   for (let i = 0; i < count; i++) {
@@ -129,10 +156,13 @@ console.log("[the instants of a trace: the solver against the direct one]");
     }
     const last: Last = live.length && rnd() < 0.3 ? { h: live[0].h, b: int(0, 9), inv: invariants().filter((x) => x.h !== live[0].h) } : null;
     const a = solveTrace(steps, last), b = direct(steps, last);
+    if (show(eliminatedAlone(steps, last)) !== show(b)) { differ++; first ||= `eliminated: ${JSON.stringify(steps)} ${JSON.stringify(last)}`; }
+    for (const m of mutants) if (!m.shown && show(m.solve(steps, last)) !== show(b)) m.shown = i + 1;
     if (show(a) !== show(b)) { differ++; first ||= `${JSON.stringify(steps)} ${JSON.stringify(last)}: ${show(a)} and ${show(b)}`; }
     if (!b) none++; else if (b.digits) fine++; else whole++;
   }
   line(differ === 0 && none > count / 20 && whole > count / 20 && fine > count / 200, `${count} random traces: ${whole} with whole instants, ${fine} with fractions of 1 ms, ${none} with none; ${differ} different${first ? `: ${first}` : ""}`);
+  for (const m of mutants) line(m.shown > 0, `mutation '${m.what}': ${m.shown ? `other instants at trace ${m.shown}` : "no trace shows it"}`);
 }
 
 console.log("[the cost of a long trace]");
@@ -163,16 +193,39 @@ console.log("[the cost of a long trace]");
   line(end === 83_996 && ms < 4_000, `24,002 steps whose longest path turns back 12,000 times: solved (~${(ms / 1000).toFixed(1)} s), the last instant at ${end} ms`);
   line(show(solveTrace(turns(12), null)) === show(direct(turns(12), null)), "12 of its turns: the instants of the direct one");
   {
-    const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src"), tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-solve-"));
-    try {
-      fs.cpSync(src, tmp, { recursive: true });
-      const file = path.join(tmp, "check", "timed.ts"), text = fs.readFileSync(file, "utf8"), from = "for (; e < ends[step]; e++) {";
-      if (text.split(from).length !== 2) throw new Error(`the text to replace occurs ${text.split(from).length - 1} times in timed.ts`);
-      fs.writeFileSync(file, text.replace(from, "for (; e < edges; e++) {"));
-      const [quick, there] = cost(solveTrace, 5_000), [slow, same] = cost((await import(pathToFileURL(file).href) as { solveTrace: typeof solveTrace }).solveTrace, 5_000);
-      line(same === there && slow > 5 * Math.max(quick, 20), `mutation 'the bounds of every step are taken at once': 5,000 turns take ${slow} ms, and ${quick} ms without it, to the same instants`);
-    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+    const once = await changed([WORK, "const WORK = Infinity;"], ["for (; e < ends[step]; e++) {", "for (; e < edges; e++) {"]);
+    const [quick, there] = cost(solveTrace, 5_000), [slow, same] = cost(once, 5_000);
+    line(same === there && slow > 5 * Math.max(quick, 20), `mutation 'the bounds of every step are taken at once': 5,000 turns take ${slow} ms, and ${quick} ms without it, to the same instants`);
   }
+  // two timers that fire in turn, of P + 1 and P ms, the start of the second free: each round it has to be 1 ms later, and with
+  // it every instant so far, so `raised` would go through the whole trace again at each step
+  const drift = (n: number, slack = 0): TraceStep[] => {
+    const per = [n + 11, n + 10], due = [1, 2];
+    const out: TraceStep[] = [{ inv: [], ops: [{ k: "make", h: 1, lo: per[0], hi: per[0] }] }, { inv: [{ h: 1, b: slack }], ops: [{ k: "make", h: 2, lo: per[1], hi: per[1] }] }];
+    for (let i = 0; i < 2 * n; i++) {
+      out.push({ inv: due.map((h) => ({ h, b: slack })), ops: [{ k: "bound", a: 0, b: due[i % 2], bound: le(0) }, { k: "make", h: i + 3, lo: per[i % 2], hi: per[i % 2] }] });
+      due[i % 2] = i + 3;
+    }
+    return out;
+  };
+  const timed = (solve: typeof solveTrace, steps: TraceStep[]): [number, ReturnType<typeof solveTrace>] => { const t = Date.now(), r = solve(steps, null); return [Date.now() - t, r]; };
+  const [d1, r1] = timed(solveTrace, drift(10_000));
+  line(r1?.at[1] === 10_000 && d1 < 5_000, `20,002 steps of two timers whose phases drift: solved (~${(d1 / 1000).toFixed(1)} s), the second starts at ${r1?.at[1]} ms`);
+  line(show(solveTrace(drift(12), null)) === show(direct(drift(12), null)), "12 of its rounds: the instants of the direct one");
+  const [fast, x] = timed(solveTrace, drift(4_000)), [slow, y] = timed(raisedAlone, drift(4_000));
+  line(show(x) === show(y) && slow > 4 * Math.max(fast, 20), `mutation 'the values are only raised': 8,002 of those steps take ${slow} ms, and ${fast} ms without it, to the same instants`);
+  // 100 timers alive at once, which `raised` settles at once and `eliminated` in the square of them
+  const many = (n: number): TraceStep[] => {
+    const live = Array.from({ length: 100 }, (_, i) => ({ h: i + 1, per: 100 + 7 * i, due: 100 + 7 * i }));
+    return [{ inv: [], ops: live.map((z) => ({ k: "make", h: z.h, lo: z.per, hi: z.per })) }, ...Array.from({ length: n }, (_, k): TraceStep => {
+      const z = live.reduce((p, q) => (q.due < p.due ? q : p)), inv = live.map((q) => ({ h: q.h, b: 0 })), was = z.h;
+      z.h = 101 + k;
+      z.due += z.per;
+      return { inv, ops: [{ k: "bound", a: 0, b: was, bound: le(0) }, { k: "make", h: z.h, lo: z.per, hi: z.per }] };
+    })];
+  };
+  const [m1, r2] = timed(solveTrace, many(1_500)), [m2, r3] = timed(eliminatedAlone, many(1_500));
+  line(!!r2 && show(r2) === show(r3) && m2 > 4 * Math.max(m1, 20), `mutation 'the values are only eliminated': 1,500 steps with 100 timers take ${m2} ms, and ${m1} ms without it, to the same instants`);
   // `n` strict steps inside 1 ms: 12 need hundredths, 105 thousandths
   const strict = (n: number): TraceStep[] => [{ inv: [], ops: [{ k: "make", h: 1, lo: 0, hi: 0 }] }, ...Array.from({ length: n }, (_, i): TraceStep => (
     { inv: [], ops: [{ k: "bound", a: 0, b: i + 1, bound: lt(0) }, { k: "make", h: i + 2, lo: 0, hi: 0 }, ...(i === n - 1 ? [{ k: "bound", a: 1, b: 0, bound: lt(1) } as const] : [])] }))];

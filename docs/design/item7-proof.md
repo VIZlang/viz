@@ -375,28 +375,48 @@ with every instant that the solver chooses (the steps', and those in a window) a
 gives every instant its smallest value at once (the pointwise minimum of two solutions is a solution), and it is the
 longest path to each instant from T₀ = 0. 0.1 closed the matrix of all pairs by shortest paths, once and then again
 after each instant it fixed, which is cubic in the steps: 9.7 s for 400 steps and 82 s for 800, in the plain search's
-long counterexamples too. The solver now finds the longest paths by relaxing the bounds until none raises a value; a
-value that depends on itself is a cycle of positive weight, so there is no solution. The instants are the same as
-before: fixing the instants in order, each at its earliest value given the ones before, gives each the least solution's
-value, by induction. That order fails where an instant is raised only by the choice of 0 for a later one, and the solver
-finds this case (no path to the instant starts at T₀ or at a choice made before it) and tries the next number of
-decimals, as before. `test/solve-trace.ts` compares the two on random traces.
+long counterexamples too. The solver now finds the longest paths over the bounds alone, in one
+of two ways, below; a value that depends on itself is a cycle of positive weight, so there is no solution. The
+instants are the same as before: fixing the instants in order, each at its earliest value given the ones before, gives
+each the least solution's value, by induction. That order fails where an instant is raised only by the choice of 0 for
+a later one, and the solver finds this case (no path to the instant starts at T₀ or at a choice made before it) and
+tries the next number of decimals, as before. `test/solve-trace.ts` compares the two on random traces.
 
-*The order of the bounds.* The least solution does not depend on the order in which the bounds are taken: a value rises
-only to what a bound asks of values that are themselves no higher than the least solution's, so none goes past it, and
-when no bound raises a value the values are a solution. The solver takes the bounds of one step at a time, in the order
-of the trace, and settles all the values before the next step. A value that rises is looked at again with the bounds
-taken so far that start from it, and only with those. If a set of bounds has no solution, some value rises for ever, or
-T₀ has to rise. While the bounds that last raised each value make no cycle, each value is at most the sum of the bounds
-on a path of distinct instants, and every rise is of a whole tick; so there are finitely many rises before a cycle, and
-the solver looks for one after every n rises, n being the number of instants.
+*The order of the bounds.* The least solution does not depend on the order in which the bounds are taken: a value
+rises only to what a bound asks of values that are themselves no higher than the least solution's, so none goes past
+it, and when no bound raises a value the values are a solution. First (`raised`) the solver takes the bounds of one
+step at a time, in the order of the trace, and settles all the values before the next step. A value that rises is
+looked at again with the bounds taken so far that start from it, and only with those. If a set of bounds has no
+solution, some value rises for ever, or T₀ has to rise. While the bounds that last raised each value make no cycle,
+each value is at most the sum of the bounds on a path of distinct instants, and every rise is of a whole tick; so
+there are finitely many rises before a cycle, and the solver looks for one after every n rises, n being the number of
+instants.
 
-The cost is the bounds of the trace and the rises after the first value of each instant. A bound that goes back (a
-deadline armed later than another) raises the few instants before it that are too early, and not the whole trace: 20,000
-periods take 0.1 to 0.2 s, also when only the last instant needs every period to be late, and 24,000 steps whose longest
-path goes on and back for every other step take 0.1 s. Taken all at once, in passes over all the bounds, those need as
-many passes as turns, and 16,000 steps took 21 s. No bound better than the square of the steps is proven: a trace in
-which each step makes all the ones before it later would cost that. None is known.
+This is quick where a bound that goes back (a deadline armed later than another) raises the few instants before it
+that are too early. It is not where each step raises all the ones before it: two timers of P + 1 and P ms that fire in
+turn, the start of the second free, make it 1 ms later at each round, and 20,000 steps took 8 s. So the solver counts
+the bounds it looks at, and past 16 times the number of bounds and instants it stops and starts again with the second
+way.
+
+*The second way* (`eliminated`) removes the instants one by one, each right after the last bound that names it. To
+remove x, for each pair of a bound x ≥ u + c into it and a bound w ≥ x + d out of it, the bound w ≥ u + c + d is kept,
+the largest of each pair (u, w). The longest path between two instants that are left is then the same as before: a
+path through x enters it by one of the first and leaves it by one of the second. If x ≥ x + d with d > 0 comes up,
+some cycle is positive, and there is no solution; and a positive cycle does come up, at the latest when its last
+instant but one is removed, or T₀ is asked to be above itself. At the end the instants are read back, the last removed
+first: the longest path from T₀ to x ends with a bound into x from an instant that was there when x was removed, whose
+value is known by then. So the values are the longest paths, the same least solution, and which of the two ways ran
+changes no instant.
+
+*The cost.* An instant of the trace, or a clock (the instant of its making plus its period), is there from the first
+bound that names it to the last. When x is removed, the instants left that share a bound with it are those that both
+an earlier and a later step name, and those of the step at hand: at most w + 3, w being the most clocks alive at once
+(T₀, the step's instant and the one before it are the others). So removing one costs at most (w + 3)² pairs, and with
+B bounds and n instants the solver takes at most a constant times B + n (the first way, before it stops) plus B + n ·
+(w + 3)²: for one program it grows with the steps, whatever the shape of the trace. The factor of the clocks is why
+the first way goes first: with 100 timers alive, 3,000 steps take it 0.1 s and the second way 3 s. Measured: 20,000
+periods, also when only the last instant needs every period to be late, and 24,000 steps whose longest path goes on
+and back for every other step take 0.1 to 0.2 s, and 20,000 steps of the two timers that drift 0.4 s.
 
 **The bound.** A trace of the accelerated search has at most 100,000 firings in its skips, in all, and their steps, as
 they are given, at most 100,000,000 characters. The second bound is needed because each step shows the whole state: with
@@ -628,11 +648,20 @@ Acceleration adds no assumption: T-LAG is the lag every timed verdict of 0.1 alr
   with two skips and a counterexample that only the pairs build. The checker before the correction failed 14 of its
   first 300. The other gates that were missing, each with a mutation: the key `acceleration` is there exactly when a
   periodic cycle was met, and says what the search counted, in every comparison and over the corpus (G4 is now in
-  `test/accelerate.ts`); with two searches, the time is that of both and the tables of the first are released; a memo of
-  80 answers is found again and shared without a write (`test/linear.ts`); the command prints a counterexample longer
-  than a string may be (`test/cli.ts`, with a smaller limit on strings); and a trace whose longest path turns back at
-  every other step (`test/solve-trace.ts`). The least counts of `run-timed.ts --periodic` are held from 3,000 programs
-  on; a run of fewer says that it does not hold them.
+  `test/accelerate.ts`); a counterexample is the exception, as docs/spec.md says: it has the key only when it is the
+  accelerated search's own, so one after firings that were only stepped has none; with two searches, the time is that
+  of both and the tables of the first are released; a memo of 80 answers is found again and shared without a write
+  (`test/linear.ts`); the command prints a counterexample longer than a string may be (`test/cli.ts`, with a smaller
+  limit on strings); and a trace whose longest path turns back at every other step (`test/solve-trace.ts`). The least
+  counts of `run-timed.ts --periodic` are held from 3,000 programs on; a run of fewer says that it does not hold them.
+
+- **After the second review of the whole.** The solver of the instants has two ways and a proven bound (section 8):
+  the shape above was quadratic in the one it had, as another was in the one before. `test/solve-trace.ts` runs each
+  way alone against the direct solver, with a mutation for each part of the second. The counts of the key are compared
+  in the marked counterexample and when both searches stop; the time of both is checked where the first finds a
+  violation; the directed programs say which counterexamples are built by the pairs, and no other may be; G4 runs with
+  300 states too; and `test/shard.ts` holds that the least counts of `run-timed.ts --periodic` are enforced. Each has
+  a mutation that passed every gate before.
 
 - **Built in M4.** G4 over the corpus of this repository (69 programs of the examples, the conformance cases and the
   exactness cases, 26 of them with time), with the default budget and with 300 states: every output is the same with the

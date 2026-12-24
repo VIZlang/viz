@@ -276,7 +276,7 @@ breaking changes.
   taken as one zone, and what is not accelerated yet: periods in which something else can happen, with a lag of 0 or
   with another deadline too soon. A program with a clock of dates (`now(D)`, a timer at a date, a window of a date
   field) is searched as before (section 5.1 of the document goes through the forms of 0.2). `test/accelerate.ts`, with
-  48 mutations, and `test/differential/run-timed.ts --periodic`; the conformance case `heartbeat` has a periodic timer.
+  53 mutations, and `test/differential/run-timed.ts --periodic`; the conformance case `heartbeat` has a periodic timer.
 - **A counterexample of any length is printed.** `viz check` ended with `Invalid string length` and exit code 4 when its
   result was longer than the longest string of the platform, some 540 million characters (28,000 periods of a timer with a
   map of 100 entries in the state). The result is now written step by step, as JSON and with `--text`, with the same bytes.
@@ -284,8 +284,10 @@ breaking changes.
   counterexample of 4,000 periods that each ask about a new value took 24 s, and takes 2 s now.
 - **Long counterexamples with time are solved in time that grows with their steps, and not with their cube.** The solver
   of the instants (`solveTrace`) finds longest paths over the bounds of the trace and no longer closes a matrix of all
-  pairs of instants: 400 steps took 9.7 s, and 20,000 now take 0.1 to 0.2 s. The instants are the same:
-  `test/solve-trace.ts` compares the two on random traces.
+  pairs of instants: 400 steps took 9.7 s, and 20,000 now take 0.1 to 0.4 s in the shapes measured. That it grows with
+  the steps is proven for each number of clocks alive at once, by whose square the cost may grow too
+  (docs/design/item7-proof.md, section 8). The instants are the same: `test/solve-trace.ts` compares the two on random
+  traces.
 - **Engine E4 takes opaque values (item 5 of 0.2, milestone M1; docs/design/item5-proof.md, PO7).** `viz check --engine
   bdd` accepts opaque types in variables, message fields and the arguments of externals that are not `pure`, and
   properties that bind opaque fields; it refused such programs before (`type.outside_e4`). An opaque value stays in the

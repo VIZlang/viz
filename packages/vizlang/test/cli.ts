@@ -213,10 +213,13 @@ for (const [name, run] of runners) {
     }
   }
   // and the command itself: with a longest string of 1.5 million characters in place of the platform's, a counterexample of more
-  // is printed whole
+  // is printed whole. The limit is on what `join` and `JSON.stringify` give and on each string printed, whatever built it
+  // (a string built in another way and not printed is not seen)
   {
     const limit = `--import=data:text/javascript,${encodeURIComponent(`const cap = (f) => function (...a) { const s = f.apply(this, a); if (typeof s === "string" && s.length > 1.5e6) throw new RangeError("Invalid string length"); return s; };
-Array.prototype.join = cap(Array.prototype.join); JSON.stringify = cap(JSON.stringify);`)}`;
+Array.prototype.join = cap(Array.prototype.join); JSON.stringify = cap(JSON.stringify);
+const same = cap((x) => x), log = console.log, write = process.stdout.write;
+console.log = (...a) => log(...a.map((x) => same(x))); process.stdout.write = function (x, ...a) { return write.call(this, same(x), ...a); };`)}`;
     const svc = file("long-service.viz", "contract C {\n  message Open\n  message Bad\n  protocol { initial I  I ? Open -> W  W ! Bad -> D }\n}\nservice S {\n  provides cli: C\n  time { timer lag 0ms }\n  property no: never cli!Bad\n}\n");
     const comp = file("long.viz", `component K for S {\n  var m: map int[0..99] -> { n: int[0..1] } max 100\n  timer hb\n  timer end\n  on cli?Open { ${Array.from({ length: 100 }, (_, i) => `m[${i}] = { n: 1 }`).join("  ")}  start hb after 1ms  start end after 700ms }\n  on hb { start hb after 1ms }\n  on end { cancel hb  send cli!Bad }\n}\n`);
     const cut = (r: { status: number | null; stdout: string }) => `exit ${r.status}, ${r.stdout.length} characters${r.status === 1 ? "" : `: ${r.stdout.slice(0, 200)}`}`;
@@ -232,9 +235,11 @@ Array.prototype.join = cap(Array.prototype.join); JSON.stringify = cap(JSON.stri
       fs.copyFileSync(path.join(pkgDir, "package.json"), path.join(root, "package.json"));
       const cli = path.join(root, "src", "cli.ts"), code = fs.readFileSync(cli, "utf8");
       if (code.split(from).length !== 2) throw new Error(`mutation one-string: the text to replace occurs ${code.split(from).length - 1} times in cli.ts`);
-      fs.writeFileSync(cli, code.replace(from, () => "console.log(textMode ? textLines(o).join(\"\\n\") : JSON.stringify(o, null, 2));"));
-      const r = long([tsx, cli], []);
-      line(r.status === 4 && r.stdout.includes("Invalid string length"), `mutation 'the result is printed as one string': ${cut(r)}`);
+      for (const [what, to] of [["", "console.log(textMode ? textLines(o).join(\"\\n\") : JSON.stringify(o, null, 2));"], [", built piece by piece", `let all = "";\n  ${from.replace("console.log(piece);", "all += piece + \"\\n\";")}\n  console.log(all);`]]) {
+        fs.writeFileSync(cli, code.replace(from, () => to));
+        const r = long([tsx, cli], []);
+        line(r.status === 4 && r.stdout.includes("Invalid string length"), `mutation 'the result is printed as one string${what}': ${cut(r)}`);
+      }
     }
   }
   // item 10: the version on every output, --text, viz gen --json and --text, an unwritable file

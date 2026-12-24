@@ -7,11 +7,12 @@ import type { check as Check } from "../../src/check/oracle.js";
  *  counterexample has for the periods it skipped (gate G5); `pairs`: it was built by the pairs of Lemma R. */
 export interface Compared { verdict: string | null; why: string | null; jumps: number; tails: number; stepped: number; periods: number; pairs: boolean }
 
-/** What is wrong with the key `acceleration` of a result that the accelerated search gives itself, or null */
-function keyOf(r: ReturnType<typeof Check>, s: { jumps?: number; tails?: number; stepped?: number }): string | null {
+/** What is wrong with the key `acceleration` of a result, or null. `marked`: the result of two searches, or the accelerated
+ *  search's own counterexample, whose key always has a note: it then says what is stepped after what it is for */
+function keyOf(r: ReturnType<typeof Check>, s: { jumps?: number; tails?: number; stepped?: number }, marked = false): string | null {
   const a = "acceleration" in r ? r.acceleration : undefined, met = !!(s.jumps || s.tails || s.stepped);
   if (met !== ("acceleration" in r)) return met ? "no key `acceleration`, and a periodic cycle was met" : "a key `acceleration`, and no periodic cycle was met";
-  return !a || (a.jumps === s.jumps && a.tails === s.tails && a.stepped === s.stepped && (a.note !== undefined) === !!s.stepped) ? null : `the key says ${JSON.stringify(a)}, and the search ${JSON.stringify(s)}`;
+  return !a || (a.jumps === s.jumps && a.tails === s.tails && a.stepped === s.stepped && (marked ? / is explored one at a time, as without --accelerate$/.test(a.note ?? "") : a.note !== undefined) === !!s.stepped) ? null : `the key says ${JSON.stringify(a)}, and the search ${JSON.stringify(s)}`;
 }
 
 export function comparePeriodic(check: typeof Check, service: string, component: string, maxStates: number): Compared {
@@ -36,13 +37,15 @@ export function comparePeriodic(check: typeof Check, service: string, component:
     if (!stats.jumps && !stats.tails) return out(verdict, null);
     // G5: the accelerated search's own, which it gives when the other search stops at a limit, replayed by `viz run` inside
     // the check. It may be another violation of the program: the first in the order of the accelerated search (section 8)
-    const own: { periods?: number; pairs?: boolean } = {};
+    const own: { periods?: number; pairs?: boolean; jumps?: number; tails?: number; stepped?: number } = {};
     let r: ReturnType<typeof Check>;
     try { r = check(service, component, { maxStates, accelerate: true, ownTrace: true, stats: own }); } catch (e) { return out(verdict, `its own counterexample: ${(e as Error).message}`); }
     periods = own.periods ?? 0;
     pairs = !!own.pairs;
     if (r.result !== "violation") return out(verdict, `its own counterexample: ${r.result}${r.result === "inconclusive" ? `, ${r.reason}` : ""}`);
-    return out(verdict, r.acceleration?.counterexample === "accelerated" && r.acceleration.note ? null : "its own counterexample is not marked");
+    if (r.acceleration?.counterexample !== "accelerated" || !r.acceleration.note) return out(verdict, "its own counterexample is not marked");
+    const key = keyOf(r, own, true);
+    return out(verdict, key && `its own counterexample: ${key}`);
   }
   // both explored to the end: the same discrete states (Theorem C)
   const only = [...fastStates].filter((x) => !plainStates.has(x)), missing = [...plainStates].filter((x) => !fastStates.has(x));
@@ -87,6 +90,8 @@ export function compareBudgets(check: typeof Check, service: string, component: 
       out.gained++;
     } else if (stats.again) {
       if (!same || !/^the accelerated search stopped first, /.test(acc?.note ?? "")) return bad("both stopped, and the result is not the one without acceleration, with the note");
+      const key = keyOf(fast, stats, true);
+      if (key) return bad(`both stopped: ${key}`);
       out.both++;
     } else if (stats.jumps || stats.tails) {
       // explored to the end past a cut run, or with a violation whose counterexample is not given
