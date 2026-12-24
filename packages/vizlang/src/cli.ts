@@ -2,6 +2,7 @@
 // viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--accelerate] [--brokers MODE] <service.viz> <component.viz>   -> JSON result on stdout
 // viz run [--trace FILE] [--seed S] [--steps N] [--max-states N] <service.viz> <component.viz>   -> JSON run on stdout
 // viz gen [--out FILE] [--runtime MODULE] <service.viz> <component.viz>   -> TypeScript module
+// viz openapi [--adapter NAME] [--out FILE] <service.viz> <component.viz>   -> OpenAPI 3.1 description (JSON)
 // Exit codes: 0 proved (check) or stopped (run), 1 violation, 2 error (syntax or type error, unreadable file, bad
 // trace, usage), 3 state budget exhausted, 4 internal error (a bug in the checker, or a module viz gen refuses).
 import fs from "node:fs";
@@ -17,6 +18,8 @@ const USAGE = `Usage: viz check [--max-states N] [--timing] [--engine bdd] [--wo
        viz run [--trace FILE] [--seed S] [--steps N] [--max-states N] [--text]
                  <service.viz> <component.viz>
        viz gen [--out FILE] [--runtime MODULE] [--json | --text] <service.viz> <component.viz>
+       viz openapi [--adapter serveHttp | serveDurable] [--out FILE] [--json | --text]
+                 <service.viz> <component.viz>
        viz --help
        viz --version
 
@@ -87,6 +90,13 @@ Before it writes the module, viz gen checks it against the component, rule by ru
 (the validator of PO17); a module that fails is not written ("result": "refused",
 "code": "gen.validation_failed", exit code 4).
 
+viz openapi prints the OpenAPI 3.1 description of the service over HTTP, or writes
+it to --out FILE: the messages and reads that a client may send, with the exact
+form of each value, and the answers. What OpenAPI has no words for is in it as
+data ("x-viz-rules"). --adapter names the adapter that serves it (default
+serveDurable for a service declared 'durable', else serveHttp); a service that
+the adapter does not start is an error ("code": "gen.openapi_not_served").
+
 Exit codes: 0 proved (check) or stopped (run), 1 violation, 2 error (syntax or type
 error, unreadable file, bad trace, usage), 3 inconclusive (the state budget was
 exhausted), 4 internal error (a bug in the checker: "result": "internal_error" on
@@ -95,7 +105,8 @@ stdout, details on stderr; or viz gen refusing a module its validator rejects:
 Every JSON output has "version", the version of viz that printed it, and every
 error, limit, warning and stop has "code", a stable name (docs/codes.md). --text
 prints the same result as text for people. viz gen --json prints the module in
-an object ("result": "generated", "module"). A usage error or a file that cannot
+an object ("result": "generated", "module"), and viz openapi --json the
+description, as a string ("result": "described", "document"). A usage error or a file that cannot
 be read or written prints "result": "usage_error" or "file_error" on stdout, and
 its text on stderr.
 Language reference: https://github.com/VIZlang/viz/blob/main/docs/spec.md`;
@@ -234,7 +245,7 @@ function traceSteps(file: string): unknown[] {
 }
 
 /** The options that take their value as the next argument (`--out FILE`): that value is never a flag. */
-const TAKES_VALUE = new Set(["--max-states", "--engine", "--workers", "--brokers", "--trace", "--seed", "--steps", "--out", "--runtime"]);
+const TAKES_VALUE = new Set(["--max-states", "--engine", "--workers", "--brokers", "--trace", "--seed", "--steps", "--out", "--runtime", "--adapter"]);
 
 /** `--text` anywhere among the options, found before any of them is read, so that an error about an earlier
  *  argument is printed in the mode asked for; with `--json` too (viz gen), the mode stays JSON. */
@@ -248,8 +259,44 @@ function textAsked(args: string[]): boolean {
   return text && !json;
 }
 
-function main(cmd: string | undefined, args: string[]): number {
-  if (cmd === "check" || cmd === "run" || cmd === "gen") textMode = textAsked(args);
+/** The arguments of a command that writes a text (`gen`, `openapi`); `own`: its options of its own, each with a value */
+function writeArgs(args: string[], own: string[]): { files: string[]; json: boolean; out?: string; more: Record<string, string | undefined> } {
+  const files: string[] = [], more: Record<string, string | undefined> = {};
+  let json = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i], name = ["--out", ...own].find((n) => a === n || a.startsWith(`${n}=`));
+    if (name !== undefined) {
+      const v = a.includes("=") ? a.slice(a.indexOf("=") + 1) : args[++i];
+      if (v === undefined || v === "") usage(`${name} needs a value`, "usage.bad_value");
+      more[name] = v;
+    } else if (a === "--json") json = true;
+    else if (a === "--text") textMode = true;
+    else if (a.startsWith("--")) usage(`unknown option '${a}'`, "usage.unknown_option", { option: a });
+    else files.push(a);
+  }
+  if (files.length !== 2) usage(undefined, "usage.arguments");
+  // the two modes exclude each other: the error itself in the default, JSON
+  if (json && textMode) { textMode = false; usage("--json and --text exclude each other", "usage.bad_value"); }
+  return { files, json, out: more["--out"], more };
+}
+
+/** Writes the text of such a command to the file `out`, or prints it; with --json or --text, prints the result that `result` makes (design
+ *  2.1), given the file when there is one */
+function written(text: string, out: string | undefined, json: boolean, result: (given?: { file: string }) => object): void {
+  if (out !== undefined) {
+    try { fs.writeFileSync(out, text); } catch (e) {
+      const message = `cannot write '${out}': ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`;
+      emit({ result: "file_error", message, file: out, code: "file.unwritable" });
+      console.error(`viz: ${safe(message)}`);
+      throw new Exit(2);
+    }
+  }
+  if (json || textMode) emit(result(out === undefined ? undefined : { file: out }));
+  else if (out === undefined) process.stdout.write(text);
+}
+
+async function main(cmd: string | undefined, args: string[]): Promise<number> {
+  if (cmd === "check" || cmd === "run" || cmd === "gen" || cmd === "openapi") textMode = textAsked(args);
   if (cmd === "check") {
     const { files: [svc, comp], maxStates, timing, engine, workers, accelerate, brokers } = checkArgs(args);
     // with --workers, `check` gives the workers the two texts read here
@@ -264,25 +311,7 @@ function main(cmd: string | undefined, args: string[]): number {
     return EXIT[r.result];
   }
   if (cmd === "gen") {
-    const files: string[] = [];
-    let out: string | undefined, runtime: string | undefined, json = false;
-    for (let i = 0; i < args.length; i++) {
-      const a = args[i];
-      const val = (name: string) => {
-        const v = a.includes("=") ? a.slice(a.indexOf("=") + 1) : args[++i];
-        if (v === undefined || v === "") usage(`${name} needs a value`, "usage.bad_value");
-        return v;
-      };
-      if (a === "--out" || a.startsWith("--out=")) out = val("--out");
-      else if (a === "--runtime" || a.startsWith("--runtime=")) runtime = val("--runtime");
-      else if (a === "--json") json = true;
-      else if (a === "--text") textMode = true;
-      else if (a.startsWith("--")) usage(`unknown option '${a}'`, "usage.unknown_option", { option: a });
-      else files.push(a);
-    }
-    if (files.length !== 2) usage(undefined, "usage.arguments");
-    // the two modes exclude each other: the error itself in the default, JSON
-    if (json && textMode) { textMode = false; usage("--json and --text exclude each other", "usage.bad_value"); }
+    const { files, json, out, more: { "--runtime": runtime } } = writeArgs(args, ["--runtime"]);
     const r = generate(read(files[0]), read(files[1]), { runtime, version: version() });
     // PO17 (Q5): a module the validator rejects is not written; a bug of viz gen, with the exit code of one
     if (r.result === "refused") {
@@ -294,17 +323,19 @@ function main(cmd: string | undefined, args: string[]): number {
       emit(r);
       return EXIT[r.result];
     }
-    if (out !== undefined) {
-      try { fs.writeFileSync(out, r.code); } catch (e) {
-        const message = `cannot write '${out}': ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`;
-        emit({ result: "file_error", message, file: out, code: "file.unwritable" });
-        console.error(`viz: ${safe(message)}`);
-        throw new Exit(2);
-      }
+    written(r.code, out, json, (given) => ({ result: "generated", code: "gen.generated", ...(given === undefined ? { module: r.code } : given) }));
+    return 0;
+  }
+  if (cmd === "openapi") {
+    const { files, json, out, more: { "--adapter": adapter } } = writeArgs(args, ["--adapter"]);
+    if (adapter !== undefined && adapter !== "serveHttp" && adapter !== "serveDurable") usage(`--adapter takes 'serveHttp' or 'serveDurable', got '${adapter}'`, "usage.bad_value");
+    // (loaded here: it has the runtime with it, which no other command needs)
+    const { describe } = await import("./openapi/index.js"), r = describe(read(files[0]), read(files[1]), adapter);
+    if (r.result !== "described") {
+      emit(r);
+      return EXIT[r.result];
     }
-    // the module itself on stdout, as before; with --json or --text, a result (design 2.1)
-    if (json || textMode) emit({ result: "generated", code: "gen.generated", ...(out === undefined ? { module: r.code } : { file: out }) });
-    else if (out === undefined) process.stdout.write(r.code);
+    written(r.document, out, json, (given) => ({ result: "described", code: "gen.described", adapter: r.adapter, ...(given === undefined ? { document: r.document } : given) }));
     return 0;
   }
   if ((cmd === "--help" || cmd === "-h" || cmd === "help") && args.length === 0) {
@@ -331,8 +362,5 @@ function internalError(e: unknown): number {
 }
 
 const [cmd, ...args] = process.argv.slice(2);
-try {
-  process.exitCode = main(cmd, args);
-} catch (e) {
-  process.exitCode = e instanceof Exit ? e.code : internalError(e);
-}
+// (without a top-level `await`, which a copy of the sources that is no ES module cannot have)
+main(cmd, args).catch((e: unknown) => (e instanceof Exit ? e.code : internalError(e))).then((code) => { process.exitCode = code; });

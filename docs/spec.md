@@ -877,8 +877,11 @@ on cli?Report(at) { if last == none or last < at { last = at  send cli!Accepted 
   value equal to a present one, or one in any gap between them (below all, between two neighbours, above all), as
   many new values per message as it has ordered fields. The verdict holds for every infinite total order.
 - **In traces and on the wire.** A value is a number, or a string of a decimal number when no JSON number holds it
-  exactly (`"18446744073709551617"`); the order is the numbers', compared exactly (a JSON number is read as the
-  number it writes, so `0.1` is below `"0.10000000000000001"`). `viz run` and the runtime read either; the runtime
+  exactly (`"0.10000000000000001"`), and for every whole number of 2^53 or more in size (`"18446744073709551617"`), which another
+  reader of JSON may round; the order is the numbers', compared exactly (a JSON number is read as the
+  number it writes, so `0.1` is below `"0.10000000000000001"`). A number is taken only when it is the one that its double is written as,
+  the double's shortest decimal: `9007199254740993`, which no double is, and 2^60 = `1152921504606846976` too, whose double is written `1152921504606847000`, would be another value in the state,
+  and a request that "Over HTTP" checks is refused for it (400). A string is always taken as it is, so a client sends such a value as one. `viz run` and the runtime read either; the runtime
   sends a value back as it would write it in a trace. Any other value is a bad message (HTTP 400).
 - **In the generated code.** A value is a string (`string | null` in the handler's types); comparisons go through
   `ordLess` from the runtime, shared with the interpreter, so the order and the error on none are the same.
@@ -1127,8 +1130,10 @@ this section says; every other program as "Generating code and running it" does.
   that the instance committed in this run of the adapter, which the header `Viz-Store` names, so two answers with one
   version saw one state.
 - **The order of the checks.** A request gets the answer of the first check it fails: the path and the method (404, also for
-  a message that the component sends; 405); a page's `Origin` (403, `runtime.origin_refused`); its size and its shape (413,
-  400); `Viz-Contract` (409, `runtime.contract_mismatch`); `authenticate` (401, `runtime.unauthenticated`); `allow` (403,
+  a message that the component sends; 405; and 400 for a target with a character that is not visible ASCII, which is percent-encoded, and in `serveDurable`
+  for a name of an instance over 256 bytes of UTF-8); a page's `Origin` (403, `runtime.origin_refused`); its size and its shape (413,
+  400; the body is UTF-8 and JSON, no object of it gives a key twice, and each
+  number of an `ordered` field is the one that its double is written as: `9007199254740993` and 2^60 are sent as strings); `Viz-Contract` (409, `runtime.contract_mismatch`); `authenticate` (401, `runtime.unauthenticated`); `allow` (403,
   `runtime.sender_refused`). Only then is anything of the instance, or of an earlier request, read. None of these
   leaves anything.
 - **`authenticate(request)`** gives the request's sender (`"Customer"`, or an opaque value, `"#ana"`), or a promise of it, and
@@ -1200,6 +1205,26 @@ this section says; every other program as "Generating code and running it" does.
   `peerAuth` keys. A run that a later one fenced answers nothing, and closes the connection.
 
 How many requests a caller may make is the host's to limit. Each costs its own size, and a message that is taken one step.
+
+### Describing the service (OpenAPI)
+
+`viz openapi [--adapter serveHttp | serveDurable] [--out FILE] [--json | --text] <service> <component>` prints the OpenAPI 3.1
+description of the service over HTTP, as JSON, or writes it to `FILE`: a path for each message that the component receives and
+for each read, with the exact form of each value (JSON Schema 2020-12), the headers, and the answers. With `--json` it prints `{"result": "described", "code": "gen.described",
+"adapter", "document"}`, the description as a string (or `"file"` in place of `"document"` with `--out`). The same sources give the same description, byte for byte.
+
+- **What it says is what the adapter does.** The adapter's checks of a request's form and the description are read from one table. A request has a
+  right form when it is valid against the description and keeps each rule of `x-viz-rules`, and only then; what remains is who sends it (401), what that
+  sender may do (403), and the state of the instance.
+- **`x-viz-rules`** has, as data, what OpenAPI has no words for: the largest body, the encoding, a key given twice, the form of a query, which headers go together. Each rule has the status
+  of its refusal. **`x-viz-numbers`** says how a number is read (as `JSON.parse` does): a number of an `ordered` type that is not the one its double is written as is refused, and is sent as a string.
+  **`x-viz-http`** has the statuses that Node's HTTP server gives by itself, with no body, to what is not HTTP/1.1 or has more than 16 KiB of path and headers: a client concludes nothing from them.
+  **`x-viz-answers`** has a row for each answer, with what a client may conclude from it on a first attempt and on a retry: `definite`, `transient` (ask again with the same id) or `unknown`.
+- **The adapter.** `serveDurable` takes units of messages and gives answers that `serveHttp` does not, so the description is of one of them (`x-viz-adapter`): the one named, else `serveDurable` for a
+  service declared `durable` and `serveHttp` for any other. It is of the checks of this section. A program without reads and senders whose host gives neither `authenticate` nor `cors` is
+  served as "Generating code and running it" says: every request described here is taken there too, but `Viz-Contract` is not read, and the answers have more members.
+- **A service that the adapter does not start** is an error, `gen.openapi_not_served` (exit code 2): one with a port with request clauses, or whose component is the
+  client of a contract with request clauses or reads.
 
 ## Semantics (what the checker explores)
 
@@ -1454,7 +1479,7 @@ code units at that place with `text`. A runtime error has `code` and `values` af
 
 A usage error prints `{"result": "usage_error", "message", "code"}` on stdout, and a file that cannot be read or
 written `{"result": "file_error", "message", "file", "code"}`; both keep their text on stderr and exit with 2.
-`--help` and `--version` print text. `--text` (on `viz check`, `viz run` and `viz gen`) prints the same result as
+`--help` and `--version` print text. `--text` (on `viz check`, `viz run`, `viz gen` and `viz openapi`) prints the same result as
 text for people, with the same exit code; the JSON stays the default.
 
 ## Running a component
