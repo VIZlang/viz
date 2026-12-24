@@ -25,7 +25,7 @@ import { generateTs } from "../src/gen/ts.js";
 import { HELPERS, findingsText, validateModule } from "../src/gen/validate/index.js";
 import * as impl from "../src/check/impl.js";
 import * as rt from "../src/runtime/index.js";
-import { MUTATIONS, writeMutant } from "./po17-mutants.js";
+import { FOUND, MUTATIONS, writeMutant } from "./po17-mutants.js";
 import { corpusPrograms, gatePrograms, randomPrograms, type Program } from "./po17-programs.js";
 
 const t0 = performance.now();
@@ -122,7 +122,7 @@ const all = groups.flatMap(([, ps]) => ps);
 console.log(`  ${all.length} programs (${corpus.length} corpus, ${own.length} own, ${random.programs.length} random), ${handlers} handlers; generation ~${genMs.toFixed(0)} ms, validation ~${valMs.toFixed(0)} ms, ${ms(t1)} with the loading`);
 
 // ---------------------------------------------------------------- G2
-console.log("[G2: every mutation of the generator rejected by a program of G1 or G4]");
+console.log("[G2: every mutation of the generator rejected by the program of G1 or G4 that it names]");
 const t2 = performance.now();
 const mutDir = path.join(tmp, "mutants");
 fs.mkdirSync(mutDir);
@@ -132,20 +132,20 @@ const by = { corpus: 0, own: 0, random: 0 };
 for (const mu of MUTATIONS) {
   const { generateTs: gen } = await import(pathToFileURL(writeMutant(mutDir, mu)).href) as { generateTs: typeof generateTs };
   let at: Program | undefined, finding = "";
-  for (const p of all) {
-    let code: string;
-    try { code = gen(p.service, p.component); } catch { continue; }
-    const r = validateModule(p.service, p.component, code);
-    if (r.findings.length) { at = p; finding = findingsText(r.findings.slice(0, 1)); break; }
+  const [name, begins] = FOUND[mu.name] ?? ["none", "none"], p = all.find((x) => x.name === name);
+  if (p) {
+    const r = validateModule(p.service, p.component, gen(p.service, p.component));
+    if (r.findings.length) finding = findingsText(r.findings.slice(0, 1));
+    if (/^[\w.]+/.exec(finding)?.[0] === begins) at = p;
   }
-  line(at !== undefined, `${mu.name} [${mu.rules.join(" ")}] (${mu.what}) rejected`);
+  line(at !== undefined, `${mu.name} [${mu.rules.join(" ")}] (${mu.what}) rejected on ${name} by ${begins}: ${p ? finding || "no finding" : "no such program"}`);
   if (!at) continue;
   killed++;
   const where = isCorpus.has(at.name) ? "corpus" : isOwn.has(at.name) ? "own" : "random";
   by[where]++;
   console.log(`  ${mu.rules.join(" ").padEnd(10)} ${mu.name.padEnd(22)} on ${at.name}: ${finding.length > 110 ? `${finding.slice(0, 110)}…` : finding}`);
 }
-console.log(`  ${killed} of ${MUTATIONS.length} rejected (the programs tried in the order corpus, own, random): ${by.corpus} by the corpus, ${by.own} by none of the corpus but by a gate program, ${by.random} by a random program only; ${ms(t2)}`);
+console.log(`  ${killed} of ${MUTATIONS.length} rejected: ${by.corpus} by a program of the corpus, ${by.own} by one of the gates', ${by.random} by a random one; ${ms(t2)}`);
 {
   // what the list must hold (G2)
   const groupOf = (g: string) => MUTATIONS.filter((m) => m.group === g);

@@ -58,7 +58,7 @@ import { type Exchanges, type ExchangesData, type Refusal, type Reply, type Sent
 import { Renderer } from "../run/render.js";
 import { mapZones, serviceFromData } from "../gen/model.js";
 import { ageOf, type AgeOf } from "./age.js";
-import { isA } from "./hooks.js";
+import { heldBy, isA } from "./hooks.js";
 import { VERSION } from "../version.js";
 
 /** A type as a generated module writes it: a date of a named zone has the hash of its rules, not their table */
@@ -412,14 +412,85 @@ export class OtherRules extends RuntimeErr {
   constructor(message: string, readonly runtime: object, values: Record<string, unknown>) { super(message, undefined, { code: "runtime.tz_stored_mismatch", values }); }
 }
 
-/** A thrown value as text, never throwing itself (a bigint, a circular object, an error whose `message` getter throws, an
- *  object whose toString throws). */
-export function describeThrown(v: unknown): string {
-  if (isA(v, Error)) { try { return String(v.message); } catch { return "an error whose message cannot be read"; } }
-  if (typeof v === "string") return v;
-  try { const j = JSON.stringify(v); if (j !== undefined) return j; } catch { /* not JSON: a bigint or a cycle */ }
-  try { return String(v); } catch { /* no text of its own */ }
-  try { return Object.prototype.toString.call(v); } catch { return "a value whose description throws"; }
+/** what the host is told of the instances `names`, made with one key by a version that allowed it (item9-proof.md 3.12, 9) */
+export const pairText = (key: string, names: string[]): string => `the instances ${names.map((x) => `'${x}'`).join(" and ")} have one key, ${JSON.stringify(key)}: they go on, and what is proved for each key does not hold for this one`;
+/** The refusal of a name with no instance whose key is another instance's (item9-proof.md 3.12): nothing is run or made. It does not
+ *  name the other; `runtime`: whose instances they are; `entity`: the name refused */
+export class InstanceKeyTaken extends RuntimeErr {
+  constructor(readonly runtime: object, readonly entity: string, key: string) { super(`the instance key of '${entity}', ${JSON.stringify(key)}, is another instance's: two instances never have one key`, undefined, { code: "runtime.instance_key_taken", values: { entity, key } }); }
+}
+
+/** What the texts of the errors of one entry may still take together (rule H, docs/design/durable-proof.md 3.9): their
+ *  characters, and the values and fields read to write an object out. The host's errors may hold one another in any way, so
+ *  that each text is short and all of them have no end in practice */
+export interface Room { left: number }
+const ROOM = 10_000_000, LARGE = 10_000, SMALL = 100;
+export const roomFor = (): Room => ({ left: ROOM });
+
+/**
+ * A thrown value as text, never throwing itself (a bigint, a circular object, an error whose `message` getter throws, an
+ * object whose toString throws). A value that is no error is written as JSON, or by its first fields when that takes more
+ * than `LARGE` characters, values and fields. With `room`, the texts written with it are bounded together: a message takes a
+ * tenth of what is left at most, an object `LARGE` while nine tenths are left, and each `SMALL` at least, so that every one is
+ * named; once nothing is left an object is not opened.
+ */
+export function describeThrown(v: unknown, room?: Room): string {
+  const text = textOf(v, room);
+  if (!room) return text;
+  const most = Math.max(SMALL, Math.floor(room.left / 10));
+  room.left = Math.max(0, room.left - Math.min(most, text.length));
+  return text.length > most ? `${text.slice(0, most)}... (cut)` : text;
+}
+function textOf(v: unknown, room?: Room): string {
+  let of = v;
+  if (isA(v, Error)) { try { of = v.message; } catch { return "an error whose message cannot be read"; } }
+  // (a message that is an error is given by its own)
+  if (of !== v && isA(of, Error)) { const m = heldBy(of, "message"); if (typeof m === "string") return m; }
+  if (typeof of === "string") return of;
+  if (typeof of === "object" && of !== null) {
+    if (room && !room.left) return "an object, not written out";
+    // (a message with a text of its own is that text)
+    if (of !== v && ownText(of)) try { const own = String(of); if (own !== Object.prototype.toString.call(of)) return own; } catch { /* written as any other object */ }
+    const j = jsonOf(of, !room || room.left > 0.9 * ROOM ? LARGE : SMALL, room);
+    if (j !== undefined) return j;
+  }
+  // (an array with a bigint or a cycle: its own text would go through all it holds)
+  try { if (!Array.isArray(of)) return String(of); } catch { /* no text of its own */ }
+  try { return Object.prototype.toString.call(of); } catch { return "a value whose description throws"; }
+}
+/** whether the object `v` has a function of its own for its text, not one that every object, list or error has: those give none, or
+ *  go through all it holds (one of another realm's objects says no more than `Object.prototype.toString`, by which `textOf` knows it) */
+function ownText(v: object): boolean {
+  try { const f: unknown = v.toString; return !Array.isArray(v) && (typeof (v as { [Symbol.toPrimitive]?: unknown })[Symbol.toPrimitive] === "function" || (typeof f === "function" && ![Object, Array, Error].some((c) => f === c.prototype.toString))); } catch { return false; }
+}
+/** the JSON of the object `v`, or its first fields when it takes more than `most`; of a list with none (a bigint, a cycle), the
+ *  members before that; none for another object that has none */
+function jsonOf(v: object, most: number, room?: Room): string | undefined {
+  const STOP = {}, seen: string[] = [], use = (n: number) => { if (room) room.left = Math.max(0, room.left - n); };
+  let left = most, root: unknown = STOP, list = false;
+  const spend = (n: number) => { left -= n; use(n); if (left < 0) throw STOP; };
+  try {
+    return JSON.stringify(v, function (this: unknown, k: string, x: unknown) {
+      const top = root === STOP;
+      if (top) { root = x; list = Array.isArray(x); }
+      else if (this === root && seen.length < SMALL) {
+        const s = typeof x === "string" ? JSON.stringify(x.length > SMALL ? `${x.slice(0, SMALL)}...` : x) : typeof x === "bigint" ? (BigInt.asIntN(64, x) === x ? String(x) : "...") : (typeof x === "object" && x !== null) || typeof x === "function" || typeof x === "symbol" ? "..." : String(x);
+        seen.push(list ? s : `${JSON.stringify(k.slice(0, SMALL))}:${s}`);
+      }
+      // (an object's fields are listed whole before the first is read, those that are not enumerable too, which no text shows: they
+      // all count. The fields of `v` itself, and a list, which its own `toJSON` may have made whole, count for the texts written
+      // together alone, since they are read one by one)
+      const lists = typeof x !== "object" || x === null ? 0 : Array.isArray(x) ? x.length : Reflect.ownKeys(x).length, once = top || Array.isArray(x);
+      if (once) use(lists);
+      spend(1 + k.length + (typeof x === "string" ? x.length : once ? 0 : lists));
+      return x;
+    });
+  } catch (e) {
+    // (a depth the stack does not hold is too large too)
+    if (e !== STOP && !((list || isA(e, RangeError)) && seen.length)) return undefined;
+    const all = [...seen, "..."].join();
+    return list ? `[${all}]` : `{${all}}`;
+  }
 }
 
 /** PO11: a step that ended with an exception after it found breaches. The runtime creates it, so it always carries
@@ -564,6 +635,8 @@ interface Instance {
   /** with time: the clock's reading when this runtime made the instance, before any step of it (none: an instance taken
    *  from the durable payload). Not a part of what is persisted: `observed` alone reads it */
   made?: number;
+  /** not persisted: the steps this runtime committed (`Runtime.version`) */
+  steps?: number;
   /** the ids of the messages in flight from the component, per port and conversation (see `qkey`), in queue order */
   inflight: Map<string, string[]>;
   /** per port, the ids received (requires ports, to tell copies; `dedup` ports, to tell copies and number them), each
@@ -800,12 +873,34 @@ export class Runtime {
     return i;
   }
 
+  /** Item 9 (item9-proof.md 3.12, Lemma I): the names of the instances there are, by their key: one, but for the pairs that a version
+   *  without this rule made. The durable runtime adds those of its store at the restart */
+  private readonly owners = new Map<string, string[]>();
+  /** the keys that check 6a asked the host for, each for the instance of its entity made in the same turn (3.12, 7) */
+  private readonly asked = new Map<string, { key: string }>();
+  /** notes that `entity` has an instance with the key `key`: the other names of that key, when this one is new to it */
+  ownKey(entity: string, key: string): string[] {
+    const had = this.owners.get(key) ?? [];
+    if (had.includes(entity)) return [];
+    this.owners.set(key, [...had, entity]);
+    return had;
+  }
+  /** `entity` has no instance with the key `key` (none: a component without keys) */
+  private freeKey(entity: string, key: Value | undefined): void {
+    // (nor is it free while the instance of `entity` has it: whatever the path, a key is freed only when no instance has it)
+    if (typeof key !== "string" || this.instances.get(entity)?.state.ik === key) return;
+    const left = (this.owners.get(key) ?? []).filter((x) => x !== entity);
+    if (left.length) this.owners.set(key, left); else this.owners.delete(key);
+  }
   private keyOf(entity: string): string { const of = this.opts.instanceKey; return of ? of.call(this.opts, entity) : Runtime.instanceKey(entity); }
   /** The instance key of an entity of a `per` component: the entity, as an opaque value. */
   static instanceKey(entity: string): string { return entity.startsWith("#") ? entity : `#${entity}`; }
 
+  /** refuses `entity` when another name has the key `key` */
+  private freeFor(entity: string, key: string): void { if (this.owners.get(key)?.some((x) => x !== entity)) throw new InstanceKeyTaken(this, entity, key); }
   private initial(entity: string): State {
     const s = this.initialOf(entity);
+    if (s.k === "ok" && s.state.ik !== undefined) this.freeFor(entity, s.state.ik as string);
     if (s.k !== "ok") throw new RuntimeErr(`error creating the initial state of '${entity}'`);
     return s.state;
   }
@@ -813,13 +908,26 @@ export class Runtime {
     let inst = this.instances.get(entity);
     if (!inst) {
       inst = this.instanceIn(this.initial(entity));
-      if (this.sem.timed) inst.state.now = inst.made = this.now(entity);
+      // (its key is its own from here, with no call of the host since the test: an entry made from the clock finds it. Only the
+      // claim that is this call's is given up: an entry made from the clock on the same name finds the claim there)
+      const key = inst.state.ik as string | undefined, mine = key !== undefined && !this.owners.get(key)?.includes(entity);
+      if (key !== undefined) this.ownKey(entity, key);
+      try { if (this.sem.timed) inst.state.now = inst.made = this.now(entity); } catch (e) { if (mine) this.freeKey(entity, key); throw e; }
+      // (an entry made from the clock may have made the instance: it is the one, with the key that it has)
+      const there = this.instances.get(entity);
+      if (there) { if (mine) this.freeKey(entity, key); return there; }
+      // (one made from the clock and removed by the host has freed the key: the test and the claim again, with no call of the host after)
+      if (key !== undefined) { this.freeFor(entity, key); this.ownKey(entity, key); }
       this.instances.set(entity, inst);
     }
     return inst;
   }
   /** The initial state of the instance of `entity`. */
-  private initialOf(entity: string) { return this.sem.initial(this.sem.opts.per ? { key: this.keyOf(entity) } : {}); }
+  private initialOf(entity: string) {
+    const a = this.asked.get(entity);
+    this.asked.delete(entity);
+    return this.sem.initial(this.sem.opts.per ? { key: a ? a.key : this.keyOf(entity) } : {});
+  }
   /** An instance in state `state`, nothing else recorded. */
   private instanceIn(state: State): Instance {
     return { state, inflight: new Map(), seen: this.sem.ports.map(() => new Map()), exch: this.sem.ports.map(() => null), gen: new Map(), due: new Map(), late: new Set(), lagged: new Set(), peer: new Map(), replies: new Map(), ...(this.rules.length ? { rules: this.rules } : {}) };
@@ -841,16 +949,18 @@ export class Runtime {
     const p = this.sem.ports[this.port(port)];
     const m = p.contract.messages.get(msg);
     if (!m) throw new BadMessage(`port '${port}' has no message '${msg}'`);
-    // item 9: the sender of a message is not one of its fields (`receive` takes it apart, and adds it as the last)
-    const fields = p.from && m.fields.at(-1)?.name === SENDER ? m.fields.slice(0, -1) : m.fields;
+    // item 9: the sender of a message received is not one of its fields (`receive` takes it apart, and adds it as the last).
+    // A message sent has none: a field of it may be named `from`
+    const fields = p.from && p.contract.msgDir.get(msg) === "?" ? m.fields.slice(0, -1) : m.fields;
     return this.wireValues(msg, fields, values);
   }
   /** the values of `what` (a message, or a read's parameters) from their wire form, each checked against its field */
   private wireValues(what: string, fields: { name: string; type: LangType }[], values: unknown[]): Value[] {
     if (!Array.isArray(values)) throw new BadMessage(`the values of ${what} must be a list, one per field`);
     if (values.length !== fields.length) throw new BadMessage(`${what} has ${fields.length} field(s), got ${values.length}`);
-    // (a place that the list does not have is a value that is undefined: `map` would pass it by)
-    return Array.from(values, (v, k) => {
+    // (each place read once, by its number, one per field: a list's own iterator may give others, and `map` passes by a place that it does not have)
+    return fields.map((_, k) => {
+      const v = values[k];
       const t = fields[k].type;
       if (t.k === "opaque" && typeof v !== "string") throw new BadMessage(`field '${fields[k].name}' must be a string`);
       if (t.k === "time" && !Number.isInteger(v)) throw new BadMessage(`field '${fields[k].name}' is an instant: whole ms of the runtime's clock`);
@@ -903,6 +1013,38 @@ export class Runtime {
     if (!this.sem.allowed(p, ev, [sender!])) throw new RuntimeErr(`'allow' does not list the sender ${shownValue(sender!)} for ${p.name}${ev}`, undefined, { code: "runtime.sender_refused", values: { port: p.name, event: ev } });
   }
   private noSenders(port: string): never { throw new BadMessage(`port '${port}' has no senders ('from'): give none`); }
+
+  /** Item 9: the key of the conversation of every message to `entity` on `port`, when it is the instance's own (a `provides`
+   *  port of a `per` component): such a message needs no key. Null on any other port */
+  ownConversation(entity: string, port: string): Value {
+    if (this.sem.kind[this.port(port)] !== "inst") return null;
+    const had = this.instances.get(entity)?.state.ik;
+    if (had !== undefined) return had;
+    const was = this.asked.get(entity);
+    if (was) return was.key;
+    const a = { key: this.keyOf(entity) };
+    this.asked.set(entity, a);
+    queueMicrotask(() => { if (this.asked.get(entity) === a) this.asked.delete(entity); });
+    return a.key;
+  }
+  /** Item 9: whether a message on `port` needs its conversation's key (`receive`'s `key`) */
+  needsKey(port: string): boolean { return this.sem.kind[this.port(port)] === "keyed"; }
+
+  /** Item 9: `allow`, for an adapter that has an answer of its own to give before the instance is entered (a response it
+   *  kept): throws what `receive` or `read` would for this sender of the message or read `event`. */
+  authorize(entity: string, port: string, event: string, sender: Value | undefined): void {
+    const p = this.sem.ports[this.port(port)], read = p.contract.reads?.some((x) => x.name === event);
+    if (p.from) this.sender(entity, read ? "read" : "receive", p, `${read ? "@" : "?"}${event}`, sender);
+    else if (sender !== undefined) this.noSenders(port);
+  }
+  /** Checks the arguments of the read `read`, as `message` does a message's values */
+  readArguments(port: string, read: string, args: unknown[]): Value[] {
+    const r = this.sem.ports[this.port(port)].contract.reads?.find((x) => x.name === read);
+    if (!r) throw new BadMessage(`port '${port}' has no read '${read}'`);
+    return this.wireValues(read, r.params, args);
+  }
+  /** The steps that the instance of `entity` committed in this runtime (0: none): two reads with one version saw one state */
+  version(entity: string): number { return this.instances.get(entity)?.steps ?? 0; }
 
   /** Item 9 (PO13): the value of the read `read` of `port`, a function of the instance's committed state and of `args`,
    *  both in the wire form of a message's fields. It runs no step and no monitor of the instance, reads no clock and no
@@ -1030,7 +1172,7 @@ export class Runtime {
     if (p.from) vals.push(opts.sender!);
     const rr = pairsReplies(p);
     if (rr && typeof opts.id !== "string") throw new BadMessage(`port '${port}' has request clauses: a request needs an id, a string, the same on every retry`);
-    if (kind === "keyed" && (typeof opts.key !== "string" || !opts.key.startsWith("#"))) {
+    if (this.needsKey(port) && (typeof opts.key !== "string" || !opts.key.startsWith("#"))) {
       throw new BadMessage(`port '${port}' is keyed: the message needs its conversation's key, an opaque value such as "#a1"`);
     }
     // item 9: a request the instance has on record is answered from it, before the counters and the clock are read. `h`:
@@ -1688,6 +1830,7 @@ export class Runtime {
     }
     inst.state = r.state;
     this.peerRedelivers(inst, came && r.outcome === "received" ? { qk: this.qkey(i, key), m: came, ...(m?.id !== undefined ? { id: m.id } : {}) } : null);
+    inst.steps = (inst.steps ?? 0) + 1;
     if (att?.request && (r.outcome === "rejected" || r.outcome === "refused")) {
       const { id, h, k } = att.request;
       const reason = r.outcome === "refused" ? undefined : act.type === "deliver" && act.late ? "late" as const : win ? "window" as const : "protocol" as const;
@@ -2437,12 +2580,20 @@ export class Runtime {
    *  for what reads no rule (a settlement, a view of the state) */
   importInstance(entity: string, d: InstanceData | null, settling = false): void {
     if (this.holds.has(entity)) throw new Error(`internal error: an instance replaced while an entry on '${entity}' is going on`);
-    if (!d) { this.instances.delete(entity); return; }
+    const had = this.instances.get(entity)?.state.ik;
+    if (!d) { this.instances.delete(entity); this.freeKey(entity, had); return; }
     const other = this.otherRules(entity, d);
     if (other && !settling) throw other;
-    // (the same rules, under this module's release and names)
-    this.instances.set(entity, { ...instanceOf(d), ...(other || !this.rules.length ? {} : { rules: this.rules }), past: { owed: this.owedLate(d.state), dropped: [] } });
+    // (the same rules, under this module's release and names; made first: data of another shape throws here, and takes no key)
+    const inst: Instance = { ...instanceOf(d), ...(other || !this.rules.length ? {} : { rules: this.rules }), past: { owed: this.owedLate(d.state), dropped: [] } };
+    // (a pair that a version without 3.12 made goes on, and is told: once, as the first import of the second name)
+    const pair = d.state.ik !== undefined ? this.ownKey(entity, d.state.ik as string) : [];
+    if (pair.length && !settling) console.error(`viz runtime: ${pairText(d.state.ik as string, [...pair, entity])}`);
+    this.instances.set(entity, inst);
+    this.freeKey(entity, had); // (one that it has no more)
   }
+  /** The durable runtime's view of an instance: the keys that `other`'s instances have, so that a second name is refused here too */
+  knowKeys(other: Runtime): void { for (const [k, names] of other.owners) this.owners.set(k, [...names]); }
   /** item4-proof.md 5.8: the refusal of the instance `d` of `entity` when it was made under other rules than this module's,
    *  else null. The rules are the same when the hashes are, clock by clock (Lemma 7: a hash fixes all that a clock
    *  reads), whatever the release and the names; an instance with no record has none */

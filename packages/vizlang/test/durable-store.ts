@@ -2,7 +2,7 @@
 // src/runtime/store/ (the interface, the reference model, CHECK, the deletion rule with D1 and D2's holds, fencing at
 // the interface, the fault-injecting store). Each gate runs on the store's code as it is, and on each mutation of G6
 // that M3's code carries (and some beyond G6: K2 without its extra records, and no K0, among them); every gate must pass on the code
-// (the converse: no false alarm on an honest store), and every mutation must fail at least one gate.
+// (the converse: no false alarm on an honest store), and every mutation must fail the gate that its row names.
 //
 //   ref     the reference model (2.3, durable-op6.md 3.1): fence, commit (ok, conflict, fenced), list, outbox, reads
 //           that are copies;
@@ -30,9 +30,9 @@
 //           fenced or breach, and the keys a breach names) must be the model's.
 //
 //   tsx test/durable-store.ts [--quick] [--gate NAME] [--mutant NAME | --no-mutants]
-// With --quick (part of `npm test`), the gates run fewer cases and a mutation stops at the first gate it fails.
-// The exit code is 1 when a gate fails on the code, or a mutation passes every gate (with --gate, a mutation that
-// survives the one gate is reported, not failed). An unknown --gate or --mutant, or --mutant with --no-mutants, is an error.
+// With --quick (part of `npm test`), the gates run fewer cases. A mutation runs against the gate that its row names.
+// The exit code is 1 when a gate fails on the code, or a mutation passes its gate or cannot run (with --gate, all of them run
+// against that one, and another gate's mutation that survives it is reported, not failed). An unknown --gate or --mutant, or --mutant with --no-mutants, is an error.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -42,6 +42,7 @@ import type * as Real from "../src/runtime/store/index.js";
 import type { CommitId, RecordKey, Snapshot, StoredRecord, Txn, CheckResult, Plan } from "../src/runtime/store/index.js";
 import * as P5 from "./durable-p5.js";
 import * as O6 from "./durable-op6.js";
+import { checkNames } from "./names.js";
 
 type M = typeof Real;
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -53,58 +54,58 @@ const argOf = (n: string) => { const i = process.argv.indexOf(`--${n}`); return 
 // The mutations of G6 that M3's code carries (section 9), and some beyond G6. Each is a text of src/runtime/store/
 // replaced in a copy of the directory.
 
-interface Mutation { name: string; what: string; file: string; from: string; to: string }
+interface Mutation { name: string; gate: string; what: string; file: string; from: string; to: string }
 const MUTATIONS: Mutation[] = [
-  { name: "no-D1", what: "D1 removed: a commit deletes the commit record of the state record it read", file: "rule.ts",
+  { name: "no-D1", gate: "rule", what: "D1 removed: a commit deletes the commit record of the state record it read", file: "rule.ts",
     from: "if (e.input === null) return !(read !== null && e.key === commitKey(read.v, read.c));", to: "if (e.input === null) return true;" },
-  { name: "no-ack-mark", what: "the deletion rule without the `acknowledged` mark: a pending input's record is released", file: "rule.ts",
+  { name: "no-ack-mark", gate: "rule", what: "the deletion rule without the `acknowledged` mark: a pending input's record is released", file: "rule.ts",
     from: "return e.input.status === \"acknowledged\" && !index.has(e.key);", to: "return !index.has(e.key);" },
-  { name: "no-horizon", what: "the deletion rule without the response horizon", file: "rule.ts",
+  { name: "no-horizon", gate: "rule", what: "the deletion rule without the response horizon", file: "rule.ts",
     from: "return e.input.status === \"acknowledged\" && !index.has(e.key);", to: "return e.input.status === \"acknowledged\";" },
-  { name: "no-holds", what: "R4 removed: no holds (D2)", file: "rule.ts", from: "if (readGen < s.g && !released(e, D.state, s.index)) {", to: "if (false) {" },
-  { name: "o2b-read-hold", what: "O2 (b) judged on the read's hold, not the one R4 raises in the same commit (a raised hold lifted)", file: "rule.ts",
+  { name: "no-holds", gate: "rule", what: "R4 removed: no holds (D2)", file: "rule.ts", from: "if (readGen < s.g && !released(e, D.state, s.index)) {", to: "if (false) {" },
+  { name: "o2b-read-hold", gate: "ref", what: "O2 (b) judged on the read's hold, not the one R4 raises in the same commit (a raised hold lifted)", file: "rule.ts",
     from: "const h = held.get(e.key);", to: "const h = e.held;" },
-  { name: "no-version-check", what: "no version check in the store (SA2)", file: "memory.ts",
+  { name: "no-version-check", gate: "ref", what: "no version check in the store (SA2)", file: "memory.ts",
     from: "if (this.version(x) !== expect || g !== this.F) return \"conflict\";", to: "if (g !== this.F) return \"conflict\";" },
-  { name: "no-R1", what: "R1 removed: the commit does not compare the generation", file: "memory.ts",
+  { name: "no-R1", gate: "ref", what: "R1 removed: the commit does not compare the generation", file: "memory.ts",
     from: "if (g < this.F) return \"fenced\";\n    if (this.version(x) !== expect || g !== this.F) return \"conflict\";", to: "if (this.version(x) !== expect) return \"conflict\";" },
-  { name: "no-extra", what: "beyond G6: K2 without the extra records (a lost update's witness)", file: "check.ts",
+  { name: "no-extra", gate: "check", what: "beyond G6: K2 without the extra records (a lost update's witness)", file: "check.ts",
     from: "if (extra.length) failed.push(", to: "if (false) failed.push(" },
-  { name: "no-K0", what: "beyond G6: no K0 (the executor's expectation)", file: "check.ts",
+  { name: "no-K0", gate: "check", what: "beyond G6: no K0 (the executor's expectation)", file: "check.ts",
     from: "if (o.expect !== undefined && (S?.c ?? null) !== o.expect)", to: "if (false)" },
   // the witnesses of CHECK, each clause alone, and what the runtime takes from the records it writes
-  { name: "no-K1", what: "K1 removed: records without a state record", file: "check.ts", from: "if (D.records.size) failed.push(", to: "if (false) failed.push(" },
-  { name: "no-K4-above", what: "K4 without its bound: a key of live above the state record's version", file: "check.ts", from: "if (parseKey(e.key).v > S.v) failed.push", to: "if (false) failed.push" },
-  { name: "no-K4-manifest", what: "K4 without the comparison of the manifest and the state record", file: "check.ts", from: "if (S.man.v !== S.v || S.man.c !== S.c) failed.push", to: "if (false) failed.push" },
-  { name: "K3-outbox-only", what: "K3 on the outbox entries only: a commit record changed under its key passes", file: "check.ts",
+  { name: "no-K1", gate: "check", what: "K1 removed: records without a state record", file: "check.ts", from: "if (D.records.size) failed.push(", to: "if (false) failed.push(" },
+  { name: "no-K4-above", gate: "check", what: "K4 without its bound: a key of live above the state record's version", file: "check.ts", from: "if (parseKey(e.key).v > S.v) failed.push", to: "if (false) failed.push" },
+  { name: "no-K4-manifest", gate: "check", what: "K4 without the comparison of the manifest and the state record", file: "check.ts", from: "if (S.man.v !== S.v || S.man.c !== S.c) failed.push", to: "if (false) failed.push" },
+  { name: "K3-outbox-only", gate: "check", what: "K3 on the outbox entries only: a commit record changed under its key passes", file: "check.ts",
     from: "if (r && sha256(r) !== e.hash)", to: "if (r && r.kind === \"outbox\" && sha256(r) !== e.hash)" },
-  { name: "K5-key-order", what: "K5 with the entries of a commit in the order of their keys (10 before 2): a sound commit of ten messages is a breach", file: "check.ts",
+  { name: "K5-key-order", gate: "ref", what: "K5 with the entries of a commit in the order of their keys (10 before 2): a sound commit of ten messages is a breach", file: "check.ts",
     from: ".sort((a, b) => parseKey(a.key).j - parseKey(b.key).j)", to: "" },
-  { name: "breach-settled-unnamed", what: "5.5: a settled unit named `may have been handed`", file: "check.ts", from: "e?.kind === \"outbox\" && e.status === \"settled\" ? \"settled\" : mem", to: "mem" },
-  { name: "breach-ids-unnamed", what: "5.5: a breach names an input without its ids", file: "check.ts", from: "ids: r.input.ids, response: r.response, status", to: "ids: [], response: r.response, status" },
-  { name: "breach-response-unnamed", what: "5.5: a breach names an input without its response", file: "check.ts", from: "ids: r.input.ids, response: r.response, status", to: "ids: r.input.ids, response: null, status" },
-  { name: "breach-tombs-unnamed", what: "R6: a breach does not name the tombstones", file: "check.ts", from: "tombs: [...(D.state?.man.tomb ?? [])]", to: "tombs: []" },
-  { name: "echo-any-sender", what: "O2 (a): the echo of one VIZ sender lifts the holds of another's records", file: "rule.ts",
+  { name: "breach-settled-unnamed", gate: "check", what: "5.5: a settled unit named `may have been handed`", file: "check.ts", from: "e?.kind === \"outbox\" && e.status === \"settled\" ? \"settled\" : mem", to: "mem" },
+  { name: "breach-ids-unnamed", gate: "check", what: "5.5: a breach names an input without its ids", file: "check.ts", from: "ids: r.input.ids, response: r.response, status", to: "ids: [], response: r.response, status" },
+  { name: "breach-response-unnamed", gate: "check", what: "5.5: a breach names an input without its response", file: "check.ts", from: "ids: r.input.ids, response: r.response, status", to: "ids: r.input.ids, response: null, status" },
+  { name: "breach-tombs-unnamed", gate: "check", what: "R6: a breach does not name the tombstones", file: "check.ts", from: "tombs: [...(D.state?.man.tomb ?? [])]", to: "tombs: []" },
+  { name: "echo-any-sender", gate: "rule", what: "O2 (a): the echo of one VIZ sender lifts the holds of another's records", file: "rule.ts",
     from: " && r?.kind === \"commit\" && r.input?.from === s.echo.from)", to: ")" },
-  { name: "commit-hprev-lost", what: "3.3: the commit record and the manifest without the hash of the state record read", file: "rule.ts", from: "const hprev = read ? sha256(read) : null;", to: "const hprev = null;" },
-  { name: "commit-hstate-lost", what: "3.3: the commit record without the hash of its state record", file: "rule.ts", from: "hstate: sha256(state)", to: "hstate: \"\"" },
-  { name: "manifest-input-lost", what: "3.3: the manifest without the ids of its input", file: "rule.ts", from: "input: input ? [...input.ids] : null, n: outbox.length", to: "input: null, n: outbox.length" },
-  { name: "commit-trace-lost", what: "3.3: the commit record without the step's trace", file: "rule.ts", from: "trace: s.trace ?? null", to: "trace: null" },
-  { name: "live-unsorted", what: "5.6: live not in the order of its keys (two runs write different bytes for one state)", file: "rule.ts",
+  { name: "commit-hprev-lost", gate: "ref", what: "3.3: the commit record and the manifest without the hash of the state record read", file: "rule.ts", from: "const hprev = read ? sha256(read) : null;", to: "const hprev = null;" },
+  { name: "commit-hstate-lost", gate: "ref", what: "3.3: the commit record without the hash of its state record", file: "rule.ts", from: "hstate: sha256(state)", to: "hstate: \"\"" },
+  { name: "manifest-input-lost", gate: "ref", what: "3.3: the manifest without the ids of its input", file: "rule.ts", from: "input: input ? [...input.ids] : null, n: outbox.length", to: "input: null, n: outbox.length" },
+  { name: "commit-trace-lost", gate: "ref", what: "3.3: the commit record without the step's trace", file: "rule.ts", from: "trace: s.trace ?? null", to: "trace: null" },
+  { name: "live-unsorted", gate: "ref", what: "5.6: live not in the order of its keys (two runs write different bytes for one state)", file: "rule.ts",
     from: "const live = [...m.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));", to: "const live = [...m.values()].reverse();" },
-  { name: "prepare-damaged-read", what: "3.3: a commit computed from a read without its own commit record", file: "rule.ts", from: "if (read && head?.kind !== \"commit\") throw", to: "if (false) throw" },
-  { name: "canonical-unsorted", what: "5.6: the keys of an object in the order they were written", file: "canonical.ts", from: "!== undefined).sort()", to: "!== undefined)" },
-  { name: "canonical-unsafe-number", what: "5.6: a number that is not a safe integer written", file: "canonical.ts", from: "if (!Number.isSafeInteger(v)) throw", to: "if (false) throw" },
-  { name: "model-conflict-first", what: "durable-op6.md 3.1: a commit of a fenced generation on another version answers conflict (a breach, where a fence is none)", file: "memory.ts",
+  { name: "prepare-damaged-read", gate: "ref", what: "3.3: a commit computed from a read without its own commit record", file: "rule.ts", from: "if (read && head?.kind !== \"commit\") throw", to: "if (false) throw" },
+  { name: "canonical-unsorted", gate: "ref", what: "5.6: the keys of an object in the order they were written", file: "canonical.ts", from: "!== undefined).sort()", to: "!== undefined)" },
+  { name: "canonical-unsafe-number", gate: "ref", what: "5.6: a number that is not a safe integer written", file: "canonical.ts", from: "if (!Number.isSafeInteger(v)) throw", to: "if (false) throw" },
+  { name: "model-conflict-first", gate: "ref", what: "durable-op6.md 3.1: a commit of a fenced generation on another version answers conflict (a breach, where a fence is none)", file: "memory.ts",
     from: "if (g < this.F) return \"fenced\";\n    if (this.version(x) !== expect || g !== this.F) return \"conflict\";", to: "if (this.version(x) !== expect) return \"conflict\";\n    if (g < this.F) return \"fenced\";\n    if (g !== this.F) return \"conflict\";" },
-  { name: "model-key-again", what: "2.3: the reference model takes a key it already holds", file: "memory.ts", from: "if (this.has(x, k) || recs.has(k)) throw", to: "if (recs.has(k)) throw" },
-  { name: "model-list-stateless", what: "2.3: list() without an instance that has records and no state record (its breach is never seen)", file: "memory.ts",
+  { name: "model-key-again", gate: "ref", what: "2.3: the reference model takes a key it already holds", file: "memory.ts", from: "if (this.has(x, k) || recs.has(k)) throw", to: "if (recs.has(k)) throw" },
+  { name: "model-list-stateless", gate: "ref", what: "2.3: list() without an instance that has records and no state record (its breach is never seen)", file: "memory.ts",
     from: ".filter(([, i]) => i.reg !== null || i.recs.size > 0)", to: ".filter(([, i]) => i.reg !== null)" },
-  { name: "stop-record-again", what: "R6: a second stop record of a generation replaces the first", file: "memory.ts", from: "if (!this.stopRecs.has(g)) this", to: "this" },
-  { name: "faulty-ungated", what: "8.2: the faulty store applies an operation of a fenced generation though SA2g holds", file: "faulty.ts", from: "return this.anyGen || g >= this.inner.generation();", to: "return true;" },
-  { name: "faulty-stale-nothing", what: "8.2: the faulty store's lost update applies nothing", file: "faulty.ts",
+  { name: "stop-record-again", gate: "ref", what: "R6: a second stop record of a generation replaces the first", file: "memory.ts", from: "if (!this.stopRecs.has(g)) this", to: "this" },
+  { name: "faulty-ungated", gate: "ref", what: "8.2: the faulty store applies an operation of a fenced generation though SA2g holds", file: "faulty.ts", from: "return this.anyGen || g >= this.inner.generation();", to: "return true;" },
+  { name: "faulty-stale-nothing", gate: "ref", what: "8.2: the faulty store's lost update applies nothing", file: "faulty.ts",
     from: "if (p.kind === \"stale\") { for (const o of ops) this.apply(x, o); return \"ok\"; }", to: "if (p.kind === \"stale\") return \"ok\";" },
-  { name: "no-K6", what: "R2 removed: the check does not read the fence (no K6)", file: "check.ts",
+  { name: "no-K6", gate: "check", what: "R2 removed: the check does not read the fence (no K6)", file: "check.ts",
     from: "if (D.F > o.g) return { verdict: \"fenced\"", to: "if (false) return { verdict: \"fenced\"" },
 ];
 
@@ -117,6 +118,7 @@ async function load(mu?: Mutation): Promise<M> {
   const f = path.join(dir, mu.file), src = fs.readFileSync(f, "utf8");
   const n = src.split(mu.from).length - 1;
   if (n !== 1) throw new Error(`mutation ${mu.name}: the text to replace occurs ${n} times in ${mu.file}`);
+  checkNames(mu.name, mu.file, src, src.replace(mu.from, () => mu.to));
   fs.writeFileSync(f, src.replace(mu.from, () => mu.to));
   return await import(pathToFileURL(path.join(dir, "index.ts")).href);
 }
@@ -841,7 +843,7 @@ async function main(): Promise<number> {
   const gates = GATES.filter(([n]) => !only || n === only);
   let failed = 0;
   const t0 = performance.now();
-  const attempt = (M: M, g: (M: M, f: Fails) => void) => { const f = new Fails(); try { g(M, f); } catch (e) { f.list.push(`throws: ${(e as Error).message}`); } return f.list; };
+  const attempt = (M: M, g: (M: M, f: Fails) => void) => { const f = new Fails(); try { g(M, f); } catch (e) { f.list.push(`throws: ${e}`); } return f.list; };
   const run = (M: M) => gates.map(([n, g]) => { const t = performance.now(); return { n, fails: attempt(M, g), ms: performance.now() - t }; });
   if (!onlyMutant) {
     console.log("the store's code:");
@@ -851,15 +853,15 @@ async function main(): Promise<number> {
     }
   }
   if (!noMutants) {
-    console.log("the mutations (those of G6 that M3 carries, and some beyond them); each must fail a gate:");
+    console.log("the mutations (those of G6 that M3 carries, and some beyond them); each must fail the gate it names:");
     for (const mu of MUTATIONS.filter((m) => !onlyMutant || m.name === onlyMutant)) {
-      // with --quick, a mutation stops at the first gate that fails
-      const Mu = await load(mu), res: { n: string; fails: string[] }[] = [];
-      for (const [n, g] of gates) { const fails = attempt(Mu, g); if (fails.length) { res.push({ n, fails }); if (quick) break; } }
-      console.log(`  ${res.length ? "ok  " : only ? "--  " : "FAIL"} ${mu.name}: ${mu.what}: ${res.length ? `fails ${res.map((r) => r.n).join(", ")}` : only ? `survives gate ${only}` : "passes every gate"}`);
-      if (res.length) console.log(`         ${res[0].n}: ${res[0].fails[0]}`);
-      // a mutation must fail a gate of the full suite; with --gate, surviving the one gate is reported, not failed
-      else if (!only) failed++;
+      // (with --gate, every mutation meets that gate, and one that is another's may survive it)
+      const at = only ?? mu.gate, fails = attempt(await load(mu), GATES.find(([n]) => n === at)![1]), res = fails.length > 0;
+      // (one that cannot run is not one that its gate finds)
+      const broken = fails.some((x) => /\b(ReferenceError|TypeError)\b/.test(x)), bad = broken || (!res && at === mu.gate);
+      console.log(`  ${res && !broken ? "ok  " : bad ? "FAIL" : "--  "} ${mu.name}: ${mu.what}: ${broken ? "it cannot run" : res ? `fails ${at}` : `survives gate ${at}`}`);
+      if (res) console.log(`         ${at}: ${fails[0]}`);
+      if (bad) failed++;
     }
   }
   console.log(failed ? `durable-store: ${failed} FAILED` : `durable-store: ${passed({ gate: only, code: !onlyMutant, mutants: noMutants ? 0 : MUTATIONS.length, one: onlyMutant })} (~${((performance.now() - t0) / 1000).toFixed(1)} s)`);

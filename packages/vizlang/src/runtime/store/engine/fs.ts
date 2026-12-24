@@ -69,6 +69,39 @@ export class RealFS implements EngineFS {
   }
 }
 
+/** A copy of a directory, in memory, for a look (durable-op6.md 4.7): what it does not have it reads from the directory,
+ *  and what is written or linked in it is in the copy alone. The directory's files are read when they are
+ *  asked for, so it is as another run's recovery sees it, with the runs that write to it. */
+export class CopyFS implements EngineFS {
+  private own = new Map<string, { data: Uint8Array }>();
+  private fds: ({ data: Uint8Array } | null)[] = [];
+  constructor(private readonly of: EngineFS) {}
+  list(): string[] { return [...new Set([...this.of.list(), ...this.own.keys()])]; }
+  read(name: string): Uint8Array { return this.own.get(name)?.data ?? this.of.read(name); }
+  exists(name: string): boolean { return this.own.has(name) || this.of.exists(name); }
+  create(name: string, data: Uint8Array): void { this.own.set(name, { data }); } // (a temporary file, by the nonce no other's)
+  link(from: string, to: string): void {
+    if (this.exists(to)) throw fsError("EEXIST", to);
+    this.own.set(to, this.own.get(from)!); // (the engine links only what it has just created)
+  }
+  unlink(name: string): void { this.own.delete(name); } // (a file of the directory stays: a fence deletes only what it no longer reads)
+  rename(): void { throw new Error("a copy renames nothing"); }
+  /** (a file of the directory is opened to be made durable, never to be written: a fence appends to its own segment) */
+  openAppend(name: string): number {
+    if (!this.exists(name)) throw fsError("ENOENT", name);
+    return this.fds.push(this.own.get(name) ?? null) - 1;
+  }
+  append(fd: number, data: Uint8Array): void {
+    const f = this.fds[fd];
+    if (!f) throw new Error("a copy appends to no file of the directory");
+    f.data = Buffer.concat([f.data, data]);
+  }
+  fdatasync(): void { /* nothing to make durable */ }
+  fstat(fd: number): { size: number; nlink: number } { return { size: this.fds[fd]?.data.length ?? 0, nlink: 1 }; }
+  close(): void { /* no file is open */ }
+  syncDir(): void { /* nothing to make durable */ }
+}
+
 function writeAll(fd: number, data: Uint8Array): void {
   for (let off = 0; off < data.length;) off += fs.writeSync(fd, data, off, data.length - off);
 }
