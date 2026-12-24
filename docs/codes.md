@@ -402,7 +402,7 @@ In `"result": "file_error"`.
 
 ## Generated code
 
-In `"result": "generated"` of viz gen --json, `"result": "refused"` of viz gen, and `"result": "described"` of viz openapi --json.
+In `"result": "generated"` of viz gen --json, `"result": "refused"` of viz gen, `"result": "described"` of viz openapi --json, and `"result": "error"` of viz openapi for a service that the adapter does not start.
 
 | code | meaning | values | rule |
 |---|---|---|---|
