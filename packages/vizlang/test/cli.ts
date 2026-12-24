@@ -121,7 +121,8 @@ for (const [name, run] of runners) {
     line(r.status === 2 && usageError(r.stdout) && j.code === "usage.bad_value" && r.stderr.includes("viz: --workers needs a whole number from 1 to 64") && r.stderr.includes("Usage: viz check"),
       `'${bad.join(" ")}': usage error usage.bad_value, exit 2`);
   }
-  // --brokers MODE (item 3, M1): the output without it, and `search`, on a program with a violation and one with no broker
+  // --brokers MODE (item 3): the output without it, and `search`, on a program with a violation and one with no broker; with a
+  // layer (M2), other counts and the same violation
   for (const c of ["broker", "faults"]) {
     const files = ["service.viz", "component.viz"].map((f) => path.join(cases, c, f));
     const plain = run(["check", ...files]);
@@ -129,9 +130,10 @@ for (const [name, run] of runners) {
       const r = run(["check", ...w, ...files]);
       const { search, ...rest } = JSON.parse(r.stdout) as { search?: { brokers?: string; ports?: { port: string; searched_by: string; layers: string[] }[] } };
       const native = w[1] === "native";
-      line(r.status === plain.status && r.stderr === plain.stderr && JSON.stringify(rest, null, 2) + "\n" === plain.stdout && !plain.stdout.includes('"search"') && search?.brokers === (native ? "native" : "reference") &&
-        JSON.stringify(search?.ports?.map((x) => [x.port, x.searched_by, x.layers.length])) === (native ? (c === "broker" ? '[["jobs","reference",0]]' : "[]") : undefined),
-        `${c}, ${w.join(" ")}: the output without it and "search" (${JSON.stringify(search)}), exit ${r.status}`);
+      const layer = native && c === "broker", of = (x: object) => { const { result, kind, property, steps } = x as Record<string, unknown>; return JSON.stringify([result, kind, property, (steps as unknown[]).length]); };
+      line(r.status === plain.status && r.stderr === plain.stderr && (layer ? of(rest) === of(JSON.parse(plain.stdout) as object) : JSON.stringify(rest, null, 2) + "\n" === plain.stdout) && !plain.stdout.includes('"search"') && search?.brokers === (native ? "native" : "reference") &&
+        JSON.stringify(search?.ports?.map((x) => [x.port, x.searched_by, x.layers.length])) === (native ? (c === "broker" ? '[["jobs","native",1]]' : "[]") : undefined),
+        `${c}, ${w.join(" ")}: the output without it${layer ? ", with other counts," : ""} and "search" (${JSON.stringify(search)}), exit ${r.status}`);
     }
   }
   for (const bad of [["--brokers"], ["--brokers", "fast"], ["--brokers="]]) {

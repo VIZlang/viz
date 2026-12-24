@@ -31,6 +31,7 @@ import { Zone, le } from "./dbm.js";
 import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, handlesOf, normalize, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
 import { Acceleration, CheckOptions, CheckResult, DEFAULT_MAX_STATES, Step, cutResult } from "./explore.js";
 import { ComponentImpl, isOwnComponent } from "./impl.js";
+import { layerB } from "./brokers.js";
 import { Skip, cycleOf, delayOf, jump, periodsOf, sameRun, skipped, tail, worthATail } from "./accelerate.js";
 import { StateStore, encodingHooks, omitted, sameJson } from "./encode.js";
 import { ParMerged, ParWorkerApi, StateLimit, parallelSearch, programKey } from "./par.js";
@@ -696,9 +697,15 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   type Stored = { key: string; state: State; zone: Zone | null; discrete?: string; skip?: Skip };
   const keyOf = (n: State, zone?: Zone, atoms: Atom[] = []): Stored => {
     const c = normalize(n, zone!, slots, K, true, atoms);
+    if (orbit) c.state = orbit(c.state);
     const discrete = canonical(c.state, colls, owidth).key;
     return { key: `${discrete}|${c.zone.encode()}`, state: c.state, zone: c.zone, discrete };
   };
+
+  /** Item 3, layer B (item3-proof.md, 3.2): the state of the orbit of a successor that the search stores; null without */
+  const orbit = layerB(service, impl, opts, (s) => canonical(s, colls, owidth).key);
+  /** For tests (VIZ_SELFCHECK_BROKERS=1): Lemma B1 at every state the search expands (gate G4) */
+  const selfOrbit = !!orbit && typeof process !== "undefined" && process.env?.VIZ_SELFCHECK_BROKERS === "1";
 
   // ---- the search: breadth-first; states are numbered in the order they are found
   const start = sem.initial();
@@ -757,6 +764,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   };
   /** Without time: adds the successor `n` of state `from` (its successor number `h`) unless an equal state is stored. */
   const addEncoded = (n: State, from: number, h: number) => {
+    if (orbit) n = orbit(n);
     observe?.(n, colls, owidth);
     store!.begin();
     const nv = encode!(n);
@@ -783,6 +791,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   };
   /** Without time: whether `n` has the stored form of state `id` (equal codes, 4.4). */
   const sameAs = (n: State, id: number): boolean => {
+    if (orbit) n = orbit(n);
     store!.begin();
     encode!(n);
     const r = store!.equals(id);
@@ -951,7 +960,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   };
   /** The replay's way from one state of the chain to the next: given the state `cur` of the run and its zone, its successor
    *  with the stored form of state `id`: the one of the same number, or with collections (whose entries the stored state has
-   *  sorted, so that the successors may come in another order) the first one. The stored form leaves two entries with no
+   *  sorted, so that the successors may come in another order) or layer B (whose conversations it has sorted) the first one. The stored form leaves two entries with no
    *  name yet in the order they have, which in the run may not be the search's: the forms of the two then differ. `paired`
    *  keeps beside `cur` its `mate`, the same state with the entries in the search's order, whose successors are the search's */
   const follower = () => {
@@ -964,7 +973,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         let k = 0, got: Succ | null = null;
         const fl = expand(s, zone, values, (x) => {
           const mine = k++ === want;
-          if (!got && (mine || colls.size) && is(x)) got = x;
+          if (!got && (mine || colls.size || orbit) && is(x)) got = x;
         }, ids, lined ? () => got !== null : undefined, others); // (the pieces after the one taken are not made)
         return { got: got as Succ | null, fl };
       };
@@ -1075,7 +1084,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   };
   const violationPlain = (id: number, f: Failure, count: number): CheckResult => {
     const { state, steps, top } = replay(id);
-    const g = expand(state, null, valuesOf(state, fresh(top)), () => {}, undefined, undefined, colls.size ? same(f) : undefined);
+    const g = expand(state, null, valuesOf(state, fresh(top)), () => {}, undefined, undefined, colls.size || orbit ? same(f) : undefined);
     if (!g || g.kind !== f.kind || g.property !== f.property) throw new ReplayMiss("internal error: the replay does not reproduce the violation");
     if (g.step) {
       const { a, r } = g.step;
@@ -1101,7 +1110,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       saw(cur);
     }
     // only the violating step matters: one piece of each other successor is enough
-    const g = expand(cur, null, valuesOf(cur, fresh(top)), () => {}, undefined, () => true, colls.size ? same(f) : undefined);
+    const g = expand(cur, null, valuesOf(cur, fresh(top)), () => {}, undefined, () => true, colls.size || orbit ? same(f) : undefined);
     if (!g || g.kind !== f.kind || g.property !== f.property) throw new ReplayMiss("internal error: the replay does not reproduce the violation");
     if (g.step) path.push({ a: g.step.a, ext: g.step.ext, lp: { ops: g.step.lineOps ?? [] }, names: g.step.r.k === "violation" ? namedIn(g.step.r.state, g.step.r) : "" });
     const sol = solveLines(path.map((p) => p.lp), sem.lines.length);
@@ -1287,7 +1296,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       ] });
     }
     const inv = sem.invariants(cur).map((x) => ({ h: x.h, b: x.b }));
-    const g = expand(cur, zone, valuesOf(cur, fresh(top)), () => {}, ids, undefined, colls.size ? same(f) : undefined);
+    const g = expand(cur, zone, valuesOf(cur, fresh(top)), () => {}, ids, undefined, colls.size || orbit ? same(f) : undefined);
     if (!g || g.kind !== f.kind || g.property !== f.property) throw new ReplayMiss("internal error: the replay does not reproduce the violation");
     let last: { h: number; b: number; inv: { h: number; b: number }[] } | null = null;
     if (g.alarm) last = { ...g.alarm, inv };
@@ -1400,7 +1409,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     worker({
       store,
       initKey: canonical(init, colls, owidth).key,
-      programKey: programKey(service, impl.declaration()),
+      programKey: programKey(service, impl.declaration(), orbit ? ["B"] : []),
       expandOne: (s, nv, emit) => {
         const goals: number[] = [];
         service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goals.push(i); });
@@ -1408,7 +1417,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         const lim = stateLimit(s, values);
         if (lim) return { goals, limit: lim, failure: null, cut: null, redo: false };
         const inl = store.inlined;
-        const f = expand(s, null, values, (x) => { store.begin(); emit(enc(x.n)); });
+        const f = expand(s, null, values, (x) => { store.begin(); emit(enc(orbit ? orbit(x.n) : x.n)); });
         return {
           goals, limit: null, cut: cutHere, redo: store.inlined !== inl,
           failure: f ? { kind: f.kind, ...(f.property !== undefined ? { property: f.property } : {}) } : null,
@@ -1437,6 +1446,16 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const values = valuesOf(s, fresh(present.length), present);
     const lim = stateLimit(s, values);
     if (lim) return stopped(limitResult(lim));
+    if (selfOrbit) {
+      const list = (t: State): string[] => {
+        const out: string[] = [];
+        const g = expand(t, store ? null : zones[id], valuesOf(t, fresh(present.length)), (x) => { out.push(store ? canonical(orbit!(x.n), colls, owidth).key : keyOf(x.n, x.zone, x.atoms).key); }, undefined, undefined,
+          (h) => { out.push(`step ${h.kind} ${h.property}`); return false; });
+        return [...out, `state ${g?.kind} ${g?.property}`, `cut ${cutHere !== null}`];
+      };
+      const d = orbit!.selfCheck(s, list);
+      if (d) throw new Error(`internal error: two orders of the conversations of state ${id} have other futures: ${d}`);
+    }
     let k = 0, over = false;
     const f = expand(s, store ? null : zones[id], values, (x) => {
       transitions++;
@@ -1464,7 +1483,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const r = par.run({
       store: store!,
       initKey: canonical(init, colls, owidth).key,
-      programKey: programKey(service, impl.declaration()),
+      programKey: programKey(service, impl.declaration(), orbit ? ["B"] : []),
       maxStates,
       stepSerial,
       count,

@@ -5,7 +5,7 @@ import { exploreKeyed } from "./keyed.js";
 import { exploreBdd } from "./e4.js";
 import { type BrokersMode, type SearchInfo, searchInfo } from "./brokers.js";
 import { Domains, Fresh, TraceFresh, searchFresh } from "./domains.js";
-import { ComponentImpl, NeedChoice, RuntimeErr, Send, Vars, isOwnComponent } from "./impl.js";
+import { ComponentImpl, NeedChoice, RuntimeErr, Send, Vars } from "./impl.js";
 import { Codec, GState, MonitorLayout, Msg, cloneState } from "./state.js";
 import { StateStore, Writer } from "./store.js";
 import { MAX_EXTERNAL_CALLS, type Action } from "../run/step.js";
@@ -132,9 +132,9 @@ export interface CheckOptions {
   /** E4 (step 15): "bdd" checks with the BDD engine, for wide integer ranges (a subset of the language; see e4.ts) */
   engine?: "bdd";
   /** item 3 (docs/design/item3-proof.md): how the search treats brokers. Given, the result has `search`: the mode and,
-   *  for "native", each broker port with the layers performed and the conditions it fails. Milestone M1 has no layer:
-   *  both modes run the reference search, and `search` is their only difference. Default: the reference, without
-   *  `search`. */
+   *  for "native", each broker port with the layers performed and the conditions it fails. With layer B
+   *  (milestone M2) the native search stores one state for all the orders of a broker port's conversations: the same
+   *  result, fewer states, and maybe another violation of the same program. Default: the reference, without `search`. */
   brokers?: BrokersMode;
   /** for tests of E4: its limit of BDD nodes (default 4,000,000) */
   e4MaxNodes?: number;
@@ -191,7 +191,7 @@ export function explore(service: RService, impl: ComponentImpl, opts: CheckOptio
   const warnings = durableWarnings(service);
   // item 10: the code of each warning, in the same order (`warnings` stays a list of texts)
   if (warnings.length) { out.warnings = warnings.map((w) => w.text); out.warning_codes = warnings.map(({ code, values }) => ({ code, values })); }
-  if (opts.brokers !== undefined) out.search = searchInfo(opts.brokers, service, isOwnComponent(impl) ? impl.declaration() : null);
+  if (opts.brokers !== undefined) out.search = searchInfo(opts.brokers, service, impl, opts);
   return out;
 }
 

@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "../src/lang/parser.js";
-import { buildModel, type RComponent, type RService } from "../src/lang/typecheck.js";
+import { type BrokerFreedoms, buildModel, type RComponent, type RService } from "../src/lang/typecheck.js";
 
 const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const root = path.resolve(pkgDir, "../..");
@@ -21,6 +21,11 @@ export const sub = (text: string, ...pairs: [string, string][]): string => pairs
   if (!t.includes(a)) throw new Error(`broker-corpus: '${a}' is not in the program`);
   return t.split(a).join(b);
 }, text);
+
+/** The parts of F9' (docs/design/f9-redelivery-proof.md), which no program can ask for. */
+export type Parts = Pick<BrokerFreedoms, "acked" | "counts">;
+/** `p` with them on each of its broker ports. */
+export const withF9Prime = (p: Program, parts: Parts): Program => ({ ...p, service: { ...p.service, broker: Object.fromEntries(Object.entries(p.service.broker ?? {}).map(([k, b]) => [k, { ...b, ...parts }])) } });
 
 /** Every program of examples/, test/conformance/cases/ and test/exactness/, each component with its service. */
 export function corpus(): Program[] {

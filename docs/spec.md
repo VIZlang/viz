@@ -193,11 +193,15 @@ service Worker {
 That the real broker behaves like its row is an assumption, which no proof covers.
 
 `viz check --brokers native` asks for the native search of brokers (0.2, [item3-proof.md](design/item3-proof.md)): two
-reductions of the search, each allowed on a port only under conditions the checker tests before it searches. This
-version tests the conditions and reports them (`search`, see "Checker output"), and has neither reduction: every port is
-searched by the semantics above (`"searched_by": "reference"`), with the same verdict, counts and counterexample.
+reductions of the search, each allowed on a port only under conditions the checker tests before it searches, and reported
+in `search` (see "Checker output"). This version has the first, B; a port that fails NB is searched by the semantics
+above (`"searched_by": "reference"`). With B the search stores one state for all the orders of the port's conversations:
+the result is the same, with fewer states and transitions. Of several violations that can be met first at the same depth, each mode reports
+the one its order meets first, so the violation, and the length of its counterexample by one step, may differ. Every
+counterexample is a run of the semantics above, which `viz run` replays.
 - **NB**, for the reduction B (the conversations of the port without their order): the contract has no timeout, and no
-  message of it carries an instant or a timeline value.
+  message of it carries an instant or a timeline value; the component is written in the language; and a program with
+  time is not searched with `--accelerate`.
 - **NB and c1 to c5**, for the reduction C (the broker takes a reply in the step that sends it):
   - c1: the contract is `Deliver`, up to its name, the name of its key, the name and fields of `Job`, the names of the
     types, and `queue`;
@@ -1430,10 +1434,11 @@ byte, on every run and every machine; `--timing` adds `ms`, the time the check t
 - With `--brokers native` or `--brokers reference` (0.2), every result except an error has `search`: `{"brokers"}`, the
   mode, and for `native` also `ports`, one entry for each port with `redeliver` or `dead_letter`, in the order of the
   service: `{"port", "searched_by", "layers", "not_built", "failed"}`. `searched_by` is `reference` while `layers`, the
-  reductions the search made on the port, is empty, as it always is in this version; `not_built` lists the reductions
-  (`B`, `C`) whose conditions hold and that this version does not have; `failed` lists each condition that fails,
+  reductions the search made on the port, is empty, and `native` otherwise; `not_built` lists the reductions whose
+  conditions hold and that this version does not have (`C`); `failed` lists each condition that fails,
   `{"condition", "reason"}`, with `condition` one of `NB` and `c1` to `c5` (see "Brokers"). Without the option the
-  search is the reference one and there is no `search`; nothing else of the output depends on the option.
+  search is the reference one and there is no `search`. With `reference`, or when no port has a reduction, the rest of the
+  output is the same as without the option.
 - `{"result": "error", "errors": [{"phase", "message", "line", "column", "file", "code", "rule"}]}`: syntax errors have
   `phase` `syntax`, type errors `type`; `file` is `service` or `component` when known. Lines and columns count from
   1, columns in UTF-16 code units.

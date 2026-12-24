@@ -1,8 +1,9 @@
-// Item 3 (docs/design/item3-proof.md), milestone M1: the mode `--brokers`, the conditions NB and NC, the explorer that
-// measures the layers, and the graph comparison of G3.
+// Item 3 (docs/design/item3-proof.md): the mode `--brokers`, the conditions NB and NC, the explorer that measures the
+// layers, and the graph comparison of G3 (milestone M1). Layer B itself (M2) is tested by test/brokers-orbit.ts.
 //   G0      a program for each way to fail a condition of section 2.2 and one that meets it: the result names the condition,
-//           and the port is searched by `R`; a mutation for each test of src/check/brokers.ts fails a case
-//   modes   every program of the corpus gives the same result in both modes and without the option, `search` apart
+//           and what the port is searched by; a mutation for each test of src/check/brokers.ts fails a case
+//   modes   every program of the corpus gives the same result, `search` apart, in the reference mode and without the option,
+//           and in the native mode when no port has a layer
 //   table   the counts of section 1.3, by the explorer (its small rows here, every row by test/broker-measure.ts)
 //   G3      `R` against itself: the explorer's graph is compared with the one the checker's own successor lists give;
 //           graphs changed in one place are refused
@@ -82,7 +83,7 @@ const cases: Case[] = [
 ];
 
 console.log("[G0: the conditions NB and NC]");
-const said = (B: typeof Brokers, p: Program) => JSON.stringify(B.brokerPorts(p.service, p.component));
+const said = (B: typeof Brokers, p: Program, opts: { accelerate?: boolean } = {}) => JSON.stringify(B.brokerPorts(p.service, p.component, opts));
 const real = await import("../src/check/brokers.js");
 const programs: { c: Case; p: Program }[] = [];
 const SMALL: CheckOptions = { maxStates: 2_000 };
@@ -96,15 +97,15 @@ for (const c of cases) {
   const got = [...new Set((port?.failed ?? []).map((f) => f.condition))];
   const not = c.fails.includes("NB") ? "" : c.fails.length ? "B" : "B,C";
   const ok = native.search?.brokers === "native" && native.search.ports?.length === 1 && port!.port === "jobs" && got.join() === c.fails.join() && port!.failed.every((f) => f.reason.length > 0) &&
-    port!.searched_by === "reference" && port!.layers.length === 0 && port!.not_built.join() === not && without(native) === JSON.stringify(check(c.svc, c.comp, SMALL));
+    port!.searched_by === (not ? "native" : "reference") && port!.layers.join() === (not ? "B" : "") && port!.not_built.join() === (not === "B,C" ? "C" : "") && (not !== "" || without(native) === JSON.stringify(check(c.svc, c.comp, SMALL)));
   line(ok, `${c.name}: ${port ? port.failed.map((f) => `${f.condition}, ${f.reason}`).join("; ") || "meets NB and NC" : "no port"}`);
 }
 {
   const p = load("", worker(R), ACK);
   const foreign = real.brokerPorts(p.service, null)[0];
-  line(foreign.failed.map((f) => f.condition).join() === "c3", `a component not written in the language: ${foreign.failed.map((f) => f.reason).join()}`);
+  line(foreign.failed.map((f) => f.condition).join() === "NB,c3" && !foreign.layers.length, `a component not written in the language: ${foreign.failed.map((f) => f.reason).join()}`);
   const text = renderText(check(worker(`${R}, loss 1 on jobs`), ACK, { brokers: "native" }) as unknown as Record<string, unknown>);
-  line(/brokers: native\n {4}jobs: searched by the reference search; .*layers B\n {6}c2 fails: /.test(text), `the text output: ${text.split("\n").filter((l) => /brokers|jobs:|c2/.test(l)).map((l) => l.trim()).join(" / ")}`);
+  line(/brokers: native\n {4}jobs: searched by the native search; layers B\n {6}c2 fails: /.test(text), `the text output: ${text.split("\n").filter((l) => /brokers|jobs:|c2/.test(l)).map((l) => l.trim()).join(" / ")}`);
 }
 
 console.log("[G0: mutations of src/check/brokers.ts]");
@@ -114,12 +115,16 @@ console.log("[G0: mutations of src/check/brokers.ts]");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-brokers-"));
   /** the program that must show a mutation: another one that does does not count */
   const by = (name: string): Program => { const x = programs.find(({ c }) => c.name === name); if (!x) throw new Error(`no program is named '${name}'`); return x.p; };
+  const HOST: Program = { ...by("the std contract, a reply in its handler"), component: null as never }, TIMED = by("c4: a timer");
   const DROPPED: Record<string, string> = { "NB timeout": "NB: a timeout in the contract", "NB instant": "NB: an instant in a message", "c1 deliver": "c1: another state name", "c2 budget": "c2: loss on the port",
     "c2 order": "c2: order none", "c3 replies": "c3: a reply from another port's handler", "c4 time": "c4: a timer", "c5 pure": "c5: a pure external over the body" };
   // each condition's test dropped (NB's timeout is mutation 10 of section 14, c3 is 5, c5 is 14), then the parts of each
   for (const t of real.CONDITIONS) {
     const rest = real.CONDITIONS.filter((x) => x !== t);
-    const name = DROPPED[`${t.condition} ${t.name}`], p = by(name), hit = JSON.stringify(real.brokerPorts(p.service, p.component, rest)) !== said(real, p);
+    // (the last two are on no program of its own: a component not written in the language, and --accelerate)
+    const [name, p, opts] = t.name === "host" ? ["a component not written in the language", HOST, {}] as const : t.name === "accelerate" ? ["c4: a timer, with --accelerate", TIMED, { accelerate: true }] as const
+      : [DROPPED[`${t.condition} ${t.name}`], by(DROPPED[`${t.condition} ${t.name}`]), {}] as const;
+    const hit = JSON.stringify(real.brokerPorts(p.service, p.component, opts, rest)) !== said(real, p, opts);
     line(hit, `${t.condition} (${t.name}) not tested: ${hit ? "fails" : "does not fail"} '${name}'`);
   }
   const MUTATIONS: [name: string, from: string, to: string, by: string][] = [
@@ -140,13 +145,14 @@ console.log("[G0: mutations of src/check/brokers.ts]");
     ["c4: the timelines not read", "if (component?.lines?.length)", "if (component?.lines?.length === 99)", "c4: a timeline of the component"],
     ["c5: the ordered arguments not read", "t.k === \"opaque\" || t.k === \"ordered\"", "t.k === \"opaque\"", "c5: a pure external over an ordered value"],
     ["NB not needed by B", "failed.some((f) => f.condition === \"NB\") ? []", "failed.some((f) => f.condition === \"NB\") ? [\"B\"]", "NB: a timeout in the contract"],
-    ["a layer claimed that the search does not perform", "BUILT_LAYERS: readonly BrokerLayer[] = []", "BUILT_LAYERS: readonly BrokerLayer[] = [\"B\"]", "the std contract, a reply in its handler"],
+    ["a layer claimed that the search does not perform", "BUILT_LAYERS: readonly BrokerLayer[] = [\"B\"]", "BUILT_LAYERS: readonly BrokerLayer[] = [\"B\", \"C\"]", "the std contract, a reply in its handler"],
   ];
   for (const [n, [name, from, to, shown]] of MUTATIONS.entries()) {
     if (src.split(from).length !== 2) { line(false, `${name}: the text to replace occurs ${src.split(from).length - 1} times`); continue; }
     const f = path.join(tmp, `m${n}.ts`), text = src.replace(from, () => to);
     checkNames(name, "brokers.ts", src, text);
-    fs.writeFileSync(f, text);
+    // (the modules beside it are those of the source)
+    fs.writeFileSync(f, text.replace(/from "\.\/([\w-]+)\.js"/g, (_m, x: string) => `from "${pathToFileURL(path.join(path.dirname(file), `${x}.ts`)).href}"`));
     let caught = false;
     try {
       const M = await import(pathToFileURL(f).href) as typeof Brokers;
@@ -163,18 +169,20 @@ console.log("[both modes over the corpus]");
 const others = brokerPrograms();
 {
   const all = [...corpus(), ...others];
-  let same = 0, ports = 0;
+  let same = 0, ports = 0, layered = 0;
   for (const p of all) {
     const opts: CheckOptions = { maxStates: 2_000 };
     const base = JSON.stringify(check(p.svc, p.comp, opts));
     const native = check(p.svc, p.comp, { ...opts, brokers: "native" }) as { search?: Brokers.SearchInfo };
     const reference = check(p.svc, p.comp, { ...opts, brokers: "reference" }) as { search?: Brokers.SearchInfo };
     const n = p.service.ports.filter((x) => p.service.broker?.[x.name]).length;
-    const ok = !base.includes('"search"') && without(native) === base && without(reference) === base && JSON.stringify(reference.search) === '{"brokers":"reference"}' &&
-      native.search?.brokers === "native" && native.search.ports!.length === n && native.search.ports!.every((x) => x.searched_by === "reference" && !x.layers.length);
+    const b = native.search!.ports!.some((x) => x.layers.length);
+    if (b) layered++;
+    const ok = !base.includes('"search"') && (b || without(native) === base) && without(reference) === base && JSON.stringify(reference.search) === '{"brokers":"reference"}' &&
+      native.search?.brokers === "native" && native.search.ports!.length === n && native.search.ports!.every((x) => x.searched_by === (x.layers.length ? "native" : "reference"));
     if (ok) { same++; ports += n; } else line(false, `${p.name}: the modes differ`);
   }
-  line(same === all.length && ports > 30, `${same} of ${all.length} programs (${ports} broker ports): one result in both modes and without the option, 'search' apart`);
+  line(same === all.length && ports > 30, `${same} of ${all.length} programs (${ports} broker ports): one result in the reference mode and without the option, 'search' apart, and in the native mode for all but the ${layered} with layer B`);
   const p = others[0];
   line(JSON.stringify(check(p.svc, p.comp, { brokers: "native", workers: 2 })) === JSON.stringify(check(p.svc, p.comp, { brokers: "native" })), "the same with two workers");
 }

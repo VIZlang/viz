@@ -64,8 +64,10 @@ Options:
                    dead_letter): "reference" (the default) or "native". Given, the
                    output has "search": the mode and, for native, each broker port
                    with the reductions made on it ("layers") and the conditions it
-                   fails. This version makes no reduction: both modes run the same
-                   search, and the rest of the output is the same, byte for byte.
+                   fails. With a reduction ("B": the order of the port's
+                   conversations is not stored) the result is the same with fewer
+                   states; which of several violations of one depth is reported may
+                   differ.
 
 viz run runs the component, one step at a time, and prints the run in the same
 format as a counterexample. It replays the steps of FILE (a counterexample of viz
