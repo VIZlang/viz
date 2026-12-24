@@ -980,7 +980,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "edges", name: "the request's reply is the step's first", file: RT, from: "answered.find((x) => x.port === act.port && x.request === att.request!.id)", to: "answered[0]" },
   { gate: "edges", name: "a step gives one reply", file: RT, from: "{ replies: answered } : {})", to: "{ replies: answered.slice(0, 1) } : {})" },
   { gate: "edges", name: "the ports share their ids", file: "runtime/frontend.ts", from: "=> `${port}|${id}`;", to: "=> `${port * 0}|${id}`;" },
-  { gate: "edges", name: "a request refused for its timeline's window is not on record", file: RT, from: "if (rr) this.refuseEarly(entity, inst, i, opts.id!, rk, h, { outcome: \"rejected\", reason: \"window\" }, fresh);", to: "void rk;" },
+  { gate: "edges", name: "a request refused for its timeline's window is not on record", file: RT, from: "if (rr) this.refuseEarly(entity, inst, i, opts.id!, rk, h, { outcome: \"rejected\", reason: \"window\" }, fresh);", to: "if (rr) void rk;" },
   { gate: "edges", name: "a late request is on record with another reason", file: RT, from: "act.late ? \"late\" as const : win", to: "act.late ? \"window\" as const : win" },
   { gate: "edges", name: "every rejection is a deviation", file: RT, from: "if (ref.reason === \"protocol\") this.deviation(", to: "if (ref.outcome === \"rejected\") this.deviation(" },
   { gate: "edges", name: "a read has no key of its instance", file: RT, from: "read!(s.v, read, vals, s.ik)", to: "read!(s.v, read, vals, undefined)" },

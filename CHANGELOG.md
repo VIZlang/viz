@@ -14,10 +14,20 @@ breaking changes.
   the client's message crossed one of the component's and was rejected, the runtime took it for never sent. The
   client's next message could then imply that it had taken a message it had not: that one left the queue, and the
   durable runtime did not hand it again. A rejected message, for its protocol, its instant, its date or its timeline
-  value, now counts as one the client may have sent, and implies nothing. 0.1.1 is not affected. The stored form is
-  the same, but an instance stored by a development version may have missed such a send, until its conversation ends.
+  value, now counts as one the client may have sent, and implies nothing. The same loss came with no rejection: a
+  client's message that was on its way while its conversation closed, or behind an opening that was rejected or
+  refused, opened the next conversation of its key, whose client the runtime then took to be at the initial state. A
+  conversation now starts from every state its client may be in. Where a contract lets the client send an opening from
+  another state too, some receipts are no longer inferred: the message is deferred until the settlement. The same holds
+  for a message rejected in a unit (every hand-off between two durable services is one), for a broker's redelivery that
+  crossed the component's `Nack` or `Ack`, and for the opening after a dead letter. A retry of a message already on
+  record, outside its window by then, no longer counts as a new one. 0.1.1 is not affected. The stored form has one new
+  optional field, on ports with `redeliver`; an instance stored by a development version may have missed such a send,
+  until its conversation ends. What the runtime keeps of a client is now bounded by the states of its contract and by
+  8,192 places in all, not by the sets of its kinds of message (33,026 configurations and 4.7 MB with 8 kinds before).
   `test/durable-l0.ts` no longer leaves out the queues whose only messages were rejected, and has generated contracts
-  whose messages cross and `--mutations`.
+  whose messages cross and `--mutations`; `test/honest-peers.ts` plays honest random clients, brokers included, against
+  both runtimes.
 - **`viz run` with a `scale` below 1 reported violations that are not of the program.** Only the API has that option. A
   duration that is no whole number of ticks was rounded: at 0.1 ticks per ms a timer of 4 ms fired with one of 1 ms, and a
   property that `viz check` proves was broken. Such a scale is now refused (`trace.invalid`), for programs with and without

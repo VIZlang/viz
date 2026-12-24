@@ -252,7 +252,7 @@ const senderOf = (o: Sender): Sender => ({
   ...(o.from !== undefined ? { from: o.from } : {}), ...(o.generation !== undefined ? { generation: o.generation } : {}), ...(o.echo !== undefined ? { echo: o.echo } : {}),
 });
 /** the input of a step: its port, conversation and ids, its sender, and whether it may be a retry */
-type Inp = { port: string; conv: Json; key?: string; ids: string[]; retry: boolean } & Sender;
+type Inp = { port: string; conv: Json; key?: string; ids: string[]; msgs?: { msg: string; id: string }[]; retry: boolean } & Sender;
 
 /** What the runtime tells a test about itself (`observe`). */
 export type RunEvent =
@@ -1222,7 +1222,7 @@ export class DurableRuntime {
     // a unit of any size, one message included, is taken whole or refused whole (3.7): a unit of one message whose
     // delivery does not take it (a violation, a deferral, a rejection, a refusal beyond `max`) is refused, nothing of it
     // committed, as a unit of several messages is (a `receive` of that message alone is committed and answered)
-    return yield* this.stepSteps(x, { port, conv: this.convOf(port, o.key), ...(o.key !== undefined ? { key: o.key } : {}), ids, ...senderOf(o), retry: true },
+    return yield* this.stepSteps(x, { port, conv: this.convOf(port, o.key), ...(o.key !== undefined ? { key: o.key } : {}), ids, msgs, ...senderOf(o), retry: true },
       () => {
         const ds: Delivery[] = [];
         for (const m of msgs) {
@@ -1519,7 +1519,10 @@ export class DurableRuntime {
       || (unit && (ds.length !== inp!.ids.length || !ds.every(takes)));
     // nothing of a refused unit is committed (whole or not at all); what its attempt observed of the world is, as a
     // single refused step's (PO11 (i), `Runtime.observed`)
-    const inst = refused && unit ? this.inner.observed(x, P.inst, cap.occ) : this.inner.exportInstance(x);
+    let inst = refused && unit ? this.inner.observed(x, P.inst, cap.occ) : this.inner.exportInstance(x);
+    // L0-F8: the peer sent the messages of a unit turned away by a rejection (or beyond `max`), and moved by them
+    if (refused && unit && inp?.msgs && thrown === undefined && (last?.outcome === "rejected" || last?.outcome === "refused"))
+      inst = this.inner.turnedAway(x, inst, inp.port, inp.key, inp.msgs, ds.length - 1);
     // PO11 (i): an occurrence already recorded is not recorded or reported again (`sift`): a unit refused whole keeps
     // the timers and the lag ledger before it, so its retry, and any step after it, finds the same deadline past its lag
     const sifted = this.sift(x, P, cap.breach, cap.occ);

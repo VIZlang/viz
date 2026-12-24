@@ -637,7 +637,11 @@ const MUTATIONS: Mutation[] = [
   { name: "unit-counts-forgotten", what: "PO11 (i): a refused unit's commit keeps the counts of the observations as before the unit (the next occurrence gets the number of one recorded)", file: "runtime/index.ts",
     edits: [["...(a.obs ? { obs: a.obs } : {}) };\n  }", "...(b.obs ? { obs: b.obs } : {}) };\n  }"]] },
   { name: "rejected-moves-nothing", what: "L0-F8: a message of an honest client that the component rejects does not move the client's side (its next message then settles one it never took)", file: "runtime/index.ts",
-    edits: [["const moved = sent(was.cfg), all", "const moved: PeerConf[] = [], all"]] },
+    edits: [["const moved = sent(was.cfg), cfg", "const moved: PeerConf[] = [], cfg"]] },
+  { name: "a-unit-turned-away-moves-nothing", what: "L0-F8 on a unit receipt, the path of a VIZ sender's hand-offs: a unit refused since a member is rejected does not move the client's side", file: "runtime/durable/index.ts",
+    edits: [["inst = this.inner.turnedAway(x, inst, inp.port, inp.key, inp.msgs, ds.length - 1);", "void 0;"]] },
+  { name: "starts-at-initial", what: "L0-F8: a conversation opened by a message that crossed the end of the last one takes its client to be at the initial state (its next message settles one it never took)", file: "runtime/index.ts",
+    edits: [["cfg: this.peerStarts(i),", "cfg: [{ e: this.sem.ports[i].contract.initial, p: [], f: [], u: [] }],"]] },
   { name: "unit-found-uncounted", what: "PO11 (i): a refused unit that finds an occurrence and leaves the ledgers as they were commits no count (an episode begun and ended in it)", file: "runtime/index.ts",
     edits: [["late.join() === b.late.join() && !found.some((o) => o !== null && /^A[235]\\|/.test(o))) return before;", "late.join() === b.late.join()) return before;"]] },
   { name: "unit-end-uncommitted", what: "PO11 (i): a refused unit that finds no breach commits nothing (the end of an episode, or a counter's reading, is lost)", file: DUR,
@@ -3015,14 +3019,17 @@ async function gateUnit(mod: Mod, f: Fails): Promise<void> {
   // a unit with a member outside the protocol is refused whole, a unit of one message included; a rejection alone (a
   // `receive`) is an ordinary delivery
   const up = await unitPair(mod);
-  const v0 = up.store.read("u").state?.v;
+  // (what is committed is the client's side alone, L0-F8: it sent the messages, though none of them was taken)
+  const rest = (x: string) => { const p = up.dr.payload(x); return p && JSON.stringify([p.index, { ...p.inst, peer: null }]); };
   let ansR: DurT.UnitAnswer | undefined;
   const rej = up.dr.receiveUnit("u", "cli", [{ msg: "Open", values: [1], id: "o1" }, { msg: "Open", values: [2], id: "o2" }], { ack: (x) => { ansR = x; } });
-  f.ok(rej.outcome === "refused" && ansR?.outcome === "refused" && up.store.read("u").state?.v === v0, `a unit with a rejected member is refused, and nothing of it committed (${rej.outcome}, ${JSON.stringify(rej.deliveries.map((d) => d.outcome))})`);
+  f.ok(rej.outcome === "refused" && ansR?.outcome === "refused", `a unit with a rejected member is refused, and nothing of it committed but its client's side (${rej.outcome}, ${JSON.stringify(rej.deliveries.map((d) => d.outcome))})`);
+  const v0 = rest("u"), i0 = up.dr.payload("u")?.inst;
+  f.ok(!!i0 && i0.state.v.n === 0 && i0.state.mv.join() === "Idle,Idle" && !i0.seen.flat().length && !i0.inflight.length && v0!.startsWith("[{},"), `after the refused unit the instance is the initial one (${v0})`);
   let ans1: DurT.UnitAnswer | undefined;
   const rej1 = up.dr.receiveUnit("u", "cli", [{ msg: "Close", values: [1], id: "c0" }], { ack: (x) => { ans1 = x; } });
-  f.ok(rej1.outcome === "refused" && ans1?.outcome === "refused" && rej1.deliveries.length === 1 && rej1.deliveries[0].outcome === "rejected" && up.store.read("u").state?.v === v0,
-    `a unit of one message that is rejected is refused whole, and nothing of it committed, as a unit of several (${rej1.outcome}, ${JSON.stringify(rej1.deliveries.map((d) => d.outcome))})`);
+  f.ok(rej1.outcome === "refused" && ans1?.outcome === "refused" && rej1.deliveries.length === 1 && rej1.deliveries[0].outcome === "rejected" && rest("u") === v0 && !(up.dr.payload("u")?.index.cli ?? []).length,
+    `a unit of one message that is rejected is refused whole, and nothing of it committed but its client's side, as a unit of several (${rej1.outcome}, ${JSON.stringify(rej1.deliveries.map((d) => d.outcome))})`);
   // its id was never committed: a `receive` retry of it runs, as a first delivery (a rejection, committed and answered)
   const again1 = up.dr.receive("u", "cli", "Close", [1], { id: "c0", retry: true, ack: () => {} });
   f.ok(again1.outcome === "rejected" && (up.dr.payload("u")?.index.cli ?? []).some((e) => e.ids.includes("c0")), "a `receive` retry of a message refused as a unit of one runs, as a first delivery");
@@ -4704,11 +4711,11 @@ async function refusedUnitsKeep(mod: Mod, f: Fails, b: Backend): Promise<void> {
     two.at(1400); two.r.go("Say"); two.r.go("Ask"); two.at(1600);
     const w = [two.r.bad("Ping"), two.r.bad("Ping")];
     f.ok(w.join() === "refused,refused" && two.late.length === 1 && two.ledger() === "answered|1400", `[${b}] the response to the next message is another one, reported once (${w.join()}; ${two.late.length}; ${two.ledger()})`);
-    // a trigger inside the unit, on a new entity: nothing of it is kept
+    // a trigger inside the unit, on a new entity: nothing of it is kept but the client's side (L0-F8)
     const three = start();
     three.at(1000, 1000, 1200);
     const x = three.r.bad("Ask", "Ping"), none = three.ledger();
-    f.ok(x === "refused" && three.late.length === 1 && none === "none", `[${b}] a response of a trigger inside a refused unit is not in the ledger (${String(x)}; ${three.late.length}; ${none})`);
+    f.ok(x === "refused" && three.late.length === 1 && none === "", `[${b}] a response of a trigger inside a refused unit is not in the ledger (${String(x)}; ${three.late.length}; ${none})`);
     // and one inside a unit that answers the response owed before it: the ledger holds neither, and the one owed is reported
     const four = start();
     four.r.go("Ask"); four.at(1050, 1060, 1300);
@@ -6152,6 +6159,29 @@ contract Session {
   }
 }
 service S { provides cli: Session  provides adm: Admin }`;
+/** L0-F8 with no rejection: the client's second A is on its way when Bye ends its conversation, and opens the next one. */
+const REOPEN_SVC = `
+type K = opaque
+contract Admin { message Close(k: K)  message Tell(k: K)  queue 1  protocol { initial I  I ? Close -> I  I ? Tell -> I } }
+contract Cli {
+  key k: K
+  message A  message B  message Bye  message More
+  queue 2
+  protocol {
+    initial S0
+    S0 ? A -> L  S0 ? B -> W  W ? A -> E
+    L ? A -> E  L ! Bye -> E  L ! More -> M  M ? B -> E
+  }
+}
+service S { provides cli: Cli max 2  provides adm: Admin }
+`;
+const REOPEN_COMP = `component C for S {
+  var up: map K -> { s: int[1..3] } max 3
+  on cli[k]?A { if k in up { remove up[k] } else { up[k] = { s: 1 } } }
+  on cli[k]?B { if k in up { remove up[k] } else { up[k] = { s: 3 } } }
+  on adm?Close(k) { if k in up { if up[k].s == 1 { remove up[k]  send cli[k]!Bye } } }
+  on adm?Tell(k) { if k in up { if up[k].s == 1 { up[k] = { s: 2 }  send cli[k]!More } } }
+}`;
 const CROSS_COMP = `component C for S {
   var live: bool = false
   on cli?Open { live = true }
@@ -6164,8 +6194,9 @@ const CROSS_COMP = `component C for S {
  *  report; copies the contract's order allows; a peer heard only through deferrals; on the store `b` */
 async function gateSettle(mod: Mod, f: Fails, b: Backend): Promise<void> {
   // L0-F8: a client that keeps its contract sends Ask before Expired reaches it. Ask is rejected, and Again implies no
-  // receipt of Expired, whose first hand-off had no answer: it is handed, after a wake and after a restart, until taken
-  {
+  // receipt of Expired, whose first hand-off had no answer: it is handed, after a wake and after a restart, until taken.
+  // Each message received alone, as a unit of one (the hand-off of a VIZ sender), and Ask in a unit with Again behind it
+  for (const how of ["receive", "a unit of one", "a unit of two"] as const) {
     const gen = await generatedFor(mod, load(CROSS_SVC, CROSS_COMP), "rejected-send");
     const stores = backendOf(mod, b);
     let answer: DurT.Answer = "unknown";
@@ -6177,8 +6208,12 @@ async function gateSettle(mod: Mod, f: Fails, b: Backend): Promise<void> {
       return { dr, handed };
     };
     const first = run(1);
-    const say = (port: string, msg: string) => first.dr.receive("x", port, msg, [], { id: `${port}-${msg}`, ack: () => {} }).outcome;
-    const outs = [say("cli", "Open"), say("adm", "Stop"), say("cli", "Ask"), say("cli", "Again")];
+    const say = (port: string, ...msgs: string[]) => {
+      if (how === "receive") return first.dr.receive("x", port, msgs[0], [], { id: `${port}-${msgs[0]}`, ack: () => {} }).outcome;
+      const a = first.dr.receiveUnit("x", port, msgs.map((msg) => ({ msg, values: [], id: `${port}-${msg}` })), { ack: () => {} });
+      return a.outcome === "taken" ? "received" : a.deliveries[a.deliveries.length - 1].outcome;
+    };
+    const outs = [say("cli", "Open"), say("adm", "Stop"), how === "a unit of two" ? say("cli", "Ask", "Again") : say("cli", "Ask"), say("cli", "Again")];
     const open = [openOf(stores.now(), "x")];
     first.dr.wake("x");
     open.push(openOf(stores.now(), "x"));
@@ -6192,7 +6227,63 @@ async function gateSettle(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const fourth = run(4);
     fourth.dr.wake("x");
     f.ok(outs.join() === "received,received,rejected,received" && open.join() === "1,1,1,0" && [second, third].every((r) => r.handed.includes("Expired")) && !fourth.handed.length,
-      `[${b}] a message in flight stays in the outbox, and is handed until it is taken, when its client's crossing message was rejected (${outs.join()}; unsettled ${open.join()}; handed ${[first, second, third, fourth].map((r) => r.handed.length).join()})`);
+      `[${b}] ${how}: a message in flight stays in the outbox, and is handed until it is taken, when its client's crossing message was rejected (${outs.join()}; unsettled ${open.join()}; handed ${[first, second, third, fourth].map((r) => r.handed.length).join()})`);
+  }
+  // the same over HTTP, where the hand-offs of a VIZ sender come (its fencing headers): Expired is POSTed until its client
+  // answers 200, and no earlier than that
+  {
+    const gen = await generatedFor(mod, load(CROSS_SVC, CROSS_COMP), "rejected-send");
+    let ready = false, posts = 0, taken = () => {};
+    const got = new Promise<boolean>((ok) => { taken = () => ok(true); setTimeout(() => ok(false), 10_000).unref(); });
+    const client = http.createServer((q, res) => {
+      q.resume();
+      q.on("end", () => { posts++; if (ready) { res.writeHead(200).end("{}"); taken(); } else res.writeHead(503, { "retry-after": "0" }).end("{}"); });
+    });
+    await new Promise<void>((ok) => client.listen(0, "127.0.0.1", ok));
+    const srv = await mod.H.serveDurable(gen, { store: backendOf(mod, b).forRun(), generation: 1, peers: { cli: `http://127.0.0.1:${(client.address() as { port: number }).port}` }, peerAuth: "none",
+      clock: () => 1000, retryDelay: 20, onBreach: () => {}, onNotice: () => {} });
+    try {
+      const outs: string[] = [];
+      for (const [port, msg] of [["cli", "Open"], ["adm", "Stop"], ["cli", "Ask"], ["cli", "Again"]]) {
+        const a = await fetch(`${srv.url}/v0/x/${port}/${msg}`, { method: "POST", headers: { "content-type": "application/json", "message-id": `${port}-${msg}`, "viz-store": `S${port}`, "viz-generation": "1" }, body: "{}" });
+        outs.push(`${a.status} ${(await a.json() as { outcome?: string }).outcome}`);
+      }
+      const before = posts;
+      ready = true;
+      const came = await got;
+      f.ok(outs.join() === "200 received,200 received,409 rejected,200 received" && came && posts > before,
+        `[${b}] over HTTP: a message in flight is POSTed until its client takes it, when the client's crossing hand-off was rejected (${outs.join()}; taken ${came})`);
+    } finally { await srv.close(); client.close(); }
+  }
+  // L0-F8 where no side is kept: B, which the client sends without having taken More, waits while More has no answer, is
+  // not on record, and is taken by the run in which More is: a deferral ends
+  {
+    const gen = await generatedFor(mod, load(REOPEN_SVC, REOPEN_COMP), "reopened");
+    const stores = backendOf(mod, b);
+    let answer: DurT.Answer = "taken";
+    const run = (g: number) => {
+      const handed: string[] = [];
+      const dr = new mod.D.DurableRuntime(gen, { store: stores.forRun(), generation: g, clock: () => 1000, copies: () => false, onBreach: () => {}, onUnknown: () => {},
+        schedule: () => {}, transport: (h) => { handed.push(...h.messages.map((m) => m.msg)); h.done(answer); } });
+      dr.start();
+      const say = (msg: string, id: string) => { const d = dr.receive("x", "cli", msg, [], { id, key: "#a", ack: () => {} }); return `${d.outcome}${d.reason ? `/${d.reason}` : ""}`; };
+      return { dr, handed, say, adm: (msg: string) => dr.receive("x", "adm", msg, ["#a"], { id: msg, ack: () => {} }).outcome };
+    };
+    const first = run(1), saw = [first.say("A", "a1"), first.adm("Close"), first.say("A", "a2")];
+    answer = "unknown";
+    saw.push(first.adm("Tell"), first.say("B", "b"));
+    first.dr.wake("x");
+    saw.push(first.say("B", "b"));
+    const second = run(2);
+    second.dr.wake("x");
+    saw.push(second.say("B", "b"), `${openOf(stores.now(), "x")}`);
+    answer = "taken";
+    const third = run(3);
+    third.dr.wake("x");
+    saw.push(`${openOf(stores.now(), "x")}`, third.say("B", "b"));
+    const want = "received,received,received,received,deferred/receipt,deferred/receipt,deferred/receipt,1,0,received";
+    f.ok(saw.join() === want && [second, third].every((r) => r.handed.includes("More")),
+      `[${b}] a message whose client opened its conversation before the last one ended waits for the one in flight, and is taken after it (${saw.join()}; handed ${[first, second, third].map((r) => r.handed.join("+")).join(", ")})`);
   }
   const gen = await generatedFor(mod, load(COPY_SVC, COPY_COMP), "copies");
   const roomy = await generatedFor(mod, load(COPY_SVC.replace("dup 1 on log", "dup 9 on log"), COPY_COMP), "copies-roomy");
@@ -12377,7 +12468,7 @@ const OWN_GATE: Record<string, string[]> = {
     "record-gone-told",
   ],
   "settle": [
-    "rejected-moves-nothing",
+    "rejected-moves-nothing", "a-unit-turned-away-moves-nothing", "starts-at-initial",
     "count-handed-owed",
     "restart-started-early",
   ],

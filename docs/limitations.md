@@ -143,19 +143,25 @@ suggests. The language reference is [spec.md](spec.md).
     than the peer took and refuse as `queue_full` a step the checker takes: the transport should settle a message as
     soon as the peer takes it there (docs/design/durable-l0.md, C4f).
   - On the other ports, the runtime defers a peer's message (outcome `deferred`, reason `receipt`; HTTP 503 with
-    `Retry-After: 1`) while one explanation of what it saw needs a message still in flight taken before the peer
-    sent it and another does not: it can neither settle that message (the peer may not have taken it) nor take the
-    peer's message without it (docs/design/durable-l0.md, C4r). The sender delivers it again; it is taken at the
-    latest once the transport has settled the messages the peer took before it sent it, if the peer kept the
-    contract's `queue` and sent early (before taking a message whose settlement came first) only messages without
-    opaque or ordered values on a port without `dedup`, none of its messages with such a value was rejected on a
-    `provides` port, and its message was not on its way while more than 64
-    (`PEER_KEEP`) of the component's messages settled, and in any case once nothing beyond what it implies is in
-    flight on its queue. A peer that answers before its acknowledgements arrive, and keeps these conditions, is
-    delayed at most until they arrive; a peer whose messages are never settled waits. Otherwise a message can wait as long as the component has, at every
-    retry, a message in flight on that queue that the peer had not taken when it sent it. A message with a value of
-    type `time` or a timeline value is checked against its window at each attempt: one whose window passes while it
-    is deferred is then rejected (`late` or `window`), not taken.
+    `Retry-After: 1`) while one explanation of what it saw needs a message still in flight taken before the peer sent
+    it and another does not: it can neither settle that message (the peer may not have taken it) nor take the peer's
+    message without it (docs/design/durable-l0.md, C4r). The sender delivers it again. It is taken at the latest once
+    nothing beyond what it implies is in flight on its queue; and once the transport has settled the messages the peer
+    took before it sent it, if the peer kept the contract's `queue`; sent early (before taking a message whose
+    settlement came first) only messages without opaque or ordered values, on a port without `dedup`; had no message
+    with such a value rejected on a `provides` port, none with a timeline value rejected for its window, and none in a
+    unit of several messages that was turned away; did not have its message on its way while more than 64
+    (`PEER_KEEP`) of the component's messages settled; did not open its conversation with a message sent while an
+    earlier one of the same key was ending, or after an opening that was rejected or refused; is no broker whose
+    redelivery crossed the component's answer; and has not sent so many rejected messages that the runtime bounded
+    what it keeps of it (durable-l0.md, section 3, "The size of a side"). A peer that keeps these conditions is
+    delayed at most until its acknowledgements arrive; a peer whose messages are never settled waits, and so does one
+    that acknowledges a message only once its own next message was accepted (C4w: over HTTP, answer the POST, or
+    answer it when the other request gets the 503). Otherwise a message can wait as long as the component has, at
+    every retry, a message in flight on that queue (durable-l0.md, L0-F9, open). A message with a value of type `time`
+    or a timeline value is checked against its window at each attempt:
+    one whose window passes while it is deferred is then
+    rejected (`late` or `window`), not taken.
   - The sender must give the original and every copy the same message id (`receive`'s `id` option, or the
     `Message-Id` header over HTTP) and the same conversation key, and each distinct message an id of its own. A
     new message whose id and conversation match a record is answered with the earlier replies, and its handler

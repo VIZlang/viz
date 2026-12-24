@@ -578,10 +578,12 @@ whatever the wall clock does. Gate `clock`, with a mutation for each part of the
   outbox entries (decision Q17). For a unit refused whole it is the instance before the unit (the entity's initial one,
   of the instant the attempt made it, when there was none) with what the attempt observed of the clock, the host's tz
   data and the counters: `outside`, `tz`, the readings and the moves back they spent, and the counts of the
-  observations; and nothing its members did (po11-proof.md, section 9). Of the two ledgers that follow deadlines of the
-  state, `lagged` is not kept from the attempt: the payload knows its occurrences by identity until they are absorbed. Of
-  `late` it keeps the entries of the responses that the instance before the unit owes (po11-proof.md, section 9, "The
-  responses reported late").
+  observations; and nothing its members did (po11-proof.md, section 9). One thing is added when a member was rejected,
+  or refused beyond `max`: the peer's side of that queue after the unit, since the peer sent the messages and moved by
+  them though the component took none (durable-l0.md, section 3, "A unit turned away"). Of the two ledgers that follow
+  deadlines of the state, `lagged` is not kept from the attempt: the payload knows its occurrences by identity until
+  they are absorbed. Of `late` it keeps the entries of the responses that the instance before the unit owes
+  (po11-proof.md, section 9, "The responses reported late").
 - **A retry of an acknowledged input** (the HTTP adapter, Q8: a request whose `Idempotency-Key`, the message id, is in
   an entry of the response index of its port, with its conversation). Inside the exclusive window: read, check, answer
   with the response of the commit record the index names, add that record to `acked(x)`, check (the answer is an
@@ -2391,8 +2393,10 @@ check of its fix). The owner approved the fixes (L0-F1 to L0-F6 on 2026-12-15, L
   reach, or a value the world could not read as an exact absolute number, is a step the runtime refuses.
 - **L0-F8. A rejected message of an honest peer did not move its side** (found by a conformance case). A client's
   message that crosses one of the component's is rejected, and the client has moved by its send. The runtime counted
-  no send, so a later message could settle one the client never took: this runtime did not hand it again. Fixed: the
-  peer's side counts the send and its absence (durable-l0.md, section 3).
+  no send, so a later message could settle one the client never took: this runtime did not hand it again. The same came
+  with no rejection, when a client's message was on its way while its conversation closed: the next conversation of the
+  key began from the initial state. Fixed: the peer's side counts the send and its absence, and a side that is not kept
+  starts from every point its peer may be at (durable-l0.md, section 3).
 
 ## 11. Decisions for the owner
 
