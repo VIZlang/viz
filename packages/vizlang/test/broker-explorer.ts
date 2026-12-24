@@ -55,7 +55,8 @@ export class Explorer {
   get hasC(): boolean { return this.nc.length > 0; }
 
   /** κ: the canonical key. */
-  key(s: State): string { return canonical(s, this.colls, this.ow).key; }
+  key(s: State): string { return this.form(s).key; }
+  form(s: State): { key: string; values: string[] } { return canonical(s, this.colls, this.ow); }
   /** The number of opaque values of a state. */
   values(s: State): number { return canonical(s, this.colls, this.ow).values.length; }
   initial(): State {
@@ -117,9 +118,9 @@ export class Explorer {
     return s;
   }
   /** ρ of section 3.2: the key of the state that layer B stores. `make`: another arranger, for the gates' mutations. */
-  rho(s: State, make: typeof arranger = arranger): string { return this.key(make(this.nb, (t) => this.key(t))(s)); }
+  rho(s: State, make: typeof arranger = arranger): string { return this.key(make(this.nb, (t) => this.form(t))(s)); }
   /** Lemma B1 on a state (G4): every run of every action, and what `checkState` observes. */
-  equivariant(s: State): string | null { return arranger(this.nb, (t) => this.key(t)).selfCheck(s, (t) => [...listOf(this, t, (u) => this.rho(u)).map((o) => `${o.obs}>${o.to}`), this.observe(t)]); }
+  equivariant(s: State): string | null { return arranger(this.nb, (t) => this.form(t)).selfCheck(s, (t) => [...listOf(this, t, (u) => this.rho(u)).map((o) => `${o.obs}>${o.to}`), this.observe(t)]); }
   /** The least κ over the orders of the conversations of the ports under NB: one key per orbit (section 1.3). */
   orbit(s: State): string {
     let best: string | null = null;

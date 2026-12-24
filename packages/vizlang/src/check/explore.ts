@@ -3,6 +3,7 @@ import { codedOf, errorCode, type LimitCode, type RuntimeCode, type WarningCode 
 import { RPort, RService, RType, Value, answeredName, newForms, typeName } from "../lang/typecheck.js";
 import { exploreKeyed } from "./keyed.js";
 import { exploreBdd } from "./e4.js";
+import { OrbitBound } from "./broker-orbit.js";
 import { type BrokersMode, type SearchInfo, searchInfo } from "./brokers.js";
 import { Domains, Fresh, TraceFresh, searchFresh } from "./domains.js";
 import { ComponentImpl, NeedChoice, RuntimeErr, Send, Vars } from "./impl.js";
@@ -184,14 +185,21 @@ export function explore(service: RService, impl: ComponentImpl, opts: CheckOptio
   if (impl.declaration().lines?.length && (service.time || impl.declaration().clocks?.length)) {
     throw new LangError("type", "viz check: a timeline and time or a date clock in one program are not in 0.1 yet; check them in separate programs", { line: 1, col: 1 }, "component", { code: "type.timeline_with_time" });
   }
-  const r = opts.engine === "bdd" ? exploreBdd(service, impl, opts) : search(service, impl, opts);
+  let gaveUp: string | null = null, r: CheckResult;
+  try { r = opts.engine === "bdd" ? exploreBdd(service, impl, opts) : search(service, impl, opts); } catch (e) {
+    // item 3, layer B: a state passed the bound of its representative, so the reference searches, from the start
+    if (!(e instanceof OrbitBound)) throw e;
+    gaveUp = e.message;
+    opts.discrete?.clear();
+    r = search(service, impl, { ...opts, brokers: undefined });
+  }
   // a proof holds for the fault budgets declared: the result says which (an additive key)
   const budgets = faultBudgets(service);
   const out: CheckResult & Warned & Searched = r.result === "proved" ? { ...r, ...(budgets.length ? { faults: budgets } : {}), ...(service.tz ? { tz: service.tz } : {}), ...frontendFacts(service) } : r;
   const warnings = durableWarnings(service);
   // item 10: the code of each warning, in the same order (`warnings` stays a list of texts)
   if (warnings.length) { out.warnings = warnings.map((w) => w.text); out.warning_codes = warnings.map(({ code, values }) => ({ code, values })); }
-  if (opts.brokers !== undefined) out.search = searchInfo(opts.brokers, service, impl, opts);
+  if (opts.brokers !== undefined) out.search = searchInfo(opts.brokers, service, impl, opts, gaveUp);
   return out;
 }
 

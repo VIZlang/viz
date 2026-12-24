@@ -9,7 +9,7 @@
 //   review   the outputs that change, before and after: every example, conformance case and exactness case, and the broker
 //            programs of the tests (the table of the note)
 //   mutations   each fails the gate it names
-//   tsx test/f9-prime.ts [--review]     (--review: prints the table for the programs above 3,000 states too)
+//   tsx test/f9-prime.ts [--review]     (--review: prints the table for the programs above 5,000 states too)
 import { DslComponent } from "../src/check/impl.js";
 import { type CheckResult, explore } from "../src/check/explore.js";
 import type { Action, State } from "../src/run/step.js";
@@ -159,10 +159,10 @@ console.log(`[Theorem F1: no run of F9 is lost; Lemma F2: the deliveries are bou
   for (const p of all) {
     const f1 = nothingLost(p, NODES), f2 = bounded(p, NODES);
     if (f1) { graphs++; nodes += f1.nodes; more += f1.more; if (f1.bad) wrong.push(`${p.name}: ${f1.bad}`); }
-    if (f2) { if (f2.nodes) bounds++; most = Math.max(most, f2.most); if (f2.bad) wrong.push(`${p.name}: ${f2.bad}`); }
+    if (f2) { if (p.service.ports.some((q) => p.service.broker?.[q.name]?.deadLetter !== undefined)) bounds++; most = Math.max(most, f2.most); if (f2.bad) wrong.push(`${p.name}: ${f2.bad}`); }
   }
   line(!wrong.length && graphs > 60 && more > 100, `F1 on ${graphs} graphs, ${nodes} nodes, ${more} of them with a step that F9 has not${wrong.length ? `; ${wrong[0].slice(0, 400)}` : ""}`);
-  line(!wrong.length && bounds > 40 && most >= 2, `F2 on ${bounds} graphs, up to ${most} copies or Nacks of one message`);
+  line(!wrong.length && bounds > 40 && most >= 2, `F2 on ${bounds} graphs of programs with dead_letter, up to ${most} copies or Nacks of one message`);
 }
 
 // ------------------------------------------------------------------ the review

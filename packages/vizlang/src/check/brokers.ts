@@ -20,7 +20,7 @@ export type BrokerLayer = "B" | "C";
 export const BUILT_LAYERS: readonly BrokerLayer[] = ["B"];
 
 /** A condition of section 2.2 that a port fails, and why. */
-export interface FailedCondition { condition: "NB" | "c1" | "c2" | "c3" | "c4" | "c5"; reason: string }
+export interface FailedCondition { condition: "NB" | "bound" | "c1" | "c2" | "c3" | "c4" | "c5"; reason: string }
 /** What the native mode says of one broker port. */
 export interface BrokerPort {
   port: string;
@@ -30,7 +30,8 @@ export interface BrokerPort {
   layers: BrokerLayer[];
   /** the layers whose conditions hold on the port and that this version does not have */
   not_built: BrokerLayer[];
-  /** the conditions the port fails: NB keeps layers B and C off, c1 to c5 keep C off */
+  /** the conditions the port fails: NB keeps layers B and C off, c1 to c5 keep C off; `bound`: the search met a state on which
+   *  layer B passed its bound, and was made again without it (src/check/explore.ts) */
   failed: FailedCondition[];
 }
 /** `search` of a result (an additive key, present when the mode is asked for). */
@@ -117,8 +118,9 @@ export const CONDITIONS: readonly ConditionTest[] = [
   } },
   // Lemma B1 is an audit of what a handler of the language can do; a host's own code is outside it
   { condition: "NB", name: "host", fails: ({ component }) => (component ? null : "the component is not written in the language: that it treats its values alike cannot be read") },
-  // Theorem B of item 7 repeats a step that leads back to its state: with layer B, back to the state of its orbit (OI-9)
-  { condition: "NB", name: "accelerate", fails: ({ service, component, accelerate }) => (accelerate && timeOf(service, component) ? "the search accelerates periodic timers (--accelerate), which is not proved together with layer B" : null) },
+  // Theorem B of item 7 repeats a step that leads back to its state: with layer B, back to the state of its orbit (OI-9). The
+  // test is that of the search (`accelerate` in keyed.ts): the clocks, and not a timeline, which it does not accelerate
+  { condition: "NB", name: "accelerate", fails: ({ service, component, accelerate }) => (accelerate && (service.time || component?.clocks?.length) ? "the search accelerates periodic timers (--accelerate), which is not proved together with layer B" : null) },
   { condition: "c1", name: "deliver", fails: ({ port: p }) => { const d = deliverDiff(p.contract); return d && `the contract '${p.contract.name}' is not Deliver of std/broker.viz: ${d}`; } },
   { condition: "c2", name: "budget", fails: ({ service, port: p }) => {
     const f = service.faults.list.find((x) => x.n !== 0 && x.ports.includes(p.name));
@@ -149,15 +151,17 @@ export function brokerPorts(service: RService, component: RComponent | null, opt
 /** What the conditions read of a component: its declaration, when it is one of the language's own. */
 const readable = (impl: ComponentImpl): RComponent | null => (isOwnComponent(impl) ? impl.declaration() : null);
 
-/** `search` of the result, for the mode asked. */
-export function searchInfo(mode: BrokersMode, service: RService, impl: ComponentImpl, opts: { accelerate?: boolean } = {}): SearchInfo {
-  return mode === "reference" ? { brokers: mode } : { brokers: mode, ports: brokerPorts(service, readable(impl), opts) };
+/** `search` of the result, for the mode asked. `gaveUp`: why the search was made again without layer B, or null. */
+export function searchInfo(mode: BrokersMode, service: RService, impl: ComponentImpl, opts: { accelerate?: boolean } = {}, gaveUp: string | null = null): SearchInfo {
+  if (mode === "reference") return { brokers: mode };
+  const ports = brokerPorts(service, readable(impl), opts);
+  return { brokers: mode, ports: gaveUp === null ? ports : ports.map((p) => (p.layers.length ? { ...p, searched_by: "reference", layers: [], failed: [{ condition: "bound", reason: gaveUp }, ...p.failed] } : p)) };
 }
 
 /** Layer B for a search with these options: the state of its orbit that the search stores in the place of a state, for the
- *  ports whose `layers` have B; null when none has. `key`: the canonical key κ. */
-export function layerB(service: RService, impl: ComponentImpl, opts: { brokers?: BrokersMode; accelerate?: boolean }, key: (s: State) => string): Orbit | null {
+ *  ports whose `layers` have B; null when none has. `form`: the canonical form κ. */
+export function layerB(service: RService, impl: ComponentImpl, opts: { brokers?: BrokersMode; accelerate?: boolean }, form: (s: State) => { key: string; values: string[] }): Orbit | null {
   if (opts.brokers !== "native") return null;
   const on = new Set(brokerPorts(service, readable(impl), opts).filter((p) => p.layers.includes("B")).map((p) => p.port));
-  return on.size ? arranger(service.ports.flatMap((p, i) => (on.has(p.name) ? [i] : [])), key) : null;
+  return on.size ? arranger(service.ports.flatMap((p, i) => (on.has(p.name) ? [i] : [])), form) : null;
 }

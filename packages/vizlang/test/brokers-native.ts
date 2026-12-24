@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type * as Brokers from "../src/check/brokers.js";
-import type { CheckOptions } from "../src/check/explore.js";
+import { type CheckOptions, type CheckResult, explore } from "../src/check/explore.js";
 import { DslComponent } from "../src/check/impl.js";
 import { exploreKeyed } from "../src/check/keyed.js";
 import { check } from "../src/check/oracle.js";
@@ -22,6 +22,7 @@ import { renderText } from "../src/text.js";
 import type { State } from "../src/run/step.js";
 import { STD, brokerPrograms, corpus, handler, load, sub, worker, type Program } from "./broker-corpus.js";
 import { Explorer, compare, graph, measure, verdictOf, type Graph } from "./broker-explorer.js";
+import { eachMutant } from "./mutant.js";
 import { checkNames } from "./names.js";
 
 const args = process.argv.slice(2);
@@ -88,6 +89,9 @@ const real = await import("../src/check/brokers.js");
 const programs: { c: Case; p: Program }[] = [];
 const SMALL: CheckOptions = { maxStates: 2_000 };
 const without = (r: object) => { const { search: _s, ...rest } = r as { search?: unknown }; return JSON.stringify(rest); };
+/** Whether two results have one verdict, each by a search that ended. (That a violation is one of the program, and at one level, is
+ *  tested by test/brokers-orbit.ts.) */
+const sameResult = (a: CheckResult, b: CheckResult): boolean => verdictOf(a) !== null && verdictOf(a) === verdictOf(b) && (a.result !== "proved" || a.states > 1);
 for (const c of cases) {
   let p: Program;
   try { p = load(c.name, c.svc, c.comp); } catch (e) { line(false, `${c.name}: ${(e as Error).message}`); continue; }
@@ -97,13 +101,26 @@ for (const c of cases) {
   const got = [...new Set((port?.failed ?? []).map((f) => f.condition))];
   const not = c.fails.includes("NB") ? "" : c.fails.length ? "B" : "B,C";
   const ok = native.search?.brokers === "native" && native.search.ports?.length === 1 && port!.port === "jobs" && got.join() === c.fails.join() && port!.failed.every((f) => f.reason.length > 0) &&
-    port!.searched_by === (not ? "native" : "reference") && port!.layers.join() === (not ? "B" : "") && port!.not_built.join() === (not === "B,C" ? "C" : "") && (not !== "" || without(native) === JSON.stringify(check(c.svc, c.comp, SMALL)));
+    sameResult(...(["native", undefined] as const).map((brokers) => check(c.svc, c.comp, { maxStates: 40_000, brokers }) as CheckResult) as [CheckResult, CheckResult]) && port!.searched_by === (not ? "native" : "reference") && port!.layers.join() === (not ? "B" : "") && port!.not_built.join() === (not === "B,C" ? "C" : "") && (not !== "" || without(native) === JSON.stringify(check(c.svc, c.comp, SMALL)));
   line(ok, `${c.name}: ${port ? port.failed.map((f) => `${f.condition}, ${f.reason}`).join("; ") || "meets NB and NC" : "no port"}`);
 }
 {
   const p = load("", worker(R), ACK);
   const foreign = real.brokerPorts(p.service, null)[0];
   line(foreign.failed.map((f) => f.condition).join() === "NB,c3" && !foreign.layers.length, `a component not written in the language: ${foreign.failed.map((f) => f.reason).join()}`);
+  // a host's component in a search: `run` is its own, so nothing of it is read, and the search is the reference's
+  const hosted = (search: typeof explore, D: typeof DslComponent): string | null => {
+    const impl = () => { class Host extends D { } return new Host(p.component, p.service); };
+    const own = search(p.service, new D(p.component, p.service), { ...SMALL, brokers: "native" }) as { search?: Brokers.SearchInfo }, native = search(p.service, impl(), { ...SMALL, brokers: "native" }) as { search?: Brokers.SearchInfo }, port = native.search!.ports![0];
+    if (own.search!.ports![0].layers.join() !== "B") return "the language's own component has no layer";
+    return port.layers.length || port.failed[0].condition !== "NB" || without(native) !== JSON.stringify(search(p.service, impl(), SMALL)) ? `the search of a host's component: ${JSON.stringify(port)}` : null;
+  };
+  const h = hosted(explore, DslComponent);
+  line(h === null, `a search of a component not written in the language is the reference's${h ? `; ${h}` : ""}`);
+  await eachMutant([{ name: "a host's component read as the language's own", file: "check/brokers.ts", from: "(isOwnComponent(impl) ? impl.declaration() : null)", to: "(isOwnComponent(impl) || impl ? impl.declaration() : null)" }], async (m, _run, loadFile) => {
+    const w = hosted(((await loadFile("check/explore.ts")) as { explore: typeof explore }).explore, ((await loadFile("check/impl.ts")) as { DslComponent: typeof DslComponent }).DslComponent);
+    line(w !== null, `${m.name}: ${w ? `fails: ${w.slice(0, 120)}` : "NOT FOUND"}`);
+  }, true);
   const text = renderText(check(worker(`${R}, loss 1 on jobs`), ACK, { brokers: "native" }) as unknown as Record<string, unknown>);
   line(/brokers: native\n {4}jobs: searched by the native search; layers B\n {6}c2 fails: /.test(text), `the text output: ${text.split("\n").filter((l) => /brokers|jobs:|c2/.test(l)).map((l) => l.trim()).join(" / ")}`);
 }

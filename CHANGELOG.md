@@ -405,11 +405,12 @@ breaking changes.
 - **`--brokers native` searches with fewer states (item 3 of 0.2, milestone M2; docs/design/item3-proof.md, 15.2).** On a
   port with `redeliver` or `dead_letter` that meets the condition NB, the search stores one state for all the orders of the
   port's conversations (layer B). The result is the same and every counterexample replays with `viz run`; of several
-  violations of one depth, another may be reported. `search` says `"searched_by": "native"` and `"layers": ["B"]`. Two more
-  cases fail NB: a component not written in the language, and `--accelerate` on a program with time. Only `--brokers native`
-  changes: without the option, and with `reference`, every output is the same, byte for byte. New test:
-  `test/brokers-orbit.ts`. The document claimed counterexamples of the same length; they can differ by one step, and it
-  now says when.
+  violations of one depth, another may be reported. A state whose conversations hold each other's keys in too many ways
+  makes the search start again without the reduction (the condition `bound` in `failed`). `search` says `"searched_by":
+  "native"` and `"layers": ["B"]`. Two more cases fail NB: a component not written in the language, and `--accelerate` on a
+  program with time. Only `--brokers native` changes: without the option, and with `reference`, every output is the same,
+  byte for byte. New test: `test/brokers-orbit.ts`. The document claimed counterexamples of the same length; they can differ
+  by one step, and it now says when.
 - **F9', off and for review: a broker that redelivers until it takes the `Ack`, and `dead_letter N` as a count of deliveries
   (docs/design/f9-redelivery-proof.md).** The step function has both rules, and no program can turn them on, so no output
   changes. `test/f9-prime.ts` holds the rules, the proof's two statements and the list of the outputs that they would change.

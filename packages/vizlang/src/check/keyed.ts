@@ -703,7 +703,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   };
 
   /** Item 3, layer B (item3-proof.md, 3.2): the state of the orbit of a successor that the search stores; null without */
-  const orbit = layerB(service, impl, opts, (s) => canonical(s, colls, owidth).key);
+  const orbit = layerB(service, impl, opts, (s) => canonical(s, colls, owidth));
   /** For tests (VIZ_SELFCHECK_BROKERS=1): Lemma B1 at every state the search expands (gate G4) */
   const selfOrbit = !!orbit && typeof process !== "undefined" && process.env?.VIZ_SELFCHECK_BROKERS === "1";
 
@@ -873,11 +873,12 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     },
   } : {});
   /** Q2 (b): once a chain was skipped or a tail was taken, a violation is reported by the search without
-   *  acceleration, so that it is the one, and the counterexample, of that search. If that search stops at a limit first,
+   *  acceleration, so that it is the one, and the counterexample, of that search (and by the reference search of brokers:
+   *  NB fails for a search that accelerates, and `search` in the result says so). If that search stops at a limit first,
    *  the counterexample is the accelerated search's, marked so; past the bound of its periods there is none. */
   const plainViolation = (id: number, f: Failure, count: number): CheckResult => {
     const r: CheckResult = opts.ownTrace ? { result: "inconclusive", reason: "not run (ownTrace)", states: 0, max_states: maxStates }
-      : exploreKeyed(service, impl, { ...opts, accelerate: false, discrete: undefined, stats: undefined });
+      : exploreKeyed(service, impl, { ...opts, accelerate: false, brokers: undefined, discrete: undefined, stats: undefined });
     if (r.result === "violation" && r.kind !== "unreachable_goal") return opts.timing ? { ...r, ...ms() } : r;
     if (r.result !== "inconclusive") throw new Error(`internal error: the accelerated search finds a violation (${f.kind}${f.property !== undefined ? ` of ${f.property}` : ""}) that the search without acceleration does not`);
     let why = "";
@@ -912,7 +913,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     for (const x of [states, bodies, zones, parent, how]) x.length = 0;
     for (const x of [index, byDiscrete, skips]) x.clear();
     if (opts.stats) opts.stats.kept = [states, bodies, zones, parent, how].reduce((a, x) => a + x.length, 0) + index.size + byDiscrete.size + skips.size;
-    const r: CheckResult = exploreKeyed(service, impl, { ...opts, accelerate: false, stats: undefined });
+    const r: CheckResult = exploreKeyed(service, impl, { ...opts, accelerate: false, brokers: undefined, stats: undefined });
     const plain = opts.timing ? { ...r, ...ms() } : r;
     if (plain.result !== "inconclusive") return plain;
     const a = acceleration().acceleration!;
@@ -1477,7 +1478,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
 
   // the parallel search (docs/design/item11-parallel.md): off with time, with a host's own component, with the
   // self-check and with the encoder's observer; it gives what the loop below gives, byte for byte
-  const par = store && !host && !selfCheck && !observe && opts.workers !== undefined && opts.workers >= 1 && opts.sources
+  const par = store && !host && !selfCheck && !selfOrbit && !observe && opts.workers !== undefined && opts.workers >= 1 && opts.sources
     ? parallelSearch(opts.workers, opts.sources, opts) : null;
   if (par) {
     const r = par.run({

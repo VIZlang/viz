@@ -201,7 +201,10 @@ the one its order meets first, so the violation, and the length of its counterex
 counterexample is a run of the semantics above, which `viz run` replays.
 - **NB**, for the reduction B (the conversations of the port without their order): the contract has no timeout, and no
   message of it carries an instant or a timeline value; the component is written in the language; and a program with
-  time is not searched with `--accelerate`.
+  time (timers, timeouts, instants or date clocks) is not searched with `--accelerate`.
+- **bound**, which no program can be tested for before its search: a state whose conversations hold each other's keys may
+  have too many orders to compare (more than 120). The search then starts again without the reduction, and says so in
+  `failed`; the result is the reference's.
 - **NB and c1 to c5**, for the reduction C (the broker takes a reply in the step that sends it):
   - c1: the contract is `Deliver`, up to its name, the name of its key, the name and fields of `Job`, the names of the
     types, and `queue`;
@@ -1436,7 +1439,7 @@ byte, on every run and every machine; `--timing` adds `ms`, the time the check t
   service: `{"port", "searched_by", "layers", "not_built", "failed"}`. `searched_by` is `reference` while `layers`, the
   reductions the search made on the port, is empty, and `native` otherwise; `not_built` lists the reductions whose
   conditions hold and that this version does not have (`C`); `failed` lists each condition that fails,
-  `{"condition", "reason"}`, with `condition` one of `NB` and `c1` to `c5` (see "Brokers"). Without the option the
+  `{"condition", "reason"}`, with `condition` one of `NB`, `bound` and `c1` to `c5` (see "Brokers"). Without the option the
   search is the reference one and there is no `search`. With `reference`, or when no port has a reduction, the rest of the
   output is the same as without the option.
 - `{"result": "error", "errors": [{"phase", "message", "line", "column", "file", "code", "rule"}]}`: syntax errors have

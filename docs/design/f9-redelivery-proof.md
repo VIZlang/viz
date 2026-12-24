@@ -13,6 +13,11 @@ F9' has two parts, which can land together or one at a time:
   handlers sent, so on a `dedup` port a message that always fails is redelivered without end, each time answered from its
   record.
 
+**To correct before F9' lands (review of this note):** Theorem F1 is false as stated: a contract that takes a `Nack` after
+an `Ack` makes a dead letter that reads the kept message, and with `acked` a violation of F9 can become `proved`. Lemma F2
+needs a premise on the protocol (a contract may take several `Nack`s of one delivery), and rule 1 of `counts` is not what
+the code does for a new message sent after a `Nack`. No program has F9' until they are right.
+
 ## 1. The rules
 
 A conversation's `rd` is the message the broker keeps, and `nk` its count (item3-proof.md, 1.1). `N` is the number of

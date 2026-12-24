@@ -143,7 +143,7 @@ layer is a function of `R`'s states and steps, and each is proved against `R`.
   one message per queue (Lemma C0 shows it under layer C's conditions; under A alone the queues stay lists), and
   `last` and `rd` as one body with two flags when they are equal (they differ only between a new `Job` after a
   `Nack` and its delivery). The encoding is injective and the search order unchanged.
-- **Layer B, unordered conversations.** The canonical form of a state is the least `κ(π·s)` over the permutations
+- **Layer B, unordered conversations.** The canonical form of a state is the least `κ(π·s)` over certain permutations
   `π` of the conversations of each broker port that put them in the order of their signatures (section 3.2). Two
   states that differ only in the order of their conversations, and in the names that order gives to values, are one
   state.
@@ -218,9 +218,38 @@ would break this: the text order of the raw values is not their rank order (`"~1
 states with one `κ`, one with the bodies `8, 10` in two entries and one with `3, 5`, would sort their entries in two
 orders and get two representatives (checked with `canonical` of `keyed.ts` on such states: two representatives with raw
 values, one with rank names; and `ρ(ρ(s)) ≠ ρ(s)` with raw values, since `ρ(s)` holds rank names). `π·s` is *sorted*
-when the entries of each such port are in the order of their signatures. `ρ(s) = min κ(π·s)` over the `π` for which
-`π·s` is sorted (least by the canonical key's bytes) is the **representative** of `s`. It is in the orbit of `s` under
-the permutations and the renamings, and equal for every state of that orbit (Lemma B2).
+when the entries of each such port are in the order of their signatures. The **representative** `ρ(s)` is the least `κ(π·s)`
+(by the canonical key's bytes) over a set `S(s)` of sorted arrangements, which the *colors* below make as small as they can. It
+is in the orbit of `s` under the permutations and the renamings, and equal for every state of that orbit (Lemma B2).
+
+*The colors.* A **name** is an opaque value or a message id. The *held names* of an entry are those of its key, its queues,
+`last` and `rd`, in that order, so entries of one signature hold as many. A coloring gives each entry of `cv` and each held
+name a number; it is a *refinement* of another when it keeps every strict order between two numbers.
+1. At first an entry's color is its port, then its signature (on a port whose entries keep their order: its place). A name's
+   color is where the rest of the state holds it: its number in `κ` if the variables, the queues of the ports without keys,
+   their last messages or the monitors hold it; the instance; the `dedup` records by their places; the sets of used keys;
+   the memo entries, by external, result and argument.
+2. *Refining*: a name's color is made finer by the colors of the entries that hold it and the places where they do, and an
+   entry's by the colors of the names it holds, until neither changes.
+3. If every entry has a color of its own, the order of the colors is an arrangement of `S(s)`. Otherwise let `T` be the
+   entries of the least color that two of them have. For **each** entry of `T`: it alone gets a color just before the others
+   of `T`, and 2 and 3 go on from there.
+4. Two entries `a`, `b` of `T` are *exchanged by the state* when the map that exchanges their held names place by place is
+   well defined, moves no name that the rest of the state holds in a fixed place (all of 1 but the used keys and the memo),
+   and takes the entries, with their colors, the used keys and the memo to themselves, each as a set. Then 3 needs only one
+   of `a` and `b`; and when each entry of `T` is exchanged with the next, by a map that moves no name of the other entries
+   of `T`, any one order of `T` (Lemma B3).
+
+Most ties end in 4 at once: jobs that differ only in a key and a body that nothing else holds. Where an entry's key is also
+in a `dedup` record, 1 and 2 tell them apart. What is left to 3 are entries that name each other (a body that is the key of
+another job, or its own).
+
+*The bound.* 3 can still give many arrangements: telling such states apart is as hard as telling graphs apart, and no
+polynomial way is known. So a state may have at most 120 of them. At the first state with more, the search stops, and the
+program is searched again from the start by `R`, with the reason in `search` (section 10). No verdict comes from the search
+that stopped, so nothing has to be proved of it: the result is `R`'s, byte for byte. Going on with some arrangement of that
+state would be sound too, but `|G_N| ≤ |G_R|` would not be proved. The work on one state is so at most 120 paths of at most
+as many choices as there are entries, each with one round of 2 and 4, whose time is polynomial in the size of the state.
 
 `ρ` is not the least `κ` over all the permutations. `κ` names values by first occurrence, and the variables, the port
 queues and the monitors come before `cv` and may name keys first; in each entry the key comes before the protocol
@@ -228,7 +257,7 @@ states. So with a variable holding the key of an entry `A` whose signature is af
 `A, B` gives `cv` the keys `#1, #2` and the sorted order `B, A` gives `#2, #1`: the unsorted order has the smaller `κ`.
 (Checked with `canonical` of `keyed.ts` on such a state: the least `κ` over both orders is `A, B`'s, the least over the
 sorted ones `B, A`'s.) Restricting to the sorted orders keeps the representative a function of the orbit, which is all
-that Lemma B2 and Theorem B need, and leaves only the permutations inside classes of equal signature to try.
+that Lemma B2 and Theorem B need, and leaves only the orders inside classes of equal signature.
 
 ### 3.3 The broker machine
 
@@ -343,19 +372,41 @@ depend on other entries. ∎
 The proof is an audit of `step.ts` and `keyed.ts`; the reviewer checks it (section 18), and G4 checks it on every
 state of the corpus.
 
-**Lemma B2.** `ρ(s) = ρ(π·s)` for every `π`; `ρ(s) = ρ(s')` for every renaming `s'` of `s` (opaque values and message
-ids by any one-to-one map, ordered values by one that preserves their order: the states with `κ(s') = κ(s)`); and
-`ρ(s) = κ(σ·s)` for some `σ`, so `ρ(s)` is a state of `R` in the orbit of `s`. *Proof.* The signature of an entry does not
-depend on its position or on the names of values: it leaves out opaque values and message ids, and writes each ordered
-value as its rank name, and the ranks are those of the set of ordered values of the whole state, which neither a
-permutation of entries nor an order-preserving renaming changes. So whether `π'·s` is sorted depends only on the
-arrangement `π'·s` up to renaming, and the sorted arrangements of `s` and of `π·s` are the same set, since the
-permutations form a group (`π'·s = (π'π⁻¹)·(π·s)`); those of `s'` are the renamings of those of `s`, arrangement for
-arrangement. (`κ` also puts the entries of a collection, the memo and the used keys in an order of its own, so a state with
-`κ(s') = κ(s)` may differ from `s` in those orders as well as in names. The lemma holds for it: the signature does not read
-them, and `π'·s'` differs from `π'·s` in the same way, so their `κ` are equal.) It is not empty (a sort exists). So the minimum ranges over the same set for `s` and `π·s`, and over a set
-with the same `κ` values for `s'` (`κ(π'·s') = κ(π'·s)`, as `π'·s'` is a renaming of `π'·s`); and `κ` renames values
-without changing the order of entries. ∎
+**Lemma B2.** `ρ(s) = ρ(π·s)` for every `π`; `ρ(s) = ρ(s')` for every renaming `s'` of `s` (opaque values and message ids by
+any one-to-one map, ordered values by one that preserves their order: the states with `κ(s') = κ(s)`); and `ρ(s) = κ(σ·s)`
+for some `σ`, so `ρ(s)` is a state of `R` in the orbit of `s`. *Proof.* The signature of an entry does not depend on its
+position or on the names of values: it leaves out opaque values and message ids, and writes each ordered value as its rank
+name, and the ranks are those of the set of ordered values of the whole state, which neither a permutation of entries nor an
+order-preserving renaming changes. The same holds of the colors of 3.2: step 1 reads the places of a name in what neither
+changes, and in a number of `κ` that comes before `cv`; step 2 reads multisets of colors; and every choice of step 3 (the
+least color with two entries, then each of its entries) is by colors alone. Take step 4 away for now. Then an isomorphism of
+two states (a permutation of the entries with a renaming) takes the colors at each step for the one to those for the other,
+so the arrangements of `S(s)` and of `S(π·s)` are the same set (as states, `π'·s = (π'π⁻¹)·(π·s)`), and those of `S(s')` are
+the renamings of those of `S(s)`, arrangement for arrangement. Step 4 leaves out only arrangements whose `κ` another one
+kept has (Lemma B3), so the least `κ` is the same with it. (`κ` also puts the entries of a collection, the memo and the used
+keys in an order of its own, so a state with `κ(s') = κ(s)` may differ from `s` in those orders as well as in names. The
+lemma holds for it: the signature does not read them, and `π'·s'` differs from `π'·s` in the same way, so their `κ` are
+equal.) `S(s)` is not empty, and its arrangements are sorted, since the first colors are the signatures and each step
+refines. So the minimum ranges over the same set for `s` and `π·s`, and over a set with the same `κ` values for `s'`
+(`κ(π'·s') = κ(π'·s)`, as `π'·s'` is a renaming of `π'·s`); and `κ` renames values without changing the order of entries. ∎
+
+**Lemma B3 (exchanged entries).** Let the state exchange `a` and `b` of `T` at a coloring `C`. The arrangements that step 3
+reaches from `C` with `a` first and those with `b` first have the same `κ`. If the state exchanges each entry of `T` with
+the next one, and no name of another entry of `T` moves, all the orders of `T` give the same `κ`s in the end. *Proof.* Let
+`θ` be the exchange of the names. It is one to one, it moves no name in a fixed place, and it maps the set of the entries
+with their colors to itself, so it gives a permutation `σ` of the entries with `θ(e) = σ(e)` that keeps `C`, with `σ(a) = b`
+(their names are exchanged place by place, and the rest of them is one signature), and `θ` maps the used keys and the memo
+to themselves. So `θ` with `σ` is an automorphism of the state that keeps `C`: it takes the arrangements reached with `a`
+first to those reached with `b` first (the steps read colors only), and an arrangement and its image differ by the renaming
+`θ` alone, which `κ` does not see. For the second part, the automorphisms that keep `C` form a group, whose action on `T`
+has the exchange of each neighbor pair, which leaves the rest of `T` in place, so every permutation of `T`: any order of `T`
+is taken to any other, with the arrangements reached from it. ∎ (That the rest of `T` stays is needed. Four jobs whose
+bodies are each other's keys two by two, `1` with `2` and `3` with `4`: exchanging `1` and `3` exchanges `2` and `4` too,
+every neighbor pair is exchanged by the state, and yet the orders `1 2 3 4` and `1 3 2 4` have two `κ`. The first version of
+the code took one order there; the states made at random found it.)
+
+A test of step 4 that misses an exchange only leaves more arrangements to try. When every tie ends in the second part of the
+lemma, every sorted arrangement has one `κ`, so the colors of 1 and 2 are not computed: the code tries this first.
 
 *Proof of Theorem B.* Let `κ(s)` be a node of `G_R` and `ρ(s) = κ(σ·s)`.
 - If `κ(s)` has an edge with observation `o` to `κ(t)`, Lemma B1 at `σ` gives an edge of `σ·s` with `o` to `σ'·t`,
@@ -576,10 +627,10 @@ builds, with mutations.
 - **PO9.** A cut is an observation of an edge; Lemma B1 maps the runs of an action one to one, and Lemma C1 says a
   take changes no run of another action, so a cut is met iff `R` meets one (PO5 item 1). The text of the reason names
   the cut the native search met, which `R` has up to the renaming and the takes.
-- **The cost of `ρ`.** The least `κ` over the sorted arrangements of `k ≤ max + 1` entries per port (section 3.2):
-  the entries sorted by their signatures, then every permutation inside each class of equal signature, the product of
-  the factorials of the class sizes. This is `ρ`'s definition, not a shortcut to the least `κ` over all the
-  permutations, which may be an unsorted one (section 3.2); Q6 sets how a large class is handled.
+- **The cost of `ρ`.** The entries sorted by their signatures, and for the ties the colors of section 3.2, with at most 120
+  arrangements for one state. A search that meets a state with more is made again by `R`: `searched_by` is `reference`, `layers`
+  is empty, and `failed` has the condition `bound` with the reason, for every port that had the layer. The result is then the
+  one of the reference mode, `search` apart (Q6 (c), on the state and not on the size of a class).
 - **The output.** `viz check --json` gains, in the versioned verdict, `search.brokers` (`"native"` or
   `"reference"`), per broker port the layers on, or the condition that failed, and the ledger rows of section 13 that
   the mode carries (Q9 (a)). `states` counts the nodes of `G_N` stored when the search stops (all of them when it
@@ -836,7 +887,13 @@ Every verdict in native mode carries these rows; the reference mode carries only
   successors are those of the stored state in any order of the conversations (Lemma B1). It is on only with
   `--brokers native`, on the ports that meet NB. `not_built` lists `C` where NC holds.
 - **NB has two conditions more** than M1: a component that is not written in the language, which Lemma B1 does not audit,
-  and `--accelerate` on a program with time (OI-9).
+  and `--accelerate` on a program with time (OI-9). The second is the search's own test: a timer, a timeout, an instant or a
+  date clock, and not a timeline, which that option does not touch. When the accelerated search is made again without
+  acceleration, that search has no layer either, as `search` says.
+- **The representative** was first the least `κ` over every order inside the classes of equal signature. With `max` 8 or 9
+  and jobs that are all alike it did not end, or ended the process, on a program that `R` proves in a second: the state
+  budget does not see that work. It is now the one of section 3.2, with its bound: the same worker takes 55 states at `max
+  8` and 105 at `max 12`, at once. The counts are the same, one state for each orbit.
 - **What building it found in this document**: the length of the counterexample (Corollary B), the count with time (OI-10),
   the states of Lemma B2 that differ in more than names, and the two conditions above. Each is corrected where it stands.
 - **F9' did not land first.** It changes verdicts, so it waits for the review. Layer B is checked on F9 and, on the graphs of
@@ -852,8 +909,8 @@ Every verdict in native mode carries these rows; the reference mode carries only
 | test/conformance/cases/broker/component.viz | 193 | 128 | handled, 5 steps |
 | bench: queue worker, dead_letter 3, max 1 | 1,206 / 4,544 | 638 / 2,624 | proved |
 | bench: queue worker, dead_letter 5, max 1 | 2,322 / 8,756 | 1,218 / 5,012 | proved |
-| bench: queue worker, dead_letter 3, max 2 | 60,258 | 13,524 | handled, 10 steps (another run) |
-| bench: queue worker, dead_letter 4, max 2 | 203,163 | 43,767 | handled, 13 steps (another run) |
+| bench: queue worker, dead_letter 3, max 2 | 60,258 | 13,522 | handled, 10 steps (another run) |
+| bench: queue worker, dead_letter 4, max 2 | 203,163 | 43,764 | handled, 13 steps (another run) |
 | table: queue worker, dead_letter 2, max 2, kept | 209,450 / 1,289,771 | 58,414 / 382,557 | proved |
 | table: always-nack worker, dead_letter 3, max 2 | 13,865 | 3,196 | handled, 8 steps |
 | table: case broker, max 1 | 193 | 128 | handled, 5 steps |
@@ -879,12 +936,18 @@ Every verdict in native mode carries these rows; the reference mode carries only
 | po17-o7.ts: a worker with other state names | 45 / 124 | 29 / 92 | proved |
 
 - **The gates.** `test/brokers-orbit.ts` has G1 to G5 for B and mutations 1, 2, 7, 13 and 15; `test/brokers-native.ts` has 10 (G0).
+  - *Lemma B3 and the bound*: 6,000 states made at random, each in six orders and names, with ten mutations of the module;
+    max 7 to 12 against `R`; and the bound lowered to 1, for the search made again.
   - *Mutation 7* is the rebuild that takes any edge. The other half, a last step that takes the first violation and not the
     reported one, no program shows without collections (some 200 were tried): two violating deliveries at one state need two
     conversations open, and at the first level one of them is a step too many. The code keeps the test of the violation.
   - *Mutation 10* gives no wrong answer. With NB's test of a timeout dropped, no program had other results, and no state
     other futures: the state holds the clock of a conversation in its entry, so the clock moves with it. NB still excludes
     timeouts, since Lemma B1 is not proved for them; this is evidence for OI-3.
+  - *What the gates compare* is counted, with a least number: both modes end by themselves on 41 of the 49 programs of the
+    corpus and 74 of the 110 random ones, those that spend 1,500 states with 4 times as many. They compare the level of a
+    violation and the number of states with time too, the goal that is not reached, the external of a cut, timelines, date
+    clocks and `everyOrder`.
   - *Mutation 13* needs workers that run the mutated copy (`workers` in `test/mutant.ts`), with a control that they do.
   - Leaving a part out of the signature is no error: the classes grow, and so does the time, not the graph.
 - **The time per state is higher** (OI-11).
@@ -1062,17 +1125,21 @@ Every verdict in native mode carries these rows; the reference mode carries only
   Solutions: (a) prove item 7's theorem for a cycle that closes up to a permutation, from Lemma B1 and the finite
   order of a permutation; (b) keep item 7's test on the state with its own order, so that only a cycle that closes exactly is
   skipped, and prove that B then changes nothing in it. Recommended: (b), the smaller proof.
-- **OI-10, the count with time.** `states(N) ≤ states(R)` is not proved for a program with time on another port (Corollary B). No
-  test met a larger native count. Solutions: (a) store zones so that the stored set does not depend on the order (remove
-  a stored zone that a new one includes), which changes the counts of every program with time; (b) state the bound over the
-  states without their zones, which are one per orbit, and report both counts. Recommended: (b).
-- **OI-11, the time of layer B.** The representative costs about 60 microseconds for each successor (signatures, and a canonical
-  key for each order inside a class of equal signature). Where B removes three states of four the search is faster; on "a broker port
-  and a plain one", which has half the states, it takes twice the time (9.4 s against 4.8 s, the least of three runs).
-  Leaving out the orders of conversations that nothing else in the state tells apart was tried, and the test for it cost
-  more than it saved. Solutions: (a) compute the signature and the key from the records of item 11's store, which most successors
-  share with their parent, and not from the text; (b) keep the arrangement of a port whose conversations the step did not
-  change. Recommended: (a), measured before the native mode becomes the default (Q2).
+- **OI-12, the states past the bound.** A program with a state of more than 120 arrangements loses layer B for the whole
+  search. No program of the corpus and no random one passes 6. Solutions: (a) use the automorphisms that two arrangements of
+  one `κ` show to leave others out, as the tools that compare graphs do; (b) keep the layer for the other states and store
+  that state as it is, with a proof of the count. Recommended: (a), when a program needs it.
+- **OI-10, the count with time.** `states(N) ≤ states(R)` is not proved for a program with time on another port (Corollary
+  B). No test met a larger native count (the gates ask for it: a larger one is a failure to look at). Solutions: (a) store
+  zones so that the stored set does not depend on the order (remove a stored zone that a new one includes), which changes
+  the counts of every program with time; (b) state the bound over the states without their zones, which are one per orbit,
+  and report both counts. Recommended: (b).
+- **OI-11, the time of layer B.** The representative costs some 10 to 50 microseconds for each successor (signatures, and
+  for a tie the test of Lemma B3). Where B removes three states of four the search is faster; on "a broker port and a plain
+  one", which has half the states, it takes twice the time (7.7 s against 3.4 s, the least of three runs). Solutions: (a)
+  compute the signature and the key from the records of item 11's store, which most successors share with their parent, and
+  not from the text; (b) keep the arrangement of a port whose conversations the step did not change. Recommended: (a),
+  measured before the native mode becomes the default (Q2).
 
 ## 17. Decisions for the owner
 
@@ -1132,6 +1199,9 @@ are proved.
     rule, which every later engine must then copy.
   - (c) (a), falling back to `R` for a port whose largest class exceeds a bound, with the reason in the JSON.
   - **Recommended: (a)**; measured at M2, and (c) only if a program of the corpus needs it.
+  - *As built:* (a), one representative for each orbit, without the factorial for entries that are alike; and (c) for a
+    state that has too many arrangements left all the same (section 3.2). The gate for "no program of the corpus needs it"
+    was wrong: `max 8` with equal jobs, which no program of the corpus has, did not end.
 - **Q7. Layer A.**
   - (a) Build it only if a profile at M1 shows that broker conversations cost more than 10% of the memory or the time
     per state after item 11's encoding and sharing.
