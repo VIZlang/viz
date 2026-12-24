@@ -659,14 +659,15 @@ export function scheduledName(t: Scheduled): string {
 //     Retry-After: 60, nothing committed or recorded (a VIZ sender takes it as a deferral); its timers are not armed.
 //   - Units (Q1, EA5). The publisher hands each commit's messages of a queue as one unit. A unit of one message is POSTed
 //     on the message's path (so that a peer outside VIZ takes it); a receiver in durable mode takes a request there
-//     that carries the fencing headers and an id as a unit of one, whole or not at all (of a message its step does not
-//     take, at most what the attempt observed of the world is committed, PO11; it is answered with that step's status).
+//     that carries the fencing headers and an id as a unit of one: 200, the body the delivery's, also when the step
+//     rejects it, or refuses it beyond `max` (a client's request gets 409 or 429 for that).
 //     A unit of several is one POST to {base}/v0/{entity}/{port}, whose body is
 //       {"messages": [{"message": Msg, "id": id, "fields": {...}}, ...]}
-//     in order (each with its id), taken by the receiver in one commit, whole (200 {"outcome": "taken",
-//     "deliveries"}) or not at all ({"outcome": "refused", "deliveries"}, with the status of the first delivery that did
-//     not take its message, and its Retry-After when that is a deferral: nothing of the unit is committed, and the
-//     sender hands it again).
+//     in order (each with its id), taken by the receiver in one commit, each message as if it came alone (200
+//     {"outcome": "taken", "deliveries"}, in order: received, rejected or refused, L0-F16), or not at all ({"outcome":
+//     "refused", "deliveries"}, 503 with a Retry-After when a message is deferred, 500 when its step is refused for a
+//     violation: at most what the attempt observed of the world is committed, PO11, and the sender hands it again). The
+//     sender settles a unit taken, and tells its host of the messages rejected (`HandOff.rejected`).
 //   - Fencing headers (durable-op6.md 2.2). Every hand-off and every answer carries Viz-Store (the store's id) and
 //     Viz-Generation (the generation of the run that hands or answers, not of the run that committed), but for the
 //     404, 405 and 413 of a service with `peerAuth` keys, written before the body is read; a hand-off also
@@ -1143,6 +1144,19 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   /** 11.5: the delay a deferral asks for */
   const textOf = (r: Got) => r.body?.toString("utf8");
   const deferralDelay = (r: Got): number => waitAsked(textOf(r), r.retryAfter, retryDelay);
+  /** L0-F16: notes on the hand-off of a unit that `r` takes the messages its receiver says it did not take, in the order of
+   *  the unit (a unit of one: the body is the delivery), for the runtime to tell the host of once it has settled them */
+  const rejections = (r: Got, h: HandOff): void => {
+    let body: { outcome?: unknown; error?: unknown; deliveries?: unknown } | null;
+    try { body = JSON.parse(textOf(r) ?? "null"); } catch { return; } // (a peer outside VIZ may say anything, or nothing)
+    if (typeof body !== "object" || body === null) return;
+    const ds = Array.isArray(body.deliveries) ? body.deliveries as ({ outcome?: unknown; error?: unknown } | null)[] : h.messages.length === 1 ? [body] : [];
+    const not = h.messages.flatMap((m, k) => (["rejected", "refused"].includes(ds[k]?.outcome as string) ? [{ id: m.id, d: ds[k]! }] : []));
+    if (!not.length) return;
+    const { d } = not[not.length - 1];
+    h.rejected = not.map((x) => x.id);
+    h.words = typeof d.error === "string" ? shown(d.error, 300) : `the receiver says '${d.outcome as string}'`;
+  };
   /** a field of an answer's JSON body (`code`, `error`), if any */
   const fieldOf = (r: Got, name: "code" | "error"): unknown => { try { return r.body ? (JSON.parse(r.body.toString("utf8")) as Record<string, unknown>)[name] : undefined; } catch { return undefined; } };
   const codeOf = (r: Got): unknown => fieldOf(r, "code");
@@ -1258,14 +1272,16 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
           done("unknown", r.from, undefined, false);
           return;
         }
-        // a unit, of one message too, is taken whole or not at all: only a 2xx answer takes it (a refusal, a rejection,
-        // a redirect, which is not followed, take nothing; the unit is handed again, then lost). A 412 stops the run
+        // a unit, of one message too, is taken in one commit or not at all: only a 2xx answer takes it, and says of each
+        // message what became of it (a refusal, or a redirect, which is not followed, takes nothing; the unit is handed
+        // again, then lost). A 412 stops the run
         // only from a VIZ receiver (Lemma AP (b): with keys, a verified answer); without fencing headers, outside
         // "none", it is a receiver outside VIZ's refusal
         const how = r.status === 412 && (r.from || auth.mode === "none") ? "fenced" : r.status >= 200 && r.status < 300 ? "taken" : null;
         // the answer's own words name the fence, which the operator needs to start a run above it: the runtime gives them
         // in its notice, once it has judged the answer (one of a stale run of the receiver stops nothing, R3)
         if (how === "fenced") h.words = `412, ${errorOf(r)}`;
+        if (how === "taken") { h.words = undefined; rejections(r, h); }
         const r0 = how && rounds.get(queueOf(h));
         if (r0 && r0.unit === h.unit) { forgotten.set(h, r0); rounds.delete(queueOf(h)); }
         if (how) { done(how, r.from, undefined, !r.from); return; }
@@ -1655,9 +1671,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         const mid = req.headers["message-id"], ikey = p.provided ? req.headers["idempotency-key"] : undefined;
         if (typeof mid === "string" && typeof ikey === "string" && mid !== ikey) { reply(400, { error: "Message-Id and Idempotency-Key differ: in durable mode the key is the message id (Q8)" }); return; }
         const id = typeof mid === "string" ? mid : typeof ikey === "string" ? ikey : undefined;
-        // a hand-off of a VIZ sender (its fencing headers, and an id) is a unit of one message: taken whole or refused
-        // whole (of a message the step does not take, at most what the attempt observed is committed, and the sender hands
-        // it again), as on the unit path; its answer has the shape of a single message's
+        // a hand-off of a VIZ sender (its fencing headers, and an id) is a unit of one message: taken, or refused
+        // whole, as on the unit path: a message that the step rejects is taken from the network, and its answer is a 200
+        // that says so (L0-F16: 409 or 429 would have the sender hand it again); its shape is a single message's
         if (sender.from !== undefined && id) {
           try {
             runtime.receiveUnit(entity, port, [{ msg, values, id }], {

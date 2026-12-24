@@ -24,7 +24,7 @@
 //     after the commit whatever its result, the acknowledgement, CHECK after it (5.4), then the timers, the reports
 //     and the publishers. A refused step commits only what its monitors recorded (an observation commit, Q17).
 //   - The retry of an acknowledged input (3.7) is answered from the commit record the response index names, with no
-//     step; a unit receipt (one message of a queue, or several) is taken in one commit, whole or not at all (3.7, Q1,
+//     step; a unit receipt (one message of a queue, or several) is taken in one commit or not at all (3.7, Q1,
 //     EA5).
 //   - PUBLISH (3.5): one publisher per queue, sequential (Q9): it hands the first unit (every unsettled entry of the
 //     oldest commit with one on the queue, Q1), checks, and hands the next only once the settlement of that unit is
@@ -164,8 +164,9 @@ export interface Payload {
   callers: boolean;
 }
 
-/** A unit settled `lost`: the commit that settled it, its messages, their port, and the transport's words. */
-export interface Lost { id: CommitId; ids: string[]; port: string; why?: string }
+/** A unit settled `lost`: the commit that settled it, its messages, their port, and the transport's words. With `rejected`,
+ *  those messages of a unit settled taken that its receiver rejected, or refused beyond `max` (L0-F16). */
+export interface Lost { id: CommitId; ids: string[]; port: string; why?: string; rejected?: true }
 
 /** The store keeps every value in a canonical form, objects with their keys sorted (../store/canonical.ts), while a
  *  record value of VIZ has its fields in declaration order. So what the runtime must read back as it wrote it is kept
@@ -271,8 +272,12 @@ export interface HandOff {
    *  does not (the HTTP adapter: the pause after an attempt with no known outcome) */
   hold(steps?: boolean): () => void;
   /** with a `fenced` answer, the receiver's words (they name the fence): the runtime puts them in its notice of what the
-   *  answer did, the run stopped or, of a stale run of the receiver, nothing (R3); with a `lost` one, why: in its notice of the unit settled so */
+   *  answer did, the run stopped or, of a stale run of the receiver, nothing (R3); with a `lost` one, why: in its notice of the unit settled so;
+   *  with a `taken` one that has `rejected`, what the receiver said of those */
   words?: string;
+  /** with a `taken` answer, the ids of the messages of the unit that the receiver says it rejected, or refused beyond `max`:
+   *  they are settled as the others are (the model's peer ignores them, L0-F16), and the host is told of them */
+  rejected?: string[];
   /** the transport's answer: `taken` (the peer took the unit), `lost` (this attempt was never written: the unit is
    *  settled lost only when no other attempt may have reached the receiver, 3.5), `unknown` (the transport gave up
    *  without knowing: the unit stays in flight, never settled `lost`), or `fenced` (the receiver refused this run's
@@ -291,8 +296,9 @@ export interface HandOff {
 /** the transport's answers to a hand-off */
 export type Answer = "taken" | "lost" | "unknown" | "fenced" | "deferred";
 
-/** What a unit receipt answers (3.7): the deliveries in order, and whether the unit was taken (whole) or refused (none
- *  of it committed). */
+/** What a unit receipt answers (3.7): the deliveries in order, and whether the unit was taken (in one commit, each of its
+ *  messages received, rejected or refused as its delivery says) or refused (none of it committed: a message of it was
+ *  deferred, or its step was refused for a violation). */
 export interface UnitAnswer { outcome: "taken" | "refused"; deliveries: Delivery[] }
 
 /** The options of a delivery: its id, its conversation's key, its store (a VIZ sender, for D2's holds), who sends it on a port
@@ -659,11 +665,12 @@ const past = (r: number, x: number): boolean => r > x;
 const evictedOf = (evicted: Record<string, number>, port: string): number => (Object.prototype.hasOwnProperty.call(evicted, port) ? evicted[port] : 0);
 /** whether a delivery took its message: it ran the handler, or it is a copy the model takes as one (a replay, a
  *  discard). A rejection (outside the protocol or a window), a refusal (beyond `max`), a violation and a deferral do
- *  not: a unit with such a member is refused whole (3.7). A choice where the design is silent: a member that is a
- *  replay or a discard counts as taken, as the model's step takes it */
+ *  not. A choice where the design is silent: a member that is a replay or a discard counts as taken, as the model's step
+ *  takes it */
 const takes = (d: Delivery) => d.outcome === "received" || d.outcome === "replayed" || d.outcome === "discarded";
-/** whether an answer is that of an input taken (not a refusal, nor a committed rejection, nor one beyond `max`) */
-const taken = (a: Delivery | UnitAnswer) => ("deliveries" in a ? a.outcome === "taken" : takes(a));
+/** whether an answer is that of an input taken, one message of a unit at least (not a refusal, nor a committed rejection,
+ *  nor one beyond `max`) */
+const taken = (a: Delivery | UnitAnswer) => ("deliveries" in a ? a.outcome === "taken" && a.deliveries.some(takes) : takes(a));
 /** the acknowledgement of a delivery's options, called as the method of them it may be */
 function ackOf<A>(o: { ack?: (a: A, replayed?: boolean) => void }): ((a: A, replayed?: boolean) => void) | undefined {
   const { ack } = o;
@@ -672,8 +679,7 @@ function ackOf<A>(o: { ack?: (a: A, replayed?: boolean) => void }): ((a: A, repl
 /** the answer of a retry, or of a step, in the shape the entry declares (the response index holds a delivery's or a
  *  unit's): `receive` gets a Delivery, and `receiveUnit` a UnitAnswer. A choice where the design is silent: a
  *  `receive` retry of one message of a committed unit gets that message's delivery, and a `receiveUnit` retry of a
- *  committed delivery a unit answer `taken` that holds it. A unit of one message is a unit (3.7): taken whole or
- *  refused whole, as a unit of several messages is */
+ *  committed delivery a unit answer `taken` that holds it. A unit of one message is a unit (3.7), as one of several is */
 function asDelivery(a: Delivery | UnitAnswer, id: string | undefined, entryIds: string[] | null): Delivery {
   if (!("deliveries" in a)) return a;
   const d = entryIds && id !== undefined ? a.deliveries[entryIds.indexOf(id)] : undefined;
@@ -681,12 +687,10 @@ function asDelivery(a: Delivery | UnitAnswer, id: string | undefined, entryIds: 
   return d;
 }
 function asUnit(a: Delivery | UnitAnswer, ids: string[], entryIds: string[] | null): UnitAnswer {
-  // a delivery is answered here only from the response index: a committed delivery, which took its message or not (a
-  // rejection a client's request committed): a unit is taken only when each of its messages was taken
-  if (!("deliveries" in a)) return { outcome: takes(a) ? "taken" : "refused", deliveries: [a] };
+  // a delivery is answered here only from the response index: a committed one, so its message has its outcome
+  if (!("deliveries" in a)) return { outcome: "taken", deliveries: [a] };
   if (!entryIds || entryIds.join("\u0000") === ids.join("\u0000")) return a;
-  const ds = ids.map((id) => asDelivery(a, id, entryIds));
-  return { outcome: ds.every(takes) ? "taken" : "refused", deliveries: ds };
+  return { outcome: a.outcome, deliveries: ids.map((id) => asDelivery(a, id, entryIds)) };
 }
 
 export class DurableRuntime {
@@ -858,7 +862,8 @@ export class DurableRuntime {
   receive(entity: string, port: string, msg: string, values: unknown[], o: ReceiveOptions = {}): Delivery {
     return this.drive(entity, this.receiveSteps(entity, port, msg, values, o));
   }
-  /** a unit receipt (3.7): the messages of one queue, taken in one commit, whole or not at all */
+  /** a unit receipt (3.7): the messages of one queue, in order and in one commit, each as `receive` takes it alone; none of
+   *  them when one is deferred, or its step is refused for a violation or throws */
   receiveUnit(entity: string, port: string, msgs: { msg: string; values: unknown[]; id: string }[], o: UnitOptions = {}): UnitAnswer {
     return this.drive(entity, this.unitSteps(entity, port, msgs, o));
   }
@@ -1109,14 +1114,16 @@ export class DurableRuntime {
   }
   /** the units settled `lost` that a committed payload says nobody was told of, less those this run has told: kept to be told */
   private toTell(m: Mem, lost: Lost[]): void { for (const t of lost) if (!m.lostTold.has(t.id)) m.lost.set(t.id, t); }
-  /** item9-proof.md 3.12: tells the host of each unit of `x` settled lost, and why: its messages are gone from their queue */
+  /** item9-proof.md 3.12: tells the host of each unit of `x` settled lost, and why: its messages are gone from their queue;
+   *  and of each message of a unit taken that its receiver rejected (L0-F16) */
   private tellLost(x: string, m: Mem): void {
     // (each taken off before it is told: the host may enter from the notice)
     for (const t of m.lost.values()) {
       m.lost.delete(t.id);
       m.lostTold.add(t.id);
       const { ids, port, why } = t;
-      giveNotice(this.opts, `a hand-off of '${x}' on '${port}': its unit (${ids.length === 1 ? "the message" : `${ids.length} messages, the last`} '${ids[ids.length - 1]}') is settled lost, no receiver having taken it${why !== undefined ? `: ${why}` : ""}`);
+      if (t.rejected) giveNotice(this.opts, `a hand-off of '${x}' on '${port}': its receiver did not take ${ids.length === 1 ? "the message" : `${ids.length} of its messages, the last`} '${ids[ids.length - 1]}', in the state of the protocol it was in: settled, and not handed again${why !== undefined ? `: ${why}` : ""}`);
+      else giveNotice(this.opts, `a hand-off of '${x}' on '${port}': its unit (${ids.length === 1 ? "the message" : `${ids.length} messages, the last`} '${ids[ids.length - 1]}') is settled lost, no receiver having taken it${why !== undefined ? `: ${why}` : ""}`);
     }
   }
   /** the end of an entry on `x`: the key it took is free again when no instance was made */
@@ -1590,9 +1597,9 @@ export class DurableRuntime {
     msgs = Array.from({ length: msgs.length }, (_, k) => ({ msg: msgs[k].msg, values: msgs[k].values, id: msgs[k].id }));
     yield* this.admitSteps(x, port, msgs, o.sender);
     const ids = msgs.map((m) => m.id);
-    // a unit of any size, one message included, is taken whole or refused whole (3.7): a unit of one message whose
-    // delivery does not take it (a violation, a deferral, a rejection, a refusal beyond `max`) is refused, nothing of it
-    // committed, as a unit of several messages is (a `receive` of that message alone is committed and answered)
+    // L0-F16 (3.7): each member is taken, rejected or refused beyond `max` as a message that comes alone, and the next one
+    // follows it, in one commit. Only a deferral, a violation or a throw stops the unit, of one message too: nothing of it is
+    // committed. What a deferral counts is what was there before the unit (`unit`)
     return yield* this.stepSteps(x, { port, conv: this.convOf(port, o.key), ...(o.key !== undefined ? { key: o.key } : {}), ids, msgs, ...senderOf(o), ...askedOf(o), retry: true },
       () => {
         const ds: Delivery[] = [];
@@ -1600,9 +1607,9 @@ export class DurableRuntime {
           // Q10 within the unit: the check before any step reads the instance before the unit; an earlier member may
           // have dropped this one's record since (an id repeated in the unit): not run, the unit refused whole
           if (this.inner.recordDroppedNow(x, port, m.id, o.key)) throw new RecordGone(m.id);
-          const d = this.inner.receive(x, port, m.msg, m.values, { id: m.id, ...(o.key !== undefined ? { key: o.key } : {}), ...(o.sender !== undefined ? { sender: o.sender } : {}) });
+          const d = this.inner.receive(x, port, m.msg, m.values, { id: m.id, ...(o.key !== undefined ? { key: o.key } : {}), ...(o.sender !== undefined ? { sender: o.sender } : {}), unit: true });
           ds.push(d);
-          if (!takes(d)) break;
+          if (refused(d)) break;
         }
         return ds;
       }, (a, entryIds) => asUnit(a, ids, entryIds), ackOf(o), true);
@@ -1901,17 +1908,16 @@ export class DurableRuntime {
       if (!isA(e, RecordGone)) this.frame?.kept.push(e);
     }
     const last = ds[ds.length - 1];
-    // a stale firing of a timer or timeout changes nothing: it commits nothing, as a refusal; a unit is refused whole
-    // when a member does not take its message (or one is missing: the unit stopped at it)
-    const refused = thrown !== undefined || !last || last.outcome === "violation" || last.outcome === "deferred" || (!inp && last.outcome === "discarded")
-      || (unit && (ds.length !== inp!.ids.length || !ds.every(takes)));
-    // nothing of a refused unit is committed (whole or not at all); what its attempt observed of the world is, as a
-    // single refused step's (PO11 (i), `Runtime.observed`)
+    // a stale firing of a timer or timeout changes nothing: it commits nothing, as a refusal; a unit stops at the member
+    // that is deferred, or whose step is refused, and is then refused whole
+    const refused = thrown !== undefined || !last || last.outcome === "violation" || last.outcome === "deferred" || (!inp && last.outcome === "discarded");
+    // nothing of a refused unit is committed; what its attempt observed of the world is, as a single refused step's
+    // (PO11 (i), `Runtime.observed`)
     let inst = refused && unit ? this.inner.observed(x, P.inst, cap.occ) : this.inner.exportInstance(x);
-    // L0-F8: the peer sent the messages of a unit turned away by a rejection (or beyond `max`), and moved by them
-    // (L0-F11: and of a unit deferred past the bound of its queue, which a sender outside VIZ may give up)
-    if (refused && unit && inp?.msgs && thrown === undefined && (last?.outcome === "rejected" || last?.outcome === "refused" || (last?.outcome === "deferred" && last.reason === "receipt")))
-      inst = this.inner.turnedAway(x, inst, inp.port, inp.key, inp.msgs, ds.length === 1 && last.outcome === "rejected");
+    // L0-F11: the peer sent the messages of a unit deferred past the bound of its queue, and moved by them: a sender
+    // outside VIZ may give them up
+    if (refused && unit && inp?.msgs && thrown === undefined && last?.outcome === "deferred" && last.reason === "receipt")
+      inst = this.inner.turnedAway(x, inst, inp.port, inp.key, inp.msgs);
     // PO11 (i): an occurrence already recorded is not recorded or reported again (`sift`): a unit refused whole keeps
     // the timers and the lag ledger before it, so its retry, and any step after it, finds the same deadline past its lag
     const sifted = this.sift(x, P, cap.breach, cap.occ);
@@ -1936,15 +1942,15 @@ export class DurableRuntime {
       answer = unit ? { outcome: "taken", deliveries: ds } : last;
       // the take point (`takesBegun`): from here the input may be committed, even if what follows throws
       if (inp) this.takes++;
-      // the input taken (a unit here always is; a delivery taken, discarded or replayed as a copy), not a committed
+      // the input taken (a delivery taken, discarded or replayed as a copy; a unit with one such), not a committed
       // rejection: only an input taken has the sender's fencing effects (R3's fence, R4's echo), as on the indexed path
-      const took = unit || takes(last);
+      const took = taken(answer);
       // Theorem 1' (4.7): the monitors of the copies the step takes (only an input taken: a committed rejection is no
       // receipt, and its id is no copy's; a copy whose delivery changes nothing spends no dup, by the lemma of 4.7). A
       // breach they find is the step's: in the commit, and in the answer before it is recorded, on the delivery of the
       // message whose copy it is (a single delivery's, or a unit's member's)
       const first: string[] = [];
-      const mon = inp && took ? this.takeCopies(D, P, inp, first, (k, t) => {
+      const mon = inp && took ? this.takeCopies(D, P, inp, ds, first, (k, t) => {
         breach.push(t);
         const d = unit ? ds[k] : last;
         if (d) d.breach = [...(d.breach ?? []), t];
@@ -2121,7 +2127,7 @@ export class DurableRuntime {
     if (!all.length) return {};
     const own = inp.from === undefined ? undefined : all.find((e) => of(e)?.input?.from === inp.from), r = own && of(own), a = r && responseOf(r);
     // (without the hash, the text of a caller's id is one that somebody chose, before there were callers)
-    if (!own || !a || !taken(a) || !(inp.callers || r?.input?.content)) throw new ReceivedBefore(x, inp.port, inp.ids[0]);
+    if (!own || !a || !(inp.callers || r?.input?.content)) throw new ReceivedBefore(x, inp.port, inp.ids[0]);
     r!.input!.ids.forEach((id, n) => {
       const was = before(id), kept = r!.input!.content?.[n];
       if (was && kept !== undefined && kept !== was.content()) throw new IdReuse(x, inp.port, inp.ids[was.k]);
@@ -2167,9 +2173,10 @@ export class DurableRuntime {
    * spends one `dup` of its port's budget, else it is beyond the budget. Both are breaches, added to `breach` (the step
    * still runs: they are found, as a deadline past its lag is). Returns the monitors after the step: the ids taken
    * (the last `idHorizon` kept, Q10), the last id of the queue, the copies counted. `first` gets the ids taken for the
-   * first time, where the commit record keeps them (a keyed port whose queues may be reordered; `firstTake`).
+   * first time, where the commit record keeps them (a keyed port whose queues may be reordered; `firstTake`). `ds`: the
+   * deliveries, one for each id: a message of a unit that its step did not take is no receipt, as one that came alone.
    */
-  private takeCopies(D: Snapshot, P: Payload, inp: Inp, first: string[], found: (k: number, text: string) => void): Monitors {
+  private takeCopies(D: Snapshot, P: Payload, inp: Inp, ds: Delivery[], first: string[], found: (k: number, text: string) => void): Monitors {
     const mon = json(P.mon);
     if (!inp.ids.length) return mon;
     // a broker's redelivery (F9) is no copy, on any port: the model's `redeliver` spends no `dup`. Only a port whose
@@ -2190,6 +2197,7 @@ export class DurableRuntime {
       const dedup = this.inner.sem.ports[pi].dedup;
       const seen = dedup ? recordsTaken(P.inst, pi) : new Set((P.inst?.seen[pi] ?? []).map(([id]) => id));
       inp.ids.forEach((id, k) => {
+        if (!takes(ds[k])) return;
         if (!seen.has(id)) seen.add(id);
         else if (this.spend(mon, inp.port, 1))
           found(k, `a copy of '${id}' on '${inp.port}' beyond the port's dup budget (Theorem 1': each copy spends one, also one the runtime answers or discards)`);
@@ -2208,6 +2216,7 @@ export class DurableRuntime {
     const keyed = this.inner.sem.kind[this.inner.sem.ports.findIndex((p) => p.name === inp.port)] === "keyed";
     const ofQueue = (id: string) => !keyed || here.has(id) || this.firstTake(D, P, inp.port, id) === canonical(inp.conv);
     inp.ids.forEach((id, k) => {
+      if (!takes(ds[k])) return;
       if (!seen.includes(id)) {
         seen.push(id);
         here.add(id);
@@ -3026,7 +3035,7 @@ export class DurableRuntime {
     const m = this.mem(x);
     if (m.quarantined) return;
     this.hear(p, from, bare);
-    const words = p.h?.words;
+    const words = p.h?.words, turned = p.h?.rejected;
     // R3 first: a `fenced` or `deferred` answer of a run of the receiver at a generation below the one this instance
     // has taken of it is no answer (a stale run gave it): it stops and holds nothing, and the unit's outcome is unknown
     if ((how === "fenced" || how === "deferred") && from) {
@@ -3126,10 +3135,12 @@ export class DurableRuntime {
           ids.push(o.id);
           this.inner.settle(x, o.port, o.ref ?? o.id, how);
         }
+        // what the host is told of once this is committed: a unit lost; the messages that the receiver of one taken rejected
+        const told = how === "lost" ? ids : Array.isArray(turned) ? ids.filter((id) => turned.includes(id)) : [];
         // R3: the settlement that takes a receiver's answer, `taken` or `lost`, sets fence[S]; one that took the unit
         // also names S as the port's receiver (for the echo, and Q16's default), or none when S is outside VIZ
         c = yield* this.commitSteps(x, D, r6, P, this.inner.exportInstance(x), {
-          step: "settlement", breach: [...cap.breach], settles: open, ...(how === "lost" ? { lost: { ids, port: p.queue.port, ...(words !== undefined ? { why: words } : {}) } } : {}), ...(from ? { took: from } : {}), ...(how === "taken" ? { answeredOn: { port: p.queue.port, ...(from ? { by: from } : {}) } } : {}),
+          step: "settlement", breach: [...cap.breach], settles: open, ...(told.length ? { lost: { ids: told, port: p.queue.port, ...(words !== undefined ? { why: words } : {}), ...(how === "taken" ? { rejected: true as const } : {}) } } : {}), ...(from ? { took: from } : {}), ...(how === "taken" ? { answeredOn: { port: p.queue.port, ...(from ? { by: from } : {}) } } : {}),
         });
       }
     } finally {

@@ -599,9 +599,10 @@ function monitored(R: Rt, which: number): string | null {
   });
 }
 /** Theorem 3 (i), a zone under another name: an episode of A5 is of the rules, so it goes on where the zone's name changed */
-/** (the clock of a fixed offset comes first: a clock's place in the ledger is its place in the record, which has the named zones alone) */
-const renames = (a: string, b: string) => loadGenerated(load(`type F = date 1h in @2024-06-01T00:00 .. @2024-06-02T00:00 zone +01:00\n${["A", "B"].map((n, k) => `type ${n} = date 1h in @2024-06-01T00:00 .. @2024-06-02T00:00 zone ${[a, b][k]}`).join("\n")}\ncontract C { message Ping  message Go  message Nope  protocol { initial I  I ? Ping -> I  I ? Go -> K  K ? Nope -> I } }\nservice S {\n  tz ${REL}\n  provides cli: C\n}\n`,
-  "component X for S {\n  var f: F\n  var a: A\n  var b: B\n  on cli?Ping { f = now(F)  a = now(A)  b = now(B) }\n  on cli?Go { }\n  on cli?Nope { }\n}\n"), tmp, `m${++made}`);
+/** (the clock of a fixed offset comes first: a clock's place in the ledger is its place in the record, which has the named zones alone; the
+ *  step of Nope is refused, so a unit with it is refused whole) */
+const renames = (a: string, b: string) => loadGenerated(load(`type F = date 1h in @2024-06-01T00:00 .. @2024-06-02T00:00 zone +01:00\n${["A", "B"].map((n, k) => `type ${n} = date 1h in @2024-06-01T00:00 .. @2024-06-02T00:00 zone ${[a, b][k]}`).join("\n")}\ncontract C { message Ping  message Go  message Nope  message Zed  protocol { initial I  I ? Ping -> I  I ? Go -> K  K ! Zed -> I  I ? Nope -> I } }\nservice S {\n  tz ${REL}\n  provides cli: C\n}\n`,
+  "component X for S {\n  var f: F\n  var a: A\n  var b: B\n  on cli?Ping { f = now(F)  a = now(A)  b = now(B) }\n  on cli?Go { }\n  on cli?Nope { send cli!Zed }\n}\n"), tmp, `m${++made}`);
 const gBefore = await renames("Europe/Paris", "Europe/Helsinki"), gAfter = await renames("Europe/Andorra", "Europe/Helsinki");
 /** the names of two clocks of the same rules before and after a release: one renamed, one name split in two, two merged into
  *  one of them or into a third, and the two exchanged */

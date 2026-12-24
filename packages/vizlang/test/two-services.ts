@@ -1,12 +1,14 @@
-// Two VIZ services on the two ends of one contract (docs/design/durable-l0.md, 6.7; L0-F9, L0-F12, L0-F13, L0-F14): each
-// is the peer of the other, and either may defer what the other sends. A walk tells each service, through a port of its
+// Two VIZ services on the two ends of one contract (docs/design/durable-l0.md, 6.7; L0-F9, L0-F12, L0-F13, L0-F14, L0-F16):
+// each is the peer of the other, and either may defer what the other sends. A walk tells each service, through a port of its
 // own, what to send, and moves what is on its way in any order that keeps each queue: a message reaches the other end,
-// its settlement comes at once or later, a time passes. Then everything that is on its way comes. Four claims:
+// its settlement comes at once or later, a time passes. Then everything that is on its way comes. Five claims:
 //   - no wait without end: every message on its way is taken, rejected or refused once all the others are;
 //   - no loss: a message leaves the messages in flight of its service only once it reached the other one (or a contract
 //     timeout of its own service ended the conversation);
 //   - a message that arrives is never a violation;
-//   - nothing waits that need not: the number of deferrals is the recorded one.
+//   - nothing waits that need not: the number of deferrals is the recorded one;
+//   - a unit is its messages (L0-F16): the walk of the durable runtime, which takes the messages of one step in one commit,
+//     is step by step the walk of the runtime in memory given the same messages one after the other.
 // The walks are over the runtime in memory, the durable runtime, and, fewer, over serveHttp and serveDurable, where the
 // network between the two holds each request, and each answer, until the walk lets it go.
 //   tsx test/two-services.ts [--seeds N]   (N programs in place of the usual number, each on both runtimes)
@@ -27,7 +29,7 @@ if (argv.length > (MUTATE ? 1 : 2) || (argv.length && !MUTATE && !(Number.isSafe
   console.error("usage: tsx test/two-services.ts [--seeds N | --seed K | --mutations]");
   process.exit(2);
 }
-const SEEDS = many || 90, WALKS = 16, DURABLE = 4, STEPS = 40, OVER_HTTP = 6;
+const SEEDS = many || 90, UNITS = Math.ceil(SEEDS / 2), WALKS = 16, DURABLE = 4, STEPS = 40, OVER_HTTP = 6;
 /** the messages that the walks may have deferred, all in all */
 const DEFERRED = 0;
 
@@ -42,8 +44,9 @@ interface Code { serveHttp: typeof import("../src/runtime/http.js").serveHttp; s
 
 const C = ["A", "B", "C"], S = ["X", "Y"];
 /** A contract and two components that follow it: each sends what its state allows when it is told to, and takes what its
- *  contract gives. Every third keyed one has a contract timeout at the end that provides, which tells the other nothing. */
-function program(seed: number): Program | null {
+ *  contract gives. Every third keyed one has a contract timeout at the end that provides, which tells the other nothing. With
+ *  `units`, a step sends as many messages as its own moves allow one after the other, up to three: a unit. */
+function program(seed: number, units = false): Program | null {
   const r = rng(seed), int = (n: number) => Math.floor(r() * n), keyed = seed % 4 !== 0, valued = int(3) === 0, dedup = int(4) === 0, n = 4 + int(3), queue = 1 + int(3), keys = keyed && int(2) ? 3 : 2;
   const all: [number, string, number][] = [];
   for (let f = 0; f < n - (keyed ? 1 : 0); f++) for (const m of [...C, ...S]) if (r() < (C.includes(m) ? 0.45 : f ? 0.35 : keyed ? 0 : 0.3)) all.push([f, m, keyed ? 1 + int(n - 1) : int(n)]);
@@ -56,12 +59,14 @@ function program(seed: number): Program | null {
   const waits = seed % 3 === 0 && last !== undefined ? [...live].find((s) => s && !fin(s)) : undefined;
   const comp = (mine: string[]) => {
     const at = keyed ? "st[k].s" : "st", port = keyed ? "cli[k]" : "cli", send = (m: string) => (mine.includes(m) ? `send ${port}!${m}${f(m) ? "(new)" : ""}` : "");
-    const go = (x: [number, string, number]) => `${keyed ? (fin(x[2]) ? "remove st[k]" : `st[k] = { s: ${x[2]} }`) : `st = ${x[2]}`} ${send(x[1])}`;
+    // (the moves of a step that begins with `x`: its own, and those that send next)
+    const run = (x: [number, string, number]) => { const xs = [x]; while (units && mine.includes(x[1]) && xs.length < 3) { const y = mv.find((z) => z[0] === xs[xs.length - 1][2] && mine.includes(z[1])); if (!y) break; xs.push(y); } return { to: xs[xs.length - 1][2], sends: xs.map((z) => send(z[1])).join("  ") }; };
+    const go = (x: [number, string, number]) => { const { to, sends } = run(x); return `${keyed ? (fin(to) ? "remove st[k]" : `st[k] = { s: ${to} }`) : `st = ${to}`} ${sends}`; };
     const chain = (xs: typeof mv) => xs.reduceRight((rest, x) => `if ${at} == ${x[0]} { ${go(x)} }${rest && ` else { ${rest} }`}`, "");
     const body = (m: string) => {
       const xs = mv.filter((x) => x[1] === m), o = xs.find((x) => !x[0]);
       if (!keyed) return chain(xs);
-      const open = o && `${fin(o[2]) ? "" : `st[k] = { s: ${o[2]} }`} ${send(m)}`;
+      const open = o && `${fin(run(o).to) ? "" : `st[k] = { s: ${run(o).to} }`} ${run(o).sends}`;
       return `if k in st { ${chain(xs.filter((x) => x[0]))} }${open ? ` else { ${mine.includes(m) ? `if size(st) < 2 { ${open} }` : open} }` : ""}`;
     };
     return `component P for V { var st: ${keyed ? `map K -> { s: int[0..${n}] } max 3` : `int[0..${n}] = 0`}
@@ -74,15 +79,21 @@ contract Cli { ${keyed ? "key k: K  " : ""}${used.map((m) => `message ${m}${f(m)
   protocol { initial S0 ${mv.map((x) => ` S${x[0]} ${C.includes(x[1]) ? "?" : "!"} ${x[1]} -> S${x[2]}`).join("")}${waits === undefined ? "" : `  S${waits} after 5ms ? Late -> S${last}`} } }
 service V { ${side} cli: Cli${keyed ? " max 2" : ""}${dedup && side === "provides" ? " dedup" : ""}  provides adm: Admin${waits === undefined ? "" : "  time { timer lag 1ms }"} }`;
   const told = (mine: string[]) => used.filter((m) => mine.includes(m)).map((m) => `T${m}`);
-  return { name: `seed ${seed}`, ends: [[service(S, "provides"), comp(S)], [service(C, "requires"), comp(C)]], told: [told(S), told(C)], keyed, keys };
+  return { name: `seed ${seed}${units ? ", units" : ""}`, ends: [[service(S, "provides"), comp(S)], [service(C, "requires"), comp(C)]], told: [told(S), told(C)], keyed, keys };
 }
 
 const adm = (...ms: string[]) => `contract Adm { ${ms.map((m) => `message ${m}(k: K)`).join("  ")}  queue 1  protocol { initial I ${ms.map((m) => ` I ? ${m} -> I`).join("")} } }`;
 const ends = (cli: string, max: number | [number, number], [s, cs]: [string, string], [p, cp]: [string, string], rest = ""): Program["ends"] =>
   [[`type K = opaque\n${s}\n${cli}\nservice V { provides cli: Cli max ${[max].flat()[0]}  provides adm: Adm${rest} }`, cs], [`type K = opaque\n${p}\n${cli}\nservice V { requires cli: Cli max ${[max].flat().at(-1)}  provides adm: Adm${rest} }`, cp]];
+/** the same of a contract with no key: `told` and the component of each end */
+const plain = (cli: string, ...[s, c]: [string[], string][]): Program["ends"] => {
+  const end = (side: string, [told, comp]: [string[], string]) => [`contract Adm { ${told.map((m) => `message ${m}`).join("  ")}  queue 1  protocol { initial J ${told.map((m) => ` J ? ${m} -> J`).join("")} } }\n${cli}\nservice V { ${side} cli: Cli  provides adm: Adm }`, comp] as const;
+  return [end("provides", s), end("requires", c)];
+};
 /** The reproductions, each with the walk that shows it: `s:Go#a` tells the end that provides `Go` for the key `#a`, `c:`
  *  the other; `X#a` lets the first message on its way that is an X of `#a` reach the other end, its settlement at once (or
- *  with `~`, later); `time` passes, and the timeouts fire; `settle` lets what waits settle. */
+ *  with `~`, later); `time` passes, and the timeouts fire; `all`: the next message of the end that provides comes, then that
+ *  of the other. A port with no key has steps without one. */
 const WRITTEN: (Program & { walk: string })[] = [
   // X and C cross at the end of a conversation of the key, then X and B at the beginning of the next
   { name: "L0-F12", keyed: true, keys: 1, told: [["Tell"], ["SB", "SC"]],
@@ -128,14 +139,98 @@ const WRITTEN: (Program & { walk: string })[] = [
   on cli[k]?Op { st[k] = { s: 1 } }
   on cli[k]?W { if k in st { st[k] = { s: 2 } } else { st[k] = { s: 4 } } }  on cli[k]?V { st[k] = { s: 3 } }
   on adm?TN(k) { if k in st { if st[k].s >= 3 { remove st[k]  send cli[k]!N } } } }`]) },
+  // L0-F16: a message of a unit is rejected, where the two ends cross. The others of its unit are taken: were the unit turned
+  // away whole for it, each end would go on in a loop of its own, and what was sent would be lost, or `queue_full`
+  { name: "L0-F16, a unit that crosses the opening of the other end", keyed: false, keys: 1, told: [["Tell"], ["Go"]], walk: "s:Tell c:Go all all all all",
+    ends: plain(`contract Cli { message M message N message X message P message R queue 4
+  protocol { initial I
+    I ! M -> P1  P1 ! N -> P2  P2 ? X -> L
+    L ! P -> L1  L1 ! P -> L2  L2 ? R -> L
+    I ? X -> Q0  Q0 ! P -> Q1  Q1 ? R -> Q2  Q2 ? R -> Q0
+    Q0 ! M -> D } }`,
+      [["Tell"], `component C for V { var st: int[0..2] = 0
+  on adm?Tell { if st == 0 { st = 1 send cli!M send cli!N } }
+  on cli?X { if st == 1 { send cli!P send cli!P } else { st = 2 } }
+  on cli?R { send cli!P send cli!P } }`],
+      [["Go"], `component D for V { var st: int[0..2] = 0
+  on adm?Go { if st == 0 { st = 1 send cli!X } }
+  on cli?M { st = 2 }
+  on cli?N { }
+  on cli?P { if st == 1 { send cli!R send cli!R } } }`]) },
+  { name: "L0-F16, one message of a unit rejected, then each end goes on when it is told", keyed: false, keys: 1, told: [["Tell", "Kick"], ["Go", "Kick"]], walk: "s:Tell c:Go all s:Kick c:Kick all s:Kick c:Kick all s:Kick c:Kick all s:Kick c:Kick all s:Kick c:Kick all s:Kick c:Kick all s:Kick c:Kick all s:Kick c:Kick",
+    ends: plain(`contract Cli { message M message N message X message P message R queue 4
+  protocol { initial I
+    I ! M -> P1  P1 ! N -> P2  P2 ? X -> L
+    L ! P -> L1  L1 ! P -> L2  L2 ? R -> L
+    I ? X -> Q0  Q0 ! P -> Q1  Q1 ? R -> Q2  Q2 ? R -> Q0
+    Q0 ! M -> D } }`,
+      [["Tell", "Kick"], `component C for V { var st: int[0..4] = 0
+  on adm?Tell { if st == 0 { st = 1 send cli!M send cli!N } }
+  on cli?X { if st == 1 { st = 3 send cli!P } else { st = 2 } }
+  on cli?R { st = 3 send cli!P }
+  on adm?Kick { if st == 3 { st = 4 send cli!P } } }`],
+      [["Go", "Kick"], `component D for V { var st: int[0..3] = 0
+  on adm?Go { if st == 0 { st = 1 send cli!X } }
+  on cli?M { st = 2 }
+  on cli?N { }
+  on cli?P { if st == 1 { st = 3 send cli!R } }
+  on adm?Kick { if st == 3 { st = 1 send cli!R } } }`]) },
+  { name: "L0-F16, the units of the two ends cross", keyed: false, keys: 1, told: [["Tell", "Kick"], ["Go", "Kick"]], walk: "s:Tell c:Go all s:Kick c:Kick all s:Kick c:Kick all s:Kick c:Kick all s:Kick c:Kick all s:Kick c:Kick all s:Kick c:Kick all s:Kick c:Kick all s:Kick c:Kick",
+    ends: plain(`contract Cli { message M message N message X message Y message P message R queue 4
+  protocol { initial I
+    I ! M -> P1  P1 ! N -> P2  P2 ! P -> L1  L1 ! P -> L2  L2 ? R -> P2
+    P1 ? X -> D  P2 ? X -> D  L1 ? X -> D  L2 ? X -> D
+    I ? X -> Q1  Q1 ? Y -> Q0  Q0 ! P -> R1  R1 ? R -> R2  R2 ? R -> Q0
+    Q1 ! M -> D  Q0 ! M -> D } }`,
+      [["Tell", "Kick"], `component C for V { var st: int[0..4] = 0
+  on adm?Tell { if st == 0 { st = 1 send cli!M send cli!N } }
+  on adm?Kick { if st == 1 { st = 3 send cli!P } else { if st == 3 { st = 4 send cli!P } } }
+  on cli?X { st = 2 }
+  on cli?Y { }
+  on cli?R { st = 3 send cli!P } }`],
+      [["Go", "Kick"], `component D for V { var st: int[0..3] = 0
+  on adm?Go { if st == 0 { st = 1 send cli!X send cli!Y } }
+  on adm?Kick { if st == 3 { st = 1 send cli!R } }
+  on cli?M { st = 2 }
+  on cli?N { }
+  on cli?P { if st == 1 { st = 3 send cli!R } } }`]) },
+  { name: "L0-F16, a unit of messages that the other end is past", keyed: false, keys: 1, told: [["Tell", "Kick"], ["Go", "Up", "Kick"]], walk: "s:Tell c:Go c:Up all s:Kick c:Kick all s:Kick c:Kick all s:Kick c:Kick all s:Kick c:Kick all s:Kick c:Kick all s:Kick c:Kick all s:Kick c:Kick all s:Kick c:Kick",
+    ends: plain(`contract Cli { message M message N message X message U message V message P message R queue 4
+  protocol { initial I
+    I ! M -> P1  P1 ! N -> P2  P2 ? X -> L
+    L ! P -> L1  L1 ! P -> L2  L2 ? R -> L
+    L ? U -> D  L1 ? U -> D  L2 ? U -> D
+    I ? X -> Q0  Q0 ? U -> Q1  Q1 ? V -> Q2
+    Q2 ! P -> R1  R1 ? R -> R2  R2 ? R -> Q2
+    Q0 ! M -> D  Q1 ! M -> D  Q2 ! M -> D } }`,
+      [["Tell", "Kick"], `component C for V { var st: int[0..5] = 0
+  on adm?Tell { if st == 0 { st = 1 send cli!M send cli!N } }
+  on adm?Kick { if st == 3 { st = 4 send cli!P } }
+  on cli?X { if st == 1 { st = 3 send cli!P } else { st = 5 } }
+  on cli?U { st = 2 }
+  on cli?V { }
+  on cli?R { st = 3 send cli!P } }`],
+      [["Go", "Up", "Kick"], `component D for V { var st: int[0..4] = 0
+  on adm?Go { if st == 0 { st = 1 send cli!X } }
+  on adm?Up { if st == 1 { st = 3 send cli!U send cli!V } }
+  on adm?Kick { if st == 4 { st = 3 send cli!R } }
+  on cli?M { st = 2 }
+  on cli?N { }
+  on cli?P { if st == 3 { st = 4 send cli!R } } }`]) },
 ];
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The network between the two ends
 
-/** what is on its way from one end: a message, or a unit of the durable runtime. `come`: it reaches the other end, whose
- *  outcome is given; one that is deferred stays on its way. `settle`: its sender hears of it, `taken` or turned away */
-interface Unit { key?: string; ids: string[]; ms: string[]; come(): Promise<string> | string; settle(taken: boolean): Promise<void> | void }
+/** what is on its way from one end: a message, or a unit. `come`: it reaches the other end, whose outcome for each message is
+ *  given (`AWAY` first when none is taken from the network for good, but not to come again); one that is deferred stays on
+ *  its way. `settle`: its sender hears of it, `taken` or turned away. `waits`: another one of its queue is not settled yet,
+ *  and this end sends one at a time */
+interface Unit { key?: string; ids: string[]; ms: string[]; come(): Promise<string> | string; settle(taken: boolean): Promise<void> | void; waits?(): boolean }
+const AWAY = "turned away: ";
+/** the outcome of a unit receipt, as `come` gives it */
+const unitSaid = (a: { outcome: string; deliveries: { outcome: string; violation?: { kind: string } }[] }) =>
+  (a.outcome === "taken" || a.deliveries.at(-1)!.outcome === "deferred" ? "" : AWAY) + (a.outcome === "taken" ? a.deliveries.map(said).join("+") : said(a.deliveries.at(-1)!));
 interface Pair {
   /** per end, what it sent that has not come, in the order it was sent */
   way: [Unit[], Unit[]];
@@ -153,14 +248,37 @@ type Rt = { receive(e: string, p: string, m: string, v: unknown[], o: object): {
 const flightOf = (rt: Rt) => new Set(Object.entries(rt.snapshot("e").in_flight).filter(([p]) => p === "cli" || p.startsWith("cli[")).flatMap(([, ids]) => ids));
 const said = (d: { outcome: string; violation?: { kind: string } }) => (d.violation ? `violation ${d.violation.kind}` : d.outcome);
 
-/** both ends in this process: `how` is the runtime of each */
-function inProcess({ Runtime, DurableRuntime }: Code, gens: unknown[], how: "memory" | "durable", p: Program): Pair {
+/** both ends in this process: `how` is the runtime of each; `grouped`, the one in memory, with the messages of a step on a
+ *  queue given one after the other, and the next ones of the queue once they are settled, as the durable one hands them */
+function inProcess({ Runtime, DurableRuntime }: Code, gens: unknown[], how: "memory" | "grouped" | "durable", p: Program): Pair {
   const way: [Unit[], Unit[]] = [[], []], now = { t: 1000 }, notices: string[] = [], alarms: Scheduled[][] = [[], []];
   const rts: Rt[] = [];
   const drop = (e: number, u: Unit) => { way[e].splice(way[e].indexOf(u), 1); };
+  /** the steps so far, and of `grouped`: the unit of each queue that came last, until its answer; the step each unit was sent in */
+  let step = 0;
+  const busy = new Map<string, Unit>(), sentAt = new Map<Unit, { step: number; ms: Outbound[] }>();
   for (const e of [0, 1]) {
     const o = { clock: () => now.t, schedule: (t: Scheduled) => { alarms[e].push(t); }, onNotice: (x: string) => { notices.push(x); } };
-    if (how === "memory") {
+    if (how === "grouped") {
+      const rt = new Runtime(gens[e] as never, { ...o, output: (m: Outbound) => {
+        if (m.port !== "cli") return;
+        const at = way[e].find((u) => u.key === (p.keyed ? String(m.key) : undefined) && sentAt.get(u)!.step === step);
+        if (at) { at.ids.push(m.id); at.ms.push(m.msg); sentAt.get(at)!.ms.push(m); return; }
+        const q = `${e}${String(m.key)}`, u: Unit = { ...(p.keyed ? { key: String(m.key) } : {}), ids: [m.id], ms: [m.msg], waits: () => !!busy.get(q)?.ids.some((id) => flightOf(rt as never).has(id)),
+          settle: () => { if (busy.get(q) === u) busy.delete(q); step++; for (const id of u.ids) rt.settle("e", "cli", id); },
+          come: () => {
+            step++;
+            const ds = sentAt.get(u)!.ms.map((x) => said(rts[1 - e].receive("e", "cli", x.msg, x.values, { id: x.id, ...(p.keyed ? { key: x.key } : {}) })));
+            if (ds.includes("deferred")) return "deferred";
+            busy.set(q, u);
+            drop(e, u);
+            return ds.join("+");
+          } };
+        sentAt.set(u, { step, ms: [m] });
+        way[e].push(u);
+      } } as never);
+      rts.push(rt as never);
+    } else if (how === "memory") {
       const rt = new Runtime(gens[e] as never, { ...o, output: (m: Outbound) => {
         if (m.port !== "cli") return;
         const u: Unit = { ...(p.keyed ? { key: String(m.key) } : {}), ids: [m.id], ms: [m.msg], settle: () => { rt.settle("e", "cli", m.id); },
@@ -173,7 +291,7 @@ function inProcess({ Runtime, DurableRuntime }: Code, gens: unknown[], how: "mem
         const [m] = h.messages, u: Unit = { ...(p.keyed ? { key: String(m.key) } : {}), ids: h.messages.map((x) => x.id), ms: h.messages.map((x) => x.msg), settle: (taken) => { h.done(taken ? "taken" : "lost"); },
           come: () => {
             const a = (rts[1 - e] as unknown as InstanceType<Code["DurableRuntime"]>).receiveUnit("e", "cli", h.messages.map((x) => ({ msg: x.msg, values: x.values, id: x.id })), { ...(p.keyed ? { key: m.key } : {}), ack: () => {} } as never);
-            const d = a.outcome === "taken" ? "received" : said(a.deliveries[a.deliveries.length - 1]);
+            const d = unitSaid(a);
             if (d !== "deferred") drop(e, u);
             return d;
           } };
@@ -184,9 +302,9 @@ function inProcess({ Runtime, DurableRuntime }: Code, gens: unknown[], how: "mem
     }
   }
   return { way, now, notices, quiet: async () => {}, close: async () => {},
-    tell: (e, m, key, id) => said(rts[e].receive("e", "adm", m, p.keyed ? [key] : [], { id, ack: () => {} })),
+    tell: (e, m, key, id) => { step++; return said(rts[e].receive("e", "adm", m, p.keyed ? [key] : [], { id, ack: () => {} })); },
     flight: (e) => flightOf(rts[e]),
-    due: () => { for (const e of [0, 1]) for (const t of alarms[e].splice(0)) if (t.at > now.t) alarms[e].push(t); else if ("port" in t) rts[e].timeout("e", t.port, t.msg, t.generation, t.key); } };
+    due: () => { step++; for (const e of [0, 1]) for (const t of alarms[e].splice(0)) if (t.at > now.t) alarms[e].push(t); else if ("port" in t) rts[e].timeout("e", t.port, t.msg, t.generation, t.key); } };
 }
 
 /** The two ends over HTTP: each is served, and sends to a proxy that holds the request until the walk lets it come, and the
@@ -203,23 +321,20 @@ async function overHttp({ serveHttp, serveDurable }: Code, gens: unknown[], how:
         const ids = inner.messages?.map((m) => m.id) ?? [String(req.headers["message-id"])], ms = inner.messages?.map((m) => m.msg) ?? [req.url!.split("/").pop()!];
         let answer: { status: number; headers: Record<string, string>; text: string } | undefined;
         const back = () => { res.writeHead(answer!.status, answer!.headers).end(answer!.text); };
-        // (serveDurable tries a unit that was turned away again, up to its tries, and then settles it as lost)
-        const again = () => way[from].find((x) => x.ids[0] === ids[0]);
-        const u: Unit = { ...(key !== undefined ? { key: String(key) } : {}), ids, ms, settle: async (taken) => {
+        const again = () => way[from].some((x) => x.ids[0] === ids[0]);
+        const u: Unit = { ...(key !== undefined ? { key: String(key) } : {}), ids, ms, settle: async () => {
           back();
           held[from].delete(u);
-          await until(() => !!again() || ids.every((id) => !flightOf(hs[from].runtime as Rt).has(id)), "a settlement");
-          const next = again();
-          if (next && taken) throw new Error("a unit that was taken is handed again");
-          if (next) { const d = await next.come(); await next.settle(d === "received"); }
+          await until(() => again() || ids.every((id) => !flightOf(hs[from].runtime as Rt).has(id)), "a settlement");
+          if (again()) throw new Error("a message that came is handed again");
         },
           come: async () => {
             const headers = Object.fromEntries(Object.entries(req.headers).filter(([k, v]) => typeof v === "string" && !["host", "content-length", "connection", "transfer-encoding"].includes(k))) as Record<string, string>;
             const r = await fetch(url[1 - from] + req.url!, { method: "POST", headers, body }), text = await r.text();
             answer = { status: r.status, text, headers: Object.fromEntries([...r.headers].filter(([k]) => k.startsWith("viz") || k === "content-type")) };
             way[from].splice(way[from].indexOf(u), 1);
-            const a = JSON.parse(text) as { outcome: string; deliveries?: { outcome: string; violation?: { kind: string } }[]; violation?: { kind: string } }, last = a.deliveries?.at(-1);
-            const d = a.outcome === "taken" ? "received" : said(last && last.outcome !== "received" ? last : a);
+            const a = JSON.parse(text) as { outcome: string; deliveries?: { outcome: string; violation?: { kind: string } }[]; violation?: { kind: string } };
+            const d = a.deliveries ? unitSaid({ outcome: a.outcome, deliveries: a.deliveries }) : said(a);
             if (d === "deferred") { answer.headers["retry-after"] = "0"; back(); } else held[from].add(u);
             return d;
           } };
@@ -251,7 +366,7 @@ async function until(done: () => boolean, what: string) {
 // ---------------------------------------------------------------------------------------------------------------------
 // A walk
 
-const stats: Record<string, number> = { programs: 0, walks: 0, http: 0, received: 0, rejected: 0, refused: 0, deferred: 0, timeouts: 0, late: 0 };
+const stats: Record<string, number> = { programs: 0, walks: 0, http: 0, received: 0, rejected: 0, refused: 0, deferred: 0, timeouts: 0, late: 0, units: 0, mixed: 0 };
 /** Plays the steps of `written`, or `STEPS` at random; then all that is on its way comes. What went wrong, or null. */
 async function walk(pair: Pair, p: Program, seed: number, written: string | undefined, trail: string[]): Promise<string | null> {
   const r = rng(seed), int = (n: number) => Math.floor(r() * n), late: { u: Unit; e: number; taken: boolean }[] = [], came = new Set<string>(), name = (u: Unit) => `${u.ms.join("+")}${u.key ?? ""}`;
@@ -269,21 +384,23 @@ async function walk(pair: Pair, p: Program, seed: number, written: string | unde
   const tell = (e: number, m: string, key?: string): string | null => { const d = pair.tell(e, m, key, `t${++n}`); trail.push(`${e ? "client" : "server"} told ${m}${key ?? ""}${d === "received" ? "" : `: ${d}`}`); return lost(); };
   let moved = false;
   const come = async (e: number, u: Unit, lag: boolean): Promise<string | null> => {
-    const d = await u.come(), kind = d.split(" ")[0];
-    stats[kind] = (stats[kind] ?? 0) + 1;
+    const d = await u.come(), taken = !d.startsWith(AWAY), each = (taken ? d : d.slice(AWAY.length)).split("+").map((x) => x.split(" ")[0]);
+    for (const x of each) stats[x] = (stats[x] ?? 0) + 1;
+    if (u.ids.length > 1 && taken) { stats.units++; if (each.includes("received") && each.some((x) => x !== "received")) stats.mixed++; }
     trail.push(`${name(u)} comes: ${d}`);
-    if (kind === "violation") return `${name(u)} of the ${e ? "client" : "server"} is a ${d}`;
-    if (d !== "deferred") { moved = true; for (const id of u.ids) came.add(id); if (lag) { late.push({ e, u, taken: d === "received" }); stats.late++; } else await u.settle(d === "received"); }
+    if (each.includes("violation")) return `${name(u)} of the ${e ? "client" : "server"} is a ${d}`;
+    if (d !== "deferred") { moved = true; for (const id of u.ids) came.add(id); if (lag) { late.push({ e, u, taken }); stats.late++; } else await u.settle(taken); }
     return lost();
   };
-  const heads = (e: number) => pair.way[e].filter((u, j, all) => all.findIndex((x) => x.key === u.key) === j);
+  const heads = (e: number) => pair.way[e].filter((u, j, all) => all.findIndex((x) => x.key === u.key) === j && !u.waits?.()).sort((x, y) => ((x.key ?? "") < (y.key ?? "") ? -1 : 1));
   const time = () => { pair.now.t += 5; pair.due(); stats.timeouts++; trail.push("a time passes"); lost(true); };
   if (written !== undefined) for (const step of written.split(" ")) {
     let wrong: string | null = null;
     await pair.quiet();
-    const told = /^([sc]):(\w+)(#\w+)$/.exec(step), msg = /^(\w+)(#\w+)(~?)$/.exec(step);
+    const told = /^([sc]):(\w+)(#\w+)?$/.exec(step), msg = /^(\w+)(#\w+)?(~?)$/.exec(step);
     if (told) wrong = tell(told[1] === "s" ? 0 : 1, told[2], told[3]);
     else if (step === "time") time();
+    else if (step === "all") for (const e of [0, 1]) { const [u] = heads(e); if (u) wrong ??= await come(e, u, false); await pair.quiet(); }
     else {
       const e = [0, 1].find((x) => heads(x).some((u) => u.key === msg![2] && u.ms[0] === msg![1]));
       if (e === undefined) return `the step ${step} has no message`;
@@ -408,13 +525,15 @@ async function gensOf(p: Program, tmp: string): Promise<unknown[] | null> {
   try { return await Promise.all(p.ends.map(([svc, comp], e) => loadGenerated(load(svc, comp), tmp, `${p.name.replace(/\W+/g, "-")}-${e}`))); } catch (e) { if (one || !p.name.startsWith("seed")) console.log(`${p.name}: ${(e as Error).message}`); return null; }
 }
 
-type Edit = { from: string; to: string; file?: "http.ts" };
+type Edit = { from: string; to: string; file?: "http.ts" | "durable/index.ts" };
 /** Each rule of 6.7 undone that a walk between two services shows (the room of rule 2: test/durable-l0.ts, test/brokers.ts) */
 const MUTATIONS: { name: string; edits: Edit[] }[] = [
   { name: "a message waits while any is in flight (L0-F12)", edits: [{ from: "held.length <= queue + Math.max(queue, PEER_AHEAD)", to: "!held.length" }] },
   { name: "an opening waits at max + 1 entries, at both ends (L0-F13)", edits: [{ from: "this.sem.cap(i) + PEER_AHEAD", to: "this.sem.cap(i)" }, { from: "if (held >= most && p.provided) return", to: "if (held >= most) return" }] },
   { name: "no timeout of the peer (L0-F14)", edits: [{ from: "return !!p.contract.timeouts?.get(e)?.some((x) => x.dm[0] === dir);", to: "return !dir;" }] },
-  { name: "a peer at its max takes an opening (L0-F14)", edits: [{ from: "(this.sem.kind[i] !== \"plain\" && e === ct.initial) || this.takesUnits()", to: "this.takesUnits()" }] },
+  { name: "a peer at its max takes an opening (L0-F14)", edits: [{ from: "(this.sem.kind[i] !== \"plain\" && e === ct.initial)", to: "false" }] },
+  { name: "a unit is turned away whole for a message rejected in it (L0-F16)", edits: [{ from: "(!inp && last.outcome === \"discarded\");", to: "(!inp && last.outcome === \"discarded\") || (unit && !ds.every(takes));", file: "durable/index.ts" }] },
+  { name: "a unit is cut at the message rejected in it (L0-F16)", edits: [{ from: "if (refused(d)) break;", to: "if (!takes(d)) break;", file: "durable/index.ts" }] },
   { name: "a receiver that asks for no pause gets none", edits: [{ from: "Math.max(MIN_PAUSE, ms)", to: "ms", file: "http.ts" }] },
 ];
 let copies = 0;
@@ -439,8 +558,8 @@ const spent: Record<string, number> = {};
 const made = new Map<string, unknown[] | null>();
 /** Plays the written walks, then the seeds; with `first`, stops at the first failure and gives it. */
 async function play(code: Code, first: boolean, seeds: number[], overNet: boolean): Promise<string | null> {
-  const programs = [...(one ? [] : WRITTEN), ...seeds.map(program)];
-  let net = 0;
+  const programs = [...(one ? [] : WRITTEN), ...seeds.map((n) => program(n)), ...seeds.filter((n) => one || n <= UNITS).map((n) => program(n, true))];
+  let net = 0, last = "";
   for (const p of programs) {
     if (!p) continue;
     if (!made.has(p.name)) made.set(p.name, await gensOf(p, tmp));
@@ -449,13 +568,19 @@ async function play(code: Code, first: boolean, seeds: number[], overNet: boolea
     if (one) console.log(p.ends.map(([s, c]) => `${s}\n${c}`).join("\n\n"));
     stats.programs++;
     // (over HTTP the clock is the machine's: a program with a contract timeout is not played there)
-    const wire = overNet && !p.ends[0][0].includes("after 5ms") && (script !== undefined || net++ < OVER_HTTP) ? ["serveHttp", "serveDurable"] as const : [];
-    for (const how of ["memory", "durable", ...wire] as const) for (let w = 0; w < (script ? 1 : how === "memory" ? WALKS : how === "durable" ? DURABLE : 1); w++) {
+    const wire = overNet && !p.ends[0][0].includes("after 5ms") && (script !== undefined || (p.name.endsWith("units") !== last.endsWith("units") ? (net = 1) : ++net) <= OVER_HTTP) ? ["serveHttp", "serveDurable"] as const : [];
+    last = p.name;
+    /** the walks of `grouped`, by their number: those of the durable runtime are the same */
+    const each: string[] = [];
+    for (const how of ["memory", "grouped", "durable", ...wire] as const) for (let w = 0; w < (script ? 1 : how === "memory" ? WALKS : how === "durable" || how === "grouped" ? DURABLE : 1); w++) {
       const t1 = performance.now(), trail: string[] = [], http = how === "serveHttp" || how === "serveDurable";
       let wrong: string | null, pair: Pair | undefined;
       stats.walks++;
       if (http) stats.http++;
       try { pair = http ? await overHttp(code, gens, how, p) : inProcess(code, gens, how, p); wrong = await walk(pair, p, w + 977 * (stats.programs + 1), script, trail); } catch (e) { wrong = `threw ${(e as Error).stack}`; } finally { await pair?.close(); spent[how] = (spent[how] ?? 0) + performance.now() - t1; }
+      const steps = trail.join("; ");
+      if (how === "grouped") each[w] = steps;
+      if (!wrong && how === "durable" && steps !== each[w]) wrong = `a unit is not its messages one after the other: with those, ${each[w]}`;
       if (!wrong) continue;
       if (first) return `${p.name}, ${how}: ${wrong}`;
       failures++;
@@ -468,7 +593,7 @@ async function play(code: Code, first: boolean, seeds: number[], overNet: boolea
 try {
   const range = (n: number) => Array.from({ length: n }, (_x, k) => k + 1);
   if (MUTATE) for (const m of MUTATIONS) {
-    const code = await codeOf(tmp, m.edits), why = m.edits[0].file ? await paused(code, tmp) : await play(code, true, range(SEEDS), false);
+    const code = await codeOf(tmp, m.edits), why = m.edits[0].file === "http.ts" ? await paused(code, tmp) : await play(code, true, range(SEEDS), false);
     if (!why) failures++;
     console.log(`  ${why ? "ok  " : "FAIL"} mutation '${m.name}': ${why?.slice(0, 260) ?? "every walk passes"}`);
   } else {
@@ -482,7 +607,7 @@ try {
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 if (MUTATE) { console.log(failures ? `\n${failures} FAILED` : "\nevery mutation fails a walk"); process.exit(failures ? 1 : 0); }
 if (!one) {
-  for (const [name, least] of [["programs", SEEDS / 2], ["received", 1000], ["rejected", 300], ["refused", 20], ["timeouts", 200], ["late", 500], ["http", 10]] as const)
+  for (const [name, least] of [["programs", SEEDS / 2], ["received", 1000], ["rejected", 300], ["refused", 20], ["timeouts", 200], ["late", 500], ["http", 20], ["units", 150], ["mixed", 15]] as const)
     if (stats[name] < least) { failures++; console.log(`  FAIL ${name}: ${stats[name]}, and at least ${least} are asked for`); }
   if (stats.deferred !== DEFERRED) { failures++; console.log(`  FAIL deferred: ${stats.deferred}, and ${DEFERRED} are recorded`); }
 }

@@ -20,8 +20,7 @@ breaking changes.
   conversation now starts from every state its client may be in. Where a contract lets the client send an opening from
   another state too, some receipts are no longer inferred. The same holds
   for a message rejected in a unit (every hand-off between two durable services is one), for a broker's redelivery that
-  crossed the component's `Nack` or `Ack`, and for the opening after a dead letter. A unit refused whole also turns
-  away messages that the component would have taken alone, and the next conversation of the key now counts that too. An
+  crossed the component's `Nack` or `Ack`, and for the opening after a dead letter. An
   opening refused past `max` implies no receipt; before, its retry could settle a message that its client was never
   handed. A broker's redelivery that is answered from its record now counts as one
   too. A retry of a message already on record, outside its window by then, no longer counts as a new one. 0.1.1 is not
@@ -52,13 +51,27 @@ breaking changes.
   `max + 65` conversations on, not `max + 1`, and past `max` it is refused before that. A message is deferred only with
   more than `queue + max(queue, 64)` in flight on its queue, and then the host gets a notice (`onNotice`, now an option
   of the runtime and of `serveHttp` too). A client that passed a message over for its own contract timeout, its own
-  `max`, a date
-  or a unit was taken to have received it, and the durable runtime did not hand it again; a client that gave up a
+  `max` or a date was taken to have received it, and the durable runtime did not hand it again; a client that gave up a
   deferred message, and a broker that delivered again before an earlier reply had reached it, could have the same. No
   verdict of `viz check`, nothing on the wire but the words of the 503, and no field of the stored form changes; before
   going back to an older version, let the queues drain. One wait is left, in a contract with two loops, after a contract
   timeout (L0-F15, open). `test/two-services.ts` plays two services against each other, in memory and over HTTP, and
   fails on a wait without end; `test/honest-peers.ts` records that none of its messages waits.
+- **A message lost between two durable services, since another one of the same step was rejected (L0-F16 of
+  docs/design/durable-l0.md; an answer that changes).** The messages that one step puts on one queue are handed in one
+  request, a unit. When one of them was rejected, or refused past `max`, the receiver refused the whole unit, also the
+  messages that its state takes, and after three tries the sender settled them all as lost. That happens where messages
+  of the two services cross, in programs that `viz check` proves; the two could then go on in different places of the
+  contract, end in a false `queue_full`, or wait for each other for ever, with no contract timeout. The receiver now
+  takes a unit as `viz check` has it: each message as if it came alone, in one commit. The answer is 200, with the
+  outcome of each message, also when a message was rejected (before: 409 or 429, for a unit of one message too); a
+  client's request, without the fencing headers, is answered as before. The sender's `onNotice` tells of the messages
+  that the receiver did not take. A unit is still refused whole when a message of it is deferred, or its step is
+  refused for a violation. A rejected unit that an earlier run had handed no longer holds its queue for ever, and what
+  a unit's own messages leave in flight never defers it. A transport of the host's own may give the ids that the
+  receiver rejected (`HandOff.rejected`). The stored form is the same, but for a mark on such a notice while it is not
+  told. `test/two-services.ts` plays every walk of the durable runtime beside the same messages given one after the
+  other.
 - **`close` of `serveHttp` left the waits between tries.** A message waiting for its next try held the process for up to `retryDelay` and was
   told lost only then. The waits now end at `close`, and `onLost` is called for each such message before its promise resolves.
 - **`serveHttp` with a `retryDelay` or a `timeout` over 2^31 - 1 ms.** Node.js fires a timer that long after 1 ms, so every try of a message
@@ -760,12 +773,11 @@ breaking changes.
     and `stopRecord(g)`.
   - *The durable mode of the HTTP adapter* (`serveDurable` in `http.ts`; docs/spec.md): the fencing headers,
     `Idempotency-Key` as the message id answered from the commit record (F4 fixed, Q8), units of several messages
-    in one POST, a VIZ sender's single-message hand-off received as a unit of one (whole or not at all), a unit
+    in one POST, a VIZ sender's single-message hand-off received as a unit of one, a unit
     taken only on a 2xx answer, 412 for a refused generation, R6's stop flag tested in the same turn as a request's
     bytes are handed to the socket, each try bounded by its timeout from its start, and a stopped run answering
     nothing. A timer's refusal, without the host's hook, goes to `onError`, as in the 0.1 adapter (its breaches go to
-    `onBreach` since M4b-2, above). An answer's body is drained, not kept. A committed
-    rejection answered from the response index is no taken unit. The 0.1 adapter shares its field and response
+    `onBreach` since M4b-2, above). An answer's body is drained, not kept. The 0.1 adapter shares its field and response
     helpers, and now tests a field's presence with an own-property test (a field named like a property of
     `Object.prototype` was taken as present).
   - *OL* (`operatorStop`, durable-op6.md 6.4, O5 (b)): the operator's command that writes the stop record of a run
@@ -879,10 +891,10 @@ breaking changes.
   answered `lost` settle it, or a unit a lower run may have handed: such a unit is reported `unknown` and handed again
   at the next wake), restarts by fencing first and checking
   every instance before acting on any, answers a retry from the response index with no commit, takes a unit receipt in
-  one commit or not at all (a unit with a member rejected or refused is refused whole, a unit of one message included;
-  a `receive` of a rejected message alone is committed and answered), answers `receive` and `receiveUnit` each in its
-  own shape, also across retries, commits what a refused step's monitors recorded (observation commits), stops a
-  fenced run as
+  one commit or not at all (a unit with a member deferred, or refused for a violation, is refused whole, a unit of one
+  message included; one that is rejected is committed with the others: see "Fixed"), answers `receive` and
+  `receiveUnit` each in its own shape, also across retries, commits what a refused step's monitors recorded
+  (observation commits), stops a fenced run as
   a crash, tests its stop flag at every effect, writes its stop record, leaves R6's tombstones and lifts them only on
   stop records listed before the read, and runs model time on a monotonic clock that does not go back across restarts
   (Q7). The payload's instance, a commit record's response and trace, and an outbox entry's message are kept as JSON
@@ -1526,10 +1538,8 @@ breaking changes.
   before the step and records nothing (409, kept for the `Idempotency-Key`); the durable runtime commits the
   rejection of a single delivery, as every `rejected` delivery, with its 409 in the response index, and answers a
   retry from it with the same rejection (item9-proof.md 3.1, `ref`, and check 8), that commit also recording any
-  breach the attempt found before the window check (a timeline that moved back beyond its budget, say); a unit with
-  a rejected member is refused whole: none of its input and none of its component changes are committed, but a
-  breach its attempt found is still recorded, by an observation commit with an id
-  from the occurrences, and what the attempt observed is kept (po11-proof.md section 9).
+  breach the attempt found before the window check (a timeline that moved back beyond its budget, say); a unit
+  with a rejected member is committed too, that member with its rejection.
 - **The runtime follows the model where the proof of L0 found it does not (findings L0-F1 to L0-F7 of
   docs/design/durable-l0.md).**
   - L0-F1: a message sent by the component counted toward `queue` until the transport's settlement was processed,

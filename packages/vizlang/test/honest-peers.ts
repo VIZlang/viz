@@ -4,14 +4,18 @@
 // not know what the component did with what it sent. The network holds what is on its way in both directions for any
 // time; each settlement comes any time after the take. A broker delivers again what it has not seen acknowledged. The
 // port is one the component provides or requires; a contract timeout ends a conversation, and its peer is not told.
-// Four claims, none of which reads how the runtime reached its answer:
+// A sender in durable mode hands up to two messages in one unit, and hands it again when its answer is lost.
+// Six claims, none of which reads how the runtime reached its answer:
 //   - no loss: a message leaves the messages in flight only once its peer took it, or the network lost it;
 //   - I6: the point of the peer after its last send that the runtime took off the network is one of the configurations;
 //   - a deferral ends: once every peer took what was sent to it and the settlements came, no message on its way is
 //     deferred;
 //   - a violation is one the model gives: some run of the contract's two sides (`Runs`, written here apart from the
 //     runtime and the step function) with the steps taken so far has the queue full, or the port at its `max`. The
-//     refused step changes nothing, and the walk goes on.
+//     refused step changes nothing, and the walk goes on;
+//   - a message that the component's state takes is not rejected, whatever else came in its unit (L0-F16; where the
+//     contract has no window);
+//   - a unit that comes again is told the same of each message, also by a later run, and nothing changes.
 // Half of the walks have a bound on what the runtime keeps of a peer at its smallest, or just above (`TIGHT`): a bound may
 // add a wait, never a loss.
 //   tsx test/honest-peers.ts [seed]        (one seed alone, with its programs and what happened)
@@ -35,7 +39,7 @@ const SEEDS = 546, WALKS = 12, STEPS = 34, LONG = 4, DAY = 86_400_000;
 const DEFERRED = 0;
 /** the messages that a later one of their peer settled, all in all: fewer is a receipt that is no longer inferred, more is
  *  one that needs a proof */
-const SETTLED_BY_SEND = 183;
+const SETTLED_BY_SEND = 185;
 const FORMS = ["", "late", "line", "date", "timeout", "dedup", "dup", "loss", "reorder", "redeliver", "dead_letter", "redeliver_dedup", "redeliver_loss"] as const;
 const KINDS = ["plain", "keyed", "instance"] as const;
 type Form = (typeof FORMS)[number];
@@ -63,7 +67,7 @@ const WRITTEN: { form: Form; needs?: true; queue: number; max: number; waits?: n
   // the client's second A is on its way when Y ends the conversation
   { form: "", needs: true, queue: 2, max: 2, moves: "0 A 1, 0 B 3, 3 A 5, 1 A 5, 1 Y 5, 1 X 2, 2 B 5",
     lead: "sends A, comes, sends A, tells Y, takes, settles, comes, tells X, sends B, comes" },
-  // D and B in one unit, refused whole since B is too late: the component would take D alone
+  // D and B in one unit, and B is too late: the component takes D alone
   { form: "late", queue: 3, max: 2, moves: "0 A 1, 1 X 2, 2 D 3, 3 B 4, 2 E 5, 4 E 6, 5 Y 8, 6 A 7, 7 C 8, 2 C 8",
     lead: "sends A, comes, tells X, takes, settles, sends D, sends B, day, unit, sends E, comes, tells Y, takes, settles, sends A, comes, tells X, sends C, comes" },
   // the dead letter ends the conversation, though the contract goes on from S2; the broker takes it, and starts again
@@ -152,15 +156,15 @@ ${sends.map((m) => `  on adm?T${m}${keyField && "(k)"} { ${body(m, true)} }`).jo
 interface Way { m: string; id: string; value: unknown[]; state: number; took: Set<string>; again?: true }
 interface Peer { state: number; coming: { id: string; m: string }[]; way: Way[]; took: Set<string>; lost: Set<string>; owed: string[]; turned: boolean; held?: Way[]; made: number; got: number; last?: Way; unacked?: Way }
 /** (a client that was turned away, or a broker after a dead letter, may start its conversation again once it took all
- *  that was sent to it and the component's side is closed) */
-type Answer = { outcome: string; unit?: true; reason?: string; violation?: { kind: string }; sent?: { port: string; msg: string; key?: unknown }[] };
+ *  that was sent to it and the component's side is closed). `each`: the outcomes of a unit's messages, in order */
+type Answer = { outcome: string; each?: string[]; reason?: string; violation?: { kind: string }; sent?: { port: string; msg: string; key?: unknown }[] };
 /** a message of the component, as the runtime keeps it for its peer */
 type Logged = { n: number; m: string; id?: string };
 /** the runtime under test, as its host sees it (`blurred`: what a configuration may take at any later point, its side
  *  being bounded) */
 interface Host { take(msgs: { m: string; id: string; value: unknown[] }[], key?: string, copy?: boolean): Answer; adm(m: string, value: unknown[], id: string): Answer; settle(id: string, how: "received" | "lost"): boolean; flight(): Set<string>; side(q: string): { cl: { e: string; p: number[]; f: string[] }[]; log: Logged[]; blurred: Logged[] } | null; restart(): void; due(now: number): { key?: string; d: Answer }[] }
 
-const stats = { programs: 0, walks: 0, sent: 0, received: 0, rejected: 0, refused: 0, deferred: 0, points: 0, settledBySend: 0, restarts: 0, violations: 0, timeouts: 0, units: 0, requires: 0, anew: 0, kept: 0 };
+const stats = { programs: 0, walks: 0, sent: 0, received: 0, rejected: 0, refused: 0, deferred: 0, points: 0, settledBySend: 0, restarts: 0, violations: 0, timeouts: 0, units: 0, mixed: 0, retried: 0, requires: 0, anew: 0, kept: 0 };
 const byForm: Record<string, number> = {};
 
 /** the runtimes under test: the code's, or a copy of it with some of its text replaced */
@@ -238,7 +242,8 @@ function durable({ DurableRuntime }: Code, gen: unknown, out: (o: Outbound) => v
       // (a unit that comes again is a VIZ sender's retry, answered from its commit: a broker, or a copy, comes alone)
       if (xs.length === 1 && (copy || xs[0].id.endsWith("0"))) return dr.receive("e", "cli", xs[0].m, xs[0].value, { id: xs[0].id, ...(key ? { key } : {}), ack: () => {} });
       const a = dr.receiveUnit("e", "cli", xs.map((x) => ({ msg: x.m, values: x.value, id: x.id })), { ...(key ? { key } : {}), ack: () => {} });
-      return a.outcome === "taken" ? { outcome: "received" } : { ...a.deliveries[a.deliveries.length - 1], unit: true };
+      const each = a.deliveries.map((d) => d.outcome);
+      return a.outcome === "taken" ? { outcome: each.find((d) => d !== "rejected" && d !== "refused") ?? each[0], each } : a.deliveries[a.deliveries.length - 1];
     },
     adm: (m, value, id) => dr.receive("e", "adm", m, value, { id, ack: () => {} }),
     settle: (id, how) => {
@@ -293,6 +298,8 @@ class Runs {
   /** the peer's message `m` came: taken, or turned away. A run need not have a message that was `rejected` (it has no
    *  event, and changes nothing of the component) */
   came(m: string, outcome: string, copy: boolean): string | null { return this.step(() => this.cameNow(m, outcome, copy)); }
+  /** whether the component's state takes `m` */
+  takes(m: string): boolean { return this.to(this.m, m) !== undefined; }
   /** the component sent `m` */
   sends(m: string): string | null { return this.step(() => this.sendsNow(m)); }
   /** whether the queue is full in some run */
@@ -373,14 +380,23 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
   };
   const receive = (k: string, x: Peer, xs: Way[], copy = false, kept = () => false): Answer & { kept?: true } => {
     const d = host.take(p.noId && how === "memory" ? xs.map((y) => ({ ...y, id: "" })) : xs, keyed ? k : undefined, copy || xs.some((y) => y.again));
-    trail.push(`${k} ${xs.map((y) => y.m).join("+")} arrives: ${d.outcome}${d.reason ? `/${d.reason}` : ""}`);
+    trail.push(`${k} ${xs.map((y) => y.m).join("+")} arrives: ${d.each?.join("+") ?? d.outcome}${d.reason ? `/${d.reason}` : ""}`);
     // (what the peer sends makes the component send nothing, so it breaks nothing)
     if (d.outcome === "violation") { broken ??= `the peer's message is refused with a violation, ${d.violation?.kind}`; return d; }
     if (xs.length > 1) stats.units++;
     if (d.outcome === "deferred") { stats.deferred++; return d; }
-    if (d.outcome === "rejected") stats.rejected++; else if (d.outcome === "refused") stats.refused++; else stats.received++;
+    const each = d.each ?? [d.outcome], turned = (o: string) => o === "rejected" || o === "refused";
+    for (const o of each) if (o === "rejected") stats.rejected++; else if (o === "refused") stats.refused++; else stats.received++;
+    if (each.some(turned) && !each.every(turned)) stats.mixed++;
+    // (a unit whose answer is lost comes again, also after a restart: it is told the same of each message, and nothing changes)
+    if (d.each && (xs.length > 1 || each.some(turned)) && !copy) {
+      const was = [...host.flight()].join();
+      if (stats.retried++ % 2) host.restart();
+      const again = host.take(xs, keyed ? k : undefined, false);
+      if (again.each?.join() !== each.join() || [...host.flight()].join() !== was) broken ??= `a unit that was ${each.join("+")} comes again, and is ${again.each?.join("+") ?? again.outcome}`;
+    }
     // (its host may hand again what was turned away, as the message it was; the client has not moved)
-    if ((d.outcome === "rejected" || d.outcome === "refused") && !xs.some((y) => y.again) && kept()) {
+    if (turned(d.outcome) && !xs.some((y) => y.again) && kept()) {
       stats.kept++;
       x.held = xs;
       // (a port that keeps no id of it cannot tell its retry from another send, durable-l0.md, section 3: the steps so far
@@ -390,12 +406,17 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
     }
     // (a copy of one that was rejected: that arrival is the one that counts)
     const was = x.held && d.outcome === "discarded" ? "rejected" : d.outcome;
+    const fresh = !x.held && !copy && !["late", "date", "line"].includes(p.form);
     delete x.held;
-    if (d.outcome === "received") x.last = x.unacked = xs[xs.length - 1];
-    x.turned = d.outcome === "rejected" || d.outcome === "refused";
-    if (was !== "discarded" && (was !== "replayed" || redelivers(p.form))) for (const y of xs) {
-      // (a unit turned away is no step: a run need not have its opening refused past `max`, durable-l0.md, section 3)
-      const wrong = runs.get(k)!.came(y.m, was === "refused" && d.unit ? "rejected" : was, copy || !!y.again);
+    if (d.outcome === "received") x.last = x.unacked = xs[each.lastIndexOf("received")];
+    x.turned = each.some(turned);
+    // (each message of a unit is a step of its own in the model: L0-F16)
+    if (d.each && d.each.length !== xs.length) broken ??= `of a unit of ${xs.length} messages, ${d.each.length} have an outcome`;
+    for (const [j, y] of xs.entries()) {
+      const o = d.each?.[j] ?? was;
+      if (o === "rejected" && fresh && !y.again && runs.get(k)!.takes(y.m)) broken ??= `${y.m} is rejected, and the component's state takes it`;
+      if (o === "discarded" || (o === "replayed" && !redelivers(p.form))) continue;
+      const wrong = runs.get(k)!.came(y.m, o, copy || !!y.again);
       broken ??= wrong;
     }
     return d;
@@ -515,12 +536,11 @@ const MUTATIONS: { name: string; edits: Edit[]; tight?: 0 | 1 | 2; at?: number }
   { name: "no contract timeout ends a conversation in the start", edits: [{ from: "if (ct.timeouts?.get(at)?.length) add({ ...n, m: CLOSED });", to: "" }], at: 1 },
   { name: "a redelivery without an id is another message", edits: [{ from: "(id === undefined || mark.id === undefined))", to: "false)" }], at: 2 },
   { name: "a port the component requires starts from the initial state alone", edits: [{ from: "if (kind === \"plain\" || (kind", to: "if (!p.provided || kind === \"plain\" || (kind" }], at: 3 },
-  { name: "a unit turned away moves its peer only where the component could not (U1)", edits: [{ from: "if (units || !mine.has(dm)", to: "if (!mine.has(dm)" }], at: 4 },
+  { name: "a unit is refused whole for a message rejected in it (L0-F16)", edits: [{ file: "durable", from: "(!inp && last.outcome === \"discarded\");", to: "(!inp && last.outcome === \"discarded\") || (unit && !ds.every(takes));" }] },
+  { name: "what follows a rejected message of a unit is not looked at", edits: [{ file: "durable", from: "if (refused(d)) break;", to: "if (!takes(d)) break;" }] },
   { name: "the peer of a closed conversation does not start again (R2)", edits: [{ from: "this.peerNorm(i, side, this.peerAnew(i, side),", to: "this.peerNorm(i, side, side.cfg," }], at: 5 },
   { name: "an opening refused past max moves the configurations before it, and keeps none", edits: [{ from: "cfg = [...was.cfg, ...moved];", to: "cfg = conv?.o === 0 && moved.length ? moved : [...was.cfg, ...moved];" }], at: 6 },
-  { name: "a unit refused past max moves nothing", edits: [{ file: "durable", from: "|| last?.outcome === \"refused\" ||", to: "||" }], at: 9 },
   { name: "a redelivery that a record answers moves nothing", edits: [{ from: "(copy && !this.redelivers(i))", to: "copy" }], at: 7 },
-  { name: "of a unit turned away, only the first message moves its peer", edits: [{ from: "] of ms.entries()) {", to: "] of ms.slice(0, 1).entries()) {" }], at: 8 },
   { name: "a bounded side forgets a redelivery at the settlement of the answer (W1)", edits: [{ from: "rd?.end === x.n && x.n > (side.w ?? 0)", to: "rd?.end === x.n" }], tight: 2, at: 10 },
   { name: "the followed runs start again before they take the last message (W3)", edits: [{ from: "this.peerRestart(i, side, this.peerClosure(i, side.log, side.fol!, true), closed)", to: "this.peerClosure(i, side.log, this.peerRestart(i, side, side.fol!, closed), true)" }], at: 11 },
   { name: "a redelivery tells that the broker took what was sent before (L0-F10)", edits: [{ from: "const left = (c: PeerConf) => ", to: "const left = (c: PeerConf) => (!mark || its.every((x) => x.n > mark.n || hasPassed(c, x.n, ordered))) && (" }, { from: "|| !its.some((x) => x.n === mark.end);", to: "|| !its.some((x) => x.n === mark.end));" }], at: 2 },

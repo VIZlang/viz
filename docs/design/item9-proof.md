@@ -915,7 +915,7 @@ the owner's standing approval; all are for the owner's veto.
    asker may be another sender. *One caller is known*: a VIZ peer. The commit's record names the store that handed a
    unit (`from`, durable-op6.md 2.2), and with keys the signature says that the same store asks; its unit, taken before, is
    answered as a retry of its own, or its queue would wait for ever behind a unit that was taken. (Under `"none"` the store is the one the
-   request names, as in everything that option takes on trust. Such an answer is the same for every unit taken: that each message was received.)
+   request names, as in everything that option takes on trust. Such an answer says of each message of the unit whether it was received or rejected: durable-l0.md, L0-F16.)
    The id as it came is looked up in the form it has, which no pair has (6): what is found was written without a sender.
    A unit whose ids are seen and whose commit left the response index is Q10's finding, 500 `runtime.recorded_not_run`, as before.
    *The reverse*: a host that no longer gives `authenticate`. The id as it came is looked up as it is, and one found so is answered as it is today. One that is not is looked for inside the pairs of every sender, in
@@ -964,6 +964,8 @@ points are for the owner's veto; it changes an answer that exists, and the chang
    the run ends before, by the next one at its restart, whatever was committed meanwhile. A run that starts while the last commit is one from before the telling tells it again. One case is left without it: the store lost or altered the instance's state record, so that
    no such payload can be read, after a run that ended before it told, or that did not get its commit's answer. (Rejected: the settlement's own record, looked for in the last commit alone, as this was first made: any other commit hides it; and the notices of every instance gathered at the restart, which a run that ends
    between two of them loses all the same.) A message of the unit that the receiver was seen to take is not named as lost.
+   *A message that its receiver rejected*, or refused past `max`, in a unit that it took (durable-l0.md, L0-F16) is told the same way: the settlement `taken` puts these of the unit in the list, marked `rejected`, with what the receiver said of the last one,
+   and the notice says that the receiver did not take them, and that they are settled and not handed again. A receiver outside VIZ whose 2xx answer has no such body says nothing of them, and there is no notice.
    Only the refusal of this runtime for this name is answered so: one that another runtime of the host gave, and that a hook passed on, is an error of the host.
 3. *Where it stands.* After the form, the contract, `authenticate`, `allow` and check 6a, and before the instance is made: a caller who may not send learns no more than today. One who may
    learns that the key has another name, and nothing of the instance: not its name, its state or whether it goes on. The refused entry runs no handler, commits nothing, records no id, arms nothing and takes no key.

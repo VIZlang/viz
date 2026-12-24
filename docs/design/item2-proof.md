@@ -347,7 +347,8 @@ CHECK-LOG(P, L)
        else if entry k is a refusal: for each state s of Y_k and each a of acts(s, k):
          r := Semantics.step(s, a, externals_k)
          keep s if r is the refusal entry k records, up to the renamings (a violation: its kind, property, calls
-         and values; a unit refused whole: its members run in a row from s, the last one not taken)
+         and values; a unit refused whole: its members run in a row from s, the last one deferred or
+         refused)
          X_k := what was kept
        else for each state s of Y_k and each a of acts(s, k):
          r := Semantics.step(s, a, externals_k)
@@ -538,7 +539,8 @@ run there (a timer fired beyond its lag, for instance, is no `advance` the model
   stay in the queue from the component in the explanation set, to be taken later or lost within the budget. A unit is
   settled `lost` only when no attempt may have reached the receiver (3.5), so a `lost` settlement is a loss in every
   run; the checker needs no more.
-- **Units.** A unit receipt is one entry with several steps, checked in a row (3.2); a unit refused whole commits
+- **Units.** A unit receipt is one entry with several steps, checked in a row (3.2), those of messages rejected or
+  refused past `max` among them (durable-l0.md, L0-F16); a unit refused whole commits
   nothing of the unit (a refusal entry by Q3, or nothing but an observation commit); a unit's settlement has one fate
   for all its messages (W6).
 - **Observation commits** are entries with no step: they carry readings and ledgers, which are the monitors' data

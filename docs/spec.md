@@ -1850,14 +1850,21 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   has taken of that store gets 412 (`"outcome": "fenced"`), and changes nothing; a sender that gets 412 stops its run,
   unless the answering run is itself at a generation below the one the sender has taken of the receiver (a stale
   answer: the unit's outcome is unknown). Only a request the step takes (or discards or replays as a copy) raises
-  the receiver's fence and lets its `Viz-Fence` lift holds; one it rejects, committed as in 0.1, does neither.
+  the receiver's fence and lets its `Viz-Fence` lift holds; one it rejects, committed as in 0.1, does neither, nor does
+  a unit of which it takes no message.
 - The messages a step sends on one queue are handed as one unit. A unit of one message is POSTed as above, and a
-  durable receiver takes such a request, when it carries the fencing headers and an id, as a unit of one: whole or
-  not at all (a message its step rejects, refuses or defers is not taken and changes nothing of the component, and gets that
-  step's status; what the attempt observed of the clock, the host's tz data and the counters may be committed). A unit
-  of several is one `POST {base}/v0/{entity}/{port}` with body `{"messages": [{"message", "id", "fields"}, ...]}`,
-  taken whole in one step (200, `"outcome": "taken"`, with each message's delivery) or not at all (`"outcome":
-  "refused"`, with the status of the first message not taken, and its `Retry-After` when that is a 503). A unit is taken only on a 2xx answer (a redirect is
+  durable receiver takes such a request, when it carries the fencing headers and an id, as a unit of one. A unit
+  of several is one `POST {base}/v0/{entity}/{port}` with body `{"messages": [{"message", "id", "fields"}, ...]}`. Its
+  messages are taken in order and in one commit, each as if it came alone: one that is rejected, or an opening past
+  `max`, is turned away for itself, and the next one follows it. The answer is 200, `"outcome": "taken"`, with the
+  delivery of each message in `deliveries` (of a unit of one, the delivery itself), also when none of them was
+  received: a client's request, with no fencing headers, gets a 409 or a 429 for such a message. The sender settles
+  the unit, and `onNotice` tells its host of the messages that the receiver turned away. *A unit is refused whole*,
+  and nothing of the component changes, when a message of it is deferred (503 with `Retry-After`) or its step is
+  refused for a violation or an error (500): `"outcome": "refused"`, with the deliveries up to that message; what the
+  attempt observed of the clock, the host's tz data and the counters may be committed. A peer outside VIZ that gets
+  units must do the same: take them in one commit, turn a message away for itself alone, and answer 2xx; one that
+  refuses a unit whole for one of its messages loses the others. A unit is taken only on a 2xx answer (a redirect is
   not followed, and takes nothing); it is tried up to 3 times, each try bounded by the timeout from its start, the
   connection included; a unit whose tries all had an answer that does not take it is lost, and `onNotice` says so, with the last answer (once in a run; a run that
   starts while that settlement is still the instance's last commit says it again) (but for the answers of a
