@@ -538,7 +538,11 @@ async function play(codes: Code[], first: boolean, at = 0): Promise<string | nul
   const seeds = ONLY ? [ONLY] : [...WRITTEN.map((_x, k) => SEEDS + 1 + (k + at) % WRITTEN.length), ...Array.from({ length: SEEDS }, (_x, k) => k + 1)];
   for (const seed of seeds) {
     const made = await programOf(seed);
-    if (!made) continue;
+    if (!made) {
+      // (of the seeds, some make no program: one asked for by its number was not walked, which is no pass)
+      if (ONLY) { failures++; console.log(`  FAIL seed ${seed}: it makes no program that loads, so nothing was walked`); }
+      continue;
+    }
     const { p, gen } = made, name = `${p.form || "no fault"}, ${p.kind}`;
     stats.programs++;
     if (p.needs) stats.requires++;

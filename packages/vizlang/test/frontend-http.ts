@@ -911,7 +911,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "contracts", name: "the hash leaves out the reads", file: F, from: "...(reads ? { reads:", to: "...(false ? { reads:" , also: [["Object.fromEntries(reads.map(", "Object.fromEntries((reads ?? []).map("]] },
   { gate: "waits", name: "the wait before a try over the longest timer", file: HTTP, from: "go(); }, Math.min(MAX_WAIT, left)), go };", to: "go(); }, left), go };" },
   { gate: "waits", name: "close leaves the waits for a next try", file: HTTP, from: "closed = true; pauses.cut(); for", to: "closed = true; for" },
-  { gate: "waits", name: "a try that fails after the close is waited for", file: HTTP, from: "for (let left = ms; !this.ended; left", to: "for (let left = ms; ; left" },
+  { gate: "waits", name: "a try that fails after the close is waited for", file: HTTP, from: "for (let left = ms; !this.ended && !over; left", to: "for (let left = ms; !over; left" },
   { gate: "waits", name: "close drops the messages that wait", file: HTTP, from: "{ clearTimeout(p.h); p.go(); }", to: "clearTimeout(p.h);" },
   { gate: "waits", name: "close resolves before the messages are told", file: HTTP, from: "server.close(() => setImmediate(resolve));", to: "server.close(); resolve();" },
   { gate: "waits", name: "a try cut at once by a timeout over the longest timer", file: HTTP, from: "AbortSignal.timeout(Math.min(MAX_WAIT, timeout))", to: "AbortSignal.timeout(timeout)" },

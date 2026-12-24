@@ -419,7 +419,8 @@ run is, for every lemma, the one that crashed right after the last effect sent, 
 keeps back. An answer not given leaves its sender to ask again, and it is refused as of a quarantined instance; the breaches a commit
 recorded and nobody was told stay in the payload (F3); a refusal is told to nobody, `onViolation` included. An answer sent before the
 breach is found (an acknowledgement whose check then fails, or a step whose timers are being armed) is not taken back: the entry's error
-says that the instance is quarantined, not that the step was not taken.
+says that the instance is quarantined, not that the step was not taken. A hand-off under way when the breach is found writes no further
+try (`HandOff.live` is false): what its earlier tries did stands, and its unit is in the breach's report as one that may have been handed.
 
 **The deletion rule.** A commit deletes only keys of the live set of the state record it read after a passing check
 (line 6), and of those only the ones the live set **releases**:
@@ -996,8 +997,17 @@ more.)
 its expectation is the commit before, and the next read finds a state K0 refuses: the instance is quarantined, reported
 as a store breach, and nothing is given from it in this run (Q12). The next run's restart, which has no expectation,
 checks that state and gives everything. Nothing is lost, and nothing is acknowledged or handed from a commit the run
-could not vouch for. The engine of section 6 does not do this within a run: after an operation that fails it refuses
-every later one, until it is opened again; so only another `Store` can.
+could not vouch for. The engine of section 6 can apply a commit so too (its bytes written, their sync failed), but no read of this run
+finds it: after an operation that fails the engine refuses every later one, until it is opened again.
+
+An attempt under way does write in the meantime, on its transport's own time, and the commit may be the one that settled its unit: by
+the operator's command, by a reply, by a timeout. So from a commit that threw until a check passes, `HandOff.live`, which a transport
+asks in the same turn as each try, reads the store. The commit the run expects is still the last one: the commit that threw was not
+applied, whole or in part (SA1, as at a crash inside it, χ2), and will not be later: the call is synchronous, and has ended. The unit is in
+flight as before, and the attempt goes on, no copy made. (A store that applied it later still would break K0 at the next check.) Another commit is the last one, or the store cannot be read: the attempt is over for good, and no byte of
+it is written after a settlement the store may have. Its unit, when a later entry can read the store and finds it unsettled, is handed again as one whose
+outcome is unknown, its copies counted (4.7). An answer already on its way needs no such rule: its settlement reads and checks the store first
+(line 7), so it settles a unit still in flight, and finds the breach of K0 where the commit was applied.
 
 Gate `owes` plays each kind of entry of the runtime with a store, then a clock, that throws once at each operation the
 entry makes. After the next entry, one of each kind that pays, and before any other, it reads the store itself and

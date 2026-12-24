@@ -226,15 +226,19 @@ function partOf(a: Armed, left: number, pause: number): number {
 class Pauses {
   private held = new Set<{ h: ReturnType<typeof setTimeout>; go: () => void }>();
   private ended = false;
-  /** one longer than setTimeout's longest is taken in parts */
-  async of(ms: number): Promise<void> {
-    for (let left = ms; !this.ended; left -= MAX_WAIT) {
+  /** one longer than setTimeout's longest is taken in parts; one between the tries of the hand-off `of` ends with it */
+  async of(ms: number, of?: HandOff): Promise<void> {
+    let over = false, cut = () => {};
+    if (of) of.ended = () => { over = true; cut(); };
+    for (let left = ms; !this.ended && !over; left -= MAX_WAIT) {
       await new Promise<void>((go) => {
         const p = { h: setTimeout(() => { this.held.delete(p); go(); }, Math.min(MAX_WAIT, left)), go };
         this.held.add(p);
+        cut = () => { clearTimeout(p.h); this.held.delete(p); go(); };
       });
-      if (left <= MAX_WAIT) return;
+      if (left <= MAX_WAIT) break;
     }
+    if (of) of.ended = undefined;
   }
   cut(): void {
     this.ended = true;
@@ -1190,14 +1194,19 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       // whether the last answer that refused the unit carried no verified fencing headers (none yet)
       let lastBare = false, last = h.words = "its request cannot be built";
       for (let k = 0; k < attempts; k++) {
-        if (k) await pauses.of(retryDelay);
+        if (k) {
+          if (!h.live()) return;
+          await pauses.of(retryDelay, h);
+        }
         if (closed) return; // the adapter closed during the pause: no answer is given (nothing settles)
         let r = await post(h, base);
         // a deferral of a receiver that sends no fencing headers (a `serveHttp`), on a port not bound to a VIZ peer: it
         // proves that the unit was not taken, so it is tried again here, when the receiver asks, outside `attempts`, and is
         // no copy (Q16). A bound port takes no such answer (below)
         while (r && typeof r === "object" && r.bare && !bound && isDeferral(r.status, textOf(r))) {
-          await pauses.of(deferralDelay(r));
+          // (the attempt may be over since the request left, or be in the pause: no answer is given)
+          if (!h.live()) return;
+          await pauses.of(deferralDelay(r), h);
           if (closed) return;
           r = await post(h, base);
         }

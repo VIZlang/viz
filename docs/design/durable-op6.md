@@ -1519,7 +1519,10 @@ a receiver**: it raises no fence, learns and forgets no peer, and leaves R4's ho
 receipt does (the hold is lifted by the stop records, O2 (b)). The unit's last attempt of this run is ended by it,
 whether it is under way, was answered (`unknown`, `deferred`) or threw, since its transport may go on trying: it writes
 no further try of it (`HandOff.live` is false, for ever, whatever is settled after it), and its answer, if one comes, in
-the hand-off itself too, is one of an earlier attempt and changes nothing. What the run keeps of a unit
+the hand-off itself too, is one of an earlier attempt and changes nothing. A transport that pauses between its tries is told
+so (`HandOff.ended`), and does not wait for the rest of the pause, which a deferral may ask to be an hour. When the settlement's commit
+throws, the run does not know whether the store has it: the attempt writes its next try only once a read of the store shows that it has not (durable-proof.md
+3.9), and then goes on as if the command had not been given. What the run keeps of a unit
 is kept by the keys of its entries, and what it keeps of an attempt by the attempt's own number, so nothing of a settled
 unit is taken for the next one's: in particular the next unit is no copy because this one may have been handed before. The log line says that one was under way, since its bytes may still arrive, and the
 assertion covers them. Then the next unit of the queue is handed. `monitors().operatorUnits` counts these settlements of
@@ -1761,7 +1764,11 @@ fence raised, R4's hold in place; the assertion in the commit's trace, and count
 store, finding nothing wrong. Refused with nothing logged or changed: no reason, another word than the two, a unit
 behind the head, the key of an entry, a log that throws, a command within an entry on the instance, a command given twice.
 Refused with nothing changed, its line logged: a unit handed, under either word, or the run stopped, from the log, from `outside`,
-or from the clock on a service with retention by age. An attempt under way: no further try,
+or from the clock on a service with retention by age. A unit settled while its publisher is about to hand it (π1): not handed, the next one is. A commit
+that throws, applied or not, while the attempt waits for its socket, for its next try or for its answer: applied, no request after it and the answer changes nothing;
+not applied, the attempt goes on and its answer settles the unit, no copy counted; a store that cannot be read, the attempt over and the unit handed again,
+counted; and the next run in each case; the same of a step that settles the unit. The pause of a deferral, or before a next try, ended by the
+settlement, a quarantine or a stop. An attempt under way: no further try,
 its late answer of each kind changing nothing; one answered, held, or whose transport threw, live no more, also when a receipt had settled a part of the unit since its hand-off; an answer that comes while a command that is then refused runs, settling the unit; a check after the
 commit that cannot read; a unit the transport holds; a command given from the report of the finding, or from the
 hand-off itself. One finding per unit: six copies, five beyond the budget, each counted by a commit and one reported;

@@ -2016,7 +2016,8 @@ async function deferredBehind(tmp: string): Promise<string | null> {
     await client.idle();
     for (const id of ["1", "2"]) server.runtime.receive("e", "adm", "Go", [], { id });
     for (const id of ["2", "3"]) client.runtime.receive("e", "adm", "Go", [], { id });
-    await until(() => saw.length === 5);
+    // (the servers try again a thousand times: with a message missing, idle would come long after)
+    if (!await until(() => saw.length === 5)) return `five messages were to be taken: B deferred ${waits} times, then ${saw.join(", ") || "none"}; given up: ${lost.join() || "none"}`;
     await Promise.all([server.idle(), client.idle()]);
   } finally { await Promise.all([server.close(), client.close()]); for (const x of servers) { x.closeAllConnections(); x.close(); } }
   const at = (m: string) => saw.findIndex((x) => x.startsWith(`${m} `));
