@@ -77,7 +77,11 @@ export function wrongIn(yml: string, all: readonly Command[], parts: readonly Pa
   for (const [n, job] of jobs) for (const l of job) if (/^ *(- )?["']?(continue-on-error|if|include|exclude)["']? *:/.test(l) && !(n === id && l === "if: always()")) wrong.push(`the job '${n}' has '${l.trim()}'`);
   const run = others.flatMap(([, j]) => j), lists = run.flatMap((l) => /^ {4}part: \[([\w, -]+)\]$/.exec(l)?.[1]!.split(/, */) ?? []);
   for (const c of CHECKS) if (!has(run, `run: ${c}`)) wrong.push(`no job runs '${c}'`);
-  for (const [n, j] of others) if (has(j, `run: ${RUN} --part \${{ matrix.part }}`) !== j.some((l) => l.startsWith("    part: "))) wrong.push(`the job '${n}' has a list of parts and does not run them, or has none`);
+  for (const [n, j] of others) {
+    const runs = j.filter((l) => l.replace(/^ *(- )?/, "") === `run: ${RUN} --part \${{ matrix.part }}`).length;
+    if ((runs > 0) !== j.some((l) => l.startsWith("    part: "))) wrong.push(`the job '${n}' has a list of parts and does not run them, or has none`);
+    else if (runs > 1) wrong.push(`the job '${n}' runs its parts ${runs} times`);
+  }
   return [...wrong, ...uncovered(all, lists, parts)];
 }
 

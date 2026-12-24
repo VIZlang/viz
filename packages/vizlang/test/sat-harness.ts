@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { formulas, loadText, main as baselineMain, middle, type Parts, summarize, table, unrolled, type Row } from "../../../scripts/sat/baseline.js";
 import { edit, examine, noCounts, shownNothing, type Counts, type Kind, type Options } from "../../../scripts/sat/check.js";
 import { differential, files, main as differentialMain, part } from "../../../scripts/sat/differential.js";
@@ -220,7 +220,7 @@ async function sessions(): Promise<string[]> {
   const all: string[] = [], is = (what: string, got: unknown, want: unknown): void => { if (JSON.stringify(got) !== JSON.stringify(want)) all.push(`${what}: ${JSON.stringify(got)}`); }, at = path.join(dir, "session.mjs");
   // it counts its queries: "sat" to the first, "unsat" to the next, and to one that assumes 7 no end; 8 is an exception
   fs.writeFileSync(at, `export class CdclSolver { n = 0; c = 0; newVar() {} addClause() { this.c++; } core() { return []; } solve(a) { if (a[0] === 7) for (;;); if (a[0] === 8) throw new Error("no " + this.c); return this.n++ === 0 ? "sat" : "unsat"; } }\nexport const solveWithProof = null;\n`);
-  const s = stoppable([new URL(`file://${at.startsWith("/") ? "" : "/"}${at.replaceAll("\\", "/")}`).href]), q = (x: Partial<Ask>): Ask => ({ variables: null, clauses: [[1]], assumptions: [], conflicts: 9, ...x }), ask = async (x: Partial<Ask>, seconds = 60): Promise<string> => { try { const r = await s.ask(q(x), seconds); return `${r.answer}${r.stopped ? ", stopped" : ""}`; } catch (e) { return /no \d/.exec((e as Error).message)?.[0] ?? String(e); } };
+  const s = stoppable([pathToFileURL(at).href]), q = (x: Partial<Ask>): Ask => ({ variables: null, clauses: [[1]], assumptions: [], conflicts: 9, ...x }), ask = async (x: Partial<Ask>, seconds = 60): Promise<string> => { try { const r = await s.ask(q(x), seconds); return `${r.answer}${r.stopped ? ", stopped" : ""}`; } catch (e) { return /no \d/.exec((e as Error).message)?.[0] ?? String(e); } };
   // a stop that does not come must fail here, and not hold the test
   const start = performance.now(), end = setInterval(() => void s.close(), 20_000);
   try {

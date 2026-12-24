@@ -845,7 +845,8 @@ breaking changes.
 - **The CI runs the tests in parallel jobs (development only).** The same tests as before, each once: `test:durable-runtime
   --quick`, four fifths of the time, in four parts of its mutations (its new option `--shard K/N`), and all the others in one
   job. `scripts/ci-parts.ts`, run in the CI, fails if the parts are not exactly the tests of the scripts, or if the last job
-  could pass when another did not; gate `ci-parts`. `npm test` runs all of them, as before.
+  could pass when another did not; gate `ci-parts`. They are `npm test`, unchanged, and `npm run test:examples`,
+  `test:replay` and `test:conformance`.
 - **The differential check of 0.3's solver (milestone M0.7; docs/design/0.3-m0-solver.md, 6.2 and 6.4; development
   only).** `scripts/sat/` gives the solver generated problems, 57 published formulas and BMC of published models. It
   checks each "sat" by its model and each "unsat" by its core and a proof of a new solver, and compares every answer with
