@@ -129,7 +129,9 @@ The rows item 1 adds to the assumption ledger (the design's "The closed loop"):
 | the receivers refuse a stale generation | proven for VIZ receivers (R3); EF named for peers outside VIZ; against a sender that forges the fencing headers, proven with `peerAuth` keys given PK and EU (built, M4c) | durable-op6.md 2.3, 2.6; 11 (Lemmas AP and AR); with `peerAuth: "none"` a forged raise or echo is not refused (item9-proof.md OI-13) |
 | PK, the private key of a store is known only to that store's runs, and `peerAuth.peers` binds each store id to that store's public key | assumed, named | durable-op6.md 11.3; a leaked key exposes only its own store's fencing headers |
 | EU, Ed25519 signatures cannot be forged (the signed strings carry the bodies and the request themselves, so no hash function is assumed) | assumed, named | `node:crypto`; durable-op6.md 11.3 |
-| PD, on a port not bound to a VIZ peer (none configured in `peerAuth.ports`, none learned yet, or the port declared `"outside"`), an answer at the port's peer URL is the receiver's that the operator chose there | assumed, named | durable-op6.md 11.3: the URL is the operator's, and `https:` keeps a party on the path from answering in its place; not needed on a bound port, where an answer that does not verify, one without fencing headers included, settles nothing (Lemma AP (c)) |
+| NT, two tries of one run draw different values of `Viz-Try` | assumed, named | 128 random bits from `node:crypto`, as NU; durable-op6.md 11.3 |
+| NR, the bytes of a request that a VIZ receiver refused have no other arrival at a VIZ receiver: nobody sends them again | assumed, named | durable-op6.md 11.3: `https:` between the peers gives it, and a proxy between them that sends a request again on its own breaks it; used only for a `lost` on a verified refusal (its Lemma AT) |
+| PD, on a port not bound to a VIZ peer (none configured in `peerAuth.ports`, none learned with keys, or the port declared `"outside"`), an answer at the port's peer URL is the receiver's that the operator chose there | assumed, named | durable-op6.md 11.3: the URL is the operator's, and `https:` keeps a party on the path from answering in its place; not needed on a bound port, where an answer that does not verify, one without fencing headers included, settles nothing (Lemma AP (c)) |
 | W-ext, an HTTP response to a client outside VIZ sent by a fenced run after its last check (and W-peer, a hand-off to a peer outside VIZ without EF) | proven with R6 (decision O5); named, not covered by P4, without it | durable-op6.md 6: a tombstone outlives the record, a breach names it (Lemma T), and only the stop records of the runs that may still act on it lift it |
 | OL, an operator writes a run's stop record only after its process has ended | assumed, named | durable-op6.md 6.4 (O5 (b)), the same assertion as O2 (b) for holds; the command is logged, counted, and listed in every breach report (`operatorStop`, built with M4b-1); O2 (b)'s lift of holds by it, and by a run's own stop record, built with M4b-2 |
 | FS1, FS2, the local file system's operations are linearizable and an unlinked open file has no links; FS3, `fsync` of a file and of its directory make its content and entry durable (the fence's, as SA3 for commits) | assumed, named | with EO (durable-op6.md 4.6); FS2 observed on Windows in M5, where a name deleted while open stays listed until it is closed (section 6.7) |
@@ -162,7 +164,8 @@ are this document's.
   commit id of the commit that wrote it; `payload`, the persisted instance (section 3.2); `man`, the manifest (2.2).
 - **The commit record** `C(x, v, c)`: the design's inbox record, written by every commit, also one without an input
   (a timer, a settlement). Fields: the kind of step; the input's id, when there is one (a message id, or a timer's
-  name and generation; the ids of a unit's messages, for a unit receipt, 3.7); the response given to the input (its
+  name and generation; the ids of a unit's messages, for a unit receipt, 3.7), with, when an adapter gives them, a hash of what each
+  asked (`content`, item9-proof.md 3.11: an optional field, absent from a record of a version before it); the response given to the input (its
   outcome, events and the ids it sent), so that an acknowledgement can be given again, which is why a commit record
   with an input is kept through a response horizon (3.4); the step's trace entry, one per delivery of a unit (for
   PO4, section 8); `hprev`, the SHA-256 of the state record it replaced; `hstate`, the SHA-256 of the state record it
@@ -201,6 +204,7 @@ versions. Every record carries its version and commit id in its key, as the desi
 | `read(x)` | returns the state record of `x` (or none) and every commit record and outbox entry of `x` the store holds, as one snapshot |
 | `fence(h)` | durable-op6.md 3.1: at once, if `h` is above the store's generation `F`, `F := h` (`ok`), otherwise `fenced`; `read(x)` returns `F` in its snapshot |
 | `commit(x, expect, T)` | with fencing, `commit(x, expect, g, T)`: applied only if `g = F` at its linearization point; `fenced` when `g < F` there (nothing changes), or when it applied and a fence came before its answer. So `fenced` leaves the outcome unknown to the run: applied if and only if linearized before the fence; the run stops as at a crash at χ2 (3.8; durable-op6.md 3.1). `T` = a state record `S'`, a commit record `C'`, outbox entries `O'1..O'n`, and a set `K` of keys of records of `x` to delete. If the version of `x` is `expect` (0: `x` has no state record), then at once: the register takes `S'`, `C'` and the `O'j` are inserted, the keys of `K` are deleted, and the result is `ok`. Otherwise nothing changes and the result is `conflict` |
+| `look()` | optional, for a store whose `list` and `read` need this run's fence: the two on the store as it is before it, changing nothing (durable-op6.md 4.7). It may be behind a run that serves, so only a refusal rests on it |
 | `list()` | the ids of every instance of which the store holds any record: a state record, a commit record or an outbox entry |
 | `outbox(x)` | a projection of `read(x)`: the outbox entries and their status in `S(x).man.live` |
 | `due(x)` | a projection of `read(x)`: the timers and contract timeouts armed in the payload, with their deadlines and generations (section 3.7) |
@@ -341,7 +345,13 @@ rebuild it (lemma L2):
   is answered only after an observation commit stores it, 3.7), so that the reading never goes back, also across a
   restart and once every entry has expired; within a run, the runtime also keeps in memory the newest reading it has
   taken on the port (at a commit, a deferral, or an expiry check that passes), its **floor** with the mark; and beside
-  the mark `σ̂` and the drop bound `B` (above), which survive a restart and a change of `E` or `σ` in the same way.
+  the mark `σ̂` and the drop bound `B` (above), which survive a restart and a change of `E` or `σ` in the same way;
+- `lost`, optional: the units settled `lost` that the host was not told of yet (item9-proof.md 3.12); `callers`, optional: that an id was
+  recorded under its caller (3.13 there); and `needs`, optional, which this version reads and never writes: the names of what a reader must know
+  (3.14 there).
+
+The names of these members in the store are the keys of `MEMBERS` (`runtime/durable/index.ts`), which the type of the stored payload keeps
+complete. A later version gives a new member a name that is not among them, with no dot in it, and not `outbox` or `commit` (item9-proof.md 3.14, 1).
 
 The executor also keeps, in memory only, per instance, `acked(x)`: the keys of the commit records whose input it
 acknowledged (first or again) since its last commit on `x`. It is lost at a crash; the restart stands in for it (3.4).
@@ -458,7 +468,10 @@ unsettled, its outcome unknown, and is handed again. A `lost` answer says only t
 line 7 settles `u` lost (rule 6) only when no other attempt may have reached the receiver: not after an attempt
 answered `unknown`, not for a unit an earlier run may have handed (the head unit of its queue at this run's restart),
 not for a held unit (R4, O3), and not before the run's first commit on `x` after a takeover (the state record read is
-of a lower generation). Otherwise `u` stays unsettled, its outcome unknown, and is handed again. An `unknown` answer
+of a lower generation). Once that settlement is committed, `onNotice` tells the host of the unit lost, and why (the last
+answer with its code, or that nothing was sent). The payload that the settlement commits says it, in an optional list (`lost`: the commit, the
+messages, their port and the transport's words), and each later commit keeps what it says until the host has been told, as it keeps the breaches not
+reported (F3): so no error, no other commit and no end of a run loses the notice (Lemma N, below; item9-proof.md 3.12, 2). Otherwise `u` stays unsettled, its outcome unknown, and is handed again. An `unknown` answer
 need not be committed: the next run takes the head unit of each queue at its restart as one whose outcome is unknown,
 in memory, before any callback of the host (`Mem.unknown`; Lemma U, below). R4's hold does not carry this: the stop
 records of the earlier runs lift it (O2 (b)), at the first commit after a clean stop. When the settlement commit does
@@ -512,6 +525,22 @@ adapter bounds what the wait costs and tells the operator once per unit (durable
 operator is an open item (durable-op6.md, PA-3). Gate `settle`, with a mutation for each case, and gate `peer-waits`
 over HTTP.
 
+**Lemma N (a unit settled lost is told).** Let `c` be a commit on `x`, applied by the store, that settles a unit `lost`. (a) Until some run has told
+the host of it, every payload of `x` at or after `c` has it in `lost`. (b) A run whose check reads such a payload, and that goes on to the end of the
+entry, or of the restart, that made the check, has told the host of it by then; so has the run whose commit `c` was answered `ok`, once it goes on so far. (c) No run tells it twice.
+*Proof.* (a) By induction on the commits of `x` from `c` on. `c` writes it. A later commit is computed from the payload of the last one (its version is
+compared, SA1), and keeps every unit of `lost` but those that its own run has told. (b) The check puts in the run's memory what the payload's `lost` has and
+this run has not told, and so does `c`'s answer `ok` with what `c` wrote. When the check passes, the entry pays what `x` is owed (rule O, 3.9), and so does the restart for every
+instance, or it is the check after a settlement: each tells everything in that memory, at its end. When what makes the run check, or what it does before the payment, throws, `x` is marked, and the next entry pays. When the check finds a store
+breach, the run acts on `x` no more, and tells it there, after `onStoreBreach`. (c) A unit is taken off the memory, and noted as told, before the host is called,
+and the note is dropped only when a commit has dropped the unit from the payload. ∎
+
+It rests on no order: what the host does from a notice, or from `schedule`, may commit on any instance, and the marks of the others stay in their payloads. A run that starts while the last commit of `x` is one from
+before the telling tells it again, as it does a breach (F3), and an instance quarantined at each restart tells at each. **What cannot be told**: the store loses or alters the
+state record of `x`, so that no payload at or after `c` can be read, and the run that settled the unit ended before the telling, or its commit's answer was lost. Then
+nothing says that the unit was lost: this is a store breach (SA1, SA3), reported as one, and what the store lost is not known to anybody. Gate `losses` of `test/instance-key.ts`: one or two of the faults that a run may meet at
+a commit, over two instances, with a host that enters from the notice; with `--all`, every one and every two of them at every commit.
+
 ### 3.6 Restart
 
 ```
@@ -519,7 +548,8 @@ RESTART
   1  take a generation h (section 7); fence(h) before any read (R5); open the engine (recovery, section 6.5, up to
      the seals of durable-op6.md 4.4)
   2  X := list()
-  3  for each x in X: CHECK(x, read(x)) (no expectation: K0 is skipped); a breach quarantines x and is reported
+  3  for each x in X: CHECK(x, read(x)) (no expectation: K0 is skipped); a breach quarantines x and is reported. A payload
+     that needs what this version does not know ends the start, before step 1 when it is there then (item9-proof.md 3.14)
   4  for each healthy x: rebuild the Instance from the payload; mark the head unit of each queue "may have been
      handed", its outcome unknown (Lemma U), on every instance, before anything below calls the host (from here on an
      entry is taken); report a wall clock behind the largest instant the store holds (Q7); re-arm every timer and
@@ -719,7 +749,8 @@ PAY(x)                                       before the publishers of any entry 
   4  arm each timer and timeout of due(x) with its generation; once the host has taken a step from line 4 itself (a late
      timer fired at once), read and check again, and leave out those no longer due at that generation (none on an
      instance stored under other rules of a named zone, 3.7: no firing could be taken, so they are no due of this run)
-  5  report each breach the payload holds as pending and this run has not reported (F3)
+  5  report each breach the payload holds as pending and this run has not reported (F3); then tell of each unit settled
+     `lost` that it holds and this run has not told (Lemma N, 3.5)
 then, but for the exception below
   6  PUBLISH every queue of x (3.5)
   7  if x is still marked `units`, and nothing marked it again since line 5: drop the mark; run the settlements that
@@ -810,25 +841,38 @@ those it met, once, into a record of its own: of each error its cause, what came
 members; then the same of each value found so. Every later step, the giving, the notice, what is kept for the entry a
 callback lets the error into, and what `serveDurable` reports, goes over the record (an answer names the error thrown,
 read for itself under the same guard). The reading takes at most N = 100,000 values out of the errors, those near first,
-and a record it cut says so wherever it is told. What cannot be read counts as absent, and an error whose cause or list
-cannot be read is told as an error itself.*
+and of those as near the ones in a field before the members of a list, and a record it cut says so wherever it is told.
+The step's own error of each StepError the entry met is taken whatever the count. What cannot be read counts as absent,
+and an error whose cause or list cannot be read, or whose cause is past the bound, is told as an error itself. What is
+written is bounded too: the texts of one notice, or of one report of the adapter, take M = 10,000,000 units together
+(characters, and the values and fields read to write an object out) and 100 characters more for each error. An error
+given by the host's own hand with a `hostError` keeps it: what the runtime adds is taken off when the host throws the
+same object again, and what the host had put is back.*
 
 *The work.* Let r be the errors the entry begins with (the one it throws, those it met, and those that came with one a
-callback let through, each given there by the runtime) and n ≤ N the values it takes. It asks each of at most r + n
+callback let through, each given there by the runtime) and n ≤ N + r the values it takes, the causes free of the count
+being r at most (those of the errors it begins with, not of what these hold). It asks each of at most r + n
 errors for a constant number of fields, once, and takes n members and causes in all: c (r + n) operations, whatever
 holds what, and however often the host's objects would answer otherwise. *Proof.* A value enters the queue of the
 reading when it enters the record, and only if it is not there: so it leaves the queue once, and that is where it is
 read, the only place that asks an error of the host for what it holds (the step looks at a StepError it gets for its own
 breaches, ids and flag, a constant more, and one that an external throws as a `RuntimeError` is read once there, for its
 notice). Each value taken, one known already too, is one
-of the N, so a circle, a list shared by many, a list without end and a getter that makes another each time all end. The
-steps after go over the record, whose size is at most r + n errors and n places, each once. *Nothing is lost by the
-bound.* It leaves out nothing the entry itself met, since these are read whatever the count; what it does not read stays
-in the error of the host that holds it; and a value near is taken before one further, so an error without end hides none
-beside it. *Nothing is given twice.* The outer entry is told what the runtime gave an error, not what the host's error
-held by itself, and gives it again only when the record does not have it, taken off since: so neither a cause past the
-bound nor one made anew at a reading is given as another error. (Where the reading was cut, one the runtime had given
-may be given again: twice, not lost.)
+of the N, or one of the r, so a circle, a list shared by many, a list without end and a getter that makes another each
+time all end. The steps after go over the record, whose size is at most r + n errors and n places, each once. *The
+writing.* A value that is no error is written as JSON, field by field, and the writing stops at 10,000 units for one
+value (the value is then given by its first fields), at 100 once a tenth of M is spent, and before the value is opened
+once M is spent; a message is cut at a tenth of what is left of M, or at 100 characters if that is more. Each value
+visited, and each field or member an object lists, is counted before the next is read. So one notice reads and writes at
+most M units, 100 for each error more, and past M the one object that spent the last of it: whatever the errors hold in
+common, which a text that opens each place would write as many times as there are ways to it. Each error has its text
+all the same (a notice gives two equal texts once). *Nothing is lost by the bound.* It leaves out nothing the entry
+itself met, since these are read whatever the count; what it does not read stays in the error of the host that holds it;
+and a value near is taken before one further, so an error without end hides none beside it, and a long list none of what
+the errors beside it came with. *Nothing is given twice.* The outer entry is told what the runtime gave an error, not
+what the host's error held by itself, and gives it again only when the record does not have it, taken off since: so
+neither a cause past the bound nor one made anew at a reading is given as another error. (Where the reading was cut, one
+the runtime had given may be given again: twice, not lost.)
 
 The host has one duty: each time it is told, it wakes the instance once, later (once no entry on the instance is going
 on: a wake inside another's window finds the instance held), whatever other entry it expects, since that one may not pay
@@ -880,19 +924,30 @@ those entries, without end, is a recursion of its own. Over HTTP the callbacks a
 from timers, at the pace above; there too a host that takes a step at each `onUnknown` gives itself work without end,
 since a step taken hands a unit in its pause. (5) *A timer whose callback finds its deadline to come* is held, not
 owed: it is armed, and nothing failed. How late it can be: let the timer be armed at s, let the clock read right from c
-on, let D be its deadline, all by the process's own monotonic clock, and p the pause. At a reading at m that puts the
-deadline l > 0 ahead, the adapter sets d to the least of d and m + l, and waits until the least of m + l, d and
-2m - s, but p at least (and in parts, past the limit of `setTimeout`). The wait held at c was chosen at some m ≤ c, so
-it ends by max(c + p, 2m - s), and 2m - s ≤ c + (c - s): no later than after a time as long as the timer had been held.
-If a reading made by then was right, d ≤ D, and it ends by max(c + p, D). From its end on every reading is right, so
-m + l = D, and no later wait ends after D: the firing comes by max(c + p, D), or by max(c + p, c + (c - s), D) when
-every reading before c was low. A wait before d ends at the double of the time held,
-or later, so the readings before d are at most log2 of the wait over p, and one more for each part and each change of
-d; after it they are p apart. The firing itself reads the clock again: a reading then below D, or below the instance's
-last instant, is the clock's error, and x is owed. (6) *Not marked:* a step the runtime refuses for what it is, and not
-for the clock's reading, or whose handler or external throws. That timer fired and its step was refused: the host has
-its answer, and the timer fired again would be refused again, without end. (A payment made for another error arms it
-once more, since the state holds it as due; its step is refused once more.)
+on, let D be its deadline, all by the process's own monotonic clock, and p the pause. A reading at m that finds l > 0 ms
+left puts the deadline at m + l. The adapter keeps u, the least of the deadlines so put that are still to come, and e,
+the last u that came with the clock not yet at the deadline (s, before any). It waits until the least of u, m + l and
+2m - e, but p at least, and never past m + l (in parts, past the limit of `setTimeout`); and when the readings from one
+at z to this one have all found the clock where the one before had, until 2m - z at the least, even past m + l, since a
+clock that stands is no clock to wait by. *Lateness.* Say the reading at m is the last before c. If it is right, the
+wait ends by m + l = D, or it stood (at most 1 ms of a right clock reads the same). If it is wrong, let f be the first
+of the wrong readings made since the last right one, or since s. When a right one was made after e, D is among the
+deadlines u is the least of, or has come, and then e would be D or later: so u ≤ D, and the wait ends by max(m + p, D).
+When none was, every reading since e was wrong, and the wait that held the timer at e ended by e or by a pause after it,
+unless the clock stood, and then the readings were wrong before e: so f ≤ e + p, and the wait ends by 2m - e ≤ 2c - f +
+p. The wait of a clock that stood ends by 2m - z ≤ 2c - f, or within a pause of it. From the end of that wait on every
+reading is right, so m + l = D and no later wait ends after D: the firing comes by max(D, c + p, c + (c - f) + p), a
+pause after the clock reads right or, when several readings in a row were wrong, after as long again as they were, and a
+pause. *Readings.* Between two changes of e each wait of p or more doubles the time since e, or ends at u, which then
+becomes e: so for each deadline that comes with the clock not there, that is, for each reading that was high, and for
+the arming, the readings are at most log2 of the wait over p, and one more for each part. Waits shorter than p are asked
+for only by a reading less than p before the deadline; while the clock stands there they double too, so they are at most
+one for each time that the clock moves, and log2 of the time it stands. The firing itself reads the clock again: a
+reading then below D, or below the instance's last instant, is the clock's error, and x is owed. (6) *Not marked:* a
+step the runtime refuses for what it is, and not for the clock's reading, or whose handler or external throws. That
+timer fired and its step was refused: the host has its answer, and the timer fired again would be refused again, without
+end. (A payment made for another error arms it once more, since the state holds it as due; its step is refused once
+more.)
 
 *What the rule does not cover: a commit that is applied and then throws.* The run does not know that it was written, so
 its expectation is the commit before, and the next read finds a state K0 refuses: the instance is quarantined, reported
@@ -914,7 +969,8 @@ over the runtime and over HTTP, and counts the calls (all but `onError`, which a
 firing is over, outside every entry), and with answers given again at every read; and, one at a time, what an entry
 taken from a callback changes under the one going on (its instance quarantined, a timer started again, a commit for
 another queue). Gate `errors` plays rule H on errors with as many causes as a reading takes, and one more, a circle of
-them, or what cannot be read, and counts what is asked of an error that holds a hundred thousand others.
+them, or what cannot be read, and counts what is asked of an error that holds a hundred thousand others; gate
+`error-bounds` counts what is written of plain objects that hold one another, and asks that neither bound hide an error.
 Gate `nested` holds the rules of this section as they are stated, not on listed cases: in seeded random runs of
 three instances, each callback of the host takes entries on any of them, up to three deep, and lets their errors through
 or not, while the store, the clock and the callbacks throw at random. By its own account of what happened it asks: once
@@ -1402,20 +1458,19 @@ model action:
   durable-op6.md; with `peerAuth` keys, M4c, only headers whose signature verified count, durable-op6.md 11, so that no
   party without the peer's key can make a receiver outside VIZ look like one); a receiver not heard from yet is
   counted, and one that takes a unit without fencing headers is forgotten as a VIZ peer, so it is counted again (under
-  `"none"`, as built; with `peerAuth` keys an answer without fencing headers on a port whose VIZ peer is learned, or
-  configured in `peerAuth.ports`, takes nothing: it is no answer, `unknown`, and the peer stays learned, durable-op6.md
-  11.2). The one rule of the default: a unit handed again goes uncounted
-  only when every earlier attempt of it was handed by this run and answered with the fencing headers of one VIZ store,
-  the port's learned peer or, where none is learned yet, any one (the publisher's `heard`), since only then is every
-  receiver the unit reached known to be a VIZ peer, which acts on no copy (a peer is learned by a unit it takes; one
-  that has only deferred the port's first unit, or answered it 403, has answered with its headers all the same). A unit
-  a lazy receipt settled in part is the same unit: what is left of it was in each of its attempts, so it is handed
-  again, counted under the same rule. An attempt with no such answer (an answer lost: `unknown` without the headers, a
-  transport that threw; an attempt of an earlier run, which this run never heard) may have reached a receiver outside
-  VIZ that took the unit and has replaced the peer, its answer never seen, so the peer stays learned and each later
-  hand-off of the unit is counted. An explicit `copies` option overrides the default. A copy beyond
-  the budget is a breach of the monitored fault budgets (the design's ledger). N7 in 0.4 (copy insensitivity) is
-  the way to remove the budget.
+  `"none"`, as built; with `peerAuth` keys an answer without fencing headers on a port whose VIZ peer is learned with
+  keys, or configured in `peerAuth.ports`, takes nothing: it is no answer, `unknown`, and the peer stays learned,
+  durable-op6.md 11.2). The one rule of the default: a unit handed again goes uncounted only when every earlier attempt
+  of it was handed by this run and answered with the fencing headers of one VIZ store, the port's learned peer or, where
+  none is learned yet, any one (the publisher's `heard`), since only then is every receiver the unit reached known to be
+  a VIZ peer, which acts on no copy (a peer is learned by a unit it takes; one that has only deferred the port's first
+  unit, or answered it 403, has answered with its headers all the same). A unit a lazy receipt settled in part is the
+  same unit: what is left of it was in each of its attempts, so it is handed again, counted under the same rule. An
+  attempt with no such answer (an answer lost: `unknown` without the headers, a transport that threw; an attempt of an
+  earlier run, which this run never heard) may have reached a receiver outside VIZ that took the unit and has replaced
+  the peer, its answer never seen, so the peer stays learned and each later hand-off of the unit is counted. An explicit
+  `copies` option overrides the default. A copy beyond the budget is a breach of the monitored fault budgets (the
+  design's ledger). N7 in 0.4 (copy insensitivity) is the way to remove the budget.
 - **Why a VIZ peer needs no count.** Only the durable mode answers with fencing headers, and it takes a hand-off
   of a VIZ sender as a unit that may be a retry (3.7): a copy of a unit it took is answered from its response index,
   with no step and no commit (gate `unit`); a copy whose commit left the response horizon is a finding, not run
@@ -2166,10 +2221,11 @@ amplification. Reported, not promised (the design's step 9).
 | `owes-rate` | how often an instance is tried again, in `test/durable-runtime.ts`, over HTTP, on the reference store and on the engine: each callback of the host a retry calls, the clock (it throws, or goes back) and each operation of the store failing for ever, crossed with a request, ten of them, a firing whose step is taken, one whose step is refused, a wake, a settlement and the restart, each seen to be made; the instance has two queues, whose peers take nothing meanwhile. Over five `retryDelay`s each wake has a cause of its own a `retryDelay` before it (a mark, or the last attempt of a queue), no unit is handed again sooner but by a step taken, the firings are no more than the payments, and the calls are bounded, for each round of an entry or a wake, by what one round makes; the units' outcomes unknown, alone and with each kind of error that marks, also over forty `retryDelay`s with each wait lengthened by up to half at random, so that no two causes keep falling together: a wake for each unknown hand-off fails there every time; a cell in which what fails is never called says why, and once the failure ends all that is owed is given, by the committed state. A mutation for each pause removed, and for each halved | rule O (3.9) |
 | `edges` | 3.9 (4) in `test/durable-runtime.ts`, on the reference store and on the engine: every callback but `onError`, taking an entry at every call, over the runtime and over HTTP, their calls counted; answers given again at every read; and single cases of rules O and H and of 11.5: a quarantine, a stop, a commit or a timer's restart from within a callback, a timeout and a replayed copy that hand a paused unit; a mutation for each | rules O and H, 11.5, Q12 |
 | `errors` | 3.9, in `test/durable-runtime.ts`, on the reference store and on the engine, over the runtime and over HTTP: errors with 100,000 causes and one fewer, in a circle, or without end, errors that cannot be read (getters that throw, a revoked proxy), also at a request and a timer of either adapter, the readings of an error that holds 100,000 others, counted, and an error let through by an entry of another runtime; a mutation for each | rule H |
+| `error-bounds` | the two bounds of rule H (3.9), in `test/durable-runtime.ts`, on the reference store: what is read and written of plain objects in chains, shared, wide or beside long messages, counted; a step's own error, or what came with an error, beside a list that takes the whole bound or an error without end; lists that hold only themselves, are empty or stop half way; an error thrown again with a `hostError` of its own; a mutation for each | rule H |
 | `nested` | the rules of 3.9 on random runs, in `test/durable-runtime.ts`, on the reference store and on the engine: three instances after a restart, entries of every kind (a request, a unit, a retry, a refusal, a rejection, one beyond `max`, a firing, a tick, a wake asked for, an answer), taken by the host and, up to three deep, by each of its callbacks (the clock and the externals included), which let the errors of these through or not; the store, the clock and the callbacks throwing at random, at times one error object again and again, or what can hold no other error, and a store that goes back. (a) Nothing owed once the wakes asked for have run, no instance quarantined whose store did not go back, no run stopped but by a callback; (b) every error met given by the entry that met it, with all that came with it, a store breach too, and none else; (c) no unit handed while in flight, nor in its pause but by a step taken. Every callback is seen to take entries, to let an error through and to throw, on each store; a mutation for each rule | rules O and H, 11.5 |
 | `refused` | what the other gates do not ask of the runtime, in `test/durable-runtime.ts`: a refused or deferred step is not recorded and its retry runs; a stale firing commits nothing; an answer of an earlier hand-off, or a second one, settles nothing; an entry inside another entry's window on its instance is refused; a store that misbehaves (a commit answered `ok` and not made, a store that goes back) at each point where an effect follows: nothing acknowledged or handed after the check that finds it; a mutation for each | 3.3, 3.5, 5.4 |
-| `timers` | what both HTTP adapters read of the host outside a step, in `test/durable-runtime.ts`, on the reference store and on the engine: a clock that throws (a getter too), gives no whole ms, goes back, is low once, twice or for a while, or closes the adapter, in the callback of a timer or of a contract timeout, at the firing, when a timer is armed, or for ever, the lateness of the timer bounded (rule O (5)), an error of another instance's entry that a hook lets through, and `peers` that cannot be read: nothing uncaught, the timer kept and fired once, reports a pause apart, none after `close`; and a port already taken refused with nothing left running, and a later error of the server not swallowed | rule O at the adapters |
-| `peer-auth` | authenticated peers, durable-op6.md 11.7 | OI-13 (a), Lemmas AP and AR |
+| `timers` | what both HTTP adapters read of the host outside a step, in `test/durable-runtime.ts`, on the reference store and on the engine: a clock that throws (a getter too), gives no whole ms, goes back, is low once, twice or for a while, or closes the adapter, in the callback of a timer or of a contract timeout, at the firing, when a timer is armed, or for ever, the lateness of the timer and the number of its readings bounded, also after a high reading and on a clock that stands before the deadline (rule O (5)), an error of another instance's entry that a hook lets through, and `peers` that cannot be read: nothing uncaught, the timer kept and fired once, reports a pause apart, none after `close`; and a port already taken refused with nothing left running, and a later error of the server not swallowed | rule O at the adapters |
+| `peer-auth` | authenticated peers, durable-op6.md 11.7 | OI-13 (a), Lemmas AP, AR and AT |
 | `peer-handoffs` | the hand-offs of authenticated peers at the edges of what HTTP and a host carry, durable-op6.md 11.7 | 11.2, 11.5, D-FT-1 |
 | `peer-waits` | the units that wait, over HTTP, durable-op6.md 11.7 | Lemma U, 11.2, 11.5 |
 

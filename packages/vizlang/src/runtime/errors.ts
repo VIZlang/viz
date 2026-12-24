@@ -1,7 +1,8 @@
 // Rule H (docs/design/durable-proof.md 3.9): what the errors of one entry hold, read once, where they enter the runtime,
 // into a record of ours (`ErrorsRead`). Every later step, and the HTTP adapter, goes over that record, and asks the host's
-// errors nothing more: so one guard is enough, and one bound, on the values read.
-import { StepError, describeThrown } from "./index.js";
+// errors nothing more, but its text: so one guard is enough, and two bounds, on the values read and on what is written of them
+// (`Room`).
+import { StepError, describeThrown, roomFor } from "./index.js";
 import { heldBy, isA } from "./hooks.js";
 
 /** the most values one reading takes from the errors of an entry: a getter of the host may make another each time */
@@ -10,7 +11,8 @@ export const CHAIN = 100_000;
 /** several errors that go with the one an entry throws (rule H): its `hostError`, or a StepError's `hookError` */
 export class SeveralErrors extends AggregateError {
   constructor(errors: unknown[]) {
-    super(errors, errors.map(describeThrown).join("; "));
+    const room = roomFor();
+    super(errors, errors.map((e) => describeThrown(e, room)).join("; "));
     this.name = "SeveralErrors";
   }
 }
@@ -28,9 +30,10 @@ export function holds(e: unknown, key: string, v: unknown): boolean {
   try { return (v === undefined ? Reflect.deleteProperty(e, key) : Reflect.set(e, key, v)) && (e as Record<string, unknown>)[key] === v; } catch { return false; }
 }
 
-/** what each error thrown was given to carry (`give`), and when (`gifts`, their count). Of every runtime of the process: a
+/** what each error thrown was given to carry (`give`), and when (`gifts`, their count); `own`: the `hostError` it had of the
+ *  host, which the gift holds too, and which is put back when the gift is taken off. Of every runtime of the process: a
  *  host may throw the same object to this one, to the run after it, and to another in a callback of this one */
-const carried = new WeakMap<object, { at: number; hook?: unknown; host?: unknown }>();
+const carried = new WeakMap<object, { at: number; hook?: unknown; host?: unknown; own?: unknown }>();
 let gifts = 0;
 /** the count of the gifts so far: what an entry that begins now takes for given before it */
 export const giftsSoFar = (): number => gifts;
@@ -44,8 +47,10 @@ interface Held { own: unknown[]; came: unknown[]; bare: boolean; step: boolean; 
 
 /**
  * The one reading of the errors `tops`, and of every one they hold. Each error is read once: a constant number of its
- * fields, and its list. It takes `CHAIN` values at most out of them, near ones first (so that no error keeps another at its
- * side from being read), and `cut` says whether it left any, which `list` then says. What cannot be read counts as absent.
+ * fields, and its list. It takes `CHAIN` values at most out of them, near ones first, and of those as near the ones in a field
+ * before the members of a list (so that no error keeps another at its side from being read), and `cut` says whether it left
+ * any, which `list` then says; the error of the step of each of `tops` is taken whatever the count. What cannot be read counts
+ * as absent.
  */
 export class ErrorsRead {
   readonly held = new Map<unknown, Held>();
@@ -61,49 +66,58 @@ export class ErrorsRead {
   /** adds an error the runtime has kept, and what it holds */
   add(e: unknown): void { if (!this.held.has(e)) { this.held.set(e, NONE); this.go([e]); } }
   private go(from: Iterable<unknown>): void {
-    const next = [...from];
-    for (let k = 0; k < next.length; k++) this.held.set(next[k], this.read(next[k], next));
+    for (let level = [...from], first = true; level.length; first = false) {
+      const next: unknown[] = [];
+      for (const e of level) this.held.set(e, this.read(e, next, first));
+      for (const e of level) if (isA(e, SeveralErrors)) this.members(e, this.held.get(e)!, next);
+      level = next;
+    }
   }
-  private read(e: unknown, next: unknown[]): Held {
+  /** takes the value `v` of an error into `to`, and into `next` when it is to be read: false when no more may be, unless it
+   *  is `free` */
+  private take(to: unknown[], v: unknown, next: unknown[], free = false): boolean {
+    if (!free) {
+      if (!this.left) { this.cut = true; return false; }
+      this.left--;
+    }
+    to.push(v);
+    if (!this.held.has(v)) { this.held.set(v, NONE); next.push(v); }
+    return true;
+  }
+  /** reads the list of `e` */
+  private members(e: SeveralErrors, h: Held, next: unknown[]): void {
+    const members: unknown[] = [];
+    h.bare = true;
+    // (one whose list cannot be read whole is an error as any other, and so is an empty one)
+    try { for (const v of e.errors) if (!this.take(members, v, next)) break; } catch { h.bare = false; }
+    if (!members.length) h.bare = false;
+    h.came = members.concat(h.came);
+  }
+  /** reads the fields of `e`, `first`: one the entry itself met */
+  private read(e: unknown, next: unknown[], first: boolean): Held {
     if (typeof e !== "object" || e === null) return NONE;
     const h: Held = { own: [], came: [], bare: false, step: isA(e, StepError), cause: causeOf(e), failed: heldBy(e, "hookFailed") === true, host: heldBy(e, "hostError") };
     let hook = h.failed ? heldBy(e, "hookError") : undefined;
     const top = this.tops.has(e), had = top ? carried.get(e) : undefined;
     if (had && had.at <= this.since) {
-      if ("host" in had && h.host === had.host && holds(e, "hostError", undefined)) h.host = undefined;
+      if ("host" in had && h.host === had.host && holds(e, "hostError", had.own)) h.host = had.own;
       if ("hook" in had && h.step && h.failed && hook === had.hook && holds(e, "hookFailed", false)) { h.failed = false; hook = undefined; holds(e, "hookError", undefined); }
       carried.delete(e);
     }
-    /** takes the value `v` of `e` into `to`: false when no more may be */
-    const take = (to: unknown[], v: unknown): boolean => {
-      if (!this.left) { this.cut = true; return false; }
-      this.left--;
-      to.push(v);
-      if (!this.held.has(v)) { this.held.set(v, NONE); next.push(v); }
-      return true;
-    };
-    // (a StepError whose cause cannot be read is an error as any other)
+    // (a StepError whose cause cannot be read, or is past the bound, is an error as any other)
     h.bare = h.step && h.cause !== e;
-    if (h.bare) { if (top) this.tops.add(h.cause); take(h.came, h.cause); }
-    if (h.failed) take(h.came, hook);
-    if (h.host !== undefined) take(h.came, h.host);
-    const cause = h.bare ? undefined : heldBy(e, "cause");
-    if (cause !== undefined) take(h.own, cause);
-    if (isA(e, SeveralErrors)) {
-      const members: unknown[] = [];
-      h.bare = true;
-      // (one whose list cannot be read whole is an error as any other, and so is an empty one)
-      try { for (const v of e.errors) if (!take(members, v)) break; } catch { h.bare = false; }
-      if (!members.length) h.bare = false;
-      h.came = members.concat(h.came);
-    }
+    if (h.bare) { if (top) this.tops.add(h.cause); h.bare = this.take(h.came, h.cause, next, first); }
+    if (h.failed) this.take(h.came, hook, next);
+    if (h.host !== undefined) this.take(h.came, h.host, next);
+    const cause = h.step && h.cause !== e ? undefined : heldBy(e, "cause");
+    if (cause !== undefined) this.take(h.own, cause, next);
     return h;
   }
   /** gives `e` the errors `others` to carry, as a StepError's `hookError`, or as the `hostError` of any other (several as a
    *  `SeveralErrors`); false when it cannot hold them (it is no object, it is frozen, a setter of it throws) */
   give(e: unknown, others: unknown[]): boolean {
     const h = this.held.get(e)!, one = (all: unknown[]): unknown => (all.length > 1 ? new SeveralErrors(all) : all[0]);
-    const note = (gift: { hook: unknown } | { host: unknown }): true => { h.came = h.came.concat(others); carried.set(e as object, { ...carried.get(e as object), ...gift, at: ++gifts }); return true; };
+    const note = (gift: { hook: unknown } | { host: unknown; own: unknown }): true => { h.came = h.came.concat(others); carried.set(e as object, { ...carried.get(e as object), ...gift, at: ++gifts }); return true; };
     if (h.step && !h.failed && holds(e, "hookFailed", true)) {
       const hook = one(others);
       if (hook === undefined || holds(e, "hookError", hook)) return note({ hook });
@@ -111,7 +125,9 @@ export class ErrorsRead {
     }
     // (a thrown `undefined` alone goes in a SeveralErrors: as the `hostError` itself it would read as none)
     const all = h.host === undefined ? others : [h.host, ...others], host = all[0] === undefined && all.length === 1 ? new SeveralErrors(all) : one(all);
-    return holds(e, "hostError", host) && note({ host });
+    // (given twice before it is taken off: the host's own is still the one of before the first)
+    const had = typeof e === "object" && e !== null ? carried.get(e) : undefined, own = had && "host" in had && had.host === h.host ? had.own : h.host;
+    return holds(e, "hostError", host) && note({ host, own });
   }
   /** the errors of the record from those of `from` on, each once, in order: with those that came with them, and, with
    *  `causes`, their causes and what came with those. The ones that only hold others are left out (unless nothing else is

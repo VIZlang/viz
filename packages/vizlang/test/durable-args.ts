@@ -42,9 +42,9 @@ export function partOf<T>(list: readonly T[], part: string): { k: number; n: num
 export const passed = (o: { gate?: string; code: boolean; mutants: number; one?: string; /** a part of the mutations: which, and of how many */ part?: { k: number; n: number; of: number } }): string => {
   const said = [
     ...(o.code ? [o.gate ? `gate ${o.gate} passes` : "every gate passes"] : []),
-    ...(o.one ? [`the mutation ${o.one} was run${o.gate ? ` against gate ${o.gate}` : " and fails a gate"}`]
-      : o.part ? [`each of the ${o.mutants} mutations of part ${o.part.k}/${o.part.n} (of ${o.part.of} in all) fails a gate`]
-      : o.mutants ? [o.gate ? `${o.mutants} mutations were run against it` : "every mutation fails one"] : []),
+    ...(o.one ? [`the mutation ${o.one} was run${o.gate ? ` against gate ${o.gate}` : " and fails its gate"}`]
+      : o.part ? [`each of the ${o.mutants} mutations of part ${o.part.k}/${o.part.n} (of ${o.part.of} in all) fails its gate`]
+      : o.mutants ? [o.gate ? `${o.mutants} mutations were run against it` : "every mutation fails its gate"] : []),
   ];
   return said.join(", ") + (o.code ? "" : " (the code itself was not run)") + (o.mutants ? "" : " (no mutation was run)");
 };

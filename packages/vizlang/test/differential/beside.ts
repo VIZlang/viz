@@ -11,8 +11,9 @@ import { validateModule } from "../../src/gen/validate/index.js";
 import type { RComponent, RService, Value } from "../../src/lang/typecheck.js";
 import * as runtime from "../../src/runtime/index.js";
 
-/** a value as text, with -0, which JSON writes as 0, NaN and the infinities (null), a bigint and undefined told apart */
-const text = (x: unknown) => JSON.stringify(x, (_k, v: unknown) => (typeof v === "bigint" ? `${v}n` : v === undefined ? "undefined" : typeof v === "number" && (Object.is(v, -0) || !Number.isFinite(v)) ? `number ${Object.is(v, -0) ? "-0" : v}` : v));
+/** a value as text, with -0, which JSON writes as 0, NaN and the infinities (null), a bigint and undefined told apart, and
+ *  from every string, which has a mark: `undefined` may be a value of an enum */
+const text = (x: unknown) => JSON.stringify(x, (_k, v: unknown) => (typeof v === "string" ? `'${v}` : typeof v === "bigint" ? `${v}n` : v === undefined ? "undefined" : typeof v === "number" && (Object.is(v, -0) || !Number.isFinite(v)) ? `number ${Object.is(v, -0) ? "-0" : v}` : v));
 /** what a run or a read did, as text */
 const ended = (f: () => unknown): string => {
   try { return text(f()); } catch (e) {

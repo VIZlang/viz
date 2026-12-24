@@ -22,8 +22,8 @@ const read = (p: string) => fs.readFileSync(p, "utf8");
 let pairs = 0, ran = 0, failures = 0, partial = 0, examplesFull = 0;
 const missing: string[] = [];
 
-/** A way to reach the runtime: one setup per pair, one session (its own entity) per trace. */
-type Net = (p: Pair, g: Awaited<ReturnType<typeof loadGenerated>>) => Promise<{ session(entity: string): Transport; close(): Promise<void> }>;
+/** A way to reach the runtime: one setup per pair, one session (its own entity) per trace, each done before the next begins. */
+type Net = (p: Pair, g: Awaited<ReturnType<typeof loadGenerated>>) => Promise<{ session(entity: string): Transport | Promise<Transport>; close(): Promise<void> }>;
 const nets: [string, Net][] = [["in process", async (p, g) => ({ session: (e) => inProcess(g, p.service, e), close: async () => {} })]];
 if (http) {
   const { overHttp } = await import("./http.js");
@@ -68,7 +68,7 @@ async function one(name: string, svc: string, comp: string, example = false) {
     let n = 0;
     for (const tr of t.traces) {
       let diff: string | null;
-      try { diff = await compare(pair, tr, setup.session(`t${++n}`)); } catch (e) { diff = `error: ${(e as Error).message}`; }
+      try { diff = await compare(pair, tr, await setup.session(`t${++n}`)); } catch (e) { diff = `error: ${(e as Error).message}`; }
       ran++;
       if (diff) {
         failures++;

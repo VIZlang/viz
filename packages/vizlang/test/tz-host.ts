@@ -18,6 +18,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type * as TzT from "../src/lang/tz.js";
 import { tzif } from "./tz/tzif.js";
+import { checkNames } from "./names.js";
 
 const self = fileURLToPath(import.meta.url), pkgDir = path.resolve(path.dirname(self), ".."), root = path.resolve(pkgDir, "../..");
 const tsx = path.join(root, "node_modules", "tsx", "dist", "cli.mjs"), lang = path.join(pkgDir, "src", "lang");
@@ -175,7 +176,9 @@ async function main(): Promise<void> {
       for (const f of ["dates.ts", "tz.ts", "ordered.ts"]) {
         const text = fs.readFileSync(path.join(lang, f), "utf8");
         if (f === file && text.split(from).length !== 2) throw new Error(`the mutation '${name}': its text is not once in ${f}`);
-        fs.writeFileSync(path.join(dir, f), f === file ? text.replace(from, () => to) : text);
+        const now = f === file ? text.replace(from, () => to) : text;
+        checkNames(name, f, text, now);
+        fs.writeFileSync(path.join(dir, f), now);
       }
       const rs = await three([self, "--child-tables", dir]), bad = rs.every((r) => r.code === 0) && compare(rs, false).bad;
       line(!!bad, `the mutation '${name}' ${bad ? "fails the gate" : "passes the gate"}`);
@@ -187,7 +190,9 @@ async function main(): Promise<void> {
       fs.cpSync(path.join(pkgDir, "src"), dir, { recursive: true });
       const text = fs.readFileSync(file, "utf8");
       if (text.split(from).length !== 2) throw new Error(`the mutation '${name}': its text is not once in dates.ts`);
-      fs.writeFileSync(file, text.replace(from, () => `\${this.zoned ? ${to} : ""}`));
+      const now = text.replace(from, () => `\${this.zoned ? ${to} : ""}`);
+      checkNames(name, "dates.ts", text, now);
+      fs.writeFileSync(file, now);
       const rs = await three([self, "--child-zones", dir]), ran = rs.every((r) => r.code === 0) && rs[0].out.includes("property") && !rs[0].out.includes("refused: "), bad = compare(rs, false).bad;
       line(ran && !!bad === (name !== "none"), `the mutation '${name}' ${!ran ? `does not run: ${rs[0].out.slice(-300)}` : bad ? "fails the gate" : "passes the gate"}`);
     }
