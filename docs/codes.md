@@ -337,7 +337,7 @@ In `"result": "inconclusive"`: a bound of the search, never a verdict.
 
 | code | meaning | values | rule |
 |---|---|---|---|
-| `limit.accelerated_trace` | With --accelerate, a violation was found, and the search without acceleration, which gives its counterexample, reached a limit first. |  | [what-the-checker-explores-with-time](spec.md#what-the-checker-explores-with-time) |
+| `limit.accelerated_trace` | With --accelerate, a violation was found; the search without acceleration, which gives its counterexample, reached a limit first, and the accelerated search's own skips too many periods to be written out. |  | [what-the-checker-explores-with-time](spec.md#what-the-checker-explores-with-time) |
 | `limit.date_stretches` | The stretches a run with dates may start in are more than the state budget. |  | [the-clock-of-dates](spec.md#the-clock-of-dates) |
 | `limit.date_units` | The units a message's date fields may take are more than the state budget. |  | [dates-01](spec.md#dates-01) |
 | `limit.e4_calendar_calls` | The tables of the calendar functions that engine E4 needs take more calls of the calendar than the state budget: the interval of the dates, times that of the months of an add_months. |  | [engine-e4-wide-integer-ranges-01](spec.md#engine-e4-wide-integer-ranges-01) |

@@ -9,7 +9,7 @@ import { DEFAULT_MAX_STATES } from "./check/explore.js";
 import { MAX_WORKERS } from "./check/par.js";
 import type { BrokersMode } from "./check/brokers.js";
 import { check, generate, runComponent } from "./check/oracle.js";
-import { renderText, safe } from "./text.js";
+import { jsonLines, pieces, safe, textLines } from "./text.js";
 import { VERSION } from "./version.js";
 
 const USAGE = `Usage: viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--accelerate] [--brokers MODE] [--text]
@@ -52,10 +52,14 @@ Options:
                    heartbeat) while nothing else can happen, and explore the
                    others together from the (period / lag)-th on. The result is the
                    same whenever both searches conclude; the counts differ. With a
-                   timer lag of 0, a period in which something else can happen (a
+                   timer lag of 0, or another deadline soon after (a second
+                   periodic timer), a period in which something else can happen (a
                    message, another timer) is not accelerated yet: "acceleration" in
                    the output counts each kind. A counterexample is the one found
-                   without the option, which runs the search again without it.
+                   without the option, which runs the search again without it;
+                   if that search stops at a limit, the accelerated one's own,
+                   marked in "acceleration". When the accelerated search stops at a
+                   limit, the search without it runs too: no verdict is lost.
   --brokers MODE   how the search treats brokers (ports with redeliver or
                    dead_letter): "reference" (the default) or "native". Given, the
                    output has "search": the mode and, for native, each broker port
@@ -114,7 +118,7 @@ let textMode = false;
 /** Prints one result: the object with `version` after its keys (item 10), as JSON or, with --text, as text. */
 function emit(r: object): void {
   const o = { ...r, version: version() } as Record<string, unknown>;
-  console.log(textMode ? renderText(o) : JSON.stringify(o, null, 2));
+  for (const piece of pieces(textMode ? textLines(o) : jsonLines(o))) console.log(piece);
 }
 
 function read(p: string): string {

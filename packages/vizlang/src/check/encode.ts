@@ -318,13 +318,13 @@ export class StateStore {
 
   private readonly constHash = encodingHooks.constantHash;
   /** the states: their stored forms, by id */
-  private readonly states = new ExactTable(this.constHash);
+  private states = new ExactTable(this.constHash);
   /** the sub-tables, made when first used */
   private readonly subs: ExactTable[] = [];
   // per state, by id
-  private readonly nOf = new SmallCol((n) => new Uint8Array(n), 255);
-  private readonly parentOf = new Col((n) => new Int32Array(n));
-  private readonly howOf = new SmallCol((n) => new Uint16Array(n), 65535);
+  private nOf = new SmallCol((n) => new Uint8Array(n), 255);
+  private parentOf = new Col((n) => new Int32Array(n));
+  private howOf = new SmallCol((n) => new Uint16Array(n), 65535);
   /** the number of states */
   size = 0;
   /** whether the last `intern` added a state */
@@ -332,6 +332,18 @@ export class StateStore {
 
   // ---- writing a record
 
+  /** Lets go of every record and of the tables they name: the search that made them is over (item7-proof.md, section 8,
+   *  Proposition D: another one runs beside it), and nothing is read from the store after this. */
+  release(): void {
+    this.strs.length = this.shapes.length = this.subs.length = this.size = 0;
+    this.strIds.clear();
+    this.shapeRoot.next.clear();
+    this.node = this.shapeRoot;
+    this.states = new ExactTable(this.constHash);
+    this.nOf = new SmallCol((n) => new Uint8Array(n), 255);
+    this.parentOf = new Col((n) => new Int32Array(n));
+    this.howOf = new SmallCol((n) => new Uint16Array(n), 65535);
+  }
   /** Starts a new record. */
   begin(): void { this.p = 0; }
 

@@ -3,7 +3,8 @@
 // (VIZ_SELFCHECK_ENCODING=1: the search keeps beside the store what it kept before, the text of each discrete part, of
 // each state and the states of each text, and stops at the first decision that differs), and with the self-check and
 // every hash the same, so that each look-up compares bytes with every stored record; each with the default options, a
-// small budget, every order of every `for`, and accelerated. The three give the same result, byte for byte, and the same
+// small budget, every order of every `for`, accelerated, and with the counterexample of the accelerated search itself, which
+// is replayed through the periods it skipped. The three give the same result, byte for byte, and the same
 // discrete parts. The corpus runs in encode-corpus.ts, and the states of its programs with time in encode.ts.
 // Then what a step throws to ask for a choice; and the mutations, each of which must fail.
 //
@@ -31,7 +32,8 @@ type Program = { service: string; component: string };
 const generators: Record<string, (seed: number) => Program> = {
   timed: generateTimed, entries: generateEntryTime, periodic: (s) => generatePeriodic(s, true), frontend: generateFrontend, forgotten: generateForgotten, zones: generateZones,
 };
-const OPTIONS: [string, CheckOptions][] = [["", { maxStates: 3000 }], ["a small budget", { maxStates: 37 }], ["every order", { maxStates: 1000, everyOrder: true }], ["accelerated", { maxStates: 3000, accelerate: true }]];
+const OPTIONS: [string, CheckOptions][] = [["", { maxStates: 3000 }], ["a small budget", { maxStates: 37 }], ["every order", { maxStates: 1000, everyOrder: true }], ["accelerated", { maxStates: 3000, accelerate: true }],
+  ["the accelerated search's own counterexample", { maxStates: 3000, accelerate: true, ownTrace: true }]];
 
 /** the result of a check and the discrete parts it met, as text; the environment is that of before at the end */
 const outcome = (c: typeof check, p: Program, opts: CheckOptions, selfCheck: boolean, constantHash = false): string => {
@@ -45,6 +47,8 @@ const outcome = (c: typeof check, p: Program, opts: CheckOptions, selfCheck: boo
   }
 };
 
+/** the counterexamples of the accelerated search itself, after a jump and after a tail */
+const own = { jumps: 0, tails: 0 };
 const met = new Map<string, number>();
 if (!args.includes("--find")) for (const [name, generate] of Object.entries(generators)) {
   for (let seed = 1; seed <= COUNT; seed++) {
@@ -52,7 +56,8 @@ if (!args.includes("--find")) for (const [name, generate] of Object.entries(gene
     for (const [how, opts] of OPTIONS) {
       const what = `${name} ${seed}${how ? `, ${how}` : ""}`, plain = outcome(check, p, opts, false);
       if (plain.startsWith("threw")) { line(false, `${what}: ${plain}`); continue; }
-      const [r, parts] = JSON.parse(plain) as [{ result: string }, string[]];
+      const [r, parts] = JSON.parse(plain) as [{ result: string; acceleration?: { jumps: number; tails: number; counterexample?: string } }, string[]];
+      if (r.acceleration?.counterexample) { if (r.acceleration.jumps) own.jumps++; if (r.acceleration.tails) own.tails++; }
       met.set(`${r.result}${parts.length ? "" : ", no state with time"}`, (met.get(`${r.result}${parts.length ? "" : ", no state with time"}`) ?? 0) + 1);
       const checked = outcome(check, p, opts, true);
       line(checked === plain, `${what}: with the self-check, ${checked.slice(0, 300)}`);
@@ -61,8 +66,10 @@ if (!args.includes("--find")) for (const [name, generate] of Object.entries(gene
   }
   console.log(`  ${name}: ${COUNT} programs`);
 }
-console.log(`  results: ${[...met].map(([k, n]) => `${n} ${k}`).join(", ")}`);
+console.log(`  results: ${[...met].map(([k, n]) => `${n} ${k}`).join(", ")}; the accelerated search's own counterexamples: ${own.jumps} after a jump, ${own.tails} after a tail`);
 if (!args.includes("--find")) for (const r of ["proved", "violation", "inconclusive"]) line((met.get(r) ?? 0) > 0, `no program with time is ${r}`);
+
+if (!args.includes("--find")) line(own.jumps > 0 && own.tails > 0, `the accelerated search gives no counterexample of its own after a jump (${own.jumps}) or a tail (${own.tails})`);
 
 // what a step throws to ask for a choice is an Error to who tests it, though it has no stack trace
 for (const e of [new NeedTest(), new NeedChoice()] as unknown[]) line(e instanceof Error && String(e) === `Error: ${e.message}` && e.message.startsWith("need-"), `what asks for a choice is an Error with its message: ${String(e)}`);

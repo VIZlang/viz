@@ -33,8 +33,13 @@ hash of the long texts and the parse), the walk of `orderedIn` 6%.
   lists the states with that record. The successor is added unless its zone is inside the zone of one of them. The first
   look-up of section 1, by the whole text, is gone (3.2), and no text of a zone is written.
 - **The state to expand** is the record decoded, and the values present are `#1 … #n`, with `n` stored with the record.
-- **The acceleration** (item 7) asks whether a successor has the discrete part of the state expanded: `disc[id] === d`.
-- **The replay** of a counterexample compares the encoding with the record, and the zones by their bounds.
+- **The acceleration** (item 7) asks whether a successor has the discrete part of the state expanded: `disc[id] === d`. The
+  periods skipped before a state are kept by its number (`skips`), as before.
+- **The replay** of a counterexample compares the encoding with the record, and the zones by their bounds (`isStored`). Where
+  periods were skipped, the same is asked of the state they lead to (`landing`). It adds no record (3.4).
+- **A search that stops at a limit after a jump or a tail** gives way to the search without acceleration (item7-proof.md,
+  section 8, Proposition D). It then empties its lists and lets go of the store (`StateStore.release`), so that the memory
+  is that of one search.
 - **A host's own component** keeps the text `K(s)` as its record, as it does without time (3.7 of the encoding note).
   Nothing of the component is inspected to tell it apart: it is looked up in a `WeakSet`.
 - `opts.discrete` (tests only) receives the text of the discrete part of each successor that is not a stored state, as
@@ -102,6 +107,23 @@ function, (P1) and (P2), and names three places that need care; `uk` is a fourth
 `K(s) = K(s')`, which is `disc[id] === d`. The replay compared the texts of a pair; it now asks for equal records and equal
 texts of the zones, computed for the few states of the trace.
 
+After a skip of periods, the replay asked two things of a firing `x` and the stored state `id`: that the text of the state
+starts with `K(x) |`, and that the text of the landing is that of the state. The first is `K(x) = K(disc[id])`: a text `K` is one
+JSON object, so no other `K` followed by `|` starts the same text. By 3.1 it is asked as an equality of codes. The second is
+the comparison of the paragraph above, on the landing. The landing itself is made from the state before it, whose decoded
+record is the parsed body kept before (3.3), and from the zones, which are the same objects.
+
+**The replay adds no record.** It writes the code of a state in the store's buffer and compares it with one record
+(`StateStore.equals`); only the search calls `intern` on it. So the number of records and `disc` are, after a replay, what the
+search left. The parts that a code names (texts, and the fields kept once each) may get a new entry when the replay meets one
+that no record has. This changes nothing: entries are only added, so no entry of a record changes; a code that names a
+new entry equals no record, as it should; the counts and the budget are read from `disc` alone; and the search is over
+when a replay starts, or, for a search without acceleration that starts after it, has a store of its own.
+
+**The values forgotten.** During a replay a state may also list the values that the search forgot (`fg`), which no stored form
+has. An ordered value among them has no rank: `canonical`, the encoder and the order of the entries take the ranks
+from one function (`ranksOf`), which leaves `fg` out.
+
 ### 3.5 The other changes
 
 - `Semantics.step` reads its options by name: `fork`, `everyOrder` (as a truth value), `clock` and `lines` (each tested for
@@ -133,6 +155,10 @@ sessions, so only the two columns of a row compare. The second, third and fourth
 | `examples/daily-cutoff` | 1,143 | 269 (245 to 302) | 210 (194 to 229) | 1.3 | 67, 65 |
 | `test/conformance/cases/faults` (no time) | 7,879 | 517 (490 to 540) | 509 (490 to 561) | 1.0 | 58, 58 |
 
+Three programs again, seven runs of each, after the counterexamples of the accelerated search (item 7, section 8) were
+joined with this change: `frontend-keyed` 7257 against 3289 ms (2.2), the cart 3343 against 1326 (2.5), the entries 25995
+against 7288 (3.6).
+
 Each change by itself, over the one before it:
 
 | Change | frontend-keyed | cart | dates | entries |
@@ -156,23 +182,28 @@ Three more were tried and are not in the code:
 ## 5. How it is checked
 
 - **The self-check** (`VIZ_SELFCHECK_ENCODING=1`) now runs with time too. Beside the store it keeps what section 1 kept: the
-  text of each record, of each state, and the states of each text. It stops at the first difference: the record found, its
+  text of each record, of each state, and the states of each text (released with the rest after a jump or a tail). It stops at the first difference: the record found, its
   decoded value, its count, its expanded code, whether a successor is added, the values present and the state read at each
-  expansion, and each comparison of the replay. It also stops at a key of a state or of a conversation that the stored form
+  expansion, each comparison of the replay, those of a landing included, and a replay that
+  added a record. It also stops at a key of a state or of a conversation that the stored form
   does not have: a key that a checker adds for itself is never dropped in silence.
 - `test/encode-corpus.ts` runs the corpus with it, the programs with time included, at the default budget and at 500 states,
   and again with every hash the same. `test/encode.ts` now checks the encoder on the discrete parts that the programs with
   time meet, as found and changed at random, and twelve hosts' components with a timer.
 - `test/encode-timed.ts` (new, in `npm test`): random programs of six generators (timers, instants in entries, periodic
   timers, request clauses and reads, forgotten keys, named zones), each with the default options, a budget of 37 states,
-  every order, and accelerated: the result and the set of discrete parts are the same with the self-check and without it.
+  every order, accelerated, and with the counterexample of the accelerated search itself (some after a jump and some after a
+  tail, or the test fails): the result and the set of discrete parts are the same with the self-check and without it.
   Then fifteen mutations, each of which fails on the program it names: a part of time left out of the record, the used keys
   or the entries in another order, zones compared the other way round, or with the first state only, or across records, the
   replay without the zone, a key added to the state or to a conversation, and others.
 - **Before against after**, outside the repository: the built checker before and after this change, on the corpus and on
-  random programs of every generator: the result (verdict, states, transitions, counterexample, errors) byte for byte.
-  The 70 programs of the corpus in six modes (default, budgets of 37 and 500 states, accelerated, every order, two
-  workers), 420 comparisons; 4,286 random programs in seven modes (those and one more), at 3,000 states at most, 30,002 comparisons: none differs.
+  random programs of every generator: the result (verdict, states, transitions, counterexample, errors) byte for byte, the
+  set of discrete parts, and the counts of the acceleration. The 71 programs of the corpus with no cap, in seven modes
+  (default, budgets of 37 and 500 states, accelerated, the accelerated search's own counterexample, every order, two workers);
+  4,286 random programs in ten modes at 3,000 states at most; and the 39 programs written by hand in `test/accelerate.ts` in
+  eleven. 43,786 comparisons, none different. In 160 of them the accelerated search gives its own counterexample
+  after a jump, and in 157 after a tail (some after both).
 
 ## 6. What remains
 
