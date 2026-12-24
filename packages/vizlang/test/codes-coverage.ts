@@ -775,7 +775,8 @@ component K for S {
 }
 `, { maxStates: 100 });
 }
-// item 7: the accelerated search finds a violation after 40 periods; the search that gives its trace has 20 states
+// item 7: the accelerated search finds a violation after 200,000 periods, more than its counterexample may have; the
+// search without acceleration has 20 states
 limit("limit.accelerated_trace", `
 contract C {
   message Open
@@ -792,8 +793,8 @@ service S {
 component K for S {
   timer poll
   timer end
-  on cli?Open { start poll after 5s  start end after 200s }
-  on poll { start poll after 5s }
+  on cli?Open { start poll after 1ms  start end after 200s }
+  on poll { start poll after 1ms }
   on end { cancel poll  send cli!Done }
 }
 `, { accelerate: true, maxStates: 20 });

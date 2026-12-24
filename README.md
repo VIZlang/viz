@@ -173,7 +173,8 @@ without asking the acquirer.
   byte for byte, except where an expansion is at the edge of the main thread's stack
   ([docs/limitations.md](docs/limitations.md)).
 - **Periodic timers:** `viz check --accelerate` skips the periods of a poll or a heartbeat in which nothing else can
-  happen, and with a timer lag explores the later ones together, with the same result.
+  happen, and with a timer lag explores the later ones together when no other deadline comes first, with the same
+  result.
 
 The [language reference](docs/spec.md) defines each of them, and [docs/limitations.md](docs/limitations.md) lists
 what 0.1 does not cover.
