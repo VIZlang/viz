@@ -171,8 +171,8 @@ export function bmc({ name, model, badAt }: { name: string; model: Sequential; b
   let at = 0, done = 1 + aig.leaves; // the nodes whose clauses are in
   for (const [k, f] of frames.entries()) {
     const [bad, ...rest] = to.slice(at, (at += 1 + f.constraints.length + f.latches.length)), constraints = rest.slice(0, f.constraints.length);
-    // the cone of a root has no node after the root
-    for (const last = Math.max(bad!, ...rest) >> 1; done <= last; done++) {
+    // the cone of a root has no node after the root; there can be more roots than a call takes arguments
+    for (const last = rest.reduce((a, b) => Math.max(a, b), bad!) >> 1; done <= last; done++) {
       const i = 2 * (done - 1 - aig.leaves), x = done + 1, a = cnf(aig.ands[i]!), b = cnf(aig.ands[i + 1]!);
       problem.clauses.push([-x, a], [-x, b], [x, -a, -b]);
     }

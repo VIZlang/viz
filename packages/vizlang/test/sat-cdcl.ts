@@ -444,6 +444,11 @@ function gates(mod: Module): Record<GateName, MutantGate> {
         const got = build(mod, { vars: 1, clauses: [[1, 1, 1, 1, 1, 1, 1, 1], [-1]] }, { proof: true, maxProof }).solve();
         if (got !== want) return `${got} with room for ${maxProof} cells, and 18 are needed`;
       }
+      // the formula alone can take the room, also where the answer needs no proof
+      for (const [clauses, maxProof, want] of [[[[1]], 0, "unknown"], [[[1]], 2, "unknown"], [[[1]], 3, "sat"], [[], 0, "unknown"], [[], 1, "sat"], [[[]], 1, "unknown"]] as [number[][], number, string][]) {
+        const s = build(mod, { vars: 1, clauses }, { proof: true, maxProof }), got = [s.solve(), s.solve()].join(), one = mod.solveWithProof(clauses, { maxProof }).result;
+        if (got !== `${want},${want}` || one !== want) return `${got} and ${one} for ${JSON.stringify(clauses)} with room for ${maxProof} cells`;
+      }
       // what is final stays so when a limit is reached after it
       const last = build(mod, { vars: 1, clauses: [[1], [-1]] }, { maxId: 2 });
       if (last.solve() !== "unsat") return "two ids are enough";
@@ -735,7 +740,7 @@ const MUTATIONS: Case[] = [
   { part: "log: blocks", name: "the limit of the proof is not checked", file: P, from: "Math.min(room, ", to: "Math.min(", by: { limits: ["pigeonhole 6 in 5"] } },
   { part: "log: blocks", name: "the formula is not counted in the limit", file: S, from: "this.formulaCells += given.length + 1;", to: "", by: { limits: ["pigeonhole 6 in 5"] } },
   { part: "limits", name: "a limit reached by a clause given is thrown", file: S, from: "this.reach(e);\n    }", to: "throw e;\n    }", by: { limits: ["pigeonhole 6 in 5"] } },
-  { part: "limits", name: "a limit ends in one unknown only", file: S, from: "this.limited = true;", to: "", by: { limits: ["pigeonhole 6 in 5"] } },
+  { part: "limits", name: "a limit ends in one unknown only", file: S, from: "\n    this.limited = true;", to: "", by: { limits: ["pigeonhole 6 in 5"] } },
   { part: "limits", name: "any exception ends in unknown", file: S, from: "if (!(e instanceof Limit)) throw e;", to: "", by: { calls: [] } },
   { part: "limits", name: "the limit of the cells comes too early", file: S, from: "if (need > this.maxCells)", to: "if (need + 1 > this.maxCells)", by: { limits: ["pigeonhole 6 in 5"] } },
   { part: "limits", name: "the limit of the ids comes too early", file: S, from: "if (this.nextId > this.maxId)", to: "if (this.nextId >= this.maxId)", by: { limits: ["pigeonhole 6 in 5"] } },
@@ -817,9 +822,11 @@ const MUTATIONS: Case[] = [
   { part: "log: blocks", name: "the numbers already taken do not count for the limit", file: P, from: "this.taken += all.length;", to: "", by: { limits: ["pigeonhole 6 in 5"] } },
   { part: "log: blocks", name: "only the part taken last counts for the limit", file: P, from: "this.taken += all.length;", to: "this.taken = all.length;", by: { limits: ["pigeonhole 6 in 5"] } },
   { part: "log: blocks", name: "a repeated literal does not count for the limit", file: S, from: "this.formulaCells += given.length + 1;", to: "this.formulaCells += new Set(given).size + 1;", by: { limits: ["pigeonhole 6 in 5"] } },
-  { part: "limits", name: "a limit in a call with assumptions is forgotten", file: S, from: "this.limited = true;", to: "this.limited = this.assumed.length === 0;", by: { bounds: [6] } },
+  { part: "limits", name: "a limit in a call with assumptions is forgotten", file: S, from: "\n    this.limited = true;", to: "\n    this.limited = this.assumed.length === 0;", by: { bounds: [6] } },
   { part: "limits", name: "a limit takes a final unsat back", file: S, from: "if (this.refuted >= 0) {\n      this.failures = new Set();\n      return", to: "if (this.refuted >= 0 && !this.limited) {\n      this.failures = new Set();\n      return", by: { limits: ["pigeonhole 6 in 5"] } },
   { part: "budgets", name: "a budget waits for the last assumption", file: S, from: "if (over()) break;\n      if", to: "if (over() && this.level >= this.assumed.length) break;\n      if", by: { bounds: [6] } },
+  { part: "log: blocks", name: "the formula alone is not compared with the limit", file: S, from: "if (this.proof !== null && this.formulaCells > this.maxProof) this.limited = true;", to: "", by: { limits: ["pigeonhole 6 in 5"] } },
+  { part: "log: blocks", name: "a formula that takes all the room is refused", file: S, from: "this.formulaCells > this.maxProof", to: "this.formulaCells >= this.maxProof", by: { limits: ["pigeonhole 6 in 5"] } },
   { part: "calls", name: "a clause that was lost for lack of memory is forgotten", file: S, from: "this.broken = true;\n    this.formulaCells", to: "this.formulaCells", by: { calls: [] } },
   { part: "calls", name: "a search depends on what other solvers did", file: S, from: "if (untidy || this.trailSize > this.simplifiedTo) this.simplify();", to: "if (untidy || this.trailSize > this.simplifiedTo) this.simplify();\n    const all = globalThis as unknown as { loads?: number };\n    all.loads = (all.loads ?? 0) + 1;\n    if (this.counts.simplifications > 1) this.phases[all.loads % this.vars]! ^= 1;", by: { incremental: [GROUPS] } },
   { part: "calls", name: "the counts of the frozen variables are lost when the tables grow", file: S, from: "this.frozen = larger(this.frozen, n);", to: "this.frozen = new Int32Array(n);", by: { calls: [] } },

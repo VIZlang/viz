@@ -20,12 +20,13 @@ const problemOf = (name: string, variables: number, events: readonly Event[]): P
   return p;
 };
 
-/** The least part of the list, up to one element, that `fails` still holds of; it holds of the whole. */
-export async function minimize<T>(list: readonly T[], fails: (part: T[]) => Promise<boolean>): Promise<T[]> {
+/** The least part of the list, up to one element, that `fails` still holds of; it holds of the whole. Once `spent` it stops, with
+ *  the least part so far, and builds no other. */
+export async function minimize<T>(list: readonly T[], fails: (part: T[]) => Promise<boolean>, spent = (): boolean => false): Promise<T[]> {
   let now = [...list], size = Math.ceil(now.length / 2);
   while (now.length > 0) {
     let cut = false;
-    for (let at = 0; at < now.length;) {
+    for (let at = 0; at < now.length && !spent();) {
       const part = [...now.slice(0, at), ...now.slice(at + size)];
       if (await fails(part)) { now = part; cut = true; } else at += size;
     }
@@ -39,8 +40,9 @@ export async function minimize<T>(list: readonly T[], fails: (part: T[]) => Prom
  *  hold of `p` up to its query `last`. Returns whether nothing more can go: not if it stopped at the most tests. */
 export async function reduce(p: Problem, last: number, fails: (p: Problem) => Promise<boolean>, most = 20_000): Promise<boolean> {
   let tests = 0;
+  const spent = (): boolean => tests >= most;
   const ask = async (events: readonly Event[], variables = p.variables): Promise<boolean> => {
-    if (tests >= most || !events.some((e) => "assume" in e)) return false;
+    if (spent() || !events.some((e) => "assume" in e)) return false;
     tests++;
     return fails(problemOf(p.name, variables, events));
   };
@@ -48,19 +50,19 @@ export async function reduce(p: Problem, last: number, fails: (p: Problem) => Pr
   if (!(await ask(events))) return false;
   for (let before = Infinity, variables = p.variables; ;) {
     const ask_ = (part: readonly Event[]): Promise<boolean> => ask(part, variables);
-    events = await minimize(events, ask_);
-    for (let i = 0; i < events.length; i++) {
+    events = await minimize(events, ask_, spent);
+    for (let i = 0; i < events.length && !spent(); i++) {
       const e = events[i]!, put = (l: number[]): Event[] => events.map((x, j) => (j !== i ? x : "clause" in e ? { clause: l } : { assume: l }));
-      events = put(await minimize("clause" in e ? e.clause : e.assume, (part) => ask_(put(part))));
+      events = put(await minimize("clause" in e ? e.clause : e.assume, (part) => ask_(put(part)), spent));
     }
     const size = events.reduce((n, e) => n + 1 + ("clause" in e ? e.clause : e.assume).length, 0);
-    if (tests >= most) return false;
+    if (spent()) return false;
     if (size < before) { before = size; continue; }
     // the variables that are left, from 1; and without those that nothing uses
     const used = [...new Set(events.flatMap((e) => ("clause" in e ? e.clause : e.assume).map(Math.abs)))].sort((a, b) => a - b), to = new Map(used.map((v, i) => [v, i + 1]));
     const name = (l: number): number => Math.sign(l) * to.get(Math.abs(l))!;
     const again = events.map((e): Event => ("clause" in e ? { clause: e.clause.map(name) } : { assume: e.assume.map(name) }));
-    if (used.length === variables || !(await ask(again, used.length))) return tests < most;
+    if (used.length === variables || !(await ask(again, used.length))) return !spent();
     events = again; variables = used.length;
   }
 }

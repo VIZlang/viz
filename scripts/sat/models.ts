@@ -64,7 +64,7 @@ export async function readers(bytes: Uint8Array, dir: string, aigtoaig: string[]
     if (!same(fs.readFileSync(at("b.aig")), binary)) return "our binary form is not that of aigtoaig";
   }
   if (aigsim) {
-    const m = file.model, rnd = random(bytes.length), shown: AigerFile = { model: { ...m, outputs: Int32Array.of(...m.outputs, ...m.bad, ...m.constraints), bad: none, constraints: none }, text: new Uint8Array(0) }, aig = aigOf(m);
+    const m = file.model, rnd = random(bytes.length), shown: AigerFile = { model: { ...m, outputs: Int32Array.from([...m.outputs, ...m.bad, ...m.constraints]), bad: none, constraints: none }, text: new Uint8Array(0) }, aig = aigOf(m);
     fs.writeFileSync(at("c.aig"), writeAiger(shown));
     let state: number[] = Array.from(m.init, (v) => (v === 1 ? 1 : 0)), want = "", inputs = "";
     for (let k = 0; k < steps; k++) {
@@ -88,7 +88,7 @@ export function reached(m: Sequential, most: number): { states: number[][]; bad:
   const free = m.init.reduce((n, v) => n + (v < 0 ? 1 : 0), 0), aig = aigOf(m), size = nodes(aig), lit = (l: number): number => (l & 1 ? -1 : 1) * ((l >> 1) + 1);
   if (2 ** free > most) return null;
   const clauses: number[][] = [[-1]], solver = new CdclSolver();
-  gates(aig, Int32Array.from({ length: size }, (_, n) => n + 1), Int32Array.of(...m.next, ...m.constraints, m.bad[0]!), clauses);
+  gates(aig, Int32Array.from({ length: size }, (_, n) => n + 1), Int32Array.from([...m.next, ...m.constraints, m.bad[0]!]), clauses);
   for (let v = 0; v < size; v++) solver.newVar();
   for (const c of [...clauses, ...Array.from(m.constraints, (l) => [lit(l)])]) solver.addClause(c);
   const states: number[][] = [], add = (s: number[]): void => { states.push(s); };
@@ -128,7 +128,7 @@ export function certificates(m: Sequential, r: { states: number[][]; bad: number
     refused++;
   }
   const s = new CdclSolver(), aig = aigOf(m), clauses: number[][] = [[-1]], lit = (l: number): number => (l & 1 ? -1 : 1) * ((l >> 1) + 1);
-  gates(aig, Int32Array.from({ length: nodes(aig) }, (_, n) => n + 1), Int32Array.of(...m.constraints, m.bad[0]!), clauses);
+  gates(aig, Int32Array.from({ length: nodes(aig) }, (_, n) => n + 1), Int32Array.from([...m.constraints, m.bad[0]!]), clauses);
   for (let v = 0; v < nodes(aig); v++) s.newVar();
   for (const c of [...clauses, ...Array.from(m.constraints, (l) => [lit(l)]), [lit(m.bad[0]!)]]) s.addClause(c);
   if (s.solve() === "sat") {
@@ -182,7 +182,7 @@ export async function main(args: string[], log = console.log as Log, each = cons
       }
     };
     const { counts: c, findings } = await differential(problems(), ours, path.resolve(v.out ?? "sat-findings"), o, { log, each });
-    wrong.push(...findings.map((f) => f.name));
+    for (const f of findings) wrong.push(f.name);
     log(JSON.stringify(c));
     leftOut(left.splice(0)).forEach(log);
     log(`BMC to step ${depth}: ${taken} models of up to ${ands} ANDs, ${told(c, o)}; ${findings.length} findings; ${lap()}`);

@@ -9,20 +9,21 @@
 // last, and the report says so: with more than a tenth of the processors busy, its figures are marked as taken under load.
 // Formulas: each solver's time for the whole process, of 5 runs the median if the first takes under a second. An answer after the
 // time counts as none, whoever gives it; ours, which has no limit of its own, is stopped from outside.
-// Models (AIGER files): BMC to a depth, all queries on one solver of ours, and each query as a file to the others; each solver has
-// the same time for all queries of a model.
+// Models (AIGER files): BMC to a depth, all queries on one solver of ours, in a thread that is stopped at the time (session.ts), and
+// each query as a file to the others; each solver has the same time for all queries of a model.
 // All answers are compared, those after the time too: with two that differ, no speed is reported. It ends with 1 if a solver
 // answered nothing in the time, on the formulas or on the models: then the report, which is still written, says nothing of its speed.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { files, part } from "./differential.js";
 import { bmc, SETS } from "./families.js";
 import { aiger, modelFiles, properties } from "./models.js";
 import { leftOut, MOST_SECONDS, values, whole } from "./options.js";
 import { asOne, type Problem } from "./problem.js";
-import { built, cadical, inScratch, minisat, ours as mine, solveWith, subjectOf, type External, type Run, type Subject } from "./solvers.js";
+import { type Stoppable, stoppable } from "./session.js";
+import { built, cadical, inScratch, minisat, ours as mine, solveWith, type External, type Run } from "./solvers.js";
 
 export interface Time { answer: string; seconds: number; runs: number; propagations: number | null; /** by its own clock */ own: number | null }
 export interface Row { name: string; variables: number; clauses: number; known: string | null; times: Record<string, Time>; /** ours, unsatisfiable: the solve without and with the proof, and the check, inside the process */ proof: { off: number; on: number; check: number; bytes: number } | null }
@@ -81,40 +82,40 @@ export async function formulas(problems: Iterable<Problem>, solvers: External[],
   return rows;
 }
 
-export interface Workload { name: string; depth: number; queries: number; /** shown by one of the solvers */ sat: number; clauses: number; /** of each solver, the queries that it answered in the time, and what it took for them and for the one that ended it */ solvers: Record<string, { answered: number; seconds: number }> }
-/** the most conflicts of ours on a query of BMC, where nothing can stop it from outside */
+export interface Workload { name: string; depth: number; queries: number; /** shown by one of the solvers */ sat: number; clauses: number; /** of each solver, the queries that it answered in the time, and what it took for them and for the one that ended it; and the time of each query that it answered, null for the others */ solvers: Record<string, { answered: number; seconds: number; times: (number | null)[] }>; /** of each other solver, the queries that it and ours both answered in the time, and the time of each for these */ common: Record<string, { queries: number; ours: number; its: number }> }
+/** the most conflicts of ours on a query of BMC: one that is hard for it leaves it time for the next */
 const CONFLICTS = 200_000;
-export async function unrolled(models: Iterable<{ name: string; bytes: Uint8Array }>, depth: number, most: number, ours: Subject, others: External[], scratch: string, seconds: number, log: (line: string) => void): Promise<{ models: Workload[]; left: { name: string; why: string }[] }> {
+export async function unrolled(models: Iterable<{ name: string; bytes: Uint8Array }>, depth: number, most: number, ours: Stoppable, others: External[], scratch: string, seconds: number, log: (line: string) => void): Promise<{ models: Workload[]; left: { name: string; why: string }[] }> {
   const out: Workload[] = [], left: { name: string; why: string }[] = [];
   for (const file of models) {
     const list = properties(file.name, aiger(file.name, file.bytes).model);
     if (list.length === 0) left.push({ name: file.name, why: "nothing is bad in them" });
     for (const { name, model } of list) {
       if (model.ands.length / 2 > most) { left.push({ name, why: `more than ${most} ANDs` }); continue; }
-      const p = bmc({ name, model, badAt: null }, depth), s = ours.newSolver(), w: Workload = { name, depth, queries: p.queries.length, sat: 0, clauses: p.clauses.length, solvers: {} };
+      const p = bmc({ name, model, badAt: null }, depth), w: Workload = { name, depth, queries: p.queries.length, sat: 0, clauses: p.clauses.length, solvers: {}, common: {} };
       const answers = p.queries.map((q, i) => new Answers(`${name}, step ${i}`, q.known)), sat = new Set<number>();
       // each solver goes through the queries until its time is over
-      const go = async (who: string, solve: (i: number, rest: number) => Promise<string> | string): Promise<void> => {
-        const t = w.solvers[who] = { answered: 0, seconds: 0 };
+      const go = async (who: string, solve: (i: number, rest: number) => Promise<{ answer: string; seconds: number }>): Promise<void> => {
+        const t: Workload["solvers"][string] = w.solvers[who] = { answered: 0, seconds: 0, times: p.queries.map(() => null) };
         for (let i = 0; i < p.queries.length && t.seconds < seconds; i++) {
-          const start = performance.now(), a = await solve(i, seconds - t.seconds);
-          t.seconds += (performance.now() - start) / 1000;
-          answers[i]!.add(who, a);
-          if (a === "sat") sat.add(i);
-          if (a !== "unknown" && t.seconds <= seconds) t.answered++;
+          const r = await solve(i, seconds - t.seconds);
+          t.seconds += r.seconds;
+          answers[i]!.add(who, r.answer);
+          if (r.answer === "sat") sat.add(i);
+          if (r.answer !== "unknown" && t.seconds <= seconds) { t.answered++; t.times[i] = r.seconds; }
         }
       };
       let done = 0;
-      await go("ours", (i) => {
-        if (i === 0) for (let v = 0; v < p.variables; v++) s.newVar();
-        for (; done < p.queries[i]!.clauses; done++) s.addClause(p.clauses[done]!);
-        return s.solve(p.queries[i]!.assumptions, { conflicts: CONFLICTS });
-      });
+      await go("ours", (i, rest) => ours.ask({ variables: i === 0 ? p.variables : null, clauses: p.clauses.slice(done, done = p.queries[i]!.clauses), assumptions: p.queries[i]!.assumptions, conflicts: CONFLICTS }, rest));
       // the limits of the others are whole seconds
       let broke: string | null = null;
-      for (const x of others) await go(x.name, async (i, rest) => { const r = await solveWith(x, asOne(p, p.queries[i]!), p.variables, scratch, { seconds: Math.max(1, Math.ceil(rest)) }); broke ??= r.failed; return r.answer; });
+      for (const x of others) await go(x.name, async (i, rest) => { const start = performance.now(), r = await solveWith(x, asOne(p, p.queries[i]!), p.variables, scratch, { seconds: Math.max(1, Math.ceil(rest)) }); broke ??= r.failed; return { answer: r.answer, seconds: (performance.now() - start) / 1000 }; });
       if (broke) throw new Error(broke);
       w.sat = sat.size;
+      for (const x of others) {
+        const mine = w.solvers.ours!.times, its = w.solvers[x.name]!.times, both = mine.flatMap((t, i) => (t !== null && its[i] !== null ? [i] : [])), sum = (of: (number | null)[]): number => both.reduce((n, i) => n + of[i]!, 0);
+        w.common[x.name] = { queries: both.length, ours: sum(mine), its: sum(its) };
+      }
       out.push(w);
       log(`${name}: ${w.queries} queries, ${w.sat} sat; ${Object.entries(w.solvers).map(([k, t]) => `${k} ${t.answered} in ${t.seconds.toFixed(2)} s`).join(", ")}`);
     }
@@ -122,7 +123,7 @@ export async function unrolled(models: Iterable<{ name: string; bytes: Uint8Arra
   return { models: out, left };
 }
 
-export interface Report { format: 2; machine: { processor: string; processors: number; memoryGB: number; system: string; node: string; load: string }; seconds: number; solvers: string[]; incremental: boolean; summary: Summary[]; formulas: Row[]; models: Workload[]; /** the models that were not taken */ left: string[] }
+export interface Report { format: 3; machine: { processor: string; processors: number; memoryGB: number; system: string; node: string; load: string }; seconds: number; solvers: string[]; incremental: boolean; summary: Summary[]; formulas: Row[]; models: Workload[]; /** the models that were not taken */ left: string[] }
 const n = (x: number | null, digits = 2): string => (x === null || Number.isNaN(x) ? "-" : x.toFixed(digits));
 export function table(r: Report): string {
   const out = ["# The speed of 0.3's solver", "", `${r.machine.processor}, ${r.machine.processors} processors, ${r.machine.memoryGB} GB, ${r.machine.system}, Node ${r.machine.node}; ${r.machine.load}. ${r.seconds} s for each run.`, ""];
@@ -133,8 +134,9 @@ export function table(r: Report): string {
     out.push("");
   }
   if (r.models.length > 0) {
-    out.push(`BMC: ${r.incremental ? "all queries of a model on one solver of ours" : "ours takes no assumptions yet, so each query is a new solver"}, which stops at ${CONFLICTS} conflicts too; the others start again for each query, which overstates their time. Each solver has ${r.seconds} s for all queries of a model: times are to be compared only where the numbers of queries answered are the same.`, "", `| model | depth | queries | sat | clauses | ${r.solvers.map((s) => `${s}: answered | ${s} (s) |`).join(" ")}`, `|---|---|---|---|---|${r.solvers.map(() => "---|---|").join("")}`);
-    for (const w of r.models) out.push(`| ${w.name} | ${w.depth} | ${w.queries} | ${w.sat} | ${w.clauses} | ${r.solvers.map((s) => `${w.solvers[s]!.answered} | ${n(w.solvers[s]!.seconds)} |`).join(" ")}`);
+    const others = r.solvers.filter((s) => s !== "ours");
+    out.push(`BMC: ${r.incremental ? "all queries of a model on one solver of ours" : "ours takes no assumptions yet, so each query is a new solver"}, which stops at ${CONFLICTS} conflicts too; the others start again for each query, which overstates their time. Each solver has ${r.seconds} s for all queries of a model. For each solver: the queries that it answered in the time, and what it took with the one that ended it. The times to compare are those after them, of the queries that ours and the other both answered.`, "", `| model | depth | queries | sat | clauses | ${r.solvers.map((s) => `${s}: answered | ${s} (s) |`).join(" ")}${others.map((s) => ` ours and ${s}: both answered | ours (s) | ${s} (s) |`).join("")}`, `|---|---|---|---|---|${r.solvers.map(() => "---|---|").join("")}${others.map(() => "---|---|---|").join("")}`);
+    for (const w of r.models) out.push(`| ${w.name} | ${w.depth} | ${w.queries} | ${w.sat} | ${w.clauses} | ${r.solvers.map((s) => `${w.solvers[s]!.answered} | ${n(w.solvers[s]!.seconds)} |`).join(" ")}${others.map((s) => ` ${w.common[s]!.queries} | ${n(w.common[s]!.ours)} | ${n(w.common[s]!.its)} |`).join("")}`);
     out.push("");
   }
   if (r.left.length > 0) out.push(...r.left.map((l) => `Models ${l}.`), "");
@@ -151,16 +153,13 @@ async function busy(): Promise<number> {
 export const loadText = (before: number, after: number): string => `${Math.max(before, after) > 0.1 ? "**TAKEN UNDER LOAD, not to be compared**: " : ""}the processors were ${Math.round(100 * before)}% busy before the runs and ${Math.round(100 * after)}% after`;
 
 /** what the report runs and measures: ours from the built package, and the load of the machine */
-export interface Parts { program: () => External; subject: () => Promise<Subject>; busy: () => Promise<number> }
+export interface Parts { program: () => External; session: () => Stoppable; busy: () => Promise<number> }
 const PARTS: Parts = {
   program: built, busy,
-  subject: async () => {
-    const dist = (f: string): Promise<object> => import(pathToFileURL(fileURLToPath(new URL(`../../packages/vizlang/dist/sat/${f}`, import.meta.url))).href) as Promise<object>;
-    return subjectOf({ ...await dist("solver.js"), ...await dist("prove.js") } as Parameters<typeof subjectOf>[0], "ours");
-  },
+  session: () => stoppable(["solver.js", "prove.js"].map((f) => new URL(`../../packages/vizlang/dist/sat/${f}`, import.meta.url).href)),
 };
 /** Returns the exit code. */
-export async function main(args: string[], print = console.log as (line: string) => void, log = console.error as (line: string) => void, { program, subject, busy } = PARTS): Promise<number> {
+export async function main(args: string[], print = console.log as (line: string) => void, log = console.error as (line: string) => void, { program, session, busy } = PARTS): Promise<number> {
   const v = values(args, ["files", "set", "models", "depth", "ands", "cadical", "minisat", "seconds", "out", "part"], { apart: [["set", "files"]], needs: { depth: ["models"], ands: ["models"] } });
   const asked = v.files !== undefined || v.set !== undefined || v.models === undefined;
   if (v.part && !asked) throw new Error("--part is for the formulas, and none are asked for: --files or --set");
@@ -171,9 +170,10 @@ export async function main(args: string[], print = console.log as (line: string)
   return inScratch(async (dir) => {
     const all = v.files ? files(v.files) : SETS[v.set ?? "baseline"]!();
     const rows = asked ? await formulas(v.part ? part(all, v.part) : all, solvers, dir, seconds, log) : [];
-    const work = v.models ? await unrolled(modelFiles(v.models), depth, ands, await subject(), solvers.slice(1), dir, seconds, log) : { models: [], left: [] };
+    const thread = session();
+    const work = await (async () => { try { return v.models ? await unrolled(modelFiles(v.models), depth, ands, thread, solvers.slice(1), dir, seconds, log) : { models: [], left: [] }; } finally { await thread.close(); } })();
     const cpus = os.cpus(), after = await busy(), load = loadText(before, after);
-    const report: Report = { format: 2, machine: { processor: cpus[0]!.model.trim(), processors: cpus.length, memoryGB: Math.round(os.totalmem() / 2 ** 30), system: `${os.type()} ${os.release()}`, node: process.version, load }, seconds, solvers: solvers.map((s) => s.name), incremental: mine.incremental, summary: rows.length > 0 ? summarize(rows, solvers.map((s) => s.name), seconds) : [], formulas: rows, models: work.models, left: leftOut(work.left) };
+    const report: Report = { format: 3, machine: { processor: cpus[0]!.model.trim(), processors: cpus.length, memoryGB: Math.round(os.totalmem() / 2 ** 30), system: `${os.type()} ${os.release()}`, node: process.version, load }, seconds, solvers: solvers.map((s) => s.name), incremental: mine.incremental, summary: rows.length > 0 ? summarize(rows, solvers.map((s) => s.name), seconds) : [], formulas: rows, models: work.models, left: leftOut(work.left) };
     if (v.out) { fs.writeFileSync(`${v.out}.json`, `${JSON.stringify(report, null, 1)}\n`); fs.writeFileSync(`${v.out}.md`, table(report)); } else print(table(report));
     const none = (answered: (who: string) => boolean): string | undefined => solvers.map((s) => s.name).find((who) => !answered(who));
     const formulasBy = none((who) => rows.some((r) => r.times[who]!.answer !== "unknown")), modelsBy = none((who) => work.models.some((w) => w.solvers[who]!.answered > 0));
