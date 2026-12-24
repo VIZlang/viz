@@ -1213,6 +1213,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["${breach.map(unkeyed).join(\"; \")}`);", "${breach.join(\"; \")}`);"]] },
   { name: "late-entry-key-told-0.1", what: "the same over serveHttp, for a host with neither onBreach nor onError", file: HTTP,
     edits: [["${where}: ${written(err, room)}`); return; }", "${where}: ${say(err, room)}`); return; }"]] },
+  { name: "late-entry-key-exponent", what: "11.5: the key left in when the lateness is written with an exponent", file: HTTP,
+    edits: [["is \\d[\\d.e+]* ms past", "is \\d+ ms past"]] },
   { name: "late-entry-key-to-its-quote", what: "11.5: the key left out only as far as its first quote or bracket", file: HTTP,
     edits: [["(timer '\\w+\\[).*(\\]", "(timer '\\w+\\[)\"[^\"\\]]*\"(\\]"]] },
   { name: "late-entry-key-from-the-hook", what: "PO11: the text a hook of the host is given has the key left out too", file: HTTP,
@@ -10083,14 +10085,17 @@ async function gatePeerWaits(mod: Mod, f: Fails, b: Backend): Promise<void> {
       said.splice(0, said.length, ...said.filter((x) => !/the restart, on an instance/.test(x)));
       // the host's onOwed throwing leaves the adapter's own wake armed
       const armed: string[] = [];
-      const s7 = await run(timed, backendOf(mod, b), { ...o, store: st(backendOf(mod, b)), retryDelay: 20, schedule: (q) => { armed.push(q.entity); }, unschedule: () => {}, onOwed: () => boom("onOwed") });
+      const be7 = backendOf(mod, b), s7 = await run(timed, be7, { ...o, store: st(be7), retryDelay: 20, schedule: (q) => { armed.push(q.entity); }, unschedule: () => {}, onOwed: () => boom("onOwed") });
+      fake.by.set("E7", (_q, res) => { answer(res, 200, {}); });
       s7.runtime.receive("E7", "cli", "Go", [], { id: "g1" });
+      // (what it sent is settled first: an answer that comes later is an entry on E7, which would pay in the wake's place)
+      const still = await until(() => open(be7, "E7") === 0, 10_000);
       armed.length = 0;
       cut = "read";
       at = 1;
       try { s7.runtime.tick("E7"); } catch { /* the store's */ }
       const ok7 = await until(() => armed.includes("E7") && !s7.runtime.owing("E7"), 10_000);
-      f.ok(ok7, `[${b}] an onOwed of the host that throws leaves the instance's wake armed (armed ${armed.join() || "nothing"}; owing ${s7.runtime.owing("E7")})`);
+      f.ok(still && ok7, `[${b}] an onOwed of the host that throws leaves the instance's wake armed (armed ${armed.join() || "nothing"}; owing ${s7.runtime.owing("E7")})`);
       for (const s of [s1, s2, s5, s7]) await s.close();
       // three errors at one entry are three lines, or three calls of onError; two at a wake are two lines
       for (const e of ["E8", "E9", "E10"]) fake.by.set(e, () => {});
@@ -10893,6 +10898,8 @@ const SAID_SCENES: SaidScene[] = [
   { name: "a timeout late", says: /timeout of 'w' in state 'W' is \d+ ms past its deadline/, plain: true, run: async (h) => { await h.ask("Go", "a"); h.move(10_000); } },
   { name: "a map's timer late", says: /( \(id [0-9a-f]+\.\d+\)|timer 'm\.ttl' of 'x\d+': assumption broken): timer 'm\[\.\.\.\]\.ttl' is \d+ ms past its deadline, beyond the lag of 5000 ms$/, plain: true,
     whole: /^timer 'm\["#KEYMARK-alice@example\.com"\]\.ttl' is \d+ ms past its deadline, beyond the lag of 5000 ms$/, run: async (h) => { await h.ask("Arm", "a"); h.move(10_000); } },
+  // (from 1e21 on, JavaScript writes a number with an exponent)
+  { name: "a map's timer late, by a clock of 1e22 ms", says: /: timer 'm\[\.\.\.\]\.ttl' is 1e\+22 ms past its deadline, beyond the lag of 5000 ms$/, plain: true, run: async (h) => { await h.ask("Arm", "a"); h.move(1e22); } },
   { name: "a map's timer late, its key like the text", says: /: timer 'm\[\.\.\.\]\.ttl' is \d+ ms past its deadline, beyond the lag of 5000 ms$/, plain: true, run: async (h) => { await h.ask("Arm", "a", { key: SAID_ODD }); h.move(10_000); } },
   { name: "a map's timer late, a separator in its key", says: /: timer 'm\[\.\.\.\]\.ttl' is \d+ ms past its deadline, beyond the lag of 5000 ms$/, run: async (h) => { h.runtime!.receive(h.x, "cli", "Arm", [SAID_FIELD], { id: `${SAID_ID}-a`, key: `${SAID_KEY}\u2028-`, ack: () => {} }); h.move(10_000); } },
   { name: "a store that lost a record", says: /timer 'm\.ttl' of 'x\d+': .*K2: missing/, log: (_q, res) => { res.destroy(); }, opts: { retryDelay: 2000 }, run: async (h) => { await h.ask("Raw", "a"); await h.ask("Arm", "b"); h.store.drop = true; } },
@@ -15278,7 +15285,7 @@ const OWN_GATE: Record<string, string[]> = {
     "count-handed-owed",
     "restart-started-early",
   ],
-  "stderr": ["late-entry-key-thrown-back", "late-entry-key-rejected-back", "said-quote-as-is", "hook-notice-escaped", "hook-breach-escaped", "hook-store-breach-escaped", "said-half-pair-raw", "said-paragraph-raw", "said-one-order-alone", "said-onerror-rejects-raw", "said-onlost-rejects-raw", "said-stop-record-raw", "late-entry-key-to-its-line", "untravelled-key-first-named", "dot-instance-key-told", "bound-answer-key-told", "stale-fence-key-told", "restart-breach-twice", "quarantine-ignored", "said-control-raw", "said-newline-raw", "said-order-raw", "said-backslash-as-is", "said-form-unsaid", "said-breach-raw", "said-notice-raw", "said-key-escaped", "late-entry-key-told-by-a-throw", "late-entry-key-told-by-a-rejection", "restart-store-breach-silent", "restart-store-breach-for-ever", "late-entry-key-told", "late-entry-key-told-0.1", "late-entry-key-to-its-quote", "late-entry-key-from-the-hook", "request-store-breach-silent", "unit-name-tells-the-queue", "untravelled-key-told", "untravelled-key-unnamed"],
+  "stderr": ["late-entry-key-thrown-back", "late-entry-key-exponent", "late-entry-key-rejected-back", "said-quote-as-is", "hook-notice-escaped", "hook-breach-escaped", "hook-store-breach-escaped", "said-half-pair-raw", "said-paragraph-raw", "said-one-order-alone", "said-onerror-rejects-raw", "said-onlost-rejects-raw", "said-stop-record-raw", "late-entry-key-to-its-line", "untravelled-key-first-named", "dot-instance-key-told", "bound-answer-key-told", "stale-fence-key-told", "restart-breach-twice", "quarantine-ignored", "said-control-raw", "said-newline-raw", "said-order-raw", "said-backslash-as-is", "said-form-unsaid", "said-breach-raw", "said-notice-raw", "said-key-escaped", "late-entry-key-told-by-a-throw", "late-entry-key-told-by-a-rejection", "restart-store-breach-silent", "restart-store-breach-for-ever", "late-entry-key-told", "late-entry-key-told-0.1", "late-entry-key-to-its-quote", "late-entry-key-from-the-hook", "request-store-breach-silent", "unit-name-tells-the-queue", "untravelled-key-told", "untravelled-key-unnamed"],
   "stop": ["unknown-after-quarantine", "quarantine-ends-with-another", "quarantine-ends-the-restart", "commit-after-quarantine-lost", "answer-after-quarantine", "quarantine-returns-the-answer", "quarantine-behind-another-error", "quarantine-from-the-last-notice", "report-after-quarantine", "refusal-after-quarantine", "restart-gives-anothers-report", "no-R6-commit-flag", "R6-commit-flag-early", "commit-after-quarantine", "breach-found-twice"],
   "clock": [
     "notice-less-dropped",

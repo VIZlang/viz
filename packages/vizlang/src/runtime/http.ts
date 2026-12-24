@@ -137,7 +137,7 @@ const say = (x: unknown, room?: Room): string => { try { return String(describeT
  * with the key left out, `m[...].ttl`; a hook, the store and the trace have the text whole. The text is known by its form, all of
  * it (`observeLag` of the runtime makes it, one breach a string): one that an earlier run recorded is no more than its text.
  */
-const unkeyed = (text: string): string => text.replace(/^(timer '\w+\[).*(\]\.\w+' is \d+ ms past its deadline, beyond the lag of \d+ ms)$/s, "$1...$2");
+const unkeyed = (text: string): string => text.replace(/^(timer '\w+\[).*(\]\.\w+' is \d[\d.e+]* ms past its deadline, beyond the lag of \d[\d.e+]* ms)$/s, "$1...$2");
 /** what an adapter writes of `err` to standard error: a StepError that only carries breaches gives them `unkeyed` */
 const written = (err: unknown, room?: Room): string => {
   const breach = isA(err, StepError) && heldBy(err, "cause") === undefined ? breachOf(err) : undefined;
