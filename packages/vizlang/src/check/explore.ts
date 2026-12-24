@@ -185,6 +185,7 @@ export function explore(service: RService, impl: ComponentImpl, opts: CheckOptio
   if (impl.declaration().lines?.length && (service.time || impl.declaration().clocks?.length)) {
     throw new LangError("type", "viz check: a timeline and time or a date clock in one program are not in 0.1 yet; check them in separate programs", { line: 1, col: 1 }, "component", { code: "type.timeline_with_time" });
   }
+  const t0 = Date.now();
   let gaveUp: string | null = null, r: CheckResult;
   try { r = opts.engine === "bdd" ? exploreBdd(service, impl, opts) : search(service, impl, opts); } catch (e) {
     // item 3, layer B: a state passed the bound of its representative, so the reference searches, from the start
@@ -192,6 +193,8 @@ export function explore(service: RService, impl: ComponentImpl, opts: CheckOptio
     gaveUp = e.message;
     opts.discrete?.clear();
     r = search(service, impl, { ...opts, brokers: undefined });
+    // (the check took both searches)
+    if (r.ms !== undefined) r.ms = Date.now() - t0;
   }
   // a proof holds for the fault budgets declared: the result says which (an additive key)
   const budgets = faultBudgets(service);

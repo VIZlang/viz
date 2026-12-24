@@ -749,16 +749,17 @@ const SAYS: Record<Gate, string> = {
   contracts: "the contract's hash is of what a client relies on",
 };
 const GATES: Record<Gate, (h: H) => Promise<unknown>> = { starts, order, cors, reads, senders, apart, others, bounded, kept, bounds, contracts, waits };
-// a mutant of the adapter's two files is these two, beside the others in one copy of the source (a copy for each takes
+// a mutant of the adapter's three files is these three, beside the others in one copy of the source (a copy for each takes
 // longer than its gate); one of another file is a copy of its own
 const edited = (text: string, m: Mutation) => [[m.from, m.to] as [string, string], ...(m.also ?? [])].reduce((t, [a, b]) => { if (t.split(a).length !== 2) throw new Error(`mutation ${m.name}: the text to replace occurs ${t.split(a).length - 1} times`); return t.replace(a, () => b); }, text);
 const copy = path.join(tmp, "src");
 fs.cpSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src"), copy, { recursive: true });
 const SMALL: [string, string] = ["const KEPT = 1024;", `const KEPT = ${BOUND};`];
-/** the adapter of the copy, its two files with the edits that `edit` makes, under the name `as` */
+/** the adapter of the copy, its three files with the edits that `edit` makes, under the name `as` */
 const adapterOf = async (as: string, edit: (text: string, f: string) => string): Promise<H> => {
   const text = (f: string) => edit(fs.readFileSync(path.join(copy, f), "utf8").replace(/\r\n/g, "\n"), f);
-  fs.writeFileSync(path.join(copy, "runtime", `http-frontend-${as}.ts`), text("runtime/http-frontend.ts"));
+  fs.writeFileSync(path.join(copy, "runtime", `wire-${as}.ts`), text("runtime/wire.ts"));
+  fs.writeFileSync(path.join(copy, "runtime", `http-frontend-${as}.ts`), text("runtime/http-frontend.ts").replaceAll("./wire.js", `./wire-${as}.js`));
   fs.writeFileSync(path.join(copy, "runtime", `http-${as}.ts`), text("runtime/http.ts").replaceAll("./http-frontend.js", `./http-frontend-${as}.js`));
   return (await import(pathToFileURL(path.join(copy, "runtime", `http-${as}.ts`)).href)) as H;
 };
@@ -771,7 +772,7 @@ for (const [name, f] of Object.entries(GATES) as [Gate, (h: H) => Promise<unknow
 
 // ---------------------------------------------------------------- the mutations
 
-const F = "runtime/http-frontend.ts" as const, HTTP = "runtime/http.ts" as const, RT = "runtime/index.ts" as const;
+const F = "runtime/http-frontend.ts" as const, HTTP = "runtime/http.ts" as const, W = "runtime/wire.ts" as const, RT = "runtime/index.ts" as const;
 const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: null, name: "none", file: F, from: "const KEPT = 1024;", to: "const KEPT = 1024; // the control" },
   { gate: "starts", name: "a service with senders starts without authenticate", file: F, from: "if (from && !opts.authenticate) throw", to: "if (false) throw" },
@@ -781,16 +782,16 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "starts", name: "the new order for every program", file: F, from: "if (!frontendPort(service) && !opts.authenticate && !opts.cors) return null;", to: "" },
   { gate: "starts", name: "cors is not read on a program without the forms", file: F, from: "&& !opts.authenticate && !opts.cors) return null;", to: "&& !opts.authenticate) return null;" },
   { gate: "starts", name: "authenticate is not asked on a program without the forms", file: F, from: "&& !opts.authenticate && !opts.cors) return null;", to: "&& !opts.cors) return null;" },
-  { gate: "order", name: "check 1: a name the component sends", file: F, from: "compDir(p, event) === \"?\"", to: "p.contract.messages.has(event)" },
+  { gate: "order", name: "check 1: a name the component sends", file: W, from: ".filter((m) => compDir(p, m.name) === \"?\")", to: "" },
   { gate: "order", name: "check 1: any method", file: F, from: "if (req.method !== method && !preflight) {", to: "if (false) {" },
   { gate: "order", name: "check 1: a method without allow", file: F, from: "}, { allow: method }); return; }", to: "}); return; }" },
   { gate: "order", name: "check 1: a path that does not decode", file: F, from: "[m[1], m[2], m[3]].map(decodeURIComponent);", to: "[m[1], m[2], m[3]].map((x) => decodeURIComponent(x.replace(/%ff/g, \"\")));" },
   { gate: "order", name: "check 2: any origin", file: F, from: "if (origin !== undefined && !listed && !(wire?.fenced && !preflight)) {", to: "if (false) {" },
-  { gate: "order", name: "check 3: the values of a message are not checked", file: F, from: "          runtime.message(port, event, values);\n", to: "" },
-  { gate: "order", name: "check 3: the arguments of a read are not checked", file: F, from: "runtime.readArguments(port, event, values = argumentsOf(event, read.params, q < 0 ? \"\" : url.slice(q + 1)));", to: "values = argumentsOf(event, read.params, q < 0 ? \"\" : url.slice(q + 1));" },
-  { gate: "order", name: "check 3: bytes that are not UTF-8", file: F, from: "{ fatal: true, ignoreBOM: true }", to: "{ ignoreBOM: true }" },
-  { gate: "order", name: "check 3: a conversation's key is not asked", file: F, from: "if (runtime.needsKey(port) && (", to: "if (false && (" },
-  { gate: "order", name: "check 4: the client's contract is not compared", file: F, from: "if (contract !== undefined && contract !== contracts.get(port)) {", to: "if (false) {" },
+  { gate: "order", name: "check 3: the values of a message are not checked", file: W, from: "const values = checked(fields, fields.map((f) => o[f.name]));", to: "const values = fields.map((f) => o[f.name]) as Value[];" },
+  { gate: "order", name: "check 3: the arguments of a read are not checked", file: W, from: "return checked(params, params.map(", to: "return ((_p: unknown, v: unknown[]) => v as Value[])(params, params.map(" },
+  { gate: "order", name: "check 3: bytes that are not UTF-8", file: W, from: "{ fatal: true, ignoreBOM: true }", to: "{ ignoreBOM: true }" },
+  { gate: "order", name: "check 3: a conversation's key is not asked", file: F, from: "if (its.conversation === \"message\" && (", to: "if (false && (" },
+  { gate: "order", name: "check 4: the client's contract is not compared", file: F, from: "if (contract !== undefined && contract !== its.hash) {", to: "if (false) {" },
   { gate: "order", name: "check 4 after check 5", file: F, from: "      // check 4: the contract the client was made for\n", to: "      if (opts.authenticate && header(\"authorization\") === undefined) { void opts.authenticate({ method, path: url, headers: peer?.headers ?? req.headers, body: raw, entity, port, event }); }\n" },
   { gate: "order", name: "check 5: null is let in", file: F, from: "if (sender === null) {", to: "if (false) {" },
   { gate: "order", name: "check 6: allow is not checked by the adapter", file: F, from: "try { for (ev of u ? new Set(msgs.map((x) => x.msg)) : [event]) on.authorize(entity, port, ev, sender); }", to: "try { void 0; }" },
@@ -808,12 +809,12 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "reads", name: "a version that does not move", file: RT, from: "    inst.steps = (inst.steps ?? 0) + 1;\n", to: "" },
   { gate: "reads", name: "one store for every run", file: F, from: "const store = randomUUID();", to: "const store = \"0\".repeat(36);" },
   { gate: "reads", name: "a message's answer has a store", file: F, from: "d.outcome === \"deferred\" ? { \"retry-after\": \"1\" } : {});", to: "{ \"viz-store\": store });" },
-  { gate: "reads", name: "a parameter given twice", file: F, from: "if (given.has(k)) throw", to: "if (false) throw" },
-  { gate: "reads", name: "a parameter that is not there", file: F, from: "if (!params.some((p) => p.name === k)) throw", to: "if (false) throw" },
-  { gate: "reads", name: "a parameter missing", file: F, from: "if (v === undefined) throw new Malformed", to: "if (false) throw new Malformed" },
-  { gate: "reads", name: "any text of a number", file: F, from: "/^(0|-?[1-9][0-9]{0,15})$/.test(v)", to: "v !== \"\"" },
-  { gate: "reads", name: "a plus is a plus", file: F, from: "s.replace(/\\+/g, \" \")", to: "s" },
-  { gate: "reads", name: "a query that does not decode", file: F, from: "catch { throw new Malformed(\"the query", to: "catch { k = \"n\"; v = \"5\"; } if (false) { throw new Malformed(\"the query" },
+  { gate: "reads", name: "a parameter given twice", file: W, from: "if (given.has(k)) throw", to: "if (false) throw" },
+  { gate: "reads", name: "a parameter that is not there", file: W, from: "if (!params.some((p) => p.name === k)) throw", to: "if (false) throw" },
+  { gate: "reads", name: "a parameter missing", file: W, from: "if (v === undefined) throw new Malformed", to: "if (false) throw new Malformed" },
+  { gate: "reads", name: "any text of a number", file: W, from: "INTEGER.test(v)", to: "v !== \"\"" },
+  { gate: "reads", name: "a plus is a plus", file: W, from: "s.replace(/\\+/g, \" \")", to: "s" },
+  { gate: "reads", name: "a query that does not decode", file: W, from: "catch { throw new Malformed(\"the query", to: "catch { k = \"n\"; v = \"5\"; } if (false) { throw new Malformed(\"the query" },
   { gate: "reads", name: "a read with a body", file: F, from: "readBody(req, read ? 0 : maxBody,", to: "readBody(req, maxBody," },
   { gate: "senders", name: "nothing on a port without senders", file: F, from: "if (!p.from && typeof sender !== \"string\" && typeof sender !== \"boolean\" && !Number.isFinite(sender)) {", to: "if (false) {" },
   { gate: "senders", name: "authenticate is not asked on a port without senders", file: F, from: "if (!asks) { run(undefined)", to: "if (!asks || !p.from) { run(undefined)" },
@@ -866,7 +867,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "others", name: "the refusal says the instance's key", file: F, from: "Conversation-Key is its key, or is not given` }", to: "Conversation-Key is ${String(own)}, or is not given` }" },
   { gate: "others", name: "a wrong key is refused with an Idempotency-Key alone", file: F, from: "if (own !== null && key !== own) {", to: "if (own !== null && key !== own && (read || idem !== undefined)) {" },
   { gate: "others", name: "a read with another conversation's key is answered", file: F, from: "if (own !== null && key !== own) {", to: "if (!read && own !== null && key !== own) {" },
-  { gate: "others", name: "a backend's message without its key is not malformed", file: F, from: "if (runtime.needsKey(port) && (", to: "if (p.provided && runtime.needsKey(port) && (" },
+  { gate: "others", name: "a backend's message without its key is not malformed", file: F, from: "if (its.conversation === \"message\" && (", to: "if (p.provided && its.conversation === \"message\" && (" },
   { gate: "contracts", name: "the hash leaves out a key that is not fresh", file: F, from: "...(key ? { key:", to: "...(key?.fresh ? { key:" },
   { gate: "starts", name: "authenticate may be anything", file: F, from: "if (opts.authenticate !== undefined && typeof opts.authenticate !== \"function\") throw", to: "if (false) throw" },
   { gate: "starts", name: "authenticate may be null on a program without the forms", file: F, from: "if (opts.authenticate !== undefined && typeof", to: "if (opts.authenticate && typeof" },
@@ -890,8 +891,8 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "others", name: "a deferral without Retry-After", file: F, from: "d.outcome === \"deferred\" ? { \"retry-after\": \"1\" } : {}", to: "{}" },
   { gate: "others", name: "a rejection is not kept", file: F, from: " && d.outcome !== \"deferred\") {", to: " && d.outcome !== \"deferred\" && d.outcome !== \"rejected\") {" },
   { gate: "others", name: "without authenticate, no request is answered", file: F, from: "if (!asks) { run(undefined); return; }", to: "if (!asks) { answer(500, {}); return; }" },
-  { gate: "others", name: "one contract for every port", file: F, from: "contract !== contracts.get(port)", to: "contract !== contracts.values().next().value" },
-  { gate: "others", name: "a port keyed by the instance needs a key", file: F, from: "if (runtime.needsKey(port) && (", to: "if (p.contract.key && !p.contract.exchange && (" },
+  { gate: "others", name: "one contract for every port", file: F, from: "contract !== its.hash", to: "contract !== table.values().next().value!.hash" },
+  { gate: "others", name: "a port keyed by the instance needs a key", file: F, from: "if (its.conversation === \"message\" && (", to: "if (p.contract.key && !p.contract.exchange && (" },
   { gate: "others", name: "another conversation's key is ignored", file: F, from: "if (own !== null && key !== own) {", to: "if (false) {" },
   { gate: "others", name: "the instance's own key makes another request of a retry", file: F, from: "runtime.needsKey(port) ? key : null", to: "key ?? null" },
   { gate: "others", name: "the error of instanceKey is told to the caller", file: F, from: "try { own = on.ownConversation(entity, port); } catch (e) { if (refusal(e)) return; failed(e, \"the instance's key could not be established\"); return; }", to: "try { own = on.ownConversation(entity, port); } catch (e) { if (refusal(e)) return; failed(e, String(e)); return; }" },
@@ -931,7 +932,7 @@ const play = async (m: (typeof MUTANTS)[number], h: H) => {
   const b = await bad(m.gate);
   line(b !== null, `the mutation '${m.name}' ${b !== null ? "fails" : "passes"} the gate ${m.gate}${b ? `: ${b.slice(0, 150)}` : ""}`);
 };
-const own = (m: Mutation) => m.file === F || m.file === HTTP;
+const own = (m: Mutation) => m.file === F || m.file === HTTP || m.file === W;
 for (const [i, m] of MUTANTS.entries()) {
   if (!own(m)) continue;
   await play(m, await adapterOf(`m${i}`, (x, f) => { const y = m.gate === "bounds" && f === F ? x.replace(...SMALL) : x; return m.file === f ? edited(y, m) : y; }));

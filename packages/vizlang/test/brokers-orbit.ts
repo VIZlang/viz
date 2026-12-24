@@ -53,6 +53,7 @@ const directed: Program[] = [
   load("a timer beside the port", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = int[0..0]"], ["  external", "  time { timer lag 1ms }\n  external"]), "component W for Worker { timer T  on T { }  on jobs[m]?Job(b) { start T after 5ms  send jobs[m]!Ack } }"),
   load("a run cut at its 13th result", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = int[0..0]"], ["external ok(b: Body): bool", "external ok(n: int[0..12]): bool"]), handler(`if ${THIRTEEN} { send jobs[m]!Ack } else { send jobs[m]!Nack }`)),
   load("no reply, max 2", worker("dead_letter 1 on jobs", "", "", MAX2), handler("")),
+  load("no reply, max 3", worker(R, "", "", "provides jobs: Deliver max 3"), handler("")),
   load("two goals never reached", worker(R, "  goal g1: reach jobs!Nack, jobs!Ack\n  goal g2: reach jobs!Nack\n"), handler("send jobs[m]!Ack")),
   load("a timeline of the component", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = int[0..0]\ntype H = timeline"]), "component W for Worker { var h: H  on jobs[m]?Job(b) { h = now(H)  send jobs[m]!Ack } }"),
   load("a timeline, two Nacks", sub(worker(R, "  property p: at_most 1 jobs!Nack\n", "", MAX2), ["type Body = opaque", "type Body = int[0..0]\ntype H = timeline"]), "component W for Worker { var h: H  on jobs[m]?Job(b) { h = now(H)  send jobs[m]!Nack } }"),
@@ -277,7 +278,12 @@ const wide = (max: number, dedup = false, props = "") => load(`max ${max}${dedup
 function bounded(run: Check, p: Program, opts: CheckOptions = {}): string | null {
   const a = run(p.svc, p.comp, opts) as Result, b = run(p.svc, p.comp, { ...opts, brokers: "native" }) as Result, port = b.search!.ports![0];
   if (port.searched_by !== "reference" || port.layers.length || port.failed[0]?.condition !== "bound" || !port.failed[0].reason.includes("orders of its conversations")) return `the port says ${JSON.stringify(port)}`;
-  return JSON.stringify({ ...b, search: undefined }) === JSON.stringify(a) ? null : "another output than the reference's";
+  if (JSON.stringify({ ...b, search: undefined }) !== JSON.stringify(a)) return "another output than the reference's";
+  if (opts.workers) return null;
+  // `--timing` counts the search that stopped too: with a clock that moves by 1 at each reading, more than the reference's
+  const now = Date.now, ms = (brokers?: "native"): number => { let t = 0; Date.now = () => t++; try { return (run(p.svc, p.comp, { ...opts, timing: true, ...(brokers ? { brokers } : {}) }) as { ms?: number }).ms ?? -1; } finally { Date.now = now; } };
+  const one = ms(), both = ms("native");
+  return one > 0 && both > one ? null : `the time is that of one search (${both}, the reference's ${one})`;
 }
 console.log("[the representative]");
 if (!find) {
@@ -368,7 +374,9 @@ console.log("[mutations; each must fail on the program that it names]");
     { name: "2: the signature names the values as the stored order does", file: O, from: 'x[0] === "#" ? "#"', to: 'x[0] === "#" ? x', also: [["return JSON.stringify([c.mv,", "return JSON.stringify([c.k, c.mv,"]], gate: "graph", by: "examples/queue-worker/component-always-nack.viz" },
     { name: "7: the rebuild takes any edge", file: K, from: FIND, to: "          if (!got && mine) got = x;", gate: "modes", by: "a state's violation and a step's at one level (9 then 10)" },
     { name: "the rebuild takes the edge of the same number only", file: K, from: FIND, to: "          if (!got && (mine || colls.size) && is(x)) got = x;", gate: "modes", by: "a state's violation and a step's at one level (10 then 9)" },
-    { name: "none (the bound at 1, met by a worker)", file: O, from: "limit: 120", to: "limit: 1", workers: true, gate: "bound, with workers", by: "no reply, max 2" },
+    { name: "the time of the search that stopped is left out", file: "check/explore.ts", from: "if (r.ms !== undefined) r.ms = Date.now() - t0;", to: "", also: [["limit: 120", "limit: 1", O]], gate: "bound", by: "no reply, max 2" },
+    { name: "none (the bound at 3, met by a worker)", file: O, from: "limit: 120", to: "limit: 3", workers: true, gate: "bound, with workers", by: "no reply, max 3" },
+    { name: "a worker passes the bound without a word", file: O, from: "if (++tried > orbitHooks.limit)", to: "if (++tried > orbitHooks.limit && isMainThread)", also: [["limit: 120", "limit: 3"], ["export class OrbitBound", "import { isMainThread } from \"node:worker_threads\";\nexport class OrbitBound"]], workers: true, gate: "bound, with workers", by: "no reply, max 3" },
     { name: "none (the control, with workers)", file: P, from: KEY, to: KEY, workers: true, gate: "workers", by: "table: case broker, max 2" },
     { name: "13: the workers' key and options without the mode", file: P, from: KEY, to: "JSON.stringify([service, component],", also: [[OPTS, "noSplit: opts.noSplit }"]], workers: true, gate: "workers", by: "table: case broker, max 2" },
     { name: "the workers' options without the mode, which the key refuses", file: P, from: OPTS, to: "noSplit: opts.noSplit }", workers: true, gate: "workers", by: "table: case broker, max 2" },
@@ -388,7 +396,7 @@ console.log("[mutations; each must fail on the program that it names]");
       case "synthetic": { for (let i = 0; i < SYNTHETIC; i++) { const w = synthetic(i, make ?? arranger); if (w) return `state ${i}: ${w}`; } return null; }
       case "bound": { if (run !== check) return bounded(run, p); const was = orbitHooks.limit; orbitHooks.limit = 1; try { return bounded(run, p); } finally { orbitHooks.limit = was; } }
       // (the hook of this process is not the workers': only a copy with another limit shows it)
-      case "bound, with workers": { if (run === check) return null; const chunks = stats.chunks, w = bounded(run, p, { workers: 2 }); return w ?? (stats.chunks === chunks ? "no state was sent to a worker" : null); }
+      case "bound, with workers": { if (run === check) return null; const redone = stats.redone, w = bounded(run, p, { workers: 2 }); return w ?? (stats.redone === redone ? "no worker met the bound" : null); }
       case "everyOrder": { const e = orderly(run, p, 3_000); return e[0] === e[1] && e[0] ? null : `the option changes the reference: ${e[0]}, the native search: ${e[1]}`; }
     }
   };

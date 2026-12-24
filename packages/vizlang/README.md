@@ -19,7 +19,8 @@ time; without `--trace` it starts from the initial state, and `--seed S` lets it
 
 `viz gen service.viz component.viz --out component.ts` writes the component as a TypeScript module for the
 runtime, `vizlang/runtime` (and its HTTP adapter, `vizlang/runtime/http`). See "Generating code and running
-it" in the language reference.
+it" in the language reference. `viz openapi service.viz component.viz` prints the OpenAPI 3.1 description of the
+service as that adapter serves it.
 
 Documentation, examples and the known limits of this preview are in the repository:
 <https://github.com/VIZlang/viz>

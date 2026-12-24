@@ -199,6 +199,21 @@ for (const [name, run] of runners) {
     const r = run(["gen", service, good, ...bad]);
     line(r.status === 2 && r.stderr.includes("Usage: viz check"), `gen '${bad.join(" ")}': usage error, exit 2`);
   }
+  // viz openapi
+  const described = run(["openapi", service, good]), api = JSON.parse(described.stdout) as { openapi?: string; "x-viz-adapter"?: { name?: string }; paths?: object };
+  line(described.status === 0 && api.openapi === "3.1.0" && api["x-viz-adapter"]?.name === "serveHttp" && JSON.stringify(Object.keys(api.paths ?? {})) === '["/v0/{entity}/cli/Ping"]', "openapi prints the description of the service, exit 0");
+  line(run(["openapi", service, good]).stdout === described.stdout, "openapi prints the same description, byte for byte, on a second run");
+  const apiOut = path.join(tmp, `openapi-${name}.json`), apiFile = run(["openapi", "--adapter=serveDurable", "--out", apiOut, service, good]);
+  line(apiFile.status === 0 && apiFile.stdout === "" && Object.keys((JSON.parse(fs.readFileSync(apiOut, "utf8")) as { paths: object }).paths).includes("/v0/{entity}/cli"), "openapi --adapter serveDurable --out FILE writes the file, with the path of a unit");
+  const apiJson = JSON.parse(run(["openapi", "--json", service, good]).stdout) as { result?: string; code?: string; adapter?: string; document?: string; version?: string };
+  line(apiJson.result === "described" && apiJson.code === "gen.described" && apiJson.adapter === "serveHttp" && apiJson.document === described.stdout && apiJson.version === pkg.version, "openapi --json: the description in an object, the same one as without it");
+  line(run(["openapi", "--text", service, good]).stdout.startsWith("described"), "openapi --text: a line, not the description");
+  const apiErr = run(["openapi", service, broken]);
+  line(apiErr.status === 2 && JSON.parse(apiErr.stdout).result === "error", "openapi with a syntax error: the error result, exit 2");
+  for (const bad of [["--out"], ["--adapter"], ["--adapter", "serveOther"], ["--runtime", "x"], ["--json", "--text"]]) {
+    const r = run(["openapi", service, good, ...bad]);
+    line(r.status === 2 && r.stderr.includes("Usage: viz check"), `openapi '${bad.join(" ")}': usage error, exit 2`);
+  }
   // the output is written entry by entry, with the bytes of JSON.stringify: a counterexample can be longer than any string
   {
     const all = (xs: Iterable<string>) => [...xs].join("\n");

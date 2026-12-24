@@ -893,7 +893,8 @@ Every verdict in native mode carries these rows; the reference mode carries only
 - **The representative** was first the least `κ` over every order inside the classes of equal signature. With `max` 8 or 9
   and jobs that are all alike it did not end, or ended the process, on a program that `R` proves in a second: the state
   budget does not see that work. It is now the one of section 3.2, with its bound: the same worker takes 55 states at `max
-  8` and 105 at `max 12`, at once. The counts are the same, one state for each orbit.
+  8` and 105 at `max 12`, at once. The number of orbits is the same, one state for each, where the whole graph is searched; a search that
+  stops early may count some states more or fewer (13,522 for 13,524 on a queue worker), since the order of the search is another.
 - **What building it found in this document**: the length of the counterexample (Corollary B), the count with time (OI-10),
   the states of Lemma B2 that differ in more than names, and the two conditions above. Each is corrected where it stands.
 - **F9' did not land first.** It changes verdicts, so it waits for the review. Layer B is checked on F9 and, on the graphs of
@@ -1134,7 +1135,7 @@ Every verdict in native mode carries these rows; the reference mode carries only
   zones so that the stored set does not depend on the order (remove a stored zone that a new one includes), which changes
   the counts of every program with time; (b) state the bound over the states without their zones, which are one per orbit,
   and report both counts. Recommended: (b).
-- **OI-11, the time of layer B.** The representative costs some 10 to 50 microseconds for each successor (signatures, and
+- **OI-11, the time of layer B.** The representative costs some 25 to 110 microseconds for each successor, more with a larger `max` (signatures, and
   for a tie the test of Lemma B3). Where B removes three states of four the search is faster; on "a broker port and a plain
   one", which has half the states, it takes twice the time (7.7 s against 3.4 s, the least of three runs). Solutions: (a)
   compute the signature and the key from the records of item 11's store, which most successors share with their parent, and
