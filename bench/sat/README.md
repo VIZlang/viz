@@ -32,7 +32,14 @@ Built from the source at these commits, on Linux or in WSL, without elevated rig
     (cd minisat/core && MROOT="$PWD/.." CFLAGS="-fpermissive -w" make r)     # minisat_release; needs the headers of zlib
     (cd aiger && ./configure.sh && make aigtoaig aigsim)
 
-A verified LRAT checker is optional (`--verified COMMAND`, with the arguments of cake_lpr) and none is pinned: see 6.2.
+A verified LRAT checker is optional: cake_lpr, https://github.com/tanyongkiam/cake_lpr at commit
+`2f20b1486c7c22d9e78417c6e956004b3f0bf1f2`, of which two files are built (no `make`), after their SHA-256 is compared:
+
+    d20ceae0d8fe973a03a1ba8db623b2594161721ab9091305ae60cd581dcc78f7  cake_lpr.S
+    bd498883fdc0577d734a771fe8197c5ff571f2abdd769b8dc95d46818db5cbbc  basis_ffi.c
+
+    gcc -O2 -DCML_HEAP_SIZE=1024 -DCML_STACK_SIZE=512 basis_ffi.c cake_lpr.S -o cake_lpr
+    npx tsx scripts/sat/differential.ts --set smoke --edits 3 --verified COMMAND    # --part K/N splits it
 
 ## The runs
 

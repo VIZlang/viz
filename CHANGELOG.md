@@ -918,8 +918,8 @@ breaking changes.
   Theorems 2 and 3 and lists what the language lacks to state it. Gates, milestones and risks follow, and the
   owner's twelve decisions, each accepted as recommended. Nothing is implemented and no verdict changes.
 - **The CI runs the tests in parallel jobs (development only).** The same tests as before, each once: `test:durable-runtime
-  --quick`, four fifths of the time, in four parts of its mutations (its new option `--shard K/N`), and all the others in one
-  job. `scripts/ci-parts.ts`, run in the CI, fails if the parts are not exactly the tests of the scripts, or if the last job
+  --quick`, four fifths of the time, in four parts of its mutations (its new option `--shard K/N`), and all the others in two
+  jobs. `scripts/ci-parts.ts`, run in the CI, fails if the parts are not exactly the tests of the scripts, or if the last job
   could pass when another did not; gate `ci-parts`. They are `npm test`, unchanged, and `npm run test:examples`,
   `test:replay` and `test:conformance`.
 - **The differential check of 0.3's solver (milestone M0.7; docs/design/0.3-m0-solver.md, 6.2 and 6.4; development
@@ -938,8 +938,8 @@ breaking changes.
   report stops ours at its time and gives the times of BMC over the queries that both solvers answered; a model may have
   more latches than a call takes arguments; and a reduction whose tests are spent ends there. Gate `sat-harness`: solvers and stand-ins for other programs with a defect each, all found. The
   speed report is written and still to be taken on a machine with no other load; the CI job is written and not
-  enabled; and no verified checker gives a second opinion on ours, which the design records as open. No verdict
-  changes.
+  enabled. A verified checker, cake_lpr, gives a second opinion on ours, by hand: it accepts all 811 proofs of the smoke
+  set and the 28 of 1,467 edited ones that ours accepts. No verdict changes.
 - **Incremental solving in 0.3's solver (milestone M0.5; docs/design/0.3-m0-solver.md, 3.9 and 5.3).** Assumptions, the
   core of an "unsat" under them, clauses and variables added between calls, groups of clauses with an activation literal,
   and `freeze`. A core is not trusted: the proof document states what is claimed (K1'), which is what the checker accepts

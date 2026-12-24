@@ -3,12 +3,12 @@
 //                                            `test:examples`, `test:replay` and `test:conformance`, each once, and that the
 //                                            workflow's last job passes only if every other one did
 //   npx tsx scripts/ci-parts.ts --part NAME  runs a part, one test after another up to the first that fails, as npm does
-// Nothing has to be added here for a new test: what is not split below is in the part `general`. test/ci-parts.ts tests the check.
+// Nothing has to be added here for a new test: what is not split or listed below is in the part `general`. test/ci-parts.ts tests the check.
 //
 // Measured (two runs of 2026-12-23 and 24, on GitHub's runner with 4 processors): test/durable-runtime.ts --quick takes 86 to
 // 104 minutes, nearly all in its 747 mutations, and all the rest 19 to 26; the start of a job (install and build) takes less than
-// one. So that suite alone is split, by its own --shard, into parts of about the length of the rest. Each run of a part ends
-// with the time of each test, to choose the numbers again.
+// one. So that suite is split, by its own --shard. The rest has grown since to some 40 minutes, and the longest of it are a part
+// of their own, `long`. Each run of a part ends with the time of each test, to choose the numbers and the list again.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -20,10 +20,13 @@ export interface Part { name: string; commands: Command[] }
 /** a test that is split, by its `--shard K/N`; the name of its parts; and how many */
 export interface Split { test: string; name: string; parts: number }
 export const SPLIT: readonly Split[] = [{ test: "test/durable-runtime.ts", name: "durable-runtime", parts: 4 }];
+/** the tests of the part `long`, with whatever options they are run */
+export const LONG: readonly string[] = ["test/parallel.ts", "test/differential/run-timed.ts", "test/conformance/conformance.ts", "test/tz-host.ts", "test/frontend.ts", "test/durable-l0.ts"];
 
-export function partsOf(all: readonly Command[], split = SPLIT): Part[] {
+export function partsOf(all: readonly Command[], split = SPLIT, long = LONG): Part[] {
   const of = (c: Command): Split | undefined => split.find((s) => s.test === c.words[0]);
-  return [{ name: "general", commands: all.filter((c) => !of(c)) }, ...split.flatMap((s) => Array.from({ length: s.parts }, (_, i) => ({
+  const rest = all.filter((c) => !of(c)), isLong = (c: Command): boolean => long.includes(c.words[0]!);
+  return [{ name: "general", commands: rest.filter((c) => !isLong(c)) }, { name: "long", commands: rest.filter(isLong) }, ...split.flatMap((s) => Array.from({ length: s.parts }, (_, i) => ({
     name: `${s.name}-${i + 1}`, commands: all.filter((c) => of(c) === s).map((c) => ({ ...c, name: `${c.name} --shard ${i + 1}/${s.parts}`, words: [...c.words, "--shard", `${i + 1}/${s.parts}`] })),
   })))];
 }
@@ -58,7 +61,7 @@ const CHECKS = ["npm run typecheck", "scripts/tz-check.sh", RUN];
 const GATE = ["        run: |", '          echo "$RESULTS"', '          for r in $RESULTS; do [ "$r" = success ] || exit 1; done'].map((l) => l.slice(4)).join("\n");
 
 /** What is wrong with the workflow, read as text: it is written in the plain form that this knows, and any other is refused. */
-export function wrongIn(yml: string, all: readonly Command[], parts: readonly Part[]): string[] {
+export function wrongIn(yml: string, all: readonly Command[], parts: readonly Part[], long = LONG): string[] {
   const wrong: string[] = [], lines = yml.replaceAll("\r\n", "\n").split("\n").filter((l) => !/^\s*(#|$)/.test(l)).map((l) => l.replace(/\s+$/, ""));
   const at = lines.indexOf("jobs:"), jobs = new Map<string, string[]>();
   if (at < 0) return ["the workflow has no line 'jobs:'"];
@@ -82,6 +85,7 @@ export function wrongIn(yml: string, all: readonly Command[], parts: readonly Pa
     if ((runs > 0) !== j.some((l) => l.startsWith("    part: "))) wrong.push(`the job '${n}' has a list of parts and does not run them, or has none`);
     else if (runs > 1) wrong.push(`the job '${n}' runs its parts ${runs} times`);
   }
+  for (const t of long) if (!all.some((c) => c.words[0] === t)) wrong.push(`the list of the long tests has '${t}', which is no test of the scripts`);
   return [...wrong, ...uncovered(all, lists, parts)];
 }
 

@@ -50,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [general, durable-runtime-1, durable-runtime-2, durable-runtime-3, durable-runtime-4]
+        part: [general, long, durable-runtime-1, durable-runtime-2, durable-runtime-3, durable-runtime-4]
     runs-on: ubuntu-latest
     defaults:
       run:

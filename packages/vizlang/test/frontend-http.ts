@@ -462,7 +462,8 @@ async function bounded(h: H) {
     };
     const mb = 1_000_000, post = (t: string, b: string, more = {}) => () => s.ask("POST", `/v0/e/cli/${t}`, { ...A, ...more }, b);
     // (first of a size at which quadratic time is seconds, not minutes)
-    await timed("a decimal with many zeros", 200, post("Slow", `{"p":"1.${"0".repeat(30_000)}"}`));
+    // (in quadratic time, 30,000 took about a second on the CI, which passed, and the million below 20 minutes; 60,000 take four)
+    await timed("a decimal with many zeros", 200, post("Slow", `{"p":"1.${"0".repeat(60_000)}"}`));
     must(times["a decimal with many zeros"] < 1000, `a decimal with many zeros takes ${times["a decimal with many zeros"]} ms`);
     await timed("a decimal with a million zeros", 200, post("Slow", `{"p":"1.${"0".repeat(mb)}"}`));
     await timed("a decimal with a million nines", 200, post("Slow", `{"p":"1.${"9".repeat(mb)}"}`));
