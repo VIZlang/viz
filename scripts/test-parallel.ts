@@ -1,7 +1,7 @@
 // `npm run check` on every core: the same build, typecheck and tests, the differential tests split by seed.
 //   npx tsx scripts/test-parallel.ts [--jobs N] [--shards K] [--verbose]
 // It builds first (the tests read dist/), then runs the typecheck and every test of `npm test`, `test:examples`,
-// `test:replay` and `test:conformance` (read from the package.json files, so a new test is picked up) in a pool of
+// `test:replay` and `test:conformance` (scripts/test-commands.ts reads them, so a new test is picked up) in a pool of
 // N processes (default: the number of cores). A differential test (test/differential/run*.ts with --count) runs as K
 // parts of its seeds (default: N) and a merge that makes its checks over the totals (test/differential/shard.ts), so
 // it checks what one run over all the seeds checks. Each test's output is printed when it ends (in full for a
@@ -14,9 +14,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { SAT_TESTS } from "../packages/vizlang/test/sat-list.js";
+import { command, testCommands, type Command } from "./test-commands.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const pkgDir = path.join(root, "packages", "vizlang");
 const tsx = path.join(root, "node_modules", "tsx", "dist", "cli.mjs");
 const args = process.argv.slice(2);
 for (const a of args) if (a.startsWith("--") && !["--jobs", "--shards", "--verbose"].includes(a)) throw new Error(`test-parallel: unknown option '${a}'`);
@@ -34,39 +35,12 @@ const verbose = args.includes("--verbose");
 interface Job { name: string; cwd: string; argv: string[]; after?: string[] }
 interface Done { job: Job; code: number; out: string; ms: number }
 
-/** The commands of an npm script: `tsx a.ts --x 1 && tsx b.ts`, each a tsx run in `cwd`. */
-const commandsOf = (script: string, cwd: string): Job[] => script.split("&&").map((c) => c.trim()).map((c) => {
-  // plain words only: a quote, an escape, a variable, a glob or another operator means something to the shell npm runs
-  // the script in, which this split would not reproduce (a quoted '--entries' would reach the test with its quotes)
-  // (words are separated by spaces only: a newline would start another command, a tab is not needed)
-  if (/[^\w ./:=,@+-]/.test(c)) throw new Error(`test-parallel: a test command with shell syntax this runner does not reproduce: ${c}`);
-  const words = c.split(/\s+/);
-  if (words[0] !== "tsx") throw new Error(`test-parallel: a test command that is not 'tsx …': ${c}`);
-  return { name: `${path.relative(root, cwd) || "."}: ${words.slice(1).join(" ")}`, cwd, argv: [tsx, ...words.slice(1)] };
-});
-
-const rootPkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
-const vizPkg = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8")) as { scripts: Record<string, string> };
-// npm runs a script's pre and post hooks around it; this runner launches the commands of the scripts directly, so a
-// hook on any script `npm run check` goes through would be skipped here: refuse to run rather than pass without it
-const hooked = [
-  ...["check", "build", "typecheck", "test", "test:examples", "test:replay", "test:conformance"].map((n) => ({ pkg: rootPkg, where: "package.json", n })),
-  ...["build", "test"].map((n) => ({ pkg: vizPkg, where: "packages/vizlang/package.json", n })),
-].flatMap(({ pkg, where, n }) => ["pre", "post"].filter((p) => Object.hasOwn(pkg.scripts, p + n)).map((p) => `${where}: ${p}${n}`));
-// the scripts around the tests, which this runner does itself (the build, the typecheck, npm test into the package):
-// a command added to one of them would run in npm run check and not here, so they must be these
-const mirrored: [Record<string, string>, string, string][] = [
-  [rootPkg.scripts, "check", "npm run build && npm run typecheck && npm test && npm run test:examples && npm run test:replay && npm run test:conformance"],
-  [rootPkg.scripts, "build", "npm run build --workspace vizlang"],
-  [rootPkg.scripts, "typecheck", "tsc --noEmit"],
-  [rootPkg.scripts, "test", "npm run test --workspace vizlang"],
-];
-for (const [scripts, n, body] of mirrored) if (scripts[n] !== body) throw new Error(`test-parallel: the script '${n}' is not the one this runner does ('${body}'): update scripts/test-parallel.ts with it`);
-if (hooked.length) throw new Error(`test-parallel: npm hooks this runner does not run (${hooked.join(", ")}); run npm run check, or add their commands to the runner`);
-const tests: Job[] = [
-  ...commandsOf(vizPkg.scripts.test, pkgDir),
-  ...["test:examples", "test:replay", "test:conformance"].flatMap((s) => commandsOf(rootPkg.scripts[s], root)),
-];
+const { unit, rest } = testCommands(root);
+const jobOf = (c: Command): Job => ({ name: c.name, cwd: c.cwd, argv: [tsx, ...c.words] });
+const isSat = (c: Command): boolean => c.words.length === 1 && c.words[0] === "test/sat.ts";
+if (!unit.some(isSat)) throw new Error("test-parallel: 'tsx test/sat.ts' is not in npm test: update scripts/test-parallel.ts with it");
+// test/sat.ts runs the solver's tests in one process; here each is a job
+const tests: Job[] = [...unit.flatMap((c) => (isSat(c) ? SAT_TESTS.map((t) => command(root, c.cwd, [`test/${t}.ts`])) : [c])), ...rest].map(jobOf);
 
 // the differential tests as parts, each followed by its merge
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-test-parallel-"));

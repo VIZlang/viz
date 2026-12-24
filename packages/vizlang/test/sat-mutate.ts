@@ -14,7 +14,22 @@ export function listing(heading: string): string {
   const from = PROOF.indexOf(`\n${heading}\n`);
   return from < 0 ? "" : /```ts\n([\s\S]*?)```/.exec(PROOF.slice(from))?.[1] ?? "";
 }
-export const importsOf = (file: string): string[] => ts.preProcessFile(read(file), true, true).importedFiles.map((i) => i.fileName);
+/** What a source imports, by any of the ways that a file has, and the names through which it could load or make code
+ *  without an import. An import whose name is computed is listed as its expression. */
+export function importsIn(source: string): string[] {
+  const found: string[] = [];
+  const NAMES = new Set(["require", "eval", "Function", "globalThis", "process"]);
+  const visit = (n: ts.Node): void => {
+    const from = ts.isImportDeclaration(n) || ts.isExportDeclaration(n) ? n.moduleSpecifier : ts.isExternalModuleReference(n) ? n.expression
+      : ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword ? n.arguments[0] : ts.isImportTypeNode(n) ? n.argument : undefined;
+    if (from) found.push(ts.isStringLiteral(from) ? from.text : from.getText());
+    else if (ts.isIdentifier(n) && NAMES.has(n.text) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n)) found.push(n.text);
+    ts.forEachChild(n, visit);
+  };
+  visit(ts.createSourceFile("source.ts", source, ts.ScriptTarget.ES2022, true));
+  return found;
+}
+export const importsOf = (file: string): string[] => importsIn(read(file));
 
 export type Edit = readonly [from: string, to: string];
 /** Allocations over 10^7 cells fail, as when memory runs out, so that no test takes gigabytes. */

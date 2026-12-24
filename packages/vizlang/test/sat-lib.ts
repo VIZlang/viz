@@ -123,11 +123,12 @@ export const bruteForce: SolveWithProof = (clauses) => {
   return { result: "unknown" };
 };
 
-/** The stub solver for a formula whose variables all follow, by propagation, from those of `order` (the leaves of a
- *  circuit): it decides these only, so the others may be many. */
+/** The stub solver for a formula whose variables mostly follow, by propagation, from those of `order` (the leaves of a
+ *  circuit): it decides these first, so the others may be many. Those that do not follow, as in the fast encoding, which
+ *  leaves out clauses, are decided after them. */
 export const solveOn = (order: readonly number[]): SolveWithProof => (clauses) => {
-  const steps: Step[] = [], model = new Set<number>();
-  if (refute(liveOf(clauses), clauses.length + 1, steps, order, model)) return { result: "unsat", proof: Int32Array.from(stream(steps)) };
+  const steps: Step[] = [], model = new Set<number>(), first = new Set(order);
+  if (refute(liveOf(clauses), clauses.length + 1, steps, [...order, ...upTo(variablesOf(clauses)).filter((v) => !first.has(v))], model)) return { result: "unsat", proof: Int32Array.from(stream(steps)) };
   return { result: "sat", model: Int8Array.from(upTo(variablesOf(clauses)), (v) => (model.has(v) ? 1 : -1)) };
 };
 
