@@ -20,7 +20,7 @@ breaking changes.
   was false of the key. An instance is now made only when no other has its key: an entry on a second name throws
   `runtime.instance_key_taken` (new; `InstanceKeyTaken`), and is answered 409 with that code by `serveHttp` and `serveDurable`; nothing is run or recorded.
   A VIZ sender settles such a message lost and its host is told the code: `serveHttp` through `onLost`, `serveDurable` through `onNotice`, which now has a notice of every unit
-  settled lost, kept in the instance's payload until the host was told, so that no error, crash or other commit loses it (only a store that loses the instance's state record can: docs/design/durable-proof.md 3.5). Two instances stored with one key go on, with a notice at the restart. The store's format is the same but for that list, there only while a loss is not told; a version before this one does not read it, and drops a loss not yet told if it commits on that instance, so its host is never told. Names with
+  settled lost, kept in the instance's payload until the host was told, so that no error, crash or other commit loses it (only a store that loses the instance's state record can: docs/design/durable-proof.md 3.5). Two instances stored with one key go on, with a notice at the restart. The store's format is the same but for that list, there only while a loss is not told. Names with
   different keys are answered as before; `instanceKey` is asked once for a request, not twice, and `snapshot` of a second name is refused too. docs/design/item9-proof.md, 3.12; tested by `test/instance-key.ts` and its mutations.
 - **A list whose own iterator gives other values than its places.** The runtime counted the places of a message's values, or of a read's arguments, and
   checked what the iterator gave: such a list was taken with fields unchecked or missing. Each place is now read once, by its number, and checked; the messages of a unit too.
@@ -194,16 +194,15 @@ breaking changes.
 - **Reads and senders over HTTP: `serveDurable` (item 9 of 0.2, milestone M3; docs/spec.md, "Over HTTP"; docs/design/item9-proof.md,
   3.11 and 6.13).** The checks and the options `authenticate`, `cors` and `onRequestError` of `serveHttp`; `authenticate` is asked
   for a VIZ peer too, and is given the store its signature verified (`peer`). The ids of two callers are apart in the store. An
-  id used again for another request is 409 `runtime.id_reuse`, by a hash in the commit's record (`input.content`, optional: a store
-  without it is read as before, and the version before reads one with it; but it does not know the ids by caller, so after a run with `authenticate` it runs a retry of a request taken before a second time:
-  go back a version with no retry pending). An id used again on a port that the component requires, in another conversation, or beside a new one in a unit is refused the same way, with no breach. An id received before the host gave `authenticate` is not
+  id used again for another request is 409 `runtime.id_reuse`, by a hash in the commit's record (`input.content`, optional). An id used again on a port that the component requires, in another conversation, or beside a new one in a unit is refused the same way, with no breach. An id received before the host gave `authenticate` is not
   run again: 409 `runtime.received_before` (new), which tells nothing of the first. The signed string of a request has a line for
   `Viz-Contract` and one for `Authorization` when it has them (a hand-off has the second when its peer's URL has a user and a password). *Answers that change*: a request with a fencing header and an `Origin` is
   403 `runtime.peer_unauthenticated`, for every program and under `peerAuth: "none"` too, where it was taken. Tested by `test/frontend-durable.ts` and its mutations.
 - **`serveDurable` refuses a start that no longer names its callers (item 9; `runtime.callers_unnamed`, new; docs/design/item9-proof.md, 3.13).** With `authenticate`
   the ids on record are by caller, and a start without it ran a retry again. The option `unnamedCallers: true` goes on all the same, with a notice; a retry is then
   409 `runtime.received_before`, and does not run, for every program of `serveDurable`; a VIZ peer's own is answered from its record.
-  An instance has one more optional member in the store (`callers`), which the version before ignores and drops.
+  An instance has one more optional member in the store (`callers`). The refused start leaves the run that serves as it was,
+  on VIZ's engine too: a `Store` may give `look()`, the store as it is before the fence (new, optional).
 - **Reads and senders in `DurableRuntime` (item 9 of 0.2, milestone M3; docs/spec.md, "In the durable runtime";
   docs/design/item9-proof.md, 3.10).** `read` gives a value on the last committed state, with the instance's count of commits, and
   is refused on a fenced run; `receive` and `receiveUnit` take `sender`, checked before the store is read; `authorize` asks

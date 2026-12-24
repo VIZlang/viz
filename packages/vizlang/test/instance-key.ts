@@ -17,9 +17,10 @@ import * as httpOf from "../src/runtime/http.js";
 import type * as RuntimeT from "../src/runtime/index.js";
 import * as runtime from "../src/runtime/index.js";
 import { check } from "../src/check/oracle.js";
-import { MemoryStore, canonical } from "../src/runtime/store/index.js";
+import { canonical } from "../src/runtime/store/index.js";
 import type * as StoreT from "../src/runtime/store/index.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
+import { newStore, onEngine } from "./engine-store.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 
 let failures = 0, passes = 0;
@@ -216,7 +217,7 @@ const goD = (dr: DurableT.DurableRuntime, e: string, id = `${e}1`) => thrown(() 
 const names = (st: StoreT.Store) => json(st.list().filter((x) => /ik\\?":/.test(json(st.read(x).state))));
 
 function stored({ D }: Mod) {
-  const st = new MemoryStore(), { dr, h } = run(D, one, st, 1);
+  const st = newStore(), { dr, h } = run(D, one, st, 1);
   must(goD(dr, "a") === null, "the first name is refused");
   const was = bytes(st), mems = () => (dr as unknown as { mems: Map<string, unknown> }).mems.size, m0 = mems();
   h.ran.length = 0;
@@ -231,7 +232,7 @@ function stored({ D }: Mod) {
   // (its host's error comes to the caller, also one that comes once)
   for (const times of [1, 9]) {
     let n = 0;
-    const sore = run(D, one, new MemoryStore(), 1, { instanceKey: () => { if (++n <= times) throw new Error("no key"); return "#z"; } });
+    const sore = run(D, one, newStore(), 1, { instanceKey: () => { if (++n <= times) throw new Error("no key"); return "#z"; } });
     must(thrown(() => sore.dr.snapshot("z"))?.message.includes("no key") === true && n === 1, `a snapshot whose instanceKey throws ${times} times asks it ${n} times`);
   }
   // (a run that has not started yet looks in the store)
@@ -243,9 +244,9 @@ function stored({ D }: Mod) {
   must(bytes(st) === was && !h.ran.length, "the refusal ran or stored something");
   must(mems() === m0, `the refusals leave ${mems() - m0} entries in the memory of the run`);
   // (an instance whose first step sends nothing has its key too: no settlement comes after its commit)
-  const still = run(D, one, new MemoryStore(), 1, { externals: { ok: () => false } });
+  const still = run(D, one, newStore(), 1, { externals: { ok: () => false } });
   must(goD(still.dr, "a") === null && goD(still.dr, "#a")?.code === TAKEN, "an instance that sent nothing has not its key");
-  const A = { sender: "A" }, rd = run(D, roled, new MemoryStore(), 1);
+  const A = { sender: "A" }, rd = run(D, roled, newStore(), 1);
   must(thrown(() => rd.dr.receive("a", "cli", "Go", [1], { id: "1", ...A })) === null && thrown(() => rd.dr.read("#a", "cli", "N", [], A))?.code === TAKEN, "a read of a second name is taken");
   must(rd.dr.read("c", "cli", "N", [], A).value === 0 && thrown(() => rd.dr.receive("#c", "cli", "Go", [1], { id: "1", ...A })) === null, "a read of a name with no instance takes its key");
   // the restart: the owner is found with no question to the host
@@ -256,7 +257,7 @@ function stored({ D }: Mod) {
 }
 
 /** the store `st`, with `at` called at each commit: it may throw before or after the commit is applied */
-const cutStore = (st: MemoryStore, at: (when: "before" | "after", x: string) => void): StoreT.Store => new Proxy(st, { get: (o, k) => {
+const cutStore = (st: StoreT.Store, at: (when: "before" | "after", x: string) => void): StoreT.Store => new Proxy(st, { get: (o, k) => {
   const f = Reflect.get(o, k) as unknown;
   if (k === "commit") return (x: string, ...a: unknown[]) => { at("before", x); const r = (o.commit as (...z: unknown[]) => unknown).call(o, x, ...a); at("after", x); return r; };
   return typeof f === "function" ? (f as (...z: unknown[]) => unknown).bind(o) : f;
@@ -265,7 +266,7 @@ const cutStore = (st: MemoryStore, at: (when: "before" | "after", x: string) => 
 function crashes({ D }: Mod) {
   // a commit that throws, not applied or applied with its answer lost: in the run that goes on, and in the next one
   for (const when of ["before", "after"] as const) for (const restart of [false, true]) {
-    const st = new MemoryStore();
+    const st = newStore();
     let cut = true;
     const s = cutStore(st, (w) => { if (cut && w === when) { cut = false; throw new Error("disk"); } });
     const first = run(D, one, s, 1);
@@ -280,7 +281,7 @@ function crashes({ D }: Mod) {
   // the same, asked for by a read, a tick or a snapshot of the other name
   for (const [what, g, f] of [["a read", roled, (d: DurableT.DurableRuntime) => d.read("#a", "cli", "N", [], { sender: "A" })], ["a tick", one, (d: DurableT.DurableRuntime) => d.tick("#a")], ["a snapshot", one, (d: DurableT.DurableRuntime) => d.snapshot("#a")]] as const) {
     let once = true;
-    const r1 = run(D, g, cutStore(new MemoryStore(), (w) => { if (once && w === "before") { once = false; throw new Error("disk"); } }), 1);
+    const r1 = run(D, g, cutStore(newStore(), (w) => { if (once && w === "before") { once = false; throw new Error("disk"); } }), 1);
     thrown(() => r1.dr.receive("a", "cli", "Go", [1], { id: "1", ...(g === roled ? { sender: "A" } : {}) }));
     must(!once && thrown(() => f(r1.dr)) === null, `${what} of a name whose key no instance has: ${thrown(() => f(r1.dr))?.message ?? "taken"}`);
   }
@@ -290,14 +291,14 @@ function crashes({ D }: Mod) {
     ["the state record lost", (D0: StoreT.Snapshot) => ({ ...D0, state: null }), true],
     ["a payload that cannot be read", (D0: StoreT.Snapshot) => ({ ...D0, state: { ...D0.state!, payload: { ...(D0.state!.payload as object), inst: "{" } }, records: new Map() }), true],
   ] as const) {
-    const bad = new MemoryStore();
+    const bad = newStore();
     goD(run(D, one, bad, 1, { transport: () => {} }).dr, "a");
     const s2 = new Proxy(bad, { get: (o, k) => { const f = Reflect.get(o, k) as unknown; return k === "read" ? (x: string) => (x === "a" ? view(bad.read(x)) : bad.read(x)) : typeof f === "function" ? (f as (...z: unknown[]) => unknown).bind(o) : f; } }) as unknown as StoreT.Store;
     const b = run(D, one, s2, 2), says = b.h.notices.filter((n) => n.includes("nor its key"));
     must(b.dr.quarantined("a") && says.length === (told ? 1 : 0) && (told ? says[0].includes("'a'") : goD(b.dr, "#a")?.code === TAKEN), `${what}: ${json(b.h.notices)}, and the second name ${goD(b.dr, "#a")?.message ?? "taken"}`);
   }
   // while the store cannot say whether the instance is there, its key is taken
-  const st = new MemoryStore();
+  const st = newStore();
   let cut = true, down = false;
   const inner = cutStore(st, (w) => { if (cut && w === "after") { cut = false; down = true; throw new Error("disk"); } });
   const s = new Proxy(st, { get: (_o, k) => (k === "read" ? (x: string) => { if (down && x === "a") throw new Error("disk"); return st.read(x); } : Reflect.get(inner, k)) });
@@ -305,24 +306,24 @@ function crashes({ D }: Mod) {
   goD(r.dr, "a");
   must(goD(r.dr, "#a")?.code === TAKEN, "a key whose instance the store cannot tell of is free");
   // a run that a later one fenced makes no instance, whatever it claims
-  const f = new MemoryStore(), old = run(D, one, f, 1), late = run(D, one, f, 2);
+  const f = newStore(), old = run(D, one, f, 1), late = run(D, one, f, 2);
   must(goD(late.dr, "#a") === null && goD(old.dr, "a")?.name === "RunStopped" && names(f) === '["#a"]', "a fenced run makes an instance");
   // from inside a step the other name is refused; a step that the host's error cut has made its instance all the same (its
   // observation is a commit), so it has the key: what the store holds says it
   let mode = "throw", seen: Thrown | null | undefined;
-  const n = run(D, one, new MemoryStore(), 1, { externals: { ok: () => { if (mode === "throw") { mode = ""; seen = goD(n.dr, "#a"); throw new Error("host"); } return true; } } });
+  const n = run(D, one, newStore(), 1, { externals: { ok: () => { if (mode === "throw") { mode = ""; seen = goD(n.dr, "#a"); throw new Error("host"); } return true; } } });
   must(goD(n.dr, "a")?.message.includes("host") === true && (seen as Thrown | null)?.code === TAKEN, `inside a step the other name gives ${json(seen)}`);
   must(goD(n.dr, "#a")?.code === TAKEN && goD(n.dr, "a", "a2") === null, "a step whose observation is on record has not its key");
   // an entry that commits nothing takes no key: a unit refused whole, and a clock that throws
   let cutU = true;
-  const uSt = new MemoryStore(), u = run(D, one, uSt, 1, { externals: { ok: () => { if (cutU) { cutU = false; throw new Error("host"); } return true; } } });
+  const uSt = newStore(), u = run(D, one, uSt, 1, { externals: { ok: () => { if (cutU) { cutU = false; throw new Error("host"); } return true; } } });
   must(thrown(() => u.dr.receiveUnit("a", "cli", [{ msg: "Go", values: [1], id: "u" }])) !== null && names(uSt) === "[]", `a unit cut by the host's error stores ${names(uSt)}`);
   must(goD(u.dr, "#a") === null && goD(u.dr, "a")?.code === TAKEN, "a unit that committed nothing has the key");
   let noon = true;
-  const k = run(D, timed, new MemoryStore(), 1, { clock: () => { if (noon) throw new Error("clock"); return 0; } });
+  const k = run(D, timed, newStore(), 1, { clock: () => { if (noon) throw new Error("clock"); return 0; } });
   must(goD(k.dr, "a")?.message.includes("clock") === true && (noon = false) === false && goD(k.dr, "#a") === null, "an entry that its clock cut has the key");
   // a tick of a name with no instance commits none, and takes no key
-  const t = run(D, timed, new MemoryStore(), 1);
+  const t = run(D, timed, newStore(), 1);
   t.dr.tick("a");
   must(goD(t.dr, "#a") === null, "a tick of a name with no instance takes its key");
 }
@@ -331,7 +332,7 @@ function crashes({ D }: Mod) {
 function losses({ D }: Mod) {
   const lost = (h: DHost) => h.notices.filter((n) => n.includes("settled lost"));
   for (const how of ["as it is", "the read after it throws", "its answer is lost", "the run ends"] as const) {
-    const st = new MemoryStore();
+    const st = newStore();
     let arm = false, down = false;
     const s = new Proxy(st, { get: (o, k) => {
       const f = Reflect.get(o, k) as unknown;
@@ -359,7 +360,7 @@ function losses({ D }: Mod) {
     must(!lost(run(D, one, st, 3).h).length, `${how}: told again once more was committed`);
   }
   // a unit of two, of which a message that the peer sent meanwhile shows the first taken
-  const units: DurableT.HandOff[] = [], t = run(D, twos, new MemoryStore(), 1, { transport: (u) => { units.push(u); } });
+  const units: DurableT.HandOff[] = [], t = run(D, twos, newStore(), 1, { transport: (u) => { units.push(u); } });
   t.dr.receive("e", "top", "Do", [], { id: "1" });
   t.dr.receive("f", "top", "Do", [], { id: "2" });
   must(units[0].messages.length === 2, "the two messages are not one unit");
@@ -370,7 +371,7 @@ function losses({ D }: Mod) {
   units[1].done("lost");
   must(lost(t.h).length === 2 && lost(t.h)[1].includes("2 messages, the last"), `a unit of two: ${json(t.h.notices)}`);
   // two settlements, of which the first could not be checked: each is told
-  const two = new MemoryStore();
+  const two = newStore();
   let fail = "", bad = false;
   const s2 = new Proxy(two, { get: (o, k) => {
     const f = Reflect.get(o, k) as unknown;
@@ -395,7 +396,7 @@ function lossesTogether(D: typeof DurableT) {
   type Plan = Map<number, (typeof FAULTS)[number]>;
   let played = 0, units = 0;
   const play = (plan: Plan, host: "nothing" | "sends" | "answers"): { n: number; at: number[] } => {
-    const at: number[] = [], wrong: string[] = [], st = new MemoryStore(), answered = new Map<string, "lost" | "taken">(), due = new Map<string, string>(), told = new Set<string>(), broken = new Set<string>(), earlier = new Set<string>();
+    const at: number[] = [], wrong: string[] = [], st = newStore(), answered = new Map<string, "lost" | "taken">(), due = new Map<string, string>(), told = new Set<string>(), broken = new Set<string>(), earlier = new Set<string>();
     const idOf = (e: StoreT.OutboxEntry) => JSON.parse(e.message as string) as { id: string; port: string };
     const what = () => `${json([...plan])}, a host that ${host} from a notice`;
     let n = 0;
@@ -467,10 +468,10 @@ function lossesTogether(D: typeof DurableT) {
 
 function pairs({ D }: Mod) {
   // a pair as a version without this rule left it: two stores of one run each, joined
-  const st = new MemoryStore(), { dr: first } = run(D, one, st, 1), other = new MemoryStore();
+  const st = newStore(), { dr: first } = run(D, one, st, 1), other = newStore();
   goD(first, "a"); goD(first, "b");
   goD(run(D, one, other, 1).dr, "#a");
-  const view = (st2: MemoryStore) => new Proxy(st, { get: (o, k) => {
+  const view = (st2: StoreT.Store) => new Proxy(st, { get: (o, k) => {
     if (k === "list") return () => [...o.list(), ...st2.list()];
     const f = Reflect.get(o, k) as unknown;
     if (k === "read" || k === "commit" || k === "outbox") return (x: string, ...a: unknown[]) => (Reflect.get(x === "#a" ? st2 : o, k) as (...z: unknown[]) => unknown).call(x === "#a" ? st2 : o, x, ...a);
@@ -491,7 +492,7 @@ const BEFORE = "cf4645515a4fec3b91ff50c53a2a46fb0c208ddab4b8498d91dd8be8b5faac30
 const digest = (D: typeof DurableT): string => {
   const out: string[] = [];
   for (const [g, more] of [[one, {}], [timed, {}], [plain, {}], [one, { externals: { ok: (n: unknown) => { if (n === 3) throw new Error("host"); return n === 1; } } }]] as const) {
-    const st = new MemoryStore(), { dr, h } = run(D, g, st, 1, more as never), said: unknown[] = [];
+    const st = newStore(), { dr, h } = run(D, g, st, 1, more as never), said: unknown[] = [];
     for (const e of ["a", "b", "a", "#c", "d"]) for (const n of [1, 3, 2]) said.push(thrown(() => said.push(dr.receive(e, "cli", "Go", (g === plain ? [] : [n]) as never, { id: `${e}${n}` })))?.message ?? "");
     if (g !== plain) dr.tick("e");
     out.push([bytes(st), json(said), json(h.oks), json(h.ran), json(h.notices)].join("\n").replace(/[0-9a-f]{64}/g, "HASH").replace(/[0-9a-f]{32}/g, "RUN").replace(/:[0-9a-f]+-[0-9a-f]+:/g, ":RUN:"));
@@ -519,7 +520,7 @@ async function overHttp({ R, H, D }: Mod) {
     const opts = (): RuntimeT.RuntimeOptions => ({ externals: { ok: () => { if (pass === "step") else1.rt.receive("#x", "cli", "Go", [1]); return true; } }, instanceKey: (e: string) => { asked.push(e); if (pass === "key") else1.rt.receive("#x", "cli", "Go", [1]); if (pass === "same name") else2.rt.receive(e, "cli", "Go", [1]); if (pass === "same runtime" && e !== "#a") self(); return e.startsWith("#") ? e : `#${e}`; }, onBreach: () => {} });
     const quiet = { peers: {}, onRequestError: () => {}, onError: () => {} };
     const authenticate = (r: HttpT.AuthRequest) => { auths.push(r.entity); return r.headers.authorization ?? null; };
-    const st = new MemoryStore(), stB = new MemoryStore();
+    const st = newStore(), stB = newStore();
     const plainS = await keep(H.serveHttp(one, opts(), quiet)), roledS = await keep(H.serveHttp(roled, opts(), { ...quiet, authenticate })),
       durableS = await keep(H.serveDurable(one, { ...opts(), ...quiet, store: st, generation: 1, peerAuth: "none", onNotice: (n: string) => { notices.push(n); } })),
       bothS = await keep(H.serveDurable(roled, { ...opts(), ...quiet, authenticate, store: stB, generation: 1, peerAuth: "none", onNotice: () => {} }));
@@ -563,12 +564,12 @@ async function overHttp({ R, H, D }: Mod) {
     const mem = await keep(H.serveHttp(teller, {}, { peers: { cli: plainS.url }, ...tries, onLost: (o, why) => { lost.push(`${o.entity} ${why}`); } }));
     mem.runtime.receive("#a", "top", "Do", []);
     must(await until(() => lost.length > 0) && lost[0].startsWith("#a ") && lost[0].includes(`409 ${TAKEN}`), `serveHttp's sender is told ${json(lost)}`);
-    const sst = new MemoryStore(), dur = await keep(H.serveDurable(teller, { store: sst, generation: 1, peers: { cli: durableS.url }, peerAuth: "none", ...tries, onNotice: (n: string) => { told.push(n); } }));
+    const sst = newStore(), dur = await keep(H.serveDurable(teller, { store: sst, generation: 1, peers: { cli: durableS.url }, peerAuth: "none", ...tries, onNotice: (n: string) => { told.push(n); } }));
     dur.runtime.receive("#a", "top", "Do", [], { id: "d1" });
     must(await until(() => told.some((n) => n.includes("settled lost"))) && told.filter((n) => n.includes("settled lost")).length === 1 && told.some((n) => n.includes("settled lost") && n.includes("'#a'") && n.includes(TAKEN)), `serveDurable's sender is told ${json(told)}`);
     // the other causes: no peer, an answer of another kind (which serveHttp takes for an answer to the message, after one try)
     for (const [what, peers, says] of [["no peer URL", {}, "no peer URL"], ["a peer that has no such port", { cli: roledS.url + "/none" }, "404"]] as const) {
-      const n: string[] = [], s = await keep(H.serveDurable(teller, { store: new MemoryStore(), generation: 1, peers, peerAuth: "none", ...tries, onNotice: (x: string) => { n.push(x); } }));
+      const n: string[] = [], s = await keep(H.serveDurable(teller, { store: newStore(), generation: 1, peers, peerAuth: "none", ...tries, onNotice: (x: string) => { n.push(x); } }));
       s.runtime.receive("#a", "top", "Do", [], { id: "d1" });
       must(await until(() => n.some((x) => x.includes("settled lost") && x.includes(says))), `${what}: serveDurable's sender is told ${json(n)}`);
     }
@@ -596,10 +597,11 @@ const SAYS: Record<string, string> = {
   same: "names with different keys, and a component without keys: the store, byte for byte, and the answers of the version before",
   overHttp: "over both adapters: 409 with one text, after the sender and allow; the host of a VIZ sender is told the code of the unit lost",
 };
-for (const [name, f] of Object.entries(GATES)) {
+for (const [name, f] of Object.entries(GATES)) for (const on of name === "inProcess" ? [""] : ["", ", on VIZ's engine"]) {
   let why = "";
-  try { await f({ R: runtime, H: httpOf, D: durable }); } catch (e) { why = (e as Error).message; }
-  line(!why, `${SAYS[name]}${why ? `: ${why}` : ""}`);
+  const mod = { R: runtime, H: httpOf, D: durable };
+  try { await (on ? onEngine(() => f(mod)) : f(mod)); } catch (e) { why = (e as Error).message; }
+  line(!why, `${SAYS[name]}${on}${why ? `: ${why}` : ""}`);
 }
 
 const RT = "runtime/index.ts" as const, DUR = "runtime/durable/index.ts" as const, HTTP = "runtime/http.ts" as const, FRONT = "runtime/http-frontend.ts" as const;

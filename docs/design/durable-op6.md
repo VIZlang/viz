@@ -472,6 +472,32 @@ moment fails and starts again: a delay).
 The rules of 4.1 to 4.5 are part of EO (6.7): argued here, gated in 0.2 by G4 and G8 extended with a paused writer at
 every file operation (section 9), and proved in 0.4 with N4.
 
+### 4.7 A look before the fence
+
+A start that is to be refused must not end the run that serves (docs/design/item9-proof.md, 3.13), and the engine reads
+its log at its fence. `look()` answers the store without one: it fences a **copy** of the directory, with the highest
+generation there can be, and gives the index of that recovery. The copy reads a file of the directory when recovery asks
+for it, and keeps in memory what recovery creates, links and appends to (its segment, the seals, a side file); it
+makes nothing durable, and deletes nothing. So the format of 4.1 does not change, nor the fence, whose code it runs. It
+costs one more recovery's read, and the memory of one more index until the start goes on.
+
+**Lemma E4 (a look).** (a) A look changes no file and no name of the directory, so no commit, check, fence, compaction or
+recovery of any run answers otherwise for it. (b) If it answers, it answers the store after a prefix of the commits
+appended, in their order, which contains each that was acknowledged before the look began; its last ones may be frames that a
+fence under way is about to make void, whose run was never told `ok`. Otherwise it throws. Proof. (a) Its operations on the directory are
+listings, reads and `stat`s. A run's checks (4.3) ask for the next segment, and for the links and the size of its own, and a
+look makes none. (b) The copy's segment `log-(n+1)` is made after a listing in which `n` was the highest, and recovery reads
+the log after it (R5), in increasing order. An acknowledged commit lies in a valid part (E2), in a segment up to `n` or in the base
+that covers it, so it is read, unless the log lost a file meanwhile, and then recovery lists again. What other runs create above
+`n` is not read, under the copy's own name: the answer stops there. A segment below `n` with a seal is
+read up to it; if the seal came after that segment was read, and names more than was read, recovery finds no whole frame at its
+end and stops. One with no seal is the last that a run appended to, or the one that a fence under way is about to seal: it is
+read up to its last whole frame, and frames that this fence does not cover are the void ones above. If a base came to cover `n+1`, the fence of the copy answers
+`fenced`, and the look throws. ∎ So what a look finds decides nothing that a run does but to stop: whoever goes on fences, and
+looks again at what the fence lets it read. Gate `look` of `test/durable-engine.ts`: at rest a look answers what a recovery
+answers, with a writer and with a new run paused at each file operation, and on crash images; and with the writer going on
+between any two operations of the look, a prefix that (b) allows, or an error, and the writer's own answers.
+
 ## 5. The proofs
 
 ### 5.1 The model of the proof

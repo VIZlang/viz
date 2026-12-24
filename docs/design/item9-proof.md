@@ -935,9 +935,9 @@ the owner's standing approval; all are for the owner's veto.
    is Q10's finding, 500 `runtime.recorded_not_run`, true of both: the id is on record, and no answer to this request is. The finding names both cases, and does not call the request a retry.
    (Rejected: `runtime.received_before`, which would be false of a sender's own retry, and hide the finding that Q10 owes it; to run it, against E3; and a mark for each id seen, a
    cost on every message for a text that only a sender who foresaw the pair could have left.) The hash is there only on the requests
-   of point 1, so the records of other programs do not change. *An earlier version reads a store with the field*: it compares no
-   fields of a record but by the hash of the whole, and answers a retry from the record without the comparison, as it did. **It does not know the ids by caller**: a host that goes back to it after a run with `authenticate` has it look for the id as it came, which is not on record, so *it takes a retry of a request
-   that was taken under a caller for a new one, and runs it a second time*. Its code cannot be changed; the changelog and docs/spec.md say so. A run of this version after it has both ids on record, and runs neither again (point 7). OI-27 has what would make an earlier version refuse such a store.
+   of point 1, so the records of other programs do not change. *A commit of 0.2 before this point reads a store with the field*: it compares no
+   fields of a record but by the hash of the whole, and answers a retry from the record without the comparison, as it did. **It does not know the ids by caller**: after a run with `authenticate` it looks for the id as it came, which is not on record, so *it takes a retry of a request
+   that was taken under a caller for a new one, and runs it a second time*. A run of this code after it has both ids on record, and runs neither again (point 7). No published version is such a one: 3.13, 4.
 9. *A read* is `GET` as in 3.3, with the version of 3.10, 6; `Viz-Store` and `Viz-Generation` are those of every answer. An instance stored under other rules
    of a named zone is 503 `runtime.tz_stored_mismatch` with `Retry-After`, for a read as for a message. A run that a later one fenced closes the connection,
    as for a message: it has nothing to say of the instance.
@@ -1001,17 +1001,21 @@ client is told any more what became of a request that it made. So the store says
    It is not read off the ids: before 3.11 a sender could give that text as the id of a message of its unit, and would then keep the service from starting.
 2. *The start.* `serveDurable` without `authenticate` looks for the member on every instance, before it fences the store, and again on what the restart reads after it. When one has it the start fails with
    `runtime.callers_unnamed`, whose text and values name the first such instance and their number. By the first look the store is as it was, and the run that serves goes on; the second is for a commit between the two, and this
-   run then stops, having taken no input and handed nothing. A store that is read only once it is fenced, as VIZ's engine, has the second look alone: the start is refused all the same, but a run that served the store is then
-   fenced and over (OI-26); a first look that throws leaves it to the second too. A start with `authenticate` looks for nothing.
+   run then stops, having taken no input and handed nothing. VIZ's engine reads its log at its fence, so it has a look of its own, which changes nothing (`look`, durable-op6.md 4.7, Lemma E4). A first look that throws, and one of a store of the host's that is
+   read only once it is fenced and has no `look`, leaves it to the second: the start is refused all the same, but a run that served the store is then fenced and over. A start with `authenticate` looks for nothing.
 3. *To go on all the same* a host gives the option `unnamedCallers: true`, at each such start. The ids on record under a caller are then nobody's: a retry of one is refused (3.11, 7), and a notice (`onNotice`) says so, with the first such instance and
    their number. The member stays. With `authenticate` the option changes nothing. (Rejected: that one such start removes the member. A start after it would refuse a retry with nothing said at the start.)
-4. *A version before* knows no such member: it ignores it, and drops it at its next commit on the instance. So a host may go back a version, as before; what is refused after it came again is said by Lemma N.
-   (Rejected: a format that the version before refuses, with which no host could go back.)
-5. *What it costs*: a start without `authenticate` reads each instance once more; no request costs more.
+4. *A version before.* No published version can read such a store: 0.1.1 has the runtime that keeps nothing and its HTTP adapter (`serveHttp`), and no store. So the only code that reads one and does not know the member is a commit of 0.2 before this point,
+   which ignores it, and drops it at its next commit on the instance; what is refused after such a run is said by Lemma N. Nothing is built for that case (OI-27), and the changelog and docs/spec.md do not speak of it.
+   **The rule for what comes**: from the first release with the durable runtime on, a payload with a member that changes whether an entry may run is refused by a version that does not know it. Two released versions may then meet on one store,
+   and one that passed over such a member would run what the other had refused. The payload has no form for this yet, since its reader passes over a member it does not know: OI-27.
+5. *What it costs*: a start without `authenticate` reads each instance once more, and on VIZ's engine the log once more; no request costs more.
 6. *What it does not find*: a host that gives the same caller another name (OI-25).
 
 **Tests** (`test/frontend-durable.ts`, gate `unnamed`), each point with a mutation: the start refused with the store's bytes and the run that serves as they were; a commit between the two looks; the option, its
-notice and the retry it refuses; a client's id that is the text of a pair, and a host that never gives `authenticate`; a commit without an id after one with; a store on VIZ's engine; and a store that the version before wrote to.
+notice and the retry it refuses; a client's id that is the text of a pair, and a host that never gives `authenticate`; a commit without an id after one with; a store on VIZ's engine, whose files and whose serving run a refused start leaves as they were; and a store that the version before wrote to.
+Every gate of the milestone that starts a runtime runs on the reference store and on VIZ's engine (`test/engine-store.ts`, which opens the engine again at each fence, as a start of another process does): `frontend-durable.ts`,
+`frontend-runtime.ts`, `instance-key.ts` and `zones-runtime.ts`. The mutations run on the reference store.
 
 ## 4. The generated client
 
@@ -1825,9 +1829,9 @@ has checked every instance. (4) The start throws that error at the two looks alo
 **What it restores.** Let every start on a store be of a version with the member and without `unnamedCallers`. Then no run without `authenticate` serves a store on which an id is recorded under a sender, by (2) and (3). So an id
 recorded so is looked for only under what `authenticate` gave, and with the host's promise that this is the same value for the same caller, a retry of a request on record is found (3.11, 6 to 8), or is Q10's finding.
 
-**After a version before.** Let one run the store in between. By (2) an instance on which it committed nothing is still marked, and (3) holds of it. One on which it committed lost the mark, and by (1) nothing is refused for it: if no other
-is marked, a start without `authenticate` serves with nothing said at its start; a retry of an id under a sender on that instance is refused all the same (3.11, 7: the ids are on record in the payload, which the version before keeps), and the first one is told to the operator. The next id recorded under a sender marks it again. So going back and coming again never has a start refused that (4)
-does not allow, and loses the refusal of the start for the instances written meanwhile, and no other. What the version before itself does with such an id is in 3.11, 8.
+**After a commit of 0.2 before this point.** Let one run the store in between. By (2) an instance on which it committed nothing is still marked, and (3) holds of it. One on which it committed lost the mark, and by (1) nothing is refused for it: if no other
+is marked, a start without `authenticate` serves with nothing said at its start; a retry of an id under a sender on that instance is refused all the same (3.11, 7: the ids are on record in the payload, which that commit keeps), and the first one is told to the operator. The next id recorded under a sender marks it again. So going back and coming again never has a start refused that (4)
+does not allow, and loses the refusal of the start for the instances written meanwhile, and no other. What that commit itself does with such an id is in 3.11, 8.
 
 ## 7. The closed loop: the ledger rows of item 9
 
@@ -2475,14 +2479,13 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   the renames that the host knows of; (c) an option that gives a caller's key apart from its sender, so that the name or the role may change and the ids on record do not; it does not help when the key
   itself changes, and a store written before has the senders as keys; (d) an id on record under any other sender is not run, and is answered as one received before: it finds every rename, but two callers that both
   chose the id `1` would refuse each other, and one would learn of the other's request, against Lemma S (rejected). Recommended: (b), when a host needs to rename its callers.
-- **OI-26, a refused start on VIZ's engine ends the run that serves.** The engine reads its log at its fence, so a start without `authenticate` on a store whose ids are by caller
-  is refused after it has fenced a run that served the store (3.13, 2); nothing is run or lost, and the service is down until a start that names its callers.
-  Solutions: (a) as built, the host stops the old run before it starts the new one, as in a deploy of one run at a time; (b) the engine reads its log, without a new segment, for a look before the fence: what it finds may be behind the run that serves, and the look after the
-  fence decides as now; it writes nothing, and costs one more recovery's read at such a start. Recommended: (b), with its own cases in the engine's tests.
-- **OI-27, an earlier version runs a retry of an id by caller a second time.** (3.11, 8.) It reads the store, finds no record of the id as it came, and runs the request. No member that it does not know stops it: it reads the members it knows and drops the others. Solutions: (a) as built, the changelog
-  and docs/spec.md say it, and a host goes back with no retry pending; (b) an instance with `callers` keeps its state (`inst`, a JSON text) behind a word that is not JSON, which this version takes off: an earlier one then throws at its start, at the first such instance, before
-  it takes a message or hands a unit, and the store goes on under this version. It costs a word on each such instance; the error is one of `JSON.parse`, which shows the first characters of the text; and a host that once gave `authenticate` cannot go back a version on that store. An instance
-  without the mark has the bytes it has. Recommended: (b), if the owner prefers a refusal to a second run: 3.13, 4 chose to let a host go back.
+- **OI-26, a refused start on VIZ's engine ended the run that serves.** The engine reads its log at its fence, so a start without `authenticate` on a store whose ids are by caller
+  was refused after it had fenced a run that served the store. Solutions: (a) the host stops the old run before it starts the new one; (b) the engine reads its log, without a new segment, for a look before the fence. **Built: (b)** (3.13, 2; durable-op6.md 4.7).
+- **OI-27, a version that does not know a member of the payload passes over it.** (3.11, 8; 3.13, 4.) The reader takes the members it knows, and its next commit writes no other; the payload has no number of its form either, and one is passed over in the same way. So a commit of 0.2 before
+  3.11 finds no record of an id by caller as it came, and runs a retry of its request a second time. No published version has the durable runtime (0.1.1 has the runtime that keeps nothing, and `serveHttp`), so none can read such a store, and nothing is built for a return between commits of 0.2.
+  What is open is the form of 3.13's rule for the versions that come, which must be in the first release that has the durable runtime: a reader that is out cannot be taught to refuse. Solutions: (a) an optional member `needs`, the names of the members that a reader must know; a version refuses a payload that names one it
+  does not. No payload of 0.2 has it, so no byte changes, and a member that only informs may still be added without it; (b) a number of the form, higher than the reader's is refused: any new form then refuses every version before it, also where the new member is not used; (c) every unknown member is refused: the same, and a member that only
+  informs could not be added without it. Recommended: (a).
 
 ## 14. Decisions for the owner
 

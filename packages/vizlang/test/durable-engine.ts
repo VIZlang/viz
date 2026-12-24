@@ -82,6 +82,9 @@ const MUTATIONS: Mutation[] = [
     from: "catch (e) { if (codeOf(e) !== \"ENOENT\" && codeOf(e) !== \"EPERM\") throw e; }", to: "catch { /* any error */ }" },
   { name: "fence-after-close", what: "a fence taken by a closed engine (it writes a segment to the log)", file: "engine.ts",
     from: "    if (this.broken || this.closed) this.usable();", to: "    if (this.broken) this.usable();" },
+  { name: "look-in-place", what: "4.7: a look fences the directory itself", file: "engine.ts", from: "new Engine(new CopyFS(this.fs), {", to: "new Engine(this.fs, {" },
+  { name: "look-changed-log", what: "4.7: a look whose log changed answers a store that is empty", file: "engine.ts", from: "if (copy.fence(Number.MAX_SAFE_INTEGER) !== \"ok\") throw", to: "if (copy.fence(Number.MAX_SAFE_INTEGER) === undefined as never) throw" },
+  { name: "look-after-close", what: "4.7: a look of a closed engine taken", file: "engine.ts", from: "  look(): Look {\n    if (this.closed || this.broken) this.usable();\n", to: "  look(): Look {\n" },
   { name: "no-version-check", what: "no version check in the engine (6.4 step 1, SA2)", file: "engine.ts",
     from: "if (this.idx.version(x) !== expect || g !== this.F) return \"conflict\";", to: "if (g !== this.F) return \"conflict\";" },
   { name: "no-dir-fsync", what: "no directory fsync after a new segment (6.4)", file: "engine.ts",
@@ -980,6 +983,81 @@ function overlappingFences(E: Eng, f: Fails): { schedules: number; images: numbe
   return { schedules, images };
 }
 
+/** a look (durable-op6.md 4.7, Lemma E4). At rest, it answers what a recovery of the directory answers, and changes no file:
+ *  with the writer paused at every operation, with a new run paused at every one of its own, and on crash images. While the
+ *  writer goes on, it answers the store after a prefix of the commits, with every one acknowledged before it began, or
+ *  throws; the writer's answers are those that it gives alone */
+function gateLook(E: Eng, f: Fails): void {
+  const lookAt = (fsys: ActorFS) => dump(new E.Engine(fsys, { nonce: "l" }).look());
+  const asked = /^(list$|read |exists )/;
+  let schedules = 0, images = 0, threw = 0, behind = 0;
+  /** at rest: the same answer as a recovery of a clone, or both stop */
+  const rest = (emu: Emu, where: string): boolean => {
+    schedules++;
+    const hist: Rec[] = [], l = step(emu, "L", lookAt, hist, Infinity, []);
+    const wrote = hist.find((r) => !asked.test(r.desc));
+    if (!f.ok(!wrote, `look, ${where}: a look does ${wrote?.desc} on the directory`)) return false;
+    const r = attempt(() => { const e = new E.Engine(emu.clone(), { nonce: "r" }); e.fence(1000); return dump(e); });
+    const got = l.status === "done" ? l.value : l.status === "error" ? `throws (${(l.error as Error).message})` : "paused";
+    return f.ok(got === r, `look, ${where}: a look answers another store than a recovery (${got.slice(0, 200)}; the recovery: ${r.slice(0, 200)})`);
+  };
+  if (!rest(new Emu(), "an empty directory")) return;
+  // the writer: commits, a compaction, commits, a compaction twice in a row (the second takes the name that a look gave its own segment)
+  const W = (fsys: ActorFS): StepRes[] => {
+    const out: StepRes[] = [], e = new E.Engine(fsys, { nonce: "w", store: "S" }), r = rng(55);
+    if (e.fence(1) !== "ok") throw new Error("the writer is fenced at its start");
+    let n = 0;
+    const commit = (x: string) => { const k = fsys.k, v = e.version(x), T = mkT(r, x, v + 1, commitId("w", ++n), 1, [], n % 3 === 0); out.push({ kind: "commit", x, T, expect: v, ans: e.commit(x, v, 1, T), ops: [k, fsys.k] }); };
+    const compact = () => { const k = fsys.k; out.push({ kind: "compact", ans: e.compact(), ops: [k, fsys.k] }); };
+    commit("a"); commit("b"); commit("a"); compact(); commit("b"); commit("c"); compact(); compact(); commit("a"); commit("b");
+    return out;
+  };
+  const whole: Rec[] = [], alone = step(new Emu(), "W", W, whole, Infinity, []);
+  if (!f.ok(alone.status === "done" && alone.value.every((s) => s.ans === "ok"), "look: the writer alone fails")) return;
+  const commits = (alone as { value: StepRes[] }).value.filter((s) => s.kind === "commit"), len = whole.length;
+  const m = new MemoryStore(), prefixes = [dump(m), ...commits.map((s) => { applyTo(m, s.x!, s.T!); return dump(m); })];
+  const ackedAt = (k: number) => commits.filter((s) => s.ops[1] <= k).length, sentAt = (k: number) => commits.filter((s) => s.ops[0] < k).length;
+  const stride = quick ? 7 : 1;
+  for (let i = 0; i <= len; i += stride) {
+    const emu = new Emu(), hw: Rec[] = [];
+    step(emu, "W", W, hw, i, []);
+    if (!rest(emu, `the writer paused after ${i} operations`)) return;
+    if (i % 5 === 0) for (const img of emu.images({ dirBound: 2, sectorBound: 1, max: 6 })) { images++; if (!rest(img.fs, `the writer crashed after ${i} operations`)) return; }
+    // the look paused after each of its operations, the writer going on by a few of its own, or to its end
+    for (let j = 1; j < 40; j++) {
+      let over = false;
+      for (const d of [1, 4, 15, 40, len]) {
+        const at = emu.clone(), h = [...hw], hl: Rec[] = [], log: Entry[] = [];
+        if (step(at, "L", lookAt, hl, j, log).status !== "paused") { over = true; break; }
+        schedules++;
+        step(at, "W", W, h, d, log);
+        const l = step(at, "L", lookAt, hl, Infinity, log), w = step(at, "W", W, h, Infinity, log), where = `the writer paused after ${i} operations, a look after ${j}, the writer ${d} more`;
+        if (!f.ok(w.status === "done" && w.value.every((s) => s.ans === "ok"), `look, ${where}: the writer's answers change`)) return;
+        if (l.status === "error") { threw++; continue; }
+        const v = l.status === "done" ? prefixes.indexOf(l.value) : -1;
+        if (!f.ok(v >= ackedAt(i) && v <= sentAt(i + d), `look, ${where}: the store after ${v} commits, of which ${ackedAt(i)} were acknowledged before the look and ${sentAt(i + d)} sent by its end`)) return;
+        if (v < ackedAt(i + d)) behind++;
+      }
+      if (over) break;
+    }
+  }
+  // a new run paused at each of its operations, the writer (of generation 1) at some of its own
+  const base = new Emu(), baseHist: Rec[] = [], baseLog: Entry[] = [];
+  step(base, "W", writer(E, true), baseHist, Infinity, baseLog);
+  for (let i = 0; i <= 40; i += quick ? 20 : 4) for (let j = 0; ; j += stride) {
+    const emu = base.clone(), hw = [...baseHist], hn: Rec[] = [], log = [...baseLog];
+    step(emu, "W", writer(E, false), hw, i, log);
+    const n = step(emu, "N", newRun(E), hn, j, log);
+    if (!rest(emu, `the writer paused after ${i} operations, a new run after ${j}`)) return;
+    if (n.status !== "paused") break;
+  }
+  const over = new E.Engine(new Emu(), { nonce: "c" });
+  over.fence(1); over.close();
+  f.ok(String(attempt(() => over.look())).includes("closed"), "look: a closed engine answers a look");
+  f.ok(threw > 0 && behind > 0, `look: the schedules reached a log that changed (${threw}) and a look behind the writer (${behind})`);
+  f.notes.push(`${schedules} schedules, ${images} crash images; ${threw} looks threw at a log that changed, ${behind} were behind the writer`);
+}
+
 function gateG8fence(E: Eng, f: Fails): void {
   const first = firstFences(E, f);
   if (f.list.length) return;
@@ -1170,7 +1248,7 @@ async function gateG8real(E: Eng, f: Fails): Promise<void> {
 
 type Gate = (E: Eng, f: Fails) => void | Promise<void>;
 // edges first: it takes a tenth of a second, and with --quick a mutation stops at the first gate that fails
-const GATES: [string, Gate][] = [["edges", gateEdges], ["g3", gateG3], ["g8lock", gateG8lock], ["g8fence", gateG8fence], ["g4", gateG4]];
+const GATES: [string, Gate][] = [["edges", gateEdges], ["g3", gateG3], ["g8lock", gateG8lock], ["g8fence", gateG8fence], ["look", gateLook], ["g4", gateG4]];
 const REAL: [string, Gate][] = [["g5real", gateG5real], ["g8real", gateG8real]];
 
 async function main(): Promise<number> {

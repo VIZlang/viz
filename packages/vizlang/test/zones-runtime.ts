@@ -27,6 +27,7 @@ import type * as StoreT from "../src/runtime/store/index.js";
 import { type Pair, load, loadGenerated } from "../../../test/conformance/harness.js";
 import { rng } from "./differential/generate-timed.js";
 import { Emu } from "./durable-engine-fs.js";
+import { newStore, onEngine as engineStores } from "./engine-store.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 
 let failures = 0, passes = 0;
@@ -409,7 +410,7 @@ async function foreignRefusal(serve: typeof serveDurable, R: Rt): Promise<string
   const its = { ...mine.rt.exportInstance("q")!, rules: [] };
   let passed = "";
   console.error = () => {};
-  const srv = await serve(gBad, { store: new MemoryStore(), generation: 1, clock: () => at, peers: {}, peerAuth: "none", onBreach: () => {}, onNotice: () => {}, onError: () => {}, onViolation: () => { try { mine.rt.importInstance("q", its); } catch (e) { passed = String((e as { code?: unknown }).code); throw e; } } });
+  const srv = await serve(gBad, { store: newStore(), generation: 1, clock: () => at, peers: {}, peerAuth: "none", onBreach: () => {}, onNotice: () => {}, onError: () => {}, onViolation: () => { try { mine.rt.importInstance("q", its); } catch (e) { passed = String((e as { code?: unknown }).code); throw e; } } });
   try {
     const r = await fetch(`${srv.url}/v0/e/cli/Bad`, { method: "POST", headers: { "content-type": "application/json", "message-id": "b1" }, body: "{}" }), text = await r.text();
     return passed === STORED && r.status === 500 && r.headers.get("retry-after") === null ? null : `the refusal of another runtime, thrown by a hook (${passed || "none"}): ${r.status} ${text}`;
@@ -452,7 +453,7 @@ const gSender = await loadGenerated(load("contract In { message Do  protocol { i
 /** the same with the order of item 9 (a host that gives `cors`), whose answers are its own */
 const ordered = (serve: typeof serveDurable): typeof serveDurable => (g, o) => serve(g, { ...o, cors: { origins: ["https://shop.example"] } });
 async function storedOverHttp(serve: typeof serveDurable): Promise<string | null> {
-  const at = T("2027-03-28T00:30Z"), st = new MemoryStore(), a = turn(durOther, gOther, st, 1, at, { horizon: 1 });
+  const at = T("2027-03-28T00:30Z"), st = newStore(), a = turn(durOther, gOther, st, 1, at, { horizon: 1 });
   a.dr.receive("e", "cli", "Ping", [], { id: "p1", from: "SQ", generation: 2 });
   a.dr.receive("e", "cli", "Go", ["2027-03-28T04:00"], { id: "g1", from: "SQ", generation: 2 });
   const errors: string[] = [], srv = await serve(gParis, { store: st, generation: 2, clock: () => at + 10 * HOUR, peers: {}, peerAuth: "none", onBreach: () => {}, onNotice: () => {}, onError: (e) => { errors.push(e.message); }, horizon: 1 });
@@ -613,7 +614,7 @@ function episodes(R: Rt, D: Dur): string | null {
     for (const [what, before, after] of NAMES) for (const [how, old] of [["the 0.1 runtime", false], ["the 0.1 runtime", true], ["the durable runtime", false], ["the durable runtime", true]] as const) {
       const used = (n: string[]) => sets.filter((s) => s.every((z) => n.includes(z)));
       for (const s1 of used(before)) for (const s2 of used(after)) {
-        const going = [false, false], said: string[] = [], want: string[] = [], st = new MemoryStore();
+        const going = [false, false], said: string[] = [], want: string[] = [], st = newStore();
         let kept: RuntimeT.InstanceData | null = null, g = 0;
         // (one step begins the instance; the second goes on with what the first began)
         for (const [names, set] of [[before, s1], [after, s2], [before, s1]] as [[string, string], string[]][]) {
@@ -676,7 +677,7 @@ function renamed(R: Rt, D: Dur): string | null {
     }
     // a tick on a ledger stored by names, of the clocks that differ still, commits nothing (durable-proof.md 3.7)
     {
-      const kept = new MemoryStore(), t1 = turn(D, gBefore, kept, 1, at);
+      const kept = newStore(), t1 = turn(D, gBefore, kept, 1, at);
       storesNames(t1);
       for (const id of ["a1", "a2"]) t1.dr.receive("e", "cli", "Ping", [], { id });
       const was = instOf(t1, "e"), t2 = turn(D, gBefore, kept, 2, at);
@@ -684,7 +685,7 @@ function renamed(R: Rt, D: Dur): string | null {
       if (!/"tz":\["Europe\/Paris"\]/.test(was) || instOf(t2, "e") !== was || t2.breaches.length) return `ticks on a ledger stored by names: ${was}, then ${instOf(t2, "e")}, told ${JSON.stringify(t2.breaches)}`;
     }
     // the durable runtime: a refused unit that finds nothing new leaves what is stored, and one that finds the other zone's keeps both
-    const st = new MemoryStore(), a = turn(D, gBefore, st, 1, at);
+    const st = newStore(), a = turn(D, gBefore, st, 1, at);
     a.dr.receive("e", "cli", "Ping", [], { id: "a1" }); a.dr.receive("e", "cli", "Ping", [], { id: "a2" });
     const b = turn(D, gAfter, st, 2, at), was = instOf(b, "e");
     const unit = (n: string) => b.dr.receiveUnit("e", "cli", ["Ping", "Nope"].map((msg) => ({ msg, values: [], id: n + msg }))).outcome;
@@ -717,8 +718,8 @@ async function adapterTimer(serve: typeof serveHttp): Promise<string | null> {
 console.log("[an instance stored under other rules (O5)]");
 for (const [name, stores] of [["the reference store", inMemory], ["the engine", onEngine]] as const) { const bad = storedRules(runtime, durable, stores); line(bad === null, bad ? `${name}: ${bad}` : `${name}: equal hashes go on under another release; other hashes: no step from any entry, nothing lost, and the old version goes on`); }
 for (const [name, stores] of [["the reference store", inMemory], ["the engine", onEngine]] as const) { const bad = storedEntries(runtime, durable, stores); line(bad === null, bad ? `${name}: ${bad}` : `${name}: a pending breach reported, no contract timeout armed or taken, a stale run fenced, a finding thrown, one notice, a message settled lost`); }
-{ const bad = (await storedOverHttp(serveDurable)) ?? (await storedOverHttp(ordered(serveDurable))) ?? (await foreignRefusal(serveDurable, runtime)); line(bad === null, bad ?? "over HTTP: 503 and Retry-After, a stale run fenced, a finding, a retry answered from its record, no timer fired; another runtime's refusal is a 500"); }
-{ const bad = episodes(runtime, durable) ?? renamed(runtime, durable); line(bad === null, bad ?? "a zone renamed, split in two names or merged with another of the same rules: each clock's episode goes on, ends and begins on its own, told once"); }
+for (const on of ["", "on VIZ's engine, "]) { const all = async () => (await storedOverHttp(serveDurable)) ?? (await storedOverHttp(ordered(serveDurable))) ?? (await foreignRefusal(serveDurable, runtime)), bad = await (on ? engineStores(all) : all()); line(bad === null, on + (bad ?? "over HTTP: 503 and Retry-After, a stale run fenced, a finding, a retry answered from its record, no timer fired; another runtime's refusal is a 500")); }
+for (const on of ["", "on VIZ's engine, "]) { const all = async () => episodes(runtime, durable) ?? renamed(runtime, durable), bad = await (on ? engineStores(all) : all()); line(bad === null, on + (bad ?? "a zone renamed, split in two names or merged with another of the same rules: each clock's episode goes on, ends and begins on its own, told once")); }
 
 console.log("[Q7: the host's tz data against the pinned table]");
 {

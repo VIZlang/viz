@@ -1164,19 +1164,16 @@ this section says; every other program as "Generating code and running it" does.
 - **Ids.** `Message-Id` and `Idempotency-Key` are one id, on record in the store, and each caller's ids are its own when the host gives `authenticate`: no
   text given as an id names another's, and the id of a message of a unit that begins with a line feed is refused (400). A
   retry is answered from the record, as in the adapter's section. An id used again for another message or content, or in another conversation, is 409
-  `runtime.id_reuse`, and nothing runs, on a port that the component requires too, and for a unit with one such id; it is compared while the first one's record is kept (`horizon`). A store written by an earlier version has no hash to compare, and its retries are answered as
-  they were; an earlier version reads a store of this one, and answers a retry without the comparison. **It does not know the ids by caller**: after a run with
-  `authenticate`, a retry of a request taken under a caller is a new request to an earlier version, and runs a second time. Go back a version with no retry pending.
+  `runtime.id_reuse`, and nothing runs, on a port that the component requires too, and for a unit with one such id; it is compared while the first one's record is kept (`horizon`).
 - **When a host starts to give `authenticate`**, the ids already on record are of nobody known. A request with one of them does not
   run, and is answered 409 `runtime.received_before`, with nothing of what became of the first: who asks may be another
   caller. The client then does not know the outcome of its request: it finds out by a read, or asks its user, and does not send the
   request with a new id before that, which may do it twice. A unit of a VIZ peer whose store the record names is answered
   as a retry.
 - **When a host stops giving `authenticate`**, the start fails with `runtime.callers_unnamed`, before anything is run: the ids on record are by caller, and
-  no client could be told any more what became of a request taken before. (On VIZ's engine the start fences the store first, so a run that served it is over.) `unnamedCallers: true` goes on all the same, with a notice at each such start: a request with an id that is
+  no client could be told any more what became of a request taken before. The store, and a run that serves it, stay as they were. `unnamedCallers: true` goes on all the same, with a notice at each such start: a request with an id that is
   on record under any caller does not run, and is answered 409 `runtime.received_before`, but to the VIZ peer whose store the record names, which is answered as a retry; the first one refused in a run is told by `onNotice`. When the host gives `authenticate` again,
-  each caller's ids are its own as before, and those received meanwhile are of nobody known. A store that an
-  earlier version wrote to meanwhile has lost the mark on the instances it wrote. That a caller keeps its name, across starts too, is the
+  each caller's ids are its own as before, and those received meanwhile are of nobody known. That a caller keeps its name, across starts too, is the
   host's to see to: under another name its retries are another caller's.
 - **Answers written before the body is read** (404, 405, 413, a preflight, `runtime.origin_refused`) have no fencing header with
   `peerAuth` keys. A run that a later one fenced answers nothing, and closes the connection.
@@ -1626,7 +1623,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   gives one key), throws a `RuntimeError` of code `runtime.instance_key_taken`, over HTTP 409 with
   `"outcome": "rejected"` and that code. Nothing is run, made or recorded, and the key stays with the name whose instance was
   made first, across restarts, until the host removes it (`importInstance` of `null`, in process). `instanceKey` is asked once for each request to a name with no instance.
-  Two instances with one key that an older version stored go on, and the host is told of them at the restart (`onNotice`; in process, standard error); a third name is refused. The runtime keeps a conversation per key, counts them against `max` and
+  Two instances with one key that the store holds already go on, and the host is told of them at the restart (`onNotice`; in process, standard error); a third name is refused. The runtime keeps a conversation per key, counts them against `max` and
   refuses an opening beyond it (outcome `refused`). An opening that finds `max + 1` conversations on the port
   (open ones, and closed ones with a message of the component still in flight) is one the semantics' peer cannot
   send yet: it is not taken (outcome `deferred`, no event, nothing recorded, its id included), and the sender

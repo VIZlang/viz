@@ -979,7 +979,7 @@ const MUTATIONS: Mutation[] = [
   { name: "peer-key-notice-absent", what: "11.2: no notice of the store's id and public key at the start", file: HTTP,
     edits: [["  if (auth.mode === \"keys\") notice(", "  if (auth.mode === \"never\") notice("]] },
   { name: "look-reads-twice", what: "item9-proof.md 3.13: the look of a start before its fence reads each instance twice", file: DUR,
-    edits: [["marked(this.store.read(x))", "[this.store.read(x), this.store.read(x)].some(marked)"]] },
+    edits: [["marked(at.read(x))", "[at.read(x), at.read(x)].some(marked)"]] },
   { name: "look-with-authenticate", what: "item9-proof.md 3.13: a start with authenticate looks at each instance before its fence", file: HTTP,
     edits: [["unnamedCallers: named ? undefined : goOn,", "unnamedCallers: goOn,"]] },
   { name: "peer-sender-unsigned", what: "11.2: the sender does not sign its hand-offs", file: HTTP,
@@ -12079,9 +12079,8 @@ async function gateOwesRate(mod: Mod, f: Fails, b: Backend): Promise<void> {
     if (!acts) { await s?.close(); s = await serve(); }
     const many = [...seen].filter(([k, n]) => k !== "wake" && n > (RATE_ROUND[k] ?? RATE_ELSE) * (own + wakes));
     f.ok(!many.length, `[${b}] ${fault.name} for ever, at ${entry}${how}: nothing is called without a pause (in ${own} entries and ${wakes} wakes ${many.map(([k, n]) => `${k} ${n} times`).join(", ")})`);
-    // (one start while it fails: the instances listed once and the one instance read once; VIZ's engine answers neither before its
-    // fence. A start with `authenticate` looks for nothing)
-    const looks = entry !== "the restart" || named ? [] : b === "memory" && !fault.fails.includes("list") ? ["list", "read"] : ["list"];
+    // (one start while it fails: the instances listed once and the one instance read once, or one look of VIZ's engine. A start with `authenticate` looks for nothing)
+    const looks = entry !== "the restart" || named ? [] : b !== "memory" ? ["look"] : fault.fails.includes("list") ? ["list"] : ["list", "read"];
     f.ok(look.join() === looks.join(), `[${b}] ${fault.name} for ever, at ${entry}${how}: before its fence a start asks the store for ${looks.join(", ") || "nothing"} (${look.join(", ") || "nothing"})`);
     const early = soon.splice(0);
     f.ok(!early.length, `[${b}] ${fault.name} for ever, at ${entry}${how}: the instance is tried again at most once per retryDelay for each cause (${early.slice(0, 3).join("; ")}; ${early.length} in all)`);

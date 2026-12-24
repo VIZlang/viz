@@ -1222,10 +1222,10 @@ export class DurableRuntime {
   private *startSteps(): Gen<void> {
     if (this.begun) throw new Error("the durable runtime is started once");
     // item 9 (3.13): a start that is to be refused leaves the store, and the run that serves it, as they are. A store that is read only
-    // once it is fenced (VIZ's engine) is looked at after the fence, as every store is; so is one whose read throws here
+    // once it is fenced (VIZ's engine) has a look of its own; one whose look throws is looked at after the fence, as every store is
     if (this.opts.unnamedCallers === false) {
       let named: string[] = [];
-      try { named = this.store.list().filter((x) => marked(this.store.read(x))); } catch { /* the look after the fence */ }
+      try { const at = this.store.look?.() ?? this.store; named = at.list().filter((x) => marked(at.read(x))); } catch { /* the look after the fence */ }
       this.unnamed(named, false);
     }
     if (this.store.fence(this.g) !== "ok") { this.stopRun("the store refused the fence: a later run holds it"); throw new RunStopped("fenced at the restart (R5)"); }

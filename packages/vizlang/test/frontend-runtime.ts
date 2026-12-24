@@ -15,12 +15,13 @@ import * as http from "../src/runtime/http.js";
 import type * as RuntimeT from "../src/runtime/index.js";
 import * as runtime from "../src/runtime/index.js";
 import { FaultyStore } from "../src/runtime/store/faulty.js";
-import { MemoryStore, canonical } from "../src/runtime/store/index.js";
+import { canonical } from "../src/runtime/store/index.js";
 import type * as StoreT from "../src/runtime/store/index.js";
 import { compare, domains, inProcess, load, loadGenerated, traces } from "../../../test/conformance/harness.js";
 import { Beside } from "./differential/beside.js";
 import { rng } from "./differential/generate-timed.js";
 import { referenceTimed } from "./differential/regions.js";
+import { newStore, onEngine } from "./engine-store.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 
 let failures = 0, passes = 0;
@@ -891,7 +892,7 @@ function durableRun(D: typeof DurableT, g: RuntimeT.Generated, st: StoreT.Store,
   return { dr, h };
 }
 function stored(D: typeof DurableT) {
-  const base = new MemoryStore(), { store, log } = logged(base), { dr, h } = durableRun(D, shelf, store, 1);
+  const base = newStore(), { store, log } = logged(base), { dr, h } = durableRun(D, shelf, store, 1);
   const put = (r: DurableT.DurableRuntime, n: number, id: string, more: object = A) => r.receive("e", "cli", "Put", [n], { id, ...more });
   const sum = (r = dr, e = "e") => r.read(e, "cli", "Sum", [], A);
   const mems = () => (dr as unknown as { mems: Map<string, unknown> }).mems.size;
@@ -925,7 +926,7 @@ function stored(D: typeof DurableT) {
   // during a step, from the host's functions and at each point of the commit: refused, and the step is as it would be
   const seen = new Map<string, Set<string>>(), look = (w: string) => { const x = thrown(() => sum()); if (!seen.has(w)) seen.set(w, new Set()); seen.get(w)!.add(x === null ? "read" : x.code ?? x.message); };
   h.hook = look;
-  const at = durableRun(D, shelf, new MemoryStore(), 1, { hook: (p) => { if (/^chi[0-4]/.test(p)) { const x = thrown(() => at.dr.read("e", "cli", "Sum", [], A)); must(x?.code === "runtime.reentrant_delivery", `a read at ${p} gives ${x?.message ?? "a value"}`); seen.set("points", new Set(["refused"])); } } });
+  const at = durableRun(D, shelf, newStore(), 1, { hook: (p) => { if (/^chi[0-4]/.test(p)) { const x = thrown(() => at.dr.read("e", "cli", "Sum", [], A)); must(x?.code === "runtime.reentrant_delivery", `a read at ${p} gives ${x?.message ?? "a value"}`); seen.set("points", new Set(["refused"])); } } });
   put(at.dr, 1, "q");
   put(dr, 0, "p9");
   h.hook = undefined;
@@ -950,7 +951,7 @@ function stored(D: typeof DurableT) {
   // breach that a read finds is kept
   {
     let bad: "" | "down" | "broken" = "down";
-    const own3 = new MemoryStore();
+    const own3 = newStore();
     put(durableRun(D, shelf, own3, 1).dr, 1, "w");
     const s3 = new Proxy(own3, { get: (o, k) => { const f = Reflect.get(o, k) as unknown; return k === "read" ? (x: string) => { if (bad === "down") throw new Error("disk"); const D0 = o.read("e"); return bad === "broken" ? { ...D0, records: new Map() } : o.read(x); } : typeof f === "function" ? (f as (...z: unknown[]) => unknown).bind(o) : f; } }) as unknown as StoreT.Store;
     bad = "";
@@ -963,7 +964,7 @@ function stored(D: typeof DurableT) {
   // nor does it drop what the run remembers of an instance it has met: a unit answered `unknown` is not settled `lost` after it (Lemma U)
   {
     let down = false;
-    const own4 = new MemoryStore(), s4 = new Proxy(own4, { get: (o, k) => { const f = Reflect.get(o, k) as unknown; return k === "read" ? (x: string) => { if (down) throw new Error("disk"); return o.read(x); } : typeof f === "function" ? (f as (...z: unknown[]) => unknown).bind(o) : f; } }) as unknown as StoreT.Store;
+    const own4 = newStore(), s4 = new Proxy(own4, { get: (o, k) => { const f = Reflect.get(o, k) as unknown; return k === "read" ? (x: string) => { if (down) throw new Error("disk"); return o.read(x); } : typeof f === "function" ? (f as (...z: unknown[]) => unknown).bind(o) : f; } }) as unknown as StoreT.Store;
     const { dr: r4, h: h4 } = durableRun(D, shelf, s4, 1);
     put(r4, 1, "m");
     const first = h4.units.at(-1)!;
@@ -979,19 +980,19 @@ function stored(D: typeof DurableT) {
   }
   // an `onBreach` that throws does not hide the breach of the sender, and its error reaches the caller too (rule H)
   {
-    const sore = durableRun(D, shelf, new MemoryStore(), 1, { onBreach: () => { throw new Error("the sink is closed"); } });
+    const sore = durableRun(D, shelf, newStore(), 1, { onBreach: () => { throw new Error("the sink is closed"); } });
     const x = thrown(() => put(sore.dr, 1, "z", { sender: "C" })) as (Error & { breach?: string[]; hookError?: unknown }) | null;
     must(String(x?.hookError).includes("the sink is closed"), `the error of an onBreach that throws at a sender is ${String(x?.hookError)}`);
     must(x?.name === "StepError" && x.breach?.length === 1 && x.breach[0].startsWith("sender_form: "), `an onBreach that throws at a sender of no value of the type gives ${x?.name}: ${x?.message}`);
   }
   // one reported from within a step of the same instance leaves that step whole
-  const inStep = durableRun(D, shelf, new MemoryStore(), 1);
+  const inStep = durableRun(D, shelf, newStore(), 1);
   inStep.h.hook = (w) => { if (w === "external") thrown(() => inStep.dr.authorize("e", "cli", "Put", "B")); };
   must(put(inStep.dr, 2, "i").outcome === "received" && inStep.h.units.length === 2 && sum(inStep.dr).value === 2, "a sender asked about during a step breaks the step");
   // and a breach that the step meets after it is the step's still: on record, with its id
   const met = (ask: boolean) => {
     let yes = false; // (an external that is not pure, asked twice)
-    const { dr: r, h: its } = durableRun(D, pureShelf, new MemoryStore(), 1, { checkPure: true, externals: { ok: () => { if (ask) thrown(() => r.authorize("e", "cli", "Put", "B")); return (yes = !yes); } } });
+    const { dr: r, h: its } = durableRun(D, pureShelf, newStore(), 1, { checkPure: true, externals: { ok: () => { if (ask) thrown(() => r.authorize("e", "cli", "Put", "B")); return (yes = !yes); } } });
     thrown(() => put(r, 2, "i"));
     return json(its.breaches.map(([x, id]) => [x, id !== undefined]));
   };
@@ -1006,7 +1007,7 @@ function stored(D: typeof DurableT) {
   const strange = dr.receiveUnit("e", "cli", Object.assign([{ msg: "Put", values: [0], id: "odd" }], { [Symbol.iterator]: function* () { /* nothing */ } }) as never, A);
   must(strange.outcome === "taken" && strange.deliveries.length === 1, `a unit whose iterator gives nothing is ${json(strange)}`);
   // the host's `instanceKey` is asked for a name with no instance alone, and may not enter it meanwhile
-  const asked: string[] = [], k = durableRun(D, perKey, new MemoryStore(), 1, { instanceKey: (e) => { asked.push(e); const x = thrown(() => k.dr.receive(e, "cli", "Go", [], { id: "n" })); asked.push(x?.code ?? "taken"); return `#${e}`; } });
+  const asked: string[] = [], k = durableRun(D, perKey, newStore(), 1, { instanceKey: (e) => { asked.push(e); const x = thrown(() => k.dr.receive(e, "cli", "Go", [], { id: "n" })); asked.push(x?.code ?? "taken"); return `#${e}`; } });
   must(k.dr.read("f", "cli", "Mine", ["#f"]).value === true && json(asked) === '["f","runtime.reentrant_delivery"]', `a read of a key asks ${asked.join()}`);
   // PO13 (b): a run that a later one fenced gives no value, and stops
   const two = durableRun(D, shelf, base, 2);
@@ -1025,7 +1026,7 @@ function stored(D: typeof DurableT) {
   must(thrown(() => sum(q.dr))?.name === "StoreBreach" && q.dr.quarantined("e") && thrown(() => sum(q.dr)) !== null, "a read of a state that lost a commit gives a value");
   // an error of the store in a read is the caller's alone
   let down = true;
-  const s3 = new MemoryStore(), r3 = durableRun(D, shelf, new Proxy(s3, { get: (o, key) => { const g = Reflect.get(o, key) as unknown; return typeof g !== "function" ? g : key === "read" ? (x: string) => { if (down) throw new Error("disk"); return o.read(x); } : (g as (...a: unknown[]) => unknown).bind(o); } }), 1);
+  const s3 = newStore(), r3 = durableRun(D, shelf, new Proxy(s3, { get: (o, key) => { const g = Reflect.get(o, key) as unknown; return typeof g !== "function" ? g : key === "read" ? (x: string) => { if (down) throw new Error("disk"); return o.read(x); } : (g as (...a: unknown[]) => unknown).bind(o); } }), 1);
   must(thrown(() => sum(r3.dr))?.message === "disk" && !r3.dr.owing("e"), "an error of the store in a read marks the instance owed");
   down = false;
   must(sum(r3.dr).value === 0, "a read after an error of the store is refused");
@@ -1045,7 +1046,7 @@ async function refusals(R: Rt, H: typeof HttpT, D: typeof DurableT) {
     // the durable runtime refuses the request clauses alone, and serveDurable with it (3.11)
     must(what === "a request clause" ? x?.code === forms : x === null, `the durable runtime of a program with ${what} gives ${x?.message ?? "no error"}`);
     let served: unknown = "none";
-    try { await (await D2(g, { store: new MemoryStore(), generation: 1, port: 0, peers: {}, peerAuth: "none", onNotice: () => {} })).close(); } catch (e) { served = (e as { code?: string }).code; }
+    try { await (await D2(g, { store: newStore(), generation: 1, port: 0, peers: {}, peerAuth: "none", onNotice: () => {} })).close(); } catch (e) { served = (e as { code?: string }).code; }
     must(served === (what === "a request clause" ? forms : what === "a sender" ? undefined : "none"), `serveDurable of a program with ${what} gives ${String(served)}`);
   }
   for (const g of asClient) must(thrown(() => new R.Runtime(g))?.code === forms, "the runtime takes a component that requires a contract with these forms");
@@ -1074,12 +1075,12 @@ const gates = (R: Rt, H: typeof HttpT, D: typeof DurableT, seeds: number): Recor
   exchange: () => exchange(R), edges: () => edges(R), conforms: () => conforms(R), deviations: () => deviations(R), freshKeys: () => freshKeys(R), freshPlaces: () => freshPlaces(R), twoSenders: () => twoSenders(R), inputs: () => inputs(R), rangeEnd: () => rangeEnd(R), senders: () => senders(R), reads: () => reads(R), walks: () => walks(R, seeds), stored: () => stored(D), refusals: () => refusals(R, H, D),
 });
 console.log("[the gates]");
-for (const [name, f] of Object.entries(gates(runtime, http, durable, 400)) as [Gate, () => unknown][]) {
+for (const [name, f] of Object.entries(gates(runtime, http, durable, 400)) as [Gate, () => unknown][]) for (const on of name === "stored" || name === "refusals" ? ["", ", on VIZ's engine"] : [""]) {
   try {
-    const did = await f() as Record<string, number> | undefined;
-    line(true, SAYS[name]);
+    const did = await (on ? onEngine(f) : f()) as Record<string, number> | undefined;
+    line(true, `${SAYS[name]}${on}`);
     if (did) { console.log(`        ${Object.entries(did).map(([k, n]) => `${k}: ${n}`).join("; ")}`); if (name === "walks") line(["a reply", "a retry", "taken", "an id reused", "out of the protocol", "beyond max", "a restart", "a reply's name", "an odd input", "a used key"].every((k) => did[k] > 20), "the random clients do each of these more than 20 times"); }
-  } catch (e) { line(false, `${name}: ${(e as Error).stack?.split("\n").slice(0, e instanceof Fails ? 1 : 4).join(" ")}`); }
+  } catch (e) { line(false, `${name}${on}: ${(e as Error).stack?.split("\n").slice(0, e instanceof Fails ? 1 : 4).join(" ")}`); }
 }
 {
   const r = generate(CLIENT, CLIENTCOMP), n = generate(READER, READERCOMP), p = generate(SERVICE, COMP);

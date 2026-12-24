@@ -12,8 +12,9 @@ import * as http from "../src/runtime/http.js";
 import type * as HttpT from "../src/runtime/http.js";
 import { Engine, RealFS } from "../src/runtime/store/engine/index.js";
 import { internalOf } from "../src/runtime/durable/index.js";
-import { MemoryStore, type Store } from "../src/runtime/store/index.js";
+import type { Json, Store, Txn } from "../src/runtime/store/index.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
+import { newStore, onEngine } from "./engine-store.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 
 let failures = 0, passes = 0;
@@ -62,10 +63,19 @@ service S { provides go: G dedup  requires cli: T }`, "component C for S { on go
 // ---------------------------------------------------------------- a server, its store and raw requests
 
 /** a store that counts what is asked of it */
-class Counted extends MemoryStore {
+class Counted implements Store {
+  readonly of = newStore();
   reads = 0; commits = 0;
-  override read(x: string) { this.reads++; return super.read(x); }
-  override commit(...a: Parameters<MemoryStore["commit"]>) { this.commits++; return super.commit(...a); }
+  read(x: string) { this.reads++; return this.of.read(x); }
+  commit(x: string, expect: number, g: number, T: Txn) { this.commits++; return this.of.commit(x, expect, g, T); }
+  get look(): Store["look"] { const l = this.of.look; return l && (() => l.call(this.of)); }
+  fence(g: number) { return this.of.fence(g); }
+  list() { return this.of.list(); }
+  outbox(x: string) { return this.of.outbox(x); }
+  stop(g: number, notice: Json) { this.of.stop(g, notice); }
+  stops() { return this.of.stops(); }
+  stopRecord(g: number) { return this.of.stopRecord(g); }
+  id() { return this.of.id(); }
 }
 interface Answer { status: number; headers: nodeHttp.IncomingHttpHeaders; text: string; raw: Buffer; body: Record<string, unknown>; mq: Buffer }
 interface Log { asked: HttpT.AuthRequest[]; said: unknown[]; breaches: string[]; notices: string[]; refused: unknown[] }
@@ -126,8 +136,8 @@ const seen = (a: Answer) => `${a.status} ${a.text.slice(0, 220)}`;
 const put = (n: number) => json({ n });
 const unit = (...ids: [string, number][]) => json({ messages: ids.map(([id, n]) => ({ message: "Put", id, fields: { n } })) });
 /** what is stored of an instance, but for what a read or a refusal may not change */
-const stored = (s: Served, e = "e") => { const D = MemoryStore.prototype.read.call(s.store, e) as ReturnType<MemoryStore["read"]>; return json([D.state, [...D.records]]); };
-const inputs = (s: Served, e = "e") => [...(MemoryStore.prototype.read.call(s.store, e) as ReturnType<MemoryStore["read"]>).records.values()].flatMap((r) => (r.kind === "commit" && r.input ? [r.input] : []));
+const stored = (s: Served, e = "e") => { const D = s.store.of.read(e); return json([D.state, [...D.records]]); };
+const inputs = (s: Served, e = "e") => [...s.store.of.read(e).records.values()].flatMap((r) => (r.kind === "commit" && r.input ? [r.input] : []));
 
 // ---------------------------------------------------------------- the gates
 
@@ -348,7 +358,7 @@ async function upgraded(h: H) {
 /** a start that does not name the callers of a store whose ids are by caller (3.13, Lemma N) */
 async function unnamed(h: H) {
   const post = (s: Served, id: string | undefined, as: Record<string, string> = {}, e = "e") => s.ask("POST", `/v0/${e}/cli/Put`, { ...as, ...(id !== undefined ? { "message-id": id } : {}) }, put(1));
-  const has = (s: Counted, e: string) => ((MemoryStore.prototype.read.call(s, e) as ReturnType<MemoryStore["read"]>).state!.payload as { callers?: unknown }).callers;
+  const has = (s: Counted, e: string) => (s.of.read(e).state!.payload as { callers?: unknown }).callers;
   /** the error of a start without authenticate, or null; what it ran, if anything, is closed */
   const start = async (store: Counted, o: Options = {}, g = open, v = h): Promise<{ code?: string; coded?: { values: unknown }; message: string } | null> => { try { await (await served(v, g, o, store)).close(); return null; } catch (e) { return e as never; } };
   const refused = async (store: Counted, entity: string, instances: number, what: string) => { const e = await start(store); must(e?.code === "runtime.callers_unnamed" && json(e.coded?.values) === json({ entity, instances }), `${what}: the start gives ${e ? `${e.message} ${json(e.coded?.values)}` : "no error"}`); };
@@ -365,6 +375,7 @@ async function unnamed(h: H) {
   // a commit between the look and the fence
   const race = new (class extends Counted {
     fenced = false;
+    override get look() { return undefined; } // (its look is its `read`)
     override fence(g: number) { this.fenced = true; return super.fence(g); }
     override read(x: string) { const D = super.read(x); if (this.fenced || !D.state) return D; const { callers: _, ...payload } = D.state.payload as Record<string, never>; return { ...D, state: { ...D.state, payload } }; }
   })();
@@ -390,7 +401,20 @@ async function unnamed(h: H) {
   const plainly = new Counted();
   await withServer(h, open, {}, async (s) => { must((await post(s, json(["A", "c"]))).status === 200 && has(plainly, "e") === undefined, "a client marks an instance by its id"); }, plainly);
   must(await start(plainly) === null, "a store whose host never named its callers is refused");
-  // a store that is read only once it is fenced, as VIZ's engine: each start opens it, and the same start is refused after the fence
+  // a store of a host's that is read only once it is fenced, and has no look: the look after the fence decides
+  const late = new (class extends Counted {
+    begun = false;
+    override get look() { return undefined; }
+    override fence(g: number) { this.begun = true; return super.fence(g); }
+    override list() { if (!this.begun) throw new Error("fence it first"); return super.list(); }
+  })();
+  for (const [o, code] of [[{}, null], [{ authenticate: who }, null], [{}, "runtime.callers_unnamed"]] as const) {
+    late.begun = false;
+    const e = await start(late, o);
+    must((e?.code ?? e?.message ?? null) === code, `a start on a store that is read only once it is fenced gives ${e?.message}`);
+    if (o.authenticate) await withServer(h, open, o, async (s) => { must((await post(s, "c", A)).status === 200, "a message is refused on such a store"); }, late);
+  }
+  // VIZ's engine on files, opened by each start
   const dir = fs.mkdtempSync(path.join(tmp, "engine-"));
   let engines = 0;
   const opened = async (o: Options): Promise<string | undefined> => {
@@ -400,6 +424,14 @@ async function unnamed(h: H) {
   const starts = [];
   for (const o of [{}, { authenticate: who }, {}, { unnamedCallers: true }, { authenticate: who }]) starts.push(await opened(o));
   must(json(starts) === json([null, null, "runtime.callers_unnamed", null, null]), `the starts on the engine give ${json(starts)}`);
+  // beside a run that serves: the refused start changes no file, and the run goes on
+  const serving = new Engine(new RealFS(dir), { nonce: "serving" });
+  try { await withServer(h, open, { authenticate: who }, async (s) => {
+    // (a name deleted while the run holds its file open is still listed on Windows, and cannot be read: a temporary one)
+    const files = () => json(fs.readdirSync(dir).filter((n) => !n.startsWith("tmp-")).sort().map((n) => [n, fs.readFileSync(path.join(dir, n)).toString("base64")])), was = files();
+    must(await opened({}) === "runtime.callers_unnamed" && files() === was, "a start refused on the engine beside a run that serves writes to its directory");
+    must((await post(s, "after", A)).status === 200 && !s.s.runtime.isStopped, "a start refused on the engine ends the run that serves");
+  }, serving as unknown as Counted); } finally { serving.close(); }
   // a version before writes to one instance, and then to the other (Lemma N)
   const old = (await beforeOf()) ?? h;
   if (old !== h) {
@@ -415,14 +447,17 @@ async function unnamed(h: H) {
 async function faults(h: H) {
   let down = true;
   const no = () => new Error("secret of the host");
-  for (const fails of [() => { throw no(); }, () => Promise.reject(no())]) await withServer(h, shop, { authenticate: (r) => { if (down) return fails() as never; return who(r); } }, async (s) => {
+  // (one that never answers is waited for 10 s, here 30 ms)
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = ((f: () => void, ms?: number, ...a: unknown[]) => real(f, ms === 10_000 ? 30 : ms, ...a)) as never;
+  try { for (const fails of [() => { throw no(); }, () => Promise.reject(no()), () => new Promise(() => {})]) await withServer(h, shop, { authenticate: (r) => { if (down) return fails() as never; return who(r); } }, async (s) => {
     down = true;
     const c = await s.ask("POST", "/v0/e/cli/Put", { ...A, "message-id": "c" }, put(1)), p = await s.ask("POST", "/v0/e/cli/Put", { "message-id": "p" }, put(1), SQ);
     must(c.status === 500 && p.status === 503 && p.headers["retry-after"] === "1" && p.headers["viz-signature"] !== undefined && !(c.text + p.text).includes("secret"), `a host that cannot say who sends gives a client ${seen(c)} and a VIZ peer ${seen(p)}`);
     must(s.log.said.length === 2 && s.store.reads === 0, `the host is told ${s.log.said.length} errors, and the store is read ${s.store.reads} times`);
     down = false;
     must((await s.ask("POST", "/v0/e/cli/Put", { "message-id": "p" }, put(1), SQ)).status === 200, "the hand-off, again, is refused");
-  });
+  }); } finally { globalThis.setTimeout = real; }
   // a sender outside the port's type: the breach, once, and the same two answers
   await withServer(h, shop, { authenticate: () => "C" }, async (s) => {
     const c = await s.ask("POST", "/v0/e/cli/Put", { "message-id": "c" }, put(1)), p = await s.ask("POST", "/v0/e/cli/Put", { "message-id": "p" }, put(1), SQ);
@@ -518,7 +553,7 @@ async function credentials(h: H) {
 /** a store that a later run fences right after the next commit is applied, as when the run ends there: its caller gets no answer */
 class Cut extends Counted {
   cut = 0;
-  override commit(...a: Parameters<MemoryStore["commit"]>) { const r = super.commit(...a); if (!this.cut) return r; this.cut = 0; super.fence(++gens); return "fenced"; }
+  override commit(...a: Parameters<Store["commit"]>) { const r = super.commit(...a); if (!this.cut) return r; this.cut = 0; super.fence(++gens); return "fenced"; }
 }
 /** the host gives `authenticate`, stops giving it, and gives it again (3.11, 7; Lemma S): what each start took runs once, whoever asks after it */
 async function withdrawn(h: H) {
@@ -734,6 +769,7 @@ const MUTANTS: Mutant[] = [
   { gate: "versions", name: "a retry without authenticate is refused", file: HTTP, from: "...(named && bare.length ? { callers: true } : {})", to: "...(bare.length ? { callers: true } : {})" },
   { gate: "versions", name: "a record without a hash is another request's", file: DUR, from: "      if (!had?.content) continue;", to: "      if (!had) continue;", also: [["mine.get(id) === had.content![k])", "mine.get(id) === had.content?.[k])"]] },
   { gate: "upgraded", name: "a unit past the horizon is refused as a client's", file: DUR, from: "if (was.size && inp.from === undefined) throw", to: "if (was.size) throw" },
+  { gate: "faults", name: "a host that never answers is a 500 to a VIZ peer", file: F, from: "(e: unknown) => { still(() => { unknown(e); }); }", to: "(e: unknown) => { still(() => { if (String(e).includes(\"gave no answer\")) answer(500, {}); else unknown(e); }); }" },
   { gate: "faults", name: "a host that cannot say is a 500 to a VIZ peer", file: F, from: "= fenced ? [503,", to: "= false ? [503," },
   { gate: "faults", name: "a sender outside its type is a 500 to a VIZ peer", file: F, from: "fault(e, \"the sender could not be established\", false, unsaid);", to: "fault(e, \"the sender could not be established\", false);" },
   { gate: "faults", name: "a breach of a sender is taken for an id on record", file: HTTP, from: "if (entered && isA(e, StepError)", to: "if (isA(e, StepError)" },
@@ -777,6 +813,7 @@ const MUTANTS: Mutant[] = [
   { gate: "withdrawn", name: "an id that ends as another is that one", file: HTTP, from: "at.get(text.slice(text.lastIndexOf(\",\\\"\", text.length - 4) + 1, -1))", to: "[...at].find(([q]) => text.endsWith(`${q.slice(1)}]`))?.[1]" },
   { gate: "unnamed", name: "a start is refused after its fence alone", file: DUR, from: "if (this.opts.unnamedCallers === false) {", to: "if (false as boolean) {" },
   { gate: "unnamed", name: "a store that is read only once it is fenced starts no run", file: DUR, from: "} catch { /* the look after the fence */ }", to: "} finally { /* thrown */ }" },
+  { gate: "unnamed", name: "the engine's look is not asked", file: DUR, from: "this.store.look?.() ?? this.store;", to: "this.store;" },
   { gate: "unnamed", name: "a start looks before its fence alone", file: DUR, from: "    try { this.unnamed(byCaller, false); } catch", to: "    try { /* no look */ } catch" },
   { gate: "unnamed", name: "the mark leaves with the next commit", file: DUR, from: "...(P.callers || o.callers ? {", to: "...(o.callers ? {" },
   { gate: "unnamed", name: "any id marks its instance", file: DUR, from: "callers: inp.callers === true }", to: "callers: inp.ids.length > 0 }" },
@@ -799,10 +836,10 @@ await eachMutant(MUTANTS.filter((m) => m.gate === "before" || (!quick && (!only 
   run++;
   if (m.gate === "before") {
     beforeOf = async () => h;
-    for (const g of Object.keys(GATES) as Gate[]) {
+    for (const g of Object.keys(GATES) as Gate[]) for (const on of ["", ", on VIZ's engine"]) {
       if (only && !only.startsWith("--") && g !== only) continue;
-      const t = Date.now(), b = await bad(g, http);
-      line(b === null, `${SAYS[g]} (${Date.now() - t} ms)${b ? `: ${g}: ${b}` : ""}`);
+      const t = Date.now(), b = await (on ? onEngine(() => bad(g, http)) : bad(g, http));
+      line(b === null, `${SAYS[g]}${on} (${Date.now() - t} ms)${b ? `: ${g}: ${b}` : ""}`);
     }
     return;
   }

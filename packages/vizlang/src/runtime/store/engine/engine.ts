@@ -16,9 +16,9 @@
 import crypto from "node:crypto";
 import { canonical, type Json } from "../canonical.js";
 import { MemoryStore } from "../memory.js";
-import { checkInstance, keyOf, outboxOf, type CommitResult, type FenceResult, type RecordKey, type Snapshot, type StateRecord, type Store, type StoredRecord, type Txn } from "../types.js";
+import { checkInstance, keyOf, outboxOf, type CommitResult, type FenceResult, type Look, type RecordKey, type Snapshot, type StateRecord, type Store, type StoredRecord, type Txn } from "../types.js";
 import { FT, classify, encodeFrame, placed, scan, validAfter, type Frame } from "./frame.js";
-import { codeOf, type EngineFS } from "./fs.js";
+import { CopyFS, codeOf, type EngineFS } from "./fs.js";
 
 const pad = (n: number): string => String(n).padStart(6, "0");
 export const segName = (n: number): string => `log-${pad(n)}.viz`;
@@ -108,6 +108,16 @@ export class Engine implements Store {
     if (!Number.isSafeInteger(h) || h < 1) throw new Error(`fence: a generation must be a positive integer, not ${h}`);
     if (h <= this.F) return "fenced";
     return this.guard(() => this.fenceAt(h));
+  }
+
+  /** the store as its log is now, before this run's fence (durable-op6.md 4.7): a recovery of a copy, whose fence and
+   *  seals are in memory alone. It changes nothing in the directory, so the run that serves goes on; that run's later
+   *  commits are not in what it answers. Throws where a recovery would stop, and when the log changed while it was read */
+  look(): Look {
+    if (this.closed || this.broken) this.usable();
+    const copy = new Engine(new CopyFS(this.fs), { nonce: this.o.nonce });
+    if (copy.fence(Number.MAX_SAFE_INTEGER) !== "ok") throw new Error("a look: the log changed while it was read");
+    return copy.idx;
   }
 
   private fenceAt(h: number): FenceResult {
