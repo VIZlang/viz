@@ -57,6 +57,7 @@ const more = [...all, ...commandsOf("tsx test/new.ts --x 1", root, root)];
 line(wrongIn(yml, more, partsOf(more)).length === 0 && wrongIn(yml, more, parts).join().includes("'.: test/new.ts --x 1' is run 0 times"), "a new test is in a part at once, and is found when it is in none");
 line(uncovered([...all, all[0]!], names, partsOf([...all, all[0]!])).join().includes("is there 2 times") && uncovered(all.slice(1), names, parts).join().includes("is no test of the scripts"), "a test that is there twice, and one that no script has, are found");
 line(uncovered(all, names, partsOf(all, [{ ...SPLIT[0]!, parts: 5 }])).join().includes("part 5/5, is run 0 times") && uncovered(all, names, partsOf(all, [{ ...SPLIT[0]!, test: "test/gone.ts" }])).join().includes("has no test"), "a split into more parts than the workflow has, and a split of a test that is gone, are found");
+line(wrongIn(yml, all, parts, ["test/gone.ts"]).join() === "the list of the long tests has 'test/gone.ts', which is no test of the scripts", "a long test that is gone is found");
 
 // the parts of a suite's mutations
 const seven = [1, 2, 3, 4, 5, 6, 7], split = (n: number): number[][] => Array.from({ length: n }, (_, i) => partOf(seven, `${i + 1}/${n}`).list);
