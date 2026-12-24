@@ -1853,7 +1853,10 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   meanwhile is armed again by that wake, not at once. (A host with its own transport is told by `onOwed`, and calls
   `wake` once, later, each time. For the pause after an unknown outcome it calls the hand-off's `hold(true)` in
   `onUnknown`, which keeps the unit from every hand-off but a step's until the function it returns is called, and then
-  `wake`: without it, every wake hands the unit again.) The adapter never tries a unit again after a try with no answer
+  `wake`: without it, every wake hands the unit again. If it tries a unit again itself, it asks the hand-off's `live()` right
+  before each try, and gives up without an answer when that is false. A function it sets as the hand-off's `ended` is called
+  once when that happens, so that it can end a pause: on its own, after the entry that ended the attempt, so it may call
+  `wake` there; an error it throws goes to `onNotice`.) The adapter never tries a unit again after a try with no answer
   itself, since the receiver may have taken it: a unit handed again is a copy, which the runtime counts first (below).
   An answer counts as one that does not take the unit only when it proves it: a 3xx or 4xx, or any answer of a durable
   receiver (with its fencing headers) but the 500 `runtime.recorded_not_run`; a 5xx of a receiver outside VIZ may come

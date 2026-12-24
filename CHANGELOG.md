@@ -261,7 +261,7 @@ breaking changes.
   while an earlier run with no stop record may hand the unit. When a commit throws (this one, or a step's that settles the unit), the
   attempt under way sends no more unless a read of the store shows that the commit was not applied. An attempt also ends
   with the quarantine of its instance. The adapter's pause between two tries, an hour when a receiver defers for as long, ends with the attempt
-  (`HandOff.ended`, for a transport of the host too), so `idle` does not wait for it. Nothing on the wire changes, nor the form of the store.
+  (`HandOff.ended`, for a transport of the host too: called once, after the entry that ended the attempt), so `idle` does not wait for it. Nothing on the wire changes, nor the form of the store.
 - **Reads and senders over HTTP: `serveDurable` (item 9 of 0.2, milestone M3; docs/spec.md, "Over HTTP"; docs/design/item9-proof.md,
   3.11 and 6.13).** The checks and the options `authenticate`, `cors` and `onRequestError` of `serveHttp`; `authenticate` is asked
   for a VIZ peer too, and is given the store its signature verified (`peer`). The ids of two callers are apart in the store. An

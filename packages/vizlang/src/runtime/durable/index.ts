@@ -258,8 +258,10 @@ export interface HandOff {
    *  store may have applied all the same, it reads the store, and is true only if that commit was not applied. It is never
    *  true again. A transport that tries again on its own tests it in the same synchronous turn as each try (R6) */
   live(): boolean;
-  /** set by a transport that waits between its tries: called once, when `live` becomes false (after a commit that threw, once
-   *  a read of the store says so), so that it need not wait for the rest of its pause */
+  /** set by a transport that waits between its tries: called once, after `live` became false (after a commit that threw, once
+   *  a read of the store says so), so that it need not wait for the rest of its pause. It is called on its own, in a microtask,
+   *  never within the entry that ended the attempt: it may take an entry (`wake`) as any code of the host may, and an error it
+   *  throws goes to `onNotice` */
   ended?: () => void;
   /** keeps the unit from being handed again in this run, whatever wakes its publisher, until the function returned is
    *  called: for a unit that stays in flight and that another hand-off now would not settle (the HTTP adapter: a receiver
@@ -574,6 +576,8 @@ const SLEW = 1 / 8, GRAIN = 50;
 
 /** A publisher (3.5), per instance and queue. */
 interface Pub {
+  /** its instance */
+  x: string;
   queue: Queue;
   /** a unit handed and not yet settled */
   busy: boolean;
@@ -2554,7 +2558,7 @@ export class DurableRuntime {
   private pub(x: string, qk: string, queue?: Queue): Pub {
     const k = `${x}\u0000${qk}`;
     let p = this.pubs.get(k);
-    if (!p) this.pubs.set(k, (p = { queue: queue ?? (JSON.parse(qk) as Queue), busy: false, unit: [], token: 0, handing: false }));
+    if (!p) this.pubs.set(k, (p = { x, queue: queue ?? (JSON.parse(qk) as Queue), busy: false, unit: [], token: 0, handing: false }));
     return p;
   }
 
@@ -2839,16 +2843,20 @@ export class DurableRuntime {
     this.over(p);
     return false;
   }
-  /** tells the transport of `p`'s last attempt that it is over (`HandOff.ended`) */
+  /** tells the transport of `p`'s last attempt that it is over (`HandOff.ended`), once the entry that ended it has returned: what
+   *  the transport enters there is an entry of its own, which finds no publisher half freed, no window held and no stop or breach half
+   *  written (rule O), and what it throws is no error of an entry (rule H) */
   private end(p: Pub): void {
-    const f = p.h?.ended;
-    if (!f) return;
-    p.h!.ended = undefined;
-    try { f(); } catch (e) { giveNotice(this.opts, `the transport's own 'ended' threw: ${describeThrown(e)}`); }
+    const h = p.h;
+    if (h?.ended) queueMicrotask(() => {
+      const { ended } = h;
+      h.ended = undefined;
+      try { ended?.call(h); } catch (e) { giveNotice(this.opts, `a hand-off of '${h.entity}' on '${h.queue.port}': the transport's own 'ended' threw: ${describeThrown(e)}`); }
+    });
   }
   /** the same for every queue of `x`, or of every instance */
   private endAll(x?: string): void {
-    for (const [k, p] of this.pubs) if (x === undefined || k.startsWith(`${x}\0`)) this.end(p);
+    for (const p of this.pubs.values()) if (x === undefined || p.x === x) this.end(p);
   }
 
   /**

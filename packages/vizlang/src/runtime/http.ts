@@ -1198,7 +1198,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
           if (!h.live()) return;
           await pauses.of(retryDelay, h);
         }
-        if (closed) return; // the adapter closed during the pause: no answer is given (nothing settles)
+        // the adapter closed during the pause, or the attempt is over: no answer is given (nothing settles), and no request made,
+        // which might wait for its connection until its deadline
+        if (closed || !h.live()) return;
         let r = await post(h, base);
         // a deferral of a receiver that sends no fencing headers (a `serveHttp`), on a port not bound to a VIZ peer: it
         // proves that the unit was not taken, so it is tried again here, when the receiver asks, outside `attempts`, and is
@@ -1207,7 +1209,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
           // (the attempt may be over since the request left, or be in the pause: no answer is given)
           if (!h.live()) return;
           await pauses.of(deferralDelay(r), h);
-          if (closed) return;
+          if (closed || !h.live()) return;
           r = await post(h, base);
         }
         // the run stopped, or the adapter closed (before the bytes left, or while the answer came: a closed adapter

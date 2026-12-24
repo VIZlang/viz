@@ -1305,6 +1305,16 @@ const MUTATIONS: Mutation[] = [
     edits: [["          if (!h.live()) return;\n          await pauses.of(retryDelay, h);", "          await pauses.of(retryDelay, h);"]] },
   { name: "owed-zero-by-bits", what: "rule O: a clock that throws -0 not known by the 0 a set gives back for it", file: DUR,
     edits: [["same(this.owedValue.e, e)", "Object.is(this.owedValue.e, e)"]] },
+  { name: "attempt-end-told-within", what: "the transport is told that its attempt is over within the entry that ended it (an entry it takes there hands the next unit, and so does the first)", file: DUR,
+    edits: [["if (h?.ended) queueMicrotask(() => {", "if (h?.ended) ((f: () => void) => { f(); })(() => {"]] },
+  { name: "attempt-end-error-thrown", what: "an error of the transport's own 'ended' goes to nobody", file: DUR,
+    edits: [["giveNotice(this.opts, `a hand-off of '${h.entity}' on '${h.queue.port}': the transport's own 'ended' threw: ${describeThrown(e)}`);", "void e;"]] },
+  { name: "attempt-end-by-prefix", what: "the attempts of an instance named after another and a NUL end with the other's", file: DUR,
+    edits: [["if (x === undefined || p.x === x) this.end(p);", "if (x === undefined || `${p.x}\\0`.startsWith(`${x}\\0`)) this.end(p);"]] },
+  { name: "http-try-after-end", what: "serveDurable: a request is made for the next try of an attempt that ended in the pause", file: HTTP,
+    edits: [["if (closed || !h.live()) return;\n        let r", "if (closed) return;\n        let r"]] },
+  { name: "http-deferred-try-after-end", what: "serveDurable: a request is made after a deferral for an attempt that ended in the pause", file: HTTP,
+    edits: [["await pauses.of(deferralDelay(r), h);\n          if (closed || !h.live()) return;", "await pauses.of(deferralDelay(r), h);\n          if (closed) return;"]] },
   { name: "operator-attempt-lives-again", what: "OU: the attempt the operator ended live again once a later one of its queue is ended (its tries go on after its settlement)", file: DUR,
     edits: [["if (this.stopped || m.quarantined || p.token !== token) return false;", "if (this.stopped || m.quarantined || (p as { over?: number }).over === token) return false;"], ["if (of.its) this.over(of.p);", "if (of.its) { (of.p as { over?: number }).over = of.p.token; this.over(of.p); }"]] },
   { name: "operator-next-a-copy", what: "4.7: the unit after one an earlier run may have handed, settled before this run hands it, counted as a copy", file: DUR,
@@ -11782,6 +11792,7 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const h = r.handed[0]!, was = h.live();
     h.ended = () => { ended++; };
     if (what === "stopped") r.dr.stop(); else { drop = true; tryIt(() => r.dr.wake("x")); }
+    await new Promise((q) => { setImmediate(q); });
     f.ok(was && !h.live() && ended === 1 && (what === "stopped" || r.dr.quarantined("x")), `[${b}] an attempt whose instance is ${what === "stopped" ? "of a run that stopped" : "quarantined"} is over, and its transport is told once (${was}, ${h.live()}; told ${ended} times)`);
   }
   // a step's commit that settles the unit in flight (its reply came): the attempt goes on after it while no later unit of its queue is
@@ -11798,8 +11809,11 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
       let ended = 0;
       h.ended = () => { ended++; };
       if (thrown) t.bad = "applied";
-      const e = enter("be", "Rep", "r1"), live = h.live(), told = ended;
+      const e = enter("be", "Rep", "r1"), live = h.live();
+      await new Promise((q) => { setImmediate(q); });
+      const told = ended;
       if (thrown) tryIt(() => { r.dr.wake("x"); }); else enter("cli", "Go", "a2");
+      await new Promise((q) => { setImmediate(q); });
       f.ok(thrown ? /EIO/.test(String(e)) && !live && told === 1 && ended === 1 && r.handed.length === 1 : e === undefined && live && told === 0 && ended === 1 && !h.live() && r.handed.length === 2 && r.handed[1]!.live(),
         `[${b}] a reply that settles the unit in flight, ${thrown ? "its commit applied and thrown from: the attempt writes nothing more" : "then the next unit handed: the attempt is over from there, and told so"} (${String(e)}; live ${live}, then ${h.live()}; told ${told}, then ${ended}; ${r.handed.length} hand-offs)`);
     }
@@ -11870,6 +11884,91 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
       await s.close({ stop: false });
       f.ok(idle && fake.reqs.length === 1, `[${b}] serveDurable, a unit ${answer}, ${what}: the adapter is idle at once, and sends it no more (idle ${idle}; ${fake.reqs.length} requests)`);
     } finally { await fake.close(); }
+  }
+  // the end of an attempt is told to its transport on its own, in no entry: what it enters or throws there cuts, nests in and
+  // repeats nothing of the entry that ended the attempt
+  {
+    const ask = await generatedFor(mod, load("contract F {\n  message Go\n  protocol { initial I  I ? Go -> I }\n}\ncontract B {\n  message Req\n  message Rep\n  protocol { initial I  I ? Req -> W  W ! Rep -> I }\n}\nservice S { provides cli: F  requires be: B }\n",
+      "component C for S {\n  on cli?Go { send be!Req }\n  on be?Rep { }\n}\n"), "operator-ended");
+    for (const at of ["a settlement", "the next unit's turn", "a stop", "a breach at a read", "a commit answered conflict", "a store not readable after a commit that threw"] as const) for (const does of ["enters", "throws"] as const) {
+      const last = at.startsWith("a store"), next = at.startsWith("the next");
+      if (last && b !== "memory") continue; // (an engine refuses every operation after one that failed)
+      const be = backendOf(mod, b), real = be.forRun(), t = { read: "", commit: "" }, notices: string[] = [];
+      const st = new Proxy(real, { get(o, p) {
+        const v = Reflect.get(o, p, o) as unknown;
+        if (typeof v !== "function") return v;
+        return (...a: unknown[]) => {
+          if (p === "read" && t.read === "throws") throw new Error("EIO: the disk is down");
+          if (p === "commit" && t.commit) { const how = t.commit; t.commit = ""; if (how === "throws") throw new Error("EIO: the disk is down"); return "conflict"; }
+          const r = (v as (...a: unknown[]) => unknown).apply(o, a);
+          return p === "read" && t.read === "drops" ? { ...(r as StoreT.Snapshot), records: new Map([...(r as StoreT.Snapshot).records].slice(1)) } : r;
+        };
+      } });
+      const r = runOf(next ? ask : roomy, { forRun: () => st, now: () => real }, 1, { copies: () => false, onNotice: (n) => { notices.push(n); } });
+      const enter = (port: string, msg: string, id: string) => tryIt(() => r.dr.receive("x", port, msg, next ? [] : [1], { id, ack: () => {} }));
+      r.dr.start();
+      enter("cli", "Go", "a1");
+      if (next) enter("be", "Rep", "r1"); else enter("cli", "Go", "a2");
+      const h = r.handed[0]!, inside: boolean[] = [];
+      let working = true, live = false;
+      h.ended = () => {
+        inside.push(working);
+        live = h.live();
+        if (does === "throws") throw new Error("the transport's own");
+        tryIt(() => { r.dr.wake("x"); });
+      };
+      let e: unknown;
+      if (at === "a settlement") e = tryIt(() => r.dr.settleUnit("x", cmd(h, "lost")));
+      else if (next) e = enter("cli", "Go", "a2");
+      else if (at === "a stop") e = tryIt(() => { r.dr.stop(); });
+      else if (at === "a breach at a read") { t.read = "drops"; e = tryIt(() => { r.dr.wake("x"); }); t.read = ""; }
+      else if (at === "a commit answered conflict") { t.commit = "conflict"; e = enter("cli", "Go", "a3"); }
+      else { t.commit = "throws"; tryIt(() => r.dr.settleUnit("x", cmd(h, "lost"))); t.read = "throws"; e = h.live() ? "live" : undefined; t.read = ""; }
+      working = false;
+      const breach = at.startsWith("a breach") || at.endsWith("conflict");
+      await new Promise((q) => { setImmediate(q); });
+      const n = at === "a settlement" || next || (last && does === "enters") ? 2 : 1, units = new Set(r.handed.map((q) => q.unit)).size;
+      f.ok(inside.join() === "false" && !live && r.handed.length === n && units === (last ? 1 : n) && r.breaches.length === (breach ? 1 : 0) && (breach ? /store breach/.test(String(e)) : e === undefined) && notices.filter((q) => /own 'ended' threw/.test(q)).length === (does === "throws" ? 1 : 0),
+        `[${b}] the transport told by ${at} that its attempt is over, which ${does} there: told once, outside that entry, whose hand-offs and errors are its own (within the entry: ${inside.join() || "not told"}; live ${live}; ${r.handed.length} hand-offs of ${units} units; ${r.breaches.length} store breaches; ${String(e).slice(0, 80)}; ${JSON.stringify(notices).slice(0, 200)})`);
+    }
+  }
+  // an instance whose name begins with another's and a NUL is another instance
+  {
+    const real = backendOf(mod, b).forRun(), names = ["a", "a\0b", "a\0b\0c", "ab"], over: string[] = [];
+    let drop = "";
+    const st = new Proxy(real, { get(o, p) { const v = Reflect.get(o, p, o) as unknown; if (p === "read") return (x: string) => { const D = o.read(x); return drop === x ? { ...D, records: new Map([...D.records].slice(1)) } : D; }; return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(o) : v; } });
+    const r = runOf(roomy, { forRun: () => st, now: () => real }, 1);
+    r.dr.start();
+    for (const x of names) r.dr.receive(x, "cli", "Go", [1], { id: `i-${names.indexOf(x)}`, ack: () => {} });
+    for (const h of r.handed) h.ended = () => { over.push(h.entity); };
+    for (const x of ["a", "a\0b"]) {
+      drop = x;
+      tryIt(() => { r.dr.wake(x); });
+      drop = "";
+      await new Promise((q) => { setImmediate(q); });
+      f.ok(r.handed.length === 4 && over.join() === x && r.handed.every((h) => h.live() !== names.slice(0, names.indexOf(x) + 1).includes(h.entity)), `[${b}] the quarantine of ${JSON.stringify(x)} ends the attempts of that instance alone (${JSON.stringify(over)} told)`);
+      over.length = 0;
+    }
+  }
+  // an attempt over in a pause makes no request at all: none that waits for its connection
+  for (const status of [503, 400]) {
+    const be = backendOf(mod, b), srv = http.createServer((q, res) => { q.resume(); q.on("end", () => { res.writeHead(status, { "content-type": "application/json", connection: "close" }); res.end(JSON.stringify({ outcome: "deferred", retry_in: 3_600_000 })); reqs++; }); });
+    let joined = 0, reqs = 0;
+    srv.on("connection", () => { joined++; });
+    await new Promise<void>((ok) => { srv.listen(0, "127.0.0.1", ok); });
+    const url = `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
+    try {
+      const s = await mod.H.serveDurable(tight, { store: be.forRun(), generation: 1, peers: { log: url, be: url, cli: url }, peerAuth: "none", onNotice: () => {}, onBreach: () => {}, clock: () => 1000, retryDelay: 3_600_000 });
+      s.runtime.receive("x", "cli", "Go", [1], { id: "a1", ack: () => {} });
+      await until(() => reqs === 1);
+      await new Promise((q) => { setTimeout(q, 30); });
+      const D = be.now().read("x"), unit = nameIn(be.now(), D.records.get(D.state!.man.live.find((q) => q.kind === "outbox")!.key) as StoreT.OutboxEntry);
+      s.runtime.settleUnit("x", cmd(undefined, "lost", { unit }));
+      await new Promise((q) => { setTimeout(q, 60); });
+      const n = joined;
+      await s.close({ stop: false });
+      f.ok(reqs === 1 && n === 1, `[${b}] serveDurable, a unit answered ${status} and settled by the operator in the pause after: no connection is opened for it again (${n} connections, ${reqs} requests)`);
+    } finally { srv.closeAllConnections(); srv.close(); }
   }
   // a command before the restart, or after the stop: refused, nothing logged, the instance not quarantined
   {
@@ -15455,7 +15554,7 @@ const OWN_GATE: Record<string, string[]> = {
   "copies": [
     "record-gone-told",
   ],
-  "operator": ["attempt-lives-after-throw", "attempt-over-after-any-throw", "attempt-lives-unread", "attempt-over-not-kept", "attempt-over-known", "attempt-over-vouched", "attempt-lives-quarantined", "attempt-end-untold-settled", "attempt-end-untold-step", "attempt-end-untold-quarantine", "attempt-end-untold-stop", "operator-at-pi1-handed", "ack-bare", "ack-bare-unit", "http-pause-outlives", "http-deferral-pause-after-end", "http-retry-pause-after-end",
+  "operator": ["attempt-end-told-within", "attempt-end-error-thrown", "attempt-end-by-prefix", "http-try-after-end", "http-deferred-try-after-end", "attempt-lives-after-throw", "attempt-over-after-any-throw", "attempt-lives-unread", "attempt-over-not-kept", "attempt-over-known", "attempt-over-vouched", "attempt-lives-quarantined", "attempt-end-untold-settled", "attempt-end-untold-step", "attempt-end-untold-quarantine", "attempt-end-untold-stop", "operator-at-pi1-handed", "ack-bare", "ack-bare-unit", "http-pause-outlives", "http-deferral-pause-after-end", "http-retry-pause-after-end",
     "copies-finding-each-count",
     "copies-finding-each-run",
     "copies-finding-pending-again",
