@@ -1171,7 +1171,9 @@ this section says; every other program as "Generating code and running it" does.
   request with a new id before that, which may do it twice. A unit of a VIZ peer whose store the record names is answered
   as a retry.
 - **When a host stops giving `authenticate`**, the start fails with `runtime.callers_unnamed`, before anything is run: the ids on record are by caller, and
-  no client could be told any more what became of a request taken before. The store, and a run that serves it, stay as they were. `unnamedCallers: true` goes on all the same, with a notice at each such start: a request with an id that is
+  no client could be told any more what became of a request taken before. The store, and a run that serves it, stay as they were, unless the start could not see this before its fence: a commit marked the first such instance
+  between its look at the store and the fence, the look failed three times, or the store is one of the host's that can be read only once it is
+  fenced and has no `look`. Then that run is over. `unnamedCallers: true` goes on all the same, with a notice at each such start: a request with an id that is
   on record under any caller does not run, and is answered 409 `runtime.received_before`, but to the VIZ peer whose store the record names, which is answered as a retry; the first one refused in a run is told by `onNotice`. When the host gives `authenticate` again,
   each caller's ids are its own as before, and those received meanwhile are of nobody known. That a caller keeps its name, across starts too, is the
   host's to see to: under another name its retries are another caller's.
@@ -1787,10 +1789,13 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   closed) answers nothing, and closes the connection.
 - **A store that a later version wrote.** When what is stored of an instance needs something that this version does not know, the
   start fails with `runtime.stored_needs` (`values`: `entity`, and `needs`, the names it does not know, or null when they
-  cannot be read), before anything is run. The store stays as it was, and a run that serves it goes on (a store of the host's that
-  can be read only once it is fenced, and has no `look`, loses that run). Nothing is lost
-  meanwhile: the messages that the service owes stay in the store, a VIZ peer keeps what it could not hand, and a client has no
-  answer and sends its request again with the same id. A version that knows the names goes on from there.
+  cannot be read), before anything is run. A name is a member of the stored payload, or the path of another field (`outbox.fence`). The store
+  stays as it was, and a run that serves it goes on, unless the start could not see this before its fence: it was written between the
+  start's look at the store and the fence, the look failed three times, or the store is one of the host's that can be read only once it is
+  fenced and has no `look`. Then that run is over. What the instances have stored is not changed in any case: the messages that the service
+  owes stay in the store, and a version that knows the names goes on from there. What was not taken is with its sender: a sender of `serveDurable`
+  keeps the message and hands it again; one of `serveHttp` makes its `attempts`, then settles the message lost and calls `onLost`, as after any
+  answer that does not come; a client has no answer, and sends its request again with the same id.
 - `Idempotency-Key` is the message id (with `Message-Id`, both only if equal, else 400): a repeated request on a
   `provides` port whose step committed, also in an earlier run of the store, gets the step's response rebuilt from
   its commit record, with `Idempotent-Replayed: true`; nothing is run or committed. A retry whose commit left the

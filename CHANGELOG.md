@@ -202,9 +202,11 @@ breaking changes.
   the ids on record are by caller, and a start without it ran a retry again. The option `unnamedCallers: true` goes on all the same, with a notice; a retry is then
   409 `runtime.received_before`, and does not run, for every program of `serveDurable`; a VIZ peer's own is answered from its record.
   An instance has one more optional member in the store (`callers`). The refused start leaves the run that serves as it was,
-  on VIZ's engine too: a `Store` may give `look()`, the store as it is before the fence (new, optional).
+  on VIZ's engine too: a `Store` may give `look()`, the store as it is before the fence (new, optional). A look that throws is made again, three
+  in all; when all throw, or the first such commit comes between the look and the fence, the start is refused after its fence, and that run is over.
 - **The durable runtime refuses to start on a store that a later version wrote and that it cannot follow (`runtime.stored_needs`, new; docs/design/item9-proof.md, 3.14).** The stored payload of an instance
-  may have a list `needs`, the names of what a reader must know; this version writes none. The start is refused before the fence, so a run that serves goes on, and nothing stored changes.
+  may have a list `needs`, the names of what a reader must know; this version writes none. A name is a member of the payload, or the path of a field elsewhere
+  (`outbox.fence`). The start is refused before the fence, so a run that serves goes on, but in the cases of the entry above; no instance changes in any case.
   Tested by `test/frontend-durable.ts`, gate `needs`, and its mutations.
 - **Reads and senders in `DurableRuntime` (item 9 of 0.2, milestone M3; docs/spec.md, "In the durable runtime";
   docs/design/item9-proof.md, 3.10).** `read` gives a value on the last committed state, with the instance's count of commits, and

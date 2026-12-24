@@ -597,7 +597,8 @@ const SAYS: Record<string, string> = {
   same: "names with different keys, and a component without keys: the store, byte for byte, and the answers of the version before",
   overHttp: "over both adapters: 409 with one text, after the sender and allow; the host of a VIZ sender is told the code of the unit lost",
 };
-for (const [name, f] of Object.entries(GATES)) for (const on of name === "inProcess" ? [""] : ["", ", on VIZ's engine"]) {
+// (the gates in process use no store: they are played once)
+for (const [name, f] of Object.entries(GATES)) for (const on of name === "inProcess" || name === "races" ? [""] : ["", ", on VIZ's engine"]) {
   let why = "";
   const mod = { R: runtime, H: httpOf, D: durable };
   try { await (on ? onEngine(() => f(mod)) : f(mod)); } catch (e) { why = (e as Error).message; }

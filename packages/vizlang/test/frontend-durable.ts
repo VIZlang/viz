@@ -14,7 +14,7 @@ import { Engine, RealFS } from "../src/runtime/store/engine/index.js";
 import { internalOf } from "../src/runtime/durable/index.js";
 import type { Json, Snapshot, Store, Txn } from "../src/runtime/store/index.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
-import { newStore, onEngine } from "./engine-store.js";
+import { another, newStore, onEngine } from "./engine-store.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 
 let failures = 0, passes = 0;
@@ -76,6 +76,14 @@ class Counted implements Store {
   stops() { return this.of.stops(); }
   stopRecord(g: number) { return this.of.stopRecord(g); }
   id() { return this.of.id(); }
+}
+/** one whose reads of `at` throw the next `fails` times, as a disk does; its look is its reads */
+class Flaky extends Counted {
+  fails = 0; fences = 0;
+  constructor(override readonly of: Store, private readonly at: string) { super(); }
+  override get look() { return undefined; }
+  override fence(g: number) { this.fences++; return super.fence(g); }
+  override read(x: string) { if (x === this.at && this.fails > 0) { this.fails--; throw new Error("EIO"); } return super.read(x); }
 }
 interface Answer { status: number; headers: nodeHttp.IncomingHttpHeaders; text: string; raw: Buffer; body: Record<string, unknown>; mq: Buffer }
 interface Log { asked: HttpT.AuthRequest[]; said: unknown[]; breaches: string[]; notices: string[]; refused: unknown[] }
@@ -371,6 +379,18 @@ async function unnamed(h: H) {
     await refused(store, "e", 2, "beside the run that serves");
     must(json([stored(s), stored(s, "f")]) === before && store.commits === 0, "a start refused writes to the store");
     must((await post(s, "d", A)).status === 200, "a start refused stops the run that serves");
+    // a look that throws is made again, and what the start is refused by is one look, whole
+    for (const fails of [1, 2]) {
+      const sore = new Flaky(store.of, "f"), was = json([stored(s), stored(s, "f")]);
+      sore.fails = fails;
+      await refused(sore, "e", 2, `with a look that throws ${fails} times`);
+      must(sore.fences === 0 && json([stored(s), stored(s, "f")]) === was && (await post(s, `l${fails}`, A)).status === 200 && !s.s.runtime.isStopped, `a start refused, whose look threw ${fails} times, ends the run that serves`);
+    }
+    // and three times at most: then the look after the fence finds them, and counts them all
+    const down = new Flaky(store.of, "f");
+    down.fails = 3;
+    await refused(down, "e", 2, "with three looks that throw");
+    must(down.fences === 1 && down.fails === 0, `a start whose look throws makes ${3 - down.fails} looks, and ${down.fences} fences`);
   }, store);
   // a commit between the look and the fence
   const race = new (class extends Counted {
@@ -452,7 +472,8 @@ async function faults(h: H) {
   globalThis.setTimeout = ((f: () => void, ms?: number, ...a: unknown[]) => real(f, ms === 10_000 ? 30 : ms, ...a)) as never;
   try { for (const fails of [() => { throw no(); }, () => Promise.reject(no()), () => new Promise(() => {})]) await withServer(h, shop, { authenticate: (r) => { if (down) return fails() as never; return who(r); } }, async (s) => {
     down = true;
-    const c = await s.ask("POST", "/v0/e/cli/Put", { ...A, "message-id": "c" }, put(1)), p = await s.ask("POST", "/v0/e/cli/Put", { "message-id": "p" }, put(1), SQ);
+    const soon = async (a: Promise<Answer>, what: string) => { let t: ReturnType<typeof real>; const r = await Promise.race([a, new Promise<null>((f) => { t = real(() => { f(null); }, 3000); })]); clearTimeout(t!); if (!r) { a.catch(() => { /* cut by the close */ }); throw new Fails(`${what} has no answer in 3 s from a host whose authenticate gives none`); } return r; };
+    const c = await soon(s.ask("POST", "/v0/e/cli/Put", { ...A, "message-id": "c" }, put(1)), "a client"), p = await soon(s.ask("POST", "/v0/e/cli/Put", { "message-id": "p" }, put(1), SQ), "a VIZ peer");
     must(c.status === 500 && p.status === 503 && p.headers["retry-after"] === "1" && p.headers["viz-signature"] !== undefined && !(c.text + p.text).includes("secret"), `a host that cannot say who sends gives a client ${seen(c)} and a VIZ peer ${seen(p)}`);
     must(s.log.said.length === 2 && s.store.reads === 0, `the host is told ${s.log.said.length} errors, and the store is read ${s.store.reads} times`);
     down = false;
@@ -463,6 +484,15 @@ async function faults(h: H) {
     const c = await s.ask("POST", "/v0/e/cli/Put", { "message-id": "c" }, put(1)), p = await s.ask("POST", "/v0/e/cli/Put", { "message-id": "p" }, put(1), SQ);
     must(c.status === 500 && p.status === 503 && s.log.breaches.length === 2 && s.log.said.length === 0, `a sender outside its type gives ${c.status}, ${p.status}, ${s.log.breaches.length} breaches and ${s.log.said.length} errors`);
   });
+  // a start of a generation below the store's is refused by its fence, and the run that serves goes on
+  const above = new Counted();
+  await withServer(h, shop, { authenticate: who }, async (s) => {
+    must((await s.ask("POST", "/v0/e/cli/Put", { ...A, "message-id": "c" }, put(1))).status === 200, "a message is refused");
+    let why = "";
+    try { await (await served(h, shop, { authenticate: who, generation: 1 } as Options, above)).close(); } catch (e) { why = (e as Error).message; }
+    must(why.includes("fenced"), `a start of a lower generation gives ${why || "no error"}`);
+    must((await s.ask("POST", "/v0/e/cli/Put", { ...A, "message-id": "d" }, put(1))).status === 200 && above.list().length === 1, "a start of a lower generation ends the run that serves");
+  }, above);
   // the run fenced while the host was asked: no answer, and nothing taken
   const store = new Counted();
   let go!: (s: string) => void;
@@ -556,6 +586,23 @@ async function needs(h: H) {
     }
     must((await hit(s, "s")).status === 200 && !s.s.runtime.isStopped, "a start refused ends the run that serves");
   }, at);
+  // beside an instance that needs nothing, before it and after it; also when the look throws once
+  const two = new Later();
+  await withServer(h, open, { authenticate: who }, async (s) => {
+    must((await hit(s, "r")).status === 200, "a message is refused");
+    two.needs = ["limits"];
+    must((await hit(s, "r", 1, "b")).status === 200, "a later version does not take a message");
+    two.needs = undefined;
+    must((await hit(s, "r", 1, "a")).status === 200 && json([...two.list()].sort()) === '["a","b","e"]', "a message is refused");
+    for (const fails of [0, 1]) {
+      const was = whole(two, "a", "b", "e"), old = new Flaky(two.of, "b");
+      old.fails = fails;
+      const e = await start(old, open);
+      must(e?.code === "runtime.stored_needs" && json(e.coded?.values) === '{"entity":"b","needs":["limits"]}', `beside instances that need nothing: the start gives ${e?.message ?? "no error"}`);
+      must(whole(two, "a", "b", "e") === was && old.fences === 0 && old.commits === 0, `beside instances that need nothing, a start refused${fails ? ", whose look threw once," : ""} changes the store`);
+    }
+    must((await hit(s, "s")).status === 200 && !s.s.runtime.isStopped, "beside instances that need nothing, a start refused ends the run that serves");
+  }, two);
   const lost: unknown[] = [], to = { peers: { cli: `http://127.0.0.1:${port}` }, peerAuth: "none", attempts: 1, retryDelay: 5, onLost: (_e: string, m: unknown) => { lost.push(m); } } as Options;
   await withServer(h, peerOfShop, to, async (s) => {
     must((await go(s, "g")).status === 200, "the sender refuses its message");
@@ -589,7 +636,9 @@ async function needs(h: H) {
 
   // what `needs` may be, and what the host is told of it
   const one = async (needs: unknown, entity = "e"): Promise<Later> => { const s = new Later(); s.needs = needs; await withServer(h, peerOfShop, to, async (r) => { must((await go(r, "g", entity)).status === 200, "a message is refused"); }, s); return Later.old(s); };
-  for (const [is, want] of [[["constructor", "inst"], ["constructor"]], [["a", "callers", "b", "a"], ["a", "b"]], [null, null], ["callers", null], [["callers", 1], null], [{ callers: true }, null], [[["inst"]], null], [true, null]] as [unknown, unknown][]) {
+  for (const [is, want] of [[["constructor", "inst"], ["constructor"]], [["a", "callers", "b", "a"], ["a", "b"]],
+    // (a field that is no member of the payload is named by its path: no part of it is taken for the member of that name)
+    [["outbox.fence", "commit.lost", "mon.limits", "inst", "fence"], ["outbox.fence", "commit.lost", "mon.limits"]], [["fence."], ["fence."]], [[".fence"], [".fence"]], [null, null], ["callers", null], [["callers", 1], null], [{ callers: true }, null], [[["inst"]], null], [true, null]] as [unknown, unknown][]) {
     const said = await refused(await one(is), peerOfShop, want, `needs ${json(is)}`);
     must(want ? said.includes('"' + (want as string[])[0] + '"') : said.includes("no list of names"), `needs ${json(is)}: ${said}`);
   }
@@ -619,11 +668,13 @@ async function needs(h: H) {
   const both = new Later();
   await withServer(h, open, { authenticate: who }, async (s) => {
     must((await hit(s, "a")).status === 200, "a message is refused");
-    const next = new Later();
-    Object.assign(next, { of: both.of, needs: ["limits"] });
+    const next = new Later(), other = another(both.of);
+    Object.assign(next, { of: other, needs: ["limits"] });
     await withServer(h, open, { authenticate: who }, async (t) => { must((await hit(t, "b")).status === 200, "the later version does not serve"); }, next);
     const codes = [() => s.s.runtime.payload("e"), () => s.s.runtime.snapshot("e")].map((f) => { try { f(); return null; } catch (e) { return (e as { code?: string }).code; } });
-    must(json(codes) === '["runtime.stored_needs","runtime.stored_needs"]', `the state of a payload that needs more is given: ${json(codes)}`);
+    // (on the reference store the two runs read one store; on VIZ's engine a fenced run has the index of its own time, whose payload needs nothing)
+    must(json(codes) === (other === both.of ? '["runtime.stored_needs","runtime.stored_needs"]' : "[null,null]"), `the state of a payload that needs more is given, or its own is not: ${json(codes)}`);
+    must(other === both.of || !("needs" in (both.of.read("e").state!.payload as object)) && "needs" in (other.read("e").state!.payload as object), "on the engine the fenced run reads the later one's index");
     const r = await hit(s, "c").then(seen, () => "closed");
     must(r === "closed" && s.s.runtime.isStopped && !s.log.said.length, `a run fenced by a later version answers ${r}, and says ${json(s.log.said.map(String))}`);
   }, Object.assign(both, { knows: false }));
@@ -636,15 +687,17 @@ async function needs(h: H) {
     await withServer(h, peerOfShop, { ...to, peers: { cli: `http://127.0.0.1:${(receiver.address() as { port: number }).port}` } }, async (s) => {
       must((await go(s, "a")).status === 200, "a message is refused");
       await until(() => asked);
-      const next = new Later();
-      Object.assign(next, { of: mail.of, needs: ["limits"] });
+      const next = new Later(), other = another(mail.of);
+      Object.assign(next, { of: other, needs: ["limits"] });
       await withServer(h, peerOfShop, to, async (t) => { must((await go(t, "b")).status === 200, "the later version does not serve"); }, next);
       const said: string[] = [], console_ = console.error;
       console.error = (...x) => { said.push(x.map(String).join(" ")); };
       try {
         asked!.writeHead(503, { "viz-store": "SR", "viz-generation": "1", "retry-after": "60" }); asked!.end('{"outcome":"deferred"}');
-        await until(() => s.s.runtime.isStopped || said.length);
+        // (on VIZ's engine the run reads its own index, finds nothing to do for the answer, and learns that it is over at its next check)
+        await until(() => s.s.runtime.isStopped || said.length || other !== mail.of);
         await new Promise((r) => setTimeout(r, 30));
+        if (other !== mail.of) must(await go(s, "c").then(seen, () => "closed") === "closed", "a run fenced by a later version, on the engine, answers its next message");
       } finally { console.error = console_; }
       must(s.s.runtime.isStopped && ![...said, ...s.log.notices].some((x) => x.includes("does not know")), `an answer read beside a payload of a later version ${s.s.runtime.isStopped ? "ends the run" : "does not end the run"}, and says ${json([...said, ...s.log.notices])}`);
     }, Object.assign(mail, { knows: false }));
@@ -907,6 +960,7 @@ const MUTANTS: Mutant[] = [
   { gate: "versions", name: "a record without a hash is another request's", file: DUR, from: "      if (!had?.content) continue;", to: "      if (!had) continue;", also: [["mine.get(id) === had.content![k])", "mine.get(id) === had.content?.[k])"]] },
   { gate: "upgraded", name: "a unit past the horizon is refused as a client's", file: DUR, from: "if (was.size && inp.from === undefined) throw", to: "if (was.size) throw" },
   { gate: "faults", name: "a host that never answers is a 500 to a VIZ peer", file: F, from: "(e: unknown) => { still(() => { unknown(e); }); }", to: "(e: unknown) => { still(() => { if (String(e).includes(\"gave no answer\")) answer(500, {}); else unknown(e); }); }" },
+  { gate: "faults", name: "a host that never answers is waited for ever", file: F, from: "setTimeout(() => no(new Error(`authenticate gave no answer in ${AUTH_WAIT} ms`)), AUTH_WAIT)", to: "setTimeout(() => {}, AUTH_WAIT)" },
   { gate: "faults", name: "a host that cannot say is a 500 to a VIZ peer", file: F, from: "= fenced ? [503,", to: "= false ? [503," },
   { gate: "faults", name: "a sender outside its type is a 500 to a VIZ peer", file: F, from: "fault(e, \"the sender could not be established\", false, unsaid);", to: "fault(e, \"the sender could not be established\", false);" },
   { gate: "faults", name: "a breach of a sender is taken for an id on record", file: HTTP, from: "if (entered && isA(e, StepError)", to: "if (isA(e, StepError)" },
@@ -949,8 +1003,12 @@ const MUTANTS: Mutant[] = [
   { gate: "withdrawn", name: "an id that ends with a comma is not found", file: HTTP, from: "text.lastIndexOf(\",\\\"\", text.length - 4)", to: "text.lastIndexOf(\",\\\"\")" },
   { gate: "withdrawn", name: "an id that ends as another is that one", file: HTTP, from: "at.get(text.slice(text.lastIndexOf(\",\\\"\", text.length - 4) + 1, -1))", to: "[...at].find(([q]) => text.endsWith(`${q.slice(1)}]`))?.[1]" },
   { gate: "unnamed", name: "a start is refused after its fence alone", file: DUR, from: "if (marked(D)) named.push(x);", to: "" },
-  { gate: "unnamed", name: "a store that is read only once it is fenced starts no run", file: DUR, from: "} catch { named = []; /* the look after the fence */ }", to: "} finally { /* thrown */ }" },
-  { gate: "unnamed", name: "the engine's look is not asked", file: DUR, from: "this.store.look?.() ?? this.store;", to: "this.store;" },
+  { gate: "unnamed", name: "a store that is read only once it is fenced starts no run", file: DUR, from: "} catch { /* another look, or the one after the fence */ }", to: "} finally { /* thrown */ }" },
+  { gate: "unnamed", name: "a look that throws is not made again", file: DUR, from: "const LOOKS = 3;", to: "const LOOKS = 1;" },
+  { gate: "unnamed", name: "a look that throws is made again and again", file: DUR, from: "const LOOKS = 3;", to: "const LOOKS = 9;" },
+  { gate: "unnamed", name: "what a look that threw had found is kept", file: DUR, from: "    for (let k = 0; k < LOOKS; k++) try {\n      const at = this.store.look?.() ?? this.store, named: string[] = [];", to: "    const named: string[] = [];\n    for (let k = 0; k < LOOKS; k++) try {\n      const at = this.store.look?.() ?? this.store;" },
+  { gate: "unnamed", name: "a start is refused by what a look had found when it threw", file: DUR, from: "    for (let k = 0; k < LOOKS; k++) try {\n      const at = this.store.look?.() ?? this.store, named: string[] = [];", to: "    let named: string[] = [];\n    for (let k = 0; k < LOOKS; k++) try {\n      named = [];\n      const at = this.store.look?.() ?? this.store;", also: [["    return { refused: null, named: [] };\n", "    return { refused: null, named };\n"]] },
+  { gate: "unnamed", name: "the engine's look is not asked", file: DUR, from: "this.store.look?.() ?? this.store,", to: "this.store," },
   { gate: "unnamed", name: "a start looks before its fence alone", file: DUR, from: "    try { this.unnamed(byCaller, false); } catch", to: "    try { /* no look */ } catch" },
   { gate: "unnamed", name: "the mark leaves with the next commit", file: DUR, from: "...(P.callers || o.callers ? {", to: "...(o.callers ? {" },
   { gate: "unnamed", name: "any id marks its instance", file: DUR, from: "callers: inp.callers === true }", to: "callers: inp.ids.length > 0 }" },
@@ -962,11 +1020,15 @@ const MUTANTS: Mutant[] = [
   { gate: "needs", name: "a payload is refused after the fence alone", file: DUR, from: "    if (refused) throw refused;\n    this.unnamed(named, false);", to: "    this.unnamed(named, false);" },
   { gate: "needs", name: "a payload is refused before the fence alone", file: DUR, from: "      if (needs) { this.stopRun(", to: "      if (false as boolean) { this.stopRun(" },
   { gate: "needs", name: "a start refused after its fence leaves no stop record", file: DUR, from: "this.stopRun(\"the store has a payload that this version cannot read\"); ", to: "" },
-  { gate: "needs", name: "the look is only of a start that names no callers", file: DUR, from: "        if (refused) break;\n", to: "        if (this.opts.unnamedCallers === undefined) refused = null;\n        if (refused) break;\n" },
+  { gate: "needs", name: "the look is only of a start that names no callers", file: DUR, from: "        if (refused) return { refused, named };\n", to: "        if (refused && this.opts.unnamedCallers !== undefined) return { refused, named };\n" },
+  { gate: "needs", name: "a payload is refused by the look when its instance is the last", file: DUR, from: "        if (refused) return { refused, named };\n", to: "        if (refused && x === at.list().at(-1)) return { refused, named };\n" },
+  { gate: "needs", name: "a payload is refused by the look when its instance is the first", file: DUR, from: "        if (refused) return { refused, named };\n", to: "        if (refused && x === at.list()[0]) return { refused, named };\n" },
   { gate: "needs", name: "a needs that is no list is passed over", file: DUR, from: "needs.every((n) => typeof n === \"string\")) return null;", to: "needs.every((n) => typeof n === \"string\")) return undefined;" },
   { gate: "needs", name: "the names in needs are not looked at one by one", file: DUR, from: "if (!Array.isArray(needs) || !needs.every((n) => typeof n === \"string\")) return null;", to: "if (!Array.isArray(needs)) return null;" },
   { gate: "needs", name: "a record that is no payload stops the start", file: DUR, from: "if (!p || !Object.hasOwn(p, \"needs\"))", to: "if (!Object.hasOwn(p, \"needs\"))" },
   { gate: "needs", name: "a name of JavaScript's own objects is known", file: DUR, from: "!Object.hasOwn(MEMBERS, n)", to: "!(n in MEMBERS)" },
+  { gate: "needs", name: "a path is known by its last part", file: DUR, from: "!Object.hasOwn(MEMBERS, n)", to: "!Object.hasOwn(MEMBERS, n.split(\".\").at(-1)!)" },
+  { gate: "needs", name: "a path is known by its first part", file: DUR, from: "!Object.hasOwn(MEMBERS, n)", to: "!Object.hasOwn(MEMBERS, n.split(\".\")[0]!)" },
   { gate: "needs", name: "a member known is refused", file: DUR, from: ".filter((n) => !Object.hasOwn(MEMBERS, n));", to: ";" },
   { gate: "needs", name: "a name is told twice", file: DUR, from: "[...new Set(needs as string[])]", to: "[...(needs as string[])]" },
   { gate: "needs", name: "the control characters of a name are told as they are", file: DUR, from: ".replace(/[\\p{C}\\p{Zl}\\p{Zp}]/gu, ", to: ".replace(/[\\u0000-\\u001f]/g, " },

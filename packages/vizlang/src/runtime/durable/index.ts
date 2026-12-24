@@ -171,8 +171,11 @@ export interface Lost { id: CommitId; ids: string[]; port: string; why?: string 
  *  record value of VIZ has its fields in declaration order. So what the runtime must read back as it wrote it is kept
  *  as JSON text: the payload's instance, a commit record's response and trace, and an outbox entry's message. */
 interface StoredPayload { inst: string | null; index: Record<string, IndexEntry[]>; breaches: PendingBreach[]; evicted?: Record<string, number>; fence?: Record<string, number>; peers?: Record<string, string>; verified?: Record<string, boolean>; mon?: Monitors; known?: Record<string, string>; aged?: Record<string, AgedState>; lost?: Lost[]; callers?: true; needs?: string[] }
-/** item9-proof.md 3.14: the members of a payload that this version knows */
+/** item9-proof.md 3.14: the members of a payload that this version knows, each by its name. None has a dot in it, nor is named `outbox` or `commit`:
+ *  a name with a dot is the path of a field that is elsewhere (`outbox.fence`), and is compared whole */
 const MEMBERS: Record<keyof StoredPayload, true> = { inst: true, index: true, breaches: true, evicted: true, fence: true, peers: true, verified: true, mon: true, known: true, aged: true, lost: true, callers: true, needs: true };
+/** how often a start looks at the store before its fence, when a look throws */
+const LOOKS = 3;
 /** the names in the `needs` of a payload that this version does not know, each once; null, when it is no list of names; undefined, when there is nothing to refuse */
 function unknownNeeds(p: StoredPayload): string[] | null | undefined {
   if (!p || !Object.hasOwn(p, "needs")) return undefined; // (a record that is no payload is the check's to find)
@@ -1254,20 +1257,26 @@ export class DurableRuntime {
   // -----------------------------------------------------------------------------------------------------------------
   // RESTART (3.6, R5)
 
+  /** item 9 (3.13, 3.14): what is found on the store before this run's fence, by one look at every instance: a payload to refuse, or else the
+   *  instances marked. A look that throws found nothing, and is made again, `LOOKS` in all: a look changes nothing, and a disk may fail once */
+  private firstLook(): { refused: StoredNeeds | null; named: string[] } {
+    for (let k = 0; k < LOOKS; k++) try {
+      const at = this.store.look?.() ?? this.store, named: string[] = [];
+      for (const x of at.list()) {
+        const D = at.read(x), refused = refusalOf(x, D.state);
+        if (refused) return { refused, named };
+        if (marked(D)) named.push(x);
+      }
+      return { refused: null, named };
+    } catch { /* another look, or the one after the fence */ }
+    return { refused: null, named: [] };
+  }
+
   private *startSteps(): Gen<void> {
     if (this.begun) throw new Error("the durable runtime is started once");
     // item 9 (3.13, 3.14): a start that is to be refused leaves the store, and the run that serves it, as they are. A store that is read only
-    // once it is fenced (VIZ's engine) has a look of its own; one whose look throws is looked at after the fence, as every store is
-    let named: string[] = [], refused: StoredNeeds | null = null;
-    try {
-      const at = this.store.look?.() ?? this.store;
-      for (const x of at.list()) {
-        const D = at.read(x);
-        refused = refusalOf(x, D.state);
-        if (refused) break;
-        if (marked(D)) named.push(x);
-      }
-    } catch { named = []; /* the look after the fence */ }
+    // once it is fenced (VIZ's engine) has a look of its own; one whose looks throw is looked at after the fence, as every store is
+    const { refused, named } = this.firstLook();
     if (refused) throw refused;
     this.unnamed(named, false);
     if (this.store.fence(this.g) !== "ok") { this.stopRun("the store refused the fence: a later run holds it"); throw new RunStopped("fenced at the restart (R5)"); }

@@ -544,6 +544,10 @@ console.log("[the mutations; each must fail G1 on the program that it names]");
   line(!base.why && base.jumps > seeds / 20 && base.tails > seeds / 20 && cost(check) === null, `the code as it is: ${base.why ? `${base.where}: ${base.why}` : `every program agrees, periods skipped in ${base.jumps}, a tail in ${base.tails}`} (~${((Date.now() - t0) / 1000).toFixed(1)} s)`);
   const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-accelerate-"));
+  // (the program that a mutation names may be past the seeds asked for: the sources must agree on it too)
+  const named = (by: Mutation["by"]) => { const g = typeof by === "number" ? generatePeriodic(by, true) : null; return g ? [g.service, g.component] as const : directed[by ?? ""]; };
+  const sound = new Map([...new Set(MUTATIONS.flatMap((m) => (m.cost ? [] : [m.by])))].map((by) => { const p = named(by); return [by, p ? comparePeriodic(check, p[0], p[1], 20_000).why : null] as const; }));
+  line([...sound.values()].every((w) => !w), `the code as it is agrees on every program that a mutation names${[...sound].filter(([, w]) => w).map(([by, w]) => `; not on ${by}: ${w!.slice(0, 130)}`).join("")}`);
   try {
     for (const mu of MUTATIONS) {
       const root = path.join(tmp, mu.name);
@@ -564,10 +568,10 @@ console.log("[the mutations; each must fail G1 on the program that it names]");
         line(r !== null, `${mu.name}: ${mu.what}: ${r ?? "SURVIVES"}`);
         continue;
       }
-      const g = typeof mu.by === "number" ? generatePeriodic(mu.by, true) : null, p = g ? [g.service, g.component] as const : directed[mu.by ?? ""];
+      const p = named(mu.by);
       if (!p) throw new Error(`mutation ${mu.name}: no directed program is named '${mu.by}'`);
-      const why = comparePeriodic(mod.check, p[0], p[1], 20_000).why, where = g ? `seed ${mu.by}` : mu.by;
-      line(!!why, `${mu.name}: ${mu.what}: ${why ? `fails at ${where} (${why.slice(0, 130)})` : `SURVIVES ${where}`}`);
+      const why = comparePeriodic(mod.check, p[0], p[1], 20_000).why, where = typeof mu.by === "number" ? `seed ${mu.by}` : mu.by;
+      line(!!why && !sound.get(mu.by), `${mu.name}: ${mu.what}: ${why ? `fails at ${where}${sound.get(mu.by) ? ", as the sources do" : ""} (${why.slice(0, 130)})` : `SURVIVES ${where}`}`);
     }
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }

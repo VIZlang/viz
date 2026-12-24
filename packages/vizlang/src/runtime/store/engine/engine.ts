@@ -117,6 +117,9 @@ export class Engine implements Store {
     if (this.closed || this.broken) this.usable();
     const copy = new Engine(new CopyFS(this.fs), { nonce: this.o.nonce });
     if (copy.fence(Number.MAX_SAFE_INTEGER) !== "ok") throw new Error("a look: the log changed while it was read");
+    // (a snapshot gives the store's generation, and the copy's own fence is none of the store's)
+    const F = Math.max(0, ...[...copy.gens].filter((g) => g < Number.MAX_SAFE_INTEGER));
+    if (F) copy.idx.fence(F);
     return copy.idx;
   }
 

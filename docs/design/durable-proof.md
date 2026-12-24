@@ -345,7 +345,13 @@ rebuild it (lemma L2):
   is answered only after an observation commit stores it, 3.7), so that the reading never goes back, also across a
   restart and once every entry has expired; within a run, the runtime also keeps in memory the newest reading it has
   taken on the port (at a commit, a deferral, or an expiry check that passes), its **floor** with the mark; and beside
-  the mark `σ̂` and the drop bound `B` (above), which survive a restart and a change of `E` or `σ` in the same way.
+  the mark `σ̂` and the drop bound `B` (above), which survive a restart and a change of `E` or `σ` in the same way;
+- `lost`, optional: the units settled `lost` that the host was not told of yet (item9-proof.md 3.12); `callers`, optional: that an id was
+  recorded under its caller (3.13 there); and `needs`, optional, which this version reads and never writes: the names of what a reader must know
+  (3.14 there).
+
+The names of these members in the store are the keys of `MEMBERS` (`runtime/durable/index.ts`), which the type of the stored payload keeps
+complete. A later version gives a new member a name that is not among them, with no dot in it, and not `outbox` or `commit` (item9-proof.md 3.14, 1).
 
 The executor also keeps, in memory only, per instance, `acked(x)`: the keys of the commit records whose input it
 acknowledged (first or again) since its last commit on `x`. It is lost at a crash; the restart stands in for it (3.4).

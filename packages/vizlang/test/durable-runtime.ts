@@ -2,7 +2,7 @@
 // src/runtime/durable/ (section 3, with the fencing of docs/design/durable-op6.md R1 to R6), and of the HTTP adapter's
 // durable mode (src/runtime/http.ts, `serveDurable`), on the reference store and, where marked, on the storage engine
 // of M5 too. Each gate runs on the code as it is, and on each mutation of G6 that M4a's and M4b-1's code carries;
-// every gate must pass on the code, and every mutation must fail at least one gate.
+// every gate must pass on the code, and every mutation must fail the gate written for it, or else at least one.
 //
 //   scenario  a small component (a provides port that answers with two messages, a requires port that gets two per
 //             step), its steps, publishers and settlements on the reference store: the payload, the response index,
@@ -195,10 +195,10 @@
 //   tsx test/durable-runtime.ts [--quick] [--gate NAME] [--mutant NAME | --no-mutants] [--pair NAME] [--jobs N]
 // (--pair, with g1 or no --gate: g1 on one example or case only, such as examples/payment/component.viz or cases/time.)
 // With --quick (part of `npm test`), g1 runs a few examples and cases (at most 12 traces each) and its paired crashes on
-// a sample. A mutation stops at the first gate it fails (the gates run in the order above, the cheapest first; the gate
-// written for it, where `OWN_GATE` names one, before them). The exit
-// code is 1 when a gate fails on the code, or a mutation passes every gate (with --gate, a mutation that survives the one
-// gate is reported, not failed). An unknown --gate, --mutant or --pair, or --mutant with --no-mutants, is an error.
+// a sample. A mutation for which a gate was written must fail that gate (`OWN_GATE` names it), and runs against no other;
+// another stops at the first gate it fails (they run in the order above, the cheapest first). The exit code is 1 when a gate
+// fails on the code, or a mutation passes its gate, or every gate when none is its own (with --gate, a mutation that survives
+// the one gate is reported, not failed). An unknown --gate, --mutant or --pair, or --mutant with --no-mutants, is an error.
 // --jobs N (default: the cores but one, at most 10) runs the suite on N worker processes: the gates on the code but
 // g1 and g1-engine as one unit, each mutation as one (its gates in order, up to the first it fails), and g1 and
 // g1-engine in parts of each pair's traces (traces are independent). It checks the same and prints the same as --jobs 1, the run
@@ -979,9 +979,13 @@ const MUTATIONS: Mutation[] = [
   { name: "peer-key-notice-absent", what: "11.2: no notice of the store's id and public key at the start", file: HTTP,
     edits: [["  if (auth.mode === \"keys\") notice(", "  if (auth.mode === \"never\") notice("]] },
   { name: "look-reads-twice", what: "item9-proof.md 3.13: the look of a start before its fence reads each instance twice", file: DUR,
-    edits: [["        const D = at.read(x);\n", "        at.read(x);\n        const D = at.read(x);\n"]] },
+    edits: [["        const D = at.read(x), refused = refusalOf(", "        at.read(x);\n        const D = at.read(x), refused = refusalOf("]] },
+  { name: "look-made-once", what: "item9-proof.md 3.13: a look before the fence that throws is not made again", file: DUR,
+    edits: [["const LOOKS = 3;", "const LOOKS = 1;"]] },
+  { name: "look-made-again", what: "item9-proof.md 3.13: a look before the fence that throws is made four times", file: DUR,
+    edits: [["const LOOKS = 3;", "const LOOKS = 4;"]] },
   { name: "look-without-authenticate-alone", what: "item9-proof.md 3.14: a start with authenticate does not look at the instances before its fence", file: DUR,
-    edits: [["      const at = this.store.look?.() ?? this.store;\n", "      if (this.opts.unnamedCallers === undefined) throw new Error(\"no look\");\n      const at = this.store.look?.() ?? this.store;\n"]] },
+    edits: [["      const at = this.store.look?.() ?? this.store, ", "      if (this.opts.unnamedCallers === undefined) throw new Error(\"no look\");\n      const at = this.store.look?.() ?? this.store, "]] },
   { name: "peer-sender-unsigned", what: "11.2: the sender does not sign its hand-offs", file: HTTP,
     edits: [["    if (auth.key) req.setHeader(\"viz-signature\", signed(mq, auth.key));\n", ""]] },
   { name: "peer-answer-unverified", what: "11.2: the sender does not verify an answer's signature", file: HTTP,
@@ -9957,7 +9961,7 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
       n++;
       (got.looked ? looks : kinds).add(got.failed);
       // (the error reaches the caller, but the stop record's, whose failure is a notice, and that of a start's look before its fence, which cuts
-      // nothing: the start reads again after it, item9-proof.md 3.13)
+      // nothing: it is made again, item9-proof.md 3.13)
       f.ok(got.failed !== "" && (got.looked ? e.restart === "itself" && got.error === "" && got.told === 0 : (got.error !== "" || got.failed === "stopRecord") && (e.still ? got.told === 0 : got.told > 0)) && !got.owing && !got.left.length && !got.wrong.length && got.hands <= want.hands + 1 && got.text === want.text,
         `[${b}] ${e.name}, the ${at} throwing at operation ${k} of ${want.ops} (${got.failed}), then ${how}: the next entry gives the host what is owed, and the host gets what the run without the error gives (${got.error ? "" : "no error at the caller; "}${got.told ? "" : "not told; "}${got.owing ? "still owing; " : ""}${[...got.left, ...got.wrong].join("; ")}; ${got.hands} hand-offs, ${want.hands} without the error; ${firstDiff(got.text, want.text)})`);
     }
@@ -12083,8 +12087,10 @@ async function gateOwesRate(mod: Mod, f: Fails, b: Backend): Promise<void> {
     if (!acts) { await s?.close(); s = await serve(); }
     const many = [...seen].filter(([k, n]) => k !== "wake" && n > (RATE_ROUND[k] ?? RATE_ELSE) * (own + wakes));
     f.ok(!many.length, `[${b}] ${fault.name} for ever, at ${entry}${how}: nothing is called without a pause (in ${own} entries and ${wakes} wakes ${many.map(([k, n]) => `${k} ${n} times`).join(", ")})`);
-    // (one start while it fails: the instances listed once and the one instance read once, or one look of VIZ's engine, with `authenticate` too: item9-proof.md 3.14)
-    const looks = entry !== "the restart" ? [] : b !== "memory" ? ["look"] : fault.fails.includes("list") ? ["list"] : ["list", "read"];
+    // (one start while it fails: the instances listed once and the one instance read once, or one look of VIZ's engine, with `authenticate` too, and
+    // three times when a look throws: item9-proof.md 3.13 and 3.14)
+    const once = b !== "memory" ? ["look"] : fault.fails.includes("list") ? ["list"] : ["list", "read"];
+    const looks = entry !== "the restart" ? [] : once.some((k) => fault.fails.includes(k)) ? [...once, ...once, ...once] : once;
     f.ok(look.join() === looks.join(), `[${b}] ${fault.name} for ever, at ${entry}${how}: before its fence a start asks the store for ${looks.join(", ") || "nothing"} (${look.join(", ") || "nothing"})`);
     const early = soon.splice(0);
     f.ok(!early.length, `[${b}] ${fault.name} for ever, at ${entry}${how}: the instance is tried again at most once per retryDelay for each cause (${early.slice(0, 3).join("; ")}; ${early.length} in all)`);
@@ -12877,8 +12883,7 @@ async function attempt(mod: Mod, g: Gate, all = false): Promise<string[]> {
 }
 const gateOf = (n: string) => GATES.find(([m]) => m === n)![1];
 type MutantResult = { n: string; fails: string[] } | null;
-/** the gate written for a mutation, where the gates before it take long: it runs first, then the others in their order (a
- *  mutation it does not fail meets every gate all the same) */
+/** the mutations a gate was written for, by the gate: each must fail that one */
 const OWN_GATE: Record<string, string[]> = {
   "f3": [
     "class-externals-lost", "unknown-hook-by-name", "unknown-hook-alias-of-alias",
@@ -12916,7 +12921,7 @@ const OWN_GATE: Record<string, string[]> = {
     "unknown-held-from-steps",
     "owes-refused-at-once", "owes-violation-at-once", "owes-throw-at-once",
     "owes-refused-dropped", "owed-wake-at-once", "clock-back-others",
-    "look-reads-twice", "look-without-authenticate-alone",
+    "look-reads-twice", "look-made-once", "look-made-again", "look-without-authenticate-alone",
   ],
   "edges": [
     "stale-notice-after-stop", "stale-notice-after-quarantine",
@@ -12946,7 +12951,7 @@ const OWN_GATE: Record<string, string[]> = {
     "entry-errors-swallowed-given", "entry-breach-dropped", "breach-stops-run",
     "error-of-another-cuts", "breach-of-another-cuts-step", "settlement-no-drain",
     "entry-stale-of-another-run", "entry-through-itself-only", "entry-through-taken-off", "notice-first-error-only",
-    "externals-frozen-refused", "copies-entry-unseen", "pump-unchecked",
+    "externals-frozen-refused", "copies-entry-unseen", "pump-unchecked", "publish-unchecked",
     "restart-breach-let-through", "tick-refusal-lost", "pause-rejected-step",
   ],
   "owes": [
@@ -12970,7 +12975,7 @@ const OWN_GATE: Record<string, string[]> = {
   ],
   "refused": [
     "violation-committed", "deferral-committed", "unit-violation-committed", "stale-timer-commits", "no-K0",
-    "conflict-passes", "commit-fenced-goes-on", "publish-unchecked", "quarantine-ignored", "check-snapshot-old",
+    "conflict-passes", "commit-fenced-goes-on", "quarantine-ignored", "check-snapshot-old",
     "late-answer-settles", "nested-entry-taken", "index-conversation-ignored",
   ],
   "peer-waits": [
@@ -13026,18 +13031,20 @@ const OWN_GATE: Record<string, string[]> = {
   if (twice.length) throw new Error(`two mutations have one name (a name selects one, and is its source's directory): ${twice.join(", ")}`);
   if (lost.length) throw new Error(`OWN_GATE names what does not exist: ${lost.join(", ")}`);
 }
-/** a mutation stops at the first gate it fails, its own first, then in the order of the gates */
+/** the gate written for a mutation, if there is one */
+const ownGate = (name: string): string | undefined => Object.keys(OWN_GATE).find((g) => OWN_GATE[g]!.includes(name));
+/** a mutation with a gate of its own must fail that one; another stops at the first gate it fails, in the order of the gates */
 async function mutantRun(mu: Mutation, gates: string[]): Promise<MutantResult> {
   const mod = await loadMod(mu);
   const own = gates.find((g) => OWN_GATE[g]?.includes(mu.name));
-  for (const n of own ? [own, ...gates.filter((g) => g !== own)] : gates) { const fails = await attempt(mod, gateOf(n)); if (fails.length) return { n, fails }; }
+  for (const n of own ? [own] : gates) { const fails = await attempt(mod, gateOf(n)); if (fails.length) return { n, fails }; }
   return null;
 }
 /** prints a mutation's lines; true when it counts as a failure of the suite */
 function mutantLines(mu: Mutation, res: MutantResult, only: string | undefined): boolean {
   // (a mutation that cannot run is not one that its gate finds: `checkNames` sees a name that is not there, this a name used too early)
   const broken = res?.fails.some((x) => /\bReferenceError\b/.test(x)) === true;
-  console.log(`  ${broken ? "FAIL" : res ? "ok  " : only ? "--  " : "FAIL"} ${mu.name}: ${mu.what}: ${broken ? "it cannot run" : res ? `fails ${res.n}` : only ? `survives gate ${only}` : "passes every gate"}`);
+  console.log(`  ${broken ? "FAIL" : res ? "ok  " : only ? "--  " : "FAIL"} ${mu.name}: ${mu.what}: ${broken ? "it cannot run" : res ? `fails ${res.n}` : only ? `survives gate ${only}` : ownGate(mu.name) ? `passes its gate ${ownGate(mu.name)}` : "passes every gate"}`);
   if (res) console.log(`         ${res.fails[0]}`);
   // a mutation must fail a gate of the full suite; with --gate, surviving the one gate is reported, not failed
   return broken || (!res && !only);
