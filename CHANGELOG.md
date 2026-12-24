@@ -10,6 +10,61 @@ breaking changes.
 
 ### Fixed
 
+- **The runtime could lose a message to a client that keeps its contract (L0-F8 of docs/design/durable-l0.md).** When
+  the client's message crossed one of the component's and was rejected, the runtime took it for never sent. The
+  client's next message could then imply that it had taken a message it had not: that one left the queue, and the
+  durable runtime did not hand it again. A rejected message, for its protocol, its instant, its date or its timeline
+  value, now counts as one the client may have sent, and implies nothing. The same loss came with no rejection: a
+  client's message that was on its way while its conversation closed, or behind an opening that was rejected or
+  refused, opened the next conversation of its key, whose client the runtime then took to be at the initial state. A
+  conversation now starts from every state its client may be in. Where a contract lets the client send an opening from
+  another state too, some receipts are no longer inferred: the message is deferred until the settlement. The same holds
+  for a message rejected in a unit (every hand-off between two durable services is one), for a broker's redelivery that
+  crossed the component's `Nack` or `Ack`, and for the opening after a dead letter. A unit refused whole also turns
+  away messages that the component would have taken alone, and the next conversation of the key now counts that too. An
+  opening refused past `max` implies no receipt, and one sent while messages of the last conversation are in flight may
+  wait for their settlement (`deferred`, reason `receipt`) before it is refused; before, its retry could settle a
+  message that its client was never handed. A broker's redelivery that is answered from its record now counts as one
+  too. A retry of a message already on record, outside its window by then, no longer counts as a new one. 0.1.1 is not
+  affected. The stored form has two new optional fields, on ports with `redeliver` and past the bound below; an
+  instance stored by a development version may have missed such a send, until its conversation ends. What the runtime
+  keeps of a client is now bounded by the states of its contract and by 8,192 places in all, not by the sets of its
+  kinds of message (33,026 configurations and 4.7 MB with 8 kinds before); past that bound it waits for the settlements
+  it has, and tells later messages apart as before. The set of states a client may start from is computed within a
+  fixed number of steps, some 100 ms at most: a contract with 100 kinds of message took 8.7 s. `test/durable-l0.ts` no
+  longer leaves out the queues whose only messages were rejected, and has generated contracts whose messages cross and
+  `--mutations`; `test/honest-peers.ts` plays honest random clients, brokers included, against both runtimes.
+- **`serveHttp` gave up a message that its receiver had deferred.** After three tries 200 ms apart, `Retry-After`
+  unread, the message was settled as lost, also on a port that declares no `loss`, and the next one was sent; the
+  receiver could then take a message of its own for one that the client had. A 503 whose body says `deferred` is no
+  longer a try: the message is sent again when the receiver asks, for as long as it is deferred, those behind it wait,
+  and `close` ends the wait. `serveDurable` did not lose such a message, but ignored `Retry-After` from a `serveHttp`
+  receiver and counted each new hand-off as a copy, which could report a breach of the `dup` budget; it no longer
+  does. Any other 5xx is as before. Two services whose messages crossed at the end of a conversation, and that use
+  its key again, can now wait for each other for ever, which no earlier version does; the conversation keeps its place in
+  the port's `max` (L0-F12, open, to be closed before 0.2).
+- **`close` of `serveHttp` left the waits between tries.** A message waiting for its next try held the process for up to `retryDelay` and was
+  told lost only then. The waits now end at `close`, and `onLost` is called for each such message before its promise resolves.
+- **`serveHttp` with a `retryDelay` or a `timeout` over 2^31 - 1 ms.** Node.js fires a timer that long after 1 ms, so every try of a message
+  followed at once, and with such a `timeout` each try was given up before its answer, or never made, and the message lost. The first is now waited in
+  parts, and the second cut to that longest wait, in `serveDurable` too. Tested by `test/frontend-http.ts`.
+- **Two names of an entity with one instance key made two instances (an answer that changes).** In a `per` component `a` and `#a`, or
+  two names for which `instanceKey` gives one key, each had an instance, so a property proved for each key, such as `at_most 1`,
+  was false of the key. An instance is now made only when no other has its key: an entry on a second name throws
+  `runtime.instance_key_taken` (new; `InstanceKeyTaken`), and is answered 409 with that code by `serveHttp` and `serveDurable`; nothing is run or recorded.
+  A VIZ sender settles such a message lost and its host is told the code: `serveHttp` through `onLost`, `serveDurable` through `onNotice`, which now has a notice of every unit
+  settled lost, kept in the instance's payload until the host was told, so that no error, crash or other commit loses it (only a store that loses the instance's state record can: docs/design/durable-proof.md 3.5). Two instances stored with one key go on, with a notice at the restart. The store's format is the same but for that list, there only while a loss is not told. Names with
+  different keys are answered as before; `instanceKey` is asked once for a request, not twice, and `snapshot` of a second name is refused too. docs/design/item9-proof.md, 3.12; tested by `test/instance-key.ts` and its mutations.
+- **A list whose own iterator gives other values than its places.** The runtime counted the places of a message's values, or of a read's arguments, and
+  checked what the iterator gave: such a list was taken with fields unchecked or missing. Each place is now read once, by its number, and checked; the messages of a unit too.
+- **`serveHttp` ran a retry again when its `Conversation-Key` differed, on a port that reads none.** On a port without a key, or
+  keyed by the instance, the header was a part of what a retry is known by, so a request with one `Idempotency-Key`, sent once with it and
+  once without, ran twice. It now gets the first response, as docs/spec.md says. A client that used one `Idempotency-Key` for two requests
+  on such a port, told apart by that header alone, has to use two.
+- **A reply with a field named `from` lost its last field (item 9).** On a port with senders the runtime took the field for the
+  sender, in the messages that the component sends too, and expected one value less. Only a message received has a sender.
+- **An error was lost when `onRequestError` failed (item 9).** When the hook of `serveHttp` threw, rejected or could not be read,
+  standard error had the hook's error alone. It now has both.
 - **`viz run` with a `scale` below 1 reported violations that are not of the program.** Only the API has that option. A
   duration that is no whole number of ticks was rounded: at 0.1 ticks per ms a timer of 4 ms fired with one of 1 ms, and a
   property that `viz check` proves was broken. Such a scale is now refused (`trace.invalid`), for programs with and without
@@ -17,6 +72,9 @@ breaking changes.
   Where each is whole, the comparison of two instants no longer misses by the error of a product (300 s at 0.00001), the
   `ms` of a seeded step is exact, and an `advance` between two ticks is refused, but for the error of a product: 2^-50 of its
   size, and a millionth of a tick at most.
+- **An ordered value with many digits took quadratic time.** A message whose decimal had 80,000 zeros at its end held the
+  runtime for seconds, so one request could stop a server. A decimal is now read and compared by its digits, in linear time;
+  the values and their order are the same.
 - **`viz run` broke a property that `viz check` proves, for two instants plus durations.** At 9 decimals of ms, two instants
   1e-9 ms apart, each plus one day, were compared as equal: the sums pass 2^53 ticks, and both rounded to one number. They
   are now compared exactly (docs/design/item4-proof.md, Lemma 9).
@@ -63,9 +121,12 @@ breaking changes.
   durable runtime, a clock given by a getter that throws counts as one that throws: its timer was lost too. A clock that
   read low when a timer was armed, or at its callback, held the timer for as long as that reading asked, up to 24.8
   days, with nothing reported: both adapters now read it again, and the timer is late by one pause after the clock reads
-  right, or by as long as every reading was low (docs/spec.md). A clock that stepped back below the deadline between the
-  callback's reading and the firing's lost the timer; it is now tried again. An error of the clock that a hook lets
-  through from an entry on another instance does not have the firing made again.
+  right, or by as long as the readings were wrong (docs/spec.md); after a reading that is high, or on a clock that
+  stands, it is not read at every pause until the deadline. An error of the clock that a timer's callback or its firing
+  meets, or a step that arms a timer, a request's included, is not reported after `close`; another error of that entry is. A clock
+  that stepped back below the deadline between the callback's reading and the firing's lost the timer; it is now tried
+  again. An error of the clock that a hook lets through from an entry on another instance does not have the firing made
+  again.
 - **An HTTP adapter and the errors of its server.** `serveHttp` on a port already taken gave no answer, and its error
   went uncaught: it now rejects, as `serveDurable` does. The first error of `serveDurable`'s server after it listened
   was swallowed, and ended the run in silence: it is now the host's, on `server`, in both adapters.
@@ -109,15 +170,22 @@ breaking changes.
   that came with another, up to 100,000, and says when there are more. What an entry's errors hold is read once, at its
   end, for the entry, the one it lets the error into and the adapter alike: an error with 100,000 others behind it, let
   through a callback, kept the process for the square of their number, and a list of more than 100,000, or what came
-  with a `SeveralErrors`, was not written. An error of the host that cannot be read (a getter or a proxy that throws, a
-  `SeveralErrors` whose list throws or has no end) no longer takes the place of the errors of the entry, hides a store
-  breach or ends the process. An error let through by an entry of another runtime keeps what came with it, also when a
-  third has thrown the same object since. An attempt reported unknown after a later one of its queue no longer takes
-  back that one's wait. An `onBreach` that cannot be read no longer cuts a payment, a reply given from the notice of a
-  stale answer no longer has the next hand-off ended with the one before, a tick the clock cuts settles the answers that
-  waited for it, and a `RuntimeError` of an external whose message cannot be read is a violation. The new gate `edges`
-  of `test/durable-runtime.ts` holds these; the gate `nested` now fails on a quarantine or a stop the test did not
-  cause, on a store breach an entry does not give, and on an error only an entry already dealt with has met.
+  with a `SeveralErrors`, was not written. What is written is bounded too: thousands of plain objects, each with the
+  next as its cause, were written out whole at each of them, and kept the process for minutes; a value that is no error
+  is now written by its first fields when it is large, however many it has, a list that JSON cannot write by its first
+  members, and the texts of one notice, or of one report, have a bound together, in which fields that are not enumerable
+  count too. An error with 100,000 members no longer hides the error of a step met beside it, an error of the host
+  thrown again keeps the `hostError` the host had given it, and a thrown `NaN` or `-0` is told once, also beside an
+  `Error` that carries it. An error of the host that cannot be read (a getter or a proxy that throws, a `SeveralErrors`
+  whose list throws or has no end) no longer takes the place of the errors of the entry, hides a store breach or ends
+  the process. An error let through by an entry of another runtime keeps what came with it, also when a third has thrown
+  the same object since. An attempt reported unknown after a later one of its queue no longer takes back that one's
+  wait. An `onBreach` that cannot be read no longer cuts a payment, a reply given from the notice of a stale answer no
+  longer has the next hand-off ended with the one before, a tick the clock cuts settles the answers that waited for it,
+  an error the store throws cuts the entry also when the clock had thrown the same one in it, and a `RuntimeError` of an
+  external whose message cannot be read is a violation. The new gate `edges` of
+  `test/durable-runtime.ts` holds these; the gate `nested` now fails on a quarantine or a stop the test did not cause,
+  on a store breach an entry does not give, and on an error only an entry already dealt with has met.
 - **The durable runtime: an episode that a refused unit found was reported twice, or the next one never
   (docs/design/po11-proof.md, section 9).** A unit refused whole kept nothing of what its attempt observed of the clock,
   of the host's tz data and of the counters. An episode of `outside_date_range` or of `tz_rules_differ`, or a timeline's
@@ -139,6 +207,40 @@ breaking changes.
   next. The commit of a refused unit now keeps, in the ledger of the responses reported late, those that the instance
   before the unit owes, so each is reported once; one of a trigger inside the unit goes with the unit. The statement and
   its proof are in docs/design/po11-proof.md, section 9.
+- **A signed refusal of one try could be given to a later one (docs/design/durable-op6.md 11.2, Lemma AT).** With
+  `peerAuth` keys and no `https:`, a party on the path could record the refusal of a hand-off's first try and give it in
+  the place of the answer to the next, which the receiver had taken: the unit was settled `lost`. Each try is now signed
+  with a value of its own, the new header `Viz-Try` (128 random bits), so an answer verifies for its own try only. **The
+  signed string changes** (`viz-request-2`): two services with keys are upgraded together, and until then each hand-off
+  between them stays in flight, reported on both sides. Without keys nothing on the wire changes. `https:` between the
+  peers is still needed against a party that sends a refused request again itself (the assumption NR).
+- **A peer learned under `peerAuth: "none"` bound its port after the switch to keys.** If the receiver there was by then
+  one outside VIZ, no answer of it settled a unit, and the queue waited. The durable store now says how each peer was
+  learned (`Payload.verified`), and one learned under `"none"` binds nothing (`HandOff.bound`). One of a store written
+  before binds, as it did, until an answer says more.
+- **Each copy of one unit beyond its port's `dup` budget was a breach with a new id.** A unit whose receiver refuses it
+  for ever was reported at every hand-off. The copies of one unit beyond the budget are now one finding (`f-…`), with
+  the same id and text in every run (a replay's copy, another unit with the same message ids, has its own), reported once in a run; each copy is still counted by a commit before its hand-off
+  (docs/design/durable-op6.md 11.5). And the first hand-off of a unit was counted as a copy when a step had settled,
+  before this run handed it, the unit before it that an earlier run may have handed.
+- **A run of the durable runtime stopped by a callback of the host within a step still committed that step after its stop
+  record.** Nothing was lost and no answer was sent, but a copy could be counted and never handed, and the next run then
+  report one copy too many. The step now ends with `RunStopped` before its commit (docs/design/durable-op6.md, Fact S).
+- **An entry of the durable runtime committed on an instance that a callback of the host had quarantined meanwhile**, a
+  settlement on the operator's word included, or answered for it, and reported the store breach a second time. It now ends with that breach, before
+  its commit or its answer (docs/design/durable-proof.md 3.4, Q12). The restart, which goes on past a breach that an entry of a
+  callback found, does not give what `onStoreBreach` threw to that entry.
+- **`serveDurable` wrote nowhere the clock's error that refused a request or a settlement**, once closed, when the clock threw the same
+  object at a later reading to arm a timer. An error object that the store once threw is no longer the store's for good.
+- **A control character in the name of an instance, or in a message's id, went to standard error as it was.** Both HTTP adapters
+  now write such a line as the text of a JSON string, a double quote escaped too, and say so in it. The hooks have the text unchanged.
+- **The notice of a `Conversation-Key` that HTTP does not carry printed the key**, on standard error for a host with no
+  `onNotice`. It now names the reason and the unit's messages.
+- **The lateness of the timer of a map's entry printed the entry's key on standard error**, for a host with no hook, or
+  whose `onError` failed, also by throwing what it was given. The adapters now write the timer there as `m[...].t`; the hooks, the answers and the traces are unchanged.
+- **A store breach that a request or the restart found was written nowhere for a host with no `onStoreBreach`**: only the
+  client had a 500.
+  It is now written to standard error, once.
 - **The ledger of the responses reported late grew with each of them, in the runtime and in the durable store (OP-11).** An
   instance now keeps the entries of what it still owes, at most one for each `respond … within` property. What is
   reported does not change.
@@ -148,6 +250,50 @@ breaking changes.
 
 ### Added
 
+- **The operator's settlement of a unit no answer settles (docs/design/durable-op6.md 11.5, the assumption OU).** A unit
+  that its receiver refuses for ever, or has recorded and cannot answer, held its queue with no way to end the wait.
+  `DurableRuntime.settleUnit` settles it `taken` or `lost` on the operator's word, with a reason that is logged first;
+  the adapter's notices give the unit's name (`HandOff.unit`, made of the commit that sent it and its queue: the same
+  whichever messages of it a reply settles, and no other unit's; the key of a conversation is in it as a hash with the
+  store's id, a pseudonym) and its messages. It ends the unit's last attempt for
+  good, one that was answered or threw included, and is refused when a callback of the host has the unit handed before
+  the commit. It is refused for a unit not at the head of its queue, and as `lost`
+  while an earlier run with no stop record may hand the unit. When a commit throws (this one, or a step's that settles the unit), the
+  attempt under way sends no more unless a read of the store shows that the commit was not applied. An attempt also ends
+  with the quarantine of its instance. The adapter's pause between two tries, an hour when a receiver defers for as long, ends with the attempt
+  (`HandOff.ended`, for a transport of the host too), so `idle` does not wait for it. Nothing on the wire changes, nor the form of the store.
+- **Reads and senders over HTTP: `serveDurable` (item 9 of 0.2, milestone M3; docs/spec.md, "Over HTTP"; docs/design/item9-proof.md,
+  3.11 and 6.13).** The checks and the options `authenticate`, `cors` and `onRequestError` of `serveHttp`; `authenticate` is asked
+  for a VIZ peer too, and is given the store its signature verified (`peer`). The ids of two callers are apart in the store. An
+  id used again for another request is 409 `runtime.id_reuse`, by a hash in the commit's record (`input.content`, optional). An id used again on a port that the component requires, in another conversation, or beside a new one in a unit is refused the same way, with no breach. An id received before the host gave `authenticate` is not
+  run again: 409 `runtime.received_before` (new), which tells nothing of the first. The signed string of a request has a line for
+  `Viz-Contract` and one for `Authorization` when it has them (a hand-off has the second when its peer's URL has a user and a password). *Answers that change*: a request with a fencing header and an `Origin` is
+  403 `runtime.peer_unauthenticated`, for every program and under `peerAuth: "none"` too, where it was taken. Tested by `test/frontend-durable.ts` and its mutations.
+- **`serveDurable` refuses a start that no longer names its callers (item 9; `runtime.callers_unnamed`, new; docs/design/item9-proof.md, 3.13).** With `authenticate`
+  the ids on record are by caller, and a start without it ran a retry again. The option `unnamedCallers: true` goes on all the same, with a notice; a retry is then
+  409 `runtime.received_before`, and does not run, for every program of `serveDurable`; a VIZ peer's own is answered from its record.
+  An instance has one more optional member in the store (`callers`). The refused start leaves the run that serves as it was,
+  on VIZ's engine too: a `Store` may give `look()`, the store as it is before the fence (new, optional). A look that throws is made again, three
+  in all; when all throw, or the first such commit comes between the look and the fence, the start is refused after its fence, and that run is over.
+- **The durable runtime refuses to start on a store that a later version wrote and that it cannot follow (`runtime.stored_needs`, new; docs/design/item9-proof.md, 3.14).** The stored payload of an instance
+  may have a list `needs`, the names of what a reader must know; this version writes none. A name is a member of the payload, or the path of a field elsewhere
+  (`outbox.fence`). The start is refused before the fence, so a run that serves goes on, but in the cases of the entry above; no instance changes in any case.
+  Tested by `test/frontend-durable.ts`, gate `needs`, and its mutations.
+- **Reads and senders in `DurableRuntime` (item 9 of 0.2, milestone M3; docs/spec.md, "In the durable runtime";
+  docs/design/item9-proof.md, 3.10).** `read` gives a value on the last committed state, with the instance's count of commits, and
+  is refused on a fenced run; `receive` and `receiveUnit` take `sender`, checked before the store is read; `authorize` asks
+  `allow` alone. `DurableRuntime` refuses only request clauses now (`runtime.frontend_forms`). Tested by `test/frontend-runtime.ts` and `test/zones-runtime.ts`, with mutations.
+- **Reads and senders over HTTP: `serveHttp` (item 9 of 0.2, milestone M3, the first of its parts; docs/spec.md, "Over HTTP";
+  docs/design/item9-proof.md, 3.9 and 6.13).** `GET {base}/v0/{entity}/{port}/{Read}` gives a read's value and version. New
+  options: `authenticate`, which says who sends each request (a service with `from` does not start without it), `cors`, the
+  pages that may call, and `onRequestError`. A request is refused by the first check it fails, before anything of the instance
+  is read; its answer says nothing of other callers' requests or of the host's errors. The responses kept and the ids are by
+  what `authenticate` gives, on a port without `from` too; without it, a port's callers share them. `Viz-Contract` refuses a client
+  made for another version of the contract (`contractHash`). New codes `runtime.unauthenticated`, `runtime.origin_refused`,
+  `runtime.contract_mismatch` and `runtime.rr_needs_durable`: `serveHttp` refuses request clauses, whose records must outlive the
+  process. New in `Runtime`: `version`, `authorize`, `readArguments`, `ownConversation` and `needsKey`. A `Conversation-Key` that is not the instance's own is refused on
+  a port keyed by the instance, for a message and for a read. A program without these forms, whose host gives none of
+  these options, is answered as before. Tested by `test/frontend-http.ts` and its mutations.
 - **`key fresh` in a contract with request clauses (item 9 of 0.2, decision Q17 (a); docs/spec.md, "Fresh keys";
   docs/design/item9-proof.md, 6.12).** `key fresh k: K` says that a key is used by one conversation only. The checker's client
   never opens a conversation with a used key, and its state keeps a used key only while the program can compare it (Lemma
@@ -163,8 +309,8 @@ breaking changes.
   of the protocol are each reported once, as the breach `client_deviation`. `Runtime.read` gives a read's value between
   steps. `receive` and `read` take the `sender`, refused with nothing left behind when `allow` does not list it
   (`runtime.sender_refused`), and reported when it is no value of its type (`sender_form`). A request whose bound may
-  pass the end of the range of dates is refused. `serveHttp` and the durable runtime still refuse these programs
-  (`runtime.frontend_forms`), and so do they, `viz gen` and `Runtime` a component that is the client of such a contract.
+  pass the end of the range of dates is refused. The durable runtime still refuses these programs
+  (`runtime.frontend_forms`), and it, `viz gen` and `Runtime` refuse a component that is the client of such a contract.
   The validator has the rule R69, for reads. Tested by `test/frontend-runtime.ts` with its mutations, two conformance
   cases and `examples/cart` in process, and `run-timed.ts --frontend`, which now runs the generated module beside the
   interpreter. A module of a program without these forms is the same, byte for byte.
@@ -860,6 +1006,72 @@ breaking changes.
   state after the confirmation (S1 to S3 and L, now the roadmap's N8 gate); the document sketches its proof by
   Theorems 2 and 3 and lists what the language lacks to state it. Gates, milestones and risks follow, and the
   owner's twelve decisions, each accepted as recommended. Nothing is implemented and no verdict changes.
+- **The CI runs the tests in parallel jobs (development only).** The same tests as before, each once: `test:durable-runtime
+  --quick`, four fifths of the time, in four parts of its mutations (its new option `--shard K/N`), and all the others in two
+  jobs. `scripts/ci-parts.ts`, run in the CI, fails if the parts are not exactly the tests of the scripts, or if the last job
+  could pass when another did not; gate `ci-parts`. They are `npm test`, unchanged, and `npm run test:examples`,
+  `test:replay` and `test:conformance`.
+- **The differential check of 0.3's solver (milestone M0.7; docs/design/0.3-m0-solver.md, 6.2 and 6.4; development
+  only).** `scripts/sat/` gives the solver generated problems, 57 published formulas and BMC of published models. It
+  checks each "sat" by its model and each "unsat" by its core and a proof of a new solver, and compares every answer with
+  that of CaDiCaL, or of MiniSat, and with the known one. Six of the 1,601 "unsat" of BMC were not proved again in ten
+  times the budget, and 36 of the 57 formulas and 48 of the 1,661 BMC queries got no answer in theirs. A finding is
+  written whole as it is seen, and then reduced until nothing more can go. The published files are pinned by SHA-256
+  and not in the repository, and each formula is compared with its pin when it is read. No disagreement was found. The
+  AIGER reader and the evaluator agree with AIGER's own tools on the 324 models of HWMCC 2020. The harness's review
+  found that it could lose a disagreement (one between other solvers or with a known answer where ours was unknown,
+  one that did not repeat, and one during whose reduction a program failed) and pass a run of nothing; corrected, and
+  every run repeated. The review of that correction found that an answer which came as the time ended was lost, and
+  options that were ignored in silence; corrected, and the only runs with answers not given in time repeated. A third
+  one changed no answer: a formula larger than `maxProof` is now "unknown" also when its answer needs no proof; the speed
+  report stops ours at its time and gives the times of BMC over the queries that both solvers answered; a model may have
+  more latches than a call takes arguments; and a reduction whose tests are spent ends there. Gate `sat-harness`: solvers and stand-ins for other programs with a defect each, all found. The
+  speed report is written and still to be taken on a machine with no other load; the CI job is written and not
+  enabled. A verified checker, cake_lpr, gives a second opinion on ours, by hand: it accepts all 811 proofs of the smoke
+  set and the 28 of 1,467 edited ones that ours accepts. No verdict changes.
+- **Incremental solving in 0.3's solver (milestone M0.5; docs/design/0.3-m0-solver.md, 3.9 and 5.3).** Assumptions, the
+  core of an "unsat" under them, clauses and variables added between calls, groups of clauses with an activation literal,
+  and `freeze`. A core is not trusted: the proof document states what is claimed (K1'), which is what the checker accepts
+  of the clauses given and the core as units, solved again with a proof. The gate, in `sat-cdcl`: 600 random sequences
+  and three larger ones, each answer compared with a fresh solver and, on the small ones, with enumeration, and each core
+  certified. Its review found no wrong answer, and these, corrected: a proof taken in parts could pass `maxProof`, for the
+  parts already taken did not count; the search for a new watch took quadratic time in a long clause (80,000 literals:
+  10 s, now 0.03 s); and the proof document said that a core that names an activation literal shows that its group was
+  used, which is wrong when the assumptions hold its complement too (the claims of K1' are untouched). The gates now
+  also have limits and budgets under assumptions, and each incremental sequence twice. Nothing of it is exported or used
+  by a command, and no verdict changes.
+- **The CDCL solver of 0.3, and the proofs it writes (milestones M0.3 and M0.4; docs/design/0.3-m0-solver.md, 3).**
+  `src/sat/solver.ts`, not trusted: two watched literals, first unique implication points with recursive minimization,
+  EVSIDS, phase saving, Luby restarts, three tiers of learned clauses, simplification at level 0, and budgets that count
+  work and never time. `solveWithProof` gives, for each "unsat", an LRAT proof that the checker of M0.2 accepts. Its
+  review found that M0.3 alone could say "unsat" of a satisfiable formula, with the default options too, or never end: a
+  call after one that a budget had cut took the learned clauses for given ones and moved literals that were watched.
+  That was corrected with M0.4, before anything used the solver, and the formula of 12 variables that showed it is a
+  test. Gate `sat-cdcl`: answers against enumeration, every proof checked, an observer that compares each step and each
+  statistic with its definition, and mutations, at least one in each method, each found. The gates of the AIG and of
+  the certificate checker run with this solver now, and in part still with the stub that they were built with. Nothing
+  of it is exported or used by a command, and no verdict changes.
+- **The certificate checker of 0.3's solver (milestone M0.8; docs/design/0.3-m0-proof.md, K2).**
+  `src/trusted/certificate.ts`, as the proof document has it: given a sequential model, a candidate invariant and an
+  untrusted solver, it builds the three queries of an inductive invariant itself and accepts only if the LRAT checker
+  accepts a refutation of each. Gate `sat-certificate`: against an explicit search over the states of generated models,
+  with hostile certificates and provers, and 70 mutations, each found. On 12 published models with few states (HWMCC
+  2020) it accepts the reached states of the 8 safe ones and refuses the 4 unsafe ones and 38 changed sets. Nothing
+  of it is exported or used by a command, and no verdict changes.
+- **The AIG of 0.3's solver (milestone M0.6; docs/design/0.3-m0-proof.md, K3 and K4).** The two encoders of an
+  and-inverter graph, as the proof document has them: the reference one, trusted, and the fast one, with only the clauses
+  of the polarities used. And, not trusted: graphs with structural hashing and their evaluator, the cone of influence and
+  the unrolling of a sequential model, and AIGER files of version 1.9 read and written, in text and binary; justice and
+  fairness are refused. Gates `sat-encoders` and `sat-aig`. Nothing of it is exported or used by a command, and no
+  verdict changes.
+- **The LRAT checker of 0.3's solver, and its files (milestones M0.1 and M0.2; docs/design/0.3-m0-proof.md).** The proof
+  document has the code of the trusted base and proves four claims against it (K1 to K4). Built from it:
+  `src/trusted/lrat-check.ts`, the checker, with no imports, which accepts only refutations of unsatisfiable formulas
+  (K1; a test holds the code to the proved text); and, not trusted, `src/sat/`: DIMACS files read and written, LRAT files
+  in text and binary, and their translation to the checker's stream. Gates `sat-checker` (against the definitions and
+  enumeration, and 46 mutations of the checker, each found) and `sat-formats`. The text readers now hold every integer up
+  to 2^53 - 1 as itself: near that bound two numbers were read as one, and the largest was refused. Nothing of it is
+  exported or used by a command, and no verdict changes.
 - **The design of 0.3's milestone M0, solver foundations (its decisions taken).** docs/design/0.3-m0-solver.md
   designs what the roadmap's M0 contains, with no VIZ semantics: a CDCL solver in TypeScript with assumptions,
   failed-assumption cores and clauses added between calls, which writes LRAT proofs directly; the AIG with structural

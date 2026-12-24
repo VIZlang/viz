@@ -1,7 +1,7 @@
 // Milestone M5 of docs/design/durable-proof.md (section 9): the gates of the storage engine,
 // src/runtime/store/engine/ (section 6, with the fencing layout of docs/design/durable-op6.md section 4, and the lock of
 // section 7). Each gate runs on the engine's code as it is, and on each mutation of G6 that M5's code carries (and a
-// few beyond G6); every gate must pass on the code, and every mutation must fail at least one gate.
+// few beyond G6); every gate must pass on the code, and every mutation must fail the gate that its row names.
 //
 //   g3       G3: the engine against the reference model (memory.ts) on seeded random sequences of operations (commit:
 //            ok, conflict on the version or the generation, fenced, a transaction that throws, an instance id no frame
@@ -50,10 +50,10 @@
 //            (its commits are answered `fenced`, every one it acknowledged is in the fencing run's read).
 //
 //   tsx test/durable-engine.ts [--quick] [--real] [--gate NAME] [--mutant NAME | --no-mutants]
-// With --quick (part of `npm test`), the gates run fewer cases and a mutation stops at the first gate it fails. The
-// real-process gates run only with --real (or when named by --gate); the mutations run against the other gates. The
-// exit code is 1 when a gate fails on the code, or a mutation passes every gate (with --gate, a mutation that
-// survives the one gate is reported, not failed). An unknown --gate or --mutant, or --mutant with --no-mutants, is an
+// With --quick (part of `npm test`), the gates run fewer cases. A mutation runs against the gate that its row names. The
+// real-process gates run only with --real (or when named by --gate). The exit code is 1 when a gate fails on the code, or
+// a mutation passes its gate or cannot run (with --gate, all of them run against that one, and another gate's mutation that
+// survives it is reported, not failed). An unknown --gate or --mutant, or --mutant with --no-mutants, is an
 // error.
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
@@ -64,6 +64,7 @@ import { checkArgs, passed } from "./durable-args.js";
 import { canonical, MemoryStore, commitId, outboxKey, type CommitRecord, type Json, type OutboxEntry, type RecordKey, type Snapshot, type Txn } from "../src/runtime/store/index.js";
 import type * as Real from "../src/runtime/store/engine/index.js";
 import { Emu, SECTOR, step, type ActorFS, type Entry, type Rec } from "./durable-engine-fs.js";
+import { checkNames } from "./names.js";
 
 type Eng = typeof Real;
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -75,98 +76,107 @@ const argOf = (n: string) => { const i = process.argv.indexOf(`--${n}`); return 
 // The mutations of G6 that M5's code carries, and a few beyond G6. Each is a text of src/runtime/store/engine/
 // replaced in a copy of src/runtime/store/.
 
-interface Mutation { name: string; what: string; file: string; from: string; to: string; more?: [string, string][] }
+interface Mutation { name: string; gate: string; what: string; file: string; from: string; to: string; more?: [string, string][] }
 const MUTATIONS: Mutation[] = [
-  { name: "unlink-error-swallowed", what: "an error of a deletion (a compaction's, a fence's) ignored, and the engine goes on (6.4)", file: "engine.ts",
+  { name: "unlink-error-swallowed", gate: "edges", what: "an error of a deletion (a compaction's, a fence's) ignored, and the engine goes on (6.4)", file: "engine.ts",
     from: "catch (e) { if (codeOf(e) !== \"ENOENT\" && codeOf(e) !== \"EPERM\") throw e; }", to: "catch { /* any error */ }" },
-  { name: "fence-after-close", what: "a fence taken by a closed engine (it writes a segment to the log)", file: "engine.ts",
+  { name: "fence-after-close", gate: "edges", what: "a fence taken by a closed engine (it writes a segment to the log)", file: "engine.ts",
     from: "    if (this.broken || this.closed) this.usable();", to: "    if (this.broken) this.usable();" },
-  { name: "no-version-check", what: "no version check in the engine (6.4 step 1, SA2)", file: "engine.ts",
+  { name: "look-in-place", gate: "look", what: "4.7: a look fences the directory itself", file: "engine.ts", from: "new Engine(new CopyFS(this.fs), {", to: "new Engine(this.fs, {" },
+  { name: "look-changed-log", gate: "look", what: "4.7: a look whose log changed answers a store that is empty", file: "engine.ts", from: "if (copy.fence(Number.MAX_SAFE_INTEGER) !== \"ok\") throw", to: "if (copy.fence(Number.MAX_SAFE_INTEGER) === undefined as never) throw" },
+  { name: "look-after-close", gate: "look", what: "4.7: a look of a closed engine taken", file: "engine.ts", from: "  look(): Look {\n    if (this.closed || this.broken) this.usable();\n", to: "  look(): Look {\n" },
+  { name: "look-after-error", gate: "look", what: "4.7: a look of an engine that stopped at an error taken", file: "engine.ts", from: "  look(): Look {\n    if (this.closed || this.broken) this.usable();\n", to: "  look(): Look {\n    if (this.closed) this.usable();\n" },
+  { name: "look-calls-damage", gate: "look", what: "4.7: a look whose log changed calls it damaged", file: "engine.ts", from: "    const copy = new Engine(new CopyFS(this.fs), { nonce: this.o.nonce });\n", to: "    const copy = new Engine(new CopyFS(this.fs), { nonce: this.o.nonce }), was = this.fs.list().join();\n    copy.fence(Number.MAX_SAFE_INTEGER - 1);\n    if (this.fs.list().join() !== was) throw damage(\"the log is damaged\");\n" },
+  { name: "look-any-change", gate: "look", what: "4.7: a look throws at every change of the directory", file: "engine.ts", from: "    const copy = new Engine(new CopyFS(this.fs), { nonce: this.o.nonce });\n", to: "    const copy = new Engine(new CopyFS(this.fs), { nonce: this.o.nonce }), was = this.fs.list().join();\n    copy.fence(Number.MAX_SAFE_INTEGER - 1);\n    if (this.fs.list().join() !== was) throw new Error(\"a look: the log changed while it was read\");\n" },
+  { name: "look-over-a-new-run", gate: "look", what: "4.7: a look reads the segments that a new run created above its own", file: "engine.ts", from: "if (log.M >= created || log.segs.some((s) => s.n > created)) return", to: "if (log.M >= created || (h !== Number.MAX_SAFE_INTEGER && log.segs.some((s) => s.n > created))) return" },
+  { name: "look-no-generation", gate: "look", what: "4.7: a look gives snapshots of the generation 0", file: "engine.ts", from: "    if (F) copy.idx.fence(F);\n", to: "" },
+  { name: "look-own-generation", gate: "look", what: "4.7: a look gives the generation of its own fence", file: "engine.ts", from: "    if (F) copy.idx.fence(F);\n", to: "    if (F) copy.idx.fence(copy.F);\n" },
+  { name: "no-version-check", gate: "g3", what: "no version check in the engine (6.4 step 1, SA2)", file: "engine.ts",
     from: "if (this.idx.version(x) !== expect || g !== this.F) return \"conflict\";", to: "if (g !== this.F) return \"conflict\";" },
-  { name: "no-dir-fsync", what: "no directory fsync after a new segment (6.4)", file: "engine.ts",
+  { name: "no-dir-fsync", gate: "g4", what: "no directory fsync after a new segment (6.4)", file: "engine.ts",
     from: "private syncNewSegment(): void { this.fs.syncDir(); }", to: "private syncNewSegment(): void { }" },
-  { name: "lock-rename", what: "the lock taken over by rename (the first draft of section 7)", file: "lock.ts",
+  { name: "lock-rename", gate: "g8lock", what: "the lock taken over by rename (the first draft of section 7)", file: "lock.ts",
     from: "    const g = top + 1;\n", to: "    if (top > 0) fs.rename(lockName(top), `${lockName(top)}.${o.nonce}.old`);\n    const g = Math.max(top, 1);\n" },
-  { name: "no-next-check", what: "the writer's check of its next segment removed (durable-op6.md 4.3)", file: "engine.ts",
+  { name: "no-next-check", gate: "g8fence", what: "the writer's check of its next segment removed (durable-op6.md 4.3)", file: "engine.ts",
     from: "if (this.fs.exists(segName(this.n + 1))) return this.fenced();", to: "" },
-  { name: "no-R1-commit", what: "R1 removed from the commit: the generation is not compared", file: "engine.ts",
+  { name: "no-R1-commit", gate: "g8fence", what: "R1 removed from the commit: the generation is not compared", file: "engine.ts",
     from: "if (g < this.F) return \"fenced\"; // R1: a generation below the store's\n    if (this.idx.version(x) !== expect || g !== this.F) return \"conflict\";",
     to: "if (this.idx.version(x) !== expect) return \"conflict\";" },
-  { name: "no-R1-seal", what: "R1 removed from recovery: frames beyond a seal are taken (durable-op6.md 4.4)", file: "engine.ts",
+  { name: "no-R1-seal", gate: "g8fence", what: "R1 removed from recovery: frames beyond a seal are taken (durable-op6.md 4.4)", file: "engine.ts",
     from: "if (f.end > L) break; // beyond the seal: void (R1)", to: "// beyond the seal: taken (the mutation)" },
-  { name: "no-R2", what: "R2 removed from the engine: a read does not do the writer's check, so K6 cannot see a fence", file: "engine.ts",
+  { name: "no-R2", gate: "g8fence", what: "R2 removed from the engine: a read does not do the writer's check, so K6 cannot see a fence", file: "engine.ts",
     from: "if (this.F === this.g) this.guard(() => this.writerCheck());", to: "" },
-  { name: "no-R5", what: "R5 removed from the fence: the log is read before the next segment is created", file: "engine.ts",
+  { name: "no-R5", gate: "g8fence", what: "R5 removed from the fence: the log is read before the next segment is created", file: "engine.ts",
     from: "const next = this.createNext(h); // the next segment, created exclusively\n    if (!next) return \"fenced\";\n    const log = this.readLog();",
     to: "const log = this.readLog();\n    const next = this.createNext(h);\n    if (!next) return \"fenced\";" },
-  { name: "no-nlink", what: "beyond G6: the writer's check without the link count (FS2)", file: "engine.ts",
+  { name: "no-nlink", gate: "g8fence", what: "beyond G6: the writer's check without the link count (FS2)", file: "engine.ts",
     from: "if (st.nlink === 0 || st.size !== this.size) return this.fenced();", to: "if (st.size !== this.size) return this.fenced();" },
-  { name: "no-fdatasync", what: "beyond G6: no fdatasync on the commit path (6.4 step 4)", file: "engine.ts",
+  { name: "no-fdatasync", gate: "g4", what: "beyond G6: no fdatasync on the commit path (6.4 step 4)", file: "engine.ts",
     from: "this.fs.fdatasync(this.fd); // step 4", to: "// step 4 (the mutation)" },
-  { name: "no-seal-sync", what: "beyond G6: the fencing run does not make the segment it seals durable (durable-op6.md 4.2)", file: "engine.ts",
+  { name: "no-seal-sync", gate: "g8fence", what: "beyond G6: the fencing run does not make the segment it seals durable (durable-op6.md 4.2)", file: "engine.ts",
     from: "try { this.fs.fdatasync(sfd); } finally { this.fs.close(sfd); }", to: "this.fs.close(sfd);" },
-  { name: "no-quarantine", what: "beyond G6: a whole last frame that fails its hash is dropped as torn (6.5 step 3)", file: "engine.ts",
+  { name: "no-quarantine", gate: "g4", what: "beyond G6: a whole last frame that fails its hash is dropped as torn (6.5 step 3)", file: "engine.ts",
     from: "else this.sideFile(`tail-${s.n}-${s.bad}.viz`, tail, h);", to: "else notices.push(\"dropped\");" },
-  { name: "no-damage-stop", what: "beyond G6: damage inside the log is classified as a last frame (6.5 step 3)", file: "engine.ts",
+  { name: "no-damage-stop", gate: "g4", what: "beyond G6: damage inside the log is classified as a last frame (6.5 step 3)", file: "engine.ts",
     from: "if (validAfter(s.buf, s.bad)) throw damage(", to: "if (false) throw damage(" },
-  { name: "no-second-listing", what: "beyond G6: the lock without its second listing (section 7)", file: "lock.ts",
+  { name: "no-second-listing", gate: "g8lock", what: "beyond G6: the lock without its second listing (section 7)", file: "lock.ts",
     from: "if (highest(fs.list()) > g) {", to: "if (false) {" },
-  { name: "no-roll-check", what: "beyond G6: compaction rolls with no writer's check before it and no check after the link (Lemma E2)", file: "engine.ts",
+  { name: "no-roll-check", gate: "g8fence", what: "beyond G6: compaction rolls with no writer's check before it and no check after the link (Lemma E2)", file: "engine.ts",
     from: "if (!this.writerCheck()) return \"fenced\"; // the roll's check, before it", to: "",
     more: [["if (!this.stillNamed()) { this.fs.close(fd); return this.fenced(), \"fenced\"; }", ""],
       ["if (top(this.fs.list(), BASE_RE) >= k) { this.fs.close(fd); return -1; }", ""]] },
-  { name: "header-crosses", what: "beyond G6: a frame's header may cross a sector boundary (no filler before it, 6.3)", file: "frame.ts",
+  { name: "header-crosses", gate: "g4", what: "beyond G6: a frame's header may cross a sector boundary (no filler before it, 6.3)", file: "frame.ts",
     from: "if (headLen(frame) > rem) return", to: "if (false) return" },
-  { name: "instance-length-unbounded", what: "beyond G6: a header with a length of the instance no writer writes is taken for a cut one (6.5 step 3)", file: "frame.ts",
+  { name: "instance-length-unbounded", gate: "g4", what: "beyond G6: a header with a length of the instance no writer writes is taken for a cut one (6.5 step 3)", file: "frame.ts",
     from: "if (xlen > MAX_INSTANCE_BYTES) return { kind: \"bad-header\" };", to: "" },
-  { name: "instance-length-damaged", what: "beyond G6: a whole header whose length of the instance is damaged is taken for a cut one (6.5 step 3)", file: "frame.ts",
+  { name: "instance-length-damaged", gate: "g4", what: "beyond G6: a whole header whose length of the instance is damaged is taken for a cut one (6.5 step 3)", file: "frame.ts",
     from: "lengthDamaged(b, off) ? \"bad-header\" : \"short\"", to: "\"short\"" },
-  { name: "no-link-barrier", what: "beyond G6: a new segment linked before the entries its run listed are durable (no directory fsync before the link)", file: "engine.ts",
+  { name: "no-link-barrier", gate: "g8fence", what: "beyond G6: a new segment linked before the entries its run listed are durable (no directory fsync before the link)", file: "engine.ts",
     from: "this.fs.syncDir(); // the barrier:", to: "// (the mutation) the barrier:" },
-  { name: "store-id-kept", what: "beyond G6: a first fence keeps the store id it drew across its attempts", file: "engine.ts",
+  { name: "store-id-kept", gate: "g8fence", what: "beyond G6: a first fence keeps the store id it drew across its attempts", file: "engine.ts",
     from: "let G = 0, store = \"\";", to: "let G = 0;",
     more: [["for (let attempt = 0; ; attempt++) {\n      if (attempt > 64) throw new Error(\"fence: the segments kept changing\");",
       "let store = this.storeId;\n    for (let attempt = 0; ; attempt++) {\n      if (attempt > 64) throw new Error(\"fence: the segments kept changing\");"],
       ["G = s.g; store = s.store; }", "G = s.g; store ||= s.store; }"], ["store = b.store; }", "store ||= b.store; }"]] },
-  { name: "no-id-check", what: "beyond G6: the engine does not check the instance id before it writes (6.3)", file: "engine.ts",
+  { name: "no-id-check", gate: "g3", what: "beyond G6: the engine does not check the instance id before it writes (6.3)", file: "engine.ts",
     from: "checkInstance(x);\n    const keys", to: "const keys" },
   // each fails the gate edges (or g4)
-  { name: "seal-over-torn-tail", what: "a segment sealed at the end of its torn tail, not of its whole frames (its next recovery stops for ever)", file: "engine.ts",
+  { name: "seal-over-torn-tail", gate: "g4", what: "a segment sealed at the end of its torn tail, not of its whole frames (its next recovery stops for ever)", file: "engine.ts",
     from: "{ seg: s.n, len: valid.get(s.n)! }", to: "{ seg: s.n, len: s.buf.length }" },
-  { name: "side-file-after-seal", what: "6.5 step 3: the side file of a quarantine written after the seal (a crash between them loses the only copy, and the instance is served)", file: "engine.ts",
+  { name: "side-file-after-seal", gate: "edges", what: "6.5 step 3: the side file of a quarantine written after the seal (a crash between them loses the only copy, and the instance is served)", file: "engine.ts",
     from: "else this.sideFile(`tail-${s.n}-${s.bad}.viz`, tail, h);", to: "else later.push(() => this.sideFile(`tail-${s.n}-${s.bad}.viz`, tail, h));",
     more: [["for (const s of toSeal.reverse()) {", "const later: (() => void)[] = [];\n    for (const s of toSeal.reverse()) {"], ["    this.syncNewSegment();\n    // the index: the snapshot", "    this.syncNewSegment();\n    for (const l of later) l();\n    // the index: the snapshot"]] },
-  { name: "io-error-goes-on", what: "6.4: an error of the file system does not stop the engine (after a failed fdatasync it goes on answering)", file: "engine.ts",
+  { name: "io-error-goes-on", gate: "edges", what: "6.4: an error of the file system does not stop the engine (after a failed fdatasync it goes on answering)", file: "engine.ts",
     from: "catch (e) { this.broken ??= e; throw e; }", to: "catch (e) { throw e; }" },
-  { name: "recovery-version-unread", what: "6.5: a COMMIT that does not follow the version before it taken", file: "engine.ts", from: "if (idx.version(b.x) !== b.expect) throw", to: "if (false) throw" },
-  { name: "recovery-commit-generation-unread", what: "6.5: a COMMIT of another generation than its segment's taken", file: "engine.ts", from: "if (b.g !== sg) throw", to: "if (false) throw" },
-  { name: "recovery-generation-order-unread", what: "E1: a segment of a generation below the one before it taken", file: "engine.ts", from: "if (b.g < G) throw", to: "if (false) throw" },
-  { name: "recovery-store-unread", what: "2.2: a segment of another store taken", file: "engine.ts", from: "if (store && b.store !== store) throw", to: "if (false) throw" },
-  { name: "recovery-gap-unread", what: "6.5: a log with a segment missing taken", file: "engine.ts", from: "if (ns.some((k, i) => k !== M + 1 + i)) {", to: "if (false) {" },
-  { name: "recovery-base-unread", what: "6.6: a snapshot that is not whole taken", file: "engine.ts",
+  { name: "recovery-version-unread", gate: "edges", what: "6.5: a COMMIT that does not follow the version before it taken", file: "engine.ts", from: "if (idx.version(b.x) !== b.expect) throw", to: "if (false) throw" },
+  { name: "recovery-commit-generation-unread", gate: "edges", what: "6.5: a COMMIT of another generation than its segment's taken", file: "engine.ts", from: "if (b.g !== sg) throw", to: "if (false) throw" },
+  { name: "recovery-generation-order-unread", gate: "edges", what: "E1: a segment of a generation below the one before it taken", file: "engine.ts", from: "if (b.g < G) throw", to: "if (false) throw" },
+  { name: "recovery-store-unread", gate: "edges", what: "2.2: a segment of another store taken", file: "engine.ts", from: "if (store && b.store !== store) throw", to: "if (false) throw" },
+  { name: "recovery-gap-unread", gate: "edges", what: "6.5: a log with a segment missing taken", file: "engine.ts", from: "if (ns.some((k, i) => k !== M + 1 + i)) {", to: "if (false) {" },
+  { name: "recovery-base-unread", gate: "edges", what: "6.6: a snapshot that is not whole taken", file: "engine.ts",
     from: "if (bad !== buf.length || frames[0]?.type !== FT.SNAP || head!.M !== m || frames.length !== head!.count + 1 || frames.slice(1).some((f) => f.type !== FT.BASE))", to: "if (false)" },
-  { name: "recovery-instance-unread", what: "6.3: a COMMIT whose header names another instance than its body taken", file: "engine.ts", from: "if (b.x !== f.x) throw", to: "if (false) throw" },
-  { name: "key-twice-in-commit", what: "2.3: a key repeated within one transaction not refused before its frame is written", file: "engine.ts", from: " || keys.has(k)", to: "" },
-  { name: "close-without-frame", what: "6.5: a clean stop writes no CLOSE frame", file: "engine.ts", from: "if (!this.broken && this.F === this.g) { this.fs.append", to: "if (false) { this.fs.append" },
-  { name: "lock-release-unmarked", what: "section 7: a clean stop leaves no release mark (the next run judges a process that lives)", file: "lock.ts",
+  { name: "recovery-instance-unread", gate: "edges", what: "6.3: a COMMIT whose header names another instance than its body taken", file: "engine.ts", from: "if (b.x !== f.x) throw", to: "if (false) throw" },
+  { name: "key-twice-in-commit", gate: "edges", what: "2.3: a key repeated within one transaction not refused before its frame is written", file: "engine.ts", from: " || keys.has(k)", to: "" },
+  { name: "close-without-frame", gate: "edges", what: "6.5: a clean stop writes no CLOSE frame", file: "engine.ts", from: "if (!this.broken && this.F === this.g) { this.fs.append", to: "if (false) { this.fs.append" },
+  { name: "lock-release-unmarked", gate: "edges", what: "section 7: a clean stop leaves no release mark (the next run judges a process that lives)", file: "lock.ts",
     from: "try { fs.create(`${lockName(g)}.released`, new Uint8Array(0)); } catch (e) { if (codeOf(e) !== \"EEXIST\") throw e; }", to: "" },
-  { name: "no-clean-up", what: "6.5 step 1: the segments a base covers never deleted by a recovery", file: "engine.ts", from: "if (k <= log.M) this.unlinkQuiet(segName(k)); // in increasing order (E2)", to: "" },
-  { name: "clean-up-reversed", what: "E2: a recovery deletes the segments a base covers from the last down", file: "engine.ts", from: "for (const k of nums(names, SEG_RE)) if (k <= log.M)", to: "for (const k of nums(names, SEG_RE).reverse()) if (k <= log.M)" },
-  { name: "tmp-kept", what: "6.5 step 1: the temporary files of lower runs never deleted", file: "engine.ts", from: "if (t && Number(t[1]) < h) this.unlinkQuiet(name);", to: "" },
-  { name: "stop-record-unsynced", what: "R6: a stop record's name not made durable", file: "engine.ts",
+  { name: "no-clean-up", gate: "edges", what: "6.5 step 1: the segments a base covers never deleted by a recovery", file: "engine.ts", from: "if (k <= log.M) this.unlinkQuiet(segName(k)); // in increasing order (E2)", to: "" },
+  { name: "clean-up-reversed", gate: "edges", what: "E2: a recovery deletes the segments a base covers from the last down", file: "engine.ts", from: "for (const k of nums(names, SEG_RE)) if (k <= log.M)", to: "for (const k of nums(names, SEG_RE).reverse()) if (k <= log.M)" },
+  { name: "tmp-kept", gate: "edges", what: "6.5 step 1: the temporary files of lower runs never deleted", file: "engine.ts", from: "if (t && Number(t[1]) < h) this.unlinkQuiet(name);", to: "" },
+  { name: "stop-record-unsynced", gate: "edges", what: "R6: a stop record's name not made durable", file: "engine.ts",
     from: "    this.unlinkQuiet(tmp);\n    this.fs.syncDir();\n  }\n\n  /** the notice", to: "    this.unlinkQuiet(tmp);\n  }\n\n  /** the notice" },
-  { name: "size-unchecked", what: "4.3: the writer's check without the length this run wrote", file: "engine.ts", from: "if (st.nlink === 0 || st.size !== this.size) return", to: "if (st.nlink === 0) return" },
-  { name: "compact-fenced-ok", what: "4.5: a compaction whose next segment another run created answers ok", file: "engine.ts", from: "if (fd < 0) return this.fenced(), \"fenced\";", to: "if (fd < 0) return this.fenced(), \"ok\";" },
-  { name: "segment-below-base", what: "4.1: a segment linked under a name a compaction freed, below the base, kept (the fence of the highest generation answers fenced)", file: "engine.ts",
+  { name: "size-unchecked", gate: "edges", what: "4.3: the writer's check without the length this run wrote", file: "engine.ts", from: "if (st.nlink === 0 || st.size !== this.size) return", to: "if (st.nlink === 0) return" },
+  { name: "compact-fenced-ok", gate: "edges", what: "4.5: a compaction whose next segment another run created answers ok", file: "engine.ts", from: "if (fd < 0) return this.fenced(), \"fenced\";", to: "if (fd < 0) return this.fenced(), \"ok\";" },
+  { name: "segment-below-base", gate: "edges", what: "4.1: a segment linked under a name a compaction freed, below the base, kept (the fence of the highest generation answers fenced)", file: "engine.ts",
     from: "if (top(this.fs.list(), BASE_RE) >= k) { this.fs.close(fd); return -1; }", to: "" },
-  { name: "closed-goes-on", what: "an operation after close taken", file: "engine.ts", from: "if (this.closed) throw new Error(\"the engine is closed\");", to: "" },
-  { name: "real-no-fdatasync", what: "the real file system: fdatasync does nothing", file: "fs.ts", from: "fdatasync(fd: number): void { fs.fdatasyncSync(fd); }", to: "fdatasync(fd: number): void { void fd; }" },
-  { name: "real-create-unsynced", what: "the real file system: a file made whole is not synced", file: "fs.ts", from: "try { writeAll(fd, data); fs.fsyncSync(fd); }", to: "try { writeAll(fd, data); }" },
-  { name: "real-unreadable-name-free", what: "the real file system: a name that cannot be read (deleted while open, on Windows) taken as free (the writer's check passes a fence)", file: "fs.ts",
+  { name: "closed-goes-on", gate: "edges", what: "an operation after close taken", file: "engine.ts", from: "if (this.closed) throw new Error(\"the engine is closed\");", to: "" },
+  { name: "real-no-fdatasync", gate: "edges", what: "the real file system: fdatasync does nothing", file: "fs.ts", from: "fdatasync(fd: number): void { fs.fdatasyncSync(fd); }", to: "fdatasync(fd: number): void { void fd; }" },
+  { name: "real-create-unsynced", gate: "edges", what: "the real file system: a file made whole is not synced", file: "fs.ts", from: "try { writeAll(fd, data); fs.fsyncSync(fd); }", to: "try { writeAll(fd, data); }" },
+  { name: "real-unreadable-name-free", gate: "edges", what: "the real file system: a name that cannot be read (deleted while open, on Windows) taken as free (the writer's check passes a fence)", file: "fs.ts",
     from: "if (codeOf(e) === \"ENOENT\") return false; return true; }", to: "return false; }" },
-  { name: "instance-256-refused", what: "6.3: a header of an instance of 256 bytes, the longest, taken as damaged", file: "frame.ts", from: "if (xlen > MAX_INSTANCE_BYTES) return { kind: \"bad-header\" };", to: "if (xlen >= MAX_INSTANCE_BYTES) return { kind: \"bad-header\" };" },
-  { name: "instance-length-one", what: "6.5 step 3: the damaged length of the instance looked for among lengths of 1 only", file: "frame.ts", from: "for (let n = 0; n <= most; n++) {", to: "for (let n = 1; n <= Math.min(1, most); n++) {" },
-  { name: "header-zeros-lost", what: "6.5 step 3: a header of zeros taken for a lost sector though the rest of the sector is there (an acknowledged commit dropped as torn)", file: "frame.ts",
+  { name: "instance-256-refused", gate: "edges", what: "6.3: a header of an instance of 256 bytes, the longest, taken as damaged", file: "frame.ts", from: "if (xlen > MAX_INSTANCE_BYTES) return { kind: \"bad-header\" };", to: "if (xlen >= MAX_INSTANCE_BYTES) return { kind: \"bad-header\" };" },
+  { name: "instance-length-one", gate: "g4", what: "6.5 step 3: the damaged length of the instance looked for among lengths of 1 only", file: "frame.ts", from: "for (let n = 0; n <= most; n++) {", to: "for (let n = 1; n <= Math.min(1, most); n++) {" },
+  { name: "header-zeros-lost", gate: "g4", what: "6.5 step 3: a header of zeros taken for a lost sector though the rest of the sector is there (an acknowledged commit dropped as torn)", file: "frame.ts",
     from: "if (b[p] === 0 && padTo(b, p, base) > 0) return", to: "if (b.subarray(p, p + FIXED).every((v) => v === 0)) return" },
 ];
 
@@ -183,11 +193,13 @@ async function load(mu?: Mutation): Promise<Eng> {
   fs.cpSync(storeDir, dir, { recursive: true });
   const f = path.join(dir, "engine", mu.file);
   let src = fs.readFileSync(f, "utf8");
+  const was = src;
   for (const [from, to] of [[mu.from, mu.to], ...(mu.more ?? [])]) {
     const n = src.split(from).length - 1;
     if (n !== 1) throw new Error(`mutation ${mu.name}: the text to replace occurs ${n} times in ${mu.file}`);
     src = src.replace(from, () => to);
   }
+  checkNames(mu.name, mu.file, was, src);
   fs.writeFileSync(f, src);
   return await import(pathToFileURL(path.join(dir, "engine", "index.ts")).href);
 }
@@ -977,6 +989,144 @@ function overlappingFences(E: Eng, f: Fails): { schedules: number; images: numbe
   return { schedules, images };
 }
 
+/** a look (durable-op6.md 4.7, Lemma E4). At rest, it answers what a recovery of the directory answers, and changes no file:
+ *  with the writer paused at every operation, with a new run paused at every one of its own, and on crash images. While the
+ *  writer goes on, it answers the store after a prefix of the commits, with every one acknowledged before it began, or
+ *  throws; the writer's answers are those that it gives alone. So with a new run that fences, commits and compacts between two
+ *  operations of the look. A look throws only when the log changed under it, and says so: a good log is not called damaged.
+ *  Each snapshot has the store's generation */
+function gateLook(E: Eng, f: Fails): void {
+  /** the store a look answers, and the generations of its snapshots */
+  const lookAt = (fsys: ActorFS) => { const l = new E.Engine(fsys, { nonce: "l" }).look(); return { s: dump(l), F: [...new Set(l.list().map((x) => l.read(x).F))] }; };
+  const CHANGED = "a look: the log changed while it was read";
+  /** whether the log changed so that a look may throw: a base linked, a segment or a base removed, or two segments made, one of them above the look's own */
+  const took = (h: Rec[]) => h.some((r) => !r.code && /^link \S+ BASE-|^unlink (log|BASE)-/.test(r.desc)) || h.filter((r) => !r.code && /^link \S+ log-/.test(r.desc)).length > 1;
+  const asked = /^(list$|read |exists )/;
+  let schedules = 0, images = 0, threw = 0, behind = 0;
+  /** at rest: the same answer as a recovery of a clone, or both stop */
+  const rest = (emu: Emu, where: string): boolean => {
+    schedules++;
+    const hist: Rec[] = [], l = step(emu, "L", lookAt, hist, Infinity, []);
+    const wrote = hist.find((r) => !asked.test(r.desc));
+    if (!f.ok(!wrote, `look, ${where}: a look does ${wrote?.desc} on the directory`)) return false;
+    let F = 0;
+    const r = attempt(() => { const e = new E.Engine(emu.clone(), { nonce: "r" }); e.fence(1000); F = Math.max(0, ...e.stops().fenced.filter((g) => g < 1000)); return dump(e); });
+    if (l.status === "done" && !f.ok(l.value.F.every((g) => g === F), `look, ${where}: a look gives the generation ${l.value.F.join()} of a store of the generation ${F}`)) return false;
+    const got = l.status === "done" ? l.value.s : l.status === "error" ? `throws (${(l.error as Error).message})` : "paused";
+    return f.ok(got === r, `look, ${where}: a look answers another store than a recovery (${got.slice(0, 200)}; the recovery: ${r.slice(0, 200)})`);
+  };
+  if (!rest(new Emu(), "an empty directory")) return;
+  // the writer: commits, a compaction, commits, a compaction twice in a row (the second takes the name that a look gave its own segment)
+  const W = (fsys: ActorFS): StepRes[] => {
+    const out: StepRes[] = [], e = new E.Engine(fsys, { nonce: "w", store: "S" }), r = rng(55);
+    if (e.fence(1) !== "ok") throw new Error("the writer is fenced at its start");
+    let n = 0;
+    const commit = (x: string) => { const k = fsys.k, v = e.version(x), T = mkT(r, x, v + 1, commitId("w", ++n), 1, [], n % 3 === 0); out.push({ kind: "commit", x, T, expect: v, ans: e.commit(x, v, 1, T), ops: [k, fsys.k] }); };
+    const compact = () => { const k = fsys.k; out.push({ kind: "compact", ans: e.compact(), ops: [k, fsys.k] }); };
+    commit("a"); commit("b"); commit("a"); compact(); commit("b"); commit("c"); compact(); compact(); commit("a"); commit("b");
+    return out;
+  };
+  const whole: Rec[] = [], alone = step(new Emu(), "W", W, whole, Infinity, []);
+  if (!f.ok(alone.status === "done" && alone.value.every((s) => s.ans === "ok"), "look: the writer alone fails")) return;
+  const commits = (alone as { value: StepRes[] }).value.filter((s) => s.kind === "commit"), len = whole.length;
+  const m = new MemoryStore(), prefixes = [dump(m), ...commits.map((s) => { applyTo(m, s.x!, s.T!); return dump(m); })];
+  const ackedAt = (k: number) => commits.filter((s) => s.ops[1] <= k).length, sentAt = (k: number) => commits.filter((s) => s.ops[0] < k).length;
+  const stride = quick ? 7 : 1;
+  for (let i = 0; i <= len; i += stride) {
+    const emu = new Emu(), hw: Rec[] = [];
+    step(emu, "W", W, hw, i, []);
+    if (!rest(emu, `the writer paused after ${i} operations`)) return;
+    if (i % 5 === 0) for (const img of emu.images({ dirBound: 2, sectorBound: 1, max: 6 })) { images++; if (!rest(img.fs, `the writer crashed after ${i} operations`)) return; }
+    // the look paused after each of its operations, the writer going on by a few of its own, or to its end
+    for (let j = 1; j < 40; j++) {
+      let over = false;
+      for (const d of [1, 4, 15, 40, len]) {
+        const at = emu.clone(), h = [...hw], hl: Rec[] = [], log: Entry[] = [];
+        if (step(at, "L", lookAt, hl, j, log).status !== "paused") { over = true; break; }
+        schedules++;
+        step(at, "W", W, h, d, log);
+        const l = step(at, "L", lookAt, hl, Infinity, log), w = step(at, "W", W, h, Infinity, log), where = `the writer paused after ${i} operations, a look after ${j}, the writer ${d} more`;
+        if (!f.ok(w.status === "done" && w.value.every((s) => s.ans === "ok"), `look, ${where}: the writer's answers change`)) return;
+        if (l.status === "error") {
+          threw++;
+          const why = (l.error as Error).message, gone = took(h.slice(i, i + d));
+          if (!f.ok(why === CHANGED && gone, `look, ${where}: a look throws (${why}), and the log ${gone ? "changed" : "did not"}`)) return;
+          continue;
+        }
+        if (l.status === "done" && !f.ok(l.value.F.every((g) => g === 1), `look, ${where}: a look gives the generation ${l.value.F.join()} of a store of the generation 1`)) return;
+        const v = l.status === "done" ? prefixes.indexOf(l.value.s) : -1;
+        if (!f.ok(v >= ackedAt(i) && v <= sentAt(i + d), `look, ${where}: the store after ${v} commits, of which ${ackedAt(i)} were acknowledged before the look and ${sentAt(i + d)} sent by its end`)) return;
+        if (v < ackedAt(i + d)) behind++;
+      }
+      if (over) break;
+    }
+  }
+  // a new run paused at each of its operations, the writer (of generation 1) at some of its own
+  const base = new Emu(), baseHist: Rec[] = [], baseLog: Entry[] = [];
+  step(base, "W", writer(E, true), baseHist, Infinity, baseLog);
+  for (let i = 0; i <= 40; i += quick ? 20 : 4) for (let j = 0; ; j += stride) {
+    const emu = base.clone(), hw = [...baseHist], hn: Rec[] = [], log = [...baseLog];
+    step(emu, "W", writer(E, false), hw, i, log);
+    const n = step(emu, "N", newRun(E), hn, j, log);
+    if (!rest(emu, `the writer paused after ${i} operations, a new run after ${j}`)) return;
+    if (n.status !== "paused") break;
+  }
+  // the new run fences, commits and compacts between two operations of a look: from its start or on its way; after a commit of the writer that
+  // the look may have missed; and with a commit whose check came before the new run's segment and whose append before that run's read (`cut`)
+  let news = 0, during = 0, sealed = 0;
+  const wall: Rec[] = [...baseHist], wAlone = step(base.clone(), "W", writer(E, false), wall, Infinity, []);
+  if (!f.ok(wAlone.status === "done", "look: the writer of generation 1 alone fails")) return;
+  const W1 = (wAlone as { value: StepRes[] }).value.filter((s) => s.kind === "commit"), B = baseHist.length;
+  const appended = (h: Rec[], s: StepRes, k: number) => h.slice(s.ops[0], Math.min(s.ops[1], k)).some((r) => r.desc.startsWith("append"));
+  const cuts = W1.filter((s) => s.ops[0] >= B).map((s) => wall.findIndex((r, k) => k >= s.ops[0] && r.desc.startsWith("append")) - B), ways = quick ? [0, 20] : Array.from({ length: 18 }, (_, k) => 5 * k);
+  const plans: { wi: number; starts: number[] | null; more: number }[] = [...(quick ? [0, 9] : [0, 3, 9, 25, 60]).flatMap((wi) => [{ wi, starts: ways, more: 0 }, { wi, starts: [0], more: 8 }]), ...(quick ? cuts.slice(0, 1) : cuts).map((wi) => ({ wi, starts: null, more: 1 }))];
+  for (const { wi, starts, more } of plans) {
+    // the new run whole, on what the writer leaves it: its commits, and where in its operations each is
+    const left = base.clone(), hl0 = [...baseHist], hw1: Rec[] = [];
+    step(left, "W", writer(E, false), hl0, wi + more, [...baseLog]);
+    const n1 = step(left, "N", newRun(E), hw1, Infinity, []);
+    if (!f.ok(n1.status === "done" && n1.value.every((s) => s.kind !== "commit" || s.ans === "ok"), `look: the new run alone fails, the writer paused after ${wi + more} operations`)) return;
+    const N1 = (n1 as { value: StepRes[] }).value, NC = N1.filter((s) => s.kind === "commit"), fence = N1.find((s) => s.kind === "fence")!;
+    const mine = W1.filter((s) => appended(wall, s, B + wi + more)), first = W1.filter((s) => appended(wall, s, B + wi)).length;
+    const m2 = new MemoryStore(), pre = [dump(m2)];
+    for (const s of [...mine, ...NC]) { applyTo(m2, s.x!, s.T!); pre.push(dump(m2)); }
+    for (const i of starts ?? Array.from({ length: hw1.findIndex((r) => r.at === sealRead(E, hw1)) }, (_, k) => k + 1)) for (let j = 1, last = false; !last; j += quick && starts ? 3 : 1) for (const d of [3, 11, 30, 200]) {
+      const emu = base.clone(), hw = [...baseHist], hn: Rec[] = [], hl: Rec[] = [], log = [...baseLog];
+      step(emu, "W", writer(E, false), hw, wi, log);
+      step(emu, "N", newRun(E), hn, i, log);
+      if (step(emu, "L", lookAt, hl, j, log).status !== "paused") { last = true; break; }
+      if (more) step(emu, "W", writer(E, false), hw, more, log);
+      step(emu, "N", newRun(E), hn, d, log);
+      schedules++; news++;
+      const l = step(emu, "L", lookAt, hl, Infinity, log), where = `the writer paused after ${wi} operations, a new run after ${i}, a look after ${j}, ${more ? `the writer ${more} more, ` : ""}the new run ${d} more`;
+      if (l.status === "error") {
+        // (a seal of a segment that the look read before its last commits is of more than it read)
+        threw++;
+        const why = (l.error as Error).message, gone = took([...hw.slice(B + wi), ...hn.slice(i)]), grew = more > 0 && /^damage: the seal of log-\d+\.viz at \d+ is not the end of a whole frame/.test(why);
+        if (grew) sealed++; else during++;
+        if (!f.ok(grew || (why === CHANGED && gone), `look, ${where}: a look throws (${why}), and the log ${gone ? "changed" : "did not"}`)) return;
+        continue;
+      }
+      const got = l.status === "done" ? l.value : { s: "", F: [] }, v = pre.indexOf(got.s), low = first + NC.filter((s) => s.ops[1] <= i).length, high = mine.length + NC.filter((s) => s.ops[0] < i + d).length;
+      if (!f.ok(v >= low && v <= high, `look, ${where}: the store after ${v} commits, between ${low} and ${high} expected`)) return;
+      if (!f.ok(got.F.every((g) => (g === 2 || (g === 1 && v <= mine.length && fence.ops[1] > i))), `look, ${where}: a look gives the generation ${got.F.join()}`)) return;
+    }
+  }
+  // an engine that stopped at an error of the file system, or was closed, answers no look
+  const sore = new Emu(), dead = new E.Engine(sore, { nonce: "b" });
+  dead.fence(1);
+  sore.before = (e) => { if (e.op === "fdatasync") throw Object.assign(new Error("EIO"), { code: "EIO" }); };
+  attempt(() => dead.commit("a", 0, 1, mkT(rng(5), "a", 1, commitId("b", 1), 1, [])));
+  sore.before = undefined;
+  f.ok(String(attempt(() => { dead.look(); return "a store"; })).includes("stopped at an error"), "look: an engine that stopped at an error of the file system answers a look");
+  const over = new E.Engine(new Emu(), { nonce: "c" });
+  over.fence(1); over.close();
+  f.ok(String(attempt(() => over.look())).includes("closed"), "look: a closed engine answers a look");
+  f.ok(threw > 0 && behind > 0, `look: the schedules reached a log that changed (${threw}) and a look behind the writer (${behind})`);
+  f.ok(during > 0 && sealed > 0, `look: the schedules reached a look whose log a new run compacted (${during}), and one that read a segment before its last commit (${sealed})`);
+  f.notes.push(`${schedules} schedules (${news} with a new run between two operations of the look), ${images} crash images; ${threw} looks threw at a log that changed, ${behind} were behind the writer`);
+}
+
 function gateG8fence(E: Eng, f: Fails): void {
   const first = firstFences(E, f);
   if (f.list.length) return;
@@ -1166,8 +1316,8 @@ async function gateG8real(E: Eng, f: Fails): Promise<void> {
 // ---------------------------------------------------------------------------------------------------------------
 
 type Gate = (E: Eng, f: Fails) => void | Promise<void>;
-// edges first: it takes a tenth of a second, and with --quick a mutation stops at the first gate that fails
-const GATES: [string, Gate][] = [["edges", gateEdges], ["g3", gateG3], ["g8lock", gateG8lock], ["g8fence", gateG8fence], ["g4", gateG4]];
+// edges first: it takes a tenth of a second
+const GATES: [string, Gate][] = [["edges", gateEdges], ["g3", gateG3], ["g8lock", gateG8lock], ["g8fence", gateG8fence], ["look", gateLook], ["g4", gateG4]];
 const REAL: [string, Gate][] = [["g5real", gateG5real], ["g8real", gateG8real]];
 
 async function main(): Promise<number> {
@@ -1194,14 +1344,15 @@ async function main(): Promise<number> {
     }
   }
   if (!noMutants && gates.length) {
-    console.log("the mutations (those of G6 that M5 carries, and some beyond them); each must fail a gate:");
+    console.log("the mutations (those of G6 that M5 carries, and some beyond them); each must fail the gate it names:");
     for (const mu of MUTATIONS.filter((m) => !onlyMutant || m.name === onlyMutant)) {
-      // with --quick, a mutation stops at the first gate that fails
-      const Mu = await load(mu), res: { n: string; fails: string[] }[] = [];
-      for (const [n, g] of gates) { const f = await attemptGate(Mu, g); if (f.list.length) { res.push({ n, fails: f.list }); if (quick) break; } }
-      console.log(`  ${res.length ? "ok  " : only ? "--  " : "FAIL"} ${mu.name}: ${mu.what}: ${res.length ? `fails ${res.map((r) => r.n).join(", ")}` : only ? `survives gate ${only}` : "passes every gate"}`);
-      if (res.length) console.log(`         ${res[0].n}: ${res[0].fails[0].split("\n")[0]}`);
-      else if (!only) failed++;
+      // (with --gate, every mutation meets that gate, and one that is another's may survive it)
+      const at = only ?? mu.gate, f = await attemptGate(await load(mu), GATES.find(([n]) => n === at)![1]), res = f.list.length > 0;
+      // (one that cannot run is not one that its gate finds)
+      const broken = f.list.some((x) => /\b(ReferenceError|TypeError)\b/.test(x)), bad = broken || (!res && at === mu.gate);
+      console.log(`  ${res && !broken ? "ok  " : bad ? "FAIL" : "--  "} ${mu.name}: ${mu.what}: ${broken ? "it cannot run" : res ? `fails ${at}` : `survives gate ${at}`}`);
+      if (res) console.log(`         ${at}: ${f.list[0].split("\n")[0]}`);
+      if (bad) failed++;
     }
   }
   console.log(failed ? `durable-engine: ${failed} FAILED` : `durable-engine: ${passed({ gate: only, code: !onlyMutant, mutants: noMutants || !gates.length ? 0 : MUTATIONS.length, one: onlyMutant })}${!reals.length ? ` (not run: ${REAL.map(([n]) => n).join(", ")}, on real processes: --real)` : ""} (~${((performance.now() - t0) / 1000).toFixed(1)} s)`);

@@ -18,6 +18,7 @@ import { renderText } from "../src/text.js";
 import { compareBudgets, comparePeriodic } from "./differential/periodic.js";
 import { generatePeriodic } from "./differential/generate-periodic.js";
 import { rng } from "./differential/generate-timed.js";
+import { checkNames } from "./names.js";
 
 const args = process.argv.slice(2);
 const at = args.indexOf("--seeds");
@@ -881,67 +882,67 @@ console.log("[small budgets: what the search without acceleration concludes is n
 
 // ---------------------------------------------------------------- the mutations
 
-/** A mutation: what it breaks (`cost`: no verdict, only the cost that G3 pins; `budget`: the results at a limit, which `budgets` compares; `every`: nothing, the control of `EVERY`; `bound`: only that of BOUNDS), and the texts it replaces (each occurs once in its file of src/check). */
-interface Mutation { name: string; what: string; cost?: true; every?: true; budget?: true; bound?: string; edits: [file: string, from: string, to: string][] }
+/** A mutation: what it breaks (`cost`: no verdict, only the cost that G3 pins; `budget`: the results at a limit, which `budgets` compares; `every`: nothing, the control of `EVERY`; `bound`: only that of BOUNDS; else `by`: the directed program, or the seed, of G1 that must fail, whatever others do), and the texts it replaces (each occurs once in its file of src/check). */
+interface Mutation { name: string; what: string; by?: string | number; cost?: true; every?: true; budget?: true; bound?: string; edits: [file: string, from: string, to: string][] }
 const A = "accelerate.ts", K = "keyed.ts";
 /** the rule of cost off: every tail that is not empty is taken. The mutations of Theorem A carry it, so that they show on
  *  programs of short deadlines too; the code with it alone must agree with the plain search as the code does */
 const EVERY: [file: string, from: string, to: string] = [K, "worthATail(k.zone!, c, sem.lag, K, inv) ? tail(", "true ? tail("];
 const HANDLES = "if (!handlesOf(r.n, slots).every((x, i) => x === (i + 1 === h ? arm.h : i + 1))) return null;";
 const MUTATIONS: Mutation[] = [
-  { name: "stores-now", what: "a cycle that also stores `now` in a variable is accelerated", edits: [
+  { name: "stores-now", by: 69, what: "a cycle that also stores `now` in a variable is accelerated", edits: [
     [A, "r.ops.length !== 2) return null;\n  const [due, arm] = r.ops;", "r.ops.length < 2) return null;\n  const due = r.ops[0], arm = r.ops[r.ops.length - 1];"],
     [A, HANDLES, HANDLES.replace("x === (i", "r.ops.some((o) => o.k === \"make\" && o.h === x) || x === (i")]] },
-  { name: "clocks-move", what: "the other clocks are not compared, only the log is read", edits: [[A, HANDLES, "if (handlesOf(r.n, slots)[h - 1] !== arm.h) return null;"]] },
-  { name: "discrete-changes", what: "a run that changes the discrete state is a cycle", edits: [[K, "if (!c || states[id] !== `${k.discrete}|${zones[id]!.encode()}`) return [k];", "if (!c) return [k];"]] },
+  { name: "clocks-move", by: "two instants exchanged each period", what: "the other clocks are not compared, only the log is read", edits: [[A, HANDLES, "if (handlesOf(r.n, slots)[h - 1] !== arm.h) return null;"]] },
+  { name: "discrete-changes", by: "the same with nothing else possible: a jump", what: "a run that changes the discrete state is a cycle", edits: [[K, "if (!c || states[id] !== `${k.discrete}|${zones[id]!.encode()}`) return [k];", "if (!c) return [k];"]] },
   // (a send alone would not show: it commutes with the cycle, and the state after it has the delivery enabled)
-  { name: "environment", what: "a message of the environment enabled at the state, sent or delivered, is ignored", edits: [[K, "if (!sameRun(y.a, y.ext, x.a, x.ext))", "if (y.a.type !== \"env_send\" && y.a.type !== \"deliver\" && !sameRun(y.a, y.ext, x.a, x.ext))"]] },
-  { name: "externals", what: "the same firing with other external results is taken as the cycle", edits: [[A, " && ea.length === eb.length && ea.every((x, i) => x === eb[i]);", ";"]] },
-  { name: "period-0", what: "a timer re-armed after 0 ms is accelerated", edits: [[A, "if (!(arm.lo > 0)) return null;", ""]] },
-  { name: "alarms", what: "the alarms of timed properties are not in the pass-through test", edits: [[K, "return !f && cutHere === null;", "return (!f || !!f.alarm) && cutHere === null;"]] },
-  { name: "cut-run", what: "a run that the search cuts is not another run", edits: [[K, "return !f && cutHere === null;", "return !f;"]] },
-  { name: "empty-iterate", what: "the search for m runs over every j, an empty iterate read as pass-through", edits: [[A, "const last = at(N) ? N : least(1, N, (j) => !at(j)) - 1;", "const last = N;"]] },
-  { name: "invariants", what: "the invariants of the other clocks are not applied to an iterate", edits: [[A, "for (const x of inv) z.constrain(z.pos(x.h), 0, le(x.b));", ""]] },
-  { name: "lag-once", what: "the lag is counted once, not once per period", edits: [[A, "hi = j * (c.P + L);", "hi = j * c.P + L;"]] },
-  { name: "one-too-far", what: "the jump lands one period after m", edits: [[A, "return { m, zone: at(m)! };", "return { m, zone: at(m + 1) ?? at(m)! };"]] },
+  { name: "environment", by: "a message whose answer depends on the instant", what: "a message of the environment enabled at the state, sent or delivered, is ignored", edits: [[K, "if (!sameRun(y.a, y.ext, x.a, x.ext))", "if (y.a.type !== \"env_send\" && y.a.type !== \"deliver\" && !sameRun(y.a, y.ext, x.a, x.ext))"]] },
+  { name: "externals", by: 709, what: "the same firing with other external results is taken as the cycle", edits: [[A, " && ea.length === eb.length && ea.every((x, i) => x === eb[i]);", ";"]] },
+  { name: "period-0", by: 29, what: "a timer re-armed after 0 ms is accelerated", edits: [[A, "if (!(arm.lo > 0)) return null;", ""]] },
+  { name: "alarms", by: 7, what: "the alarms of timed properties are not in the pass-through test", edits: [[K, "return !f && cutHere === null;", "return (!f || !!f.alarm) && cutHere === null;"]] },
+  { name: "cut-run", by: "another timer's run is cut (more than 12 external results)", what: "a run that the search cuts is not another run", edits: [[K, "return !f && cutHere === null;", "return !f;"]] },
+  { name: "empty-iterate", by: "another timer's run is cut (more than 12 external results)", what: "the search for m runs over every j, an empty iterate read as pass-through", edits: [[A, "const last = at(N) ? N : least(1, N, (j) => !at(j)) - 1;", "const last = N;"]] },
+  { name: "invariants", by: "another timer's run is cut (more than 12 external results)", what: "the invariants of the other clocks are not applied to an iterate", edits: [[A, "for (const x of inv) z.constrain(z.pos(x.h), 0, le(x.b));", ""]] },
+  { name: "lag-once", by: "the phase of the timer when another one fires", what: "the lag is counted once, not once per period", edits: [[A, "hi = j * (c.P + L);", "hi = j * c.P + L;"]] },
+  { name: "one-too-far", by: "the phase of the timer when another one fires", what: "the jump lands one period after m", edits: [[A, "return { m, zone: at(m)! };", "return { m, zone: at(m + 1) ?? at(m)! };"]] },
   // Theorem A
   { name: "every-tail", what: "the rule of cost off: no mutation, the control of the ones below", every: true, edits: [EVERY] },
-  { name: "tail-floor", what: "n0 is P / L rounded down", edits: [EVERY, [A, "Math.ceil(c.P / L)", "Math.floor(c.P / L)"]] },
-  { name: "tail-from-1", what: "the tail starts at the first period", edits: [EVERY, [A, "const n0 = firstInTail(c, L);", "const n0 = 1;"]] },
-  { name: "tail-early", what: "the tail is counted from the firing before R1", edits: [EVERY, [A, "Math.min(n0 * c.P,", "Math.min((n0 - 1) * c.P,"]] },
-  { name: "tail-lag-0", what: "a tail is taken with a lag of 0, as if it were 1 ms", edits: [EVERY, [K, "if (!(sem.lag > 0)) { stepped++; return [k]; }", ""], [A, "Math.ceil(c.P / L)", "Math.ceil(c.P / Math.max(L, 1))"]] },
-  { name: "tail-invariants", what: "the invariants of the other clocks are not applied to the tail", edits: [EVERY, [K, "tail(k.zone!, c, sem.lag, K, inv)", "tail(k.zone!, c, sem.lag, K, [])"]] },
-  { name: "tail-alarms", what: "the alarms of timed properties are not checked on a tail", edits: [
+  { name: "tail-floor", by: "a gap after a firing at one instant", what: "n0 is P / L rounded down", edits: [EVERY, [A, "Math.ceil(c.P / L)", "Math.floor(c.P / L)"]] },
+  { name: "tail-from-1", by: "G2: the gap of section 5", what: "the tail starts at the first period", edits: [EVERY, [A, "const n0 = firstInTail(c, L);", "const n0 = 1;"]] },
+  { name: "tail-early", by: "a gap after a firing at one instant", what: "the tail is counted from the firing before R1", edits: [EVERY, [A, "Math.min(n0 * c.P,", "Math.min((n0 - 1) * c.P,"]] },
+  { name: "tail-lag-0", by: 597, what: "a tail is taken with a lag of 0, as if it were 1 ms", edits: [EVERY, [K, "if (!(sem.lag > 0)) { stepped++; return [k]; }", ""], [A, "Math.ceil(c.P / L)", "Math.ceil(c.P / Math.max(L, 1))"]] },
+  { name: "tail-invariants", by: 64, what: "the invariants of the other clocks are not applied to the tail", edits: [EVERY, [K, "tail(k.zone!, c, sem.lag, K, inv)", "tail(k.zone!, c, sem.lag, K, [])"]] },
+  { name: "tail-alarms", by: 355, what: "the alarms of timed properties are not checked on a tail", edits: [
     EVERY,
     [K, "const next = t ? [k, as(t)] : [k];", "const next = t ? [k, as(t)] : [k];\n      if (t) noAlarm.add(as(t).zone!.encode());"],
     [K, "let jumps = 0, tails = 0, stepped = 0;", "let jumps = 0, tails = 0, stepped = 0;\n  const noAlarm = new Set<string>();"],
     [K, "for (const x of sem.alarms(s)) {\n        if (alarmAllowed", "for (const x of sem.alarms(s)) {\n        if (!noAlarm.has(z!.encode()) && alarmAllowed"]] },
-  { name: "tail-alone", what: "the tail replaces R1, and the periods before n0 are lost", edits: [EVERY, [K, "const next = t ? [k, as(t)] : [k];", "const next = t ? [as(t), as(t)] : [k];"]] },
-  { name: "not-re-armed", what: "the timer's clock is not at its reset in the tail or the iterate", edits: [EVERY, [A, ".addClock(c.h, -c.P, -c.P)", ".addClock(c.h, -c.P, 0)"]] },
-  { name: "beyond-m", what: "the bound that stands for a delay beyond M is only the largest offset", edits: [EVERY, [A, "Math.min(n0 * c.P, k.M + k.shift + 1)", "Math.min(n0 * c.P, k.shift + 1)"]] },
-  { name: "tail-trace", what: "a violation found after a tail is reported by the accelerated search", edits: [[K, "if (f) return jumps || tails ? plain", "if (f) return jumps ? plain"]] },
+  { name: "tail-alone", by: "a period before the tail's first", what: "the tail replaces R1, and the periods before n0 are lost", edits: [EVERY, [K, "const next = t ? [k, as(t)] : [k];", "const next = t ? [as(t), as(t)] : [k];"]] },
+  { name: "not-re-armed", by: "the same with nothing else possible: a jump", what: "the timer's clock is not at its reset in the tail or the iterate", edits: [EVERY, [A, ".addClock(c.h, -c.P, -c.P)", ".addClock(c.h, -c.P, 0)"]] },
+  { name: "beyond-m", by: "a gap above the largest offset", what: "the bound that stands for a delay beyond M is only the largest offset", edits: [EVERY, [A, "Math.min(n0 * c.P, k.M + k.shift + 1)", "Math.min(n0 * c.P, k.shift + 1)"]] },
+  { name: "tail-trace", by: "a deadline only a late period can pass", what: "a violation found after a tail is reported by the accelerated search", edits: [[K, "if (f) return jumps || tails ? plain", "if (f) return jumps ? plain"]] },
   // G5
-  { name: "too-few-periods", what: "a counterexample has one period less than its delay needs", edits: [[A, "Math.max(firstInTail(k.c, L), Math.ceil(d / ((k.c.P + L) * scale)))", "Math.max(firstInTail(k.c, L), Math.ceil(d / ((k.c.P + L) * scale))) - 1"]] },
-  { name: "tail-delay", what: "the delay of a tail is solved with no lower bound", edits: [[A, "{ lo: firstInTail(k.c, L) * k.c.P, hi: null }", "{ lo: 0, hi: null }"], [A, "Math.max(firstInTail(k.c, L), Math.ceil(", "Math.max(0, Math.ceil("]] },
-  { name: "first-firing", what: "the firing that leads to a skip is one of its periods", edits: [[K, "for (let n = periods[at.length]; n > 0; n--)", "for (let n = periods[at.length] - 1; n > 0; n--)"]] },
-  { name: "first-delay", what: "the firing that leads to a skip comes a period after the step before it", edits: [[K, "      compact.push({ inv, ops: got.ops! });", "      if (skip && j > 1) {\n        const p = tsteps[j - 2];\n        tsteps[j - 2] = { inv: p.inv, ops: [...p.ops, { k: \"make\", h: -j, lo: 0, hi: 0 }] };\n        tsteps[j - 1] = { inv: [...inv, { h: -j, b: skip.c.P + sem.lag }], ops: [{ k: \"bound\", a: 0, b: -j, bound: le(-skip.c.P) }, ...got.ops!] };\n      }\n      compact.push({ inv, ops: got.ops! });"]] },
-  { name: "names-once", what: "the periods do not step the handler: the names are those of the first firing", edits: [[K, "        cur = x.state;\n", "        cur = { ...x.state, v: { ...x.state.v, ...(\"tok\" in cur.v ? { tok: cur.v.tok } : {}) } };\n"]] },
+  { name: "too-few-periods", by: "a deadline only a late period can pass", what: "a counterexample has one period less than its delay needs", edits: [[A, "Math.max(firstInTail(k.c, L), Math.ceil(d / ((k.c.P + L) * scale)))", "Math.max(firstInTail(k.c, L), Math.ceil(d / ((k.c.P + L) * scale))) - 1"]] },
+  { name: "tail-delay", by: "a deadline only a late period can pass", what: "the delay of a tail is solved with no lower bound", edits: [[A, "{ lo: firstInTail(k.c, L) * k.c.P, hi: null }", "{ lo: 0, hi: null }"], [A, "Math.max(firstInTail(k.c, L), Math.ceil(", "Math.max(0, Math.ceil("]] },
+  { name: "first-firing", by: "the phase of the timer when another one fires", what: "the firing that leads to a skip is one of its periods", edits: [[K, "for (let n = periods[at.length]; n > 0; n--)", "for (let n = periods[at.length] - 1; n > 0; n--)"]] },
+  { name: "first-delay", by: "a deadline only a late period can pass", what: "the firing that leads to a skip comes a period after the step before it", edits: [[K, "      compact.push({ inv, ops: got.ops! });", "      if (skip && j > 1) {\n        const p = tsteps[j - 2];\n        tsteps[j - 2] = { inv: p.inv, ops: [...p.ops, { k: \"make\", h: -j, lo: 0, hi: 0 }] };\n        tsteps[j - 1] = { inv: [...inv, { h: -j, b: skip.c.P + sem.lag }], ops: [{ k: \"bound\", a: 0, b: -j, bound: le(-skip.c.P) }, ...got.ops!] };\n      }\n      compact.push({ inv, ops: got.ops! });"]] },
+  { name: "names-once", by: "a value made in each period", what: "the periods do not step the handler: the names are those of the first firing", edits: [[K, "        cur = x.state;\n", "        cur = { ...x.state, v: { ...x.state.v, ...(\"tok\" in cur.v ? { tok: cur.v.tok } : {}) } };\n"]] },
   // the same firing: each part of it as it was written for the first
-  { name: "landing-of-any", what: "the landing is computed for every successor, with the timer or without", edits: [[K, "if (x.a.type !== \"timer\" || arm?.k !== \"make\" || arm.lo !== k.c.P || arm.hi !== k.c.P || !states[id].startsWith(`${own.discrete}|`)) return false;", ""],
+  { name: "landing-of-any", by: "a skip beside a step that cancels its timer", what: "the landing is computed for every successor, with the timer or without", edits: [[K, "if (x.a.type !== \"timer\" || arm?.k !== \"make\" || arm.lo !== k.c.P || arm.hi !== k.c.P || !states[id].startsWith(`${own.discrete}|`)) return false;", ""],
     [K, "if (!handlesOf(x.n, slots).every((h, i) => h === (i + 1 === k.c.h ? arm.h : was[i]))) return false;", ""]] },
-  { name: "key-once", what: "each period fires the timer of the first one's entry", edits: [[K, "{ key: to(bare.key, []) }", "{ key: bare.key }"]] },
-  { name: "order-index", what: "each period visits the entries at the first one's places", edits: [[K, "const i = left.indexOf(to(visited[order.length], made));", "const i = own[order.length] ?? 0;"]] },
-  { name: "no-answers", what: "the choices that a step was not given stop the replay", edits: [[K, "{ ...plainStep, fork: false, clock", "{ ...plainStep, clock"]] },
-  { name: "externals-once", what: "the periods do not have the first one's external results", edits: [[K, "stepper.step(s, a, got.ext, { ...plainStep, fork", "stepper.step(s, a, got.ext.map((x) => x && s === x0), { ...plainStep, fork"]] },
-  { name: "other-start", what: "a skip that starts from another order of the entries ends the check", edits: [[K, "if (base.form !== form) throw new ReplayMiss(", "if (base.form !== form) throw new Error("]] },
-  { name: "key-always", what: "the key `acceleration` is given where no periodic cycle was met", edits: [[K, "=> (jumps || tails || stepped ? {\n", "=> (timed ? {\n"]] },
+  { name: "key-once", by: "the entry of the timer renewed in each period", what: "each period fires the timer of the first one's entry", edits: [[K, "{ key: to(bare.key, []) }", "{ key: bare.key }"]] },
+  { name: "order-index", by: "an order of `for` that each period changes", what: "each period visits the entries at the first one's places", edits: [[K, "const i = left.indexOf(to(visited[order.length], made));", "const i = own[order.length] ?? 0;"]] },
+  { name: "no-answers", by: "a value made in each period that a `for each` may watch", what: "the choices that a step was not given stop the replay", edits: [[K, "{ ...plainStep, fork: false, clock", "{ ...plainStep, clock"]] },
+  { name: "externals-once", by: "a period that is one only with the result true", what: "the periods do not have the first one's external results", edits: [[K, "stepper.step(s, a, got.ext, { ...plainStep, fork", "stepper.step(s, a, got.ext.map((x) => x && s === x0), { ...plainStep, fork"]] },
+  { name: "other-start", by: "a skip right after another, with two equal entries in another order", what: "a skip that starts from another order of the entries ends the check", edits: [[K, "if (base.form !== form) throw new ReplayMiss(", "if (base.form !== form) throw new Error("]] },
+  { name: "key-always", by: 1, what: "the key `acceleration` is given where no periodic cycle was met", edits: [[K, "=> (jumps || tails || stepped ? {\n", "=> (timed ? {\n"]] },
   { name: "second-time", what: "the time is that of the second search alone", bound: "the time is that of both searches", edits: [[K, "const plain = opts.timing ? { ...r, ...ms() } : r;", "const plain = r;"]] },
   { name: "tables-kept", what: "the tables of the first search stay beside those of the second", bound: "the tables of the search that stopped are released before the other one runs", edits: [[K, "for (const x of [states, bodies, zones, parent, how]) x.length = 0;", ""]] },
-  { name: "tenths", what: "the delay of a tail is read as whole ms where the solver gives tenths", edits: [[A, "Math.ceil(d / ((k.c.P + L) * scale))", "Math.ceil(d / (k.c.P + L))"]] },
+  { name: "tenths", by: "a violation at a fraction of a ms, after a tail", what: "the delay of a tail is read as whole ms where the solver gives tenths", edits: [[A, "Math.ceil(d / ((k.c.P + L) * scale))", "Math.ceil(d / (k.c.P + L))"]] },
   { name: "longest-skip", what: "the bound is on the periods of the longest skip", bound: "the bound is on the periods of all the skips together", edits: [[K, "if (periods.reduce((a, b) => a + b, 0) > MAX_PERIODS)", "if (Math.max(0, ...periods) > MAX_PERIODS)"]] },
   { name: "any-size", what: "the size of the steps has no bound", bound: "the bound is on the size of the steps too", edits: [[K, "if (text > MAX_TEXT) ", "if (text < 0) "]] },
-  { name: "other-bound", what: "a bound that passes first must be the one of the violation found", edits: [[K, "if (at.length && r.result", "if (at.length < 0 && r.result"]] },
-  { name: "one-build", what: "a tail always has its first number of periods", edits: [[K, "if (need.some((x, i) => x !== periods[i])) return need;", ""]] },
+  { name: "other-bound", by: "two bounds that pass in a tail", what: "a bound that passes first must be the one of the violation found", edits: [[K, "if (at.length && r.result", "if (at.length < 0 && r.result"]] },
+  { name: "one-build", by: "a deadline only a late period can pass", what: "a tail always has its first number of periods", edits: [[K, "if (need.some((x, i) => x !== periods[i])) return need;", ""]] },
   { name: "tail-ends", what: "the tail has only its first period", cost: true, edits: [[A, "Math.min(n0 * c.P, k.M + k.shift + 1), null);", "Math.min(n0 * c.P, k.M + k.shift + 1), n0 * (c.P + L));"]] },
   { name: "beyond-constants", what: "a tail is taken also where it starts beyond the constants", cost: true, edits: [[A, "  if (firstInTail(c, L) * c.P > k.M + k.shift) return false;\n", ""]] },
   // Proposition D
@@ -950,33 +951,40 @@ const MUTATIONS: Mutation[] = [
   { name: "after-a-tail-only", what: "the other search runs only if a tail was taken", budget: true, edits: [[K, "if (!jumps && !tails) return own;", "if (!tails) return own;"]] },
   { name: "both-silent", what: "both searches stop, and the result does not say so", budget: true, edits: [[K, "if (plain.result !== \"inconclusive\") return plain;", "if (plain) return plain;"]] },
   // the key of a marked result, the build of a counterexample, and what a limit gives
-  { name: "own-key-zero", what: "the key of the marked counterexample says that nothing was skipped", edits: [[K, "acceleration: { ...a, counterexample: \"accelerated\", note:", "acceleration: { ...a, jumps: 0, tails: 0, stepped: 0, counterexample: \"accelerated\", note:"]] },
+  { name: "own-key-zero", by: "the phase of the timer when another one fires", what: "the key of the marked counterexample says that nothing was skipped", edits: [[K, "acceleration: { ...a, counterexample: \"accelerated\", note:", "acceleration: { ...a, jumps: 0, tails: 0, stepped: 0, counterexample: \"accelerated\", note:"]] },
   { name: "both-key-more", what: "the key says more than was done when both searches stop", budget: true, edits: [[K, "return { ...plain, acceleration: { ...a, note:", "return { ...plain, acceleration: { ...a, jumps: a.jumps + 7, stepped: a.stepped + 7, note:"]] },
-  { name: "always-pairs", what: "the first build of a counterexample with a map or a set always fails", edits: [[K, "if (base.form !== form) throw new ReplayMiss(", "if (base.form !== form || (!paired && colls.size)) throw new ReplayMiss("]] },
+  { name: "always-pairs", by: "an entry put back in each period", what: "the first build of a counterexample with a map or a set always fails", edits: [[K, "if (base.form !== form) throw new ReplayMiss(", "if (base.form !== form || (!paired && colls.size)) throw new ReplayMiss("]] },
   { name: "violation-time", what: "the time of a violation after a skip is that of the last search alone", bound: "the time is that of both searches, where the first finds a violation", edits: [[K, "r.kind !== \"unreachable_goal\") return opts.timing ? { ...r, ...ms() } : r;", "r.kind !== \"unreachable_goal\") return r;"]] },
   { name: "limit-key", what: "a search without time that stops at a limit gives the key", bound: "the corpus gives the same bytes with 300 states too", edits: [[K, "if (!jumps && !tails) return own;", "if (!jumps && !tails) return opts.accelerate && !timed ? { ...own, acceleration: { jumps, tails, stepped } } as Inconclusive : own;"]] },
   { name: "no-tail", what: "no tail is stored", cost: true, edits: [[K, "const next = t ? [k, as(t)] : [k];", "const next = [k];"]] },
 ];
 
-console.log(`[the mutations; each must fail G1 on the directed programs or on ${seeds} seeds]`);
+console.log("[the mutations; each must fail G1 on the program that it names]");
 {
   const t0 = Date.now();
   const base = gate(check, seeds);
   line(!base.why && reached(base) && cost(check) === null, `the code as it is: ${base.why ? `${base.where}: ${base.why}` : `every program agrees, periods skipped in ${base.jumps}, a tail in ${base.tails}`} (~${((Date.now() - t0) / 1000).toFixed(1)} s)`);
   const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-accelerate-"));
+  // (the program that a mutation names may be past the seeds asked for: the sources must agree on it too)
+  const named = (by: Mutation["by"]) => { const g = typeof by === "number" ? generatePeriodic(by, true) : null; return g ? [g.service, g.component] as const : directed[by ?? ""]; };
+  const sound = new Map([...new Set(MUTATIONS.flatMap((m) => (m.cost || m.budget || m.every || m.bound ? [] : [m.by])))].map((by) => { const p = named(by), r = p && comparePeriodic(check, p[0], p[1], 20_000); return [by, r ? r.why ?? (r.pairs && typeof by === "string" ? byPairs(by, true) : null) : null] as const; }));
+  line([...sound.values()].every((w) => !w), `the code as it is agrees on every program that a mutation names${[...sound].filter(([, w]) => w).map(([by, w]) => `; not on ${by}: ${w!.slice(0, 130)}`).join("")}`);
   try {
     fs.cpSync(path.join(src, "..", "tz"), path.join(tmp, "tz"), { recursive: true }); // beside `src`, where its release is read
     for (const mu of MUTATIONS) {
       const root = path.join(tmp, mu.name);
       fs.cpSync(src, root, { recursive: true });
+      const were = new Map<string, string>();
       for (const [file, from, to] of mu.edits) {
         const f = path.join(root, "check", file);
         const text = fs.readFileSync(f, "utf8").replace(/\r\n/g, "\n");
         const n = text.split(from).length - 1;
         if (n !== 1) throw new Error(`mutation ${mu.name}: the text to replace occurs ${n} times in ${file}`);
+        if (!were.has(file)) were.set(file, text);
         fs.writeFileSync(f, text.replace(from, () => to));
       }
+      for (const [file, was] of were) checkNames(mu.name, file, was, fs.readFileSync(path.join(root, "check", file), "utf8"));
       const mod = await import(pathToFileURL(path.join(root, "check", "oracle.ts")).href) as { check: typeof check };
       if (mu.budget) {
         const r = budgets(mod.check, SMALL);
@@ -1006,8 +1014,10 @@ console.log(`[the mutations; each must fail G1 on the directed programs or on ${
         line(!!why, `${mu.name}: ${mu.what}: ${why ?? "SURVIVES"}`);
         continue;
       }
-      const r = gate(mod.check, seeds);
-      line(!!r.why, `${mu.name}: ${mu.what}: ${r.why ? `fails at ${r.where} (${r.why.slice(0, 130)})` : "SURVIVES"}`);
+      const p = named(mu.by);
+      if (!p) throw new Error(`mutation ${mu.name}: no directed program is named '${mu.by}'`);
+      const r = comparePeriodic(mod.check, p[0], p[1], 20_000), why = r.why ?? (r.pairs && typeof mu.by === "string" ? byPairs(mu.by, true) : null), where = typeof mu.by === "number" ? `seed ${mu.by}` : mu.by;
+      line(!!why && !sound.get(mu.by), `${mu.name}: ${mu.what}: ${why ? `fails at ${where}${sound.get(mu.by) ? ", as the sources do" : ""} (${why.slice(0, 130)})` : `SURVIVES ${where}`}`);
     }
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }

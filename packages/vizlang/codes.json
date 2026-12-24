@@ -131,6 +131,16 @@
       "summary": "A calendar function (add_months, month_start, day_start, weekday) of an intermediate date beyond the dates the calendar covers."
     },
     {
+      "code": "runtime.callers_unnamed",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "serveDurable was started without 'authenticate' on a store whose ids are on record by caller, so a retry of a request taken before would be refused and its caller not told what became of it. Nothing is run; 'unnamedCallers: true' goes on all the same.",
+      "values": [
+        "entity",
+        "instances"
+      ]
+    },
+    {
       "code": "runtime.capacity_exceeded",
       "area": "runtime",
       "rule": "spec.md#maps-sets-and-loops-01",
@@ -139,6 +149,12 @@
         "collection",
         "max"
       ]
+    },
+    {
+      "code": "runtime.contract_mismatch",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "A request whose Viz-Contract is not the hash of the port's contract: its client was made for another version; refused with 409, nothing read or recorded."
     },
     {
       "code": "runtime.date_none",
@@ -162,7 +178,7 @@
       "code": "runtime.frontend_forms",
       "area": "runtime",
       "rule": "spec.md#requests-reads-and-senders-01",
-      "summary": "The runtime was given a component that requires a contract with request clauses or reads, or an HTTP adapter or the durable runtime a program with request clauses, reads or senders, whose rules it does not run yet.",
+      "summary": "The runtime was given a component that requires a contract with request clauses or reads, or the durable runtime a program with request clauses, whose rules they do not run yet.",
       "values": [
         "port"
       ]
@@ -180,6 +196,16 @@
       "summary": "A pure external answered two ways for the same arguments (checkPure).",
       "values": [
         "external"
+      ]
+    },
+    {
+      "code": "runtime.instance_key_taken",
+      "area": "runtime",
+      "rule": "spec.md#generating-code-and-running-it",
+      "summary": "An entry on a name of an entity that has no instance, whose instance key is another instance's: two instances never have one key. Nothing is run, made or recorded; refused with 409 over HTTP.",
+      "values": [
+        "entity",
+        "key"
       ]
     },
     {
@@ -266,6 +292,12 @@
       "summary": "An operation on an ordered value that is none."
     },
     {
+      "code": "runtime.origin_refused",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "A request from a page whose origin is not one of the option cors.origins; refused with 403, nothing read or recorded."
+    },
+    {
       "code": "runtime.out_of_range",
       "area": "runtime",
       "rule": "spec.md#values",
@@ -275,7 +307,13 @@
       "code": "runtime.peer_unauthenticated",
       "area": "runtime",
       "rule": "spec.md#generating-code-and-running-it",
-      "summary": "A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with neither peerAuth keys nor peerAuth \"none\"; refused with 403, nothing read or recorded."
+      "summary": "A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with neither peerAuth keys nor peerAuth \"none\", or that has an Origin, which no VIZ peer sends; refused with 403, nothing read or recorded."
+    },
+    {
+      "code": "runtime.received_before",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "A request to serveDurable with an id on record from a time when its host gave 'authenticate' and now does not, or the reverse, so nobody knows whether the same caller sent it; answered with 409. It is not run, and what became of the first one is not told."
     },
     {
       "code": "runtime.recorded_not_run",
@@ -294,6 +332,15 @@
       ]
     },
     {
+      "code": "runtime.rr_needs_durable",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "serveHttp was given a program with request clauses: it keeps its records in memory, and a reply's must outlive the process.",
+      "values": [
+        "port"
+      ]
+    },
+    {
       "code": "runtime.sender_refused",
       "area": "runtime",
       "rule": "spec.md#requests-reads-and-senders-01",
@@ -301,6 +348,16 @@
       "values": [
         "port",
         "event"
+      ]
+    },
+    {
+      "code": "runtime.stored_needs",
+      "area": "runtime",
+      "rule": "spec.md#generating-code-and-running-it",
+      "summary": "The durable runtime was started on a store that a later version of VIZ wrote: the payload of an instance names, in its 'needs', members that this version does not know ('needs' of the values; null when it is no list of names). Nothing is run, and what is stored is kept as it is.",
+      "values": [
+        "entity",
+        "needs"
       ]
     },
     {
@@ -331,6 +388,12 @@
         "stored",
         "module"
       ]
+    },
+    {
+      "code": "runtime.unauthenticated",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "A request whose sender the host's authenticate refused; refused with 401, nothing read or recorded."
     },
     {
       "code": "runtime.unit_over_capacity",

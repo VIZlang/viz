@@ -12,6 +12,7 @@ import { check, generate, runComponent } from "../src/check/oracle.js";
 import type { CheckOptions } from "../src/check/explore.js";
 import type { RunOptions } from "../src/run/run.js";
 import { Runtime, RuntimeError, type RuntimeOptions } from "../src/runtime/index.js";
+import { serveHttp } from "../src/runtime/http.js";
 import { serviceToData } from "../src/gen/model.js";
 import { tzRelease } from "../src/lang/zones.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
@@ -567,7 +568,52 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     try { rt.receive("e", "cli", "Ping", [1], { id: "r", sender: "B" }); } catch (e) { got = e; }
     expect("runtime.sender_refused", "a request by a sender that allow does not list", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
     rt.receive("e", "cli", "Ping", [1], { id: "r", sender: "A" });
+    const one = await loadGenerated(load("type Id = opaque\ncontract K { key c: Id  message Hi  protocol { initial I  I ? Hi -> I } }\nservice S { provides cli: K }", "component X for S per id: Id { on cli?Hi { } }"), dir, `case${++k}`), two = new Runtime(one, {});
+    two.receive("a", "cli", "Hi", []);
+    try { got = two.receive("#a", "cli", "Hi", []); } catch (e) { got = e; }
+    expect("runtime.instance_key_taken", "a second name of an instance's key", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
     expect("runtime.id_reuse", "a request with the id of another", { code: String(rt.receive("e", "cli", "Ping", [2], { id: "r", sender: "A" }).code) });
+  }
+  // and serveHttp: a program with request clauses at the start, and its answers before the instance
+  {
+    const clause = echo({ extra: "  message Busy\n  request Ping -> Pong within 1s else Busy", proto: "    I ? Ping -> W\n    W ! Pong -> I\n    W ! Busy -> I" });
+    const rr = await loadGenerated(load(svc("  time { timer lag 0ms }", "", clause), comp()), dir, `case${++k}`);
+    let got: unknown;
+    try { await (await serveHttp(rr, {}, { peers: {} })).close(); } catch (e) { got = e; }
+    expect("runtime.rr_needs_durable", "serveHttp of a program with request clauses", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    const g = await loadGenerated(load(svc("  allow { cli?Ping by A }", "type R = enum { A, B }", echo(), "  provides cli: Echo from R"), comp()), dir, `case${++k}`);
+    const s = await serveHttp(g, {}, { peers: {}, authenticate: () => null });
+    try {
+      for (const [code, headers] of [["runtime.origin_refused", { origin: "https://a.example" }], ["runtime.contract_mismatch", { "viz-contract": "0" }], ["runtime.unauthenticated", {}]] as const) {
+        const res = await fetch(`${s.url}/v0/e/cli/Ping`, { method: "POST", headers, body: JSON.stringify({ n: 1 }) });
+        expect(code, `an answer ${res.status} of serveHttp`, { code: String((await res.json() as { code?: string }).code) });
+      }
+    } finally { await s.close(); }
+  }
+  // and serveDurable: an id on record from before the host gave `authenticate`
+  {
+    const { serveDurable } = await import("../src/runtime/http.js");
+    const { MemoryStore } = await import("../src/runtime/store/index.js");
+    const g = await loadGenerated(load(svc(), comp(h("x = n"), "  var x: int[0..3]")), dir, `case${++k}`), store = new MemoryStore();
+    for (const generation of [1, 2]) {
+      const s = await serveDurable(g, { store, generation, peers: {}, onBreach: () => {}, onNotice: () => {}, ...(generation === 2 ? { authenticate: () => "a" } : {}) });
+      try {
+        const r = await fetch(`${s.url}/v0/e/cli/Ping`, { method: "POST", body: JSON.stringify({ n: 1 }), headers: { "message-id": "m" } });
+        const b = await r.json() as { code?: unknown };
+        if (generation === 2) expect("runtime.received_before", `a retry of a request from before the host gave authenticate (${r.status})`, { code: String(b.code) });
+        // (one that is taken: its id is the first on record by its caller)
+        if (generation === 2 && (await fetch(`${s.url}/v0/e/cli/Ping`, { method: "POST", body: JSON.stringify({ n: 1 }), headers: { "message-id": "m2" } })).status !== 200) throw new Error("a request under its caller is refused");
+      } finally { await s.close({ stop: false } as never); }
+    }
+    // the ids are now by caller: a start without `authenticate` is refused
+    let got: unknown;
+    try { await (await serveDurable(g, { store, generation: 4, peers: {}, onBreach: () => {}, onNotice: () => {} })).close(); } catch (e) { got = e; }
+    expect("runtime.callers_unnamed", "a start that does not name its callers", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    // a payload that a later version wrote, with a member that this one does not know
+    const S = structuredClone(store.read("e").state!);
+    store.write("e", { ...S, payload: { ...(S.payload as object), needs: ["limits"] } });
+    try { await (await serveDurable(g, { store, generation: 5, peers: {}, onBreach: () => {}, onNotice: () => {}, authenticate: () => "a" })).close(); got = null; } catch (e) { got = e; }
+    expect("runtime.stored_needs", "a start on what a later version wrote", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
   }
   // and, under 'key fresh', an opening with a used key
   {
