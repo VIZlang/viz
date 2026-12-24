@@ -1654,8 +1654,9 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   closed ones do not count. One that finds `max + 65` on a port the component provides is not taken (outcome `deferred`,
   no event, nothing recorded, its id included), and the sender
   retries it later (docs/design/durable-l0.md, 6.7). The host is told of such a port, of a `requires` port with as many,
-  and of a queue past its bound ("In flight"), through `onNotice` (by default standard error): the port and a count,
-  never a key. It answers copies on a `dedup` port from its record
+  and of a queue past its bound ("In flight"), through `onNotice`: the port and a count,
+  never a key. (With no `onNotice`, `serveHttp` and `serveDurable` write it to standard error; a `Runtime` or a
+  `DurableRuntime` that the host makes itself tells no one.) It answers copies on a `dedup` port from its record
   (outcome `replayed`), and discards stale replies of a `key exchange`. `new` is `#` and a random UUID
   (`fresh` changes it). `for each` properties are not monitored by the runtime in 0.1; `viz check` checks
   them.

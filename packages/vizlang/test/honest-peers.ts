@@ -3,7 +3,8 @@
 // its own state allows, takes the messages of the component in order (or as the port's faults let the network), and does
 // not know what the component did with what it sent. The network holds what is on its way in both directions for any
 // time; each settlement comes any time after the take. A broker delivers again what it has not seen acknowledged. The
-// port is one the component provides or requires; a contract timeout ends a conversation, and its peer is not told.
+// port is one the component provides or requires; a contract timeout ends a conversation, its peer is not told, and what the
+// component sent there still comes, or never; where the component can open a conversation, the timeout's handler does.
 // A sender in durable mode hands up to two messages in one unit, and hands it again when its answer is lost.
 // Six claims, none of which reads how the runtime reached its answer:
 //   - no loss: a message leaves the messages in flight only once its peer took it, or the network lost it;
@@ -54,8 +55,9 @@ interface Program { lead: string[]; form: Form; kind: (typeof KINDS)[number]; st
  *  message to`. Every second walk begins with `lead`, on `#a` unless it says `#b`: the client `sends` a message, the
  *  first on its way `comes` (or the first two, in a `unit`), the component `tells` one, the client `takes` the first
  *  sent to it, its settlement comes (`settles`), a `day` passes, what comes and is not taken is handed again (`comes
- *  kept`), the broker delivers `again`, the client starts `anew`. */
-const WRITTEN: { form: Form; needs?: true; queue: number; max: number; waits?: number; moves: string; lead: string }[] = [
+ *  kept`), the broker delivers `again`, the client starts `anew`. `waits`: the state with the timeout; `reopens`: what its
+ *  handler sends. A day that `drops`: what a timeout then discards never comes. */
+const WRITTEN: { form: Form; needs?: true; queue: number; max: number; waits?: number; reopens?: string; moves: string; lead: string }[] = [
   // B comes too late, and the client goes on from S3, where a later C implies no receipt of the second X
   { form: "date", queue: 2, max: 2, moves: "0 A 1, 1 X 2, 2 B 3, 2 C 4, 3 C 5, 4 Y 7, 5 A 6, 6 C 7",
     lead: "sends A, comes, tells X, takes, settles, sends B, day, comes, sends C, comes, tells Y, takes, settles, sends A, comes, tells X, sends C, comes" },
@@ -92,6 +94,9 @@ const WRITTEN: { form: Form; needs?: true; queue: number; max: number; waits?: n
   // past `max` with the Nack in flight; D opens the conversation then, and the component answers it
   { form: "dead_letter", queue: 1, max: 1, moves: "0 A 1, 0 D 3, 1 D 3, 1 Nack 2, 1 Ack 4, 2 D 3, 3 Ack 4",
     lead: "sends A, comes, tells Nack, takes, #b sends A, #b comes, anew, sends A, comes, #b tells Ack, #b takes, sends D, comes, tells Ack" },
+  // the timeout's handler opens the conversation again with Z, and the client never gets the X of the first
+  { form: "timeout", needs: true, queue: 2, max: 1, waits: 1, reopens: "Z", moves: "0 X 1, 1 A 2, 0 Z 3, 3 A 4, 4 Y 5, 2 Y 5, 5 B 6",
+    lead: "tells X, day drops, takes, sends A, comes, tells Y, takes, sends B, comes" },
 ];
 
 /** A contract, and the component whose state is the contract's: `adm` tells it what to send. */
@@ -108,6 +113,7 @@ function program(seed: number): Program | null {
   for (let from = 0; !given && from < states - (open ? 1 : 0); from++) for (const m of [...its, ...mine])
     if (rnd() < (its.includes(m) ? (from ? 0.45 : 0.6) : open && !from ? opens : 0.35)) all.push({ from, m, to: open ? 1 + int(states - 1) : int(states) });
   if (!all.some((x) => !x.from && its.includes(x.m))) all.push({ from: 0, m: "A", to: 1 });
+  if (!given && form === "timeout" && needs && !all.some((x) => !x.from && mine.includes(x.m))) all.push({ from: 0, m: "X", to: 1 + seed % (states - 1) });
   if (broker) for (const m of ["Ack", "Nack"]) if (!all.some((x) => x.m === m)) all.push({ from: 1, m, to: 1 + int(states - 1) });
   const live = new Set([0]);
   for (const x of live) for (const y of all) if (y.from === x) live.add(y.to);
@@ -131,6 +137,7 @@ function program(seed: number): Program | null {
   // the state whose timeout ends the conversation, and the message it brings, which the peer never sends
   const done = moves.find((x) => final(x.to))?.to, waits = given ? given.waits : form === "timeout" ? moves.find((x) => x.to && !final(x.to))?.to : undefined;
   if (form === "timeout" && (!open || waits === undefined || done === undefined)) return null;
+  const reopens = waits === undefined || !needs ? undefined : given ? moves.find((x) => !x.from && x.m === given.reopens) : moves.find((x) => !x.from && mine.includes(x.m));
   const [q, x] = needs ? ["!", "?"] : ["?", "!"];
   const sends = used.filter((m) => mine.includes(m)), key = open ? "key k: K  " : "", keyField = open && !one ? "(k: K)" : "";
   const fault = redelivers(form) ? `redeliver on cli${loses(form) ? ", loss 1 on cli" : ""}` : broker || ["dup", "loss", "reorder"].includes(form) ? `${form} 1 on cli` : "";
@@ -148,7 +155,7 @@ service S { ${needs ? "requires" : "provides"} cli: Cli${kind === "keyed" ? ` ma
     comp: `component C for S${one ? " per one: K" : ""} {
   var st: ${open && !one ? `map K -> { s: int[0..${states - 1}] } max ${max + 1}` : `int[0..${states - 1}] = 0`}
 ${used.filter((m) => its.includes(m)).map((m) => `  on ${port}?${m}${args(m)} { ${body(m, false)} }`).join("\n")}
-${waits === undefined ? "" : `  on ${port}?Late { ${one ? "st = 0" : "if k in st { remove st[k] }"} }\n`}  on adm?Tick { }
+${waits === undefined ? "" : `  on ${port}?Late { ${reopens ? (one ? go(reopens) : `if k in st { ${go(reopens)} }`) : one ? "st = 0" : "if k in st { remove st[k] }"} }\n`}  on adm?Tick { }
 ${sends.map((m) => `  on adm?T${m}${keyField && "(k)"} { ${body(m, true)} }`).join("\n")}
 }` };
 }
@@ -157,14 +164,14 @@ interface Way { m: string; id: string; value: unknown[]; state: number; took: Se
 interface Peer { state: number; coming: { id: string; m: string }[]; way: Way[]; took: Set<string>; lost: Set<string>; owed: string[]; turned: boolean; held?: Way[]; made: number; got: number; last?: Way; unacked?: Way }
 /** (a client that was turned away, or a broker after a dead letter, may start its conversation again once it took all
  *  that was sent to it and the component's side is closed). `each`: the outcomes of a unit's messages, in order */
-type Answer = { outcome: string; each?: string[]; reason?: string; violation?: { kind: string }; sent?: { port: string; msg: string; key?: unknown }[] };
+type Answer = { outcome: string; each?: string[]; reason?: string; violation?: { kind: string }; sent?: { id: string; port: string; msg: string; key?: unknown }[] };
 /** a message of the component, as the runtime keeps it for its peer */
 type Logged = { n: number; m: string; id?: string };
 /** the runtime under test, as its host sees it (`blurred`: what a configuration may take at any later point, its side
  *  being bounded) */
 interface Host { take(msgs: { m: string; id: string; value: unknown[] }[], key?: string, copy?: boolean): Answer; adm(m: string, value: unknown[], id: string): Answer; settle(id: string, how: "received" | "lost"): boolean; flight(): Set<string>; side(q: string): { cl: { e: string; p: number[]; f: string[] }[]; log: Logged[]; blurred: Logged[] } | null; restart(): void; due(now: number): { key?: string; d: Answer }[] }
 
-const stats = { programs: 0, walks: 0, sent: 0, received: 0, rejected: 0, refused: 0, deferred: 0, points: 0, settledBySend: 0, restarts: 0, violations: 0, timeouts: 0, units: 0, mixed: 0, retried: 0, requires: 0, anew: 0, kept: 0 };
+const stats = { programs: 0, walks: 0, sent: 0, received: 0, rejected: 0, refused: 0, deferred: 0, points: 0, settledBySend: 0, restarts: 0, violations: 0, timeouts: 0, reopened: 0, units: 0, mixed: 0, retried: 0, requires: 0, anew: 0, kept: 0 };
 const byForm: Record<string, number> = {};
 
 /** the runtimes under test: the code's, or a copy of it with some of its text replaced */
@@ -261,7 +268,7 @@ function durable({ DurableRuntime }: Code, gen: unknown, out: (o: Outbound) => v
 }
 
 /** The runs of the two sides of one conversation that have the steps the runtime took: in each, the peer's state, the
- *  messages of the component it has not taken (`co`; one that a timeout discarded has a `-`, and is not counted), and
+ *  messages of the component it has not taken (`co`; one that a timeout discarded has a `-`, is not counted, and may never come), and
  *  what it sent that has not come (`u`). A peer takes what comes at any time, whatever the runtime was told. A run in
  *  which what the peer sends comes at once says most of what is asked; where none does, `Runs` plays the steps again
  *  with sends that come later too (`early`), which are many more. */
@@ -286,7 +293,7 @@ class Runs {
       for (let j = 0; j < (form === "reorder" ? co.length : Math.min(co.length, 1)); j++) {
         const left = co.filter((_y, k) => k !== j);
         add({ e: this.to(e, co[j].replace("-", "")) ?? e, co: left, u });
-        if (loses(form)) add({ e, co: left, u });
+        if (loses(form) || co[j].startsWith("-")) add({ e, co: left, u });
       }
       if (form === "dup") for (const m of this.sent) add({ e: this.to(e, m) ?? e, co, u });
       if (this.early && !loses(form) && form !== "reorder" && u.length < this.p.queue) for (const m of its) { const t = this.to(e, m); if (t !== undefined) add({ e: t, co, u: [...u, m] }); }
@@ -505,9 +512,12 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
         stats.timeouts++;
         trail.push(`${q} times out`);
         runs.get(q)!.timeout();
-        const y = peers.get(q)!;
-        y.owed = [];
-        y.made = y.got;
+        // (what the handler sent on it is the start of another conversation)
+        const y = peers.get(q)!, again = (d.sent ?? []).filter((o) => o.port === "cli");
+        if (act ? which === "drops" : int(2)) y.coming = y.coming.filter((c) => again.some((o) => o.id === c.id));
+        for (const o of again) { const wrong = runs.get(q)!.sends(o.msg); broken ??= wrong; stats.reopened++; trail.push(`it sends ${o.msg} again`); }
+        y.owed = y.owed.filter((id) => again.some((o) => o.id === id));
+        y.made = y.got + again.filter((o) => !known.has(o.id)).length;
       }
       if (how === "durable" && !act && int(3) === 0) { stats.restarts++; trail.push("the run restarts"); host.restart(); }
     }
@@ -530,6 +540,8 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
 
 /** The defects this test once passed with, each a change of the runtime. */
 const MUTATIONS: { name: string; edits: Edit[]; tight?: 0 | 1 | 2; at?: number }[] = [
+  { name: "the side of a conversation that a timeout closed goes on (L0-F17)", edits: [{ from: "      inst.peer.delete(qk);\n      if (this", to: "      if (this" }], at: 12 },
+  { name: "after a timeout the peer is at the start alone", edits: [{ from: "      inst.peer.delete(qk);\n      if (this", to: "      inst.peer.set(qk, { log: [], n: 0, cfg: [{ e: this.sem.ports[i].contract.initial, p: [], f: [], u: [] }], fol: [{ e: this.sem.ports[i].contract.initial, p: [], f: [], u: [] }] });\n      if (this" }], at: 1 },
   { name: "past the bound on a side, one state is kept", edits: [{ from: "cfg = cfg.map((c) => ({ ...c, p: [], f: joined(", to: "cfg = cfg.slice(0, 1).map((c) => ({ ...c, p: [], f: joined(" }], tight: 1 },
   { name: "a message dropped past PEER_KEEP is forgotten", edits: [{ from: ": free && !mayTake(c, x.m) ? { ...c, f: [...c.f, x.m].sort() } : c));", to: ": c));" }], tight: 0 },
   { name: "no date is outside its window", edits: [{ from: "|| x.type.k === \"date\" ||", to: "||" }], at: 0 },
@@ -605,7 +617,7 @@ if (!ONLY) {
     const name = `${f || "no fault"}, ${k}`;
     if ((byForm[name] ?? 0) < 5) { failures++; console.log(`  FAIL ${byForm[name] ?? 0} programs with ${name}, and at least 5 are asked for`); }
   }
-  for (const [name, least] of [["rejected", 500], ["refused", 50], ["restarts", 200], ["points", 20_000], ["timeouts", 100], ["units", 300], ["requires", 40], ["anew", 20], ["kept", 200]] as const)
+  for (const [name, least] of [["rejected", 500], ["refused", 50], ["restarts", 200], ["points", 20_000], ["timeouts", 100], ["reopened", 50], ["units", 300], ["requires", 40], ["anew", 20], ["kept", 200]] as const)
     if (stats[name] < least) { failures++; console.log(`  FAIL ${name}: ${stats[name]}, and at least ${least} are asked for`); }
   if (stats.settledBySend !== SETTLED_BY_SEND) { failures++; console.log(`  FAIL settledBySend: ${stats.settledBySend}, and ${SETTLED_BY_SEND} are recorded`); }
   // (a wait that is longer than it must be loses nothing and ends, so no walk fails for it: the count shows it)

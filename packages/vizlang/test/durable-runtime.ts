@@ -667,6 +667,12 @@ const MUTATIONS: Mutation[] = [
     edits: [["        if (!takes(ds[k])) return;\n        if (!seen.has(id))", "        if (!seen.has(id))"], ["      if (!takes(ds[k])) return;\n      if (!seen.includes(id))", "      if (!seen.includes(id))"]] },
   { name: "unit-rejection-untold", what: "L0-F16: the host of the sender is not told of a message that its receiver rejected", file: DUR,
     edits: [["Array.isArray(turned) ? ids.filter((id) => turned.includes(id)) : [];", "[];"]] },
+  { name: "timed-out-unit-holds-its-queue", what: "L0-F16, L0-F17: the next unit of a queue waits for the answer of one that a timeout discarded", file: DUR,
+    edits: [["        p.busy = false;\n        p.token = ++this.tokens;\n        this.end(p);", "        return;"]] },
+  { name: "timed-out-unit-settles-the-next", what: "L0-F16, L0-F17: the answer of a unit that a timeout discarded settles the unit handed after it", file: DUR,
+    edits: [["=> this.answered(x, qk, token, how,", "=> this.answered(x, qk, p.token, how,"]] },
+  { name: "timed-out-side-holds-a-unit", what: "L0-F17 on a unit: the side of a conversation that a timeout closed goes on in what is stored, with a unit deferred in it", file: "runtime/index.ts",
+    edits: [["      inst.peer.delete(qk);\n      if (this", "      if (this"]] },
   { name: "a-unit-deferred-moves-nothing", what: "L0-F11: a unit deferred past the bound of its queue does not move the client's side", file: "runtime/durable/index.ts",
     edits: [["last?.outcome === \"deferred\" && last.reason === \"receipt\")", "false)"]] },
   { name: "of-a-unit-the-first-moves", what: "L0-F11 on a unit receipt: only the first message of a unit deferred moves the client's side", file: "runtime/index.ts",
@@ -1312,6 +1318,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["if (h?.ended) queueMicrotask(() => {", "if (h?.ended) ((f: () => void) => { f(); })(() => {"]] },
   { name: "attempt-end-error-thrown", what: "an error of the transport's own 'ended' goes to nobody", file: DUR,
     edits: [["giveNotice(this.opts, `a hand-off of '${h.entity}' on '${h.queue.port}': the transport's own 'ended' threw: ${describeThrown(e)}`);", "void e;"]] },
+  { name: "attempt-end-rejection-lost", what: "a rejection of the transport's own 'ended', which is `async`, goes to nobody", file: DUR,
+    edits: [["Promise.resolve(ended?.call(h)).catch(threw);", "Promise.resolve(ended?.call(h)).catch(() => {});"]] },
   { name: "attempt-end-by-prefix", what: "the attempts of an instance named after another and a NUL end with the other's", file: DUR,
     edits: [["if (x === undefined || p.x === x) this.end(p);", "if (x === undefined || `${p.x}\\0`.startsWith(`${x}\\0`)) this.end(p);"]] },
   { name: "http-try-after-end", what: "serveDurable: a request is made for the next try of an attempt that ended in the pause", file: HTTP,
@@ -3631,6 +3639,7 @@ async function gateUnit(mod: Mod, f: Fails): Promise<void> {
     ctorOk = a.outcome === "received" && sameJson(mod, a, b);
   } catch { /* fails below */ }
   f.ok(ctorOk, "a port named `constructor` is indexed and answered from the index");
+  await unitTimed(mod, f);
   f.ok(!up.breaches.length, `no store breach: ${up.breaches[0]}`);
 }
 
@@ -3670,6 +3679,73 @@ component Unit for Units {
   on constructor?Ping { send constructor!Pong }
 }
 `;
+/** L0-F16 with L0-F17: a contract timeout of the end that sent a unit, and one of the end that receives it. */
+async function unitTimed(mod: Mod, f: Fails): Promise<void> {
+  // the end that sent: Ask sends Open and Data on `#a`, and each timeout sends them again
+  const TIMED = "type K = opaque\ncontract Adm { message Ask(k: K)  protocol { initial I  I ? Ask -> I } }\n";
+  const out = await generatedFor(mod, load(`${TIMED}contract Back { key k: K  message Open  message Data  message Rep  message Late  queue 2
+  protocol { initial I  I ? Open -> W  W ? Data -> D  D ! Rep -> E  D after 5ms ! Late -> E } }
+service S { provides adm: Adm  requires be: Back max 1  time { timer lag 1ms } }`, `component C for S { var n: int[0..1] = 0
+  on adm?Ask(k) { if n == 0 { n = 1  send be[k]!Open  send be[k]!Data } }  on be[k]?Late { send be[k]!Open  send be[k]!Data }  on be[k]?Rep { n = 0 } }`), "unit-timed-out");
+  for (const first of ["no answer", "deferred"] as const) {
+    let now = 1000, release = () => {};
+    const hs: DurT.HandOff[] = [], due: RtT.Scheduled[] = [], told: string[] = [], store = new mod.S.MemoryStore();
+    const dr = new mod.D.DurableRuntime(out, { store, generation: 1, clock: () => now, copies: () => false, transport: (h) => { hs.push(h); }, schedule: (t) => { due.push(t); }, onNotice: (t) => { told.push(t); }, onBreach: () => {}, onUnknown: () => {}, onDeferred: (_x, _h, go) => { release = go; } });
+    dr.start();
+    dr.receive("e", "adm", "Ask", ["#a"], { id: "a1", ack: () => {} });
+    if (first === "deferred") hs[0].done("deferred");
+    now += 5;
+    const t = due.at(-1)!, fired = "port" in t ? dr.timeout("e", t.port, t.msg, t.generation, t.key).outcome : "no timeout";
+    // (the hold of the unit deferred, which the host has not released, holds nothing after it)
+    const atOnce = hs.length;
+    release();
+    dr.wake("e");
+    const flight = () => (dr.snapshot("e").in_flight["be[#a]"] ?? []).join(), [u1, u2] = hs.map((h) => h.messages.map((m) => m.id)), at = JSON.stringify(dr.payload("e"));
+    // (between its tries, and after them: the unit that the timeout discarded is not handed again, and the next one goes at once)
+    if (!f.ok(fired === "received" && atOnce === 2 && hs.length === 2 && u1.length === 2 && u2?.length === 2 && !hs[0].live() && hs[1].live() && flight() === u2.join(), `a unit (${first}) that a timeout of its sender discarded: the handler's own is handed at once, and it is not handed again (${fired}; ${hs.map((h) => h.messages.map((m) => m.id).join("+")).join(", ")}; in flight ${flight()})`)) return;
+    // its receiver answers it after all, one message taken and one not: no message of the next conversation of the key is settled
+    hs[0].rejected = [u1[1]];
+    hs[0].done("taken");
+    f.ok(JSON.stringify(dr.payload("e")) === at && flight() === u2.join() && openOf(store, "e") === 2 && !told.length && hs.length === 2, `the answer of a unit (${first}) that a timeout discarded changes nothing and tells nothing (in flight ${flight()}, and the unit sent is ${u2.join()}; ${openOf(store, "e")} unsettled; ${told.join(" | ")})`);
+    // the next unit's own answer settles it; an id of the other one in it says nothing
+    hs[1].rejected = [u1[1], u2[0]];
+    hs[1].words = "not in that state";
+    hs[1].done("taken");
+    f.ok(flight() === "" && openOf(store, "e") === 0 && told.length === 1 && /its receiver did not take the message/.test(told[0]) && told[0].includes(u2[0]) && !told[0].includes(u1[1]), `the unit after it is settled by its own answer, and the host is told of its message once (in flight ${flight() || "none"}; ${told.join(" | ")})`);
+  }
+  // the end that receives: each P of the loop is answered with two R. A unit deferred past the bound, then a timeout of
+  // the receiver, whose handler opens the key again, then the unit again: it is taken as one that comes for the first time,
+  // message by message
+  const into = await generatedFor(mod, load(`type K = opaque
+contract Back { key k: K  message H  message P  message R  message Again  message Gone  message Late  queue 2
+  protocol { initial I  I ! H -> T  T after 5ms ? Gone -> E
+    I ! P -> U1  U1 ! P -> U2  U2 ? R -> U0  U0 ! P -> U1  I ? Again -> U0
+    T ! P -> V0  V0 ? R -> V1  V1 ? R -> V2  V2 ! P -> V0  V2 after 5ms ! Late -> E } }
+service S { requires be: Back max 1  time { timer lag 1ms } }`, `component C for S { var n: int[0..1] = 0
+  on be[k]?H { n = 1 }  on be[k]?P { if n == 1 { send be[k]!R  send be[k]!R } }  on be[k]?Late { n = 0  send be[k]!Again } }`), "unit-times-out");
+  let now = 1000;
+  const due = new Map<string, RtT.Scheduled>(), store = new mod.S.MemoryStore();
+  const dr = new mod.D.DurableRuntime(into, { store, generation: 1, clock: () => now, copies: () => false, transport: () => {}, schedule: (t) => { due.set(t.entity, t); }, onNotice: () => {}, onBreach: () => {}, onUnknown: () => {} });
+  dr.start();
+  const unit = (x: string, id: string, ...ms: string[]) => { const a = dr.receiveUnit(x, "be", ms.map((msg, k) => ({ msg, values: [], id: `${id}${k}` })), { key: "#a", ack: () => {} }); return `${a.outcome}: ${a.deliveries.map((d) => d.outcome).join("+")}`; };
+  const time = (x: string) => { const t = due.get(x)!; return "port" in t ? dr.timeout(x, t.port, t.msg, t.generation, t.key).outcome : "no timeout"; };
+  // (the ids that the runtime makes have the name of the entity and a number of the run)
+  const instOf = (x: string) => JSON.stringify(dr.payload(x)?.inst).replaceAll(new RegExp(`"${x}:[^"]*"`, "g"), '"made"');
+  let n = 0;
+  // (`u` gets the unit past the bound and again after its timeout; `one` gets its messages after the timeout alone, one by one)
+  for (const x of ["u", "one"]) { unit(x, "h", "H"); for (n = 0; n < 80 && unit(x, `p${n}-`, "P") === "taken: received"; n++); }
+  const tries = [unit("u", "w", "P", "H", "P"), unit("u", "w", "P", "H", "P")];
+  now += 5;
+  const fired = [time("u"), time("one")];
+  // (the next read of the instance would hide a side that went on, `peerStale`: so what the timeout's commit stored)
+  const log = (dr.payload("u")!.inst!.peer.find(([qk]) => qk === '0|"#a"')?.[1].log ?? []).map((m) => m.m).join();
+  f.ok(log === "Again", `after the timeout the side stored has what the timeout's handler sent alone (${log.slice(0, 200)})`);
+  const after = unit("u", "w", "P", "H", "P"), alone = ["P", "H", "P"].map((m, k) => dr.receive("one", "be", m, [], { id: `w${k}`, key: "#a", ack: () => {} }).outcome);
+  f.ok(n > 30 && n < 80 && tries.every((x) => /^refused: .*deferred$/.test(x)) && fired.join() === "received,received" && after === "taken: received+rejected+received" && alone.join("+") === "received+rejected+received",
+    `a unit deferred twice past the bound, then a timeout of its receiver: it is taken as its messages alone are (after ${n} P: ${tries.join(", ")}; the timeouts ${fired.join()}; ${after}; ${alone.join("+")})`);
+  f.ok(instOf("u") === instOf("one"), `and nothing of the tries before the timeout is left (${instOf("u")}; ${instOf("one")})`);
+}
+
 async function unitPair(mod: Mod) {
   const gen = await generatedFor(mod, load(UNIT_SVC, UNIT_COMP), "units");
   const store = new mod.S.MemoryStore();
@@ -11929,7 +12005,7 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
   {
     const ask = await generatedFor(mod, load("contract F {\n  message Go\n  protocol { initial I  I ? Go -> I }\n}\ncontract B {\n  message Req\n  message Rep\n  protocol { initial I  I ? Req -> W  W ! Rep -> I }\n}\nservice S { provides cli: F  requires be: B }\n",
       "component C for S {\n  on cli?Go { send be!Req }\n  on be?Rep { }\n}\n"), "operator-ended");
-    for (const at of ["a settlement", "the next unit's turn", "a stop", "a breach at a read", "a commit answered conflict", "a store not readable after a commit that threw"] as const) for (const does of ["enters", "throws"] as const) {
+    for (const at of ["a settlement", "the next unit's turn", "a stop", "a breach at a read", "a commit answered conflict", "a store not readable after a commit that threw"] as const) for (const does of ["enters", "throws", "rejects"] as const) {
       const last = at.startsWith("a store"), next = at.startsWith("the next");
       if (last && b !== "memory") continue; // (an engine refuses every operation after one that failed)
       const be = backendOf(mod, b), real = be.forRun(), t = { read: "", commit: "" }, notices: string[] = [];
@@ -11954,6 +12030,7 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
         inside.push(working);
         live = h.live();
         if (does === "throws") throw new Error("the transport's own");
+        if (does === "rejects") return Promise.reject(new Error("the transport's own"));
         tryIt(() => { r.dr.wake("x"); });
       };
       let e: unknown;
@@ -11967,7 +12044,7 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const breach = at.startsWith("a breach") || at.endsWith("conflict");
       await new Promise((q) => { setImmediate(q); });
       const n = at === "a settlement" || next || (last && does === "enters") ? 2 : 1, units = new Set(r.handed.map((q) => q.unit)).size;
-      f.ok(inside.join() === "false" && !live && r.handed.length === n && units === (last ? 1 : n) && r.breaches.length === (breach ? 1 : 0) && (breach ? /store breach/.test(String(e)) : e === undefined) && notices.filter((q) => /own 'ended' threw/.test(q)).length === (does === "throws" ? 1 : 0),
+      f.ok(inside.join() === "false" && !live && r.handed.length === n && units === (last ? 1 : n) && r.breaches.length === (breach ? 1 : 0) && (breach ? /store breach/.test(String(e)) : e === undefined) && notices.filter((q) => /own 'ended' threw/.test(q)).length === (does === "enters" ? 0 : 1),
         `[${b}] the transport told by ${at} that its attempt is over, which ${does} there: told once, outside that entry, whose hand-offs and errors are its own (within the entry: ${inside.join() || "not told"}; live ${live}; ${r.handed.length} hand-offs of ${units} units; ${r.breaches.length} store breaches; ${String(e).slice(0, 80)}; ${JSON.stringify(notices).slice(0, 200)})`);
     }
   }
@@ -15630,7 +15707,7 @@ const OWN_GATE: Record<string, string[]> = {
     "operator-unit-unnamed",
     "operator-recorded-unnamed",
   ],
-  "unit": ["unit-refused-whole", "unit-stops-at-a-rejection", "unit-rejection-is-an-id-taken", "unit-rejection-untold"],
+  "unit": ["unit-refused-whole", "unit-stops-at-a-rejection", "unit-rejection-is-an-id-taken", "unit-rejection-untold", "timed-out-unit-holds-its-queue", "timed-out-unit-settles-the-next", "timed-out-side-holds-a-unit"],
   "settle": [
     "rejected-moves-nothing", "starts-at-initial", "a-unit-deferred-moves-nothing", "of-a-unit-the-first-moves",
     "count-handed-owed",

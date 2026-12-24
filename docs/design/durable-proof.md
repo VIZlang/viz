@@ -2502,7 +2502,8 @@ check of its fix). The owner approved the fixes (L0-F1 to L0-F6 on 2026-12-15, L
   conversation only while the port has fewer than `max + 1` entries, counting closed conversations with something in
   flight; real clients are independent, and the runtime takes the opening and refuses it (`p~Refused`) in a state
   from which the model cannot send it. Condition C3 until fixed; fix: the runtime does not take an opening while the
-  port has `max + 1` entries (answered as not taken, a delay in the model).
+  port has `max + 1` entries (answered as not taken, a delay in the model). That bound made two services wait for each
+  other (L0-F13), and is now `max + 1 + 64`, on a port the component provides alone (durable-l0.md 6.7, rule 4).
 - **L0-F4. At most 64 `dedup` records per port** (known, docs/limitations.md). With more than 64 conversations alive,
   a copy of an old conversation's last message runs its handler again where the model replays it. The review found
   that two conversations are enough: one message on `#a`, then 64 on `#b`, and `#a`'s record falls out while the
@@ -2531,7 +2532,7 @@ check of its fix). The owner approved the fixes (L0-F1 to L0-F6 on 2026-12-15, L
   starts from every point its peer may be at (durable-l0.md, section 3).
 - **L0-F16. A unit was refused whole for one message rejected in it**, and its sender settled the others `lost`, though
   the receiver's state takes them. Fixed: the messages of a unit are taken one after the other in one commit, each with
-  its own outcome (3.7; durable-l0.md, section 7, with L0-F9 to L0-F15, which are about the 0.1 runtime too).
+  its own outcome (3.7; durable-l0.md, section 7, with L0-F9 to L0-F17, which are about the 0.1 runtime too).
 
 ## 11. Decisions for the owner
 

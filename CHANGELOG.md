@@ -53,10 +53,12 @@ breaking changes.
   of the runtime and of `serveHttp` too). A client that passed a message over for its own contract timeout, its own
   `max` or a date was taken to have received it, and the durable runtime did not hand it again; a client that gave up a
   deferred message, and a broker that delivered again before an earlier reply had reached it, could have the same. No
-  verdict of `viz check`, nothing on the wire but the words of the 503, and no field of the stored form changes; before
-  going back to an older version, let the queues drain. One wait is left, in a contract with two loops, after a contract
-  timeout (L0-F15, open). `test/two-services.ts` plays two services against each other, in memory and over HTTP, and
-  fails on a wait without end; `test/honest-peers.ts` records that none of its messages waits.
+  verdict of `viz check`, nothing on the wire but the words of the 503, and no field of the stored form changes; let the
+  queues drain before going back to an older version, and before the upgrade too: what an older version stored of a
+  client that passed a message over is not corrected, and until that conversation ends the message may still be taken
+  for received. One wait is left, in a contract with two loops, after a contract timeout (L0-F15, open).
+  `test/two-services.ts` plays two services against each other, in memory and over HTTP, and fails on a wait without
+  end; `test/honest-peers.ts` records that none of its messages waits.
 - **A message lost between two durable services, since another one of the same step was rejected (L0-F16 of
   docs/design/durable-l0.md; an answer that changes).** The messages that one step puts on one queue are handed in one
   request, a unit. When one of them was rejected, or refused past `max`, the receiver refused the whole unit, also the
@@ -72,6 +74,19 @@ breaking changes.
   receiver rejected (`HandOff.rejected`). The stored form is the same, but for a mark on such a notice while it is not
   told. `test/two-services.ts` plays every walk of the durable runtime beside the same messages given one after the
   other.
+- **After a contract timeout whose handler uses the key again, the runtime went on with the old conversation of its peer
+  (L0-F17).** A proved program could be refused a step as `queue_full`, one that sends past `queue` could go through,
+  and after enough such timeouts in a row the peer's answer was deferred for ever. With `key exchange` the new exchange
+  had the id of the old one, whose late reply was taken for its own. The peer's side and the exchange now end with the
+  conversation; an instance that an older version stored after such a timeout is corrected as it is read where the
+  timeout had discarded a message in flight, and what is stored shows it. Where it had discarded none, it goes on as it
+  was: a step may be refused once as `queue_full`, until the messages in flight settle. An exchange that an older
+  version opened again keeps its id until it ends, and the late reply of the first is taken for its own.
+- **What the host is told.** A port on which the component itself opens conversations that do not settle, past
+  `max + 65`, gives the notice too, also when one step opens many: it says how many there are after the step. A promise
+  that `HandOff.ended` returns and that rejects goes to `onNotice`, as what it throws does; it could end the process.
+  docs/spec.md said that a runtime without `onNotice` writes notices to standard error: only `serveHttp` and
+  `serveDurable` do.
 - **`close` of `serveHttp` left the waits between tries.** A message waiting for its next try held the process for up to `retryDelay` and was
   told lost only then. The waits now end at `close`, and `onLost` is called for each such message before its promise resolves.
 - **`serveHttp` with a `retryDelay` or a `timeout` over 2^31 - 1 ms.** Node.js fires a timer that long after 1 ms, so every try of a message

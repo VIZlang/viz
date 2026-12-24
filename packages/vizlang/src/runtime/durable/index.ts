@@ -262,7 +262,7 @@ export interface HandOff {
   /** set by a transport that waits between its tries: called once, after `live` became false (after a commit that threw, once
    *  a read of the store says so), so that it need not wait for the rest of its pause. It is called on its own, in a microtask,
    *  never within the entry that ended the attempt: it may take an entry (`wake`) as any code of the host may, and an error it
-   *  throws goes to `onNotice` */
+   *  throws, or rejects with, goes to `onNotice` */
   ended?: () => void;
   /** keeps the unit from being handed again in this run, whatever wakes its publisher, until the function returned is
    *  called: for a unit that stays in flight and that another hand-off now would not settle (the HTTP adapter: a receiver
@@ -2861,7 +2861,9 @@ export class DurableRuntime {
     if (h?.ended) queueMicrotask(() => {
       const { ended } = h;
       h.ended = undefined;
-      try { ended?.call(h); } catch (e) { giveNotice(this.opts, `a hand-off of '${h.entity}' on '${h.queue.port}': the transport's own 'ended' threw: ${describeThrown(e)}`); }
+      const threw = (e: unknown) => { giveNotice(this.opts, `a hand-off of '${h.entity}' on '${h.queue.port}': the transport's own 'ended' threw: ${describeThrown(e)}`); };
+      // (one that is `async` throws by the promise it returns)
+      try { Promise.resolve(ended?.call(h)).catch(threw); } catch (e) { threw(e); }
     });
   }
   /** the same for every queue of `x`, or of every instance */
