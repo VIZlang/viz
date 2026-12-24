@@ -62,7 +62,7 @@ line(uncovered(all, names, partsOf(all, [{ ...SPLIT[0]!, parts: 5 }])).join().in
 const seven = [1, 2, 3, 4, 5, 6, 7], split = (n: number): number[][] => Array.from({ length: n }, (_, i) => partOf(seven, `${i + 1}/${n}`).list);
 line(JSON.stringify(split(3)) === "[[1,4,7],[2,5],[3,6]]" && seven.every((n) => split(n).flat().sort().join() === seven.join()), "the parts 1 to N of a list have every element once");
 line(["0/3", "4/3", "1/8", "1", "1/3x", "01/3", "1/0"].every((x) => says(() => partOf(seven, x)).startsWith("--shard takes a part K/N")), "a part that does not exist, or would be empty, is an error");
-line(passed({ code: false, mutants: 187, part: { k: 2, n: 4, of: 747 } }) === "each of the 187 mutations of part 2/4 (of 747 in all) fails a gate (the code itself was not run)", "a part claims only what it ran");
+line(passed({ code: false, mutants: 187, part: { k: 2, n: 4, of: 747 } }) === "each of the 187 mutations of part 2/4 (of 747 in all) fails its gate (the code itself was not run)", "a part claims only what it ran");
 
 // the scripts, run: a wrong name, a failing test, what is not reproduced
 const tsx = path.join(root, "node_modules", "tsx", "dist", "cli.mjs"), run = (args: string[], cwd = root): [number | null, string] => { const r = spawnSync(process.execPath, [tsx, ...args], { cwd, encoding: "utf8" }); return [r.status, r.stdout + r.stderr]; };

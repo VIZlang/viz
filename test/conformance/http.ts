@@ -9,8 +9,18 @@ import { Generated, Outbound } from "../../packages/vizlang/src/runtime/index.js
 import { serveHttp } from "../../packages/vizlang/src/runtime/http.js";
 import { MODEL_OPTIONS, Transport, VirtualTime, dateBase, eventName, observed, scriptedExternals, watchSends } from "./harness.js";
 
-/** One runtime and one peer server for a pair; `session(entity)` gives the transport of one trace, on its own entity. */
-export async function overHttp(generated: Generated, service: RService): Promise<{ session(entity: string): Transport; close(): Promise<void> }> {
+/** What the traces of a pair run over; `session(entity)` gives the transport of one trace, on its own entity. */
+export interface OverHttp { session(entity: string): Transport | Promise<Transport>; close(): Promise<void> }
+
+/** One runtime and one peer server for a pair. The instance of a `per` component has the model's key in each trace
+ *  (MODEL_OPTIONS), and two instances of a runtime never have one key: there each trace has a runtime and a peer of its own. */
+export async function overHttp(generated: Generated, service: RService): Promise<OverHttp> {
+  if (!generated.component.per) return served(generated, service);
+  let last: OverHttp | undefined;
+  const close = async () => { const s = last; last = undefined; await s?.close(); };
+  return { async session(entity) { await close(); last = await served(generated, service); return last.session(entity); }, close };
+}
+async function served(generated: Generated, service: RService): Promise<OverHttp> {
   // ---- the peer server: every request is a message the runtime sent
   const arrived = new Map<string, { o: Outbound; res: http.ServerResponse }>();
   let wake: (() => void) | null = null;
@@ -53,7 +63,7 @@ export async function overHttp(generated: Generated, service: RService): Promise
 
   const session = (entity: string): Transport => {
   let sent: string[] = [];
-  // each trace starts at the clock's present instant (the runtime is shared by the traces of a pair); with date
+  // each trace starts at the clock's present instant (the runtime is shared by the traces of a pair without `per`); with date
   // clocks (F5b), at the first instant of their ranges, as viz run: each trace has its own entity, whose clock is new
   if (generated.component.clocks?.length) vt.now = dateBase(generated.component.clocks);
   const start = vt.now;

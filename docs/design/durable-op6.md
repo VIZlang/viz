@@ -132,7 +132,8 @@ finds a live owner refuses, so that two processes do not fence each other in tur
   run's first segment's `SEG` is its `OPEN`); every `COMMIT` frame carries its writer's generation; a `SEAL` frame
   carries the length of a segment that a fencing run read.
 - **The commit record** `C(x, v, c)`: `gen`, the generation of the run that computed it; for an input, `from`, the
-  sending store's id when the request carried one (`Viz-Store`, below).
+  sending store's id when the request carried one (`Viz-Store`, below), and `content`, an optional hash for each id, given by an adapter that
+  tells an id used again (item9-proof.md 3.11, 8).
 - **The manifest** (2.2 of durable-proof.md): a key of `live` may carry a **hold** `held: h`, the generation of the
   run that holds it. Like `acknowledged`, it is a field of the manifest, not of the record: setting or lifting it
   changes no record and no hash. With R6, the manifest also has a list of **tombstones** (section 6.2): a key, its
@@ -470,6 +471,34 @@ moment fails and starts again: a delay).
 
 The rules of 4.1 to 4.5 are part of EO (6.7): argued here, gated in 0.2 by G4 and G8 extended with a paused writer at
 every file operation (section 9), and proved in 0.4 with N4.
+
+### 4.7 A look before the fence
+
+A start that is to be refused must not end the run that serves (docs/design/item9-proof.md, 3.13), and the engine reads
+its log at its fence. `look()` answers the store without one: it fences a **copy** of the directory, with the highest
+generation there can be, and gives the index of that recovery. The copy reads a file of the directory when recovery asks
+for it, and keeps in memory what recovery creates, links and appends to (its segment, the seals, a side file); it
+makes nothing durable, and deletes nothing. A snapshot of a look has the store's generation, the highest in the log that it read, and not the copy's. So the format of 4.1 does not change, nor the fence, whose code it runs. It
+costs one more recovery's read, and the memory of one more index until the start goes on.
+
+**Lemma E4 (a look).** (a) A look changes no file and no name of the directory, so no commit, check, fence, compaction or
+recovery of any run answers otherwise for it. (b) If it answers, it answers the store after a prefix of the commits
+appended, in their order, which contains each that was acknowledged before the look began; its last ones may be frames that a
+fence under way is about to make void, whose run was never told `ok`. Otherwise it throws. Proof. (a) Its operations on the directory are
+listings, reads and `stat`s. A run's checks (4.3) ask for the next segment, and for the links and the size of its own, and a
+look makes none. (b) The copy's segment `log-(n+1)` is made after a listing in which `n` was the highest, and recovery reads
+the log after it (R5), in increasing order. An acknowledged commit lies in a valid part (E2), in a segment up to `n` or in the base
+that covers it, so it is read, unless the log lost a file meanwhile, and then recovery lists again. What other runs create above
+`n` is not read, under the copy's own name: the answer stops there. A segment below `n` with a seal is
+read up to it; if the seal came after that segment was read, and names more than was read, recovery finds no whole frame at its
+end and stops. One with no seal is the last that a run appended to, or the one that a fence under way is about to seal: it is
+read up to its last whole frame, and frames that this fence does not cover are the void ones above. If a base came to cover `n+1`, or a segment stands above it, the fence of the copy answers
+`fenced`, and the look throws. ∎ A look that throws so calls no log damaged but in the case of the seal; the start makes it again (item9-proof.md 3.13, 2). So what a look finds decides nothing that a run does but to stop: whoever goes on fences, and
+looks again at what the fence lets it read. Gate `look` of `test/durable-engine.ts`: at rest a look answers what a recovery
+answers, with a writer and with a new run paused at each file operation, and on crash images; and with the writer going on
+between any two operations of the look, a prefix that (b) allows, or an error where the log changed so, and the writer's own answers; the same with a
+new run that fences, commits and compacts there, also with a commit of the writer that its seal takes in after the look read the segment; and the
+generation of each snapshot.
 
 ## 5. The proofs
 
@@ -1138,10 +1167,15 @@ one per character, latin1): no header value holds a line feed (HTTP forbids it),
 field and is prefixed by its length, so two requests that differ in any of these parts never have the same string. Two
 that differ only in another header have the same one, so **every header a check of the receiver decides on must be in
 `m(q)`**: otherwise a party can send `q`'s bytes with another value of that header, obtain a signed refusal over `q`'s
-own string, and give it to `q`'s sender, which takes the unit as not taken. As built every such header is in it (the
-checks of 11.6 read no other). Item 9's checks 4 and 5 (item9-proof.md 3.4) will read `Viz-Contract` and a credential
-(`Authorization`, say): before M3 turns them on for a request with fencing headers, `m(q)` gets a line for each such
-header (`-` or `+value`), under a new first line. An answer's string `a(q, r)` is, in the same way: `viz-answer-1`; the
+own string, and give it to `q`'s sender, which takes the unit as not taken. The checks of 11.6 read those and
+three more. Item 9's checks 4 and 5 (item9-proof.md 3.4) read `Viz-Contract` and a credential, `Authorization`: a request
+that has the first has one line more after that of `Conversation-Key`, `viz-contract:` and its value; one that has the
+second, a line `authorization:` and its value, after that one. A request with neither has neither line, so a VIZ
+sender's string is as said above, unless its peer's URL has a user and a password, which are sent as an `Authorization` and so signed; and requests that differ in either header have different strings (item9-proof.md,
+Lemma M). The host's `authenticate` is given no header of a request with fencing headers that is not in `m(q)`. The third
+is `Origin` (11.6, step 5), which is not in the string: a party that adds it to `q` gets a signed 403
+`runtime.peer_unauthenticated` over `q`'s own string, and that answer keeps the unit in flight (11.5): it says nothing that
+dropping the request would not. An answer's string `a(q, r)` is, in the same way: `viz-answer-1`; the
 status; the answer's `Viz-Store` and `Viz-Generation`; `Retry-After` and `Idempotent-Replayed`, each `-` or `+value`;
 the length of `m(q)` of the request it answers, then `m(q)` itself; the length of the answer's body, then the body. Its
 first line stays: it holds `m(q)`, whose own first line names the form. The receiver holds `m(q)` (it verified the
@@ -1174,10 +1208,11 @@ one that does not know the header, a receiver outside VIZ or of an earlier versi
 **The receiver's check.** In `serveDurable`, after the body is read and after `senderHeaders` has found the fencing
 headers well formed (a malformed one is 400, as built), and before anything else of the request is used (before
 `fieldsOf`, before `receive` or `receiveUnit`, so before any read of the store): a request that carries any fencing
-header passes only if `peerAuth` has keys, `Viz-Signature` is present, `peers` has a key for its `Viz-Store`, `Viz-Try`
+header passes only if it has no `Origin` (OI-13 (b): in every mode, `"none"` included, since no VIZ peer is a browser's
+page), `peerAuth` has keys, `Viz-Signature` is present, `peers` has a key for its `Viz-Store`, `Viz-Try`
 is present in its form, and the signature verifies over `m(q)` with that key. Otherwise it is answered **403**
 `{"outcome": "refused", "code": "runtime.peer_unauthenticated", "error": ...}` (a new code of the registry). Under
-`"none"` the check passes every request. A request with `Viz-Signature` and no fencing header is 400 (a signature with
+`"none"` the check passes every request without an `Origin`. A request with `Viz-Signature` and no fencing header is 400 (a signature with
 nothing to authenticate; a choice where the decision is silent, in the style of `senderHeaders`, which refuses a part of
 the headers rather than guess). The check is a function of the request and the configuration: it reads no instance and
 no store, records nothing (no id in `seen`, nothing in the response index, no observation commit), so the 403 is a
@@ -1603,7 +1638,7 @@ In `serveDurable`, with the check:
 2. the body read up to `maxBody` (413);
 3. the path decoded and the port known (400);
 4. the fencing headers well formed (`senderHeaders`, 400);
-5. **the peer's signature (403 `runtime.peer_unauthenticated`)**, for a request with a fencing header;
+5. **no `Origin`, and the peer's signature (403 `runtime.peer_unauthenticated`)**, for a request with a fencing header;
 6. the body as JSON, the fields (`fieldsOf`), `Message-Id` equal to `Idempotency-Key` (400);
 7. the runtime's entry: its read, R3's refusal (412) before the response index, then the index (3.7: a retry of a
    recorded unit answered from its record, a partly recorded unit reported as a breach), then, on a port with
@@ -1618,7 +1653,9 @@ would settle `lost` a unit that was taken. With keys, the answers of steps 1 and
 whole, so they carry no fencing header and no signature (11.2); every later answer is signed over `a(q, r)`. In item 9's
 order (item9-proof.md 3.4) the check is part (a) of check 7, before the fence is read: a function of the request and the
 configuration, as checks 1 to 7 are, so PO14's proof and the reading of check 7 (b), R3, are unchanged; item 9's form
-(b) (a fencing header with `Origin`, refused) is a check of the same kind, built with M3. The one difference of order: a
+(b) (a fencing header with `Origin`, refused) is a check of the same kind, first in step 5. A program of item 9's order
+(item9-proof.md 3.11, 1) has its checks 1 and 2 in place of steps 1 and 3 (a name that is not there is a 404 before the body is read,
+so with keys unsigned: no answer at all on a bound port, reported at each hand-off, 11.2), and its checks 4 to 6a after step 6. The one difference of order: a
 request with a fencing header meets the signature after its headers' form and before the JSON part of item 9's check 3
 (the body as JSON, the wire shape), so a forged request learns nothing of its body's parse; item9-proof.md 3.4 says the
 same.

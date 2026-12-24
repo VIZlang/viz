@@ -10,7 +10,8 @@
 //   Message-Id       on a requires port: the id of the reply; a second message with an id already received is a
 //                    network copy, and is discarded (docs/spec.md, rule 3). On a provides port with `dedup`: a
 //                    second message with an id already handled is answered with the replies recorded for it.
-//   Conversation-Key on a keyed port: the key of the message's conversation (required). On a requires port with
+//   Conversation-Key on a keyed port: the key of the message's conversation (required, but not on a port keyed by the
+//   instance, whose conversation is the entity's). On a requires port with
 //                    `key exchange`: the exchange id the runtime gave the request; a reply with another one than
 //                    the open exchange's is stale, and is discarded.
 // For a `per` component, {entity} is the instance key ("#" is added in front unless it is there).
@@ -33,27 +34,32 @@
 // Outgoing. Each message the component sends is POSTed to the peer of its port, `peers[port]`, with Message-Id and
 // Idempotency-Key set to the message's id, so that the peer can drop the copies that retries make, and
 // Conversation-Key set to its conversation's key (or exchange id) on a keyed port. A 2xx or 4xx
-// answer settles it (the peer took it, or refused it); a network error, a timeout or a 5xx is retried, up to
-// `attempts`, and then the message is lost: it is settled as lost and reported to `onLost`. Until it settles, the
+// answer settles it (the peer took it, or refused it), but for a 409 `runtime.instance_key_taken`, which says that no
+// instance took it; that one, a network error, a timeout or a 5xx is retried, up to `attempts`, and then the message is
+// lost: it is settled as lost and reported to `onLost`. Until it settles, the
 // message is in flight and counts toward the contract's `queue` (unless the peer sends a message that it could send
 // only after taking it: the runtime then settles it first, L0-F1). The messages of one queue (a port, or a
 // conversation on a keyed or key exchange port) are POSTed one at a time, in the order the component sent them:
 // the next one starts once the previous one settled (taken, refused, or given up), so retries never reorder a queue
 // (L0-F2).
 //
+// A program with reads or senders, or a host that gives `authenticate` or `cors`, has its requests checked and answered by
+// ./http-frontend.ts instead: GET for a read, and answers that say only what the caller may know.
+//
 // The durable mode (`serveDurable`, below) serves the same wire with the durable runtime; its differences are listed
 // where it is defined.
-import { KeyObject, createPrivateKey, createPublicKey, randomBytes, sign as edSign, verify as edVerify } from "node:crypto";
+import { KeyObject, createHash, createPrivateKey, createPublicKey, randomBytes, sign as edSign, verify as edVerify } from "node:crypto";
 import http from "node:http";
 import https from "node:https";
 import { Value } from "../lang/typecheck.js";
-import { DurableRuntime, OverCapacity, RunStopped, StaleGeneration, StoreBreach, giveNotice, internalOf, type DurableOptions, type Answer, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
+import { DurableRuntime, IdReuse, OverCapacity, Quarantined, ReceivedBefore, RunStopped, StaleGeneration, StoreBreach, giveNotice, internalOf, type DurableOptions, type Answer, type Asked, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
 import { causeOf, errorsOf } from "./errors.js";
-import { refuseForms } from "./frontend.js";
+import { frontendOf, refusePairs, type FrontendOptions, type Taken } from "./http-frontend.js";
 import { breachOf, heldBy, isA, optionsOver } from "./hooks.js";
-import { BadMessage, Delivery, Generated, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
+import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
+export { contractHash, type AuthRequest, type FrontendOptions } from "./http-frontend.js";
 
-export interface HttpOptions {
+export interface HttpOptions extends FrontendOptions {
   /** where to listen (default: port 0, any free port, on 127.0.0.1) */
   port?: number;
   host?: string;
@@ -91,6 +97,8 @@ export interface HttpRuntime {
   /** resolves when the message `id` has settled (at once if it is not being sent), and every copy of it a `dedup`
    *  replay sent with the same id (F1) */
   settled(id: string): Promise<void>;
+  /** stops the server, the timers and the waits for a next try: each message that waited is lost, and `onLost` called, before
+   *  this resolves; one whose try is in flight goes on to its answer (`idle` waits for it) */
   close(): Promise<void>;
 }
 
@@ -184,7 +192,8 @@ function readBody(req: http.IncomingMessage, cap: number, tooLarge: () => void, 
   req.on("end", () => { if (!over) body(Buffer.concat(chunks)); });
 }
 
-/** the longest wait of setTimeout: a longer one is taken in parts */
+/** the longest wait of setTimeout, which fires at once when given more: the wait for a timer's deadline is taken in parts, and
+ *  the pauses and timeouts of the options are cut to it (about 24 days) */
 const MAX_WAIT = 2 ** 31 - 1;
 /** a timer the adapter holds. Each reading of the clock puts its deadline at an instant of the process's monotonic clock: `due` is
  *  the least of these still to come, `past` the last `due` that came with the timer not due by the clock (the arming, before any).
@@ -213,7 +222,7 @@ function partOf(a: Armed, left: number, pause: number): number {
 
 export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "output">, opts: HttpOptions): Promise<HttpRuntime> {
   checkModuleVersion(generated);
-  refuseForms(generated.service, "serveHttp");
+  refusePairs(generated.service);
   const attempts = opts.attempts ?? 3, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000, maxBody = bodyCap(opts.maxBody);
   /** the sends not yet settled, by message id: several when a `dedup` replay sent copies with the id (F1) */
   const pending = new Map<string, Promise<void>[]>();
@@ -228,6 +237,12 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   };
   let runtime: Runtime;
 
+  /** the waits for a next try: ended when the adapter closes, so that none holds the process */
+  const waits = new Map<() => void, ReturnType<typeof setTimeout>>();
+  const waitTry = () => new Promise<void>((go) => {
+    if (closed) { go(); return; }
+    waits.set(go, setTimeout(() => { waits.delete(go); go(); }, Math.min(MAX_WAIT, retryDelay)));
+  });
   /** sends `o`, settles it, and calls `done` right after (so that, with no peer URL, the next message of its queue
    *  starts inside the same call) */
   const send = async (o: Outbound, done: () => void) => {
@@ -239,7 +254,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     let taken = false;
     // after close, no request is started (a first try or a retry): the message is lost, settled and reported
     for (let k = 0; k < attempts; k++) {
-      if (k) await new Promise((r) => setTimeout(r, retryDelay));
+      if (k) await waitTry();
       let unread = false;
       try { base ??= peerUrl(opts.peers, o.port); } catch (e) { unread = true; why = `the peer URL of port '${o.port}' cannot be read: ${say(e)}`; }
       if (!base && !unread) { why = `no peer URL for port '${o.port}'`; break; }
@@ -250,11 +265,13 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
           method: "POST",
           headers: { "content-type": "application/json", "message-id": o.id, "idempotency-key": o.id, ...(o.key !== undefined && o.key !== null ? { "conversation-key": String(o.key) } : {}) },
           body,
-          signal: AbortSignal.timeout(timeout),
+          signal: AbortSignal.timeout(Math.min(MAX_WAIT, timeout)),
         });
-        await res.arrayBuffer();
-        if (res.status < 500) { taken = true; break; }
-        why = `HTTP ${res.status}`;
+        const text = await res.text();
+        // (a name whose key is another instance's made no instance: nothing took the message, item9-proof.md 3.12)
+        const none = res.status === 409 && text.includes(KEY_TAKEN) && codeIn(text) === KEY_TAKEN;
+        if (res.status < 500 && !none) { taken = true; break; }
+        why = `HTTP ${res.status}${none ? ` ${KEY_TAKEN}: the receiver has an instance with the key of '${o.entity}' under another name` : ""}`;
       } catch (e) {
         why = (e as Error).message;
       }
@@ -387,10 +404,12 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     },
   }));
 
-  /** responses kept for Idempotency-Key, per entity, port and key */
+  const front = frontendOf(runtime.service, opts, () => ({ runtime, closed: () => closed, maxBody, readBody, fieldsOf, statusOf, keyTaken: (e, x) => (keyTaken(e, runtime, x) ? KEY_TAKEN_ANSWER : undefined), violation: peerViolation, told: (x) => told.has(x), refused: (v) => new RefusedStep(v) }), "serveHttp");
+  /** responses kept for Idempotency-Key, per entity, port and key, and, on a keyed port, conversation */
   const replies = new Map<string, { status: number; body: string }>();
 
   const server = http.createServer((req, res) => {
+    if (front) { front(req, res); return; }
     const reply = (status: number, body: unknown, headers: Record<string, string> = {}) => {
       const text = typeof body === "string" ? body : JSON.stringify(body);
       res.writeHead(status, { "content-type": "application/json", ...headers });
@@ -407,7 +426,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       if (!p) { reply(400, { error: `no port '${port}'` }); return; }
       const ckey = req.headers["conversation-key"];
       const key = p.provided ? req.headers["idempotency-key"] : undefined;
-      const slot = typeof key === "string" ? JSON.stringify([entity, port, key, typeof ckey === "string" ? ckey : null]) : null;
+      // (a port whose conversation is not the caller's to name reads no Conversation-Key: it does not make a retry another request)
+      const slot = typeof key === "string" ? JSON.stringify([entity, port, key, runtime.needsKey(port) && typeof ckey === "string" ? ckey : null]) : null;
       if (slot && replies.has(slot)) {
         const r = replies.get(slot)!;
         reply(r.status, r.body, { "idempotent-replayed": "true" });
@@ -428,6 +448,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       } catch (e) {
         // PO11: a step that threw after it found breaches comes as a StepError; the response is its cause's, with
         // the same `breach` field as a delivery's
+        if (keyTaken(e, runtime, entity)) { reply(409, KEY_TAKEN_ANSWER); return; }
         const cause = causeOf(e);
         const breach = isA(e, StepError) ? { breach: breachOf(e) } : {};
         if (isA(cause, BadMessage)) { reply(400, { error: describeThrown(cause), ...breach }); return; }
@@ -457,9 +478,25 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     url: `http://${opts.host ?? "127.0.0.1"}:${addr.port}`,
     async idle() { while (pending.size) await Promise.allSettled([...pending.values()].flat()); },
     async settled(id) { await Promise.all(pending.get(id) ?? []); },
-    close: () => new Promise((resolve) => { closed = true; for (const h of timers.values()) clearTimeout(h); timers.clear(); server.closeAllConnections(); server.close(() => resolve()); }),
+    close: () => new Promise((resolve) => {
+      closed = true;
+      for (const h of timers.values()) clearTimeout(h); timers.clear();
+      for (const [go, h] of waits) { clearTimeout(h); go(); }
+      waits.clear();
+      server.closeAllConnections();
+      // (a turn later: with no try to make, the messages that waited, and those behind them, are settled and told by then)
+      server.close(() => setImmediate(resolve));
+    }),
   };
 }
+
+/** the code of the 409 to a request on a name with no instance whose key is another instance's (item9-proof.md 3.12), and its body */
+const KEY_TAKEN = "runtime.instance_key_taken";
+export const KEY_TAKEN_ANSWER = { outcome: "rejected", code: KEY_TAKEN, error: "the instance key of this name is another instance's: nothing was run" };
+/** whether `e` refused this request, on `entity` of `runtime`, so: one that a step met on another name is the host's error */
+export const keyTaken = (e: unknown, runtime: object, entity: string): boolean => isA(e, InstanceKeyTaken) && heldBy(e, "runtime") === runtime && heldBy(e, "entity") === entity;
+/** the `code` of a body, when it is a JSON object with one */
+const codeIn = (text: string): unknown => { try { return (JSON.parse(text) as { code?: unknown } | null)?.code; } catch { return undefined; } };
 
 /** The peer URL of a port: an own entry of the host's map that is a string (a port may be named `constructor`). */
 function peerUrl(peers: Record<string, string>, port: string): string | undefined {
@@ -628,7 +665,10 @@ export function scheduledName(t: Scheduled): string {
 //     in its form), never settled `lost` (11.5). Without `peerAuth` the fencing headers are refused (a breaking change of M4c); `peerAuth: "none"` keeps
 //     them taken from anyone, as built with M4b-1 (OI-13 open), and says so in a notice at the start.
 
-export interface DurableHttpOptions extends Omit<DurableOptions, "transport" | "output"> {
+export interface DurableHttpOptions extends Omit<DurableOptions, "transport" | "output" | "unnamedCallers">, FrontendOptions {
+  /** a start without `authenticate` on a store whose ids are on record by caller is refused (`runtime.callers_unnamed`): `true` goes
+   *  on all the same, and a retry of a request taken before is refused (`runtime.received_before`). With `authenticate` it changes nothing */
+  unnamedCallers?: boolean;
   port?: number;
   host?: string;
   /** the base URL of the peer of each port */
@@ -754,20 +794,24 @@ function authOf(pa: unknown, isPort: (p: string) => boolean): Auth {
 type HeaderOf = (name: string) => string | undefined;
 const headerOf = (h: http.IncomingHttpHeaders | http.OutgoingHttpHeaders): HeaderOf => (n) => { const v = h[n]; return typeof v === "string" ? v : typeof v === "number" ? String(v) : undefined; };
 /** an optional header in a signed string: `-` when absent, `+` and its value when present (so an empty one is not an absent one) */
+/** the headers that have a line of the string only when the request has them, in the order of their lines */
+const SIGNED_MORE = ["viz-contract", "authorization"];
 const opt = (v: string | undefined) => (v === undefined ? "-" : `+${v}`);
 
 /**
  * The request's string m(q) (durable-op6.md 11.2), a byte string: the lines `viz-request-2`, the method, the path as
  * sent on the wire (with its query), `Viz-Store`, `Viz-Generation`, then `Viz-Fence`, `Viz-Fence-Store`, `Viz-Try`,
- * `Message-Id`, `Idempotency-Key` and `Conversation-Key` each `-` or `+value`, and the body's length in bytes, each
+ * `Message-Id`, `Idempotency-Key` and `Conversation-Key` each `-` or `+value`, then a line `viz-contract:value` and a line
+ * `authorization:value`, each only when the request has that header, and the body's length in bytes, each
  * followed by a line feed; then the body's bytes. Header values and the path are taken as the bytes that travel (latin1, as Node
  * writes and reads them). A choice where the design is silent: an absent `Viz-Store` or `Viz-Generation` (a request
  * without fencing headers, whose answer is signed all the same) is written as an empty line; a VIZ sender always sends
  * both, non-empty, so no string of its requests is one of these.
  */
 export function requestString(method: string, path: string, h: HeaderOf, body: Buffer): Buffer {
+  const more = SIGNED_MORE.flatMap((n) => { const v = h(n); return v === undefined ? [] : [`${n}:${v}`]; });
   const head = ["viz-request-2", method, path, h("viz-store") ?? "", h("viz-generation") ?? "", opt(h("viz-fence")), opt(h("viz-fence-store")),
-    opt(h("viz-try")), opt(h("message-id")), opt(h("idempotency-key")), opt(h("conversation-key")), String(body.length)].join("\n");
+    opt(h("viz-try")), opt(h("message-id")), opt(h("idempotency-key")), opt(h("conversation-key")), ...more, String(body.length)].join("\n");
   return Buffer.concat([Buffer.from(`${head}\n`, "latin1"), body]);
 }
 
@@ -780,6 +824,20 @@ export function requestString(method: string, path: string, h: HeaderOf, body: B
 export function answerString(status: number, h: HeaderOf, mq: Buffer, body: Buffer): Buffer {
   const head = ["viz-answer-1", String(status), h("viz-store") ?? "", h("viz-generation") ?? "", opt(h("retry-after")), opt(h("idempotent-replayed")), String(mq.length)].join("\n");
   return Buffer.concat([Buffer.from(`${head}\n`, "latin1"), mq, Buffer.from(`\n${body.length}\n`, "latin1"), body]);
+}
+
+/** the hash of what a message asks (item9-proof.md 3.11, 8): its sender, when the host is asked, its message and its fields */
+const contentOf = (by: Value[] | undefined | null, m: { msg: string; values: Value[] }): string => createHash("sha256").update(JSON.stringify([by ?? null, m.msg, m.values])).digest("base64");
+/** what an id on record is to a request of `msgs` (item9-proof.md 3.11, 7): for a request whose ids name its caller, one that is its id as it
+ *  came; for one whose ids do not (`named` false), one that names any caller and has that id. The text of such an id is a line feed and the JSON
+ *  text of a list whose last member is the id: its last `,"` (but for one that ends the id) opens that member, since a quote within a text has a `\` before it */
+function beforeOf(msgs: { msg: string; values: Value[]; id?: string }[], named: boolean): Asked {
+  const at = new Map(msgs.flatMap((m, k) => (m.id === undefined ? [] : [[named ? m.id : JSON.stringify(m.id), k] as const])));
+  if (!at.size) return {};
+  return { before: (text) => {
+    const k = named ? at.get(text) : text.startsWith("\n") ? at.get(text.slice(text.lastIndexOf(",\"", text.length - 4) + 1, -1)) : undefined;
+    return k === undefined ? undefined : { k, content: () => contentOf(named ? null : (JSON.parse(text) as Value[]).slice(0, -1), msgs[k]) };
+  } };
 }
 
 /** a try's `Viz-Try` (durable-op6.md 11.2): 128 bits of the operating system's generator, so that no two tries have the
@@ -845,6 +903,8 @@ const STRANGERS = 16;
 
 /** the fencing headers of a request or an answer (any of them present) */
 const FENCING = ["viz-store", "viz-generation", "viz-fence", "viz-fence-store"];
+/** the headers that a request's string holds: with keys, what `authenticate` is given of a VIZ peer's request (item9-proof.md 3.11) */
+const SIGNED = [...FENCING, "viz-try", "message-id", "idempotency-key", "conversation-key", ...SIGNED_MORE];
 
 export interface DurableHttp {
   runtime: DurableRuntime;
@@ -894,6 +954,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   /** the largest answer body the sender keeps to verify its signature: its own maxBody, as for a request's body (a
    *  VIZ answer is small); a larger answer cannot be verified, and is taken as one whose signature does not verify */
   const answerCap = maxBody;
+  checkModuleVersion(generated);
   let closed = false;
   /** the hand-offs being tried */
   const sending = new Set<Promise<void>>();
@@ -956,18 +1017,18 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     // 11.2: the request's string m(q), over the path as it goes on the wire and the body's bytes; signed with keys (the
     // fencing headers are sent in every mode: without keys a VIZ receiver refuses them, and both sides report it), with a
     // value of this try alone, drawn here
-    let mq: Buffer, wire = "";
     // the body goes to the socket as bytes: with a string, Node writes the header block in the string's encoding (UTF-8)
     // together with it, and a header with a character of U+0080 to U+00FF would not travel as the latin1 bytes signed
     const bytes = Buffer.from(body);
     try {
       const url = new URL(`${base.replace(/\/$/, "")}${where}`);
-      wire = `${url.pathname}${url.search}`;
       if (auth.key) headers["viz-try"] = newTry();
-      mq = requestString("POST", wire, headerOf(headers), bytes);
-      if (auth.key) headers["viz-signature"] = signed(mq, auth.key);
       req = (url.protocol === "https:" ? https : http).request(url, { method: "POST", headers });
     } catch { resolve("unwritten"); return; }
+    // the string is read off the request that Node made, and not off `headers`: Node adds an Authorization for a peer URL with a
+    // user and a password, and what a receiver checks is what is sent
+    const mq = requestString(req.method, req.path, headerOf(req.getHeaders()), bytes);
+    if (auth.key) req.setHeader("viz-signature", signed(mq, auth.key));
     let done = false;
     // `timeout` bounds the whole try, the connection included (a socket's own timeout is armed only once it connects)
     const deadline = setTimeout(() => { req.destroy(new Error("timeout")); }, Math.min(MAX_WAIT, timeout));
@@ -1082,6 +1143,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     turnOf.set(h, ++turns);
     const base = peerUrl(opts.peers, h.queue.port);
     // with no peer URL, the unit is never written: lost at once (D-FT-1 decides whether it may be settled so)
+    if (!base) h.words = "the port has no peer URL";
     if (!base) { lasting.set(h, { why: refusedWhy("the port has no peer URL") }); h.done("lost"); return; }
     // the transport answers each hand-off once, at the end of its tries: a try without an answer leaves the outcome
     // unknown, the answering run of every try is kept (R3 judges each), a request that cannot be built is never written
@@ -1099,7 +1161,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     const run = (async () => {
       const seen: Peer[] = [];
       // whether the last answer that refused the unit carried no verified fencing headers (none yet)
-      let lastBare = false, last = "its request cannot be built";
+      let lastBare = false, last = h.words = "its request cannot be built";
       for (let k = 0; k < attempts; k++) {
         if (k) await pause(retryDelay);
         if (closed) return; // the adapter closed during the pause: no answer is given (nothing settles)
@@ -1162,7 +1224,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         if (r.from) seen.push(r.from);
         lastBare = !r.from;
         const code = codeOf(r);
-        last = `the last answer ${r.status}${typeof code === "string" ? ` ${shown(code)}` : ""}`;
+        last = h.words = `the last answer ${r.status}${typeof code === "string" ? ` ${shown(code)}` : ""}`;
       }
       lasting.set(h, { why: refusedWhy(last) });
       // `lost` carries the last answering run (R3: its store's generation is taken) and every earlier one: an answer of
@@ -1277,6 +1339,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   let restarting = false;
   /** the store breaches written while the restart runs: each once, also when a callback lets it through to the restart's end */
   const toldNow = new WeakSet<object>();
+  const named = opts.authenticate !== undefined, goOn = opts.unnamedCallers ?? false;
+  if (typeof goOn !== "boolean") throw new TypeError("unnamedCallers is true or false");
   const runtime: DurableRuntime = new DurableRuntime(generated, optionsOver(opts, {
     // PO11: the host's onBreach, or the adapter's own (see Breaches above); and the host's timers, or the adapter's
     onBreach: (x: string, breach: string[], d?: Delivery, id?: string) => { (opts.onBreach ?? breachToStderr).call(opts, x, breach, d, id); },
@@ -1304,10 +1368,16 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     // 11.2: the binding of a port a learned peer binds, judged again at the settlement, and its notice
     binds,
     onNotice: notice,
+    // item 9 (item9-proof.md 3.13)
+    unnamedCallers: named ? undefined : goOn,
     // 11.5: a deferred unit is released, and its publisher woken, at the instant its receiver asked for
     onDeferred: (x: string, h: HandOff, release: () => void) => { wait(h, deferrals.get(h) ?? retryDelay, release); opts.onDeferred?.(x, h, release); },
   }), internalOf.get(opts) ?? {});
   auth = authOf(opts.peerAuth, (p) => runtime.inner.service.portByName.has(p));
+  // item 9 (item9-proof.md 3.11): the checks of the requests of a program with reads or senders, or whose host tells its callers apart
+  const front = frontendOf(runtime.inner.service, opts, () => ({ runtime: runtime.inner, closed: () => closed || runtime.isStopped, maxBody, readBody, fieldsOf, statusOf, keyTaken: () => undefined, violation: peerViolation,
+    // (a breach always goes to onBreach, the host's or the adapter's own)
+    told: (x) => Array.isArray(x) || told.has(x), refused: (v) => new RefusedStep(v) }), "serveDurable");
   /**
    * Rule S, the shutdown (a restart that fails, a server that cannot listen, `close`), here and only here: `closed` is
    * set, so that nothing more is armed, sent or settled (a try not yet written is stopped at its socket, an answer that
@@ -1353,6 +1423,54 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     notice(`a request with the fencing headers of store ${shown(store)} refused (403 ${PEER_UNAUTHENTICATED}): ${why}; if it is a peer of this service, check the peerAuth of both sides (reported once in this run)`);
   };
 
+  /** item9-proof.md 3.11, 7: the first request of a run without `authenticate` that is refused for an id on record under a caller is told to the
+   *  operator, after its answer (what the host does from a notice may take an input, past which nothing is refused) */
+  let toldOfRetry = named;
+  const unnamedRetry = (e: ReceivedBefore) => {
+    if (toldOfRetry) return;
+    toldOfRetry = true;
+    queueMicrotask(() => { notice(`a request on '${e.port}' of '${e.entity}' was refused (409 runtime.received_before): its id is on record under a caller, from a run whose host gave 'authenticate', and this one's does not. Every such retry is refused until the host gives it again (reported once in this run)`); });
+  };
+  /** the answer to an error of the runtime that a caller is told by a code, in the new order: nothing of it is of another caller, and
+   *  `own`, whether the host is to be told the error itself (else the runtime told it, or it is an answer like another). `entered`: the
+   *  runtime was given the message (before, a breach is of its sender) */
+  const failure = (e: unknown, entered: boolean, entity: string): { status: number; body: Record<string, unknown>; headers?: Record<string, string>; own?: boolean } | "stopped" | undefined => {
+    const cause = causeOf(e);
+    if (isA(e, RunStopped)) return "stopped";
+    if (isA(e, StaleGeneration)) return { status: 412, body: { outcome: "fenced", error: `a message of generation ${e.generation} of a store whose generation ${e.fence} was taken before` } };
+    if (isA(e, OverCapacity)) return { status: 422, body: { outcome: "refused", code: UNIT_OVER_CAPACITY, error: "the unit has more messages than the port keeps ids" } };
+    if (isA(e, OtherRules) && heldBy(e, "runtime") === runtime.inner) return { status: 503, body: { outcome: "refused", code: e.code, error: "the instance is stored under other rules of a time zone: only another version of the service can go on with it" }, headers: { "retry-after": STORED_RULES_WAIT } };
+    if (keyTaken(e, runtime.inner, entity)) return { status: 409, body: KEY_TAKEN_ANSWER };
+    if (isA(e, IdReuse)) return { status: 409, body: { outcome: "rejected", code: "runtime.id_reuse", error: "the id names another request" } };
+    if (isA(e, ReceivedBefore)) { unnamedRetry(e); return { status: 409, body: { outcome: "unknown", code: "runtime.received_before", error: "a request with this id was received when the service told its callers apart otherwise than now: it is not run, and what became of the first one is not told" } }; }
+    if (entered && isA(e, StepError) && isA(cause, Error) && describeThrown(cause) === breachOf(e)?.[0]) return { status: 500, body: { outcome: "error", code: RECORDED_NOT_RUN, error: "the id is on record, and no answer to this request is" } };
+    if (isA(cause, StoreBreach) || isA(cause, Quarantined)) return { status: 500, body: { outcome: "error", error: "the instance is quarantined after a store breach" }, own: isA(cause, Quarantined) || heldBy(cause, "hookFailed") === true };
+    return undefined;
+  };
+  /** the entry of a request in the new order (item9-proof.md 3.11, 6 to 8): its ids are of its caller, when the host
+   *  tells callers apart, in a form that no request can give as its own id (it begins with a line feed) */
+  const take = (t: Taken, ack: (status: number, body: Record<string, unknown>, headers: Record<string, string>) => void): void => {
+    const { entity, port, msgs, by, sender: { from } } = t, bare = msgs.flatMap((m) => (m.id === undefined ? [] : [m.id]));
+    const ids = by ? bare.map((id) => `\n${JSON.stringify([...by, id])}`) : bare, named = by !== undefined;
+    const asks = { ...t.sender, ...(t.key !== undefined ? { key: t.key } : {}), ...(t.from ? { sender: by![0] } : {}),
+      ...(bare.length ? { content: msgs.map((m) => contentOf(by, m)) } : {}), ...(named && bare.length ? { callers: true } : {}), ...beforeOf(msgs, named) };
+    const headers = (d: Delivery | undefined, replayed: boolean | undefined) => ({ ...(d ? retryAfterOf(d) : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) });
+    if (t.unit || (from !== undefined && bare.length)) {
+      runtime.receiveUnit(entity, port, msgs.map((m, k) => ({ msg: m.msg, values: m.values, id: ids[k] })), { ...asks, ack: (a, replayed) => {
+        const bad = a.deliveries.find((d) => statusOf(d) !== 200), late = a.outcome !== "taken" && bad?.outcome === "deferred" ? bad : undefined;
+        const status = a.outcome === "taken" ? 200 : bad ? statusOf(bad) : 500;
+        if (!replayed) for (const d of a.deliveries) t.met(d);
+        ack(status, t.unit ? { outcome: a.outcome, ...(late?.reason === "retention" ? { retry_in: late.retryIn } : {}), deliveries: a.deliveries.map(t.body) } : a.deliveries[0] ? t.body(a.deliveries[0]) : { outcome: a.outcome }, headers(late, replayed));
+      } });
+      return;
+    }
+    const m = msgs[0];
+    runtime.receive(entity, port, m.msg, m.values, { ...asks, ...(bare.length ? { id: ids[0] } : {}), retry: bare.length > 0 && t.provided, ack: (d, replayed) => {
+      if (!replayed) t.met(d);
+      ack(statusOf(d), t.body(d), headers(d, replayed));
+    } });
+  };
+
   const server = http.createServer((req, res) => {
     // a run that has stopped answers nothing (R6): the connection is closed
     const dropped = () => closed || runtime.isStopped;
@@ -1381,6 +1499,55 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       res.writeHead(status, hs);
       res.end(text);
     };
+    /** 11.2, 11.6 steps 4 and 5: the sender's fencing headers, their form, and who sent them; undefined when that was answered */
+    const peerOf = (mq: Buffer) => {
+      const sender = senderHeaders(req.headers);
+      if (typeof sender === "string") { reply(400, { error: sender }); return; }
+      // 11.2, 11.6 step 5: the peer's signature, before anything else of the request is used (its JSON, its fields, the
+      // runtime's entry): a function of the request and the configuration, which reads no instance and no store and
+      // records nothing. A signature with nothing to authenticate is refused (400), as a part of the fencing headers is
+      const sig = req.headers["viz-signature"];
+      if (sender.from === undefined) {
+        if (sig !== undefined) { reply(400, { error: "Viz-Signature without the fencing headers it would authenticate" }); return; }
+      } else if (req.headers.origin !== undefined) {
+        // (OI-13 (b): no VIZ peer is a browser's page. The answer keeps the sender's unit in flight, 11.5; it is of any mode)
+        reply(403, { outcome: "refused", code: PEER_UNAUTHENTICATED, error: "a request with fencing headers has no Origin" });
+        reportRefused(sender.from, "origin", "the request has an Origin: no VIZ peer sends one, so a page sent it, or a proxy added it");
+        return;
+      } else if (auth.mode !== "none") {
+        const key = auth.peers.get(sender.from);
+        const no = (cause: string, text: string) => ({ cause, text });
+        const why = auth.mode === "default" ? no("no keys", "this service takes the fencing headers only from an authenticated VIZ peer, and has no peerAuth keys")
+          : sig === undefined ? no("unsigned", "the request carries fencing headers and no Viz-Signature")
+          : !key ? no("not a peer", "its store is not in peerAuth.peers")
+          : !TRY.test(headerOf(req.headers)("viz-try") ?? "") ? no("no try", "the request is signed and carries no Viz-Try of 32 hex digits, which the string signed holds: its service signs an earlier form of that string; both sides must run versions that sign the same one")
+          : !verifies(mq, key, typeof sig === "string" ? sig : undefined) ? no("signature", "its signature does not verify with the key peerAuth.peers binds to its store") : undefined;
+        // (answered first: a host that delivers from the notice takes an input, after which `reply` refuses nothing)
+        if (why !== undefined) { reply(403, { outcome: "refused", code: PEER_UNAUTHENTICATED, error: why.text }); reportRefused(sender.from, why.cause, why.text); return; }
+      }
+      return sender;
+    };
+    if (front) {
+      let version = 0;
+      front(req, res, {
+        reply: (status, body, headers) => { reply(status, body, headers); },
+        fenced: FENCING.some((n) => req.headers[n] !== undefined),
+        peer: (raw) => {
+          mq = requestString(req.method ?? "", req.url ?? "", headerOf(req.headers), raw);
+          const sender = peerOf(mq);
+          if (!sender) return undefined;
+          if (sender.from === undefined || auth.mode !== "keys") return { sender, headers: req.headers };
+          return { sender, store: sender.from, headers: Object.fromEntries(Object.entries(req.headers).filter(([k]) => SIGNED.includes(k))) };
+        },
+        authorize: (entity, port, event, by) => { runtime.authorize(entity, port, event, by); },
+        ownConversation: (entity, port) => runtime.ownConversation(entity, port),
+        read: (entity, port, read, args, by) => { const r = runtime.read(entity, port, read, args, by); version = r.version; return r.value; },
+        version: () => version,
+        failed: (e, entity) => failure(e, begun !== undefined, entity),
+        take: (t) => { begun = runtime.takesBegun; take(t, (status, body, headers) => { reply(status, body, headers, true); }); if (!answered) reply(500, { outcome: "error", error: "the message was not answered" }); },
+      });
+      return;
+    }
     const path = (req.url ?? "").split("?")[0];
     const single = PATH.exec(path), unit = single ? null : UNIT_PATH.exec(path);
     if (!single && !unit) { reply(404, { error: "not found: POST /v0/{entity}/{port}/{message}, or a unit: POST /v0/{entity}/{port}" }); return; }
@@ -1394,32 +1561,16 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       try { [entity, port] = [m[1], m[2]].map(decodeURIComponent); if (single) msg = decodeURIComponent(m[3]); } catch { reply(400, { error: "bad path" }); return; }
       const p = runtime.inner.service.portByName.get(port);
       if (!p) { reply(400, { error: `no port '${port}'` }); return; }
-      const sender = senderHeaders(req.headers);
-      if (typeof sender === "string") { reply(400, { error: sender }); return; }
-      // 11.2, 11.6 step 5: the peer's signature, before anything else of the request is used (its JSON, its fields, the
-      // runtime's entry): a function of the request and the configuration, which reads no instance and no store and
-      // records nothing. A signature with nothing to authenticate is refused (400), as a part of the fencing headers is
-      const sig = req.headers["viz-signature"];
-      if (sender.from === undefined) {
-        if (sig !== undefined) { reply(400, { error: "Viz-Signature without the fencing headers it would authenticate" }); return; }
-      } else if (auth.mode !== "none") {
-        const key = auth.peers.get(sender.from);
-        const no = (cause: string, text: string) => ({ cause, text });
-        const why = auth.mode === "default" ? no("no keys", "this service takes the fencing headers only from an authenticated VIZ peer, and has no peerAuth keys")
-          : sig === undefined ? no("unsigned", "the request carries fencing headers and no Viz-Signature")
-          : !key ? no("not a peer", "its store is not in peerAuth.peers")
-          : !TRY.test(headerOf(req.headers)("viz-try") ?? "") ? no("no try", "the request is signed and carries no Viz-Try of 32 hex digits, which the string signed holds: its service signs an earlier form of that string; both sides must run versions that sign the same one")
-          : !verifies(mq, key, typeof sig === "string" ? sig : undefined) ? no("signature", "its signature does not verify with the key peerAuth.peers binds to its store") : undefined;
-        // (answered first: a host that delivers from the notice takes an input, after which `reply` refuses nothing)
-        if (why !== undefined) { reply(403, { outcome: "refused", code: PEER_UNAUTHENTICATED, error: why.text }); reportRefused(sender.from, why.cause, why.text); return; }
-      }
+      const sender = peerOf(mq);
+      if (!sender) return;
       const ckey = req.headers["conversation-key"];
       const key = typeof ckey === "string" ? { key: ckey } : {};
       let text: string, body: unknown;
       try { text = raw.toString("utf8"); body = text.trim() ? JSON.parse(text) : {}; } catch (e) { reply(400, { error: `the body is not JSON: ${(e as Error).message}` }); return; }
       const fail = (e: unknown) => {
         const stored = isA(e, OtherRules) && heldBy(e, "runtime") === runtime.inner;
-        const known = stored || isA(e, RunStopped) || isA(e, StaleGeneration) || isA(e, OverCapacity) || isA(e, StepError) || isA(e, BadMessage);
+        const taken = keyTaken(e, runtime.inner, entity);
+        const known = stored || taken || isA(e, RunStopped) || isA(e, StaleGeneration) || isA(e, OverCapacity) || isA(e, ReceivedBefore) || isA(e, IdReuse) || isA(e, StepError) || isA(e, BadMessage);
         const cause = causeOf(e);
         // what no answer tells the operator goes to standard error: an error of the store or of the clock (the client's
         // answer is a 500, or none), a store breach that the host has no `onStoreBreach` for, or whose report to it threw (one
@@ -1432,11 +1583,13 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         if (isA(e, StaleGeneration)) { reply(412, { outcome: "fenced", error: describeThrown(e) }); return; }
         // durable-proof.md 3.7: a unit none of whose ids is recorded, with more ids than an aged port's capacity, after
         // the response index is read: refused, nothing committed or recorded (a refusal before the record)
+        if (isA(e, ReceivedBefore) || isA(e, IdReuse)) { const f = failure(e, true, entity) as { status: number; body: Record<string, unknown> }; reply(f.status, f.body); return; }
         if (isA(e, OverCapacity)) { reply(422, { outcome: "refused", code: UNIT_OVER_CAPACITY, error: describeThrown(e) }); return; }
         // no step is taken on such an instance, and nothing recorded: a 503: the message was not taken, and may be sent
         // again. A durable VIZ sender takes it as a deferral (11.5) and never settles it lost; one of `serveHttp` makes its
         // `attempts`, `retryDelay` apart, then settles the message lost and says so (`onLost`), as with any 5xx
         if (stored) { reply(503, { outcome: "refused", code: (e as OtherRules).code, error: (e as OtherRules).message }, { "retry-after": STORED_RULES_WAIT }); return; }
+        if (taken) { reply(409, KEY_TAKEN_ANSWER); return; }
         const breach = isA(e, StepError) ? { breach: breachOf(e) } : {};
         if (isA(cause, BadMessage)) { reply(400, { error: describeThrown(cause), ...breach }); return; }
         // Q10: an entry refused by a finding (an id the instance has recorded, with no record to answer it from; not
@@ -1457,7 +1610,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         if (sender.from !== undefined && id) {
           try {
             runtime.receiveUnit(entity, port, [{ msg, values, id }], {
-              ...key, ...sender,
+              ...key, ...sender, ...beforeOf([{ msg, values, id }], false),
               ack: (a: UnitAnswer, replayed) => {
                 const d = a.deliveries[0];
                 if (!d) { reply(500, { outcome: "error", error: "the unit was not answered" }); return; }
@@ -1471,7 +1624,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         }
         try {
           runtime.receive(entity, port, msg, values, {
-            ...(id !== undefined ? { id } : {}), ...key, ...sender,
+            ...(id !== undefined ? { id } : {}), ...key, ...sender, ...beforeOf([{ msg, values, ...(id !== undefined ? { id } : {}) }], false),
             // Q8: on a provides port a request with an id may repeat one whose step committed; on a requires port a copy
             // of a reply is discarded by the step (rule 3), as in 0.1
             retry: id !== undefined && p.provided,
@@ -1497,7 +1650,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       } catch (e) { reply(400, { error: (e as Error).message }); return; }
       try {
         runtime.receiveUnit(entity, port, msgs, {
-          ...key, ...sender,
+          ...key, ...sender, ...beforeOf(msgs, false),
           ack: (a: UnitAnswer, replayed) => {
             const bad = a.deliveries.find((d) => statusOf(d) !== 200);
             const status = a.outcome === "taken" ? 200 : bad ? statusOf(bad) : 500;

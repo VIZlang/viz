@@ -10,6 +10,28 @@ breaking changes.
 
 ### Fixed
 
+- **`close` of `serveHttp` left the waits between tries.** A message waiting for its next try held the process for up to `retryDelay` and was
+  told lost only then. The waits now end at `close`, and `onLost` is called for each such message before its promise resolves.
+- **`serveHttp` with a `retryDelay` or a `timeout` over 2^31 - 1 ms.** Node.js fires a timer that long after 1 ms, so every try of a message
+  followed at once, and with such a `timeout` each try was given up before its answer, or never made, and the message lost. Both are now cut to
+  that longest wait, as `serveDurable` does. Tested by `test/frontend-http.ts`.
+- **Two names of an entity with one instance key made two instances (an answer that changes).** In a `per` component `a` and `#a`, or
+  two names for which `instanceKey` gives one key, each had an instance, so a property proved for each key, such as `at_most 1`,
+  was false of the key. An instance is now made only when no other has its key: an entry on a second name throws
+  `runtime.instance_key_taken` (new; `InstanceKeyTaken`), and is answered 409 with that code by `serveHttp` and `serveDurable`; nothing is run or recorded.
+  A VIZ sender settles such a message lost and its host is told the code: `serveHttp` through `onLost`, `serveDurable` through `onNotice`, which now has a notice of every unit
+  settled lost, kept in the instance's payload until the host was told, so that no error, crash or other commit loses it (only a store that loses the instance's state record can: docs/design/durable-proof.md 3.5). Two instances stored with one key go on, with a notice at the restart. The store's format is the same but for that list, there only while a loss is not told. Names with
+  different keys are answered as before; `instanceKey` is asked once for a request, not twice, and `snapshot` of a second name is refused too. docs/design/item9-proof.md, 3.12; tested by `test/instance-key.ts` and its mutations.
+- **A list whose own iterator gives other values than its places.** The runtime counted the places of a message's values, or of a read's arguments, and
+  checked what the iterator gave: such a list was taken with fields unchecked or missing. Each place is now read once, by its number, and checked; the messages of a unit too.
+- **`serveHttp` ran a retry again when its `Conversation-Key` differed, on a port that reads none.** On a port without a key, or
+  keyed by the instance, the header was a part of what a retry is known by, so a request with one `Idempotency-Key`, sent once with it and
+  once without, ran twice. It now gets the first response, as docs/spec.md says. A client that used one `Idempotency-Key` for two requests
+  on such a port, told apart by that header alone, has to use two.
+- **A reply with a field named `from` lost its last field (item 9).** On a port with senders the runtime took the field for the
+  sender, in the messages that the component sends too, and expected one value less. Only a message received has a sender.
+- **An error was lost when `onRequestError` failed (item 9).** When the hook of `serveHttp` threw, rejected or could not be read,
+  standard error had the hook's error alone. It now has both.
 - **`viz run` with a `scale` below 1 reported violations that are not of the program.** Only the API has that option. A
   duration that is no whole number of ticks was rounded: at 0.1 ticks per ms a timer of 4 ms fired with one of 1 ms, and a
   property that `viz check` proves was broken. Such a scale is now refused (`trace.invalid`), for programs with and without
@@ -17,6 +39,9 @@ breaking changes.
   Where each is whole, the comparison of two instants no longer misses by the error of a product (300 s at 0.00001), the
   `ms` of a seeded step is exact, and an `advance` between two ticks is refused, but for the error of a product: 2^-50 of its
   size, and a millionth of a tick at most.
+- **An ordered value with many digits took quadratic time.** A message whose decimal had 80,000 zeros at its end held the
+  runtime for seconds, so one request could stop a server. A decimal is now read and compared by its digits, in linear time;
+  the values and their order are the same.
 - **`viz run` broke a property that `viz check` proves, for two instants plus durations.** At 9 decimals of ms, two instants
   1e-9 ms apart, each plus one day, were compared as equal: the sums pass 2^53 ticks, and both rounded to one number. They
   are now compared exactly (docs/design/item4-proof.md, Lemma 9).
@@ -201,6 +226,38 @@ breaking changes.
   good, one that was answered or threw included, and is refused when a callback of the host has the unit handed before
   the commit. It is refused for a unit not at the head of its queue, and as `lost`
   while an earlier run with no stop record may hand the unit. Nothing on the wire changes, nor the form of the store.
+- **Reads and senders over HTTP: `serveDurable` (item 9 of 0.2, milestone M3; docs/spec.md, "Over HTTP"; docs/design/item9-proof.md,
+  3.11 and 6.13).** The checks and the options `authenticate`, `cors` and `onRequestError` of `serveHttp`; `authenticate` is asked
+  for a VIZ peer too, and is given the store its signature verified (`peer`). The ids of two callers are apart in the store. An
+  id used again for another request is 409 `runtime.id_reuse`, by a hash in the commit's record (`input.content`, optional). An id used again on a port that the component requires, in another conversation, or beside a new one in a unit is refused the same way, with no breach. An id received before the host gave `authenticate` is not
+  run again: 409 `runtime.received_before` (new), which tells nothing of the first. The signed string of a request has a line for
+  `Viz-Contract` and one for `Authorization` when it has them (a hand-off has the second when its peer's URL has a user and a password). *Answers that change*: a request with a fencing header and an `Origin` is
+  403 `runtime.peer_unauthenticated`, for every program and under `peerAuth: "none"` too, where it was taken. Tested by `test/frontend-durable.ts` and its mutations.
+- **`serveDurable` refuses a start that no longer names its callers (item 9; `runtime.callers_unnamed`, new; docs/design/item9-proof.md, 3.13).** With `authenticate`
+  the ids on record are by caller, and a start without it ran a retry again. The option `unnamedCallers: true` goes on all the same, with a notice; a retry is then
+  409 `runtime.received_before`, and does not run, for every program of `serveDurable`; a VIZ peer's own is answered from its record.
+  An instance has one more optional member in the store (`callers`). The refused start leaves the run that serves as it was,
+  on VIZ's engine too: a `Store` may give `look()`, the store as it is before the fence (new, optional). A look that throws is made again, three
+  in all; when all throw, or the first such commit comes between the look and the fence, the start is refused after its fence, and that run is over.
+- **The durable runtime refuses to start on a store that a later version wrote and that it cannot follow (`runtime.stored_needs`, new; docs/design/item9-proof.md, 3.14).** The stored payload of an instance
+  may have a list `needs`, the names of what a reader must know; this version writes none. A name is a member of the payload, or the path of a field elsewhere
+  (`outbox.fence`). The start is refused before the fence, so a run that serves goes on, but in the cases of the entry above; no instance changes in any case.
+  Tested by `test/frontend-durable.ts`, gate `needs`, and its mutations.
+- **Reads and senders in `DurableRuntime` (item 9 of 0.2, milestone M3; docs/spec.md, "In the durable runtime";
+  docs/design/item9-proof.md, 3.10).** `read` gives a value on the last committed state, with the instance's count of commits, and
+  is refused on a fenced run; `receive` and `receiveUnit` take `sender`, checked before the store is read; `authorize` asks
+  `allow` alone. `DurableRuntime` refuses only request clauses now (`runtime.frontend_forms`). Tested by `test/frontend-runtime.ts` and `test/zones-runtime.ts`, with mutations.
+- **Reads and senders over HTTP: `serveHttp` (item 9 of 0.2, milestone M3, the first of its parts; docs/spec.md, "Over HTTP";
+  docs/design/item9-proof.md, 3.9 and 6.13).** `GET {base}/v0/{entity}/{port}/{Read}` gives a read's value and version. New
+  options: `authenticate`, which says who sends each request (a service with `from` does not start without it), `cors`, the
+  pages that may call, and `onRequestError`. A request is refused by the first check it fails, before anything of the instance
+  is read; its answer says nothing of other callers' requests or of the host's errors. The responses kept and the ids are by
+  what `authenticate` gives, on a port without `from` too; without it, a port's callers share them. `Viz-Contract` refuses a client
+  made for another version of the contract (`contractHash`). New codes `runtime.unauthenticated`, `runtime.origin_refused`,
+  `runtime.contract_mismatch` and `runtime.rr_needs_durable`: `serveHttp` refuses request clauses, whose records must outlive the
+  process. New in `Runtime`: `version`, `authorize`, `readArguments`, `ownConversation` and `needsKey`. A `Conversation-Key` that is not the instance's own is refused on
+  a port keyed by the instance, for a message and for a read. A program without these forms, whose host gives none of
+  these options, is answered as before. Tested by `test/frontend-http.ts` and its mutations.
 - **`key fresh` in a contract with request clauses (item 9 of 0.2, decision Q17 (a); docs/spec.md, "Fresh keys";
   docs/design/item9-proof.md, 6.12).** `key fresh k: K` says that a key is used by one conversation only. The checker's client
   never opens a conversation with a used key, and its state keeps a used key only while the program can compare it (Lemma
@@ -216,8 +273,8 @@ breaking changes.
   of the protocol are each reported once, as the breach `client_deviation`. `Runtime.read` gives a read's value between
   steps. `receive` and `read` take the `sender`, refused with nothing left behind when `allow` does not list it
   (`runtime.sender_refused`), and reported when it is no value of its type (`sender_form`). A request whose bound may
-  pass the end of the range of dates is refused. `serveHttp` and the durable runtime still refuse these programs
-  (`runtime.frontend_forms`), and so do they, `viz gen` and `Runtime` a component that is the client of such a contract.
+  pass the end of the range of dates is refused. The durable runtime still refuses these programs
+  (`runtime.frontend_forms`), and it, `viz gen` and `Runtime` refuse a component that is the client of such a contract.
   The validator has the rule R69, for reads. Tested by `test/frontend-runtime.ts` with its mutations, two conformance
   cases and `examples/cart` in process, and `run-timed.ts --frontend`, which now runs the generated module beside the
   interpreter. A module of a program without these forms is the same, byte for byte.

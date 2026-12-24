@@ -165,7 +165,8 @@ are this document's.
   commit id of the commit that wrote it; `payload`, the persisted instance (section 3.2); `man`, the manifest (2.2).
 - **The commit record** `C(x, v, c)`: the design's inbox record, written by every commit, also one without an input
   (a timer, a settlement). Fields: the kind of step; the input's id, when there is one (a message id, or a timer's
-  name and generation; the ids of a unit's messages, for a unit receipt, 3.7); the response given to the input (its
+  name and generation; the ids of a unit's messages, for a unit receipt, 3.7), with, when an adapter gives them, a hash of what each
+  asked (`content`, item9-proof.md 3.11: an optional field, absent from a record of a version before it); the response given to the input (its
   outcome, events and the ids it sent), so that an acknowledgement can be given again, which is why a commit record
   with an input is kept through a response horizon (3.4); the step's trace entry, one per delivery of a unit (for
   PO4, section 8); `hprev`, the SHA-256 of the state record it replaced; `hstate`, the SHA-256 of the state record it
@@ -204,6 +205,7 @@ versions. Every record carries its version and commit id in its key, as the desi
 | `read(x)` | returns the state record of `x` (or none) and every commit record and outbox entry of `x` the store holds, as one snapshot |
 | `fence(h)` | durable-op6.md 3.1: at once, if `h` is above the store's generation `F`, `F := h` (`ok`), otherwise `fenced`; `read(x)` returns `F` in its snapshot |
 | `commit(x, expect, T)` | with fencing, `commit(x, expect, g, T)`: applied only if `g = F` at its linearization point; `fenced` when `g < F` there (nothing changes), or when it applied and a fence came before its answer. So `fenced` leaves the outcome unknown to the run: applied if and only if linearized before the fence; the run stops as at a crash at χ2 (3.8; durable-op6.md 3.1). `T` = a state record `S'`, a commit record `C'`, outbox entries `O'1..O'n`, and a set `K` of keys of records of `x` to delete. If the version of `x` is `expect` (0: `x` has no state record), then at once: the register takes `S'`, `C'` and the `O'j` are inserted, the keys of `K` are deleted, and the result is `ok`. Otherwise nothing changes and the result is `conflict` |
+| `look()` | optional, for a store whose `list` and `read` need this run's fence: the two on the store as it is before it, changing nothing (durable-op6.md 4.7). It may be behind a run that serves, so only a refusal rests on it |
 | `list()` | the ids of every instance of which the store holds any record: a state record, a commit record or an outbox entry |
 | `outbox(x)` | a projection of `read(x)`: the outbox entries and their status in `S(x).man.live` |
 | `due(x)` | a projection of `read(x)`: the timers and contract timeouts armed in the payload, with their deadlines and generations (section 3.7) |
@@ -344,7 +346,13 @@ rebuild it (lemma L2):
   is answered only after an observation commit stores it, 3.7), so that the reading never goes back, also across a
   restart and once every entry has expired; within a run, the runtime also keeps in memory the newest reading it has
   taken on the port (at a commit, a deferral, or an expiry check that passes), its **floor** with the mark; and beside
-  the mark `σ̂` and the drop bound `B` (above), which survive a restart and a change of `E` or `σ` in the same way.
+  the mark `σ̂` and the drop bound `B` (above), which survive a restart and a change of `E` or `σ` in the same way;
+- `lost`, optional: the units settled `lost` that the host was not told of yet (item9-proof.md 3.12); `callers`, optional: that an id was
+  recorded under its caller (3.13 there); and `needs`, optional, which this version reads and never writes: the names of what a reader must know
+  (3.14 there).
+
+The names of these members in the store are the keys of `MEMBERS` (`runtime/durable/index.ts`), which the type of the stored payload keeps
+complete. A later version gives a new member a name that is not among them, with no dot in it, and not `outbox` or `commit` (item9-proof.md 3.14, 1).
 
 The executor also keeps, in memory only, per instance, `acked(x)`: the keys of the commit records whose input it
 acknowledged (first or again) since its last commit on `x`. It is lost at a crash; the restart stands in for it (3.4).
@@ -474,7 +482,10 @@ unsettled, its outcome unknown, and is handed again. A `lost` answer says only t
 line 7 settles `u` lost (rule 6) only when no other attempt may have reached the receiver: not after an attempt
 answered `unknown`, not for a unit an earlier run may have handed (the head unit of its queue at this run's restart),
 not for a held unit (R4, O3), and not before the run's first commit on `x` after a takeover (the state record read is
-of a lower generation). Otherwise `u` stays unsettled, its outcome unknown, and is handed again. An `unknown` answer
+of a lower generation). Once that settlement is committed, `onNotice` tells the host of the unit lost, and why (the last
+answer with its code, or that nothing was sent). The payload that the settlement commits says it, in an optional list (`lost`: the commit, the
+messages, their port and the transport's words), and each later commit keeps what it says until the host has been told, as it keeps the breaches not
+reported (F3): so no error, no other commit and no end of a run loses the notice (Lemma N, below; item9-proof.md 3.12, 2). Otherwise `u` stays unsettled, its outcome unknown, and is handed again. An `unknown` answer
 need not be committed: the next run takes the head unit of each queue at its restart as one whose outcome is unknown,
 in memory, before any callback of the host (`Mem.unknown`; Lemma U, below). R4's hold does not carry this: the stop
 records of the earlier runs lift it (O2 (b)), at the first commit after a clean stop. When the settlement commit does
@@ -544,6 +555,22 @@ settled them: the next unit, which no earlier run handed (Q9), is neither unknow
 Gate `settle`, with a mutation for each case, and gate `peer-waits`
 over HTTP.
 
+**Lemma N (a unit settled lost is told).** Let `c` be a commit on `x`, applied by the store, that settles a unit `lost`. (a) Until some run has told
+the host of it, every payload of `x` at or after `c` has it in `lost`. (b) A run whose check reads such a payload, and that goes on to the end of the
+entry, or of the restart, that made the check, has told the host of it by then; so has the run whose commit `c` was answered `ok`, once it goes on so far. (c) No run tells it twice.
+*Proof.* (a) By induction on the commits of `x` from `c` on. `c` writes it. A later commit is computed from the payload of the last one (its version is
+compared, SA1), and keeps every unit of `lost` but those that its own run has told. (b) The check puts in the run's memory what the payload's `lost` has and
+this run has not told, and so does `c`'s answer `ok` with what `c` wrote. When the check passes, the entry pays what `x` is owed (rule O, 3.9), and so does the restart for every
+instance, or it is the check after a settlement: each tells everything in that memory, at its end. When what makes the run check, or what it does before the payment, throws, `x` is marked, and the next entry pays. When the check finds a store
+breach, the run acts on `x` no more, and tells it there, after `onStoreBreach`. (c) A unit is taken off the memory, and noted as told, before the host is called,
+and the note is dropped only when a commit has dropped the unit from the payload. ∎
+
+It rests on no order: what the host does from a notice, or from `schedule`, may commit on any instance, and the marks of the others stay in their payloads. A run that starts while the last commit of `x` is one from
+before the telling tells it again, as it does a breach (F3), and an instance quarantined at each restart tells at each. **What cannot be told**: the store loses or alters the
+state record of `x`, so that no payload at or after `c` can be read, and the run that settled the unit ended before the telling, or its commit's answer was lost. Then
+nothing says that the unit was lost: this is a store breach (SA1, SA3), reported as one, and what the store lost is not known to anybody. Gate `losses` of `test/instance-key.ts`: one or two of the faults that a run may meet at
+a commit, over two instances, with a host that enters from the notice; with `--all`, every one and every two of them at every commit.
+
 ### 3.6 Restart
 
 ```
@@ -551,7 +578,8 @@ RESTART
   1  take a generation h (section 7); fence(h) before any read (R5); open the engine (recovery, section 6.5, up to
      the seals of durable-op6.md 4.4)
   2  X := list()
-  3  for each x in X: CHECK(x, read(x)) (no expectation: K0 is skipped); a breach quarantines x and is reported
+  3  for each x in X: CHECK(x, read(x)) (no expectation: K0 is skipped); a breach quarantines x and is reported. A payload
+     that needs what this version does not know ends the start, before step 1 when it is there then (item9-proof.md 3.14)
   4  for each healthy x: rebuild the Instance from the payload; mark the head unit of each queue "may have been
      handed", its outcome unknown (Lemma U), on every instance, before anything below calls the host (from here on an
      entry is taken); report a wall clock behind the largest instant the store holds (Q7); re-arm every timer and
@@ -751,7 +779,8 @@ PAY(x)                                       before the publishers of any entry 
   4  arm each timer and timeout of due(x) with its generation; once the host has taken a step from line 4 itself (a late
      timer fired at once), read and check again, and leave out those no longer due at that generation (none on an
      instance stored under other rules of a named zone, 3.7: no firing could be taken, so they are no due of this run)
-  5  report each breach the payload holds as pending and this run has not reported (F3)
+  5  report each breach the payload holds as pending and this run has not reported (F3); then tell of each unit settled
+     `lost` that it holds and this run has not told (Lemma N, 3.5)
 then, but for the exception below
   6  PUBLISH every queue of x (3.5)
   7  if x is still marked `units`, and nothing marked it again since line 5: drop the mark; run the settlements that

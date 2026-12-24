@@ -27,6 +27,7 @@ import type * as StoreT from "../src/runtime/store/index.js";
 import { type Pair, load, loadGenerated } from "../../../test/conformance/harness.js";
 import { rng } from "./differential/generate-timed.js";
 import { Emu } from "./durable-engine-fs.js";
+import { newStore, onEngine as engineStores } from "./engine-store.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 
 let failures = 0, passes = 0;
@@ -270,7 +271,7 @@ const onEngine = () => { const emu = new Emu(); return () => new Engine(emu, { n
 const inBuild = <X,>(name: string, file: string): Promise<X> => import(pathToFileURL(path.join(tmp, name, "src", "runtime", file)).href) as Promise<X>;
 /** the module of the program, as the build with other rules generates it, and as the one with another release does */
 const othersHash = String(thrown(() => new other.Runtime(gParis))?.coded?.values?.runtime);
-const asBuilt = (of: Generated, f: (s: string) => string): Generated => { const g = edited(of, f); return { ...g, component: { ...g.component, handlers: of.component.handlers, init: of.component.init } }; };
+const asBuilt = (of: Generated, f: (s: string) => string): Generated => { const g = edited(of, f); return { ...g, component: { ...g.component, handlers: of.component.handlers, init: of.component.init, ...(of.component.reads ? { reads: of.component.reads } : {}) } }; };
 const others = (g: Generated) => asBuilt(g, (s) => s.replace(/("sha256":")[0-9a-f]{64}/g, `$1${othersHash}`));
 /** the same dates, with a contract timeout an hour after a message, and two messages sent on a queue */
 const gLapse = await loadGenerated(load(`${PARIS}
@@ -285,6 +286,8 @@ service S {
   time { timer lag 0ms }
 }
 `, "component X for S {\n  var d: D\n  on cli?Go { d = now(D)  send be!Req  send down!Out }\n  on cli?Beat { d = now(D)  send down!Out }\n  on be?Ok { }\n  on be?Late { }\n}\n"), tmp, `m${++made}`);
+/** the same dates, with a read of what is stored of them */
+const gReads = await loadGenerated(load(service(PARIS).replace("protocol { initial I  I ? Go -> I  I ? Ping -> I  I ! Fired -> I } }", "protocol { initial I  I ? Go -> I  I ? Ping -> I  I ! Fired -> I }  read Late(x: D): bool }"), COMP.replace("  timer T\n", "  timer T\n  read Late(x) = d < x\n")), tmp, `m${++made}`);
 const gOther = others(gParis), gOlder = asBuilt(gParis, (s) => s.replaceAll(`"release":"${REL}"`, '"release":"2026a"'));
 const durOther = await inBuild<Dur>("other", "durable/index.ts"), durOlder = await inBuild<Dur>("older", "durable/index.ts");
 const STORED = "runtime.tz_stored_mismatch";
@@ -364,6 +367,16 @@ function storedRules(R: Rt, D: Dur, stores: () => () => StoreT.Store): string | 
     if (instOf(b, x) !== before.get(x)) return `${what} to '${x}' changed what is stored`;
   }
   if (b.due.length || b.notes.length !== before.size) return `refused entries arm ${b.due.length} timers, and leave ${b.notes.length} notices`;
+  // nor is a value of it read, whose variables are dates of the old rules
+  {
+    const run = stores(), a = turn(durOther, others(gReads), run(), 1, at), late = (t: Turn, x: string) => t.dr.read(x, "cli", "Late", [`${H}4:00`]);
+    a.dr.receive("e", "cli", "Ping", [], { id: "p" });
+    if (late(a, "e").value !== true) return "the version that stored an instance does not read it";
+    const b = turn(D, gReads, run(), 2, at + MIN), was = instOf(b, "e"), e = thrown(() => late(b, "e"));
+    if (e?.code !== STORED || instOf(b, "e") !== was) return `a read of an instance stored under other rules: ${e ? `${String(e.code)} ${e.message}` : "a value"}`;
+    b.dr.receive("f", "cli", "Ping", [], { id: "p" });
+    if (late(b, "f").value !== true) return "a read of another instance beside it is refused";
+  }
   // a retry of what the old run took is answered from its record
   const acks: boolean[] = [], again = b.dr.receive("armed", "cli", "Go", [`${H}4:00`], { id: "g1", retry: true, ack: (_d, replayed) => { acks.push(replayed === true); } });
   if (again.outcome !== "received" || acks.join() !== "true") return `a retry of a message taken before: ${JSON.stringify(again)}, ${acks.join()}`;
@@ -406,7 +419,7 @@ async function foreignRefusal(serve: typeof serveDurable, R: Rt): Promise<string
   const its = { ...mine.rt.exportInstance("q")!, rules: [] };
   let passed = "";
   console.error = () => {};
-  const srv = await serve(gBad, { store: new MemoryStore(), generation: 1, clock: () => at, peers: {}, peerAuth: "none", onBreach: () => {}, onNotice: () => {}, onError: () => {}, onViolation: () => { try { mine.rt.importInstance("q", its); } catch (e) { passed = String((e as { code?: unknown }).code); throw e; } } });
+  const srv = await serve(gBad, { store: newStore(), generation: 1, clock: () => at, peers: {}, peerAuth: "none", onBreach: () => {}, onNotice: () => {}, onError: () => {}, onViolation: () => { try { mine.rt.importInstance("q", its); } catch (e) { passed = String((e as { code?: unknown }).code); throw e; } } });
   try {
     const r = await fetch(`${srv.url}/v0/e/cli/Bad`, { method: "POST", headers: { "content-type": "application/json", "message-id": "b1" }, body: "{}" }), text = await r.text();
     return passed === STORED && r.status === 500 && r.headers.get("retry-after") === null ? null : `the refusal of another runtime, thrown by a hook (${passed || "none"}): ${r.status} ${text}`;
@@ -446,8 +459,10 @@ function storedEntries(R: Rt, D: Dur, stores: () => () => StoreT.Store): string 
 }
 const gSender = await loadGenerated(load("contract In { message Do  protocol { initial I  I ? Do -> I } }\ncontract C { message Ping  protocol { initial I  I ? Ping -> I } }\nservice S {\n  provides in: In\n  requires cli: C\n}\n", "component X for S {\n  on in?Do { send cli!Ping }\n}\n"), tmp, `m${++made}`);
 /** over HTTP: a message to such an instance is answered 503, to be sent again, and nothing of it is recorded */
+/** the same with the order of item 9 (a host that gives `cors`), whose answers are its own */
+const ordered = (serve: typeof serveDurable): typeof serveDurable => (g, o) => serve(g, { ...o, cors: { origins: ["https://shop.example"] } });
 async function storedOverHttp(serve: typeof serveDurable): Promise<string | null> {
-  const at = T("2027-03-28T00:30Z"), st = new MemoryStore(), a = turn(durOther, gOther, st, 1, at, { horizon: 1 });
+  const at = T("2027-03-28T00:30Z"), st = newStore(), a = turn(durOther, gOther, st, 1, at, { horizon: 1 });
   a.dr.receive("e", "cli", "Ping", [], { id: "p1", from: "SQ", generation: 2 });
   a.dr.receive("e", "cli", "Go", ["2027-03-28T04:00"], { id: "g1", from: "SQ", generation: 2 });
   const errors: string[] = [], srv = await serve(gParis, { store: st, generation: 2, clock: () => at + 10 * HOUR, peers: {}, peerAuth: "none", onBreach: () => {}, onNotice: () => {}, onError: (e) => { errors.push(e.message); }, horizon: 1 });
@@ -608,7 +623,7 @@ function episodes(R: Rt, D: Dur): string | null {
     for (const [what, before, after] of NAMES) for (const [how, old] of [["the 0.1 runtime", false], ["the 0.1 runtime", true], ["the durable runtime", false], ["the durable runtime", true]] as const) {
       const used = (n: string[]) => sets.filter((s) => s.every((z) => n.includes(z)));
       for (const s1 of used(before)) for (const s2 of used(after)) {
-        const going = [false, false], said: string[] = [], want: string[] = [], st = new MemoryStore();
+        const going = [false, false], said: string[] = [], want: string[] = [], st = newStore();
         let kept: RuntimeT.InstanceData | null = null, g = 0;
         // (one step begins the instance; the second goes on with what the first began)
         for (const [names, set] of [[before, s1], [after, s2], [before, s1]] as [[string, string], string[]][]) {
@@ -671,7 +686,7 @@ function renamed(R: Rt, D: Dur): string | null {
     }
     // a tick on a ledger stored by names, of the clocks that differ still, commits nothing (durable-proof.md 3.7)
     {
-      const kept = new MemoryStore(), t1 = turn(D, gBefore, kept, 1, at);
+      const kept = newStore(), t1 = turn(D, gBefore, kept, 1, at);
       storesNames(t1);
       for (const id of ["a1", "a2"]) t1.dr.receive("e", "cli", "Ping", [], { id });
       const was = instOf(t1, "e"), t2 = turn(D, gBefore, kept, 2, at);
@@ -679,7 +694,7 @@ function renamed(R: Rt, D: Dur): string | null {
       if (!/"tz":\["Europe\/Paris"\]/.test(was) || instOf(t2, "e") !== was || t2.breaches.length) return `ticks on a ledger stored by names: ${was}, then ${instOf(t2, "e")}, told ${JSON.stringify(t2.breaches)}`;
     }
     // the durable runtime: a refused unit that finds nothing new leaves what is stored, and one that finds the other zone's keeps both
-    const st = new MemoryStore(), a = turn(D, gBefore, st, 1, at);
+    const st = newStore(), a = turn(D, gBefore, st, 1, at);
     a.dr.receive("e", "cli", "Ping", [], { id: "a1" }); a.dr.receive("e", "cli", "Ping", [], { id: "a2" });
     const b = turn(D, gAfter, st, 2, at), was = instOf(b, "e");
     const unit = (n: string) => b.dr.receiveUnit("e", "cli", ["Ping", "Nope"].map((msg) => ({ msg, values: [], id: n + msg }))).outcome;
@@ -712,8 +727,8 @@ async function adapterTimer(serve: typeof serveHttp): Promise<string | null> {
 console.log("[an instance stored under other rules (O5)]");
 for (const [name, stores] of [["the reference store", inMemory], ["the engine", onEngine]] as const) { const bad = storedRules(runtime, durable, stores); line(bad === null, bad ? `${name}: ${bad}` : `${name}: equal hashes go on under another release; other hashes: no step from any entry, nothing lost, and the old version goes on`); }
 for (const [name, stores] of [["the reference store", inMemory], ["the engine", onEngine]] as const) { const bad = storedEntries(runtime, durable, stores); line(bad === null, bad ? `${name}: ${bad}` : `${name}: a pending breach reported, no contract timeout armed or taken, a stale run fenced, a finding thrown, one notice, a message settled lost`); }
-{ const bad = (await storedOverHttp(serveDurable)) ?? (await foreignRefusal(serveDurable, runtime)); line(bad === null, bad ?? "over HTTP: 503 and Retry-After, a stale run fenced, a finding, a retry answered from its record, no timer fired; another runtime's refusal is a 500"); }
-{ const bad = episodes(runtime, durable) ?? renamed(runtime, durable); line(bad === null, bad ?? "a zone renamed, split in two names or merged with another of the same rules: each clock's episode goes on, ends and begins on its own, told once"); }
+for (const on of ["", "on VIZ's engine, "]) { const all = async () => (await storedOverHttp(serveDurable)) ?? (await storedOverHttp(ordered(serveDurable))) ?? (await foreignRefusal(serveDurable, runtime)), bad = await (on ? engineStores(all) : all()); line(bad === null, on + (bad ?? "over HTTP: 503 and Retry-After, a stale run fenced, a finding, a retry answered from its record, no timer fired; another runtime's refusal is a 500")); }
+for (const on of ["", "on VIZ's engine, "]) { const all = async () => episodes(runtime, durable) ?? renamed(runtime, durable), bad = await (on ? engineStores(all) : all()); line(bad === null, on + (bad ?? "a zone renamed, split in two names or merged with another of the same rules: each clock's episode goes on, ends and begins on its own, told once")); }
 
 console.log("[Q7: the host's tz data against the pinned table]");
 {
@@ -784,9 +799,11 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "stored", name: "the restart says nothing", file: "runtime/durable/index.ts", from: "if (other && !m.told) {", to: "if (false) {" },
   { gate: "stored", name: "a settlement is refused", file: "runtime/durable/index.ts", from: "this.inner.importInstance(x, P.inst, true); // (a settlement", to: "this.inner.importInstance(x, P.inst); // (a settlement" },
   { gate: "stored", name: "the operator's settlement is refused", file: "runtime/durable/index.ts", from: "this.inner.importInstance(x, P.inst, true);\n      for", to: "this.inner.importInstance(x, P.inst);\n      for" },
+  { gate: "stored", name: "a read of an instance of other rules", file: "runtime/durable/index.ts", from: "this.inner.importInstance(x, inst);\n      return { value", to: "this.inner.importInstance(x, inst, true);\n      return { value" },
   { gate: "stored", name: "a snapshot passes time to it", file: "runtime/durable/index.ts", from: "if (!view.otherRules(entity, inst)) try", to: "try" },
   { gate: "storedHttp", name: "the refusal over HTTP is a 500", file: "runtime/http.ts", from: "const stored = isA(e, OtherRules) && heldBy(e, \"runtime\") === runtime.inner;", to: "const stored = false;" },
-  { gate: "storedHttp", name: "the refusal has no Retry-After", file: "runtime/http.ts", from: '{ "retry-after": STORED_RULES_WAIT }', to: "{}" },
+  { gate: "storedHttp", name: "the refusal over HTTP is a 500 in the order of item 9", file: "runtime/http.ts", from: "    if (isA(e, OtherRules) && heldBy(e, \"runtime\") === runtime.inner) return", to: "    if (false) return" },
+  { gate: "storedHttp", name: "the refusal has no Retry-After", file: "runtime/http.ts", from: 'error: (e as OtherRules).message }, { "retry-after": STORED_RULES_WAIT }', to: "error: (e as OtherRules).message }, {}" },
   { gate: "monitor", name: "each zone compared with the first clock's offset", file: "runtime/index.ts", from: "cl.offsetAt(i, now)!", to: "cl.offsetAt(0, now)!" },
   { gate: "monitor", name: "only the first zone compared", file: "runtime/index.ts", from: "seen.has(c.zone.name)) return;", to: "seen.size) return;" },
   { gate: "monitor", name: "an entity's episode hidden by another's", file: "runtime/index.ts", from: "      this.found(fresh, `tz_rules_differ", to: "      if ([...this.instances.values()].some((x) => x !== inst && x.tz?.length)) return;\n      this.found(fresh, `tz_rules_differ" },
@@ -842,7 +859,7 @@ await eachMutant(MUTANTS, async (x, _check, loadFile) => {
     stored: async () => storedRules(R, (await loadFile("runtime/durable/index.ts")) as Dur, inMemory),
     entries: async () => storedEntries(R, (await loadFile("runtime/durable/index.ts")) as Dur, inMemory),
     renamed: async () => { const D2 = (await loadFile("runtime/durable/index.ts")) as Dur; return episodes(R, D2) ?? renamed(R, D2); },
-    storedHttp: async () => { const { serveDurable: serve } = (await loadFile("runtime/http.ts")) as { serveDurable: typeof serveDurable }; return (await storedOverHttp(serve)) ?? foreignRefusal(serve, R); },
+    storedHttp: async () => { const { serveDurable: serve } = (await loadFile("runtime/http.ts")) as { serveDurable: typeof serveDurable }; return (await storedOverHttp(serve)) ?? (await storedOverHttp(ordered(serve))) ?? foreignRefusal(serve, R); },
     adapter: async () => adapterTimer(((await loadFile("runtime/http.ts")) as { serveHttp: typeof serveHttp }).serveHttp),
   };
   run++;

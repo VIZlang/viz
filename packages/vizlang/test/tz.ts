@@ -17,6 +17,7 @@ import type * as TzT from "../src/lang/tz.js";
 import * as tz from "../src/lang/tz.js";
 import { PLACES, build, differences, filesUnder, sha, write, zonesOf } from "../../../scripts/tz.js";
 import { tzif, type Src } from "./tz/tzif.js";
+import { checkNames } from "./names.js";
 import type { Pin, Run, Vendored } from "../../../scripts/tz.js";
 
 type Table = DatesT.ZoneTable;
@@ -439,7 +440,9 @@ async function mutated(m: Pick<Mutant, "name" | "file" | "from" | "to">, dir: st
     let text = fs.readFileSync(path.join(lang, f), "utf8");
     if (f === m.file) {
       if (text.split(m.from).length !== 2) throw new Error(`the mutation '${m.name}': its text is not once in ${f}`);
-      text = text.replace(m.from, () => m.to);
+      const was = text;
+      text = was.replace(m.from, () => m.to);
+      checkNames(m.name, f, was, text);
     }
     fs.writeFileSync(path.join(dir, f), text);
   }
