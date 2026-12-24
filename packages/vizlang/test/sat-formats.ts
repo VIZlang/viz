@@ -304,6 +304,11 @@ const probes: Probe[] = [
   // files
   ["a binary proof that starts with a deletion", (api) => show(() => api.parseLrat(Uint8Array.of(100, 6, 0))), "[2,3,0]"],
   ["-0 in a text", (api) => show(() => api.parseLrat(bytes("5 1 -0 1 2 0"))), "FormatError at 4: line 1: an integer is expected, not '-0'"],
+  // the largest integers, 2^53 - 1 and below, each as itself, and none over them; and a sign changes nothing
+  ...[["", ""], ["-", "-"]].flatMap(([sign]) => ["9007199254740987", "9007199254740988", "9007199254740989", "9007199254740990", "9007199254740991", "9007199254740992", "9007199254740993", "9007199254740999", "90071992547409910"].map((n): Probe =>
+    [`the hint ${sign}${n} in a text`, (api) => show(() => api.parseLrat(bytes(`5 1 0 ${sign}${n} 0`))), n.length === 16 && n <= "9007199254740991" ? `[1,5,1,0,${sign}${n},0]` : `FormatError at 6: line 1: an integer is expected, not '${sign}${n}'`])),
+  ...["9007199254740988", "9007199254740989", "9007199254740991", "9007199254740992"].map((n): Probe =>
+    [`${n} clauses in a header`, (api) => show(() => api.parseDimacs(bytes(`p cnf 1 ${n}\n1 0`)).warnings), n <= "9007199254740991" ? `["the header declares ${n} clauses, and there are 1"]` : `FormatError at 8: line 1: an integer is expected, not '${n}'`]),
   ["DRAT: a deletion of no clause", (api) => show(() => api.dratText([2, 9, 0], FOUR)), "FormatError at 1: the clause 9 is deleted and does not exist"],
   ["the largest id of the binary form", (api) => show(() => api.parseLrat(api.lratBinary([1, 2 ** 52 - 1, 0, 1, 0]))), `[1,${2 ** 52 - 1},0,1,0]`],
   ["an id over it", (api) => show(() => api.lratBinary([1, 2 ** 52, 0, 1, 0])), `FormatError at 1: ${2 ** 52} is too large for the binary form`],
@@ -352,6 +357,9 @@ console.log("[the mutations]");
 
   const others: [name: string, file: keyof typeof SOURCES, ...edits: Edit[]][] = [
     ["the place dropped", B, ["super(message);", "super(message); at = -1;"], ["readonly at: number", "at: number"]],
+    ["a digit is added before 48 is taken off", B, ["10 * n + (b[i++]! - ZERO)", "10 * n + b[i++]! - ZERO"]],
+    ["the largest integer refused", B, ["n > Number.MAX_SAFE_INTEGER", "n >= Number.MAX_SAFE_INTEGER"]],
+    ["an integer over the largest taken", B, ["n > Number.MAX_SAFE_INTEGER", "n > Number.MAX_SAFE_INTEGER + 1"]],
     ["the limit of a positive literal only", D, ["if (Math.abs(l) > MAX_VAR)", "if (l > MAX_VAR)"]],
     ["numbers that grow lose what they had", B, ["more = new Float64Array(2 * this.length); more.set(this.cells);", "more = new Float64Array(2 * this.length);"]],
     ["bytes that grow lose what they had", B, ["more = new Uint8Array(2 * this.length); more.set(this.cells);", "more = new Uint8Array(2 * this.length);"]],
