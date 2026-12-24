@@ -161,6 +161,7 @@ function opaqueNames1(n: number): string[] {
  *  its name so far (`vmap`), or "#?" when it has none yet, and each ordered value by its rank (`ord`); ties keep their
  *  place. Shared by `canonical` and `stateEncoder`. */
 function sortEntries(xs: unknown[], vmap: { get(x: string): string | undefined }, ord: (y: string) => string | undefined): unknown[] {
+  if (xs.length < 2) return xs.slice(); // no order to find, so no text of the entry is needed
   const sortKey = (e: unknown) => JSON.stringify(e, (_k, y) => (typeof y === "string" && y.startsWith("#") ? vmap.get(y) ?? "#?" : typeof y === "string" && y.startsWith("~") ? ord(y) : y));
   const items = xs.map((e, i) => ({ e, i, key: sortKey(e) }));
   items.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.i - b.i));

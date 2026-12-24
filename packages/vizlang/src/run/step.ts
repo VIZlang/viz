@@ -436,6 +436,13 @@ const queues = (qs: Msg[][]): Msg[][] => { const n = qs.length, a = new Array<Ms
 /** A conversation with new queues; its messages (`last`, `rd` and those of the queues) shared. Its keys in their order,
  *  an undefined one left out, as copyJson does. */
 const conv = (c: Conv): Conv => {
+  // the plain conversation as one literal, all its keys written in the source: an engine gives it one fixed shape
+  // without having to learn it (`shareAny` and `convAny` copy key by key, and the self-check compares the two)
+  if (c.te === undefined && c.rd === undefined && c.nk === undefined)
+    return { k: c.k, o: c.o, mv: c.mv, ev: c.ev, ci: queue(c.ci), co: queue(c.co), last: c.last };
+  return convAny(c);
+};
+const convAny = (c: Conv): Conv => {
   const o: Record<string, unknown> = {};
   for (const k of Object.keys(c)) {
     const y = (c as unknown as Record<string, unknown>)[k];
@@ -453,6 +460,26 @@ const conv = (c: Conv): Conv => {
  *  order of `s`, an undefined one left out, as copyJson does. */
 const share = (s: State, ownVars: boolean): State => {
   if (shareHooks.freeze) freezeLeaves(s, ownVars);
+  // a state with none of the optional parts but `cv`, as one literal (see `conv`)
+  if (s.ik === undefined && s.dd === undefined && s.uk === undefined && s.fg === undefined && s.px === undefined && s.now === undefined &&
+    s.tm === undefined && s.tc === undefined && s.dk === undefined && s.tl === undefined) {
+    const v = (ownVars ? s.v : copyJson(s.v)) as State["v"], mv = prims(s.mv) as string[], ev = prims(s.ev) as string[], ci = queues(s.ci), co = queues(s.co);
+    const last = queue(s.last as Msg[]), fb = prims(s.fb) as number[], mon = monitors(s.mon), goal = prims(s.goal) as number[];
+    const o: State = s.cv === undefined ? { v, mv, ev, ci, co, last, fb, mon, goal } : { v, mv, ev, ci, co, last, fb, mon, goal, cv: s.cv.map((cs) => cs.map(conv)) };
+    if (shareHooks.freeze) sameCopy(o, shareAny(s, ownVars));
+    return o;
+  }
+  const o = shareAny(s, ownVars);
+  if (shareHooks.freeze && s.cv) sameCopy(o.cv, s.cv.map((cs) => cs.map(convAny)));
+  return o;
+};
+/** For tests (`shareHooks.freeze`): the copy made by literals is the one made key by key, the order of the keys included. */
+const sameCopy = (a: unknown, b: unknown): void => {
+  shareHooks.compared++;
+  if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error("internal error: the copy of a state by its literal is not the copy key by key");
+};
+/** `share` for any state: key by key, in their order. */
+const shareAny = (s: State, ownVars: boolean): State => {
   const o: Record<string, unknown> = {};
   // each known key read and assigned by its name, not by `s[k]` and `o[k]` (item 11: the same properties, made
   // faster); a key whose value is undefined is left out
@@ -490,7 +517,7 @@ const monitors = (ms: (number | Value[])[]): (number | Value[])[] => {
 };
 /** For tests (`freeze`, on with VIZ_SELFCHECK_SHARE=1): the parts a step shares with its input are frozen before the
  *  step, so that a write into one throws (modules are strict) instead of changing another state. */
-export const shareHooks = { freeze: typeof process !== "undefined" && process.env?.VIZ_SELFCHECK_SHARE === "1" };
+export const shareHooks = { compared: 0, copy: share, freeze: typeof process !== "undefined" && process.env?.VIZ_SELFCHECK_SHARE === "1" };
 const deepFreeze = (x: unknown): void => {
   if (x === null || typeof x !== "object" || Object.isFrozen(x)) return;
   Object.freeze(x);

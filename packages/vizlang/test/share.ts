@@ -5,6 +5,7 @@
 // default budget, with a budget of 500 states and with every order:
 // - once as it is, and once with `shareHooks.freeze` on (the shared parts of each step's input are frozen first, so
 //   a write into one throws): the two results are the same, byte for byte;
+// - in the frozen run, each copy `share` makes by a literal is compared with the one made key by key;
 // - in the frozen run, every call of `Semantics.step` is checked: its input is the same after the step as before,
 //   strictly (-0, undefined properties and holes included), and the messages of the input are frozen.
 import fs from "node:fs";
@@ -16,13 +17,34 @@ import { parse } from "../src/lang/parser.js";
 import { buildModel } from "../src/lang/typecheck.js";
 import { ComponentImpl, DslComponent } from "../src/check/impl.js";
 import { exploreKeyed } from "../src/check/keyed.js";
-import { Action, Msg, NEW_TEXTS_PAIRWISE, Semantics, State, newTexts, shareHooks } from "../src/run/step.js";
+import { Action, Conv, Msg, NEW_TEXTS_PAIRWISE, Semantics, State, newTexts, shareHooks } from "../src/run/step.js";
 
 let failed = 0, passed = 0;
 const line = (ok: boolean, what: string) => { if (ok) passed++; else { failed++; console.log(`  FAIL ${what}`); } };
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const dirs = ["examples", "test/conformance/cases", "test/exactness"].flatMap((d) => fs.readdirSync(path.join(root, d)).sort().map((x) => path.join(root, d, x)));
 
+// `share` on states written by hand: a plain one, and one with each optional part of a state and of a conversation. Its
+// copy has the keys and the values of a plain copy through JSON, in the same order (the plain ones are copied by a literal,
+// so an optional part that its condition forgets would be lost here)
+{
+  const m: Msg = { m: "A", a: ["#1", 2] };
+  const c = { k: "#1", o: 1, mv: "S", ev: "T", ci: [m], co: [m, m], last: m };
+  const s = { v: { n: 1 }, mv: ["S"], ev: ["T"], ci: [[m]], co: [[]], last: [m], fb: [1], mon: [0, ["#1"]], goal: [2] };
+  // (each optional key of State and of Conv: a key added to either and not to these does not compile)
+  const parts: Required<Omit<State, keyof typeof s>> = {
+    cv: [[c as Conv]], ik: "#1", dd: [{ p: 0, k: "#1", id: 1, r: [m] }], uk: [["#1"]], fg: ["x"], px: [["f"]] as unknown as Required<State>["px"], now: 3, tm: [null, 1], tc: [[2]],
+    dk: { t: [1], h: [null], ta: [null] }, tl: { h: [1], r: [2] },
+  };
+  const own: Required<Omit<Conv, keyof typeof c>> = { te: 4, rd: m, nk: 2 };
+  const states: [string, unknown][] = [["a plain state", s], ["a keyed state", { ...s, cv: [[c, c]] }]];
+  for (const [k, x] of Object.entries(parts)) states.push([k, { ...s, [k]: x }], [`${k}, keyed`, { ...s, cv: [[c]], [k]: x }]);
+  for (const [k, x] of [...Object.entries(own), ["te", null] as const]) states.push([`a conversation with ${k} ${x === null ? "null" : ""}`, { ...s, cv: [[{ ...c, [k]: x }, c]] }]);
+  for (const [what, x] of states) for (const ownVars of [false, true]) {
+    const want = JSON.stringify(x), got = JSON.stringify(shareHooks.copy(x as State, ownVars));
+    line(got === want, `the copy of ${what}${ownVars ? ", its variables shared" : ""}: ${got} for ${want}`);
+  }
+}
 // every step of the frozen runs: its input before and after, and whether its messages were frozen
 let steps = 0, changed = 0, unfrozen = 0, firstChange = "";
 // the -0 pass: every 0 an environment sends is -0 (as a caller of Runtime.receive may pass it), and no state or event
@@ -220,6 +242,7 @@ service X { provides p: C  external pure ok(x: int[0..1]): bool  external other(
 line(runs > 100, `the corpus: ${runs} runs`);
 line(zeroSteps > 10_000 && zeroFound === 0, `-0 sent for every 0 over the corpus: no state or event of a step holds -0 (${zeroFound} of ${zeroSteps} steps${firstZero ? `; first: ${firstZero}` : ""})`);
 line(steps > 10_000, `the frozen runs went through Semantics.step (${steps} steps)`);
+line(shareHooks.compared > 10_000, `the copy by literals was compared with the copy key by key, the order of the keys included (${shareHooks.compared} copies)`);
 line(changed === 0, `no step changed its input (${changed} of ${steps}${firstChange ? `; the first: ${firstChange}` : ""})`);
 line(unfrozen === 0, `the messages of every step's input were frozen (${unfrozen} of ${steps} were not)`);
 
