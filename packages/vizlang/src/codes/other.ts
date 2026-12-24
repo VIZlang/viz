@@ -37,7 +37,7 @@ export const TRACE = {
   "trace.decimals": { rule: "spec.md#time-01", summary: "An instant of the trace has more decimals of ms than are exact, or each step that a seeded run could draw, with the values drawn for it, would pass the exact integers." },
 } as const satisfies Record<string, CodeInfo>;
 
-/** The command line: a usage error, a file, `viz gen`. */
+/** The command line: a usage error, a file, `viz gen`, `viz openapi`. */
 export const CLI = {
   "usage.unknown_option": { rule: "spec.md#checker-output", summary: "An option the command does not take.", values: ["option"] },
   "usage.bad_value": { rule: "spec.md#checker-output", summary: "An option given a value it does not take." },
@@ -49,4 +49,6 @@ export const CLI = {
   "gen.validation_failed": { rule: "spec.md#generating-code-and-running-it", summary: "viz gen refused to write a module its validator rejects (PO17): a bug of viz gen, not of the component." },
   "gen.named_zones": { rule: "spec.md#named-zones", summary: "Retired: before the generated code computed the clock of a named zone, viz gen refused a program whose date types name one.", values: ["zone"] },
   "gen.frontend_forms": { rule: "spec.md#requests-reads-and-senders-01", summary: "viz gen refused a component that requires a contract with request clauses or reads: the runtime does not run a component as their client yet, so no code is generated without them.", values: ["port"] },
+  "gen.described": { rule: "spec.md#describing-the-service-openapi", summary: "viz openapi described the service." },
+  "gen.openapi_not_served": { rule: "spec.md#describing-the-service-openapi", summary: "viz openapi refused a service that the adapter does not start, because of a port: it would describe requests that nobody answers.", values: ["port", "adapter"] },
 } as const satisfies Record<string, CodeInfo>;

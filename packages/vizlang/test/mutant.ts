@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { check } from "../src/check/oracle.js";
 import { checkNames } from "./names.js";
 
-type SourceFile = "check/e4.ts" | "check/calendar-table.ts" | "check/clock-list.ts" | "check/encode.ts" | "check/timed.ts" | "lang/typecheck.ts" | "lang/dates.ts" | "lang/zones.ts" | "gen/model.ts" | "gen/validate/index.ts" | "runtime/index.ts" | "runtime/http.ts" | "runtime/durable/index.ts" | "runtime/frontend.ts" | "runtime/host-zone.ts" | "run/step.ts" | "run/render.ts" | "run/run.ts" | "check/keyed.ts" | "check/explore.ts" | "runtime/http-frontend.ts" | "lang/ordered.ts" | "sat/solver.ts" | "sat/order.ts";
+type SourceFile = "check/e4.ts" | "check/calendar-table.ts" | "check/clock-list.ts" | "check/encode.ts" | "check/timed.ts" | "lang/typecheck.ts" | "lang/dates.ts" | "lang/zones.ts" | "gen/model.ts" | "gen/validate/index.ts" | "runtime/index.ts" | "runtime/http.ts" | "runtime/durable/index.ts" | "runtime/frontend.ts" | "runtime/host-zone.ts" | "run/step.ts" | "run/render.ts" | "run/run.ts" | "check/keyed.ts" | "check/explore.ts" | "runtime/http-frontend.ts" | "runtime/wire.ts" | "openapi/index.ts" | "openapi/document.ts" | "openapi/dates.ts" | "openapi/answers.ts" | "lang/ordered.ts" | "sat/solver.ts" | "sat/order.ts";
 export interface Mutation { name: string; file: SourceFile; from: string; to: string; also?: [from: string, to: string, file?: SourceFile][] }
 
 /** Runs `f` with the `check` of each mutant, and `load`, which imports another file of its copy ("check/encode.ts");

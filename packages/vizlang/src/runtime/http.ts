@@ -454,7 +454,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     },
   }));
 
-  const front = frontendOf(runtime.service, opts, () => ({ runtime, closed: () => closed, maxBody, readBody, fieldsOf, statusOf, keyTaken: (e, x) => (keyTaken(e, runtime, x) ? KEY_TAKEN_ANSWER : undefined), violation: peerViolation, told: (x) => told.has(x), refused: (v) => new RefusedStep(v) }), "serveHttp");
+  const front = frontendOf(runtime.service, opts, () => ({ runtime, closed: () => closed, maxBody, readBody, statusOf, keyTaken: (e, x) => (keyTaken(e, runtime, x) ? KEY_TAKEN_ANSWER : undefined), violation: peerViolation, told: (x) => told.has(x), refused: (v) => new RefusedStep(v) }), "serveHttp");
   /** responses kept for Idempotency-Key, per entity, port and key, and, on a keyed port, conversation */
   const replies = new Map<string, { status: number; body: string }>();
 
@@ -1419,7 +1419,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   }), internalOf.get(opts) ?? {});
   auth = authOf(opts.peerAuth, (p) => runtime.inner.service.portByName.has(p));
   // item 9 (item9-proof.md 3.11): the checks of the requests of a program with reads or senders, or whose host tells its callers apart
-  const front = frontendOf(runtime.inner.service, opts, () => ({ runtime: runtime.inner, closed: () => closed || runtime.isStopped, maxBody, readBody, fieldsOf, statusOf, keyTaken: () => undefined, violation: peerViolation,
+  const front = frontendOf(runtime.inner.service, opts, () => ({ runtime: runtime.inner, closed: () => closed || runtime.isStopped, maxBody, readBody, statusOf, keyTaken: () => undefined, violation: peerViolation,
     // (a breach always goes to onBreach, the host's or the adapter's own)
     told: (x) => Array.isArray(x) || told.has(x), refused: (v) => new RefusedStep(v) }), "serveDurable");
   /**

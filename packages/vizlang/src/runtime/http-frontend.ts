@@ -5,13 +5,14 @@
 // `serveDurable` has the same checks here, and does the rest its own way (`Wire`; item9-proof.md 3.11).
 import { createHash, randomUUID } from "node:crypto";
 import type http from "node:http";
-import { compDir, frontendPort, type RPort, type RService, type RType, type Value } from "../lang/typecheck.js";
+import { frontendPort, type RPort, type RService, type RType, type Value } from "../lang/typecheck.js";
 import { causeOf, errorsOf } from "./errors.js";
 import { pairsReplies } from "./frontend.js";
 import { breachOf, isA } from "./hooks.js";
 import { RuntimeError, StepError, describeThrown, type Delivery, type Runtime, type Violation } from "./index.js";
 import type { ReceiveOptions } from "./durable/index.js";
 import { sha256 } from "./store/canonical.js";
+import { Malformed, argumentsOf, jsonOf, tableOf, unitOf, valuesOf, wireFields } from "./wire.js";
 
 /** What `authenticate` is asked with: the request, before anything of the instance is read. `event`: the message or read. */
 export interface AuthRequest {
@@ -42,15 +43,12 @@ export interface FrontendOptions {
    *  step (default: written to stderr) */
   onRequestError?: (e: unknown, request: { method: string; entity: string; port: string; event: string }) => void;
 }
-/** A port as `fieldsOf` reads it: the fields of each message */
-type Shape = { contract: { messages: Map<string, { fields: { name: string; type: RType }[] }> } };
 /** What the adapter shares with this file */
 export interface Adapter {
   runtime: Runtime;
   closed: () => boolean;
   maxBody: number;
   readBody: (req: http.IncomingMessage, cap: number, tooLarge: () => void, body: (raw: Buffer) => void) => void;
-  fieldsOf: (p: Shape, port: string, msg: string, body: unknown) => Value[];
   statusOf: (d: Delivery) => number;
   /** the body of the 409 to an entry on the name `entity` that was refused for its key (3.12); undefined: another error */
   keyTaken: (e: unknown, entity: string) => Record<string, unknown> | undefined;
@@ -107,9 +105,6 @@ export function refusePairs(service: unknown): void {
   if (p) throw new RuntimeError(`port '${p.name}' has request clauses: the record of each reply must outlive the process, and serveHttp keeps nothing on disk. Runtime runs them, in process`, undefined, { code: "runtime.rr_needs_durable", values: { port: p.name } });
 }
 
-/** The fields of a message in its body: the sender that a port `from` adds to those it receives, as the last, is not one */
-const wireFields = (p: Pick<RPort, "contract" | "from">, m: { name: string; fields: { name: string; type: RType }[] }) => (p.from && p.contract.msgDir.get(m.name) === "?" ? m.fields.slice(0, -1) : m.fields);
-
 /** The identity of the contract of a port (2.5): the SHA-256 of what a client of it relies on, in canonical JSON. Without the names of
  *  the contract and of its types, which are not on the wire, and without the sender, which is the service's. */
 export function contractHash(p: Pick<RPort, "contract" | "from">): string {
@@ -141,42 +136,7 @@ function originsOf(cors: FrontendOptions["cors"]): Set<string> {
   return new Set(cors.origins);
 }
 
-/** A malformed request: its text, about the request alone, is given to the caller */
-class Malformed extends Error {}
 const clip = (s: string) => (s.length > 300 ? `${s.slice(0, 300)}…` : s);
-
-/** The values of a read's parameters from the query, each once, strictly decoded, in the wire form of a message's fields */
-function argumentsOf(read: string, params: readonly { name: string; type: RType }[], query: string): Value[] {
-  const given = new Map<string, string>();
-  for (const part of query ? query.split("&") : []) {
-    const at = part.indexOf("="), decode = (s: string) => decodeURIComponent(s.replace(/\+/g, " "));
-    let k: string, v: string;
-    try { k = decode(at < 0 ? part : part.slice(0, at)); v = at < 0 ? "" : decode(part.slice(at + 1)); } catch { throw new Malformed("the query is not percent-encoded UTF-8"); }
-    if (!params.some((p) => p.name === k)) throw new Malformed(`${read} has no parameter '${k}'`);
-    if (given.has(k)) throw new Malformed(`the parameter '${k}' is given twice`);
-    given.set(k, v);
-  }
-  return params.map((p) => {
-    const v = given.get(p.name);
-    if (v === undefined) throw new Malformed(`${read} needs the parameter '${p.name}'`);
-    if (p.type.k === "bool") return v === "true" ? true : v === "false" ? false : v;
-    if (p.type.k === "int" || p.type.k === "duration") return /^(0|-?[1-9][0-9]{0,15})$/.test(v) ? Number(v) : v;
-    return v;
-  });
-}
-
-/** The messages of a unit (`{"messages": [{"message", "id", "fields"}, ...]}`), each with an id of its own */
-function messagesOf(body: unknown, valuesOf: (msg: string, fields: unknown) => Value[]): Taken["msgs"] {
-  const list = body && typeof body === "object" && !Array.isArray(body) ? (body as { messages?: unknown }).messages : undefined;
-  if (!Array.isArray(list) || !list.length) throw new Malformed('a unit\'s body is {"messages": [{"message", "id", "fields"}, ...]}, with at least one message');
-  const msgs = list.map((e: unknown, k) => {
-    const { message, id, fields } = (e ?? {}) as { message?: unknown; id?: unknown; fields?: unknown };
-    if (typeof message !== "string" || typeof id !== "string" || !id) throw new Malformed(`message ${k + 1} of the unit needs "message" and a non-empty "id"`);
-    return { msg: message, id, values: valuesOf(message, fields ?? {}) };
-  });
-  if (new Set(msgs.map((m) => m.id)).size !== msgs.length) throw new Malformed("the messages of a unit have different ids");
-  return msgs;
-}
 
 /** The handler of `who`, an adapter, for such a program; null for any other, whose requests are answered as before. `serveDurable` gives
  *  each request its `Wire`. */
@@ -188,14 +148,14 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
   const asks = opts.authenticate !== undefined;
   const from = service.ports.find((p) => p.from);
   if (from && !opts.authenticate) throw new Error(`port '${from.name}' has senders ('from'): give ${who} the option authenticate, which says who sends each request`);
-  const contracts = new Map(service.ports.map((p) => [p.name, contractHash(p)]));
-  const shapes = new Map<string, Shape>(service.ports.map((p) => [p.name, { contract: { messages: new Map([...p.contract.messages].map(([k, m]) => [k, { fields: wireFields(p, m) }])) } }]));
+  /** what the checks 1, 3 and 4 interpret, and `viz openapi` prints (6.8) */
+  const table = tableOf(service.ports, adapter().runtime.generated.component.per !== undefined, contractHash);
   /** this run: what the versions of its instances are counted in */
   const store = randomUUID();
   const kept = new Map<string, Map<string, { h: string; status: number; body: string }>>();
 
   return (req, res, wire) => {
-    const { runtime, closed, maxBody, readBody, fieldsOf, statusOf, keyTaken, violation, told, refused } = adapter();
+    const { runtime, closed, maxBody, readBody, statusOf, keyTaken, violation, told, refused } = adapter();
     const answer = (status: number, body: Record<string, unknown> | string, headers: Record<string, string> = {}): string => {
       if (wire) { wire.reply(status, body as Record<string, unknown>, headers); return ""; }
       const text = typeof body === "string" ? body : JSON.stringify(body);
@@ -218,8 +178,8 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
     // a unit of messages, in `serveDurable`
     const u = wire && !m ? /^\/v0\/([^/]+)\/([^/]+)$/.exec(path) : null;
     try { if (u) [entity, port] = [u[1], u[2]].map(decodeURIComponent); } catch { refuse(400, { error: "the path is not percent-encoded UTF-8" }); return; }
-    const p = service.portByName.get(port), read = p?.provided ? p.contract.reads?.find((r) => r.name === event) : undefined;
-    if (!p || !(u || read || compDir(p, event) === "?")) { refuse(404, { error: `not found: POST /v0/{entity}/{port}/{message}, or GET /v0/{entity}/{port}/{read}?{parameters}${wire ? ", or a unit: POST /v0/{entity}/{port}" : ""}` }); return; }
+    const p = service.portByName.get(port), its = table.get(port), read = its?.reads.get(event);
+    if (!p || !its || !(u || read || its.messages.has(event))) { refuse(404, { error: `not found: POST /v0/{entity}/{port}/{message}, or GET /v0/{entity}/{port}/{read}?{parameters}${wire ? ", or a unit: POST /v0/{entity}/{port}" : ""}` }); return; }
     const method = read ? "GET" : "POST", preflight = req.method === "OPTIONS" && origin !== undefined && req.headers["access-control-request-method"] !== undefined;
     if (req.method !== method && !preflight) { refuse(405, { error: `only ${method}` }, { allow: method }); return; }
     // check 2: a page of another origin causes nothing; the layer answers a preflight itself
@@ -276,24 +236,22 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
       const header = (h: string) => (typeof req.headers[h] === "string" ? req.headers[h] as string : undefined);
       const key = header("conversation-key"), id = header("message-id"), idem = p.provided ? header("idempotency-key") : undefined;
       try {
-        if (read) runtime.readArguments(port, event, values = argumentsOf(event, read.params, q < 0 ? "" : url.slice(q + 1)));
+        if (read) values = argumentsOf(event, read.params, q < 0 ? "" : url.slice(q + 1));
         else {
-          let body: unknown;
-          try { const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw); body = text.trim() ? JSON.parse(text) : {}; } catch { throw new Malformed("the body is not JSON in UTF-8"); }
-          if (u) msgs = messagesOf(body, (msg, fields) => { const v = fieldsOf(shapes.get(port)!, port, msg, fields); if (compDir(p, msg) !== "?") throw new Malformed(`${msg} is not a message that '${port}' receives`); return runtime.message(port, msg, v) && v; });
+          const body = jsonOf(raw);
+          if (u) msgs = unitOf(its, body);
           else {
-            values = fieldsOf(shapes.get(port)!, port, event, body);
-            runtime.message(port, event, values);
+            values = valuesOf(event, its.messages.get(event)!, body);
             if (wire && id !== undefined && idem !== undefined && id !== idem) throw new Malformed("Message-Id and Idempotency-Key differ: in durable mode the key is the message id");
             msgs = [{ msg: event, values, ...(id ?? idem) !== undefined ? { id: id ?? idem } : {} }];
           }
           if (msgs.some((x) => x.id?.startsWith("\n"))) throw new Malformed("a message's id does not begin with a line feed");
-          if (runtime.needsKey(port) && (key === undefined || !key.startsWith("#"))) throw new Malformed(`port '${port}' is keyed: the message needs its conversation's key in Conversation-Key, an opaque value such as "#a1"`);
+          if (its.conversation === "message" && (key === undefined || !key.startsWith("#"))) throw new Malformed(`port '${port}' is keyed: the message needs its conversation's key in Conversation-Key, an opaque value such as "#a1"`);
         }
       } catch (e) { answer(400, { error: clip((e as Error).message) }); return; }
       // check 4: the contract the client was made for
       const contract = header("viz-contract");
-      if (contract !== undefined && contract !== contracts.get(port)) { answer(409, { outcome: "rejected", code: "runtime.contract_mismatch", error: `the client was made for another version of the contract of '${port}'` }); return; }
+      if (contract !== undefined && contract !== its.hash) { answer(409, { outcome: "rejected", code: "runtime.contract_mismatch", error: `the client was made for another version of the contract of '${port}'` }); return; }
 
       /** a name with no instance whose key is another's (3.12): the answer, which tells nothing of the other */
       const other = (e: unknown): boolean => { const a = keyTaken(e, entity); if (a) answer(409, a); return a !== undefined; };

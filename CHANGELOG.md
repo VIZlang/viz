@@ -250,6 +250,14 @@ breaking changes.
 
 ### Added
 
+- **`viz openapi` (item 9, M4).** It prints the OpenAPI 3.1 description of a service over HTTP: the messages and reads that a
+  client may send, the exact form of each value (dates included), the headers and the answers. The adapters' checks of a request's form and
+  the description are read from one table, so a request has a right form when it is valid against the description and
+  keeps its rules (`x-viz-rules`), and only then. `x-viz-numbers` says how numbers are read, and `x-viz-answers` what a client may
+  conclude from each answer. `--adapter` names the adapter described, and `--json` prints `{"result": "described", "code":
+  "gen.described", "adapter", "document"}`. A service that the adapter does not start is the error `gen.openapi_not_served`.
+  In a service with reads or senders, or whose host gives `authenticate` or `cors`, a body that gives a key twice in one object, and an instant of 2^53 or
+  more in size, are now refused (400).
 - **The operator's settlement of a unit no answer settles (docs/design/durable-op6.md 11.5, the assumption OU).** A unit
   that its receiver refuses for ever, or has recorded and cannot answer, held its queue with no way to end the wait.
   `DurableRuntime.settleUnit` settles it `taken` or `lost` on the operator's word, with a reason that is logged first;
