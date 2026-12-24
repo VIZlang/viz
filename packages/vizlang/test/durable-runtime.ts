@@ -1119,6 +1119,10 @@ const MUTATIONS: Mutation[] = [
   { name: "peer-mark-outlives", what: "11.2: a forgotten peer leaves its mark", file: DUR,
     edits: [["      if (Object.hasOwn(verified, o.answeredOn.port)) delete verified[o.answeredOn.port];\n", ""]] },
   // the hand-offs of authenticated peers at the edges of what HTTP and a host carry: each fails the gate peer-handoffs
+  { name: "unit-answers-for-its-first-rejection", what: "L0-F16: a unit that is deferred, or a violation, after a message of it was rejected is answered 409", file: HTTP,
+    edits: [["a.turned ? statusOf(a.turned) : 500; }", "statusOf(a.deliveries.find((d) => statusOf(d) !== 200)!); }"]] },
+  { name: "unit-turned-by-its-first", what: "L0-F16: the runtime says that the first message of a unit turned it away", file: DUR,
+    edits: [["deliveries: ds, turned: last }", "deliveries: ds, turned: ds[0] }"]] },
   { name: "handoff-body-string", what: "11.2: the hand-off's body written as a string (Node then writes the header block in UTF-8: a signed value with a character of U+0080 to U+00FF verifies nowhere)", file: HTTP,
     edits: [["      req.end(bytes);\n", "      req.end(body);\n"]] },
   { name: "untravelled-cause-unnamed", what: "11.2: the notice of a value HTTP does not carry does not name a character beyond Latin-1", file: HTTP,
@@ -9594,6 +9598,52 @@ component Slow for Busy {
 }
 `;
 
+/** L0-F16: a unit whose first message is rejected and whose second turns it away, by a deferral, a violation or a throw: the
+ *  answer is that of the second, on both ways a request is taken (that of a host with `authenticate`, and that of one without) */
+async function unitsTurnedAway(mod: Mod, f: Fails, b: Backend): Promise<void> {
+  const gen = await generatedFor(mod, load(`type K = opaque
+contract C { key k: K  message Open  message More  message Twice  message Ask  message Done  queue 4
+  protocol { initial I  I ? Open -> G  G ? More -> B  B ! Done -> E  I ? Twice -> B  I ? Ask -> G } }
+service S { provides p: C max 1  external ok(): bool }`, `component P for S { var n: int[0..1] = 0
+  on p[k]?Open { }  on p[k]?More { send p[k]!Done }  on p[k]?Twice { send p[k]!Done  send p[k]!Done }  on p[k]?Ask { if ok() { n = 1 } } }`), "turned-away");
+  let met = 0;
+  for (const named of [false, true]) {
+    const hang = await fakeServer(), how = named ? "with authenticate" : "without authenticate";
+    hang.by.set("x", (_q, res) => { hang.hung.push(res); });
+    let down = true;
+    const s = await mod.H.serveDurable(gen, { store: backendOf(mod, b).forRun(), generation: 1, peers: { p: hang.url }, peerAuth: "none", clock: () => 1000, onBreach: () => {}, onNotice: () => {}, onRequestError: () => {},
+      externals: { ok: () => { if (down) throw new Error("the lookup is down"); return true; } }, ...(named ? { authenticate: () => "a" } : {}) } as never);
+    const real = console.error;
+    console.error = () => {};
+    try {
+      const unit = async (k: string, ...ms: string[]) => {
+        const r = await rawSend(s.url, "/v0/x/p", { "content-type": "application/json", "conversation-key": k, "viz-store": "SA", "viz-generation": "1" }, JSON.stringify({ messages: ms.map((message, i) => ({ message, id: `${k}${i}`, fields: {} })) }));
+        const body = JSON.parse(r.body.toString()) as { outcome: string; deliveries?: { outcome: string }[] };
+        return `${r.status} ${r.headers["retry-after"] ?? "-"} ${body.outcome} ${(body.deliveries ?? []).map((d) => d.outcome).join("+")}`;
+      };
+      const kept = () => JSON.stringify([s.runtime.payload("x")?.inst?.state.cv, s.runtime.payload("x")?.inst?.seen]);
+      const check = async (what: string, want: string, k: string, ...ms: string[]) => {
+        const before = kept(), got = await unit(k, ...ms);
+        if (got === want) met++;
+        f.ok(got === want && kept() === before, `[${b}] ${how}, a unit with a message rejected and then one ${what}: the answer is that one's, and nothing is taken (${got}; ${kept() === before ? "nothing kept" : "something kept"})`);
+      };
+      fillsSoon(s.runtime);
+      await unit("#0", "Open", "More");
+      await check("whose step throws", "500 - error ", "#t", "More", "Ask");
+      await check("that is a violation", "500 - refused rejected+violation", "#v", "More", "Twice");
+      await unit("#1", "Open", "More");
+      await check("deferred", "503 1 refused rejected+deferred", "#d", "More", "Open");
+      await until(() => hang.hung.length === 2);
+      for (const r of hang.hung) r.writeHead(200).end("{}");
+      await until(() => !Object.values(s.runtime.snapshot("x").in_flight).flat().length);
+      down = false;
+      const later = [await unit("#d", "More", "Open"), await unit("#t", "More", "Ask")];
+      f.ok(later[0] === "200 - taken rejected+received", `[${b}] ${how}, the unit deferred is taken once there is room (${later.join("; ")})`);
+    } finally { console.error = real; await s.close(); await hang.close(); }
+  }
+  f.ok(met === 6, `[${b}] units rejected in part and then turned away: ${met}, and 6 are asked for`);
+}
+
 async function gatePeerHandoffs(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const sink = await sinkGen(mod), impl = await implGen(mod);
   const pair = () => crypto.generateKeyPairSync("ed25519");
@@ -9806,6 +9856,7 @@ async function gatePeerHandoffs(mod: Mod, f: Fails, b: Backend): Promise<void> {
       f.ok(rs[0]!.status === 200 && rs[1]!.status === 200 && last.status === 503 && last.headers["retry-after"] === "1" && !("retry_in" in (JSON.parse(last.body.toString()) as object)),
         `[${b}] a unit of two messages deferred at a full port: 503 with Retry-After 1 (${rs.map((r) => r.status).join(", ")}; ${JSON.stringify(last.headers["retry-after"])})`);
     } finally { await hang.close(); }
+    await unitsTurnedAway(mod, f, b);
 
     // `peerAuth` holds what 11.2 writes and nothing else: a private key given for a peer, in any form, a Map, a field it
     // does not have are refused before the runtime starts; what `createPublicKey` takes for a public key is taken
@@ -14999,7 +15050,7 @@ async function gateRetention(mod: Mod, f: Fails, b: Backend): Promise<void> {
     try {
       const a = r.dr.receiveUnit(x, port, ids.map((id) => ({ msg: "Go", values: [1], id })), { ack: (_a, rp) => { replayed = !!rp; } });
       r.settle();
-      const d = a.deliveries.find((m) => m.outcome !== "received") ?? a.deliveries[0];
+      const d = a.turned ?? a.deliveries.find((m) => m.outcome !== "received") ?? a.deliveries[0];
       return { out: a.outcome === "taken" ? "taken" : d?.outcome ?? "refused", ...(d?.retryIn !== undefined ? { wait: d.retryIn } : {}), replayed };
     } catch (e) { r.settle(); return { out: "error", replayed, err: e as Error }; }
   };
@@ -15826,6 +15877,7 @@ const OWN_GATE: Record<string, string[]> = {
     "peer-none-marks-known", "peer-mark-inherited", "peer-mark-unsaid-kept", "peer-mark-outlives",
   ],
   "peer-handoffs": [
+    "unit-answers-for-its-first-rejection", "unit-turned-by-its-first",
     "handoff-body-string", "untravelled-cause-unnamed", "retry-after-any-date", "retry-after-asctime-unread",
     "retry-after-impossible-date", "retry-after-century", "timeout-over-longest-timer", "peer-key-private-encoded", "pause-over-longest-timer",
     "receiver-403-silent", "receiver-403-every", "receiver-403-unbounded", "recorded-not-run-uncoded",

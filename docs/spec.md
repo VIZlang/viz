@@ -1862,8 +1862,9 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   received: a client's request, with no fencing headers, gets a 409 or a 429 for such a message. The sender settles
   the unit, and `onNotice` tells its host of the messages that the receiver turned away. *A unit is refused whole*,
   and nothing of the component changes, when a message of it is deferred (503 with `Retry-After`) or its step is
-  refused for a violation or an error (500): `"outcome": "refused"`, with the deliveries up to that message; what the
-  attempt observed of the clock, the host's tz data and the counters may be committed. A peer outside VIZ that gets
+  refused for a violation or an error (500): `"outcome": "refused"`, with the deliveries up to that message, which is the
+  last and gives the status, also when one before it was rejected; what the attempt observed of the clock, the host's
+  tz data and the counters may be committed. A peer outside VIZ that gets
   units must do the same: take them in one commit, turn a message away for itself alone, and answer 2xx; one that
   refuses a unit whole for one of its messages loses the others. A unit is taken only on a 2xx answer (a redirect is
   not followed, and takes nothing); it is tried up to 3 times, each try bounded by the timeout from its start, the

@@ -575,6 +575,10 @@ function statusOf(d: Delivery): number {
   return d.outcome === "rejected" ? 409 : d.outcome === "refused" ? 429 : d.outcome === "violation" ? 500 : d.outcome === "deferred" ? 503 : 200;
 }
 
+/** The status of a unit's answer: 200 once it is taken, whatever became of each message; else that of the delivery that
+ *  turned it away. One before it may be a rejection, whose 409 would have the sender give up a unit that only waits */
+function unitStatus(a: UnitAnswer): number { return a.outcome === "taken" ? 200 : a.turned ? statusOf(a.turned) : 500; }
+
 /** The Retry-After of a deferral (see the header): for retention by age (durable-proof.md 3.7), its `retryIn` in whole
  *  seconds, rounded down (the body's `retry_in` has the ms, refusal-policy.md 4.2); otherwise 1 */
 function retryAfterOf(d: Delivery): Record<string, string> {
@@ -1524,8 +1528,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     const headers = (d: Delivery | undefined, replayed: boolean | undefined) => ({ ...(d ? retryAfterOf(d) : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) });
     if (t.unit || (from !== undefined && bare.length)) {
       runtime.receiveUnit(entity, port, msgs.map((m, k) => ({ msg: m.msg, values: m.values, id: ids[k] })), { ...asks, ack: (a, replayed) => {
-        const bad = a.deliveries.find((d) => statusOf(d) !== 200), late = a.outcome !== "taken" && bad?.outcome === "deferred" ? bad : undefined;
-        const status = a.outcome === "taken" ? 200 : bad ? statusOf(bad) : 500;
+        const late = a.turned?.outcome === "deferred" ? a.turned : undefined, status = unitStatus(a);
         if (!replayed) for (const d of a.deliveries) t.met(d);
         ack(status, t.unit ? { outcome: a.outcome, ...(late?.reason === "retention" ? { retry_in: late.retryIn } : {}), deliveries: a.deliveries.map(t.body) } : a.deliveries[0] ? t.body(a.deliveries[0]) : { outcome: a.outcome }, headers(late, replayed));
       } });
@@ -1719,13 +1722,11 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         runtime.receiveUnit(entity, port, msgs, {
           ...key, ...sender, ...beforeOf(msgs, false),
           ack: (a: UnitAnswer, replayed) => {
-            const bad = a.deliveries.find((d) => statusOf(d) !== 200);
-            const status = a.outcome === "taken" ? 200 : bad ? statusOf(bad) : 500;
             // a deferred unit has its deferral's Retry-After, as a single message has (11.5); one deferred by retention by
             // age, its retry_in in the body too, where a VIZ sender reads it
-            const late = a.outcome !== "taken" && bad?.outcome === "deferred" ? bad : undefined;
+            const late = a.turned?.outcome === "deferred" ? a.turned : undefined;
             const wait = late?.reason === "retention" ? late : undefined;
-            reply(status, { outcome: a.outcome, ...(wait ? { retry_in: wait.retryIn } : {}), deliveries: a.deliveries.map((d, k) => deliveryBody(d, port, msgs[k]?.msg ?? "")) },
+            reply(unitStatus(a), { outcome: a.outcome, ...(wait ? { retry_in: wait.retryIn } : {}), deliveries: a.deliveries.map((d, k) => deliveryBody(d, port, msgs[k]?.msg ?? "")) },
               { ...(late ? retryAfterOf(late) : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) }, true);
           },
         });

@@ -69,19 +69,23 @@ breaking changes.
   outcome of each message, also when a message was rejected (before: 409 or 429, for a unit of one message too); a
   client's request, without the fencing headers, is answered as before. The sender's `onNotice` tells of the messages
   that the receiver did not take. A unit is still refused whole when a message of it is deferred, or its step is
-  refused for a violation. A rejected unit that an earlier run had handed no longer holds its queue for ever, and what
-  a unit's own messages leave in flight never defers it. A transport of the host's own may give the ids that the
-  receiver rejected (`HandOff.rejected`). The stored form is the same, but for a mark on such a notice while it is not
-  told. `test/two-services.ts` plays every walk of the durable runtime beside the same messages given one after the
-  other.
-- **After a contract timeout whose handler uses the key again, the runtime went on with the old conversation of its peer
-  (L0-F17).** A proved program could be refused a step as `queue_full`, one that sends past `queue` could go through,
-  and after enough such timeouts in a row the peer's answer was deferred for ever. With `key exchange` the new exchange
-  had the id of the old one, whose late reply was taken for its own. The peer's side and the exchange now end with the
-  conversation; an instance that an older version stored after such a timeout is corrected as it is read where the
-  timeout had discarded a message in flight, and what is stored shows it. Where it had discarded none, it goes on as it
-  was: a step may be refused once as `queue_full`, until the messages in flight settle. An exchange that an older
-  version opened again keeps its id until it ends, and the late reply of the first is taken for its own.
+  refused for a violation, and the answer is then that message's (503 or 500), also after one that was rejected. A
+  rejected unit that an earlier run had handed no longer holds its queue for ever, and what a unit's own messages leave
+  in flight never defers it. A transport of the host's own may give the ids that the receiver rejected
+  (`HandOff.rejected`). The receiver is what has to be upgraded: one of an older version goes on refusing a unit whole.
+  An older sender settles its units rightly, but its host has no notice of a message that was rejected. The stored form
+  is the same, but for a mark on such a notice while it is not told. `test/two-services.ts` plays every walk of the
+  durable runtime beside the same messages given one after the other.
+- **After a contract timeout whose handler uses the key again, the runtime went on with the old conversation of its
+  peer (L0-F17).** A proved program could be refused a step as `queue_full`, one that sends past `queue` could go
+  through, and after enough such timeouts in a row the peer's answer was deferred for ever. With `key exchange` the new
+  exchange had the id of the old one, whose late reply was taken for its own. The peer's side and the exchange now end
+  with the conversation; an instance that an older version stored after such a timeout is corrected as it is read where
+  the timeout had discarded a message in flight, and what is stored shows it. Where it had discarded none, it goes on
+  as it was: a step may be refused as `queue_full` until the messages in flight settle or the conversation ends, and a
+  VIZ peer gives its message up after its tries, which may stop that conversation. So let the queues of a service with
+  contract timeouts drain before the upgrade. An exchange that an older version opened again keeps its id until it
+  ends, and the late reply of the first is taken for its own.
 - **What the host is told.** A port on which the component itself opens conversations that do not settle, past
   `max + 65`, gives the notice too, also when one step opens many: it says how many there are after the step. A promise
   that `HandOff.ended` returns and that rejects goes to `onNotice`, as what it throws does; it could end the process.

@@ -298,8 +298,9 @@ export type Answer = "taken" | "lost" | "unknown" | "fenced" | "deferred";
 
 /** What a unit receipt answers (3.7): the deliveries in order, and whether the unit was taken (in one commit, each of its
  *  messages received, rejected or refused as its delivery says) or refused (none of it committed: a message of it was
- *  deferred, or its step was refused for a violation). */
-export interface UnitAnswer { outcome: "taken" | "refused"; deliveries: Delivery[] }
+ *  deferred, or its step was refused for a violation). `turned`, of a unit refused: the delivery that turned it away,
+ *  which the answer to the unit is for (one before it may be a rejection, which turns nothing else away) */
+export interface UnitAnswer { outcome: "taken" | "refused"; deliveries: Delivery[]; turned?: Delivery }
 
 /** The options of a delivery: its id, its conversation's key, its store (a VIZ sender, for D2's holds), who sends it on a port
  *  with `from` (`sender`, as the host authenticated it), whether it is
@@ -1766,7 +1767,7 @@ export class DurableRuntime {
           throw over;
         } else if (adm) {
           const d: Delivery = { outcome: "deferred", reason: "retention", retryIn: adm.wait, events: [], sent: [] };
-          answer = unit ? { outcome: "refused", deliveries: [d] } : d;
+          answer = unit ? { outcome: "refused", deliveries: [d], turned: d } : d;
           shaped = shape(answer, null);
           deferred = true;
           if (ack) this.effect(x, "refusal", [], tell(shaped));
@@ -1926,7 +1927,7 @@ export class DurableRuntime {
     // the identities the commit records (one identified by its attempt, A4, only for a unit refused whole: its id)
     const occ = refused && unit ? sifted.occ : sifted.occ.filter((o) => !o.startsWith("A4|"));
     if (refused) {
-      answer = unit ? { outcome: "refused", deliveries: ds } : last;
+      answer = unit ? { outcome: "refused", deliveries: ds, turned: last } : last;
       // a unit refused whole records its occurrences under an id from their identities, the same at every attempt
       const id = unit && occ.length ? occurrenceId(x, occ) : undefined;
       // line 5: an observation commit, when the monitors recorded something (Q17)

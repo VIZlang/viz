@@ -1521,11 +1521,14 @@ of the 503. Three things differ in what is stored.
   *Where the timeout discarded nothing the side does not show either*: all that was sent had settled, and the handler
   opened the key again. Its `cfg` holds the peer still, which is where it was before the timeout. But its `fol` follows
   runs of the old conversation, which count as not passed what the peer took. So a step that answers the peer can be
-  refused once as `queue_full`, in a proved program, until the messages in flight settle; after that it is taken. That
-  no member of `fol` ends at the component's state shows some of these sides, and is not used. It misses the most
-  common one, a handler that sends the same message again, since the old run ignores that message and ends in the same
-  state. And it is no sign of a timeout by itself: in the walks of the two tests of two ends it is true of sides whose
-  contract has no timeout at all.
+  refused as `queue_full`, in a proved program: each time that such a message comes, until the messages in flight
+  settle or the conversation ends. Over HTTP a VIZ peer settles its message `lost` after its tries, and both ends may
+  then stop where they are. (Run: an `Open` that settled, a timeout whose handler sends `Open` again, and the peer's
+  `Rep` before that one's answer. `Rep` is answered 500 three times and settled `lost`.) So a store with contract
+  timeouts drains its queues before the upgrade. That no member of `fol` ends at the component's state shows some of
+  these sides, and is not used. It misses the most common one, a handler that sends the same message again, since the
+  old run ignores that message and ends in the same state. And it is no sign of a timeout by itself: in the walks of
+  the two tests of two ends it is true of sides whose contract has no timeout at all.
   *An exchange that the version before opened again* in a timeout's handler was sent with the id of the one that closed,
   and keeps it, since the peer has it. The late reply of the first is still taken as the reply of the second, whose own
   is then rejected, until that exchange ends. The next one has an id of its own.
@@ -2347,6 +2350,9 @@ in one commit. The points below settle what that asks. A choice that is open to 
    And a peer would see the unit's first messages without the others, which L5 of durable-proof.md excludes. Nothing
    is lost by it: the unit stays at its sender, as a message that waits does, so it is a longer time on the network. A
    violation or a throw is the receiver's own fault or its host's; of a proved receiver there is none under E1 to E5.
+   The answer is that of the message that turned the unit away (`UnitAnswer.turned`): 503 with its `Retry-After`, or
+   500. It is not that of a message rejected before it, whose 409 would have the sender settle the whole unit `lost`
+   after its tries, where it only has to wait.
 2. *A unit in which nothing is taken is committed too, also a unit of one message* (V). Its answer is 200, with the
    outcome in the body, where it was 409 or 429 and the sender tried three times. The model takes the message off the
    network at its first arrival, and its outcome is the one of that arrival. It also ends a wait: a unit that an
@@ -2392,6 +2398,12 @@ show the peer a part of a step, which L5 excludes, and would not help a peer tha
 contract. A peer that refuses a unit whole for one message loses the others: that is a breach of E2, and the sender's
 host has a notice that the unit is settled `lost`. A sender of a version before units hands one message at a time,
 with no fencing headers, and nothing changes for it.
+
+**Two versions at the two ends.** What becomes of a unit is the receiver's doing, so it is the receiver that has to be
+upgraded. One of a version before refuses a unit whole for a message rejected in it, whatever version sends it, and the
+sender settles it `lost`, with the notice that says so. A sender of a version before reads the 200 of an upgraded
+receiver as the unit taken, and settles it, which is right; but it does not read what became of each message, so its
+host has no notice of the ones rejected.
 
 **What it costs.** Nothing on the wire but the status of an answer to a unit, and nothing in the store. No verdict,
 state count or counterexample changes: no part of the checker is touched.
@@ -2568,22 +2580,24 @@ services on the two ends of one contract, each the peer of the other, and either
 asks that every message on its way is taken, rejected or refused once all the others are; that a message leaves the
 messages in flight only once it reached the other end, or a contract timeout of its own service ended the conversation
 it was sent in, and no other; that a message that arrives is never a violation; and that the number of deferrals is the
-recorded one, none. The walks written by hand are those of L0-F12, of L0-F13 with each budget and without one, of
-L0-F14 for a timeout and for `max`, of L0-F17, where what the first conversation sent comes after the timeout, also as
-a unit answered once the next one came, and of the four programs of L0-F16; the others are over 90 seeds, a third of
-the keyed contracts with a contract timeout, half of these at the end that opens, whose handler opens the key again,
-and 45 seeds of programs whose steps send up to three messages: units. *A unit is its messages* (L0-F16): each walk of
-the durable runtime is played on the runtime in memory too, which gets the messages of each unit one after the other,
-and the two must be the same step by step, with the same outcome for every message. In all: 99 programs, 2,126 walks,
-6,561 messages received, 851 rejected, 60 refused, 537 timeouts that fired, 160 units of several messages, 30 of them
-with one taken and one not, 44 of the walks over `serveHttp` and `serveDurable`, where the network between the two
-holds each request and each answer as long as it likes. About 80 seconds; `--seeds N` plays more. L0-F15 is played too,
-in its two ways, as an open item: the test fails if one no longer ends in its wait. Both adapters are checked to pause
-before they send a deferred message again, and `serveHttp` to write a notice to standard error where the host gives no
-`onNotice`. `--mutations` undoes the rules one at a time (no take, the wait at `max + 1` entries, no timeout and no
-`max` of the peer, a unit refused whole, a unit cut at the message rejected, a side that goes on past a timeout, an
-answer of a unit discarded that settles the next one, a timeout that drops the messages of every conversation, no
-pause, no notice): each fails.
+recorded one: 20, all of one walk, in which a unit that is rejected in part comes four times to a port that is full,
+and is taken once there is room. Over HTTP the walk asks for the status 503 of each. The walks written by hand are
+those of L0-F12, of L0-F13 with each budget and without one, of L0-F14 for a timeout and for `max`, of L0-F17, where
+what the first conversation sent comes after the timeout, also as a unit answered once the next one came, of the four
+programs of L0-F16, and of that unit deferred; the others are over 90 seeds, a third of the keyed contracts with a
+contract timeout, half of these at the end that opens, whose handler opens the key again, and 45 seeds of programs
+whose steps send up to three messages: units. *A unit is its messages* (L0-F16): each walk of the durable runtime is
+played on the runtime in memory too, which gets the messages of each unit one after the other, and the two must be the
+same step by step, with the same outcome for every message. In all: 100 programs, 2,131 walks, 6,521 messages received,
+888 rejected, 56 refused, 576 timeouts that fired, 176 units of several messages, 25 of them with one taken and one
+not, 46 of the walks over `serveHttp` and `serveDurable`, where the network between the two holds each request and each
+answer as long as it likes. About 100 seconds; `--seeds N` plays more. L0-F15 is played too, in its two ways, as an
+open item: the test fails if one no longer ends in its wait. Both adapters are checked to pause before they send a
+deferred message again, and `serveHttp` to write a notice to standard error where the host gives no `onNotice`.
+`--mutations` undoes the rules one at a time (no take, the wait at `max + 1` entries, no timeout and no `max` of the
+peer, a unit refused whole, a unit cut at the message rejected, a side that goes on past a timeout, an answer of a unit
+discarded that settles the next one, a timeout that drops the messages of every conversation, a unit deferred that is
+answered for the message rejected in it, no pause, no notice): each fails.
 
 What it does not cover: the runs are the model's, so the environment in them satisfies E1 to E5 and C4f by
 construction (the test settles each message when the model's peer takes it, in that order, or later with

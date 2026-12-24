@@ -2016,11 +2016,6 @@ export class Runtime {
       inst.peer.set(qk, { ...rest, log, cfg: this.peerAnywhere(i), ...(side.fol ? { fol: [{ e: c?.mv ?? this.sem.ports[i].contract.initial, p: log.map((x) => x.n), f: [], u: [] }] } : {}) });
     }
   }
-  /** L0-F8: whether messages may come in a unit (`receiveUnit`), which is refused whole when a member is not
-   *  taken: the peer has then sent members that the component would have taken alone. Only the durable runtime takes
-   *  units (it registers `ageOf` for every 0.1 runtime it makes); each of its ports whose start is computed takes them,
-   *  on both sides (a request port takes one message at a time, and has no start of its own). */
-  private takesUnits(): boolean { return this.ageFn !== undefined; }
   /** The points of `peerStarts`: the least set closed under the moves of the two sides, over nodes of the component's
    *  state (`CLOSED`: no conversation), the peer's state and the messages of the component it has not passed: the oldest
    *  `keep` in order (`y`), the kinds of the later ones as a set (`f`, joined over equal nodes, as `u` is). Null past
