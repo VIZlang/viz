@@ -203,6 +203,9 @@ breaking changes.
   409 `runtime.received_before`, and does not run, for every program of `serveDurable`; a VIZ peer's own is answered from its record.
   An instance has one more optional member in the store (`callers`). The refused start leaves the run that serves as it was,
   on VIZ's engine too: a `Store` may give `look()`, the store as it is before the fence (new, optional).
+- **The durable runtime refuses to start on a store that a later version wrote and that it cannot follow (`runtime.stored_needs`, new; docs/design/item9-proof.md, 3.14).** The stored payload of an instance
+  may have a list `needs`, the names of what a reader must know; this version writes none. The start is refused before the fence, so a run that serves goes on, and nothing stored changes.
+  Tested by `test/frontend-durable.ts`, gate `needs`, and its mutations.
 - **Reads and senders in `DurableRuntime` (item 9 of 0.2, milestone M3; docs/spec.md, "In the durable runtime";
   docs/design/item9-proof.md, 3.10).** `read` gives a value on the last committed state, with the instance's count of commits, and
   is refused on a fenced run; `receive` and `receiveUnit` take `sender`, checked before the store is read; `authorize` asks

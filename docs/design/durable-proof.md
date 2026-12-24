@@ -542,7 +542,8 @@ RESTART
   1  take a generation h (section 7); fence(h) before any read (R5); open the engine (recovery, section 6.5, up to
      the seals of durable-op6.md 4.4)
   2  X := list()
-  3  for each x in X: CHECK(x, read(x)) (no expectation: K0 is skipped); a breach quarantines x and is reported
+  3  for each x in X: CHECK(x, read(x)) (no expectation: K0 is skipped); a breach quarantines x and is reported. A payload
+     that needs what this version does not know ends the start, before step 1 when it is there then (item9-proof.md 3.14)
   4  for each healthy x: rebuild the Instance from the payload; mark the head unit of each queue "may have been
      handed", its outcome unknown (Lemma U), on every instance, before anything below calls the host (from here on an
      entry is taken); report a wall clock behind the largest instant the store holds (Q7); re-arm every timer and

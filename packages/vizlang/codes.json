@@ -351,6 +351,16 @@
       ]
     },
     {
+      "code": "runtime.stored_needs",
+      "area": "runtime",
+      "rule": "spec.md#generating-code-and-running-it",
+      "summary": "The durable runtime was started on a store that a later version of VIZ wrote: the payload of an instance names, in its 'needs', members that this version does not know ('needs' of the values; null when it is no list of names). Nothing is run, and what is stored is kept as it is.",
+      "values": [
+        "entity",
+        "needs"
+      ]
+    },
+    {
       "code": "runtime.timeline_none",
       "area": "runtime",
       "rule": "spec.md#timelines-01",

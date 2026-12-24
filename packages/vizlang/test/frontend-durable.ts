@@ -12,7 +12,7 @@ import * as http from "../src/runtime/http.js";
 import type * as HttpT from "../src/runtime/http.js";
 import { Engine, RealFS } from "../src/runtime/store/engine/index.js";
 import { internalOf } from "../src/runtime/durable/index.js";
-import type { Json, Store, Txn } from "../src/runtime/store/index.js";
+import type { Json, Snapshot, Store, Txn } from "../src/runtime/store/index.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { newStore, onEngine } from "./engine-store.js";
 import { type Mutation, eachMutant } from "./mutant.js";
@@ -515,6 +515,142 @@ async function handOff(h: H) {
   } finally { await to.close(); }
 }
 
+/** a store as a later version uses it: its commits give a payload the member `needs`, and it reads one with it when it `knows` the names */
+class Later extends Counted {
+  needs: unknown = undefined; knows = true;
+  /** the same store, for a version that knows no such name */
+  static old(s: Later): Later { const o = new Later(); Object.assign(o, { of: s.of, knows: false }); return o; }
+  private known(D: Snapshot): Snapshot { if (!this.knows || !D.state) return D; const { needs: _, ...payload } = D.state.payload as Record<string, Json>; return { ...D, state: { ...D.state, payload } }; }
+  override read(x: string) { return this.known(super.read(x)); }
+  override get look(): Store["look"] { const l = super.look; return l && (() => { const at = l(); return { list: () => at.list(), read: (x) => this.known(at.read(x)) }; }); }
+  override commit(x: string, expect: number, g: number, T: Txn) { return super.commit(x, expect, g, this.needs === undefined ? T : { ...T, state: { ...T.state, payload: { ...(T.state.payload as object), needs: this.needs } as Json } }); }
+}
+/** item9-proof.md 3.14: a payload that names a member this version does not know */
+async function needs(h: H) {
+  const go = (s: Served, id: string, e = "e", n = 4) => s.ask("POST", `/v0/${encodeURIComponent(e)}/go/Go`, { "message-id": id }, put(n));
+  const hit = (s: Served, id: string, n = 1, e = "e") => s.ask("POST", `/v0/${e}/cli/Put`, { ...A, "message-id": id }, put(n));
+  type Refusal = { code?: string; coded?: { values: unknown }; message: string } | null;
+  const start = async (store: Counted, g: Gen, o: Options = {}): Promise<Refusal> => { try { await (await served(h, g, o, store)).close(); return null; } catch (e) { return e as never; } };
+  /** all that the store holds, its fences too */
+  const whole = (s: Counted, ...xs: string[]) => json([xs.map((x) => { const D = s.of.read(x); return [D.state, [...D.records]]; }), s.of.stops()]);
+  const unsettled = (s: Counted, e = "e") => s.of.read(e).records.size && s.of.outbox(e).filter((x) => x.status === "unsettled").length;
+  const until = async (f: () => unknown) => { for (let i = 0; i < 400 && !f(); i++) await new Promise((r) => setTimeout(r, 10)); };
+  const refused = async (store: Later, g: Gen, want: unknown, what: string, o: Options = {}, entity = "e"): Promise<string> => {
+    const e = await start(store, g, o);
+    must(e?.code === "runtime.stored_needs" && json(e.coded?.values) === json({ entity, needs: want }), `${what}: the start gives ${e ? `${e.message.slice(0, 300)} ${json(e.coded?.values)?.slice(0, 200)}` : "no error"}`);
+    return e!.message;
+  };
+
+  // two instances with a payload of a later version, one with a unit in flight to the other
+  const at = new Later(), from = new Later();
+  at.needs = from.needs = ["limits"];
+  let port = 0;
+  await withServer(h, open, { authenticate: who }, async (s) => {
+    port = Number(new URL(s.s.url).port);
+    must((await hit(s, "r")).status === 200, "a later version does not take a message");
+    // beside the run that serves: every start is refused before its fence, and nothing changes
+    for (const [what, o] of [["without authenticate", {}], ["with authenticate", { authenticate: who }], ["with unnamedCallers", { unnamedCallers: true }]] as [string, Options][]) {
+      const was = whole(at, "e"), old = Later.old(at);
+      await refused(old, open, ["limits"], what, o);
+      must(whole(at, "e") === was && old.commits === 0, `${what}, a start refused changes the store`);
+    }
+    must((await hit(s, "s")).status === 200 && !s.s.runtime.isStopped, "a start refused ends the run that serves");
+  }, at);
+  const lost: unknown[] = [], to = { peers: { cli: `http://127.0.0.1:${port}` }, peerAuth: "none", attempts: 1, retryDelay: 5, onLost: (_e: string, m: unknown) => { lost.push(m); } } as Options;
+  await withServer(h, peerOfShop, to, async (s) => {
+    must((await go(s, "g")).status === 200, "the sender refuses its message");
+    const was = whole(at, "e");
+    await refused(Later.old(at), open, ["limits"], "with a unit on its way");
+    await new Promise((r) => setTimeout(r, 50));
+    must(whole(at, "e") === was && unsettled(from) === 1 && !lost.length, `a unit for an instance that is refused is lost: ${unsettled(from)} in flight, ${lost.length} lost`);
+  }, from);
+  const mine = whole(from, "e");
+  await refused(Later.old(from), peerOfShop, ["limits"], "with a unit in its outbox", to);
+  must(whole(from, "e") === mine, "a start refused changes the outbox");
+  // the version that knows the name again: the unit is handed and taken, once
+  await withServer(h, open, { authenticate: () => "A", peerAuth: "none", port } as Options, async (s) => {
+    await withServer(h, peerOfShop, to, async () => { await until(() => unsettled(from) === 0); }, from);
+    must(unsettled(from) === 0 && !lost.length && await s.sum() === 6, `the unit is not taken once by the version that knows the name: the sum is ${json(await s.sum())}, ${unsettled(from)} in flight`);
+  }, at);
+
+  // a store with no look that is read only once it is fenced: refused after the fence, with nothing written but the stop record
+  const late = new (class extends Later {
+    begun = false;
+    override get look() { return undefined; }
+    override fence(g: number) { this.begun = true; return super.fence(g); }
+    override list() { if (!this.begun) throw new Error("fence it first"); return super.list(); }
+  })();
+  Object.assign(late, { of: from.of, knows: false });
+  const kept = () => { const D = from.of.read("e"); return json([D.state, [...D.records]]); }, held = kept();
+  await refused(late, peerOfShop, ["limits"], "after its fence", to);
+  const ends = late.stops();
+  must(kept() === held && late.commits === 0, "a start refused after its fence changes the instance");
+  must(ends.stopped.includes(ends.fenced.at(-1)!), `a start refused after its fence leaves no stop record: ${json(ends)}`);
+
+  // what `needs` may be, and what the host is told of it
+  const one = async (needs: unknown, entity = "e"): Promise<Later> => { const s = new Later(); s.needs = needs; await withServer(h, peerOfShop, to, async (r) => { must((await go(r, "g", entity)).status === 200, "a message is refused"); }, s); return Later.old(s); };
+  for (const [is, want] of [[["constructor", "inst"], ["constructor"]], [["a", "callers", "b", "a"], ["a", "b"]], [null, null], ["callers", null], [["callers", 1], null], [{ callers: true }, null], [[["inst"]], null], [true, null]] as [unknown, unknown][]) {
+    const said = await refused(await one(is), peerOfShop, want, `needs ${json(is)}`);
+    must(want ? said.includes('"' + (want as string[])[0] + '"') : said.includes("no list of names"), `needs ${json(is)}: ${said}`);
+  }
+  const odd = "a\u0007\u009b\u2028\u202eb\n", said = await refused(await one([odd], odd), peerOfShop, [odd], "with control characters", {}, odd);
+  must(!/[\p{C}\p{Zl}\p{Zp}]/u.test(said) && said.includes("\\u0007\\u009b\\u2028\\u202eb\\n"), `a control character is not escaped: ${json(said)}`);
+  const many = Array.from({ length: 1000 }, (_, k) => `${k}`.repeat(300)), long = await refused(await one(many), peerOfShop, many, "with many names");
+  must(long.length < 2000 && long.includes("1000"), `the message has ${long.length} characters`);
+  for (const is of [[], ["callers"], ["inst", "index", "breaches", "lost"]]) {
+    const s = await one(is);
+    await withServer(h, peerOfShop, to, async (r) => {
+      must((await go(r, "g")).headers["idempotent-replayed"] === "true" && (await go(r, "h")).status === 200, `needs ${json(is)}, all of them known, is not served`);
+      must(!("needs" in (s.of.read("e").state!.payload as object)), "this version writes the member");
+    }, s);
+  }
+
+  // a record that is no payload at all is the check's to find: it quarantines its instance, and the others are served
+  const broken = new (class extends Counted {
+    broken = false;
+    override read(x: string) { const D = super.read(x); return this.broken && x === "e" && D.state ? { ...D, state: { ...D.state, c: "none.1", payload: null as Json } } : D; }
+    override get look() { return undefined; }
+  })();
+  await withServer(h, open, {}, async (s) => { for (const e of ["e", "f"]) must((await s.ask("POST", `/v0/${e}/cli/Put`, {}, put(1))).status === 200, "a message is refused"); }, broken);
+  broken.broken = true;
+  await withServer(h, open, {}, async (s) => { must(s.s.runtime.quarantined("e") && !s.s.runtime.quarantined("f") && (await s.ask("POST", "/v0/f/cli/Put", {}, put(1))).status === 200, "a record that is no payload stops the service of the others"); }, broken).catch((e) => { if (e instanceof Fails) throw e; must(false, `a record that is no payload stops the start: ${String(e)}`); });
+
+  // a later version fences this one while it serves: the run is over, and does not speak of the payload
+  const both = new Later();
+  await withServer(h, open, { authenticate: who }, async (s) => {
+    must((await hit(s, "a")).status === 200, "a message is refused");
+    const next = new Later();
+    Object.assign(next, { of: both.of, needs: ["limits"] });
+    await withServer(h, open, { authenticate: who }, async (t) => { must((await hit(t, "b")).status === 200, "the later version does not serve"); }, next);
+    const codes = [() => s.s.runtime.payload("e"), () => s.s.runtime.snapshot("e")].map((f) => { try { f(); return null; } catch (e) { return (e as { code?: string }).code; } });
+    must(json(codes) === '["runtime.stored_needs","runtime.stored_needs"]', `the state of a payload that needs more is given: ${json(codes)}`);
+    const r = await hit(s, "c").then(seen, () => "closed");
+    must(r === "closed" && s.s.runtime.isStopped && !s.log.said.length, `a run fenced by a later version answers ${r}, and says ${json(s.log.said.map(String))}`);
+  }, Object.assign(both, { knows: false }));
+  // and one whose hand-off is answered after that: what it reads for the answer, before any check, says no more than that it is over
+  const mail = new Later();
+  let asked: nodeHttp.ServerResponse | null = null;
+  const receiver = nodeHttp.createServer((q, r) => { q.resume(); asked = r; });
+  await new Promise<void>((r) => receiver.listen(0, "127.0.0.1", r));
+  try {
+    await withServer(h, peerOfShop, { ...to, peers: { cli: `http://127.0.0.1:${(receiver.address() as { port: number }).port}` } }, async (s) => {
+      must((await go(s, "a")).status === 200, "a message is refused");
+      await until(() => asked);
+      const next = new Later();
+      Object.assign(next, { of: mail.of, needs: ["limits"] });
+      await withServer(h, peerOfShop, to, async (t) => { must((await go(t, "b")).status === 200, "the later version does not serve"); }, next);
+      const said: string[] = [], console_ = console.error;
+      console.error = (...x) => { said.push(x.map(String).join(" ")); };
+      try {
+        asked!.writeHead(503, { "viz-store": "SR", "viz-generation": "1", "retry-after": "60" }); asked!.end('{"outcome":"deferred"}');
+        await until(() => s.s.runtime.isStopped || said.length);
+        await new Promise((r) => setTimeout(r, 30));
+      } finally { console.error = console_; }
+      must(s.s.runtime.isStopped && ![...said, ...s.log.notices].some((x) => x.includes("does not know")), `an answer read beside a payload of a later version ${s.s.runtime.isStopped ? "ends the run" : "does not end the run"}, and says ${json([...said, ...s.log.notices])}`);
+    }, Object.assign(mail, { knows: false }));
+  } finally { receiver.closeAllConnections(); receiver.close(); }
+}
+
 /** Lemma W: the checks of a unit cost its size (its step is the runtime's, and costs more: 6.13) */
 async function bounded(h: H) {
   await withServer(h, open, { authenticate: who }, async (s) => {
@@ -699,7 +835,7 @@ async function answers(h: H) {
   }
 }
 
-type Gate = "reuse" | "elsewhere" | "answers" | "credentials" | "withdrawn" | "order" | "peers" | "pages" | "callers" | "apart" | "upgraded" | "faults" | "versions" | "handOff" | "bounded" | "unnamed";
+type Gate = "reuse" | "elsewhere" | "answers" | "credentials" | "withdrawn" | "order" | "peers" | "pages" | "callers" | "apart" | "upgraded" | "faults" | "versions" | "handOff" | "bounded" | "unnamed" | "needs";
 const SAYS: Record<Gate, string> = {
   reuse: "an id used again for another request is refused on every port, in every conversation and beside other ids, with no breach",
   elsewhere: "an id received before does not run in another conversation, with `dedup` or without",
@@ -709,6 +845,7 @@ const SAYS: Record<Gate, string> = {
   order: "PO14: the first check that fails answers, and none before `allow` reads the store; a read writes nothing; the instance's key is the one on record",
   peers: "a VIZ peer is known by its signature: the string that it signs, and what authenticate is given",
   unnamed: "a start that does not name the callers of a store whose ids are by caller is refused before it changes anything, unless the host says to go on",
+  needs: "a payload that names a member this version does not know is refused at the start with a run that serves going on, its messages kept, and is never rewritten",
   pages: "a fencing header with an Origin is refused as not taken yet, in every program and mode",
   callers: "each caller has its own ids, and an id used again for another request does not run",
   apart: "the text of another caller's pair, given as an id, is one more id: nothing of the other is told, and nobody is refused for it",
@@ -718,7 +855,7 @@ const SAYS: Record<Gate, string> = {
   handOff: "a VIZ peer's message is taken once by a program with senders",
   bounded: "Lemma W: the checks of a unit cost its size",
 };
-const GATES: Record<Gate, (h: H) => Promise<void>> = { reuse, elsewhere, answers, credentials, withdrawn, order, peers, pages, callers, apart, upgraded, faults, versions, handOff, bounded, unnamed };
+const GATES: Record<Gate, (h: H) => Promise<void>> = { reuse, elsewhere, answers, credentials, withdrawn, order, peers, pages, callers, apart, upgraded, faults, versions, handOff, bounded, unnamed, needs };
 
 // ---------------------------------------------------------------- the mutations
 
@@ -729,7 +866,7 @@ const MUTANTS: Mutant[] = [
   // a version before the ids by caller, for `versions` and `unnamed`: this one, but that it writes, reads and compares neither the hashes, the pairs nor the mark (the version
   // before refuses a program with a read, so on `open` nothing of its own could be played)
   { gate: "before", name: "a version that knows none of the optional members", file: DUR, from: `, ${WRITES} }`, to: " }", also: [["if (inp?.content) this.used(x, D, P, inp);", ""], ["if (had && inp.callers && !had.content) throw", "if (false as boolean) throw"], [", ...(o.before ? { before: o.before } : {}) });", " });"],
-    [", ...(P.callers || o.callers ? { callers: true } : {})", ""], ["      if (marked(D)) byCaller.push(x);\n", ""], ["if (this.opts.unnamedCallers === false) {", "if (false as boolean) {"]] },
+    [", ...(P.callers || o.callers ? { callers: true } : {})", ""], ["      if (marked(D)) byCaller.push(x);\n", ""], ["if (marked(D)) named.push(x);", ""]] },
   { gate: "none", name: "none", file: F, from: "const AUTH_WAIT = 10_000;", to: "const AUTH_WAIT = 10_000; // the control" },
   { gate: "order", name: "the signature is looked at after the body", file: F, from: "      const peer = wire?.peer(raw);\n      if (wire && !peer) return;\n", to: "      if (wire) { try { JSON.parse(raw.toString() || \"{}\"); } catch { answer(400, {}); return; } }\n      const peer = wire?.peer(raw);\n      if (wire && !peer) return;\n" },
   { gate: "order", name: "two ids of one request are taken", file: F, from: "if (wire && id !== undefined && idem !== undefined && id !== idem) throw", to: "if (false) throw" },
@@ -811,8 +948,8 @@ const MUTANTS: Mutant[] = [
   { gate: "withdrawn", name: "the operator is told at each retry", file: HTTP, from: "    toldOfRetry = true;\n", to: "" },
   { gate: "withdrawn", name: "an id that ends with a comma is not found", file: HTTP, from: "text.lastIndexOf(\",\\\"\", text.length - 4)", to: "text.lastIndexOf(\",\\\"\")" },
   { gate: "withdrawn", name: "an id that ends as another is that one", file: HTTP, from: "at.get(text.slice(text.lastIndexOf(\",\\\"\", text.length - 4) + 1, -1))", to: "[...at].find(([q]) => text.endsWith(`${q.slice(1)}]`))?.[1]" },
-  { gate: "unnamed", name: "a start is refused after its fence alone", file: DUR, from: "if (this.opts.unnamedCallers === false) {", to: "if (false as boolean) {" },
-  { gate: "unnamed", name: "a store that is read only once it is fenced starts no run", file: DUR, from: "} catch { /* the look after the fence */ }", to: "} finally { /* thrown */ }" },
+  { gate: "unnamed", name: "a start is refused after its fence alone", file: DUR, from: "if (marked(D)) named.push(x);", to: "" },
+  { gate: "unnamed", name: "a store that is read only once it is fenced starts no run", file: DUR, from: "} catch { named = []; /* the look after the fence */ }", to: "} finally { /* thrown */ }" },
   { gate: "unnamed", name: "the engine's look is not asked", file: DUR, from: "this.store.look?.() ?? this.store;", to: "this.store;" },
   { gate: "unnamed", name: "a start looks before its fence alone", file: DUR, from: "    try { this.unnamed(byCaller, false); } catch", to: "    try { /* no look */ } catch" },
   { gate: "unnamed", name: "the mark leaves with the next commit", file: DUR, from: "...(P.callers || o.callers ? {", to: "...(o.callers ? {" },
@@ -822,6 +959,22 @@ const MUTANTS: Mutant[] = [
   { gate: "unnamed", name: "the option is not heard", file: HTTP, from: "unnamedCallers: named ? undefined : goOn,", to: "unnamedCallers: named ? undefined : false," },
   { gate: "unnamed", name: "a start with authenticate is refused", file: HTTP, from: "unnamedCallers: named ? undefined : goOn,", to: "unnamedCallers: goOn," },
   { gate: "unnamed", name: "a start does not say that it does not name its callers", file: HTTP, from: "unnamedCallers: named ? undefined : goOn,", to: "unnamedCallers: undefined," },
+  { gate: "needs", name: "a payload is refused after the fence alone", file: DUR, from: "    if (refused) throw refused;\n    this.unnamed(named, false);", to: "    this.unnamed(named, false);" },
+  { gate: "needs", name: "a payload is refused before the fence alone", file: DUR, from: "      if (needs) { this.stopRun(", to: "      if (false as boolean) { this.stopRun(" },
+  { gate: "needs", name: "a start refused after its fence leaves no stop record", file: DUR, from: "this.stopRun(\"the store has a payload that this version cannot read\"); ", to: "" },
+  { gate: "needs", name: "the look is only of a start that names no callers", file: DUR, from: "        if (refused) break;\n", to: "        if (this.opts.unnamedCallers === undefined) refused = null;\n        if (refused) break;\n" },
+  { gate: "needs", name: "a needs that is no list is passed over", file: DUR, from: "needs.every((n) => typeof n === \"string\")) return null;", to: "needs.every((n) => typeof n === \"string\")) return undefined;" },
+  { gate: "needs", name: "the names in needs are not looked at one by one", file: DUR, from: "if (!Array.isArray(needs) || !needs.every((n) => typeof n === \"string\")) return null;", to: "if (!Array.isArray(needs)) return null;" },
+  { gate: "needs", name: "a record that is no payload stops the start", file: DUR, from: "if (!p || !Object.hasOwn(p, \"needs\"))", to: "if (!Object.hasOwn(p, \"needs\"))" },
+  { gate: "needs", name: "a name of JavaScript's own objects is known", file: DUR, from: "!Object.hasOwn(MEMBERS, n)", to: "!(n in MEMBERS)" },
+  { gate: "needs", name: "a member known is refused", file: DUR, from: ".filter((n) => !Object.hasOwn(MEMBERS, n));", to: ";" },
+  { gate: "needs", name: "a name is told twice", file: DUR, from: "[...new Set(needs as string[])]", to: "[...(needs as string[])]" },
+  { gate: "needs", name: "the control characters of a name are told as they are", file: DUR, from: ".replace(/[\\p{C}\\p{Zl}\\p{Zp}]/gu, ", to: ".replace(/[\\u0000-\\u001f]/g, " },
+  { gate: "needs", name: "every name is told whole", file: DUR, from: "JSON.stringify(s.length > 60 ? `${s.slice(0, 60)}...` : s)", to: "JSON.stringify(s)" },
+  { gate: "needs", name: "all the names are told", file: DUR, from: "needs.slice(0, 8).map(quoted)", to: "needs.map(quoted)" },
+  { gate: "needs", name: "this version writes the member", file: DUR, from: ", ...(P.callers || o.callers ? { callers: true } : {})", to: ", ...(P.callers || o.callers ? { callers: true } : {}), needs: []" },
+  { gate: "needs", name: "a run that a later version fenced tells what the payload needs", file: DUR, from: "if (!isA(e, StoredNeeds) || D.F <= this.g) throw e;", to: "if (D.F > 0) throw e;" },
+  { gate: "needs", name: "the state of a payload that needs more is given", file: DUR, from: "  if (refused) throw refused;\n  const p", to: "  const p" },
   { gate: "bounded", name: "a unit reads the store before its form", file: F, from: "          if (u) msgs = messagesOf(", to: "          if (u) wire!.read(entity, port, \"Sum\", []);\n          if (u) msgs = messagesOf(" },
 ];
 

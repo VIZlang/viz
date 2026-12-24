@@ -170,14 +170,42 @@ export interface Lost { id: CommitId; ids: string[]; port: string; why?: string 
 /** The store keeps every value in a canonical form, objects with their keys sorted (../store/canonical.ts), while a
  *  record value of VIZ has its fields in declaration order. So what the runtime must read back as it wrote it is kept
  *  as JSON text: the payload's instance, a commit record's response and trace, and an outbox entry's message. */
-interface StoredPayload { inst: string | null; index: Record<string, IndexEntry[]>; breaches: PendingBreach[]; evicted?: Record<string, number>; fence?: Record<string, number>; peers?: Record<string, string>; verified?: Record<string, boolean>; mon?: Monitors; known?: Record<string, string>; aged?: Record<string, AgedState>; lost?: Lost[]; callers?: true }
+interface StoredPayload { inst: string | null; index: Record<string, IndexEntry[]>; breaches: PendingBreach[]; evicted?: Record<string, number>; fence?: Record<string, number>; peers?: Record<string, string>; verified?: Record<string, boolean>; mon?: Monitors; known?: Record<string, string>; aged?: Record<string, AgedState>; lost?: Lost[]; callers?: true; needs?: string[] }
+/** item9-proof.md 3.14: the members of a payload that this version knows */
+const MEMBERS: Record<keyof StoredPayload, true> = { inst: true, index: true, breaches: true, evicted: true, fence: true, peers: true, verified: true, mon: true, known: true, aged: true, lost: true, callers: true, needs: true };
+/** the names in the `needs` of a payload that this version does not know, each once; null, when it is no list of names; undefined, when there is nothing to refuse */
+function unknownNeeds(p: StoredPayload): string[] | null | undefined {
+  if (!p || !Object.hasOwn(p, "needs")) return undefined; // (a record that is no payload is the check's to find)
+  const needs: unknown = p.needs;
+  if (!Array.isArray(needs) || !needs.every((n) => typeof n === "string")) return null;
+  const not = [...new Set(needs as string[])].filter((n) => !Object.hasOwn(MEMBERS, n));
+  return not.length ? not : undefined;
+}
+/** a text of the store in a message: quoted, cut at 60 characters, and with no control or format character as it is */
+const quoted = (s: string): string => JSON.stringify(s.length > 60 ? `${s.slice(0, 60)}...` : s).replace(/[\p{C}\p{Zl}\p{Zp}]/gu, (c) => [...Array(c.length).keys()].map((i) => `\\u${c.charCodeAt(i).toString(16).padStart(4, "0")}`).join(""));
+/** Item 9 (item9-proof.md 3.14): the payload of `entity` names in its `needs` members that this version does not know (null: its `needs` is no list of
+ *  names). A later version wrote it: no entry on the instance may run here, and nothing of it is changed */
+export class StoredNeeds extends RuntimeError {
+  constructor(readonly entity: string, readonly needs: string[] | null) {
+    super(`${needs ? `the store has a payload of the instance ${quoted(entity)} that names members this version does not know: ${needs.slice(0, 8).map(quoted).join(", ")}${needs.length > 8 ? ` and others, ${needs.length} in all` : ""}`
+      : `the store has a payload of the instance ${quoted(entity)} whose 'needs' is no list of names`}. A later version of VIZ wrote it, and to run without them could run what that version refuses: nothing is run, and the store keeps what it has. Start a version that knows them`,
+      undefined, { code: "runtime.stored_needs", values: { entity, needs } });
+  }
+}
+/** the refusal of what is stored of `x`, or null */
+function refusalOf(x: string, S: StateRecord | null): StoredNeeds | null {
+  const not = S ? unknownNeeds(S.payload as unknown as StoredPayload) : undefined;
+  return not === undefined ? null : new StoredNeeds(x, not);
+}
 /** the message of an outbox entry the durable runtime wrote */
 export const messageOf = (e: OutboxEntry): Outbound => JSON.parse(e.message as string) as Outbound;
 /** the response of a commit record the durable runtime wrote (a delivery's, or a unit's) */
 export const responseOf = (r: CommitRecord): Delivery | UnitAnswer | null => (typeof r.response === "string" ? JSON.parse(r.response) as Delivery | UnitAnswer : null);
-/** the payload of a state record the durable runtime wrote */
-export function payloadOf(S: StateRecord | null): Payload | null {
+/** the payload of the state record of `entity`, which the durable runtime wrote; one that needs what this version does not know is refused */
+export function payloadOf(S: StateRecord | null, entity = ""): Payload | null {
   if (!S) return null;
+  const refused = refusalOf(entity, S);
+  if (refused) throw refused;
   const p = S.payload as unknown as StoredPayload;
   // a payload written before R3 (M4a) has no fence: it has taken no generation of any store; one written before the
   // monitors of 4.7 (M4b-2) has counted no copy
@@ -307,7 +335,7 @@ export interface DurableOptions extends Omit<RuntimeOptions, "output" | "onBreac
    *  copy from its record and acts on none; a receiver not heard from yet is counted */
   copies?: (q: Queue) => boolean;
   /** item 9 (item9-proof.md 3.13), for a run whose adapter does not tell its callers apart: `false`, a store with ids on record by caller is
-   *  refused at the start (`CallersUnnamed`); `true`, it is served all the same, with a notice. Not given: the run does not look */
+   *  refused at the start (`CallersUnnamed`); `true`, it is served all the same, with a notice. Not given: the run does not look for them */
   unnamedCallers?: boolean;
   /** hands a unit to the transport (PUBLISH line 4) */
   transport?: (h: HandOff) => void;
@@ -890,7 +918,7 @@ export class DurableRuntime {
 
   /** The committed payload of `entity` (none: the initial instance), read from the store. */
   payload(entity: string): Payload | null {
-    return payloadOf(this.store.read(entity).state);
+    return payloadOf(this.store.read(entity).state, entity);
   }
   /** The state of an instance as `Runtime.snapshot` gives it, from its committed payload, with time passed to the
    *  clock's now as the next step would pass it (a `tick` commits only what its monitors record, 3.7). */
@@ -1214,20 +1242,34 @@ export class DurableRuntime {
     this.opts.observe?.({ t: "effect", x, kind, keys });
   }
 
-  private payloadOf(D: Snapshot): Payload { return payloadOf(D.state) ?? emptyPayload(); }
+  private payloadOf(D: Snapshot): Payload {
+    try { return payloadOf(D.state) ?? emptyPayload(); } catch (e) {
+      // (a later version wrote it after its fence: this run is over, as at a check)
+      if (!isA(e, StoredNeeds) || D.F <= this.g) throw e;
+      this.stopRun(`fenced: the store's generation is ${D.F}`);
+      throw new RunStopped("fenced by a later version (K6)");
+    }
+  }
 
   // -----------------------------------------------------------------------------------------------------------------
   // RESTART (3.6, R5)
 
   private *startSteps(): Gen<void> {
     if (this.begun) throw new Error("the durable runtime is started once");
-    // item 9 (3.13): a start that is to be refused leaves the store, and the run that serves it, as they are. A store that is read only
+    // item 9 (3.13, 3.14): a start that is to be refused leaves the store, and the run that serves it, as they are. A store that is read only
     // once it is fenced (VIZ's engine) has a look of its own; one whose look throws is looked at after the fence, as every store is
-    if (this.opts.unnamedCallers === false) {
-      let named: string[] = [];
-      try { const at = this.store.look?.() ?? this.store; named = at.list().filter((x) => marked(at.read(x))); } catch { /* the look after the fence */ }
-      this.unnamed(named, false);
-    }
+    let named: string[] = [], refused: StoredNeeds | null = null;
+    try {
+      const at = this.store.look?.() ?? this.store;
+      for (const x of at.list()) {
+        const D = at.read(x);
+        refused = refusalOf(x, D.state);
+        if (refused) break;
+        if (marked(D)) named.push(x);
+      }
+    } catch { named = []; /* the look after the fence */ }
+    if (refused) throw refused;
+    this.unnamed(named, false);
     if (this.store.fence(this.g) !== "ok") { this.stopRun("the store refused the fence: a later run holds it"); throw new RunStopped("fenced at the restart (R5)"); }
     this.sid = this.store.id();
     this.begun = true;
@@ -1242,7 +1284,9 @@ export class DurableRuntime {
     // item9-proof.md 3.12: the key of each instance, as it is on record (the host is not asked), and the keys of two or more
     const pairs = new Map<string, string[]>(), byCaller: string[] = [];
     for (const x of this.store.list()) {
-      const D = this.store.read(x);
+      const D = this.store.read(x), needs = refusalOf(x, D.state);
+      // (3.14: one that a later version wrote since the look before the fence, or that no look could read)
+      if (needs) { this.stopRun("the store has a payload that this version cannot read"); throw needs; }
       if (marked(D)) byCaller.push(x);
       const m = this.mem(x);
       m.listed = true;

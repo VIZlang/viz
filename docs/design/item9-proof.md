@@ -1002,20 +1002,44 @@ client is told any more what became of a request that it made. So the store says
 2. *The start.* `serveDurable` without `authenticate` looks for the member on every instance, before it fences the store, and again on what the restart reads after it. When one has it the start fails with
    `runtime.callers_unnamed`, whose text and values name the first such instance and their number. By the first look the store is as it was, and the run that serves goes on; the second is for a commit between the two, and this
    run then stops, having taken no input and handed nothing. VIZ's engine reads its log at its fence, so it has a look of its own, which changes nothing (`look`, durable-op6.md 4.7, Lemma E4). A first look that throws, and one of a store of the host's that is
-   read only once it is fenced and has no `look`, leaves it to the second: the start is refused all the same, but a run that served the store is then fenced and over. A start with `authenticate` looks for nothing.
+   read only once it is fenced and has no `look`, leaves it to the second: the start is refused all the same, but a run that served the store is then fenced and over. A start with `authenticate` looks for no such member (it looks for that of 3.14).
 3. *To go on all the same* a host gives the option `unnamedCallers: true`, at each such start. The ids on record under a caller are then nobody's: a retry of one is refused (3.11, 7), and a notice (`onNotice`) says so, with the first such instance and
    their number. The member stays. With `authenticate` the option changes nothing. (Rejected: that one such start removes the member. A start after it would refuse a retry with nothing said at the start.)
 4. *A version before.* No published version can read such a store: 0.1.1 has the runtime that keeps nothing and its HTTP adapter (`serveHttp`), and no store. So the only code that reads one and does not know the member is a commit of 0.2 before this point,
    which ignores it, and drops it at its next commit on the instance; what is refused after such a run is said by Lemma N. Nothing is built for that case (OI-27), and the changelog and docs/spec.md do not speak of it.
    **The rule for what comes**: from the first release with the durable runtime on, a payload with a member that changes whether an entry may run is refused by a version that does not know it. Two released versions may then meet on one store,
-   and one that passed over such a member would run what the other had refused. The payload has no form for this yet, since its reader passes over a member it does not know: OI-27.
-5. *What it costs*: a start without `authenticate` reads each instance once more, and on VIZ's engine the log once more; no request costs more.
+   and one that passed over such a member would run what the other had refused. 3.14 gives the rule its form.
+5. *What it costs*: nothing beyond the look of 3.14, which every start makes; no request costs more.
 6. *What it does not find*: a host that gives the same caller another name (OI-25).
 
 **Tests** (`test/frontend-durable.ts`, gate `unnamed`), each point with a mutation: the start refused with the store's bytes and the run that serves as they were; a commit between the two looks; the option, its
 notice and the retry it refuses; a client's id that is the text of a pair, and a host that never gives `authenticate`; a commit without an id after one with; a store on VIZ's engine, whose files and whose serving run a refused start leaves as they were; and a store that the version before wrote to.
 Every gate of the milestone that starts a runtime runs on the reference store and on VIZ's engine (`test/engine-store.ts`, which opens the engine again at each fence, as a start of another process does): `frontend-durable.ts`,
 `frontend-runtime.ts`, `instance-key.ts` and `zones-runtime.ts`. The mutations run on the reference store.
+
+### 3.14 A payload that needs what a version does not know (OI-27 (a))
+
+The rule of 3.13, 4, for the versions that come: one that does not know a member which changes whether an entry may run does not pass over it. It must be in the first release that has the durable runtime, since a reader that is out cannot be taught to refuse. The points are for the
+owner's veto.
+
+1. *The member.* The payload of an instance may have one more optional member, `needs`: a list of names, those of the members that a reader must know. A version writes a name in the same commit as the member that it names, and keeps it as long as the member is there. The name may be of
+   something outside the payload, a field of a commit record or of an outbox entry: every commit writes the payload, so the name is there from that commit on. A member that only informs is not named, and an older version passes over it as before.
+   This version writes no `needs`, so every store of 0.2 has the bytes that it had. It knows the names of the members that it reads (`MEMBERS`, durable-proof.md 3.2); one whose names it all knows is served, and its next commit leaves the list out: it writes those members itself.
+2. *The refusal.* A payload is refused when its `needs` has a name that this version does not know, or is no list of names (then nobody can say what it needs). The error is `runtime.stored_needs`; its text and values have the instance and the names, in the text at most eight of them,
+   each cut at 60 characters, quoted, with every control and format character escaped.
+3. *Where.* At the start, for every host, by the look before the fence of 3.13, 2, so that a start that is refused leaves the store, and the run that serves it, as they were; and again on what the restart reads after the fence, for a payload written between the two and for a store that
+   gives no look: this run then stops, with its stop record, having taken no input, handed nothing and changed no instance. A run that already served was then fenced by this start, and is over. The start is refused whole and not for the one instance: a member may be about the others too,
+   as `callers` and a key are. (Rejected: to refuse at the first read of the instance, which costs no read, but comes after the fence, so that a start made by mistake would end the run that serves.) After the start no such payload is met: only a later run writes one, and its fence
+   ends this run. A read outside an entry (`payload`, `snapshot`) throws the same error.
+   A record that is no payload at all is damage and not a later version's: the check finds it, and quarantines its instance alone.
+4. *What becomes of the messages.* Nothing stored is changed or dropped: the instance's outbox, its timers and the ids on record wait for a version that knows the names. No one answers for the service meanwhile. A VIZ sender has no answer to its hand-off, so the unit stays in its outbox and is
+   handed again (durable-proof.md 3.5), and is never settled lost for it; a client has no answer, and its retry with the same id is found by the version that starts next, or runs then for the first time. That a service is not served is told by its start that fails.
+5. *What it costs.* One more read of each instance at each start, and on VIZ's engine one more read of the log, which a start without `authenticate` made already. Measured on 10,000 instances of one commit each (medians of five starts, on a machine with other work): on the reference
+   store 2.4 s without the look and 2.6 s with it, 0.13 s of it the reads; on VIZ's engine, on files, 7.2 s and 8.6 s, 0.9 s of it the look and 0.2 s the reads. With four commits each, 4.9 s and 5.5 s, and 13.4 s and 17.6 s: on
+   the engine it grows with the log, and is from a sixth to a third of a start. No request costs more.
+
+**Tests** (`test/frontend-durable.ts`, gate `needs`, on both stores), each point with a mutation: starts with and without `authenticate` refused beside a run that serves, which goes on, with the store's bytes and its fences as they were; a unit in the outbox of a refused instance, and one on its way to
+it, both taken once by the version that starts next; a store that is read only once it is fenced; each form of `needs` and its message; what this version writes; and a run that a later version fences while it serves.
 
 ## 4. The generated client
 
@@ -1833,6 +1857,22 @@ recorded so is looked for only under what `authenticate` gave, and with the host
 is marked, a start without `authenticate` serves with nothing said at its start; a retry of an id under a sender on that instance is refused all the same (3.11, 7: the ids are on record in the payload, which that commit keeps), and the first one is told to the operator. The next id recorded under a sender marks it again. So going back and coming again never has a start refused that (4)
 does not allow, and loses the refusal of the start for the instances written meanwhile, and no other. What that commit itself does with such an id is in 3.11, 8.
 
+### 6.16 Lemma V (a payload that a version does not know)
+
+A payload is *foreign* to a version when it has a member `needs` that is no list of names, or that has a name the version does not know. SA1 to SA4 are those of durable-proof.md 2.4.
+
+**Lemma V.** Let a run of this version have the generation `g`.
+(1) If an instance has a foreign payload when the start looks, the start throws, and has written nothing to the store. If one has it when the restart reads it, the start throws, having run no step, answered nothing and handed nothing; it has written its fence and its stop record.
+(2) No commit of the run is computed from a foreign payload, and none replaces one.
+(3) No start is refused so on a store that only versions wrote whose names this one knows; so on none of 0.2.
+
+*Proof.* (1) The look comes before the fence, the start's first write, and reads the payload of every instance until one is foreign. A look that throws (a store that fails once: the start goes on, and reads again), or that misses one written since, leaves it to the restart, which tests the payload of each instance as it reads it, before its check, its
+key, its publishers and any callback of the host; every step, answer and hand-off comes after the restart. (2) A start that goes on read no foreign payload after its fence. Every payload the run commits has no `needs`: the commit builds it from the members it knows, and that is not among those it writes. So a
+foreign payload that is there later was committed by another run, after this run's fence (SA3), so at a generation above `g` (SA2). From then on the store's generation is above `g`: every commit of this run answers `fenced` and changes nothing, and a check of what it reads is fenced (K6). A payload read without a
+check, in an entry on another name, stops the run in the same way. (3) By the test itself: what is refused has a name that this version does not know, or no list. A version writes a list or nothing. ∎
+
+With durable-proof.md 3.5, a unit whose hand-off had no answer is not settled, so a message for a refused instance stays with its VIZ sender; and by (1) and (2) what the instance owes stays in its records. So the first start of a version that knows the names finds the store as the last such version left it.
+
 ## 7. The closed loop: the ledger rows of item 9
 
 | Item | Side | Monitor or reason |
@@ -2483,9 +2523,9 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   was refused after it had fenced a run that served the store. Solutions: (a) the host stops the old run before it starts the new one; (b) the engine reads its log, without a new segment, for a look before the fence. **Built: (b)** (3.13, 2; durable-op6.md 4.7).
 - **OI-27, a version that does not know a member of the payload passes over it.** (3.11, 8; 3.13, 4.) The reader takes the members it knows, and its next commit writes no other; the payload has no number of its form either, and one is passed over in the same way. So a commit of 0.2 before
   3.11 finds no record of an id by caller as it came, and runs a retry of its request a second time. No published version has the durable runtime (0.1.1 has the runtime that keeps nothing, and `serveHttp`), so none can read such a store, and nothing is built for a return between commits of 0.2.
-  What is open is the form of 3.13's rule for the versions that come, which must be in the first release that has the durable runtime: a reader that is out cannot be taught to refuse. Solutions: (a) an optional member `needs`, the names of the members that a reader must know; a version refuses a payload that names one it
+  For the versions that come, the rule of 3.13, 4 must be in the first release that has the durable runtime: a reader that is out cannot be taught to refuse. Solutions: (a) an optional member `needs`, the names of the members that a reader must know; a version refuses a payload that names one it
   does not. No payload of 0.2 has it, so no byte changes, and a member that only informs may still be added without it; (b) a number of the form, higher than the reader's is refused: any new form then refuses every version before it, also where the new member is not used; (c) every unknown member is refused: the same, and a member that only
-  informs could not be added without it. Recommended: (a).
+  informs could not be added without it. **Built: (a)** (3.14, Lemma V of 6.16).
 
 ## 14. Decisions for the owner
 

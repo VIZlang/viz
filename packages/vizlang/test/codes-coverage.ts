@@ -609,6 +609,11 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     let got: unknown;
     try { await (await serveDurable(g, { store, generation: 4, peers: {}, onBreach: () => {}, onNotice: () => {} })).close(); } catch (e) { got = e; }
     expect("runtime.callers_unnamed", "a start that does not name its callers", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    // a payload that a later version wrote, with a member that this one does not know
+    const S = structuredClone(store.read("e").state!);
+    store.write("e", { ...S, payload: { ...(S.payload as object), needs: ["limits"] } });
+    try { await (await serveDurable(g, { store, generation: 5, peers: {}, onBreach: () => {}, onNotice: () => {}, authenticate: () => "a" })).close(); got = null; } catch (e) { got = e; }
+    expect("runtime.stored_needs", "a start on what a later version wrote", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
   }
   // and, under 'key fresh', an opening with a used key
   {

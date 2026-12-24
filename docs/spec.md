@@ -1785,6 +1785,12 @@ The durable mode of the adapter (`serveDurable`, item 1 of 0.2, opt-in; docs/des
 docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable runtime, over a store. What differs:
 - The response is written after the step's commit and its check; a run that has stopped (fenced by a newer run, or
   closed) answers nothing, and closes the connection.
+- **A store that a later version wrote.** When what is stored of an instance needs something that this version does not know, the
+  start fails with `runtime.stored_needs` (`values`: `entity`, and `needs`, the names it does not know, or null when they
+  cannot be read), before anything is run. The store stays as it was, and a run that serves it goes on (a store of the host's that
+  can be read only once it is fenced, and has no `look`, loses that run). Nothing is lost
+  meanwhile: the messages that the service owes stay in the store, a VIZ peer keeps what it could not hand, and a client has no
+  answer and sends its request again with the same id. A version that knows the names goes on from there.
 - `Idempotency-Key` is the message id (with `Message-Id`, both only if equal, else 400): a repeated request on a
   `provides` port whose step committed, also in an earlier run of the store, gets the step's response rebuilt from
   its commit record, with `Idempotent-Replayed: true`; nothing is run or committed. A retry whose commit left the

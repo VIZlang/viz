@@ -21,6 +21,7 @@ import { renderText } from "../src/text.js";
 import type { State } from "../src/run/step.js";
 import { STD, brokerPrograms, corpus, handler, load, sub, worker, type Program } from "./broker-corpus.js";
 import { Explorer, compare, graph, measure, verdictOf, type Graph } from "./broker-explorer.js";
+import { checkNames } from "./names.js";
 
 const args = process.argv.slice(2);
 for (const a of args) if (a !== "--all") throw new Error(`brokers-native: unknown option '${a}'`);
@@ -111,43 +112,48 @@ console.log("[G0: mutations of src/check/brokers.ts]");
   const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/check/brokers.ts");
   const src = fs.readFileSync(file, "utf8");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-brokers-"));
+  /** the program that must show a mutation: another one that does does not count */
+  const by = (name: string): Program => { const x = programs.find(({ c }) => c.name === name); if (!x) throw new Error(`no program is named '${name}'`); return x.p; };
+  const DROPPED: Record<string, string> = { "NB timeout": "NB: a timeout in the contract", "NB instant": "NB: an instant in a message", "c1 deliver": "c1: another state name", "c2 budget": "c2: loss on the port",
+    "c2 order": "c2: order none", "c3 replies": "c3: a reply from another port's handler", "c4 time": "c4: a timer", "c5 pure": "c5: a pure external over the body" };
   // each condition's test dropped (NB's timeout is mutation 10 of section 14, c3 is 5, c5 is 14), then the parts of each
   for (const t of real.CONDITIONS) {
     const rest = real.CONDITIONS.filter((x) => x !== t);
-    const hit = programs.find(({ p }) => JSON.stringify(real.brokerPorts(p.service, p.component, rest)) !== said(real, p));
-    line(hit !== undefined, `${t.condition} (${t.name}) not tested: ${hit ? `fails '${hit.c.name}'` : "no case fails"}`);
+    const name = DROPPED[`${t.condition} ${t.name}`], p = by(name), hit = JSON.stringify(real.brokerPorts(p.service, p.component, rest)) !== said(real, p);
+    line(hit, `${t.condition} (${t.name}) not tested: ${hit ? "fails" : "does not fail"} '${name}'`);
   }
-  const MUTATIONS: [string, string, string][] = [
-    ["c1: the states' names not read", "if (!Object.hasOwn(want, st)) return `it has the state '${st}'`;", "if (!Object.hasOwn(want, st)) return null;"],
-    ["c1: a transition's target not read", "if (want[st][dm] !== to)", "if (want[st][dm] === undefined)"],
-    ["c1: a transition too many", "if (want[st][dm] !== to)", "if (want[st][dm] !== undefined && want[st][dm] !== to)"],
-    ["c1: a second message of the broker not read", "if (jobs.length !== 1)", "if (jobs.length < 1)"],
-    ["c1: Nack not asked for", "for (const m of [\"Ack\", \"Nack\"])", "for (const m of [\"Ack\"])"],
-    ["c1: the replies' fields not read", "if (x.fields.length)", "if (x.fields.length > 9)"],
-    ["c2: loss only", "x.n !== 0 && x.ports", "x.n !== 0 && x.kind === \"loss\" && x.ports"],
-    ["c2: a budget of 0 counted", "x.n !== 0 && x.ports", "x.ports"],
-    ["c2: a budget of another port counted", "x.n !== 0 && x.ports.includes(p.name)", "x.n !== 0"],
-    ["c3: the handler's port not read", "if (h.timer || h.port !== p)", "if (h.timer)"],
-    ["c3: the key not read", "s.key.k === \"id\" && s.key.name === h.key", "s.key.k === \"id\""],
-    ["c3: nested statements not read", "for (const [k, y] of Object.entries(x)) if (k !== \"loc\") walk(y);", ""],
-    ["c4: the service's time not read", "if (service.time) return", "if (service.time && !service.time) return"],
-    ["c4: the date clocks not read", "if (component?.clocks?.length)", "if (component?.clocks?.length === 99)"],
-    ["c4: the timelines not read", "if (component?.lines?.length)", "if (component?.lines?.length === 99)"],
-    ["c5: the ordered arguments not read", "t.k === \"opaque\" || t.k === \"ordered\"", "t.k === \"opaque\""],
-    ["NB not needed by B", "failed.some((f) => f.condition === \"NB\") ? []", "failed.some((f) => f.condition === \"NB\") ? [\"B\"]"],
-    ["a layer claimed that the search does not perform", "BUILT_LAYERS: readonly BrokerLayer[] = []", "BUILT_LAYERS: readonly BrokerLayer[] = [\"B\"]"],
+  const MUTATIONS: [name: string, from: string, to: string, by: string][] = [
+    ["c1: the states' names not read", "if (!Object.hasOwn(want, st)) return `it has the state '${st}'`;", "if (!Object.hasOwn(want, st)) return null;", "c1: a state more"],
+    ["c1: a transition's target not read", "if (want[st][dm] !== to)", "if (want[st][dm] === undefined)", "c1: another state name"],
+    ["c1: a transition too many", "if (want[st][dm] !== to)", "if (want[st][dm] !== undefined && want[st][dm] !== to)", "c1: a second Nack"],
+    ["c1: a second message of the broker not read", "if (jobs.length !== 1)", "if (jobs.length < 1)", "c1: a second message of the broker"],
+    ["c1: Nack not asked for", "for (const m of [\"Ack\", \"Nack\"])", "for (const m of [\"Ack\"])", "c1: no Nack"],
+    ["c1: the replies' fields not read", "if (x.fields.length)", "if (x.fields.length > 9)", "c1: Ack carries a value"],
+    ["c2: loss only", "x.n !== 0 && x.ports", "x.n !== 0 && x.kind === \"loss\" && x.ports", "c2: dup on every port"],
+    ["c2: a budget of 0 counted", "x.n !== 0 && x.ports", "x.ports", "c2 met: loss 0 on the port, loss 1 on another"],
+    ["c2: a budget of another port counted", "x.n !== 0 && x.ports.includes(p.name)", "x.n !== 0", "c2 met: loss 0 on the port, loss 1 on another"],
+    ["c3: the handler's port not read", "if (h.timer || h.port !== p)", "if (h.timer)", "c3: a reply from another port's handler"],
+    ["c3: the key not read", "s.key.k === \"id\" && s.key.name === h.key", "s.key.k === \"id\"", "c3: a reply in another conversation"],
+    ["c3: nested statements not read", "for (const [k, y] of Object.entries(x)) if (k !== \"loc\") walk(y);", "", "c3: a reply under a loop and an if, to an entry's key"],
+    ["c4: the service's time not read", "if (service.time) return", "if (service.time && !service.time) return", "c4: a timer"],
+    ["c4: the date clocks not read", "if (component?.clocks?.length)", "if (component?.clocks?.length === 99)", "c4: a date clock"],
+    ["c4: the timelines not read", "if (component?.lines?.length)", "if (component?.lines?.length === 99)", "c4: a timeline of the component"],
+    ["c5: the ordered arguments not read", "t.k === \"opaque\" || t.k === \"ordered\"", "t.k === \"opaque\"", "c5: a pure external over an ordered value"],
+    ["NB not needed by B", "failed.some((f) => f.condition === \"NB\") ? []", "failed.some((f) => f.condition === \"NB\") ? [\"B\"]", "NB: a timeout in the contract"],
+    ["a layer claimed that the search does not perform", "BUILT_LAYERS: readonly BrokerLayer[] = []", "BUILT_LAYERS: readonly BrokerLayer[] = [\"B\"]", "the std contract, a reply in its handler"],
   ];
-  for (const [n, [name, from, to]] of MUTATIONS.entries()) {
+  for (const [n, [name, from, to, shown]] of MUTATIONS.entries()) {
     if (src.split(from).length !== 2) { line(false, `${name}: the text to replace occurs ${src.split(from).length - 1} times`); continue; }
-    const f = path.join(tmp, `m${n}.ts`);
-    fs.writeFileSync(f, src.replace(from, () => to));
-    let caught: string | null = null;
+    const f = path.join(tmp, `m${n}.ts`), text = src.replace(from, () => to);
+    checkNames(name, "brokers.ts", src, text);
+    fs.writeFileSync(f, text);
+    let caught = false;
     try {
       const M = await import(pathToFileURL(f).href) as typeof Brokers;
-      const hit = programs.find(({ p }) => said(M, p) !== said(real, p));
-      caught = hit ? hit.c.name : null;
+      const p = by(shown), had = said(real, p);
+      caught = said(M, p) !== had;
     } catch (e) { line(false, `${name}: the mutant does not run (${(e as Error).message})`); continue; }
-    line(caught !== null, `${name}: ${caught === null ? "no case fails" : `fails '${caught}'`}`);
+    line(caught, `${name}: ${caught ? "fails" : "does not fail"} '${shown}'`);
   }
   fs.rmSync(tmp, { recursive: true, force: true });
 }

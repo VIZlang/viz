@@ -979,9 +979,9 @@ const MUTATIONS: Mutation[] = [
   { name: "peer-key-notice-absent", what: "11.2: no notice of the store's id and public key at the start", file: HTTP,
     edits: [["  if (auth.mode === \"keys\") notice(", "  if (auth.mode === \"never\") notice("]] },
   { name: "look-reads-twice", what: "item9-proof.md 3.13: the look of a start before its fence reads each instance twice", file: DUR,
-    edits: [["marked(at.read(x))", "[at.read(x), at.read(x)].some(marked)"]] },
-  { name: "look-with-authenticate", what: "item9-proof.md 3.13: a start with authenticate looks at each instance before its fence", file: HTTP,
-    edits: [["unnamedCallers: named ? undefined : goOn,", "unnamedCallers: goOn,"]] },
+    edits: [["        const D = at.read(x);\n", "        at.read(x);\n        const D = at.read(x);\n"]] },
+  { name: "look-without-authenticate-alone", what: "item9-proof.md 3.14: a start with authenticate does not look at the instances before its fence", file: DUR,
+    edits: [["      const at = this.store.look?.() ?? this.store;\n", "      if (this.opts.unnamedCallers === undefined) throw new Error(\"no look\");\n      const at = this.store.look?.() ?? this.store;\n"]] },
   { name: "peer-sender-unsigned", what: "11.2: the sender does not sign its hand-offs", file: HTTP,
     edits: [["    if (auth.key) req.setHeader(\"viz-signature\", signed(mq, auth.key));\n", ""]] },
   { name: "peer-answer-unverified", what: "11.2: the sender does not verify an answer's signature", file: HTTP,
@@ -6735,8 +6735,8 @@ async function settleErrors(mod: Mod, f: Fails, b: Backend): Promise<void> {
     r1.dr.start();
     go(r1.dr, "a1");
     r1.dr.stop();
-    const r = runOf(roomy, be, 2);
-    failNext(r, "read");
+    // (after its fence: a read that fails in the look before it cuts nothing, gate owes)
+    const r: Run = runOf(roomy, be, 2, { hook: (at) => { if (at === "rho1") failNext(r, "read"); } });
     const e = tryIt(() => r.dr.start());
     const e2 = tryIt(() => r.dr.receive("x", "cli", "Beat", [], { id: "b1", ack: () => {} }));
     r.handed[0]?.done("lost");
@@ -9244,7 +9244,7 @@ async function gatePeerWaits(mod: Mod, f: Fails, b: Backend): Promise<void> {
       for (const e of ["E5", "E6"]) r1.runtime.receive(e, "cli", "Go", [], { id: "g1" });
       await r1.close();
       const st5 = be.forRun() as unknown as Record<string, (...a: unknown[]) => unknown>, real = st5.read!.bind(st5), reads = new Map<unknown, number>();
-      // (the reads from the fence on: a start without `authenticate` reads the store before it too, item9-proof.md 3.13)
+      // (the reads from the fence on: a start reads the store before it too, item9-proof.md 3.13)
       const fence5 = st5.fence!.bind(st5);
       st5.fence = (...a) => { reads.clear(); return fence5(...a); };
       st5.read = (x) => { reads.set(x, (reads.get(x) ?? 0) + 1); if (reads.get(x) === 2) throw new Error(`the read of ${String(x)} failed`); return real(x); };
@@ -9830,17 +9830,17 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
     return out;
   };
   const were = new Map<string, number>();
-  type Got = { ops: number; failed: string; text: string; error: string; owing: boolean; told: number; hands: number; left: string[]; wrong: string[]; errors: string[] };
+  type Got = { ops: number; failed: string; looked: boolean; text: string; error: string; owing: boolean; told: number; hands: number; left: string[]; wrong: string[]; errors: string[] };
   const play = (e: OwesEntry, close: Closing, n: number, at: "store" | "clock" = "store"): Got => {
     const be = backendOf(mod, b);
-    let t = 1000, ops = -1, failed = "", error = "", told = 0;
+    let t = 1000, ops = -1, failed = "", error = "", told = 0, fenced = false, looked = false;
     const real = be.forRun();
-    const op = (k: string) => { if (ops >= 0 && ++ops === n) { failed = k; throw new Error("EIO once"); } };
+    const op = (k: string) => { if (ops >= 0 && ++ops === n) { failed = k; looked = !fenced; throw new Error("EIO once"); } };
     // a new method of the store is thrown at too, but for what makes no operation for an entry
     const store = (st: StoreT.Store) => new Proxy(st, { get: (o, k) => {
       const v = (o as unknown as Record<PropertyKey, unknown>)[k];
       if (typeof v !== "function") return v;
-      if (k === "fence") return v.bind(o);
+      if (k === "fence") return (g: number) => { fenced = true; return o.fence(g); };
       return (...a: unknown[]) => {
         if (at === "store") op(String(k));
         return (v as (...z: unknown[]) => unknown).apply(o, a);
@@ -9936,10 +9936,10 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
       timers: [...h.timers].map(([m, s]) => `${m} ${s.generation} at ${s.at}`).sort(),
       due: [...(P?.inst?.due ?? [])].map(([, s]) => `${s.generation} at ${s.at}`).sort(),
     });
-    return { ops: made, failed, text, error, owing, told, hands: tried.length, left, wrong: h.wrong, errors };
+    return { ops: made, failed, looked, text, error, owing, told, hands: tried.length, left, wrong: h.wrong, errors };
   };
   let n = 0;
-  const kinds = new Set<string>();
+  const kinds = new Set<string>(), looks = new Set<string>();
   // an entry that makes no operation of the store and reads no clock is played with no error at all
   for (const e of owesEntries) {
     const plays = [play(e, closings[0]!, 0), play(e, closings[0]!, 0, "clock")], made = plays[0]!.ops + plays[1]!.ops;
@@ -9955,13 +9955,15 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
     for (let k = 1; k <= want.ops && !f.full; k++) {
       const got = play(e, close, k, at);
       n++;
-      kinds.add(got.failed);
-      // (the error reaches the caller, but the stop record's, whose failure is a notice)
-      f.ok(got.failed !== "" && (got.error !== "" || got.failed === "stopRecord") && (e.still ? got.told === 0 : got.told > 0) && !got.owing && !got.left.length && !got.wrong.length && got.hands <= want.hands + 1 && got.text === want.text,
+      (got.looked ? looks : kinds).add(got.failed);
+      // (the error reaches the caller, but the stop record's, whose failure is a notice, and that of a start's look before its fence, which cuts
+      // nothing: the start reads again after it, item9-proof.md 3.13)
+      f.ok(got.failed !== "" && (got.looked ? e.restart === "itself" && got.error === "" && got.told === 0 : (got.error !== "" || got.failed === "stopRecord") && (e.still ? got.told === 0 : got.told > 0)) && !got.owing && !got.left.length && !got.wrong.length && got.hands <= want.hands + 1 && got.text === want.text,
         `[${b}] ${e.name}, the ${at} throwing at operation ${k} of ${want.ops} (${got.failed}), then ${how}: the next entry gives the host what is owed, and the host gets what the run without the error gives (${got.error ? "" : "no error at the caller; "}${got.told ? "" : "not told; "}${got.owing ? "still owing; " : ""}${[...got.left, ...got.wrong].join("; ")}; ${got.hands} hand-offs, ${want.hands} without the error; ${firstDiff(got.text, want.text)})`);
     }
   }
   f.ok(n > 200 && ["read", "commit", "stops", "clock"].every((k) => kinds.has(k)), `[${b}] the store and the clock thrown at in every operation (${n}: ${[...kinds].join()})`);
+  f.ok(f.full || (b === "memory" ? "list,read" : "look") === [...looks].join(), `[${b}] a start's look before its fence thrown at in every operation (${[...looks].join()})`);
   f.ok(f.full || closings.every((c) => !c.is || (were.get(c.name) ?? 0) >= 5), `[${b}] each next entry was the one its name says, after some error (${[...were].map(([c, k]) => `${c}: ${k}`).join("; ")})`);
   await owesEdges(mod, f, b, gens.roomy);
 }
@@ -10375,7 +10377,9 @@ async function owesEdges(mod: Mod, f: Fails, b: Backend, gen: Generated): Promis
         const be = backendOf(mod, b), r1 = make(be, 1);
         for (const x of ["a", "b"]) send(r1, "Go", "g1", x);
         r1.dr.stop();
-        const st = be.forRun() as unknown as Record<string, Op>, real = st.read!.bind(st), reads = new Map<unknown, number>();
+        const st = be.forRun() as unknown as Record<string, Op>, real = st.read!.bind(st), fence = st.fence!.bind(st), reads = new Map<unknown, number>();
+        // (the reads from the fence on: a start reads the store before it too, item9-proof.md 3.13)
+        st.fence = (...a) => { reads.clear(); return fence(...a); };
         st.read = (x) => { reads.set(x, (reads.get(x) ?? 0) + 1); if (reads.get(x) === 2) throw new Error(`EIO of ${String(x)}`); return real(x); };
         return tryIt(() => { new mod.D.DurableRuntime(gen, { store: st as unknown as StoreT.Store, generation: 2, clock: () => 1000, transport: () => {}, onBreach: () => {} }).start(); });
       }],
@@ -12079,8 +12083,8 @@ async function gateOwesRate(mod: Mod, f: Fails, b: Backend): Promise<void> {
     if (!acts) { await s?.close(); s = await serve(); }
     const many = [...seen].filter(([k, n]) => k !== "wake" && n > (RATE_ROUND[k] ?? RATE_ELSE) * (own + wakes));
     f.ok(!many.length, `[${b}] ${fault.name} for ever, at ${entry}${how}: nothing is called without a pause (in ${own} entries and ${wakes} wakes ${many.map(([k, n]) => `${k} ${n} times`).join(", ")})`);
-    // (one start while it fails: the instances listed once and the one instance read once, or one look of VIZ's engine. A start with `authenticate` looks for nothing)
-    const looks = entry !== "the restart" || named ? [] : b !== "memory" ? ["look"] : fault.fails.includes("list") ? ["list"] : ["list", "read"];
+    // (one start while it fails: the instances listed once and the one instance read once, or one look of VIZ's engine, with `authenticate` too: item9-proof.md 3.14)
+    const looks = entry !== "the restart" ? [] : b !== "memory" ? ["look"] : fault.fails.includes("list") ? ["list"] : ["list", "read"];
     f.ok(look.join() === looks.join(), `[${b}] ${fault.name} for ever, at ${entry}${how}: before its fence a start asks the store for ${looks.join(", ") || "nothing"} (${look.join(", ") || "nothing"})`);
     const early = soon.splice(0);
     f.ok(!early.length, `[${b}] ${fault.name} for ever, at ${entry}${how}: the instance is tried again at most once per retryDelay for each cause (${early.slice(0, 3).join("; ")}; ${early.length} in all)`);
@@ -12912,7 +12916,7 @@ const OWN_GATE: Record<string, string[]> = {
     "unknown-held-from-steps",
     "owes-refused-at-once", "owes-violation-at-once", "owes-throw-at-once",
     "owes-refused-dropped", "owed-wake-at-once", "clock-back-others",
-    "look-reads-twice", "look-with-authenticate",
+    "look-reads-twice", "look-without-authenticate-alone",
   ],
   "edges": [
     "stale-notice-after-stop", "stale-notice-after-quarantine",

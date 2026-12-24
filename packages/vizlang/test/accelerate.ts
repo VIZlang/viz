@@ -17,6 +17,7 @@ import { renderText } from "../src/text.js";
 import { comparePeriodic } from "./differential/periodic.js";
 import { generatePeriodic } from "./differential/generate-periodic.js";
 import { rng } from "./differential/generate-timed.js";
+import { checkNames } from "./names.js";
 
 const args = process.argv.slice(2);
 const at = args.indexOf("--seeds");
@@ -498,45 +499,45 @@ for (const [name, [s, c]] of Object.entries(DATED)) {
 
 // ---------------------------------------------------------------- the mutations
 
-/** A mutation: what it breaks (`cost`: no verdict, only the cost that G3 pins), and the texts it replaces (each occurs once in its file of src/check). */
-interface Mutation { name: string; what: string; cost?: true; edits: [file: string, from: string, to: string][] }
+/** A mutation: what it breaks (`cost`: no verdict, only the cost that G3 pins; else `by`: the directed program, or the seed, of G1 that must fail, whatever others do), and the texts it replaces (each occurs once in its file of src/check). */
+interface Mutation { name: string; what: string; by?: string | number; cost?: true; edits: [file: string, from: string, to: string][] }
 const A = "accelerate.ts", K = "keyed.ts";
 const HANDLES = "if (!handlesOf(r.n, slots).every((x, i) => x === (i + 1 === h ? arm.h : i + 1))) return null;";
 const MUTATIONS: Mutation[] = [
-  { name: "stores-now", what: "a cycle that also stores `now` in a variable is accelerated", edits: [
+  { name: "stores-now", by: 69, what: "a cycle that also stores `now` in a variable is accelerated", edits: [
     [A, "r.ops.length !== 2) return null;\n  const [due, arm] = r.ops;", "r.ops.length < 2) return null;\n  const due = r.ops[0], arm = r.ops[r.ops.length - 1];"],
     [A, HANDLES, HANDLES.replace("x === (i", "r.ops.some((o) => o.k === \"make\" && o.h === x) || x === (i")]] },
-  { name: "clocks-move", what: "the other clocks are not compared, only the log is read", edits: [[A, HANDLES, "if (handlesOf(r.n, slots)[h - 1] !== arm.h) return null;"]] },
-  { name: "discrete-changes", what: "a run that changes the discrete state is a cycle", edits: [[K, "if (!c || states[id] !== `${k.discrete}|${zones[id]!.encode()}`) return [k];", "if (!c) return [k];"]] },
+  { name: "clocks-move", by: "two instants exchanged each period", what: "the other clocks are not compared, only the log is read", edits: [[A, HANDLES, "if (handlesOf(r.n, slots)[h - 1] !== arm.h) return null;"]] },
+  { name: "discrete-changes", by: "G2: the gap of section 5", what: "a run that changes the discrete state is a cycle", edits: [[K, "if (!c || states[id] !== `${k.discrete}|${zones[id]!.encode()}`) return [k];", "if (!c) return [k];"]] },
   // (a send alone would not show: it commutes with the cycle, and the state after it has the delivery enabled)
-  { name: "environment", what: "a message of the environment enabled at the state, sent or delivered, is ignored", edits: [[K, "if (!sameRun(y.a, y.ext, x.a, x.ext))", "if (y.a.type !== \"env_send\" && y.a.type !== \"deliver\" && !sameRun(y.a, y.ext, x.a, x.ext))"]] },
-  { name: "externals", what: "the same firing with other external results is taken as the cycle", edits: [[A, " && ea.length === eb.length && ea.every((x, i) => x === eb[i]);", ";"]] },
-  { name: "period-0", what: "a timer re-armed after 0 ms is accelerated", edits: [[A, "if (!(arm.lo > 0)) return null;", ""]] },
-  { name: "alarms", what: "the alarms of timed properties are not in the pass-through test", edits: [[K, "return !f && cutHere === null;", "return (!f || !!f.alarm) && cutHere === null;"]] },
-  { name: "cut-run", what: "a run that the search cuts is not another run", edits: [[K, "return !f && cutHere === null;", "return !f;"]] },
-  { name: "empty-iterate", what: "the search for m runs over every j, an empty iterate read as pass-through", edits: [[A, "const last = at(N) ? N : least(1, N, (j) => !at(j)) - 1;", "const last = N;"]] },
-  { name: "invariants", what: "the invariants of the other clocks are not applied to an iterate", edits: [[A, "for (const x of inv) z.constrain(z.pos(x.h), 0, le(x.b));", ""]] },
-  { name: "lag-once", what: "the lag is counted once, not once per period", edits: [[A, "hi = j * (c.P + L);", "hi = j * c.P + L;"]] },
-  { name: "one-too-far", what: "the jump lands one period after m", edits: [[A, "return { m, zone: at(m)! };", "return { m, zone: at(m + 1) ?? at(m)! };"]] },
+  { name: "environment", by: "a message whose answer depends on the instant", what: "a message of the environment enabled at the state, sent or delivered, is ignored", edits: [[K, "if (!sameRun(y.a, y.ext, x.a, x.ext))", "if (y.a.type !== \"env_send\" && y.a.type !== \"deliver\" && !sameRun(y.a, y.ext, x.a, x.ext))"]] },
+  { name: "externals", by: 709, what: "the same firing with other external results is taken as the cycle", edits: [[A, " && ea.length === eb.length && ea.every((x, i) => x === eb[i]);", ";"]] },
+  { name: "period-0", by: 29, what: "a timer re-armed after 0 ms is accelerated", edits: [[A, "if (!(arm.lo > 0)) return null;", ""]] },
+  { name: "alarms", by: 7, what: "the alarms of timed properties are not in the pass-through test", edits: [[K, "return !f && cutHere === null;", "return (!f || !!f.alarm) && cutHere === null;"]] },
+  { name: "cut-run", by: "another timer's run is cut (more than 12 external results)", what: "a run that the search cuts is not another run", edits: [[K, "return !f && cutHere === null;", "return !f;"]] },
+  { name: "empty-iterate", by: "another timer's run is cut (more than 12 external results)", what: "the search for m runs over every j, an empty iterate read as pass-through", edits: [[A, "const last = at(N) ? N : least(1, N, (j) => !at(j)) - 1;", "const last = N;"]] },
+  { name: "invariants", by: "another timer's run is cut (more than 12 external results)", what: "the invariants of the other clocks are not applied to an iterate", edits: [[A, "for (const x of inv) z.constrain(z.pos(x.h), 0, le(x.b));", ""]] },
+  { name: "lag-once", by: "the phase of the timer when another one fires", what: "the lag is counted once, not once per period", edits: [[A, "hi = j * (c.P + L);", "hi = j * c.P + L;"]] },
+  { name: "one-too-far", by: "the phase of the timer when another one fires", what: "the jump lands one period after m", edits: [[A, "return { m, zone: at(m)! };", "return { m, zone: at(m + 1) ?? at(m)! };"]] },
   // Theorem A
-  { name: "tail-floor", what: "n0 is P / L rounded down", edits: [[A, "Math.ceil(c.P / L)", "Math.floor(c.P / L)"]] },
-  { name: "tail-from-1", what: "the tail starts at the first period", edits: [[A, "const n0 = Math.ceil(c.P / L);", "const n0 = 1;"]] },
-  { name: "tail-early", what: "the tail is counted from the firing before R1", edits: [[A, "Math.min(n0 * c.P,", "Math.min((n0 - 1) * c.P,"]] },
-  { name: "tail-lag-0", what: "a tail is taken with a lag of 0, as if it were 1 ms", edits: [[K, "if (!(sem.lag > 0)) { stepped++; return [k]; }", ""], [A, "Math.ceil(c.P / L)", "Math.ceil(c.P / Math.max(L, 1))"]] },
-  { name: "tail-invariants", what: "the invariants of the other clocks are not applied to the tail", edits: [[K, "tail(k.zone!, c, sem.lag, K, inv)", "tail(k.zone!, c, sem.lag, K, [])"]] },
-  { name: "tail-alarms", what: "the alarms of timed properties are not checked on a tail", edits: [
+  { name: "tail-floor", by: "a gap after a firing at one instant", what: "n0 is P / L rounded down", edits: [[A, "Math.ceil(c.P / L)", "Math.floor(c.P / L)"]] },
+  { name: "tail-from-1", by: "G2: the gap of section 5", what: "the tail starts at the first period", edits: [[A, "const n0 = Math.ceil(c.P / L);", "const n0 = 1;"]] },
+  { name: "tail-early", by: "a gap after a firing at one instant", what: "the tail is counted from the firing before R1", edits: [[A, "Math.min(n0 * c.P,", "Math.min((n0 - 1) * c.P,"]] },
+  { name: "tail-lag-0", by: 597, what: "a tail is taken with a lag of 0, as if it were 1 ms", edits: [[K, "if (!(sem.lag > 0)) { stepped++; return [k]; }", ""], [A, "Math.ceil(c.P / L)", "Math.ceil(c.P / Math.max(L, 1))"]] },
+  { name: "tail-invariants", by: 64, what: "the invariants of the other clocks are not applied to the tail", edits: [[K, "tail(k.zone!, c, sem.lag, K, inv)", "tail(k.zone!, c, sem.lag, K, [])"]] },
+  { name: "tail-alarms", by: 355, what: "the alarms of timed properties are not checked on a tail", edits: [
     [K, "const t = tail(k.zone!, c, sem.lag, K, inv);", "const t = tail(k.zone!, c, sem.lag, K, inv);\n      if (t) noAlarm.add(as(t).zone!.encode());"],
     [K, "let jumps = 0, tails = 0, stepped = 0;", "let jumps = 0, tails = 0, stepped = 0;\n  const noAlarm = new Set<string>();"],
     [K, "for (const x of sem.alarms(s)) {\n        if (alarmAllowed", "for (const x of sem.alarms(s)) {\n        if (!noAlarm.has(z!.encode()) && alarmAllowed"]] },
-  { name: "tail-alone", what: "the tail replaces R1, and the periods before n0 are lost", edits: [[K, "return t ? [k, as(t)] : [k];", "return t ? [as(t)] : [k];"]] },
-  { name: "not-re-armed", what: "the timer's clock is not at its reset in the tail or the iterate", edits: [[A, ".addClock(c.h, -c.P, -c.P)", ".addClock(c.h, -c.P, 0)"]] },
-  { name: "beyond-m", what: "the bound that stands for a delay beyond M is only the largest offset", edits: [[A, "k.M + k.shift + 1)", "k.shift + 1)"]] },
-  { name: "tail-trace", what: "a violation found after a tail is reported by the accelerated search", edits: [[K, "if (f) return jumps || tails ? plain", "if (f) return jumps ? plain"]] },
+  { name: "tail-alone", by: "a period before the tail's first", what: "the tail replaces R1, and the periods before n0 are lost", edits: [[K, "return t ? [k, as(t)] : [k];", "return t ? [as(t)] : [k];"]] },
+  { name: "not-re-armed", by: "the same with nothing else possible: a jump", what: "the timer's clock is not at its reset in the tail or the iterate", edits: [[A, ".addClock(c.h, -c.P, -c.P)", ".addClock(c.h, -c.P, 0)"]] },
+  { name: "beyond-m", by: "a gap above the largest offset", what: "the bound that stands for a delay beyond M is only the largest offset", edits: [[A, "k.M + k.shift + 1)", "k.shift + 1)"]] },
+  { name: "tail-trace", by: "a period before the tail's first", what: "a violation found after a tail is reported by the accelerated search", edits: [[K, "if (f) return jumps || tails ? plain", "if (f) return jumps ? plain"]] },
   { name: "tail-ends", what: "the tail has only its first period", cost: true, edits: [[A, "k.M + k.shift + 1), null);", "k.M + k.shift + 1), n0 * (c.P + L));"]] },
   { name: "no-tail", what: "no tail is stored", cost: true, edits: [[K, "return t ? [k, as(t)] : [k];", "return [k];"]] },
 ];
 
-console.log(`[the mutations; each must fail G1 on the directed programs or on ${seeds} seeds]`);
+console.log("[the mutations; each must fail G1 on the program that it names]");
 {
   const t0 = Date.now();
   const base = gate(check, seeds);
@@ -547,21 +548,26 @@ console.log(`[the mutations; each must fail G1 on the directed programs or on ${
     for (const mu of MUTATIONS) {
       const root = path.join(tmp, mu.name);
       fs.cpSync(src, root, { recursive: true });
+      const were = new Map<string, string>();
       for (const [file, from, to] of mu.edits) {
         const f = path.join(root, "check", file);
         const text = fs.readFileSync(f, "utf8").replace(/\r\n/g, "\n");
         const n = text.split(from).length - 1;
         if (n !== 1) throw new Error(`mutation ${mu.name}: the text to replace occurs ${n} times in ${file}`);
+        if (!were.has(file)) were.set(file, text);
         fs.writeFileSync(f, text.replace(from, () => to));
       }
+      for (const [file, was] of were) checkNames(mu.name, file, was, fs.readFileSync(path.join(root, "check", file), "utf8"));
       const mod = await import(pathToFileURL(path.join(root, "check", "oracle.ts")).href) as { check: typeof check };
       if (mu.cost) {
         const r = cost(mod.check);
         line(r !== null, `${mu.name}: ${mu.what}: ${r ?? "SURVIVES"}`);
         continue;
       }
-      const r = gate(mod.check, seeds);
-      line(!!r.why, `${mu.name}: ${mu.what}: ${r.why ? `fails at ${r.where} (${r.why.slice(0, 130)})` : "SURVIVES"}`);
+      const g = typeof mu.by === "number" ? generatePeriodic(mu.by, true) : null, p = g ? [g.service, g.component] as const : directed[mu.by ?? ""];
+      if (!p) throw new Error(`mutation ${mu.name}: no directed program is named '${mu.by}'`);
+      const why = comparePeriodic(mod.check, p[0], p[1], 20_000).why, where = g ? `seed ${mu.by}` : mu.by;
+      line(!!why, `${mu.name}: ${mu.what}: ${why ? `fails at ${where} (${why.slice(0, 130)})` : `SURVIVES ${where}`}`);
     }
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }
