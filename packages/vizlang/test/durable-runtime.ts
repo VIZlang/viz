@@ -1311,6 +1311,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["if (h?.ended) queueMicrotask(() => {", "if (h?.ended) ((f: () => void) => { f(); })(() => {"]] },
   { name: "attempt-end-error-thrown", what: "an error of the transport's own 'ended' goes to nobody", file: DUR,
     edits: [["giveNotice(this.opts, `a hand-off of '${h.entity}' on '${h.queue.port}': the transport's own 'ended' threw: ${describeThrown(e)}`);", "void e;"]] },
+  { name: "attempt-end-rejection-lost", what: "a rejection of the transport's own 'ended', which is `async`, goes to nobody", file: DUR,
+    edits: [["Promise.resolve(ended?.call(h)).catch(threw);", "Promise.resolve(ended?.call(h)).catch(() => {});"]] },
   { name: "attempt-end-by-prefix", what: "the attempts of an instance named after another and a NUL end with the other's", file: DUR,
     edits: [["if (x === undefined || p.x === x) this.end(p);", "if (x === undefined || `${p.x}\\0`.startsWith(`${x}\\0`)) this.end(p);"]] },
   { name: "http-try-after-end", what: "serveDurable: a request is made for the next try of an attempt that ended in the pause", file: HTTP,
@@ -11933,7 +11935,7 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
   {
     const ask = await generatedFor(mod, load("contract F {\n  message Go\n  protocol { initial I  I ? Go -> I }\n}\ncontract B {\n  message Req\n  message Rep\n  protocol { initial I  I ? Req -> W  W ! Rep -> I }\n}\nservice S { provides cli: F  requires be: B }\n",
       "component C for S {\n  on cli?Go { send be!Req }\n  on be?Rep { }\n}\n"), "operator-ended");
-    for (const at of ["a settlement", "the next unit's turn", "a stop", "a breach at a read", "a commit answered conflict", "a store not readable after a commit that threw"] as const) for (const does of ["enters", "throws"] as const) {
+    for (const at of ["a settlement", "the next unit's turn", "a stop", "a breach at a read", "a commit answered conflict", "a store not readable after a commit that threw"] as const) for (const does of ["enters", "throws", "rejects"] as const) {
       const last = at.startsWith("a store"), next = at.startsWith("the next");
       if (last && b !== "memory") continue; // (an engine refuses every operation after one that failed)
       const be = backendOf(mod, b), real = be.forRun(), t = { read: "", commit: "" }, notices: string[] = [];
@@ -11958,6 +11960,7 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
         inside.push(working);
         live = h.live();
         if (does === "throws") throw new Error("the transport's own");
+        if (does === "rejects") return Promise.reject(new Error("the transport's own"));
         tryIt(() => { r.dr.wake("x"); });
       };
       let e: unknown;
@@ -11971,7 +11974,7 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const breach = at.startsWith("a breach") || at.endsWith("conflict");
       await new Promise((q) => { setImmediate(q); });
       const n = at === "a settlement" || next || (last && does === "enters") ? 2 : 1, units = new Set(r.handed.map((q) => q.unit)).size;
-      f.ok(inside.join() === "false" && !live && r.handed.length === n && units === (last ? 1 : n) && r.breaches.length === (breach ? 1 : 0) && (breach ? /store breach/.test(String(e)) : e === undefined) && notices.filter((q) => /own 'ended' threw/.test(q)).length === (does === "throws" ? 1 : 0),
+      f.ok(inside.join() === "false" && !live && r.handed.length === n && units === (last ? 1 : n) && r.breaches.length === (breach ? 1 : 0) && (breach ? /store breach/.test(String(e)) : e === undefined) && notices.filter((q) => /own 'ended' threw/.test(q)).length === (does === "enters" ? 0 : 1),
         `[${b}] the transport told by ${at} that its attempt is over, which ${does} there: told once, outside that entry, whose hand-offs and errors are its own (within the entry: ${inside.join() || "not told"}; live ${live}; ${r.handed.length} hand-offs of ${units} units; ${r.breaches.length} store breaches; ${String(e).slice(0, 80)}; ${JSON.stringify(notices).slice(0, 200)})`);
     }
   }

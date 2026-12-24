@@ -308,9 +308,8 @@ export interface Delivery {
    *  refused (see `violation`); deferred: an opening on a keyed port that the component provides and that has `max + 1` conversation
    *  entries and 64 more (closed ones whose messages are still in flight count until they settle):
    *  nothing is recorded, not even its id, and the sender delivers it again later (HTTP 503 with Retry-After); or,
-   *  with `reason` "receipt", a message of a peer that some explanation of what the runtime saw sent only after taking
-   *  a message still in flight and another did not: the runtime can neither settle that message (the peer may not
-   *  have taken it) nor take the peer's message without it; it waits for settlements, and is taken once they come;
+   *  with `reason` "receipt", a message on a queue with more than `queue + max(queue, 64)` messages of the component in
+   *  flight, those that it settles aside: it waits for settlements, and is taken once they come;
    *  pending: on a port with request clauses (item 9), a request taken before that has no reply yet */
   outcome: "received" | "discarded" | "rejected" | "refused" | "replayed" | "violation" | "deferred" | "pending";
   /** item 9, on a port with request clauses: the reply to this request, when it has been sent (by this step, or by the
@@ -398,10 +397,10 @@ export interface RuntimeOptions {
    *  moved between; A3, the episode; null for A4, whose identity is its attempt). The durable runtime identifies by it
    *  a breach that a refused unit's retry observes again */
   onOccurrences?: (entity: string, identities: (string | null)[]) => void;
-  /** a notice, besides the answer: a port holds back messages of its peers, or keeps more conversations than its `max`
-   *  asks for, because messages it sent are not settled (durable-l0.md, 6.7). It names the port and counts, never an
-   *  entity or a key, and comes at the 1st, 2nd, 4th, 8th … such message of the port. One that throws is ignored; it
-   *  must not call the runtime */
+  /** a notice, besides the answer (none given: no one is told; the HTTP adapters write it to standard error): a port
+   *  holds back messages of its peers, or keeps more conversations than its `max` asks for, because messages it sent
+   *  are not settled (durable-l0.md, 6.7). It names the port and counts, never an entity or a key, and comes at the 1st,
+   *  2nd, 4th, 8th … such message of the port. One that throws is ignored; it must not call the runtime */
   onNotice?: (notice: string) => void;
 }
 
@@ -626,6 +625,8 @@ const confJoin = (cs: PeerConf[], ordered: boolean): PeerConf[] => {
   }
   return [...by.values()];
 };
+/** whether a conversation is an entry of its port as the model counts them: open, or with a message of the component in flight */
+const isEntry = (c: Conv) => c.o === 1 || c.co.some((x) => !x.d);
 /** a configuration without its `f`. On a queue kept in order `p` is a beginning of the log, so its length says it */
 const placeKey = (c: PeerConf, ordered: boolean) => (ordered ? `${c.e}\u0001${c.p.length}` : `${c.e}\u0001${c.p.join(",")}\u0001${c.u.join(",")}`);
 /** whether `c` passed the message `n` of the log (`p` is ascending, and on a queue kept in order a beginning of the log) */
@@ -1228,13 +1229,9 @@ export class Runtime {
     // port it requires does not: the two ends could then wait for each other (L0-F13). A message that opens nothing is
     // the gate's
     if (kind === "keyed") {
-      const cs = inst.state.cv![i];
-      const entry = (c: Conv) => c.o === 1 || c.co.some((x) => !x.d);
-      const c = cs[this.sem.convIndex(inst.state, i, key)];
-      if ((!c || !entry(c)) && p.contract.trans.get(p.contract.initial)!.has(Semantics.peerSendDir(p) + msg)) {
-        const held = cs.filter(entry).length, most = this.sem.cap(i) + PEER_AHEAD;
-        if (held >= most) this.notice(i, "entries", `port '${port}' has ${held} conversations, closed ones with a message not settled included, past its max of ${this.sem.max(i)}`);
-        if (held >= most && p.provided) return { outcome: "deferred", events: [], sent: [] };
+      const c = inst.state.cv![i][this.sem.convIndex(inst.state, i, key)];
+      if ((!c || !isEntry(c)) && p.contract.trans.get(p.contract.initial)!.has(Semantics.peerSendDir(p) + msg)) {
+        if (this.opensPast(inst.state, i) && p.provided) return { outcome: "deferred", events: [], sent: [] };
       }
     }
     let times: { times?: number[]; late?: true } = {};
@@ -1792,12 +1789,15 @@ export class Runtime {
     const next = new Map<string, number>();
     // F1: each message emitted, with its port and conversation key, to record a new `dedup` record's reply ids
     const emitted: { j: number; k: Value | undefined; id: string }[] = [];
+    const opened = new Set<number>();
     const emit = (j: number, k: Value | undefined, given?: string) => {
       const qk = this.qkey(j, k);
       const ids = inst.inflight.get(qk) ?? [];
       const at = next.get(qk) ?? ids.length;
       next.set(qk, at + 1);
       const om = this.outQueue(r.state, j, k)[at];
+      // rule 4 of L0-F13: a conversation that the component opens itself counts for the notice, as one its peer opens does
+      if (this.sem.kind[j] === "keyed" && !(act.type === "deliver" && j === i && strictSame(k, key)) && this.sem.convIndex(inst.state, j, k!) < 0) opened.add(j);
       if (this.sem.kind[j] === "exchange" && !this.sem.ports[j].provided && inst.exch[j] === null) inst.exch[j] = `${entity}:${this.run}:x${++this.seq}`;
       const okey = this.sem.kind[j] === "keyed" ? k : this.sem.kind[j] === "inst" ? r.state.ik : this.sem.kind[j] === "exchange" && !this.sem.ports[j].provided ? inst.exch[j]! : undefined;
       // a date leaves as the wire writes it (F5b)
@@ -1812,8 +1812,14 @@ export class Runtime {
       if (!om.d) inst.peer.set(qk, this.peerSent(inst, qk, j, om.m, o.id));
       sent.push(o);
     };
-    // a timeout closed its conversation: what the component sent on it is no longer in flight (the model drops it)
-    if (act.type === "timeout") inst.inflight.delete(this.qkey(i, key));
+    // a timeout closed its conversation: what the component sent on it is no longer in flight (the model drops it), and
+    // what the handler sends is the start of another, with a side of its own (L0-F17) and an exchange id of its own
+    if (act.type === "timeout") {
+      const qk = this.qkey(i, key);
+      inst.inflight.delete(qk);
+      inst.peer.delete(qk);
+      if (this.sem.kind[i] === "exchange") inst.exch[i] = null;
+    }
     // L0-F1: the messages the peer took before it sent this one are settled (`lazyReceipt` took them off the queue
     // the step started from), and its side moves on
     if (peer) {
@@ -1848,6 +1854,7 @@ export class Runtime {
         inst.replies.set(ddKey(i, dedK, dedId!), ids);
       }
     }
+    for (const j of opened) this.opensPast(inst.state, j);
     inst.state = r.state;
     this.peerRedelivers(inst, came && r.outcome === "received" ? { qk: this.qkey(i, key), m: came, ...(m?.id !== undefined ? { id: m.id } : {}) } : null);
     inst.steps = (inst.steps ?? 0) + 1;
@@ -1987,7 +1994,25 @@ export class Runtime {
       const got = this.peerPoints(i, keep);
       if (got) return got;
     }
+    return this.peerAnywhere(i);
+  }
+  /** The widest start: the peer in any state, and any message of the component may still reach it at any time. */
+  private peerAnywhere(i: number): PeerConf[] {
+    const ct = this.sem.ports[i].contract;
     return [...ct.trans.keys()].map((e) => ({ e, p: [], f: [...ct.messages.keys()].sort(), u: this.inOrder(i) ? [] : [U_ANY] }));
+  }
+  /** L0-F17, of an instance that a version before wrote: a side that went on past a contract timeout of the component has
+   *  messages in its log that are no longer in flight and that nothing will settle. They go; the peer may be anywhere, and
+   *  the mirror of the component, which passed every message, is the followed run that is known. */
+  private peerStale(inst: Instance) {
+    for (const [qk, side] of inst.peer) {
+      const ids = new Set(inst.inflight.get(qk)), gone = side.log.filter((x) => x.id !== undefined && !ids.has(x.id)).at(-1);
+      if (!gone) continue;
+      const i = Number(qk.slice(0, qk.indexOf("|"))), kind = this.sem.kind[i], log = side.log.filter((x) => x.n > gone.n);
+      const c = inst.state.cv?.[i][this.sem.convIndex(inst.state, i, kind === "keyed" ? JSON.parse(qk.slice(qk.indexOf("|") + 1)) as Value : kind === "inst" ? inst.state.ik : null)];
+      const { w: _w, ...rest } = side;
+      inst.peer.set(qk, { ...rest, log, cfg: this.peerAnywhere(i), ...(side.fol ? { fol: [{ e: c?.mv ?? this.sem.ports[i].contract.initial, p: log.map((x) => x.n), f: [], u: [] }] } : {}) });
+    }
   }
   /** L0-F8: whether messages may come in a unit (`receiveUnit`), which is refused whole when a member is not
    *  taken: the peer has then sent members that the component would have taken alone. Only the durable runtime takes
@@ -2132,6 +2157,14 @@ export class Runtime {
     const held = side.log.filter((x) => x.id !== undefined && !taken.includes(x)), { queue } = this.sem.ports[i].contract;
     if (held.length <= queue + Math.max(queue, PEER_AHEAD)) return false;
     this.notice(i, "queue", `port '${this.sem.ports[i].name}' holds back a message of its peer: ${held.length} messages the component sent on the same queue are not settled (the contract's queue is ${queue})`);
+    return true;
+  }
+  /** Rule 4: whether keyed port `i` has `max + 1 + PEER_AHEAD` entries or more in `s`, the state before one more
+   *  conversation opens: the host has a notice, at both ends and whoever opens it. */
+  private opensPast(s: State, i: number): boolean {
+    const held = s.cv![i].filter(isEntry).length;
+    if (held < this.sem.cap(i) + PEER_AHEAD) return false;
+    this.notice(i, "entries", `port '${this.sem.ports[i].name}' has ${held} conversations, closed ones with a message not settled included, past its max of ${this.sem.max(i)}`);
     return true;
   }
   /** the messages a notice of `what` was due for, per port */
@@ -2647,6 +2680,7 @@ export class Runtime {
     if (other && !settling) throw other;
     // (the same rules, under this module's release and names; made first: data of another shape throws here, and takes no key)
     const inst: Instance = { ...instanceOf(d), ...(other || !this.rules.length ? {} : { rules: this.rules }), past: { owed: this.owedLate(d.state), dropped: [] } };
+    this.peerStale(inst);
     // (a pair that a version without 3.12 made goes on, and is told: once, as the first import of the second name)
     const pair = d.state.ik !== undefined ? this.ownKey(entity, d.state.ik as string) : [];
     if (pair.length && !settling) console.error(`viz runtime: ${pairText(d.state.ik as string, [...pair, entity])}`);

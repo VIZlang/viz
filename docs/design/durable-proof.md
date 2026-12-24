@@ -2492,7 +2492,8 @@ check of its fix). The owner approved the fixes (L0-F1 to L0-F6 on 2026-12-15, L
   conversation only while the port has fewer than `max + 1` entries, counting closed conversations with something in
   flight; real clients are independent, and the runtime takes the opening and refuses it (`p~Refused`) in a state
   from which the model cannot send it. Condition C3 until fixed; fix: the runtime does not take an opening while the
-  port has `max + 1` entries (answered as not taken, a delay in the model).
+  port has `max + 1` entries (answered as not taken, a delay in the model). That bound made two services wait for each
+  other (L0-F13), and is now `max + 1 + 64`, on a port the component provides alone (durable-l0.md 6.7, rule 4).
 - **L0-F4. At most 64 `dedup` records per port** (known, docs/limitations.md). With more than 64 conversations alive,
   a copy of an old conversation's last message runs its handler again where the model replays it. The review found
   that two conversations are enough: one message on `#a`, then 64 on `#b`, and `#a`'s record falls out while the

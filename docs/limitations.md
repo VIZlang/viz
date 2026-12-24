@@ -163,10 +163,11 @@ suggests. The language reference is [spec.md](spec.md).
     POST, or answer it when the other request gets the 503).
   - Two VIZ services on a contract with two loops can come to be in different ones, each keeping to its own model, with
     more messages sent in both directions than the other end takes. One event is enough: a contract timeout at one end,
-    after which that end, or a late message of the other, opens the key again. Past the bound above each then waits for
-    the other for ever (durable-l0.md, L0-F15, open): no message is lost, but that conversation stops, and keeps its
-    place in the port's `max`. Each host is told through `onNotice`. That a component opens each key once does not
-    prevent it.
+    after which that end, or a late message of the other, opens the key again; or a unit that is turned away whole for
+    one of its messages, with one that the receiver would have taken alone (L0-F16, whose correction comes with the next
+    change). Past the bound above each then waits for the other for ever (durable-l0.md, L0-F15, open): no message is
+    lost, but that conversation stops, and keeps its place in the port's `max`. Each host is told through `onNotice`.
+    That a component opens each key once does not prevent it.
   - An instance stored by a version before these rules may have missed a move of its peer that the contract does not
   show (a
     timeout or a `max` of the peer's own). Until that conversation ends, the runtime may still take a message for

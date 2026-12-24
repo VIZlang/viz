@@ -569,7 +569,8 @@ before inferred it. That is the price of not storing a set per key.
 
 *Ports of one conversation, and exchanges.* On a port with an instance per key the conversation starts and ends as on
 a keyed port, and `Start(i)` is the same. On a `requires` port with `key exchange` the start is `{initial}`: the
-component opens each exchange with a new id, and a message of another one is discarded (T2) before it reaches a side.
+component opens each exchange with a new id, also in the step of the timeout that closed the last one (6.7, rule 6), and
+a message of another one is discarded (T2) before it reaches a side.
 
 *A contract that changed.* `Start(i)` comes from the contract of the program that runs, and a message on its way may
 have been sent under the one before. Theorem 1 is about the runs of one program, and a store continued by another is
@@ -1196,7 +1197,7 @@ next transition `t`:
   timer, or the conversation's `te` plus the timeout's duration) is at most `now`, and the action is enabled in `ρ`
   after `advance` (if `now` is past the deadline plus the lag, the runtime has reported A1: the prefix ends). Lemma P
   applies with nothing in a queue to the component; T9 to T12 as above. A timeout drops its conversation in both
-  (`Semantics.timeout` splices it; `apply` deletes its `inflight`).
+  (`Semantics.timeout` splices it; `apply` deletes its `inflight` and the side of its peer: 6.7, rule 6).
 - **T8, `tick`.** At a clock that went back it is T9: thrown, with nothing changed, so `now - α.now` below is not
   negative. Outside the date ranges it keeps the state, and `ρ` takes no action. Otherwise `tickIn` sets `now` and `dk`
   as `passTime` would, and commits the state: `ρ` takes `advance(now - α.now)`. `advance` is enabled unless a deadline
@@ -1280,15 +1281,15 @@ max(queue, 64)` messages are in flight on its queue, those that it settles aside
 that names the port and the count, and never the key. Only an arrival is held by this, never a timer.
 
 *No followed run is held back with room to go on.* A member of `fol` that has passed none of the messages in flight
-never meets the bound, so the rule does not ask for one. Let `c` be a member after an arrival, and take the last send on
-the queue. Its step had a member `c'` of which `c` is a continuation, which had passed `k` of the messages then in
-flight, all of them before the first that `c` has not passed. By rule 2 the send needed `used - g < queue`, and `g` is
-at most `k`, as it is the least over the members. So after the send at most `queue` messages in flight were not passed
-by `c'`. Since then none was added, and `c` passed all that `c'` had. So *at most `queue` messages in flight are not
-passed by `c`*. If `c` passed none of them, there are at most `queue`, less than `C`. ∎ The first send of a
-side begins with an empty queue. A side that a version before wrote has at most `queue` in flight, which that version
-compared. A peer that breaks its contract can leave `fol` to begin again from `cfg` (E1 does not hold then): it may wait
-at the bound, until some settle.
+never meets the bound, so the rule does not ask for one. Let `c` be a member after an arrival, and take the last send
+on the queue. Its step had a member `c'` of which `c` is a continuation, which had passed `k` of the messages then in
+flight, all of them before the first that `c` has not passed. By rule 2 the send needed `used - g < queue`, and `g`
+is at most `k`, as it is the least over the members. So after the send at most `queue` messages in flight were not
+passed by `c'`. Since then none was added, and `c` passed all that `c'` had. So *at most `queue` messages in flight
+are not passed by `c`*. If `c` passed none of them, there are at most `queue`, less than `C`. ∎ The first send of a
+side begins with an empty queue, also after a timeout of the component (rule 6). A side that a version before wrote
+has at most `queue` in flight, which that version compared. A peer that breaks its contract can leave `fol` to begin
+again from `cfg` (E1 does not hold then): it may wait at the bound, until some settle.
 
 **Rule 4 (the entries, for T4').** The runtime counts an entry for a closed conversation while a message of it is in
 flight; the model's peer may have taken it. So a message that the contract's initial state does not take opens
@@ -1296,8 +1297,8 @@ nothing: it goes to the gate, which rejects it, and is never deferred. An openin
 whatever closed entries there are. The `provides` end still defers an opening while the port has `max + 1 + 64`
 entries, so that what a client can make it hold is bounded. The `requires` end does not defer there: a count of
 entries on which both ends wait is L0-F13, and a hard bound at this end would break lemma W (ii). Both ends give a
-notice at that count. The rule is the same for every keyed port, exact or not: the wait of L0-F13 is the same with a
-`dup`, `loss` or `reorder` budget.
+notice at that count, whichever end opens the conversation. The rule is the same for every keyed port, exact or not:
+the wait of L0-F13 is the same with a `dup`, `loss` or `reorder` budget.
 
 **Rule 5 (a peer that passes a message without the model's move, L0-F14).** `cfg` alone gets two moves. (a) From a state
 with a contract timeout toward the peer, to the initial state (`peerEnds`). (b) Past the next message of `log` with the
@@ -1326,6 +1327,35 @@ exchange comes before the first message of the next, which then finds the point 
 the end that opened names no exchange, and is read as on a keyed port. ∎ This is E1 for the peer: what it does with a
 message is what its contract says in its state. A peer that turned a message away for the conversation it was sent in
 would need the case again, as in solution (c) of L0-F15.
+
+**Rule 6 (the component's own timeout, L0-F17).** When a contract timeout fires at the component, the side of that queue
+ends with the conversation: the runtime drops it together with the messages in flight, *before* it takes the handler's
+sends. What the handler sends on the key is then the start of another conversation, with the side that any later one
+would get: an empty `log`, `cfg = Start(i)` and `fol = {initial}`. On a `requires` port with `key exchange` the id of the
+exchange ends too, so the next one gets its own.
+
+*Where the peer may be: `cfg`.* The peer is not told of the timeout. It may be in any state of the old conversation; the
+messages that were discarded may still be handed to it, all, some or none of them, and after those of the new
+conversation, since a try that was under way when the timeout fired is not called back; what it sends from the old
+conversation may come late; and it may read the new messages in an old state. Each of these is a point of `Start(i)`, by
+the way it is computed (section 3). The node before the timeout has the peer's state `e`, the messages it has not passed
+in `y` and the kinds of later ones in `f`. The timeout changes the component's place alone, to "no conversation", and
+leaves the three as they are. From there the set is closed under the peer's moves, whatever it takes or sends. The
+configuration that comes of the node has all of `y` in `f`, so each of these messages may be passed at any time, in any
+order, or never. And a new message, which is in `log`, is passed by `peerTakes` in the state that the configuration has
+then, an old one included. Nothing that the peer can see tells a conversation opened in the step of the timeout from one
+opened in a later step, so the set that holds for the one holds for the other. ∎
+
+*Why the old side cannot go on.* A message of `log` is one that each explanation passes before the later ones, and that
+is in flight or settled. One that was discarded is neither: nothing says when the peer passes it, and nothing will ever
+settle it. A side that keeps it counts it as passed and in flight (rule 2 then subtracts it from messages that it is not
+among), counts it for the bound of rule 3 for ever, and asks an explanation to pass it before the new ones.
+
+*What the model does: `fol`.* The model's timeout takes the conversation out with both its queues and with the state of
+its peer. If the handler sends on the key, the entry is a new one, whose peer is in the initial state with nothing
+taken: `{initial}` is that run, and it is the mirror too. No run that the old side followed is one any more. So after the
+step I6 holds again as at the first conversation of the key, on a queue that begins empty, which is what the counts of
+rules 2 and 3 and the first send of a side ask for.
 
 **The mirror on every queue.** With these rules the choice of `ρ` in lemma F can be said more simply. *For an execution
 whose steps are all committed, let `ρ` follow the mirror on every queue*, with one change to the places of its takes:
@@ -1411,13 +1441,15 @@ models matches.
 
 *When a model stops matching.* What rule 5 lists does it, and so does an entry of A that is forgotten while B's
 conversation is still open. After that nothing in (iii) bounds what B has not taken, and **both directions of one key
-can pass `C` together**: one timeout at one end is enough, with both ends proved. That
+can pass `C` together**: one timeout at one end is enough, or one unit turned away whole, with both ends proved. That
 is L0-F15, an open item with its own solutions. The wait it ends in is the only one left by (ii), and rule 3 at the
 `requires` end is what makes it a wait. Without that rule (i) would cover every case, and the two queues would grow for
 as long as the services run. So the bound stays at both ends, and the host is told each time an arrival is held back.
 
-*Contract timeouts.* A timeout at the component drops the messages of the conversation in both states, so it empties
-the queue that rule 3 counts. No timer or timeout is held by a deferral, and none is refused for a message that some
+*Contract timeouts.* A timeout at the component drops the messages of the conversation in both states, and their side
+with them (rule 6), so it empties the queue that rule 3 counts: a component that opens the key again at every timeout has
+in flight only what it sent since the last one, however many there were. (i) counts messages that will settle, and there
+are no others in a `log`. No timer or timeout is held by a deferral, and none is refused for a message that some
 followed run passed.
 
 **What a deferral writes (L0-F11).** The peer of a message deferred by rule 3 has moved by its send, as one whose
@@ -1425,13 +1457,22 @@ message is turned away. `cfg` counts the send (`turnAway`), so a client that giv
 receipt that it does not owe. See L0-F11 for why no id is kept, and why retries write a bounded number of times.
 
 **Stores and versions.** The rules add no field and no value to the stored form, and nothing on the wire but the words
-of the 503. Two things differ in what is stored.
+of the 503. Three things differ in what is stored.
 
 - *A side written by the version before.* Its `cfg` may lack the points of rule 5, if the peer passed a message without
   its move before the side was written. Nothing in it says so: a side made by either version has the same fields, and a
   mark would be a change of the stored form that the older version does not write. So it is not widened, and until the
   conversation of such a side ends it may still imply the receipt of L0-F14, as it did under the version that wrote it.
   Its messages settle as before. A store that must not have this drains its queues before the change.
+- *A side that went on past a timeout of the component* (rule 6, L0-F17). The version before kept it. It shows where a
+  message of its `log` is not settled and is not in flight either, which rule 6 excludes. Such a side is replaced as the
+  instance is read (`peerStale`): the messages up to the last of those go; `cfg` becomes the widest start, every state
+  with every kind in `f`, which holds each honest peer whatever it saw; and `fol` becomes the mirror, the component's
+  state with every message passed, which is a run of the model whatever came before. So no receipt is implied that is not
+  true, and no step is refused that the model takes. Of the messages in flight at that moment the mirror alone is
+  followed, so a component that sends past `queue` over them is found only once later ones fill it. Where every
+  configuration had passed the discarded messages the side does not show, and its `cfg` may lack a peer that never got
+  them, until the conversation ends or its next timeout.
 - *Going back.* A queue may hold more than `queue` messages, up to the bound above. The version before reads it, and
   counts all of them: an arrival is deferred there until they settle, and a *timer* step that sends on the queue is
   refused as `queue_full`, which no run of the model gives. (Run on one store: 6 messages in flight and a timer due. The
@@ -1933,6 +1974,34 @@ again.
 **Fixed** (rule 5 of section 6.7 for the receipt, in the closure and in `Start(i)`; rule 1 for the wait). A side that
 the version before wrote is not widened: section 6.7, "Stores and versions".
 
+### L0-F17. The side of the peer went on past a contract timeout of the component
+
+(L0-F16 is the unit turned away whole, in L0-F15.)
+
+**What.** A contract timeout of the component dropped the messages in flight of the conversation, and kept the side of its
+peer. If the handler opened the key again in that step, the new messages joined the old `log`, where the discarded ones
+stayed for ever: they are not in flight, so nothing settles them. (Where the handler does not open it again the side went
+with the conversation.) In the same case a `requires` port with `key exchange` gave the new exchange the id of the old.
+
+**Reproductions**, each program proved by `viz check` but the second:
+
+- *A `queue_full` that is none.* `queue 2`: I ? Open -> W, W ! Rep -> L, L ? D -> L1, L1 ? D -> E, W after 5ms ! Late ->
+  E, I ? Alt -> X1, X1 ? Data -> X2, X2 ! Rep -> L. The component sends Open, and at Late sends Alt and Data. The peer
+  takes them and answers with Rep, on which the component sends D twice: refused, as the discarded Open took a place.
+- *A `queue_full` that is missed.* The same with four messages in the conversation that timed out: they counted as room,
+  and the component's fifth message on `queue 4` went through.
+- *A wait without end.* The handler of the timeout sends the same message again, 70 times in a row. The `log` grew with
+  each, and past the bound of rule 3 the peer's answer was deferred for ever, with nothing in flight that could settle.
+- *A stale reply taken.* The late reply of the exchange that timed out was taken as the reply of the next one, whose own
+  was then rejected.
+
+**Consequence.** A proved program was refused a step, or its conversation stopped until the next timeout, and a component
+that is not proved could send past `queue` unseen. No message was lost.
+
+**Fixed** (rule 6 of section 6.7, and "Stores and versions" there for an instance that has such a side). The checks:
+`inline/reopened-*` and `timedOut` of test/durable-l0.ts, on ports keyed by a value and by the instance and with `key
+exchange`, and the walks L0-F17 of test/two-services.ts, with a mutation for each part.
+
 ### L0-F15. Two loops of a contract, once the two ends part: both directions of one key grow, and then wait (open)
 
 **What.** The two services on a contract can come to be in different places of it, and each goes on in its own model
@@ -1957,7 +2026,8 @@ the other's next one.
 
 A unit that is turned away whole, for another message in it, moves its sender and not its receiver, also for a message
 that the receiver would have taken alone. Neither end's model has that (rule 5), so it can part the ends too, inside one
-conversation. This is from the same argument; it has not been played.
+conversation. That has been played, and ends in the same wait (L0-F16). Its correction takes each message of a unit on
+its own; it is decided, and comes with the next change.
 
 *An opening refused at `max` and a date outside its window are no such way.* The end that turns the message away has the
 case in its own model: there the peer moves with its send, and the component does not. For the opening one thing
@@ -2275,29 +2345,37 @@ those must reject a message, so a change of the generator cannot empty the check
 `npm test` runs it: 191 pairs, 89,639 runs, no difference; 207 runs end on a deferral that waits for a settlement the
 run does not make (196 with `--late-settle`).
 
-**With the rules of section 6.7**: 192 pairs: 112,371 runs, `α` compared 335,974 times and the peer's side of a queue
-534,182 times, no difference, and no run ends on a deferral. The peer's real state must be one that `cfg` alone reaches,
-since the receipts come from `cfg`: that `fol` reaches it does not count. With `--late-settle`, `α` is
-compared 355,299 times, 48,891 of them with `G` not empty. The clause that some followed configuration holds every
-message in flight is gone, as rule 1 needs none; that the mirror is followed is checked.
+**With the rules of section 6.7**: 201 pairs: 112,386 runs, `α` compared 336,481 times and the peer's side of a queue
+535,178 times, no difference. No run may end on a deferral, and none does. Nine of the pairs, `inline/reopened-*`,
+are of a contract timeout whose handler opens the conversation again (L0-F17): on a port of each kind that can have
+one, the same message at 1, 3 and 70 timeouts in a row, another opening, and a `queue_full` that the model gives. The
+peer's real state must be one that `cfg` alone reaches, since the receipts come from `cfg`: that `fol` reaches it
+does not count. With `--late-settle`, `α` is compared 355,818 times, 48,923 of them with `G` not empty. The clause
+that some followed configuration holds every message in flight is gone, as rule 1 needs none; that the mirror is
+followed is checked.
 
-`--findings` has the checks for which the model has no run: a timeline value outside its window, also when the message
-was deferred; a retry on record, alone and in a unit turned away; the bounds of lemma F on a rejected message sent
-early (`queue`, and an opaque value); a broker's redelivery before and after the answer, also once the instance was
-stored and read again; the closed conversation played to its end, in memory and over HTTP, where the client's 503 is a
-200 once More settles; rejected messages for ever; and the size of a side, counted as configurations, places and
+`--findings` has the checks for which the model has no run: a timeline value outside its window, also when the
+message was deferred; a retry on record, alone and in a unit turned away; the bounds of lemma F on a rejected message
+sent early (`queue`, and an opaque value); a broker's redelivery before and after the answer, also once the instance
+was stored and read again; the closed conversation played to its end, in memory and over HTTP, where the client's 503
+is a 200 once More settles; rejected messages for ever; and the size of a side, counted as configurations, places and
 characters, never as a time: 40 states with 256 messages in flight take at most 8,192 places, and 40,000 characters
-more than before the first rejected message. A side past its bound tells later messages apart, and is as any other once
-all is settled (`largeHeals`); an opening refused past `max` is handed again, or followed by another message, or waits
-for a settlement (`refusedOpening`); a first conversation, on a contract where the start is the initial state alone, is
-received without a wait, so that a start too wide is seen (`firstConversation`), also in a runtime that takes no units;
-two services over HTTP, one with a message deferred more often than its sender's tries, and one behind it
-(`deferredBehind`); and a contract with too much work for the start gets the widest one, and a common one does not
-(`startWork`). And the set `Start(i)` is compared with 223 seeded contracts of ten kinds (no fault, late, `dedup`,
-`dup`, `loss`, `reorder`, a broker, its dead letter, an opening by either side, a contract timeout), each over 60 walks
-of the two sides written apart from the runtime: each of the 67,752 points that the walks reach is in the set.
+more than before the first rejected message. A side past its bound tells later messages apart, and is as any other
+once all is settled (`largeHeals`); an opening refused past `max` is handed again, or followed by another message, or
+waits for a settlement (`refusedOpening`); a first conversation, on a contract where the start is the initial state
+alone, is received without a wait, so that a start too wide is seen (`firstConversation`), also in a runtime that
+takes no units; two services over HTTP, one with a message deferred more often than its sender's tries, and one
+behind it (`deferredBehind`); and a contract with too much work for the start gets the widest one, and a common one
+does not (`startWork`). After a timeout of the component, the late reply of a closed exchange is stale in the one its
+handler opened, and an instance with a side that went on past the timeout, as a version before stored it, goes on as
+a new one (`timedOut`). The bound of rule 3 is asked for with `queue` 2 and 100, for a message that settles what is
+in flight and for a refused opening (`farAhead`, `pastBound`), and the room of rule 2 after a step within the step
+(`nestedRoom`). And the set `Start(i)` is compared with 246 seeded contracts of eleven kinds (no fault, late,
+`dedup`, `dup`, `loss`, `reorder`, a broker, its dead letter, an opening by either side, a contract timeout at the
+component and one at the peer), each over 60 walks of the two sides written apart from the runtime: each of the
+73,590 points that the walks reach is in the set.
 
-`--mutations` breaks the rule in 74 ways, each of which fails a check. It also runs every check with each bound at its
+`--mutations` breaks the rules in 87 ways, each of which fails a check. It also runs every check with each bound at its
 smallest (each side bounded at once; one message kept in order; the widest start): the code must then pass all those
 that do not ask that nothing waits, as a bound may add a wait and never a loss.
 
@@ -2314,43 +2392,49 @@ goes on; before, the first violation ended it in silence.
 546 fixed seeds, over the fault forms (none, late, a timeline value, a date, a contract timeout, `dedup`, `dup`,
 `loss`, `reorder`, `redeliver` alone, with `dedup` and with `loss`, `dead_letter`), on ports that the component
 provides or requires, of the three kinds with a conversation or without, in memory and on the durable runtime, there
-with units of two messages and restarts. A message rejected or refused may be handed again as it was; a client that was
-turned away, or a broker after a dead letter, starts again. A broker delivers again at any time, whatever it has taken
-(L0-F10), and a unit that is refused whole is no step of `Runs`. One walk of each program is four times as long. Half of
-the walks run with a bound at its smallest, `PEER_KEEP` or the size of a side, or with a side of two places, which is
-bounded with two messages in flight and then tells the next one apart. Twelve more contracts are written for what a
-generated one seldom has, each with the beginning of a walk that reaches it. In all: 442 programs, 8,172 walks, 61,333
-messages, 9,806 rejected, 5,773 refused, none deferred, 2,929 handed again after they were turned away, 3,533
-violations, 3,454 restarts, and no failure. The number of deferrals is part of the check: it fails on another one than
-the recorded none, so a wait that is longer than needed is seen. So is the number of messages that a later one of their
-peer settled, 183: fewer would be a receipt no longer inferred, more one that needs a proof (before section 6.7 there
-were 1,297). With ten times the seeds, before section 6.7: 4,276 programs, 77,184 walks, and no failure. The first run
-with that many had one, of the test and not of the runtime: `Runs` counted one send for a message turned away and handed
-again on a port that keeps no id of it, where the model also has the run with two (section 3, "Where nothing is added";
-`viz run` gives the same violation for it).
+with units of two messages and restarts. A message rejected or refused may be handed again as it was; a client that
+was turned away, or a broker after a dead letter, starts again. A broker delivers again at any time, whatever it has
+taken (L0-F10), and a unit that is refused whole is no step of `Runs`. One walk of each program is four times as
+long. Half of the walks run with a bound at its smallest, `PEER_KEEP` or the size of a side, or with a side of two
+places, which is bounded with two messages in flight and then tells the next one apart. A contract timeout of the
+component ends a conversation, and what it sent there still comes, or never does; where the component can open a
+conversation, the timeout's handler opens it again. Thirteen more contracts are written for what a generated one
+seldom has, each with the beginning of a walk that reaches it. In all: 443 programs, 8,208 walks, 61,494 messages,
+9,910 rejected, 5,898 refused, none deferred, 2,979 handed again after they were turned away, 3,673 violations, 3,484
+restarts, 772 timeouts of which 465 opened the conversation again, and no failure. The number of deferrals is part of
+the check: it fails on another one than the recorded none, so a wait that is longer than needed is seen. So is the
+number of messages that a later one of their peer settled, 183: fewer would be a receipt no longer inferred, more one
+that needs a proof (before section 6.7 there were 1,297). With ten times the seeds, before section 6.7: 4,276
+programs, 77,184 walks, and no failure. The first run with that many had one, of the test and not of the runtime:
+`Runs` counted one send for a message turned away and handed again on a port that keeps no id of it, where the model
+also has the run with two (section 3, "Where nothing is added"; `viz run` gives the same violation for it).
 
-With `--mutations` the test runs against the runtime with a defect put in it, 15 of them: those that an earlier form of
+With `--mutations` the test runs against the runtime with a defect put in it, 17 of them: those that an earlier form of
 this test let pass (the bound of a side that keeps one state, a message past `PEER_KEEP` forgotten, no date in rule 4,
 no contract timeout in the start, a redelivery without an id not recognised, a required port that starts from the
 initial state alone, a unit's members that the component would take not counted, no start again), and those of the
 messages not taken (a refused opening that drops the configurations before it, a unit refused past `max` that is not
 counted, a redelivery answered from its record that is not counted, a unit of which the first message alone is counted,
-and a false violation), a redelivery forgotten when a bounded side drops the answer, and a followed run that starts
-again before it takes the last message. Each must fail a walk.
+and a false violation), a redelivery forgotten when a bounded side drops the answer, a followed run that starts
+again before it takes the last message, and a side that goes on past the component's timeout, or begins there with the
+peer at the start alone. Each must fail a walk.
 
-**Two services** (`test/two-services.ts`, in `npm test`). Honest peers take what comes. This test plays two VIZ services
-on the two ends of one contract, each the peer of the other, and either may defer what the other sends. It asks that
-every message on its way is taken, rejected or refused once all the others are; that a message leaves the messages in
-flight only once it reached the other end, or a contract timeout of its own service ended the conversation; that a
-message that arrives is never a violation; and that the number of deferrals is the recorded one, none. The walks written
-by hand are those of L0-F12, of L0-F13 with each budget and without one, and of L0-F14 for a timeout and for `max`; the
-others are over 90 seeds, a third of the keyed contracts with a contract timeout. In all: 62 programs, 1,138 walks,
-4,134 messages received, 379 rejected, 46 refused, on the runtime in memory and the durable one, 24 of the walks over
+**Two services** (`test/two-services.ts`, in `npm test`). Honest peers take what comes. This test plays two VIZ
+services on the two ends of one contract, each the peer of the other, and either may defer what the other sends. It
+asks that every message on its way is taken, rejected or refused once all the others are; that a message leaves the
+messages in flight only once it reached the other end, or a contract timeout of its own service ended the
+conversation it was sent in, and no other; that a message that arrives is never a violation; and that the number of
+deferrals is the recorded one, none. The walks written by hand are those of L0-F12, of L0-F13 with each budget and
+without one, of L0-F14 for a timeout and for `max`, and of L0-F17, where what the first conversation sent comes after
+the timeout; the others are over 90 seeds, a third of the keyed contracts with a contract timeout, half of these at
+the end that opens, whose handler opens the key again. In all: 64 programs, 1,142 walks, 4,264 messages received, 570
+rejected, 43 refused, 415 timeouts that fired, on the runtime in memory and the durable one, 24 of the walks over
 `serveHttp` and `serveDurable`, where the network between the two holds each request and each answer as long as it
 likes. About a minute; `--seeds N` plays more. L0-F15 is played too, in its two ways, as an open item: the test fails
-if one no longer ends in its wait. Both adapters are checked to pause before they send a deferred message again.
-`--mutations` undoes the rules one at a time (no take, the wait at `max + 1` entries, no timeout and no `max` of the
-peer, no pause): each fails.
+if one no longer ends in its wait. Both adapters are checked to pause before they send a deferred message again, and
+`serveHttp` to write a notice to standard error where the host gives no `onNotice`. `--mutations` undoes the rules
+one at a time (no take, the wait at `max + 1` entries, no timeout and no `max` of the peer, a side that goes on past
+a timeout, a timeout that drops the messages of every conversation, no pause, no notice): each fails.
 
 What it does not cover: the runs are the model's, so the environment in them satisfies E1 to E5 and C4f by
 construction (the test settles each message when the model's peer takes it, in that order, or later with

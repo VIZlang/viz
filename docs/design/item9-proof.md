@@ -664,7 +664,7 @@ and what the text above left open or said otherwise:
   | 7 | the instant is inside the ranges of dates | any | `violation`, `outside_date_range` | what is observed (below), and A3 once a stretch; no id, no record |
   | 8 | a request's bound ends before the end of the ranges (RR-H; a reply's name has no bound) | with request clauses | the same | what is observed, and A9 once a stretch; no id, no record |
   | 9 | under `key fresh`, the request opens no conversation with a used key (RR-K) | with request clauses | `rejected`, `runtime.key_reuse` | what is observed, the id and its record, and A6, once |
-  | 10 | an entry is free for a new conversation (`max + 1`) | keyed, without request clauses | `deferred` | what is observed; no id |
+  | 10 | an entry is free for a new conversation (`max + 1 + 64`: durable-l0.md 6.7, rule 4) | keyed, `provides`, without request clauses | `deferred` | what is observed; no id |
   | 11 | each timeline value is in its window | any | `rejected`, `window` | what is observed; with request clauses, the id and its record |
   | 12 | each instant and each date is in its window | any | `rejected`, `late` or `window` | the same |
   | 13 | the message is one the component's state takes | any | `rejected`, `protocol` | the same; with request clauses, A6 |
@@ -719,7 +719,7 @@ and what the text above left open or said otherwise:
   with `code` `runtime.key_reuse`, its record written as the gate's refusals write theirs (so a retry gets the same answer,
   with `replayed`), nothing else of the instance changed, and A6 reported once (6.5). It stands after check 8, so a retry of
   the first conversation's opening is answered from its record and is no reuse; after the ranges of dates and RR-H, which
-  record nothing; and before the `max + 1` entries are counted, for a delay would not make the key a fresh one. *How long
+  record nothing; and before the entries are counted (check 10), for a delay would not make the key a fresh one. *How long
   a key is remembered.* The runtime takes a key for used while the instance's state holds it as used (RR-K) or while one
   record of a request that was taken in a conversation of it is kept; nothing else is stored. So without `retention` a key
   is remembered as long as the instance, and with it at least as long as the last request of its conversation; in a `per`

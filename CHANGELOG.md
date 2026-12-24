@@ -44,21 +44,31 @@ breaking changes.
   asked for no pause got the message again at once (142 times in 2 s): the pause is now 100 ms at least, in both
   adapters.
 - **Two services could wait for each other for ever, and a service for its own settlements (L0-F9 to L0-F14 of
-  docs/design/durable-l0.md).** The runtime deferred a client's message while it could not tell which messages in flight
-  the client had taken. Two services whose messages crossed at the end of a conversation, and that used its key again,
-  could each defer the other's for ever; so could two at `max + 1` conversations; and a component that always had a
-  message in flight could delay an honest client without end. The message is now taken: what was in flight stays there
-  until it settles, and counts against `queue` only where the client cannot have taken it. An opening is deferred from
-  `max + 65` conversations on, not `max + 1`, and past `max` it is refused before that. A message is deferred only with
-  more than `queue + max(queue, 64)` in flight on its queue, and then the host gets a notice (`onNotice`, now an option
-  of the runtime and of `serveHttp` too). A client that passed a message over for its own contract timeout, its own
-  `max`, a date
-  or a unit was taken to have received it, and the durable runtime did not hand it again; a client that gave up a
-  deferred message, and a broker that delivered again before an earlier reply had reached it, could have the same. No
-  verdict of `viz check`, nothing on the wire but the words of the 503, and no field of the stored form changes; before
-  going back to an older version, let the queues drain. One wait is left, in a contract with two loops, after a contract
-  timeout (L0-F15, open). `test/two-services.ts` plays two services against each other, in memory and over HTTP, and
-  fails on a wait without end; `test/honest-peers.ts` records that none of its messages waits.
+  docs/design/durable-l0.md).** The runtime deferred a client's message while it could not tell which messages in
+  flight the client had taken. Two services whose messages crossed at the end of a conversation, and that used its key
+  again, could each defer the other's for ever; so could two at `max + 1` conversations; and a component that always
+  had a message in flight could delay an honest client without end. The message is now taken: what was in flight stays
+  there until it settles, and counts against `queue` only where the client cannot have taken it. An opening is
+  deferred from `max + 65` conversations on, not `max + 1`, and past `max` it is refused before that. A message is
+  deferred only with more than `queue + max(queue, 64)` in flight on its queue, and then the host gets a notice
+  (`onNotice`, now an option of the runtime and of `serveHttp` too). A client that passed a message over for its own
+  contract timeout, its own `max`, a date or a unit was taken to have received it, and the durable runtime did not
+  hand it again; a client that gave up a deferred message, and a broker that delivered again before an earlier reply
+  had reached it, could have the same. No verdict of `viz check`, nothing on the wire but the words of the 503, and no
+  field of the stored form changes; before going back to an older version, let the queues drain. One wait is left, in
+  a contract with two loops, after a contract timeout, or after a unit that was turned away whole (L0-F15, open; the
+  second, L0-F16, is corrected by the next change). `test/two-services.ts` plays two services against each other, in
+  memory and over HTTP, and fails on a wait without end; `test/honest-peers.ts` records that none of its messages
+  waits.
+- **After a contract timeout whose handler uses the key again, the runtime went on with the old conversation of its
+  peer (L0-F17).** A proved program could be refused a step as `queue_full`, one that sends past `queue` could go
+  through, and after enough such timeouts in a row the peer's answer was deferred for ever. With `key exchange` the
+  new exchange had the id of the old one, whose late reply was taken for its own. The peer's side and the exchange now
+  end with the conversation; an instance stored with such a side is corrected as it is read.
+- **What the host is told.** A port on which the component itself opens conversations that do not settle, past `max +
+  65`, gives the notice too. A promise that `HandOff.ended` returns and that rejects goes to `onNotice`, as what it
+  throws does; it could end the process. docs/spec.md said that a runtime without `onNotice` writes notices to
+  standard error: only `serveHttp` and `serveDurable` do.
 - **`close` of `serveHttp` left the waits between tries.** A message waiting for its next try held the process for up to `retryDelay` and was
   told lost only then. The waits now end at `close`, and `onLost` is called for each such message before its promise resolves.
 - **`serveHttp` with a `retryDelay` or a `timeout` over 2^31 - 1 ms.** Node.js fires a timer that long after 1 ms, so every try of a message
