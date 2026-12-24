@@ -20,14 +20,20 @@ breaking changes.
   conversation now starts from every state its client may be in. Where a contract lets the client send an opening from
   another state too, some receipts are no longer inferred: the message is deferred until the settlement. The same holds
   for a message rejected in a unit (every hand-off between two durable services is one), for a broker's redelivery that
-  crossed the component's `Nack` or `Ack`, and for the opening after a dead letter. A retry of a message already on
-  record, outside its window by then, no longer counts as a new one. 0.1.1 is not affected. The stored form has one new
-  optional field, on ports with `redeliver`; an instance stored by a development version may have missed such a send,
-  until its conversation ends. What the runtime keeps of a client is now bounded by the states of its contract and by
-  8,192 places in all, not by the sets of its kinds of message (33,026 configurations and 4.7 MB with 8 kinds before).
-  `test/durable-l0.ts` no longer leaves out the queues whose only messages were rejected, and has generated contracts
-  whose messages cross and `--mutations`; `test/honest-peers.ts` plays honest random clients, brokers included, against
-  both runtimes.
+  crossed the component's `Nack` or `Ack`, and for the opening after a dead letter. A unit refused whole also turns
+  away messages that the component would have taken alone, and the next conversation of the key now counts that too. An
+  opening refused past `max` implies no receipt, and one sent while messages of the last conversation are in flight may
+  wait for their settlement (`deferred`, reason `receipt`) before it is refused; before, its retry could settle a
+  message that its client was never handed. A broker's redelivery that is answered from its record now counts as one
+  too. A retry of a message already on record, outside its window by then, no longer counts as a new one. 0.1.1 is not
+  affected. The stored form has two new optional fields, on ports with `redeliver` and past the bound below; an
+  instance stored by a development version may have missed such a send, until its conversation ends. What the runtime
+  keeps of a client is now bounded by the states of its contract and by 8,192 places in all, not by the sets of its
+  kinds of message (33,026 configurations and 4.7 MB with 8 kinds before); past that bound it waits for the settlements
+  it has, and tells later messages apart as before. The set of states a client may start from is computed within a
+  fixed number of steps, some 100 ms at most: a contract with 100 kinds of message took 8.7 s. `test/durable-l0.ts` no
+  longer leaves out the queues whose only messages were rejected, and has generated contracts whose messages cross and
+  `--mutations`; `test/honest-peers.ts` plays honest random clients, brokers included, against both runtimes.
 - **`viz run` with a `scale` below 1 reported violations that are not of the program.** Only the API has that option. A
   duration that is no whole number of ticks was rounded: at 0.1 ticks per ms a timer of 4 ms fired with one of 1 ms, and a
   property that `viz check` proves was broken. Such a scale is now refused (`trace.invalid`), for programs with and without

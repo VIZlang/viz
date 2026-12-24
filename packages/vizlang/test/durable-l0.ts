@@ -89,7 +89,7 @@ if (filters.length > 1) usage(`one filter, not ${filters.length}: ${filters.join
 interface Inst { state: State; inflight: Map<string, string[]>; seen: Map<string, number>[]; peer: Map<string, Side> }
 /** What it knows of a peer (`PeerSide` and `PeerConf` of src/runtime/index.ts): the component's originals some
  *  configuration has not passed, and the configurations. */
-interface Side { log: { n: number; m: string; id?: string; skip: boolean; a?: number; v?: boolean }[]; cfg: Conf[]; fol?: Conf[] }
+interface Side { log: { n: number; m: string; id?: string; skip: boolean; a?: number; v?: boolean }[]; cfg: Conf[]; fol?: Conf[]; w?: number }
 interface Conf { e: string; p: number[]; f: string[]; u: string[] }
 /** The statistics of a pair: comparisons of alpha, of them those with G not empty, comparisons of a peer's side, external calls, deferrals. */
 /** the runtime under test bounds each side at once (`peerBound`): the peer's run is then followed only as its own mirror */
@@ -324,7 +324,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
         const reaches = (c: Conf): boolean => {
           if (side.log.some((x) => c.p.includes(x.n) && x.id !== undefined && there.has(x.id))) return false; // it passed a message the model's peer has not taken
           // (a side past its bound: a configuration with every kind in `f` stands for its state at every place in the log)
-          const left = c.f[0] === "\u0002" ? [] : side.log.filter((x) => !c.p.includes(x.n) && !(x.id !== undefined && there.has(x.id)));
+          const left = side.log.filter((x) => x.n > (side.w ?? 0) && !c.p.includes(x.n) && !(x.id !== undefined && there.has(x.id)));
           const seen = new Set<string>(), todo = [{ e: c.e, left, coming, gone: ordered ? [] : untaken.get(sl) ?? [] }];
           while (todo.length) {
             const y = todo.pop()!, k = JSON.stringify([y.e, y.left.map((x) => x.n), y.coming, y.gone]);
@@ -346,7 +346,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
               if (to !== undefined) todo.push({ ...y, e: to, gone: y.gone.filter((_z, q) => q !== j) });
             }
             for (const dm of p.contract.trans.get(y.e)?.keys() ?? [])
-              if (dm[0] === sends ? loss : dup || c.f[0] === "\u0002" || c.f.includes(dm.slice(1))) todo.push({ ...y, e: move(i, y.e, dm[0], dm.slice(1))! });
+              if (dm[0] === sends ? loss : dup || c.f.includes(dm.slice(1))) todo.push({ ...y, e: move(i, y.e, dm[0], dm.slice(1))! });
           }
           return false;
         };
@@ -1675,6 +1675,10 @@ service S { provides p: C  external pure ok(v: V): bool }
   const retry = await rejectedRetry(tmp, Runtime), large = await rejectedLarge(tmp, Runtime);
   out.push({ id: "L0-F8 (a retry of a message on record)", fixed: !retry, saw: retry ?? "T again, outside its window, is no send: N is taken at once" });
   out.push({ id: "L0-F8 (the size of a side)", fixed: !large, saw: large ?? "with 40 states and 256 messages in flight, at most 8,192 places and 40,000 characters more, whatever is rejected" });
+  const heals = await largeHeals(tmp, Runtime), refused = await refusedOpening(tmp, Runtime), firsts = await firstConversation(tmp, Runtime) ?? await startWork(tmp, Runtime);
+  out.push({ id: "L0-F8 (a large side heals)", fixed: !heals, saw: heals ?? "with 91 messages in flight, and after them, a request sent on the last answer does not wait for its settlement" });
+  out.push({ id: "L0-F8 (an opening refused past max)", fixed: !refused, saw: refused ?? "the opening again, or another one, and a later message settles nothing that the client did not take" });
+  out.push({ id: "L0-F8 (a start no wider than it must be)", fixed: !firsts, saw: firsts ?? "the first conversation of a key waits for no settlement, and a start past its work is the widest" });
   const starts = await startWalks(tmp, Runtime), many = await subsets(tmp, Runtime), end = await closedToTheEnd(tmp, Runtime);
   out.push({ id: "L0-F8 (the points a conversation starts from)", fixed: !starts, saw: starts ?? "each point of the walks is in the set computed from the contract" });
   out.push({ id: "L0-F8 (the bound of a side)", fixed: !many, saw: many ?? "with 8 kinds of message, at most a configuration per state and place in the log, taken or rejected" });
@@ -1763,7 +1767,32 @@ service S { requires be: Back  provides adm: Admin }`, "component C for S { on a
   got.push(say("be", "T", "t", [5]), say("be", "N", "n"));
   // (a side past its bound implies no receipt: N waits for A's settlement, and no longer)
   if (narrow && got[3] === "deferred") { rt.settle("e", "be", sent); got[3] = say("be", "N", "n"); }
-  return got.join() === "received,received,rejected,received" ? null : `T, Go, T again, N: ${got.join()}`;
+  if (got.join() !== "received,received,rejected,received") return `T, Go, T again, N: ${got.join()}`;
+  // in a unit turned away too, a message whose id the port has seen is no send
+  const un = new R(await loadGenerated(load(`
+contract Admin { message Go  protocol { initial I  I ? Go -> I } }
+contract Cli { message A  message Z  message X  queue 2  protocol { initial S0  S0 ? A -> S1  S1 ? A -> S2  S2 ? Z -> S0  S0 ! X -> S0  S1 ! X -> S1  S2 ! X -> S2 } }
+service S { provides cli: Cli dedup  provides adm: Admin }`, "component C for S { on cli?A { }  on cli?Z { }  on adm?Go { send cli!X } }"), tmp, "retry-unit"), { output: () => {} });
+  un.receive("e", "adm", "Go", [], { id: "g" });
+  if (un.receive("e", "cli", "A", [], { id: "a" }).outcome !== "received") return "the first A of a unit's client is not received";
+  const at = (d: ReturnType<Runtime["exportInstance"]>) => d!.peer!.flatMap(([, x]) => x.cfg.map((c) => c.e)).filter((e) => e !== "I").sort().join(), was = un.exportInstance("e");
+  const same = at(un.turnedAway("e", was, "cli", undefined, [{ msg: "A", id: "a" }], false)), other = at(un.turnedAway("e", was, "cli", undefined, [{ msg: "A", id: "b" }], false));
+  if (same !== at(was) || other === same) return `a unit turned away with A again: the client may be at ${same}, before it at ${at(was)}, and with another A at ${other}`;
+  // on a request port nothing is written: the client is back at the component's state (RR-R)
+  const rr = new R(await loadGenerated(load(`
+type K = opaque
+contract Ask {
+  key k: K
+  message Req  message End  message Resp  message Late
+  queue 1
+  protocol { initial Ready  Ready ? Req -> Waiting  Waiting ! Resp -> Held  Waiting ! Late -> Held  Held ? Req -> Waiting  Held ? End -> Ending  Ending ! Resp -> Done  Ending ! Late -> Done }
+  request Req -> Resp within 5s else Late
+  request End -> Resp within 5s else Late
+}
+service S { provides cli: Ask max 1  time { timer lag 50ms } }`, "component C for S { on cli[k]?Req { send cli[k]!Resp }  on cli[k]?End { send cli[k]!Resp } }"), tmp, "retry-request"), { output: () => {} });
+  rr.receive("e", "cli", "Req", [], { key: "#a", id: "r" });
+  const held = rr.exportInstance("e");
+  return rr.turnedAway("e", held, "cli", "#a", [{ msg: "Req", id: "r2" }], true) === held ? null : "a unit turned away on a request port moves its client's side";
 }
 
 /** L0-F8, lemma F's bounds on a rejected message sent early: A settles, B stays in flight, and the peer sent its messages
@@ -1807,6 +1836,7 @@ service S { provides adm: Adm  requires be: Back }`, `component C for S {
  *  that comes after a Nack of the step that took the Job implies it: the broker could not deliver again before. One
  *  that crossed the Ack implies nothing either. */
 async function redelivery(tmp: string, R: typeof Runtime): Promise<string | null> {
+  const again = (rt: Runtime) => rt.importInstance("e", structuredClone(rt.exportInstance("e")));
   const run = async (name: string, later: boolean, ack = "Ready") => {
     const sent: string[] = [], pair = load(`
 type K = opaque
@@ -1820,15 +1850,17 @@ service S { provides cli: Deliver max 1  provides adm: Admin  faults { redeliver
 }`);
     const rt = new R(await loadGenerated(pair, tmp, name), { output: (m) => { sent.push(m.id); } });
     const flight = () => rt.snapshot("e").in_flight["cli[#k]"] ?? [];
-    return { sent, flight, job: (id?: string) => rt.receive("e", "cli", "Job", [], { key: "#k", ...(id ? { id } : {}) }).outcome,
+    return { sent, flight, stored: () => again(rt), job: (id?: string) => rt.receive("e", "cli", "Job", [], { key: "#k", ...(id ? { id } : {}) }).outcome,
       tell: (m: string) => rt.receive("e", "adm", m, ["#k"], {}).outcome, settle: (id: string) => rt.settle("e", "cli", id) };
   };
-  // the redelivery crosses the Nack
-  const a = await run("redelivery-crossing", true);
-  const first = [a.job("j"), a.tell("Nack")].join(), again = a.job("j");
-  if (first !== "received,received" || again !== "deferred" || a.flight().length !== 1) return `a redelivery that crossed the Nack: ${first},${again}, ${a.flight().length} in flight`;
-  a.settle(a.sent[0]);
-  if (a.job("j") !== "received") return "a redelivery that crossed the Nack is not taken after its settlement";
+  // the redelivery crosses the Nack, with the id of the Job and without one
+  for (const [name, id] of [["redelivery-crossing", "j"], ["redelivery-crossing-no-id", undefined]] as const) {
+    const a = await run(name, true);
+    const first = [a.job(id), a.tell("Nack")].join(), again = a.job(id);
+    if (first !== "received,received" || again !== "deferred" || a.flight().length !== 1) return `a redelivery that crossed the Nack${id ? "" : ", without an id"}: ${first},${again}, ${a.flight().length} in flight`;
+    a.settle(a.sent[0]);
+    if (a.job(id) !== "received") return "a redelivery that crossed the Nack is not taken after its settlement";
+  }
   // the Nack was there before the broker could deliver again
   // (also where the Ack ends the conversation, so that the first Job may be a late one: the id tells them apart)
   for (const [name, ack] of [["redelivery-after", "Ready"], ["redelivery-after-last", "Done"]]) {
@@ -1839,6 +1871,11 @@ service S { provides cli: Deliver max 1  provides adm: Admin  faults { redeliver
   const c = await run("redelivery-ack", true);
   const end = [c.job("j"), c.tell("Ack"), c.job("j")].join();
   if (end !== "received,received,deferred" || c.flight().length !== 1) return `a redelivery that crossed the Ack: ${end}, ${c.flight().length} in flight`;
+  // and so after the instance was stored and read again
+  const s = await run("redelivery-stored", true), first = [s.job("j"), s.tell("Ack")].join();
+  s.stored();
+  const then = s.job("j");
+  if (first !== "received,received" || then !== "deferred" || s.flight().length !== 1) return `a redelivery that crossed the Ack, the instance stored and read again between: ${first},${then}, ${s.flight().length} in flight`;
   return null;
 }
 
@@ -1864,7 +1901,7 @@ service S { provides cli: Ring  provides adm: Admin }`, "component C for S { on 
     if (k === n) size = JSON.stringify(side()).length;
   }
   const last = side();
-  if (last.log.length !== settled || last.cfg.length !== n) return `${last.cfg.length} configurations for ${n} states, with ${last.log.length} settled messages`;
+  if ((!narrow && last.log.length !== settled) || last.cfg.length !== n) return `${last.cfg.length} configurations for ${n} states, with ${last.log.length} settled messages`;
   return JSON.stringify(last).length === size ? null : `the client's side has ${size} characters after ${n} rejected messages, ${JSON.stringify(last).length} after 200`;
 }
 
@@ -1885,13 +1922,128 @@ service S { provides cli: Ring  provides adm: Admin }`, "component C for S { on 
     for (let k = 0; k < queue; k++) rt.receive("e", "adm", k < queue - 1 ? "Go" : "End", [], {});
     const side = () => [...instOf(rt, "e")!.peer.values()].reduce((x, y) => (y.log.length > x.log.length ? y : x));
     const before = JSON.stringify(side()).length;
+    // (what is numbered up to `w` is no more told apart in `cfg`)
+    const placesOf = ({ cfg, fol, log, w }: ReturnType<typeof side>) => Math.max(cfg.length * (log.filter((x) => x.n > (w ?? 0)).length + 1), fol!.length * (log.length + 1));
+    // a unit turned away, which no step follows
+    const unit = rt.turnedAway("e", rt.exportInstance("e"), "cli", undefined, [...Array(n + 5).keys()].map((k) => ({ msg: "A", id: `u${k}` })), false);
+    const most = Math.max(...unit!.peer!.map(([, x]) => placesOf({ ...x, fol: x.fol ?? [] } as ReturnType<typeof side>)));
+    if (most > 8_192) return `${name}: after a unit turned away, the next message may look at ${most} places`;
     for (let k = 1; k <= n + 5; k++) {
       if (rt.receive("e", "cli", "A", [], {}).outcome !== "rejected") return `${name}: message ${k} is not rejected`;
-      const { cfg, fol, log } = side(), more = JSON.stringify(side()).length - before;
-      const places = Math.max(cfg[0].f[0] === "\u0002" ? cfg.length : cfg.length * (log.length + 1), fol!.length * (log.length + 1));
+      const { cfg, fol } = side(), more = JSON.stringify(side()).length - before, places = placesOf(side());
       if (places > 8_192) return `${name}: after ${k} rejected messages, the next one may look at ${places} places (${cfg.length} and ${fol!.length} configurations)`;
       if (more > 40_000) return `${name}: after ${k} rejected messages, the client's side has ${more} characters more`;
     }
+  }
+  return null;
+}
+
+/** L0-F8, the size: a client that keeps its contract, with more messages in flight than a side tells apart, is taken
+ *  from as any other one: its next request, sent once it took the last answer, does not wait for that answer's
+ *  settlement, while the messages before are in flight, while they settle, and after. */
+async function largeHeals(tmp: string, R: typeof Runtime): Promise<string | null> {
+  const sent: Outbound[] = [];
+  const rt = new R(await loadGenerated(load(`
+contract Admin { message Go  message Answer  protocol { initial I  I ? Go -> I  I ? Answer -> I } }
+contract Cli { message Ping  message Req  message Item  message Res  queue 200
+  protocol { initial S  S ! Item -> T  T ! Item -> T  S ? Ping -> S  T ? Ping -> S  S ? Req -> W  T ? Req -> W  W ! Res -> S } }
+service S { provides cli: Cli  provides adm: Admin }`, "component C for S { on cli?Ping { }  on cli?Req { }  on adm?Go { send cli!Item }  on adm?Answer { send cli!Res } }"), tmp, "large-heals"), { output: (o) => { sent.push(o); } });
+  const got: string[] = [], say = (port: string, m: string) => { const d = rt.receive("e", port, m, [], {}); got.push(`${m} ${d.outcome}`); return d.outcome === "received"; };
+  for (let k = 0; k < 91; k++) if (!say("adm", "Go")) return `Go ${k} is not taken`;
+  if (!say("cli", "Ping") || !say("cli", "Req")) return got.slice(91).join(", ");
+  rt.importInstance("e", structuredClone(rt.exportInstance("e")));
+  const side = () => [...instOf(rt, "e")!.peer.values()].reduce((x, y) => (y.cfg.some((c) => c.e !== "I") ? y : x));
+  if (side().w === undefined) return "the side was not bounded, and this checks nothing";
+  for (let round = 0; round < 4; round++) {
+    // (the client took all that came, Res the last; the settlements of the items come a part a round)
+    if (!say("adm", "Answer") || !say("cli", "Req")) return `round ${round}: ${got.slice(91).join(", ")}`;
+    for (const o of sent.filter((x) => x.msg === "Item").slice(round * 30, (round + 1) * 30)) rt.settle("e", "cli", o.id);
+  }
+  return side().w === undefined ? null : "with everything settled the side is still bounded";
+}
+
+/** L0-F8, an opening refused past `max` while the side is kept. The client had taken nothing of Bye when it sent A, and
+ *  its host hands A again: it is at L all the time, so its B does not say that it took More. And it goes on with D
+ *  instead, which the component takes for another opening: that does not say that it took Bye. And the client that
+ *  sends A after it took Bye waits for Bye's settlement: refused before, A would be a step that no run of the model
+ *  has with Bye in flight. */
+async function refusedOpening(tmp: string, R: typeof Runtime): Promise<string | null> {
+  type M = [string, string, string];
+  const again: M[] = [["S0", "C", "K"], ["K", "!Bye", "E"], ["K", "A", "L"], ["S0", "A", "L"], ["L", "A", "M"], ["M", "!More", "N"], ["N", "B", "F"], ["L", "!More", "V"], ["L", "B", "F"], ["V", "B", "F"], ["F", "!Y", "E"]];
+  const on: M[] = [["S0", "C", "K"], ["K", "!Bye", "E"], ["K", "A", "L"], ["S0", "A", "L"], ["L", "D", "M"], ["M", "B", "F"], ["M", "!Y", "E"], ["F", "!Y", "E"], ["S0", "D", "V"], ["V", "!More", "N"], ["N", "B", "F"]];
+  const after = on.filter((x) => x[0] !== "K" || x[1] !== "A");
+  for (const [name, mv, third] of [["again", again, "A"], ["on", on, "D"], ["after", after, ""]] as const) {
+    const st = [...new Set(mv.flatMap((x) => [x[0], x[2]]))], at = (s: string) => st.indexOf(s), its = ["C", "A", "B", "D"].filter((m) => mv.some((x) => x[1] === m)), mine = ["Bye", "More", "Y"];
+    const go = (x: M) => `${x[2] === "E" ? "remove st[k]" : `st[k] = { s: ${at(x[2])} }`} ${x[1][0] === "!" ? `send cli[k]${x[1]}` : ""}`;
+    const body = (m: string) => {
+      const xs = mv.filter((x) => x[1] === m), o = xs.find((x) => x[0] === "S0");
+      return `if k in st { ${xs.filter((x) => x !== o).reduceRight((rest, x) => `if st[k].s == ${at(x[0])} { ${go(x)} }${rest && ` else { ${rest} }`}`, "")} }${o ? ` else { ${go(o)} }` : ""}`;
+    };
+    const sent: Outbound[] = [];
+    const rt = new R(await loadGenerated(load(`type K = opaque
+contract Admin { ${mine.map((m) => `message T${m}(k: K)`).join("  ")}  queue 1  protocol { initial I ${mine.map((m) => ` I ? T${m} -> I`).join("")} } }
+contract Cli { key k: K  ${[...its, ...mine].map((m) => `message ${m}`).join("  ")}  queue 2
+  protocol { initial S0 ${mv.map((x) => ` ${x[0]} ${x[1][0] === "!" ? x[1].replace("!", "! ") : `? ${x[1]}`} -> ${x[2]}`).join("")} } }
+service S { provides cli: Cli max 1  provides adm: Admin }`, `component C for S { var st: map K -> { s: int[0..9] } max 2
+${its.map((m) => `  on cli[k]?${m} { ${body(m)} }`).join("\n")}
+${mine.map((m) => `  on adm?T${m}(k) { ${body(`!${m}`)} }`).join("\n")} }`), tmp, `refused-${name}`), { output: (o) => { sent.push(o); } });
+    const say = (m: string, key: string) => { const d = rt.receive("e", "cli", m, [], { key }); return `${d.outcome}${d.reason ? `/${d.reason}` : ""}`; }, adm = (m: string, k: string) => rt.receive("e", "adm", m, [k], {}).outcome;
+    const got = [say("C", "#a"), adm("TBye", "#a"), say("C", "#b"), say("A", "#a")];
+    if (!third) {
+      rt.settle("e", "cli", sent[0].id);
+      got.push(say("A", "#a"));
+      if (got.join() !== "received,received,received,deferred/receipt,refused") return `an opening past max sent after Bye was taken: ${got.join()}`;
+      continue;
+    }
+    got.push(adm("TBye", "#b"), say(third, "#a"));
+    if (third === "D" && !rt.snapshot("e").in_flight["cli[#a]"]?.includes(sent[0].id)) return "an opening refused past max, then D: Bye is settled, and its client has not taken it";
+    // (the retry may wait for the settlement of Bye)
+    rt.settle("e", "cli", sent[0].id);
+    if (got[5].startsWith("deferred")) got[5] = say(third, "#a");
+    got.push(adm("TMore", "#a"));
+    say("B", "#a");
+    if (got.join() !== "received,received,received,refused,received,received,received") return `an opening refused past max, then ${third}: ${got.join()}`;
+    if (!rt.snapshot("e").in_flight["cli[#a]"]?.includes(sent.find((o) => o.msg === "More")!.id)) return `an opening refused past max, then ${third}: More is settled, and its client has not taken it`;
+  }
+  return null;
+}
+
+/** L0-F8, a start that is no wider than it must be: in the first conversation of a key a client takes the answer and
+ *  sends its next message, which does not wait for that answer's settlement; on a port with an instance per key too,
+ *  and on one the component requires. */
+async function firstConversation(tmp: string, R: typeof Runtime): Promise<string | null> {
+  for (const [name, side, per] of [["keyed", "provides", false], ["instance", "provides", true], ["required", "requires", false]] as const) {
+    const [q, x] = side === "provides" ? ["?", "!"] : ["!", "?"], cli = per ? "cli" : "cli[k]";
+    const rt = new R(await loadGenerated(load(`type K = opaque
+contract Cli { key k: K  message Ask  message Offer  message Accept  queue 1
+  protocol { initial S0  S0 ${q} Ask -> L  L ${x} Offer -> M  M ${q} Accept -> E } }
+service S { ${side} cli: Cli${per ? "" : " max 2"} }`, `component C for S${per ? " per one: K" : ""} { on ${cli}?Ask { send ${cli}!Offer }  on ${cli}?Accept { } }`), tmp, `first-${name}`), { output: () => {}, instanceKey: () => "#a" });
+    const say = (m: string) => { const d = rt.receive("e", "cli", m, [], { id: m, ...(per ? {} : { key: "#a" }) }); return `${d.outcome}${d.reason ? `/${d.reason}` : ""}`; };
+    const got = [say("Ask"), say("Accept")].join();
+    if (got !== "received,received") return `the first conversation of a key, ${name}: ${got}`;
+  }
+  // Q is refused at S1 only in a unit with one that is not taken, and this runtime takes no units: no client can be at T
+  // while the component is at M, and take X, which ends the conversation, to be at P
+  const rt = new R(await loadGenerated(load(`type K = opaque
+contract Cli { key k: K  message A  message Q  message Z  message X  queue 2
+  protocol { initial S0  S0 ? A -> S1  S1 ? Q -> S2  S1 ? Z -> M  S2 ? Z -> T  T ! X -> P  M ! X -> E  P ? A -> P } }
+service S { provides cli: Cli max 1 }`, "component C for S { on cli[k]?A { }  on cli[k]?Q { }  on cli[k]?Z { } }"), tmp, "first-no-units"), { output: () => {} });
+  const set = (rt as unknown as Points).peerStarts(0).map((c) => c.e).sort().join();
+  if (set !== "S0") return `a runtime that takes no units starts a conversation from ${set}, and the client is at S0`;
+  return null;
+}
+
+/** L0-F8, the work of a start (`PEER_START_WORK`): past it at every length the start is the widest, a state each and
+ *  every kind to take; at a length that has room for the contract it is not. */
+async function startWork(tmp: string, R: typeof Runtime): Promise<string | null> {
+  for (const [states, kinds, wide] of [[8, 40, true], [2, 100, true], [3, 6, false]] as const) {
+    const xs = [...Array(kinds).keys()].map((k) => `X${k}`), on = [...Array(states).keys()].map((k) => `S${k + 1}`), next = (k: number) => on[(k + 1) % states];
+    const rt = new R(await loadGenerated(load(`type K = opaque
+contract Cli { key k: K  message A  message N  message Q  ${xs.map((m) => `message ${m}`).join("  ")}  queue 2
+  protocol { initial S0  S0 ? A -> S1 ${on.map((s, k) => ` ${s} ? Q -> E  ${s} ? N -> ${next(k)}${xs.map((m) => `  ${s} ! ${m} -> ${next(k)}`).join("")}`).join("")} } }
+service S { provides cli: Cli max 1 }`, "component C for S { on cli[k]?A { }  on cli[k]?N { }  on cli[k]?Q { } }"), tmp, `work-${states}-${kinds}`), { output: () => {} });
+    const set = (rt as unknown as Points).peerStarts(0), widest = set.length === states + 2 && set.every((c) => c.f.length === kinds + 3);
+    if (widest !== wide) return `a contract of ${states} states and ${kinds} kinds the component sends: its start is ${widest ? "" : "not "}the widest`;
   }
   return null;
 }
@@ -1902,11 +2054,11 @@ interface Points { peerStarts(i: number): Conf[] }
  *  broker's redeliveries, timeouts and the faults of the port. Wherever the peer sends next after a time without a
  *  conversation, a point of the set holds its state, and what it has not taken. */
 async function startWalks(tmp: string, R: typeof Runtime): Promise<string | null> {
-  const FORMS = ["", "time", "dedup", "dup", "loss", "reorder", "broker", "both", "dead"] as const;
-  let checked = 0;
+  const FORMS = ["", "time", "dedup", "dup", "loss", "reorder", "broker", "both", "dead", "timeout"] as const;
+  let checked = 0, left = 0;
   const played: Record<string, number> = {};
-  for (let seed = 1; seed <= 247; seed++) {
-    const rnd = rng(7000 + seed), int = (k: number) => Math.floor(rnd() * k), fixed = seed > 244, wide = seed > 240 && !fixed, form = seed === 247 ? "" : fixed ? "time" : seed > 96 && !wide ? (["time", "broker", "dead"] as const)[seed % 3] : FORMS[seed % FORMS.length], broker = form === "broker" || form === "dead", timed = fixed || seed % 2 ? "B" : "A", window = seed === 246 ? "(t: Day[0..1])" : "(t: time[0ms..1ms])";
+  for (let seed = 1; seed <= 277; seed++) {
+    const rnd = rng(7000 + seed), int = (k: number) => Math.floor(rnd() * k), ends = seed > 247, fixed = seed > 244 && !ends, wide = seed > 240 && !fixed && !ends, form = ends ? "timeout" : seed === 247 ? "" : fixed ? "time" : seed > 96 && !wide ? (["time", "broker", "dead"] as const)[seed % 3] : FORMS[seed % 9], broker = form === "broker" || form === "dead", timed = fixed || seed % 2 ? "B" : "A", window = seed === 246 ? "(t: Day[0..1])" : "(t: time[0ms..1ms])";
     const states = wide ? 16 : 3 + int(3), its = fixed ? ["A", "B", "C"] : ["A", "B"], mine = seed === 247 ? ["X", "Y", "W"] : wide ? [...Array(14).keys()].map((k) => `X${k}`) : broker ? ["Ack", "Nack"] : ["X", "Y"], end = states - 1;
     const moves = [...Array(end).keys()].flatMap((from) => [...its, ...mine].flatMap((m) =>
       (rnd() < (wide ? 0.8 : 0.5) && !(from === 0 && !its.includes(m) && form !== "both") && !(broker && !its.includes(m) && !from)
@@ -1921,17 +2073,20 @@ async function startWalks(tmp: string, R: typeof Runtime): Promise<string | null
     const live = new Set([0]);
     for (const x of live) for (const y of moves) if (y.from === x) live.add(y.to);
     const on = moves.filter((x) => live.has(x.from)), used = [...its, ...mine].filter((m) => on.some((x) => x.m === m));
+    // the state whose contract timeout ends the conversation, which its peer is not told
+    const after = ends ? on.find((x) => x.to && on.some((y) => y.from === x.to))?.to : undefined;
+    if (ends && after === undefined) { left++; continue; }
     const svc = `type K = opaque${seed === 246 ? "\ntype Day = date 1d in @2027-01-01 .. @2027-01-10 zone +00:00" : ""}
 contract Cli {
   key k: K
-${used.map((m) => `  message ${m}${form === "time" && m === timed ? window : ""}`).join("\n")}
+${used.map((m) => `  message ${m}${form === "time" && m === timed ? window : ""}`).join("\n")}${ends ? "\n  message Late" : ""}
   queue 2
-  protocol { initial S0 ${on.map((x) => ` S${x.from} ${its.includes(x.m) ? "?" : "!"} ${x.m} -> S${x.to}`).join("")} }
+  protocol { initial S0 ${on.map((x) => ` S${x.from} ${its.includes(x.m) ? "?" : "!"} ${x.m} -> S${x.to}`).join("")}${ends ? ` S${after} after 1ms ? Late -> E` : ""} }
 }
-service S { provides cli: Cli max 1${form === "dedup" ? " dedup" : ""}${form === "time" ? "  time { timer lag 1ms }" : ""}${["dup", "loss", "reorder"].includes(form) ? `  faults { ${form} 1 on cli }` : form === "broker" ? "  faults { redeliver on cli }" : form === "dead" ? "  faults { dead_letter 1 on cli }" : ""} }`;
-    const comp = `component C for S { ${used.filter((m) => its.includes(m)).map((m) => `on cli[k]?${m}${form === "time" && m === timed ? "(t)" : ""} { }`).join("  ")} }`;
+service S { provides cli: Cli max 1${form === "dedup" ? " dedup" : ""}${form === "time" || ends ? "  time { timer lag 1ms }" : ""}${["dup", "loss", "reorder"].includes(form) ? `  faults { ${form} 1 on cli }` : form === "broker" ? "  faults { redeliver on cli }" : form === "dead" ? "  faults { dead_letter 1 on cli }" : ""} }`;
+    const comp = `component C for S { ${used.filter((m) => its.includes(m)).map((m) => `on cli[k]?${m}${form === "time" && m === timed ? "(t)" : ""} { }`).join("  ")}${ends ? "  on cli[k]?Late { }" : ""} }`;
     let pair: Pair;
-    try { pair = load(svc, comp); } catch (e) { if (fixed) throw e; if (process.env.L0_DEBUG) console.log(form, (e as Error).message); continue; }
+    try { pair = load(svc, comp); } catch (e) { if (fixed) throw e; if (process.env.L0_DEBUG) console.log(form, (e as Error).message); left++; continue; }
     const rt = new R(await loadGenerated(pair, tmp, `start-${seed}`), { output: () => {} });
     const set = (rt as unknown as Points).peerStarts(0);
     played[form] = (played[form] ?? 0) + 1;
@@ -1974,6 +2129,7 @@ service S { provides cli: Cli max 1${form === "dedup" ? " dedup" : ""}${form ===
           if (form === "loss") go(`lose ${x}`, () => pass(false));
         }
         if (form === "broker" && owed && !again && !y.length && to(e, owed) === undefined) go(`${owed} again leaves`, () => { again = owed; });
+        if (m >= 0 && at === after) go("the timeout", () => { m = -1; old ??= { left: y.length, u: [...u] }; });
         if (again) go(`${again} again`, () => { const x = again!, t = to(at, x); again = null; if (t !== undefined) { opened(); m = t; owed = x; } });
         // (a queue keeps its order: what the peer sends later comes after it)
         for (const x of again ? [] : its) {
@@ -1995,6 +2151,7 @@ service S { provides cli: Cli max 1${form === "dedup" ? " dedup" : ""}${form ===
       }
     }
   }
+  if (process.env.L0_DEBUG) console.log(`${Object.values(played).reduce((x, y) => x + y)} contracts, ${left} left out, ${checked} points`);
   const few = FORMS.filter((x) => (played[x] ?? 0) < 6);
   if (few.length) return `fewer than 6 contracts were played with ${few.map((x) => x || "no fault").join(", ")}`;
   return checked < 2000 ? `only ${checked} points were compared` : null;
@@ -2028,7 +2185,8 @@ service S { provides cli: Ticks  provides adm: Admin }`, `component C for S { on
       const places = new Set(side.cfg.map((c) => JSON.stringify([c.e, c.p, c.u])));
       if (places.size !== side.cfg.length) return `${name}: ${side.cfg.length} configurations at ${places.size} places, after message ${k}`;
     }
-    if (l !== 64) return `${name}: the log holds ${l} messages, not 64`;
+    // (what a bounded side had settled leaves its log)
+    if (l !== 64 && !narrow) return `${name}: the log holds ${l} messages, not 64`;
     if (worst > states * (l + 1)) return `${name}: ${worst} configurations, more than ${states} states times ${l + 1} places in the log`;
   }
   return null;
@@ -2097,24 +2255,24 @@ const MUTATIONS: { name: string; from: string; to: string; also?: { from: string
   { name: "a message rejected is no send in an exchange, or with an instance per key", from: "if (conv === undefined || !this.inOrder(i)", to: "if (kind === \"inst\" || kind === \"exchange\" || conv === undefined || !this.inOrder(i)" },
   { name: "a followed configuration sends a rejected message early whatever the room", from: "return !first || ((first.a ?? 0) + 1 <= ct.queue && !first.v && early);", to: "return !first || (!first.v && early);" },
   { name: "a followed configuration sends a rejected message early whatever the values and the port", from: "return !first || ((first.a ?? 0) + 1 <= ct.queue && !first.v && early);", to: "return !first || ((first.a ?? 0) + 1 <= ct.queue || early);" },
-  { name: "no followed configuration sends a rejected message with a value, on any port", from: "const fol = valued && p.provided ? [] : sent(", to: "const fol = valued ? [] : sent(" },
+  { name: "no followed configuration sends a rejected message with a value, on any port", from: "run === \"rejected\" && valued && p.provided ? [] : sent(", to: "valued ? [] : sent(" },
   { name: "a date outside its window is taken for a message the step takes", from: "head, !!act.late || !!win, m?.id)", to: "head, !!act.late, m?.id)" },
-  { name: "a retry on record outside its window is a send", from: "const side = copy ? null : this.peerRejected(", to: "const side = this.peerRejected(" },
-  { name: "past the bound, configurations are left out", from: "if (peerLarge(cfg, side.log)) cfg = [...new Set(cfg.map((c) => c.e))].map((e) => ({ e, p: [], f: [F_ANY], u: [] }));", to: "if (peerLarge(cfg, side.log)) cfg = cfg.slice(0, 1);", also: BOUNDED },
-  { name: "past the bound, a configuration takes nothing more", from: "p: [], f: [F_ANY], u: [] }));", to: "p: [], f: [], u: [] }));", also: BOUNDED },
+  { name: "a retry on record outside its window is a send", from: "if (isRR(p) || (copy && !this.redelivers(i))) return null;", to: "if (isRR(p)) return null;" },
+  { name: "past the bound, configurations are left out", from: "cfg = cfg.map((c) => ({ ...c, p: [], f: joined(", to: "cfg = cfg.slice(0, 1).map((c) => ({ ...c, p: [], f: joined(", also: BOUNDED },
+  { name: "past the bound, a configuration takes nothing more", from: "f: joined(c.f, its.slice(c.p.length).map((x) => x.m)) }));", to: "f: c.f }));", also: BOUNDED },
   { name: "past the bound, no mirror is kept", from: "const kept = mirror ? [mirror] : [];", to: "const kept: PeerConf[] = [];", also: BOUNDED },
   { name: "past the bound, only the mirror is kept", from: "if (some && kept.length >= most) break;", to: "if (kept.length) break;", also: BOUNDED },
-  { name: "the side is not bounded", from: "if (peerLarge(cfg, side.log)) cfg", to: "if (!cfg.length) cfg" },
+  { name: "the side is not bounded", from: "if (peerLarge(cfg, its)) {", to: "if (!cfg.length) {" },
   { name: "the followed configurations are not bounded", from: "if (fol && peerLarge(fol, side.log)) {", to: "if (fol && !fol.length) {" },
   { name: "no date is outside its window", from: "|| x.type.k === \"date\" ||", to: "||" },
-  { name: "a rejected message moves nothing", from: "const moved = sent(was.cfg), cfg", to: "const moved: PeerConf[] = [], cfg" },
+  { name: "a rejected message moves nothing", from: "const moved = sent(logOf(was), was.cfg), cfg", to: "const moved: PeerConf[] = [], cfg" },
   { name: "the configurations before a rejected message are dropped", from: "cfg = [...was.cfg, ...moved];", to: "cfg = moved.length ? moved : was.cfg;" },
   { name: "a rejected message moves another conversation's side", from: "return side && { qk, cut: [], side };", to: "return side && { qk: [...inst.peer.keys()].find((k) => k !== qk && k.startsWith(`${i}|`)) ?? qk, cut: [], side };" },
-  { name: "a followed configuration sends a rejected message whose value the model keeps", from: "const fol = valued && p.provided ? [] : sent(", to: "const fol = sent(" },
+  { name: "a followed configuration sends a rejected message whose value the model keeps", from: "run === \"rejected\" && valued && p.provided ? [] : sent(", to: "sent(" },
   { name: "a rejected message is not counted in the model's queue", from: "a: Math.min((x.a ?? 0) + 1, ct.queue + 1), v: !!x.v || !early", to: "" },
   { name: "a configuration that another reaches is kept", from: "return !to || !c.f.every((m) => mayTake(to, m)); });", to: "return !to || !!c; });" },
   { name: "a memo entry is forgotten at a rejection", from: "inst.state = r.state;", to: "inst.state = r.state; if (r.outcome === \"rejected\") inst.state.px = [];" },
-  { name: "no run is followed after a rejected message with a value", from: "return this.peerNorm(i, { ...was, log }, cfg, [...was.fol, ...fol]);", to: "return this.peerNorm(i, { ...was, log }, cfg, valued ? [] : [...was.fol, ...fol]);" },
+  { name: "no run is followed after a rejected message with a value", from: "cfg, run === \"refused\" && fol.length ? fol : [...was.fol, ...fol]);", to: "cfg, valued ? [] : [...was.fol, ...fol]);" },
   { name: "the mirror of the component is not followed", from: "after.length ? after : was.cfg, ok);", to: "after.length ? after : was.cfg, ok.length > 1 ? ok.filter((c) => !was.log.length || !was.log.every((x) => c.p.includes(x.n))) : ok);" },
   { name: "a conversation starts from the initial state alone", from: "cfg: this.peerStarts(i),", to: "cfg: [{ e: this.sem.ports[i].contract.initial, p: [], f: [], u: [] }]," },
   { name: "no opening is refused", from: "|| loss || n.m === CLOSED ||", to: "|| loss ||" },
@@ -2126,16 +2284,30 @@ const MUTATIONS: { name: string; from: string; to: string; also?: { from: string
   { name: "the dead letter does not close", from: "...(letter && dm.slice(1) === \"Nack\" ? [CLOSED] : [])", to: "" },
   { name: "no redelivery comes after the component went on", from: "(again && !ct.trans.get(e)!.has(dm))", to: "(again && !y.length && !f.length && !ct.trans.get(e)!.has(dm))" },
   { name: "no redelivery opens a conversation", from: "any = !ordered || copies || again ||", to: "any = !ordered || copies ||" },
-  { name: "a redelivery passed all that was sent", from: "(was.log.every((x) => x.n > mark.n || hasPassed(c, x.n, ordered))", to: "(was.log.every((x) => hasPassed(c, x.n, ordered))" },
+  { name: "a redelivery passed all that was sent", from: "(its.every((x) => x.n > mark.n || hasPassed(c, x.n, ordered))", to: "(its.every((x) => hasPassed(c, x.n, ordered))" },
   { name: "a redelivery comes from any place", from: "const left = (c: PeerConf) => !mark ||", to: "const left = (c: PeerConf) => !!c ||" },
   { name: "a redelivery of the message taken last may be another message", from: "if (!same || left(c)) after.push", to: "after.push" },
+  { name: "a redelivery without an id is another message", from: "(id === undefined || mark.id === undefined))", to: "false)" },
   { name: "the answer does not end the redeliveries", from: "&& !waits && was.end === undefined ? { ...was, end: side.n } : was;", to: "&& !waits && was.end === undefined ? undefined : was;" },
-  { name: "past the nodes the set is what was found", from: "if (nodes.size > PEER_START_MAX) return null;", to: "if (nodes.size > PEER_START_MAX) break;" },
+  { name: "past the work the set is what was found", from: "if (work > PEER_START_WORK) return null;", to: "if (work > PEER_START_WORK) break;" },
+  { name: "a start is bounded by its nodes, not by its work", from: "if (work > PEER_START_WORK) return null;", to: "if (nodes.size > 4_000) return null;" },
+  { name: "a message alone is refused in every state", from: "if (units || !mine.has(dm)", to: "if (true || !mine.has(dm)" },
+  { name: "every start is the widest", from: START_WIDEST.from, to: START_WIDEST.to },
+  { name: "no contract timeout ends a conversation in the start", from: "if (ct.timeouts?.get(at)?.length) add({ ...n, m: CLOSED });", to: "" },
+  { name: "an opening refused past max is taken for one the step takes", from: "if (record || !gate || full) {", to: "if (record || !gate) {" },
+  { name: "a side is not bounded after a unit turned away", from: "    if (moved) this.peerRestarts(inst);\n    return moved;", to: "    return moved;" },
+  { name: "a unit turned away on a request port moves its client", from: "if (isRR(p) || (copy && !this.redelivers(i))) return null;", to: "if (copy && !this.redelivers(i)) return null;" },
+  { name: "a message seen before counts in a unit turned away", from: "copy: inst.seen[i].has(id) })), first)", to: "copy: false })), first)" },
+  { name: "a stored side forgets the redelivery", from: "peer: [...i.peer], replies", to: "peer: [...i.peer].map(([q, { rd: _rd, ...x }]) => [q, x] as [string, PeerSide]), replies" },
+  { name: "a stored side forgets its bound", from: "peer: [...i.peer], replies", to: "peer: [...i.peer].map(([q, { w: _w, ...x }]) => [q, x] as [string, PeerSide]), replies" },
+  { name: "an opening is refused though no run holds the messages in flight", from: "if (run === \"refused\" && sends.length &&", to: "if (run === \"refused\" && !sends.length &&" },
+  { name: "past the bound, a later message is not told from those before", from: "x.n > side.w!));", to: "x.n > side.n));", also: BOUNDED },
+  { name: "past the bound, a message of the log is told although it is in `f`", from: "...(w !== undefined ? { w } : {}) };", to: "};", also: BOUNDED },
   { name: "past every length the start is the initial state", from: "return [...ct.trans.keys()].map((e) => ({ e, p: [],", to: "return [ct.initial].map((e) => ({ e, p: [],", also: START_WIDEST },
   { name: "a point with messages to take is left out", from: "(ordered && (n.y.length || !any) && !goes(n))", to: "(ordered && (n.y.length || !goes(n)))" },
   { name: "equal places with other kinds to take are kept apart", from: "const k = placeKey(c, ordered), was = by.get(k);", to: "const k = `${placeKey(c, ordered)} ${c.f}`, was = by.get(k);" },
   { name: "a message rejected for its instant moves nothing", from: "const got = head && !att?.request ?", to: "const got = head && !act.late && !win && !att?.request ?" },
-  { name: "a message with a timeline value outside its window moves nothing", from: "if (side) { inst.peer.set(this.qkey(i, key), side); this.peerRestarts(inst); }", to: "" },
+  { name: "a message with a timeline value outside its window moves nothing", from: "this.turnAway(inst, i, key, [{ msg, copy }]);", to: "" },
 ];
 /** the pairs with the most runs, played last */
 const SLOW = ["inline/rejected-copy", "inline/broker-crossing", "inline/broker-crossing-on", "inline/rejected-race", "inline/rejected-instance"];
@@ -2159,8 +2331,8 @@ async function mutations(tmp: string): Promise<number> {
     fs.writeFileSync(file, text);
     narrow = mu.also === BOUNDED;
     const R = ((await import(pathToFileURL(file).href)) as { Runtime: typeof Runtime }).Runtime;
-    // (the quick checks first)
-    let why = await rejectedLine(tmp, R) ?? await rejectedEarly(tmp, R) ?? await redelivery(tmp, R) ?? await rejectedRetry(tmp, R) ?? await rejectedFlood(tmp, R, 64) ?? await rejectedFlood(tmp, R, 24) ?? await rejectedLarge(tmp, R) ?? await subsets(tmp, R) ?? await closedToTheEnd(tmp, R) ?? "";
+    // (the quick checks first; with a bound at its smallest a peer may wait, so what asks for no wait is not asked)
+    let why = await rejectedLine(tmp, R) ?? await rejectedEarly(tmp, R) ?? await redelivery(tmp, R) ?? await rejectedRetry(tmp, R) ?? await rejectedFlood(tmp, R, 64) ?? await rejectedFlood(tmp, R, 24) ?? await rejectedLarge(tmp, R) ?? await refusedOpening(tmp, R) ?? (mu.also || !mu.from && mu.name ? null : await largeHeals(tmp, R) ?? await firstConversation(tmp, R) ?? await startWork(tmp, R)) ?? await subsets(tmp, R) ?? await closedToTheEnd(tmp, R) ?? "";
     if (!why) for (const e of small) { const r = await playPair(e, load(e.svc, e.comp), tmp, R); if (r?.bad) { why = `${e.name}: ${r.first}`; break; } }
     why ||= await startWalks(tmp, R) ?? "";
     const fails = mu.from !== undefined;

@@ -637,31 +637,40 @@ const MUTATIONS: Mutation[] = [
   { name: "unit-counts-forgotten", what: "PO11 (i): a refused unit's commit keeps the counts of the observations as before the unit (the next occurrence gets the number of one recorded)", file: "runtime/index.ts",
     edits: [["...(a.obs ? { obs: a.obs } : {}) };\n  }", "...(b.obs ? { obs: b.obs } : {}) };\n  }"]] },
   { name: "rejected-moves-nothing", what: "L0-F8: a message of an honest client that the component rejects does not move the client's side (its next message then settles one it never took)", file: "runtime/index.ts",
-    edits: [["const moved = sent(was.cfg), cfg", "const moved: PeerConf[] = [], cfg"]] },
+    edits: [["const moved = sent(logOf(was), was.cfg), cfg", "const moved: PeerConf[] = [], cfg"]] },
   { name: "a-unit-turned-away-moves-nothing", what: "L0-F8 on a unit receipt, the path of a VIZ sender's hand-offs: a unit refused since a member is rejected does not move the client's side", file: "runtime/durable/index.ts",
-    edits: [["inst = this.inner.turnedAway(x, inst, inp.port, inp.key, inp.msgs, ds.length - 1);", "void 0;"]] },
+    edits: [["inst = this.inner.turnedAway(x, inst, inp.port, inp.key, inp.msgs, ds.length === 1 && last.outcome === \"rejected\");", "void 0;"]] },
+  { name: "a-unit-refused-past-max-moves-nothing", what: "L0-F8 on a unit receipt: a unit refused since its opening is past `max` does not move the client's side", file: "runtime/durable/index.ts",
+    edits: [[" && (last?.outcome === \"rejected\" || last?.outcome === \"refused\"))", " && last?.outcome === \"rejected\")"]] },
+  { name: "of-a-unit-the-first-moves", what: "L0-F8 on a unit receipt: only the first message of a unit turned away moves the client's side", file: "runtime/index.ts",
+    edits: [["] of ms.entries()) {", "] of ms.slice(0, 1).entries()) {"]] },
+  { name: "a-unit-turned-away-moves-another-side", what: "L0-F8 on a unit receipt: a unit turned away writes the side of another port", file: "runtime/index.ts",
+    edits: [["    if (moved) this.peerRestarts(inst);\n    return moved;", "    if (moved) this.peerRestarts(inst);\n    if (moved) this.sem.ports.forEach((_p, j) => { if (j !== i) inst.peer.set(this.qkey(j, undefined), { log: [], n: 7, cfg: [] }); });\n    return moved;"]] },
   { name: "starts-at-initial", what: "L0-F8: a conversation opened by a message that crossed the end of the last one takes its client to be at the initial state (its next message settles one it never took)", file: "runtime/index.ts",
     edits: [["cfg: this.peerStarts(i),", "cfg: [{ e: this.sem.ports[i].contract.initial, p: [], f: [], u: [] }],"]] },
+  { name: "start-without-units", what: "L0-F8 on a unit receipt: the start of a conversation does not count a message turned away with its unit that the component would have taken alone (a later message then settles one the client never took)", file: "runtime/index.ts",
+    edits: [["if (units || !mine.has(dm)", "if (!mine.has(dm)"]] },
   { name: "unit-found-uncounted", what: "PO11 (i): a refused unit that finds an occurrence and leaves the ledgers as they were commits no count (an episode begun and ended in it)", file: "runtime/index.ts",
     edits: [["late.join() === b.late.join() && !found.some((o) => o !== null && /^A[235]\\|/.test(o))) return before;", "late.join() === b.late.join()) return before;"]] },
   { name: "unit-end-uncommitted", what: "PO11 (i): a refused unit that finds no breach commits nothing (the end of an episode, or a counter's reading, is lost)", file: DUR,
-    edits: [["const inst = refused && unit ? this.inner.observed(", "const inst = refused && unit ? !cap.breach.length ? P.inst : this.inner.observed("]] },
+    edits: [["let inst = refused && unit ? this.inner.observed(", "let inst = refused && unit ? !cap.breach.length ? P.inst : this.inner.observed("]] },
   { name: "unit-new-entity-forgotten", what: "PO11 (i): a unit refused whole on an entity with no stored instance leaves none (its episode is found again)", file: "runtime/index.ts",
-    edits: [["    const a = dataOf(i);\n    let b = before;\n", "    if (!before) return before;\n    const a = dataOf(i);\n    let b = before;\n"]] },
+    edits: [["    const a = dataOf(i);\n    const b = before ?? this.blank(i);\n", "    if (!before) return before;\n    const a = dataOf(i);\n    const b = before ?? this.blank(i);\n"]] },
   { name: "unit-time-kept", what: "PO11 (i): the instance a refused unit leaves on a new entity has the instant of the unit's last member (an earlier entry is refused: the clock went back)", file: "runtime/index.ts",
     edits: [["...(i.made !== undefined ? { now: i.made } : {})", "...(i.state.now !== undefined ? { now: i.state.now } : {})"]] },
   { name: "unit-made-at-zero", what: "PO11 (i): the instance a refused unit leaves on a new entity has no instant (0), not the one it was made at", file: "runtime/index.ts",
     edits: [["{ ...s.state, ...(i.made !== undefined ? { now: i.made } : {}) }", "s.state"]] },
   { name: "unit-key-forgotten", what: "PO11 (i): the instance a refused unit leaves on a new entity of a component with a key has the initial key, not the entity's", file: "runtime/index.ts",
-    edits: [["      const s = this.sem.initial(i.state.ik !== undefined ? { key: i.state.ik } : {});\n      if (s.k !== \"ok\") return before;", "      const s = this.sem.initial({});\n      if (s.k !== \"ok\") return before;"]] },
+    edits: [["    const s = this.sem.initial(i.state.ik !== undefined ? { key: i.state.ik } : {});", "    const s = this.sem.initial({});"]] },
   { name: "unit-key-default", what: "PO11 (i): the instance a refused unit leaves on a new entity has the runtime's key of the entity, not the host's (instanceKey)", file: "runtime/index.ts",
-    edits: [["      const s = this.sem.initial(i.state.ik !== undefined ? { key: i.state.ik } : {});\n      if (s.k !== \"ok\") return before;", "      const s = this.sem.initial(this.sem.opts.per ? { key: Runtime.instanceKey(entity) } : {});\n      if (s.k !== \"ok\") return before;"]] },
+    edits: [["before ?? this.blank(i);", "before ?? this.blank(i, entity);"], ["this.blank(tried)", "this.blank(tried, entity)"], ["private blank(i: Instance)", "private blank(i: Instance, entity: string)"],
+      ["    const s = this.sem.initial(i.state.ik !== undefined ? { key: i.state.ik } : {});", "    const s = this.sem.initial(this.sem.opts.per ? { key: Runtime.instanceKey(entity) } : {});"]] },
   { name: "unit-moves-unspent", what: "PO11 (i), A2: a refused unit's commit keeps the counter's reading and not the moves back it spent", file: "runtime/index.ts",
     edits: [["{ tl: a.state.tl } : {}) }, late", "{ tl: { ...a.state.tl, r: b.state.tl!.r } } : {}) }, late"]] },
   { name: "unit-generations-kept", what: "PO11 (i): a refused unit's commit keeps the generations it gave (the timer armed before it is stale)", file: "runtime/index.ts",
     edits: [["return { ...rest, state: { ...b.state, ...(a.state.tl", "return { ...rest, gen: a.gen, state: { ...b.state, ...(a.state.tl"]] },
   { name: "unit-deferral-forgotten", what: "PO11 (i): a unit refused because a member is deferred keeps nothing of what it observed", file: DUR,
-    edits: [["const inst = refused && unit ? this.inner.observed(", "const inst = refused && unit ? last?.outcome === \"deferred\" ? P.inst : this.inner.observed("]] },
+    edits: [["let inst = refused && unit ? this.inner.observed(", "let inst = refused && unit ? last?.outcome === \"deferred\" ? P.inst : this.inner.observed("]] },
   { name: "unit-one-zone", what: "PO11 (i), A5: a refused unit's commit keeps the episode of one zone alone", file: "runtime/index.ts",
     edits: [["{ tz: a.tz } : {}), ...(a.obs", "{ tz: a.tz.slice(0, 1) } : {}), ...(a.obs"]] },
   { name: "unit-responses-kept", what: "PO11 (i): a refused unit's commit keeps every response reported late, also of a trigger inside the unit", file: "runtime/index.ts",
@@ -773,7 +782,8 @@ const MUTATIONS: Mutation[] = [
   { name: "tick-clock-back-unmarked", what: "rule O: a tick at a clock that went back leaves the instance owing nothing", file: DUR,
     edits: [["try { out = this.inner.tick(x); } catch (e) { this.wentBack(x, e); throw e; }", "out = this.inner.tick(x);"]] },
   { name: "unit-key-asked-again", what: "PO11 (i): the instance a refused unit leaves on a new entity asks the host's instanceKey again (one that throws loses what the unit observed; another answer changes the key)", file: "runtime/index.ts",
-    edits: [["      const s = this.sem.initial(i.state.ik !== undefined ? { key: i.state.ik } : {});", "      const s = this.initialOf(entity);"]] },
+    edits: [["before ?? this.blank(i);", "before ?? this.blank(i, entity);"], ["this.blank(tried)", "this.blank(tried, entity)"], ["private blank(i: Instance)", "private blank(i: Instance, entity: string)"],
+      ["    const s = this.sem.initial(i.state.ik !== undefined ? { key: i.state.ik } : {});", "    const s = this.initialOf(entity);"]] },
   { name: "steperror-ids-equal-exchanged", what: "PO11: the ids of a StepError whose breaches all have one text given to each other's", file: DUR,
     edits: [["        const had = heldBy(thrown, \"ids\") as (string | undefined)[] | undefined;\n", "        const had = heldBy(thrown, \"ids\") as (string | undefined)[] | undefined;\n        if (new Set(thrown.breach).size === 1) ids.reverse();\n"]] },
   { name: "responses-one-property", what: "PO11: the ledger of the responses reported late keeps that of the first property alone", file: "runtime/index.ts",
@@ -781,7 +791,7 @@ const MUTATIONS: Mutation[] = [
   { name: "responses-refused-alone", what: "PO11: a step refused alone forgets the response it reported late (each retry reports it again)", file: DUR,
     edits: [["this.inner.observed(x, P.inst, cap.occ) : this.inner.exportInstance(x);", "this.inner.observed(x, P.inst, cap.occ) : refused && P.inst && this.inner.exportInstance(x) ? { ...this.inner.exportInstance(x)!, late: P.inst.late } : this.inner.exportInstance(x);"]] },
   { name: "responses-deferred-forgotten", what: "PO11 (i): a unit refused because a member waits for a receipt forgets the response it reported late", file: DUR,
-    edits: [["const inst = refused && unit ? this.inner.observed(x, P.inst, cap.occ) :", "const inst = refused && unit ? ((o) => last?.outcome === \"deferred\" && o && P.inst ? { ...o, late: P.inst.late } : o)(this.inner.observed(x, P.inst, cap.occ)) :"]] },
+    edits: [["let inst = refused && unit ? this.inner.observed(x, P.inst, cap.occ) :", "let inst = refused && unit ? ((o) => last?.outcome === \"deferred\" && o && P.inst ? { ...o, late: P.inst.late } : o)(this.inner.observed(x, P.inst, cap.occ)) :"]] },
   { name: "responses-tick-uncommitted", what: "PO11: a tick that only drops entries of responses answered commits nothing", file: DUR,
     edits: [[" late: i?.late ?? [], origin: i?.origin", " origin: i?.origin"]] },
   { name: "instance-field-unlisted", what: "PO11 (i): a new field of the persisted instance, of which nothing says whether a refused unit's commit keeps it", file: "runtime/index.ts",
@@ -3020,12 +3030,14 @@ async function gateUnit(mod: Mod, f: Fails): Promise<void> {
   // `receive`) is an ordinary delivery
   const up = await unitPair(mod);
   // (what is committed is the client's side alone, L0-F8: it sent the messages, though none of them was taken)
-  const rest = (x: string) => { const p = up.dr.payload(x); return p && JSON.stringify([p.index, { ...p.inst, peer: null }]); };
+  // (every other queue's side as it was)
+  const cliQueue = `${UNIT_SVC.match(/provides \w+/g)!.indexOf("provides cli")}|`;
+  const rest = (x: string) => { const p = up.dr.payload(x); return p && JSON.stringify([p.index, { ...p.inst, peer: p.inst!.peer.filter(([q]) => !q.startsWith(cliQueue)) }]); };
   let ansR: DurT.UnitAnswer | undefined;
   const rej = up.dr.receiveUnit("u", "cli", [{ msg: "Open", values: [1], id: "o1" }, { msg: "Open", values: [2], id: "o2" }], { ack: (x) => { ansR = x; } });
   f.ok(rej.outcome === "refused" && ansR?.outcome === "refused", `a unit with a rejected member is refused, and nothing of it committed but its client's side (${rej.outcome}, ${JSON.stringify(rej.deliveries.map((d) => d.outcome))})`);
   const v0 = rest("u"), i0 = up.dr.payload("u")?.inst;
-  f.ok(!!i0 && i0.state.v.n === 0 && i0.state.mv.join() === "Idle,Idle" && !i0.seen.flat().length && !i0.inflight.length && v0!.startsWith("[{},"), `after the refused unit the instance is the initial one (${v0})`);
+  f.ok(!!i0 && i0.state.v.n === 0 && i0.peer.every(([q]) => q.startsWith(cliQueue)) && i0.state.mv.join() === "Idle,Idle" && !i0.seen.flat().length && !i0.inflight.length && v0!.startsWith("[{},"), `after the refused unit the instance is the initial one (${v0})`);
   let ans1: DurT.UnitAnswer | undefined;
   const rej1 = up.dr.receiveUnit("u", "cli", [{ msg: "Close", values: [1], id: "c0" }], { ack: (x) => { ans1 = x; } });
   f.ok(rej1.outcome === "refused" && ans1?.outcome === "refused" && rej1.deliveries.length === 1 && rej1.deliveries[0].outcome === "rejected" && rest("u") === v0 && !(up.dr.payload("u")?.index.cli ?? []).length,
@@ -6189,6 +6201,32 @@ const CROSS_COMP = `component C for S {
   on cli?Ask { }
   on cli?Again { if live { live = false  send cli!Expired } }
 }`;
+/** L0-F8 on a unit refused whole: the component would have taken Q, but not Z, which comes too late. The client sent
+ *  both. */
+const TURNED_SVC = `
+type K = opaque
+contract Admin { message Step(k: K)  message Bye(k: K)  queue 1  protocol { initial I  I ? Step -> I  I ? Bye -> I } }
+contract Cli {
+  key k: K
+  message A  message Q  message Z(t: time[0ms..1ms])  message R  message B  message Step  message Bye
+  queue 3
+  protocol {
+    initial S0
+    S0 ? A -> K  K ! Step -> L  L ? Q -> W  W ? Z -> V  L ? R -> N  V ? R -> V3  N ! Bye -> E
+    V3 ? A -> P  P ? B -> F  L ? B -> F
+  }
+}
+service S { provides cli: Cli max 2  provides adm: Admin  time { timer lag 1ms } }`;
+const TURNED_COMP = `component C for S {
+  var st: map K -> { s: int[0..3] } max 3
+  on cli[k]?A { st[k] = { s: 0 } }
+  on cli[k]?Q { }
+  on cli[k]?Z(t) { }
+  on cli[k]?R { st[k] = { s: 2 } }
+  on cli[k]?B { if k in st { remove st[k] } }
+  on adm?Step(k) { if k in st { if st[k].s == 0 { st[k] = { s: 1 }  send cli[k]!Step } } }
+  on adm?Bye(k) { if k in st { if st[k].s == 2 { remove st[k]  send cli[k]!Bye } } }
+}`;
 /** The publisher and the copy monitors past what one hand-off and one run show: a unit an earlier run may have handed,
  *  after a clean stop; a unit partly settled; a store or a clock that throws once; a host that takes a step from its
  *  report; copies the contract's order allows; a peer heard only through deferrals; on the store `b` */
@@ -6284,6 +6322,66 @@ async function gateSettle(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const want = "received,received,received,received,deferred/receipt,deferred/receipt,deferred/receipt,1,0,received";
     f.ok(saw.join() === want && [second, third].every((r) => r.handed.includes("More")),
       `[${b}] a message whose client opened its conversation before the last one ended waits for the one in flight, and is taken after it (${saw.join()}; handed ${[first, second, third].map((r) => r.handed.join("+")).join(", ")})`);
+  }
+  // L0-F8 where no side is kept, after a unit refused whole: the client sent Q and Z, so it is in V when it sends R,
+  // and opens the next conversation from V3. B, which it sends from P without having taken the second Step, waits for
+  // it
+  {
+    const gen = await generatedFor(mod, load(TURNED_SVC, TURNED_COMP), "unit-turned-away");
+    const stores = backendOf(mod, b), hands: DurT.HandOff[] = [], saw: string[] = [];
+    const dr = new mod.D.DurableRuntime(gen, { store: stores.forRun(), generation: 1, clock: () => 1000, copies: () => false, onBreach: () => {}, onUnknown: () => {}, schedule: () => {}, transport: (h) => { hands.push(h); } });
+    dr.start();
+    const unit = (id: string, ...ms: [string, unknown[]][]) => { const a = dr.receiveUnit("x", "cli", ms.map(([msg, values]) => ({ msg, values, id: `${id}-${msg}` })), { key: "#a", ack: () => {} }); saw.push(a.outcome === "taken" ? "taken" : `refused:${a.deliveries.map((d) => d.reason ?? d.outcome).join("+")}`); };
+    const adm = (msg: string, id: string) => saw.push(dr.receive("x", "adm", msg, ["#a"], { id, ack: () => {} }).outcome);
+    unit("1", ["A", []]); adm("Step", "s1"); hands.shift()!.done("taken");
+    unit("2", ["Q", []], ["Z", [950]]); unit("3", ["R", []]); adm("Bye", "y1"); hands.shift()!.done("taken");
+    unit("4", ["A", []]); adm("Step", "s2"); unit("5", ["B", []]);
+    saw.push(`${openOf(stores.now(), "x")}`);
+    hands.shift()!.done("taken");
+    unit("5", ["B", []]);
+    const want = "taken,received,refused:received+late,taken,received,taken,received,refused:receipt,1,taken";
+    f.ok(saw.join() === want, `[${b}] a message its client never took stays in the outbox, when a unit of the conversation before was refused whole (${saw.join()})`);
+  }
+  // L0-F8 where a side is kept: the second message of the unit is the one that brings its client past Exp; and an
+  // opening refused past `max` while Bye is on its way, after which the client goes on: its D does not say that it
+  // took Bye
+  for (const [name, svc, comp, plays] of [
+    ["later member", `
+contract Admin { message Stop  protocol { initial I  I ? Stop -> I } }
+contract Cli { message Open  message P  message Q  message R  message Exp  queue 3
+  protocol { initial I  I ? Open -> L  L ! Exp -> X  L ? P -> L1  L1 ? Q -> L2  L2 ? R -> F  X ? R -> F } }
+service S { provides cli: Cli  provides adm: Admin }`, `component C for S { var live: bool = false
+  on cli?Open { live = true }  on cli?P { }  on cli?Q { }  on cli?R { }  on adm?Stop { if live { live = false  send cli!Exp } } }`,
+      ["Open", "!Stop", "P+Q", "R"]],
+    ["refused opening", `
+type K = opaque
+contract Admin { message Close(k: K)  message Tell(k: K)  message End(k: K)  queue 1  protocol { initial I  I ? Close -> I  I ? Tell -> I  I ? End -> I } }
+contract Cli { key k: K  message C  message A  message D  message B  message Bye  message More  message Y  queue 3
+  protocol { initial S0  S0 ? C -> K  K ! Bye -> E  K ? A -> L  S0 ? A -> L  L ? D -> M  M ? B -> F  M ! Y -> E  F ! Y -> E  S0 ? D -> V  V ! More -> N  N ? B -> F } }
+service S { provides cli: Cli max 1  provides adm: Admin }`, `component C for S {
+  var up: map K -> { s: int[0..5] } max 3
+  on cli[k]?C { if not (k in up) { up[k] = { s: 1 } } }
+  on cli[k]?A { up[k] = { s: 2 } }
+  on cli[k]?D { if k in up { if up[k].s == 2 { up[k] = { s: 3 } } } else { up[k] = { s: 4 } } }
+  on cli[k]?B { if k in up { up[k] = { s: 0 } } }
+  on adm?End(k) { if k in up { if up[k].s == 0 or up[k].s == 3 { remove up[k]  send cli[k]!Y } } }
+  on adm?Close(k) { if k in up { if up[k].s == 1 { remove up[k]  send cli[k]!Bye } } }
+  on adm?Tell(k) { if k in up { if up[k].s == 4 { up[k] = { s: 5 }  send cli[k]!More } } }
+}`, ["C #a", "!Close #a", "C #b", "A #a", "!Close #b", "D #a"]],
+  ] as const) {
+    const gen = await generatedFor(mod, load(svc, comp), `unit-${name.replace(" ", "-")}`), stores = backendOf(mod, b);
+    const dr = new mod.D.DurableRuntime(gen, { store: stores.forRun(), generation: 1, clock: () => 1000, copies: () => false, onBreach: () => {}, onUnknown: () => {}, schedule: () => {}, transport: () => {} });
+    dr.start();
+    const saw = plays.map((x, k) => {
+      const [m, key] = x.split(" ");
+      if (m[0] === "!") return dr.receive("x", "adm", m.slice(1), key ? [key] : [], { id: `${k}`, ack: () => {} }).outcome;
+      const a = dr.receiveUnit("x", "cli", m.split("+").map((msg, j) => ({ msg, values: [], id: `${k}-${j}` })), { ...(key ? { key } : {}), ack: () => {} });
+      return a.outcome === "taken" ? "taken" : `refused:${a.deliveries.map((d) => d.reason ?? d.outcome).join("+")}`;
+    });
+    // (what is unsettled at the end: Exp; Bye to both, which neither has taken)
+    saw.push(`${openOf(stores.now(), "x")}`);
+    const want = name === "later member" ? "taken,received,refused:protocol,refused:receipt,1" : "taken,received,taken,refused:refused,received,refused:receipt,2";
+    f.ok(saw.join() === want, `[${b}] a message its client never took stays in the outbox, after a unit turned away: ${name} (${saw.join()})`);
   }
   const gen = await generatedFor(mod, load(COPY_SVC, COPY_COMP), "copies");
   const roomy = await generatedFor(mod, load(COPY_SVC.replace("dup 1 on log", "dup 9 on log"), COPY_COMP), "copies-roomy");
@@ -12468,7 +12566,7 @@ const OWN_GATE: Record<string, string[]> = {
     "record-gone-told",
   ],
   "settle": [
-    "rejected-moves-nothing", "a-unit-turned-away-moves-nothing", "starts-at-initial",
+    "rejected-moves-nothing", "a-unit-turned-away-moves-nothing", "starts-at-initial", "start-without-units", "a-unit-refused-past-max-moves-nothing", "of-a-unit-the-first-moves",
     "count-handed-owed",
     "restart-started-early",
   ],

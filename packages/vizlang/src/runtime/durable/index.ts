@@ -1522,7 +1522,7 @@ export class DurableRuntime {
     let inst = refused && unit ? this.inner.observed(x, P.inst, cap.occ) : this.inner.exportInstance(x);
     // L0-F8: the peer sent the messages of a unit turned away by a rejection (or beyond `max`), and moved by them
     if (refused && unit && inp?.msgs && thrown === undefined && (last?.outcome === "rejected" || last?.outcome === "refused"))
-      inst = this.inner.turnedAway(x, inst, inp.port, inp.key, inp.msgs, ds.length - 1);
+      inst = this.inner.turnedAway(x, inst, inp.port, inp.key, inp.msgs, ds.length === 1 && last.outcome === "rejected");
     // PO11 (i): an occurrence already recorded is not recorded or reported again (`sift`): a unit refused whole keeps
     // the timers and the lag ledger before it, so its retry, and any step after it, finds the same deadline past its lag
     const sifted = this.sift(x, P, cap.breach, cap.occ);

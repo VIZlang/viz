@@ -150,18 +150,22 @@ suggests. The language reference is [spec.md](spec.md).
     took before it sent it, if the peer kept the contract's `queue`; sent early (before taking a message whose
     settlement came first) only messages without opaque or ordered values, on a port without `dedup`; had no message
     with such a value rejected on a `provides` port, none with a timeline value rejected for its window, and none in a
-    unit of several messages that was turned away; did not have its message on its way while more than 64
-    (`PEER_KEEP`) of the component's messages settled; did not open its conversation with a message sent while an
-    earlier one of the same key was ending, or after an opening that was rejected or refused; is no broker whose
-    redelivery crossed the component's answer; and has not sent so many rejected messages that the runtime bounded
-    what it keeps of it (durable-l0.md, section 3, "The size of a side"). A peer that keeps these conditions is
-    delayed at most until its acknowledgements arrive; a peer whose messages are never settled waits, and so does one
-    that acknowledges a message only once its own next message was accepted (C4w: over HTTP, answer the POST, or
-    answer it when the other request gets the 503). Otherwise a message can wait as long as the component has, at
-    every retry, a message in flight on that queue (durable-l0.md, L0-F9, open). A message with a value of type `time`
-    or a timeline value is checked against its window at each attempt:
-    one whose window passes while it is deferred is then
-    rejected (`late` or `window`), not taken.
+    unit of several messages that was turned away; did not have its message on its way while more than 64 (`PEER_KEEP`)
+    of the component's messages settled; did not open its conversation with a message sent while an earlier one of the
+    same key was ending, or after an opening that was rejected or refused; is no broker whose redelivery crossed the
+    component's answer; and what the runtime keeps of it was not bounded (durable-l0.md, section 3, "The size of a
+    side"). That bound is on the places that the peer may be at: the states of its contract times the messages of the
+    component that it may not have taken yet, in flight or among the last 64 settled. Many rejected messages reach it,
+    and so does an honest peer with none: one of 2 states with `queue` 32, which took each message late, reached it
+    after 90 messages of the component and 45 of its own. The runtime then no longer tells apart the messages it had up
+    to there: it infers no receipt from one of those alone, and waits for their settlements. Messages that the
+    component sends later are told apart as before, and once those up to there are settled nothing of this is left. No
+    message is lost for it. A peer that keeps these conditions is delayed at most until its acknowledgements arrive; a
+    peer whose messages are never settled waits, and so does one that acknowledges a message only once its own next
+    message was accepted (C4w: over HTTP, answer the POST, or answer it when the other request gets the 503). Otherwise
+    a message can wait as long as the component has, at every retry, a message in flight on that queue (durable-l0.md,
+    L0-F9, open). A message with a value of type `time` or a timeline value is checked against its window at each
+    attempt: one whose window passes while it is deferred is then rejected (`late` or `window`), not taken.
   - The sender must give the original and every copy the same message id (`receive`'s `id` option, or the
     `Message-Id` header over HTTP) and the same conversation key, and each distinct message an id of its own. A
     new message whose id and conversation match a record is answered with the earlier replies, and its handler
@@ -175,7 +179,9 @@ suggests. The language reference is [spec.md](spec.md).
   - `redeliver` and `dead_letter` apply to a keyed `provides` port. The contracts of `std/broker.viz` are copied
     into a service file: VIZ 0.1 has no imports.
   - That a real broker behaves like its declared variant is an assumption, which no proof covers; the runtime has
-    no adapter to a real broker in 0.1.
+    no adapter to a real broker in 0.1. One that delivers a message again before it took the component's earlier
+    replies in the conversation is outside its variant, and may not get such a reply (docs/design/durable-l0.md,
+    L0-F10, open).
 - **The runtime (0.1).**
   - It keeps its instances, their state and their `dedup` records in memory: a restart loses them. A durable runtime
     is planned for 0.2: its runtime over a store is built (opt-in, `DurableRuntime`; docs/design/durable-proof.md,
