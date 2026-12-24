@@ -30,6 +30,9 @@ const ONLY = MUTATE || process.argv[2] === undefined ? 0 : Number(process.argv[2
 if (!Number.isSafeInteger(ONLY) || ONLY < 0) { console.error("usage: tsx test/honest-peers.ts [seed | --mutations]"); process.exit(2); }
 // (the first walk of a program is `LONG` times as long)
 const SEEDS = 546, WALKS = 12, STEPS = 34, LONG = 4, DAY = 86_400_000;
+/** the messages that these walks may have deferred, all in all: none comes as far ahead of its peer as durable-l0.md, 6.7,
+ *  lets it (rule 3). A rule that made one wait more would show here alone. */
+const DEFERRED = 0;
 const FORMS = ["", "late", "line", "date", "timeout", "dedup", "dup", "loss", "reorder", "redeliver", "dead_letter", "redeliver_dedup", "redeliver_loss"] as const;
 const KINDS = ["plain", "keyed", "instance"] as const;
 type Form = (typeof FORMS)[number];
@@ -147,7 +150,7 @@ interface Way { m: string; id: string; value: unknown[]; state: number; took: Se
 interface Peer { state: number; coming: { id: string; m: string }[]; way: Way[]; took: Set<string>; lost: Set<string>; owed: string[]; turned: boolean; held?: Way[]; made: number; got: number; last?: Way; unacked?: Way }
 /** (a client that was turned away, or a broker after a dead letter, may start its conversation again once it took all
  *  that was sent to it and the component's side is closed) */
-type Answer = { outcome: string; reason?: string; violation?: { kind: string }; sent?: { port: string; msg: string; key?: unknown }[] };
+type Answer = { outcome: string; unit?: true; reason?: string; violation?: { kind: string }; sent?: { port: string; msg: string; key?: unknown }[] };
 /** a message of the component, as the runtime keeps it for its peer */
 type Logged = { n: number; m: string; id?: string };
 /** the runtime under test, as its host sees it (`blurred`: what a configuration may take at any later point, its side
@@ -232,7 +235,7 @@ function durable({ DurableRuntime }: Code, gen: unknown, out: (o: Outbound) => v
       // (a unit that comes again is a VIZ sender's retry, answered from its commit: a broker, or a copy, comes alone)
       if (xs.length === 1 && (copy || xs[0].id.endsWith("0"))) return dr.receive("e", "cli", xs[0].m, xs[0].value, { id: xs[0].id, ...(key ? { key } : {}), ack: () => {} });
       const a = dr.receiveUnit("e", "cli", xs.map((x) => ({ msg: x.m, values: x.value, id: x.id })), { ...(key ? { key } : {}), ack: () => {} });
-      return a.outcome === "taken" ? { outcome: "received" } : a.deliveries[a.deliveries.length - 1];
+      return a.outcome === "taken" ? { outcome: "received" } : { ...a.deliveries[a.deliveries.length - 1], unit: true };
     },
     adm: (m, value, id) => dr.receive("e", "adm", m, value, { id, ack: () => {} }),
     settle: (id, how) => {
@@ -387,7 +390,11 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
     delete x.held;
     if (d.outcome === "received") x.last = x.unacked = xs[xs.length - 1];
     x.turned = d.outcome === "rejected" || d.outcome === "refused";
-    if (was !== "discarded" && (was !== "replayed" || redelivers(p.form))) for (const y of xs) { const wrong = runs.get(k)!.came(y.m, was, copy || !!y.again); broken ??= wrong; }
+    if (was !== "discarded" && (was !== "replayed" || redelivers(p.form))) for (const y of xs) {
+      // (a unit turned away is no step: a run need not have its opening refused past `max`, durable-l0.md, section 3)
+      const wrong = runs.get(k)!.came(y.m, was === "refused" && d.unit ? "rejected" : was, copy || !!y.again);
+      broken ??= wrong;
+    }
     return d;
   };
   const take = (k: string, x: Peer, j: number) => {
@@ -419,9 +426,8 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
     } else if (what === 8) {
       // a copy: the client's retry, or the network's; the broker's redelivery, of what it has not seen acknowledged
       if (redelivers(p.form)) {
-        // (it delivers again once it took all the component's replies, those not handed to it yet too: spec.md, F9; a
-        // broker that does not wait is L0-F10)
-        if (!x.unacked || x.way.length || x.coming.length || x.made !== x.got) continue;
+        // (it delivers again after a time of its own, whatever it has taken of the component's replies: L0-F10)
+        if (!x.unacked || x.way.length) continue;
         x.way.push({ ...x.unacked, again: true, state: x.state, took: new Set([...x.took, ...x.lost]) });
         const to = next(x.state, x.unacked.m);
         if (to !== undefined) x.state = rest(to);
@@ -509,12 +515,12 @@ const MUTATIONS: { name: string; edits: Edit[]; tight?: 0 | 1 | 2; at?: number }
   { name: "a unit turned away moves its peer only where the component could not (U1)", edits: [{ from: "if (units || !mine.has(dm)", to: "if (!mine.has(dm)" }], at: 4 },
   { name: "the peer of a closed conversation does not start again (R2)", edits: [{ from: "this.peerNorm(i, side, this.peerAnew(i, side),", to: "this.peerNorm(i, side, side.cfg," }], at: 5 },
   { name: "an opening refused past max moves the configurations before it, and keeps none", edits: [{ from: "cfg = [...was.cfg, ...moved];", to: "cfg = conv?.o === 0 && moved.length ? moved : [...was.cfg, ...moved];" }], at: 6 },
-  { name: "a unit refused past max moves nothing", edits: [{ file: "durable", from: "(last?.outcome === \"rejected\" || last?.outcome === \"refused\"))", to: "last?.outcome === \"rejected\")" }], at: 9 },
+  { name: "a unit refused past max moves nothing", edits: [{ file: "durable", from: "|| last?.outcome === \"refused\" ||", to: "||" }], at: 9 },
   { name: "a redelivery that a record answers moves nothing", edits: [{ from: "(copy && !this.redelivers(i))", to: "copy" }], at: 7 },
   { name: "of a unit turned away, only the first message moves its peer", edits: [{ from: "] of ms.entries()) {", to: "] of ms.slice(0, 1).entries()) {" }], at: 8 },
   { name: "a bounded side forgets a redelivery at the settlement of the answer (W1)", edits: [{ from: "rd?.end === x.n && x.n > (side.w ?? 0)", to: "rd?.end === x.n" }], tight: 2, at: 10 },
-  { name: "the followed runs start again before they take the last message (W3)", edits: [{ from: "this.peerRestart(i, side, this.peerClosure(i, side.log, side.fol!), closed)", to: "this.peerClosure(i, side.log, this.peerRestart(i, side, side.fol!, closed))" }], at: 11 },
-  { name: "a message that waits is refused with a violation", edits: [{ from: "      if (got === \"defer\") {\n", to: "      if (got === \"defer\") {\n        if (this.sem.ports[i].dedup) { att?.refused(); hold.p = null; return { outcome: \"violation\", events: [], sent: [], violation: { kind: \"runtime_error\", message: \"x\" } }; }\n" }] },
+  { name: "the followed runs start again before they take the last message (W3)", edits: [{ from: "this.peerRestart(i, side, this.peerClosure(i, side.log, side.fol!, true), closed)", to: "this.peerClosure(i, side.log, this.peerRestart(i, side, side.fol!, closed), true)" }], at: 11 },
+  { name: "a redelivery tells that the broker took what was sent before (L0-F10)", edits: [{ from: "const left = (c: PeerConf) => ", to: "const left = (c: PeerConf) => (!mark || its.every((x) => x.n > mark.n || hasPassed(c, x.n, ordered))) && (" }, { from: "|| !its.some((x) => x.n === mark.end);", to: "|| !its.some((x) => x.n === mark.end));" }], at: 2 },
 ];
 
 const t0 = performance.now();
@@ -572,8 +578,10 @@ if (!ONLY) {
     const name = `${f || "no fault"}, ${k}`;
     if ((byForm[name] ?? 0) < 5) { failures++; console.log(`  FAIL ${byForm[name] ?? 0} programs with ${name}, and at least 5 are asked for`); }
   }
-  for (const [name, least] of [["rejected", 500], ["refused", 50], ["deferred", 100], ["settledBySend", 100], ["restarts", 200], ["points", 20_000], ["timeouts", 100], ["units", 300], ["requires", 40], ["anew", 20], ["kept", 200]] as const)
+  for (const [name, least] of [["rejected", 500], ["refused", 50], ["settledBySend", 100], ["restarts", 200], ["points", 20_000], ["timeouts", 100], ["units", 300], ["requires", 40], ["anew", 20], ["kept", 200]] as const)
     if (stats[name] < least) { failures++; console.log(`  FAIL ${name}: ${stats[name]}, and at least ${least} are asked for`); }
+  // (a wait that is longer than it must be loses nothing and ends, so no walk fails for it: the count shows it)
+  if (stats.deferred !== DEFERRED) { failures++; console.log(`  FAIL deferred: ${stats.deferred}, and ${DEFERRED} are recorded`); }
 }
 console.log(`${failures ? `\n${failures} FAILED` : "\nno honest peer lost a message or waits for ever"}: ${Object.entries(stats).map(([k, v]) => `${k} ${v}`).join(", ")} (~${Math.round((performance.now() - t0) / 1000)} s)`);
 process.exit(failures ? 1 : 0);

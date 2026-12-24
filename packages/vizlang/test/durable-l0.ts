@@ -160,6 +160,9 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
   // the queues whose conversation opened while the model's peer was elsewhere than at the start: it had sent the message
   // before its last conversation ended, or its opening was turned away. The runtime follows no run of that peer (5.2)
   const behind = new Set<string>();
+  /** the queues whose peer sent early what lemma F's runs do not send early: its run is another than the followed ones, also
+   *  once the message it sent early past has left the log, until one of them is where it is */
+  const crossed = new Set<string>();
   /** the messages the component sent on each queue; a broker's redelivery that left before the last of them crosses it: the
    *  run that sends it so early is not followed either */
   const answers = new Map<string, number>();
@@ -350,18 +353,19 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
           }
           return false;
         };
-        const whole = !loss && !dup && ordered, early = unfollowed.has(sl) || behind.has(sl) || side.log.some((x) => x.v || (x.a ?? 0) > p.contract.queue);
+        const whole = !loss && !dup && ordered, followed = !!side.fol?.some(reaches);
+        if (followed) crossed.delete(sl); else if (side.log.some((x) => x.v || (x.a ?? 0) > p.contract.queue)) crossed.add(sl);
+        const early = unfollowed.has(sl) || behind.has(sl) || crossed.has(sl);
         if (!side.cfg.some(reaches) && !(whole && side.fol?.some(reaches))) return `the peer's side of ${sl}: the model's peer is in ${ev}, which no configuration reaches (${JSON.stringify(side)}; coming ${coming})`;
         if (whole && !side.fol) return `the peer's side of ${sl}: no followed configurations are kept, on a queue whose network is seen whole (${JSON.stringify(side)})`;
         if (whole) {
           // lemma F (3), whatever run the trace's peer makes: the mirror of the component is followed (it passed every
-          // message and is in the component's state), and so is one that passed no message in flight
+          // message and is in the component's state)
           const c = sem.kind[i] === "plain" ? undefined : inst.state.cv![i].find((x) => slot(i, x.k) === sl), mv = sem.kind[i] === "plain" ? inst.state.mv[i] : c?.mv ?? p.contract.initial;
           const mirror = side.fol!.some((x) => side.log.filter((y) => !x.p.includes(y.n)).reduce((e, y) => move(i, e, takes, y.m) ?? e, x.e) === mv);
           if (!mirror) return `the peer's side of ${sl}: no followed configuration is the mirror of the component, in ${mv} (${JSON.stringify(side)})`;
-          if (!side.fol!.some((x) => side.log.every((y) => y.id === undefined || !x.p.includes(y.n)))) return `the peer's side of ${sl}: every followed configuration passed a message in flight (${JSON.stringify(side)})`;
         }
-        if (whole && !LATE && !early && !narrow && !side.fol!.some(reaches)) return `the peer's side of ${sl}: the model's peer is in ${ev}, which no followed configuration reaches (${JSON.stringify(side)}; coming ${coming})`;
+        if (whole && !LATE && !early && !narrow && !followed) return `the peer's side of ${sl}: the model's peer is in ${ev}, which no followed configuration reaches (${JSON.stringify(side)}; coming ${coming})`;
       }
     }
     return null;
@@ -1277,7 +1281,8 @@ async function findings(tmp: string): Promise<{ id: string; fixed: boolean; saw:
     return { status: res.status, retry: res.headers.get("retry-after"), body: await res.json() as { outcome?: string; reason?: string; violation?: { kind: string } } };
   };
   // L0-F1: settlement lag. The broker takes the worker's Nack and redelivers before the runtime settles the Nack: the
-  // redelivery implies the broker took the Nack, which the runtime settles first (a lazy receipt), as the model does.
+  // redelivery is taken with the room of the run in which the broker took the Nack first, as the model does. The Nack
+  // stays in flight until it settles: a broker that delivers again after a time of its own may not have it (L0-F10).
   {
     const ex = path.join(ROOT, "examples", "queue-worker");
     const pair = load(fs.readFileSync(path.join(ex, "service.viz"), "utf8"), fs.readFileSync(path.join(ex, "component.viz"), "utf8"));
@@ -1293,7 +1298,7 @@ async function findings(tmp: string): Promise<{ id: string; fixed: boolean; saw:
     m.st({ type: "redeliver", port: "jobs", key: "#k1" });
     const r = m.st({ type: "deliver", port: "jobs", key: "#k1" }, [false]);
     const inFlight = rt.snapshot("e").in_flight["jobs[#k1]"]?.length;
-    out.push({ id: "L0-F1", fixed: !early && d2.outcome === r.outcome && evText(d2.events) === evText(r.events) && inFlight === 1,
+    out.push({ id: "L0-F1", fixed: !early && d2.outcome === r.outcome && evText(d2.events) === evText(r.events) && inFlight === 2,
       saw: `runtime: ${d1.outcome} [${evText(d1.events)}], then the redelivery before the Nack settles: ${d2.outcome} [${evText(d2.events)}] ${d2.violation?.kind ?? ""}, ${inFlight} in flight; model: redeliver with the Nack in flight ${early ? "enabled" : "not enabled"}, after env_receive ${r.outcome} [${evText(r.events)}]` });
     // the same over HTTP: a broker that, on the POST of the Nack, first POSTs the redelivery, then answers the Nack
     let url = "";
@@ -1419,7 +1424,7 @@ service S { provides p: C max 1 }
     m.st({ type: "env_receive", port: "p", key: "#k1" });
     m.st({ type: "env_send", port: "p", key: "#k3", msg: "Req", values: [true] });
     const r = m.st({ type: "deliver", port: "p", key: "#k3" });
-    out.push({ id: "L0-F3", fixed: ds[2].outcome === "deferred" && ds[2].events.length === 0 && !open && again.outcome === r.outcome && evText(again.events) === evText(r.events),
+    out.push({ id: "L0-F3", fixed: ds[2].outcome === r.outcome && evText(ds[2].events) === evText(r.events) && !open && again.outcome === r.outcome && evText(again.events) === evText(r.events),
       saw: `runtime: ${ds.map((d) => `${d.outcome} [${evText(d.events)}]`).join(" | ")}, then after #k1's Resp settles, the same opening: ${again.outcome} [${evText(again.events)}]; model with #k1's Resp in flight: the opening of #k3 ${open ? "enabled" : "not enabled"}, after env_receive ${r.outcome} [${evText(r.events)}]` });
   }
   // L0-F4: more than 64 live dedup records on one port: a copy of a client's last message is still replayed.
@@ -1569,9 +1574,8 @@ service S { provides p: C  external pure ok(v: V): bool }
   }
   // C4r, CX1: a peer that took A only after sending M and N, with `queue 1` (more than `queue` messages in flight).
   // A settles before M arrives; at P the explanations disagree on B (one took it, one never will), and C does not fit
-  // a queue that may hold B. The runtime refused P (queue_full), a step no run of the model makes; it defers it now
-  // (nothing recorded, the same id delivered again later), and takes it once B's settlement comes, as the run in which
-  // the peer took A first, then B, makes it.
+  // a queue that may hold B. The runtime refused P (queue_full), a step no run of the model makes; it takes P now, as the
+  // run in which the peer took A first, then B, makes it, with the room that run has, and keeps B until it settles.
   {
     const pair = load(cx1(1), CX1_COMP);
     const g = await loadGenerated(pair, tmp, "c4r");
@@ -1580,11 +1584,8 @@ service S { provides p: C  external pure ok(v: V): bool }
     rt.receive("e", "cli", "Go", [], { id: "g1" });
     rt.settle("e", "be", sent[0].id);
     const dm = rt.receive("e", "be", "M", [], { id: "m" }), dn = rt.receive("e", "be", "N", [], { id: "n" });
-    const before = JSON.stringify(instOf(rt, "e")!.state);
-    const p1 = rt.receive("e", "be", "P", [], { id: "p" });
-    const unchanged = JSON.stringify(instOf(rt, "e")!.state) === before;
+    const p1 = rt.receive("e", "be", "P", [], { id: "p" }), kept = rt.snapshot("e").in_flight.be?.includes(sent[1].id);
     rt.settle("e", "be", sent[1].id);
-    const p2 = rt.receive("e", "be", "P", [], { id: "p" });
     const m = modelOf(pair);
     m.st({ type: "env_send", port: "cli", msg: "Go", values: [] });
     m.st({ type: "deliver", port: "cli" });
@@ -1599,15 +1600,11 @@ service S { provides p: C  external pure ok(v: V): bool }
     const inFlight = rt.snapshot("e").in_flight.be ?? [];
     const why = `${p1.reason ? ` (${p1.reason})` : ""}${p1.violation ? ` ${p1.violation.kind}` : ""}`;
     out.push({ id: "C4r (CX1)",
-      fixed: dm.outcome === "received" && dn.outcome === "received" && p1.outcome === "deferred"
-        && p1.reason === "receipt" && unchanged && p2.outcome === r.outcome && evText(p2.events) === evText(r.events)
-        && inFlight.length === 1 && sent[2]?.msg === "C",
-      saw: `M ${dm.outcome}, N ${dn.outcome}, P before B's settlement: ${p1.outcome}${why}`
-        + `${unchanged ? ", state unchanged" : ", STATE CHANGED"}; after it: ${p2.outcome} [${evText(p2.events)}], `
-        + `${inFlight.length} in flight; model (A, then B taken): ${r.outcome} [${evText(r.events)}]` });
-    // the same over HTTP: the peer answers A at once and holds its answer to B; P gets 503 with Retry-After
-    // and the reason, and once B's answer settles it, the same request gets 200 (a client's, with an Idempotency-Key,
-    // which only a provides port reads: test/conformance/adapter.ts)
+      fixed: dm.outcome === "received" && dn.outcome === "received" && p1.outcome === r.outcome && evText(p1.events) === evText(r.events)
+        && !!kept && inFlight.length === 1 && sent[2]?.msg === "C",
+      saw: `M ${dm.outcome}, N ${dn.outcome}, P before B's settlement: ${p1.outcome}${why} [${evText(p1.events)}], B ${kept ? "still" : "NOT"} in flight; `
+        + `after it ${inFlight.length} in flight; model (A, then B taken): ${r.outcome} [${evText(r.events)}]` });
+    // the same over HTTP: the peer answers A at once and holds its answer to B; P gets 200 all the same
     let release = () => {};
     const heldB = new Promise<void>((ok) => { release = ok; });
     let gotB = () => {};
@@ -1630,12 +1627,11 @@ service S { provides p: C  external pure ok(v: V): bool }
       const hn = await post(`${h.url}/v0/e/be/N`, { "message-id": "n" });
       await Promise.race([sawB, new Promise((_r, no) => setTimeout(() => no(new Error("B did not reach the peer within 10 s")), 10_000).unref())]);
       const hp1 = await post(`${h.url}/v0/e/be/P`, { "message-id": "p" });
+      const flight = h.runtime.snapshot("e").in_flight.be?.length;
       release();
       await h.idle();
-      const hp2 = await post(`${h.url}/v0/e/be/P`, { "message-id": "p" });
-      ok = hm.status === 200 && hn.status === 200 && hp1.status === 503 && hp1.retry === "1" && hp1.body.outcome === "deferred" && hp1.body.reason === "receipt" && hp2.status === 200
-        && hp2.body.outcome === "received";
-      saw = `M ${say(hm)}, N ${say(hn)}, P while B is held: ${say(hp1)}, after B's answer: ${say(hp2)}`;
+      ok = hm.status === 200 && hn.status === 200 && hp1.status === 200 && hp1.body.outcome === "received" && flight === 2;
+      saw = `M ${say(hm)}, N ${say(hn)}, P while B is held: ${say(hp1)}, ${flight} in flight`;
     } catch (e) { saw = `threw ${(e as Error).message}`; } finally { release(); await h.close(); peer.close(); }
     out.push({ id: "C4r (CX1, HTTP)", fixed: ok, saw });
   }
@@ -1682,12 +1678,19 @@ service S { provides p: C  external pure ok(v: V): bool }
   const starts = await startWalks(tmp, Runtime), many = await subsets(tmp, Runtime), end = await closedToTheEnd(tmp, Runtime);
   out.push({ id: "L0-F8 (the points a conversation starts from)", fixed: !starts, saw: starts ?? "each point of the walks is in the set computed from the contract" });
   out.push({ id: "L0-F8 (the bound of a side)", fixed: !many, saw: many ?? "with 8 kinds of message, at most a configuration per state and place in the log, taken or rejected" });
-  out.push({ id: "L0-F8 (a conversation opened by a message that crossed the last one's end)", fixed: !end, saw: end ?? "B waits while More is in flight, and is taken once it settles" });
+  out.push({ id: "L0-F8 (a conversation opened by a message that crossed the last one's end)", fixed: !end, saw: end ?? "B is taken while More is in flight, and does not settle it" });
   const wire = await closedOverHttp(tmp);
-  out.push({ id: "L0-F8 (the same over HTTP)", fixed: !wire, saw: wire ?? "B gets 503 with Retry-After while the client holds its answer to More, and 200 after it" });
+  out.push({ id: "L0-F8 (the same over HTTP)", fixed: !wire, saw: wire ?? "B gets 200 while the client holds its answer to More, which stays in flight" });
   const behind = await deferredBehind(tmp);
   out.push({ id: "L0-F8 (a deferred message over HTTP, and one behind it)", fixed: !behind, saw: behind ?? "B, deferred more often than the client's tries, is sent until it is taken, C after it, and More reaches the client" });
-  out.push({ id: "L0-F8 (a timeline value outside its window)", fixed: !line, saw: line ?? "Again waits for Expired's settlement, implies none, and is taken after it" });
+  const turned = await turnedByPeer(tmp, Runtime), ahead = await farAhead(tmp, Runtime);
+  out.push({ id: "L0-F14 (a peer that passes a message without its move)", fixed: !turned, saw: turned ?? "past its max, for a date, in a unit and after its own timeout: what it has not taken stays in flight" });
+  out.push({ id: "L0-F9, L0-F12 (past the bound of the messages in flight)", fixed: !ahead, saw: ahead ?? "the peer's message waits with a notice, nothing is changed, and it is taken once some settled" });
+  const given = await givenUp(tmp, Runtime);
+  const room = await roomLeft(tmp, Runtime);
+  out.push({ id: "L0-F9 (the room of the queue)", fixed: !room, saw: room ?? "past what the followed run that passed the fewest has taken, a send is queue_full" });
+  out.push({ id: "L0-F11 (a client that gives a deferred message up)", fixed: !given, saw: given ?? "its next message implies no receipt that it does not owe, and the retries write once" });
+  out.push({ id: "L0-F8 (a timeline value outside its window)", fixed: !line, saw: line ?? "Again is taken with Expired in flight, and does not settle it" });
   out.push({ id: "L0-F8 (rejected messages for ever)", fixed: !flood, saw: flood ?? "the client's side is as large after 200 as after 6, a configuration per state" });
   return out;
 }
@@ -1741,11 +1744,134 @@ async function rejectedLine(tmp: string, R: typeof Runtime): Promise<string | nu
   h = 9;
   got.push(say("cli", "Ask", "k", [5]), say("cli", "Again", "g"));
   const held = rt.snapshot("e").in_flight.cli ?? [];
-  // (the runtime follows no run that sends Ask, which the model does not have: Again waits for Expired's settlement)
-  if (got.join() !== "received,received,rejected,deferred" || held.length !== 1) return `${got.join()}, ${held.length} in flight`;
-  rt.settle("e", "cli", held[0]);
-  const end = say("cli", "Again", "g");
-  return end === "received" ? null : `Again is ${end} once Expired is settled`;
+  // (the runtime follows no run that sends Ask, which the model does not have: Again is taken as the run that took Expired
+  // sends it, and Expired is not settled, since the client may have sent it after Ask)
+  return got.join() === "received,received,rejected,received" && held.length === 1 ? null : `${got.join()}, ${held.length} in flight`;
+}
+
+/** L0-F14: the peer settles a message of the component that it did not take, and goes on from where it was, or it ended the
+ *  conversation by a timeout of its own. The runtime then settles nothing that the peer has not taken. Each case: the
+ *  contract; the messages the component sends, one step each; what its peer settled of them; what the peer sends then; the
+ *  message that must stay in flight. */
+async function turnedByPeer(tmp: string, R: typeof Runtime): Promise<string | null> {
+  const day = "type Day = date 1d in @2027-01-01 .. @2028-01-01 zone +00:00", drops = "I ! X -> S1  S1 ? M -> S2  S2 ? V -> S3  S3 ? Z -> U  U ? K -> U2  U2 ! N -> E  S1 ? Z -> T  T ! N -> E  S1 after 5ms ? Late -> E";
+  const cases: { name: string; from: string; sends: string[]; protocol: string; steps: string; stays: string }[] = [
+    // the peer, at its own max, refuses Op, and takes W, which opens for it
+    { name: "an opening refused past the peer's max", from: "", sends: ["Op", "W", "V"], steps: "Op W V settle:Op settle:W ?N", stays: "V",
+      protocol: "I ? Op -> S1  S1 ? W -> R  R ? V -> R2  R2 ! N -> E  I ? W -> Q  Q ! N -> E" },
+    // Op's date is outside the window of the peer's contract
+    { name: "a message outside the window of its date", from: day, sends: ["Op(d: Day)", "W", "V"], steps: "?Go Op W V settle:Op settle:W ?N", stays: "V",
+      protocol: "I0 ! Go -> I  I ? Op -> S1  S1 ? W -> R  R ? V -> R2  R2 ! N -> E  I ? W -> Q  Q ! N -> E" },
+    // the peer turned away the unit in which X came
+    { name: "a unit turned away", from: "", sends: ["X", "W", "V"], steps: "unit ?Go X W V settle:X settle:W ?N", stays: "V",
+      protocol: "I0 ! Go -> I  I ? X -> S1  S1 ? W -> R  R ? V -> R2  R2 ! N -> E  I ? W -> Q  Q ! N -> E" },
+    // the peer's timeout ended the conversation while M was on its way, and it opened the key again
+    { name: "a conversation that the peer's timeout ended", from: "", sends: ["M"], steps: "?X M ?X", stays: "M", protocol: "I ! X -> S1  S1 ? M -> E  S1 after 5ms ? Late -> E" },
+    // the same, and the peer drops what was still on its way in the conversation that ended
+    { name: "what a peer drops after its timeout", from: "", sends: ["M", "V", "Z", "K"], steps: "?X !X M V settle:M settle:V Z K settle:Z ?N", stays: "K", protocol: drops },
+  ];
+  for (const [n, c] of cases.entries()) {
+    const names = c.sends.map((x) => x.split("(")[0]), field = (x: string) => (x.includes("(") ? `(${x.split("(")[1]}` : ""), its = ["Go", "X", "N"].filter((m) => c.protocol.includes(`! ${m} `)), first = c.protocol.split(" ")[0], timed = c.protocol.includes("after");
+    const pair = load(`type K = opaque\n${c.from}
+contract Adm { ${c.sends.map((x, j) => `message T${names[j]}(k: K${field(x) ? ", d: Day" : ""})`).join("  ")}  queue 1  protocol { initial J ${names.map((m) => ` J ? T${m} -> J`).join("")} } }
+contract Cli { key k: K  ${[...its, ...c.sends].map((m) => `message ${m}`).join("  ")}${timed ? "  message Late" : ""}  queue 4  protocol { initial ${first}  ${c.protocol} } }
+service S { requires cli: Cli max 1  provides adm: Adm${timed ? "  time { timer lag 1ms }" : ""} }`, `component C for S {
+${c.sends.map((x, j) => `  on adm?T${names[j]}(k${field(x) ? ", d" : ""}) { send cli[k]!${names[j]}${field(x) ? "(d)" : ""} }`).join("\n")}
+${its.map((m) => `  on cli[k]?${m} { }`).join("\n")} }`);
+    const sent: Outbound[] = [], rt = new R(await loadGenerated(pair, tmp, `turned-${n}`), { output: (o) => { sent.push(o); }, clock: () => Date.UTC(2027, 1, 1) });
+    if (c.steps.startsWith("unit")) (rt as unknown as { takesUnits(): boolean }).takesUnits = () => true;
+    let k = 0;
+    for (const step of c.steps.replace("unit ", "").split(" ")) {
+      const m = step.replace(/^[?!]/, "");
+      if (step.startsWith("settle:")) { rt.settle("e", "cli", sent.find((o) => o.msg === step.slice(7))!.id); continue; }
+      const d = /^[?!]/.test(step) ? rt.receive("e", "cli", m, [], { key: "#a", id: `p${++k}` }) : rt.receive("e", "adm", `T${m}`, ["#a", ...(field(c.sends[names.indexOf(m)]) ? ["2027-02-01"] : [])], { id: `t${++k}` });
+      if (d.outcome !== (step[0] === "!" ? "rejected" : "received")) return `${c.name}: ${step} is ${d.outcome}${d.violation ? ` (${d.violation.kind})` : ""}`;
+    }
+    const held = (rt.snapshot("e").in_flight["cli[#a]"] ?? []).map((id) => sent.find((o) => o.id === id)!.msg);
+    if (!held.includes(c.stays)) return `${c.name}: ${c.stays} is settled, and the peer has not taken it (in flight: ${held.join() || "nothing"})`;
+  }
+  return null;
+}
+
+/** L0-F9, L0-F12, the bound of rule 3 (durable-l0.md 6.7): where the peer's timeout may have ended the conversation, two
+ *  loops of the contract explain what it sends (L0-F15), and in one of them it has not taken what the component sent. The
+ *  component goes on past `queue`, as the run that took its messages does. Past `queue` and 64 more in flight the peer's
+ *  message waits: nothing is changed, the host has a notice that names no key, and the message is taken once some settled. */
+async function farAhead(tmp: string, R: typeof Runtime): Promise<string | null> {
+  const ids: string[] = [], told: string[] = [];
+  const rt = new R(await loadGenerated(load(`type K = opaque
+contract Cli { key k: K  message H  message P  message R  message Late  queue 2
+  protocol { initial I  I ! H -> T  T after 5ms ? Late -> E
+    I ! P -> U1  U1 ! P -> U2  U2 ? R -> U0  U0 ! P -> U1
+    T ! P -> V0  V0 ? R -> V1  V1 ? R -> V2  V2 ! P -> V0 } }
+service S { requires cli: Cli max 1  time { timer lag 1ms } }`, `component C for S {
+  on cli[k]?H { }
+  on cli[k]?P { send cli[k]!R  send cli[k]!R }
+}`), tmp, "far-ahead"), { output: (o) => { ids.push(o.id); }, onNotice: (x) => { told.push(x); } });
+  const flight = () => rt.snapshot("e").in_flight["cli[#a]"] ?? [];
+  const say = (m: string, id: string) => { const d = rt.receive("e", "cli", m, [], { key: "#a", id }); return `${d.outcome}${d.violation ? ` (${d.violation.kind})` : ""}`; };
+  if (say("H", "h") !== "received") return "H is not received";
+  let n = 0, got = "";
+  while (n < 120 && (got = say("P", `p${n}`)) === "received") n++;
+  if (got !== "deferred") return `after ${n} P, with ${flight().length} in flight, the next is ${got}, and not deferred`;
+  const held = flight().length, before = JSON.stringify(rt.snapshot("e"));
+  if (held <= 66 || held > 68) return `P waits with ${held} messages in flight, and the bound is 66`;
+  if (say("P", `p${n}`) !== "deferred" || say("P", `p${n}`) !== "deferred" || JSON.stringify(rt.snapshot("e")) !== before) return "a message that waits changes something";
+  if (told.length !== 2 || told.some((x) => !x.includes("port 'cli'") || x.includes("#a"))) return `the notices of 3 messages held back: ${told.join(" | ") || "none"}`;
+  for (const id of flight().slice(0, 4)) rt.settle("e", "cli", id);
+  got = say("P", `p${n}`);
+  return got === "received" ? null : `P is ${got} once 4 messages settled`;
+}
+
+/** Rule 2 of durable-l0.md 6.7: the component has the room of the followed run that passed the fewest messages in flight,
+ *  no more: a run that has not taken A is one of the model, and there the queue is full. So the runtime goes on finding
+ *  a component that sends past `queue`: where the peer sent a message with a value that was rejected, and where only the
+ *  mirror and one more run are kept of a side past its bound (the narrow runtime asks it of the second case alone). */
+async function roomLeft(tmp: string, R: typeof Runtime, narrow = false): Promise<string | null> {
+  const cases = [
+    ["a rejected message with a value", 2, "message V(v: K)", "I ? A -> L  I ! V -> W  W ! P -> Q  L ! P -> Q  W ? A -> X  Q ? A -> Q", "on be?V(v) { }  on be?P { send be!A  send be!A }", "Go V P", "received,rejected,violation queue_full"],
+    ["a message that only two runs tell apart", 1, "", "I ? A -> L  I ! P -> J  J ? A -> K  L ! P -> M  M ? A -> M  K ? A -> K", "on be?P { }", "Go P Go", "received,received,violation queue_full"],
+  ] as const;
+  for (const [k, [name, queue, v, protocol, on, steps, want]] of cases.entries()) {
+    if (narrow && !k) continue;
+    const rt = new R(await loadGenerated(load(`type K = opaque
+contract Cli { message Go  protocol { initial I  I ? Go -> I } }
+contract Back { message A  message P  ${v}  queue ${queue}  protocol { initial I  ${protocol} } }
+service S { provides cli: Cli  requires be: Back }`, `component C for S { on cli?Go { send be!A }  ${on} }`), tmp, `room-${k}`), { output: () => {} });
+    const got = steps.split(" ").map((m, j) => { const d = rt.receive("e", m === "Go" ? "cli" : "be", m, m === "V" ? ["#v"] : [], { id: `i${j}` }); return `${d.outcome}${d.violation ? ` ${d.violation.kind}` : ""}`; }).join();
+    if (got !== want) return `${name}: ${steps} are ${got}, and not ${want}`;
+  }
+  return null;
+}
+
+/** L0-F11: a client that gives up a message that was deferred, and goes on with the next one, has sent both. The next one
+ *  then implies no receipt that only a client which never sent the first would owe, and the retries write a bounded number
+ *  of times. When a message waits is the bound's to say (`farAhead`); here the test says it, for B. */
+async function givenUp(tmp: string, R: typeof Runtime): Promise<string | null> {
+  const sent: Outbound[] = [];
+  const rt = new R(await loadGenerated(load(`type K = opaque
+contract Adm { message Tell  queue 1  protocol { initial I  I ? Tell -> I } }
+contract Cli { message A  message B(v: K)  message C  message Item  message More  queue 2
+  protocol { initial S  S ? A -> L  L ! Item -> I  I ! More -> M  L ? B -> W  M ? B -> Q  M ? C -> Z  W ? C -> Z } }
+service S { provides cli: Cli  provides adm: Adm }`, `component C for S {
+  var up: bool = false
+  on cli?A { up = true  send cli!Item }
+  on adm?Tell { if up { up = false  send cli!More } }
+  on cli?B(v) { }
+  on cli?C { }
+}`), tmp, "given-up"), { output: (o) => { sent.push(o); } });
+  const say = (port: string, m: string, id: string, vs: Value[] = []) => rt.receive("e", port, m, vs, { id }).outcome;
+  const got = [say("cli", "A", "a"), say("adm", "Tell", "t")];
+  rt.settle("e", "cli", sent[0].id);
+  const part = rt as unknown as { peerFull(...x: unknown[]): boolean }, full = part.peerFull.bind(rt);
+  part.peerFull = () => true;
+  const size = () => JSON.stringify(rt.exportInstance("e")!.peer).length, sizes: number[] = [];
+  for (let k = 0; k < 6; k++) { got.push(say("cli", "B", "b", ["#v"])); sizes.push(size()); }
+  part.peerFull = full;
+  if (got.join() !== `received,received${",deferred".repeat(6)}`) return `A, Tell and B, six times: ${got.join()}`;
+  if (sizes[5] !== sizes[1]) return `the side grows with each retry: ${sizes.join()}`;
+  const c = say("cli", "C", "c"), held = rt.snapshot("e").in_flight.cli ?? [];
+  return c === "received" && held.includes(sent[1].id) ? null : `C is ${c}, and More ${held.includes(sent[1].id) ? "stays in flight" : "is settled, which the client never took"}`;
 }
 
 /** L0-F8: a retry of a message on record is no send of its peer, also once its timeline value left the window: N, which
@@ -1761,14 +1887,11 @@ contract Back {
 }
 service S { requires be: Back  provides adm: Admin }`, "component C for S { on adm?Go { send be!A }  on be?T(h) { }  on be?N { } }");
   let h = 5;
-  let sent = "";
-  const rt = new R(await loadGenerated(pair, tmp, "retry"), { output: (m) => { sent = m.id; }, counters: { H: () => h } });
+  const rt = new R(await loadGenerated(pair, tmp, "retry"), { output: () => {}, counters: { H: () => h } });
   const say = (port: string, msg: string, id: string, values: Value[] = []) => rt.receive("e", port, msg, values, { id }).outcome;
   const got = [say("be", "T", "t", [5]), say("adm", "Go", "g")];
   h = 9;
   got.push(say("be", "T", "t", [5]), say("be", "N", "n"));
-  // (a side past its bound implies no receipt: N waits for A's settlement, and no longer)
-  if (narrow && got[3] === "deferred") { rt.settle("e", "be", sent); got[3] = say("be", "N", "n"); }
   if (got.join() !== "received,received,rejected,received") return `T, Go, T again, N: ${got.join()}`;
   // in a unit turned away too, a message whose id the port has seen is no send
   const un = new R(await loadGenerated(load(`
@@ -1799,36 +1922,37 @@ service S { provides cli: Ask max 1  time { timer lag 50ms } }`, "component C fo
 
 /** L0-F8, lemma F's bounds on a rejected message sent early: A settles, B stays in flight, and the peer sent its messages
  *  before it took A. All of them are rejected, and P comes from the state after them. The run in which they were sent
- *  early has the runtime's state only if they fit in `queue` and have no opaque value: then P is taken with B in flight.
- *  If not, only the mirror explains P, and it took B: P waits for B's settlement, and is taken after it. */
+ *  early has the runtime's state only if they fit in `queue` and have no opaque value. The component answers P with `queue`
+ *  messages: that run has not taken B, so its queue is full, and the refusal is the model's. In the others only the mirror
+ *  explains P, and it took B: the answers fit, and B is not settled by them. */
 async function rejectedEarly(tmp: string, R: typeof Runtime): Promise<string | null> {
-  for (const [name, kinds, queue, wants] of [["three in a queue of 3", ["M", "N", "O"], 3, "received"], ["three in a queue of 2", ["M", "N", "O"], 2, "deferred"],
-    ["one with a value", ["V"], 2, "deferred"], ["one", ["M"], 2, "received"]] as const) {
+  for (const [name, kinds, queue, wants] of [["three in a queue of 3", ["M", "N", "O"], 3, "queue_full"], ["three in a queue of 2", ["M", "N", "O"], 2, "received"],
+    ["one with a value", ["V"], 2, "received"], ["one", ["M"], 2, "queue_full"]] as const) {
     const pair = load(`
 ${kinds[0] === "V" ? "type K = opaque" : ""}
 contract Adm { message Go  protocol { initial I  I ? Go -> D } }
 contract Back {
-  message A  message B  ${kinds.map((m) => `message ${m}${m === "V" ? "(v: K)" : ""}`).join("  ")}  message P
+  message A  message B  message C  ${kinds.map((m) => `message ${m}${m === "V" ? "(v: K)" : ""}`).join("  ")}  message P
   queue ${queue}
   protocol {
     initial I
     I ? A -> IA  IA ? B -> IB  IB ! P -> Q
-    ${kinds.map((m, j) => `${j ? `S${j}` : "I"} ! ${m} -> S${j + 1}`).join("  ")}  S${kinds.length} ? A -> L  L ! P -> Q
+    ${kinds.map((m, j) => `${j ? `S${j}` : "I"} ! ${m} -> S${j + 1}`).join("  ")}  S${kinds.length} ? A -> L  L ! P -> Q  Q ? C -> Q
   }
 }
 service S { provides adm: Adm  requires be: Back }`, `component C for S {
   on adm?Go { send be!A  send be!B }
-  ${[...kinds].map((m) => (m === "V" ? "on be?V(v) { }" : `on be?${m} { }`)).join("  ")}  on be?P { }
+  ${[...kinds].map((m) => (m === "V" ? "on be?V(v) { }" : `on be?${m} { }`)).join("  ")}  on be?P { ${"send be!C  ".repeat(queue)}}
 }`);
     const ids: string[] = [], rt = new R(await loadGenerated(pair, tmp, `early-${kinds.length}-${queue}-${kinds[0]}`), { output: (m) => { ids.push(m.id); } });
     rt.receive("e", "adm", "Go", [], {});
     rt.settle("e", "be", ids[0]);
     const got = kinds.map((m, j) => rt.receive("e", "be", m, m === "V" ? ["#k"] : [], { id: `x${j}` }).outcome);
     if (got.some((x) => x !== "rejected")) return `${name}: ${got.join()}, and not rejected`;
-    const p = () => rt.receive("e", "be", "P", [], { id: "p" }).outcome, first = p();
-    if (first !== wants && !(narrow && first === "deferred")) return `${name}, sent before A was taken: P is ${first}, and not ${wants}, with B in flight`;
-    rt.settle("e", "be", ids[1]);
-    if (first === "deferred" && p() !== "received") return `${name}: P is not taken after B's settlement`;
+    // (a side past its bound follows fewer runs, and has at least their room)
+    const d = rt.receive("e", "be", "P", [], { id: "p" }), first = d.violation?.kind ?? d.outcome, held = rt.snapshot("e").in_flight.be ?? [];
+    if (first !== wants && !(narrow && first === "received")) return `${name}, sent before A was taken: P, answered with ${queue} messages, is ${first}, and not ${wants}, with B in flight`;
+    if (!held.includes(ids[1])) return `${name}: B is settled, and its peer may not have taken it`;
   }
   return null;
 }
@@ -1852,32 +1976,32 @@ service S { provides cli: Deliver max 1  provides adm: Admin  faults { redeliver
 }`);
     const rt = new R(await loadGenerated(pair, tmp, name), { output: (m) => { sent.push(m.id); } });
     const flight = () => rt.snapshot("e").in_flight["cli[#k]"] ?? [];
-    return { sent, flight, stored: () => again(rt), job: (id?: string) => rt.receive("e", "cli", "Job", [], { key: "#k", ...(id ? { id } : {}) }).outcome,
+    return { sent, flight, cfg: () => [...instOf(rt, "e")!.peer.values()].flatMap((x) => x.cfg), stored: () => again(rt), job: (id?: string) => rt.receive("e", "cli", "Job", [], { key: "#k", ...(id ? { id } : {}) }).outcome,
       tell: (m: string) => rt.receive("e", "adm", m, ["#k"], {}).outcome, settle: (id: string) => rt.settle("e", "cli", id) };
   };
   // the redelivery crosses the Nack, with the id of the Job and without one
   for (const [name, id] of [["redelivery-crossing", "j"], ["redelivery-crossing-no-id", undefined]] as const) {
     const a = await run(name, true);
     const first = [a.job(id), a.tell("Nack")].join(), again = a.job(id);
-    if (first !== "received,received" || again !== "deferred" || a.flight().length !== 1) return `a redelivery that crossed the Nack${id ? "" : ", without an id"}: ${first},${again}, ${a.flight().length} in flight`;
-    a.settle(a.sent[0]);
-    if (a.job(id) !== "received") return "a redelivery that crossed the Nack is not taken after its settlement";
+    if (first !== "received,received" || again !== "received" || !a.flight().includes(a.sent[0])) return `a redelivery that crossed the Nack${id ? "" : ", without an id"}: ${first},${again}, ${a.flight().length} in flight`;
   }
-  // the Nack was there before the broker could deliver again
+  // the broker delivers again after a time of its own, whatever it has taken: the Nack of the same step stays (L0-F10)
   // (also where the Ack ends the conversation, so that the first Job may be a late one: the id tells them apart)
   for (const [name, ack] of [["redelivery-after", "Ready"], ["redelivery-after-last", "Done"]]) {
     const b = await run(name, false, ack), at = [b.job("j"), b.job("j")].join();
-    if (!narrow && (at !== "received,received" || b.flight().length !== 1)) return `a redelivery after a Nack of the same step, Ack -> ${ack}: ${at}, ${b.flight().length} in flight`;
+    if (!narrow && (at !== "received,received" || b.flight().length !== 2)) return `a redelivery after a Nack of the same step, Ack -> ${ack}: ${at}, ${b.flight().length} in flight`;
   }
   // the redelivery crosses the Ack
   const c = await run("redelivery-ack", true);
   const end = [c.job("j"), c.tell("Ack"), c.job("j")].join();
-  if (end !== "received,received,deferred" || c.flight().length !== 1) return `a redelivery that crossed the Ack: ${end}, ${c.flight().length} in flight`;
+  if (end !== "received,received,received" || c.flight().length !== 1) return `a redelivery that crossed the Ack: ${end}, ${c.flight().length} in flight`;
+  // (it says one thing: the broker had not taken the Ack when it delivered again. This only makes the side precise)
+  if (!narrow && c.cfg().some((x) => x.p.length)) return "a redelivery that crossed the Ack: the side holds a broker that took the Ack before it delivered the message again";
   // and so after the instance was stored and read again
   const s = await run("redelivery-stored", true), first = [s.job("j"), s.tell("Ack")].join();
   s.stored();
   const then = s.job("j");
-  if (first !== "received,received" || then !== "deferred" || s.flight().length !== 1) return `a redelivery that crossed the Ack, the instance stored and read again between: ${first},${then}, ${s.flight().length} in flight`;
+  if (first !== "received,received" || then !== "received" || s.flight().length !== 1) return `a redelivery that crossed the Ack, the instance stored and read again between: ${first},${then}, ${s.flight().length} in flight`;
   return null;
 }
 
@@ -1966,12 +2090,12 @@ service S { provides cli: Cli  provides adm: Admin }`, "component C for S { on c
 
 /** L0-F8, an opening refused past `max` while the side is kept. The client had taken nothing of Bye when it sent A, and
  *  its host hands A again: it is at L all the time, so its B does not say that it took More. And it goes on with D
- *  instead, which the component takes for another opening: that does not say that it took Bye. And the client that
- *  sends A after it took Bye waits for Bye's settlement: refused before, A would be a step that no run of the model
- *  has with Bye in flight. */
+ *  instead, which the component takes for another opening: that does not say that it took Bye. And the opening
+ *  that the client sends after it took Bye is refused past `max` at once, and does not settle Bye. */
 /** Two services over HTTP, each the peer of the other, and no fault declared. The client's B crossed Item and More, and
- *  is deferred until More settles; the client sends C behind it. A client that gave B up after its tries and sent C would
- *  have More settled though it never took it: C is sent only after B, or after More. */
+ *  is deferred five times (by the network here, in the words of the wire: the server itself would take it); the client
+ *  sends C behind it. A client that gave B up after its tries and sent C would have More settled though it never took it:
+ *  C is sent only after B. */
 async function deferredBehind(tmp: string): Promise<string | null> {
   const { serveHttp } = await import("../src/runtime/http.js"), http = await import("node:http");
   const cli = `contract Cli { message A  message B(v: K)  message C  message Item  message More  queue 4
@@ -1997,10 +2121,11 @@ async function deferredBehind(tmp: string): Promise<string | null> {
         if (m === "Item") await until(() => itemGone);
         if (m === "B") { itemGone = true; await until(() => moreCame > 0); }
         if (m === "More" && ++moreCame && waits < 5) { req.socket.destroy(); return; }
+        if (m === "B" && waits < 5) { waits++; res.writeHead(503, { "content-type": "application/json", "retry-after": "0" }).end('{"outcome":"deferred","reason":"receipt"}'); return; }
         const pass = ["message-id", "idempotency-key"].map((h) => [h, String(req.headers[h])]);
         const a = await fetch(urls[to] + req.url, { method: "POST", headers: { "content-type": "application/json", ...Object.fromEntries(pass) }, body: Buffer.concat(xs) }), text = await a.text();
         const how = (JSON.parse(text) as { outcome: string }).outcome;
-        if (how === "deferred") waits++; else saw.push(`${m} ${how}`);
+        saw.push(`${m} ${how}`);
         res.writeHead(a.status, { "content-type": "application/json", "retry-after": "0" }).end(text);
       });
     });
@@ -2020,7 +2145,7 @@ async function deferredBehind(tmp: string): Promise<string | null> {
     await Promise.all([server.idle(), client.idle()]);
   } finally { await Promise.all([server.close(), client.close()]); for (const x of servers) { x.closeAllConnections(); x.close(); } }
   const at = (m: string) => saw.findIndex((x) => x.startsWith(`${m} `));
-  return waits >= 5 && !lost.length && at("More") >= 0 && at("More") < at("B") && at("B") < at("C") ? null : `B deferred ${waits} times, then ${saw.join(", ")}; given up: ${lost.join() || "none"}`;
+  return waits === 5 && !lost.length && at("More") >= 0 && at("B") >= 0 && at("B") < at("C") ? null : `B deferred ${waits} times, then ${saw.join(", ")}; given up: ${lost.join() || "none"}`;
 }
 async function refusedOpening(tmp: string, R: typeof Runtime): Promise<string | null> {
   type M = [string, string, string];
@@ -2045,16 +2170,12 @@ ${mine.map((m) => `  on adm?T${m}(k) { ${body(`!${m}`)} }`).join("\n")} }`), tmp
     const say = (m: string, key: string) => { const d = rt.receive("e", "cli", m, [], { key }); return `${d.outcome}${d.reason ? `/${d.reason}` : ""}`; }, adm = (m: string, k: string) => rt.receive("e", "adm", m, [k], {}).outcome;
     const got = [say("C", "#a"), adm("TBye", "#a"), say("C", "#b"), say("A", "#a")];
     if (!third) {
-      rt.settle("e", "cli", sent[0].id);
-      got.push(say("A", "#a"));
-      if (got.join() !== "received,received,received,deferred/receipt,refused") return `an opening past max sent after Bye was taken: ${got.join()}`;
+      if (got.join() !== "received,received,received,refused" || !rt.snapshot("e").in_flight["cli[#a]"]?.includes(sent[0].id)) return `an opening past max sent after Bye was taken: ${got.join()}, or Bye is settled`;
       continue;
     }
     got.push(adm("TBye", "#b"), say(third, "#a"));
     if (third === "D" && !rt.snapshot("e").in_flight["cli[#a]"]?.includes(sent[0].id)) return "an opening refused past max, then D: Bye is settled, and its client has not taken it";
-    // (the retry may wait for the settlement of Bye)
     rt.settle("e", "cli", sent[0].id);
-    if (got[5].startsWith("deferred")) got[5] = say(third, "#a");
     got.push(adm("TMore", "#a"));
     say("B", "#a");
     if (got.join() !== "received,received,received,refused,received,received,received") return `an opening refused past max, then ${third}: ${got.join()}`;
@@ -2100,6 +2221,14 @@ service S { provides cli: Cli max 1 }`, "component C for S { on cli[k]?A { }  on
     const set = (rt as unknown as Points).peerStarts(0), widest = set.length === states + 2 && set.every((c) => c.f.length === kinds + 3);
     if (widest !== wide) return `a contract of ${states} states and ${kinds} kinds the component sends: its start is ${widest ? "" : "not "}the widest`;
   }
+  // L0-F14, rule 8 of the set: the peer in the initial state may turn an opening away, and take a later one. Without it the
+  // set of this contract lacks S3 (no walk of `startWalks` needs it: the set is wider than the walks)
+  const turns = new R(await loadGenerated(load(`type K = opaque
+contract C { key k: K  message A  message B  message X  message Y  queue 2
+  protocol { initial S0  S0 ! X -> S3  S0 ! Y -> S4  S3 ? A -> S5  S3 ? B -> S5  S3 ! Y -> S3  S4 ? B -> S4 } }
+service S { provides c: C max 1 }`, "component D for S { on c[k]?A { }  on c[k]?B { } }"), tmp, "start-turns"), { output: () => {} });
+  const at = (turns as unknown as Points).peerStarts(0).map((c) => c.e).sort().join();
+  if (at !== "S0,S3,S4") return `the start of a contract whose peer may turn an opening away is ${at}, and not S0,S3,S4`;
   return null;
 }
 
@@ -2109,11 +2238,11 @@ interface Points { peerStarts(i: number): Conf[] }
  *  broker's redeliveries, timeouts and the faults of the port. Wherever the peer sends next after a time without a
  *  conversation, a point of the set holds its state, and what it has not taken. */
 async function startWalks(tmp: string, R: typeof Runtime): Promise<string | null> {
-  const FORMS = ["", "time", "dedup", "dup", "loss", "reorder", "broker", "both", "dead", "timeout"] as const;
+  const FORMS = ["", "time", "dedup", "dup", "loss", "reorder", "broker", "both", "dead", "timeout", "peer"] as const;
   let checked = 0, left = 0;
   const played: Record<string, number> = {};
-  for (let seed = 1; seed <= 277; seed++) {
-    const rnd = rng(7000 + seed), int = (k: number) => Math.floor(rnd() * k), ends = seed > 247, fixed = seed > 244 && !ends, wide = seed > 240 && !fixed && !ends, form = ends ? "timeout" : seed === 247 ? "" : fixed ? "time" : seed > 96 && !wide ? (["time", "broker", "dead"] as const)[seed % 3] : FORMS[seed % 9], broker = form === "broker" || form === "dead", timed = fixed || seed % 2 ? "B" : "A", window = seed === 246 ? "(t: Day[0..1])" : "(t: time[0ms..1ms])";
+  for (let seed = 1; seed <= 307; seed++) {
+    const rnd = rng(7000 + seed), int = (k: number) => Math.floor(rnd() * k), late = seed > 277, ends = seed > 247, fixed = seed > 244 && !ends, wide = seed > 240 && !fixed && !ends, form = late ? "peer" : ends ? "timeout" : seed === 247 ? "" : fixed ? "time" : seed > 96 && !wide ? (["time", "broker", "dead"] as const)[seed % 3] : FORMS[seed % 9], broker = form === "broker" || form === "dead", timed = fixed || seed % 2 ? "B" : "A", window = seed === 246 ? "(t: Day[0..1])" : "(t: time[0ms..1ms])";
     const states = wide ? 16 : 3 + int(3), its = fixed ? ["A", "B", "C"] : ["A", "B"], mine = seed === 247 ? ["X", "Y", "W"] : wide ? [...Array(14).keys()].map((k) => `X${k}`) : broker ? ["Ack", "Nack"] : ["X", "Y"], end = states - 1;
     const moves = [...Array(end).keys()].flatMap((from) => [...its, ...mine].flatMap((m) =>
       (rnd() < (wide ? 0.8 : 0.5) && !(from === 0 && !its.includes(m) && form !== "both") && !(broker && !its.includes(m) && !from)
@@ -2128,7 +2257,8 @@ async function startWalks(tmp: string, R: typeof Runtime): Promise<string | null
     const live = new Set([0]);
     for (const x of live) for (const y of moves) if (y.from === x) live.add(y.to);
     const on = moves.filter((x) => live.has(x.from)), used = [...its, ...mine].filter((m) => on.some((x) => x.m === m));
-    // the state whose contract timeout ends the conversation, which its peer is not told
+    // the state whose contract timeout ends the conversation, which its peer is not told (`late`: it is the peer's, and the
+    // component is not told)
     const after = ends ? on.find((x) => x.to && on.some((y) => y.from === x.to))?.to : undefined;
     if (ends && after === undefined) { left++; continue; }
     const svc = `type K = opaque${seed === 246 ? "\ntype Day = date 1d in @2027-01-01 .. @2027-01-10 zone +00:00" : ""}
@@ -2136,10 +2266,10 @@ contract Cli {
   key k: K
 ${used.map((m) => `  message ${m}${form === "time" && m === timed ? window : ""}`).join("\n")}${ends ? "\n  message Late" : ""}
   queue 2
-  protocol { initial S0 ${on.map((x) => ` S${x.from} ${its.includes(x.m) ? "?" : "!"} ${x.m} -> S${x.to}`).join("")}${ends ? ` S${after} after 1ms ? Late -> E` : ""} }
+  protocol { initial S0 ${on.map((x) => ` S${x.from} ${its.includes(x.m) ? "?" : "!"} ${x.m} -> S${x.to}`).join("")}${ends ? ` S${after} after 1ms ${late ? "!" : "?"} Late -> E` : ""} }
 }
 service S { provides cli: Cli max 1${form === "dedup" ? " dedup" : ""}${form === "time" || ends ? "  time { timer lag 1ms }" : ""}${["dup", "loss", "reorder"].includes(form) ? `  faults { ${form} 1 on cli }` : form === "broker" ? "  faults { redeliver on cli }" : form === "dead" ? "  faults { dead_letter 1 on cli }" : ""} }`;
-    const comp = `component C for S { ${used.filter((m) => its.includes(m)).map((m) => `on cli[k]?${m}${form === "time" && m === timed ? "(t)" : ""} { }`).join("  ")}${ends ? "  on cli[k]?Late { }" : ""} }`;
+    const comp = `component C for S { ${used.filter((m) => its.includes(m)).map((m) => `on cli[k]?${m}${form === "time" && m === timed ? "(t)" : ""} { }`).join("  ")}${ends && !late ? "  on cli[k]?Late { }" : ""} }`;
     let pair: Pair;
     try { pair = load(svc, comp); } catch (e) { if (fixed) throw e; if (process.env.L0_DEBUG) console.log(form, (e as Error).message); left++; continue; }
     const rt = new R(await loadGenerated(pair, tmp, `start-${seed}`), { output: () => {} });
@@ -2181,10 +2311,12 @@ service S { provides cli: Cli max 1${form === "dedup" ? " dedup" : ""}${form ===
             return null;
           };
           go(`take ${x}`, () => pass(true));
-          if (form === "loss") go(`lose ${x}`, () => pass(false));
+          // (a peer at its own `max` refuses an opening; one whose timeout ended the conversation may drop what was in it)
+          if (form === "loss" || late || !e) go(`${form === "loss" ? "lose" : "turn away"} ${x}`, () => pass(false));
         }
         if (form === "broker" && owed && !again && !y.length && to(e, owed) === undefined) go(`${owed} again leaves`, () => { again = owed; });
-        if (m >= 0 && at === after) go("the timeout", () => { m = -1; old ??= { left: y.length, u: [...u] }; });
+        if (late && e === after) go("the peer's timeout", () => { e = 0; });
+        if (!late && m >= 0 && at === after) go("the timeout", () => { m = -1; old ??= { left: y.length, u: [...u] }; });
         if (again) go(`${again} again`, () => { const x = again!, t = to(at, x); again = null; if (t !== undefined) { opened(); m = t; owed = x; } });
         // (a queue keeps its order: what the peer sends later comes after it)
         for (const x of again ? [] : its) {
@@ -2247,8 +2379,8 @@ service S { provides cli: Ticks  provides adm: Admin }`, `component C for S { on
   return null;
 }
 
-/** L0-F8, a deferral ends: the client whose second A crossed Bye sends B, which waits while More is in flight and changes
- *  nothing; at More's settlement the same message is taken. */
+/** L0-F8, L0-F9: the client whose second A crossed Bye sends B while More is in flight: it is taken at once, and More,
+ *  which the client may not have taken, stays in flight until it settles. */
 async function closedToTheEnd(tmp: string, R: typeof Runtime): Promise<string | null> {
   const sent: Outbound[] = [];
   const rt = new R(await loadGenerated(load(closedSvc(), closedComp()), tmp, "closed-end"), { output: (o) => { sent.push(o); } });
@@ -2257,15 +2389,14 @@ async function closedToTheEnd(tmp: string, R: typeof Runtime): Promise<string | 
   const got: string[] = [say("A", "a1").outcome, adm("Close")];
   settle("Bye");
   got.push(say("A", "a2").outcome, adm("Tell"));
-  for (let k = 0; k < 3; k++) { const d = say("B", "b"); got.push(`${d.outcome}/${d.reason}`, `${rt.snapshot("e").in_flight["cli[#a]"]?.length}`); }
+  got.push(say("B", "b").outcome, `${rt.snapshot("e").in_flight["cli[#a]"]?.filter((id) => id === sent.find((o) => o.msg === "More")!.id).length}`);
   settle("More");
-  got.push(say("B", "b").outcome);
-  const want = `received,received,received,received,${"deferred/receipt,1,".repeat(3)}received`;
+  const want = "received,received,received,received,received,1";
   return got.join() === want ? null : `${got.join()} and not ${want}`;
 }
 
-/** The same over HTTP, where the client's answer to More is its settlement: B gets 503 with Retry-After while the client
- *  holds that answer, and the same request 200 once it is given. */
+/** The same over HTTP, where the client's answer to More is its settlement: B gets 200 while the client holds that
+ *  answer. */
 async function closedOverHttp(tmp: string): Promise<string | null> {
   const { serveHttp } = await import("../src/runtime/http.js"), http = await import("node:http");
   let release = () => {}, came = () => {};
@@ -2286,11 +2417,10 @@ async function closedOverHttp(tmp: string): Promise<string | null> {
     await h.idle();
     got.push(await post("cli", "A", "a2", {}), await post("adm", "Tell", "t", { k: "#a" }));
     await Promise.race([more, new Promise((_r, no) => setTimeout(() => no(new Error("More did not reach the client within 10 s")), 10_000).unref())]);
-    got.push(await post("cli", "B", "b", {}), await post("cli", "B", "b", {}));
+    got.push(await post("cli", "B", "b", {}), `${h.runtime.snapshot("e").in_flight["cli[#a]"]?.length} in flight`);
     release();
     await h.idle();
-    got.push(await post("cli", "B", "b", {}));
-    const want = `${"200 received,".repeat(4)}${"503 deferred retry 1,".repeat(2)}200 received`;
+    const want = `${"200 received,".repeat(5)}1 in flight`;
     return got.join() === want ? null : `${got.join()} and not ${want}`;
   } catch (e) { return `threw ${(e as Error).message}`; } finally { release(); await h.close(); client.close(); }
 }
@@ -2339,8 +2469,9 @@ const MUTATIONS: { name: string; from: string; to: string; also?: { from: string
   { name: "the dead letter does not close", from: "...(letter && dm.slice(1) === \"Nack\" ? [CLOSED] : [])", to: "" },
   { name: "no redelivery comes after the component went on", from: "(again && !ct.trans.get(e)!.has(dm))", to: "(again && !y.length && !f.length && !ct.trans.get(e)!.has(dm))" },
   { name: "no redelivery opens a conversation", from: "any = !ordered || copies || again ||", to: "any = !ordered || copies ||" },
-  { name: "a redelivery passed all that was sent", from: "(its.every((x) => x.n > mark.n || hasPassed(c, x.n, ordered))", to: "(its.every((x) => hasPassed(c, x.n, ordered))" },
-  { name: "a redelivery comes from any place", from: "const left = (c: PeerConf) => !mark ||", to: "const left = (c: PeerConf) => !!c ||" },
+  { name: "a redelivery passed all that was sent", from: "const left = (c: PeerConf) => mark?.end === undefined || !hasPassed(c, mark.end, ordered) || !its.some((x) => x.n === mark.end);", to: "const left = (c: PeerConf) => (!mark || its.every((x) => hasPassed(c, x.n, ordered))) && (mark?.end === undefined || !hasPassed(c, mark.end, ordered) || !its.some((x) => x.n === mark.end));" },
+  { name: "a redelivery passed what was sent before its message was taken (L0-F10)", from: "const left = (c: PeerConf) => mark?.end === undefined || !hasPassed(c, mark.end, ordered) || !its.some((x) => x.n === mark.end);", to: "const left = (c: PeerConf) => (!mark || its.every((x) => x.n > mark.n || hasPassed(c, x.n, ordered))) && (mark?.end === undefined || !hasPassed(c, mark.end, ordered) || !its.some((x) => x.n === mark.end));" },
+  { name: "a redelivery comes from any place", from: "const left = (c: PeerConf) => mark?.end === undefined || !hasPassed(c, mark.end, ordered) || !its.some((x) => x.n === mark.end);", to: "const left = (c: PeerConf) => !!c;" },
   { name: "a redelivery of the message taken last may be another message", from: "if (!same || left(c)) after.push", to: "after.push" },
   { name: "a redelivery without an id is another message", from: "(id === undefined || mark.id === undefined))", to: "false)" },
   { name: "the answer does not end the redeliveries", from: "&& !waits && was.end === undefined ? { ...was, end: side.n } : was;", to: "&& !waits && was.end === undefined ? undefined : was;" },
@@ -2355,7 +2486,20 @@ const MUTATIONS: { name: string; from: string; to: string; also?: { from: string
   { name: "a message seen before counts in a unit turned away", from: "copy: inst.seen[i].has(id) })), first)", to: "copy: false })), first)" },
   { name: "a stored side forgets the redelivery", from: "peer: [...i.peer], replies", to: "peer: [...i.peer].map(([q, { rd: _rd, ...x }]) => [q, x] as [string, PeerSide]), replies" },
   { name: "a stored side forgets its bound", from: "peer: [...i.peer], replies", to: "peer: [...i.peer].map(([q, { w: _w, ...x }]) => [q, x] as [string, PeerSide]), replies" },
-  { name: "an opening is refused though no run holds the messages in flight", from: "if (run === \"refused\" && sends.length &&", to: "if (run === \"refused\" && !sends.length &&" },
+  { name: "a peer takes no opening for refused (L0-F14)", from: "return (this.sem.kind[i] !== \"plain\" && e === ct.initial) || this.takesUnits()", to: "return this.takesUnits()" },
+  { name: "no message is turned away for its date (L0-F14)", from: "|| ct.messages.get(m)!.fields.some((x) => x.type.k === \"date\");", to: ";" },
+  { name: "no unit is turned away (L0-F14)", from: "|| this.takesUnits() || this.peerTimes(i)", to: "|| this.peerTimes(i)" },
+  { name: "no timeout ends the peer's conversation (L0-F14)", from: "return !!p.contract.timeouts?.get(e)?.some((x) => x.dm[0] === dir);", to: "return !!p.contract.timeouts?.get(e)?.some((x) => !dir && x.dm[0] === dir);" },
+  { name: "a followed run ends by a timeout of the peer (L0-F14)", from: "if (!run && this.peerEnds(i, c.e))", to: "if (this.peerEnds(i, c.e))" },
+  { name: "no timeout of the peer in the start (L0-F14)", from: "if (this.peerEnds(i, e)) add({ ...n, e: ct.initial });", to: "" },
+  { name: "nothing is turned away in the start (L0-F14)", from: "(loss || this.peerTurns(i, e, y[0]) ? [e] : [])", to: "(loss ? [e] : [])" },
+  { name: "the component has the room of the run that passed the most", from: "return Math.min(...side.fol.map((c) => held", to: "return Math.max(...side.fol.map((c) => held" },
+  { name: "the room is the one before the message", from: "side = mine ? now.side : inst.peer.get(qk);", to: "side = inst.peer.get(qk);" },
+  { name: "no message in flight leaves its room", from: "if (!side?.fol?.length) return 0;", to: "if (!side || side.log) return 0;" },
+  { name: "past the bound on the messages in flight, a message is taken", from: "if (!held.length || held.length <= queue", to: "if (held.length || held.length <= queue" },
+  { name: "a message waits where no run holds all in flight, however few those are", from: "|| held.length <= queue + Math.max(queue, PEER_AHEAD) ||", to: "||" },
+  { name: "a message that waits is refused with a violation", from: "        return { outcome: \"deferred\", reason: \"receipt\", events: [], sent: [] };", to: "        return { outcome: \"violation\", events: [], sent: [], violation: { kind: \"runtime_error\", message: \"x\" } };" },
+  { name: "a message that waits, which its client may give up, moves nothing (L0-F11)", from: "        this.turnAway(inst, i, key, [{ msg: head!.m, copy: !!head!.d }]);\n", to: "" },
   { name: "past the bound, a later message is not told from those before", from: "x.n > side.w!));", to: "x.n > side.n));", also: BOUNDED },
   { name: "past the bound, a message of the log is told although it is in `f`", from: "...(w !== undefined ? { w } : {}) };", to: "};", also: BOUNDED },
   { name: "past every length the start is the initial state", from: "return [...ct.trans.keys()].map((e) => ({ e, p: [],", to: "return [ct.initial].map((e) => ({ e, p: [],", also: START_WIDEST },
@@ -2387,7 +2531,7 @@ async function mutations(tmp: string): Promise<number> {
     narrow = mu.also === BOUNDED;
     const R = ((await import(pathToFileURL(file).href)) as { Runtime: typeof Runtime }).Runtime;
     // (the quick checks first; with a bound at its smallest a peer may wait, so what asks for no wait is not asked)
-    let why = await rejectedLine(tmp, R) ?? await rejectedEarly(tmp, R) ?? await redelivery(tmp, R) ?? await rejectedRetry(tmp, R) ?? await rejectedFlood(tmp, R, 64) ?? await rejectedFlood(tmp, R, 24) ?? await rejectedLarge(tmp, R) ?? await refusedOpening(tmp, R) ?? (mu.also || !mu.from && mu.name ? null : await largeHeals(tmp, R) ?? await firstConversation(tmp, R) ?? await startWork(tmp, R)) ?? await subsets(tmp, R) ?? await closedToTheEnd(tmp, R) ?? "";
+    let why = await rejectedLine(tmp, R) ?? await rejectedEarly(tmp, R) ?? await redelivery(tmp, R) ?? await rejectedRetry(tmp, R) ?? await rejectedFlood(tmp, R, 64) ?? await rejectedFlood(tmp, R, 24) ?? await rejectedLarge(tmp, R) ?? await refusedOpening(tmp, R) ?? (mu.also || !mu.from && mu.name ? null : await largeHeals(tmp, R) ?? await firstConversation(tmp, R) ?? await startWork(tmp, R)) ?? await subsets(tmp, R) ?? await closedToTheEnd(tmp, R) ?? await turnedByPeer(tmp, R) ?? await farAhead(tmp, R) ?? await givenUp(tmp, R) ?? await roomLeft(tmp, R, !!mu.also) ?? "";
     if (!why) for (const e of small) { const r = await playPair(e, load(e.svc, e.comp), tmp, R); if (r?.bad) { why = `${e.name}: ${r.first}`; break; } }
     why ||= await startWalks(tmp, R) ?? "";
     const fails = mu.from !== undefined;

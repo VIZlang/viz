@@ -6,7 +6,7 @@ reduction theorem (PO1) and the monitor theorem (PO2), designs VIZ's own storage
 plans how item 2 (fault injection PO3, trace checking PO4, measurement) attaches to it. **Status: reviewed; the
 owner took every recommendation of section 11 (2026-12-15) and confirmed the four amended after review. OP-0 is
 closed: L0 is proved in durable-l0.md under its environment E1 to E5 and the residue C4f; the two points the review of
-pull request #67 found (C4r and L0-G, each with a counterexample, its section 5.2) are closed by the deferral c2 the
+pull request #67 found (C4r and L0-G, each with a counterexample, its section 5.2) are closed by the closure c2 the
 owner chose (no new assumption on the environment) and by its lemma F; with findings L0-F1 to L0-F7, all fixed
 in the runtime with the owner's approval (L0-F1 to L0-F6 on 2026-12-15, L0-F7, which came from the review of
 durable-l0.md, on 2026-12-16); the fixes removed the conditions C1 to C5 the proof first had, but for one residue of C4
@@ -68,7 +68,7 @@ design's "How 0.2 is built", point 4). Section 10 lists what does not close.
   copies, `dedup`, the parts of the state that belong to the environment). PO17 proves the step; 0.1 tested the rest
   with the conformance suite and did not prove it. durable-l0.md proves it (Theorem L0, milestone M2) in an environment
   that satisfies E1 to E5, the two points of the review of pull request #67 (C4r and L0-G, its section 5.2) closed by
-  the deferral c2 and lemma F, with a bounded check (G7, section 9) and seven findings, L0-F1 to L0-F7 (section 10.2),
+  the closure c2 and lemma F, with a bounded check (G7, section 9) and seven findings, L0-F1 to L0-F7 (section 10.2),
   all fixed in the runtime with the owner's approval. The fixes removed the conditions C1 to C5 of the first statement;
   one residue of C4 is left on the ports whose network faults the runtime cannot see (C4f: `loss` or `dup` budgets, a
   reordered queue to the component), which on those ports also covers the races lemma F handles on the others. Section
@@ -506,9 +506,9 @@ handed again at the answer's `Retry-After` (a deferral; the body's `retry_in` wh
 403, reported through `onNotice`); it is never settled `lost`
 (decided 2026-12-21, durable-op6.md 11.5; built with M4c: the transport's answer `deferred`, on which the publisher holds
 the unit until the adapter releases it at that instant, `onDeferred`, and nothing is committed). The 503s a durable
-receiver gives today are those of `serveDurable` for a deferred delivery (an opening beyond the port's `max + 1`
-entries, a message that waits for a receipt, C4r) and, since M4c, the deferral of a new id on a port with retention by
-age (3.7, reason `retention`, with `retry_in`).
+receiver gives today are those of `serveDurable` for a deferred delivery (an opening beyond the port's
+`max + 1 + 64` entries, a message on whose queue too many are in flight, C4r: durable-l0.md 6.7) and, since M4c, the
+deferral of a new id on a port with retention by age (3.7, reason `retention`, with `retry_in`).
 
 **Lemma U (a loss is a loss).** Line 7 settles `u` lost only when no attempt of any of the entries it settles reached
 the receiver, given that the transport answers `lost` only for an attempt that was never written or whose every try an
@@ -831,8 +831,8 @@ wait is not the sender's to choose: a receiver that defers a unit names the inst
 durable-op6.md 11.5 hands it then, not after `retryDelay`, so that a unit due soon is not kept longer than its receiver
 asks. The bound holds while each deferral asks for a `retryDelay` or more; a queue whose deferrals ask for less has, in
 a window of length W, at most ⌊W / d⌋ + 1 wakes in place of its term, d the shortest time from one of its attempts to
-the wake after it: the wait asked for and the request that brought it, so the round trip when the receiver asks for
-none. A mark is one cause: the adapter keeps one wake for it per instance, `retryDelay` after the mark. A unit whose
+the wake after it: the wait asked for, 100 ms at least, and the request that brought it. A mark is one cause: the
+adapter keeps one wake for it per instance, `retryDelay` after the mark. A unit whose
 outcome is unknown is the other, one for each queue: the adapter keeps one wake for it, which the last attempt moves to
 `retryDelay` (or its wait of durable-op6.md 11.5) after itself, and until then holds the unit, so that no other wake,
 the mark's or another queue's, hands it sooner. Only a step taken does, once (not an attempt made since its publishers

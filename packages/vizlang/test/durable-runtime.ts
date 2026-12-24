@@ -474,7 +474,7 @@ const MUTATIONS: Mutation[] = [
     edits: [["inp.generation !== undefined && taken(answer)) {", "inp.generation !== undefined) {"]] },
   { name: "deferred-error-loses-breach", what: "PO11: without onBreach, a host error thrown in place of the answer drops the step's breach", file: DUR,
     edits: [["    if (done?.breach.length && !this.mem(done.x).reported.has(done.id)) {", "    if (false) {"]] },
-  { name: "clock-notice-cuts", what: "Q7: a wall clock notice that throws cuts the step", file: DUR,
+  { name: "clock-notice-cuts", what: "Q7: a wall clock notice that throws cuts the step", file: "runtime/hooks.ts",
     edits: [["  } catch { /* a notice only */ }\n}", "  } catch (e) { throw e; }\n}"]] },
   { name: "http-clock-close-dispatch", what: "a timer's callback whose clock read closes the adapter still dispatches the step", file: HTTP,
     edits: [["      if (closed) return;\n      if (t.at - now > 0) { hold(t, t.at - now, a)", "      if (t.at - now > 0) { hold(t, t.at - now, a)"]] },
@@ -663,7 +663,9 @@ const MUTATIONS: Mutation[] = [
   { name: "a-unit-turned-away-moves-nothing", what: "L0-F8 on a unit receipt, the path of a VIZ sender's hand-offs: a unit refused since a member is rejected does not move the client's side", file: "runtime/durable/index.ts",
     edits: [["inst = this.inner.turnedAway(x, inst, inp.port, inp.key, inp.msgs, ds.length === 1 && last.outcome === \"rejected\");", "void 0;"]] },
   { name: "a-unit-refused-past-max-moves-nothing", what: "L0-F8 on a unit receipt: a unit refused since its opening is past `max` does not move the client's side", file: "runtime/durable/index.ts",
-    edits: [[" && (last?.outcome === \"rejected\" || last?.outcome === \"refused\"))", " && last?.outcome === \"rejected\")"]] },
+    edits: [[" && (last?.outcome === \"rejected\" || last?.outcome === \"refused\" ||", " && (last?.outcome === \"rejected\" ||"]] },
+  { name: "a-unit-deferred-moves-nothing", what: "L0-F11: a unit deferred past the bound of its queue does not move the client's side", file: "runtime/durable/index.ts",
+    edits: [[" || (last?.outcome === \"deferred\" && last.reason === \"receipt\")))", "))"]] },
   { name: "of-a-unit-the-first-moves", what: "L0-F8 on a unit receipt: only the first message of a unit turned away moves the client's side", file: "runtime/index.ts",
     edits: [["] of ms.entries()) {", "] of ms.slice(0, 1).entries()) {"]] },
   { name: "a-unit-turned-away-moves-another-side", what: "L0-F8 on a unit receipt: a unit turned away writes the side of another port", file: "runtime/index.ts",
@@ -1146,7 +1148,7 @@ const MUTATIONS: Mutation[] = [
     edits: [["  if (extra !== undefined) throw", "  if (extra === \"\") throw"]] },
   { name: "owed-no-wake", what: "rule O: an entry of the adapter that an error of the store cuts (a request, a timer, a settlement, a wake) arms no wake (its units and timers wait for the instance's next step)", file: HTTP,
     edits: [["onOwed: (x: string) => { rewake(x); opts.onOwed?.(x); },", "onOwed: (x: string) => { opts.onOwed?.(x); },"]] },
-  { name: "notice-rejection-unhandled", what: "an onNotice whose promise rejects leaves an unhandled rejection", file: DUR,
+  { name: "notice-rejection-unhandled", what: "an onNotice whose promise rejects leaves an unhandled rejection", file: "runtime/hooks.ts",
     edits: [["(r as PromiseLike<unknown>).then(undefined, () => {});\n  } catch { /* a notice only */ }", "void r;\n  } catch { /* a notice only */ }"]] },
   { name: "retry-after-number-read", what: "11.5: a Retry-After of 1.5 read as 1 second", file: HTTP,
     edits: [["if (/^\\d+$/.test(v)) ms = Number(v) * 1000;", "if (/^\\d/.test(v)) ms = parseInt(v, 10) * 1000;"]] },
@@ -3114,6 +3116,7 @@ service S { provides cli: F  requires log: L  property p: never log!Never }`;
     const put = (msg: string, id: string, key: string) => dr.receive("x", "p", msg, [], { id, key, retry: true, ack: () => {} }).outcome;
     const idsOf = () => (dr.payload("x")?.index.p ?? []).flatMap((e) => e.ids).join();
     // conversations fill the port until one is deferred (one ended waits for its last message's settlement)
+    fillsSoon(dr);
     for (const k of ["a", "b"]) { put("Open", `${k}1`, `#${k}`); put("More", `${k}2`, `#${k}`); }
     const outs = [put("Open", "c1", "#c"), put("Open", "c1", "#c")];
     const ids = idsOf();
@@ -5174,7 +5177,8 @@ async function refusedUnitsKeep(mod: Mod, f: Fails, b: Backend): Promise<void> {
       "component C for S {\n  var h: H\n  on cli?Ping { h = now(H) }\n  on side[c]?Req { send side[c]!Ok }\n}\n"), "kept-deferral");
     let hv = 20;
     const r = runOf(g, { counters: { H: () => hv } });
-    for (const k of ["#a", "#b"]) r.d.receive("e", "side", "Req", [], { id: k, key: k, ack: () => {} });
+    // (max 1, and one more, and 64: the port holds back the next opening)
+    for (let k = 0; k < 66; k++) r.d.receive("e", "side", "Req", [], { id: `#${k}`, key: `#${k}`, ack: () => {} });
     hv = 30;
     const a = tryIt(() => r.d.receiveUnit("e", "side", [{ msg: "Req", values: [], id: "z" }], { key: "#z", ack: () => {} })) as DurT.UnitAnswer;
     hv = 25; r.go("Ping");
@@ -5409,13 +5413,17 @@ async function refusedUnitsKeep(mod: Mod, f: Fails, b: Backend): Promise<void> {
     next.d.tick("e");
     const ticked = next.ledger(), again = start(g, old.store, 3).ledger();
     f.ok(before === "first|1" && ticked === "" && again === "", `[${b}] a tick on a payload with the entry of a response answered: dropped, and committed (${before}; ${ticked}; ${again})`);
-    // a unit refused because its message waits for a receipt
-    const gd = await generatedFor(mod, load("contract Cli { message Go message Ask message Ans protocol { initial I  I ? Go -> I I ? Ask -> W W ! Ans -> I } }\ncontract Back {\n  message A  message B  message C  message M  message N  message P\n  queue 1\n  protocol {\n    initial I\n    I ! M -> J  J ! N -> K  K ? A -> L  L ! P -> Q\n    I ? A -> IA  IA ! M -> JA  JA ! N -> L2  L2 ? B -> L2B  L2B ! P -> Q\n    Q ? C -> Z\n  }\n}\nservice S { provides cli: Cli  requires be: Back time { timer lag 10s } property first: after cli?Ask respond cli!Ans within 100ms }\n",
-      "component C for S { on cli?Go { send be!A } on cli?Ask { } on be?M { } on be?N { send be!B }  on be?P { send be!C } }"), "late-deferred");
+    // a unit refused because its message waits: the component has more than `queue` and 64 messages in flight, and in one
+    // of the runs that explain what its client sent the client has taken none of them (durable-l0.md, L0-F15)
+    const gd = await generatedFor(mod, load("contract Cli { message Ask message Ans protocol { initial I  I ? Ask -> W W ! Ans -> I } }\ntype K = opaque\ncontract Back {\n  key k: K  message H  message P  message R  message Late\n  queue 2\n  protocol {\n    initial I\n    I ! H -> T  T after 5ms ? Late -> E\n    I ! P -> U1  U1 ! P -> U2  U2 ? R -> U0  U0 ! P -> U1\n    T ! P -> V0  V0 ? R -> V1  V1 ? R -> V2  V2 ! P -> V0\n  }\n}\nservice S { provides cli: Cli  requires be: Back max 1  time { timer lag 10s } property first: after cli?Ask respond cli!Ans within 100ms }\n",
+      "component C for S { on cli?Ask { } on be[k]?H { } on be[k]?P { send be[k]!R send be[k]!R } }"), "late-deferred");
     now = 1000;
-    const w = start(gd, undefined, 1, true, (h) => { if (h.messages[0].msg === "A") h.done("taken"); }), be = (m: string, id: string) => w.d.receive("e", "be", m, [], { id, ack: () => {} });
-    w.go("Go"); be("M", "m"); be("N", "n"); w.go("Ask"); now = 1200;
-    const deferred = [1, 2, 3].map((k) => tryIt(() => { const a = w.d.receiveUnit("e", "be", [{ msg: "P", values: [], id: `p${k}` }], { ack: () => {} }); return `${a.outcome}/${a.deliveries?.at(-1)?.reason}`; })).join();
+    const w = start(gd, undefined, 1, true, () => {}), be = (m: string, id: string) => w.d.receive("e", "be", m, [], { id, key: "#a", ack: () => {} }).outcome;
+    be("H", "h");
+    let n = 0;
+    while (n < 80 && be("P", `q${n}`) === "received") n++;
+    w.go("Ask"); now = 1200;
+    const deferred = [1, 2, 3].map((k) => tryIt(() => { const a = w.d.receiveUnit("e", "be", [{ msg: "P", values: [], id: `p${k}` }], { key: "#a", ack: () => {} }); return `${a.outcome}/${a.deliveries?.at(-1)?.reason}`; })).join();
     const told3 = took();
     f.ok(deferred === "refused/receipt,refused/receipt,refused/receipt" && told3 === "first" && w.ledger() === "first|1000", `[${b}] a unit deferred for a receipt three times: the response is reported once (${deferred}; ${told3}; ${w.ledger()})`);
   }
@@ -5589,7 +5597,7 @@ async function hooksAreMethods(mod: Mod, f: Fails, b: Backend): Promise<void> {
     "component C for S {\n  var h: H\n  var p: P\n  timer T\n  on cli?Ask { h = now(H) }\n  on cli?Ping { }\n  on cli?Go { start T after 50ms  if ok() { p = new  send out!O(p) } }\n  on T { send cli!Fired }\n}\n"), "hooks");
   const keyed = await generatedFor(mod, load("type O = opaque\ncontract Shop {\n  key order: O\n  message Open\n  message Done\n  protocol { initial I  I ? Open -> B  B ! Done -> I }\n}\nservice S { provides cli: Shop }\n",
     "component C for S per order: O {\n  on cli?Open { send cli!Done }\n}\n"), "hooks-keyed");
-  const convs = await generatedFor(mod, load("type O = opaque\ncontract Side {\n  key order: O\n  message Req\n  message Ok\n  protocol { initial I  I ? Req -> B  B ! Ok -> I }\n}\nservice S { provides cli: Side max 3 }\n",
+  const convs = await generatedFor(mod, load("type O = opaque\ncontract Side {\n  key order: O\n  message Req\n  message Ok\n  protocol { initial I  I ? Req -> B  B ! Ok -> E }\n}\nservice S { provides cli: Side max 3 }\n",
     "component C for S {\n  on cli[k]?Req { send cli[k]!Ok }\n}\n"), "hooks-convs");
   // (`counters` and `externals` are objects of the host's, and `fresh` is read once, when the runtime is made: the runs below)
   const all = new Set(HOW_RUN.flatMap((how) => HOOKS_OF[how]()).filter((x) => !["counters", "externals", "fresh"].includes(x))), { places, apart } = hooksReadApart(mod.src, all);
@@ -5653,6 +5661,13 @@ async function hooksAreMethods(mod: Mod, f: Fails, b: Backend): Promise<void> {
         const [u, v] = [...h.handed];
         u?.done("taken", { store: "SQ", generation: 1 }); v?.done("lost", undefined, undefined, true);
       });
+      // (the notice of a port with too many conversations: max 3, one more, and 64)
+      else if (!durable) {
+        const to = peers as Record<string, string>;
+        if (how === "serveHttp") to.cli = "http://127.0.0.1:1";
+        await play(convs, [], (_rt, go) => { for (let k = 0; k <= 68; k++) go("Req", `#${k}`); });
+        delete to.cli;
+      }
       // (a request over HTTP, whose step throws)
       if (how === "serveHttp" || how === "serveDurable") await play(g, [], async (_rt, _go, x, _st, url) => {
         h.down = true;
@@ -5961,6 +5976,7 @@ async function gateIdentity(mod: Mod, f: Fails): Promise<void> {
         schedule: (x) => { if ("timer" in x && x.timer === "T") { gT = x.generation; if (armedT !== undefined && armedT !== x.at) endedT = Math.max(endedT, armedT); armedT = x.at; } },
         unschedule: (x) => { if ("timer" in x && x.timer === "T") { endedT = Math.max(endedT, x.at); armedT = undefined; } },
         onBreach: (_x, breach, _d, id) => { reports.push({ breach: [...breach], id: id ?? "(none)" }); } });
+      fillsSoon(dr);
       dr.start();
       return dr;
     };
@@ -6867,8 +6883,8 @@ async function gateSettle(mod: Mod, f: Fails, b: Backend): Promise<void> {
         `[${b}] over HTTP: a message in flight is POSTed until its client takes it, when the client's crossing hand-off was rejected (${outs.join()}; taken ${came})`);
     } finally { await srv.close(); client.close(); }
   }
-  // L0-F8 where no side is kept: B, which the client sends without having taken More, waits while More has no answer, is
-  // not on record, and is taken by the run in which More is: a deferral ends
+  // L0-F8 where no side is kept: B, which the client sends without having taken More, is taken while More has no answer,
+  // and does not say that More was taken: it stays in the outbox, and each run hands it again until it has an answer
   {
     const gen = await generatedFor(mod, load(REOPEN_SVC, REOPEN_COMP), "reopened");
     const stores = backendOf(mod, b);
@@ -6883,23 +6899,21 @@ async function gateSettle(mod: Mod, f: Fails, b: Backend): Promise<void> {
     };
     const first = run(1), saw = [first.say("A", "a1"), first.adm("Close"), first.say("A", "a2")];
     answer = "unknown";
-    saw.push(first.adm("Tell"), first.say("B", "b"));
-    first.dr.wake("x");
-    saw.push(first.say("B", "b"));
+    saw.push(first.adm("Tell"), first.say("B", "b"), `${openOf(stores.now(), "x")}`);
     const second = run(2);
     second.dr.wake("x");
-    saw.push(second.say("B", "b"), `${openOf(stores.now(), "x")}`);
+    saw.push(`${openOf(stores.now(), "x")}`);
     answer = "taken";
     const third = run(3);
     third.dr.wake("x");
-    saw.push(`${openOf(stores.now(), "x")}`, third.say("B", "b"));
-    const want = "received,received,received,received,deferred/receipt,deferred/receipt,deferred/receipt,1,0,received";
+    saw.push(`${openOf(stores.now(), "x")}`);
+    const want = "received,received,received,received,received,1,1,0";
     f.ok(saw.join() === want && [second, third].every((r) => r.handed.includes("More")),
-      `[${b}] a message whose client opened its conversation before the last one ended waits for the one in flight, and is taken after it (${saw.join()}; handed ${[first, second, third].map((r) => r.handed.join("+")).join(", ")})`);
+      `[${b}] a message whose client opened its conversation before the last one ended is taken, and the one in flight is handed until it is answered (${saw.join()}; handed ${[first, second, third].map((r) => r.handed.join("+")).join(", ")})`);
   }
   // L0-F8 where no side is kept, after a unit refused whole: the client sent Q and Z, so it is in V when it sends R,
-  // and opens the next conversation from V3. B, which it sends from P without having taken the second Step, waits for
-  // it
+  // and opens the next conversation from V3. B, which it sends from P without having taken the second Step, does not
+  // say that it took it
   {
     const gen = await generatedFor(mod, load(TURNED_SVC, TURNED_COMP), "unit-turned-away");
     const stores = backendOf(mod, b), hands: DurT.HandOff[] = [], saw: string[] = [];
@@ -6912,9 +6926,29 @@ async function gateSettle(mod: Mod, f: Fails, b: Backend): Promise<void> {
     unit("4", ["A", []]); adm("Step", "s2"); unit("5", ["B", []]);
     saw.push(`${openOf(stores.now(), "x")}`);
     hands.shift()!.done("taken");
-    unit("5", ["B", []]);
-    const want = "taken,received,refused:received+late,taken,received,taken,received,refused:receipt,1,taken";
+    saw.push(`${openOf(stores.now(), "x")}`);
+    const want = "taken,received,refused:received+late,taken,received,taken,received,taken,1,0";
     f.ok(saw.join() === want, `[${b}] a message its client never took stays in the outbox, when a unit of the conversation before was refused whole (${saw.join()})`);
+  }
+  // L0-F11: a client that gives up a message deferred for the bound of its queue has sent it all the same: C, which it
+  // sends next, does not say that it took More, which stays in the outbox, across a restart too. (durable-l0.md, 6.7: here
+  // the test says that the queue is full)
+  for (const how of ["a message", "a unit"]) {
+    const gen = await generatedFor(mod, load(`type K = opaque
+contract Adm { message Tell  queue 1  protocol { initial I  I ? Tell -> I } }
+contract Cli { message A  message B(v: K)  message C  message Item  message More  queue 2
+  protocol { initial S  S ? A -> L  L ! Item -> I  I ! More -> M  L ? B -> W  M ? B -> Q  M ? C -> Z  W ? C -> Z } }
+service S { provides cli: Cli  provides adm: Adm }`, `component C for S { var up: bool = false
+  on cli?A { up = true  send cli!Item }  on adm?Tell { if up { up = false  send cli!More } }  on cli?B(v) { }  on cli?C { } }`), "given-up");
+    const stores = backendOf(mod, b);
+    const run = (n: number) => { const dr = new mod.D.DurableRuntime(gen, { store: stores.forRun(), generation: n, clock: () => 1000, copies: () => false, onBreach: () => {}, onUnknown: () => {}, schedule: () => {}, transport: (h) => { if (h.messages[0].msg === "Item") h.done("taken"); } }); dr.start(); return dr; };
+    const dr = run(1), say = (d: typeof dr, port: string, m: string, vs: Value[] = []) => d.receive("x", port, m, vs, { id: m, ack: () => {} }).outcome;
+    const saw: string[] = [say(dr, "cli", "A"), say(dr, "adm", "Tell")], part = (dr as unknown as { inner: { peerFull(): boolean } }).inner;
+    part.peerFull = () => true;
+    for (let k = 0; k < 3; k++) saw.push(how === "a message" ? say(dr, "cli", "B", ["#v"]) : dr.receiveUnit("x", "cli", [{ msg: "B", values: ["#v"], id: "B" }], { ack: () => {} }).outcome);
+    saw.push(say(run(2), "cli", "C"), `${openOf(stores.now(), "x")}`);
+    const no = how === "a message" ? "deferred" : "refused";
+    f.ok(saw.join() === `received,received,${no},${no},${no},received,1`, `[${b}] ${how} deferred and given up is a send of its client: the next one implies no receipt (${saw.join()})`);
   }
   // L0-F8 where a side is kept: the second message of the unit is the one that brings its client past Exp; and an
   // opening refused past `max` while Bye is on its way, after which the client goes on: its D does not say that it
@@ -6954,7 +6988,7 @@ service S { provides cli: Cli max 1  provides adm: Admin }`, `component C for S 
     });
     // (what is unsettled at the end: Exp; Bye to both, which neither has taken)
     saw.push(`${openOf(stores.now(), "x")}`);
-    const want = name === "later member" ? "taken,received,refused:protocol,refused:receipt,1" : "taken,received,taken,refused:refused,received,refused:receipt,2";
+    const want = name === "later member" ? "taken,received,refused:protocol,taken,1" : "taken,received,taken,refused:refused,received,taken,2";
     f.ok(saw.join() === want, `[${b}] a message its client never took stays in the outbox, after a unit turned away: ${name} (${saw.join()})`);
   }
   const gen = await generatedFor(mod, load(COPY_SVC, COPY_COMP), "copies");
@@ -9393,7 +9427,15 @@ async function gatePeerAuth(mod: Mod, f: Fails, b: Backend): Promise<void> {
 // The gate peer-handoffs: the hand-offs of durable services with authenticated peers at the edges of what HTTP and a
 // host carry (durable-op6.md 11.2, 11.5 and 11.7's last part), each case run on the code before its fix.
 
-/** a keyed port of one conversation at a time whose answers wait for a peer: `max + 1` entries, then a deferral */
+/** The runtime `dr` defers an opening at `max + 1` entries, and not 64 later (durable-l0.md, 6.7, rule 4), so that a test of
+ *  what a deferral does needs no more conversations than that. The number itself is keyed.ts's and the conformance
+ *  adapter's to check. */
+function fillsSoon(dr: object): void {
+  const { sem } = (dr as { inner: { sem: { cap(i: number): number } } }).inner, cap = sem.cap.bind(sem);
+  sem.cap = (i) => cap(i) - 64;
+}
+
+/** a keyed port of one conversation at a time whose answers wait for a peer: `max + 1` entries, then a deferral (`fillsSoon`) */
 const BUSY_SVC = `
 type K = opaque
 contract C {
@@ -9626,6 +9668,7 @@ async function gatePeerHandoffs(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const Bz = await run(await generatedFor(mod, load(BUSY_SVC, BUSY_COMP), "busy"), backendOf(mod, b), { peerAuth: "none", peers: { p: hang.url } });
       const both2 = (k: string) => rawSend(Bz.url, "/v0/x/p", { "content-type": "application/json", "conversation-key": k, "viz-store": "SA", "viz-generation": "1" },
         JSON.stringify({ messages: [{ message: "Open", id: `${k}1`, fields: {} }, { message: "More", id: `${k}2`, fields: {} }] }));
+      fillsSoon(Bz.runtime);
       const rs = [await both2("#a"), await both2("#b"), await both2("#c")];
       const last = rs[2]!;
       f.ok(rs[0]!.status === 200 && rs[1]!.status === 200 && last.status === 503 && last.headers["retry-after"] === "1" && !("retry_in" in (JSON.parse(last.body.toString()) as object)),
@@ -15274,7 +15317,7 @@ const OWN_GATE: Record<string, string[]> = {
     "operator-recorded-unnamed",
   ],
   "settle": [
-    "rejected-moves-nothing", "a-unit-turned-away-moves-nothing", "starts-at-initial", "start-without-units", "a-unit-refused-past-max-moves-nothing", "of-a-unit-the-first-moves",
+    "rejected-moves-nothing", "a-unit-turned-away-moves-nothing", "starts-at-initial", "start-without-units", "a-unit-refused-past-max-moves-nothing", "a-unit-deferred-moves-nothing", "of-a-unit-the-first-moves",
     "count-handed-owed",
     "restart-started-early",
   ],

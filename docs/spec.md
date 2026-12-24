@@ -1609,21 +1609,20 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   first: the peer took them before it. The runtime settles only what every explanation of what it saw implies: a
   settlement says that the peer took a message, not when relative to the peer's messages still on their way, so it
   keeps, per queue, what the component sent and the points every explanation may have reached
-  (docs/design/durable-l0.md, I6). On a port with a `loss` or `dup` budget, or whose queue to the component may be
+  (docs/design/durable-l0.md, I6): the ways of the contract, and what a peer that keeps it may do and the contract does
+  not show, such as its own contract timeout or its own `max`. On a port with a `loss` or `dup` budget, or whose queue
+  to the component may be
   reordered, the explanations include the network's faults it cannot see (C4f): settle a message as soon as the
   peer takes it there. On the other ports, a peer's message that some explanation could send only after taking a
-  message still in flight, while another explanation sent it without, is not taken until settlements tell them
-  apart (outcome `deferred` with `reason` `"receipt"`, no event, nothing recorded, its id included; the sender
-  delivers it again later): the runtime neither settles what the peer may not have taken nor takes the message as
-  the semantics' peer could not send it. Such a message is taken once no message beyond those it implies is in flight
-  on its queue. If the peer kept the contract's `queue` and sent early (before taking a message whose settlement came
-  first) only messages without opaque or ordered values, on a port without `dedup`, and its message was not on its way while
-  more than 64 of the component's messages settled, it is taken at the latest once
-  the transport settles the messages the peer took before it sent it; otherwise it may wait for settlements that
-  peer never causes, such as that of a message it will not take (docs/design/durable-l0.md, C4r and lemma F;
-  docs/limitations.md). "Taken" means its step is then made as any delivery's: a message with a value of type `time`
-  or a timeline value is checked against its window at each attempt, and one whose window has passed by then is
-  rejected (`late` or `window`).
+  message still in flight, while another explanation sent it without, is taken, and settles nothing that the
+  explanations do not agree on. What stays in flight then does not count against the component where the peer may have
+  taken it: `queue` is compared with what is in flight less what the explanation that took the fewest has taken. So more
+  than `queue` messages can wait for their settlement, up to a bound: with more than `queue + max(queue, 64)` in flight
+  on the queue, and no explanation in which the peer had taken none of them, the peer's message is not taken (outcome
+  `deferred` with `reason` `"receipt"`, no event, its id not recorded; the sender delivers it again later) until some
+  have settled (docs/design/durable-l0.md, C4r, 6.7 and lemma F; docs/limitations.md). Its step is then made as any
+  delivery's: a message with a value of type `time` or a timeline value is checked against its window at each attempt,
+  and one whose window has passed by then is rejected (`late` or `window`).
 - **Keys.** On a keyed port, `receive(entity, port, msg, values, { key })` names the conversation, and each
   outbound message has `key`. A `per` component's instance key is the entity with `#` in front
   (`instanceKey` changes it). **Two instances never have one key**: an entry (a message, a read, a tick) for an entity
@@ -1633,9 +1632,12 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   made first, across restarts, until the host removes it (`importInstance` of `null`, in process). `instanceKey` is asked once for each request to a name with no instance.
   Two instances with one key that the store holds already go on, and the host is told of them at the restart (`onNotice`; in process, standard error); a third name is refused. The runtime keeps a conversation per key, counts them against `max` and
   refuses an opening beyond it (outcome `refused`). An opening that finds `max + 1` conversations on the port
-  (open ones, and closed ones with a message of the component still in flight) is one the semantics' peer cannot
-  send yet: it is not taken (outcome `deferred`, no event, nothing recorded, its id included), and the sender
-  retries it later. It answers copies on a `dedup` port from its record
+  (open ones, and closed ones with a message of the component still in flight) is taken or refused as `max` says: the
+  closed ones do not count. One that finds `max + 65` on a port the component provides is not taken (outcome `deferred`,
+  no event, nothing recorded, its id included), and the sender
+  retries it later (docs/design/durable-l0.md, 6.7). The host is told of such a port, of a `requires` port with as many,
+  and of a queue past its bound ("In flight"), through `onNotice` (by default standard error): the port and a count,
+  never a key. It answers copies on a `dedup` port from its record
   (outcome `replayed`), and discards stale replies of a `key exchange`. `new` is `#` and a random UUID
   (`fresh` changes it). `for each` properties are not monitored by the runtime in 0.1; `viz check` checks
   them.
@@ -1765,8 +1767,9 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   `key exchange`, it carries the exchange id the runtime sent.
 - Responses: 200 (`received`, `discarded` or `replayed`, with the `events` and the ids `sent`), 409
   (`rejected`, with the protocol `state`), 429 (`refused`: an opening beyond the port's `max`), 503 with
-  `Retry-After: 1` (`deferred`: an opening that finds `max + 1` conversations on the port, or, with `"reason":
-  "receipt"`, a message that waits for the settlement of messages in flight; not taken: send the same message again,
+  `Retry-After: 1` (`deferred`: an opening that finds `max + 65` conversations on the port, or, with `"reason":
+  "receipt"`, a message on whose queue too many messages of the component are not settled; not taken: send the same
+  message again,
   with the same `Message-Id`, after that time, and nothing later of that conversation before it is taken. A client that
   gives it up and goes on has lost a message, and its port must declare `loss`), 500
   (`violation`: the step was refused; the sender gets the violation's `kind`, `property` and `code`, and its
@@ -1782,8 +1785,8 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   `runtime.instance_key_taken` (no instance of the receiver took the message) is
   retried (3 tries by default), and then the message is lost: settled as lost, and passed to `onLost`. A 503 whose
   body has `"outcome": "deferred"` is no such try: the message is sent again when the receiver asks (the body's
-  `retry_in`, in ms, else `Retry-After`, else `retryDelay`), for as long as it is deferred, and those behind it on its
-  queue wait. Nothing but `close` ends that wait, in which case the message is lost as above
+  `retry_in`, in ms, else `Retry-After`, 100 ms at least for either; else `retryDelay`), for as long as it is deferred,
+  and those behind it on its queue wait. Nothing but `close` ends that wait, in which case the message is lost as above
   (docs/design/durable-l0.md, 6.6). One queue
   (an entity's port, and on a keyed or `key exchange` port one conversation) is sent one message at a time, in order: a message
   is POSTed once the one before it on its queue is settled, whatever its retries. `peers` that cannot be read (a getter

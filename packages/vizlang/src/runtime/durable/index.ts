@@ -63,7 +63,7 @@ import { ClockWentBack, InstanceKeyTaken, Runtime, RuntimeError, StepError, chec
 import { ageOf, type AgeOf } from "../age.js";
 import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds, same } from "../errors.js";
 import { refuseClauses } from "../frontend.js";
-import { breachOf, heldBy, isA, optionsOver } from "../hooks.js";
+import { breachOf, giveNotice, heldBy, isA, optionsOver } from "../hooks.js";
 import {
   canonical, check, commitId, commitKey, holdsWait, mayAct, newNonce, outboxKey, prepare, sha256, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
@@ -1891,7 +1891,8 @@ export class DurableRuntime {
     // single refused step's (PO11 (i), `Runtime.observed`)
     let inst = refused && unit ? this.inner.observed(x, P.inst, cap.occ) : this.inner.exportInstance(x);
     // L0-F8: the peer sent the messages of a unit turned away by a rejection (or beyond `max`), and moved by them
-    if (refused && unit && inp?.msgs && thrown === undefined && (last?.outcome === "rejected" || last?.outcome === "refused"))
+    // (L0-F11: and of a unit deferred past the bound of its queue, which a sender outside VIZ may give up)
+    if (refused && unit && inp?.msgs && thrown === undefined && (last?.outcome === "rejected" || last?.outcome === "refused" || (last?.outcome === "deferred" && last.reason === "receipt")))
       inst = this.inner.turnedAway(x, inst, inp.port, inp.key, inp.msgs, ds.length === 1 && last.outcome === "rejected");
     // PO11 (i): an occurrence already recorded is not recorded or reported again (`sift`): a unit refused whole keeps
     // the timers and the lag ledger before it, so its retry, and any step after it, finds the same deadline past its lag
@@ -3099,15 +3100,6 @@ export class DurableRuntime {
     const covered = m.owes === "units" && m.pumps > 0;
     yield* this.owing(x) && !covered ? this.pumpAll(x) : this.publishSteps(x, qk);
   }
-}
-
-/** gives a notice to the host's `onNotice`: a notice only, so one that throws, or returns a promise that rejects, is
- *  ignored (no rejection is left behind, which would end the process) */
-export function giveNotice(host: { onNotice?: (notice: string) => void }, text: string): void {
-  try {
-    const r: unknown = host.onNotice?.(text);
-    if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function") (r as PromiseLike<unknown>).then(undefined, () => {});
-  } catch { /* a notice only */ }
 }
 
 /** whether an answer is a refusal (nothing committed of a step) */

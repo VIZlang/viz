@@ -18,19 +18,19 @@ breaking changes.
   client's message that was on its way while its conversation closed, or behind an opening that was rejected or
   refused, opened the next conversation of its key, whose client the runtime then took to be at the initial state. A
   conversation now starts from every state its client may be in. Where a contract lets the client send an opening from
-  another state too, some receipts are no longer inferred: the message is deferred until the settlement. The same holds
+  another state too, some receipts are no longer inferred. The same holds
   for a message rejected in a unit (every hand-off between two durable services is one), for a broker's redelivery that
   crossed the component's `Nack` or `Ack`, and for the opening after a dead letter. A unit refused whole also turns
   away messages that the component would have taken alone, and the next conversation of the key now counts that too. An
-  opening refused past `max` implies no receipt, and one sent while messages of the last conversation are in flight may
-  wait for their settlement (`deferred`, reason `receipt`) before it is refused; before, its retry could settle a
-  message that its client was never handed. A broker's redelivery that is answered from its record now counts as one
+  opening refused past `max` implies no receipt; before, its retry could settle a message that its client was never
+  handed. A broker's redelivery that is answered from its record now counts as one
   too. A retry of a message already on record, outside its window by then, no longer counts as a new one. 0.1.1 is not
   affected. The stored form has two new optional fields, on ports with `redeliver` and past the bound below; an
   instance stored by a development version may have missed such a send, until its conversation ends. What the runtime
   keeps of a client is now bounded by the states of its contract and by 8,192 places in all, not by the sets of its
-  kinds of message (33,026 configurations and 4.7 MB with 8 kinds before); past that bound it waits for the settlements
-  it has, and tells later messages apart as before. The set of states a client may start from is computed within a
+  kinds of message (33,026 configurations and 4.7 MB with 8 kinds before); past that bound it infers
+  less from the messages it has, and tells later ones apart as before. The set of states a client may start from is
+  computed within a
   fixed number of steps, some 100 ms at most: a contract with 100 kinds of message took 8.7 s. `test/durable-l0.ts` no
   longer leaves out the queues whose only messages were rejected, and has generated contracts whose messages cross and
   `--mutations`; `test/honest-peers.ts` plays honest random clients, brokers included, against both runtimes.
@@ -40,9 +40,25 @@ breaking changes.
   longer a try: the message is sent again when the receiver asks, for as long as it is deferred, those behind it wait,
   and `close` ends the wait. `serveDurable` did not lose such a message, but ignored `Retry-After` from a `serveHttp`
   receiver and counted each new hand-off as a copy, which could report a breach of the `dup` budget; it no longer
-  does. Any other 5xx is as before. Two services whose messages crossed at the end of a conversation, and that use
-  its key again, can now wait for each other for ever, which no earlier version does; the conversation keeps its place in
-  the port's `max` (L0-F12, open, to be closed before 0.2).
+  does. Any other 5xx is as before. A receiver that
+  asked for no pause got the message again at once (142 times in 2 s): the pause is now 100 ms at least, in both
+  adapters.
+- **Two services could wait for each other for ever, and a service for its own settlements (L0-F9 to L0-F14 of
+  docs/design/durable-l0.md).** The runtime deferred a client's message while it could not tell which messages in flight
+  the client had taken. Two services whose messages crossed at the end of a conversation, and that used its key again,
+  could each defer the other's for ever; so could two at `max + 1` conversations; and a component that always had a
+  message in flight could delay an honest client without end. The message is now taken: what was in flight stays there
+  until it settles, and counts against `queue` only where the client cannot have taken it. An opening is deferred from
+  `max + 65` conversations on, not `max + 1`, and past `max` it is refused before that. A message is deferred only with
+  more than `queue + max(queue, 64)` in flight on its queue, and then the host gets a notice (`onNotice`, now an option
+  of the runtime and of `serveHttp` too). A client that passed a message over for its own contract timeout, its own
+  `max`, a date
+  or a unit was taken to have received it, and the durable runtime did not hand it again; a client that gave up a
+  deferred message, and a broker that delivered again before an earlier reply had reached it, could have the same. No
+  verdict of `viz check`, nothing on the wire but the words of the 503, and no field of the stored form changes; before
+  going back to an older version, let the queues drain. One wait is left, after a contract timeout in a contract with
+  two loops (L0-F15, open). `test/two-services.ts` plays two services against each other, in memory and over HTTP, and
+  fails on a wait without end; `test/honest-peers.ts` records that none of its messages waits.
 - **`close` of `serveHttp` left the waits between tries.** A message waiting for its next try held the process for up to `retryDelay` and was
   told lost only then. The waits now end at `close`, and `onLost` is called for each such message before its promise resolves.
 - **`serveHttp` with a `retryDelay` or a `timeout` over 2^31 - 1 ms.** Node.js fires a timer that long after 1 ms, so every try of a message

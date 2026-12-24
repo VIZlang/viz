@@ -17,10 +17,11 @@
 // For a `per` component, {entity} is the instance key ("#" is added in front unless it is there).
 // Responses: 200 {"outcome": "received" | "discarded" | "replayed", "events", "sent"}; 409 {"outcome": "rejected",
 // "state"}: the message is outside the component's protocol in its state; 429 {"outcome": "refused"}: an opening
-// beyond the port's `max`; 503 {"outcome": "deferred"} with Retry-After: an opening while the port has `max + 1`
-// conversation entries (closed ones whose replies are still in flight), or, with "reason": "receipt", a peer's
-// message that waits for the settlement of messages in flight (C4r), not taken, nothing recorded: the sender
-// sends the same message again, before any later one of its conversation (durable-l0.md, 5.1, E2); 500 {"outcome": "violation", "violation"}: the step broke a property or hit a runtime error and was
+// beyond the port's `max`; 503 {"outcome": "deferred"} with Retry-After: an opening while a port that the component
+// provides has `max + 65` conversation entries (closed ones whose replies are still in flight), or, with "reason":
+// "receipt", a peer's message on whose queue too many messages of the component are in flight (C4r), not taken: the
+// sender sends the same message again, before any later one of its conversation (durable-l0.md, 5.1, E2); 500
+// {"outcome": "violation", "violation"}: the step broke a property or hit a runtime error and was
 // refused, nothing changed (the id of the message is not recorded either, nor is the response kept for its
 // Idempotency-Key: a retry is delivered again).
 // The sender gets the violation's `kind`, `property` and `code` only: its message and values, which can come from
@@ -35,8 +36,9 @@
 // Idempotency-Key set to the message's id, so that the peer can drop the copies that retries make, and
 // Conversation-Key set to its conversation's key (or exchange id) on a keyed port. A 2xx or 4xx
 // answer settles it (the peer took it, or refused it), but for a 409 `runtime.instance_key_taken`, which says that no
-// instance took it; a 503 `deferred` does not either, and is no try: the message is sent again when the peer asks, for as
-// long as it is deferred, until the adapter is closed; that 409, a network error, a timeout or a 5xx is retried, up to
+// instance took it; a 503 `deferred` does not either, and is no try: the message is sent again when the peer asks
+// (after 100 ms at least), for as long as it is deferred, until the adapter is closed; that 409, a network error, a
+// timeout or a 5xx is retried, up to
 // `attempts`, and then the message is lost: it is settled as lost and reported to `onLost`. Until it settles, the
 // message is in flight and counts toward the contract's `queue` (unless the peer sends a message that it could send
 // only after taking it: the runtime then settles it first, L0-F1). The messages of one queue (a port, or a
@@ -53,10 +55,10 @@ import { KeyObject, createHash, createPrivateKey, createPublicKey, randomBytes, 
 import http from "node:http";
 import https from "node:https";
 import { Value } from "../lang/typecheck.js";
-import { DurableRuntime, IdReuse, OverCapacity, Quarantined, ReceivedBefore, RunStopped, StaleGeneration, StoreBreach, giveNotice, internalOf, type DurableOptions, type Answer, type Asked, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
+import { DurableRuntime, IdReuse, OverCapacity, Quarantined, ReceivedBefore, RunStopped, StaleGeneration, StoreBreach, internalOf, type DurableOptions, type Answer, type Asked, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
 import { causeOf, errorsOf } from "./errors.js";
 import { frontendOf, refusePairs, type FrontendOptions, type Taken } from "./http-frontend.js";
-import { breachOf, heldBy, isA, optionsOver } from "./hooks.js";
+import { breachOf, giveNotice, heldBy, isA, optionsOver } from "./hooks.js";
 import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
 export { contractHash, type AuthRequest, type FrontendOptions } from "./http-frontend.js";
 
@@ -250,8 +252,11 @@ function isDeferral(status: number, body: string | undefined): boolean {
   try { return (JSON.parse(body) as { outcome?: unknown }).outcome === "deferred"; } catch { return false; }
 }
 
-/** 11.5: the ms a deferral asks for: the body's `retry_in` (ms), else `Retry-After` (whole seconds, or an HTTP date), else
- *  (neither, or one in no such form, "1.5" say) `retryDelay` */
+/** the least pause (ms) before a deferred message is sent again: a receiver that asks for none (`Retry-After: 0`) would
+ *  else be sent the same message without a stop */
+const MIN_PAUSE = 100;
+/** 11.5: the ms a deferral asks for, `MIN_PAUSE` at least: the body's `retry_in` (ms), else `Retry-After` (whole
+ *  seconds, or an HTTP date), else (neither, or one in no such form, "1.5" say) the host's `retryDelay` */
 function waitAsked(body: string | undefined, retryAfter: string | undefined, retryDelay: number): number {
   let ms: number | undefined;
   try {
@@ -263,7 +268,7 @@ function waitAsked(body: string | undefined, retryAfter: string | undefined, ret
     if (/^\d+$/.test(v)) ms = Number(v) * 1000;
     else { const t = httpDate(v); if (t !== undefined) ms = Math.max(0, t - Date.now()); }
   }
-  return ms ?? retryDelay;
+  return ms === undefined ? retryDelay : Math.max(MIN_PAUSE, ms);
 }
 
 export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "output">, opts: HttpOptions): Promise<HttpRuntime> {
@@ -424,6 +429,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     unschedule: (t: Scheduled) => { const drops = rt.unschedule; if (drops) drops.call(rt, t); else unarm(t); },
     get onBreach() { return told.by(rt, rt.onBreach); },
     get onViolation() { return told.by(rt, rt.onViolation); },
+    get onNotice() { const tell = rt.onNotice; return (text: string) => (tell ? tell.call(rt, text) : line(`viz runtime: ${text}`)); },
     output: (o: Outbound) => {
       // L0-F2: one message at a time per queue. A message whose queue is idle starts at once (with no peer URL it
       // settles inside this call, as before); a later one starts once the earlier one has settled. A queue is the
@@ -582,8 +588,8 @@ function deliveryBody(d: Delivery, port: string, msg: string): Record<string, un
     ...(d.reason === "late" ? { error: `${port}?${msg}: an instant of the message is outside its window after arrival` } : {}),
     ...(d.outcome === "deferred" && d.reason === "receipt" ? {
       reason: "receipt",
-      error: `${port}?${msg}: the message may follow a receipt of a message still in flight whose settlement `
-        + "has not arrived; retry later",
+      error: `${port}?${msg}: too many messages of the component on the same queue are not settled yet; `
+        + "send it again later, before any other of its conversation",
     } : {}),
     ...(d.outcome === "deferred" && d.reason === "retention" ? {
       reason: "retention", retry_in: d.retryIn,

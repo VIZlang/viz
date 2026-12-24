@@ -1,0 +1,455 @@
+// Two VIZ services on the two ends of one contract (docs/design/durable-l0.md, 6.7; L0-F9, L0-F12, L0-F13, L0-F14): each
+// is the peer of the other, and either may defer what the other sends. A walk tells each service, through a port of its
+// own, what to send, and moves what is on its way in any order that keeps each queue: a message reaches the other end,
+// its settlement comes at once or later, a time passes. Then everything that is on its way comes. Four claims:
+//   - no wait without end: every message on its way is taken, rejected or refused once all the others are;
+//   - no loss: a message leaves the messages in flight of its service only once it reached the other one (or a contract
+//     timeout of its own service ended the conversation);
+//   - a message that arrives is never a violation;
+//   - nothing waits that need not: the number of deferrals is the recorded one.
+// The walks are over the runtime in memory, the durable runtime, and, fewer, over serveHttp and serveDurable, where the
+// network between the two holds each request, and each answer, until the walk lets it go.
+//   tsx test/two-services.ts [--seeds N]   (N programs in place of the usual number, each on both runtimes)
+//   tsx test/two-services.ts --seed K      (one program alone, with its text and what happened)
+//   tsx test/two-services.ts --mutations   (the runtime with rules of 6.7 undone: each must fail)
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { load, loadGenerated } from "../../../test/conformance/harness.js";
+import type { Outbound, Scheduled } from "../src/runtime/index.js";
+import type { HandOff } from "../src/runtime/durable/index.js";
+import { MemoryStore } from "../src/runtime/store/memory.js";
+
+const argv = process.argv.slice(2), MUTATE = argv[0] === "--mutations", one = argv[0] === "--seed" ? Number(argv[1]) : 0, many = argv[0] === "--seeds" ? Number(argv[1]) : 0;
+if (argv.length > (MUTATE ? 1 : 2) || (argv.length && !MUTATE && !(Number.isSafeInteger(one || many) && (one || many) > 0))) {
+  console.error("usage: tsx test/two-services.ts [--seeds N | --seed K | --mutations]");
+  process.exit(2);
+}
+const SEEDS = many || 90, WALKS = 16, DURABLE = 4, STEPS = 40, OVER_HTTP = 6;
+/** the messages that the walks may have deferred, all in all */
+const DEFERRED = 0;
+
+const rng = (seed: number) => { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; };
+
+/** the two ends: 0 provides the port `cli`, 1 requires it. `told`: per end, the messages its port `adm` may tell */
+interface Program { name: string; ends: readonly [readonly [string, string], readonly [string, string]]; told: readonly [readonly string[], readonly string[]]; keyed: boolean; keys: number }
+interface Code { serveHttp: typeof import("../src/runtime/http.js").serveHttp; serveDurable: typeof import("../src/runtime/http.js").serveDurable; Runtime: typeof import("../src/runtime/index.js").Runtime; DurableRuntime: typeof import("../src/runtime/durable/index.js").DurableRuntime }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The programs
+
+const C = ["A", "B", "C"], S = ["X", "Y"];
+/** A contract and two components that follow it: each sends what its state allows when it is told to, and takes what its
+ *  contract gives. Every third keyed one has a contract timeout at the end that provides, which tells the other nothing. */
+function program(seed: number): Program | null {
+  const r = rng(seed), int = (n: number) => Math.floor(r() * n), keyed = seed % 4 !== 0, valued = int(3) === 0, dedup = int(4) === 0, n = 4 + int(3), queue = 1 + int(3), keys = keyed && int(2) ? 3 : 2;
+  const all: [number, string, number][] = [];
+  for (let f = 0; f < n - (keyed ? 1 : 0); f++) for (const m of [...C, ...S]) if (r() < (C.includes(m) ? 0.45 : f ? 0.35 : keyed ? 0 : 0.3)) all.push([f, m, keyed ? 1 + int(n - 1) : int(n)]);
+  if (!all.some((x) => !x[0] && C.includes(x[1]))) all.push([0, "A", 1]);
+  const live = new Set([0]);
+  for (const x of live) for (const y of all) if (y[0] === x) live.add(y[2]);
+  const mv = all.filter((x) => live.has(x[0])), used = [...C, ...S].filter((m) => mv.some((x) => x[1] === m));
+  if (!used.some((m) => S.includes(m))) return null;
+  const fin = (s: number) => keyed && !mv.some((x) => x[0] === s), last = [...live].find(fin), f = (m: string) => (m === "C" && valued ? "(v: K)" : "");
+  const waits = seed % 3 === 0 && last !== undefined ? [...live].find((s) => s && !fin(s)) : undefined;
+  const comp = (mine: string[]) => {
+    const at = keyed ? "st[k].s" : "st", port = keyed ? "cli[k]" : "cli", send = (m: string) => (mine.includes(m) ? `send ${port}!${m}${f(m) ? "(new)" : ""}` : "");
+    const go = (x: [number, string, number]) => `${keyed ? (fin(x[2]) ? "remove st[k]" : `st[k] = { s: ${x[2]} }`) : `st = ${x[2]}`} ${send(x[1])}`;
+    const chain = (xs: typeof mv) => xs.reduceRight((rest, x) => `if ${at} == ${x[0]} { ${go(x)} }${rest && ` else { ${rest} }`}`, "");
+    const body = (m: string) => {
+      const xs = mv.filter((x) => x[1] === m), o = xs.find((x) => !x[0]);
+      if (!keyed) return chain(xs);
+      const open = o && `${fin(o[2]) ? "" : `st[k] = { s: ${o[2]} }`} ${send(m)}`;
+      return `if k in st { ${chain(xs.filter((x) => x[0]))} }${open ? ` else { ${mine.includes(m) ? `if size(st) < 2 { ${open} }` : open} }` : ""}`;
+    };
+    return `component P for V { var st: ${keyed ? `map K -> { s: int[0..${n}] } max 3` : `int[0..${n}] = 0`}
+${used.map((m) => (mine.includes(m) ? ` on adm?T${m}${keyed ? "(k)" : ""} { ${body(m)} }` : ` on ${port}?${m}${f(m) && "(v)"} { ${body(m)} }`)).join("\n")}
+${waits !== undefined && mine === S ? " on cli[k]?Late { if k in st { remove st[k] } }" : ""} }`;
+  };
+  const service = (mine: string[], side: string) => `type K = opaque
+contract Admin { ${used.filter((m) => mine.includes(m)).map((m) => `message T${m}${keyed ? "(k: K)" : ""}`).join("  ")}  queue 1  protocol { initial I ${used.filter((m) => mine.includes(m)).map((m) => ` I ? T${m} -> I`).join("")} } }
+contract Cli { ${keyed ? "key k: K  " : ""}${used.map((m) => `message ${m}${f(m)}`).join("  ")}${waits === undefined ? "" : "  message Late"}  queue ${queue}
+  protocol { initial S0 ${mv.map((x) => ` S${x[0]} ${C.includes(x[1]) ? "?" : "!"} ${x[1]} -> S${x[2]}`).join("")}${waits === undefined ? "" : `  S${waits} after 5ms ? Late -> S${last}`} } }
+service V { ${side} cli: Cli${keyed ? " max 2" : ""}${dedup && side === "provides" ? " dedup" : ""}  provides adm: Admin${waits === undefined ? "" : "  time { timer lag 1ms }"} }`;
+  const told = (mine: string[]) => used.filter((m) => mine.includes(m)).map((m) => `T${m}`);
+  return { name: `seed ${seed}`, ends: [[service(S, "provides"), comp(S)], [service(C, "requires"), comp(C)]], told: [told(S), told(C)], keyed, keys };
+}
+
+const adm = (...ms: string[]) => `contract Adm { ${ms.map((m) => `message ${m}(k: K)`).join("  ")}  queue 1  protocol { initial I ${ms.map((m) => ` I ? ${m} -> I`).join("")} } }`;
+const ends = (cli: string, max: number | [number, number], [s, cs]: [string, string], [p, cp]: [string, string], rest = ""): Program["ends"] =>
+  [[`type K = opaque\n${s}\n${cli}\nservice V { provides cli: Cli max ${[max].flat()[0]}  provides adm: Adm${rest} }`, cs], [`type K = opaque\n${p}\n${cli}\nservice V { requires cli: Cli max ${[max].flat().at(-1)}  provides adm: Adm${rest} }`, cp]];
+/** The reproductions, each with the walk that shows it: `s:Go#a` tells the end that provides `Go` for the key `#a`, `c:`
+ *  the other; `X#a` lets the first message on its way that is an X of `#a` reach the other end, its settlement at once (or
+ *  with `~`, later); `time` passes, and the timeouts fire; `settle` lets what waits settle. */
+const WRITTEN: (Program & { walk: string })[] = [
+  // X and C cross at the end of a conversation of the key, then X and B at the beginning of the next
+  { name: "L0-F12", keyed: true, keys: 1, told: [["Tell"], ["SB", "SC"]],
+    walk: "c:SB#a B#a s:Tell#a c:SC#a X#a C#a s:Tell#a c:SB#a X#a B#a",
+    ends: ends("contract Cli { key k: K  message B  message C  message X  queue 3\n  protocol { initial S0  S0 ? B -> S1  S0 ? C -> S1  S1 ? C -> S3  S1 ! X -> S3 } }", 2,
+      [adm("Tell"), `component C for V { var st: map K -> { s: int[1..1] } max 2
+  on cli[k]?B { st[k] = { s: 1 } }  on cli[k]?C { if k in st { remove st[k] } else { st[k] = { s: 1 } } }
+  on adm?Tell(k) { if k in st { remove st[k]  send cli[k]!X } } }`],
+      [adm("SB", "SC"), `component D for V { var st: map K -> { s: int[1..1] } max 2
+  on adm?SB(k) { if not (k in st) and size(st) < 2 { st[k] = { s: 1 }  send cli[k]!B } }
+  on adm?SC(k) { if k in st { remove st[k]  send cli[k]!C } }
+  on cli[k]?X { if k in st { remove st[k] } } }`]) },
+  // each end counts a closed conversation whose message the other holds back; the same with a budget of faults
+  ...["", "dup", "loss", "reorder"].map((f) => ({ name: `L0-F13${f && `, ${f}`}`, keyed: true, keys: 4, told: [["Go"], ["Go", "Op"]] as const,
+    walk: "s:Go#c s:Go#a X#c c:Go#c c:Go#a C#a c:Op#d B#d X#a C#c",
+    ends: ends("contract Cli { key k: K  message B  message X  message C  queue 6\n  protocol { initial S0  S0 ? B -> S1  S0 ! X -> S2  S0 ? C -> S2  S1 ! X -> S2  S1 ? C -> S2 } }", 1,
+      [adm("Go"), `component C for V { var st: map K -> { s: int[1..1] } max 1
+  on adm?Go(k) { if not (k in st) and size(st) < 1 { send cli[k]!X } }
+  on cli[k]?B { st[k] = { s: 1 } }  on cli[k]?C { remove st[k] } }`],
+      [adm("Go", "Op"), `component D for V { var st: map K -> { s: int[1..1] } max 1
+  on adm?Go(k) { if not (k in st) and size(st) < 1 { send cli[k]!C } }
+  on adm?Op(k) { if not (k in st) and size(st) < 1 { st[k] = { s: 1 }  send cli[k]!B } }
+  on cli[k]?X { remove st[k] } }`], f && `  faults { ${f} 1 on cli }`) })),
+  // a timeout ends the conversation at the end that provides, which opens the key again while M is on its way
+  { name: "L0-F14, a timeout", keyed: true, keys: 1, told: [["Go"], ["Go"]], walk: "s:Go#a X#a c:Go#a time s:Go#a X#a",
+    ends: ends("contract Cli { key k: K  message X  message M  message Late  queue 1\n  protocol { initial S0  S0 ! X -> S1  S1 ? M -> S2  S1 after 5ms ? Late -> S2 } }", 1,
+      [adm("Go"), `component C for V { var st: map K -> { s: int[1..1] } max 1
+  on adm?Go(k) { if not (k in st) and size(st) < 1 { st[k] = { s: 1 }  send cli[k]!X } }
+  on cli[k]?M { remove st[k] }  on cli[k]?Late { remove st[k] } }`],
+      [adm("Go"), `component D for V { var st: map K -> { s: int[1..1] } max 1
+  on cli[k]?X { st[k] = { s: 1 } }  on adm?Go(k) { if k in st { remove st[k]  send cli[k]!M } } }`], "  time { timer lag 1ms }") },
+  // the other end is at its own max for Op, and has the conversation from W on
+  { name: "L0-F14, max", keyed: true, keys: 2, told: [["TOp", "TW", "TV"], ["TN"]],
+    walk: "s:TOp#b Op#b s:TOp#a Op#a s:TW#b W#b s:TV#b V#b c:TN#b N#b s:TW#a W#a s:TV#a c:TN#a N#a",
+    ends: ends(`contract Cli { key k: K  message Op  message W  message V  message N  queue 3
+  protocol { initial I  I ! Op -> S1  S1 ! W -> R  R ! V -> R2  R2 ? N -> E  I ! W -> Q  Q ? N -> E } }`, [2, 1],
+      [adm("TOp", "TW", "TV"), `component C for V { var st: map K -> { s: int[1..3] } max 2
+  on adm?TOp(k) { if not (k in st) and size(st) < 2 { st[k] = { s: 1 }  send cli[k]!Op } }
+  on adm?TW(k) { if k in st { if st[k].s == 1 { st[k] = { s: 2 }  send cli[k]!W } } }
+  on adm?TV(k) { if k in st { if st[k].s == 2 { st[k] = { s: 3 }  send cli[k]!V } } }
+  on cli[k]?N { remove st[k] } }`],
+      [adm("TN"), `component D for V { var st: map K -> { s: int[1..4] } max 1
+  on cli[k]?Op { st[k] = { s: 1 } }
+  on cli[k]?W { if k in st { st[k] = { s: 2 } } else { st[k] = { s: 4 } } }  on cli[k]?V { st[k] = { s: 3 } }
+  on adm?TN(k) { if k in st { if st[k].s >= 3 { remove st[k]  send cli[k]!N } } } }`]) },
+];
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The network between the two ends
+
+/** what is on its way from one end: a message, or a unit of the durable runtime. `come`: it reaches the other end, whose
+ *  outcome is given; one that is deferred stays on its way. `settle`: its sender hears of it, `taken` or turned away */
+interface Unit { key?: string; ids: string[]; ms: string[]; come(): Promise<string> | string; settle(taken: boolean): Promise<void> | void }
+interface Pair {
+  /** per end, what it sent that has not come, in the order it was sent */
+  way: [Unit[], Unit[]];
+  tell(e: number, m: string, key: string | undefined, id: string): string;
+  flight(e: number): Set<string>;
+  /** the contract timeouts that are due fire */
+  due(): void;
+  now: { t: number };
+  /** once what the last step began on the network is done */
+  quiet(): Promise<void>;
+  notices: string[];
+  close(): Promise<void>;
+}
+type Rt = { receive(e: string, p: string, m: string, v: unknown[], o: object): { outcome: string; violation?: { kind: string } }; snapshot(e: string): { in_flight: Record<string, string[]> }; timeout(e: string, p: string, m: string, g: number, k?: unknown): unknown };
+const flightOf = (rt: Rt) => new Set(Object.entries(rt.snapshot("e").in_flight).filter(([p]) => p === "cli" || p.startsWith("cli[")).flatMap(([, ids]) => ids));
+const said = (d: { outcome: string; violation?: { kind: string } }) => (d.violation ? `violation ${d.violation.kind}` : d.outcome);
+
+/** both ends in this process: `how` is the runtime of each */
+function inProcess({ Runtime, DurableRuntime }: Code, gens: unknown[], how: "memory" | "durable", p: Program): Pair {
+  const way: [Unit[], Unit[]] = [[], []], now = { t: 1000 }, notices: string[] = [], alarms: Scheduled[][] = [[], []];
+  const rts: Rt[] = [];
+  const drop = (e: number, u: Unit) => { way[e].splice(way[e].indexOf(u), 1); };
+  for (const e of [0, 1]) {
+    const o = { clock: () => now.t, schedule: (t: Scheduled) => { alarms[e].push(t); }, onNotice: (x: string) => { notices.push(x); } };
+    if (how === "memory") {
+      const rt = new Runtime(gens[e] as never, { ...o, output: (m: Outbound) => {
+        if (m.port !== "cli") return;
+        const u: Unit = { ...(p.keyed ? { key: String(m.key) } : {}), ids: [m.id], ms: [m.msg], settle: () => { rt.settle("e", "cli", m.id); },
+          come: () => { const d = said(rts[1 - e].receive("e", "cli", m.msg, m.values, { id: m.id, ...(p.keyed ? { key: m.key } : {}) })); if (d !== "deferred") drop(e, u); return d; } };
+        way[e].push(u);
+      } } as never);
+      rts.push(rt as never);
+    } else {
+      const rt = new DurableRuntime(gens[e] as never, { ...o, store: new MemoryStore(), generation: 1, copies: () => false, onBreach: () => {}, onUnknown: () => {}, transport: (h: HandOff) => {
+        const [m] = h.messages, u: Unit = { ...(p.keyed ? { key: String(m.key) } : {}), ids: h.messages.map((x) => x.id), ms: h.messages.map((x) => x.msg), settle: (taken) => { h.done(taken ? "taken" : "lost"); },
+          come: () => {
+            const a = (rts[1 - e] as unknown as InstanceType<Code["DurableRuntime"]>).receiveUnit("e", "cli", h.messages.map((x) => ({ msg: x.msg, values: x.values, id: x.id })), { ...(p.keyed ? { key: m.key } : {}), ack: () => {} } as never);
+            const d = a.outcome === "taken" ? "received" : said(a.deliveries[a.deliveries.length - 1]);
+            if (d !== "deferred") drop(e, u);
+            return d;
+          } };
+        way[e].push(u);
+      } } as never);
+      rt.start();
+      rts.push(rt as never);
+    }
+  }
+  return { way, now, notices, quiet: async () => {}, close: async () => {},
+    tell: (e, m, key, id) => said(rts[e].receive("e", "adm", m, p.keyed ? [key] : [], { id, ack: () => {} })),
+    flight: (e) => flightOf(rts[e]),
+    due: () => { for (const e of [0, 1]) for (const t of alarms[e].splice(0)) if (t.at > now.t) alarms[e].push(t); else if ("port" in t) rts[e].timeout("e", t.port, t.msg, t.generation, t.key); } };
+}
+
+/** The two ends over HTTP: each is served, and sends to a proxy that holds the request until the walk lets it come, and the
+ *  answer until it lets the settlement come. An answer that defers goes back at once, with no pause asked for. */
+async function overHttp({ serveHttp, serveDurable }: Code, gens: unknown[], how: "serveHttp" | "serveDurable", p: Program): Promise<Pair> {
+  const way: [Unit[], Unit[]] = [[], []], url = ["", ""], now = { t: 1000 }, notices: string[] = [], proxies: http.Server[] = [], hs: { runtime: unknown; close(): Promise<void> }[] = [];
+  /** the units that came, whose answer the walk holds: the next one of their queue waits for it */
+  const held: [Set<Unit>, Set<Unit>] = [new Set(), new Set()];
+  const proxy = async (from: number) => {
+    const s = http.createServer((req, res) => {
+      const parts: Buffer[] = [];
+      req.on("data", (d: Buffer) => parts.push(d)).on("end", () => {
+        const body = Buffer.concat(parts), inner = JSON.parse(body.toString() || "{}") as { messages?: { id: string; msg: string }[] }, key = req.headers["conversation-key"];
+        const ids = inner.messages?.map((m) => m.id) ?? [String(req.headers["message-id"])], ms = inner.messages?.map((m) => m.msg) ?? [req.url!.split("/").pop()!];
+        let answer: { status: number; headers: Record<string, string>; text: string } | undefined;
+        const back = () => { res.writeHead(answer!.status, answer!.headers).end(answer!.text); };
+        // (serveDurable tries a unit that was turned away again, up to its tries, and then settles it as lost)
+        const again = () => way[from].find((x) => x.ids[0] === ids[0]);
+        const u: Unit = { ...(key !== undefined ? { key: String(key) } : {}), ids, ms, settle: async (taken) => {
+          back();
+          held[from].delete(u);
+          await until(() => !!again() || ids.every((id) => !flightOf(hs[from].runtime as Rt).has(id)), "a settlement");
+          const next = again();
+          if (next && taken) throw new Error("a unit that was taken is handed again");
+          if (next) { const d = await next.come(); await next.settle(d === "received"); }
+        },
+          come: async () => {
+            const headers = Object.fromEntries(Object.entries(req.headers).filter(([k, v]) => typeof v === "string" && !["host", "content-length", "connection", "transfer-encoding"].includes(k))) as Record<string, string>;
+            const r = await fetch(url[1 - from] + req.url!, { method: "POST", headers, body }), text = await r.text();
+            answer = { status: r.status, text, headers: Object.fromEntries([...r.headers].filter(([k]) => k.startsWith("viz") || k === "content-type")) };
+            way[from].splice(way[from].indexOf(u), 1);
+            const a = JSON.parse(text) as { outcome: string; deliveries?: { outcome: string; violation?: { kind: string } }[]; violation?: { kind: string } }, last = a.deliveries?.at(-1);
+            const d = a.outcome === "taken" ? "received" : said(last && last.outcome !== "received" ? last : a);
+            if (d === "deferred") { answer.headers["retry-after"] = "0"; back(); } else held[from].add(u);
+            return d;
+          } };
+        way[from].push(u);
+      });
+    });
+    await new Promise<void>((ok) => { s.listen(0, "127.0.0.1", ok); });
+    proxies.push(s);
+    return `http://127.0.0.1:${(s.address() as { port: number }).port}`;
+  };
+  for (const e of [0, 1]) {
+    const o = { onNotice: (x: string) => { notices.push(x); } }, peers = { cli: await proxy(e) };
+    const h = how === "serveHttp" ? await serveHttp(gens[e] as never, o as never, { peers }) : await serveDurable(gens[e] as never, { ...o, store: new MemoryStore(), generation: 1, peerAuth: "none", peers, retryDelay: 1, onBreach: () => {} } as never);
+    hs.push(h as never);
+    url[e] = (h as { url: string }).url;
+  }
+  const rts = hs.map((h) => h.runtime as Rt);
+  return { way, now, notices, due: () => {},
+    tell: (e, m, key, id) => said(rts[e].receive("e", "adm", m, p.keyed ? [key] : [], { id, ack: () => {} })),
+    flight: (e) => flightOf(rts[e]),
+    // (each queue with a message in flight has one at the proxy: on its way, or with its answer held)
+    quiet: () => until(() => [0, 1].every((e) => Object.entries(rts[e].snapshot("e").in_flight).every(([q, ids]) => !q.startsWith("cli") || !ids.length || [...way[e], ...held[e]].some((u) => q === (u.key === undefined ? "cli" : `cli[${u.key}]`)))), "the next message of a queue"),
+    close: async () => { for (const s of proxies) { s.close(); s.closeAllConnections(); } await Promise.all(hs.map((h) => h.close())); } };
+}
+async function until(done: () => boolean, what: string) {
+  for (const t0 = performance.now(); !done();) { if (performance.now() - t0 > 5000) throw new Error(`${what} does not come in 5 s`); await new Promise((r) => setTimeout(r, 1)); }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A walk
+
+const stats: Record<string, number> = { programs: 0, walks: 0, http: 0, received: 0, rejected: 0, refused: 0, deferred: 0, timeouts: 0, late: 0 };
+/** Plays the steps of `written`, or `STEPS` at random; then all that is on its way comes. What went wrong, or null. */
+async function walk(pair: Pair, p: Program, seed: number, written: string | undefined, trail: string[]): Promise<string | null> {
+  const r = rng(seed), int = (n: number) => Math.floor(r() * n), late: { u: Unit; e: number; taken: boolean }[] = [], came = new Set<string>(), name = (u: Unit) => `${u.ms.join("+")}${u.key ?? ""}`;
+  const before = [new Set<string>(), new Set<string>()];
+  let n = 0;
+  // no loss: what is no more in flight has come to the other end (a timeout of the end itself drops what it sent)
+  const lost = (timed = false): string | null => {
+    for (const e of [0, 1]) {
+      const at = pair.flight(e), gone = [...before[e]].filter((id) => !at.has(id) && !came.has(id));
+      before[e] = at;
+      if (gone.length && !timed) return `${gone.length} message${gone.length > 1 ? "s" : ""} of the ${e ? "client" : "server"} settled that never came to the other end`;
+    }
+    return null;
+  };
+  const tell = (e: number, m: string, key?: string): string | null => { const d = pair.tell(e, m, key, `t${++n}`); trail.push(`${e ? "client" : "server"} told ${m}${key ?? ""}${d === "received" ? "" : `: ${d}`}`); return lost(); };
+  let moved = false;
+  const come = async (e: number, u: Unit, lag: boolean): Promise<string | null> => {
+    const d = await u.come(), kind = d.split(" ")[0];
+    stats[kind] = (stats[kind] ?? 0) + 1;
+    trail.push(`${name(u)} comes: ${d}`);
+    if (kind === "violation") return `${name(u)} of the ${e ? "client" : "server"} is a ${d}`;
+    if (d !== "deferred") { moved = true; for (const id of u.ids) came.add(id); if (lag) { late.push({ e, u, taken: d === "received" }); stats.late++; } else await u.settle(d === "received"); }
+    return lost();
+  };
+  const heads = (e: number) => pair.way[e].filter((u, j, all) => all.findIndex((x) => x.key === u.key) === j);
+  const time = () => { pair.now.t += 5; pair.due(); stats.timeouts++; trail.push("a time passes"); lost(true); };
+  if (written !== undefined) for (const step of written.split(" ")) {
+    let wrong: string | null = null;
+    await pair.quiet();
+    const told = /^([sc]):(\w+)(#\w+)$/.exec(step), msg = /^(\w+)(#\w+)(~?)$/.exec(step);
+    if (told) wrong = tell(told[1] === "s" ? 0 : 1, told[2], told[3]);
+    else if (step === "time") time();
+    else {
+      const e = [0, 1].find((x) => heads(x).some((u) => u.key === msg![2] && u.ms[0] === msg![1]));
+      if (e === undefined) return `the step ${step} has no message`;
+      wrong = await come(e, heads(e).find((u) => u.key === msg![2] && u.ms[0] === msg![1])!, msg![3] === "~");
+    }
+    if (wrong) return wrong;
+  } else for (let k = 0; k < STEPS; k++) {
+    let wrong: string | null = null;
+    await pair.quiet();
+    const e = int(2), what = int(11);
+    if (what < 4) { if (p.told[e].length) wrong = tell(e, p.told[e][int(p.told[e].length)], p.keyed ? `#${"abc"[int(p.keys)]}` : undefined); }
+    else if (what < 8) { const h = heads(e); if (h.length) wrong = await come(e, h[int(h.length)], int(2) === 0); }
+    else if (what < 10) { const j = late.findIndex((x) => x.e === e); if (j >= 0) { const [x] = late.splice(j, 1); await x.u.settle(x.taken); wrong = lost(); } }
+    else time();
+    if (wrong) return wrong;
+  }
+  for (const x of late.splice(0)) await x.u.settle(x.taken);
+  do {
+    moved = false;
+    await pair.quiet();
+    for (const e of [0, 1]) for (const u of heads(e)) { const wrong = await come(e, u, false); if (wrong) return wrong; await pair.quiet(); }
+  } while (moved);
+  const [s, c] = pair.way;
+  return s.length || c.length ? `a wait without end: the server's [${s.map(name).join()}] and the client's [${c.map(name).join()}] are each deferred, and nothing else is on its way` : null;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// L0-F15, open: after a timeout at one end, two loops of the contract keep each side to its own, and both directions grow
+
+async function open15(code: Code, tmp: string): Promise<string | null> {
+  const cli = `contract Cli { key k: K  message H  message P  message R  message Late  queue 2
+  protocol { initial I  I ! H -> T  T after 5ms ? Late -> E
+    I ! P -> U1  U1 ! P -> U2  U2 ? R -> U0  U0 ! P -> U1
+    T ! P -> V0  V0 ? R -> V1  V1 ? R -> V2  V2 ! P -> V0 } }`;
+  const p: Program = { name: "L0-F15", keyed: true, keys: 1, told: [["Open", "Go"], []], ends: ends(cli, 1,
+    [adm("Open", "Go"), `component C for V { var st: map K -> { s: int[1..2] } max 1
+  on adm?Open(k) { if not (k in st) and size(st) < 1 { st[k] = { s: 1 }  send cli[k]!H } }
+  on adm?Go(k) { if not (k in st) and size(st) < 1 { st[k] = { s: 2 }  send cli[k]!P  send cli[k]!P } }
+  on cli[k]?Late { remove st[k] }
+  on cli[k]?R { send cli[k]!P  send cli[k]!P } }`],
+    [adm("None"), `component D for V { var st: map K -> { s: int[1..3] } max 1
+  on cli[k]?H { st[k] = { s: 1 } }
+  on cli[k]?P { if k in st { if st[k].s == 1 { send cli[k]!R  send cli[k]!R } else { if st[k].s == 2 { st[k] = { s: 3 }  send cli[k]!R } else { st[k] = { s: 2 } } } } else { st[k] = { s: 2 } } } }`],
+    "  time { timer lag 1ms }") };
+  const gens = await gensOf(p, tmp), pair = inProcess(code, gens!, "memory", p);
+  pair.tell(0, "Open", "#a", "o");
+  await pair.way[0][0].come();
+  pair.now.t += 5;
+  pair.due();
+  pair.tell(0, "Go", "#a", "g");
+  for (let k = 0; k < 200; k++) {
+    let moved = 0;
+    for (const e of [1, 0]) { const [u] = pair.way[e]; if (!u) continue; const d = await u.come(); if (d.startsWith("violation")) return `round ${k}: ${d}`; if (d !== "deferred") { moved++; await u.settle(d === "received"); } }
+    if (moved) continue;
+    const held = [0, 1].map((e) => pair.flight(e).size), told = [0, 1].map((e) => pair.way[e].length);
+    // (when a solution of it is built, this is a wait that no walk may end in: then this check goes, and the walk joins WRITTEN)
+    if (held.some((h) => h <= 66 || h > 68)) return `both ends wait with ${held.join(" and ")} messages in flight, and the bound is 66 and one step more`;
+    if (held.join() !== told.join()) return `of ${held.join(" and ")} messages in flight, ${told.join(" and ")} have not come: one settled that did not`;
+    return pair.notices.some((x) => x.includes("port 'cli'")) && !pair.notices.some((x) => x.includes("#a")) ? null : `the hosts are not told: ${pair.notices.join(" | ") || "no notice"}`;
+  }
+  return "the two ends go on: L0-F15 is closed, and this check is to be replaced by its walk";
+}
+
+/** A receiver that defers a message for ever and asks for no pause (`Retry-After: 0`, or `retry_in: 0`) gets it again after a
+ *  small one all the same, from both adapters: counted in half a second, where a try without a pause takes some ms. */
+async function paused({ serveHttp, serveDurable }: Code, tmp: string): Promise<string | null> {
+  const p = WRITTEN[0], gen = (await gensOf(p, tmp))![1];
+  for (const how of ["serveHttp", "serveDurable"] as const) for (const inBody of [false, true]) {
+    let n = 0;
+    const s = http.createServer((req, res) => { req.resume().on("end", () => { n++; res.writeHead(503, inBody ? {} : { "retry-after": "0" }).end(JSON.stringify({ outcome: "deferred", ...(inBody ? { retry_in: 0 } : {}) })); }); });
+    await new Promise<void>((ok) => { s.listen(0, "127.0.0.1", ok); });
+    const peers = { cli: `http://127.0.0.1:${(s.address() as { port: number }).port}` };
+    const h = how === "serveHttp" ? await serveHttp(gen as never, {} as never, { peers, onLost: () => {} }) : await serveDurable(gen as never, { store: new MemoryStore(), generation: 1, peerAuth: "none", peers, onBreach: () => {}, onNotice: () => {} } as never);
+    (h.runtime as unknown as Rt).receive("e", "adm", "SB", ["#a"], { id: "1", ack: () => {} });
+    await new Promise((r) => setTimeout(r, 500));
+    const got = n;
+    await h.close();
+    s.close();
+    s.closeAllConnections();
+    if (got < 2 || got > 6) return `${how}, ${inBody ? "retry_in" : "Retry-After"} 0: the message is sent ${got} times in 0.5 s, and 2 to 6 are asked for`;
+  }
+  return null;
+}
+
+/** the generated modules of the two ends; null where one of them is no program */
+async function gensOf(p: Program, tmp: string): Promise<unknown[] | null> {
+  try { return await Promise.all(p.ends.map(([svc, comp], e) => loadGenerated(load(svc, comp), tmp, `${p.name.replace(/\W+/g, "-")}-${e}`))); } catch (e) { if (one || !p.name.startsWith("seed")) console.log(`${p.name}: ${(e as Error).message}`); return null; }
+}
+
+type Edit = { from: string; to: string; file?: "http.ts" };
+/** Each rule of 6.7 undone that a walk between two services shows (the room of rule 2: test/durable-l0.ts, test/brokers.ts) */
+const MUTATIONS: { name: string; edits: Edit[] }[] = [
+  { name: "a message waits until some run holds every message in flight (L0-F12)", edits: [{ from: "|| held.length <= queue + Math.max(queue, PEER_AHEAD) ||", to: "||" }] },
+  { name: "an opening waits at max + 1 entries, at both ends (L0-F13)", edits: [{ from: "this.sem.cap(i) + PEER_AHEAD", to: "this.sem.cap(i)" }, { from: "if (held >= most && p.provided) return", to: "if (held >= most) return" }] },
+  { name: "no timeout of the peer (L0-F14)", edits: [{ from: "return !!p.contract.timeouts?.get(e)?.some((x) => x.dm[0] === dir);", to: "return !dir;" }] },
+  { name: "a peer at its max takes an opening (L0-F14)", edits: [{ from: "(this.sem.kind[i] !== \"plain\" && e === ct.initial) || this.takesUnits()", to: "this.takesUnits()" }] },
+  { name: "a receiver that asks for no pause gets none", edits: [{ from: "Math.max(MIN_PAUSE, ms)", to: "ms", file: "http.ts" }] },
+];
+let copies = 0;
+async function codeOf(tmp: string, edits: Edit[]): Promise<Code> {
+  const src = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src"), dir = edits.length ? path.join(tmp, `code-${++copies}`) : src;
+  if (edits.length) {
+    fs.cpSync(src, dir, { recursive: true });
+    for (const e of edits) {
+      const file = path.join(dir, "runtime", e.file ?? "index.ts");
+      const text = fs.readFileSync(file, "utf8");
+      if (text.split(e.from).length !== 2) throw new Error(`the text to replace, '${e.from}', occurs ${text.split(e.from).length - 1} times`);
+      fs.writeFileSync(file, text.replace(e.from, () => e.to));
+    }
+  }
+  const at = (f: string) => import(pathToFileURL(path.join(dir, "runtime", f)).href) as Promise<Code>;
+  return { Runtime: (await at("index.ts")).Runtime, DurableRuntime: (await at("durable/index.ts")).DurableRuntime, serveHttp: (await at("http.ts")).serveHttp, serveDurable: (await at("http.ts")).serveDurable };
+}
+
+const t0 = performance.now(), tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-two-"));
+let failures = 0;
+const spent: Record<string, number> = {};
+const made = new Map<string, unknown[] | null>();
+/** Plays the written walks, then the seeds; with `first`, stops at the first failure and gives it. */
+async function play(code: Code, first: boolean, seeds: number[], overNet: boolean): Promise<string | null> {
+  const programs = [...(one ? [] : WRITTEN), ...seeds.map(program)];
+  let net = 0;
+  for (const p of programs) {
+    if (!p) continue;
+    if (!made.has(p.name)) made.set(p.name, await gensOf(p, tmp));
+    const gens = made.get(p.name), script = (p as { walk?: string }).walk;
+    if (!gens) { if (script) throw new Error(`${p.name} is no program`); continue; }
+    if (one) console.log(p.ends.map(([s, c]) => `${s}\n${c}`).join("\n\n"));
+    stats.programs++;
+    // (over HTTP the clock is the machine's: a program with a contract timeout is not played there)
+    const wire = overNet && !p.ends[0][0].includes("after 5ms") && (script !== undefined || net++ < OVER_HTTP) ? ["serveHttp", "serveDurable"] as const : [];
+    for (const how of ["memory", "durable", ...wire] as const) for (let w = 0; w < (script ? 1 : how === "memory" ? WALKS : how === "durable" ? DURABLE : 1); w++) {
+      const t1 = performance.now(), trail: string[] = [], http = how === "serveHttp" || how === "serveDurable";
+      let wrong: string | null, pair: Pair | undefined;
+      stats.walks++;
+      if (http) stats.http++;
+      try { pair = http ? await overHttp(code, gens, how, p) : inProcess(code, gens, how, p); wrong = await walk(pair, p, w + 977 * (stats.programs + 1), script, trail); } catch (e) { wrong = `threw ${(e as Error).stack}`; } finally { await pair?.close(); spent[how] = (spent[how] ?? 0) + performance.now() - t1; }
+      if (!wrong) continue;
+      if (first) return `${p.name}, ${how}: ${wrong}`;
+      failures++;
+      if (failures <= 5 || one) console.log(`  FAIL ${p.name}, ${how}, walk ${w}: ${wrong}\n       ${trail.join("; ")}`);
+      break;
+    }
+  }
+  return null;
+}
+try {
+  const range = (n: number) => Array.from({ length: n }, (_x, k) => k + 1);
+  if (MUTATE) for (const m of MUTATIONS) {
+    const code = await codeOf(tmp, m.edits), why = m.edits[0].file ? await paused(code, tmp) : await play(code, true, range(SEEDS), false);
+    if (!why) failures++;
+    console.log(`  ${why ? "ok  " : "FAIL"} mutation '${m.name}': ${why?.slice(0, 260) ?? "every walk passes"}`);
+  } else {
+    const code = await codeOf(tmp, []);
+    await play(code, false, one ? [one] : range(SEEDS), true);
+    const f15 = one ? null : await open15(code, tmp);
+    if (f15) { failures++; console.log(`  FAIL L0-F15 (open): ${f15}`); }
+    const pause = one ? null : await paused(code, tmp);
+    if (pause) { failures++; console.log(`  FAIL ${pause}`); }
+  }
+} finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+if (MUTATE) { console.log(failures ? `\n${failures} FAILED` : "\nevery mutation fails a walk"); process.exit(failures ? 1 : 0); }
+if (!one) {
+  for (const [name, least] of [["programs", SEEDS / 2], ["received", 1000], ["rejected", 300], ["refused", 20], ["timeouts", 200], ["late", 500], ["http", 10]] as const)
+    if (stats[name] < least) { failures++; console.log(`  FAIL ${name}: ${stats[name]}, and at least ${least} are asked for`); }
+  if (stats.deferred !== DEFERRED) { failures++; console.log(`  FAIL deferred: ${stats.deferred}, and ${DEFERRED} are recorded`); }
+}
+console.log(`${failures ? `\n${failures} FAILED` : "\nno message is lost between two services, and none waits for ever"}: ${Object.entries(stats).map(([k, v]) => `${k} ${v}`).join(", ")} (~${Math.round((performance.now() - t0) / 1000)} s: ${Object.entries(spent).map(([k, v]) => `${k} ${Math.round(v / 1000)}`).join(", ")})`);
+process.exit(failures ? 1 : 0);
