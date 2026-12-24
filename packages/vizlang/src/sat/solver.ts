@@ -247,6 +247,8 @@ export class CdclSolver implements Solver {
     this.forget();
     this.solved = true;
     this.assumed = [...assumed];
+    // the formula alone can pass the limit, and an answer may need nothing of the proof
+    if (this.proof !== null && this.formulaCells > this.maxProof) this.limited = true;
     if (this.refuted >= 0) {
       this.failures = new Set();
       return "unsat";

@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { formulas, loadText, main as baselineMain, middle, type Parts, summarize, table, unrolled, type Row } from "../../../scripts/sat/baseline.js";
 import { edit, examine, noCounts, shownNothing, type Counts, type Kind, type Options } from "../../../scripts/sat/check.js";
 import { differential, files, main as differentialMain, part } from "../../../scripts/sat/differential.js";
@@ -14,6 +15,7 @@ import { differs, instances, main as instancesMain, parseList } from "../../../s
 import { certificates, main as modelsMain, properties, reached, readers } from "../../../scripts/sat/models.js";
 import { asOne, plain, readProblem, writeProblem, type Problem } from "../../../scripts/sat/problem.js";
 import { minimize, reduce } from "../../../scripts/sat/reduce.js";
+import { type Ask, stoppable, type Stoppable } from "../../../scripts/sat/session.js";
 import { built, cadical, minisat, ours, run, subjectOf, type External, type Run, type Session, type Subject, type Verified } from "../../../scripts/sat/solvers.js";
 import { parseAiger, writeAiger } from "../src/aig/aiger.js";
 import { evaluate, valueOf } from "../src/aig/graph.js";
@@ -28,7 +30,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-harness-"));
 process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
 const problems = gate();
 // a script as a process, on a folder without a file; it is looked at with the other command lines
-const SCRIPTS = path.resolve(import.meta.dirname, "../../../scripts/sat");
+const SCRIPTS = fileURLToPath(new URL("../../../scripts/sat", import.meta.url));
 fs.mkdirSync(path.join(dir, "nothing"));
 const started = run([process.execPath, ...process.execArgv, path.join(SCRIPTS, "differential.ts"), "--files", "nothing", "--out", "nothing"], dir, 60);
 
@@ -186,15 +188,17 @@ async function speedReport(): Promise<string[]> {
   let n = 0;
   const fresh = (): string => { const at = path.join(dir, `report${n++}`); fs.mkdirSync(at); return at; };
   const m = { name: "m", bytes: writeAiger({ model: counter(2, 2).model, text: new Uint8Array(0) }) }, big = { name: "big", bytes: writeAiger({ model: queue(1, true).model, text: new Uint8Array(0) }) }, clean = { name: "clean", bytes: writeAiger({ model: { ...counter(2, 2).model, bad: new Int32Array(0) }, text: new Uint8Array(0) }) };
-  const asked: number[] = [], budgets: unknown[] = [], notes: Subject = { ...ours, newSolver: () => { const s = ours.newSolver(), solve = s.solve.bind(s); s.solve = (a, b) => { budgets.push(b); return solve(a, b); }; return s; } };
+  const asked: number[] = [], budgets: unknown[] = [], src = ["solver", "prove"].map((f) => new URL(`../src/sat/${f}.ts`, import.meta.url).href), thread = (): Stoppable => stoppable(src);
+  // the solver of the package in its thread, closed at the end; and one that notes what it is asked
+  const with_ = async <T>(s: Stoppable, f: (s: Stoppable) => Promise<T>): Promise<T> => { try { return await f(s); } finally { await s.close(); } }, notes = (s: Stoppable): Stoppable => ({ ...s, ask: (q, t) => { budgets.push([q.variables !== null, q.clauses.length, q.conflicts]); return s.ask(q, t); } });
   const cost = (how: string): Promise<unknown> => tries(async () => (await formulas([{ ...unsat, queries: [{ ...unsat.queries[0]!, known: null }] }], [own(how)], fresh(), 60, log))[0]!.proof);
   const [fails, printed, costs, answers2, malformed, rest, deep, after, within, differ, late, w, other] = await Promise.all([
     answers([standIn("prints, fails"), own("honest")], 60, unsat), answers([own("honest"), { ...standIn("prints, hangs"), stops: false }], 3), cost("costs"), cost("costs, another answer"), cost("costs, malformed"),
-    unrolled([m], 1, 1000, ours, [{ ...standIn("slow"), args: (o) => { asked.push(o.seconds); return standIn("").args(o); } }], fresh(), 9, log), unrolled([m], 4, 1000, notes, [], fresh(), 60, log),
+    with_(thread(), (s) => unrolled([m], 1, 1000, s, [{ ...standIn("slow"), args: (o) => { asked.push(o.seconds); return standIn("").args(o); } }], fresh(), 9, log)), with_(notes(thread()), (s) => unrolled([m], 4, 1000, s, [], fresh(), 60, log)),
     answers([own("slow"), standIn("slow")], 1), answers([own("honest"), standIn("honest")], 60), answers([own("honest"), { ...standIn("bare"), proves: false }], 60),
     answers([own("slow bare"), standIn("slow bare")].map((x) => ({ ...x, stops: true, proves: false })), 1),
-    unrolled([m, big, clean], 1, counter(2, 2).model.ands.length / 2, ours, [{ ...standIn("slow"), stops: false }], fresh(), 0.4, log),
-    tries(() => unrolled([m], 1, 1000, ours, [{ ...standIn("bare sat"), proves: false }], fresh(), 60, log)),
+    with_(thread(), (s) => unrolled([m, big, clean], 1, counter(2, 2).model.ands.length / 2, s, [{ ...standIn("slow"), stops: false }], fresh(), 0.4, log)),
+    tries(() => with_(thread(), (s) => unrolled([m], 1, 1000, s, [{ ...standIn("bare sat"), proves: false }], fresh(), 60, log))),
   ]);
   is("printed, and failed", /^CaDiCaL said "unsat" and then failed/.test(String(fails)), true);
   is("printed, and stopped", printed, 'sat: CaDiCaL: "unsat", and the known answer: "sat"');
@@ -202,7 +206,7 @@ async function speedReport(): Promise<string[]> {
   is("another answer with the proof", answers2, 'unsat: ours, with its proof: "sat", and ours: "unsat"');
   is("a proof that cannot be read", /^unsat: the proof of ours cannot be read/.test(String(malformed)), true);
   is("the rest of the time", [rest.models[0]!.solvers.CaDiCaL!.answered, asked[0], asked.length, asked.every(Number.isInteger), asked[1]! < 9], [2, 9, 2, true, true]);
-  is("the steps that are bad, and the limit of ours", [deep.models[0]!.sat, budgets], [[0, 1, 2, 3, 4].filter((k) => counter(2, 2).badAt(k)).length, Array(5).fill({ conflicts: 200_000 })]);
+  is("the steps that are bad, and the limit of ours", [deep.models[0]!.sat, budgets], [[0, 1, 2, 3, 4].filter((k) => counter(2, 2).badAt(k)).length, bmc(counter(2, 2), 4).queries.map((q, i, all) => [i === 0, q.clauses - (all[i - 1]?.clauses ?? 0), 200_000])]);
   is("after the time", after, ["unknown", "unknown"]);
   is("in the time", within, ["sat", "sat"]);
   is("others that differ", differ, 'sat: CaDiCaL: "unsat", and the known answer: "sat"');
@@ -211,8 +215,31 @@ async function speedReport(): Promise<string[]> {
   is("an answer on a model that differs", other, 'm, step 0: CaDiCaL: "sat", and ours: "unsat"');
   return all;
 }
+/** What is wrong with the session that can be stopped: a query that does not end, the next one after it, what stays between two. */
+async function sessions(): Promise<string[]> {
+  const all: string[] = [], is = (what: string, got: unknown, want: unknown): void => { if (JSON.stringify(got) !== JSON.stringify(want)) all.push(`${what}: ${JSON.stringify(got)}`); }, at = path.join(dir, "session.mjs");
+  // it counts its queries: "sat" to the first, "unsat" to the next, and to one that assumes 7 no end; 8 is an exception
+  fs.writeFileSync(at, `export class CdclSolver { n = 0; c = 0; newVar() {} addClause() { this.c++; } core() { return []; } solve(a) { if (a[0] === 7) for (;;); if (a[0] === 8) throw new Error("no " + this.c); return this.n++ === 0 ? "sat" : "unsat"; } }\nexport const solveWithProof = null;\n`);
+  const s = stoppable([pathToFileURL(at).href]), q = (x: Partial<Ask>): Ask => ({ variables: null, clauses: [[1]], assumptions: [], conflicts: 9, ...x }), ask = async (x: Partial<Ask>, seconds = 60): Promise<string> => { try { const r = await s.ask(q(x), seconds); return `${r.answer}${r.stopped ? ", stopped" : ""}`; } catch (e) { return /no \d/.exec((e as Error).message)?.[0] ?? String(e); } };
+  // a stop that does not come must fail here, and not hold the test
+  const start = performance.now(), end = setInterval(() => void s.close(), 20_000);
+  try {
+    is("what stays between queries", [await ask({ variables: 1 }), await ask({}), await ask({ variables: 1 }), await ask({})], ["sat", "unsat", "sat", "unsat"]);
+    is("a query without an end, and the next problem", [await ask({ assumptions: [7] }, 0.5), await ask({ variables: 1 }), await ask({ clauses: [[1], [1]], assumptions: [8] }), await ask({ variables: 1 })], ["unknown, stopped", "sat", "no 3", "sat"]);
+    is("the time", performance.now() - start < 30_000, true);
+    // through the report: the queries before it count, and those after it are not asked; ours answers 0, the other 0 and 1
+    const m = { name: "m", bytes: writeAiger({ model: counter(2, 2).model, text: new Uint8Array(0) }) }, hangs: Stoppable = { close: () => s.close(), ask: (x, t) => s.ask({ ...x, assumptions: x.variables === null ? [7] : [] }, t) }, folder = path.join(dir, "sessions");
+    fs.mkdirSync(folder);
+    const other = { ...standIn("bare"), proves: false }, sat0: Stoppable = { ...hangs, ask: async (x, t) => { const r = await hangs.ask(x, t); return { ...r, answer: r.answer === "sat" ? "unsat" : r.answer }; } };
+    const w = (await unrolled([m], 1, 1000, sat0, [other], folder, 3, () => {})).models[0]!, both = w.common.CaDiCaL!;
+    is("the report", [w.solvers.ours!.answered, w.solvers.ours!.times.map((x) => x !== null), w.solvers.ours!.seconds >= 3 && w.solvers.ours!.seconds < 4, w.solvers.CaDiCaL!.answered, both.queries, both.ours === w.solvers.ours!.times[0], both.its === w.solvers.CaDiCaL!.times[0]], [1, [true, false], true, 2, 1, true, true]);
+    const shown = table({ format: 3, machine: { processor: "x", processors: 1, memoryGB: 1, system: "x", node: "x", load: "x" }, seconds: 4, solvers: ["ours", "C"], incremental: true, summary: [], formulas: [], left: [], models: [{ name: "m", depth: 1, queries: 3, sat: 1, clauses: 9, solvers: { ours: { answered: 2, seconds: 5, times: [1, null, 2] }, C: { answered: 2, seconds: 7, times: [3, 1, null] } }, common: { C: { queries: 1, ours: 1, its: 3 } } }] });
+    is("the table", shown.split("\n").filter((l) => l.startsWith("|")), ["| model | depth | queries | sat | clauses | ours: answered | ours (s) | C: answered | C (s) | ours and C: both answered | ours (s) | C (s) |", "|---|---|---|---|---|---|---|---|---|---|---|---|", "| m | 1 | 3 | 1 | 9 | 2 | 5.00 | 2 | 7.00 | 1 | 1.00 | 3.00 |"]);
+  } finally { clearInterval(end); await s.close(); }
+  return all;
+}
 /** a stand-in for CaDiCaL that says what `how` is */
-let standIn = (_how: string): External => cadical("absent"), report: Promise<string[]>, whenever: Promise<string[]>;
+let standIn = (_how: string): External => cadical("absent"), report: Promise<string[]>, session: Promise<string[]>, whenever: Promise<string[]>;
 {
   // stand-ins for a solver and for a verified checker: they read the file as the real ones do
   const script = path.join(dir, "solver.mjs");
@@ -259,6 +286,7 @@ console.log("s UNSATISFIABLE"); process.exit(20);
 `);
   const both = [sat, unsat], base = dir;
   standIn = (how) => cadical(JSON.stringify([process.execPath, script, how]));
+  session = sessions();
   report = speedReport(); // it waits most of its time, so it goes on beside the checks that follow
   const with_ = (how: string): Options => ({ references: [standIn(how)], seconds: 60, dir }), kinds = async (o: Options, list: Problem[] = both): Promise<string> => {
     const out: string[] = [];
@@ -367,6 +395,19 @@ console.log("[the reduction, the pinned list and the report]");
   let last: Problem | null = null;
   const least = await reduce(plain("few", 9, [[9, 1], [8, 2], [7, 3]]), 0, async (p) => { const f = p.clauses.length >= (p.variables >= 5 ? 2 : 1); if (f) last = p; return f; });
   line(least && last!.clauses.length === 1 && last!.variables === 0 + new Set(last!.clauses.flat().map(Math.abs)).size, `nothing more can go from the result as it is written, with its new variables (${last!.clauses.length} clause)`);
+  // when the tests are spent no candidate is built, wherever that is: after it at most one list is made, that of the last clause; and
+  // the last problem that failed is kept. No part of this problem fails but the whole, and the first cut of it
+  const { slice, map } = Array.prototype, eight = plain("eight", 1, Array.from({ length: 8 }, () => Array<number>(8).fill(1))), late: string[] = [];
+  let needed = 0;
+  for (let most = 1, ended = false; !ended && most < 1000; most++) {
+    let asked = 0, made = 0, kept: Problem | null = null;
+    Array.prototype.slice = function (this: unknown[], ...a) { if (asked >= most) made++; return slice.apply(this, a); };
+    Array.prototype.map = function (this: unknown[], ...a: Parameters<typeof map>) { if (asked >= most) made++; return map.apply(this, a); } as typeof map;
+    try { ended = await reduce(eight, 0, async (p) => { const f = asked < 2; asked++; if (f) kept = p; return f; }, most); } finally { Object.assign(Array.prototype, { slice, map }); }
+    needed = asked;
+    if (!ended && (asked !== most || made > 1) || (kept as Problem | null)?.clauses.length !== (most === 1 ? 8 : 3)) late.push(`${most} tests: ${asked} were made, then ${made} lists`);
+  }
+  line(late.length === 0 && needed > 50 && needed < 900, `a reduction whose tests are spent stops there, after each number of them up to the ${needed} that it needs, and keeps the last problem that failed${late.length ? `; not so: ${late.slice(0, 3).join("; ")}` : ""}`);
   const list = instances(), entry = `${"0".repeat(64)}\t3\tsat\tf\tn.xz\thttps://example.org/file/${"a".repeat(32)}?x`;
   const bad = [entry.replace("\t3", "\t0"), entry.replace("sat", "yes"), entry.replace("https", "http"), entry.replace("0".repeat(64), "00"), `${entry}\tx`, `${entry}\n${entry}`, `${"0".repeat(64)}\t3\tsat\tf\t../x\thttps://example.org/x`];
   const taken = bad.filter((t) => { try { parseList(t); return true; } catch { return false; } }), abc = { ...parseList(entry)[0]!, sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" }, bytes = new TextEncoder().encode("abc");
@@ -377,8 +418,18 @@ console.log("[the reduction, the pinned list and the report]");
   line(near(mine.par2, 10) && mine.unknown === 1 && near(mine.propagationsPerSecond, 800) && mine.rated === 1 && near(c.par2, 5 / 3) && c.both === 2 && near(c.ratio, 4) && near(c.propagationsPerSecond, 100) && c.rated === 1 && summarize(rows.slice(0, 1), ["ours", "C"], 10)[0]!.propagationsPerSecond === null, "the summary of a small report is the one worked out by hand: PAR-2, the ratio of times, propagations per second over the formulas where each solver tells them");
   const quick: Row[] = [{ ...rows[0]!, times: { ours: { ...time("sat", 1, 800), own: 0.09 }, C: time("sat", 1, 800) } }], ran = (s: number): Run => ({ seconds: s }) as Run;
   line(summarize(quick, ["ours", "C"], 10)[0]!.rated === 0 && middle([5, 1, 4, 2, 3].map(ran)).seconds === 3 && middle([ran(7)]).seconds === 7 && loadText(0, 0.5).includes("UNDER LOAD"), "a rate over less than a tenth of a second is none, of five runs the median counts, and load that comes during the runs is told");
-  const text = table({ format: 2, machine: { processor: "x", processors: 1, memoryGB: 1, system: "x", node: "x", load: loadText(0.5, 0) }, seconds: 10, solvers: ["ours", "C"], incremental: true, summary: [mine, c], formulas: rows, models: [], left: ["left out, x: 1: y"] });
+  const text = table({ format: 3, machine: { processor: "x", processors: 1, memoryGB: 1, system: "x", node: "x", load: loadText(0.5, 0) }, seconds: 10, solvers: ["ours", "C"], incremental: true, summary: [mine, c], formulas: rows, models: [], left: ["left out, x: 1: y"] });
   line(text.includes("TAKEN UNDER LOAD") && text.includes("50% busy before") && !loadText(0.05, 0.1).includes("UNDER LOAD") && text.includes("| ours | 1 | 1 | 1 | 10.00 | - | - | 800 | 1 |") && text.includes("left out, x: 1: y") && text.includes("over 10"), "the table says under what load it was taken");
+  {
+    // more latches than a call takes arguments
+    const n = 200_000, wide = { ...counter(2, 2).model, inputs: 0, next: Int32Array.from({ length: n }, (_, i) => 2 * (1 + ((i + 1) % n))), init: new Int32Array(n), ands: new Int32Array(0), bad: Int32Array.of(2), constraints: new Int32Array(0) };
+    const says = async (f: () => unknown): Promise<unknown> => { try { return await f(); } catch (e) { return (e as Error).message; } };
+    const got = [await says(() => { const p = bmc({ name: "wide", model: wide, badAt: null }, 1); return [p.variables, p.clauses.length, p.queries.length]; }), await says(() => reached(wide, 1)?.states.length), await says(() => readers(writeAiger({ model: { ...wide, bad: new Int32Array(0), outputs: Int32Array.of(2) }, text: new Uint8Array(0) }), dir, null, null, 1))];
+    line(JSON.stringify(got) === JSON.stringify([[1, 1, 2], 1, null]), `a model of ${n} latches is taken${JSON.stringify(got) === JSON.stringify([[1, 1, 2], 1, null]) ? "" : `; not so: ${JSON.stringify(got)}`}`);
+  }
+  // a constraint whose cone ends after that of the bad literal: x, under not x and y
+  const cone = bmc({ name: "cone", model: { ...counter(2, 2).model, inputs: 2, next: new Int32Array(0), init: new Int32Array(0), ands: Int32Array.of(4, 3), bad: Int32Array.of(2), constraints: Int32Array.of(6) }, badAt: () => false }, 0);
+  line((await examine(cone, ours, { budget: { conflicts: 1000 } }, noCounts())) === null, "the clauses of a constraint are in the query, also after those of the bad literal");
   const p = bmc(counter(3, 5), 6);
   line(p.queries.map((q) => q.known).join() === "unsat,unsat,unsat,unsat,unsat,sat,sat", "a BMC problem has a query for each step");
 }
@@ -566,7 +617,7 @@ console.log("[the command lines]");
   });
 
   // the speed report, with a stand-in for ours: the parts, its files, and an exit code that says whether it shows anything
-  const report = ((args: string[], l: (x: string) => void, e: (x: string) => void) => baselineMain(args, l, e, { program: () => ({ ...standIn("honest"), name: "ours", stops: false }), subject: async () => ours, busy: async () => 0 } satisfies Parts)) as Main, F = "FAILED: the report shows nothing: ";
+  const report = ((args: string[], l: (x: string) => void, e: (x: string) => void) => baselineMain(args, l, e, { program: () => ({ ...standIn("honest"), name: "ours", stops: false }), session: () => stoppable(["solver", "prove"].map((f) => new URL(`../src/sat/${f}.ts`, import.meta.url).href)), busy: async () => 0 } satisfies Parts)) as Main, F = "FAILED: the report shows nothing: ";
   put("r/a.cnf", "p cnf 1 1\n1 0\n"); put("r/b.cnf", "p cnf 1 1\n-1 0\n");
   programs.push(async (t) => is("a report", [await t.go(report, "--files", at("r"), "--part", "2/2", "--out", at("speed")), t.said, (JSON.parse(fs.readFileSync(`${at("speed")}.json`, "utf8")) as { formulas: Row[] }).formulas.map((x) => x.name), fs.readFileSync(`${at("speed")}.md`, "utf8").includes("| b.cnf | 1 | 1 | sat |")], [0, [], ["b.cnf"], true]));
   programs.push(async (t) => is("a report of models", [await t.go(report, "--models", models, "--depth", "1", "--ands", ands), t.said.length, t.said[0]?.includes("| unsafe/c.aig | 1 | 2 |")], [0, 1, true]));
@@ -585,6 +636,10 @@ console.log("[what waited beside the other checks]");
 {
   const all = await report;
   line(all.length === 0, `the speed report: an answer after the time is none, of ours and of another; two that differ stop it, whenever they came; a model's queries are told as answered or not, and models left out are named${all.length ? `; not so: ${all.join("; ")}` : ""}`);
+}
+{
+  const all = await session;
+  line(all.length === 0, `our side of BMC is stopped at its time, with what it answered before kept; it keeps what it learned between queries, and times are compared over the queries that both answered${all.length ? `; not so: ${all.join("; ")}` : ""}`);
 }
 {
   const not = await whenever;

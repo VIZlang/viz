@@ -51,7 +51,7 @@ that was accepted or that was compared with another; nothing compared with a sol
 that was named. An option that is empty, given twice, out of its range or of no use to the run is refused: `--seconds`, for
 one, needs `--cadical` or `--minisat`, except in the speed report.
 
-The speed report, on a machine with nothing else to do:
+The speed report, on a machine with nothing else to do, with Node 20.6 or later (its worker needs `module.register`):
 
     npm run build
     npx tsx scripts/sat/baseline.ts --files bench/sat/.cache --models models --depth 10 \
