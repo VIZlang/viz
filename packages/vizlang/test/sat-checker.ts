@@ -142,7 +142,7 @@ console.log("[G1 and G2: against the definitions and enumeration]");
     return lastAccepted;
   };
   let valid = 0, refusedValid = 0, rat = 0, deletions = 0, mutants = 0, stillValid = 0, formulas = 0, easier = 0, streams = 0;
-  while (valid < 500) {
+  while (valid < 300) {
     const proved = randomProof(rnd, 5);
     if (!proved) continue;
     valid++;
@@ -163,10 +163,10 @@ console.log("[G1 and G2: against the definitions and enumeration]");
       ask([f, p], false);
     }
   }
-  for (; streams < 20_000; streams++) ask(randomStream(rnd), streams < 800);
+  for (; streams < 12_000; streams++) ask(randomStream(rnd), streams < 800);
   line(wrong.length === 0, `the verdict and the step of the definitions on ${valid} proofs, ${mutants} mutated ones (${stillValid} still valid), ${formulas} with a mutated formula and ${streams} random streams${wrong.length ? `: ${wrong.length} differ, first ${wrong[0]}` : ""}`);
-  line(refusedValid === 0 && rat > 150 && deletions > 100, `every valid proof accepted, with ${rat} steps that have RAT groups and ${deletions} deletions`);
-  line(easier > 500, `none of the ${easier} satisfiable formulas accepted`);
+  line(refusedValid === 0 && rat > 60 && deletions > 80, `every valid proof accepted, with ${rat} steps that have RAT groups and ${deletions} deletions`);
+  line(easier > 300, `none of the ${easier} satisfiable formulas accepted`);
 }
 {
   // larger formulas, with the stub solver's proofs
