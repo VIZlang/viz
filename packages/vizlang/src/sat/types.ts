@@ -1,0 +1,41 @@
+// The types that the parts of the solver share (docs/design/0.3-m0-solver.md, section 5.3). Types only: no code.
+
+/** A literal is a DIMACS integer: a variable from 1, negative for its complement; never 0. */
+export type Literal = number;
+/** The clauses of a formula, in order. The checker's id of a clause is its index plus 1. */
+export type Clauses = readonly (readonly Literal[])[];
+
+/** A budget counts work, never time, so that a budget hit is the same on every machine. */
+export interface Budget { conflicts?: number; propagations?: number; ticks?: number }
+
+export interface SolverStats {
+  conflicts: number;
+  decisions: number;
+  propagations: number;
+  ticks: number;
+  clauses: number;
+}
+
+export interface Solver {
+  /** the next variable, from 1 */
+  newVar(): number;
+  /** between calls; the clause's input id is its order */
+  addClause(lits: readonly Literal[]): void;
+  solve(assumptions?: readonly Literal[], budget?: Budget): "sat" | "unsat" | "unknown";
+  /** after "sat": the model (undefined: not assigned) */
+  value(lit: Literal): boolean | undefined;
+  /** after "unsat" under assumptions: the failed assumptions */
+  core(): number[];
+  /** whether an assumption is in the core */
+  failed(lit: Literal): boolean;
+  /** a preferred phase */
+  setPhase(lit: Literal): void;
+  /** kept for later inprocessing (section 3.7) */
+  freeze(v: number): void;
+  melt(v: number): void;
+  stats(): SolverStats;
+}
+
+/** The answer of a one-shot solve with proof logging. The proof is the checker's stream (section 2.3). */
+export type ProofResult = { result: "sat"; model: Int8Array } | { result: "unsat"; proof: Int32Array } | { result: "unknown" };
+export type SolveWithProof = (clauses: Clauses) => ProofResult;
