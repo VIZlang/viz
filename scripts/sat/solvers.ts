@@ -84,6 +84,8 @@ export interface External {
   command: string[];
   args(o: { seconds: number; proof: boolean }): string[];
   proves: boolean;
+  /** the line that says "sat" or "unsat", with its end: a line that was cut when the program was stopped is no answer */
+  says: RegExp;
   /** how a run ends that the program itself stopped at its time limit; every other run without an answer is a failure */
   gaveUp(code: number | null, output: string): boolean;
   /** false: it has no time limit of its own, so it is stopped from outside, at the same time */
@@ -94,25 +96,36 @@ export interface External {
   own: RegExp;
 }
 /** a command: words, or, if one has a space in it, a JSON array of them */
-export const words = (command: string): string[] => (command.trim().startsWith("[") ? JSON.parse(command) as string[] : command.trim().split(/\s+/));
+export function words(command: string): string[] {
+  const list: unknown = command.trim().startsWith("[") ? JSON.parse(command) : command.trim().split(/\s+/);
+  if (!Array.isArray(list) || list.length === 0 || !list.every((w) => typeof w === "string") || list[0] === "") throw new Error(`a command is words, or a JSON array of them, not ${command}`);
+  return list as string[];
+}
+/** as the SAT competitions have it */
+const SAYS = /^s (SATISFIABLE|UNSATISFIABLE)[ \t]*\r?\n/m;
 export const cadical = (command: string): External => ({
-  name: "CaDiCaL", command: words(command), proves: true, stops: true, gaveUp: (code, output) => code === 0 && /^c UNKNOWN\s*$/m.test(output), propagations: /^c propagations:\s+(\d+)/m, own: /^c total process time since initialization:\s+([\d.]+)/m,
+  name: "CaDiCaL", command: words(command), proves: true, stops: true, says: SAYS, gaveUp: (code, output) => code === 0 && /^c UNKNOWN\s*$/m.test(output), propagations: /^c propagations:\s+(\d+)/m, own: /^c total process time since initialization:\s+([\d.]+)/m,
   args: ({ seconds, proof }) => ["-t", String(seconds), ...(proof ? ["--lrat", "--binary", "query.cnf", "proof.lrat"] : ["query.cnf"])],
 });
 export const minisat = (command: string): External => ({
-  name: "MiniSat", command: words(command), proves: false, stops: true,
+  name: "MiniSat", command: words(command), proves: false, stops: true, says: /^(SATISFIABLE|UNSATISFIABLE)[ \t]*\r?\n/m,
   gaveUp: (code, output) => (code === 0 && /^INDETERMINATE\s*$/m.test(output)) || (code === 1 && /^\*\*\* INTERRUPTED \*\*\*\s*$/m.test(output)), // the second while it reads the file
   propagations: /^propagations\s*:\s+(\d+)/m, own: /^CPU time\s*:\s+([\d.]+)/m,
   args: ({ seconds }) => [`-cpu-lim=${seconds}`, "query.cnf", "model.txt"],
 });
 /** ours as a program, from the built package (scripts/sat/solve.mjs) */
 export const built = (): External => ({
-  name: "ours", command: [process.execPath, fileURLToPath(new URL("solve.mjs", import.meta.url))], proves: true, stops: false, gaveUp: () => false, propagations: /^c propagations:\s+(\d+)/m, own: /^c total seconds: ([\d.e-]+)/m,
+  name: "ours", command: [process.execPath, fileURLToPath(new URL("solve.mjs", import.meta.url))], proves: true, stops: false, says: SAYS, gaveUp: () => false, propagations: /^c propagations:\s+(\d+)/m, own: /^c total seconds: ([\d.e-]+)/m,
   args: ({ proof }) => ["query.cnf", ...(proof ? ["proof.lrat"] : [])],
 });
 
 export interface Run {
   answer: Answer;
+  /** The program did not end with the exit code of its answer: it was stopped, or failed, after it had printed it. The answer is
+   *  compared as any other, but the model and the proof may be cut short, so there are none here. */
+  cut: boolean;
+  /** why a program that printed its answer then failed, or null: a failure stops the harness, after the answer was compared */
+  failed: string | null;
   /** the literals that are true, after "sat" */
   model: number[];
   /** after "unsat", for the checker, when a proof was asked for */
@@ -126,38 +139,49 @@ export interface Run {
   own: number | null;
   output: string;
 }
-interface Done { code: number | null; output: string; seconds: number; late: boolean }
+interface Done { /** null: a signal ended it */ code: number | null; /** what it printed, the errors too */ output: string; printed: string; /** until its end, also if another process still holds its output */ seconds: number; /** it was stopped, or it ended while it was to be */ late: boolean }
 /** Runs a command in `dir`; after `seconds` and `more` it is stopped. */
 export function run(command: string[], dir: string, seconds: number, more = 5): Promise<Done> {
   return new Promise((done, fail) => {
-    const start = performance.now(), child = spawn(command[0]!, command.slice(1), { cwd: dir, stdio: ["ignore", "pipe", "pipe"] }), chunks: Buffer[] = [];
-    let late = false;
-    const timer = setTimeout(() => { late = true; child.kill("SIGKILL"); }, 1000 * (seconds + more));
-    child.stdout.on("data", (d: Buffer) => chunks.push(d));
+    const ms = 1000 * (seconds + more);
+    if (!(ms < 2 ** 31)) throw new RangeError(`${seconds} seconds are more than a timer holds`); // it would end at once
+    const start = performance.now(), child = spawn(command[0]!, command.slice(1), { cwd: dir, stdio: ["ignore", "pipe", "pipe"] }), chunks: Buffer[] = [], out: Buffer[] = [];
+    let late = false, took: number | null = null, drain: NodeJS.Timeout | undefined;
+    const text = (list: Buffer[]): string => Buffer.concat(list).toString("utf8");
+    const timer = setTimeout(() => {
+      late = true;
+      child.kill("SIGKILL");
+      // what it printed is still read; a process of its own that lives on may hold the output for ever
+      drain = setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); }, 1000);
+    }, ms);
+    child.stdout.on("data", (d: Buffer) => { chunks.push(d); out.push(d); });
     child.stderr.on("data", (d: Buffer) => chunks.push(d));
-    child.on("error", (e) => { clearTimeout(timer); fail(e); });
-    child.on("close", (code) => { clearTimeout(timer); done({ code, output: Buffer.concat(chunks).toString("utf8"), seconds: (performance.now() - start) / 1000, late }); });
+    child.on("error", (e) => { clearTimeout(timer); clearTimeout(drain); fail(e); });
+    child.on("exit", () => { took = (performance.now() - start) / 1000; });
+    child.on("close", (code) => { clearTimeout(timer); clearTimeout(drain); done({ code, output: text(chunks), printed: text(out), seconds: took ?? (performance.now() - start) / 1000, late }); });
   });
 }
-/** Solves with a program, in the folder `dir`. A run that is no answer and no end of its time is an exception,
- *  whenever it ends: the harness must not take a program that does not start, or that fails, for one that agrees or that had
- *  too little time. */
+/** Solves with a program, in the folder `dir`. An answer that it gave is one whenever it ended: by its exit code, also if it was
+ *  late, or on its output, as a whole line, also if it was stopped after it. A run that is no answer and no end of its time is an
+ *  exception: the harness must not take a program that does not start, or that fails, for one that agrees or that had too little
+ *  time. */
 export async function solveWith(p: External, clauses: Clauses, variables: number, dir: string, o: { seconds: number; proof?: boolean }): Promise<Run> {
   const at = (f: string): string => path.join(dir, f), proof = o.proof === true && p.proves;
   for (const f of ["proof.lrat", "model.txt"]) fs.rmSync(at(f), { force: true });
   fs.writeFileSync(at("query.cnf"), dimacs(clauses, { variables }));
   const r = await run([...p.command, ...p.args({ seconds: o.seconds, proof })], dir, o.seconds, p.stops ? 5 : 0);
-  const answer: Answer = r.late ? "unknown" : r.code === 10 ? "sat" : r.code === 20 ? "unsat" : "unknown";
-  if (answer === "unknown" && !r.late && !(p.gaveUp(r.code, r.output) && r.seconds >= o.seconds * 0.9)) throw new Error(`${p.name} gave no answer (exit code ${r.code} after ${r.seconds.toFixed(1)} s of ${o.seconds}): ${r.output.trim().slice(-300)}`);
-  const said = /^s (SATISFIABLE|UNSATISFIABLE)\s*$/m.exec(r.output)?.[1];
-  if (said && answer !== "unknown" && said !== (answer === "sat" ? "SATISFIABLE" : "UNSATISFIABLE")) throw new Error(`${p.name} says ${said} and ends with ${r.code}`);
+  const byCode = r.code === 10 ? "sat" : r.code === 20 ? "unsat" : null, line = p.says.exec(r.printed)?.[1], byLine = line === "SATISFIABLE" ? "sat" : line === "UNSATISFIABLE" ? "unsat" : null;
+  if (byCode && byLine && byCode !== byLine) throw new Error(`${p.name} says ${line} and ends with ${r.code}`);
+  const answer: Answer = byCode ?? byLine ?? "unknown", cut = byCode === null && byLine !== null, end = `(exit code ${r.code} after ${r.seconds.toFixed(1)} s of ${o.seconds}): ${r.output.trim().slice(-300)}`;
+  const stopped = r.late && r.code === null, over = stopped || (p.gaveUp(r.code, r.output) && r.seconds >= o.seconds * 0.9);
+  if (answer === "unknown" && !over) throw new Error(`${p.name} gave no answer ${end}`);
   const text = fs.existsSync(at("model.txt")) ? fs.readFileSync(at("model.txt"), "utf8") : [...r.output.matchAll(/^v (.*)$/gm)].map((m) => m[1]).join(" ");
-  const bytes = proof && answer === "unsat" && fs.existsSync(at("proof.lrat")) ? fs.readFileSync(at("proof.lrat")) : null;
-  let checkable: Int32Array | null = null, malformed = proof && answer === "unsat" && !bytes ? "there is none" : null;
+  const bytes = proof && byCode === "unsat" && fs.existsSync(at("proof.lrat")) ? fs.readFileSync(at("proof.lrat")) : null;
+  let checkable: Int32Array | null = null, malformed = proof && byCode === "unsat" && !bytes ? "there is none" : null;
   if (bytes) try { checkable = toChecker(clauses, parseLrat(bytes)); } catch (e) { malformed = (e as Error).message; }
   const count = p.propagations.exec(r.output)?.[1], own = p.own.exec(r.output)?.[1];
   return {
-    answer, model: answer === "sat" ? (text.match(/-?\d+/g) ?? []).map(Number).filter((l) => l !== 0) : [], seconds: r.seconds, output: r.output,
+    answer, cut, failed: cut && !stopped ? `${p.name} said "${answer}" and then failed ${end}` : null, model: byCode === "sat" ? (text.match(/-?\d+/g) ?? []).map(Number).filter((l) => l !== 0) : [], seconds: r.seconds, output: r.output,
     proof: checkable, malformed, proofBytes: bytes?.length ?? 0, propagations: count === undefined ? null : Number(count), own: own === undefined ? null : Number(own),
   };
 }

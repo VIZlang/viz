@@ -9,7 +9,8 @@
 //     --certify N             the certificate checker on the models of up to N latches in that cone
 //       --states N            the most states to go through (2000)
 // Every bad literal of a model is looked at, each as a model of its own. What is left out is named. It ends with 1 if something is
-// wrong, and if nothing was looked at.
+// wrong, if nothing was looked at, and if BMC does not show what it was asked to (check.ts, shownNothing). An option of a mode that
+// is not asked for is refused.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,7 +25,7 @@ import { random } from "../../packages/vizlang/test/sat-cnf.js";
 import { shownNothing, type Options } from "./check.js";
 import { differential, told } from "./differential.js";
 import { bmc } from "./families.js";
-import { leftOut, values, whole } from "./options.js";
+import { leftOut, MOST_SECONDS, values, whole } from "./options.js";
 import type { Problem } from "./problem.js";
 import { cadical, inScratch, minisat, ours, run, words } from "./solvers.js";
 
@@ -38,6 +39,10 @@ export function* modelFiles(dir: string, only = ""): Iterable<{ name: string; by
 export function properties(name: string, m: Sequential): { name: string; model: Sequential }[] {
   const bad = m.bad.length > 0 ? m.bad : m.outputs;
   return Array.from(bad, (b, i) => ({ name: bad.length === 1 ? name : `${name}, bad literal ${i + 1} of ${bad.length}`, model: coneOfInfluence({ ...m, outputs: none, bad: Int32Array.of(b) }).model }));
+}
+/** An AIGER file; an exception names it. */
+export function aiger(name: string, bytes: Uint8Array): AigerFile {
+  try { return parseAiger(bytes); } catch (e) { throw new Error(`${name}: ${(e as Error).message}`); }
 }
 const same = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && Buffer.compare(a, b) === 0;
 
@@ -137,17 +142,20 @@ export function certificates(m: Sequential, r: { states: number[][]; bad: number
 type Log = (line: string) => void;
 /** Returns the exit code. */
 export async function main(args: string[], log = console.log as Log, each = console.error as Log): Promise<number> {
-  const v = values(args, ["models", "only", "aigtoaig", "aigsim", "depth", "ands", "cadical", "minisat", "conflicts", "propagations", "seconds", "out", "certify", "states"]);
+  const v = values(args, ["models", "only", "aigtoaig", "aigsim", "depth", "ands", "cadical", "minisat", "conflicts", "propagations", "seconds", "out", "certify", "states"], {
+    needs: { ...Object.fromEntries(["ands", "cadical", "minisat", "conflicts", "propagations", "out"].map((k) => [k, ["depth"]])), seconds: ["cadical", "minisat"], states: ["certify"] },
+    apart: ["aigtoaig", "aigsim"].flatMap((k) => ["depth", "certify"].map((mode) => [k, mode])),
+  });
   if (!v.models) throw new Error("--models DIR is needed");
   const depth = whole(v, "depth"), ands = whole(v, "ands", 20_000), latches = whole(v, "certify"), states = whole(v, "states", 2000, 1);
-  const o: Options = { budget: { conflicts: whole(v, "conflicts", 20_000), propagations: whole(v, "propagations", 100_000_000) }, seconds: whole(v, "seconds", 300, 1), references: [...(v.cadical ? [cadical(v.cadical)] : []), ...(v.minisat ? [minisat(v.minisat)] : [])] };
+  const o: Options = { budget: { conflicts: whole(v, "conflicts", 20_000), propagations: whole(v, "propagations", 100_000_000) }, seconds: whole(v, "seconds", 300, 1, MOST_SECONDS), references: [...(v.cadical ? [cadical(v.cadical)] : []), ...(v.minisat ? [minisat(v.minisat)] : [])] };
   const command = (k: string): string[] | null => (v[k] ? words(v[k]!) : null), start = performance.now(), lap = (): string => `${((performance.now() - start) / 1000).toFixed(0)} s`;
   const wrong: string[] = [], empty: string[] = [];
   if (depth === undefined && latches === undefined) await inScratch(async (dir) => {
     let n = 0, whole = 0;
     for (const { name, bytes } of modelFiles(v.models!, v.only)) {
       n++;
-      if (same(writeAiger(parseAiger(bytes)), bytes)) whole++;
+      if (same(writeAiger(aiger(name, bytes)), bytes)) whole++;
       const why = await readers(bytes, dir, command("aigtoaig"), command("aigsim"));
       if (why) { wrong.push(name); log(`WRONG ${name}: ${why}`); }
       if (n % 25 === 0) each(`${n} files, ${lap()}`);
@@ -159,7 +167,7 @@ export async function main(args: string[], log = console.log as Log, each = cons
   const left: { name: string; why: string }[] = [];
   const all = function* (why: (m: Sequential) => string | null): Iterable<{ file: string; name: string; model: Sequential }> {
     for (const { name: file, bytes } of modelFiles(v.models!, v.only)) {
-      const list = properties(file, parseAiger(bytes).model);
+      const list = properties(file, aiger(file, bytes).model);
       if (list.length === 0) left.push({ name: file, why: "nothing is bad in them" });
       for (const x of list) { const not = why(x.model); if (not) left.push({ name: x.name, why: not }); else yield { file, ...x }; }
     }

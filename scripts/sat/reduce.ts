@@ -1,6 +1,7 @@
 // Makes a problem on which a solver fails smaller (docs/design/0.3-m0-solver.md, 6.2): delta debugging (Zeller and
 // Hildebrandt, "Simplifying and Isolating Failure-Inducing Input", 2002) over the clauses and queries, then the assumptions,
-// then the literals, until nothing more can go; then the variables are numbered again without gaps.
+// then the literals, until nothing more can go; then the variables are numbered again without gaps, and the same goes on with
+// that problem if it still fails, since a defect can depend on the numbers.
 import type { Problem } from "./problem.js";
 
 type Event = { clause: number[] } | { assume: number[] };
@@ -45,21 +46,21 @@ export async function reduce(p: Problem, last: number, fails: (p: Problem) => Pr
   };
   let events = eventsOf({ ...p, queries: p.queries.slice(0, last + 1) });
   if (!(await ask(events))) return false;
-  for (let before = Infinity; ;) {
-    events = await minimize(events, (part) => ask(part));
+  for (let before = Infinity, variables = p.variables; ;) {
+    const ask_ = (part: readonly Event[]): Promise<boolean> => ask(part, variables);
+    events = await minimize(events, ask_);
     for (let i = 0; i < events.length; i++) {
       const e = events[i]!, put = (l: number[]): Event[] => events.map((x, j) => (j !== i ? x : "clause" in e ? { clause: l } : { assume: l }));
-      events = put(await minimize("clause" in e ? e.clause : e.assume, (part) => ask(put(part))));
+      events = put(await minimize("clause" in e ? e.clause : e.assume, (part) => ask_(put(part))));
     }
     const size = events.reduce((n, e) => n + 1 + ("clause" in e ? e.clause : e.assume).length, 0);
-    if (size >= before || tests >= most) break;
-    before = size;
+    if (tests >= most) return false;
+    if (size < before) { before = size; continue; }
+    // the variables that are left, from 1; and without those that nothing uses
+    const used = [...new Set(events.flatMap((e) => ("clause" in e ? e.clause : e.assume).map(Math.abs)))].sort((a, b) => a - b), to = new Map(used.map((v, i) => [v, i + 1]));
+    const name = (l: number): number => Math.sign(l) * to.get(Math.abs(l))!;
+    const again = events.map((e): Event => ("clause" in e ? { clause: e.clause.map(name) } : { assume: e.assume.map(name) }));
+    if (used.length === variables || !(await ask(again, used.length))) return tests < most;
+    events = again; variables = used.length;
   }
-  // the variables that are left, from 1; and without those that nothing uses
-  const used = [...new Set(events.flatMap((e) => ("clause" in e ? e.clause : e.assume).map(Math.abs)))].sort((a, b) => a - b), to = new Map(used.map((v, i) => [v, i + 1]));
-  const name = (l: number): number => Math.sign(l) * to.get(Math.abs(l))!;
-  const again = events.map((e): Event => ("clause" in e ? { clause: e.clause.map(name) } : { assume: e.assume.map(name) }));
-  const least = tests < most;
-  await ask(again, used.length);
-  return least;
 }

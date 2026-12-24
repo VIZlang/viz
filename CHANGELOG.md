@@ -852,7 +852,8 @@ breaking changes.
   AIGER reader and the evaluator agree with AIGER's own tools on the 324 models of HWMCC 2020. The harness's review
   found that it could lose a disagreement (one between other solvers or with a known answer where ours was unknown,
   one that did not repeat, and one during whose reduction a program failed) and pass a run of nothing; corrected, and
-  every run repeated. Gate `sat-harness`: solvers and stand-ins for other programs with a defect each, all found. The
+  every run repeated. The review of that correction found that an answer which came as the time ended was lost, and
+  options that were ignored in silence; corrected, and the only runs with answers not given in time repeated. Gate `sat-harness`: solvers and stand-ins for other programs with a defect each, all found. The
   speed report is written and still to be taken on a machine with no other load; the CI job is written and not
   enabled; and no verified checker gives a second opinion on ours, which the design records as open. No verdict
   changes.

@@ -2,6 +2,8 @@
 // A plain CNF is a problem with one query, of all its clauses and no assumptions.
 import { dimacs, parseDimacs } from "../../packages/vizlang/src/sat/dimacs.js";
 
+/** the largest variable of a DIMACS file here (src/sat/dimacs.ts) */
+const MOST = 2 ** 30 - 1;
 export type Answer = "sat" | "unsat";
 export interface Query {
   /** the clauses that are there: the first `clauses` of the problem */
@@ -37,7 +39,8 @@ export function writeProblem(p: Problem): string {
 export function readProblem(bytes: Uint8Array, name: string): Problem {
   const text = new TextDecoder().decode(bytes);
   if (!/^p inccnf\s*$/m.test(text)) {
-    const f = parseDimacs(bytes);
+    let f: ReturnType<typeof parseDimacs>;
+    try { f = parseDimacs(bytes); } catch (e) { throw new Error(`${name}: ${(e as Error).message}`); }
     if (f.warnings.length > 0) throw new Error(`${name}: ${f.warnings.join("; ")}`);
     return plain(name, f.variables, f.clauses);
   }
@@ -49,7 +52,7 @@ export function readProblem(bytes: Uint8Array, name: string): Problem {
     if (words.length === 0) return;
     if (words[0] === "c") {
       if (words[1] === "name") p.name = words.slice(2).join(" ");
-      if (words[1] === "variables") p.variables = Math.max(p.variables, words.length === 3 && /^\d{1,9}$/.test(words[2]!) ? Number(words[2]) : bad("a number of variables is expected"));
+      if (words[1] === "variables") p.variables = Math.max(p.variables, words.length === 3 && /^\d+$/.test(words[2]!) && Number(words[2]) <= MOST ? Number(words[2]) : bad("a number of variables is expected"));
       if (words[1] === "known") known = words[2] === "sat" || words[2] === "unsat" ? words[2] : bad("a known answer is sat or unsat");
       return;
     }
@@ -60,6 +63,7 @@ export function readProblem(bytes: Uint8Array, name: string): Problem {
     const literals = numbers.map(Number);
     if (literals.indexOf(0) !== literals.length - 1 || literals.length === 0) bad("one 0 at the end of the line is expected");
     literals.pop();
+    if (literals.some((l) => Math.abs(l) > MOST)) bad(`a variable is over ${MOST}`);
     for (const l of literals) p.variables = Math.max(p.variables, Math.abs(l));
     if (query) { p.queries.push({ clauses: p.clauses.length, assumptions: literals, known }); known = null; } else p.clauses.push(literals);
   });

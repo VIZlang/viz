@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
+import { values } from "./options.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url)), BENCH = path.resolve(HERE, "../../bench/sat");
 export interface Pinned { sha256: string; bytes: number; answer: "sat" | "unsat" | "unknown"; family: string; name: string; url: string; /** the name in the cache, without its ending */ hash: string; file: string }
@@ -38,7 +38,7 @@ export function differs(bytes: Uint8Array, p: Pinned): string | null {
 }
 
 export async function main(args: string[], pinned = instances(), log = console.log as (line: string) => void): Promise<number> {
-  const { values: v } = parseArgs({ args, options: { from: { type: "string" }, download: { type: "boolean" }, cache: { type: "string" } } });
+  const v = values(args, ["from", "cache"], { flags: ["download"] });
   const cache = path.resolve(v.cache ?? path.join(BENCH, ".cache")), missing: string[] = [];
   fs.mkdirSync(cache, { recursive: true });
   let here = 0;

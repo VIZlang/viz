@@ -6,7 +6,7 @@ import type { Budget, Clauses, SolverStats } from "../../packages/vizlang/src/sa
 import { checkLrat } from "../../packages/vizlang/src/trusted/lrat-check.js";
 import { random } from "../../packages/vizlang/test/sat-cnf.js";
 import { asOne, clausesOf, type Answer, type Problem } from "./problem.js";
-import { solveWith, verify, type External, type Subject, type Verified } from "./solvers.js";
+import { solveWith, verify, type External, type Run, type Subject, type Verified } from "./solvers.js";
 
 /** What can be wrong. The first six are defects of the solver, shown by the clauses alone.
  *  - throws: an exception, or an answer that is none of the three;
@@ -16,7 +16,7 @@ import { solveWith, verify, type External, type Subject, type Verified } from ".
  *  - repeat: other answers, models, cores or statistics on a second run;
  *  - unknown: no answer, though no limit was set;
  *  - known: an answer, of ours or of another solver, is not the one that the generator or the published list gives: if it is
- *    shown, that list, the generator or the checker is wrong;
+ *    shown, that list, the generator or the checker is wrong; if it is not proved, which the finding says, the solver may be;
  *  - reference: ours and another solver's answers differ;
  *  - others: those of two other solvers differ;
  *  - reference proof: the checker refuses the other solver's proof, or its model is none, or has a literal and its complement;
@@ -24,8 +24,8 @@ import { solveWith, verify, type External, type Subject, type Verified } from ".
 export type Kind = "throws" | "model" | "core" | "proof" | "repeat" | "unknown" | "known" | "reference" | "others" | "reference proof" | "verified";
 export interface Finding { kind: Kind; /** the index of the query */ query: number; detail: string }
 
-export interface Counts { problems: number; queries: number; sat: number; unsat: number; unknown: number; /** "unsat", and the budget was not enough to prove it again */ unproved: number; proofs: number; proofCells: number; /** answers of ours compared with another solver's, and with whose */ compared: number; comparedWith: Record<string, number>; /** answers of other solvers compared with the known one, or with each other's */ comparedOthers: number; /** not given by another solver in its time */ referenceUnknown: number; referenceProofs: number; verified: number; edited: number; editedAccepted: number; /** edits that no LRAT file can hold, which the verified checker was not asked about, and those of them that ours accepts */ unwritten: number; unwrittenAccepted: number; stricter: Record<string, number> }
-export const noCounts = (): Counts => ({ problems: 0, queries: 0, sat: 0, unsat: 0, unknown: 0, unproved: 0, proofs: 0, proofCells: 0, compared: 0, comparedWith: {}, comparedOthers: 0, referenceUnknown: 0, referenceProofs: 0, verified: 0, edited: 0, editedAccepted: 0, unwritten: 0, unwrittenAccepted: 0, stricter: {} });
+export interface Counts { problems: number; queries: number; sat: number; unsat: number; unknown: number; /** "unsat", and the budget was not enough to prove it again */ unproved: number; /** answers of ours with evidence that was accepted, or that were compared with another */ shown: number; /** problems that ask nothing */ silent: number; proofs: number; proofCells: number; /** answers of ours compared with another solver's, and with whose */ compared: number; comparedWith: Record<string, number>; /** answers of other solvers compared with the known one, or with each other's */ comparedOthers: number; /** not given by another solver in its time */ referenceUnknown: number; referenceProofs: number; verified: number; edited: number; editedAccepted: number; /** edits that no LRAT file can hold, which the verified checker was not asked about, and those of them that ours accepts */ unwritten: number; unwrittenAccepted: number; stricter: Record<string, number> }
+export const noCounts = (): Counts => ({ problems: 0, queries: 0, sat: 0, unsat: 0, unknown: 0, unproved: 0, shown: 0, silent: 0, proofs: 0, proofCells: 0, compared: 0, comparedWith: {}, comparedOthers: 0, referenceUnknown: 0, referenceProofs: 0, verified: 0, edited: 0, editedAccepted: 0, unwritten: 0, unwrittenAccepted: 0, stricter: {} });
 
 export interface Options {
   /** the most work on a query; past it its answer is "unknown", which is counted. Without one it is a finding */
@@ -70,8 +70,9 @@ const limited = (b: Budget | undefined): b is Budget => b !== undefined && Objec
 /** The first thing wrong with the answers to a problem, or null. It returns at once with what it saw: nothing that is run after
  *  that can lose it. */
 export async function examine(p: Problem, s: Subject, o: Options = {}, counts: Counts = noCounts()): Promise<Finding | null> {
-  const proofs: { query: number; clauses: Clauses; proof: Int32Array }[] = [];
+  const proofs: { query: number; clauses: Clauses; proof: Int32Array }[] = [], shown = new Set<number>(), show = (q: number): void => { if (!shown.has(q)) { shown.add(q); counts.shown++; } };
   counts.problems++;
+  if (p.queries.length === 0) counts.silent++;
   const first = pass(p, s, o.budget, (q, said) => {
     const query = p.queries[q]!, clauses = clausesOf(p, query), wrong = (kind: Kind, detail: string): Finding => ({ kind, query: q, detail });
     counts.queries++;
@@ -82,6 +83,7 @@ export async function examine(p: Problem, s: Subject, o: Options = {}, counts: C
       const not = query.assumptions.find((l) => !holds(l));
       if (not !== undefined) return wrong("model", `the assumption ${not} is not true`);
       counts.sat++;
+      show(q);
     } else if (said.answer === "unsat") {
       const core = said.core!, strange = core.find((l) => !query.assumptions.includes(l));
       if (strange !== undefined) return wrong("core", `${strange} is in the core and is no assumption`);
@@ -95,60 +97,69 @@ export async function examine(p: Problem, s: Subject, o: Options = {}, counts: C
         const checked = checkLrat(refuted, r.proof);
         if (!checked.accepted) return wrong("proof", `refused at step ${checked.step}: ${checked.reason}`);
         counts.proofs++;
+        show(q);
         counts.proofCells += r.proof.length;
         proofs.push({ query: q, clauses: refuted, proof: r.proof });
       } else if (limited(o.budget)) { counts.unproved++; } else return wrong("proof", "a new solver gives no answer on the clauses with the core");
       counts.unsat++;
     } else return wrong("throws", `the answer is ${String(said.answer)}`);
-    if (query.known && query.known !== said.answer) return wrong("known", `"${said.answer}" is shown, and the known answer is "${query.known}"`);
+    if (query.known && query.known !== said.answer) return wrong("known", `"${said.answer}" is ${shown.has(q) ? "shown" : "not proved in the budget"}, and the known answer is "${query.known}"`);
+    if (query.known) show(q);
     return null;
   });
   if (first.finding) return first.finding;
   const second = pass(p, s, o.budget), at = first.said.findIndex((x, i) => JSON.stringify(x) !== JSON.stringify(second.said[i]));
   if (second.finding) return { ...second.finding, kind: "repeat", detail: `the second run ${second.finding.detail}` };
   if (at >= 0) return { kind: "repeat", query: at, detail: `${short(first.said[at]!)}, then ${short(second.said[at]!)}` };
-  return (await against(p, first.said, o, counts)) ?? (o.verified ? await twoCheckers(proofs, o.verified, o, counts) : null);
+  return (await against(p, first.said, o, counts, show)) ?? (o.verified ? await twoCheckers(proofs, o.verified, o, counts) : null);
 }
 const short = (s: Said): string => { const t = JSON.stringify(s); return t.length > 300 ? `${t.slice(0, 300)}...` : t; };
 
+/** what is wrong with the model or the proof of another solver, or null */
+function evidence(clauses: Clauses, r: Run): string | null {
+  if (r.answer === "sat") {
+    const yes = new Set(r.model), both = r.model.find((l) => yes.has(-l));
+    return both !== undefined ? `the model has ${both} and ${-both}` : models(clauses, (l) => yes.has(l)) ? null : "the model is none";
+  }
+  if (r.malformed !== null) return `the proof cannot be read: ${r.malformed}`;
+  const checked = r.proof && checkLrat(clauses, r.proof);
+  return checked && !checked.accepted ? `the proof is refused at step ${checked.step}: ${checked.reason}` : null;
+}
+
 /** Each query as one formula, to the other solvers. Each answer is compared, as soon as it is there, with every other: ours if we
- *  have one, the known one, and those of the solvers asked before. */
-async function against(p: Problem, said: Said[], o: Options, counts: Counts): Promise<Finding | null> {
+ *  have one, the known one, and those of the solvers asked before. A finding tells all of them. */
+async function against(p: Problem, said: Said[], o: Options, counts: Counts, show: (q: number) => void): Promise<Finding | null> {
   for (const [q, query] of p.queries.entries()) {
     const clauses = asOne(p, query), mine = said[q]!.answer, given: { who: string; answer: string; kind: Kind }[] = [];
     if (mine !== "unknown") given.push({ who: "ours", answer: mine, kind: "reference" });
     if (query.known) given.push({ who: "the known answer", answer: query.known, kind: "known" });
     for (const reference of o.references ?? []) {
-      const r = await solveWith(reference, clauses, p.variables, o.dir!, { seconds: o.seconds ?? 300, proof: true }), wrong = (detail: string): Finding => ({ kind: "reference proof", query: q, detail });
+      const r = await solveWith(reference, clauses, p.variables, o.dir!, { seconds: o.seconds ?? 300, proof: true });
       if (r.answer === "unknown") { counts.referenceUnknown++; continue; }
-      if (r.answer === "sat") {
-        const yes = new Set(r.model), both = r.model.find((l) => yes.has(-l));
-        if (both !== undefined) return wrong(`the model of ${reference.name} has ${both} and ${-both}`);
-        if (!models(clauses, (l) => yes.has(l))) return wrong(`the model of ${reference.name} is none`);
-      } else if (r.malformed !== null) {
-        return wrong(`the proof of ${reference.name} cannot be read: ${r.malformed}`);
-      } else if (r.proof) {
-        const checked = checkLrat(clauses, r.proof);
-        if (!checked.accepted) return wrong(`the proof of ${reference.name} is refused at step ${checked.step}: ${checked.reason}`);
-        counts.referenceProofs++;
-      }
-      for (const g of given) {
-        if (g.kind === "reference") { counts.compared++; counts.comparedWith[reference.name] = (counts.comparedWith[reference.name] ?? 0) + 1; } else counts.comparedOthers++;
-        if (r.answer !== g.answer) return { kind: g.kind, query: q, detail: `${reference.name} says "${r.answer}"; ${given.map((x) => `${x.who}: "${x.answer}"`).join(", ")}${mine === "unknown" ? "; ours gave no answer in the budget" : ""}` };
-      }
+      for (const g of given) if (g.kind === "reference") { counts.compared++; counts.comparedWith[reference.name] = (counts.comparedWith[reference.name] ?? 0) + 1; show(q); } else counts.comparedOthers++;
+      const answers = `${reference.name} says "${r.answer}"; ${given.map((x) => `${x.who}: "${x.answer}"`).join(", ")}${mine === "unknown" ? "; ours gave no answer in the budget" : ""}`, differs = given.find((g) => g.answer !== r.answer);
+      const why = r.cut ? null : evidence(clauses, r);
+      if (why) return { kind: "reference proof", query: q, detail: `${reference.name}: ${why}; ${answers}` };
+      if (differs) return { kind: differs.kind, query: q, detail: answers };
+      if (r.failed) throw new Error(r.failed);
+      if (r.proof) counts.referenceProofs++;
       given.push({ who: reference.name, answer: r.answer, kind: "others" });
     }
   }
   return null;
 }
 
-/** Why a run without a finding shows nothing, or null. Such a run must not pass. */
+/** Why a run without a finding does not show what it was asked to, or null. Such a run must not pass. One rule: an answer is shown
+ *  if evidence for it was accepted, or if it was compared with another; and what is given to a run is used in it. */
 export function shownNothing(c: Counts, o: Options): string | null {
   if (c.problems === 0) return "there was no problem";
   if (c.queries === 0) return "no problem had a query";
+  if (c.silent > 0) return `problems without a query: ${c.silent}`;
   if (c.sat + c.unsat === 0) return "no query was answered";
+  if (c.shown === 0) return "no answer has evidence or was compared with another";
   for (const r of o.references ?? []) if (!c.comparedWith[r.name]) return `no answer was compared with ${r.name}'s`;
-  if (o.verified && c.proofs > 0 && c.verified === 0) return "no proof went to the verified checker";
+  if (o.verified && c.verified === 0) return "no proof went to the verified checker";
+  if (o.verified && o.edits && c.edited === 0) return "no edited proof went to the verified checker";
   return null;
 }
 

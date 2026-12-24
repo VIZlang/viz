@@ -45,8 +45,11 @@ A verified LRAT checker is optional (`--verified COMMAND`, with the arguments of
     npx tsx scripts/sat/models.ts --models models --certify 60 --states 10000
 
 A finding is a folder in `sat-findings`, with the problem as it was, the reduced one, and the commands that show it again
-(for a POSIX shell, and as a list of words). A run ends with 1 if there is a finding, and if it shows nothing: no file, no
-answer, or none compared with a solver that was given.
+(for a POSIX shell, and as a list of words; both run from the root of the repository). A run ends with 1 if there is a
+finding, and if it does not show what it was asked to: no file, or one without a query; no answer of ours with evidence
+that was accepted or that was compared with another; nothing compared with a solver, or given to the verified checker,
+that was named. An option that is empty, given twice, out of its range or of no use to the run is refused: `--seconds`, for
+one, needs `--cadical` or `--minisat`, except in the speed report.
 
 The speed report, on a machine with nothing else to do:
 
