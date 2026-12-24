@@ -40,8 +40,9 @@ breaking changes.
   longer a try: the message is sent again when the receiver asks, for as long as it is deferred, those behind it wait,
   and `close` ends the wait. `serveDurable` did not lose such a message, but ignored `Retry-After` from a `serveHttp`
   receiver and counted each new hand-off as a copy, which could report a breach of the `dup` budget; it no longer
-  does. Any other 5xx is as before. Two services that defer each other's message now wait where each gave its message
-  up (L0-F12, open).
+  does. Any other 5xx is as before. Two services whose messages crossed at the end of a conversation, and that use
+  its key again, can now wait for each other for ever, which no earlier version does; the conversation keeps its place in
+  the port's `max` (L0-F12, open, to be closed before 0.2).
 - **`close` of `serveHttp` left the waits between tries.** A message waiting for its next try held the process for up to `retryDelay` and was
   told lost only then. The waits now end at `close`, and `onLost` is called for each such message before its promise resolves.
 - **`serveHttp` with a `retryDelay` or a `timeout` over 2^31 - 1 ms.** Node.js fires a timer that long after 1 ms, so every try of a message

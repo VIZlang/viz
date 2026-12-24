@@ -148,7 +148,8 @@ suggests. The language reference is [spec.md](spec.md).
     peer's message without it (docs/design/durable-l0.md, C4r). The sender must then send the same message, with the
     same id, before any later one of that conversation, for as long as it is deferred: the adapters of VIZ do. A
     client that gives it up and goes on has lost a message, so its port must declare `loss`; without it, a later
-    message of that client may settle one of the component's that the client did not take (L0-F11, open). The
+    message of that client may settle one of the component's that the client did not take (L0-F11, open). The same holds
+    of a message given up for any other answer: `serveHttp` gives one up after `attempts` tries that failed (a 502, say). The
     deferred message is taken at the latest once nothing beyond what it implies is in flight on its queue; and once
     the transport has settled the messages the peer took before it sent it, if the peer kept the contract's `queue`;
     sent early (before taking a message whose settlement came first) only messages without opaque or ordered values,
@@ -169,7 +170,8 @@ suggests. The language reference is [spec.md](spec.md).
     over HTTP, answer the POST, or answer it when the other request gets the 503). Otherwise a message can wait as
     long as the component has, at every retry, a message in flight on that queue (durable-l0.md, L0-F9, open). Two
     VIZ services whose messages crossed at the end of a conversation, and that use its key again, can each wait for
-    the other for ever (L0-F12, open): neither loses a message, and only that conversation stops. A message with a
+    the other for ever (L0-F12, open): neither loses a message, but that conversation keeps its place in the
+    port's `max`, so with `max 1` no other key can open a conversation there, and with more each such key takes one. A message with a
     value of type `time` or a timeline value is checked against its window at each attempt: one whose window passes
     while it is deferred is then rejected (`late` or `window`), not taken.
   - The sender must give the original and every copy the same message id (`receive`'s `id` option, or the

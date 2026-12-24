@@ -1750,8 +1750,11 @@ contract (1,110 contracts, 60 walks each), 5 of 66,600 ended so, each on a key t
 crossed at its end.
 
 **Consequence.** Nothing is settled that was not taken, and no step differs from the model's: the two queues of that key
-stop, the others go on. Before the adapter kept deferred messages (section 6.6), each side gave its message up after
-three tries, on a port without a `loss` budget: the wait was short, and what it ended in was a lost message.
+stop. Its conversation stays open and keeps its place in `max`: with `max 1` no other key can open one on that port, which
+stops whole, and with more each such key takes one place for good. Before the adapter kept deferred messages (section 6.6),
+each side gave its message up after three tries, on a port without a `loss` budget: the wait was short, and what it ended
+in was a lost message. Before L0-F8 was repaired there was no wait: X was received at once, by a receipt that nothing had
+shown, the same that loses a message in L0-F8. So the wait is what the repair of L0-F8 costs here until this item is closed.
 
 **Solutions.** (a) Follow the peer's real run across the end of a conversation (L0-F9, solution (a)): neither message
 is deferred then. (b) Take the message with `G` not empty (L0-F9, solution (b)). At one of the two ends that is enough,
