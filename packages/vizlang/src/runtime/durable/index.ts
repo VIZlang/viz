@@ -253,10 +253,16 @@ export interface HandOff {
    *  receiver may have taken it already. To a receiver that acts on copies (`DurableOptions.copies`) it is handed only
    *  once a commit has counted its copies against the `dup` budgets (4.7) */
   again: boolean;
-  /** false once the run has stopped, or the attempt is over: the operator has settled the unit (OU, 11.5), or a later
-   *  hand-off of its queue was made. It is never true again. A transport that tries again on its own tests it in the same
-   *  synchronous turn as each try (R6) */
+  /** false once the run has stopped, or the attempt is over: the operator has settled the unit (OU, 11.5), a later
+   *  hand-off of its queue was made, or its instance is quarantined (Q12). After a commit on the instance that threw, which the
+   *  store may have applied all the same, it reads the store, and is true only if that commit was not applied. It is never
+   *  true again. A transport that tries again on its own tests it in the same synchronous turn as each try (R6) */
   live(): boolean;
+  /** set by a transport that waits between its tries: called once, after `live` became false (after a commit that threw, once
+   *  a read of the store says so), so that it need not wait for the rest of its pause. It is called on its own, in a microtask,
+   *  never within the entry that ended the attempt: it may take an entry (`wake`) as any code of the host may, and an error it
+   *  throws goes to `onNotice` */
+  ended?: () => void;
   /** keeps the unit from being handed again in this run, whatever wakes its publisher, until the function returned is
    *  called: for a unit that stays in flight and that another hand-off now would not settle (the HTTP adapter: a receiver
    *  that has recorded it and cannot answer it, or that goes on refusing it, durable-op6.md 11.5). A delay, no answer:
@@ -526,6 +532,8 @@ interface Mem {
   listed: boolean;
   waits: boolean;
   quarantined: boolean;
+  /** a commit of this run on x threw, and no check has passed since: the store may have applied it or not (`goesOn`) */
+  doubt?: boolean;
   /** the store breach that quarantined x: reported once, and thrown again by whatever goes on from before it (Q12) */
   breach?: StoreBreach;
   /** the store had no instance of it when this entry read it, and no commit has made one since */
@@ -568,6 +576,8 @@ const SLEW = 1 / 8, GRAIN = 50;
 
 /** A publisher (3.5), per instance and queue. */
 interface Pub {
+  /** its instance */
+  x: string;
   queue: Queue;
   /** a unit handed and not yet settled */
   busy: boolean;
@@ -654,6 +664,11 @@ const evictedOf = (evicted: Record<string, number>, port: string): number => (Ob
 const takes = (d: Delivery) => d.outcome === "received" || d.outcome === "replayed" || d.outcome === "discarded";
 /** whether an answer is that of an input taken (not a refusal, nor a committed rejection, nor one beyond `max`) */
 const taken = (a: Delivery | UnitAnswer) => ("deliveries" in a ? a.outcome === "taken" : takes(a));
+/** the acknowledgement of a delivery's options, called as the method of them it may be */
+function ackOf<A>(o: { ack?: (a: A, replayed?: boolean) => void }): ((a: A, replayed?: boolean) => void) | undefined {
+  const { ack } = o;
+  return ack && ((a, replayed) => ack.call(o, a, replayed));
+}
 /** the answer of a retry, or of a step, in the shape the entry declares (the response index holds a delivery's or a
  *  unit's): `receive` gets a Delivery, and `receiveUnit` a UnitAnswer. A choice where the design is silent: a
  *  `receive` retry of one message of a committed unit gets that message's delivery, and a `receiveUnit` retry of a
@@ -937,7 +952,7 @@ export class DurableRuntime {
     this.frame?.own.add(e);
     if (typeof e === "object" && e !== null) this.owedErrors.set(e, from); else this.owedValue = { e, from };
   }
-  private owedOf(e: unknown): Owed | undefined { return typeof e === "object" && e !== null ? this.owedErrors.get(e) : this.owedValue !== null && Object.is(this.owedValue.e, e) ? this.owedValue.from : undefined; }
+  private owedOf(e: unknown): Owed | undefined { return typeof e === "object" && e !== null ? this.owedErrors.get(e) : this.owedValue !== null && same(this.owedValue.e, e) ? this.owedValue.from : undefined; }
   /** whether `e` is an error of this run's clock, and not of its store */
   isClockError(e: unknown): boolean { const from = this.owedOf(e); return from === "clock" || from === "arming"; }
   /** whether `e`, just thrown by an entry, is an error of its clock at a reading to arm a timer (`now`), which cut nothing of the step
@@ -1239,6 +1254,7 @@ export class DurableRuntime {
     this.opts.observe?.({ t: "check", x, result, D });
     if (result.verdict === "pass") {
       m.expect = result.c;
+      m.doubt = false;
       this.toTell(m, this.payloadOf(D).lost);
       m.effects = [];
       m.handed = new Set();
@@ -1251,6 +1267,7 @@ export class DurableRuntime {
       throw new RunStopped(`fenced at a check of '${x}' (K6)`);
     }
     m.quarantined = true;
+    this.endAll(x);
     result.named.operator = this.operatorRecords();
     // (this run acts on x no more, and a record in breach may be readable all the same: what it says was lost is told now)
     try { this.toTell(m, this.payloadOf(D).lost); } catch { /* not readable */ }
@@ -1322,6 +1339,7 @@ export class DurableRuntime {
   private stopRun(reason: string): void {
     if (this.stopped) return;
     this.stopped = true;
+    this.endAll();
     const effects: Record<string, string[]> = {};
     for (const [x, m] of this.mems) if (m.effects.length) effects[x] = [...m.effects];
     this.store.stop(this.g, { reason, nonce: this.nonce, effects });
@@ -1558,7 +1576,7 @@ export class DurableRuntime {
     yield* this.admitSteps(x, port, [{ msg, values }], o.sender);
     const ids = o.id !== undefined ? [o.id] : [];
     return yield* this.stepSteps(x, { port, conv: this.convOf(port, o.key), ...(o.key !== undefined ? { key: o.key } : {}), ids, ...senderOf(o), ...askedOf(o), retry: o.retry === true }, () => [this.inner.receive(x, port, msg, values, { ...(o.id !== undefined ? { id: o.id } : {}), ...(o.key !== undefined ? { key: o.key } : {}), ...(o.sender !== undefined ? { sender: o.sender } : {}) })],
-      (a, entryIds) => asDelivery(a, o.id, entryIds), o.ack, false);
+      (a, entryIds) => asDelivery(a, o.id, entryIds), ackOf(o), false);
   }
   /** Item 9: the messages of an entry on a port with `from`, and their sender, checked before the store is read (check 6), in
    *  the order of `Runtime.receive`; a sender given on another port is refused too */
@@ -1587,7 +1605,7 @@ export class DurableRuntime {
           if (!takes(d)) break;
         }
         return ds;
-      }, (a, entryIds) => asUnit(a, ids, entryIds), o.ack, true);
+      }, (a, entryIds) => asUnit(a, ids, entryIds), ackOf(o), true);
   }
   private *fireSteps(x: string, timer: string, generation: number, key?: Value): Gen<Delivery> {
     return yield* this.stepSteps(x, null, () => [this.inner.fire(x, timer, generation, key)], (a, e) => asDelivery(a, undefined, e), undefined, false);
@@ -2369,7 +2387,9 @@ export class DurableRuntime {
     this.sound(x);
     o.still?.();
     if (!P.inst && inst) this.unsure.add(x);
+    m.doubt = true; // (if it throws)
     const res = this.ofStore(x, () => this.store.commit(x, v, this.g, T));
+    m.doubt = false;
     this.opts.observe?.({ t: "commit", x, result: res, T });
     if (res === "fenced") {
       this.stopRun(`a commit on '${x}' answered fenced`);
@@ -2410,6 +2430,7 @@ export class DurableRuntime {
     if (res === "conflict") {
       // with one executor, a conflict is itself a breach (K0 of the check after it, or this report)
       m.quarantined = true;
+      this.endAll(x);
       const b = { verdict: "breach" as const, failed: [`K0: the commit on version ${v} answered conflict`], named: { outbox: [], inputs: [], missing: [], extra: [], tombs: [], effects: [...m.effects], operator: this.operatorRecords() } };
       throw this.storeBreach(x, b);
     }
@@ -2538,7 +2559,7 @@ export class DurableRuntime {
   private pub(x: string, qk: string, queue?: Queue): Pub {
     const k = `${x}\u0000${qk}`;
     let p = this.pubs.get(k);
-    if (!p) this.pubs.set(k, (p = { queue: queue ?? (JSON.parse(qk) as Queue), busy: false, unit: [], token: 0, handing: false }));
+    if (!p) this.pubs.set(k, (p = { x, queue: queue ?? (JSON.parse(qk) as Queue), busy: false, unit: [], token: 0, handing: false }));
     return p;
   }
 
@@ -2615,6 +2636,7 @@ export class DurableRuntime {
         if (p.unit.some((k) => { const e = live.get(k); return e?.kind === "outbox" && e.status === "unsettled"; })) return;
         p.busy = false;
         p.token = ++this.tokens;
+        this.end(p);
       }
       const head = this.headUnit(D, qk);
       if (!head) return;
@@ -2706,6 +2728,15 @@ export class DurableRuntime {
         }
       }
       yield "pi1";
+      // (OU: with `steps`, the operator may have settled the unit there: it is not handed, and the queue goes on)
+      if (p.token !== token) {
+        p.counted = undefined;
+        this.free(p);
+        s.handed = true;
+        yield* this.guardSteps(errs, this.publishSteps(x, qk, step));
+        this.rethrow(errs);
+        return;
+      }
       // R3: the echo of the receiving store's generation the instance holds (none before it took an answer on the port)
       const P = this.payloadOf(D);
       const to = own(P.peers, u.queue.port), echo = to === undefined ? undefined : own(P.fence, to);
@@ -2714,7 +2745,7 @@ export class DurableRuntime {
         ...(to !== undefined && echo !== undefined ? { echo: { store: to, generation: echo } } : {}),
         ...(to !== undefined ? { peer: to } : {}),
         ...(this.binding(P, u.queue.port, binds) ? { bound: true as const } : {}),
-        live: () => !this.stopped && p.token === token,
+        live: () => this.goesOn(x, p, token),
         hold: (steps = false) => (p.token === token ? this.holdUnit(p, h.keys, steps) : () => {}),
         done: (how, from, seen, bare) => this.answered(x, qk, token, how, from, seen, bare),
       };
@@ -2798,6 +2829,35 @@ export class DurableRuntime {
   private over(p: Pub): void {
     p.token = ++this.tokens;
     if (!p.handing) this.free(p);
+    this.end(p);
+  }
+  /** `HandOff.live` of the attempt `token` of `p`. After a commit that threw, a read of the store tells whether it was applied: a
+   *  store still at the commit this run expects did not apply it (SA1: all of it or nothing, and the call has ended), and the attempt
+   *  goes on as if the commit had not been tried. Otherwise the attempt is over, its outcome unknown: x is owed, and its next entry reads the store */
+  private goesOn(x: string, p: Pub, token: number): boolean {
+    const m = this.mem(x);
+    if (this.stopped || m.quarantined || p.token !== token) return false;
+    if (!m.doubt) return true;
+    try { if ((this.store.read(x).state?.c ?? null) === m.expect) { m.doubt = false; return true; } } catch { /* not readable: not known */ }
+    for (const k of p.unit) m.unknown.add(k);
+    this.hear(p, undefined, true);
+    this.over(p);
+    return false;
+  }
+  /** tells the transport of `p`'s last attempt that it is over (`HandOff.ended`), once the entry that ended it has returned: what
+   *  the transport enters there is an entry of its own, which finds no publisher half freed, no window held and no stop or breach half
+   *  written (rule O), and what it throws is no error of an entry (rule H) */
+  private end(p: Pub): void {
+    const h = p.h;
+    if (h?.ended) queueMicrotask(() => {
+      const { ended } = h;
+      h.ended = undefined;
+      try { ended?.call(h); } catch (e) { giveNotice(this.opts, `a hand-off of '${h.entity}' on '${h.queue.port}': the transport's own 'ended' threw: ${describeThrown(e)}`); }
+    });
+  }
+  /** the same for every queue of `x`, or of every instance */
+  private endAll(x?: string): void {
+    for (const p of this.pubs.values()) if (x === undefined || p.x === x) this.end(p);
   }
 
   /**

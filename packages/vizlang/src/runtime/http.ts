@@ -139,7 +139,7 @@ const say = (x: unknown, room?: Room): string => { try { return String(describeT
  * with the key left out, `m[...].ttl`; a hook, the store and the trace have the text whole. The text is known by its form, all of
  * it (`observeLag` of the runtime makes it, one breach a string): one that an earlier run recorded is no more than its text.
  */
-const unkeyed = (text: string): string => text.replace(/^(timer '\w+\[).*(\]\.\w+' is \d+ ms past its deadline, beyond the lag of \d+ ms)$/s, "$1...$2");
+const unkeyed = (text: string): string => text.replace(/^(timer '\w+\[).*(\]\.\w+' is \d[\d.e+]* ms past its deadline, beyond the lag of \d[\d.e+]* ms)$/s, "$1...$2");
 /** what an adapter writes of `err` to standard error: a StepError that only carries breaches gives them `unkeyed` */
 const written = (err: unknown, room?: Room): string => {
   const breach = isA(err, StepError) && heldBy(err, "cause") === undefined ? breachOf(err) : undefined;
@@ -228,15 +228,19 @@ function partOf(a: Armed, left: number, pause: number): number {
 class Pauses {
   private held = new Set<{ h: ReturnType<typeof setTimeout>; go: () => void }>();
   private ended = false;
-  /** one longer than setTimeout's longest is taken in parts */
-  async of(ms: number): Promise<void> {
-    for (let left = ms; !this.ended; left -= MAX_WAIT) {
+  /** one longer than setTimeout's longest is taken in parts; one between the tries of the hand-off `of` ends with it */
+  async of(ms: number, of?: HandOff): Promise<void> {
+    let over = false, cut = () => {};
+    if (of) of.ended = () => { over = true; cut(); };
+    for (let left = ms; !this.ended && !over; left -= MAX_WAIT) {
       await new Promise<void>((go) => {
         const p = { h: setTimeout(() => { this.held.delete(p); go(); }, Math.min(MAX_WAIT, left)), go };
         this.held.add(p);
+        cut = () => { clearTimeout(p.h); this.held.delete(p); go(); };
       });
-      if (left <= MAX_WAIT) return;
+      if (left <= MAX_WAIT) break;
     }
+    if (of) of.ended = undefined;
   }
   cut(): void {
     this.ended = true;
@@ -1196,15 +1200,22 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       // whether the last answer that refused the unit carried no verified fencing headers (none yet)
       let lastBare = false, last = h.words = "its request cannot be built";
       for (let k = 0; k < attempts; k++) {
-        if (k) await pauses.of(retryDelay);
-        if (closed) return; // the adapter closed during the pause: no answer is given (nothing settles)
+        if (k) {
+          if (!h.live()) return;
+          await pauses.of(retryDelay, h);
+        }
+        // the adapter closed during the pause, or the attempt is over: no answer is given (nothing settles), and no request made,
+        // which might wait for its connection until its deadline
+        if (closed || !h.live()) return;
         let r = await post(h, base);
         // a deferral of a receiver that sends no fencing headers (a `serveHttp`), on a port not bound to a VIZ peer: it
         // proves that the unit was not taken, so it is tried again here, when the receiver asks, outside `attempts`, and is
         // no copy (Q16). A bound port takes no such answer (below)
         while (r && typeof r === "object" && r.bare && !bound && isDeferral(r.status, textOf(r))) {
-          await pauses.of(deferralDelay(r));
-          if (closed) return;
+          // (the attempt may be over since the request left, or be in the pause: no answer is given)
+          if (!h.live()) return;
+          await pauses.of(deferralDelay(r), h);
+          if (closed || !h.live()) return;
           r = await post(h, base);
         }
         // the run stopped, or the adapter closed (before the bytes left, or while the answer came: a closed adapter

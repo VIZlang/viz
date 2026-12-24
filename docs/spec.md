@@ -1663,7 +1663,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   when a step arms a timer cuts nothing of the step: it is reported after the step, once for each timer whose
   reading fails, whatever happens to the timer meanwhile, and not after `close`. (One
   of the step's own reading refuses the step, and is reported after a `close` too, also by a clock that throws one
-  object at every reading.) Whether an error is the clock's, the
+  object at every reading; but one of a timer's own step is not, once the adapter is closed: its reading may be what
+  closed it.) Whether an error is the clock's, the
   entry that read it says: one that a hook of the host lets through from an entry on another instance is the hook's, and
   the step it ends is not made again.
 
@@ -1855,7 +1856,10 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   meanwhile is armed again by that wake, not at once. (A host with its own transport is told by `onOwed`, and calls
   `wake` once, later, each time. For the pause after an unknown outcome it calls the hand-off's `hold(true)` in
   `onUnknown`, which keeps the unit from every hand-off but a step's until the function it returns is called, and then
-  `wake`: without it, every wake hands the unit again.) The adapter never tries a unit again after a try with no answer
+  `wake`: without it, every wake hands the unit again. If it tries a unit again itself, it asks the hand-off's `live()` right
+  before each try, and gives up without an answer when that is false. A function it sets as the hand-off's `ended` is called
+  once when that happens, so that it can end a pause: on its own, after the entry that ended the attempt, so it may call
+  `wake` there; an error it throws goes to `onNotice`.) The adapter never tries a unit again after a try with no answer
   itself, since the receiver may have taken it: a unit handed again is a copy, which the runtime counts first (below).
   An answer counts as one that does not take the unit only when it proves it: a 3xx or 4xx, or any answer of a durable
   receiver (with its fencing headers) but the 500 `runtime.recorded_not_run`; a 5xx of a receiver outside VIZ may come
@@ -1868,7 +1872,9 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   `HandOff.unit`, the same whatever a reply has settled of the unit, and gives of its conversation a hash, not the key),
   as `"taken"` or as `"lost"`. The runtime cannot check that word (a false one loses a message, or repeats it): it logs it with its reason,
   counts it (`monitors().operatorUnits`), and refuses `"lost"` while an earlier run with no stop record may still hand
-  the unit (`operatorStop`, once that process has ended). A durable receiver never refuses an input past its take point
+  the unit (`operatorStop`, once that process has ended). It ends the attempt under way: no request of the unit is sent after it, and a
+  wait between two tries ends at once. If the store throws at the commit of the command, whether the unit is settled is not
+  known: its next request is sent only if a read of the store shows that it is not. A durable receiver never refuses an input past its take point
   (the commit of the input begun, or the input found in its response index): there only the step's own answer is
   written, and any other failure (a check after the commit, say) closes the connection, so that its sender sees no
   answer.
