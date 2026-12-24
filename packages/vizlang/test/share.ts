@@ -40,6 +40,11 @@ const dirs = ["examples", "test/conformance/cases", "test/exactness"].flatMap((d
   const states: [string, unknown][] = [["a plain state", s], ["a keyed state", { ...s, cv: [[c, c]] }]];
   for (const [k, x] of Object.entries(parts)) states.push([k, { ...s, [k]: x }], [`${k}, keyed`, { ...s, cv: [[c]], [k]: x }]);
   for (const [k, x] of [...Object.entries(own), ["te", null] as const]) states.push([`a conversation with ${k} ${x === null ? "null" : ""}`, { ...s, cv: [[{ ...c, [k]: x }, c]] }]);
+  // a key that a checker adds (`pos` of E4), and the order of a stored text
+  const sorted = (x: object) => Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1)));
+  states.push(["a state with a key of a checker", { ...s, pos: "$n0" }], ["a keyed state with a key of a checker", { ...s, cv: [[c]], pos: "$n0" }]);
+  states.push(["a state in the order of its text", sorted(s)], ["a keyed state in the order of its text", sorted({ ...s, cv: [[sorted(c)]] })]);
+  states.push(["a conversation with a key more", { ...s, cv: [[{ ...c, zz: 1 }]] }]);
   for (const [what, x] of states) for (const ownVars of [false, true]) {
     const want = JSON.stringify(x), got = JSON.stringify(shareHooks.copy(x as State, ownVars));
     line(got === want, `the copy of ${what}${ownVars ? ", its variables shared" : ""}: ${got} for ${want}`);

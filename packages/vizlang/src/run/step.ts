@@ -435,10 +435,20 @@ const queue = (q: Msg[]): Msg[] => { const n = q.length, a = new Array<Msg>(n); 
 const queues = (qs: Msg[][]): Msg[][] => { const n = qs.length, a = new Array<Msg[]>(n); for (let i = 0; i < n; i++) a[i] = queue(qs[i]); return a; };
 /** A conversation with new queues; its messages (`last`, `rd` and those of the queues) shared. Its keys in their order,
  *  an undefined one left out, as copyJson does. */
+/** the keys of a plain conversation, and of a plain state (the last one where a port is keyed), in the order of the literals below */
+const PLAIN_CONV = ["k", "o", "mv", "ev", "ci", "co", "last"], PLAIN_STATE = ["v", "mv", "ev", "ci", "co", "last", "fb", "mon", "goal", "cv"];
+/** whether the keys of `x` are the first `n` of `want`, in that order and no other: a checker may give a state a key of its own
+ *  (`pos` of e4.ts), and a stored state has the order of its text */
+const keysAre = (x: object, want: readonly string[], n: number): boolean => {
+  const ks = Object.keys(x);
+  if (ks.length !== n) return false;
+  for (let i = 0; i < n; i++) if (ks[i] !== want[i]) return false;
+  return true;
+};
 const conv = (c: Conv): Conv => {
   // the plain conversation as one literal, all its keys written in the source: an engine gives it one fixed shape
   // without having to learn it (`shareAny` and `convAny` copy key by key, and the self-check compares the two)
-  if (c.te === undefined && c.rd === undefined && c.nk === undefined)
+  if (keysAre(c, PLAIN_CONV, 7))
     return { k: c.k, o: c.o, mv: c.mv, ev: c.ev, ci: queue(c.ci), co: queue(c.co), last: c.last };
   return convAny(c);
 };
@@ -461,8 +471,7 @@ const convAny = (c: Conv): Conv => {
 const share = (s: State, ownVars: boolean): State => {
   if (shareHooks.freeze) freezeLeaves(s, ownVars);
   // a state with none of the optional parts but `cv`, as one literal (see `conv`)
-  if (s.ik === undefined && s.dd === undefined && s.uk === undefined && s.fg === undefined && s.px === undefined && s.now === undefined &&
-    s.tm === undefined && s.tc === undefined && s.dk === undefined && s.tl === undefined) {
+  if (keysAre(s, PLAIN_STATE, s.cv === undefined ? 9 : 10)) {
     const v = (ownVars ? s.v : copyJson(s.v)) as State["v"], mv = prims(s.mv) as string[], ev = prims(s.ev) as string[], ci = queues(s.ci), co = queues(s.co);
     const last = queue(s.last as Msg[]), fb = prims(s.fb) as number[], mon = monitors(s.mon), goal = prims(s.goal) as number[];
     const o: State = s.cv === undefined ? { v, mv, ev, ci, co, last, fb, mon, goal } : { v, mv, ev, ci, co, last, fb, mon, goal, cv: s.cv.map((cs) => cs.map(conv)) };
