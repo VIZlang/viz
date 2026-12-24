@@ -938,8 +938,8 @@ breaking changes.
   report stops ours at its time and gives the times of BMC over the queries that both solvers answered; a model may have
   more latches than a call takes arguments; and a reduction whose tests are spent ends there. Gate `sat-harness`: solvers and stand-ins for other programs with a defect each, all found. The
   speed report is written and still to be taken on a machine with no other load; the CI job is written and not
-  enabled; and no verified checker gives a second opinion on ours, which the design records as open. No verdict
-  changes.
+  enabled. A verified checker, cake_lpr, gives a second opinion on ours, by hand: it accepts all 811 proofs of the smoke
+  set and the 28 of 1,467 edited ones that ours accepts. No verdict changes.
 - **Incremental solving in 0.3's solver (milestone M0.5; docs/design/0.3-m0-solver.md, 3.9 and 5.3).** Assumptions, the
   core of an "unsat" under them, clauses and variables added between calls, groups of clauses with an activation literal,
   and `freeze`. A core is not trusted: the proof document states what is claimed (K1'), which is what the checker accepts
