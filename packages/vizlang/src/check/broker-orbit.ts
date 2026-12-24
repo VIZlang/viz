@@ -135,10 +135,12 @@ function tie(es: readonly Entry[]): Entry[] | null {
   for (const y of by.values()) if (y.length > 1 && (!got || y[0].color < got[0].color)) got = y;
   return got;
 }
-/** Gives each conversation of `cell` a color of its own, in this order, between the colors before and after it. */
+/** Gives each conversation of `cell` a color of its own, in this order, between the colors before and after it. The colors are
+ *  numbered from 0 again: 48 ties of two, each split by a product alone, would pass the exact integers, and never end. */
 function split(es: readonly Entry[], cell: readonly Entry[]): void {
   for (const e of es) e.color *= cell.length;
   cell.forEach((e, i) => { e.color += i; });
+  recolor(es, () => "");
 }
 
 export interface Orbit {

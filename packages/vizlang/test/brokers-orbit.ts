@@ -271,6 +271,19 @@ function synthetic(seed: number, make: typeof arranger): string | null {
   return null;
 }
 const SYNTHETIC = 6_000;
+/** 48 pairs of conversations, those of a pair alike but for a key that nothing else holds: each tie is split in its turn. A
+ *  color past the exact integers would leave a pair tied for ever, so the sorts are counted, and stop a run that does not end. */
+function pairs(make: typeof arranger): string | null {
+  const N = 96, conv = (i: number): Conv => { const m: Msg = { m: "Job", a: [i >> 1] }; return { k: `#${i + 1}`, o: 1, mv: "Working", ev: "Working", ci: [], co: [], last: m, rd: m }; };
+  const s = (turn: (i: number) => number) => ({ v: {}, mv: ["Ready"], ev: ["Ready"], ci: [[]], co: [[]], last: [null], fb: [], mon: [0], goal: [], cv: [Array.from({ length: N }, (_x, i) => conv(turn(i)))] }) as unknown as State;
+  const sort = Array.prototype.sort;
+  let sorts = 0;
+  Array.prototype.sort = function (this: unknown[], f?: (a: unknown, b: unknown) => number) { if (++sorts > 100_000) throw new Error("the ties of 48 pairs never end"); return sort.call(this, f); } as typeof sort;
+  try {
+    const rho = make([0], (t) => canonical(t)), a = rho(s((i) => i)), b = rho(s((i) => (i * 37) % N));
+    return canonical(a).key === canonical(b).key ? null : "two representatives for one orbit of 48 pairs";
+  } catch (e) { return (e as Error).message; } finally { Array.prototype.sort = sort; }
+}
 /** `max` conversations that are alike: the native search ends, at the reference's result, with one state for each count of the
  *  conversations in each of their states. */
 const wide = (max: number, dedup = false, props = "") => load(`max ${max}${dedup ? " dedup" : ""}${props && ", violated"}`, sub(worker(R, props, "", `provides jobs: Deliver max ${max}${dedup ? " dedup" : ""}`), ["type Body = opaque", "type Body = int[0..0]"]), handler("send jobs[m]!Ack"));
@@ -287,6 +300,7 @@ function bounded(run: Check, p: Program, opts: CheckOptions = {}): string | null
 }
 console.log("[the representative]");
 if (!find) {
+  { const w = pairs(arranger); line(!w, `96 conversations in 48 ties of two: one representative${w ? `; ${w}` : ""}`); }
   Object.assign(orbitStats, { tied: 0, tried: 0, most: 0 });
   let bad: string | null = null;
   for (let i = 0; i < SYNTHETIC && !bad; i++) { bad = synthetic(i, arranger); if (bad) bad = `state ${i}: ${bad}`; }
@@ -342,7 +356,7 @@ if (!find) {
 console.log("[mutations; each must fail on the program that it names]");
 {
   const O = "check/broker-orbit.ts" as const, K = "check/keyed.ts" as const, B = "check/brokers.ts" as const, P = "check/par.ts" as const, S = "run/step.ts" as const;
-  type Gate = "graph" | "modes" | "self" | "self, with workers" | "workers" | "accelerate" | "timeline" | "synthetic" | "bound" | "bound, with workers" | "everyOrder";
+  type Gate = "graph" | "pairs" | "modes" | "self" | "self, with workers" | "workers" | "accelerate" | "timeline" | "synthetic" | "bound" | "bound, with workers" | "everyOrder";
   const KEY = "JSON.stringify([service, component, ...layers],", OPTS = "noSplit: opts.noSplit, brokers: opts.brokers }";
   const FIND = "          if (!got && (mine || colls.size || orbit) && is(x)) got = x;";
   const M: (Mutation & { gate: Gate; by: string; max?: number })[] = [
@@ -357,6 +371,7 @@ console.log("[mutations; each must fail on the program that it names]");
     { name: "two places of one name exchanged with two names", file: O, from: "if ((to.has(x) && to.get(x) !== y) || (to.has(y) && to.get(y) !== x)) return false;", to: "", gate: "synthetic", by: "no reply, max 2" },
     { name: "the first conversation of a tie only is tried", file: O, from: "if (tries.some((x) => rest.swaps(x, e, xs))) continue;", to: "if (tries.length) continue;", gate: "synthetic", by: "no reply, max 2" },
     { name: "the names told apart by their number", file: O, from: "`${typeof x} ${known.get(x) ?? \"\"}`", to: "`${x}`", gate: "synthetic", by: "no reply, max 2" },
+    { name: "the colors are not numbered again after a split", file: O, from: "  recolor(es, () => \"\");\n", to: "", gate: "pairs", by: "no reply, max 2" },
     { name: "the bound is not kept", file: O, from: "if (++tried > orbitHooks.limit)", to: "if (++tried > orbitHooks.limit && !tried)", also: [["limit: 120", "limit: 1"]], gate: "bound", by: "no reply, max 2" },
     { name: "the result does not say that the bound was passed", file: "check/explore.ts", from: "service, impl, opts, gaveUp);", to: "service, impl, opts);", also: [["limit: 120", "limit: 1", O]], gate: "bound", by: "no reply, max 2" },
     { name: "the search that runs again after a violation has the layer", file: K, from: "accelerate: false, brokers: undefined, discrete", to: "accelerate: false, discrete", gate: "accelerate", by: "a timer that starts itself again, violated" },
@@ -393,6 +408,7 @@ console.log("[mutations; each must fail on the program that it names]");
       case "workers": return byWorkers(run, p, stats);
       case "accelerate": { for (const max of [1_500, ...Array.from({ length: 50 }, (_x, i) => 10 + i)]) { const w = accelerated(run, p, max).bad; if (w) return `up to ${max} states: ${w}`; } return null; }
       case "timeline": return timeline(run, p, stats);
+      case "pairs": return pairs(make ?? arranger);
       case "synthetic": { for (let i = 0; i < SYNTHETIC; i++) { const w = synthetic(i, make ?? arranger); if (w) return `state ${i}: ${w}`; } return null; }
       case "bound": { if (run !== check) return bounded(run, p); const was = orbitHooks.limit; orbitHooks.limit = 1; try { return bounded(run, p); } finally { orbitHooks.limit = was; } }
       // (the hook of this process is not the workers': only a copy with another limit shows it)

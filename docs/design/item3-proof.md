@@ -249,7 +249,9 @@ polynomial way is known. So a state may have at most 120 of them. At the first s
 program is searched again from the start by `R`, with the reason in `search` (section 10). No verdict comes from the search
 that stopped, so nothing has to be proved of it: the result is `R`'s, byte for byte. Going on with some arrangement of that
 state would be sound too, but `|G_N| ≤ |G_R|` would not be proved. The work on one state is so at most 120 paths of at most
-as many choices as there are entries, each with one round of 2 and 4, whose time is polynomial in the size of the state.
+as many choices as there are entries, each with one round of 2 and 4, whose time is polynomial in the size of the state. The
+colors are numbered from 0 after each choice, so they stay below the square of the number of entries: 48 pairs of like jobs,
+each split by a product of the colors alone, passed the exact integers, and the search did not end.
 
 `ρ` is not the least `κ` over all the permutations. `κ` names values by first occurrence, and the variables, the port
 queues and the monitors come before `cv` and may name keys first; in each entry the key comes before the protocol

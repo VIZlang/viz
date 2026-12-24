@@ -185,7 +185,7 @@ export function explore(service: RService, impl: ComponentImpl, opts: CheckOptio
   if (impl.declaration().lines?.length && (service.time || impl.declaration().clocks?.length)) {
     throw new LangError("type", "viz check: a timeline and time or a date clock in one program are not in 0.1 yet; check them in separate programs", { line: 1, col: 1 }, "component", { code: "type.timeline_with_time" });
   }
-  const t0 = Date.now();
+  const t0 = opts.timing && opts.brokers !== undefined ? Date.now() : 0;
   let gaveUp: string | null = null, r: CheckResult;
   try { r = opts.engine === "bdd" ? exploreBdd(service, impl, opts) : search(service, impl, opts); } catch (e) {
     // item 3, layer B: a state passed the bound of its representative, so the reference searches, from the start
