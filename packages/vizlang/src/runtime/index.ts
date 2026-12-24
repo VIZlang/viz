@@ -53,12 +53,12 @@ import { type InModule, datesOf, offsetText, parseUnit } from "../lang/dates.js"
 import { namedZone, tzRelease, zoneRef } from "../lang/zones.js";
 import { hostOffset } from "./host-zone.js";
 import { Action, AnswerStop, Conv, Ded, Event, Msg, Semantics, State, StepResult, entryTimersOf, opaqueIn } from "../run/step.js";
-import { SENDER, frontendPort, isFinal, type RPort } from "../lang/typecheck.js";
+import { SENDER, frontendPort, isFinal, isRR, type RPort } from "../lang/typecheck.js";
 import { type Exchanges, type ExchangesData, type Refusal, type Reply, type SentReply, pairsReplies, exchangeKey, exchangesData, exchangesOf, noExchanges, wasTaken } from "./frontend.js";
 import { Renderer } from "../run/render.js";
 import { mapZones, serviceFromData } from "../gen/model.js";
 import { ageOf, type AgeOf } from "./age.js";
-import { isA } from "./hooks.js";
+import { heldBy, isA } from "./hooks.js";
 import { VERSION } from "../version.js";
 
 /** A type as a generated module writes it: a date of a named zone has the hash of its rules, not their table */
@@ -444,9 +444,13 @@ export function describeThrown(v: unknown, room?: Room): string {
 function textOf(v: unknown, room?: Room): string {
   let of = v;
   if (isA(v, Error)) { try { of = v.message; } catch { return "an error whose message cannot be read"; } }
+  // (a message that is an error is given by its own)
+  if (of !== v && isA(of, Error)) { const m = heldBy(of, "message"); if (typeof m === "string") return m; }
   if (typeof of === "string") return of;
   if (typeof of === "object" && of !== null) {
     if (room && !room.left) return "an object, not written out";
+    // (a message with a text of its own is that text)
+    if (of !== v && ownText(of)) try { const own = String(of); if (own !== Object.prototype.toString.call(of)) return own; } catch { /* written as any other object */ }
     const j = jsonOf(of, !room || room.left > 0.9 * ROOM ? LARGE : SMALL, room);
     if (j !== undefined) return j;
   }
@@ -454,29 +458,38 @@ function textOf(v: unknown, room?: Room): string {
   try { if (!Array.isArray(of)) return String(of); } catch { /* no text of its own */ }
   try { return Object.prototype.toString.call(of); } catch { return "a value whose description throws"; }
 }
-/** the JSON of the object `v`, or its first fields when it takes more than `most`; none when it has none (a bigint, a cycle) */
+/** whether the object `v` has a function of its own for its text, not one that every object, list or error has: those give none, or
+ *  go through all it holds (one of another realm's objects says no more than `Object.prototype.toString`, by which `textOf` knows it) */
+function ownText(v: object): boolean {
+  try { const f: unknown = v.toString; return !Array.isArray(v) && (typeof (v as { [Symbol.toPrimitive]?: unknown })[Symbol.toPrimitive] === "function" || (typeof f === "function" && ![Object, Array, Error].some((c) => f === c.prototype.toString))); } catch { return false; }
+}
+/** the JSON of the object `v`, or its first fields when it takes more than `most`; of a list with none (a bigint, a cycle), the
+ *  members before that; none for another object that has none */
 function jsonOf(v: object, most: number, room?: Room): string | undefined {
   const STOP = {}, seen: string[] = [], use = (n: number) => { if (room) room.left = Math.max(0, room.left - n); };
-  let left = most, root: unknown = STOP;
+  let left = most, root: unknown = STOP, list = false;
   const spend = (n: number) => { left -= n; use(n); if (left < 0) throw STOP; };
   try {
     return JSON.stringify(v, function (this: unknown, k: string, x: unknown) {
-      if (root === STOP) root = x;
+      const top = root === STOP;
+      if (top) { root = x; list = Array.isArray(x); }
       else if (this === root && seen.length < SMALL) {
-        const s = typeof x === "string" ? JSON.stringify(x.length > SMALL ? `${x.slice(0, SMALL)}...` : x) : typeof x === "object" && x !== null ? "..." : typeof x === "function" || typeof x === "symbol" || typeof x === "bigint" ? "..." : String(x);
-        seen.push(Array.isArray(root) ? s : `${JSON.stringify(k.slice(0, SMALL))}:${s}`);
+        const s = typeof x === "string" ? JSON.stringify(x.length > SMALL ? `${x.slice(0, SMALL)}...` : x) : typeof x === "bigint" ? (BigInt.asIntN(64, x) === x ? String(x) : "...") : (typeof x === "object" && x !== null) || typeof x === "function" || typeof x === "symbol" ? "..." : String(x);
+        seen.push(list ? s : `${JSON.stringify(k.slice(0, SMALL))}:${s}`);
       }
-      // (an object's fields are listed whole before the first is read: they count too; a list, which its own `toJSON` may have
-      // made whole, counts for the texts written together alone, since its members are read one by one)
-      if (Array.isArray(x)) use(x.length);
-      spend(1 + k.length + (typeof x === "string" ? x.length : typeof x === "object" && x !== null && !Array.isArray(x) ? Object.keys(x).length : 0));
+      // (an object's fields are listed whole before the first is read, those that are not enumerable too, which no text shows: they
+      // all count. The fields of `v` itself, and a list, which its own `toJSON` may have made whole, count for the texts written
+      // together alone, since they are read one by one)
+      const lists = typeof x !== "object" || x === null ? 0 : Array.isArray(x) ? x.length : Reflect.ownKeys(x).length, once = top || Array.isArray(x);
+      if (once) use(lists);
+      spend(1 + k.length + (typeof x === "string" ? x.length : once ? 0 : lists));
       return x;
     });
   } catch (e) {
     // (a depth the stack does not hold is too large too)
-    if (e !== STOP && !(isA(e, RangeError) && seen.length)) return undefined;
+    if (e !== STOP && !((list || isA(e, RangeError)) && seen.length)) return undefined;
     const all = [...seen, "..."].join();
-    return Array.isArray(root) ? `[${all}]` : `{${all}}`;
+    return list ? `[${all}]` : `{${all}}`;
   }
 }
 
@@ -560,15 +573,53 @@ interface PeerSide {
    *  `queue` messages and only messages without opaque or ordered values on a port without `dedup`, and started again
    *  from the initial state where the model forgets its conversation. */
   fol?: PeerConf[];
+  /** L0-F8, on a port with `redeliver`: the message `m` (`id`, if it came with one) the component took last. The broker may deliver it again from
+   *  when it has passed the messages up to `n`, sent by the end of that step, until it passes `end`, by which the
+   *  component answered it for good (`Ack`, or the dead letter's `Nack`; none yet). */
+  rd?: { m: string; id?: string; n: number; end?: number };
+  /** L0-F8, once the side was bounded (`peerBound`), while `log` holds a message numbered up to `w`: for `cfg`, those
+   *  are no more in the log but in `f`, as one that `PEER_KEEP` dropped, and `p` names only the later ones (`logOf`).
+   *  `fol` reads the whole log. */
+  w?: number;
 }
+/** the messages of the log that `cfg` tells apart */
+const logOf = (side: PeerSide) => (side.w === undefined ? side.log : side.log.filter((x) => x.n > side.w!));
 /** L0-F1: `u` widened, the set of every message (`[U_ANY]`): the peer may have sent any message before the point. It
  *  over-approximates any `u` (it adds explanations, never removes one), and `peerClosure` widens to it once a queue
  *  that may be reordered has more than `PEER_CONF_MAX` configurations, so that the subsets of `u` are not enumerated
  *  (with N messages the peer may send in any order, 2^N of them). */
 const U_ANY = "\u0002";
 const PEER_CONF_MAX = 256;
+const mayTake = (c: PeerConf, m: string) => c.f.includes(m);
+/** L0-F8: the places, one per configuration and message of the log, past which the configurations of a queue kept in
+ *  order are bounded when a step or a settlement ends (`peerBound`): the messages of the log go into the `f` of `cfg`,
+ *  and `fol` is cut to its mirror and exact members. Under it is a client of one state with all of `PEER_KEEP` settled
+ *  and some in flight. */
+const PEER_PLACES_MAX = 8_192;
+const peerLarge = (cs: PeerConf[], log: Sent[]) => log.length > 0 && cs.length * (log.length + 1) > PEER_PLACES_MAX;
 const mayHaveSent = (c: PeerConf, m: string) => c.u[0] === U_ANY || c.u.includes(m);
-const confKey = (c: PeerConf) => `${c.e}\u0001${c.p.join(",")}\u0001${c.f.join(",")}\u0001${c.u.join(",")}`;
+/** L0-F8: the work `peerStarts` may do for one port at one length of the messages it keeps in order, and those lengths:
+ *  past the work the next length is tried, which only widens the set, and past the last one the start is the widest
+ *  there is. Counted, so that the set is the same on every machine: each node it comes to is one, or 40 when it is new,
+ *  and one more for each message it names. */
+const PEER_START_WORK = 120_000;
+const PEER_START_KEEP = [8, 4, 2, 1];
+const holdsAll = (a: string[], b: string[]) => { if (a.length < 16) return b.every((x) => a.includes(x)); const s = new Set(a); return b.every((x) => s.has(x)); };
+const joined = (a: string[], b: string[]) => (a[0] === U_ANY || a === b || holdsAll(a, b) ? a : b[0] === U_ANY ? [U_ANY] : [...new Set([...a, ...b])].sort());
+/** L0-F8: `cs` with those of one state and one place in the log joined: `f` over-approximates, so a larger one adds
+ *  explanations and never removes one. */
+const confJoin = (cs: PeerConf[], ordered: boolean): PeerConf[] => {
+  const by = new Map<string, PeerConf>();
+  for (const c of cs) {
+    const k = placeKey(c, ordered), was = by.get(k);
+    by.set(k, was ? { ...c, f: joined(was.f, c.f) } : c);
+  }
+  return [...by.values()];
+};
+/** a configuration without its `f`. On a queue kept in order `p` is a beginning of the log, so its length says it */
+const placeKey = (c: PeerConf, ordered: boolean) => (ordered ? `${c.e}\u0001${c.p.length}` : `${c.e}\u0001${c.p.join(",")}\u0001${c.u.join(",")}`);
+/** whether `c` passed the message `n` of the log (`p` is ascending, and on a queue kept in order a beginning of the log) */
+const hasPassed = (c: PeerConf, n: number, ordered: boolean) => (ordered ? c.p.length > 0 && c.p[c.p.length - 1] >= n : c.p.includes(n));
 
 /** The entries of the runtime that run a step or change an instance's state. */
 type Entry = "receive" | "fire" | "timeout" | "tick" | "settle" | "read";
@@ -1187,6 +1238,12 @@ export class Runtime {
         if (!t.win || o < BigInt(t.win.lo) || o > BigInt(t.win.hi)) {
           // item 9: a refusal like the gate's: the id is seen, and its record answers a retry
           if (rr) this.refuseEarly(entity, inst, i, opts.id!, rk, h, { outcome: "rejected", reason: "window" }, fresh);
+          else {
+            // L0-F8: its peer may have sent it before the counter moved on; kept as the counters' reading is
+            // (a copy of a message whose id the port has seen is no send: its first arrival moved the side)
+            const copy = opts.id !== undefined && (!p.provided || !!p.dedup) && inst.seen[i].has(opts.id);
+            this.turnAway(inst, i, key, [{ msg, copy }]);
+          }
           return { outcome: "rejected", reason: "window", events: [], sent: [] };
         }
         offs.push(Number(o));
@@ -1227,7 +1284,7 @@ export class Runtime {
     const before = kind === "plain" ? s.mv[i] : s.cv![i][this.sem.convIndex(s, i, key)].mv;
     const act: Action = { type: "deliver", port, ...(kind === "keyed" ? { key } : {}), ...times, ...lines };
     try {
-      return this.apply(entity, inst, s, act, now, { port, msg, values: vals, key: kind === "keyed" ? key : undefined }, before, fresh, hold, att);
+      return this.apply(entity, inst, s, act, now, { port, msg, values: vals, key: kind === "keyed" ? key : undefined, ...(opts.id !== undefined ? { id: opts.id } : {}) }, before, fresh, hold, att);
     } catch (e) {
       // a throw after the step committed (a host's schedule or output callback) keeps the id: the state holds the step
       if (!att.committed) forget();
@@ -1593,7 +1650,7 @@ export class Runtime {
   }
 
   /** Runs one step on the instance: the message `m` (for its violation report) or a timer or timeout. */
-  private apply(entity: string, inst: Instance, s: State, act: Action, now: number, m: { port: string; msg: string; values: Value[]; key?: Value } | null, before: string | undefined, fresh: string[], hold: Hold, att?: { committed: boolean; refused: () => void; request?: { id: string; h: string; k: Value | null } }): Delivery {
+  private apply(entity: string, inst: Instance, s: State, act: Action, now: number, m: { port: string; msg: string; values: Value[]; key?: Value; id?: string } | null, before: string | undefined, fresh: string[], hold: Hold, att?: { committed: boolean; refused: () => void; request?: { id: string; h: string; k: Value | null } }): Delivery {
     const withBreach = (d0: Delivery): Delivery => {
       // the events' dates as the wire writes them (F5b)
       const d = { ...d0, events: d0.events.map((ev) => {
@@ -1622,6 +1679,8 @@ export class Runtime {
     // F1: the `dedup` id of the message delivered and its conversation's key, the identity of its record (with the
     // port), to find the record's reply ids
     let dedId: number | undefined;
+    // L0-F8: the name of the message delivered
+    let came: string | undefined;
     let dedK: Value | null = null;
     if (act.type === "deliver" && i >= 0) {
       const conv = this.sem.kind[i] === "plain" ? null : s.cv![i][this.sem.convIndex(s, i, this.sem.kind[i] === "inst" ? s.ik : key)];
@@ -1630,10 +1689,11 @@ export class Runtime {
       dedId = head?.id;
       dedK = conv?.k ?? null;
       if (head) win = this.sem.outOfWindow(s, i, head);
+      came = head?.m;
       // item 9, on a port with request clauses: no reply is in flight (RR-S), so the client's state is known: it moves
       // by its send, the model's rule 1, before the step takes the message
       if (head && att?.request) this.clientSends(s, i, conv, head);
-      const got = head && !act.late && !win && !att?.request ? this.lazyReceipt(inst, s, i, key, head) : null;
+      const got = head && !att?.request ? this.lazyReceipt(inst, s, i, key, head, !!act.late || !!win, m?.id) : null;
       // C4r: no run of the model takes the message now with the receipts the runtime may infer; it is not taken, and
       // nothing is recorded (its id included): a delay of the peer's send, which the model has. A later settlement
       // makes it taken (durable-l0.md, lemma F's liveness)
@@ -1769,6 +1829,7 @@ export class Runtime {
       }
     }
     inst.state = r.state;
+    this.peerRedelivers(inst, came && r.outcome === "received" ? { qk: this.qkey(i, key), m: came, ...(m?.id !== undefined ? { id: m.id } : {}) } : null);
     inst.steps = (inst.steps ?? 0) + 1;
     if (att?.request && (r.outcome === "rejected" || r.outcome === "refused")) {
       const { id, h, k } = att.request;
@@ -1884,10 +1945,119 @@ export class Runtime {
   private peerTakes(i: number, e: string, msg: string): string {
     return this.peerMove(i, e, Semantics.peerRecvDir(this.sem.ports[i]), msg) ?? e;
   }
-  /** L0-F1: the peer's side of queue `qk` (port `i`): none kept is the start, the contract's initial state. */
+  /** L0-F1: the peer's side of queue `qk` (port `i`): none kept is the start of a conversation
+   *  (`peerStarts`), of which a run of the model follows the contract's initial state (lemma F). */
   private peerOf(inst: Instance, qk: string, i: number): PeerSide {
-    const start = (): PeerConf[] => [{ e: this.sem.ports[i].contract.initial, p: [], f: [], u: [] }];
-    return inst.peer.get(qk) ?? { log: [], n: 0, cfg: start(), ...(this.exact(i) ? { fol: start() } : {}) };
+    return inst.peer.get(qk) ?? { log: [], n: 0, cfg: this.peerStarts(i),
+      ...(this.exact(i) ? { fol: [{ e: this.sem.ports[i].contract.initial, p: [], f: [], u: [] }] } : {}) };
+  }
+  private readonly starts: PeerConf[][] = [];
+  /** L0-F8 (durable-l0.md, section 3, "Where no side is kept"): the configurations a conversation of port `i` starts
+   *  from: every point at which its peer may be while the component has no conversation with that key, whatever came
+   *  before (nothing stored says whether anything did). Computed once per port, from its contract. */
+  private peerStarts(i: number): PeerConf[] {
+    return (this.starts[i] ??= this.peerStart(i));
+  }
+  private peerStart(i: number): PeerConf[] {
+    const p = this.sem.ports[i], ct = p.contract, kind = this.sem.kind[i];
+    // without conversations a side is never dropped; the exchange a component opens has an id of its own, by which the
+    // replies of an earlier one are told apart; on a request port no reply is ever in flight (RR-S)
+    if (kind === "plain" || (kind === "exchange" && !p.provided) || isRR(p)) return [{ e: ct.initial, p: [], f: [], u: [] }];
+    for (const keep of PEER_START_KEEP) {
+      const got = this.peerPoints(i, keep);
+      if (got) return got;
+    }
+    return [...ct.trans.keys()].map((e) => ({ e, p: [], f: [...ct.messages.keys()].sort(), u: this.inOrder(i) ? [] : [U_ANY] }));
+  }
+  /** L0-F8: whether messages may come in a unit (`receiveUnit`), which is refused whole when a member is not
+   *  taken: the peer has then sent members that the component would have taken alone. Only the durable runtime takes
+   *  units (it registers `ageOf` for every 0.1 runtime it makes); each of its ports whose start is computed takes them,
+   *  on both sides (a request port takes one message at a time, and has no start of its own). */
+  private takesUnits(): boolean { return this.ageFn !== undefined; }
+  /** The points of `peerStarts`: the least set closed under the moves of the two sides, over nodes of the component's
+   *  state (`CLOSED`: no conversation), the peer's state and the messages of the component it has not passed: the oldest
+   *  `keep` in order (`y`), the kinds of the later ones as a set (`f`, joined over equal nodes, as `u` is). Null past
+   *  `PEER_START_WORK`. */
+  private peerPoints(i: number, keep: number): PeerConf[] | null {
+    const p = this.sem.ports[i], ct = p.contract, S = Semantics.peerSendDir(p), T = Semantics.peerRecvDir(p), CLOSED = "\u0003";
+    const ordered = this.inOrder(i), loss = this.hasFault(i, "loss"), dup = this.hasFault(i, "dup");
+    // a copy that the runtime cannot tell from a message; a broker's redelivery, which may cross the component's answer
+    const units = this.takesUnits(), copies = p.provided && (!!p.dedup || dup), again = this.redelivers(i), letter = this.brokerOf(i)?.deadLetter !== undefined;
+    interface Node { m: string; e: string; y: string[]; f: string[]; u: string[] }
+    const nodes = new Map<string, Node>(), todo = new Set<string>();
+    let work = 0;
+    const add = (n: Node) => {
+      const k = [n.m, n.e, ...n.y].join("\u0001"), was = nodes.get(k);
+      work += (was ? 1 : 40) + n.y.length + n.f.length + n.u.length;
+      const now = was ? { ...was, f: joined(was.f, n.f), u: joined(was.u, n.u) } : n;
+      if (was && now.f === was.f && now.u === was.u) return;
+      nodes.set(k, now);
+      todo.add(k);
+    };
+    add({ m: CLOSED, e: ct.initial, y: [], f: [], u: [] });
+    // (in the order they came, each once for all that was joined into it meanwhile)
+    for (const next of todo) {
+      if (work > PEER_START_WORK) return null;
+      todo.delete(next);
+      const n = nodes.get(next)!, { e, y, f, u } = n, at = n.m === CLOSED ? ct.initial : n.m, mine = ct.trans.get(at)!;
+      const side = (dm: string) => { const t = mine.get(dm)!; return isFinal(ct, t) ? CLOSED : t; };
+      for (const dm of mine.keys()) {
+        // (the dead letter: a broker's Nack may end the conversation wherever it leads)
+        if (dm[0] === T) for (const m of new Set([side(dm), ...(letter && dm.slice(1) === "Nack" ? [CLOSED] : [])])) add({ ...n, m, ...(y.length < keep && !f.length ? { y: [...y, dm.slice(1)] } : { f: joined(f, [dm.slice(1)]) }) });
+        else if (copies || (again && !ct.trans.get(e)!.has(dm)) || (!ordered && u.includes(dm.slice(1)))) add({ ...n, m: side(dm) });
+      }
+      if (y.length) for (const to of [this.peerTakes(i, e, y[0]), ...(loss ? [e] : [])]) {
+        if (!f.length) add({ ...n, e: to, y: y.slice(1) });
+        // the first of the later ones is one of their kinds, and the last of them or not
+        else for (const z of f) for (const more of [[], f]) add({ ...n, e: to, y: [...y.slice(1), z], f: more });
+        // (a node joined from others: in one of them nothing came later)
+        if (f.length) add({ ...n, e: to, y: y.slice(1), f: [] });
+      }
+      // out of order: a later one first (it may still be there, which only adds points)
+      if (!ordered) for (const z of [...y.slice(1), ...f]) add({ ...n, e: this.peerTakes(i, e, z) });
+      for (const dm of ct.trans.get(e)!.keys()) {
+        const to = this.peerMove(i, e, dm[0], dm.slice(1))!, msg = dm.slice(1);
+        if (dm[0] === T) { if (dup) add({ ...n, e: to }); continue; }
+        if (mine.has(dm)) add({ ...n, m: side(dm), e: to });
+        // not taken: outside the component's state, its instant or date outside its window, past `max`, lost, or in a
+        // unit of which another message is not taken
+        if (units || !mine.has(dm) || loss || n.m === CLOSED || ct.messages.get(msg)!.fields.some((x) => x.type.k === "time" || x.type.k === "date" || x.type.k === "timeline")) add({ ...n, e: to });
+        if (!ordered) add({ ...n, e: to, u: joined(u, [msg]) });
+      }
+      if (ct.timeouts?.get(at)?.length) add({ ...n, m: CLOSED });
+    }
+    // a point is where the peer sends next: one that has messages to take and can send nothing goes on to the next node.
+    // Where only a message of the peer, no copy, opens a conversation, that send is one the component takes there
+    const opens = ct.trans.get(ct.initial)!, any = !ordered || copies || again || [...opens.keys()].some((dm) => dm[0] === T);
+    const goes = (n: Node) => [...ct.trans.get(n.e)!.keys()].some((dm) => dm[0] === S && (any || opens.has(dm)));
+    const by = new Map<string, PeerConf>();
+    for (const n of nodes.values()) {
+      if (n.m !== CLOSED || (ordered && (n.y.length || !any) && !goes(n))) continue;
+      const was = by.get(n.e) ?? { e: n.e, p: [], f: [], u: [] };
+      by.set(n.e, { ...was, f: joined(was.f, joined([...new Set(n.y)].sort(), n.f)), u: joined(was.u, n.u) });
+    }
+    return [...by.values()];
+  }
+  /** F9: the broker's freedoms on port `i`, by its own name only (never an inherited property) */
+  private brokerOf(i: number): { redeliver?: true; deadLetter?: number } | undefined {
+    const b = this.service.broker, name = this.sem.ports[i].name;
+    return b && Object.hasOwn(b, name) ? b[name] : undefined;
+  }
+  private redelivers(i: number): boolean { return !!this.brokerOf(i)?.redeliver; }
+  /** L0-F8: after a step, `PeerSide.rd` of each queue of a port with `redeliver`. `took`: the queue whose message `m` the
+   *  step took, if it took one, and its id. */
+  private peerRedelivers(inst: Instance, took: { qk: string; m: string; id?: string } | null) {
+    if (!this.service.broker) return;
+    for (const [qk, side] of inst.peer) {
+      const i = Number(qk.slice(0, qk.indexOf("|")));
+      if (!this.redelivers(i)) continue;
+      const k = this.sem.kind[i] === "keyed" ? JSON.parse(qk.slice(qk.indexOf("|") + 1)) as Value : inst.state.ik;
+      const waits = !!inst.state.cv![i][this.sem.convIndex(inst.state, i, k)]?.rd;
+      const { rd: was, ...rest } = side;
+      // (what the step sent in answer is in the queue before the broker could deliver again)
+      const rd = took?.qk === qk ? (waits ? { m: took.m, n: side.n, ...(took.id !== undefined ? { id: took.id } : {}) } : undefined) : was && !waits && was.end === undefined ? { ...was, end: side.n } : was;
+      if (rd !== was) inst.peer.set(qk, rd ? { ...rest, rd } : rest);
+    }
   }
   /** C4r: whether the runtime sees port `i`'s network whole: its queues kept in order, no `loss` or `dup` budget.
    *  There the peer's side also keeps the configurations a run of the model can follow (`fol`), and a message no
@@ -1917,17 +2087,22 @@ export class Runtime {
    *  queue that may be reordered, beyond `PEER_CONF_MAX` configurations it starts again with every non-empty `u`
    *  widened to `U_ANY` (each send then widens it too), so that `u` takes two values: the configurations it computes
    *  then reach a superset of the explanations' points (sound: `lazyReceipt` infers fewer receipts, never more). */
-  private peerClosure(i: number, side: PeerSide, from: PeerConf[]): PeerConf[] {
+  private peerClosure(i: number, log: Sent[], from: PeerConf[]): PeerConf[] {
     const port = this.sem.ports[i], ct = port.contract;
     const ordered = this.inOrder(i), sends = this.hasFault(i, "loss") || !ordered, dup = this.hasFault(i, "dup");
     const sendDir = Semantics.peerSendDir(port), takeDir = Semantics.peerRecvDir(port);
-    const seen = new Map<string, PeerConf>(), todo: PeerConf[] = [];
+    const seen = new Map<string, PeerConf>(), todo: string[] = [];
     let wide = false;
+    // (the `f` of one state and one place in the log are joined, as in `confJoin`)
     const add = (c: PeerConf) => {
       if (wide && c.u.length && c.u[0] !== U_ANY) c = { ...c, u: [U_ANY] };
-      const k = confKey(c);
-      if (!seen.has(k)) { seen.set(k, c); todo.push(c); }
+      const k = placeKey(c, ordered), was = seen.get(k), f = was ? joined(was.f, c.f) : c.f;
+      if (was && f === was.f) return;
+      seen.set(k, { ...c, f });
+      todo.push(k);
     };
+    const place = new Map(log.map((x, k) => [x.n, k]));
+    const begin: number[][] = [];
     from.forEach(add);
     while (todo.length) {
       if (!ordered && !wide && seen.size > PEER_CONF_MAX) {
@@ -1937,17 +2112,18 @@ export class Runtime {
         from.forEach(add);
         continue;
       }
-      const c = todo.pop()!;
-      const rest = side.log.filter((x) => !c.p.includes(x.n));
-      for (const x of ordered ? rest.slice(0, 1) : rest) {
-        const p = [...c.p, x.n].sort((a, b) => a - b);
+      const c = seen.get(todo.pop()!)!;
+      const at = c.p.length ? place.get(c.p[c.p.length - 1])! + 1 : 0;
+      for (const x of ordered ? log.slice(at, at + 1) : log.filter((y) => !c.p.includes(y.n))) {
+        // (the configurations of one place share its list)
+        const p = ordered ? (begin[at] ??= [...c.p, x.n]) : [...c.p, x.n].sort((a, b) => a - b);
         add({ ...c, e: this.peerTakes(i, c.e, x.m), p });
         if (x.skip) add({ ...c, p });
       }
       for (const [dm] of ct.trans.get(c.e) ?? []) {
         const d = dm[0], m = dm.slice(1);
         if (d === sendDir && sends) add({ ...c, e: this.peerMove(i, c.e, d, m)!, u: ordered || mayHaveSent(c, m) ? c.u : [...c.u, m].sort() });
-        if (d === takeDir && (dup || c.f.includes(m))) add({ ...c, e: this.peerMove(i, c.e, d, m)! });
+        if (d === takeDir && (dup || mayTake(c, m))) add({ ...c, e: this.peerMove(i, c.e, d, m)! });
       }
     }
     return [...seen.values()];
@@ -1957,27 +2133,45 @@ export class Runtime {
    *  `PEER_KEEP_ANY` messages on a queue that may be reordered), the oldest goes, and each configuration that had not
    *  passed it may take its message at any later point (`f`). */
   private peerNorm(i: number, side: PeerSide, cfg: PeerConf[], fol?: PeerConf[]): PeerSide {
-    let log = side.log, cs = cfg, fs = fol;
+    const ordered = this.inOrder(i);
+    let log = side.log, cs = cfg, fs = fol, rd = side.rd;
     const drop = (x: Sent, free: boolean) => {
       log = log.filter((y) => y.n !== x.n);
-      const less = (c: PeerConf) => ({ ...c, p: c.p.filter((n) => n !== x.n) });
-      cs = cs.map((c) => (c.p.includes(x.n) ? less(c)
-        : free && !c.f.includes(x.m) ? { ...c, f: [...c.f, x.m].sort() } : c));
+      const lists = new Map<number[], number[]>();
+      const less = (c: PeerConf) => {
+        let p = lists.get(c.p);
+        if (!p) lists.set(c.p, (p = c.p.filter((n) => n !== x.n)));
+        return { ...c, p };
+      };
+      cs = cs.map((c) => (hasPassed(c, x.n, ordered) ? less(c)
+        : free && !mayTake(c, x.m) ? { ...c, f: [...c.f, x.m].sort() } : c));
       // C4r: a followed configuration that had not passed the settled message takes it here, which its explanation
       // may do (its run takes it at its settlement, or right after the sends it made before): no `f`, which would
       // let it take the message after sends of the peer that arrived later, a run the model may not follow
-      fs = fs?.map((c) => (c.p.includes(x.n) ? less(c) : { ...c, e: this.peerTakes(i, c.e, x.m) }));
+      fs = fs?.map((c) => (hasPassed(c, x.n, ordered) ? less(c) : { ...c, e: this.peerTakes(i, c.e, x.m) }));
     };
-    const passed = (x: Sent) => cs.every((c) => c.p.includes(x.n)) && (fs ?? []).every((c) => c.p.includes(x.n));
-    for (const x of log) if (passed(x)) drop(x, false);
-    const ordered = this.inOrder(i);
+    // (one that `f` stands for since the side was bounded, `w`, goes once it settled)
+    const passed = (x: Sent) => (cs.every((c) => hasPassed(c, x.n, ordered)) || (x.id === undefined && x.n <= (side.w ?? 0))) && (fs ?? []).every((c) => hasPassed(c, x.n, ordered));
+    for (const x of log) if (passed(x)) {
+      drop(x, false);
+      // (every configuration passed the answer: no redelivery of the message is left. Of one up to `w` nothing says that
+      // the peer passed it, and the redelivery may still be on its way)
+      if (rd?.end === x.n && x.n > (side.w ?? 0)) rd = undefined;
+    }
     for (;;) {
       const kept = ordered ? log.filter((x) => x.id === undefined) : log;
       if (kept.length <= (ordered ? PEER_KEEP : PEER_KEEP_ANY)) break;
       drop(kept.find((x) => x.id === undefined) ?? kept[0], true);
     }
-    const one = (xs: PeerConf[]) => [...new Map(xs.map((c) => [confKey(c), c])).values()];
-    return { log, n: side.n, cfg: one(cs), ...(fs ? { fol: one(fs) } : {}) };
+    // one that another reaches by taking its next message adds nothing: `cfg` is read through `peerClosure`
+    const w = log.length && log[0].n <= (side.w ?? 0) ? side.w : undefined, its = logOf({ log, n: side.n, cfg: cs, w });
+    const one = confJoin(cs, ordered), next = new Map<string, PeerConf>();
+    if (ordered) for (const c of one) {
+      const x = its[c.p.length];
+      if (x) next.set(`${this.peerTakes(i, c.e, x.m)}\u0001${c.p.length + 1}`, c);
+    }
+    const left = one.filter((c) => { const to = next.get(placeKey(c, ordered)); return !to || !c.f.every((m) => mayTake(to, m)); });
+    return { log, n: side.n, cfg: left, ...(fs ? { fol: confJoin(fs, ordered) } : {}), ...(rd ? { rd } : {}), ...(w !== undefined ? { w } : {}) };
   }
   /** L0-G: the model forgets a conversation once the component's side is closed (`o = 0`) and nothing of it is in
    *  its queues (`tidy`), and its peer starts again from the initial state. A followed configuration of a closed
@@ -1987,21 +2181,126 @@ export class Runtime {
   private peerRestart(i: number, side: PeerSide, fol: PeerConf[], closed: boolean): PeerConf[] {
     if (!closed) return fol;
     const init = this.sem.ports[i].contract.initial;
-    return fol.map((c) => (!c.f.length && side.log.every((x) => c.p.includes(x.n)) ? { ...c, e: init } : c));
+    return fol.map((c) => (!c.f.length && c.p.length === side.log.length ? { ...c, e: init } : c));
   }
-  /** L0-G: after a step or a settlement, each followed configuration of a closed conversation that passed every
-   *  message of its log starts again from the initial state (`peerRestart`). */
+  /** The points at which the followed runs of `side`, a side with `fol`, have their peer send next: what it takes before
+   *  comes first, the last message of a closed conversation included, after which it starts again (`peerRestart`). */
+  private peerFollowed(i: number, side: PeerSide, closed: boolean): PeerConf[] {
+    return this.peerRestart(i, side, this.peerClosure(i, side.log, side.fol!), closed);
+  }
+  /** L0-F8: `cfg` of a closed conversation, with the point at which its peer has passed every message and
+   *  started again (the model's `tidy` forgot the conversation, at some time that the runtime does not see). Every
+   *  configuration may pass the rest of the log, so one point says it for all of them. */
+  private peerAnew(i: number, side: PeerSide): PeerConf[] {
+    const e = this.sem.ports[i].contract.initial, p = logOf(side).map((x) => x.n);
+    if (side.cfg.some((c) => c.e === e && c.p.length === p.length)) return side.cfg;
+    return [...side.cfg, { e, p, f: [], u: [] }];
+  }
+  /** After a step or a settlement. L0-G: each followed configuration of a closed conversation that passed every message
+   *  of its log starts again from the initial state (`peerRestart`), and `cfg` has that point too (`peerAnew`). L0-F8:
+   *  a side past `PEER_PLACES_MAX` is bounded. */
   private peerRestarts(inst: Instance) {
+    const s = inst.state;
     for (const [qk, side] of inst.peer) {
-      if (!side.fol) continue;
       const i = Number(qk.slice(0, qk.indexOf("|"))), kind = this.sem.kind[i];
-      if (kind === "plain") continue;
-      const s = inst.state;
+      const large = this.inOrder(i) && (peerLarge(side.cfg, logOf(side)) || peerLarge(side.fol ?? [], side.log));
+      if (kind === "plain" && !large) continue;
       const k = kind === "keyed" ? JSON.parse(qk.slice(qk.indexOf("|") + 1)) as Value : kind === "inst" ? s.ik : null;
-      const c = s.cv![i][this.sem.convIndex(s, i, k)];
-      if (!c || c.o === 1) continue;
-      inst.peer.set(qk, this.peerNorm(i, side, side.cfg, this.peerRestart(i, side, side.fol, true)));
+      const c = kind === "plain" ? null : s.cv![i][this.sem.convIndex(s, i, k)];
+      if (c === undefined) continue;
+      const closed = !!c && c.o !== 1;
+      const now = closed ? this.peerNorm(i, side, this.peerAnew(i, side), side.fol && this.peerRestart(i, side, side.fol, true)) : side;
+      const next = large ? this.peerBound(i, now, c ? c.mv : s.mv[i], closed) : now;
+      if (next !== side) inst.peer.set(qk, next);
     }
+  }
+  /** L0-F8 (durable-l0.md, section 3, "The size of a side"): a side of a queue kept in order past `PEER_PLACES_MAX`.
+   *  `cfg` becomes one configuration per state, which may take each message of the log at any later point (`f`), and
+   *  tells apart only the messages sent from now on (`w`): a superset of its explanations, from which no receipt of one
+   *  now in flight is implied before one of a later message. `fol`, of which every member is a run of its own, keeps
+   *  one that reaches the component's state `mv` (the mirror: the initial state once `closed`) and, the least passed
+   *  first, those that passed no message in flight, as many as fit and one at least. */
+  private peerBound(i: number, side: PeerSide, mv: string, closed: boolean): PeerSide {
+    let { cfg, fol, w } = side;
+    const its = logOf(side);
+    if (peerLarge(cfg, its)) {
+      cfg = cfg.map((c) => ({ ...c, p: [], f: joined(c.f, its.slice(c.p.length).map((x) => x.m)) }));
+      w = its[its.length - 1].n;
+    }
+    if (fol && peerLarge(fol, side.log)) {
+      const { log } = side, init = this.sem.ports[i].contract.initial;
+      const flight = log.findIndex((x) => x.id !== undefined), free = flight < 0 ? log.length : flight;
+      const least = [...fol].sort((a, b) => a.p.length - b.p.length);
+      const mirror = least.find((c) => (closed && c.p.length === log.length ? c.e === init : log.slice(c.p.length).reduce((e, x) => this.peerTakes(i, e, x.m), c.e) === mv));
+      const kept = mirror ? [mirror] : [];
+      const most = Math.floor(PEER_PLACES_MAX / (log.length + 1));
+      let some = !!mirror && mirror.p.length <= free;
+      for (const c of least) {
+        if (c === mirror || c.p.length > free) continue;
+        if (some && kept.length >= most) break;
+        kept.push(c);
+        some = true;
+      }
+      if (kept.length) fol = kept;
+    }
+    return this.peerNorm(i, { ...side, w }, cfg, fol);
+  }
+
+  /** L0-F8 (durable-l0.md, section 3, "The message that is not taken"): the peer's side of port `i` (conversation
+   *  `key`) after its message `m`, which the runtime does not take: rejected (by the gate, late, outside a window),
+   *  refused past `max`, answered from its record, or in a unit turned away. Every such message ends here, and none of
+   *  them goes through what is written for one that is taken (`lazyReceipt`). The peer that sent it has moved by the
+   *  send, though the component has not: the configurations that could send it are added, moved, and those before stay
+   *  (it may come again, be a copy, or no message of the contract), so no receipt is inferred. `copy`: the port has
+   *  seen its id, so it is no send, unless a broker delivers it again, which moves as a send does. The followed
+   *  configurations (`run`): of a rejected message, those before stay and those moved are added, where the run of the
+   *  model that sends it has the runtime's state (lemma F: not on a `provides` port with a value of an opaque or
+   *  ordered type, which the model would keep as the client's last message); of a refused opening, a step of the model
+   *  that reports it, only those moved, and with none that passed no message in flight the message waits ("defer"); of
+   *  the others, none moves (of a unit, see `turnAway`). Null when nothing is added: no configuration sends it, or the
+   *  side counts the sends it does not see already (`loss`, a queue out of order), or is not kept. A message deferred
+   *  is not sent yet: it comes again before any later one of its conversation (E2; a client that gives it up: L0-F11), and
+   *  nothing is written for it. */
+  private peerNotTaken(inst: Instance, s: State, i: number, key: Value | undefined, m: string, copy: boolean, run?: "rejected" | "refused"): PeerSide | "defer" | null {
+    const p = this.sem.ports[i], ct = p.contract, kind = this.sem.kind[i];
+    if (isRR(p) || (copy && !this.redelivers(i))) return null;
+    const conv = kind === "plain" ? null : s.cv![i][this.sem.convIndex(s, i, kind === "inst" ? s.ik : key)];
+    if (conv === undefined || !this.inOrder(i) || this.hasFault(i, "loss")) return null;
+    const was = this.peerOf(inst, this.qkey(i, key), i);
+    const sent = (cs: PeerConf[]) => cs.flatMap((c) => {
+      const t = this.peerMove(i, c.e, Semantics.peerSendDir(p), m);
+      return t === undefined ? [] : [{ ...c, e: t }];
+    });
+    const moved = sent(this.peerClosure(i, logOf(was), was.cfg)), cfg = [...was.cfg, ...moved];
+    if (!was.fol || !run || copy) return moved.length ? this.peerNorm(i, was, cfg, was.fol) : null;
+    // the conditions of a send made early (`lazyReceipt`), and its place in the model's queue counted
+    const valued = this.valued(i, m), early = !valued && !p.dedup;
+    const sends = run === "rejected" && valued && p.provided ? [] : sent(this.peerFollowed(i, was, !!conv && conv.o === 0));
+    const fol = sends.filter((c) => {
+      const first = was.log.find((x) => x.id === undefined && !hasPassed(c, x.n, true));
+      return !first || ((first.a ?? 0) + 1 <= ct.queue && !first.v && early);
+    });
+    // (a refused opening is a step of the run: one of those that send it must hold the messages in flight, as after a
+    // message taken, or a later send of the component would find the queue full where the run has room)
+    if (run === "refused" && sends.length && !fol.some((c) => was.log.every((x) => x.id === undefined || !hasPassed(c, x.n, true)))) return "defer";
+    if (!moved.length && !fol.length) return null;
+    const log = was.log.map((x) => (x.id === undefined ? { ...x, a: Math.min((x.a ?? 0) + 1, ct.queue + 1), v: !!x.v || !early } : x));
+    return this.peerNorm(i, { ...was, log }, cfg, run === "refused" && fol.length ? fol : [...was.fol, ...fol]);
+  }
+
+  /** `peerNotTaken` for the messages `ms` of one conversation, turned away with no step of their own (outside a
+   *  timeline's window, or in a unit), written on `inst`. A followed run may send only the first of a unit, where the
+   *  gate rejected that one (`first`). Whether it changed the side. */
+  private turnAway(inst: Instance, i: number, key: Value | undefined, ms: { msg: string; copy: boolean }[], first = false): boolean {
+    let moved = false;
+    for (const [k, { msg, copy }] of ms.entries()) {
+      const side = this.peerNotTaken(inst, inst.state, i, key, msg, copy, first && k === 0 ? "rejected" : undefined);
+      if (!side || side === "defer") continue;
+      inst.peer.set(this.qkey(i, key), side);
+      moved = true;
+    }
+    if (moved) this.peerRestarts(inst);
+    return moved;
   }
 
   /** L0-F1, the lazy receipt of docs/design/durable-l0.md (section 3), made operational: a message `head` of the peer
@@ -2010,29 +2309,45 @@ export class Runtime {
    *  (or the network lost) before it sent `head`, in every explanation of what the runtime saw (`PeerSide`), are taken
    *  off `s`'s queue (as the model's `env_receive` before its `env_send`), and returned with the peer's side after the
    *  message, for `apply` to commit with the step. A message some explanation lets the peer send without passing a
-   *  message in flight implies no receipt of it. Null when the step does not take it. */
-  private lazyReceipt(inst: Instance, s: State, i: number, key: Value | undefined, head: Msg):
+   *  message in flight implies no receipt of it. A message the step does not take implies none (`peerNotTaken`). Null
+   *  when the side stays as it is. */
+  private lazyReceipt(inst: Instance, s: State, i: number, key: Value | undefined, head: Msg, refused: boolean, id?: string):
     { qk: string; cut: number[]; side: PeerSide } | "defer" | null {
     const p = this.sem.ports[i], kind = this.sem.kind[i], ct = p.contract;
     const conv = kind === "plain" ? null : s.cv![i][this.sem.convIndex(s, i, kind === "inst" ? s.ik : key)];
-    // the step does not take a copy on a requires port (rule 3), a copy answered from a record, or a message outside
-    // the component's protocol (rule 4): the model's peer does not send them (a copy, or no action of the run)
+    // the step does not take a copy on a requires port (rule 3) or a copy answered from a record: the peer sent nothing
+    // new, unless a broker delivers it again. It rejects a message outside the component's protocol, or one `refused`
+    // for its instant or date (rule 4), and refuses an opening past `max`: the peer may have sent it all the same
     if (head.d && !p.provided) return null;
-    if (p.dedup && head.id !== undefined && s.dd!.some((r) => r.p === i && r.k === (conv ? conv.k : null) && r.id === head.id)) return null;
-    if (!ct.trans.get(conv ? conv.mv : s.mv[i])!.get(Semantics.peerSendDir(p) + head.m)) return null;
-    const qk = this.qkey(i, key);
+    const qk = this.qkey(i, key), record = p.dedup && head.id !== undefined && s.dd!.some((r) => r.p === i && r.k === (conv ? conv.k : null) && r.id === head.id);
+    const gate = !refused && ct.trans.get(conv ? conv.mv : s.mv[i])!.has(Semantics.peerSendDir(p) + head.m);
+    const full = gate && !!conv && conv.o === 0 && s.cv![i].filter((c) => c.o === 1).length >= this.sem.max(i);
+    if (record || !gate || full) {
+      const side = this.peerNotTaken(inst, s, i, key, head.m, !!head.d, record ? undefined : full ? "refused" : "rejected");
+      if (side === "defer") return side;
+      if (full) this.lastSent(s, i, conv, head);
+      return side && { qk, cut: [], side };
+    }
     const was = this.peerOf(inst, qk, i);
-    const co = conv ? conv.co : s.co[i];
-    // F9: a broker's redelivery of the unacknowledged message comes once the peer passed everything the component
-    // sent (the model's `redeliver` needs an empty queue), and moves its side as a send would, if it can
-    const rd = !!this.service.broker && Object.hasOwn(this.service.broker, p.name) && !!this.service.broker[p.name].redeliver
-      && !!conv?.rd && conv.rd.m === head.m && JSON.stringify(conv.rd.a) === JSON.stringify(head.a);
-    const all = this.peerClosure(i, was, was.cfg);
+    const co = conv ? conv.co : s.co[i], ordered = this.inOrder(i);
+    // F9: a broker's redelivery of the unacknowledged message leaves once the broker passed everything the component
+    // sent (the model's `redeliver` needs an empty queue), and moves its side as a send would, if it can. L0-F8: it may
+    // have left before the component sent the rest, its answer included (`PeerSide.rd`; a queue with no side says
+    // nothing: from any place; a side without it has no redelivery left but of the unacknowledged message). With the
+    // id of the message taken last it is no other message
+    const again = this.redelivers(i), rd = again && !!conv?.rd && conv.rd.m === head.m && JSON.stringify(conv.rd.a) === JSON.stringify(head.a);
+    const mark = was.rd, same = !!mark && mark.m === head.m && id !== undefined && mark.id === id;
+    const owed = !mark ? rd || (again && !inst.peer.has(qk)) : same || (mark.m === head.m && (mark.end !== undefined || rd) && (id === undefined || mark.id === undefined));
+    const its = logOf(was);
+    const left = (c: PeerConf) => !mark || (its.every((x) => x.n > mark.n || hasPassed(c, x.n, ordered))
+      && (mark.end === undefined || !hasPassed(c, mark.end, ordered) || !its.some((x) => x.n === mark.end)));
+    // (with no side, the points themselves: what the peer takes before it sends leads to another of them)
+    const all = this.exact(i) && !inst.peer.has(qk) ? was.cfg : this.peerClosure(i, its, was.cfg);
     const after: PeerConf[] = [];
     for (const c of all) {
       const t = this.peerMove(i, c.e, Semantics.peerSendDir(p), head.m);
-      if (t !== undefined) after.push({ ...c, e: t });
-      else if (rd && was.log.every((x) => c.p.includes(x.n))) after.push(c);
+      if (t !== undefined) { if (!same || left(c)) after.push({ ...c, e: t }); }
+      else if (owed && left(c)) after.push(c);
       // on a queue to the component that may be reordered, the peer may have sent it before
       if (mayHaveSent(c, head.m)) after.push(c);
     }
@@ -2042,7 +2357,7 @@ export class Runtime {
     // no explanation: the peer broke its contract (E1); nothing is implied
     const ids = inst.inflight.get(qk) ?? [];
     const taken = !after.length ? []
-      : was.log.filter((x) => x.id !== undefined && after.every((c) => c.p.includes(x.n)));
+      : was.log.filter((x) => x.id !== undefined && after.every((c) => hasPassed(c, x.n, ordered)));
     const cut = taken.map((x) => ids.indexOf(x.id!)).filter((k) => k >= 0).sort((a, b) => a - b);
     let side = after.length ? this.peerNorm(i, was, after, was.fol ? after : undefined) : was;
     if (was.fol) {
@@ -2053,38 +2368,40 @@ export class Runtime {
       // no other message still in flight (the run would hold fewer messages than the runtime), the message is
       // deferred: no run of the model takes it with the runtime's state
       const valued = this.valued(i, head.m) || !!p.dedup;
-      const fol = this.peerRestart(i, was, this.peerClosure(i, was, was.fol), !!conv && conv.o === 0);
+      const fol = this.peerFollowed(i, was, !!conv && conv.o === 0);
       const moved: PeerConf[] = [];
       for (const c of fol) {
         const t = this.peerMove(i, c.e, Semantics.peerSendDir(p), head.m);
         if (t !== undefined) moved.push({ ...c, e: t });
-        else if (rd && was.log.every((x) => c.p.includes(x.n))) moved.push(c);
+        else if (rd && c.p.length === was.log.length) moved.push(c);
       }
       // none sends it at all: the mirror of the component's side would, under E1 to E5 (the peer broke its contract,
       // or the network lost a message on a port without a `loss` budget). Then, as on the other ports, nothing more
-      // is implied, and no settlement could change it: no deferral. (`cfg` may have none where `fol` has one: an
-      // explanation that the model's `tidy` started again, which `cfg` does not follow; `cfg` is then kept)
+      // is implied, and no settlement could change it: no deferral. (`cfg` should have one wherever
+      // `fol` does; were there none, `cfg` is kept)
       if (moved.length) {
         const ok = moved.filter((c) => {
-          if (!taken.every((x) => c.p.includes(x.n))) return false;
-          const first = was.log.find((x) => x.id === undefined && !c.p.includes(x.n));
+          if (!taken.every((x) => hasPassed(c, x.n, true))) return false;
+          const first = was.log.find((x) => x.id === undefined && !hasPassed(c, x.n, true));
           return !first || ((first.a ?? 0) + 1 <= ct.queue && !first.v && !valued);
         });
         const cutN = new Set(taken.map((x) => x.n));
-        const exact = (c: PeerConf) => was.log.every((x) => x.id === undefined || cutN.has(x.n) || !c.p.includes(x.n));
+        const exact = (c: PeerConf) => was.log.every((x) => x.id === undefined || cutN.has(x.n) || !hasPassed(c, x.n, true));
         if (!ok.some(exact)) return "defer";
         const log = was.log.map((x) => (x.id === undefined ? { ...x, a: (x.a ?? 0) + 1, v: !!x.v || valued } : x));
         side = this.peerNorm(i, { ...was, log }, after.length ? after : was.cfg, ok);
       }
     }
     for (const k of [...cut].reverse()) co.splice(k, 1);
-    // L0-F4, L0-F5: the client's last message, as the model keeps it (`last`): its `dedup` record and the memo
-    // entries of its values stay while it does
-    if (p.provided) {
-      const last: Msg = head.id === undefined ? { m: head.m, a: [...head.a] } : { m: head.m, a: [...head.a], id: head.id };
-      if (conv) conv.last = last; else s.last[i] = last;
-    }
+    this.lastSent(s, i, conv, head);
     return { qk, cut, side };
+  }
+  /** L0-F4, L0-F5: the client's last message, as the model keeps it (`last`): its `dedup` record and the memo entries
+   *  of its values stay while it does */
+  private lastSent(s: State, i: number, conv: Conv | null, m: Msg) {
+    if (!this.sem.ports[i].provided) return;
+    const last: Msg = m.id === undefined ? { m: m.m, a: [...m.a] } : { m: m.m, a: [...m.a], id: m.id };
+    if (conv) conv.last = last; else s.last[i] = last;
   }
 
   /** Drops what closed conversations leave: their exchange ids, and what the runtime knows of their peer. A `dedup`
@@ -2304,13 +2621,8 @@ export class Runtime {
     const i = this.instances.get(entity);
     if (!i) return before;
     const a = dataOf(i);
-    let b = before;
-    if (!b) {
-      // (with the key its attempt was given: the host's `instanceKey` is not asked again, and may answer another)
-      const s = this.sem.initial(i.state.ik !== undefined ? { key: i.state.ik } : {});
-      if (s.k !== "ok") return before;
-      b = dataOf(this.instanceIn({ ...s.state, ...(i.made !== undefined ? { now: i.made } : {}) }));
-    }
+    const b = before ?? this.blank(i);
+    if (!b) return before;
     const seen = (d: InstanceData) => JSON.stringify([d.outside, clocksOff(d), d.origin, d.state.tl ?? null]);
     // of a trigger inside the unit, no entry; one the attempt reported, also when a later member dropped it
     const owed = this.owedLate(b.state);
@@ -2318,6 +2630,25 @@ export class Runtime {
     if (seen(a) === seen(b) && late.join() === b.late.join() && !found.some((o) => o !== null && /^A[235]\|/.test(o))) return before;
     const { tz: _tz, obs: _obs, ...rest } = b;
     return { ...rest, state: { ...b.state, ...(a.state.tl ? { tl: a.state.tl } : {}) }, late, origin: a.origin, outside: a.outside, ...(a.tz ? { tz: a.tz } : {}), ...(a.obs ? { obs: a.obs } : {}) };
+  }
+  /** the initial instance of the entity of `i`, as the attempt that made `i` found it */
+  private blank(i: Instance): InstanceData | null {
+    // (with the key its attempt was given: the host's `instanceKey` is not asked again, and may answer another)
+    const s = this.sem.initial(i.state.ik !== undefined ? { key: i.state.ik } : {});
+    return s.k === "ok" ? dataOf(this.instanceIn({ ...s.state, ...(i.made !== undefined ? { now: i.made } : {}) })) : null;
+  }
+  /**
+   * The durable runtime, L0-F8 (durable-l0.md, section 3, "The message that is not taken"): the instance `before` a
+   * unit of the messages `msgs` (names and ids) on `port` that was refused whole since a member was rejected, or
+   * refused beyond `max`, with its peer's side moved: the peer sent the unit, and none of it is taken. The unit's
+   * attempt gives nothing but the instance it began with, where there was none. `first`: the unit's first message was
+   * rejected.
+   */
+  turnedAway(entity: string, before: InstanceData | null, port: string, key: Value | undefined, msgs: { msg: string; id: string }[], first: boolean): InstanceData | null {
+    const tried = this.instances.get(entity), from = before ?? (tried ? this.blank(tried) : null);
+    if (!from) return before;
+    const i = this.port(port), inst = instanceOf(from);
+    return this.turnAway(inst, i, key, msgs.map(({ msg, id }) => ({ msg, copy: inst.seen[i].has(id) })), first) ? dataOf(inst) : before;
   }
   /** The durable runtime's retention by age (durable-proof.md 3.2), at a commit: the instance `d` (unchanged) with each
    *  group of `groups` on port `p` dropped as `prune` drops it (whole, unless the model keeps one of its records) */

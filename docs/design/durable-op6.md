@@ -231,8 +231,8 @@ RESTART (fenced)
 **R6 (tombstones and stop records; decision O5).** Section 6.2 states it with its reasons; in short:
 - **Stop.** A run that stops (a fenced check, a commit answered `fenced`, or a clean stop) first sets its stop flag,
   then writes its stop record `STOP-g` (its generation, nonce and notice). Every effect of a run is handed to the
-  network only if the flag is unset, tested in the same synchronous turn as the hand-off. So every effect of run `g`
-  precedes `STOP-g`.
+  network only if the flag is unset, tested in the same synchronous turn as the hand-off; and so is every commit, in the
+  same synchronous turn as the store's operation. So every effect and every commit of run `g` precedes `STOP-g`.
 - **Mark.** A commit `d` of run `h` computed from a state record of a lower generation (as in R4) leaves a tombstone
   for every key of the live set it read that a lower run may still act on and whose receiver cannot be fenced: every
   commit record with an input from a client outside VIZ (`from` unset) that is `pending`, or `acknowledged` within the
@@ -707,7 +707,12 @@ R6 is stated in 2.3. Its parts, with their reasons:
   commit answered `fenced`, or at a clean stop; it sets its stop flag, and only then writes `STOP-g` with its notice
   (R2). Every hand-off and every answer tests the flag in the same synchronous turn as it hands its bytes to the
   network; the runtime is one process with one thread of JavaScript, so the test and the hand-off are not separated
-  by any other action of the run. Hence **every effect of run `g` precedes `STOP-g`** (S, below). `STOP-g` is not a
+  by any other action of the run. A step's commit tests it too, right before the store's operation, once no callback of
+  the host is called any more (the clock, a counter, an external, `new`, `instanceKey`, `outside`, a notice): any of them
+  may stop the run after the entry began. The entry then ends with `RunStopped` and commits nothing more: what
+  it had committed before the stop stays (its input, its acknowledgement and hand-offs still to come; or a finding of an
+  earlier member of its unit), as at a crash right after that commit, and with none the store has nothing of it, as at a
+  crash before χ2. Hence **every effect and every commit of run `g` precedes `STOP-g`** (S, below). `STOP-g` is not a
   commit: it is outside the log and changes no instance, so R1 does not refuse it, and a fenced run can write it.
   This is the "notice after the answer point" of the fenced check, made durable and readable by the next run.
 - **The mark** is set where R4 sets its holds: by a commit computed from a lower generation's state record. It covers
@@ -734,10 +739,21 @@ only from a takeover of a run that did not stop cleanly: a crash, or a pause.
 
 ### 6.3 The proof
 
-**Fact S (stop records).** Every effect of run `g` is sent before `STOP-g` is written, and a commit whose read was
-preceded by a listing that found `STOP-g` is computed after every effect of `g`. Proof: the flag test and the
-hand-off are one synchronous turn of the run's one thread, the flag is set before the stop record is written, and a
-listing finds the record only after it is written (FM3). With an operator's stop record, this is OL (6.4). ∎
+**Fact S (stop records).** No effect and no commit of run `g` follows `STOP-g`: every effect of `g` is sent, and every
+commit of `g` is linearized, before `STOP-g` is written. And a commit whose read was preceded by a listing that found
+`STOP-g` is computed after every effect and every commit of `g`. Proof: the flag is set before the stop record is
+written, in one synchronous turn, and never unset. The flag's test and the hand-off are one synchronous turn of the
+run's one thread, with nothing of the host between them; so are the flag's test and the store's `commit`, which is one
+synchronous operation of the store and calls nothing of the run or of the host. So an effect or a commit whose test
+found the flag unset is over before the flag is set, and one whose test comes later is not made. A listing finds the
+record only after it is written (FM3). With an operator's stop record, this is OL (6.4): the process it names has ended. ∎
+
+The part on commits is not used by the lemmas below: a commit of `g` after `STOP-g` would still be one of a run not
+fenced, on the version its check read (SA2, SA2g), so no record would be lost and no verdict changed by it. It is what
+lets a host, and a later run, read the record as it says: the run is done. A run that stopped itself has sent and
+committed all it ever will, so the state found with `STOP-g` holds everything that run did, the count of a copy
+included: without the test at the commit, a stop from a callback of the count left a copy counted and never handed, and
+the next run's own copy went beyond the budget, a finding of nothing.
 
 **Lemma T (a tombstone names a late effect).** Under the model of 5.1 with R6, let `ε` be an effect of run `g` on the
 record `k`, sent after its pass `π_ε` (RD2), where `k` is of a kind R6 marks (the commit record of an input of a
@@ -853,7 +869,8 @@ honor the generation as an option.
 ### 6.7 What is left
 
 - **OL**, for lifts by the operator (6.4). With no operator lift, Theorem P4F holds with R6 and no assumption beyond
-  5.1: the order of Fact S is the runtime's own (the stop flag tested with each hand-off), like RD1 and RD2.
+  5.1: the order of Fact S is the runtime's own (the stop flag tested with each hand-off and each commit), like RD1 and
+  RD2.
 - **Tombstones of a crashed run** stay until the operator lifts them: at most the bound of section 7 per takeover
   without a stop record, counted.
 - **Theorem 1'** for a peer outside VIZ without EF that acts on copies (6.5).
@@ -1081,7 +1098,7 @@ commit that wrote it; (5) check R4's hold set against every record a lower run c
 head only is handed, but every unsettled one is held; a record with an input: first acknowledgements and retries).
 (6) check Lemma T's Claim C (6.3) for a run whose first commit is a retry's answer, and its case (iii) for a unit
 behind another; check Fact S against every place the runtime hands bytes to the network (an answer, a hand-off, each
-retry of the transport), each of which must test the stop flag in the same synchronous turn; and check that R6's set
+retry of the transport) and against the one place it commits, each of which must test the stop flag in the same synchronous turn; and check that R6's set
 of generations misses no run that may still act on a key (a run that fenced and never committed on `x`).
 
 ## 11. Authenticated peers (OI-13 (a))
@@ -1247,7 +1264,8 @@ rather than the sender being taken silently for a client outside VIZ. The sender
 does not verify. A signed value that HTTP does not carry as it is (a space or a tab at either end, which the receiver's
 parser drops, a control character, or a character beyond Latin-1, U+00FF, which no header value can hold) is never sent:
 a `Conversation-Key` read trimmed would be another conversation, and its signature would not verify, so the hand-off is
-not written (the try is unwritten, as one whose request cannot be built, and reported with its cause), and its unit is
+not written (the try is unwritten, as one whose request cannot be built, and reported with its cause and the ids of its
+messages; the value of a `Conversation-Key`, which may be personal data, is not in the report), and its unit is
 settled `lost` after the tries as any unit never written is; `serveDurable` does not start with a store id that HTTP
 does not carry as it is. The same is done, with keys or without, for an instance named `.` or `..`: a URL drops such a
 segment, percent-encoded or not, and the hand-off would go to another path. The values this concerns are a
@@ -1403,7 +1421,14 @@ builds the try's request. So an answer recorded at one try fails at every other.
 signed the refusal of an arrival `a` of the try's bytes. `a` itself took nothing: `serveDurable` gives an answer of
 these statuses only to a request it did not take (D-FT-1; past the take point it writes the step's answer or none).
 There is no other arrival, by NR; the sender's own later tries are none, since by (a) their bytes differ. So the try was
-not taken, and is not later. A sender that settles `lost` has such an answer for every try, or never wrote it. ∎
+not taken, and is not later. On a bound port, a sender that settles `lost` has such an answer for every try, or never
+wrote it. ∎
+
+On a port that is not bound, keys on both sides or not, the sender also takes an answer without fencing headers for its
+receiver's refusal (above), and no lemma covers that one: it is PD (11.3) that says it is the receiver's. A party on the
+path that drops the 200 of a VIZ receiver and gives a bare 404 in its place, at every try, has the unit settled `lost`
+although it was taken. `ports`, which binds the port before its first hand-off, or `https:` between the two, excludes
+it.
 
 NR says what `Viz-Try` cannot: with one try, a party that can write to the receiver may keep the refusal back, send the
 same bytes again once the receiver would take them, and then give the refusal to the sender, which verifies: it is the
@@ -1415,36 +1440,40 @@ the unit was taken, which stays true, a 412 that a higher generation fenced the 
 
 ### 11.5 The sender's answers: a deferral and a refusal of the peer
 
-A **503** answer (`serveDurable` answers 503 for a deferral, `deferred`, and for an instance stored under other rules of
-a named zone, `runtime.tz_stored_mismatch`, with `Retry-After: 60`: durable-proof.md 3.7; the sender's rule is one) and
-a **403** answer with the code `runtime.peer_unauthenticated`, each from a VIZ receiver (an answer whose fencing headers
-verified; under `"none"`, whose fencing headers are present, and of a generation of that store not below the one the
-instance has taken: a stale run's 503 is `unknown`, as R3 makes its 412), **keep the unit in flight: it is never settled
-`lost`**, and neither answer counts against `attempts`. The transport answers the hand-off with a new answer,
-`deferred`, carrying the instant at which to hand it again: for a 503, `Retry-After` (and `retry_in`, in milliseconds,
-from the body when present, as refusal-policy.md 4.2 asks), at which the publisher is woken (not after `retryDelay`; a
-wait longer than a timer's longest is armed in parts, never cut short, and only the release of a hold ends that hold),
-and with neither header nor `retry_in`, or with a `Retry-After` that is neither whole seconds nor an HTTP date (`1.5`,
-`-5`, 31 February), `retryDelay` (a leap second, 23:59:60, is an HTTP date: the instant after 23:59:59); for a 403,
-`retryDelay`, and the adapter reports the answer through `onNotice` (`onError`'s signature names a timer, `Scheduled`;
-the decision allows either, and the notice is the one whose signature fits). For decision Q16 such an attempt is one
-answered with the peer's verified headers, and nothing more: it enters the publisher's `heard` as any such answer does,
-and the next hand-off of the unit goes uncounted only under 4.7's one rule, when **every** earlier attempt of the unit
-was handed by this run and answered with one VIZ store's verified headers, the port's learned peer or, where none is
-learned, that store (a deferral or a 403 of the port's first unit learns no peer: it takes nothing). An earlier attempt
-answered `unknown` without them, one whose transport threw, or one of an earlier run (before a restart or takeover,
-never heard by this run) may have reached a receiver outside VIZ that took the unit; a later verified deferral says
-nothing of that receiver, so every later hand-off of the unit stays counted against the port's `dup` budget (the run:
-attempt 1 answered `unknown` after a receiver outside VIZ took the unit, attempt 2 answered 503 by the verified peer,
-attempt 3 routed to the first receiver again, which acts on a copy: counted, as 4.7 requires). A 403 of a receiver
-outside VIZ (no fencing headers, on a port that is not bound, 11.2) is a refusal as built (the unit handed again, then
-`lost`), and a 503 of one is `unknown` (5xx, D-FT-1). Every other 4xx of a VIZ receiver is a refusal as built too, among
-them the 422 `runtime.unit_over_capacity` of a unit with more ids than an aged port's capacity (durable-proof.md 3.7):
-given only to a unit none of whose ids the receiver has recorded, after its response index is read (a retry of a
-recorded unit is answered from its record whatever the capacity, so a unit taken under a larger capacity before a
-restart that lowered it is never refused), it proves the unit not taken, so the unit is handed again, then settled
-`lost` (3.5 of durable-proof.md), and the next unit of its queue goes on, where a deferral would hold the queue for ever
-(the unit never fits). This holds of a unit whose every attempt this run made and had answered so.
+A **503** answer (`serveDurable` answers 503 for a deferral, `deferred`, and for an instance stored under other rules
+of a named zone, `runtime.tz_stored_mismatch`, with `Retry-After: 60`: durable-proof.md 3.7; the sender's rule is one)
+and a **403** answer with the code `runtime.peer_unauthenticated`, each from a VIZ receiver (an answer whose fencing
+headers verified; under `"none"`, whose fencing headers are present, and of a generation of that store not below the
+one the instance has taken: a stale run's 503 is `unknown`, as R3 makes its 412), **keep the unit in flight: it is
+never settled `lost`**, and neither answer counts against `attempts`. The transport answers the hand-off with a new
+answer, `deferred`, carrying the instant at which to hand it again: for a 503, `Retry-After` (and `retry_in`, in
+milliseconds, from the body when present, as refusal-policy.md 4.2 asks), at which the publisher is woken (not after
+`retryDelay`; a wait longer than a timer's longest is armed in parts, never cut short, and only the release of a hold
+ends that hold), and with neither header nor `retry_in`, or with a `Retry-After` that is neither whole seconds nor an
+HTTP date (`1.5`, `-5`, 31 February), `retryDelay` (a leap second, 23:59:60, is an HTTP date: the instant after
+23:59:59); for a 403, `retryDelay`, and the adapter reports the answer through `onNotice` (`onError`'s signature names
+a timer, `Scheduled`; the decision allows either, and the notice is the one whose signature fits). For decision Q16
+such an attempt is one answered with the peer's verified headers, and nothing more: it enters the publisher's `heard`
+as any such answer does, and the next hand-off of the unit goes uncounted only under 4.7's one rule, when **every**
+earlier attempt of the unit was handed by this run and answered with one VIZ store's verified headers, the port's
+learned peer or, where none is learned, that store (a deferral or a 403 of the port's first unit learns no peer: it
+takes nothing). An earlier attempt answered `unknown` without them, one whose transport threw, or one of an earlier run
+(before a restart or takeover, never heard by this run) may have reached a receiver outside VIZ that took the unit; a
+later verified deferral says nothing of that receiver, so every later hand-off of the unit stays counted against the
+port's `dup` budget (the run: attempt 1 answered `unknown` after a receiver outside VIZ took the unit, attempt 2
+answered 503 by the verified peer, attempt 3 routed to the first receiver again, which acts on a copy: counted, as 4.7
+requires). A 403 of a receiver outside VIZ (no fencing headers, on a port that is not bound, 11.2) is a refusal as
+built (the unit handed again, then `lost`), and a 503 of one is `unknown` (5xx, D-FT-1), but for one whose body says
+`"outcome": "deferred"`, on a port that is not bound: that is the wire's own word (a `serveHttp` receiver, say) that it
+took and recorded nothing, a proof that the unit was not taken, so the transport tries it again inside the hand-off, at
+the instant asked, outside `attempts`, and counts no copy (durable-l0.md, 6.6). Every other 4xx of a VIZ receiver is a
+refusal as built too, among them the 422 `runtime.unit_over_capacity` of a unit with more ids than an aged port's
+capacity (durable-proof.md 3.7): given only to a unit none of whose ids the receiver has recorded, after its response
+index is read (a retry of a recorded unit is answered from its record whatever the capacity, so a unit taken under a
+larger capacity before a restart that lowered it is never refused), it proves the unit not taken, so the unit is handed
+again, then settled `lost` (3.5 of durable-proof.md), and the next unit of its queue goes on, where a deferral would
+hold the queue for ever (the unit never fits). This holds of a unit whose every attempt this run made and had answered
+so.
 
 **A refusal of a unit an earlier attempt may have handed** (one answered `unknown`, or one of an earlier run) does not
 settle it (Lemma U of durable-proof.md 3.5): it proves nothing of the receiver that attempt reached. The unit stays in
@@ -1457,8 +1486,115 @@ waits grow); the second such round in a row is reported
 nothing (one of a stale run of the receiver) included, does not begin them again: they are forgotten when the unit is
 settled. The hold is a delay, no answer: the runtime gives it to the transport (`HandOff.hold`), it changes no outcome,
 and it ends when its release is called, at a later hold of the unit or with the run. Each hand-off is still counted
-under 4.7's rule, and one beyond the port's `dup` budget still reports its breach: the waits bound their rate, not
-their number (PA-3).
+under 4.7's rule, and those beyond the port's `dup` budget are one finding ("One finding per unit", below): the waits
+bound the rate of the hand-offs, and the finding the number of the reports.
+
+**The operator's settlement (OU).** `DurableRuntime.settleUnit(x, { unit, as, reason, log })` settles the unit at the
+head of one queue of `x` as `taken` or as `lost`, on the operator's word: that the unit's receiver took it, or that
+no receiver took it and none will. The runtime cannot check it: it is the assumption **OU** of the ledger
+(durable-proof.md), as OL is for a stop record. A false `taken` is a loss that no budget covers, and a false `lost` a
+unit that acted at the peer and that this side goes on as if it had not. What the runtime can check it does, and refuses
+the command, with nothing changed, when it fails:
+- `unit` is the name of the unit at the head of a queue of `x`: a command for a unit settled meanwhile, or for one behind
+  the head, settles nothing, and is told the name and the messages of each head. The name (`HandOff.unit`, "A unit's
+  name", below) is the same whatever is left of the unit, and no other unit of the store ever has it, but for a collision
+  of the hash in it: a name that two heads have is refused, since which of them is meant is not known. The ids of its
+  messages are what the operator reads, not the name: a replay on a `dedup` port repeats a reply under its id, as
+  another unit (F1);
+- for `lost`, every earlier run that may still hand the unit has its stop record (its own, or the operator's, OL): a
+  unit another process may still hand is not lost, whoever says so (O3, which this keeps). `taken` needs none: a later
+  hand-off of a unit that was taken is a copy, as it is of a unit whose answer settled it. The runs named are those the
+  store does not exclude: once the commit record of a unit is released, every earlier run is (`mayAct`), and the refusal
+  says so;
+- a reason, which the log line holds. The line is written first (`log`), so a settlement the store has is never missing
+  from the log; one that throws stops the command. So does a callback of the host from which the unit was handed, the
+  run stopped, or `x` quarantined (Q12), before the commit: the clock, which the command reads before the line where a port has
+  retention by age, the log, or `outside`, which the first commit of a run asks. The operator's
+  word is of before that hand-off, and it is looked for right before the store's commit, once no callback is called any
+  more. The line is then of a command that settled nothing, and the error says so.
+
+The settlement is one commit, with the step `settlement`, and its trace holds the assertion (`operator`: how, the
+unit, the port, the ids, the reason, the instant). It is computed as an answer's is (rule 2 or 6 of the model), and it is **no answer of
+a receiver**: it raises no fence, learns and forgets no peer, and leaves R4's hold of the unit in place, as a lazy
+receipt does (the hold is lifted by the stop records, O2 (b)). The unit's last attempt of this run is ended by it,
+whether it is under way, was answered (`unknown`, `deferred`) or threw, since its transport may go on trying: it writes
+no further try of it (`HandOff.live` is false, for ever, whatever is settled after it), and its answer, if one comes, in
+the hand-off itself too, is one of an earlier attempt and changes nothing. A transport that pauses between its tries is told
+so (`HandOff.ended`), and does not wait for the rest of the pause, which a deferral may ask to be an hour. When the settlement's commit
+throws, the run does not know whether the store has it: the attempt writes its next try only once a read of the store shows that it has not (durable-proof.md
+3.9), and then goes on as if the command had not been given. What the run keeps of a unit
+is kept by the keys of its entries, and what it keeps of an attempt by the attempt's own number, so nothing of a settled
+unit is taken for the next one's: in particular the next unit is no copy because this one may have been handed before. The log line says that one was under way, since its bytes may still arrive, and the
+assertion covers them. Then the next unit of the queue is handed. `monitors().operatorUnits` counts these settlements of
+the run. The adapter's notices of a unit that waits so (one refused round after round, one recorded and not answered)
+give its name, its messages and the command. Nothing of it crosses the network: a peer, of any version, sees the hand-offs stop, and
+the next unit come. Nor does the store change its form: a run of an earlier version reads such a settlement as one a
+lazy receipt made, and a pending finding as any other.
+
+**A unit's name.** It is the version and the id of the commit that sent the unit, with the unit's queue, its port and, on a
+keyed port, its conversation: `U:v:port:h:c`, where `h` is the SHA-256, in hexadecimal, of the canonical JSON of
+`[S, queue]`, `S` the id of the store. A unit is what one commit wrote on one queue (durable-proof.md 3.5), and no more
+than what is left of it once a step has settled a part.
+
+- *It is the same whatever is left, in every run.* Each outbox entry `O(x, v, c, j)` of the unit holds `v`, `c` and its
+  queue, and no commit changes an entry: a settlement changes its status in the manifest alone (durable-proof.md 2.2). So
+  each entry gives the name by itself, and the ones that are left give it whichever a lazy receipt has settled. That may be
+  any of them: on a port with `order none`, or within a `reorder` budget, the peer's reply may show that it took the
+  last message alone, or one in the middle. So no entry's own key is a name, nor is anything that says which messages, or
+  how many, are left. A later run reads the same entries from the store.
+- *It is the unit's own, unless two hashes collide.* Take two units of the store, of any instances and at any two times.
+  If two commits sent them, their ids differ, a run using each value of its counter once and two runs drawing different
+  nonces (NU), and so do their names: the version, the port and the hash hold no `:` and the commit id is all the rest. If
+  one commit sent both, their queues differ, since what one commit wrote on one queue is one unit, and canonical JSON
+  writes two different queues in two ways; if they are of two ports, the names differ by the port. There remain two
+  conversations of one port, in one commit: their names differ unless SHA-256 collides on the two texts. So what is
+  assumed is that it does not, between the queues of one commit only. The runtime checks the part of it that it can: a
+  command whose name two heads have is refused (`settleUnit`), with nothing changed. When one of two such units is settled
+  already, the name is the other's alone, and a command meant for the first would settle the second: that is the assumption
+  itself. The findings of two such units keep different ids, since the id is computed from the conversation too.
+- *It is a pseudonym of the conversation, not anonymous.* The key of a conversation may be personal data (an address, an
+  account), and the name goes where the host may not expect it: a host with no `onNotice` and no `onBreach` has the notices
+  and the breaches on standard error. So the name does not hold the key. But the hash is of a value that may be guessed:
+  whoever has the line and the id of the store can compute the name of a guess and compare. The id of the store is known to
+  who reads the store, to each peer (`Viz-Store`), and to who reads the notice of the start with keys, which gives it; it is
+  no secret. It is in the hash so that one table of guesses does not serve for two stores, and so that one key does not
+  show as the same hash in the logs of two stores. Within one store the same conversation has the same hash, in every
+  commit: two lines can be seen to be of one conversation. Who must have no such link keeps the lines from its logs, with
+  its own hooks. The port, the version and the commit are readable, for the operator.
+  *What a client chose is written escaped.* The unit's name has no text of a client. The name of an instance, from the URL, and a
+  message's id are a client's, and a notice or a breach holds them. A line that the runtime itself writes to standard error, and
+  that has a control character (or one that orders the text, ends a line, or is half of a pair), is written as the text between the
+  quotes of a JSON string, each such character as `\u001b`, each backslash as `\\` and each double quote as `\"`, and says so at its end. So it is one line, it
+  moves nothing on a terminal, and the operator gives the command the name as that string, which is the name. A hook, the store, the
+  trace and the `log` of the command have the text as it is.
+  One other text of a breach holds a key: the lateness of the timer of a map's entry names the entry by it
+  (`timer 'm["k"].ttl' is N ms past its deadline, ...`), as a trace does. The adapters write it to standard error, for a
+  host with no hook or whose `onError` fails, as `m[...].ttl`, and change nothing else: the breach the store holds, the one a hook or an answer is
+  given, and the trace have the text whole. One id has one text all the same: the line is a function of the text alone, so
+  the breach reported again in a later run, under its id, gives the same line; two entries late in one commit are two
+  breaches of one id, and two parts of its line; and the text of a unit's copies, below, holds no such key and is written
+  as it is. The operator has the instance, the timer and the id; under that id the payload of the instance has the
+  whole text until the first commit after the report, and a host that needs the key in every report sets `onBreach`. (Over
+  `serveHttp` a breach has no id: nothing is recorded there.)
+- *It is the name in the store that holds the entry.* The hash is computed at each reading, from the id of the store that
+  is read. A store keeps its id for its life, and so does a copy of its directory. Nothing in VIZ carries an entry to a
+  store of another id: the engine's recovery refuses a segment or a base of another store as damage. Would a host's tool
+  make the same commits in another store, each entry has there the name of that store, the same in each run, and the name it
+  had in the first settles nothing there: the refusal gives the names of the heads. The finding of its copies, whose id holds
+  the name, would have another id there too.
+
+Nothing is stored for it: the entries have held these since the first form of the store.
+
+**One finding per unit.** The copies of one unit handed again beyond the port's `dup` budget are one finding, with an id
+computed from the instance, the port, the conversation and the unit's name (`f-…`, as Q10's findings have it from the
+ids of a request: PO11 (ii) of po11-proof.md), so with the same id and the same text at every count and in every run, and
+another for a replay's copy, which is another unit. It is recorded by the count that first goes
+beyond the budget, and reported once in a run, at least once across a crash. Its text names the unit, and no message of it,
+since a later receipt may settle any one. Each later count is committed as before (a
+copy is never handed uncounted), its trace names the finding (`beyond`), so that the counts under one id say how many
+copies there were, and it reports nothing. What is left of a unit that a lazy receipt settled in part keeps its name, and so
+the finding of the whole unit, in this run and in a later one. The verdict is
+unchanged: a copy beyond the budget is a breach, reported.
 
 **A unit whose outcome is unknown for any other reason** (no answer to a try, an answer that is none, a settlement the
 store or the clock cut) has a pause of `retryDelay` after that attempt. The adapter holds the unit from every hand-off
@@ -1620,6 +1756,54 @@ notice does not leave the request without an answer; an instance named `.` or `.
 with a notice; a 412 reported with the receiver's words, which name the fence, as what it did (the run stopped or, of a
 stale run of the receiver, nothing); a leap second in `Retry-After`, to its instant, and an RFC 850 date over 50 years
 ahead. A mutation for each.
+
+**Gate `operator`** (same file and stores), the units that no answer settles. The operator's settlement: a unit an
+earlier run handed, refused, settled `taken` at once, and `lost` only once that run has its stop record, before this
+run's first commit too; the next unit handed; one log line, written before the commit; no peer learned or forgotten, no
+fence raised, R4's hold in place; the assertion in the commit's trace, and counted; the next run, and every check of the
+store, finding nothing wrong. Refused with nothing logged or changed: no reason, another word than the two, a unit
+behind the head, the key of an entry, a log that throws, a command within an entry on the instance, a command given twice.
+Refused with nothing changed, its line logged: a unit handed, under either word, or the run stopped, from the log, from `outside`,
+or from the clock on a service with retention by age. A unit settled while its publisher is about to hand it (π1): not handed, the next one is. A commit
+that throws, applied or not, while the attempt waits for its socket, for its next try or for its answer: applied, no request after it and the answer changes nothing;
+not applied, the attempt goes on and its answer settles the unit, no copy counted; a store that cannot be read, the attempt over and the unit handed again,
+counted; and the next run in each case; the same of a step that settles the unit. The pause of a deferral, or before a next try, ended by the
+settlement, a quarantine or a stop. An attempt under way: no further try,
+its late answer of each kind changing nothing; one answered, held, or whose transport threw, live no more, also when a receipt had settled a part of the unit since its hand-off; an answer that comes while a command that is then refused runs, settling the unit; a check after the
+commit that cannot read; a unit the transport holds; a command given from the report of the finding, or from the
+hand-off itself. One finding per unit: six copies, five beyond the budget, each counted by a commit and one reported;
+the same id in the next run; pending once with no `onBreach`; another unit, another finding. A unit's name: each part of a
+unit of three that replies may leave, under `order none` and within a `reorder` budget, in the same run and in the next,
+with one name, one finding and the command by the name first given; two units of one commit, on two ports and in two
+conversations, each with its own; the name without the key in it, and with another hash than the queue's alone; two heads
+given one name by a hash made to collide, the command refused with nothing logged or changed; an entry whose commits are
+made again in another store, named by that store in each run. And over HTTP, one notice for a unit whose last message is taken between two rounds; a unit refused for ever and one recorded and never answered: the ids and the command in
+the notice, no request of the unit after it, the next one taken. The gate `owes` plays the command with the store
+throwing at each operation. A mutation for each.
+
+**Gate `stop`** (same file and stores), Fact S (6.3): every kind of entry with a commit (a message, with and without the
+first commit of the run and retention by age, and with a stop record of an earlier run that cannot be read; one to a new
+instance with a key; a unit; a retry that raises the fence; a finding before any step, and one within a unit, which
+commits twice; a message that finds a breach and arms timers; a timer, a timeout and a tick; a settlement, as taken, as lost and of an outcome unknown; the
+count of the copies, at a wake and at the restart; the operator's command), and three with an answer and no new commit of a step (a step
+refused, a retry from the index, a deferral, acknowledged or returned), the clock forward and gone back, the run stopped from each call of the host the entry makes, in
+turn: nothing committed, answered or handed after the stop record, and the next run starts. The same with the store losing a
+record at that call, from which an entry is taken that finds it (Q12): nothing committed, answered, handed or reported on the instance after
+the breach, which is reported once; the entry ends with that breach, and with what its report threw; the restart goes on, and gives
+neither. A case that finds no breach fails. The same breach let through by a callback of another instance's work is given by the restart, and
+one found from the last notice of an entry ends it. The calls each entry makes
+before its commit are named, so that one that is made no more, or one more, is seen.
+
+**Gate `stderr`** (same file and stores), what the adapters write to standard error for a host with no hook: a marked value
+as the key of a conversation, one as the field of a message and one as the client's message id, on keyed ports, through each
+finding, each refusal of a request, a timer's step refused, an error of the store at each kind of entry, and each notice of
+a hand-off: the text is written, and neither the key nor the field is in it, the message id allowed. The lateness of the
+timer of a map's entry is there with its key left out, and whole in the hook of a host that has one, also when that hook throws or rejects; a store breach that a
+request finds, or the restart, is written once, also when the host's clock found it there and lets it through, and not at all for a
+host whose `onStoreBreach` is given it. An instance's name with a terminal's sequence, a line of its own, characters that turn the
+text around and a text like an escape in it, and a message's id with some, at each place that writes: no such character in any
+line, each line that names the instance read back, as the JSON string it says it is, gives its name (a double quote in it too), and the command given the name and the unit so read settles the
+unit; the store's public key as it is, in its lines. The host's hooks are given the same names and ids as they are.
 
 **Mutations**, each of which must fail the gate: the verification skipped (every signature taken); the body left out of
 the signed string (or its length prefix left out); the request's string left out of the answer's; the generation left
@@ -1796,15 +1980,26 @@ verified answer. Not taken: a learned peer that binds only while its store is in
 choice where the recommendation was silent: a peer of a store written before the mark binds (waiting over losing, as
 Lemma U).
 
+**Sixth list (2026-12-23)**, reported in the same way: (32) PA-3 (a), the operator's settlement of one unit
+(`DurableRuntime.settleUnit`, 11.5), on the new assumption OU of the ledger. Choices where the recommendation was
+silent: `lost` is refused while an earlier run without a stop record may still hand the unit (O3 as decided: the
+operator writes that record first, OL), and `taken` is not; an attempt under way is ended by the command, and said in
+its log line, since a receiver that never answers has nearly always one under way; the command settles only the unit at
+the head, by its name, which its commit and its queue make (not by its message ids, which a replay's copy has too, nor by
+the key of an entry, which a lazy receipt may settle). (33) PA-3 (b), one finding per unit for its copies beyond the budget (11.5). Not
+taken: a finding whose text is written again with the new count at each later one (a report made twice under one id
+would say two things). (34) The conversation is in a unit's name as a hash with the store's id, not as its key: the name
+goes to standard error where the host has no hook. Not taken: a random name stored with the entry, which would change the
+form of the store and give the entries already stored none. (35) The stop flag is tested at a commit too (Fact S, 6.3), and so is
+the quarantine (Q12, 3.4 of durable-proof.md). (36) A line of standard error with a control character is written as the text of a
+JSON string, and says so (11.5). Not taken: such a name refused at the request, which would refuse an instance that exists.
+
 ### 11.10 Open items
 
 - **PA-3, a unit refused for ever, or recorded and never answered, holds its queue until the operator acts.** Lemma U
-  chooses waiting over losing, and the operator is told once per unit in a run (11.5), but has no command to end the
-  wait; and each hand-off of a refused unit beyond the port's `dup` budget commits a count and reports a breach with a
-  new id, at the rate the waits bound. Solutions: (a) an operator's command, logged with its reason as OL's is, that
-  settles one unit as `taken` or as `lost`: a settlement the operator asserts, a new row of the ledger; (b) one
-  finding per unit for the copies beyond the budget, with an id computed from the port and the unit's ids, as Q10's
-  findings have, so that later counts add to it and report nothing new; (c) a receiver's answer that proves whether
-  the unit was taken by any run of its store (an entry kept beyond the horizon, a hash per unit), which ends the wait
-  with no operator where every receiver is VIZ's. Recommended: (a) and (b), and (c) with retention by age, which keeps
-  the ids long enough.
+  chooses waiting over losing, and the operator is told once per unit in a run (11.5). (a) and (b) are built (11.5, "The
+  operator's settlement" and "One finding per unit"): the operator can end the wait of one unit by an assertion, and the
+  copies of one unit beyond the budget are one finding in a run. What stays open is the wait where no operator acts.
+  Solution: (c) a receiver's answer that proves whether the unit was taken by any run of its store (an entry kept beyond
+  the horizon, a hash per unit), which ends the wait with no operator where every receiver is VIZ's. Recommended: (c)
+  with retention by age, which keeps the ids long enough.

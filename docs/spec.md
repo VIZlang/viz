@@ -363,7 +363,8 @@ service Orders {
   on its first message. Every `provides` port must be keyed by `K`; on those ports the instance key is
   implicit (`on cli?Open`, `send cli!Done`) and readable as `k`. Properties are per instance. The checker
   checks one instance, whose key is `#1`; instances share nothing, so one instance's verdict is every
-  instance's (see "Cutoff" below).
+  instance's (see "Cutoff" below). A value of `K` is the name of an instance: it must not be personal data ("Routing", in
+  "Generating code and running it").
 - **`key fresh k: K`** (0.2), in a contract with request clauses, says that a key is used by one conversation only: once a
   conversation closed, no other opens with its key ("Requests, reads and senders"). `fresh` is a word of the language only
   there, before a name: `key fresh: K` is a key named `fresh`.
@@ -836,8 +837,8 @@ service S {
   names it once when the run starts, the messages it had sent are still handed on, a retry of a request it took is
   answered, and any other request gets 503 with `Retry-After: 60`: it was not taken, and may be sent again. A sender of
   `serveDurable` keeps the message and sends it again after that time; one of `serveHttp` makes its `attempts`, then
-  settles the message lost and calls `onLost`, as after any 5xx. To go on with the instance, run the version that stored
-  it on that store, and give the new version a store of its own.
+  settles the message lost and calls `onLost`, as after any 5xx that is no deferral. To go on
+  with the instance, run the version that stored it on that store, and give the new version a store of its own.
 - The rules and their proof are in [docs/design/item4-proof.md](design/item4-proof.md).
 
 ## Ordered values (0.1)
@@ -1566,7 +1567,12 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   hook (`onError`, standard error); what it was not told does, or to the next hook (a breach the durable runtime found
   with no `onBreach` is in the call's own result, and goes to an `onBreach` after the next restart).
 - **Routing.** One instance per entity identifier, created on its first message; one message at a time
-  per instance. The entity is the runtime's routing key; there are no ids in the model. A call that runs a step
+  per instance. The entity is the runtime's routing key; there are no ids in the model. **An entity's name is an address: it
+  goes to the logs (every report of the adapters names it), into the ids of the messages the instance sends, which its
+  peers see, and into URLs. It must not be personal data**, nor must the key of a `per k` component, which is the name with
+  `#` in front: use an identifier made for the purpose, a random one (a UUID) that the host, or a table of its own, maps to
+  the person or the account; not an e-mail address, a document's number or a phone number, nor a hash of one, which can be
+  guessed. The personal data itself, where the component needs it, is in the fields of the messages. A call that runs a step
   or changes an instance's state (`receive`, `fire`, `timeout`, `tick`, `settle`), or a `read`, made by a host callback while
   another call on the same entity is going on, is refused: it throws a `RuntimeError` of code
   `runtime.reentrant_delivery` (`values`: `entity`, `entry`) before it reads or records anything, so the
@@ -1653,7 +1659,10 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   kept, not fired, and tried again after a pause of `retryDelay` (200 ms by default, at least 1 ms), until the clock can
   be read or the adapter closes, so it is fired once, and reported at most once in each pause. One that cannot be read
   when a step arms a timer cuts nothing of the step: it is reported after the step, once for each timer whose
-  reading fails, whatever happens to the timer meanwhile, and not after `close`. Whether an error is the clock's, the
+  reading fails, whatever happens to the timer meanwhile, and not after `close`. (One
+  of the step's own reading refuses the step, and is reported after a `close` too, also by a clock that throws one
+  object at every reading; but one of a timer's own step is not, once the adapter is closed: its reading may be what
+  closed it.) Whether an error is the clock's, the
   entry that read it says: one that a hook of the host lets through from an entry on another instance is the hook's, and
   the step it ends is not made again.
 
@@ -1710,7 +1719,11 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   `id`, the id of its attempt's own commit when that commit recorded any of them, else the one its first breach was
   recorded under, when every one was recorded. `serveDurable` gives the runtime an `onBreach` of its own when the host
   gives none, which writes each breach to standard error with its id; so every breach is reported and marked reported,
-  and none also goes to `onError`.
+  and none also goes to `onError`. On standard error, in both modes, a breach that names the timer of a map's entry has the
+  entry's key left out (`timer 'm[...].t'`), since a key may be personal data; `onBreach`, `onError` and the answer give it
+  whole. A line there that would have a control character, an instance's name or a message's id that a client chose, say, is
+  written as the text of a JSON string (`\u001b`, `\\` for a backslash and `\"` for a double quote) and says so at its end; the hooks have the text as
+  it is.
 - **Timelines** (0.1, F6b). The runtime reads each timeline's counter from `counters` (by the type's name, a
   function returning a whole number below 2^53) once at the start of each step: that reading is now(H) for the
   whole step, and an instance starts at its first reading. A move back by more than R, more than N times, or at all
@@ -1754,7 +1767,9 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
 - Responses: 200 (`received`, `discarded` or `replayed`, with the `events` and the ids `sent`), 409
   (`rejected`, with the protocol `state`), 429 (`refused`: an opening beyond the port's `max`), 503 with
   `Retry-After: 1` (`deferred`: an opening that finds `max + 1` conversations on the port, or, with `"reason":
-  "receipt"`, a message that waits for the settlement of messages in flight; not taken, retry it), 500
+  "receipt"`, a message that waits for the settlement of messages in flight; not taken: send the same message again,
+  with the same `Message-Id`, after that time, and nothing later of that conversation before it is taken. A client that
+  gives it up and goes on has lost a message, and its port must declare `loss`), 500
   (`violation`: the step was refused; the sender gets the violation's `kind`, `property` and `code`, and its
   message and values, which can come from the component's state, go to `onViolation` only), 400 (a message the port does not have, a missing or extra field, a
   value outside its type, a keyed port without `Conversation-Key`), 413 (a body over the option `maxBody`, any safe
@@ -1766,7 +1781,11 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
 - Outgoing: each message the component sends is POSTed to the peer of its port with `Message-Id` and
   `Idempotency-Key` set to its id, and `Conversation-Key` on a keyed port. A 2xx or 4xx answer settles it; a network error, a timeout, a 5xx, or a 409
   `runtime.instance_key_taken` (no instance of the receiver took the message) is
-  retried (3 tries by default), and then the message is lost: settled as lost, and passed to `onLost`. One queue
+  retried (3 tries by default), and then the message is lost: settled as lost, and passed to `onLost`. A 503 whose
+  body has `"outcome": "deferred"` is no such try: the message is sent again when the receiver asks (the body's
+  `retry_in`, in ms, else `Retry-After`, else `retryDelay`), for as long as it is deferred, and those behind it on its
+  queue wait. Nothing but `close` ends that wait, in which case the message is lost as above
+  (docs/design/durable-l0.md, 6.6). One queue
   (an entity's port, and on a keyed or `key exchange` port one conversation) is sent one message at a time, in order: a message
   is POSTed once the one before it on its queue is settled, whatever its retries. `peers` that cannot be read (a getter
   that throws) is a try that failed. A message on a port
@@ -1841,9 +1860,18 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   after it took the unit, and counts as no answer, as does that 500 (reported through `onNotice`; its unit is not handed
   again in that run, and its queue waits). A unit that an earlier attempt may have handed is never settled lost: while
   its receiver goes on refusing it, it is handed again after `retryDelay`, then after waits that double up to 1,024
-  times that, reported once per unit in a run. A durable receiver never refuses an input past its take point (the commit
-  of the input begun, or the input found in its response index): there only the step's own answer is written, and any
-  other failure (a check after the commit, say) closes the connection, so that its sender sees no answer.
+  times that, reported once per unit in a run. The operator ends such a wait, when what the receiver did is known, with
+  `settleUnit(entity, { unit, as, reason, log })` of the durable runtime (`server.runtime`): it settles the unit at the
+  head of the queue, by its name (the adapter's notice gives it, with the ids of the unit's messages; it is
+  `HandOff.unit`, the same whatever a reply has settled of the unit, and gives of its conversation a hash, not the key),
+  as `"taken"` or as `"lost"`. The runtime cannot check that word (a false one loses a message, or repeats it): it logs it with its reason,
+  counts it (`monitors().operatorUnits`), and refuses `"lost"` while an earlier run with no stop record may still hand
+  the unit (`operatorStop`, once that process has ended). It ends the attempt under way: no request of the unit is sent after it, and a
+  wait between two tries ends at once. If the store throws at the commit of the command, whether the unit is settled is not
+  known: its next request is sent only if a read of the store shows that it is not. A durable receiver never refuses an input past its take point
+  (the commit of the input begun, or the input found in its response index): there only the step's own answer is
+  written, and any other failure (a check after the commit, say) closes the connection, so that its sender sees no
+  answer.
 - Authenticated peers (docs/design/durable-op6.md section 11). The fencing headers are taken only from a VIZ peer
   that signs its request. The option `peerAuth: { key, peers, ports? }` gives this store's Ed25519 private key, each
   peer store's public key by its store id (`Viz-Store`), and optionally, per port, the store its peer URL reaches (the
@@ -1865,10 +1893,14 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   answer; not one learned under `"none"`, which the store tells apart), any answer not verified, one without fencing
   headers included, is no answer: the unit's outcome is unknown, it is handed again (counted as a copy), and the adapter
   reports it through `onNotice`. A 503 or a 403 `runtime.peer_unauthenticated` of a VIZ receiver (verified; under
-  `"none"`, with its fencing headers) keeps the unit in flight, outside the tries, never lost: it is handed again at the
-  body's `retry_in` (ms) or `Retry-After` (a 503; whole seconds or an HTTP date, in any other form `retryDelay`), or
-  after `retryDelay` (a 403, reported). A hand-off whose header values HTTP does not carry as they are is never written,
-  and its unit is lost after its tries, with a notice that names the cause: a `Conversation-Key`, or the id of a unit of
+  `"none"`, with its fencing headers) keeps the unit in flight, outside the tries, never lost: it is handed again at
+  the body's `retry_in` (ms) or `Retry-After` (a 503; whole seconds or an HTTP date, in any other form `retryDelay`), or
+  after `retryDelay` (a 403, reported). A 503 whose body has `"outcome": "deferred"`, of a receiver that sends no
+  fencing headers (`serveHttp`), on a port not bound to a VIZ peer, keeps it too: it is tried again at the same instant,
+  outside the tries, and is no copy, since the answer says that the unit was not taken. A hand-off whose header values
+  HTTP does not carry as they are is never written, and its unit is lost after its tries, with a notice that names the
+  cause and the unit's messages (never the value of a `Conversation-Key`, which may be personal data): a
+  `Conversation-Key`, or the id of a unit of
   one message (which holds the sending instance's name), with a space or tab at an end, a control character or a
   character beyond Latin-1 (U+00FF). **Without `peerAuth` every request with a fencing header gets 403, and the sender
   takes no answer with fencing headers**: two durable services that exchange hand-offs configure keys, or `peerAuth:
@@ -1907,7 +1939,8 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   too). Only a message taken for the first time becomes the last of its queue; a copy does not, so a message is the last
   of one queue at most, and the queues kept are at most the ids kept. A unit handed again (after a restart, or after an
   attempt whose outcome is not known) to a receiver that may act on copies is counted, one `dup` of its port per
-  message, by a commit before it is handed; a copy beyond the budget is a breach. Which receivers may act on copies
+  message, by a commit before it is handed; a copy beyond the budget is a breach, and the copies of one unit beyond it
+  are one, with one id (`f-…`), reported once in a run. Which receivers may act on copies
   is the option `copies`; by default (decision Q16) every receiver but a VIZ peer, one that has answered a hand-off on
   the port with its fencing headers: a VIZ peer answers a copy of a unit it took from its response index and acts on
   none. A receiver not heard from yet is counted, and one that takes a unit without fencing headers is no longer

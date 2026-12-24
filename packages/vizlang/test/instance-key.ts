@@ -487,15 +487,22 @@ function pairs({ D }: Mod) {
 // ---------------------------------------------------------------- what does not change
 
 /** the stores of programs whose names have different keys, or none, and what they answered, sent and asked: the digest of
- *  what the version before this rule gives (a run's own id is random, and so is each hash over it: left out) */
-const BEFORE = "cf4645515a4fec3b91ff50c53a2a46fb0c208ddab4b8498d91dd8be8b5faac30";
+ *  what the version before this rule gives (a run's own id is random, and so is each hash over it: left out; and so is
+ *  `peer`, what the runtime keeps of a client's sends, whose form L0-F8 changed since: test/durable-l0.ts and
+ *  test/honest-peers.ts are its tests) */
+const BEFORE = "427ac5da10b345fd8e77898cd046058d4cefd0d6ae3ae050d363722eb6f877e2";
+const noPeer = (v: unknown): unknown => {
+  if (typeof v === "string" && /^[[{]/.test(v)) { try { return noPeer(JSON.parse(v)); } catch { return v; } }
+  if (Array.isArray(v)) return v.map(noPeer);
+  return v && typeof v === "object" ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "peer").map(([k, x]) => [k, noPeer(x)])) : v;
+};
 const digest = (D: typeof DurableT): string => {
   const out: string[] = [];
   for (const [g, more] of [[one, {}], [timed, {}], [plain, {}], [one, { externals: { ok: (n: unknown) => { if (n === 3) throw new Error("host"); return n === 1; } } }]] as const) {
     const st = newStore(), { dr, h } = run(D, g, st, 1, more as never), said: unknown[] = [];
     for (const e of ["a", "b", "a", "#c", "d"]) for (const n of [1, 3, 2]) said.push(thrown(() => said.push(dr.receive(e, "cli", "Go", (g === plain ? [] : [n]) as never, { id: `${e}${n}` })))?.message ?? "");
     if (g !== plain) dr.tick("e");
-    out.push([bytes(st), json(said), json(h.oks), json(h.ran), json(h.notices)].join("\n").replace(/[0-9a-f]{64}/g, "HASH").replace(/[0-9a-f]{32}/g, "RUN").replace(/:[0-9a-f]+-[0-9a-f]+:/g, ":RUN:"));
+    out.push([JSON.stringify(noPeer(bytes(st))), json(said), json(h.oks), json(h.ran), json(h.notices)].join("\n").replace(/[0-9a-f]{64}/g, "HASH").replace(/[0-9a-f]{32}/g, "RUN").replace(/:[0-9a-f]+-[0-9a-f]+:/g, ":RUN:"));
   }
   return crypto.createHash("sha256").update(out.join("\n")).digest("hex");
 };

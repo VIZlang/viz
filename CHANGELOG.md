@@ -10,11 +10,44 @@ breaking changes.
 
 ### Fixed
 
+- **The runtime could lose a message to a client that keeps its contract (L0-F8 of docs/design/durable-l0.md).** When
+  the client's message crossed one of the component's and was rejected, the runtime took it for never sent. The
+  client's next message could then imply that it had taken a message it had not: that one left the queue, and the
+  durable runtime did not hand it again. A rejected message, for its protocol, its instant, its date or its timeline
+  value, now counts as one the client may have sent, and implies nothing. The same loss came with no rejection: a
+  client's message that was on its way while its conversation closed, or behind an opening that was rejected or
+  refused, opened the next conversation of its key, whose client the runtime then took to be at the initial state. A
+  conversation now starts from every state its client may be in. Where a contract lets the client send an opening from
+  another state too, some receipts are no longer inferred: the message is deferred until the settlement. The same holds
+  for a message rejected in a unit (every hand-off between two durable services is one), for a broker's redelivery that
+  crossed the component's `Nack` or `Ack`, and for the opening after a dead letter. A unit refused whole also turns
+  away messages that the component would have taken alone, and the next conversation of the key now counts that too. An
+  opening refused past `max` implies no receipt, and one sent while messages of the last conversation are in flight may
+  wait for their settlement (`deferred`, reason `receipt`) before it is refused; before, its retry could settle a
+  message that its client was never handed. A broker's redelivery that is answered from its record now counts as one
+  too. A retry of a message already on record, outside its window by then, no longer counts as a new one. 0.1.1 is not
+  affected. The stored form has two new optional fields, on ports with `redeliver` and past the bound below; an
+  instance stored by a development version may have missed such a send, until its conversation ends. What the runtime
+  keeps of a client is now bounded by the states of its contract and by 8,192 places in all, not by the sets of its
+  kinds of message (33,026 configurations and 4.7 MB with 8 kinds before); past that bound it waits for the settlements
+  it has, and tells later messages apart as before. The set of states a client may start from is computed within a
+  fixed number of steps, some 100 ms at most: a contract with 100 kinds of message took 8.7 s. `test/durable-l0.ts` no
+  longer leaves out the queues whose only messages were rejected, and has generated contracts whose messages cross and
+  `--mutations`; `test/honest-peers.ts` plays honest random clients, brokers included, against both runtimes.
+- **`serveHttp` gave up a message that its receiver had deferred.** After three tries 200 ms apart, `Retry-After`
+  unread, the message was settled as lost, also on a port that declares no `loss`, and the next one was sent; the
+  receiver could then take a message of its own for one that the client had. A 503 whose body says `deferred` is no
+  longer a try: the message is sent again when the receiver asks, for as long as it is deferred, those behind it wait,
+  and `close` ends the wait. `serveDurable` did not lose such a message, but ignored `Retry-After` from a `serveHttp`
+  receiver and counted each new hand-off as a copy, which could report a breach of the `dup` budget; it no longer
+  does. Any other 5xx is as before. Two services whose messages crossed at the end of a conversation, and that use
+  its key again, can now wait for each other for ever, which no earlier version does; the conversation keeps its place in
+  the port's `max` (L0-F12, open, to be closed before 0.2).
 - **`close` of `serveHttp` left the waits between tries.** A message waiting for its next try held the process for up to `retryDelay` and was
   told lost only then. The waits now end at `close`, and `onLost` is called for each such message before its promise resolves.
 - **`serveHttp` with a `retryDelay` or a `timeout` over 2^31 - 1 ms.** Node.js fires a timer that long after 1 ms, so every try of a message
-  followed at once, and with such a `timeout` each try was given up before its answer, or never made, and the message lost. Both are now cut to
-  that longest wait, as `serveDurable` does. Tested by `test/frontend-http.ts`.
+  followed at once, and with such a `timeout` each try was given up before its answer, or never made, and the message lost. The first is now waited in
+  parts, and the second cut to that longest wait, in `serveDurable` too. Tested by `test/frontend-http.ts`.
 - **Two names of an entity with one instance key made two instances (an answer that changes).** In a `per` component `a` and `#a`, or
   two names for which `instanceKey` gives one key, each had an instance, so a property proved for each key, such as `at_most 1`,
   was false of the key. An instance is now made only when no other has its key: an entry on a second name throws
@@ -89,7 +122,8 @@ breaking changes.
   read low when a timer was armed, or at its callback, held the timer for as long as that reading asked, up to 24.8
   days, with nothing reported: both adapters now read it again, and the timer is late by one pause after the clock reads
   right, or by as long as the readings were wrong (docs/spec.md); after a reading that is high, or on a clock that
-  stands, it is not read at every pause until the deadline. An error of the clock is not reported after `close`. A clock
+  stands, it is not read at every pause until the deadline. An error of the clock that a timer's callback or its firing
+  meets, or a step that arms a timer, a request's included, is not reported after `close`; another error of that entry is. A clock
   that stepped back below the deadline between the callback's reading and the firing's lost the timer; it is now tried
   again. An error of the clock that a hook lets through from an entry on another instance does not have the firing made
   again.
@@ -138,18 +172,20 @@ breaking changes.
   through a callback, kept the process for the square of their number, and a list of more than 100,000, or what came
   with a `SeveralErrors`, was not written. What is written is bounded too: thousands of plain objects, each with the
   next as its cause, were written out whole at each of them, and kept the process for minutes; a value that is no error
-  is now written by its first fields when it is large, and the texts of one notice, or of one report, have a bound
-  together. An error with 100,000 members no longer hides the error of a step met beside it, an error of the host thrown
-  again keeps the `hostError` the host had given it, and a thrown `NaN` is told once. An error of the host that cannot
-  be read (a getter or a proxy that throws, a `SeveralErrors` whose list throws or has no end) no longer takes the place
-  of the errors of the entry, hides a store breach or ends the process. An error let through by an entry of another
-  runtime keeps what came with it, also when a third has thrown the same object since. An attempt reported unknown after
-  a later one of its queue no longer takes back that one's wait. An `onBreach` that cannot be read no longer cuts a
-  payment, a reply given from the notice of a stale answer no longer has the next hand-off ended with the one before, a
-  tick the clock cuts settles the answers that waited for it, and a `RuntimeError` of an external whose message cannot
-  be read is a violation. The new gate `edges` of `test/durable-runtime.ts` holds these; the gate `nested` now fails on
-  a quarantine or a stop the test did not cause, on a store breach an entry does not give, and on an error only an entry
-  already dealt with has met.
+  is now written by its first fields when it is large, however many it has, a list that JSON cannot write by its first
+  members, and the texts of one notice, or of one report, have a bound together, in which fields that are not enumerable
+  count too. An error with 100,000 members no longer hides the error of a step met beside it, an error of the host
+  thrown again keeps the `hostError` the host had given it, and a thrown `NaN` or `-0` is told once, also beside an
+  `Error` that carries it. An error of the host that cannot be read (a getter or a proxy that throws, a `SeveralErrors`
+  whose list throws or has no end) no longer takes the place of the errors of the entry, hides a store breach or ends
+  the process. An error let through by an entry of another runtime keeps what came with it, also when a third has thrown
+  the same object since. An attempt reported unknown after a later one of its queue no longer takes back that one's
+  wait. An `onBreach` that cannot be read no longer cuts a payment, a reply given from the notice of a stale answer no
+  longer has the next hand-off ended with the one before, a tick the clock cuts settles the answers that waited for it,
+  an error the store throws cuts the entry also when the clock had thrown the same one in it, and a `RuntimeError` of an
+  external whose message cannot be read is a violation. The new gate `edges` of
+  `test/durable-runtime.ts` holds these; the gate `nested` now fails on a quarantine or a stop the test did not cause,
+  on a store breach an entry does not give, and on an error only an entry already dealt with has met.
 - **The durable runtime: an episode that a refused unit found was reported twice, or the next one never
   (docs/design/po11-proof.md, section 9).** A unit refused whole kept nothing of what its attempt observed of the clock,
   of the host's tz data and of the counters. An episode of `outside_date_range` or of `tz_rules_differ`, or a timeline's
@@ -182,6 +218,29 @@ breaking changes.
   one outside VIZ, no answer of it settled a unit, and the queue waited. The durable store now says how each peer was
   learned (`Payload.verified`), and one learned under `"none"` binds nothing (`HandOff.bound`). One of a store written
   before binds, as it did, until an answer says more.
+- **Each copy of one unit beyond its port's `dup` budget was a breach with a new id.** A unit whose receiver refuses it
+  for ever was reported at every hand-off. The copies of one unit beyond the budget are now one finding (`f-…`), with
+  the same id and text in every run (a replay's copy, another unit with the same message ids, has its own), reported once in a run; each copy is still counted by a commit before its hand-off
+  (docs/design/durable-op6.md 11.5). And the first hand-off of a unit was counted as a copy when a step had settled,
+  before this run handed it, the unit before it that an earlier run may have handed.
+- **A run of the durable runtime stopped by a callback of the host within a step still committed that step after its stop
+  record.** Nothing was lost and no answer was sent, but a copy could be counted and never handed, and the next run then
+  report one copy too many. The step now ends with `RunStopped` before its commit (docs/design/durable-op6.md, Fact S).
+- **An entry of the durable runtime committed on an instance that a callback of the host had quarantined meanwhile**, a
+  settlement on the operator's word included, or answered for it, and reported the store breach a second time. It now ends with that breach, before
+  its commit or its answer (docs/design/durable-proof.md 3.4, Q12). The restart, which goes on past a breach that an entry of a
+  callback found, does not give what `onStoreBreach` threw to that entry.
+- **`serveDurable` wrote nowhere the clock's error that refused a request or a settlement**, once closed, when the clock threw the same
+  object at a later reading to arm a timer. An error object that the store once threw is no longer the store's for good.
+- **A control character in the name of an instance, or in a message's id, went to standard error as it was.** Both HTTP adapters
+  now write such a line as the text of a JSON string, a double quote escaped too, and say so in it. The hooks have the text unchanged.
+- **The notice of a `Conversation-Key` that HTTP does not carry printed the key**, on standard error for a host with no
+  `onNotice`. It now names the reason and the unit's messages.
+- **The lateness of the timer of a map's entry printed the entry's key on standard error**, for a host with no hook, or
+  whose `onError` failed, also by throwing what it was given. The adapters now write the timer there as `m[...].t`; the hooks, the answers and the traces are unchanged.
+- **A store breach that a request or the restart found was written nowhere for a host with no `onStoreBreach`**: only the
+  client had a 500.
+  It is now written to standard error, once.
 - **The ledger of the responses reported late grew with each of them, in the runtime and in the durable store (OP-11).** An
   instance now keeps the entries of what it still owes, at most one for each `respond … within` property. What is
   reported does not change.
@@ -191,6 +250,18 @@ breaking changes.
 
 ### Added
 
+- **The operator's settlement of a unit no answer settles (docs/design/durable-op6.md 11.5, the assumption OU).** A unit
+  that its receiver refuses for ever, or has recorded and cannot answer, held its queue with no way to end the wait.
+  `DurableRuntime.settleUnit` settles it `taken` or `lost` on the operator's word, with a reason that is logged first;
+  the adapter's notices give the unit's name (`HandOff.unit`, made of the commit that sent it and its queue: the same
+  whichever messages of it a reply settles, and no other unit's; the key of a conversation is in it as a hash with the
+  store's id, a pseudonym) and its messages. It ends the unit's last attempt for
+  good, one that was answered or threw included, and is refused when a callback of the host has the unit handed before
+  the commit. It is refused for a unit not at the head of its queue, and as `lost`
+  while an earlier run with no stop record may hand the unit. When a commit throws (this one, or a step's that settles the unit), the
+  attempt under way sends no more unless a read of the store shows that the commit was not applied. An attempt also ends
+  with the quarantine of its instance. The adapter's pause between two tries, an hour when a receiver defers for as long, ends with the attempt
+  (`HandOff.ended`, for a transport of the host too), so `idle` does not wait for it. Nothing on the wire changes, nor the form of the store.
 - **Reads and senders over HTTP: `serveDurable` (item 9 of 0.2, milestone M3; docs/spec.md, "Over HTTP"; docs/design/item9-proof.md,
   3.11 and 6.13).** The checks and the options `authenticate`, `cors` and `onRequestError` of `serveHttp`; `authenticate` is asked
   for a VIZ peer too, and is given the store its signature verified (`peer`). The ids of two callers are apart in the store. An
