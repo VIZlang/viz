@@ -9,8 +9,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { check } from "../src/check/oracle.js";
 import { checkNames } from "./names.js";
 
-type SourceFile = "check/e4.ts" | "check/calendar-table.ts" | "check/clock-list.ts" | "check/encode.ts" | "check/timed.ts" | "lang/typecheck.ts" | "lang/dates.ts" | "lang/zones.ts" | "gen/model.ts" | "gen/validate/index.ts" | "runtime/index.ts" | "runtime/http.ts" | "runtime/durable/index.ts" | "runtime/frontend.ts" | "runtime/host-zone.ts" | "run/step.ts" | "run/render.ts" | "run/run.ts" | "check/keyed.ts" | "check/explore.ts" | "runtime/http-frontend.ts" | "runtime/wire.ts" | "openapi/index.ts" | "openapi/document.ts" | "openapi/dates.ts" | "openapi/answers.ts" | "lang/ordered.ts" | "sat/solver.ts" | "sat/order.ts";
-export interface Mutation { name: string; file: SourceFile; from: string; to: string; also?: [from: string, to: string, file?: SourceFile][] }
+type SourceFile = "check/e4.ts" | "check/calendar-table.ts" | "check/clock-list.ts" | "check/encode.ts" | "check/timed.ts" | "lang/typecheck.ts" | "lang/dates.ts" | "lang/zones.ts" | "gen/model.ts" | "gen/validate/index.ts" | "runtime/index.ts" | "runtime/http.ts" | "runtime/durable/index.ts" | "runtime/frontend.ts" | "runtime/host-zone.ts" | "run/step.ts" | "run/render.ts" | "run/run.ts" | "check/keyed.ts" | "check/explore.ts" | "check/par.ts" | "check/brokers.ts" | "check/broker-orbit.ts" | "runtime/http-frontend.ts" | "lang/ordered.ts" | "sat/solver.ts" | "sat/order.ts" | "runtime/wire.ts" | "openapi/index.ts" | "openapi/document.ts" | "openapi/dates.ts" | "openapi/answers.ts";
+export interface Mutation { name: string; file: SourceFile; from: string; to: string; also?: [from: string, to: string, file?: SourceFile][]; /** the copy is searched with `--workers` */ workers?: true }
 
 /** Runs `f` with the `check` of each mutant, and `load`, which imports another file of its copy ("check/encode.ts");
  *  the copies are removed at the end. With `tz`, the copies find the vendored tz data (lang/zones.ts); without `checker`, `check` is not loaded, and is null.
@@ -23,6 +23,11 @@ export async function eachMutant(mutations: Mutation[], f: (m: Mutation, mutated
     for (const [i, m] of mutations.entries()) {
       const dir = path.join(tmp, `m${i}`);
       fs.cpSync(path.join(src, part), path.join(dir, part), { recursive: true });
+      if (m.workers) { // they load tsx by name, and the sources as the modules of a package: a copy has neither
+        const worker = path.join(dir, "check", "par-worker.mjs");
+        fs.writeFileSync(worker, fs.readFileSync(worker, "utf8").replace('"tsx/esm/api"', JSON.stringify(import.meta.resolve("tsx/esm/api"))));
+        fs.writeFileSync(path.join(dir, "package.json"), '{ "type": "module" }');
+      }
       const were = new Map<string, string>();
       for (const [from, to, file = m.file] of [[m.from, m.to] as [string, string], ...(m.also ?? [])]) {
         const text = fs.readFileSync(path.join(dir, file), "utf8").replace(/\r\n/g, "\n"), n = text.split(from).length - 1;

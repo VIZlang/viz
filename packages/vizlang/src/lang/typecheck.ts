@@ -36,6 +36,17 @@ export type SetValue = Value[];
 /** A contract timeout `S after D ! M -> F` (F5), by its state S: `dm` is the direction and message, as in `trans` */
 export interface RTimeout { d: number; dm: string; to: string }
 
+/** The broker's freedoms on a port (F9). `acked` and `counts` are F9' (docs/design/f9-redelivery-proof.md), which awaits the
+ *  owner's review: no program sets them (only `withF9Prime` of test/f9-prime.ts), and without them the semantics is F9's. */
+export interface BrokerFreedoms {
+  redeliver?: true;
+  deadLetter?: number;
+  /** a message may come again until the broker takes its Ack, and not only until the component sends it (OI-1) */
+  acked?: "taken";
+  /** `dead_letter N` counts the deliveries of a message, and not the Nacks its handlers sent (OI-8 (b)) */
+  counts?: "deliveries";
+}
+
 export interface RMessage { name: string; fields: { name: string; type: RType }[] }
 export interface RContract {
   name: string;
@@ -116,7 +127,7 @@ export interface RService {
   /** `time { timer lag L }` (F5), in ms; present when the service or its component uses time */
   time?: { lag: number };
   /** the broker's freedoms (F9), by port: `redeliver` and the `dead_letter` count; present when one is declared */
-  broker?: Record<string, { redeliver?: true; deadLetter?: number }>;
+  broker?: Record<string, BrokerFreedoms>;
   /** `durable` (F10): the profile is checked by a warning */
   durable?: true;
 }
