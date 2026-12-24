@@ -33,17 +33,18 @@ export async function minimize<T>(list: readonly T[], fails: (part: T[]) => Prom
   return now;
 }
 
-export interface Reduced { problem: Problem; tests: number; /** false: it stopped at the most tests, and may not be least */ least: boolean }
-/** `fails`: whether the solver fails in the same way on a problem. It holds of `p` up to its query `last`. */
-export async function reduce(p: Problem, last: number, fails: (p: Problem) => Promise<boolean>, most = 20_000): Promise<Reduced> {
-  let tests = 0, variables = p.variables;
-  const ask = async (events: readonly Event[], vars = variables): Promise<boolean> => {
+/** `fails`: whether the solver fails in the same way on a problem. Each problem that it holds of is smaller than the one before,
+ *  so the last of them is the result; the caller keeps it, and has it also when `fails` throws. There is none if it does not
+ *  hold of `p` up to its query `last`. Returns whether nothing more can go: not if it stopped at the most tests. */
+export async function reduce(p: Problem, last: number, fails: (p: Problem) => Promise<boolean>, most = 20_000): Promise<boolean> {
+  let tests = 0;
+  const ask = async (events: readonly Event[], variables = p.variables): Promise<boolean> => {
     if (tests >= most || !events.some((e) => "assume" in e)) return false;
     tests++;
-    return fails(problemOf(p.name, vars, events));
+    return fails(problemOf(p.name, variables, events));
   };
   let events = eventsOf({ ...p, queries: p.queries.slice(0, last + 1) });
-  if (!(await ask(events))) return { problem: problemOf(p.name, variables, eventsOf(p)), tests, least: false }; // only the later queries show it
+  if (!(await ask(events))) return false;
   for (let before = Infinity; ;) {
     events = await minimize(events, (part) => ask(part));
     for (let i = 0; i < events.length; i++) {
@@ -59,6 +60,6 @@ export async function reduce(p: Problem, last: number, fails: (p: Problem) => Pr
   const name = (l: number): number => Math.sign(l) * to.get(Math.abs(l))!;
   const again = events.map((e): Event => ("clause" in e ? { clause: e.clause.map(name) } : { assume: e.assume.map(name) }));
   const least = tests < most;
-  if (await ask(again, used.length)) { events = again; variables = used.length; }
-  return { problem: problemOf(p.name, variables, events), tests, least };
+  await ask(again, used.length);
+  return least;
 }

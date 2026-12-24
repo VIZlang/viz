@@ -843,13 +843,19 @@ breaking changes.
   Theorems 2 and 3 and lists what the language lacks to state it. Gates, milestones and risks follow, and the
   owner's twelve decisions, each accepted as recommended. Nothing is implemented and no verdict changes.
 - **The differential check of 0.3's solver (milestone M0.7; docs/design/0.3-m0-solver.md, 6.2 and 6.4; development
-  only).** `scripts/sat/` gives the solver generated problems with known answers, 57 published formulas and BMC of
-  published models, checks each answer by a model, or by a core and a proof, and compares it with CaDiCaL and MiniSat; a
-  finding is reduced to the smallest problem that still shows it. The published files are pinned by SHA-256 and not in the
-  repository. No disagreement was found. The AIGER reader and the evaluator agree with AIGER's own tools on the 324 models
-  of HWMCC 2020. Gate `sat-harness`: solvers and stand-ins for other programs with a defect each, all found. The speed
-  report is written and still to be taken on a machine with no other load; the CI job is written and not enabled; and no
-  verified checker gives a second opinion on ours, which the design records as open. No verdict changes.
+  only).** `scripts/sat/` gives the solver generated problems, 57 published formulas and BMC of published models. It
+  checks each "sat" by its model and each "unsat" by its core and a proof of a new solver, and compares every answer with
+  that of CaDiCaL, or of MiniSat, and with the known one. Six of the 1,601 "unsat" of BMC were not proved again in ten
+  times the budget, and 36 of the 57 formulas and 48 of the 1,661 BMC queries got no answer in theirs. A finding is
+  written whole as it is seen, and then reduced until nothing more can go. The published files are pinned by SHA-256
+  and not in the repository, and each formula is compared with its pin when it is read. No disagreement was found. The
+  AIGER reader and the evaluator agree with AIGER's own tools on the 324 models of HWMCC 2020. The harness's review
+  found that it could lose a disagreement (one between other solvers or with a known answer where ours was unknown,
+  one that did not repeat, and one during whose reduction a program failed) and pass a run of nothing; corrected, and
+  every run repeated. Gate `sat-harness`: solvers and stand-ins for other programs with a defect each, all found. The
+  speed report is written and still to be taken on a machine with no other load; the CI job is written and not
+  enabled; and no verified checker gives a second opinion on ours, which the design records as open. No verdict
+  changes.
 - **Incremental solving in 0.3's solver (milestone M0.5; docs/design/0.3-m0-solver.md, 3.9 and 5.3).** Assumptions, the
   core of an "unsat" under them, clauses and variables added between calls, groups of clauses with an activation literal,
   and `freeze`. A core is not trusted: the proof document states what is claimed (K1'), which is what the checker accepts
@@ -890,8 +896,9 @@ breaking changes.
   `src/trusted/lrat-check.ts`, the checker, with no imports, which accepts only refutations of unsatisfiable formulas
   (K1; a test holds the code to the proved text); and, not trusted, `src/sat/`: DIMACS files read and written, LRAT files
   in text and binary, and their translation to the checker's stream. Gates `sat-checker` (against the definitions and
-  enumeration, and 46 mutations of the checker, each found) and `sat-formats`. Nothing of it is exported or used by a
-  command, and no verdict changes.
+  enumeration, and 46 mutations of the checker, each found) and `sat-formats`. The text readers now hold every integer up
+  to 2^53 - 1 as itself: near that bound two numbers were read as one, and the largest was refused. Nothing of it is
+  exported or used by a command, and no verdict changes.
 - **The design of 0.3's milestone M0, solver foundations (its decisions taken).** docs/design/0.3-m0-solver.md
   designs what the roadmap's M0 contains, with no VIZ semantics: a CDCL solver in TypeScript with assumptions,
   failed-assumption cores and clauses added between calls, which writes LRAT proofs directly; the AIG with structural

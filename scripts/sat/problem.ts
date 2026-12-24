@@ -49,7 +49,7 @@ export function readProblem(bytes: Uint8Array, name: string): Problem {
     if (words.length === 0) return;
     if (words[0] === "c") {
       if (words[1] === "name") p.name = words.slice(2).join(" ");
-      if (words[1] === "variables") p.variables = Math.max(p.variables, Number(words[2]));
+      if (words[1] === "variables") p.variables = Math.max(p.variables, words.length === 3 && /^\d{1,9}$/.test(words[2]!) ? Number(words[2]) : bad("a number of variables is expected"));
       if (words[1] === "known") known = words[2] === "sat" || words[2] === "unsat" ? words[2] : bad("a known answer is sat or unsat");
       return;
     }

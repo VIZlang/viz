@@ -2,18 +2,19 @@
 // finds each sort of defect, says which it is, and makes the problem small. A harness that sees nothing would pass every
 // solver, so each check of it has a solver, or a stand-in for another program, that only this check finds.
 //   tsx test/sat-harness.ts
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { loadText, summarize, table, type Row } from "../../../scripts/sat/baseline.js";
-import { examine, noCounts, type Kind, type Options } from "../../../scripts/sat/check.js";
-import { differential } from "../../../scripts/sat/differential.js";
+import { formulas, loadText, main as baselineMain, summarize, table, unrolled, type Row } from "../../../scripts/sat/baseline.js";
+import { edit, examine, noCounts, shownNothing, type Counts, type Kind, type Options } from "../../../scripts/sat/check.js";
+import { differential, files, main as differentialMain, part } from "../../../scripts/sat/differential.js";
 import { bmc, counter, explicit, gate, queue, randomModel, ring, shiftPair } from "../../../scripts/sat/families.js";
-import { differs, instances, parseList } from "../../../scripts/sat/instances.js";
-import { certificates, reached, readers } from "../../../scripts/sat/models.js";
-import { plain, readProblem, writeProblem, type Problem } from "../../../scripts/sat/problem.js";
+import { differs, instances, main as instancesMain, parseList } from "../../../scripts/sat/instances.js";
+import { certificates, main as modelsMain, properties, reached, readers } from "../../../scripts/sat/models.js";
+import { asOne, plain, readProblem, writeProblem, type Problem } from "../../../scripts/sat/problem.js";
 import { minimize } from "../../../scripts/sat/reduce.js";
-import { cadical, ours, type Session, type Subject, type Verified } from "../../../scripts/sat/solvers.js";
+import { built, cadical, minisat, ours, run, subjectOf, type External, type Session, type Subject, type Verified } from "../../../scripts/sat/solvers.js";
 import { parseAiger, writeAiger } from "../src/aig/aiger.js";
 import { evaluate, valueOf } from "../src/aig/graph.js";
 import { aigOf } from "../src/aig/model.js";
@@ -26,6 +27,10 @@ const { line, end } = checks();
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-harness-"));
 process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
 const problems = gate();
+// a script as a process, on a folder without a file; it is looked at with the other command lines
+const SCRIPTS = path.resolve(import.meta.dirname, "../../../scripts/sat");
+fs.mkdirSync(path.join(dir, "nothing"));
+const started = run([process.execPath, ...process.execArgv, path.join(SCRIPTS, "differential.ts"), "--files", "nothing", "--out", "nothing"], dir, 60);
 
 console.log("[the problems]");
 {
@@ -33,13 +38,30 @@ console.log("[the problems]");
   line(wrong.length === 0, `the structured models are bad at the steps that they say, by a search of their states${wrong.map((m) => `; not ${m.name}`).join("")}`);
   const changed = problems.filter((p) => JSON.stringify(readProblem(new TextEncoder().encode(writeProblem(p)), "")) !== JSON.stringify(p));
   line(changed.length === 0, `${problems.length} problems are the same after they are written and read${changed.length ? `; not ${changed[0]!.name}` : ""}`);
-  const bad = ["1 0\np inccnf\n", "p inccnf\n1 2\n", "p inccnf\n1 0 2 0\n", "p inccnf\n1 x 0\n", "p inccnf\np inccnf\n", "p inccnf\nc known yes\n", "p cnf 1 2\n1 0\n"], taken = bad.filter((t) => { try { readProblem(new TextEncoder().encode(t), "x"); return true; } catch { return false; } });
+  const bad = ["1 0\np inccnf\n", "p inccnf\n1 2\n", "p inccnf\n1 0 2 0\n", "p inccnf\n1 x 0\n", "p inccnf\np inccnf\n", "p inccnf\nc known yes\n", "c variables x\np inccnf\n1 0\na 0\n", "c variables\np inccnf\n1 0\na 0\n", "p cnf 1 2\n1 0\n"], taken = bad.filter((t) => { try { readProblem(new TextEncoder().encode(t), "x"); return true; } catch { return false; } });
   line(taken.length === 0, `${bad.length} malformed files are refused${taken.length ? `; not ${JSON.stringify(taken[0])}` : ""}`);
 }
 {
   const counts = noCounts(), found = [];
   for (const p of problems) { const f = await examine(p, ours, {}, counts); if (f) found.push(`${p.name}: ${f.kind}, ${f.detail}`); }
   line(found.length === 0 && ours.incremental && counts.sat > 80 && counts.unsat > 100 && counts.unknown === 0 && counts.proofs === counts.unsat, `the solver is right on them: ${counts.queries} queries with assumptions, ${counts.sat} sat with a model, ${counts.unsat} unsat with a core and a proof${found.length ? `; ${found[0]}` : ""}`);
+}
+
+{
+  // one that takes no assumptions is asked from the start each time, and its core is all of them
+  class Plain {
+    private readonly s: CdclSolver;
+    constructor(o?: { proof?: boolean }) { this.s = new CdclSolver(o); }
+    newVar(): number { return this.s.newVar(); }
+    addClause(c: readonly number[]): void { this.s.addClause(c); }
+    solve(a: readonly number[] = [], b?: Budget): Answer { if (a.length > 0) throw new Error("no assumptions"); return this.s.solve([], b); }
+    value(l: number): boolean | undefined { return this.s.value(l); }
+    stats(): ReturnType<Session["stats"]> { return this.s.stats(); }
+    takeProof(): Int32Array { return this.s.takeProof(); }
+  }
+  const s = subjectOf({ CdclSolver: Plain, solveWithProof: ours.prove }, "plain"), counts = noCounts(), found: string[] = [];
+  for (const p of problems.slice(13, 30)) { const f = await examine(p, s, {}, counts); if (f) found.push(`${p.name}: ${f.kind}, ${f.detail}`); }
+  line(found.length === 0 && !s.incremental && counts.sat > 10 && counts.unsat > 30, `so is one that takes no assumptions, a new one for each query: ${counts.queries} queries${found.length ? `; ${found[0]}` : ""}`);
 }
 
 console.log("[solvers with a defect]");
@@ -50,7 +72,9 @@ function faulty(name: string, change: (make: () => CdclSolver) => Partial<Sessio
     return { ...own, ...change(() => s) };
   } };
 }
-let runs = 0;
+let runs = 0, twice = 0;
+interface Kept { reduction: string; reduced: { clauses: number } | null; problem: string; kind: string; arguments?: string[]; seen: { arguments: string[]; again: string } }
+const kept = (folder: string): Kept => JSON.parse(fs.readFileSync(path.join(folder, "finding.json"), "utf8")) as Kept;
 const FAULTY: [Subject, Kind, clauses: number][] = [
   [faulty("\"unsat\" is \"sat\"", (s) => ({ solve: (a, b) => (s().solve(a, b) === "unknown" ? "unknown" : "sat") })), "model", 2],
   [faulty("a variable has the other value", (s) => ({ value: (l) => { const v = s().value(l); return Math.abs(l) === 3 && v !== undefined ? !v : v; } })), "model", 2],
@@ -66,6 +90,9 @@ const FAULTY: [Subject, Kind, clauses: number][] = [
   [faulty("no answer to the clauses with the core", () => ({}), () => ({ result: "unknown" })), "proof", 1],
   [faulty("an exception at a clause of three literals after a query", (s) => { let asked = false; return { solve: (a, b) => { asked = true; return s().solve(a, b); }, addClause: (c) => { if (asked && c.length === 3) throw new RangeError("full"); s().addClause(c); } }; }), "throws", 1],
   [faulty("another word for an answer", (s) => ({ solve: (a?: readonly number[], b?: Budget) => (s().solve(a, b) === "sat" ? "yes" : "unsat") as Answer })), "throws", 0],
+  [faulty("a new solver with a wrong model", () => ({}), (c) => { const r = ours.prove(c); return r.result === "unsat" ? { result: "sat", model: new Int8Array(200).fill(1) } : r; }), "model", 2],
+  [faulty("an exception in each second solver", () => { const second = twice++ % 2 === 1; return second ? { stats: () => { throw new RangeError("full"); } } : {}; }), "repeat", 0],
+  [faulty("no answer, without a limit", () => ({ solve: () => "unknown" })), "unknown", 0],
   [faulty("other statistics at each run", (s) => { const n = runs++; return { stats: () => ({ ...s().stats(), ticks: n }) }; }), "repeat", 0],
 ];
 {
@@ -76,24 +103,103 @@ const FAULTY: [Subject, Kind, clauses: number][] = [
   for (const p of hard) found.push(await examine(p, ours, { budget: { conflicts: 1 } }, d), await examine(p, slow, { budget: { conflicts: 1000 } }, e));
   line(found.every((f) => f === null) && c.unknown === 0 && c.unproved === 0 && c.proofs === c.unsat && c.sat + c.unsat === 255 && d.unknown === 1 && e.unproved === 1 && e.proofs === 0, "with a budget the answers are the same; one that it does not reach, or an \"unsat\" that it does not prove again, is counted and is no finding");
 }
+let folders = 0;
+/** The results of `f`, four at a time: what waits for programs, each in a folder of its own. */
+async function each<T, U>(list: readonly T[], f: (x: T, dir: string) => Promise<U>): Promise<U[]> {
+  const out: U[] = [];
+  let next = 0;
+  await Promise.all([0, 1, 2, 3].map(async () => { while (next < list.length) { const i = next++, at = path.join(dir, `p${folders++}`); fs.mkdirSync(at); out[i] = await f(list[i]!, at); } }));
+  return out;
+}
 const silent = { log: (): void => {} };
 {
   const wrong: string[] = [];
-  let tests = 0, most = 0, before = 0;
+  let tests = 0, most = 0, before = 0, others = 0;
   for (const [i, [s, kind, clauses]] of FAULTY.entries()) {
-    const out = path.join(dir, `f${i}`), r = await differential(problems, s, out, {}, { ...silent, reductions: 1 }), first = r.findings[0];
-    if (!first || r.findings.some((f) => f.finding.kind !== kind)) { wrong.push(`${s.name}: ${first ? r.findings.map((f) => f.finding.kind).join() : "not found"}`); continue; }
-    const json = JSON.parse(fs.readFileSync(path.join(first.folder, "finding.json"), "utf8")) as { reduced: { clauses: number; tests: number; least: boolean }; first: { clauses: number } };
-    const small = readProblem(fs.readFileSync(path.join(first.folder, "query.icnf")), "x"), again = await examine(small, s);
-    tests += json.reduced.tests; most = Math.max(most, small.clauses.length); before += json.first.clauses;
-    if (!json.reduced.least || small.clauses.length > clauses) wrong.push(`${s.name}: reduced to ${small.clauses.length} clauses, ${JSON.stringify(json.reduced)}`);
+    // every problem is examined; the first on which it fails, with the next, goes through the whole harness
+    const kinds: (Kind | null)[] = [];
+    for (const p of problems) kinds.push((await examine(p, s))?.kind ?? null);
+    const at = kinds.findIndex((k) => k !== null), r = await differential(problems.slice(Math.max(at, 0), at + 2), s, path.join(dir, `f${i}`), {}, { ...silent, reductions: 1 }), first = r.findings[0];
+    if (!first || kinds.some((k) => k !== null && k !== kind) || first.finding.kind !== kind) { wrong.push(`${s.name}: ${first ? kinds.join() : "not found"}`); continue; }
+    if (r.findings[1]) { others++; if (!/^none: enough/.test(kept(r.findings[1].folder).reduction)) wrong.push(`${s.name}: a second finding`); }
+    const json = JSON.parse(fs.readFileSync(path.join(first.folder, "finding.json"), "utf8")) as { reduced: { query: number; clauses: number; tests: number }; reduction: string; seen: { query: number; clauses: number } };
+    const read = (f: string): Problem => readProblem(fs.readFileSync(path.join(first.folder, f)), "x"), small = read("reduced.icnf"), again = await examine(small, s), whole = problems.find((p) => p.name === first.name)!;
+    tests += json.reduced.tests; most = Math.max(most, small.clauses.length); before += json.seen.clauses;
+    if (json.reduction !== "nothing more can go" || small.clauses.length > clauses) wrong.push(`${s.name}: reduced to ${small.clauses.length} clauses, ${json.reduction}`);
     if (again?.kind !== kind) wrong.push(`${s.name}: the file does not show it again`);
-    if (!fs.existsSync(path.join(first.folder, "query.cnf")) || !fs.existsSync(path.join(first.folder, "original.icnf"))) wrong.push(`${s.name}: a file is missing`);
+    // its variables are 1 to n, unless the defect is one of a certain variable
+    const used = new Set([...small.clauses, ...small.queries.map((q) => q.assumptions)].flat().map(Math.abs)).size;
+    if (small.variables !== used && !s.name.startsWith("a variable has")) wrong.push(`${s.name}: ${small.variables} variables, and ${used} are used`);
+    // the files: the problem as it was, and the failing query of each, with its assumptions, for another solver
+    const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+    if (!same(read("original.icnf"), whole) || json.seen.query !== first.finding.query || !same(read("query.cnf").clauses, asOne(whole, whole.queries[json.seen.query]!)) || !same(read("reduced.cnf").clauses, asOne(small, small.queries[json.reduced.query]!))) wrong.push(`${s.name}: the files are not the problem and its query`);
   }
-  line(wrong.length === 0, `${FAULTY.length} solvers with a defect, each found and called what it is; the first problem of each is reduced, from ${before} clauses in all to at most ${most} each in ${tests} tests, and its file shows the defect again${wrong.length ? `; ${wrong.join("; ")}` : ""}`);
+  line(wrong.length === 0 && others > 5, `${FAULTY.length} solvers with a defect, each found and called what it is; the first problem of each is reduced, from ${before} clauses in all to at most ${most} each in ${tests} tests, and its file shows the defect again${wrong.length ? `; ${wrong.join("; ")}` : ""}`);
+}
+
+console.log("[what was seen is kept]");
+/** the first formula is satisfiable, the second not */
+const sat = plain("sat", 2, [[1, 2], [-1]], "sat"), unsat = plain("unsat", 2, [[1, 2], [1], [-1]], "unsat");
+{
+  const wrong: string[] = [], said: string[] = [], tell = { log: (l: string): void => { said.push(l); } };
+  // a defect that is there once only
+  let n = 0;
+  const once = faulty("once", (s) => { const k = n++; return k === 1 ? { stats: () => ({ ...s().stats(), conflicts: 77 }) } : {}; }), a = path.join(dir, "once"), r = await differential([sat, unsat, sat], once, a, {}, tell), one = r.findings[0] && kept(r.findings[0].folder);
+  if (r.findings.length !== 1 || r.findings[0]!.finding.kind !== "repeat" || r.counts.problems !== 3 || !one || !/^none: it was not seen again/.test(one.reduction) || one.reduced !== null || !said.some((l) => l.startsWith("FINDING repeat: sat"))) wrong.push(`once: ${JSON.stringify([r.findings, one, said])}`);
+  // one that goes away while it is reduced, after 12 solvers
+  n = 0;
+  const some = faulty("some time", (s) => (n++ < 12 ? { value: (l) => { const v = s().value(l); return v === undefined ? v : !v; } } : {})), t = await differential([sat], some, path.join(dir, "some"), {}, silent), two = kept(t.findings[0]!.folder);
+  if (two.kind !== "model" || !two.reduced || !two.reduction.includes("examined once more, it shows nothing") || !fs.existsSync(path.join(t.findings[0]!.folder, "reduced.icnf"))) wrong.push(`some time: ${JSON.stringify(two)}`);
+  // when the reduction begins, the finding is on the disk, whole; and the problem that is running is there while it runs
+  n = 0;
+  let before: unknown = null, running = "";
+  const look = path.join(dir, "look"), looks = faulty("looks", (s) => {
+    if (n === 0) running = fs.readFileSync(path.join(look, "running-1.icnf"), "utf8");
+    if (n++ === 1) { const f = path.join(look, "1-model"); before = [kept(f).reduction, kept(f).problem, fs.readFileSync(path.join(f, "original.icnf"), "utf8") === writeProblem(sat), fs.existsSync(path.join(f, "query.cnf"))]; }
+    return { value: (l) => { const v = s().value(l); return v === undefined ? v : !v; } };
+  });
+  await differential([sat], looks, look, {}, silent);
+  if (JSON.stringify(before) !== JSON.stringify(["not ended", "sat", true, true])) wrong.push(`before the reduction: ${JSON.stringify(before)}`);
+  if (running !== writeProblem(sat) || fs.existsSync(path.join(look, "running-1.icnf"))) wrong.push("the running problem");
+  // two runs in one folder: each has its own files
+  await differential([unsat, { ...sat, name: "other" }], looks, look, {}, silent);
+  const names = fs.readdirSync(look).sort().map((f) => `${f}: ${kept(path.join(look, f)).problem}`).join(", ");
+  if (names !== "1-model: sat, 2-model: other") wrong.push(`two runs: ${names}`);
+  // a problem without a query, on which the solver fails
+  const none = await differential([{ ...sat, queries: [] }], faulty("no variable", () => ({ newVar: () => { throw new Error("none"); } })), path.join(dir, "none"), {}, silent);
+  if (none.findings[0]?.finding.kind !== "throws") wrong.push("a problem without a query");
+  line(wrong.length === 0, `a defect that is seen once, one that goes away while it is reduced, and one in a problem without a query are findings, written whole before the reduction begins; two runs in a folder have each its own${wrong.length ? `; not so: ${wrong.join("; ")}` : ""}`);
+
+  const edits = random(9), proof = Int32Array.of(1, 4, 0, 2, 3, 0), unchanged = Array.from({ length: 2000 }, () => edit(proof, edits)).filter((e) => e.join() === proof.join()).length, c = (x: Partial<Counts>): Counts => ({ ...noCounts(), problems: 2, queries: 3, sat: 1, unsat: 1, proofs: 1, ...x }), two_ = [cadical("x"), minisat("y")], v = { command: ["x"] };
+  const nothing = [shownNothing(noCounts(), {}), shownNothing(c({ queries: 0 }), {}), shownNothing(c({ sat: 0, unsat: 0, unknown: 3 }), {}), shownNothing(c({ comparedWith: { CaDiCaL: 2 } }), { references: two_ }), shownNothing(c({}), { verified: v })], something = [shownNothing(c({}), {}), shownNothing(c({ comparedWith: { CaDiCaL: 2, MiniSat: 1 }, verified: 1 }), { references: two_, verified: v })];
+  line(unchanged === 0 && nothing.every((x) => x !== null) && new Set(nothing).size === 5 && something.every((x) => x === null), `a run without a problem, a query or an answer, or with nothing compared with a solver that was given or with the verified checker, shows nothing; none of 2,000 edits of a proof is the proof${unchanged ? `; ${unchanged} are` : ""}`);
 }
 
 console.log("[the other programs]");
+/** What is wrong with the speed report itself: the same limit for all, answers compared, models named. */
+async function speedReport(): Promise<string[]> {
+  const all: string[] = [], own = (how: string): External => ({ ...standIn(how), name: "ours", stops: false }), log = (): void => {}, tries = async (f: () => Promise<unknown>): Promise<unknown> => { try { return await f(); } catch (e) { return (e as Error).message.replace(/; run .*/, ""); } }, is = (what: string, got: unknown, want: unknown): void => { if (JSON.stringify(got) !== JSON.stringify(want)) all.push(`${what}: ${JSON.stringify(got)}`); };
+  const answers = async (list: External[], seconds: number, p = sat): Promise<unknown> => tries(async () => Object.values((await formulas([p], list, fresh(), seconds, log))[0]!.times).map((t) => t.answer));
+  // each in a folder of its own, since they mostly wait: at the same time. "slow" takes 1.2 s: ours is stopped, the other ends after the time
+  let n = 0;
+  const fresh = (): string => { const at = path.join(dir, `report${n++}`); fs.mkdirSync(at); return at; };
+  const m = { name: "m", bytes: writeAiger({ model: counter(2, 2).model, text: new Uint8Array(0) }) }, big = { name: "big", bytes: writeAiger({ model: queue(1, true).model, text: new Uint8Array(0) }) }, clean = { name: "clean", bytes: writeAiger({ model: { ...counter(2, 2).model, bad: new Int32Array(0) }, text: new Uint8Array(0) }) };
+  const [after, within, differ, late, w, other] = await Promise.all([
+    answers([own("slow"), standIn("slow")], 1), answers([own("honest"), standIn("honest")], 60), answers([own("honest"), { ...standIn("bare"), proves: false }], 60),
+    answers([own("slow bare"), standIn("slow bare")].map((x) => ({ ...x, stops: true, proves: false })), 1),
+    unrolled([m, big, clean], 1, counter(2, 2).model.ands.length / 2, ours, [{ ...standIn("slow"), stops: false }], fresh(), 0.4, log),
+    tries(() => unrolled([m], 1, 1000, ours, [{ ...standIn("bare sat"), proves: false }], fresh(), 60, log)),
+  ]);
+  is("after the time", after, ["unknown", "unknown"]);
+  is("in the time", within, ["sat", "sat"]);
+  is("others that differ", differ, 'sat: CaDiCaL: "unsat", and the known answer: "sat"');
+  is("after the time, and wrong", late, 'sat: ours: "unsat", and the known answer: "sat"');
+  is("models", [w.models.map((x) => [x.name, x.queries, x.solvers.ours!.answered, x.solvers.CaDiCaL!.answered]), w.left.map((x) => `${x.name}: ${x.why.split(" ")[0]}`)], [[["m", 2, 2, 0]], ["big: more", "clean: nothing"]]);
+  is("an answer on a model that differs", other, 'm, step 0: CaDiCaL: "sat", and ours: "unsat"');
+  return all;
+}
+/** a stand-in for CaDiCaL that says what `how` is */
+let standIn = (_how: string): External => cadical("absent"), report: Promise<string[]>;
 {
   // stand-ins for a solver and for a verified checker: they read the file as the real ones do
   const script = path.join(dir, "solver.mjs");
@@ -102,24 +208,40 @@ const how = process.argv[2], text = fs.readFileSync("query.cnf", "utf8"), lines 
 const n = Number(/^p cnf (\\d+)/m.exec(text)[1]);
 let model = null;
 for (let x = 0; x < 2 ** n && !model; x++) if (lines.every((c) => c.some((l) => ((x >> (Math.abs(l) - 1)) & 1) === (l > 0 ? 1 : 0)))) model = Array.from({ length: n }, (_, i) => ((x >> i) & 1 ? i + 1 : -i - 1));
+const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms), file = process.argv.at(-1);
 if (how === "crash") process.exit(3);
+if (how === "crash late") { wait(400); process.exit(3); }
+if (how === "gives up") { wait(400); console.log("c UNKNOWN"); process.exit(0); }
+if (how === "gives up at once") { console.log("c UNKNOWN"); process.exit(0); }
+if (how.startsWith("slow")) wait(1200);
+if (how === "small" && lines.length < 3) process.exit(3);
+if (how === "both signs") { console.log("v 1 -1 2 -2 0"); process.exit(10); }
+if (how === "bare sat") process.exit(10);
+if (how === "bare" || how === "slow bare" || how === "small") process.exit(20);
+if (how === "malformed") { fs.writeFileSync("proof.lrat", "2 0 1 2 0\\n"); process.exit(20); }
+if (how === "unlike at 1" && lines.at(-1).join() === "1") process.exit(model ? 20 : 10);
+if (process.argv.some((x) => x.startsWith("-cpu-lim")) && file !== "model.txt") process.exit(model ? 10 : 20); // MiniSat prints no model
+if (file === "model.txt") { fs.writeFileSync(file, model ? "SAT\\n" + model.join(" ") + " 0\\n" : "UNSAT\\n"); process.exit(model ? 10 : 20); }
 if (how === "contradict") { console.log("s SATISFIABLE"); process.exit(20); }
 if (how === "lie") { if (model) { fs.writeFileSync("proof.lrat", ""); process.exit(20); } console.log("v 1 0"); process.exit(10); }
+if (!model && !lines.some((c) => c.length === 1 && lines.some((d) => d.length === 1 && d[0] === -c[0]))) process.exit(20);
 if (model) { console.log("s SATISFIABLE\\nv " + (how === "model" ? model.map((l) => -l) : model).join(" ") + " 0"); process.exit(10); }
 // the empty clause follows from two units, in the formulas that this one is asked
 const a = lines.findIndex((c) => c.length === 1 && lines.some((d) => d.length === 1 && d[0] === -c[0])), b = lines.findIndex((c) => c.length === 1 && c[0] === -lines[a][0]);
 fs.writeFileSync("proof.lrat", how === "proof" ? \`\${lines.length + 1} 0 \${a + 1} 0\\n\` : \`\${lines.length + 1} 0 \${a + 1} \${b + 1} 0\\n\`);
 console.log("s UNSATISFIABLE"); process.exit(20);
 `);
-  const sat = plain("sat", 2, [[1, 2], [-1]], "sat"), unsat = plain("unsat", 2, [[1, 2], [1], [-1]], "unsat"), both = [sat, unsat];
-  const with_ = (how: string): Options => ({ references: [cadical(JSON.stringify([process.execPath, script, how]))], seconds: 60, dir }), kinds = async (o: Options, list: Problem[] = both): Promise<string> => {
+  const both = [sat, unsat];
+  standIn = (how) => cadical(JSON.stringify([process.execPath, script, how]));
+  report = speedReport(); // it waits most of its time, so it goes on beside the checks that follow
+  const with_ = (how: string): Options => ({ references: [standIn(how)], seconds: 60, dir }), kinds = async (o: Options, list: Problem[] = both): Promise<string> => {
     const out: string[] = [];
     for (const p of list) { try { out.push((await examine(p, ours, o))?.kind ?? "right"); } catch (e) { out.push(`stops: ${(e as Error).message.replace(/[^]*?(gave no answer|says SAT|no such|ENOENT)[^]*/, "$1")}`); } }
     return out.join(", ");
   };
-  const cases: [string, string, string][] = [["honest", "right, right", "right answers with a model and a proof"], ["model", "reference proof, right", "a wrong model"], ["proof", "right, reference proof", "a wrong proof"], ["lie", "reference proof, reference proof", "wrong answers, seen by their evidence"], ["crash", "stops: gave no answer, stops: gave no answer", "no answer"], ["contradict", "stops: says SAT, stops: says SAT", "an answer that its exit code contradicts"]];
+  const cases: [string, string, string][] = [["honest", "right, right", "right answers with a model and a proof"], ["model", "reference proof, right", "a wrong model"], ["proof", "right, reference proof", "a wrong proof"], ["lie", "reference proof, reference proof", "wrong answers, seen by their evidence"], ["both signs", "reference proof, reference proof", "a model with a literal and its complement"], ["malformed", "reference proof, reference proof", "a proof that cannot be read"], ["bare", "reference proof, reference proof", "no proof"], ["gives up at once", "stops: gave no answer, stops: gave no answer", "giving up before its time"], ["crash", "stops: gave no answer, stops: gave no answer", "no answer"], ["contradict", "stops: says SAT, stops: says SAT", "an answer that its exit code contradicts"]];
   const wrong: string[] = [];
-  for (const [how, want, name] of cases) { const k = await kinds(with_(how)); if (k !== want) wrong.push(`${name}: ${k}`); }
+  (await each(cases, ([how], dir) => kinds({ ...with_(how), dir }))).forEach((k, i) => { if (k !== cases[i]![1]) wrong.push(`${cases[i]![2]}: ${k}`); });
   // without a model or a proof to look at, the answers are compared
   const quiet: Options = { references: [{ ...cadical(JSON.stringify([process.execPath, script, "lie"])), proves: false }], seconds: 60, dir };
   const compared = await kinds(quiet, [sat]);
@@ -128,17 +250,56 @@ console.log("s UNSATISFIABLE"); process.exit(20);
   if (!absent.startsWith("stops")) wrong.push(`a program that is not there: ${absent}`);
   line(wrong.length === 0, `another solver: ${cases.map((c) => c[2]).join("; ")}; another answer; a program that is not there: each told apart${wrong.length ? `; not so: ${wrong.join("; ")}` : ""}`);
 
+  {
+    // each answer is compared with every other, whether ours is there or not, at each query with its assumptions
+    const not: string[] = [], is = (what: string, got: unknown, want: unknown): void => { if (JSON.stringify(got) !== JSON.stringify(want)) not.push(`${what}: ${JSON.stringify(got)}`); };
+    const mute: Subject = { ...ours, newSolver: () => ({ ...faulty("", () => ({})).newSolver(), solve: () => "unknown" }) }, quietly = (how: string): External => ({ ...standIn(how), proves: false });
+    const ask = async (p: Problem, s: Subject, references: External[], c = noCounts()): Promise<string> => (await examine(p, s, { references, seconds: 60, dir, budget: { conflicts: 9 } }, c))?.kind ?? "right";
+    const no = (p: Problem, known: "sat" | "unsat" | null): Problem => ({ ...p, queries: p.queries.map((q) => ({ ...q, known })) }), honest = standIn("honest"), liar = { ...quietly("bare"), name: "liar" };
+    is("the known answer, ours unknown", [await ask(no(sat, "unsat"), mute, [honest]), await ask(no(unsat, "sat"), mute, [honest]), await ask(sat, mute, [honest])], ["known", "known", "right"]);
+    is("two others, ours unknown", [await ask(no(sat, null), mute, [honest, liar]), await ask(no(sat, null), mute, [liar, honest]), await ask(no(unsat, null), mute, [honest, liar])], ["others", "others", "right"]);
+    is("ours, and the second other", await ask(sat, ours, [honest, liar]), "reference");
+    const grows: Problem = { name: "grows", variables: 2, clauses: [[1, 2]], queries: [{ clauses: 1, assumptions: [-1, -2], known: null }, { clauses: 1, assumptions: [1], known: null }] }, c = noCounts(), d = noCounts();
+    is("two queries with assumptions", [await ask(grows, ours, [quietly("honest"), minisat(JSON.stringify(standIn("honest").command))], c), await ask(grows, ours, [quietly("unlike at 1")]), await ask(sat, mute, [honest], d)], ["right", "reference", "right"]);
+    is("the counts", [c.compared, c.comparedWith, c.comparedOthers, d.compared, d.comparedOthers, d.unknown], [4, { CaDiCaL: 2, MiniSat: 2 }, 2, 0, 1, 1]);
+    // MiniSat's model is in a file; what the run before left there is no evidence
+    const mini = (how: string): External => minisat(JSON.stringify(standIn(how).command));
+    is("files of the run before", [await ask(sat, ours, [mini("honest")]), await ask(sat, ours, [mini("bare sat")]), await ask(unsat, ours, [honest]), await ask(unsat, ours, [standIn("bare")])], ["right", "reference proof", "right", "reference proof"]);
+    // the time: a program that ends itself at its limit, one that is stopped, and one that fails just before it
+    const time = async ([x, seconds]: readonly [External, number], dir: string): Promise<string> => { const c = noCounts(); try { return `${(await examine(sat, ours, { references: [x], seconds, dir }, c))?.kind ?? "right"} ${c.compared} ${c.referenceUnknown}`; } catch (e) { return /gave no answer/.test((e as Error).message) ? "stops" : (e as Error).message; } };
+    is("the time", await each([[standIn("gives up"), 0.4], [{ ...standIn("slow"), stops: false }, 0.3], [standIn("crash late"), 0.4]] as const, time), ["right 0 1", "right 0 1", "stops"]);
+    const ends = [[0, "c UNKNOWN\n"], [0, "INDETERMINATE\n"], [1, "*** INTERRUPTED ***\n"], [3, "c UNKNOWN\nINDETERMINATE\n"], [0, ""]] as const;
+    is("how they give up", [cadical("x"), minisat("x"), built()].map((x) => ends.map(([code, text]) => (x.gaveUp(code, text) ? 1 : 0)).join("")), ["10000", "01100", "00000"]);
+    // a program that fails on a smaller problem ends the reduction, and not the finding or the run
+    const small = await differential([plain("three", 3, [[1, 2], [-1, 3], [2, 3], [1, 3]], "sat"), unsat], ours, path.join(dir, "small"), { references: [quietly("small")], seconds: 60 }, silent), k = small.findings[0] && kept(small.findings[0].folder);
+    is("a program that fails in the reduction", [small.findings.length, k?.kind, small.counts.problems, /^stopped by an exception: CaDiCaL gave no answer/.test(k?.reduction ?? "")], [1, "reference", 2, true]);
+    // where one fails on the problem itself the harness stops, and the problem is left; the next run does not take its file
+    const left = path.join(dir, "left"), stops: string[] = [];
+    for (const p of both) try { await differential([p], ours, left, { references: [standIn("crash")], seconds: 60 }, silent); } catch { stops.push(p.name); }
+    is("the problem on which it stopped", [stops, fs.readFileSync(path.join(left, "running-1.icnf"), "utf8") === writeProblem(sat), fs.readFileSync(path.join(left, "running-2.icnf"), "utf8") === writeProblem(unsat)], [["sat", "unsat"], true, true]);
+    line(not.length === 0, `each answer is compared with every other and with the known one, also when ours is unknown; an end at the time limit is told from a failure; a failure while a finding is reduced ends in the finding${not.length ? `; not so: ${not.join("; ")}` : ""}`);
+  }
+
   const known = [await kinds({}, [{ ...sat, queries: [{ ...sat.queries[0]!, known: "unsat" }] }]), await kinds({}, [{ ...unsat, queries: [{ ...unsat.queries[0]!, known: "sat" }] }])];
   line(known.join() === "known,known", `a known answer that is wrong is reported${known.join() === "known,known" ? "" : `: ${known.join()}`}`);
 
   const checker = path.join(dir, "checker.mjs");
   // "right": the empty clause from its first two hints, as in the formulas here; the others say the same to every proof
   fs.writeFileSync(checker, `import fs from "node:fs";
-const how = process.argv[2], last = fs.readFileSync("proof.lrat", "utf8").trim().split("\\n").at(-1);
+let how = process.argv[2]; const last = fs.readFileSync("proof.lrat", "utf8").trim().split("\\n").at(-1);
+if (how === "one") { const ok = /^\\d+ 0 \\d+ \\d+ 0$/.test(last); console.log(ok ? "s VERIFIED UNSAT" : "c refused"); process.exit(ok ? 0 : 1); }
+if (how === "breaks" && !/^4 0 \\d+ 0$/.test(last) && !/^\\d+ 0 \\d+ \\d+ 0$/.test(last) && !/^3 0 1 0$/.test(last)) { console.log("Segmentation fault"); process.exit(139); }
+if (how === "breaks") how = "right";
 console.log(how === "yes" || (how === "right" && /^\\d+ 0 \\d+ \\d+ 0$/.test(last)) ? "s VERIFIED UNSAT" : "c refused");`);
   const v = (how: string): Verified => ({ command: [process.execPath, checker, how] }), counts = noCounts(), units = plain("units", 1, [[1], [-1]], "unsat");
-  const starts = async (how: string): Promise<string> => { try { return `${(await differential([units], ours, path.join(dir, "v"), { verified: v(how) }, silent)).findings.length} findings`; } catch (e) { return (e as Error).message.replace("the verified checker ", ""); } };
-  const refused = await kinds({ verified: v("no"), dir }, [unsat]), begun = [await starts("right"), await starts("no"), await starts("yes")].join("; "), agreed = await examine(unsat, ours, { verified: v("yes"), dir, edits: 8 }, counts);
+  const starts = async (how: string): Promise<string> => { try { return `${(await differential([units], ours, path.join(dir, `v-${how}`), { verified: v(how) }, silent)).findings.length} findings`; } catch (e) { return (e as Error).message.replace("the verified checker ", ""); } };
+  const refused = await kinds({ verified: v("no"), dir }, [unsat]), begun = (await each(["right", "no", "yes"], starts)).join("; "), agreed = await examine(unsat, ours, { verified: v("yes"), dir, edits: 8 }, counts);
+  // one that breaks on some proofs does not refuse them; and a proof that no file can hold is told
+  const breaks = async (how: string): Promise<string> => { try { const r = await differential([unsat], ours, path.join(dir, `v2-${how}`), { verified: v(how), edits: 12 }, silent); return `${r.findings.length} findings`; } catch (e) { return (e as Error).message; } };
+  const stray: Subject = { ...ours, prove: (c) => { const r = ours.prove(c); return r.result === "unsat" ? { ...r, proof: Int32Array.of(...r.proof, 0) } : r; } }, unwritable = [await examine(unsat, stray), await examine(unsat, stray, { verified: v("yes"), dir })].map((f) => f && `${f.kind}: ${f.detail.slice(0, 42)}`);
+  const told = [...await each(["one", "breaks"], breaks), ...unwritable];
+  const right = told[0] === "0 findings" && /ends with 139/.test(told[1] ?? "") && told[2] === null && told[3] === "proof: accepted, and it cannot be written as LRAT" && counts.edited + counts.unwritten === 8 && counts.unwritten > 0;
+  line(right, `one that refuses with its own exit code is taken, one that breaks on a proof is no refusal, and a proof that cannot be written is a finding or, of an edit, counted (${counts.unwritten} of 8)${right ? "" : `; ${told.join("; ")}`}`);
   line(refused === "verified" && begun === "0 findings; does not accept a right proof; accepts a wrong proof" && agreed === null && counts.verified === 1 && counts.edited > 3 && Object.keys(counts.stricter).length > 0, `a verified checker: a refusal is a finding, one that answers all proofs alike stops the harness, and where only ours refuses it is counted (${JSON.stringify(counts.stricter)})${begun.startsWith("0 f") ? "" : `; ${begun}`}`);
 }
 
@@ -157,11 +318,15 @@ console.log("[the reduction, the pinned list and the report]");
   const taken = bad.filter((t) => { try { parseList(t); return true; } catch { return false; } }), abc = { ...parseList(entry)[0]!, sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" }, bytes = new TextEncoder().encode("abc");
   line(list.length === 58 && list.filter((x) => x.answer === "sat").length === 34 && taken.length === 0 && differs(bytes, abc) === null && differs(bytes.slice(1), abc) === "2 bytes, not 3" && differs(new TextEncoder().encode("abd"), abc) !== null, `the list pins ${list.length} files; ${bad.length} wrong lines are refused${taken.length ? `, not ${taken[0]}` : ""}; a file of another size or with another byte is not the pinned one`);
   const time = (answer: string, seconds: number, propagations: number | null = null): Row["times"][string] => ({ answer, seconds, runs: 1, propagations, own: propagations === null ? null : seconds / 2 });
-  const rows: Row[] = [{ name: "a", variables: 1, clauses: 1, known: null, times: { ours: time("sat", 8, 800), C: time("sat", 1) }, proof: null }, { name: "b", variables: 1, clauses: 1, known: null, times: { ours: time("unsat", 2, 800), C: time("unsat", 1) }, proof: null }, { name: "c", variables: 1, clauses: 1, known: null, times: { ours: time("unknown", 10), C: time("unsat", 3) }, proof: null }];
+  const rows: Row[] = [{ name: "a", variables: 1, clauses: 1, known: null, times: { ours: time("sat", 8, 800), C: time("sat", 1) }, proof: null }, { name: "b", variables: 1, clauses: 1, known: null, times: { ours: time("unsat", 2, 800), C: time("unsat", 1, 50) }, proof: null }, { name: "c", variables: 1, clauses: 1, known: null, times: { ours: time("unknown", 10), C: time("unsat", 3, 900) }, proof: null }];
   const [mine, c] = summarize(rows, ["ours", "C"], 10) as [ReturnType<typeof summarize>[0], ReturnType<typeof summarize>[0]], near = (a: number | null, b: number): boolean => a !== null && Math.abs(a - b) < 1e-9;
-  line(near(mine.par2, 10) && mine.unknown === 1 && near(mine.propagationsPerSecond, 400) && near(c.par2, 5 / 3) && c.both === 2 && near(c.ratio, 4) && c.propagationsPerSecond === null, "the summary of a small report is the one worked out by hand: PAR-2, the ratio of times, propagations per second");
-  const text = table({ format: 1, machine: { processor: "x", processors: 1, memoryGB: 1, system: "x", node: "x", load: loadText(0.5, 0) }, seconds: 10, solvers: ["ours", "C"], incremental: true, summary: [mine, c], formulas: rows, models: [] });
-  line(text.includes("TAKEN UNDER LOAD") && text.includes("50% busy before") && !loadText(0.05, 0.1).includes("UNDER LOAD") && text.includes("| ours | 1 | 1 | 1 | 10.00 | - | - | 400 |") && text.includes("over 10"), "the table says under what load it was taken");
+  line(near(mine.par2, 10) && mine.unknown === 1 && near(mine.propagationsPerSecond, 800) && mine.rated === 1 && near(c.par2, 5 / 3) && c.both === 2 && near(c.ratio, 4) && near(c.propagationsPerSecond, 100) && c.rated === 1 && summarize(rows.slice(0, 1), ["ours", "C"], 10)[0]!.propagationsPerSecond === null, "the summary of a small report is the one worked out by hand: PAR-2, the ratio of times, propagations per second over the formulas where each solver tells them");
+  const text = table({ format: 2, machine: { processor: "x", processors: 1, memoryGB: 1, system: "x", node: "x", load: loadText(0.5, 0) }, seconds: 10, solvers: ["ours", "C"], incremental: true, summary: [mine, c], formulas: rows, models: [], left: ["left out, x: 1: y"] });
+  line(text.includes("TAKEN UNDER LOAD") && text.includes("50% busy before") && !loadText(0.05, 0.1).includes("UNDER LOAD") && text.includes("| ours | 1 | 1 | 1 | 10.00 | - | - | 800 | 1 |") && text.includes("left out, x: 1: y") && text.includes("over 10"), "the table says under what load it was taken");
+  {
+    const all = await report;
+    line(all.length === 0, `the speed report: an answer after the time is none, of ours and of another; two that differ stop it, whenever they came; a model's queries are told as answered or not, and models left out are named${all.length ? `; not so: ${all.join("; ")}` : ""}`);
+  }
   const p = bmc(counter(3, 5), 6);
   line(p.queries.map((q) => q.known).join() === "unsat,unsat,unsat,unsat,unsat,sat,sat", "a BMC problem has a query for each step");
 }
@@ -205,8 +370,83 @@ if (how === to) b[b.length - 2] ^= 1;
 fs.writeFileSync(to, b);
 `);
   const say = async (how: string, sim: string[] | null = null): Promise<string | null> => readers(file, dir, sim ? null : [process.execPath, tool, how], sim);
+  // a stand-in for aigsim that runs the model: it reads the binary form itself, and prints the outputs after the latches moved
+  const sim = path.join(dir, "sim.mjs");
+  fs.writeFileSync(sim, `import fs from "node:fs";
+const b = fs.readFileSync(process.argv.at(-2)); let at = 0;
+const line = () => { let s = ""; while (b[at] !== 10) s += String.fromCharCode(b[at++]); at++; return s; }, delta = () => { let x = 0, k = 0; for (;;) { const c = b[at++]; x += (c & 127) * 2 ** k; k += 7; if (c < 128) return x; } };
+const [, , I, L, O, A] = line().split(" ").map(Number), latches = Array.from({ length: L }, () => line().split(" ").map(Number)), outs = Array.from({ length: O }, () => Number(line())), v = [0], ands = [];
+for (let i = 0; i < A; i++) { const l = 2 * (I + L + 1 + i), x = l - delta(); ands.push([x, x - delta()]); }
+const of = (l) => v[l >> 1] ^ (l & 1);
+latches.forEach(([, r], i) => { v[I + 1 + i] = r === 1 ? 1 : 0; });
+for (const s of fs.readFileSync(process.argv.at(-1), "utf8").split("\\n")) {
+  if (s === ".") break;
+  [...s].forEach((c, i) => { v[1 + i] = Number(c); });
+  ands.forEach(([x, y], i) => { v[I + L + 1 + i] = of(x) & of(y); });
+  const now = v.slice(I + 1, I + L + 1).join(""), next = latches.map(([n]) => of(n));
+  next.forEach((x, i) => { v[I + 1 + i] = x; });
+  console.log(now + " " + s + " " + outs.map(of).join("") + " " + next.join(""));
+}
+`);
+  const drawn = random(77), simmed = await each(Array.from({ length: 6 }, (_, i) => randomModel(drawn, `${i}`, 0).model), (m, dir) => readers(writeAiger({ model: { ...m, outputs: Int32Array.of(...m.next, 2 * m.inputs + 2, 2 * m.inputs + 3, 2, 3) }, text: new Uint8Array(0) }), dir, null, [process.execPath, sim]));
+  line(simmed.every((x) => x === null), `a right run of aigsim is taken, on ${simmed.length} models${simmed.every((x) => x === null) ? "" : `; ${simmed.find((x) => x !== null)}`}`);
   const said = [await say("right"), await say("a.aag"), await say("b.aig"), await say("refuses"), await say("", [process.execPath, tool, "zeros"])];
   line(said[0] === null && said[1] === "our text of the file is not that of aigtoaig" && said[2] === "our binary form is not that of aigtoaig" && /^aigtoaig refuses/.test(said[3]!) && /^aigsim runs/.test(said[4]!), `another reader of AIGER files: another text, another binary form, a refusal and another run are each reported${said[0] === null ? "" : `; ${said.join("; ")}`}`);
+}
+
+console.log("[the command lines]");
+{
+  const wrong: string[] = [], is = (what: string, got: unknown, want: unknown): void => { if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push(`${what}: ${JSON.stringify(got)}`); };
+  const at = (f: string): string => path.join(dir, "cli", f), put = (f: string, text: string | Uint8Array): string => { fs.mkdirSync(path.dirname(at(f)), { recursive: true }); fs.writeFileSync(at(f), text); return at(f); };
+  let said: string[] = [];
+  const go = async (main: typeof differentialMain, ...args: string[]): Promise<number | string> => { said = []; try { return await main(args, (l) => said.push(l), () => {}); } catch (e) { return (e as Error).message; } }, out = ["--out", at("out")];
+  const good = put("good.icnf", writeProblem(sat)), empty = path.dirname(put("empty/readme.txt", ""));
+  is("a right run", [await go(differentialMain, "--replay", good, ...out), said.at(-1)?.includes("0 findings")], [0, true]);
+  is("a finding", await go(differentialMain, "--replay", put("known.icnf", writeProblem({ ...sat, queries: [{ ...sat.queries[0]!, known: "unsat" }] })), ...out), 1);
+  is("all unknown", [await go(differentialMain, "--replay", put("hard.icnf", writeProblem(problems.find((p) => p.name === "pigeonhole 5 in 4")!)), "--conflicts", "1", ...out), said.at(-1)], [1, "FAILED: the run shows nothing: no query was answered"]);
+  is("no file", [await go(differentialMain, "--files", empty, ...out), said.at(-1)], [1, "FAILED: the run shows nothing: there was no problem"]);
+  // the options: a number, and one that is known
+  for (const [main, name, args] of [[differentialMain, "conflicts", []], [differentialMain, "propagations", []], [differentialMain, "seconds", []], [differentialMain, "edits", []], ...["depth", "ands", "conflicts", "propagations", "seconds", "certify", "states"].map((k) => [modelsMain, k, ["--models", empty]] as const), ...["seconds", "depth", "ands"].map((k) => [baselineMain, k, []] as const)] as const) {
+    for (const x of ["ten", "5m", "", "-1", "1.5", ...(name === "seconds" ? ["0"] : [])]) is(`--${name} ${x}`, /takes a whole number/.test(String(await go(main, ...args, ...out, `--${name}=${x}`))), true);
+  }
+  is("another option", typeof await go(differentialMain, "--sett", "gate"), "string");
+
+  is("the parts", ["1/3", "2/3", "3/3"].map((k) => [...part([1, 2, 3, 4].map((i) => plain(`${i}`, 1, [])), k)].map((p) => p.name).join("")), ["14", "2", "3"]);
+  is("no part", ["0/3", "4/3", "x"].map((k) => { try { return [...part([], k)].length; } catch { return "refused"; } }), ["refused", "refused", "refused"]);
+
+  // the published files: by their contents, whatever their name; a name alone gives nothing
+  const cnf = "p cnf 1 1\n1 0\n", pin = (text: string, name: string, hash: string, answer = "sat"): string => `${createHash("sha256").update(text).digest("hex")}\t${text.length}\t${answer}\tfamily\t${name}\thttps://example.org/file/${hash}?x`, h = "b".repeat(32), g = "c".repeat(32), pinned = parseList(`${pin(cnf, "n.cnf.xz", h)}\n${pin("c\n", "o.cnf.xz", g)}`);
+  const read = (folder: string): string => { try { return [...files(path.dirname(at(`${folder}/x`)), pinned)].map((p) => `${p.name} ${p.queries[0]!.known}`).join("; "); } catch (e) { return (e as Error).message.replace(/:.*/, ""); } };
+  put(`c1/${h}.cnf`, cnf); put("c2/z.cnf", cnf); put("c2/y.cnf", "p cnf 1 0\n"); put(`c3/${h}.cnf`, "p cnf 1 2\n1 0\n-1 0\n"); put("c4/a.cnf", cnf); put("c4/n.cnf", "p cnf 1 0\n"); put(`c5/${g}.cnf.xz`, "x");
+  is("pinned files", ["c1", "c2", "c3", "c4", "c5"].map(read), [`family, n.cnf.xz (${h}) sat`, `y.cnf null; family, n.cnf.xz (${h}) sat`, `${h}.cnf has the name of a pinned file, ${h}.cnf.xz, and is not that file`, `n.cnf has the name of a pinned file, ${h}.cnf.xz, and is not that file`, `${g}.cnf.xz has the name of a pinned file, ${g}.cnf.xz, and is not that file`]);
+  is("and by the command", /is not that file/.test(String(await go(differentialMain, "--files", path.dirname(put(`c6/${instances().find((x) => x.answer === "unsat")!.hash}.cnf`, cnf)), ...out))), true);
+  // the cache
+  const take = async (from: string, cache: string): Promise<unknown> => { const r = await go(((args, log) => instancesMain(args, pinned.slice(0, 1), log)) as typeof differentialMain, "--from", path.dirname(at(`${from}/x`)), "--cache", at(cache)); return [typeof r === "number" ? r : /is not the pinned file/.test(r), fs.existsSync(at(`${cache}/${h}.cnf.xz`))]; };
+  put("f1/n.cnf.xz", cnf); put(`f2/${h}.cnf.xz`, cnf); put("f3/n.cnf.xz", "p cnf 1 0\n"); put("f4/m", "");
+  is("the cache", [await take("f1", "k1"), await take("f2", "k2"), await take("f3", "k3"), await take("f4", "k4"), await take("f4", "k1")], [[0, true], [0, true], [true, false], [1, false], [0, true]]);
+
+  // the models: every bad literal, and what is left out
+  const file = (m: typeof base): Uint8Array => writeAiger({ model: m, text: new Uint8Array(0) }), base = counter(2, 2).model, two = { ...base, bad: Int32Array.of(0, 1) };
+  is("the bad literals", [properties("m", two).map((x) => `${x.name} ${x.model.bad.length}`), properties("m", { ...base, bad: new Int32Array(0) }).length], [["m, bad literal 1 of 2 1", "m, bad literal 2 of 2 1"], 0]);
+  put("m/unsafe/c.aig", file(base)); put("m/none.aig", file({ ...base, bad: new Int32Array(0) })); put("m/q.aig", file(queue(1, false).model));
+  const models = path.dirname(at("m/x")), ands = String(base.ands.length / 2);
+  is("BMC", [await go(modelsMain, "--models", models, "--depth", "3", "--ands", ands, ...out), said.filter((l) => l.startsWith("left out")).length, said.some((l) => l.includes(": 1: q.aig")), said.some((l) => l.includes(": 1: none.aig"))], [0, 2, true, true]);
+  is("certificates", [await go(modelsMain, "--models", models, "--certify", String(base.next.length)), said.some((l) => /latches: 1: q\.aig/.test(l)), said.at(-1)?.includes("0 safe models certified, 1 unsafe ones refused")], [0, true, true]);
+  put("m2/safe/two.aig", file(two)); put("m3/unsafe/s.aig", file(ring(4, false).model));
+  is("a second bad literal", [await go(modelsMain, "--models", path.dirname(at("m2/x")), "--certify", "9"), said.some((l) => l.startsWith("WRONG (its folder says safe): safe/two.aig, bad literal 2 of 2"))], [1, true]);
+  is("a safe model among the unsafe", [await go(modelsMain, "--models", path.dirname(at("m3/x")), "--certify", "9"), said.some((l) => l.startsWith("WRONG (its folder says unsafe)"))], [1, true]);
+  is("no model", [await go(modelsMain, "--models", empty), await go(modelsMain, "--models", empty, "--depth", "2", ...out), await go(modelsMain, "--models", empty, "--certify", "2"), await go(modelsMain, "--models", models, "--certify", "0")], [1, 1, 1, 1]);
+  is("the reader", [await go(modelsMain, "--models", models), await go(modelsMain, "--models", models, "--aigtoaig", JSON.stringify([process.execPath, path.join(dir, "aig.mjs"), "refuses"]))], [0, 1]);
+  // a finding of a model, and its command, whole, run from this folder
+  const liar = JSON.stringify(standIn("both signs").command), code = await go(modelsMain, "--models", models, "--only", "unsafe", "--depth", "0", "--cadical", liar, "--seconds", "50", "--conflicts", "700", "--propagations", "80000", "--out", at("found")), k = kept(path.join(at("found"), "1-reference-proof")), args = k.seen.arguments;
+  is("a finding of a model", [code, args.slice(5), k.seen.again.startsWith("npx tsx scripts/sat/differential.ts --replay ") && k.seen.again.includes(`'${liar}'`)], [1, ["--cadical", liar, "--seconds", "50", "--conflicts", "700", "--propagations", "80000"], true]);
+  is("its command", [await go(differentialMain, ...args.slice(3), "--out", at("again")), kept(path.join(at("again"), "replay", "1-reference-proof")).kind], [1, "reference proof"]);
+
+  // the last line of each script gives the exit code to the process; one is started
+  const last = "process.exitCode = await main(process.argv.slice(2));";
+  const r = await started;
+  is("the process", [r.code, r.output.includes("FAILED"), ["differential", "models", "instances", "baseline"].filter((f) => !fs.readFileSync(path.join(SCRIPTS, `${f}.ts`), "utf8").trimEnd().endsWith(last))], [1, true, []]);
+  line(wrong.length === 0, `the exit codes, the options, the parts, the pinned files by their contents, the bad literals and what is left out, and the command of a finding${wrong.length ? `; not so: ${wrong.join("; ")}` : ""}`);
 }
 
 end();

@@ -1,7 +1,8 @@
 # The differential check of 0.3's solver (docs/design/0.3-m0-solver.md, 6.2). NOT ENABLED: GitHub runs only the files in
 # .github/workflows. To enable it, move it there; it then runs once a week and by hand.
 #
-# It fails on a finding, on a program that does not run, and on a published file that is not the pinned one. The programs
+# It fails on a finding, on a run that shows nothing, on a program that does not run, and on a published file that is not the
+# pinned one. The programs
 # are built from their pinned commits, and run with no secret and a token that can only read. MiniSat is not here: it needs
 # headers that the runner may not have, and nothing is installed with more rights.
 name: Solver
@@ -54,27 +55,30 @@ jobs:
         if: matrix.run != 'generated'
         run: npx tsx scripts/sat/instances.ts --download
       - name: Run
+        timeout-minutes: 100 # less than the job, so that what was found is kept when the time is over
         env:
           WHICH: ${{ matrix.run }}
         run: |
           cadical="$RUNNER_TEMP/cadical/build/cadical"
+          failed=0 # a finding in one run does not keep the next from running
           case "$WHICH" in
             generated)
-              npx tsx scripts/sat/differential.ts --set gate --cadical "$cadical"
-              npx tsx scripts/sat/differential.ts --set smoke --cadical "$cadical" ;;
+              npx tsx scripts/sat/differential.ts --set gate --cadical "$cadical" || failed=1
+              npx tsx scripts/sat/differential.ts --set smoke --cadical "$cadical" || failed=1 ;;
             formulas-*)
               npx tsx scripts/sat/differential.ts --files bench/sat/.cache --part "${WHICH#formulas-}/3" \
-                --conflicts 20000 --propagations 50000000 --seconds 60 --cadical "$cadical" ;;
+                --conflicts 20000 --propagations 50000000 --seconds 60 --cadical "$cadical" || failed=1 ;;
             models)
               mkdir "$RUNNER_TEMP/models"
               tar -xJf bench/sat/.cache/hwmcc20benchmarks.tar.xz -C "$RUNNER_TEMP/models" --wildcards '*.aig'
-              npx tsx scripts/sat/models.ts --models "$RUNNER_TEMP/models" --aigtoaig "$RUNNER_TEMP/aiger/aigtoaig" --aigsim "$RUNNER_TEMP/aiger/aigsim"
+              npx tsx scripts/sat/models.ts --models "$RUNNER_TEMP/models" --aigtoaig "$RUNNER_TEMP/aiger/aigtoaig" --aigsim "$RUNNER_TEMP/aiger/aigsim" || failed=1
               npx tsx scripts/sat/models.ts --models "$RUNNER_TEMP/models" --depth 10 --ands 3000 --conflicts 5000 \
-                --propagations 20000000 --seconds 60 --cadical "$cadical"
-              npx tsx scripts/sat/models.ts --models "$RUNNER_TEMP/models" --certify 60 --states 10000 ;;
+                --propagations 20000000 --seconds 60 --cadical "$cadical" || failed=1
+              npx tsx scripts/sat/models.ts --models "$RUNNER_TEMP/models" --certify 60 --states 10000 || failed=1 ;;
           esac
+          exit "$failed"
       - name: Keep the findings
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@v7
         with:
           name: sat-findings-${{ matrix.run }}

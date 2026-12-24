@@ -428,14 +428,17 @@ function gates(mod: Module): Record<GateName, MutantGate> {
         if (got !== want || (got === "unknown" && s.solve() !== got)) return `${got} with room for ${maxProof} of ${all} cells`;
         if (size > Math.max(maxProof, cellsOf)) return `${size} cells with room for ${maxProof}`;
       }
-      // the same with a part of the proof taken after a first call: the parts, joined, are the proof, and all count
-      const parts = (maxProof: number): [answers: string, proof: Int32Array] => {
-        const s = build(mod, f, { proof: true, maxProof }), first = s.solve([], { conflicts: 20 }), a = s.takeProof(), last = s.solve([], ENOUGH);
-        return [`${first} ${last}`, Int32Array.from([...a, ...s.takeProof()])];
-      };
-      const [answers, joined] = parts(2 ** 31 - 1), size = cellsOf + joined.length;
-      if (answers !== "unknown unsat" || !checkLrat(f.clauses, joined).accepted) return `the parts of a proof: ${answers}, ${JSON.stringify(checkLrat(f.clauses, joined))}`;
-      for (const [maxProof, want] of [[size - 1, "unknown unknown"], [size, "unknown unsat"]] as const) if (parts(maxProof)[0] !== want) return `${parts(maxProof)[0]} with room for ${maxProof} of ${size} cells, the proof taken in parts`;
+      // the same with parts of the proof taken before the last call, one and then three: joined, they are the proof, and all count
+      for (const takes of [1, 3]) {
+        const parts = (maxProof: number): [answers: string, proof: Int32Array] => {
+          const s = build(mod, f, { proof: true, maxProof }), answers: string[] = [], cells: number[] = [];
+          for (let k = 0; k <= takes; k++) { answers.push(s.solve([], k < takes ? { conflicts: 15 } : ENOUGH)); cells.push(...s.takeProof()); }
+          return [answers.join(" "), Int32Array.from(cells)];
+        };
+        const [answers, joined] = parts(2 ** 31 - 1), size = cellsOf + joined.length, before = "unknown ".repeat(takes);
+        if (answers !== `${before}unsat` || !checkLrat(f.clauses, joined).accepted) return `the proof in ${takes + 1} parts: ${answers}, ${JSON.stringify(checkLrat(f.clauses, joined))}`;
+        for (const [maxProof, want] of [[size - 1, "unknown"], [size, "unsat"]] as const) if (parts(maxProof)[0] !== before + want) return `${parts(maxProof)[0]} with room for ${maxProof} of ${size} cells, the proof taken in ${takes + 1} parts`;
+      }
       // the checker counts a repeated literal each time
       for (const [maxProof, want] of [[17, "unknown"], [18, "unsat"]] as const) {
         const got = build(mod, { vars: 1, clauses: [[1, 1, 1, 1, 1, 1, 1, 1], [-1]] }, { proof: true, maxProof }).solve();
@@ -812,6 +815,7 @@ const MUTATIONS: Case[] = [
   { part: "root", name: "a shortened clause keeps the place of the last search", file: S, from: "arena[ref + FROM] = 2;\n    if (flags", to: "if (flags", by: { random: [473], budgets: [295], bounds: [240] } },
   { part: "arena", name: "a new clause has no place for the first search", file: S, from: "arena[ref + FROM] = 2;\n    for", to: "for", by: { random: [8], watched: [0], calls: [] } },
   { part: "log: blocks", name: "the numbers already taken do not count for the limit", file: P, from: "this.taken += all.length;", to: "", by: { limits: ["pigeonhole 6 in 5"] } },
+  { part: "log: blocks", name: "only the part taken last counts for the limit", file: P, from: "this.taken += all.length;", to: "this.taken = all.length;", by: { limits: ["pigeonhole 6 in 5"] } },
   { part: "log: blocks", name: "a repeated literal does not count for the limit", file: S, from: "this.formulaCells += given.length + 1;", to: "this.formulaCells += new Set(given).size + 1;", by: { limits: ["pigeonhole 6 in 5"] } },
   { part: "limits", name: "a limit in a call with assumptions is forgotten", file: S, from: "this.limited = true;", to: "this.limited = this.assumed.length === 0;", by: { bounds: [6] } },
   { part: "limits", name: "a limit takes a final unsat back", file: S, from: "if (this.refuted >= 0) {\n      this.failures = new Set();\n      return", to: "if (this.refuted >= 0 && !this.limited) {\n      this.failures = new Set();\n      return", by: { limits: ["pigeonhole 6 in 5"] } },

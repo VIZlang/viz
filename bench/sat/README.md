@@ -1,17 +1,20 @@
 # The published files and the other programs of the solver's checks
 
-Used by `scripts/sat` in development only (docs/design/0.3-m0-solver.md, 6.2 and 6.4). Nothing here is in the package or in
-`npm test`, and nothing that is fetched or built goes into the repository.
+Used by `scripts/sat` in development only (docs/design/0.3-m0-solver.md, 6.2 and 6.4). Nothing here is in the package, and
+nothing that is fetched or built goes into the repository. `npm test` fetches and runs none of it; it only reads
+`instances.txt` (`test/sat-harness.ts`), with the number of its files and of its satisfiable formulas, so both change there
+when the list does.
 
 ## The files
 
-`instances.txt` has each file's address, size and SHA-256. A file that differs is refused.
+`instances.txt` has each file's address, size and SHA-256. A file that differs is refused, here and
+when the checks read it: a formula is known by its contents, and one that only has a pinned name stops the run.
 
     npx tsx scripts/sat/instances.ts --download      # to bench/sat/.cache, which git ignores
-    npx tsx scripts/sat/instances.ts --from DIR      # the same from a folder that has them already
+    npx tsx scripts/sat/instances.ts --from DIR      # the same from a folder that has them, by hash or published name
 
-The formulas are read as they are (`xz` of the system unpacks them). The models are one archive; unpack its AIGER files
-into a new folder, and run nothing from it:
+The formulas are read as they are (`xz` of the system unpacks them). The models are one archive, and only the archive is
+pinned: run `instances.ts` just before, unpack its AIGER files into a new folder, and run nothing from it:
 
     mkdir models && tar -xJf bench/sat/.cache/hwmcc20benchmarks.tar.xz -C models --wildcards '*.aig'
 
@@ -41,7 +44,9 @@ A verified LRAT checker is optional (`--verified COMMAND`, with the arguments of
     npx tsx scripts/sat/models.ts --models models --depth 10 --ands 3000 --conflicts 5000 --propagations 20000000 --cadical COMMAND
     npx tsx scripts/sat/models.ts --models models --certify 60 --states 10000
 
-A finding is a folder in `sat-findings`, with the reduced problem and the command that shows it again.
+A finding is a folder in `sat-findings`, with the problem as it was, the reduced one, and the commands that show it again
+(for a POSIX shell, and as a list of words). A run ends with 1 if there is a finding, and if it shows nothing: no file, no
+answer, or none compared with a solver that was given.
 
 The speed report, on a machine with nothing else to do:
 

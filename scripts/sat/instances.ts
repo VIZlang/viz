@@ -1,7 +1,7 @@
 // The published files that the scripts of this folder use, pinned (docs/design/0.3-m0-solver.md, 6.2). None is in the
 // repository: bench/sat/instances.txt has where each comes from, its size and its SHA-256.
 //   tsx scripts/sat/instances.ts              which are in the cache, and whether they are the pinned ones
-//     --from DIR      copies them from a folder where they are already, by their name there or as HASH.cnf.xz
+//     --from DIR      copies them from a folder where they are already, as HASH.cnf.xz or by their published name
 //     --download      fetches those that are missing, from the addresses in the list and nowhere else
 //     --cache DIR     the cache (bench/sat/.cache, which git ignores)
 import { createHash } from "node:crypto";
@@ -37,16 +37,19 @@ export function differs(bytes: Uint8Array, p: Pinned): string | null {
   return sum === p.sha256 ? null : `the SHA-256 is ${sum}, not ${p.sha256}`;
 }
 
-async function main(): Promise<void> {
-  const { values: v } = parseArgs({ options: { from: { type: "string" }, download: { type: "boolean" }, cache: { type: "string" } } });
+export async function main(args: string[], pinned = instances(), log = console.log as (line: string) => void): Promise<number> {
+  const { values: v } = parseArgs({ args, options: { from: { type: "string" }, download: { type: "boolean" }, cache: { type: "string" } } });
   const cache = path.resolve(v.cache ?? path.join(BENCH, ".cache")), missing: string[] = [];
   fs.mkdirSync(cache, { recursive: true });
   let here = 0;
-  for (const p of instances()) {
+  for (const p of pinned) {
     const at = path.join(cache, p.file);
     let bytes: Uint8Array | null = fs.existsSync(at) ? fs.readFileSync(at) : null;
     const old = bytes !== null;
-    if (!bytes && v.from) { const f = path.join(v.from, p.file); if (fs.existsSync(f)) bytes = fs.readFileSync(f); }
+    if (!bytes && v.from) {
+      const found = [p.file, p.name].filter((f) => path.basename(f) === f).map((f) => path.join(v.from!, f)).filter((f) => fs.existsSync(f)).map((f) => fs.readFileSync(f));
+      bytes = found.find((b) => differs(b, p) === null) ?? found[0] ?? null; // two formulas can have the same published name
+    }
     if (!bytes && v.download) {
       const r = await fetch(p.url, { signal: AbortSignal.timeout(300_000) });
       if (!r.ok) throw new Error(`${p.url}: ${r.status}`);
@@ -58,7 +61,7 @@ async function main(): Promise<void> {
     if (!old) fs.writeFileSync(at, bytes);
     here++;
   }
-  console.log(`${here} files are the pinned ones, in ${path.relative(process.cwd(), cache)}${missing.length ? `; ${missing.length} are missing (--download fetches them, --from DIR copies them)` : ""}`);
-  if (missing.length > 0) process.exitCode = 1;
+  log(`${here} files are the pinned ones, in ${path.relative(process.cwd(), cache)}${missing.length ? `; ${missing.length} are missing (--download fetches them, --from DIR copies them)` : ""}`);
+  return missing.length > 0 || here === 0 ? 1 : 0;
 }
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2));

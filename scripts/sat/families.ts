@@ -1,6 +1,7 @@
 // The generated instances of the solver's gates (docs/design/0.3-m0-solver.md, 6.1, 6.2 and 6.4): structured formulas and
-// BMC unrollings of small models. All come from a seed or a size, and each has an answer that no solver gave: by
-// construction, or by an explicit search of the model's states.
+// BMC unrollings of small models. All come from a seed or a size. Each has an answer that no solver gave, by
+// construction or by an explicit search of the model's states, but for the random 3-SAT formulas that are not planted (20
+// problems of `smoke`, 5 of `baseline`): those have no known answer, and only a model or a proof, and other solvers, judge ours.
 import { evaluate, Graph, not, valueOf } from "../../packages/vizlang/src/aig/graph.js";
 import { aigOf, unroll, type Sequential } from "../../packages/vizlang/src/aig/model.js";
 import { reference } from "../../packages/vizlang/src/trusted/tseitin.js";

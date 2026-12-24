@@ -20,6 +20,8 @@ export interface Subject {
   prove(clauses: Clauses, budget?: Budget): ProofResult;
   /** false: the solver takes no assumptions, so each query is a new solver with them as clauses, and its core is all of them */
   incremental: boolean;
+  /** the module that --solver takes, if it is not src/sat */
+  module?: string;
 }
 
 /** what a module must export to be tested: `CdclSolver`, and `solveWithProof` */
@@ -82,6 +84,10 @@ export interface External {
   command: string[];
   args(o: { seconds: number; proof: boolean }): string[];
   proves: boolean;
+  /** how a run ends that the program itself stopped at its time limit; every other run without an answer is a failure */
+  gaveUp(code: number | null, output: string): boolean;
+  /** false: it has no time limit of its own, so it is stopped from outside, at the same time */
+  stops: boolean;
   /** its count of propagations, in what it prints */
   propagations: RegExp;
   /** the seconds that it says it took, reading the file included, without its start */
@@ -90,16 +96,18 @@ export interface External {
 /** a command: words, or, if one has a space in it, a JSON array of them */
 export const words = (command: string): string[] => (command.trim().startsWith("[") ? JSON.parse(command) as string[] : command.trim().split(/\s+/));
 export const cadical = (command: string): External => ({
-  name: "CaDiCaL", command: words(command), proves: true, propagations: /^c propagations:\s+(\d+)/m, own: /^c total process time since initialization:\s+([\d.]+)/m,
+  name: "CaDiCaL", command: words(command), proves: true, stops: true, gaveUp: (code, output) => code === 0 && /^c UNKNOWN\s*$/m.test(output), propagations: /^c propagations:\s+(\d+)/m, own: /^c total process time since initialization:\s+([\d.]+)/m,
   args: ({ seconds, proof }) => ["-t", String(seconds), ...(proof ? ["--lrat", "--binary", "query.cnf", "proof.lrat"] : ["query.cnf"])],
 });
 export const minisat = (command: string): External => ({
-  name: "MiniSat", command: words(command), proves: false, propagations: /^propagations\s*:\s+(\d+)/m, own: /^CPU time\s*:\s+([\d.]+)/m,
+  name: "MiniSat", command: words(command), proves: false, stops: true,
+  gaveUp: (code, output) => (code === 0 && /^INDETERMINATE\s*$/m.test(output)) || (code === 1 && /^\*\*\* INTERRUPTED \*\*\*\s*$/m.test(output)), // the second while it reads the file
+  propagations: /^propagations\s*:\s+(\d+)/m, own: /^CPU time\s*:\s+([\d.]+)/m,
   args: ({ seconds }) => [`-cpu-lim=${seconds}`, "query.cnf", "model.txt"],
 });
 /** ours as a program, from the built package (scripts/sat/solve.mjs) */
 export const built = (): External => ({
-  name: "ours", command: [process.execPath, fileURLToPath(new URL("solve.mjs", import.meta.url))], proves: true, propagations: /^c propagations:\s+(\d+)/m, own: /^c total seconds: ([\d.e-]+)/m,
+  name: "ours", command: [process.execPath, fileURLToPath(new URL("solve.mjs", import.meta.url))], proves: true, stops: false, gaveUp: () => false, propagations: /^c propagations:\s+(\d+)/m, own: /^c total seconds: ([\d.e-]+)/m,
   args: ({ proof }) => ["query.cnf", ...(proof ? ["proof.lrat"] : [])],
 });
 
@@ -109,6 +117,8 @@ export interface Run {
   model: number[];
   /** after "unsat", for the checker, when a proof was asked for */
   proof: Int32Array | null;
+  /** why the proof that was asked for cannot be read */
+  malformed: string | null;
   /** of the whole process */
   seconds: number;
   proofBytes: number;
@@ -117,49 +127,61 @@ export interface Run {
   output: string;
 }
 interface Done { code: number | null; output: string; seconds: number; late: boolean }
-/** Runs a command in `dir`; after `seconds` and a little more it is stopped. */
-export function run(command: string[], dir: string, seconds: number): Promise<Done> {
+/** Runs a command in `dir`; after `seconds` and `more` it is stopped. */
+export function run(command: string[], dir: string, seconds: number, more = 5): Promise<Done> {
   return new Promise((done, fail) => {
     const start = performance.now(), child = spawn(command[0]!, command.slice(1), { cwd: dir, stdio: ["ignore", "pipe", "pipe"] }), chunks: Buffer[] = [];
     let late = false;
-    const timer = setTimeout(() => { late = true; child.kill("SIGKILL"); }, 1000 * seconds + 5000);
+    const timer = setTimeout(() => { late = true; child.kill("SIGKILL"); }, 1000 * (seconds + more));
     child.stdout.on("data", (d: Buffer) => chunks.push(d));
     child.stderr.on("data", (d: Buffer) => chunks.push(d));
     child.on("error", (e) => { clearTimeout(timer); fail(e); });
     child.on("close", (code) => { clearTimeout(timer); done({ code, output: Buffer.concat(chunks).toString("utf8"), seconds: (performance.now() - start) / 1000, late }); });
   });
 }
-/** Solves with a program, in the folder `dir`. A run that is no answer and no end of its time is an exception: the harness
- *  must not take a program that does not start for one that agrees. */
+/** Solves with a program, in the folder `dir`. A run that is no answer and no end of its time is an exception,
+ *  whenever it ends: the harness must not take a program that does not start, or that fails, for one that agrees or that had
+ *  too little time. */
 export async function solveWith(p: External, clauses: Clauses, variables: number, dir: string, o: { seconds: number; proof?: boolean }): Promise<Run> {
   const at = (f: string): string => path.join(dir, f), proof = o.proof === true && p.proves;
   for (const f of ["proof.lrat", "model.txt"]) fs.rmSync(at(f), { force: true });
   fs.writeFileSync(at("query.cnf"), dimacs(clauses, { variables }));
-  const r = await run([...p.command, ...p.args({ seconds: o.seconds, proof })], dir, o.seconds);
-  const answer: Answer = r.code === 10 ? "sat" : r.code === 20 ? "unsat" : "unknown";
-  if (answer === "unknown" && !r.late && r.seconds < o.seconds * 0.9) throw new Error(`${p.name} gave no answer (exit code ${r.code}): ${r.output.trim().slice(-300)}`);
+  const r = await run([...p.command, ...p.args({ seconds: o.seconds, proof })], dir, o.seconds, p.stops ? 5 : 0);
+  const answer: Answer = r.late ? "unknown" : r.code === 10 ? "sat" : r.code === 20 ? "unsat" : "unknown";
+  if (answer === "unknown" && !r.late && !(p.gaveUp(r.code, r.output) && r.seconds >= o.seconds * 0.9)) throw new Error(`${p.name} gave no answer (exit code ${r.code} after ${r.seconds.toFixed(1)} s of ${o.seconds}): ${r.output.trim().slice(-300)}`);
   const said = /^s (SATISFIABLE|UNSATISFIABLE)\s*$/m.exec(r.output)?.[1];
   if (said && answer !== "unknown" && said !== (answer === "sat" ? "SATISFIABLE" : "UNSATISFIABLE")) throw new Error(`${p.name} says ${said} and ends with ${r.code}`);
   const text = fs.existsSync(at("model.txt")) ? fs.readFileSync(at("model.txt"), "utf8") : [...r.output.matchAll(/^v (.*)$/gm)].map((m) => m[1]).join(" ");
-  const bytes = proof && answer === "unsat" ? fs.readFileSync(at("proof.lrat")) : null, count = p.propagations.exec(r.output)?.[1], own = p.own.exec(r.output)?.[1];
+  const bytes = proof && answer === "unsat" && fs.existsSync(at("proof.lrat")) ? fs.readFileSync(at("proof.lrat")) : null;
+  let checkable: Int32Array | null = null, malformed = proof && answer === "unsat" && !bytes ? "there is none" : null;
+  if (bytes) try { checkable = toChecker(clauses, parseLrat(bytes)); } catch (e) { malformed = (e as Error).message; }
+  const count = p.propagations.exec(r.output)?.[1], own = p.own.exec(r.output)?.[1];
   return {
     answer, model: answer === "sat" ? (text.match(/-?\d+/g) ?? []).map(Number).filter((l) => l !== 0) : [], seconds: r.seconds, output: r.output,
-    proof: bytes && toChecker(clauses, parseLrat(bytes)), proofBytes: bytes?.length ?? 0, propagations: count === undefined ? null : Number(count), own: own === undefined ? null : Number(own),
+    proof: checkable, malformed, proofBytes: bytes?.length ?? 0, propagations: count === undefined ? null : Number(count), own: own === undefined ? null : Number(own),
   };
 }
 
-/** A verified LRAT checker with the arguments of cake_lpr: the formula and the proof, both as text. */
-export interface Verified { command: string[] }
-export async function verify(v: Verified, clauses: Clauses, stream: Int32Array, dir: string): Promise<boolean> {
+/** A verified LRAT checker with the arguments of cake_lpr: the formula and the proof, both as text. `ends`: its exit codes when it
+ *  accepts and when it refuses, which `works` finds out; a run that ends in another way is a failure and no refusal. */
+export interface Verified { command: string[]; ends?: { accepts: number; refuses: number } }
+async function ask(v: Verified, clauses: Clauses, stream: Int32Array, dir: string): Promise<{ accepts: boolean; code: number }> {
   fs.writeFileSync(path.join(dir, "query.cnf"), dimacs(clauses));
   fs.writeFileSync(path.join(dir, "proof.lrat"), lratText(stream, clauses.length));
-  const r = await run([...v.command, "query.cnf", "proof.lrat"], dir, 300);
-  if (r.late || r.code === null) throw new Error(`the verified checker did not run: ${r.output.trim().slice(-300)}`);
-  return /^s VERIFIED UNSAT\s*$/m.test(r.output);
+  const r = await run([...v.command, "query.cnf", "proof.lrat"], dir, 300), said = r.output.trim();
+  if (r.late || r.code === null || said === "") throw new Error(`the verified checker did not run (exit code ${r.code}): ${said.slice(-300)}`);
+  return { accepts: /^s VERIFIED UNSAT\s*$/m.test(r.output), code: r.code };
 }
-/** Throws unless the checker accepts a right proof and refuses a wrong one: one that does not run would refuse all. */
-export async function works(v: Verified, dir: string): Promise<void> {
-  const clauses = [[1], [-1]];
-  if (!(await verify(v, clauses, Int32Array.of(1, 3, 0, 1, 2, 0), dir))) throw new Error("the verified checker does not accept a right proof");
-  if (await verify(v, clauses, Int32Array.of(1, 3, 0, 1, 0), dir)) throw new Error("the verified checker accepts a wrong proof");
+export async function verify(v: Verified, clauses: Clauses, stream: Int32Array, dir: string): Promise<boolean> {
+  const { accepts, code } = await ask(v, clauses, stream, dir), want = v.ends ?? { accepts: 0, refuses: 0 };
+  if (code !== (accepts ? want.accepts : want.refuses)) throw new Error(`the verified checker ${accepts ? "accepts" : "does not accept"} a proof and ends with ${code}, not ${accepts ? want.accepts : want.refuses}: it did not run to its end`);
+  return accepts;
+}
+/** The checker with its exit codes. Throws unless it accepts a right proof and refuses a wrong one: one that does not run would
+ *  refuse all. */
+export async function works(v: Verified, dir: string): Promise<Verified> {
+  const clauses = [[1], [-1]], right = await ask(v, clauses, Int32Array.of(1, 3, 0, 1, 2, 0), dir), wrong = await ask(v, clauses, Int32Array.of(1, 3, 0, 1, 0), dir);
+  if (!right.accepts) throw new Error("the verified checker does not accept a right proof");
+  if (wrong.accepts) throw new Error("the verified checker accepts a wrong proof");
+  return { ...v, ends: { accepts: right.code, refuses: wrong.code } };
 }

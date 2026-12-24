@@ -81,7 +81,7 @@ export class TextReader {
     const b = this.bytes, from = this.pos, negative = b[from] === MINUS;
     let i = negative ? from + 1 : from, n = 0;
     const digits = i;
-    while (isDigit(b[i])) n = 10 * n + b[i++]! - ZERO;
+    while (isDigit(b[i])) n = 10 * n + (b[i++]! - ZERO); // the digit first: 10 * n + 48 can be over what a number holds exactly
     const ended = i >= b.length || isSpace(b[i]!), leading = b[digits] === ZERO && (negative || i > digits + 1);
     if (i === digits || !ended || leading || n > Number.MAX_SAFE_INTEGER) this.fail(`an integer is expected, not '${this.word()}'`, from);
     this.pos = this.last = i;
