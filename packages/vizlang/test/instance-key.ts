@@ -519,10 +519,10 @@ async function overHttp({ R, H, D }: Mod) {
     const opts = (): RuntimeT.RuntimeOptions => ({ externals: { ok: () => { if (pass === "step") else1.rt.receive("#x", "cli", "Go", [1]); return true; } }, instanceKey: (e: string) => { asked.push(e); if (pass === "key") else1.rt.receive("#x", "cli", "Go", [1]); if (pass === "same name") else2.rt.receive(e, "cli", "Go", [1]); if (pass === "same runtime" && e !== "#a") self(); return e.startsWith("#") ? e : `#${e}`; }, onBreach: () => {} });
     const quiet = { peers: {}, onRequestError: () => {}, onError: () => {} };
     const authenticate = (r: HttpT.AuthRequest) => { auths.push(r.entity); return r.headers.authorization ?? null; };
-    const st = new MemoryStore();
+    const st = new MemoryStore(), stB = new MemoryStore();
     const plainS = await keep(H.serveHttp(one, opts(), quiet)), roledS = await keep(H.serveHttp(roled, opts(), { ...quiet, authenticate })),
       durableS = await keep(H.serveDurable(one, { ...opts(), ...quiet, store: st, generation: 1, peerAuth: "none", onNotice: (n: string) => { notices.push(n); } })),
-      bothS = await keep(H.serveDurable(roled, { ...opts(), ...quiet, authenticate, store: new MemoryStore(), generation: 1, peerAuth: "none", onNotice: () => {} }));
+      bothS = await keep(H.serveDurable(roled, { ...opts(), ...quiet, authenticate, store: stB, generation: 1, peerAuth: "none", onNotice: () => {} }));
     let id = 0;
     const post = async (s: { url: string }, e: string, more: Record<string, string> = {}): Promise<[number, string]> => {
       const r = await fetch(`${s.url}/v0/${encodeURIComponent(e)}/cli/Go`, { method: "POST", headers: { "content-type": "application/json", "message-id": `m${++id}`, "conversation-key": e.startsWith("#") ? e : `#${e}`, ...more }, body: '{"n":1}' });
@@ -531,14 +531,14 @@ async function overHttp({ R, H, D }: Mod) {
     for (const [what, s, more] of [["serveHttp", plainS, {}], ["serveHttp of a program with senders", roledS, { authorization: "A" }], ["serveDurable", durableS, {}], ["serveDurable of a program with senders", bothS, { authorization: "A" }]] as const) {
       const first = await post(s, "a", more);
       must(first[0] === 200, `${what}: the first name gives ${first.join(" ")}`);
-      const was = bytes(st);
+      const at = s === bothS ? stB : st, was = bytes(at);
       asked.length = 0;
       for (const m of [{}, { "message-id": "k1", "idempotency-key": "k1" }, { "message-id": "k1", "idempotency-key": "k1" }]) {
         const [status, text] = await post(s, "#a", { ...more, ...m } as Record<string, string>);
         must(status === 409 && text === BODY, `${what}: a second name of a key gives ${status} ${text}`);
       }
       must(json(asked) === '["#a","#a","#a"]', `${what}: three requests ask for the key of ${asked.join()}`);
-      must(bytes(st) === was, `${what}: a refusal is stored`);
+      must(bytes(at) === was, `${what}: a refusal is stored`);
       // a refusal that another runtime of the host gave, passed on by the step
       for (const at of ["step", "key", "same runtime", "same name"]) {
         pass = at;
@@ -661,6 +661,7 @@ const MUTANTS: (Mutation & { gate: string | null })[] = [
   { gate: "overHttp", name: "the refusal of another name is this request's", file: HTTP, from: " && heldBy(e, \"entity\") === entity;", to: ";" },
   { gate: "overHttp", name: "the refusal of this name by another runtime is this one's", file: HTTP, from: " && heldBy(e, \"runtime\") === runtime && heldBy", to: " && heldBy" },
   { gate: "overHttp", name: "serveDurable answers the refusal as an error, with senders", file: HTTP, from: "    if (keyTaken(e, runtime.inner, entity)) return { status: 409, body: KEY_TAKEN_ANSWER };\n", to: "" },
+  { gate: "overHttp", name: "serveDurable stores the refusal, with senders", file: HTTP, from: "    if (keyTaken(e, runtime.inner, entity)) return { status: 409,", to: "    if (keyTaken(e, runtime.inner, entity)) { if (entered) setImmediate(() => { runtime.receive(\"a\", \"cli\", \"Go\", [1], { id: String(Math.random()), key: \"#a\", sender: \"A\" }); }); }\n    if (keyTaken(e, runtime.inner, entity)) return { status: 409," },
   { gate: "overHttp", name: "the refusal of another runtime is this one's", file: HTTP, from: " && heldBy(e, \"runtime\") === runtime && heldBy(e, \"entity\") === entity;", to: ";" },
   { gate: "overHttp", name: "a message with a sender is answered as an error", file: FRONT, from: "if (!other(e)) fault(e, \"the step failed\");", to: "fault(e, \"the step failed\");" },
   { gate: "overHttp", name: "a read is answered as an error", file: FRONT, from: "if (!refusal(e) && !other(e)) failed(e, \"the read failed\");", to: "if (!refusal(e)) failed(e, \"the read failed\");" },

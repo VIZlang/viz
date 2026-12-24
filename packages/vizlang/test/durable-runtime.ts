@@ -223,6 +223,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import http from "node:http";
 import { Emu } from "./durable-engine-fs.js";
+import { checkNames } from "./names.js";
 import type { Delivery, Generated, Outbound } from "../src/runtime/index.js";
 import type { RecordKey, Txn } from "../src/runtime/store/index.js";
 import type { Value } from "../src/lang/typecheck.js";
@@ -963,11 +964,11 @@ const MUTATIONS: Mutation[] = [
   { name: "peer-any-key", what: "11.2: a signature taken with any trusted key, whatever store the request names", file: HTTP,
     edits: [["        const key = auth.peers.get(sender.from);\n", "        const key = auth.peers.has(sender.from) ? [...auth.peers.values()].find((k) => verifies(mq!, k, typeof sig === \"string\" ? sig : undefined)) ?? auth.peers.get(sender.from) : undefined;\n"]] },
   { name: "peer-check-after-read", what: "11.6: the check made after the instance is read", file: HTTP,
-    edits: [["      const sig = req.headers[\"viz-signature\"];\n", "      runtime.payload(entity);\n      const sig = req.headers[\"viz-signature\"];\n"]] },
+    edits: [["      const sender = peerOf(mq);\n      if (!sender) return;\n      const ckey", "      runtime.payload(entity);\n      const sender = peerOf(mq);\n      if (!sender) return;\n      const ckey"]] },
   { name: "peer-check-after-json", what: "11.6: the check made after the body is parsed as JSON (a forged request with a body that is not JSON answered 400)", file: HTTP,
     edits: [
       ["      } else if (auth.mode !== \"none\") {\n        const key = auth.peers.get(sender.from);", "      } else if (auth.mode !== \"none\" && sig === \"never\") {\n        const key = auth.peers.get(sender.from);"],
-      ["      const fail = (e: unknown) => {\n", "      if (sender.from !== undefined && auth.mode !== \"none\") { const k2 = auth.peers.get(sender.from); if (auth.mode === \"default\" || !k2 || !verifies(mq!, k2, typeof sig === \"string\" ? sig : undefined)) { reply(403, { outcome: \"refused\", code: PEER_UNAUTHENTICATED, error: \"late\" }); return; } }\n      const fail = (e: unknown) => {\n"],
+      ["      const fail = (e: unknown) => {\n", "      if (sender.from !== undefined && auth.mode !== \"none\") { const sig = req.headers[\"viz-signature\"], k2 = auth.peers.get(sender.from); if (auth.mode === \"default\" || !k2 || !verifies(mq!, k2, typeof sig === \"string\" ? sig : undefined)) { reply(403, { outcome: \"refused\", code: PEER_UNAUTHENTICATED, error: \"late\" }); return; } }\n      const fail = (e: unknown) => {\n"],
     ] },
   { name: "peer-optout-default", what: "11.2: the opt-out on by default (no peerAuth read as \"none\")", file: HTTP,
     edits: [["  if (pa === undefined) return { mode: \"default\", peers: new Map(), ports: new Map() };", "  if (pa === undefined) return { mode: \"none\", peers: new Map(), ports: new Map() };"]] },
@@ -1196,7 +1197,7 @@ const MUTATIONS: Mutation[] = [
   { name: "nested-entry-taken", what: "an entry on an instance taken inside another entry's window on it", file: DUR,
     edits: [["if (this.held.has(x)) {\n      throw", "if (false) {\n      throw"]] },
   { name: "index-conversation-ignored", what: "3.7: a message whose id another conversation used answered from that conversation's entry, and never run", file: DUR,
-    edits: [["canonical(e.conv) === canonical(inp.conv)", "true"]] },
+    edits: [["filter((e) => canonical(e.conv) === canonical(inp.conv))", "slice()"]] },
   // M4c, retention by age (durable-proof.md 3.2, 3.7, L9a; durable-op6.md 11.7's capacity cases): each fails the gate
   // retention
   { name: "aged-drops-by-count", what: "Q10 amended: an aged port's ids dropped by count (the id horizon) in the 0.1 runtime's prune", file: "runtime/index.ts",
@@ -1276,7 +1277,7 @@ const MUTATIONS: Mutation[] = [
   { name: "aged-xi-unchecked", what: "3.2: an expiry instant that is not a safe integer not refused before the step (the commit throws after the handler ran)", file: DUR,
     edits: [["      if (!Number.isSafeInteger(xi)) throw this.clockError(", "      if (xi !== xi) throw this.clockError("]] },
   { name: "aged-xi-before-index", what: "3.2: an expiry instant that is not a safe integer refused before the response index is read (a retry the index answers, which stores no ξ, refused)", file: DUR,
-    edits: [["      if (this.agedPorts.size) this.agedAt(x, P);\n      // a retry of an acknowledged input", "      if (this.agedPorts.size) this.agedSafe(x, P);\n      // a retry of an acknowledged input"]] },
+    edits: [["      if (this.agedPorts.size) this.agedAt(x, P);\n      // item 9 ", "      if (this.agedPorts.size) this.agedSafe(x, P);\n      // item 9 "]] },
   { name: "aged-xi-unchecked-step", what: "3.2: an expiry instant that is not a safe integer not refused before the step (the handler runs, then its commit is refused)", file: DUR,
     edits: [["      if (this.agedPorts.size && !fromIndex && !found) this.agedSafe(x, P);\n", ""]] },
   { name: "aged-max-unchecked", what: "3.2: expiry + skew beyond AGED_MAX taken when the runtime is made", file: DUR,
@@ -1486,7 +1487,7 @@ const MUTATIONS: Mutation[] = [
   { name: "clock-back-others", what: "rule O: the clock of another runtime gone back, passed on by an external, taken for this one's", file: DUR,
     edits: [["isA(c, ClockWentBack) && this.inner.cutByClock(x, c)", "isA(c, ClockWentBack)"]] },
   { name: "clock-back-timer-only", what: "rule O: a clock gone back marks the instance at a firing only, not at a message or a unit", file: DUR,
-    edits: [["if (isA(c, ClockWentBack) &&", "if (!inp && isA(c, ClockWentBack) &&"]] },
+    edits: [["      this.wentBack(x, e);\n      // (rule H: noted", "      if (!inp) this.wentBack(x, e);\n      // (rule H: noted"]] },
   { name: "entry-hook-stale", what: "rule H: a StepError thrown again carries the hookError an earlier entry gave it", file: ERRORS,
     edits: [["if (\"hook\" in had && h.step", "if (false && h.step"]] },
   { name: "entry-hook-own-taken", what: "rule H: a StepError thrown again loses the hookError it came with", file: ERRORS,
@@ -1696,7 +1697,7 @@ const MUTATIONS: Mutation[] = [
   { name: "error-members-endless", what: "rule H: the members of a SeveralErrors of the host are read without end", file: ERRORS,
     edits: [["if (!this.take(members, v, next)) break;", "this.take(members, v, next);"]] },
   { name: "errors-in-errors-endless", what: "rule H: a SeveralErrors of the host that holds another at each reading is taken apart without end", file: ERRORS,
-    edits: [["if (!this.left) {", "if (this.left <= 0) {"], ["      this.left--;\n", "      this.left -= isA(e, SeveralErrors) ? 0.5 : 1;\n"]] },
+    edits: [["if (!this.left) {", "if (this.left <= 0) {"], ["      this.left--;\n", "      this.left -= isA(v, SeveralErrors) ? 0.5 : 1;\n"]] },
   { name: "hooks-kept-over", what: "each hook of the host but onViolation and onBreach read once by a runtime made over the host's options", file: "runtime/hooks.ts",
     edits: [["  const mine =", "  const kept = new Map<PropertyKey, unknown>();\n  const mine ="], ["const v = Reflect.get(host, k) as unknown;", "if (!kept.has(k) || k === \"onViolation\" || k === \"onBreach\") kept.set(k, Reflect.get(host, k)); const v = kept.get(k);"]] },
   { name: "http-onbreach-read-once", what: "onBreach read once by serveHttp", file: HTTP,
@@ -1939,11 +1940,13 @@ const tmp = () => (tmpRoot ??= fs.mkdtempSync(path.join(os.tmpdir(), "viz-durabl
 
 /** the edits of `mu` applied to `text` (each text to replace occurs once) */
 function mutated(mu: Mutation, text: string): string {
+  const was = text;
   for (const [from, to] of mu.edits) {
     const n = text.split(from).length - 1;
     if (n !== 1) throw new Error(`mutation ${mu.name}: the text to replace occurs ${n} times in ${mu.file}`);
     text = text.replace(from, () => to);
   }
+  checkNames(mu.name, mu.file, was, text);
   return text;
 }
 
@@ -7663,7 +7666,8 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
       let t = 0, n = -1, late = 0, low = 0;
       try {
         s.go("g1", plan); t = performance.now();
-        await until(() => s.h.plan.length === 1 && s.n() > 0, 6000); late = performance.now() - s.h.right; if (plan.length > 2 && !reports) low = s.h.right - t; await sleep(2 * PAUSE); n = s.n();
+        // (each low reading doubles the time since the arming, and with it what a slow machine took to give the first)
+        await until(() => s.h.plan.length === 1 && s.n() > 0, Math.max(6000, 2 ** plan.length * PAUSE)); late = performance.now() - s.h.right; if (plan.length > 2 && !reports) low = s.h.right - t; await sleep(2 * PAUSE); n = s.n();
       } finally { await s.close(); }
       const at = s.h.told.map((x) => x.at), gaps = at.slice(1).map((x, k) => Math.round(x - at[k]!));
       // (the durable adapter writes some of them itself, as an error of the entry; a clock low at several readings, for `low`, may have the
@@ -13028,10 +13032,12 @@ async function mutantRun(mu: Mutation, gates: string[]): Promise<MutantResult> {
 }
 /** prints a mutation's lines; true when it counts as a failure of the suite */
 function mutantLines(mu: Mutation, res: MutantResult, only: string | undefined): boolean {
-  console.log(`  ${res ? "ok  " : only ? "--  " : "FAIL"} ${mu.name}: ${mu.what}: ${res ? `fails ${res.n}` : only ? `survives gate ${only}` : "passes every gate"}`);
+  // (a mutation that cannot run is not one that its gate finds: `checkNames` sees a name that is not there, this a name used too early)
+  const broken = res?.fails.some((x) => /\bReferenceError\b/.test(x)) === true;
+  console.log(`  ${broken ? "FAIL" : res ? "ok  " : only ? "--  " : "FAIL"} ${mu.name}: ${mu.what}: ${broken ? "it cannot run" : res ? `fails ${res.n}` : only ? `survives gate ${only}` : "passes every gate"}`);
   if (res) console.log(`         ${res.fails[0]}`);
   // a mutation must fail a gate of the full suite; with --gate, surviving the one gate is reported, not failed
-  return !res && !only;
+  return broken || (!res && !only);
 }
 const CODE_HEADER = "the durable runtime's code:";
 const MUTANTS_HEADER = "the mutations of G6 that M4a, M4b-1, M4b-2 and M4c carry; each must fail a gate (a mutation stops at the first gate it fails):";

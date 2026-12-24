@@ -42,6 +42,7 @@ import type * as Real from "../src/runtime/store/index.js";
 import type { CommitId, RecordKey, Snapshot, StoredRecord, Txn, CheckResult, Plan } from "../src/runtime/store/index.js";
 import * as P5 from "./durable-p5.js";
 import * as O6 from "./durable-op6.js";
+import { checkNames } from "./names.js";
 
 type M = typeof Real;
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -117,6 +118,7 @@ async function load(mu?: Mutation): Promise<M> {
   const f = path.join(dir, mu.file), src = fs.readFileSync(f, "utf8");
   const n = src.split(mu.from).length - 1;
   if (n !== 1) throw new Error(`mutation ${mu.name}: the text to replace occurs ${n} times in ${mu.file}`);
+  checkNames(mu.name, mu.file, src, src.replace(mu.from, () => mu.to));
   fs.writeFileSync(f, src.replace(mu.from, () => mu.to));
   return await import(pathToFileURL(path.join(dir, "index.ts")).href);
 }

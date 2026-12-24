@@ -673,6 +673,20 @@ async function waits(h: H) {
       must(json(told) === "[1,1,1]" && lost.length === 3 && lost.findIndex((x) => x.startsWith(ids[0])) < lost.findIndex((x) => x.startsWith(ids[1])), `once close resolves, the messages told lost are ${json(lost)}`);
       must(["e", "f"].every((e) => s.runtime.exportInstance(e)!.inflight.every(([, xs]) => !xs.length)), "a message told lost is in flight");
     } finally { globalThis.clearTimeout = of; peer.closeAllConnections(); peer.close(); }
+    // a try in flight at the close, that fails after it: no wait is armed, and its message and the next of its queue are told lost
+    let held: nodeHttp.ServerResponse | undefined;
+    const slow = nodeHttp.createServer((q, r) => { q.resume(); held = r; }), told: string[] = [], waiting = long.length;
+    await new Promise<void>((r) => slow.listen(0, "127.0.0.1", r));
+    try {
+      const s = await h.serveHttp(tells, {}, { peers: { bank: `http://127.0.0.1:${(slow.address() as net.AddressInfo).port}` }, retryDelay: 3_600_000, onLost: (_o, why) => { told.push(why); } });
+      for (let k = 0; k < 2; k++) s.runtime.receive("e", "cli", "Go", []);
+      for (let i = 0; i < 200 && !held; i++) await new Promise((r) => real(r, 5));
+      await Promise.race([s.close(), new Promise((r) => real(r, 1000))]);
+      must(held !== undefined, "no try is made");
+      held!.writeHead(500).end("{}");
+      for (let i = 0; i < 200 && told.length < 2 && long.length === waiting; i++) await new Promise((r) => real(r, 5));
+      must(long.length === waiting && told.length === 2, `a try that fails after the close arms ${long.length - waiting} waits, and ${told.length} messages are told lost, 2 expected`);
+    } finally { slow.closeAllConnections(); slow.close(); }
   } finally { globalThis.setTimeout = real; for (const t of long) clearTimeout(t); }
 }
 
@@ -896,6 +910,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "contracts", name: "the hash leaves out the reads", file: F, from: "...(reads ? { reads:", to: "...(false ? { reads:" , also: [["Object.fromEntries(reads.map(", "Object.fromEntries((reads ?? []).map("]] },
   { gate: "waits", name: "the wait before a try over the longest timer", file: HTTP, from: "go(); }, Math.min(MAX_WAIT, retryDelay)));", to: "go(); }, retryDelay));" },
   { gate: "waits", name: "close leaves the waits for a next try", file: HTTP, from: "      for (const [go, h] of waits) { clearTimeout(h); go(); }\n", to: "" },
+  { gate: "waits", name: "a try that fails after the close is waited for", file: HTTP, from: "    if (closed) { go(); return; }\n    waits.set(", to: "    waits.set(" },
   { gate: "waits", name: "close drops the messages that wait", file: HTTP, from: "      for (const [go, h] of waits) { clearTimeout(h); go(); }\n", to: "      for (const h of waits.values()) clearTimeout(h);\n" },
   { gate: "waits", name: "close resolves before the messages are told", file: HTTP, from: "server.close(() => setImmediate(resolve));", to: "server.close(); resolve();" },
   { gate: "waits", name: "a try cut at once by a timeout over the longest timer", file: HTTP, from: "AbortSignal.timeout(Math.min(MAX_WAIT, timeout))", to: "AbortSignal.timeout(timeout)" },

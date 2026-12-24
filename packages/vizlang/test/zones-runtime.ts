@@ -449,6 +449,8 @@ function storedEntries(R: Rt, D: Dur, stores: () => () => StoreT.Store): string 
 }
 const gSender = await loadGenerated(load("contract In { message Do  protocol { initial I  I ? Do -> I } }\ncontract C { message Ping  protocol { initial I  I ? Ping -> I } }\nservice S {\n  provides in: In\n  requires cli: C\n}\n", "component X for S {\n  on in?Do { send cli!Ping }\n}\n"), tmp, `m${++made}`);
 /** over HTTP: a message to such an instance is answered 503, to be sent again, and nothing of it is recorded */
+/** the same with the order of item 9 (a host that gives `cors`), whose answers are its own */
+const ordered = (serve: typeof serveDurable): typeof serveDurable => (g, o) => serve(g, { ...o, cors: { origins: ["https://shop.example"] } });
 async function storedOverHttp(serve: typeof serveDurable): Promise<string | null> {
   const at = T("2027-03-28T00:30Z"), st = new MemoryStore(), a = turn(durOther, gOther, st, 1, at, { horizon: 1 });
   a.dr.receive("e", "cli", "Ping", [], { id: "p1", from: "SQ", generation: 2 });
@@ -715,7 +717,7 @@ async function adapterTimer(serve: typeof serveHttp): Promise<string | null> {
 console.log("[an instance stored under other rules (O5)]");
 for (const [name, stores] of [["the reference store", inMemory], ["the engine", onEngine]] as const) { const bad = storedRules(runtime, durable, stores); line(bad === null, bad ? `${name}: ${bad}` : `${name}: equal hashes go on under another release; other hashes: no step from any entry, nothing lost, and the old version goes on`); }
 for (const [name, stores] of [["the reference store", inMemory], ["the engine", onEngine]] as const) { const bad = storedEntries(runtime, durable, stores); line(bad === null, bad ? `${name}: ${bad}` : `${name}: a pending breach reported, no contract timeout armed or taken, a stale run fenced, a finding thrown, one notice, a message settled lost`); }
-{ const bad = (await storedOverHttp(serveDurable)) ?? (await foreignRefusal(serveDurable, runtime)); line(bad === null, bad ?? "over HTTP: 503 and Retry-After, a stale run fenced, a finding, a retry answered from its record, no timer fired; another runtime's refusal is a 500"); }
+{ const bad = (await storedOverHttp(serveDurable)) ?? (await storedOverHttp(ordered(serveDurable))) ?? (await foreignRefusal(serveDurable, runtime)); line(bad === null, bad ?? "over HTTP: 503 and Retry-After, a stale run fenced, a finding, a retry answered from its record, no timer fired; another runtime's refusal is a 500"); }
 { const bad = episodes(runtime, durable) ?? renamed(runtime, durable); line(bad === null, bad ?? "a zone renamed, split in two names or merged with another of the same rules: each clock's episode goes on, ends and begins on its own, told once"); }
 
 console.log("[Q7: the host's tz data against the pinned table]");
@@ -789,6 +791,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "stored", name: "a read of an instance of other rules", file: "runtime/durable/index.ts", from: "this.inner.importInstance(x, inst);\n      return { value", to: "this.inner.importInstance(x, inst, true);\n      return { value" },
   { gate: "stored", name: "a snapshot passes time to it", file: "runtime/durable/index.ts", from: "if (!view.otherRules(entity, inst)) try", to: "try" },
   { gate: "storedHttp", name: "the refusal over HTTP is a 500", file: "runtime/http.ts", from: "const stored = isA(e, OtherRules) && heldBy(e, \"runtime\") === runtime.inner;", to: "const stored = false;" },
+  { gate: "storedHttp", name: "the refusal over HTTP is a 500 in the order of item 9", file: "runtime/http.ts", from: "    if (isA(e, OtherRules) && heldBy(e, \"runtime\") === runtime.inner) return", to: "    if (false) return" },
   { gate: "storedHttp", name: "the refusal has no Retry-After", file: "runtime/http.ts", from: 'error: (e as OtherRules).message }, { "retry-after": STORED_RULES_WAIT }', to: "error: (e as OtherRules).message }, {}" },
   { gate: "monitor", name: "each zone compared with the first clock's offset", file: "runtime/index.ts", from: "cl.offsetAt(i, now)!", to: "cl.offsetAt(0, now)!" },
   { gate: "monitor", name: "only the first zone compared", file: "runtime/index.ts", from: "seen.has(c.zone.name)) return;", to: "seen.size) return;" },
@@ -845,7 +848,7 @@ await eachMutant(MUTANTS, async (x, _check, loadFile) => {
     stored: async () => storedRules(R, (await loadFile("runtime/durable/index.ts")) as Dur, inMemory),
     entries: async () => storedEntries(R, (await loadFile("runtime/durable/index.ts")) as Dur, inMemory),
     renamed: async () => { const D2 = (await loadFile("runtime/durable/index.ts")) as Dur; return episodes(R, D2) ?? renamed(R, D2); },
-    storedHttp: async () => { const { serveDurable: serve } = (await loadFile("runtime/http.ts")) as { serveDurable: typeof serveDurable }; return (await storedOverHttp(serve)) ?? foreignRefusal(serve, R); },
+    storedHttp: async () => { const { serveDurable: serve } = (await loadFile("runtime/http.ts")) as { serveDurable: typeof serveDurable }; return (await storedOverHttp(serve)) ?? (await storedOverHttp(ordered(serve))) ?? foreignRefusal(serve, R); },
     adapter: async () => adapterTimer(((await loadFile("runtime/http.ts")) as { serveHttp: typeof serveHttp }).serveHttp),
   };
   run++;

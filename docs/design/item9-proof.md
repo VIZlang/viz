@@ -926,15 +926,18 @@ the owner's standing approval; all are for the owner's veto.
    So over any sequence of starts with and without `authenticate`, with a crash anywhere between, what was taken under an id is not run a second time for the same request (Lemma S, its converse). (Rejected: to run it, a second run after an upgrade, against E3; and to answer with the first
    response, which may be another's.)
 8. *An id used again for another request.* The commit's record gets one optional field, `input.content`: for each id, a hash of its
-   sender (when the host is asked), its message and its content. A retry whose hash differs from the one on record is 409 `runtime.id_reuse`, and does
-   not run. A record without the field is read as today, and nothing is compared. *With `authenticate`*, a record that has the pair of point 6 and no such field was not
+   sender (when the host is asked), its message and its content. A request with an id on record on its port for another hash, or in another conversation, is 409 `runtime.id_reuse`, and does
+   not run: on a port that the component provides and on one that it requires (where a copy is the step's to discard, and an id used again would be discarded as one, and told as a message that came), and in a unit whose other
+   ids are new. It is looked for first, in every record of the port that the response index names, so it is no finding and no breach: a caller's mistake is told to the caller. (An id whose record left the index has no hash to compare: a request with it is a copy to the step on a
+   port that the component requires, and Q10's finding elsewhere.) A record without the field is read as today, and nothing is compared. *With `authenticate`*, a record that has the pair of point 6 and no such field was not
    written for that pair (a sender chose that text as the id of a message of its unit, before): it is one of point 7. *When that record has left the response
    index*, the text is only among the ids seen, which have no mark of who gave them, and nobody can say whether it is the pair's own request, or that unit's message. It does not run, and
-   is Q10's finding, 500 `runtime.recorded_not_run`, true of both: the id is on record, and its answer is not. The finding names both cases, and does not call the request a retry.
+   is Q10's finding, 500 `runtime.recorded_not_run`, true of both: the id is on record, and no answer to this request is. The finding names both cases, and does not call the request a retry.
    (Rejected: `runtime.received_before`, which would be false of a sender's own retry, and hide the finding that Q10 owes it; to run it, against E3; and a mark for each id seen, a
    cost on every message for a text that only a sender who foresaw the pair could have left.) The hash is there only on the requests
    of point 1, so the records of other programs do not change. *An earlier version reads a store with the field*: it compares no
-   fields of a record but by the hash of the whole, and answers a retry from the record without the comparison, as it did.
+   fields of a record but by the hash of the whole, and answers a retry from the record without the comparison, as it did. **It does not know the ids by caller**: a host that goes back to it after a run with `authenticate` has it look for the id as it came, which is not on record, so *it takes a retry of a request
+   that was taken under a caller for a new one, and runs it a second time*. Its code cannot be changed; the changelog and docs/spec.md say so. A run of this version after it has both ids on record, and runs neither again (point 7). OI-27 has what would make an earlier version refuse such a store.
 9. *A read* is `GET` as in 3.3, with the version of 3.10, 6; `Viz-Store` and `Viz-Generation` are those of every answer. An instance stored under other rules
    of a named zone is 503 `runtime.tz_stored_mismatch` with `Retry-After`, for a read as for a message. A run that a later one fenced closes the connection,
    as for a message: it has nothing to say of the instance.
@@ -1759,7 +1762,8 @@ instance's size and not the request's; it leaves nothing, the entry in the run's
 included, so names made up by callers do not add up. A refused sender costs no operation on the store.
 
 *Over `serveDurable`*, checks 1 to 7 (a) add one verification of a signature over the request's bytes, and one signature for each answer
-after the body is read: `O(b)` each. A 403 of 7 (a) is reported at most once for each store and cause, with a bound for stores that nobody
+after the body is read: `O(b)` each. These are the costs of the checks: the step of a unit is the runtime's own, and takes more than the unit's size (each message of it is looked for among those before it), as for a program of 0.1. The hashes of the ids are compared in one
+pass over the records that the response index of the port names. A 403 of 7 (a) is reported at most once for each store and cause, with a bound for stores that nobody
 configured (durable-op6.md 11.2). A message taken leaves its step's commit, whose record holds the id (as long as the sender's
 name and the header) and one hash of 44 characters; the records are kept as item 1 keeps them, by its horizons.
 
@@ -2475,6 +2479,10 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   is refused after it has fenced a run that served the store (3.13, 2); nothing is run or lost, and the service is down until a start that names its callers.
   Solutions: (a) as built, the host stops the old run before it starts the new one, as in a deploy of one run at a time; (b) the engine reads its log, without a new segment, for a look before the fence: what it finds may be behind the run that serves, and the look after the
   fence decides as now; it writes nothing, and costs one more recovery's read at such a start. Recommended: (b), with its own cases in the engine's tests.
+- **OI-27, an earlier version runs a retry of an id by caller a second time.** (3.11, 8.) It reads the store, finds no record of the id as it came, and runs the request. No member that it does not know stops it: it reads the members it knows and drops the others. Solutions: (a) as built, the changelog
+  and docs/spec.md say it, and a host goes back with no retry pending; (b) an instance with `callers` keeps its state (`inst`, a JSON text) behind a word that is not JSON, which this version takes off: an earlier one then throws at its start, at the first such instance, before
+  it takes a message or hands a unit, and the store goes on under this version. It costs a word on each such instance; the error is one of `JSON.parse`, which shows the first characters of the text; and a host that once gave `authenticate` cannot go back a version on that store. An instance
+  without the mark has the bytes it has. Recommended: (b), if the owner prefers a refusal to a second run: 3.13, 4 chose to let a host go back.
 
 ## 14. Decisions for the owner
 

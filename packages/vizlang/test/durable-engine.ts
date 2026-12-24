@@ -64,6 +64,7 @@ import { checkArgs, passed } from "./durable-args.js";
 import { canonical, MemoryStore, commitId, outboxKey, type CommitRecord, type Json, type OutboxEntry, type RecordKey, type Snapshot, type Txn } from "../src/runtime/store/index.js";
 import type * as Real from "../src/runtime/store/engine/index.js";
 import { Emu, SECTOR, step, type ActorFS, type Entry, type Rec } from "./durable-engine-fs.js";
+import { checkNames } from "./names.js";
 
 type Eng = typeof Real;
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -183,11 +184,13 @@ async function load(mu?: Mutation): Promise<Eng> {
   fs.cpSync(storeDir, dir, { recursive: true });
   const f = path.join(dir, "engine", mu.file);
   let src = fs.readFileSync(f, "utf8");
+  const was = src;
   for (const [from, to] of [[mu.from, mu.to], ...(mu.more ?? [])]) {
     const n = src.split(from).length - 1;
     if (n !== 1) throw new Error(`mutation ${mu.name}: the text to replace occurs ${n} times in ${mu.file}`);
     src = src.replace(from, () => to);
   }
+  checkNames(mu.name, mu.file, was, src);
   fs.writeFileSync(f, src);
   return await import(pathToFileURL(path.join(dir, "engine", "index.ts")).href);
 }

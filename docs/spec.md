@@ -1163,9 +1163,10 @@ this section says; every other program as "Generating code and running it" does.
   peer is a page. A VIZ sender keeps the unit.
 - **Ids.** `Message-Id` and `Idempotency-Key` are one id, on record in the store, and each caller's ids are its own when the host gives `authenticate`: no
   text given as an id names another's, and the id of a message of a unit that begins with a line feed is refused (400). A
-  retry is answered from the record, as in the adapter's section. An id used again for another message or content is 409
-  `runtime.id_reuse`, and nothing runs. A store written by an earlier version has no hash to compare, and its retries are answered as
-  they were; an earlier version reads a store of this one, and answers a retry without the comparison.
+  retry is answered from the record, as in the adapter's section. An id used again for another message or content, or in another conversation, is 409
+  `runtime.id_reuse`, and nothing runs, on a port that the component requires too, and for a unit with one such id; it is compared while the first one's record is kept (`horizon`). A store written by an earlier version has no hash to compare, and its retries are answered as
+  they were; an earlier version reads a store of this one, and answers a retry without the comparison. **It does not know the ids by caller**: after a run with
+  `authenticate`, a retry of a request taken under a caller is a new request to an earlier version, and runs a second time. Go back a version with no retry pending.
 - **When a host starts to give `authenticate`**, the ids already on record are of nobody known. A request with one of them does not
   run, and is answered 409 `runtime.received_before`, with nothing of what became of the first: who asks may be another
   caller. The client then does not know the outcome of its request: it finds out by a read, or asks its user, and does not send the

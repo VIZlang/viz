@@ -11,6 +11,7 @@ import path from "node:path";
 import * as http from "../src/runtime/http.js";
 import type * as HttpT from "../src/runtime/http.js";
 import { Engine, RealFS } from "../src/runtime/store/engine/index.js";
+import { internalOf } from "../src/runtime/durable/index.js";
 import { MemoryStore, type Store } from "../src/runtime/store/index.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { type Mutation, eachMutant } from "./mutant.js";
@@ -44,6 +45,12 @@ const open = await gen(`${DESK}  ${BANK}
 service S { provides cli: Desk dedup  requires bank: Bank }`, `component C for S { var n: int[0..99] = 0  read Sum = n
   on cli?Put(k) { if n < 80 { n = n + k } }  on cli?Big(k) { if n < 80 { n = n + k } }  on bank?Ok(k) { if n < 80 { n = n + k } } }`);
 const plain = await gen("contract C { message Put(n: int[0..9])  protocol { initial I  I ? Put -> I } }\nservice S { provides cli: C dedup }", "component C for S { var n: int[0..99] = 0  on cli?Put(k) { if n < 80 { n = n + k } } }");
+const tight = await gen(`${DESK}
+service S { provides cli: Desk }`, "component C for S { var n: int[0..99] = 0  read Sum = n  on cli?Put(k) { n = n + 9 + 10 * k }  on cli?Big(k) { n = 0 } }");
+const chat = (dedup: string) => gen(`type Id = opaque
+contract K { key c: Id  message Hi(n: int[0..9])  protocol { initial I  I ? Hi -> I }  read N: int[0..99] }
+service S { provides chat: K max 4 ${dedup} }`, "component X for S { var n: int[0..99] = 0  read N = n  on chat?Hi(k) { if n < 80 { n = n + k } } }");
+const chats = [await chat(""), await chat("dedup")];
 const each = await gen(`type Id = opaque
 contract K { key c: Id  message Hi(n: int[0..9])  protocol { initial I  I ? Hi -> I }  read N: int[0..99] }
 service S { provides chat: K dedup }`, "component X for S per id: Id { var n: int[0..99] = 0  read N = n  on chat?Hi(k) { if n < 80 { n = n + k } } }");
@@ -78,14 +85,19 @@ function stringOf(method: string, target: string, h: Record<string, string>, bod
     ...["viz-contract", "authorization"].filter((n) => h[n] !== undefined).map((n) => `${n}:${h[n]}`), String(Buffer.byteLength(body)), body].join("\n"), "utf8");
 }
 let gens = 0;
-async function served(h: H, g: Gen, o: Options = {}, store = new Counted()): Promise<Served> {
+/** the internal options of the runtime of a copy (`aged`), by its http module, and what a test asks of them */
+const internals = new Map<H, typeof internalOf>([[http, internalOf]]);
+type Aged = { expiry: number; skew: number; capacity: number };
+async function served(h: H, g: Gen, o: Options & { aged?: Record<string, Aged> } = {}, store = new Counted()): Promise<Served> {
   const log: Log = { asked: [], said: [], breaches: [], notices: [], refused: [] };
-  const { authenticate: auth, ...rest } = o;
-  const s = await h.serveDurable(g, {
+  const { authenticate: auth, aged, ...rest } = o;
+  const options = {
     store, generation: ++gens, peers: {}, peerAuth: KEYS, onBreach: (_e: string, b: string[]) => { log.breaches.push(...b); }, onNotice: (t: string) => { log.notices.push(t); }, onViolation: (_e: string, v: unknown) => { log.refused.push(v); },
     onRequestError: (e: unknown) => { log.said.push(e); }, ...rest,
     ...(auth ? { authenticate(r: HttpT.AuthRequest) { log.asked.push(r); return auth.call(o as HttpT.DurableHttpOptions, r); } } : {}),
-  } as never);
+  };
+  if (aged) internals.get(h)!.set(options, { aged } as never);
+  const s = await h.serveDurable(g, options as never);
   const agent = new nodeHttp.Agent({ keepAlive: true });
   const ask: Ask = (method, target, headers = {}, body, by) => new Promise((resolve, reject) => {
     const hs: Record<string, string> = { ...headers, ...(by ? { "viz-store": by.store, "viz-generation": String(by.generation ?? 1), ...(by.key ? { "viz-try": randomBytes(16).toString("hex") } : {}) } : {}) };
@@ -103,7 +115,7 @@ async function served(h: H, g: Gen, o: Options = {}, store = new Counted()): Pro
   });
   return { s, store, log, ask, sum: async (e = "e", as = "A") => (await ask("GET", `/v0/${e}/cli/Sum`, { authorization: as })).body.value, close: async () => { agent.destroy(); await s.close({ stop: false } as never); } };
 }
-async function withServer<T>(h: H, g: Gen, o: Options, f: (s: Served) => Promise<T>, store?: Counted): Promise<T> {
+async function withServer<T>(h: H, g: Gen, o: Parameters<typeof served>[2], f: (s: Served) => Promise<T>, store?: Counted): Promise<T> {
   const s = await served(h, g, o, store);
   try { return await f(s); } finally { await s.close(); }
 }
@@ -402,7 +414,9 @@ async function unnamed(h: H) {
 /** the faults of the host, and a run that is over */
 async function faults(h: H) {
   let down = true;
-  await withServer(h, shop, { authenticate: (r) => { if (down) throw new Error("secret of the host"); return who(r); } }, async (s) => {
+  const no = () => new Error("secret of the host");
+  for (const fails of [() => { throw no(); }, () => Promise.reject(no())]) await withServer(h, shop, { authenticate: (r) => { if (down) return fails() as never; return who(r); } }, async (s) => {
+    down = true;
     const c = await s.ask("POST", "/v0/e/cli/Put", { ...A, "message-id": "c" }, put(1)), p = await s.ask("POST", "/v0/e/cli/Put", { "message-id": "p" }, put(1), SQ);
     must(c.status === 500 && p.status === 503 && p.headers["retry-after"] === "1" && p.headers["viz-signature"] !== undefined && !(c.text + p.text).includes("secret"), `a host that cannot say who sends gives a client ${seen(c)} and a VIZ peer ${seen(p)}`);
     must(s.log.said.length === 2 && s.store.reads === 0, `the host is told ${s.log.said.length} errors, and the store is read ${s.store.reads} times`);
@@ -426,12 +440,22 @@ async function faults(h: H) {
   }, store);
 }
 
-/** a store with the hashes is read by a version that knows no hashes, and by this one after it */
+/** a store with the hashes, or with ids by caller, in a version that knows neither, and in this one after it (3.11, 8) */
 async function versions(h: H) {
-  const before = (await beforeOf()) ?? h, store = new Counted(), post = (s: Served, id: string, n: number) => s.ask("POST", "/v0/e/cli/Put", { "message-id": id }, put(n));
-  await withServer(h, open, {}, async (s) => { await post(s, "a", 1); must(inputs(s)[0].content?.length === 1, "the record has no hash"); }, store);
-  await withServer(before, open, {}, async (s) => { must(replayed(await post(s, "a", 1)) && replayed(await post(s, "a", 2)) && (await post(s, "b", 2)).status === 200 && (await s.sum()) === 3, "the version before does not go on with the store"); must(inputs(s).some((i) => i.content === undefined), "the version before writes the field"); }, store);
-  await withServer(h, open, {}, async (s) => { must((await post(s, "a", 2)).status === 409 && replayed(await post(s, "b", 9)) && (await s.sum()) === 3, "this version does not go on with the store of the version before"); }, store);
+  const before = (await beforeOf()) ?? h, cors = { cors: { origins: [PAGE] } }, post = (s: Served, id: string, n: number, as = {}) => s.ask("POST", "/v0/e/cli/Put", { ...as, "message-id": id }, put(n));
+  const n = (s: Served) => (s.s.runtime.payload("e") as { inst?: { state: { v: { n?: unknown } } } } | null)?.inst?.state.v.n;
+  const store = new Counted();
+  await withServer(h, plain, cors, async (s) => { await post(s, "a", 1); must(inputs(s)[0].content?.length === 1, "the record has no hash"); }, store);
+  await withServer(before, plain, {}, async (s) => { must(replayed(await post(s, "a", 1)) && replayed(await post(s, "a", 2)) && (await post(s, "b", 2)).status === 200 && n(s) === 3, "the version before does not go on with the store"); must(inputs(s).some((i) => i.content === undefined), "the version before writes the field"); }, store);
+  await withServer(h, plain, cors, async (s) => { must((await post(s, "a", 2)).status === 409 && replayed(await post(s, "b", 9)) && n(s) === 3, "this version does not go on with the store of the version before"); }, store);
+  // an id under a caller: the version before does not find it, and runs its retry (its code is what it is: the changelog says so); this one runs none after it
+  const named = new Counted();
+  await withServer(h, plain, { authenticate: who }, async (s) => { for (const i of ["i", "j"]) must((await post(s, i, 1, A)).status === 200, "a message is refused"); }, named);
+  await withServer(before, plain, {}, async (s) => { const r = await post(s, "i", 1); if (before !== h) must(r.status === 200 && !replayed(r) && n(s) === 3, `the version before, which takes a retry of an id under a caller for a new one, answers ${seen(r)}`); }, named);
+  if (before !== h) for (const o of [{}, { authenticate: who }]) await withServer(h, plain, o, async (s) => {
+    const i = await post(s, "i", 1, A), j = await post(s, "j", 1, A);
+    must(replayed(i) && (o.authenticate ? replayed(j) : j.status === 409) && n(s) === 3, `after the version before, the two ids are answered ${seen(i)} and ${seen(j)}`);
+  }, named);
 }
 let beforeOf: () => Promise<H | undefined> = async () => undefined;
 
@@ -447,18 +471,27 @@ async function handOff(h: H) {
       must((await from.ask("POST", "/v0/e/go/Go", { "message-id": "g" }, put(4))).status === 200, "the sender refuses its message");
       for (let i = 0; i < 400 && inputs(to).length === 0; i++) await new Promise((r) => setTimeout(r, 10));
       must(json(to.s.runtime.read("e", "cli", "Sum", [], { sender: "A" }).value) === "4" && lost.length === 0, `the hand-off is not taken, or lost: ${lost.length}, ${to.log.asked.length} asked`);
+      // taken once, and settled at the sender: it is not handed again
+      const unsettled = () => sender.outbox("e").filter((e) => e.status === "unsettled").length;
+      for (let i = 0; i < 400 && unsettled(); i++) await new Promise((r) => setTimeout(r, 10));
+      must(unsettled() === 0 && to.log.asked.length === 3 && inputs(to).length === 1, `a unit taken is handed again: ${to.log.asked.length} hand-offs, 2 of them while the host was down, and ${unsettled()} in flight`);
       must(to.log.asked.every((r) => r.peer === sender.id() && r.headers.authorization === undefined), "the hand-off is not known by its signature");
     } finally { await from.close(); }
   } finally { await to.close(); }
 }
 
-/** Lemma W: a unit costs its size, and the ids on record too */
+/** Lemma W: the checks of a unit cost its size (its step is the runtime's, and costs more: 6.13) */
 async function bounded(h: H) {
   await withServer(h, open, { authenticate: who }, async (s) => {
     const big = unit(...Array.from({ length: 6000 }, (_, i) => [`id${i}`, 0] as [string, number]));
     const t = Date.now();
     const a = await s.ask("POST", "/v0/e/cli", {}, big.replace('"n":0', '"n":10'), SQ);
     must(a.status === 400 && Date.now() - t < 2000 && s.store.reads === 0, `a unit of 6000 messages, the first of another form, is answered ${seen(a)} in ${Date.now() - t} ms`);
+  });
+  // a unit that passes every check of its body, refused by the next: a cost of the square takes many times as long
+  await withServer(h, open, { authenticate: who, maxBody: 2 ** 23 }, async (s) => {
+    const t = Date.now(), b = await s.ask("POST", "/v0/e/cli", { "viz-contract": "0" }, unit(...Array.from({ length: 20_000 }, (_, i) => [`id${i}`, 0] as [string, number])), SQ);
+    must(b.status === 409 && b.body.code === "runtime.contract_mismatch" && Date.now() - t < 2500, `a unit of 20000 messages, well formed, is answered ${seen(b)} in ${Date.now() - t} ms`);
   });
 }
 
@@ -548,8 +581,94 @@ async function withdrawn(h: H) {
   }, odd);
 }
 
-type Gate = "credentials" | "withdrawn" | "order" | "peers" | "pages" | "callers" | "apart" | "upgraded" | "faults" | "versions" | "handOff" | "bounded" | "unnamed";
+/** an id used again for another request, wherever it is on record: nothing runs, is discarded, or is reported (3.11, 8) */
+async function reuse(h: H) {
+  const again = (r: Answer, what: string) => must(r.status === 409 && r.body.code === "runtime.id_reuse" && r.body.outcome === "rejected" && !replayed(r), `an id used again ${what} is answered ${seen(r)}`);
+  for (const auth of [who, undefined]) await withServer(h, open, auth ? { authenticate: auth } : {}, async (s) => {
+    const ok = (id: string, n: number) => s.ask("POST", "/v0/e/bank/Ok", { ...A, "message-id": id }, put(n));
+    must((await ok("m", 1)).status === 200 && (await s.ask("POST", "/v0/e/cli/Put", { ...A, "message-id": "p" }, put(1))).status === 200, "a new id is refused");
+    const before = stored(s);
+    again(await ok("m", 5), "on a port that the component requires");
+    again(await s.ask("POST", "/v0/e/bank", A, json({ messages: [{ message: "Ok", id: "m", fields: { n: 5 } }] })), "there, as a unit,");
+    again(await s.ask("POST", "/v0/e/cli", A, unit(["p", 5], ["q", 5])), "beside a new one");
+    again(await s.ask("POST", "/v0/e/cli", A, unit(["q", 5], ["p", 5])), "after a new one");
+    must(stored(s) === before && s.log.breaches.length === 0, `an id used again changes what is stored, or is a breach: ${json(s.log.breaches)}`);
+    const copy = await ok("m", 1);
+    must(copy.status === 200 && copy.body.outcome === "discarded" && (await s.sum()) === 2, `a copy of a backend's message is answered ${seen(copy)}`);
+    must((await s.ask("POST", "/v0/e/cli/Put", { ...A, "message-id": "q" }, put(3))).status === 200, "the id beside a refused one is not new");
+  });
+  for (const g of chats) await withServer(h, g, { authenticate: who }, async (s) => {
+    const hi = (k: string, id: string, n: number, as = A) => s.ask("POST", "/v0/e/chat/Hi", { ...as, "message-id": id, "conversation-key": k }, put(n));
+    must((await hi("#a", "m", 1)).status === 200, "a new id is refused");
+    const before = stored(s);
+    again(await hi("#b", "m", 5), "in another conversation, with another content,"); again(await hi("#b", "m", 1), "in another conversation");
+    must(stored(s) === before && s.log.breaches.length === 0, `an id used again in another conversation changes what is stored, or is a breach: ${json(s.log.breaches)}`);
+    must(replayed(await hi("#a", "m", 1)) && (await hi("#b", "m", 1, B)).status === 200, "a retry, or the id of another caller, is refused");
+  });
+}
+
+/** an id received before, in another conversation, on a port with `dedup` and one without (3.11, 7) */
+async function elsewhere(h: H) {
+  for (const g of chats) for (const horizon of [64, 1]) {
+    const store = new Counted(), hi = (s: Served, k: string, id: string, as: Record<string, string> = {}) => s.ask("POST", "/v0/e/chat/Hi", { ...as, "message-id": id, "conversation-key": k }, put(1));
+    await withServer(h, g, { horizon }, async (s) => { for (const [k, i] of [["#a", "m"], ["#a", "x"], ["#c", "y"]]) must((await hi(s, k, i)).status === 200, "a new id is refused"); }, store);
+    await withServer(h, g, { horizon, authenticate: who }, async (s) => { for (const k of ["#a", "#b"]) { const r = await hi(s, k, "m", A); must(r.status === 409 && r.body.code === "runtime.received_before", `an id received before in #a, now in ${k}, is answered ${seen(r)}`); } must((await hi(s, "#a", "n", A)).status === 200 && (await hi(s, "#c", "z", A)).status === 200, "a new id is refused"); }, store);
+    await withServer(h, g, { horizon, unnamedCallers: true }, async (s) => { for (const k of ["#a", "#b"]) { const r = await hi(s, k, "n"); must(r.status === 409 && r.body.code === "runtime.received_before", `an id received under a caller in #a, now in ${k}, is answered ${seen(r)}`); } }, store);
+  }
+}
+
+/** what a caller is told of the runtime's own errors in the order of item 9, and what the host is (3.9, 3; 3.11, 1) */
+async function answers(h: H) {
+  const at = "/v0/e/cli/Put", mid = (id: string, as: Record<string, string> = A) => ({ ...as, "message-id": id });
+  // retention by age: a unit over the capacity, and a deferral with its wait, for each shape of a request
+  await withServer(h, open, { authenticate: who, aged: { cli: { expiry: 60_000, skew: 5_000, capacity: 1 } } }, async (s) => {
+    const over = await s.ask("POST", "/v0/e/cli", {}, unit(["u1", 1], ["u2", 1]), SQ);
+    must(over.status === 422 && over.body.outcome === "refused" && over.body.code === "runtime.unit_over_capacity", `a unit over the capacity is answered ${seen(over)}`);
+    must((await s.ask("POST", at, mid("a"), put(1))).status === 200, "the first message is refused");
+    for (const [what, r] of [["a message", await s.ask("POST", at, mid("b"), put(1))], ["a hand-off", await s.ask("POST", at, mid("c", {}), put(1), SQ)], ["a unit", await s.ask("POST", "/v0/e/cli", {}, unit(["d", 1]), SQ)]] as const)
+      must(r.status === 503 && r.body.outcome !== "received" && Number(r.body.retry_in) > 50_000 && Math.abs(Number(r.headers["retry-after"]) - Number(r.body.retry_in) / 1000) <= 1, `${what} deferred by retention is answered ${seen(r)}, Retry-After ${String(r.headers["retry-after"])}`);
+    must(s.log.said.length === 0, `a deferral is told as an error: ${String(s.log.said[0])}`);
+  });
+  // a store breach: a constant, and the host's own error of its report
+  const store = new Counted();
+  await withServer(h, open, { authenticate: who, onStoreBreach: () => { throw new Error("the pager is down"); } } as never, async (s) => {
+    must((await s.ask("POST", at, mid("a"), put(1))).status === 200, "a message is refused");
+    const read = store.read.bind(store);
+    store.read = (x) => { const D = read(x); return D.state ? { ...D, state: { ...D.state, v: D.state.v + 7 } } : D; };
+    for (const n of [1, 2]) { const r = await s.ask("POST", at, mid("b"), put(1)); must(r.status === 500 && json(r.body) === '{"outcome":"error","error":"the instance is quarantined after a store breach"}', `a request ${n} on an instance with a store breach is answered ${seen(r)}`); }
+    must(s.log.said.length === 3 && s.log.said.filter((e) => String(e).includes("the pager is down")).length === 1, `the host is told ${s.log.said.map(String).join("; ")}`);
+  }, store);
+  // a finding whose report throws: the refusal, and the host's error beside it
+  await withServer(h, open, { authenticate: who, horizon: 1, onBreach: () => { throw new Error("the breach sink is down"); } } as never, async (s) => {
+    for (const i of ["a", "b"]) await s.ask("POST", at, mid(i), put(1));
+    const r = await s.ask("POST", at, mid("a"), put(1));
+    must(r.status === 500 && json(r.body) === '{"outcome":"error","code":"runtime.recorded_not_run","error":"the id is on record, and no answer to this request is"}', `a finding is answered ${seen(r)}`);
+    must(s.log.said.length === 1 && String(s.log.said[0]).includes("the breach sink is down"), `beside a refusal the host is told ${s.log.said.map(String).join("; ") || "nothing"}`);
+  });
+  // a refused step (a violation), with no onViolation
+  await withServer(h, tight, { authenticate: who, onViolation: undefined }, async (s) => {
+    must((await s.ask("POST", at, mid("u"), put(9))).status === 200, "a message is refused");
+    const r = await s.ask("POST", at, mid("v"), put(9));
+    must(r.status === 500 && r.body.outcome === "violation" && s.log.said.length === 1, `a violation is answered ${seen(r)}, and the host is told ${s.log.said.map(String).join("; ") || "nothing"}`);
+  });
+  // a run that a later one fenced meanwhile: no answer; and the host's own error is told all the same (3.9 of durable-proof.md)
+  for (const throws of [false, true]) {
+    const at2 = new Counted();
+    await withServer(h, open, { authenticate: who, onBreach: () => { at2.fence(++gens); throw new Error("the breach sink is down"); } } as never, async (s) => {
+      // (a copy of a backend's message is answered, then told to onBreach, during which the run ends)
+      if (!throws) at2.fence(++gens); else must((await s.ask("POST", "/v0/e/bank/Ok", mid("x"), put(1))).status === 200, "the backend's message is refused");
+      const r = await Promise.race([s.ask("POST", throws ? "/v0/e/bank/Ok" : at, mid("x"), put(1)).then(seen, () => "closed"), new Promise((f) => setTimeout(() => f("nothing in 2 s"), 2000))]);
+      must(s.s.runtime.isStopped && (throws || r === "closed"), `a run fenced meanwhile answers ${String(r)}`);
+      must(json(s.log.said.map(String)) === json(throws ? ["Error: the breach sink is down"] : []), `a run fenced meanwhile tells the host ${json(s.log.said.map(String))}`);
+    }, at2);
+  }
+}
+
+type Gate = "reuse" | "elsewhere" | "answers" | "credentials" | "withdrawn" | "order" | "peers" | "pages" | "callers" | "apart" | "upgraded" | "faults" | "versions" | "handOff" | "bounded" | "unnamed";
 const SAYS: Record<Gate, string> = {
+  reuse: "an id used again for another request is refused on every port, in every conversation and beside other ids, with no breach",
+  elsewhere: "an id received before does not run in another conversation, with `dedup` or without",
+  answers: "the runtime's own errors have their answers, and what came with one is told to the host",
   credentials: "a peer URL with a user and a password: the string signed has the Authorization that is sent",
   withdrawn: "what is taken before the host gives `authenticate`, while it does, after it stops and when it gives it again runs once, with a crash between",
   order: "PO14: the first check that fails answers, and none before `allow` reads the store; a read writes nothing; the instance's key is the one on record",
@@ -560,11 +679,11 @@ const SAYS: Record<Gate, string> = {
   apart: "the text of another caller's pair, given as an id, is one more id: nothing of the other is told, and nobody is refused for it",
   upgraded: "an id received before the callers were told apart does not run again, and tells nothing but to the store that handed it",
   faults: "a host that cannot say who sends loses no unit, and a run that is over answers nothing",
-  versions: "a store with the hashes is read by the version before, and by this one after it",
+  versions: "a store with the hashes is read by a version that knows none, and by this one after it; after its second run of an id under a caller there is no third",
   handOff: "a VIZ peer's message is taken once by a program with senders",
-  bounded: "Lemma W: a unit costs its size",
+  bounded: "Lemma W: the checks of a unit cost its size",
 };
-const GATES: Record<Gate, (h: H) => Promise<void>> = { credentials, withdrawn, order, peers, pages, callers, apart, upgraded, faults, versions, handOff, bounded, unnamed };
+const GATES: Record<Gate, (h: H) => Promise<void>> = { reuse, elsewhere, answers, credentials, withdrawn, order, peers, pages, callers, apart, upgraded, faults, versions, handOff, bounded, unnamed };
 
 // ---------------------------------------------------------------- the mutations
 
@@ -572,8 +691,9 @@ const F = "runtime/http-frontend.ts" as const, HTTP = "runtime/http.ts" as const
 type Mutant = Mutation & { gate: Gate | "none" | "before" };
 const WRITES = '...(inp.content ? { content: inp.content } : {})';
 const MUTANTS: Mutant[] = [
-  // the version before, for `versions`: it neither writes nor compares the field
-  { gate: "before", name: "the version before", file: DUR, from: `, ${WRITES} }`, to: " }", also: [["if (had && inp.content && (had.content || inp.callers)) {", "if (false as boolean && had && inp.content) {"], [", ...(o.before ? { before: o.before } : {}) });", " });"],
+  // a version before the ids by caller, for `versions` and `unnamed`: this one, but that it writes, reads and compares neither the hashes, the pairs nor the mark (the version
+  // before refuses a program with a read, so on `open` nothing of its own could be played)
+  { gate: "before", name: "a version that knows none of the optional members", file: DUR, from: `, ${WRITES} }`, to: " }", also: [["if (inp?.content) this.used(x, D, P, inp);", ""], ["if (had && inp.callers && !had.content) throw", "if (false as boolean) throw"], [", ...(o.before ? { before: o.before } : {}) });", " });"],
     [", ...(P.callers || o.callers ? { callers: true } : {})", ""], ["      if (marked(D)) byCaller.push(x);\n", ""], ["if (this.opts.unnamedCallers === false) {", "if (false as boolean) {"]] },
   { gate: "none", name: "none", file: F, from: "const AUTH_WAIT = 10_000;", to: "const AUTH_WAIT = 10_000; // the control" },
   { gate: "order", name: "the signature is looked at after the body", file: F, from: "      const peer = wire?.peer(raw);\n      if (wire && !peer) return;\n", to: "      if (wire) { try { JSON.parse(raw.toString() || \"{}\"); } catch { answer(400, {}); return; } }\n      const peer = wire?.peer(raw);\n      if (wire && !peer) return;\n" },
@@ -597,9 +717,9 @@ const MUTANTS: Mutant[] = [
   { gate: "pages", name: "check 2 answers a hand-off", file: F, from: "&& !(wire?.fenced && !preflight)) {", to: ") {" },
   { gate: "pages", name: "a preflight with a fencing header passes check 2", file: F, from: "&& !(wire?.fenced && !preflight)) {", to: "&& !wire?.fenced) {" },
   { gate: "callers", name: "the callers share their ids", file: HTTP, from: "const ids = by ? bare.map(", to: "const ids = false ? bare.map(", also: [["([...by, id])", "([...by!, id])"]] },
-  { gate: "callers", name: "an id used again is answered with the first's", file: DUR, from: "      if (other !== undefined) throw new IdReuse(", to: "      if (false as boolean && other !== undefined) throw new IdReuse(" },
+  { gate: "callers", name: "an id used again is answered with the first's", file: DUR, from: "if (inp?.content) this.used(x, D, P, inp);", to: "" },
   { gate: "callers", name: "the hash leaves the message out", file: HTTP, from: "JSON.stringify([by ?? null, m.msg, m.values])", to: "JSON.stringify([by ?? null, m.values])" },
-  { gate: "callers", name: "a unit's hashes are compared by their place", file: DUR, from: "kept.get(id) !== inp.content![k]", to: "(void id, had.content![k]) !== inp.content![k]" },
+  { gate: "callers", name: "a unit's hashes are compared by their place", file: DUR, from: "mine.get(id) === had.content![k])", to: "inp.content![k] === had.content![k])" },
   { gate: "callers", name: "an id used again is a fault", file: HTTP, from: "    if (isA(e, IdReuse)) return", to: "    if (false) return" },
   { gate: "apart", name: "the pair on record is a text that a caller can give", file: HTTP, from: "`\\n${JSON.stringify([...by, id])}`", to: "JSON.stringify([...by, id])" },
   { gate: "apart", name: "an id in the form of a pair is taken", file: F, from: "if (msgs.some((x) => x.id?.startsWith(\"\\n\"))) throw", to: "if (false) throw" },
@@ -610,8 +730,9 @@ const MUTANTS: Mutant[] = [
   { gate: "upgraded", name: "a unit's own store is refused", file: DUR, from: "    if (!own || !a ||", to: "    if (true as boolean || !own || !a ||" },
   { gate: "upgraded", name: "a pair's text that is only seen runs", file: DUR, from: "else if (!ag && inp.ids.some((id) => this.seenOn(P, inp.port, id)) && (", to: "else if (!ag && !inp.callers && inp.ids.some((id) => this.seenOn(P, inp.port, id)) && (" },
   { gate: "upgraded", name: "a pair's text that is only seen is called a retry", file: DUR, from: "\"horizon\", inp.callers\n", to: "\"horizon\", false\n" },
-  { gate: "upgraded", name: "an id that is a pair's text is the pair's", file: DUR, from: "      if (!had.content) throw new ReceivedBefore(x, inp.port, inp.ids[0]);", to: "      if (!had.content) return { hit, ids: hit!.ids };" },
+  { gate: "upgraded", name: "an id that is a pair's text is the pair's", file: DUR, from: "    if (had && inp.callers && !had.content) throw", to: "    if (false as boolean) throw" },
   { gate: "versions", name: "a retry without authenticate is refused", file: HTTP, from: "...(named && bare.length ? { callers: true } : {})", to: "...(bare.length ? { callers: true } : {})" },
+  { gate: "versions", name: "a record without a hash is another request's", file: DUR, from: "      if (!had?.content) continue;", to: "      if (!had) continue;", also: [["mine.get(id) === had.content![k])", "mine.get(id) === had.content?.[k])"]] },
   { gate: "upgraded", name: "a unit past the horizon is refused as a client's", file: DUR, from: "if (was.size && inp.from === undefined) throw", to: "if (was.size) throw" },
   { gate: "faults", name: "a host that cannot say is a 500 to a VIZ peer", file: F, from: "= fenced ? [503,", to: "= false ? [503," },
   { gate: "faults", name: "a sender outside its type is a 500 to a VIZ peer", file: F, from: "fault(e, \"the sender could not be established\", false, unsaid);", to: "fault(e, \"the sender could not be established\", false);" },
@@ -619,6 +740,27 @@ const MUTANTS: Mutant[] = [
   { gate: "faults", name: "a run that is over keeps the connection", file: F, from: "else if (wire) req.socket.destroy(); };", to: "};" },
   { gate: "handOff", name: "a unit is lost when the host cannot say", file: F, from: "= fenced ? [503,", to: "= false ? [503," },
   { gate: "handOff", name: "the sender signs another string", file: HTTP, from: "const head = [\"viz-request-2\",", to: "const head = [\"viz-request-3\" + String(Math.random())," },
+  { gate: "reuse", name: "an id used again is looked for in its conversation alone", file: DUR, from: "const same = canonical(e.conv) === canonical(inp.conv);", to: "const same = true; if (canonical(e.conv) !== canonical(inp.conv)) continue;" },
+  { gate: "reuse", name: "the same content in another conversation is a copy", file: DUR, from: "!(same && mine.get(id)", to: "!((same || true) && mine.get(id)" },
+  { gate: "reuse", name: "an id used again on a port that the component requires is its step's to discard", file: DUR, from: "if (inp?.content) this.used(", to: "if (inp?.content && inp.retry) this.used(" },
+  { gate: "reuse", name: "an id used again beside a new one is a finding", file: DUR, from: "if (inp?.content) this.used(", to: "if (inp?.content && inp.ids.length === 1) this.used(" },
+  { gate: "elsewhere", name: "an id received before is looked for in its conversation alone", file: DUR, from: "...entriesOf(P.index, port).flatMap((e) => e.ids)]);", to: "]);", also: [["(P.inst?.seen[pi] ?? []).map(([s]) => s), ...(own(P.mon.seen, port) ?? [])", "(P.inst?.seen[pi] ?? []).map(([s]) => s)"]] },
+  { gate: "elsewhere", name: "an id received before on a port without dedup is new once its record is gone", file: DUR, from: "(P.inst?.seen[pi] ?? []).map(([s]) => s), ...(own(P.mon.seen, port) ?? [])", to: "(P.inst?.seen[pi] ?? []).map(([s]) => s)" },
+  { gate: "answers", name: "a unit over the capacity is a fault", file: HTTP, from: "    if (isA(e, OverCapacity)) return { status: 422,", to: "    if (false) return { status: 422," },
+  { gate: "answers", name: "a deferral of a message does not say its wait", file: F, from: "...(d.reason === \"retention\" ? { retry_in: d.retryIn } : {}), ", to: "" },
+  { gate: "answers", name: "a deferral of a unit does not say its wait", file: HTTP, from: "outcome: a.outcome, ...(late?.reason === \"retention\" ? { retry_in: late.retryIn } : {}),", to: "outcome: a.outcome," },
+  { gate: "answers", name: "a deferral has no Retry-After", file: HTTP, from: "({ ...(d ? retryAfterOf(d) : {}),", to: "({" },
+  { gate: "answers", name: "a store breach is a fault like another", file: HTTP, from: "    if (isA(cause, StoreBreach) || isA(cause, Quarantined)) return { status: 500,", to: "    if (false) return { status: 500," },
+  { gate: "answers", name: "a request on an instance quarantined before is a fault like another", file: HTTP, from: "isA(cause, StoreBreach) || isA(cause, Quarantined)) return", to: "isA(cause, StoreBreach)) return" },
+  { gate: "answers", name: "the error of the report of a store breach is told to nobody", file: HTTP, from: "|| heldBy(cause, \"hookFailed\") === true };", to: "};" },
+  { gate: "answers", name: "the errors that came with a refusal are told to nobody", file: F, from: "if (k || (!over && r.own)) report(x);", to: "if (!k && !over && r.own) report(x);" },
+  { gate: "answers", name: "the errors that came with the end of the run are told to nobody", file: F, from: "if (k || (!over && r.own)) report(x);", to: "if (!over && (k || r.own)) report(x);" },
+  { gate: "answers", name: "the end of the run is told as an error", file: F, from: "if (k || (!over && r.own)) report(x);", to: "if (k || over || r.own) report(x);" },
+  { gate: "answers", name: "a refused step is told to nobody", file: F, from: "          if (d.violation && !told(d.violation)) report(refused(d.violation));\n", to: "" },
+  { gate: "answers", name: "a run that ended is a fault", file: HTTP, from: "    if (isA(e, RunStopped)) return \"stopped\";\n", to: "" },
+  { gate: "faults", name: "a host whose promise is rejected is a 500 to a VIZ peer", file: F, from: "(e: unknown) => { still(() => { unknown(e); }); }).catch(unknown);", to: "(e: unknown) => { still(() => { failed(e, \"the sender could not be established\"); }); }).catch(unknown);" },
+  { gate: "handOff", name: "a unit that is taken is told as not taken", file: HTTP, from: "for (const d of a.deliveries) t.met(d);\n        ack(status,", to: "for (const d of a.deliveries) t.met(d);\n        ack(replayed ? status : 503," },
+  { gate: "bounded", name: "a unit's messages are compared with each other", file: F, from: "  return msgs;\n}", to: "  let z = 0; for (const a of msgs) for (const b of msgs) if (a.id + b.id === \"q\") z++;\n  return z ? [] : msgs;\n}" },
   { gate: "credentials", name: "the string signed is of the headers given to Node", file: HTTP, from: "requestString(req.method, req.path, headerOf(req.getHeaders()), bytes)", to: "requestString(req.method, req.path, headerOf(headers), bytes)" },
   { gate: "credentials", name: "the credentials are not sent", file: HTTP, from: "      if (auth.key) headers[\"viz-try\"] = newTry();\n", to: "      if (auth.key) headers[\"viz-try\"] = newTry();\n      url.username = url.password = \"\";\n" },
   { gate: "withdrawn", name: "an id under a caller is a new one", file: HTTP, from: ": text.startsWith(\"\\n\") ? at.get(", to: ": false ? at.get(" },
@@ -649,9 +791,11 @@ const MUTANTS: Mutant[] = [
 console.log("[the gates, and the mutations: each must fail its gate]");
 const bad = async (g: Gate, h: H): Promise<string | null> => { try { await GATES[g](h); return null; } catch (e) { return e instanceof Fails ? e.message : String((e as Error).stack).split("\n").slice(0, 4).join(" "); } };
 let run = 0;
+if (process.argv[2] && !process.argv[2].startsWith("--") && !(process.argv[2] in GATES)) { console.error(`no gate '${process.argv[2]}': ${Object.keys(GATES).join(", ")}`); process.exit(2); }
 const only = process.argv[2] as Gate | undefined, quick = process.argv.includes("--no-mutants");
 await eachMutant(MUTANTS.filter((m) => m.gate === "before" || (!quick && (!only || only.startsWith("--") || m.gate === only))), async (raw, _c, loadFile) => {
   const m = raw as Mutant, h = (await loadFile(HTTP)) as H;
+  internals.set(h, ((await loadFile(DUR)) as { internalOf: typeof internalOf }).internalOf);
   run++;
   if (m.gate === "before") {
     beforeOf = async () => h;

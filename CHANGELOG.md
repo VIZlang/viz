@@ -195,7 +195,8 @@ breaking changes.
   3.11 and 6.13).** The checks and the options `authenticate`, `cors` and `onRequestError` of `serveHttp`; `authenticate` is asked
   for a VIZ peer too, and is given the store its signature verified (`peer`). The ids of two callers are apart in the store. An
   id used again for another request is 409 `runtime.id_reuse`, by a hash in the commit's record (`input.content`, optional: a store
-  without it is read as before, and the version before reads one with it). An id received before the host gave `authenticate` is not
+  without it is read as before, and the version before reads one with it; but it does not know the ids by caller, so after a run with `authenticate` it runs a retry of a request taken before a second time:
+  go back a version with no retry pending). An id used again on a port that the component requires, in another conversation, or beside a new one in a unit is refused the same way, with no breach. An id received before the host gave `authenticate` is not
   run again: 409 `runtime.received_before` (new), which tells nothing of the first. The signed string of a request has a line for
   `Viz-Contract` and one for `Authorization` when it has them (a hand-off has the second when its peer's URL has a user and a password). *Answers that change*: a request with a fencing header and an `Origin` is
   403 `runtime.peer_unauthenticated`, for every program and under `peerAuth: "none"` too, where it was taken. Tested by `test/frontend-durable.ts` and its mutations.

@@ -255,8 +255,9 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
     const refusal = (e: unknown): boolean => {
       const r = wire?.failed(e, entity);
       if (!r) return false;
-      if (r === "stopped") { req.socket.destroy(); return true; }
-      for (const [k, x] of errorsOf(e).entries()) if (k || r.own) report(x);
+      const over = r === "stopped";
+      for (const [k, x] of errorsOf(e).entries()) if (k || (!over && r.own)) report(x);
+      if (over) { req.socket.destroy(); return true; }
       answer(r.status, r.body, r.headers);
       return true;
     };

@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { check } from "../src/check/oracle.js";
+import { checkNames } from "./names.js";
 
 type SourceFile = "check/e4.ts" | "check/calendar-table.ts" | "check/clock-list.ts" | "check/encode.ts" | "check/timed.ts" | "lang/typecheck.ts" | "lang/dates.ts" | "lang/zones.ts" | "gen/model.ts" | "gen/validate/index.ts" | "runtime/index.ts" | "runtime/http.ts" | "runtime/durable/index.ts" | "runtime/frontend.ts" | "runtime/host-zone.ts" | "run/step.ts" | "run/render.ts" | "run/run.ts" | "check/keyed.ts" | "check/explore.ts" | "runtime/http-frontend.ts" | "lang/ordered.ts";
 export interface Mutation { name: string; file: SourceFile; from: string; to: string; also?: [from: string, to: string, file?: SourceFile][] }
@@ -21,11 +22,14 @@ export async function eachMutant(mutations: Mutation[], f: (m: Mutation, mutated
     for (const [i, m] of mutations.entries()) {
       const dir = path.join(tmp, `m${i}`);
       fs.cpSync(src, dir, { recursive: true });
+      const were = new Map<string, string>();
       for (const [from, to, file = m.file] of [[m.from, m.to] as [string, string], ...(m.also ?? [])]) {
         const text = fs.readFileSync(path.join(dir, file), "utf8").replace(/\r\n/g, "\n"), n = text.split(from).length - 1;
         if (n !== 1) throw new Error(`mutation ${m.name}: the text to replace occurs ${n} times in ${file}`);
+        if (!were.has(file)) were.set(file, text);
         fs.writeFileSync(path.join(dir, file), text.replace(from, () => to));
       }
+      for (const [file, was] of were) checkNames(m.name, file, was, fs.readFileSync(path.join(dir, file), "utf8"));
       const load = (file: string): Promise<unknown> => import(pathToFileURL(path.join(dir, file)).href);
       await f(m, checker ? ((await load("check/oracle.ts")) as { check: typeof check }).check : null as never, load);
     }

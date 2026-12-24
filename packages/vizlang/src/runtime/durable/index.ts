@@ -425,6 +425,8 @@ export function operatorStop(store: Store, generations: readonly number[], o: { 
 
 /** The run has stopped (fenced, or stopped by `stop`): it takes no further action. */
 export class RunStopped extends Error { constructor(why: string) { super(`the run has stopped: ${why}`); this.name = "RunStopped"; } }
+/** An entry on an instance that is quarantined (a store breach, found before) */
+export class Quarantined extends Error {}
 /** A store breach: the check of the instance failed; it is quarantined and the runtime takes no action on it. */
 export class StoreBreach extends Error {
   /** the error of the host's onStoreBreach, when it threw */
@@ -1011,7 +1013,7 @@ export class DurableRuntime {
   private alive(x: string): void {
     if (this.stopped) throw new RunStopped("no entry is taken after the stop");
     if (!this.started) throw new Error("the durable runtime takes no entry before its restart (start)");
-    if (this.mem(x).quarantined) throw new Error(`instance '${x}' is quarantined after a store breach: no action is taken on it (Q12)`);
+    if (this.mem(x).quarantined) throw new Quarantined(`instance '${x}' is quarantined after a store breach: no action is taken on it (Q12)`);
   }
 
   /** the exclusive window of `x` (3.1): one entry at a time on an instance; a nested one is refused. Its release says
@@ -1511,6 +1513,9 @@ export class DurableRuntime {
       // commit's)
       const ag = inp ? this.agedPorts.get(inp.port) : undefined;
       if (this.agedPorts.size) this.agedAt(x, P);
+      // item 9 (item9-proof.md 3.11, 8): an id on record for another request, on whatever port, in whatever conversation and beside whatever other
+      // ids of a unit, is refused before anything is looked for that would answer, discard or report it
+      if (inp?.content) this.used(x, D, P, inp);
       // a retry of an acknowledged input (3.7): answered from the commit record the response index names. A unit is
       // always one (its sending publisher hands it again until it is answered); so is every input with ids on a port
       // with retention by age (the index is read before anything of the admission, 3.7, L9a)
@@ -1943,11 +1948,7 @@ export class DurableRuntime {
   private asked(x: string, D: Snapshot, inp: Inp, hit: IndexEntry | undefined, mine: IndexEntry[]): { hit?: IndexEntry; ids?: string[] } {
     const of = (e: IndexEntry) => { const r = D.records.get(e.key); return r?.kind === "commit" ? r : undefined; };
     const had = hit && of(hit)?.input;
-    if (had && inp.content && (had.content || inp.callers)) {
-      if (!had.content) throw new ReceivedBefore(x, inp.port, inp.ids[0]);
-      const kept = new Map(had.ids.map((id, k) => [id, had.content![k]])), other = inp.ids.find((id, k) => kept.get(id) !== inp.content![k]);
-      if (other !== undefined) throw new IdReuse(x, inp.port, other);
-    }
+    if (had && inp.callers && !had.content) throw new ReceivedBefore(x, inp.port, inp.ids[0]);
     // (a unit whose body gives as an id the text that a caller's own is on record by, to a program whose units are not refused for it)
     if (had?.content && !inp.content && inp.before && inp.ids.some((id) => id.startsWith("\n"))) throw new ReceivedBefore(x, inp.port, inp.ids[0]);
     if (hit || !inp.before) return hit ? { hit, ids: hit.ids } : {};
@@ -1962,6 +1963,18 @@ export class DurableRuntime {
       if (was && kept !== undefined && kept !== was.content()) throw new IdReuse(x, inp.port, inp.ids[was.k]);
     });
     return { hit: own, ids: own.ids.map((id) => { const w = before(id); return w ? inp.ids[w.k] : id; }) };
+  }
+
+  /** Item 9 (item9-proof.md 3.11, 8): refuses `inp` when one of its ids is on record on the port for another content, or in another
+   *  conversation (a record without hashes, of an earlier version or of a program without the order of item 9, says nothing) */
+  private used(x: string, D: Snapshot, P: Payload, inp: Inp): void {
+    const mine = new Map(inp.ids.map((id, k) => [id, inp.content![k]]));
+    for (const e of entriesOf(P.index, inp.port)) {
+      const r = D.records.get(e.key), had = r?.kind === "commit" ? r.input : undefined;
+      if (!had?.content) continue;
+      const same = canonical(e.conv) === canonical(inp.conv);
+      had.ids.forEach((id, k) => { if (mine.has(id) && !(same && mine.get(id) === had.content![k])) throw new IdReuse(x, inp.port, id); });
+    }
   }
 
   /** the ids seen on `port` (Q10): the 0.1 instance's where 0.1 keeps them (a requires port, a `dedup` port), the
