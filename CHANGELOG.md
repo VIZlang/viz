@@ -915,6 +915,13 @@ breaking changes.
   state after the confirmation (S1 to S3 and L, now the roadmap's N8 gate); the document sketches its proof by
   Theorems 2 and 3 and lists what the language lacks to state it. Gates, milestones and risks follow, and the
   owner's twelve decisions, each accepted as recommended. Nothing is implemented and no verdict changes.
+- **The LRAT checker of 0.3's solver, and its files (milestones M0.1 and M0.2; docs/design/0.3-m0-proof.md).** The proof
+  document has the code of the trusted base and proves four claims against it (K1 to K4). Built from it:
+  `src/trusted/lrat-check.ts`, the checker, with no imports, which accepts only refutations of unsatisfiable formulas
+  (K1; a test holds the code to the proved text); and, not trusted, `src/sat/`: DIMACS files read and written, LRAT files
+  in text and binary, and their translation to the checker's stream. Gates `sat-checker` (against the definitions and
+  enumeration, and 46 mutations of the checker, each found) and `sat-formats`. Nothing of it is exported or used by a
+  command, and no verdict changes.
 - **The design of 0.3's milestone M0, solver foundations (its decisions taken).** docs/design/0.3-m0-solver.md
   designs what the roadmap's M0 contains, with no VIZ semantics: a CDCL solver in TypeScript with assumptions,
   failed-assumption cores and clauses added between calls, which writes LRAT proofs directly; the AIG with structural
