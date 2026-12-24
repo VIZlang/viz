@@ -105,6 +105,21 @@ class Told {
   }
 }
 
+/**
+ * A line the runtime itself writes to standard error, whatever its texts come from. A client chooses the name of an instance, a
+ * message's id and more of what they hold, and a control character of it, written as it is, would act on the operator's terminal, or
+ * begin a line that looks like another report. So where a line has one (an invisible one that orders the text, or half of a
+ * surrogate pair, included), the line is written as the text between the quotes of a JSON string, and says so: what is between
+ * them can be given to a command as such a string. A hook is given its texts as they are.
+ */
+const plain = (line: string): string => {
+  const odd = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}\p{Cs}]/u;
+  if (!odd.test(line)) return line;
+  const code = (c: string) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
+  return `${line.replace(/\\/g, "\\\\").replace(new RegExp(odd, "gu"), code)} (written as in a JSON string: \\u and four hexadecimal digits are one character, and \\\\ is a backslash)`;
+};
+const line = (text: string): void => { console.error(plain(text)); };
+
 /** a thrown value as text, for a report, which never throws */
 const say = (x: unknown, room?: Room): string => { try { return String(describeThrown(x, room)); } catch { return "a value whose description throws"; } };
 /**
@@ -130,11 +145,11 @@ function reportOf(opts: { onError?: (error: Error, timer: Scheduled) => void }, 
   const where = `viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}'`;
   try {
     const tell = opts.onError;
-    if (!tell) { console.error(`${where}: ${written(err, room)}`); return; }
+    if (!tell) { line(`${where}: ${written(err, room)}`); return; }
     const r: unknown = tell.call(opts, err, t);
     if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function")
-      (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { console.error(`${where}: onError rejected with ${say(h, room)} on: ${written(err, room)}`); });
-  } catch (h) { console.error(`${where}: onError threw ${say(h, room)} on: ${written(err, room)}`); }
+      (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { line(`${where}: onError rejected with ${say(h, room)} on: ${written(err, room)}`); });
+  } catch (h) { line(`${where}: onError threw ${say(h, room)} on: ${written(err, room)}`); }
 }
 
 const PATH = /^\/v0\/([^/]+)\/([^/]+)\/([^/]+)$/;
@@ -263,9 +278,9 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       try {
         const r: unknown = opts.onLost?.(o, why);
         if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function") {
-          (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { console.error(`viz runtime: onLost rejected with ${say(h)} for message '${o.id}'`); });
+          (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { line(`viz runtime: onLost rejected with ${say(h)} for message '${o.id}'`); });
         }
-      } catch (h) { console.error(`viz runtime: onLost threw ${say(h)} for message '${o.id}'`); }
+      } catch (h) { line(`viz runtime: onLost threw ${say(h)} for message '${o.id}'`); }
     });
   };
 
@@ -865,7 +880,7 @@ function senderHeaders(h: http.IncomingHttpHeaders): { from?: string; generation
 /** The durable adapter's onBreach when the host gives none: each breach written to standard error, with its id (the id
  *  every report of it carries, PO11), the key of a map's entry left out (`unkeyed`) */
 export function breachToStderr(entity: string, breach: string[], _d?: Delivery, id?: string): void {
-  console.error(`viz runtime: a breach on '${entity}'${id !== undefined ? ` (id ${id})` : ""}: ${breach.map(unkeyed).join("; ")}`);
+  line(`viz runtime: a breach on '${entity}'${id !== undefined ? ` (id ${id})` : ""}: ${breach.map(unkeyed).join("; ")}`);
 }
 
 /** Serves `generated` with the durable runtime over HTTP (the durable mode above). The runtime restarts (RESTART:
@@ -887,9 +902,10 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   let auth: Auth = { mode: "default", peers: new Map(), ports: new Map() };
   /** a notice of the adapter (durable-op6.md 11): to `onNotice`, or else to standard error; one that throws, or returns
    *  a promise that rejects, is ignored */
-  const notice = (text: string) => {
-    if (!heldBy(opts, "onNotice")) { console.error(`viz runtime: ${text}`); return; }
-    giveNotice(opts, text);
+  const notice = (text: string, more?: string) => {
+    // (`more`, lines of the runtime's own making, as they are)
+    if (!heldBy(opts, "onNotice")) { console.error(`${plain(`viz runtime: ${text}`)}${more !== undefined ? `\n${more}` : ""}`); return; }
+    giveNotice(opts, more !== undefined ? `${text}\n${more}` : text);
   };
   /** 11.2: whether a VIZ peer learned with keys on `port` binds it: not under "none", and not on a port `ports` declares
    *  "outside" (one `ports` binds to a store is bound whatever is learned); the runtime judges it when a hand-off
@@ -1158,13 +1174,15 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     void run.finally(() => sending.delete(run));
   };
 
-  /** an error of the clock once the adapter is closed, which that reading may have done: it is told nowhere */
+  /** an error of the clock for a timer once the adapter is closed, which that reading may have done: it is told nowhere. For
+   *  another entry (`unarmed`), one of a reading to arm a timer alone: any other reading refuses the entry's own work */
   const late = (e: unknown): boolean => closed && runtime.isClockError(e);
+  const unarmed = (e: unknown): boolean => closed && runtime.isArmingError(e);
   /** writes the errors of an entry to standard error: its own (`own` false: an answer tells it), and those that came with
    *  it. The run's stop is not an error to tell */
   const tell = (where: string, e: unknown, own = true) => {
     const room = roomFor();
-    errorsOf(e).forEach((x, k) => { if ((k || own) && !(isA(x, RunStopped)) && !late(x)) console.error(`viz runtime: ${where}${k ? ", another error with it" : ""}: ${say(x, room)}`); });
+    errorsOf(e).forEach((x, k) => { if ((k || own) && !(isA(x, RunStopped)) && !unarmed(x) && !(restarting && isA(x, StoreBreach) && toldNow.has(heldBy(x, "result") as object))) line(`viz runtime: ${where}${k ? ", another error with it" : ""}: ${say(x, room)}`); });
   };
   const told = new Told();
   // timers on the runtime's clock, as the 0.1 adapter arms them
@@ -1178,7 +1196,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     // or close the adapter: nothing is armed after a close
     let now: number;
     // (the timer is due and not armed: the instance owes it)
-    try { now = runtime.now(); } catch (e) { runtime.owe(t.entity); throw e; }
+    try { now = runtime.now(true); } catch (e) { runtime.owe(t.entity); throw e; }
     hold(t, t.at - now, armedNow());
   };
   /** the one handle of `t`, whose deadline is `left` ms away by the clock (none after close, nor once a step that the
@@ -1257,6 +1275,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   };
 
   let restarting = false;
+  /** the store breaches written while the restart runs: each once, also when a callback lets it through to the restart's end */
+  const toldNow = new WeakSet<object>();
   const runtime: DurableRuntime = new DurableRuntime(generated, optionsOver(opts, {
     // PO11: the host's onBreach, or the adapter's own (see Breaches above); and the host's timers, or the adapter's
     onBreach: (x: string, breach: string[], d?: Delivery, id?: string) => { (opts.onBreach ?? breachToStderr).call(opts, x, breach, d, id); },
@@ -1266,7 +1286,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     get onStoreBreach() {
       const hook = opts.onStoreBreach;
       if (hook) return (x: string, b: StoreBreach["result"]) => { hook.call(opts, x, b); };
-      return restarting ? (x: string, b: StoreBreach["result"]) => { console.error(`viz runtime: the restart: ${new StoreBreach(x, b).message}`); } : undefined;
+      return restarting ? (x: string, b: StoreBreach["result"]) => { toldNow.add(b); line(`viz runtime: the restart: ${new StoreBreach(x, b).message}`); } : undefined;
     },
     schedule: (t: Scheduled) => { const arms = opts.schedule; if (arms) arms.call(opts, t); else arm(t); },
     unschedule: (t: Scheduled) => { const drops = opts.unschedule; if (drops) drops.call(opts, t); else unarm(t); },
@@ -1316,7 +1336,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   // otherwise by every peer (no answer would verify, and R3's fence and R4's echo would name another store)
   if (!travels(runtime.storeId)) { quiesce(); throw new Error(`the store's id ${JSON.stringify(runtime.storeId)} does not travel as it is in an HTTP header (${untravelled(runtime.storeId)}): serveDurable does not start`); }
   // 11.2: the store's id and public key, for the peers' configuration; or the opt-out, which leaves OI-13 open
-  if (auth.mode === "keys") notice(`peerAuth: this store's id is '${runtime.storeId}', and its public key (Ed25519) is\n${String(auth.pub!.export({ type: "spki", format: "pem" })).trim()}`);
+  if (auth.mode === "keys") notice(`peerAuth: this store's id is '${runtime.storeId}', and its public key (Ed25519) is`, String(auth.pub!.export({ type: "spki", format: "pem" })).trim());
   else if (auth.mode === "none") notice("peerAuth is \"none\": the fencing headers are taken from any client, unauthenticated, so a forged one can raise a fence or lift a hold (OI-13 of item9-proof.md open; durable-op6.md 11)");
 
   // 11.2: a request refused with 403 is reported here too (the sender reports its answer): once in a run per store and
@@ -1509,7 +1529,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     async idle() { while (sending.size) await Promise.allSettled([...sending]); },
     close: (o = {}) => new Promise((resolve) => {
       quiesce();
-      if (o.stop !== false) { try { runtime.stop(); } catch (e) { console.error(`viz runtime: the stop record could not be written: ${say(e)}`); } }
+      if (o.stop !== false) { try { runtime.stop(); } catch (e) { line(`viz runtime: the stop record could not be written: ${say(e)}`); } }
       server.closeAllConnections();
       server.close(() => resolve());
     }),

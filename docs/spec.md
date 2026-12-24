@@ -1548,7 +1548,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   kept, not fired, and tried again after a pause of `retryDelay` (200 ms by default, at least 1 ms), until the clock can
   be read or the adapter closes, so it is fired once, and reported at most once in each pause. One that cannot be read
   when a step arms a timer cuts nothing of the step: it is reported after the step, once for each timer whose
-  reading fails, whatever happens to the timer meanwhile, and not after `close`. Whether an error is the clock's, the
+  reading fails, whatever happens to the timer meanwhile, and not after `close`. (One
+  of the step's own reading refuses the step, and is reported after a `close` too.) Whether an error is the clock's, the
   entry that read it says: one that a hook of the host lets through from an entry on another instance is the hook's, and
   the step it ends is not made again.
 
@@ -1607,7 +1608,9 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   gives none, which writes each breach to standard error with its id; so every breach is reported and marked reported,
   and none also goes to `onError`. On standard error, in both modes, a breach that names the timer of a map's entry has the
   entry's key left out (`timer 'm[...].t'`), since a key may be personal data; `onBreach`, `onError` and the answer give it
-  whole.
+  whole. A line there that would have a control character, an instance's name or a message's id that a client chose, say, is
+  written as the text of a JSON string (`\u001b`, and `\\` for a backslash) and says so at its end; the hooks have the text as
+  it is.
 - **Timelines** (0.1, F6b). The runtime reads each timeline's counter from `counters` (by the type's name, a
   function returning a whole number below 2^53) once at the start of each step: that reading is now(H) for the
   whole step, and an instance starts at its first reading. A move back by more than R, more than N times, or at all

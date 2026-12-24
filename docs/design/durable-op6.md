@@ -1466,8 +1466,9 @@ the command, with nothing changed, when it fails:
   store does not exclude: once the commit record of a unit is released, every earlier run is (`mayAct`), and the refusal
   says so;
 - a reason, which the log line holds. The line is written first (`log`), so a settlement the store has is never missing
-  from the log; one that throws stops the command. So does a callback of the host from which the unit was handed, or
-  the run stopped, before the commit: the log, or one that the commit itself calls (`outside`, the clock). The operator's
+  from the log; one that throws stops the command. So does a callback of the host from which the unit was handed, the
+  run stopped, or `x` quarantined (Q12), before the commit: the clock, which the command reads before the line where a port has
+  retention by age, the log, or `outside`, which the first commit of a run asks. The operator's
   word is of before that hand-off, and it is looked for right before the store's commit, once no callback is called any
   more. The line is then of a command that settled nothing, and the error says so.
 
@@ -1516,6 +1517,12 @@ than what is left of it once a step has settled a part.
   show as the same hash in the logs of two stores. Within one store the same conversation has the same hash, in every
   commit: two lines can be seen to be of one conversation. Who must have no such link keeps the lines from its logs, with
   its own hooks. The port, the version and the commit are readable, for the operator.
+  *What a client chose is written escaped.* The unit's name has no text of a client. The name of an instance, from the URL, and a
+  message's id are a client's, and a notice or a breach holds them. A line that the runtime itself writes to standard error, and
+  that has a control character (or one that orders the text, ends a line, or is half of a pair), is written as the text between the
+  quotes of a JSON string, each such character as `\u001b`, each backslash as `\\`, and says so at its end. So it is one line, it
+  moves nothing on a terminal, and the operator gives the command the name as that string, which is the name. A hook, the store, the
+  trace and the `log` of the command have the text as it is.
   One other text of a breach holds a key: the lateness of the timer of a map's entry names the entry by it
   (`timer 'm["k"].ttl' is N ms past its deadline, ...`), as a trace does. The adapters write it to standard error, for a
   host with no hook or whose `onError` fails, as `m[...].ttl`, and change nothing else: the breach the store holds, the one a hook or an answer is
@@ -1709,9 +1716,10 @@ earlier run handed, refused, settled `taken` at once, and `lost` only once that 
 run's first commit too; the next unit handed; one log line, written before the commit; no peer learned or forgotten, no
 fence raised, R4's hold in place; the assertion in the commit's trace, and counted; the next run, and every check of the
 store, finding nothing wrong. Refused with nothing logged or changed: no reason, another word than the two, a unit
-behind the head, the key of an entry, a log that throws, a unit handed or the run stopped from the log or from `outside`
-within the commit, a command within an entry on the instance, a command given twice. An attempt under way: no further try,
-its late answer of each kind changing nothing; one answered, held, or whose transport threw, live no more; an answer that comes while a command that is then refused runs, settling the unit; a check after the
+behind the head, the key of an entry, a log that throws, a command within an entry on the instance, a command given twice.
+Refused with nothing changed, its line logged: a unit handed, under either word, or the run stopped, from the log, from `outside`,
+or from the clock on a service with retention by age. An attempt under way: no further try,
+its late answer of each kind changing nothing; one answered, held, or whose transport threw, live no more, also when a receipt had settled a part of the unit since its hand-off; an answer that comes while a command that is then refused runs, settling the unit; a check after the
 commit that cannot read; a unit the transport holds; a command given from the report of the finding, or from the
 hand-off itself. One finding per unit: six copies, five beyond the budget, each counted by a commit and one reported;
 the same id in the next run; pending once with no `onBreach`; another unit, another finding. A unit's name: each part of a
@@ -1728,7 +1736,9 @@ first commit of the run and retention by age, and with a stop record of an earli
 instance with a key; a unit; a retry that raises the fence; a finding before any step, and one within a unit, which
 commits twice; a timer, a timeout and a tick; a settlement; the count of the copies, at a wake and at the restart; the
 operator's command), the clock forward and gone back, the run stopped from each call of the host the entry makes, in
-turn: nothing committed, answered or handed after the stop record, and the next run starts. The calls each entry makes
+turn: nothing committed, answered or handed after the stop record, and the next run starts. The same with the store losing a
+record at that call, from which an entry is taken that finds it (Q12): nothing committed, answered or handed on the instance after
+the breach, which is reported once. The calls each entry makes
 before its commit are named, so that one that is made no more, or one more, is seen.
 
 **Gate `stderr`** (same file and stores), what the adapters write to standard error for a host with no hook: a marked value
@@ -1736,7 +1746,11 @@ as the key of a conversation, one as the field of a message and one as the clien
 finding, each refusal of a request, a timer's step refused, an error of the store at each kind of entry, and each notice of
 a hand-off: the text is written, and neither the key nor the field is in it, the message id allowed. The lateness of the
 timer of a map's entry is there with its key left out, and whole in the hook of a host that has one, also when that hook throws or rejects; a store breach that a
-request finds, or the restart, is written once, and not at all for a host whose `onStoreBreach` is given it.
+request finds, or the restart, is written once, also when the host's clock found it there and lets it through, and not at all for a
+host whose `onStoreBreach` is given it. An instance's name with a terminal's sequence, a line of its own, characters that turn the
+text around and a text like an escape in it, and a message's id with some, at each place that writes: no such character in any
+line, each line that names the instance read back gives its name, and the command given the name and the unit so read settles the
+unit; the store's public key as it is, in its lines.
 
 **Mutations**, each of which must fail the gate: the verification skipped (every signature taken); the body left out of
 the signed string (or its length prefix left out); the request's string left out of the answer's; the generation left
@@ -1923,7 +1937,9 @@ the key of an entry, which a lazy receipt may settle). (33) PA-3 (b), one findin
 taken: a finding whose text is written again with the new count at each later one (a report made twice under one id
 would say two things). (34) The conversation is in a unit's name as a hash with the store's id, not as its key: the name
 goes to standard error where the host has no hook. Not taken: a random name stored with the entry, which would change the
-form of the store and give the entries already stored none. (35) The stop flag is tested at a commit too (Fact S, 6.3).
+form of the store and give the entries already stored none. (35) The stop flag is tested at a commit too (Fact S, 6.3), and so is
+the quarantine (Q12, 3.4 of durable-proof.md). (36) A line of standard error with a control character is written as the text of a
+JSON string, and says so (11.5). Not taken: such a name refused at the request, which would refuse an instance that exists.
 
 ### 11.10 Open items
 

@@ -428,6 +428,9 @@ interface HostErrors { first: { e: unknown } | null; x?: string }
  *  instance, is that one's); `own`: the errors of the store and of the clock the entry itself has met (one of another
  *  entry, let through by a callback, is the host's), and `cut`, those of them the store threw, also when the clock threw
  *  the same; `since`: the count of the errors given to carry when the entry began */
+/** where an error that leaves an instance owing comes from (rule O): the store, a reading of the clock that the entry's own work
+ *  asked for, or one to arm a timer, which cuts none of it */
+type Owed = "store" | "clock" | "arming";
 interface Frame { kept: unknown[]; came: Map<unknown, Set<unknown>>; clock: number; own: Set<unknown>; cut: Set<unknown>; since: number }
 /** the entry going on, of whatever runtime of the process: a callback of one may take an entry of another */
 let going: Frame | undefined;
@@ -451,6 +454,8 @@ interface Mem {
   listed: boolean;
   waits: boolean;
   quarantined: boolean;
+  /** the store breach that quarantined x: reported once, and thrown again by whatever goes on from before it (Q12) */
+  breach?: StoreBreach;
   /** the ids of the breaches of the payload this run has reported, and the identities of the occurrences among them,
    *  each with the id it was reported under */
   reported: Set<string>;
@@ -617,10 +622,10 @@ export class DurableRuntime {
   private readonly ownBreaches = new WeakSet<StoreBreach>();
   /** the errors of the store and of the clock that left an instance owed (rule O), and whether it is the clock's; of those that are no
    *  object, the last only */
-  private readonly owedErrors = new WeakMap<object, boolean>();
+  private readonly owedErrors = new WeakMap<object, Owed>();
   /** rule H: the errors met by the entry going on (`entry`) */
   private frame: Frame | null = null;
-  private owedValue: { e: unknown; clock: boolean } | null = null;
+  private owedValue: { e: unknown; from: Owed } | null = null;
   /** R6: the stop records found and the generations that fenced the store, as of the last listing */
   private found = new Set<number>();
   private fenced: number[] = [];
@@ -801,17 +806,18 @@ export class DurableRuntime {
    *  (committed before). A transport's receiver that reads it before an entry and after it knows whether the entry
    *  may have taken its input: if so, only the entry's own answer may refuse it, and any other failure is uncertain */
   get takesBegun(): number { return this.takes; }
-  /** the runtime's clock: the host's, or the monotonic clock of Q7 (the HTTP adapter arms its timers by it) */
-  now(): number {
+  /** the runtime's clock: the host's, or the monotonic clock of Q7 (the HTTP adapter arms its timers by it: `arms`, a reading
+   *  to arm one, whose error cuts nothing of the step that arms it, `isArmingError`) */
+  now(arms = false): number {
     // (a clock that cannot be read, a getter that throws, is one that throws)
     let t: number | undefined;
-    try { const clock = this.opts.clock; if (clock) t = clock.call(this.opts); else return this.monotonic(); } catch (e) { throw this.clockError(e); }
+    try { const clock = this.opts.clock; if (clock) t = clock.call(this.opts); else return this.monotonic(); } catch (e) { throw this.clockError(e, arms); }
     // (a reading the 0.1 runtime refuses, in its words: refused here, where it is known as the clock's error)
-    if (!Number.isInteger(t)) throw this.clockError(new Error(`the runtime's clock gave ${t}, not whole ms`));
+    if (!Number.isInteger(t)) throw this.clockError(new Error(`the runtime's clock gave ${t}, not whole ms`), arms);
     return t;
   }
   /** an error of the clock (rule O): the step it cuts leaves its instance owing (`enter`) */
-  private clockError(e: unknown): unknown { this.owedError(e, true); if (this.frame) this.frame.clock++; return e; }
+  private clockError(e: unknown, arms = false): unknown { this.owedError(e, arms ? "arming" : "clock"); if (this.frame) this.frame.clock++; return e; }
   /** rule O: a reading below the instance's last instant, or the deadline of the timer fired, is one the 0.1 runtime refuses:
    *  the clock's error, of the entry on `x`; one of an entry on another instance, or of another runtime, which a callback
    *  passes on, is an error of the host */
@@ -819,15 +825,18 @@ export class DurableRuntime {
     const c = causeOf(e);
     if (isA(c, ClockWentBack) && this.inner.cutByClock(x, c)) this.clockError(c);
   }
-  private owedError(e: unknown, clock = false): void {
-    this.frame?.own.add(e);
-    if (!clock) this.frame?.cut.add(e);
+  private owedError(e: unknown, from: Owed = "store"): void {
     // (one the store threw is the store's, also when the clock throws the same)
-    const its = clock && (!this.isOwedError(e) || this.isClockError(e));
-    if (typeof e === "object" && e !== null) this.owedErrors.set(e, its); else this.owedValue = { e, clock: its };
+    const was = this.owedOf(e), its = was === "store" ? was : from;
+    this.frame?.own.add(e);
+    if (from === "store") this.frame?.cut.add(e);
+    if (typeof e === "object" && e !== null) this.owedErrors.set(e, its); else this.owedValue = { e, from: its };
   }
+  private owedOf(e: unknown): Owed | undefined { return typeof e === "object" && e !== null ? this.owedErrors.get(e) : this.owedValue !== null && Object.is(this.owedValue.e, e) ? this.owedValue.from : undefined; }
   /** whether `e` is an error of this run's clock, and not of its store */
-  isClockError(e: unknown): boolean { return typeof e === "object" && e !== null ? this.owedErrors.get(e) === true : this.isOwedError(e) && this.owedValue!.clock; }
+  isClockError(e: unknown): boolean { const from = this.owedOf(e); return from === "clock" || from === "arming"; }
+  /** whether `e` is an error of its clock at a reading to arm a timer (`now`), which cut nothing of the step that armed it */
+  isArmingError(e: unknown): boolean { return this.owedOf(e) === "arming"; }
   /** rule O (3.9): whether an error of the store or of the clock left `entity` with something its committed state owes the
    *  host (a timer, a breach, a unit), which the next entry on it that reads the store gives */
   owing(entity: string): boolean { return (this.mems.get(entity)?.owes ?? "nothing") !== "nothing"; }
@@ -849,7 +858,7 @@ export class DurableRuntime {
   }
   /** whether `e` is an error of this run's store on one instance, or of its clock: it left the instance owed (rule O), and
    *  the next entry on it recovers it */
-  isOwedError(e: unknown): boolean { return typeof e === "object" && e !== null ? this.owedErrors.has(e) : this.owedValue !== null && Object.is(this.owedValue.e, e); }
+  isOwedError(e: unknown): boolean { return this.owedOf(e) !== undefined; }
   /** whether `entity` is quarantined after a store breach */
   quarantined(entity: string): boolean { return this.mems.get(entity)?.quarantined ?? false; }
   /** OL's counts (durable-op6.md 6.4): the operator's stop records the run has found, and the generations its commits
@@ -1045,6 +1054,7 @@ export class DurableRuntime {
 
   /** CHECK (3.4, K0 to K6): a pass sets the expectation; a fenced check stops the run (R2); a breach quarantines x */
   private checkX(x: string, D: Snapshot, expect = true): void {
+    this.sound(x);
     const m = this.mem(x);
     const result = check(D, { g: this.g, ...(expect && m.expect !== undefined ? { expect: m.expect } : {}), memory: { handed: m.handed, acked: m.acked, effects: m.effects } });
     this.opts.observe?.({ t: "check", x, result, D });
@@ -1069,10 +1079,20 @@ export class DurableRuntime {
    *  the StoreBreach thrown, `hookError`), so that a restart goes on with the other instances */
   private storeBreach(x: string, result: Extract<CheckResult, { verdict: "breach" }>): StoreBreach {
     const sb = new StoreBreach(x, result);
+    this.mem(x).breach = sb;
     this.ownBreaches.add(sb);
     this.frame?.own.add(sb);
     try { this.opts.onStoreBreach?.(x, result); } catch (e) { sb.hookError = e; sb.hookFailed = true; }
     return sb;
+  }
+
+  /** Q12: an entry going on, on `x`, one of whose callbacks took an entry that found a store breach there ends here, with that
+   *  breach: it is reported already, and x is neither checked nor committed to any more */
+  private sound(x: string): void {
+    const sb = this.mem(x).breach;
+    if (!sb) return;
+    this.frame?.own.add(sb);
+    throw sb;
   }
 
   /** rule H: runs `f`; a host error is kept in `errs` (the first, to throw) and for the entry (each one), this run's own lifecycle error passes */
@@ -1877,8 +1897,10 @@ export class DurableRuntime {
   /**
    * Lines 6 to 9 of STEP (and PUBLISH line 7): the transaction from the read `D`, the commit, and the check after it.
    * Returns the new commit's id. A commit answered `fenced` stops the run (a crash at χ2); a conflict is a breach. `still` is asked
-   * right before the commit, once no callback of the host is called any more: it throws, and nothing is committed. So is the stop
-   * flag, for every commit: a callback since the entry began may have stopped the run (R6: nothing is committed after its stop record).
+   * right before the commit, once no callback of the host is called any more: it throws, and nothing is committed. So are the stop
+   * flag and the quarantine, for every commit: a callback since the entry began may have stopped the run (R6: nothing is committed
+   * after its stop record), or taken an entry that found a store breach on x (Q12: a commit then is as if the run had crashed before
+   * it, which every lemma admits, and what the store shows of x is what its operator finds).
    */
   private *commitSteps(x: string, D: Snapshot, r6: { outside: (q: Queue) => boolean; fenced: readonly number[]; stopped: ReadonlySet<number> }, P: Payload, inst: InstanceData | null,
     o: { step: string; breach: string[]; id?: string; occ?: string[]; mon?: Monitors; sent?: Outbound[]; input?: { ids: string[]; port: string; from?: string }; conv?: Json; response?: Json; trace?: Json; settles?: RecordKey[]; took?: Peer; echo?: { from: string; of: Peer }; answeredOn?: { port: string; by?: Peer }; still?: () => void }): Gen<CommitId> {
@@ -1987,6 +2009,7 @@ export class DurableRuntime {
     const holdLifts = stopLifts(spec);
     yield "chi1";
     if (this.stopped) throw new RunStopped("no commit is made after the stop");
+    this.sound(x);
     o.still?.();
     const res = this.ofStore(x, () => this.store.commit(x, v, this.g, T));
     this.opts.observe?.({ t: "commit", x, result: res, T });

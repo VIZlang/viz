@@ -168,6 +168,11 @@ breaking changes.
 - **A run of the durable runtime stopped by a callback of the host within a step still committed that step after its stop
   record.** Nothing was lost and no answer was sent, but a copy could be counted and never handed, and the next run then
   report one copy too many. The step now ends with `RunStopped` before its commit (docs/design/durable-op6.md, Fact S).
+- **An entry of the durable runtime committed on an instance that a callback of the host had quarantined meanwhile**, a
+  settlement on the operator's word included, and reported the store breach a second time. It now ends with that breach, before
+  its commit (docs/design/durable-proof.md 3.4, Q12).
+- **A control character in the name of an instance, or in a message's id, went to standard error as it was.** Both HTTP adapters
+  now write such a line as the text of a JSON string, and say so in it. The hooks have the text unchanged.
 - **The notice of a `Conversation-Key` that HTTP does not carry printed the key**, on standard error for a host with no
   `onNotice`. It now names the reason and the unit's messages.
 - **The lateness of the timer of a map's entry printed the entry's key on standard error**, for a host with no hook, or
