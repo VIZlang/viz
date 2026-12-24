@@ -96,7 +96,7 @@ function inMemory(gen: unknown, out: (o: Outbound) => void, clock: () => number,
   return {
     take: ([x], key) => rt.receive("e", "cli", x.m, x.value, { id: x.id, ...(key ? { key } : {}) }),
     adm: (m, value, id) => rt.receive("e", "adm", m, value, { id }),
-    settle: (id, how) => { rt.settle("e", "cli", id, how); },
+    settle: (id, how) => { rt.settle("e", "cli", id, how === "lost" ? "lost" : "taken"); },
     flight: () => new Set([...inst()?.inflight.entries() ?? []].filter(([q]) => q.startsWith("0|")).flatMap(([, ids]) => ids)),
     side: (q) => { const s = inst()?.peer.get(q); return s ? { log: s.log, cl: (rt as unknown as { peerClosure(i: number, s: unknown, c: unknown): { e: string; p: number[]; f: string[] }[] }).peerClosure(0, s, s.cfg) } : null; },
     restart: () => {},

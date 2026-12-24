@@ -1821,7 +1821,7 @@ service S { provides cli: Deliver max 1  provides adm: Admin  faults { redeliver
     const rt = new R(await loadGenerated(pair, tmp, name), { output: (m) => { sent.push(m.id); } });
     const flight = () => rt.snapshot("e").in_flight["cli[#k]"] ?? [];
     return { sent, flight, job: (id?: string) => rt.receive("e", "cli", "Job", [], { key: "#k", ...(id ? { id } : {}) }).outcome,
-      tell: (m: string) => rt.receive("e", "adm", m, ["#k"], {}).outcome, settle: (id: string) => rt.settle("e", "cli", id, { key: "#k" }) };
+      tell: (m: string) => rt.receive("e", "adm", m, ["#k"], {}).outcome, settle: (id: string) => rt.settle("e", "cli", id) };
   };
   // the redelivery crosses the Nack
   const a = await run("redelivery-crossing", true);
