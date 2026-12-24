@@ -12,8 +12,8 @@
 //   - a violation is one the model gives: some run of the contract's two sides (`Runs`, written here apart from the
 //     runtime and the step function) with the steps taken so far has the queue full, or the port at its `max`. The
 //     refused step changes nothing, and the walk goes on.
-// A third of the walks has a bound on what the runtime keeps of a peer at its smallest, half of those each (`TIGHT`):
-// a bound may add a wait, never a loss.
+// Half of the walks have a bound on what the runtime keeps of a peer at its smallest, or just above (`TIGHT`): a bound may
+// add a wait, never a loss.
 //   tsx test/honest-peers.ts [seed]        (one seed alone, with its programs and what happened)
 //   tsx test/honest-peers.ts --mutations   (the runtime with each defect that this test once missed: each must fail)
 import fs from "node:fs";
@@ -29,11 +29,11 @@ const MUTATE = process.argv[2] === "--mutations";
 const ONLY = MUTATE || process.argv[2] === undefined ? 0 : Number(process.argv[2]);
 if (!Number.isSafeInteger(ONLY) || ONLY < 0) { console.error("usage: tsx test/honest-peers.ts [seed | --mutations]"); process.exit(2); }
 // (the first walk of a program is `LONG` times as long)
-const SEEDS = 504, WALKS = 12, STEPS = 34, LONG = 4, DAY = 86_400_000;
-const FORMS = ["", "late", "line", "date", "timeout", "dedup", "dup", "loss", "reorder", "redeliver", "dead_letter", "redeliver_dedup"] as const;
+const SEEDS = 546, WALKS = 12, STEPS = 34, LONG = 4, DAY = 86_400_000;
+const FORMS = ["", "late", "line", "date", "timeout", "dedup", "dup", "loss", "reorder", "redeliver", "dead_letter", "redeliver_dedup", "redeliver_loss"] as const;
 const KINDS = ["plain", "keyed", "instance"] as const;
 type Form = (typeof FORMS)[number];
-const redelivers = (f: Form) => f.startsWith("redeliver");
+const redelivers = (f: Form) => f.startsWith("redeliver"), loses = (f: Form) => f.endsWith("loss");
 
 const rng = (seed: number) => { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; };
 
@@ -74,6 +74,14 @@ const WRITTEN: { form: Form; needs?: true; queue: number; max: number; waits?: n
   // of X
   { form: "", queue: 3, max: 1, moves: "0 C 1, 1 X 8, 1 A 2, 0 A 2, 2 D 3, 3 B 4, 3 Y 8, 4 Y 8, 0 D 5, 5 Z 6, 6 B 4",
     lead: "sends C, comes, tells X, #b sends C, #b comes, sends A, unit, #b tells X, #b takes, #b settles, sends D, comes, tells Z, sends B, comes" },
+  // the redelivery of A is on its way while the Ack and X settle, past the bound on the side (2 places); the broker is in
+  // S3 and has not taken Y
+  { form: "redeliver_loss", queue: 3, max: 1, moves: "0 A 1, 1 Nack 0, 1 Ack 2, 2 X 3, 3 Y 4, 4 A 1",
+    lead: "sends A, comes, again, tells Ack, tells X, takes, takes, settles, settles, tells Y, comes" },
+  // the dead letter leads to S2, which ends no conversation in the contract; #b holds the only place, and A is refused
+  // past `max` with the Nack in flight; D opens the conversation then, and the component answers it
+  { form: "dead_letter", queue: 1, max: 1, moves: "0 A 1, 0 D 3, 1 D 3, 1 Nack 2, 1 Ack 4, 2 D 3, 3 Ack 4",
+    lead: "sends A, comes, tells Nack, takes, #b sends A, #b comes, anew, sends A, comes, #b tells Ack, #b takes, sends D, comes, tells Ack" },
 ];
 
 /** A contract, and the component whose state is the contract's: `adm` tells it what to send. */
@@ -84,17 +92,17 @@ function program(seed: number): Program | null {
   const states = given ? 9 : 4 + int(3), queue = given?.queue ?? 1 + int(3), max = given?.max ?? (kind === "keyed" ? 1 + int(2) : 1), valued = !given && !broker && form !== "line" && int(4) === 0;
   // (on a port the component requires, the component may open a conversation too)
   const needs = given ? !!given.needs : !broker && form !== "dedup" && rng(seed + 50_000)() < 0.4, opens = needs ? 0.3 : 0;
-  const its = given ? ["A", "B", "C", "D", "E"] : ["A", "B", "C"], mine = broker ? ["Ack", "Nack"] : given ? ["X", "Y", "Z"] : ["X", "Y"];
+  const its = given ? ["A", "B", "C", "D", "E"] : ["A", "B", "C"], mine = [...(broker ? ["Ack", "Nack"] : []), ...(given ? ["X", "Y", "Z"] : broker ? [] : ["X", "Y"])];
   const all: Move[] = given ? given.moves.split(", ").map((x) => { const [from, m, to] = x.split(" "); return { from: Number(from), m, to: Number(to) }; }) : [];
   // (a port with conversations has final states, one without goes on)
   for (let from = 0; !given && from < states - (open ? 1 : 0); from++) for (const m of [...its, ...mine])
     if (rnd() < (its.includes(m) ? (from ? 0.45 : 0.6) : open && !from ? opens : 0.35)) all.push({ from, m, to: open ? 1 + int(states - 1) : int(states) });
   if (!all.some((x) => !x.from && its.includes(x.m))) all.push({ from: 0, m: "A", to: 1 });
-  if (broker) for (const m of mine) if (!all.some((x) => x.m === m)) all.push({ from: 1, m, to: 1 + int(states - 1) });
+  if (broker) for (const m of ["Ack", "Nack"]) if (!all.some((x) => x.m === m)) all.push({ from: 1, m, to: 1 + int(states - 1) });
   const live = new Set([0]);
   for (const x of live) for (const y of all) if (y.from === x) live.add(y.to);
   const moves = all.filter((x) => live.has(x.from)), used = [...its, ...mine].filter((m) => moves.some((x) => x.m === m));
-  if (broker && !mine.every((m) => used.includes(m))) return null;
+  if (broker && !["Ack", "Nack"].every((m) => used.includes(m))) return null;
   const final = (s: number) => !moves.some((x) => x.from === s), timed = form === "late" || form === "line" || form === "date";
   const field = (m: string) => (m === "B" && timed ? form === "late" ? "(t: time[0ms..1ms])" : form === "date" ? "(t: Day[0..1])" : "(t: H[0..1])" : m === "C" && valued ? "(v: K)" : "");
   const at = open && !one ? "st[k].s" : "st", port = open && !one ? "cli[k]" : "cli";
@@ -115,7 +123,7 @@ function program(seed: number): Program | null {
   if (form === "timeout" && (!open || waits === undefined || done === undefined)) return null;
   const [q, x] = needs ? ["!", "?"] : ["?", "!"];
   const sends = used.filter((m) => mine.includes(m)), key = open ? "key k: K  " : "", keyField = open && !one ? "(k: K)" : "";
-  const fault = redelivers(form) ? "redeliver on cli" : broker || ["dup", "loss", "reorder"].includes(form) ? `${form} 1 on cli` : "";
+  const fault = redelivers(form) ? `redeliver on cli${loses(form) ? ", loss 1 on cli" : ""}` : broker || ["dup", "loss", "reorder"].includes(form) ? `${form} 1 on cli` : "";
   const args = (m: string) => (field(m) ? `(${field(m)[1]})` : "");
   return { lead: given?.lead.split(", ") ?? [], form, kind, states, queue, max, moves, valued, needs, noId: form === "redeliver" && (!!given || seed % 2 === 0), its: used.filter((m) => its.includes(m)), mine: sends,
     svc: `type K = opaque${form === "line" ? "\ntype H = timeline" : form === "date" ? "\ntype Day = date 1d in @2027-01-01 .. @2028-01-01 zone +00:00" : ""}
@@ -166,10 +174,12 @@ async function codeOf(tmp: string, edits: Edit[]): Promise<Code> {
   const at = (f: string) => import(pathToFileURL(path.join(dir, "runtime", f)).href) as Promise<Code>;
   return { Runtime: (await at("index.ts")).Runtime, DurableRuntime: (await at("durable/index.ts")).DurableRuntime };
 }
-/** the bounds on what the runtime keeps of a peer, at their smallest */
+/** the bounds on what the runtime keeps of a peer, at their smallest, and one just above */
 const TIGHT: Edit[][] = [
   [{ from: "const PEER_KEEP = 64;", to: "const PEER_KEEP = 0;" }, { from: "const PEER_KEEP_ANY = 8;", to: "const PEER_KEEP_ANY = 1;" }],
   [{ from: "const PEER_PLACES_MAX = 8_192;", to: "const PEER_PLACES_MAX = 1;" }],
+  // (a side of two messages is bounded, and one message sent after it is told apart)
+  [{ from: "const PEER_PLACES_MAX = 8_192;", to: "const PEER_PLACES_MAX = 2;" }],
 ];
 /** the contract timeouts the runtime asked for, which the host fires once due */
 const alarms = (fire: (t: Extract<Scheduled, { port: string }>) => Answer) => {
@@ -265,11 +275,11 @@ class Runs {
       for (let j = 0; j < (form === "reorder" ? co.length : Math.min(co.length, 1)); j++) {
         const left = co.filter((_y, k) => k !== j);
         add({ e: this.to(e, co[j].replace("-", "")) ?? e, co: left, u });
-        if (form === "loss") add({ e, co: left, u });
+        if (loses(form)) add({ e, co: left, u });
       }
       if (form === "dup") for (const m of this.sent) add({ e: this.to(e, m) ?? e, co, u });
-      if (this.early && form !== "loss" && form !== "reorder" && u.length < this.p.queue) for (const m of its) { const t = this.to(e, m); if (t !== undefined) add({ e: t, co, u: [...u, m] }); }
-      if (form === "loss" || form === "reorder") for (const m of its) { const t = this.to(e, m); if (t !== undefined) { if (form === "loss") add({ e: t, co, u }); else if (u.length < 2) add({ e: t, co, u: [...u, m] }); } }
+      if (this.early && !loses(form) && form !== "reorder" && u.length < this.p.queue) for (const m of its) { const t = this.to(e, m); if (t !== undefined) add({ e: t, co, u: [...u, m] }); }
+      if (loses(form) || form === "reorder") for (const m of its) { const t = this.to(e, m); if (t !== undefined) { if (loses(form)) add({ e: t, co, u }); else if (u.length < 2) add({ e: t, co, u: [...u, m] }); } }
       if (open && !this.m && !co.length && !u.length) add({ e: 0, co, u });
     }
     return [...seen.values()];
@@ -364,7 +374,14 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
     if (d.outcome === "deferred") { stats.deferred++; return d; }
     if (d.outcome === "rejected") stats.rejected++; else if (d.outcome === "refused") stats.refused++; else stats.received++;
     // (its host may hand again what was turned away, as the message it was; the client has not moved)
-    if ((d.outcome === "rejected" || d.outcome === "refused") && !xs.some((y) => y.again) && kept()) { stats.kept++; x.held = xs; return { ...d, kept: true }; }
+    if ((d.outcome === "rejected" || d.outcome === "refused") && !xs.some((y) => y.again) && kept()) {
+      stats.kept++;
+      x.held = xs;
+      // (a port that keeps no id of it cannot tell its retry from another send, durable-l0.md, section 3: the steps so far
+      // are also those of a run with two)
+      if (!p.needs && p.form !== "dedup" && p.form !== "redeliver_dedup") for (const y of xs) { const wrong = runs.get(k)!.came(y.m, "rejected", false); broken ??= wrong; }
+      return { ...d, kept: true };
+    }
     // (a copy of one that was rejected: that arrival is the one that counts)
     const was = x.held && d.outcome === "discarded" ? "rejected" : d.outcome;
     delete x.held;
@@ -423,14 +440,14 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
         stats.violations++;
         const kind = d.violation?.kind, open = [...runs.values()].filter((y) => y.m).length;
         // (with a fault of the network that the runtime does not see, it may count a message until its settlement: C4f)
-        const held = ["dup", "loss", "reorder"].includes(p.form) ? x.owed.length + x.made - x.got >= p.queue : runs.get(k)!.full();
+        const held = loses(p.form) || p.form === "dup" || p.form === "reorder" ? x.owed.length + x.made - x.got >= p.queue : runs.get(k)!.full();
         if (kind === "queue_full" ? !held : kind !== "too_many_conversations" || runs.get(k)!.m || open < p.max) return `${m} is refused with ${kind}, which no run of the model gives`;
       }
     } else if (what === 11) {
       const j = ordered || !faults ? 0 : int(x.coming.length);
       if (!x.coming.length) continue;
       if (j) faults--;
-      if (p.form === "loss" && faults && int(3) === 0) {
+      if (loses(p.form) && faults && int(3) === 0) {
         faults--;
         const [c] = x.coming.splice(0, 1);
         x.lost.add(c.id);
@@ -482,7 +499,7 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
 }
 
 /** The defects this test once passed with, each a change of the runtime. */
-const MUTATIONS: { name: string; edits: Edit[]; tight?: 0 | 1; at?: number }[] = [
+const MUTATIONS: { name: string; edits: Edit[]; tight?: 0 | 1 | 2; at?: number }[] = [
   { name: "past the bound on a side, one state is kept", edits: [{ from: "cfg = cfg.map((c) => ({ ...c, p: [], f: joined(", to: "cfg = cfg.slice(0, 1).map((c) => ({ ...c, p: [], f: joined(" }], tight: 1 },
   { name: "a message dropped past PEER_KEEP is forgotten", edits: [{ from: ": free && !mayTake(c, x.m) ? { ...c, f: [...c.f, x.m].sort() } : c));", to: ": c));" }], tight: 0 },
   { name: "no date is outside its window", edits: [{ from: "|| x.type.k === \"date\" ||", to: "||" }], at: 0 },
@@ -495,6 +512,8 @@ const MUTATIONS: { name: string; edits: Edit[]; tight?: 0 | 1; at?: number }[] =
   { name: "a unit refused past max moves nothing", edits: [{ file: "durable", from: "(last?.outcome === \"rejected\" || last?.outcome === \"refused\"))", to: "last?.outcome === \"rejected\")" }], at: 9 },
   { name: "a redelivery that a record answers moves nothing", edits: [{ from: "(copy && !this.redelivers(i))", to: "copy" }], at: 7 },
   { name: "of a unit turned away, only the first message moves its peer", edits: [{ from: "] of ms.entries()) {", to: "] of ms.slice(0, 1).entries()) {" }], at: 8 },
+  { name: "a bounded side forgets a redelivery at the settlement of the answer (W1)", edits: [{ from: "rd?.end === x.n && x.n > (side.w ?? 0)", to: "rd?.end === x.n" }], tight: 2, at: 10 },
+  { name: "the followed runs start again before they take the last message (W3)", edits: [{ from: "this.peerRestart(i, side, this.peerClosure(i, side.log, side.fol!), closed)", to: "this.peerClosure(i, side.log, this.peerRestart(i, side, side.fol!, closed))" }], at: 11 },
   { name: "a message that waits is refused with a violation", edits: [{ from: "      if (got === \"defer\") {\n", to: "      if (got === \"defer\") {\n        if (this.sem.ports[i].dedup) { att?.refused(); hold.p = null; return { outcome: \"violation\", events: [], sent: [], violation: { kind: \"runtime_error\", message: \"x\" } }; }\n" }] },
 ];
 
@@ -513,8 +532,8 @@ async function programOf(seed: number): Promise<{ p: Program; gen: unknown } | n
   }
   return programs.get(seed)!;
 }
-/** Plays the walks of the seeds, from the written contract `at` first if given; `codes`: of every six walks, four with
- *  the first, and one with each other. Stops at the first failure if `first`, and gives it. */
+/** Plays the walks of the seeds, from the written contract `at` first if given; `codes`: of every six walks, three
+ *  with the first, and one with each other. Stops at the first failure if `first`, and gives it. */
 async function play(codes: Code[], first: boolean, at = 0): Promise<string | null> {
   const seeds = ONLY ? [ONLY] : [...WRITTEN.map((_x, k) => SEEDS + 1 + (k + at) % WRITTEN.length), ...Array.from({ length: SEEDS }, (_x, k) => k + 1)];
   for (const seed of seeds) {
@@ -528,7 +547,7 @@ async function play(codes: Code[], first: boolean, at = 0): Promise<string | nul
       const trail: string[] = [];
       let wrong: string | null;
       stats.walks++;
-      try { wrong = walk(codes[Math.max(0, (w % 6) - 3)] ?? codes[0], p, gen, seed * 1000 + w + (how === "durable" ? 500 : 0), how, w % WALKS ? STEPS : STEPS * LONG, w % 2 === 0, trail); } catch (e) { wrong = `threw ${(e as Error).stack}`; }
+      try { wrong = walk(codes[Math.max(0, (w % 6) - 2)] ?? codes[0], p, gen, seed * 1000 + w + (how === "durable" ? 500 : 0), how, w % WALKS ? STEPS : STEPS * LONG, w % 2 === 0, trail); } catch (e) { wrong = `threw ${(e as Error).stack}`; }
       if (!wrong) continue;
       if (first) return `seed ${seed}, ${name}, ${how}: ${wrong}`;
       failures++;
@@ -544,7 +563,7 @@ try {
     const why = await play([code], true, m.at);
     if (!why) failures++;
     console.log(`  ${why ? "ok  " : "FAIL"} mutation '${m.name}': ${why?.slice(0, 260) ?? "every walk passes"} (~${Math.round((performance.now() - t1) / 1000)} s)`);
-  } else await play([await codeOf(tmp, []), await codeOf(tmp, TIGHT[0]), await codeOf(tmp, TIGHT[1])], false);
+  } else await play([await codeOf(tmp, []), await codeOf(tmp, TIGHT[0]), await codeOf(tmp, TIGHT[2]), await codeOf(tmp, TIGHT[1])], false);
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 if (MUTATE) { console.log(failures ? `\n${failures} FAILED` : "\nevery mutation fails a walk"); process.exit(failures ? 1 : 0); }
 if (!ONLY) {

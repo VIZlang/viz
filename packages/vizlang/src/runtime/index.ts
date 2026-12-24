@@ -2011,8 +2011,9 @@ export class Runtime {
     const passed = (x: Sent) => (cs.every((c) => hasPassed(c, x.n, ordered)) || (x.id === undefined && x.n <= (side.w ?? 0))) && (fs ?? []).every((c) => hasPassed(c, x.n, ordered));
     for (const x of log) if (passed(x)) {
       drop(x, false);
-      // (every configuration knows the answer: no redelivery of the message is left)
-      if (rd?.end === x.n) rd = undefined;
+      // (every configuration passed the answer: no redelivery of the message is left. Of one up to `w` nothing says that
+      // the peer passed it, and the redelivery may still be on its way)
+      if (rd?.end === x.n && x.n > (side.w ?? 0)) rd = undefined;
     }
     for (;;) {
       const kept = ordered ? log.filter((x) => x.id === undefined) : log;
@@ -2038,6 +2039,11 @@ export class Runtime {
     if (!closed) return fol;
     const init = this.sem.ports[i].contract.initial;
     return fol.map((c) => (!c.f.length && c.p.length === side.log.length ? { ...c, e: init } : c));
+  }
+  /** The points at which the followed runs of `side`, a side with `fol`, have their peer send next: what it takes before
+   *  comes first, the last message of a closed conversation included, after which it starts again (`peerRestart`). */
+  private peerFollowed(i: number, side: PeerSide, closed: boolean): PeerConf[] {
+    return this.peerRestart(i, side, this.peerClosure(i, side.log, side.fol!), closed);
   }
   /** L0-F8: `cfg` of a closed conversation, with the point at which its peer has passed every message and
    *  started again (the model's `tidy` forgot the conversation, at some time that the runtime does not see). Every
@@ -2110,22 +2116,23 @@ export class Runtime {
    *  that reports it, only those moved, and with none that passed no message in flight the message waits ("defer"); of
    *  the others, none moves (of a unit, see `turnAway`). Null when nothing is added: no configuration sends it, or the
    *  side counts the sends it does not see already (`loss`, a queue out of order), or is not kept. A message deferred
-   *  is not sent yet: it comes again before any later one of its peer, and nothing is written for it. */
+   *  is not sent yet: it comes again before any later one of its conversation (E2; a client that gives it up: L0-F11), and
+   *  nothing is written for it. */
   private peerNotTaken(inst: Instance, s: State, i: number, key: Value | undefined, m: string, copy: boolean, run?: "rejected" | "refused"): PeerSide | "defer" | null {
     const p = this.sem.ports[i], ct = p.contract, kind = this.sem.kind[i];
     if (isRR(p) || (copy && !this.redelivers(i))) return null;
     const conv = kind === "plain" ? null : s.cv![i][this.sem.convIndex(s, i, kind === "inst" ? s.ik : key)];
     if (conv === undefined || !this.inOrder(i) || this.hasFault(i, "loss")) return null;
     const was = this.peerOf(inst, this.qkey(i, key), i);
-    const sent = (log: Sent[], cs: PeerConf[]) => this.peerClosure(i, log, cs).flatMap((c) => {
+    const sent = (cs: PeerConf[]) => cs.flatMap((c) => {
       const t = this.peerMove(i, c.e, Semantics.peerSendDir(p), m);
       return t === undefined ? [] : [{ ...c, e: t }];
     });
-    const moved = sent(logOf(was), was.cfg), cfg = [...was.cfg, ...moved];
+    const moved = sent(this.peerClosure(i, logOf(was), was.cfg)), cfg = [...was.cfg, ...moved];
     if (!was.fol || !run || copy) return moved.length ? this.peerNorm(i, was, cfg, was.fol) : null;
     // the conditions of a send made early (`lazyReceipt`), and its place in the model's queue counted
     const valued = this.valued(i, m), early = !valued && !p.dedup;
-    const sends = run === "rejected" && valued && p.provided ? [] : sent(was.log, this.peerRestart(i, was, was.fol, !!conv && conv.o === 0));
+    const sends = run === "rejected" && valued && p.provided ? [] : sent(this.peerFollowed(i, was, !!conv && conv.o === 0));
     const fol = sends.filter((c) => {
       const first = was.log.find((x) => x.id === undefined && !hasPassed(c, x.n, true));
       return !first || ((first.a ?? 0) + 1 <= ct.queue && !first.v && early);
@@ -2218,7 +2225,7 @@ export class Runtime {
       // no other message still in flight (the run would hold fewer messages than the runtime), the message is
       // deferred: no run of the model takes it with the runtime's state
       const valued = this.valued(i, head.m) || !!p.dedup;
-      const fol = this.peerRestart(i, was, this.peerClosure(i, was.log, was.fol), !!conv && conv.o === 0);
+      const fol = this.peerFollowed(i, was, !!conv && conv.o === 0);
       const moved: PeerConf[] = [];
       for (const c of fol) {
         const t = this.peerMove(i, c.e, Semantics.peerSendDir(p), head.m);

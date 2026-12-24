@@ -836,8 +836,8 @@ service S {
   names it once when the run starts, the messages it had sent are still handed on, a retry of a request it took is
   answered, and any other request gets 503 with `Retry-After: 60`: it was not taken, and may be sent again. A sender of
   `serveDurable` keeps the message and sends it again after that time; one of `serveHttp` makes its `attempts`, then
-  settles the message lost and calls `onLost`, as after any 5xx. To go on with the instance, run the version that stored
-  it on that store, and give the new version a store of its own.
+  settles the message lost and calls `onLost`, as after any 5xx that is no deferral. To go on
+  with the instance, run the version that stored it on that store, and give the new version a store of its own.
 - The rules and their proof are in [docs/design/item4-proof.md](design/item4-proof.md).
 
 ## Ordered values (0.1)
@@ -1638,7 +1638,9 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
 - Responses: 200 (`received`, `discarded` or `replayed`, with the `events` and the ids `sent`), 409
   (`rejected`, with the protocol `state`), 429 (`refused`: an opening beyond the port's `max`), 503 with
   `Retry-After: 1` (`deferred`: an opening that finds `max + 1` conversations on the port, or, with `"reason":
-  "receipt"`, a message that waits for the settlement of messages in flight; not taken, retry it), 500
+  "receipt"`, a message that waits for the settlement of messages in flight; not taken: send the same message again,
+  with the same `Message-Id`, after that time, and nothing later of that conversation before it is taken. A client that
+  gives it up and goes on has lost a message, and its port must declare `loss`), 500
   (`violation`: the step was refused; the sender gets the violation's `kind`, `property` and `code`, and its
   message and values, which can come from the component's state, go to `onViolation` only), 400 (a message the port does not have, a missing or extra field, a
   value outside its type, a keyed port without `Conversation-Key`), 413 (a body over the option `maxBody`, any safe
@@ -1649,7 +1651,11 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
   request after it; the refusal comes from a host callback that calls the runtime itself.)
 - Outgoing: each message the component sends is POSTed to the peer of its port with `Message-Id` and
   `Idempotency-Key` set to its id, and `Conversation-Key` on a keyed port. A 2xx or 4xx answer settles it; a network error, a timeout or a 5xx is
-  retried (3 tries by default), and then the message is lost: settled as lost, and passed to `onLost`. One queue
+  retried (3 tries by default), and then the message is lost: settled as lost, and passed to `onLost`. A 503 whose
+  body has `"outcome": "deferred"` is no such try: the message is sent again when the receiver asks (the body's
+  `retry_in`, in ms, else `Retry-After`, else `retryDelay`), for as long as it is deferred, and those behind it on its
+  queue wait. Nothing but `close` ends that wait, in which case the message is lost as above
+  (docs/design/durable-l0.md, 6.6). One queue
   (an entity's port, and on a keyed or `key exchange` port one conversation) is sent one message at a time, in order: a message
   is POSTed once the one before it on its queue is settled, whatever its retries. `peers` that cannot be read (a getter
   that throws) is a try that failed. A message on a port
@@ -1735,8 +1741,11 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   reports it through `onNotice`. A 503 or a 403 `runtime.peer_unauthenticated` of a VIZ receiver (verified; under
   `"none"`, with its fencing headers) keeps the unit in flight, outside the tries, never lost: it is handed again at
   the body's `retry_in` (ms) or `Retry-After` (a 503; whole seconds or an HTTP date, in any other form `retryDelay`), or
-  after `retryDelay` (a 403, reported). A hand-off whose header values HTTP does not carry as they are is never written,
-  and its unit is lost after its tries, with a notice that names the cause: a `Conversation-Key`, or the id of a unit of
+  after `retryDelay` (a 403, reported). A 503 whose body has `"outcome": "deferred"`, of a receiver that sends no
+  fencing headers (`serveHttp`), on a port not bound to a VIZ peer, keeps it too: it is tried again at the same instant,
+  outside the tries, and is no copy, since the answer says that the unit was not taken. A hand-off whose header values
+  HTTP does not carry as they are is never written, and its unit is lost after its tries, with a notice that names the
+  cause: a `Conversation-Key`, or the id of a unit of
   one message (which holds the sending instance's name), with a space or tab at an end, a control character or a
   character beyond Latin-1 (U+00FF). **Without `peerAuth`
   every request with a fencing header gets 403, and the sender takes no answer with fencing headers**: two durable

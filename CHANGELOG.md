@@ -34,6 +34,14 @@ breaking changes.
   fixed number of steps, some 100 ms at most: a contract with 100 kinds of message took 8.7 s. `test/durable-l0.ts` no
   longer leaves out the queues whose only messages were rejected, and has generated contracts whose messages cross and
   `--mutations`; `test/honest-peers.ts` plays honest random clients, brokers included, against both runtimes.
+- **`serveHttp` gave up a message that its receiver had deferred.** After three tries 200 ms apart, `Retry-After`
+  unread, the message was settled as lost, also on a port that declares no `loss`, and the next one was sent; the
+  receiver could then take a message of its own for one that the client had. A 503 whose body says `deferred` is no
+  longer a try: the message is sent again when the receiver asks, for as long as it is deferred, those behind it wait,
+  and `close` ends the wait. `serveDurable` did not lose such a message, but ignored `Retry-After` from a `serveHttp`
+  receiver and counted each new hand-off as a copy, which could report a breach of the `dup` budget; it no longer
+  does. Any other 5xx is as before. Two services that defer each other's message now wait where each gave its message
+  up (L0-F12, open).
 - **`viz run` with a `scale` below 1 reported violations that are not of the program.** Only the API has that option. A
   duration that is no whole number of ticks was rounded: at 0.1 ticks per ms a timer of 4 ms fired with one of 1 ms, and a
   property that `viz check` proves was broken. Such a scale is now refused (`trace.invalid`), for programs with and without

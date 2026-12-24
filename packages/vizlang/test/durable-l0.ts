@@ -1685,6 +1685,8 @@ service S { provides p: C  external pure ok(v: V): bool }
   out.push({ id: "L0-F8 (a conversation opened by a message that crossed the last one's end)", fixed: !end, saw: end ?? "B waits while More is in flight, and is taken once it settles" });
   const wire = await closedOverHttp(tmp);
   out.push({ id: "L0-F8 (the same over HTTP)", fixed: !wire, saw: wire ?? "B gets 503 with Retry-After while the client holds its answer to More, and 200 after it" });
+  const behind = await deferredBehind(tmp);
+  out.push({ id: "L0-F8 (a deferred message over HTTP, and one behind it)", fixed: !behind, saw: behind ?? "B, deferred more often than the client's tries, is sent until it is taken, C after it, and More reaches the client" });
   out.push({ id: "L0-F8 (a timeline value outside its window)", fixed: !line, saw: line ?? "Again waits for Expired's settlement, implies none, and is taken after it" });
   out.push({ id: "L0-F8 (rejected messages for ever)", fixed: !flood, saw: flood ?? "the client's side is as large after 200 as after 6, a configuration per state" });
   return out;
@@ -1967,6 +1969,59 @@ service S { provides cli: Cli  provides adm: Admin }`, "component C for S { on c
  *  instead, which the component takes for another opening: that does not say that it took Bye. And the client that
  *  sends A after it took Bye waits for Bye's settlement: refused before, A would be a step that no run of the model
  *  has with Bye in flight. */
+/** Two services over HTTP, each the peer of the other, and no fault declared. The client's B crossed Item and More, and
+ *  is deferred until More settles; the client sends C behind it. A client that gave B up after its tries and sent C would
+ *  have More settled though it never took it: C is sent only after B, or after More. */
+async function deferredBehind(tmp: string): Promise<string | null> {
+  const { serveHttp } = await import("../src/runtime/http.js"), http = await import("node:http");
+  const cli = `contract Cli { message A  message B(v: K)  message C  message Item  message More  queue 4
+  protocol { initial S  S ? A -> L  L ! Item -> I  I ! More -> M  L ? B -> W  M ? B -> Q  M ? C -> Z  W ? C -> Z } }`;
+  const adm = "type K = opaque\ncontract Admin { message Go  queue 1  protocol { initial I  I ? Go -> I } }";
+  const g = [await loadGenerated(load(`${adm}\n${cli}\nservice S { provides cli: Cli  provides adm: Admin }`, `component C for S { var s: int[0..3] = 0
+  on cli?A { s = 1 }  on cli?B(v) { s = 0 }  on cli?C { s = 0 }
+  on adm?Go { if s == 1 { s = 2  send cli!Item } else { if s == 2 { s = 3  send cli!More } } } }`), tmp, "behind-server"),
+  await loadGenerated(load(`${adm}\n${cli}\nservice P { requires cli: Cli  provides adm: Admin }`, `component D for P { var n: int[0..3] = 0
+  on adm?Go { if n == 0 { n = 1  send cli!A } else { if n == 1 { n = 2  send cli!B(new) } else { if n == 2 { n = 3  send cli!C } } } }
+  on cli?Item { }  on cli?More { } }`), tmp, "behind-client")];
+  const urls: string[] = [], saw: string[] = [], lost: string[] = [], servers: import("node:http").Server[] = [];
+  let itemGone = false, moreCame = 0, waits = 0;
+  const until = async (ok: () => boolean) => { for (let k = 0; k < 1000 && !ok(); k++) await new Promise((go) => setTimeout(go, 5)); return ok(); };
+  // the network in front of end `to`: Item arrives once B left, B once the server sent More, and More gets no answer
+  // until B was deferred five times, more than the client's tries
+  const net = async (to: 0 | 1) => {
+    const srv = http.createServer((req, res) => {
+      const xs: Buffer[] = [];
+      req.on("data", (x: Buffer) => xs.push(x));
+      req.on("end", async () => {
+        const m = req.url!.split("/").pop()!;
+        if (m === "Item") await until(() => itemGone);
+        if (m === "B") { itemGone = true; await until(() => moreCame > 0); }
+        if (m === "More" && ++moreCame && waits < 5) { req.socket.destroy(); return; }
+        const pass = ["message-id", "idempotency-key"].map((h) => [h, String(req.headers[h])]);
+        const a = await fetch(urls[to] + req.url, { method: "POST", headers: { "content-type": "application/json", ...Object.fromEntries(pass) }, body: Buffer.concat(xs) }), text = await a.text();
+        const how = (JSON.parse(text) as { outcome: string }).outcome;
+        if (how === "deferred") waits++; else saw.push(`${m} ${how}`);
+        res.writeHead(a.status, { "content-type": "application/json", "retry-after": "0" }).end(text);
+      });
+    });
+    servers.push(srv);
+    await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok));
+    return `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
+  };
+  const onLost = (o: Outbound) => { lost.push(o.msg); };
+  const server = await serveHttp(g[0], {}, { peers: { cli: await net(1) }, attempts: 1000, retryDelay: 20, onLost }), client = await serveHttp(g[1], {}, { peers: { cli: await net(0) }, retryDelay: 20, onLost });
+  urls.push(server.url, client.url);
+  try {
+    client.runtime.receive("e", "adm", "Go", [], { id: "1" });
+    await client.idle();
+    for (const id of ["1", "2"]) server.runtime.receive("e", "adm", "Go", [], { id });
+    for (const id of ["2", "3"]) client.runtime.receive("e", "adm", "Go", [], { id });
+    await until(() => saw.length === 5);
+    await Promise.all([server.idle(), client.idle()]);
+  } finally { await Promise.all([server.close(), client.close()]); for (const x of servers) { x.closeAllConnections(); x.close(); } }
+  const at = (m: string) => saw.findIndex((x) => x.startsWith(`${m} `));
+  return waits >= 5 && !lost.length && at("More") >= 0 && at("More") < at("B") && at("B") < at("C") ? null : `B deferred ${waits} times, then ${saw.join(", ")}; given up: ${lost.join() || "none"}`;
+}
 async function refusedOpening(tmp: string, R: typeof Runtime): Promise<string | null> {
   type M = [string, string, string];
   const again: M[] = [["S0", "C", "K"], ["K", "!Bye", "E"], ["K", "A", "L"], ["S0", "A", "L"], ["L", "A", "M"], ["M", "!More", "N"], ["N", "B", "F"], ["L", "!More", "V"], ["L", "B", "F"], ["V", "B", "F"], ["F", "!Y", "E"]];
@@ -2265,7 +2320,7 @@ const MUTATIONS: { name: string; from: string; to: string; also?: { from: string
   { name: "the side is not bounded", from: "if (peerLarge(cfg, its)) {", to: "if (!cfg.length) {" },
   { name: "the followed configurations are not bounded", from: "if (fol && peerLarge(fol, side.log)) {", to: "if (fol && !fol.length) {" },
   { name: "no date is outside its window", from: "|| x.type.k === \"date\" ||", to: "||" },
-  { name: "a rejected message moves nothing", from: "const moved = sent(logOf(was), was.cfg), cfg", to: "const moved: PeerConf[] = [], cfg" },
+  { name: "a rejected message moves nothing", from: "const moved = sent(this.peerClosure(i, logOf(was), was.cfg)), cfg", to: "const moved: PeerConf[] = [], cfg" },
   { name: "the configurations before a rejected message are dropped", from: "cfg = [...was.cfg, ...moved];", to: "cfg = moved.length ? moved : was.cfg;" },
   { name: "a rejected message moves another conversation's side", from: "return side && { qk, cut: [], side };", to: "return side && { qk: [...inst.peer.keys()].find((k) => k !== qk && k.startsWith(`${i}|`)) ?? qk, cut: [], side };" },
   { name: "a followed configuration sends a rejected message whose value the model keeps", from: "run === \"rejected\" && valued && p.provided ? [] : sent(", to: "sent(" },

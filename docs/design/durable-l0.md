@@ -353,7 +353,10 @@ On an exact port the reason decides what `fol` does, since each member is a run 
   without the send is not the runtime's any more, so only the moved ones stay, within the same conditions. One of them
   must have passed no message in flight; where none has, the opening waits (T4''), as a message taken does in step 4.
   Without that, a component that then opens the conversation itself could find the queue full where every run has room
-  (CX1);
+  (CX1). Where a run may send from is computed in one place for this case and for step 4 (`peerFollowed`): it takes
+  what it has before it (`peerClosure`), and only then starts again if the conversation is closed (`peerRestart`). An
+  earlier version did the two in the other order here, so a run that had the last message still to take did not start
+  again, nothing sent `M`, and the opening did not wait;
 - *a member of a unit*, *a timeline value outside its window*, *a redelivery that a record answers*: the runtime
   commits no step that the model has at that place, and the members stay. One case differs: a unit that stopped at its
   first message, rejected, leaves what `receive` of that message alone does.
@@ -377,11 +380,13 @@ function adds the moved configurations for it too, also when the record answers 
 those before stay for a copy or a broker that did not move. On a `provides` port without `dedup` no id is kept, and a
 message rejected for its window keeps none anywhere, so there a retry cannot be told from another send: it adds the
 configurations of a second send. That is safe and may delay the peer's next message until the messages in flight
-settle, which ends it (below, "A deferral ends"). On a request port nothing of this applies: rule RR-R returns the peer
-to the component's state in the model, `clientSends` does so in the runtime, and no reply is ever in flight there
-(RR-S). The two rules agree: each keeps the peer's state the model has after the refusal, which is `ev = mv` where the
-model has RR-R and the state after the send where it has rule 4 alone. A message not taken on a key with no
-conversation adds nothing either: no side is kept there, and the start below counts it.
+settle, which ends it (below, "A deferral ends"). It may also keep a message in flight that the peer took, so that a
+later step of the component is refused with `queue_full`: that is the step of the model's run with two sends, so it is
+within L0, and a program that `viz check` proves has no such run. On a request port nothing of this applies: rule RR-R
+returns the peer to the component's state in the model, `clientSends` does so in the runtime, and no reply is ever in
+flight there (RR-S). The two rules agree: each keeps the peer's state the model has after the refusal, which is `ev =
+mv` where the model has RR-R and the state after the send where it has rule 4 alone. A message not taken on a key with
+no conversation adds nothing either: no side is kept there, and the start below counts it.
 
 *Every path that turns a message away.* The rule is about what the peer did, so it holds wherever the runtime does not
 take a message that a peer may have sent. Each path ends in `peerNotTaken`, or has no send to count:
@@ -393,7 +398,7 @@ take a message that a peer may have sent. Each path ends in `peerNotTaken`, or h
 | `receive`: a redelivery that a `dedup` record answers (`replayed`), on a port with `redeliver` | `peerNotTaken`: `cfg` alone |
 | `receive`: a timeline value outside its window (T4) | `turnAway`, which writes what `peerNotTaken` gives: `cfg` alone |
 | `receiveUnit`: a member rejected or `refused`, so the unit is refused whole | `turnedAway`, then `turnAway` for each message, as above: `cfg`, and `fol` for a first message rejected |
-| `receive` and `receiveUnit`: deferred (T4', T4'', retention by age), a violation, a throw, more ids than the capacity | nothing is written: the message is still at its sender, which hands it again before any later one of its queue. For the explanations its send is the one that arrives then |
+| `receive` and `receiveUnit`: deferred (T4', T4'', retention by age), a violation, a throw, more ids than the capacity | nothing is written: by E2 the message is still at its sender, which sends it again before any later one of the conversation. For the explanations its send is the one that arrives then |
 | a request turned away early (a key used again, a window; item 9) | none: a request port has no reply in flight (RR-S), and RR-R returns the client |
 | a reply of a closed exchange (T2) | none: the exchange that is open has a side of its own |
 | a copy (rule 3, or on record) on a port without `redeliver`, a retry answered from the response index | none: no send. A broker's redelivery is none of these: it comes as a delivery, not as a retry of a request whose answer was lost |
@@ -432,19 +437,22 @@ difference.
 
 *A broker's redelivery.* An earlier version of step 2 asked, when a redelivery arrives, that the broker had passed all
 of `log`. The model asks it when the redelivery is *sent* (`redeliver` needs both queues empty), and the component may
-answer the message while the redelivery is on its way: its Nack was then settled though the broker had not taken it.
-So the side holds `rd`, the last message taken: its name, its id if it came with one, `n`, the number of the last
-message in `log` at the end of the step that took it, and `end`, the number of the last message of the step after
-which the component owes no answer (`Ack`, or the dead letter's `Nack`), if there was one. A redelivery of it leaves
-after the broker passed the messages up to `n` (what that step sent was in the queue before the broker could deliver
-again), and before it passes `end` (then the broker knows the answer). So step 2 keeps each configuration of step 1
-that passed all up to `n` and not `end`: moved if the broker's state sends the message, as `redeliver` moves `ev`, and
-unmoved otherwise. If the message arrives with the id of `rd`, it is no other message, and only those are kept; if one
-of the two has no id, or on a queue that has no side, it may also be a new send, and both are. `rd` ends when every
-configuration passed `end`. This is I6: the point of an explanation is right after the redelivery left, which is one
-of those. `fol` keeps step 2's old rule: a run that sends the redelivery so early holds it in its queue while the
-component goes on, and lemma F does not build that run. The mirror sends it as a message once it passed the answer, so
-the redelivery waits for that settlement at most.
+answer the message while the redelivery is on its way: its Nack was then settled though the broker had not taken it. So
+the side holds `rd`, the last message taken: its name, its id if it came with one, `n`, the number of the last message
+in `log` at the end of the step that took it, and `end`, the number of the last message of the step after which the
+component owes no answer (`Ack`, or the dead letter's `Nack`), if there was one. A redelivery of it leaves after the
+broker passed the messages up to `n` (what that step sent was in the queue before the broker could deliver again), and
+before it passes `end` (then the broker knows the answer). So step 2 keeps each configuration of step 1 that passed all
+up to `n` and not `end`: moved if the broker's state sends the message, as `redeliver` moves `ev`, and unmoved
+otherwise. If the message arrives with the id of `rd`, it is no other message, and only those are kept; if one of the
+two has no id, or on a queue that has no side, it may also be a new send, and both are. `rd` ends when every
+configuration passed `end`, or when the component takes its next message. On a side that was bounded ("The size of a
+side") a message numbered up to `w` leaves `log` once it settled, though no configuration says that the broker passed
+it: `rd` stays when `end` is one of those, and step 2 asks nothing about a message up to `w`, neither for `n` nor for
+`end`, so it keeps more configurations. This is I6: the point of an explanation is right after the redelivery left,
+which is one of those. `fol` keeps step 2's old rule: a run that sends the redelivery so early holds it in its queue
+while the component goes on, and lemma F does not build that run. The mirror sends it as a message once it passed the
+answer, so the redelivery waits for that settlement at most.
 
 *Where no side is kept (the start).* An earlier version of this section said that a rejected opening leaves nothing,
 since the queues of its entry are empty, so that both sides start again. That is false, and so was "there is no third
@@ -592,13 +600,14 @@ was joined into it meanwhile, and they are visited in the order they came. Measu
 12 to 100 kinds, first call in the process: 50 to 120 ms for all lengths together. On the ports of the corpus and of
 the pairs of section 8 the set is the one without the bound.
 
-*A deferral ends.* The start defers more than before, so each such deferral needs its end. Let `B` be deferred on
-queue `q`, and let `F` be the messages in flight on `q`. `B` is taken, or rejected by the gate or its window, at the
-first retry that finds nothing of `F` in flight and nothing sent on `q` since: the mirror, always in `fol`, is then
-exact (lemma F). Each message of `F` settles without `B`. An honest peer takes every message that reaches it, also one
-its protocol ignores there (`env_receive`), and does not wait for the answer to `B` before it does. That is a
-condition on the peer, and C4r names it (section 5.2, C4w): one that answers a message only once its own `B` was
-accepted waits on itself. What reports the take is:
+*A deferral ends.* The start defers more than before, so each such deferral needs its end. Let `B` be deferred on queue
+`q`, and let `F` be the messages in flight on `q`. `B` is taken, or rejected by the gate or its window, at the first
+retry that finds nothing of `F` in flight and nothing sent on `q` since: the mirror, always in `fol`, is then exact
+(lemma F). Each message of `F` settles without `B`, if the peer takes every message that reaches it, also one its
+protocol ignores there (`env_receive`), and does not wait for the answer to `B` before it does. That is a condition on
+the peer, and C4r names it (section 5.2, C4w): one that answers a message only once its own `B` was accepted waits on
+itself. A peer that is a VIZ service does not always meet it, since its runtime may defer a message of `F` until `B`
+settles: that case is open (section 7, L0-F12). What reports the take is:
 
 - in memory, the host's `settle`, which the refused step does not block: a deferral changes nothing and holds nothing
   (T4'');
@@ -792,7 +801,12 @@ spent only by `move`; a move before the first step is no move in the runtime, so
 - **E1 (peers follow their contracts).** Every message a peer sends is one its contract allows in the peer's protocol
   state, given the messages the peer has taken. (durable-proof.md 4.2 has "EA1: nothing": section 9.)
 - **E2 (the network).** Each queue is delivered in the order it was sent, unless the contract is `order none` or has a
-  `reorder` budget; losses stay within the `loss` budgets; a message the transport reports lost was not taken.
+  `reorder` budget; losses stay within the `loss` budgets; a message the transport reports lost was not taken. A
+  message that the runtime answered without taking it (`deferred`, a violation, a step that threw) was not delivered: it
+  is still on its way, and its sender sends the same message, with the same id, before any later one of that
+  conversation. A sender that gives it up and goes on has lost a message, which is allowed only within a `loss` budget.
+  `serveHttp` and `serveDurable` keep a deferred message, and those behind it, until it is taken (section 6.6); of a
+  client outside VIZ it is asked (docs/limitations.md; L0-F11).
 - **E3 (identity).** Every message carries an id (`receive`'s `id`, the `Message-Id` header), the same for the
   original and its copies and distinct for distinct messages, and, on a keyed port, its conversation's key.
 - **E4 (copies).** A copy of a peer's message that reaches the runtime is, on a `provides` port without `dedup`, a
@@ -899,7 +913,7 @@ and `env_receive` in between), are closed by the closure c2 the owner chose and 
   whose handler of the POST of `M` sends `B` and does not answer before `B` got a 2xx; it must answer `M` first, or
   answer it when `B` gets a 503 (`Retry-After`), as a broker does that delivers again within its answer to a Nack. In
   process it is a host that calls `settle` only after `receive` answered `received`. This is a condition on the
-  liveness, not on L0.
+  liveness, not on L0. Two VIZ services can come to wait for each other so though neither handler waits (L0-F12, open).
 - **L0-G (the choice of `ρ`), closed by lemma F.** The proof said that `ρ` follows an explanation that passes, before
   each message the runtime takes, exactly the messages the runtime takes off, so that `G` is empty. That is false.
   **CX2**: `contract Back { message A message M message N queue 2 protocol { initial I I ! M -> J1 J1 ? A -> K1
@@ -1302,25 +1316,31 @@ older generation is stale (T6). A timer the model has armed is scheduled; one it
 `serveHttp` is a host of the runtime: its server calls `receive` (one request at a time, synchronously), its `send` is
 the transport and calls `settle`, its `arm` is the scheduler. Its role in L0:
 
-- **Incoming.** A request becomes `receive(entity, port, msg, values, {id: Message-Id, key: Conversation-Key})`: E3
-  is the sender's. 400 (`BadMessage`), 500 with `outcome: "error"` (a thrown step, T9, or a reentrant delivery) leave
+- **Incoming.** A request becomes `receive(entity, port, msg, values, {id: Message-Id, key: Conversation-Key})`: E3 is
+  the sender's. 400 (`BadMessage`), 500 with `outcome: "error"` (a thrown step, T9, or a reentrant delivery) leave
   nothing recorded, and the sender's retry is a first send. On a `provides` port a repeated `Idempotency-Key` for the
   same entity, port and conversation key is answered from `replies` and never reaches the runtime: a copy that is not
   in `ρ` (E4). Only a step the runtime took is kept under the key: the 500 of a refused step (a violation) and the 503
-  of a deferred opening (T4') are not, as the 500 of a thrown step is not, so the sender's retry is delivered again,
-  as the header says. (Before, the adapter kept the 500 of a violation, except `runtime.reentrant_delivery`, and a
-  retry with the same key got it without delivery; after a violation the theorem is cut, so L0 did not depend on it.)
+  of a deferred message (T4', T4'') are not, as the 500 of a thrown step is not, so the sender's retry is delivered
+  again, as the header says. (Before, the adapter kept the 500 of a violation, except `runtime.reentrant_delivery`, and
+  a retry with the same key got it without delivery; after a violation the theorem is cut, so L0 did not depend on it.)
   An opening deferred by T4' is answered 503 with `Retry-After: 1`, which the sender retries.
-- **Outgoing.** `output` hands each message to its queue's publisher (one per entity, port and, on a keyed or `key exchange`
-  port, conversation): the first message of an idle queue is POSTed at once (with no peer URL, it settles inside
-  `output`, as before), a later one waits until the one before it settled, taken, refused or given up. A 2xx or 4xx
-  settles it (`settle`, T13 as `env_receive`: a peer that refused it ignores it, rule 2's "ignored"), a last failure
-  settles it as lost (`settle(…, "lost")`, T13 as `lose`, within the `loss` budget by E2). So one queue reaches the
-  peer in order, whatever the retries (E2 for the adapter; before the fix of L0-F2 each message was POSTed at once and
-  retried apart). A message a contract timeout discarded is still POSTed until its tries end, and a new conversation
-  with the same key waits for it: a delay of the network, which the model has. A settlement is processed only after
-  the answer reaches this process, while the peer may already
-  have acted; the lazy receipt (section 3) covers that window (L0-F1).
+- **Outgoing.** `output` hands each message to its queue's publisher (one per entity, port and, on a keyed or `key
+  exchange` port, conversation): the first message of an idle queue is POSTed at once (with no peer URL, it settles
+  inside `output`, as before), a later one waits until the one before it settled, taken, refused or given up. A 2xx or
+  4xx settles it (`settle`, T13 as `env_receive`: a peer that refused it ignores it, rule 2's "ignored"), a last
+  failure settles it as lost (`settle(…, "lost")`, T13 as `lose`, within the `loss` budget by E2). So one queue reaches
+  the peer in order, whatever the retries (E2 for the adapter; before the fix of L0-F2 each message was POSTed at once
+  and retried apart). A 503 whose body says `deferred` settles nothing and is no try: the message is sent again when
+  the receiver asks (`retry_in`, else `Retry-After`), as often as it is deferred, and those behind it on its queue
+  wait, as E2 asks. Before, it was given up after three tries 200 ms apart, on a port without a `loss` budget too, and
+  the next message could imply a receipt that did not happen. The adapter bounds that wait by nothing but `close`,
+  which settles the message as lost: it is as long as the receiver's deferral, whose end is that of section 3 ("A
+  deferral ends"; L0-F9 for the case left). `serveDurable` does the same towards a receiver that sends no fencing
+  headers, inside the hand-off: the answer proves that the unit was not taken, so what follows is no copy. A message a
+  contract timeout discarded is still POSTed until its tries end, and a new conversation with the same key waits for
+  it: a delay of the network, which the model has. A settlement is processed only after the answer reaches this
+  process, while the peer may already have acted; the lazy receipt (section 3) covers that window (L0-F1).
 - **Timers.** `arm` fires each scheduled firing with its generation when the clock reaches its deadline, and arms it
   again if it wakes early: E5 holds for it, up to the event loop's delay (beyond the lag, A1).
 
@@ -1611,9 +1631,17 @@ none, so its retry, or the client's next message, settled what the client had no
 these since the side was made. (6) A redelivery that a `dedup` record answers moved the broker and not its side. (7)
 The start's bound was on its nodes and not on its work, which took seconds for a contract with 40 kinds or more. (1),
 (2), (5) and (6) had one root: a message that is not taken went through code written for one that is. It has its own
-function now, and no other place writes a side for it (section 3). Checked by the pairs `inline/rejected*`, by 100
-generated contracts whose messages cross, by the mutations of `--mutations` here and in test/honest-peers.ts, and in
-the durable runtime by the gate `settle` of test/durable-runtime.ts, on both stores.
+function now, and no other place writes a side for it (section 3). **What the fourth fix left out** (found by the
+fourth review of the proof). (1) A side past its bound drops a message up to `w` once it settled, and took that for a
+proof that every configuration had passed it: a redelivery still on its way was forgotten, and a message that the
+broker had not taken was settled (76 messages of the component, `redeliver` and `loss 1`). (2) The proof said that a
+deferred message comes again before any later one of its sender. `serveHttp` gave it up after three tries, so that of
+two proved services that declare no fault one lost a message (section 6.6). (3) A followed run started again before it
+took the last message and not after (section 3, the refused opening), so lemma F was false after a dead letter whose
+`Nack` leads to a state that is not the initial one: the component's next message was refused with `queue_full`, where
+a run has room. Checked by the pairs `inline/rejected*`, by 100 generated contracts whose messages cross, by the
+mutations of `--mutations` here and in test/honest-peers.ts, and in the durable runtime by the gate `settle` of
+test/durable-runtime.ts, on both stores.
 
 ### L0-F9. A component that always has a message in flight can delay an honest peer's message for ever (open)
 
@@ -1623,7 +1651,12 @@ Section 5.2 had this for a peer whose real run lemma F does not follow. Since th
 honest peer whose opening crossed the end of its last conversation.
 
 **Consequence.** No message is lost and no step differs from the model's: the peer's message waits. The runtime before
-took it and settled a message that the peer might not have taken.
+took it and settled a message that the peer might not have taken. The messages behind it on its queue wait too: a
+sender of `serveHttp` or `serveDurable` holds them, for as long as the deferral lasts. Nothing else bounds that wait.
+When the deferral ends, the message is taken at the sender's next attempt, at most a `Retry-After` (1 s) and the time
+of the attempts later, if no other message of the component is in flight by then.
+
+A peer that is a VIZ service may defer too, and then the wait can last for ever with nothing sent any more (L0-F12).
 
 **Solutions.** (a) Store the last side of a closed key, and follow in `fol` the run in which the opening was sent
 early in that conversation: the peer's real run is then followed, and lemma F ends the deferral at the settlements of
@@ -1650,16 +1683,82 @@ received, and Ack is settled. A random walk of test/honest-peers.ts found it in 
 looked only at what had been handed to it; the broker of that test now keeps the row, as `Runs` and the model do. A
 contract with one message at a time (`std/broker.viz`) has no reply from before the step, only the step's own.
 
-**Consequence.** For such a broker, a reply is settled that it did not get, as in L0-F8. The version before the third
-fix of L0-F8 does the same.
+*The step's own reply.* A consumer that answers in the step that takes the message is the usual use of
+`std/broker.viz`, and it is concerned as much: the component takes Job and sends Nack 1; the broker, which has not got
+Nack 1, delivers Job again after its time; Job is received, and Nack 1 is settled; so it goes on with Nack 2. Both
+are settled, and the broker took neither.
+
+**Consequence.** For such a broker messages are lost: a reply is settled that it did not get, as in L0-F8, and the
+durable runtime does not hand it again. The version before the third fix of L0-F8 does the same. Until this is closed,
+the broker must have taken the component's replies in the conversation, the one to the very message included, before it
+delivers that message again (docs/limitations.md).
 
 **Solutions.** (a) Where the step that took the message sent nothing on the queue, count the configurations from before
 `n` too: a redelivery then implies none of the earlier replies. It only adds configurations, so it is safe, and it
-costs nothing where the step answers, or where no earlier reply is in flight. (b) Count them in every case: the
-redelivery that follows a Nack of the same step then waits for the Nack's settlement, so a broker that delivers again
-within its answer to the POST of the Nack gets a 503 where it gets a 200 now (L0-F1). (c) Keep the row, and say in
-limitations.md that the broker's timeout must be longer than the time in which a reply reaches it. (a) is the one to
-try first; the choice between (b) and (c) for the step's own reply is one about the declared row, and is not made here.
+costs nothing where the step answers, or where no earlier reply is in flight. For a step that answers it changes
+nothing, so it does not close the usual case above. (b) Count them in every case: the redelivery that follows a Nack of
+the same step then waits for the Nack's settlement, so a broker that delivers again within its answer to the POST of
+the Nack gets a 503 where it gets a 200 now (L0-F1). (c) Keep the row, and say in limitations.md that the broker's
+timeout must be longer than the time in which a reply reaches it. Only (b) covers the step's own reply without a
+condition on the broker. The choice between (b) and (c) for that reply is one about the declared row, and is not made
+here; (a) is of use beside (c) alone.
+
+### L0-F11. A client outside VIZ that gives up a deferred message (open)
+
+**What.** E2 asks that the sender of a deferred message sends it again before any later one of the conversation. The
+adapters do (section 6.6). A client outside VIZ is asked to by docs/limitations.md and the HTTP section of spec.md, and
+nothing makes it: one with three tries and a queue of its own goes on with its next message.
+
+**Reproduction.** S ? A -> L, L ! Item -> I, I ! More -> M, L ? B(v: K) -> W, M ? B -> Q, M ? C -> Z, W ? C -> Z,
+with no fault declared. The client sends A, takes Item, and sends B, which it had written from L; the component has sent
+More. B is deferred, since it may come from L or from M. The client gives B up and sends C. Only M sends C where no B
+came, so C is received and implies More: More is settled, and the client never took it.
+
+**Consequence.** The client has broken E2 (it lost B, and the port has no `loss`), so Theorem L0 says nothing here. But
+what the component loses is a message of its own, More, for a fault of the client that the runtime has seen.
+
+**Solution.** Add the moved configurations at the deferral, as for a message rejected in a unit: `cfg` alone, by
+`peerNotTaken` with no `run`, and `fol` as it is. *It only widens* `cfg`, so it infers fewer receipts and never one
+more (section 3, "Why this is I6": the client has sent `M`, or this is no send of it). Once `M` itself is taken, the
+configurations added are gone with the others that do not send it, unless the contract lets `M` be sent twice in a row.
+*Does it close the case?* Yes: in the reproduction, on a trial copy of the runtime, C comes from W too, implies
+nothing, waits for the settlement of More, and is received after it. It does not give the component B, which its client
+lost. *What does it cost?* The side is stored, so a deferral, which writes nothing now, writes the instance where the
+side changes. That is not a commit for each 503: a retry of the same message from the same side adds nothing new,
+unless the contract lets it be sent twice in a row, when each retry adds the configurations of one more send, up to the
+bound of a side. In the walks of test/honest-peers.ts such a copy wrote a side at 446 of 1,297 deferrals, and every
+other number of the test was the same: no deferral more and no receipt less. Two points must be settled in the build:
+whether the side keeps the id of the deferred message, so that a retry never counts as another send (the narrower form,
+and one more stored field), and the durable runtime's rule that a deferral commits nothing (T4'', durable-proof.md),
+which a commit of the side alone would change.
+
+**Recommendation.** Build it, with the id kept. The rule for clients stays all the same: it is what a lost B is about.
+
+### L0-F12. Two VIZ services can wait for each other for ever (open)
+
+**What.** A deferral ends because the peer takes what comes. A peer that is a VIZ service may defer it. Where the
+runtime of each follows no run that is the other's real one (section 5.2, C4r), each can defer the first message of the
+other until its own message settles, and neither ever does.
+
+**Reproduction.** S0 ? B -> S1, S0 ? C -> S1, S1 ? C -> S3, S1 ! X -> S3, keyed, `queue 3`; `viz check` proves the
+server and the client, and no fault is declared. The client sends B, and the server takes it. The server sends X, which
+ends its conversation, and the client sends C, which ends its own: the two cross. X is rejected at the client; at the
+server C opens a conversation. The server sends X again, and the client, which has begun a new conversation, sends B. X
+can be sent only after B for what the client's runtime follows, and B only after X for what the server's follows. Over
+`serveHttp` both are answered 503 for as long as the services run. In seeded walks of two services on the two ends of a
+contract (1,110 contracts, 60 walks each), 5 of 66,600 ended so, each on a key that is used again after two messages
+crossed at its end.
+
+**Consequence.** Nothing is settled that was not taken, and no step differs from the model's: the two queues of that key
+stop, the others go on. Before the adapter kept deferred messages (section 6.6), each side gave its message up after
+three tries, on a port without a `loss` budget: the wait was short, and what it ended in was a lost message.
+
+**Solutions.** (a) Follow the peer's real run across the end of a conversation (L0-F9, solution (a)): neither message
+is deferred then. (b) Take the message with `G` not empty (L0-F9, solution (b)). At one of the two ends that is enough,
+since its take settles the message of the other: so it can be the rule of the end that `requires` the port alone. (c)
+Have a sender that waits longer than some time give up: that is the lost message again, and is not a solution. The end
+that takes under (b) needs the same argument as in L0-F9, so the two are to be solved together. What was planned there,
+to bound the wait by the number of messages settled, holds only for a peer that takes what comes.
 
 ## 8. The bounded check (G7)
 
@@ -1762,10 +1861,11 @@ more than before the first rejected message. A side past its bound tells later m
 all is settled (`largeHeals`); an opening refused past `max` is handed again, or followed by another message, or waits
 for a settlement (`refusedOpening`); a first conversation, on a contract where the start is the initial state alone, is
 received without a wait, so that a start too wide is seen (`firstConversation`), also in a runtime that takes no units;
-and a contract with too much work for the start gets the widest one, and a common one does not (`startWork`). And the
-set `Start(i)` is compared with 223 seeded contracts of ten kinds (no fault, late, `dedup`, `dup`, `loss`, `reorder`, a
-broker, its dead letter, an opening by either side, a contract timeout), each over 60 walks of the two sides written
-apart from the runtime: each of the 67,752 points that the walks reach is in the set.
+two services over HTTP, one with a message deferred more often than its sender's tries, and one behind it
+(`deferredBehind`); and a contract with too much work for the start gets the widest one, and a common one does not
+(`startWork`). And the set `Start(i)` is compared with 223 seeded contracts of ten kinds (no fault, late, `dedup`,
+`dup`, `loss`, `reorder`, a broker, its dead letter, an opening by either side, a contract timeout), each over 60 walks
+of the two sides written apart from the runtime: each of the 67,752 points that the walks reach is in the set.
 
 `--mutations` breaks the rule in 56 ways, each of which fails a check. It also runs every check with each bound at its
 smallest (each side bounded at once; one message kept in order; the widest start): the code must then pass all those
@@ -1781,24 +1881,28 @@ written in the test apart from the runtime, follows the runs of the contract's t
 far, and one of them must have the queue full, or the port at its `max`. The refused step changes nothing, and the walk
 goes on; before, the first violation ended it in silence.
 
-504 fixed seeds, over the fault forms (none, late, a timeline value, a date, a contract timeout, `dedup`, `dup`,
-`loss`, `reorder`, `redeliver` with and without `dedup`, `dead_letter`), on ports that the component provides or
-requires, of the three kinds with a conversation or without, in memory and on the durable runtime, there with units of
-two messages and restarts. A message rejected or refused may be handed again as it was; a client that was turned away,
-or a broker after a dead letter, starts again. One walk of each program is four times as long. A third of the walks
-runs with a bound at its smallest: `PEER_KEEP`, or the size of a side. Ten more contracts are written for what a
-generated one seldom has, each with the beginning of a walk that reaches it. In all: 407 programs, 7,506 walks, 58,023
-messages, 9,050 rejected, 4,419 refused, 1,044 deferred, 2,600 handed again after they were turned away, 3,332
-violations, 3,397 restarts, and no failure. Run once with ten times the seeds: 4,016 programs, 72,468 walks, 549,543
-messages, 24,880 handed again, 35,703 violations, 31,988 restarts, and no failure.
+546 fixed seeds, over the fault forms (none, late, a timeline value, a date, a contract timeout, `dedup`, `dup`,
+`loss`, `reorder`, `redeliver` alone, with `dedup` and with `loss`, `dead_letter`), on ports that the component
+provides or requires, of the three kinds with a conversation or without, in memory and on the durable runtime, there
+with units of two messages and restarts. A message rejected or refused may be handed again as it was; a client that was
+turned away, or a broker after a dead letter, starts again. One walk of each program is four times as long. Half of the
+walks run with a bound at its smallest, `PEER_KEEP` or the size of a side, or with a side of two places, which is
+bounded with two messages in flight and then tells the next one apart. Twelve more contracts are written for what a
+generated one seldom has, each with the beginning of a walk that reaches it. In all: 442 programs, 8,172 walks, 61,067
+messages, 9,704 rejected, 5,745 refused, 1,297 deferred, 2,926 handed again after they were turned away, 3,535
+violations, 3,447 restarts, and no failure. With ten times the seeds: 4,276 programs, 77,184 walks, and no failure. The
+first run with that many had one, of the test and not of the runtime: `Runs` counted one send for a message turned away
+and handed again on a port that keeps no id of it, where the model also has the run with two (section 3, "Where nothing
+is added"; `viz run` gives the same violation for it).
 
-With `--mutations` the test runs against the runtime with a defect put in it, 13 of them: those that an earlier form of
+With `--mutations` the test runs against the runtime with a defect put in it, 15 of them: those that an earlier form of
 this test let pass (the bound of a side that keeps one state, a message past `PEER_KEEP` forgotten, no date in rule 4,
 no contract timeout in the start, a redelivery without an id not recognised, a required port that starts from the
 initial state alone, a unit's members that the component would take not counted, no start again), and those of the
 messages not taken (a refused opening that drops the configurations before it, a unit refused past `max` that is not
 counted, a redelivery answered from its record that is not counted, a unit of which the first message alone is counted,
-and a false violation). Each must fail a walk.
+and a false violation), a redelivery forgotten when a bounded side drops the answer, and a followed run that starts
+again before it takes the last message. Each must fail a walk.
 
 What it does not cover: the runs are the model's, so the environment in them satisfies E1 to E5 and C4f by
 construction (the test settles each message when the model's peer takes it, in that order, or later with

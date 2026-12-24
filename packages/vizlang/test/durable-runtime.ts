@@ -426,7 +426,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-no-deadline", what: "a try bounded by its socket's idle timeout only (from its connection, and reset by every byte)", file: HTTP,
     edits: [["    const deadline = setTimeout(() => { req.destroy(new Error(\"timeout\")); }, Math.min(MAX_WAIT, timeout));", "    const deadline = undefined;\n    req.setTimeout(timeout, () => { req.destroy(new Error(\"timeout\")); });"]] },
   { name: "http-pause-not-cut", what: "a close leaves the pauses between tries armed (the hand-off waits them out)", file: HTTP,
-    edits: [["    for (const p of pauses) { clearTimeout(p.h); p.go(); }\n", ""]] },
+    edits: [["    pauses.cut();\n", ""]] },
   { name: "http-onerror-rejection", what: "an onError that returns a rejected promise leaves an unhandled rejection", file: HTTP,
     edits: [["=== \"function\")\n      (r as PromiseLike<unknown>).then(undefined,", "=== \"function\" && r === 0)\n      (r as PromiseLike<unknown>).then(undefined,"]] },
   { name: "http-timer-breach-dropped", what: "PO11, option (a): serveDurable without the host's onBreach reports a breach to no one (it stays pending, unreported)", file: HTTP,
@@ -640,7 +640,7 @@ const MUTATIONS: Mutation[] = [
   { name: "unit-counts-forgotten", what: "PO11 (i): a refused unit's commit keeps the counts of the observations as before the unit (the next occurrence gets the number of one recorded)", file: "runtime/index.ts",
     edits: [["...(a.obs ? { obs: a.obs } : {}) };\n  }", "...(b.obs ? { obs: b.obs } : {}) };\n  }"]] },
   { name: "rejected-moves-nothing", what: "L0-F8: a message of an honest client that the component rejects does not move the client's side (its next message then settles one it never took)", file: "runtime/index.ts",
-    edits: [["const moved = sent(logOf(was), was.cfg), cfg", "const moved: PeerConf[] = [], cfg"]] },
+    edits: [["const moved = sent(this.peerClosure(i, logOf(was), was.cfg)), cfg", "const moved: PeerConf[] = [], cfg"]] },
   { name: "a-unit-turned-away-moves-nothing", what: "L0-F8 on a unit receipt, the path of a VIZ sender's hand-offs: a unit refused since a member is rejected does not move the client's side", file: "runtime/durable/index.ts",
     edits: [["inst = this.inner.turnedAway(x, inst, inp.port, inp.key, inp.msgs, ds.length === 1 && last.outcome === \"rejected\");", "void 0;"]] },
   { name: "a-unit-refused-past-max-moves-nothing", what: "L0-F8 on a unit receipt: a unit refused since its opening is past `max` does not move the client's side", file: "runtime/durable/index.ts",
@@ -1057,7 +1057,7 @@ const MUTATIONS: Mutation[] = [
   { name: "timeout-over-longest-timer", what: "a `timeout` over the longest timer given to setTimeout as it is (each try cut at once)", file: HTTP,
     edits: [["Math.min(MAX_WAIT, timeout));", "timeout);"]] },
   { name: "pause-over-longest-timer", what: "a `retryDelay` over the longest timer given to setTimeout as it is (the next try follows at once)", file: HTTP,
-    edits: [["go(); }, Math.min(MAX_WAIT, ms)), go };", "go(); }, ms), go };"]] },
+    edits: [["go(); }, Math.min(MAX_WAIT, left)), go };", "go(); }, left), go };"]] },
   { name: "receiver-403-silent", what: "11.2: the receiver does not report a request it refuses with 403", file: HTTP,
     edits: [["error: why.text }); reportRefused(sender.from, why.cause, why.text); return; }", "error: why.text }); return; }"]] },
   { name: "receiver-403-every", what: "11.2: the receiver reports every request it refuses with 403, not once per store and cause", file: HTTP,
@@ -1719,11 +1719,11 @@ const MUTATIONS: Mutation[] = [
   { name: "timer-firing-at-once", what: "a firing that the clock cut is tried again with no pause", file: HTTP,
     edits: [["(runtime.cutByClock(t.entity, e) ? later : report)(e)", "(runtime.cutByClock(t.entity, e) ? (x: unknown) => { hold(t, 0, a); reportOf(opts, t, x); } : report)(e)"]] },
   { name: "peers-no-pause", what: "a message whose peers cannot be read is tried again with no pause", file: HTTP,
-    edits: [["      if (k) await new Promise((r) => setTimeout(r, retryDelay));\n", "      if (k && base) await new Promise((r) => setTimeout(r, retryDelay));\n"]] },
+    edits: [["      if (wait !== undefined) await pauses.of(wait);\n", "      if (wait !== undefined && base) await pauses.of(wait);\n"]] },
   { name: "peers-two-tries", what: "a message whose peers cannot be read is lost before its last try", file: HTTP,
     edits: [["if (!base) continue;", "if (!base) { if (k >= 1) break; continue; }"]] },
   { name: "peers-many-tries", what: "a message whose peers cannot be read is tried more than `attempts` times", file: HTTP,
-    edits: [["for (let k = 0; k < attempts; k++) {\n      if (k) await new Promise(", "for (let k = 0; k < 2 * attempts; k++) {\n      if (k) await new Promise("]] },
+    edits: [["for (let k = 0; k < attempts; k++) {\n      if (wait", "for (let k = 0; k < 2 * attempts; k++) {\n      if (wait"]] },
   { name: "timer-close-dispatch", what: "a timer's callback of serveHttp whose clock read closes the adapter still takes the step", file: HTTP,
     edits: [["      if (closed) return;\n      if (t.at - now > 0) { hold(t, partOf", "      if (t.at - now > 0) { hold(t, partOf"]] },
   { name: "timer-close-arm", what: "an arm of serveHttp whose clock read closes the adapter still arms the timer", file: HTTP,
@@ -1738,6 +1738,18 @@ const MUTATIONS: Mutation[] = [
     edits: [["queueMicrotask(() => { reportOf(opts, t, e); });", "const at = a; queueMicrotask(() => { queueMicrotask(() => { if (armedAs.get(nameOf(t)) === at) reportOf(opts, t, e); }); });"], ["  const nameOf = scheduledName;\n", "  const nameOf = scheduledName, armedAs = new Map<string, Armed>();\n"], ["    const a = armedNow();\n    let wait = pause;", "    const a = armedNow();\n    armedAs.set(nameOf(t), a);\n    let wait = pause;"]] },
   { name: "no-try-no-reason", what: "a message lost with no try made says nothing of why", file: HTTP,
     edits: [["why = `no try is made (attempts: ${attempts})`;", "why = \"\";"]] },
+  { name: "deferral-is-a-try", what: "serveHttp gives up a message that its receiver defers after `attempts` tries, and sends the next one", file: HTTP,
+    edits: [["?? undefined, retryDelay); k--; continue; }", "?? undefined, retryDelay); continue; }"]] },
+  { name: "deferral-wait-unread", what: "serveHttp sends a deferred message again after `retryDelay`, whatever its receiver asks", file: HTTP,
+    edits: [["wait = waitAsked(answer, res.headers.get(\"retry-after\") ?? undefined, retryDelay); k--;", "wait = retryDelay; k--;"]] },
+  { name: "deferral-any-503", what: "every 503 with an outcome is a deferral (a message that its receiver refuses is sent for ever)", file: HTTP,
+    edits: [["as { outcome?: unknown }).outcome === \"deferred\"", "as { outcome?: unknown }).outcome !== undefined"]] },
+  { name: "deferral-bare-unknown", what: "serveDurable takes the deferral of a receiver without fencing headers for no answer: each hand-off after it is counted as a copy", file: HTTP,
+    edits: [["while (r && typeof r === \"object\" && r.bare", "while (false && r && typeof r === \"object\" && r.bare"]] },
+  { name: "deferral-bare-on-bound-port", what: "11.2: a deferral without fencing headers believed on a port bound to a VIZ peer", file: HTTP,
+    edits: [["r.bare && !bound && isDeferral(", "r.bare && isDeferral("]] },
+  { name: "http-close-leaves-deferral", what: "a close of serveHttp leaves a deferred message to wait as long as its receiver asked", file: HTTP,
+    edits: [["closed = true; pauses.cut(); for", "closed = true; for"]] },
   { name: "peers-uncaught", what: "serveHttp reads `peers` outside a try when it sends", file: HTTP,
     edits: [["catch (e) { unread = true; why = `the peer URL", "catch (e) { if (e) throw e; unread = true; why = `the peer URL"]] },
   { name: "peers-lost-at-once", what: "a message of serveHttp whose peers cannot be read at the first try is lost", file: HTTP,
@@ -7857,6 +7869,43 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     f.ok((times === 1 ? got.length === 2 && got[0]! < got[1]! && !lost.length : !got.length && lost.length === 2 && lost.every((x) => /cannot be read: the peers are down/.test(x)) && n === 6 && [1, 2, 4, 5].every((k) => at[k]! - at[k - 1]! >= PAUSE - 2)),
       `[${b}] ${how}, peers that cannot be read ${times === 1 ? "at the first try" : "at any"}: ${times === 1 ? "both messages arrive, in order" : "both messages lost, and said so"} (${got.join()} arrived; lost ${JSON.stringify(lost)}; ${n} readings, at ${at.map((x) => Math.round(x - at[0]!)).join()} ms)`);
   })());
+  // a message that its receiver defers (a 503 of this wire, here of a receiver that sends no fencing headers) is no try that
+  // failed: it is sent again, the same, when the receiver asks, before any later one of its queue, and is no copy; a close
+  // ends its wait. Any other 503 is a try, and on a port bound to a VIZ peer such an answer is none
+  for (const how of ["serveHttp", "serveDurable"] as const) for (const what of ["deferred", "another 503", "a close", "a bound port"] as const) {
+    if (how === "serveHttp" ? what === "a bound port" : what === "another 503") continue;
+    cases.push((async () => {
+      const got: string[] = [], at: number[] = [], lost: string[] = [], told: string[] = [];
+      const sink = http.createServer((q, r) => {
+        q.resume();
+        q.on("end", () => {
+          got.push(String(q.headers["message-id"])); at.push(performance.now());
+          const k = got.length, wait = what === "deferred" ? k < 6 : true;
+          // (the body's `retry_in` goes before the header)
+          r.writeHead(wait ? 503 : 200, { "content-type": "application/json", ...(wait ? { "retry-after": what === "a close" ? "3600" : "0" } : {}) });
+          r.end(JSON.stringify(!wait ? {} : { outcome: what === "another 503" ? "refused" : "deferred", ...(what === "deferred" && k === 5 ? { retry_in: PAUSE } : {}) }));
+        });
+      });
+      await new Promise<void>((r) => sink.listen(0, "127.0.0.1", r));
+      const ad = { retryDelay: what === "another 503" ? 5 : 20_000, onLost: (_o: unknown, why: string) => { lost.push(why); }, peers: { out: `http://127.0.0.1:${(sink.address() as { port: number }).port}` } };
+      const pair = () => crypto.generateKeyPairSync("ed25519"), peerAuth = what === "a bound port" ? { key: pair().privateKey, peers: { SB: pair().publicKey }, ports: { out: "SB" } } : "none" as const;
+      const s = how === "serveHttp" ? await mod.H.serveHttp(out, {}, ad)
+        : await mod.H.serveDurable(out, { ...ad, store: backendOf(mod, b).forRun(), generation: 1, peerAuth, onNotice: (x) => { if (!x.startsWith("peerAuth")) told.push(x); }, onBreach: (_x, xs) => { told.push(...xs); } });
+      let closed = false;
+      try {
+        for (const id of ["g1", "g2"]) s.runtime.receive("e", "cli", "Go", [], { id, ack: () => {} } as { id: string });
+        await until(() => (what === "deferred" ? got.length >= 7 : what === "another 503" ? lost.length >= 2 : what === "a close" ? got.length >= 1 : told.length > 0), 6000);
+        // (the answer to the first POST, before the close)
+        if (what === "a close") await sleep(PAUSE);
+      } finally { await s.close(); closed = await until(() => how === "serveDurable" || what !== "a close" || lost.length === 2, 2000); sink.closeAllConnections(); sink.close(); }
+      const [m1, m2] = [...new Set(got)], n1 = got.filter((x) => x === m1).length, saw = `${got.join()} arrived; lost ${JSON.stringify(lost)}; told ${JSON.stringify(told)}`;
+      if (what === "deferred") f.ok(got.length === 7 && n1 === 6 && got[6] === m2 && at[5]! - at[4]! >= PAUSE - 2 && !lost.length && !told.length,
+        `[${b}] ${how}, a message deferred five times: sent again when its receiver asks, then taken, then the next one, none lost and none counted as a copy (${saw}; the last wait ${Math.round(at[5]! - at[4]!)} ms, ${PAUSE} asked)`);
+      else if (what === "another 503") f.ok(got.length === 6 && n1 === 3 && lost.length === 2, `[${b}] ${how}, a 503 that is no deferral: a try, and the message is lost after three (${saw})`);
+      else if (what === "a close") f.ok(got.length === 1 && closed && lost.every((x) => /closed/.test(x)), `[${b}] ${how}, a close while a message waits for an hour: it ends the wait (${saw})`);
+      else f.ok(got.length === 1 && told.length === 1 && /asserts nothing/.test(told[0]!), `[${b}] ${how}, a deferral without fencing headers on a port bound to a VIZ peer: no answer (${saw})`);
+    })());
+  }
   // a port already taken, or none at all: refused, with nothing left running; and once an adapter listens, an error of its server
   // is the host's: not swallowed (with no listener of the host's, the emitter throws it), and the adapter serves on
   const listens = async () => {
@@ -12653,6 +12702,7 @@ const OWN_GATE: Record<string, string[]> = {
     "timer-cut-kept", "timer-cut-of-the-inner", "timer-armed-twice", "timer-breach-clock-lost",
     "timeout-clock-lost", "timeout-callback-clock-lost", "timer-firing-at-once",
     "peers-no-pause", "peers-two-tries", "peers-many-tries",
+    "deferral-is-a-try", "deferral-wait-unread", "deferral-any-503", "deferral-bare-unknown", "deferral-bare-on-bound-port", "http-close-leaves-deferral",
     "timer-close-dispatch", "timer-close-arm", "timer-reports-another-error",
     "timer-reports-another-timer", "timer-reports-twice", "timer-arming-error-dropped",
     "no-try-no-reason",

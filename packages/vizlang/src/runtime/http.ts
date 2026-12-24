@@ -19,7 +19,7 @@
 // beyond the port's `max`; 503 {"outcome": "deferred"} with Retry-After: an opening while the port has `max + 1`
 // conversation entries (closed ones whose replies are still in flight), or, with "reason": "receipt", a peer's
 // message that waits for the settlement of messages in flight (C4r), not taken, nothing recorded: the sender
-// retries; 500 {"outcome": "violation", "violation"}: the step broke a property or hit a runtime error and was
+// sends the same message again, before any later one of its conversation (durable-l0.md, 5.1, E2); 500 {"outcome": "violation", "violation"}: the step broke a property or hit a runtime error and was
 // refused, nothing changed (the id of the message is not recorded either, nor is the response kept for its
 // Idempotency-Key: a retry is delivered again).
 // The sender gets the violation's `kind`, `property` and `code` only: its message and values, which can come from
@@ -33,7 +33,8 @@
 // Outgoing. Each message the component sends is POSTed to the peer of its port, `peers[port]`, with Message-Id and
 // Idempotency-Key set to the message's id, so that the peer can drop the copies that retries make, and
 // Conversation-Key set to its conversation's key (or exchange id) on a keyed port. A 2xx or 4xx
-// answer settles it (the peer took it, or refused it); a network error, a timeout or a 5xx is retried, up to
+// answer settles it (the peer took it, or refused it); a 503 `deferred` does not, and is no try: the message is sent
+// again when the peer asks, for as long as it is deferred, until the adapter is closed; a network error, a timeout or a 5xx is retried, up to
 // `attempts`, and then the message is lost: it is settled as lost and reported to `onLost`. Until it settles, the
 // message is in flight and counts toward the contract's `queue` (unless the peer sends a message that it could send
 // only after taking it: the runtime then settles it first, L0-F1). The messages of one queue (a port, or a
@@ -176,6 +177,51 @@ function partOf(a: Armed, left: number, pause: number): number {
   return Math.max(0, Math.min(MAX_WAIT, left, Math.max(pause, Math.min(a.due, 2 * now - a.since) - now)));
 }
 
+/** The pauses of an adapter between its tries: each resolves after its time, or at once when the adapter closes (`cut`), so
+ *  that none stays armed */
+class Pauses {
+  private held = new Set<{ h: ReturnType<typeof setTimeout>; go: () => void }>();
+  private ended = false;
+  /** one longer than setTimeout's longest is taken in parts */
+  async of(ms: number): Promise<void> {
+    for (let left = ms; !this.ended; left -= MAX_WAIT) {
+      await new Promise<void>((go) => {
+        const p = { h: setTimeout(() => { this.held.delete(p); go(); }, Math.min(MAX_WAIT, left)), go };
+        this.held.add(p);
+      });
+      if (left <= MAX_WAIT) return;
+    }
+  }
+  cut(): void {
+    this.ended = true;
+    for (const p of this.held) { clearTimeout(p.h); p.go(); }
+    this.held.clear();
+  }
+}
+
+/** whether an answer is a deferral in the words of this wire: a 503 whose body says so. It proves that the receiver did not
+ *  take the message and recorded nothing of it, as no other 5xx does */
+function isDeferral(status: number, body: string | undefined): boolean {
+  if (status !== 503 || !body) return false;
+  try { return (JSON.parse(body) as { outcome?: unknown }).outcome === "deferred"; } catch { return false; }
+}
+
+/** 11.5: the ms a deferral asks for: the body's `retry_in` (ms), else `Retry-After` (whole seconds, or an HTTP date), else
+ *  (neither, or one in no such form, "1.5" say) `retryDelay` */
+function waitAsked(body: string | undefined, retryAfter: string | undefined, retryDelay: number): number {
+  let ms: number | undefined;
+  try {
+    const b = body ? JSON.parse(body) as { retry_in?: unknown } : undefined;
+    if (b && typeof b === "object" && typeof b.retry_in === "number" && Number.isFinite(b.retry_in) && b.retry_in >= 0) ms = b.retry_in;
+  } catch { /* not JSON: no retry_in */ }
+  if (ms === undefined && retryAfter !== undefined) {
+    const v = retryAfter.trim();
+    if (/^\d+$/.test(v)) ms = Number(v) * 1000;
+    else { const t = httpDate(v); if (t !== undefined) ms = Math.max(0, t - Date.now()); }
+  }
+  return ms ?? retryDelay;
+}
+
 export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "output">, opts: HttpOptions): Promise<HttpRuntime> {
   checkModuleVersion(generated);
   refuseForms(generated.service, "serveHttp");
@@ -192,6 +238,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     if (next) next(); else queues.delete(q);
   };
   let runtime: Runtime;
+  const pauses = new Pauses();
 
   /** sends `o`, settles it, and calls `done` right after (so that, with no peer URL, the next message of its queue
    *  starts inside the same call) */
@@ -201,10 +248,11 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     let base: string | undefined, why = `no try is made (attempts: ${attempts})`;
     const fields = runtime.service.portByName.get(o.port)!.contract.messages.get(o.msg)!.fields;
     const body = JSON.stringify(Object.fromEntries(fields.map((f, k) => [f.name, o.values[k]])));
-    let taken = false;
+    let taken = false, wait: number | undefined;
     // after close, no request is started (a first try or a retry): the message is lost, settled and reported
     for (let k = 0; k < attempts; k++) {
-      if (k) await new Promise((r) => setTimeout(r, retryDelay));
+      if (wait !== undefined) await pauses.of(wait);
+      wait = retryDelay;
       let unread = false;
       try { base ??= peerUrl(opts.peers, o.port); } catch (e) { unread = true; why = `the peer URL of port '${o.port}' cannot be read: ${say(e)}`; }
       if (!base && !unread) { why = `no peer URL for port '${o.port}'`; break; }
@@ -217,7 +265,11 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
           body,
           signal: AbortSignal.timeout(timeout),
         });
-        await res.arrayBuffer();
+        const answer = await res.text();
+        // a message that its receiver defers is no try that failed: it is sent again, with its id, when the receiver asks,
+        // for as long as it is deferred, and those behind it on its queue wait. Given up here, it would be a message that
+        // the receiver may still count on (E2): the next one could imply a receipt that did not happen (durable-l0.md, 5.1)
+        if (isDeferral(res.status, answer)) { wait = waitAsked(answer, res.headers.get("retry-after") ?? undefined, retryDelay); k--; continue; }
         if (res.status < 500) { taken = true; break; }
         why = `HTTP ${res.status}`;
       } catch (e) {
@@ -422,7 +474,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     url: `http://${opts.host ?? "127.0.0.1"}:${addr.port}`,
     async idle() { while (pending.size) await Promise.allSettled([...pending.values()].flat()); },
     async settled(id) { await Promise.all(pending.get(id) ?? []); },
-    close: () => new Promise((resolve) => { closed = true; for (const h of timers.values()) clearTimeout(h); timers.clear(); server.closeAllConnections(); server.close(() => resolve()); }),
+    close: () => new Promise((resolve) => { closed = true; pauses.cut(); for (const h of timers.values()) clearTimeout(h); timers.clear(); server.closeAllConnections(); server.close(() => resolve()); }),
   };
 }
 
@@ -557,7 +609,8 @@ export function scheduledName(t: Scheduled): string {
 //     bounds each try from its start, the connection included. A unit, of one message too, is taken on a 2xx answer
 //     only (a 412 of a VIZ receiver: fenced; without its fencing headers, outside "none", a refusal; any other answer,
 //     a redirect included, which is not followed, takes nothing); a 503 or a 403 `runtime.peer_unauthenticated` of a
-//     VIZ receiver defers it, outside the tries (below); it is answered
+//     VIZ receiver defers it, outside the tries (below), and so does a 503 `deferred` without fencing headers on a port
+//     not bound to a VIZ peer, inside the hand-off; it is answered
 //     `lost` when every try had an answer that says it was not taken, `unknown` at the first try that failed with no
 //     such answer (a network error, a timeout, a 5xx of a receiver outside VIZ, a 500 `runtime.recorded_not_run` of a
 //     VIZ receiver, an answer that vouches for nothing, below): its outcome is then not known, it
@@ -975,31 +1028,14 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
 
   /** the tries in flight, each by its cancellation (rule S) */
   const trying = new Set<() => void>();
-  /** the pauses between tries: cut short (resolved at once) when the adapter closes, so that none stays armed */
-  const pauses = new Set<{ h: ReturnType<typeof setTimeout>; go: () => void }>();
-  const pause = (ms: number) => new Promise<void>((go) => {
-    if (closed) { go(); return; }
-    const p = { h: setTimeout(() => { pauses.delete(p); go(); }, Math.min(MAX_WAIT, ms)), go };
-    pauses.add(p);
-  });
+  /** the pauses between tries: cut short when the adapter closes */
+  const pauses = new Pauses();
 
   /** 11.5: per hand-off its receiver deferred, the ms after which it is handed again */
   const deferrals = new WeakMap<HandOff, number>();
-  /** 11.5: the delay a deferral asks for: the body's `retry_in` (ms), else `Retry-After` (whole seconds, or an HTTP
-   *  date), else (neither, or one in no such form, "1.5" say) `retryDelay` */
-  const deferralDelay = (r: Got): number => {
-    let ms: number | undefined;
-    try {
-      const b = r.body ? JSON.parse(r.body.toString("utf8")) as { retry_in?: unknown } : undefined;
-      if (b && typeof b === "object" && typeof b.retry_in === "number" && Number.isFinite(b.retry_in) && b.retry_in >= 0) ms = b.retry_in;
-    } catch { /* not JSON: no retry_in */ }
-    if (ms === undefined && r.retryAfter !== undefined) {
-      const v = r.retryAfter.trim();
-      if (/^\d+$/.test(v)) ms = Number(v) * 1000;
-      else { const t = httpDate(v); if (t !== undefined) ms = Math.max(0, t - Date.now()); }
-    }
-    return ms ?? retryDelay;
-  };
+  /** 11.5: the delay a deferral asks for */
+  const textOf = (r: Got) => r.body?.toString("utf8");
+  const deferralDelay = (r: Got): number => waitAsked(textOf(r), r.retryAfter, retryDelay);
   /** a field of an answer's JSON body (`code`, `error`), if any */
   const fieldOf = (r: Got, name: "code" | "error"): unknown => { try { return r.body ? (JSON.parse(r.body.toString("utf8")) as Record<string, unknown>)[name] : undefined; } catch { return undefined; } };
   const codeOf = (r: Got): unknown => fieldOf(r, "code");
@@ -1053,9 +1089,17 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       // whether the last answer that refused the unit carried no verified fencing headers (none yet)
       let lastBare = false, last = "its request cannot be built";
       for (let k = 0; k < attempts; k++) {
-        if (k) await pause(retryDelay);
+        if (k) await pauses.of(retryDelay);
         if (closed) return; // the adapter closed during the pause: no answer is given (nothing settles)
-        const r = await post(h, base);
+        let r = await post(h, base);
+        // a deferral of a receiver that sends no fencing headers (a `serveHttp`), on a port not bound to a VIZ peer: it
+        // proves that the unit was not taken, so it is tried again here, when the receiver asks, outside `attempts`, and is
+        // no copy (Q16). A bound port takes no such answer (below)
+        while (r && typeof r === "object" && r.bare && !bound && isDeferral(r.status, textOf(r))) {
+          await pauses.of(deferralDelay(r));
+          if (closed) return;
+          r = await post(h, base);
+        }
         // the run stopped, or the adapter closed (before the bytes left, or while the answer came: a closed adapter
         // settles nothing, as at a crash): no answer is given
         if (r === "stopped" || closed) return;
@@ -1256,8 +1300,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   const quiesce = () => {
     closed = true;
     for (const c of [...trying]) c();
-    for (const p of pauses) { clearTimeout(p.h); p.go(); }
-    pauses.clear();
+    pauses.cut();
     for (const h of timers.values()) clearTimeout(h);
     timers.clear();
     for (const h of wakes) clearTimeout(h);
