@@ -1227,6 +1227,9 @@ breaking changes.
 
 ### Changed
 
+- **The checker is faster on long searches.** The copy of a state is written with its keys in the source, and the entries of
+  a map or a set with fewer than two entries are not turned into text to be ordered. A proof of 1.3 million states took
+  about a fifth less time. No result changes.
 - **The runtime's interface (L0-F1, L0-F3).** `Delivery.outcome` has a new value, `deferred` (an opening at `max + 1`
   conversations, not taken: retry it later), answered over HTTP as 503 with `Retry-After: 1`. `settle(entity, port,
   id, how)` takes `how`, `"taken"` (the default) or `"lost"`: a transport that reports a lost message as lost keeps
