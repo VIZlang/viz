@@ -680,7 +680,9 @@ R6 is stated in 2.3. Its parts, with their reasons:
   network; the runtime is one process with one thread of JavaScript, so the test and the hand-off are not separated
   by any other action of the run. A step's commit tests it too, right before the store's operation, once no callback of
   the host is called any more (the clock, a counter, an external, `new`, `instanceKey`, `outside`, a notice): any of them
-  may stop the run after the entry began. The entry then ends with `RunStopped` and nothing of it is in the store, as at a
+  may stop the run after the entry began. The entry then ends with `RunStopped` and commits nothing more: what
+  it had committed before the stop stays (its input, its acknowledgement and hand-offs still to come; or a finding of an
+  earlier member of its unit), as at a crash right after that commit, and with none the store has nothing of it, as at a
   crash before χ2. Hence **every effect and every commit of run `g` precedes `STOP-g`** (S, below). `STOP-g` is not a
   commit: it is outside the log and changes no instance, so R1 does not refuse it, and a fenced run can write it.
   This is the "notice after the answer point" of the fenced check, made durable and readable by the next run.

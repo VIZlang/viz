@@ -173,13 +173,13 @@ breaking changes.
   its commit or its answer (docs/design/durable-proof.md 3.4, Q12). The restart, which goes on past a breach that an entry of a
   callback found, does not give what `onStoreBreach` threw to that entry.
 - **`serveDurable` wrote nowhere the clock's error that refused a request or a settlement**, once closed, when the clock threw the same
-  object at a later reading to arm a timer.
+  object at a later reading to arm a timer. An error object that the store once threw is no longer the store's for good.
 - **A control character in the name of an instance, or in a message's id, went to standard error as it was.** Both HTTP adapters
   now write such a line as the text of a JSON string, a double quote escaped too, and say so in it. The hooks have the text unchanged.
 - **The notice of a `Conversation-Key` that HTTP does not carry printed the key**, on standard error for a host with no
   `onNotice`. It now names the reason and the unit's messages.
 - **The lateness of the timer of a map's entry printed the entry's key on standard error**, for a host with no hook, or
-  whose `onError` failed. The adapters now write the timer there as `m[...].t`; the hooks, the answers and the traces are unchanged.
+  whose `onError` failed, also by throwing what it was given. The adapters now write the timer there as `m[...].t`; the hooks, the answers and the traces are unchanged.
 - **A store breach that a request or the restart found was written nowhere for a host with no `onStoreBreach`**: only the
   client had a 500.
   It is now written to standard error, once.

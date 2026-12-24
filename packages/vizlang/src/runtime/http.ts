@@ -137,8 +137,9 @@ const written = (err: unknown, room?: Room): string => {
 /**
  * PO11: what the step of a timer that an adapter fires has to report, `e`, to the host's onError, or to standard error. The
  * one report of both adapters: it never throws, and leaves no rejection behind. An onError that cannot be read (a getter that
- * throws), that throws, or that returns a promise that rejects, is written to standard error with what it was to be given, and
- * not called again for it. `room`: what the texts of the errors reported together may take (rule H)
+ * throws), that throws, or that returns a promise that rejects, is written to standard error with what it was to be given (each
+ * `written`: it may throw what it was given), and not called again for it. `room`: what the texts of the errors reported
+ * together may take (rule H)
  */
 function reportOf(opts: { onError?: (error: Error, timer: Scheduled) => void }, t: Scheduled, e: unknown, room = roomFor()): void {
   const err = isA(e, Error) ? e : new Error(`the step threw ${say(e, room)}`);
@@ -148,8 +149,8 @@ function reportOf(opts: { onError?: (error: Error, timer: Scheduled) => void }, 
     if (!tell) { line(`${where}: ${written(err, room)}`); return; }
     const r: unknown = tell.call(opts, err, t);
     if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function")
-      (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { line(`${where}: onError rejected with ${say(h, room)} on: ${written(err, room)}`); });
-  } catch (h) { line(`${where}: onError threw ${say(h, room)} on: ${written(err, room)}`); }
+      (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { line(`${where}: onError rejected with ${written(h, room)} on: ${written(err, room)}`); });
+  } catch (h) { line(`${where}: onError threw ${written(h, room)} on: ${written(err, room)}`); }
 }
 
 const PATH = /^\/v0\/([^/]+)\/([^/]+)\/([^/]+)$/;

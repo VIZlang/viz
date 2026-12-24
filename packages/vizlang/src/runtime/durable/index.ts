@@ -427,12 +427,12 @@ interface HostErrors { first: { e: unknown } | null; x?: string }
  *  clock the entry itself has met (rule O: one met by an entry the host took from a callback of this one, on another
  *  instance, is that one's); `own`: the errors of the store and of the clock the entry itself has met (one of another
  *  entry, let through by a callback, is the host's), and `cut`, those of them the store threw, also when the clock threw
- *  the same; `read`: those the clock threw at a reading of the entry's own work, also when it threw the same at one to arm a timer;
- *  `found`: the store breaches the entry itself found; `since`: the count of the errors given to carry when the entry began */
+ *  the same; `read`: those the store threw, or the clock at a reading of the entry's own work (the store's, when both threw it), also when
+ *  the clock threw the same at one to arm a timer; an entry within gives its own; `found`: the store breaches the entry itself found; `since`: the count of the errors given to carry when the entry began */
 /** where an error that leaves an instance owing comes from (rule O): the store, a reading of the clock that the entry's own work
  *  asked for, or one to arm a timer, which cuts none of it */
 type Owed = "store" | "clock" | "arming";
-interface Frame { kept: unknown[]; came: Map<unknown, Set<unknown>>; clock: number; own: Set<unknown>; cut: Set<unknown>; read: Set<unknown>; found: Set<unknown>; since: number }
+interface Frame { kept: unknown[]; came: Map<unknown, Set<unknown>>; clock: number; own: Set<unknown>; cut: Set<unknown>; read: Map<unknown, "store" | "clock">; found: Set<unknown>; since: number }
 /** the entry going on, of whatever runtime of the process: a callback of one may take an entry of another */
 let going: Frame | undefined;
 /** the messages of `es`, each once, for a notice */
@@ -822,8 +822,8 @@ export class DurableRuntime {
   }
   /** an error of the clock (rule O): the step it cuts leaves its instance owing (`enter`) */
   private clockError(e: unknown, arms = false): unknown {
-    this.owedError(e, arms ? "arming" : "clock");
-    if (this.frame) { this.frame.clock++; if (!arms) this.frame.read.add(e); }
+    this.kindOf(e, arms ? "arming" : "clock");
+    if (this.frame) { this.frame.clock++; if (!arms && !this.frame.read.has(e)) this.frame.read.set(e, "clock"); }
     return e;
   }
   /** rule O: a reading below the instance's last instant, or the deadline of the timer fired, is one the 0.1 runtime refuses:
@@ -833,19 +833,22 @@ export class DurableRuntime {
     const c = causeOf(e);
     if (isA(c, ClockWentBack) && this.inner.cutByClock(x, c)) this.clockError(c);
   }
-  private owedError(e: unknown, from: Owed = "store"): void {
-    // (one the store threw is the store's, also when the clock throws the same)
-    const was = this.owedOf(e), its = was === "store" ? was : from;
+  /** an error of the store (rule O): one the store threw in an entry is the store's there, also when the clock throws the same (`whole`) */
+  private storeError(e: unknown): void {
+    this.kindOf(e, "store");
+    this.frame?.cut.add(e);
+    this.frame?.read.set(e, "store");
+  }
+  private kindOf(e: unknown, from: Owed): void {
     this.frame?.own.add(e);
-    if (from === "store") this.frame?.cut.add(e);
-    if (typeof e === "object" && e !== null) this.owedErrors.set(e, its); else this.owedValue = { e, from: its };
+    if (typeof e === "object" && e !== null) this.owedErrors.set(e, from); else this.owedValue = { e, from };
   }
   private owedOf(e: unknown): Owed | undefined { return typeof e === "object" && e !== null ? this.owedErrors.get(e) : this.owedValue !== null && Object.is(this.owedValue.e, e) ? this.owedValue.from : undefined; }
   /** whether `e` is an error of this run's clock, and not of its store */
   isClockError(e: unknown): boolean { const from = this.owedOf(e); return from === "clock" || from === "arming"; }
   /** whether `e`, just thrown by an entry, is an error of its clock at a reading to arm a timer (`now`), which cut nothing of the step
-   *  that armed it. A clock may throw one object at every reading: what tells the two is which readings of that entry threw it
-   *  (`whole`), so it is asked before another entry is taken */
+   *  that armed it. A clock may throw one object at every reading, and a store the same: what tells them is what threw it in that
+   *  entry (`whole`), so it is asked before another entry is taken */
   isArmingError(e: unknown): boolean { return this.owedOf(e) === "arming"; }
   /** rule O (3.9): whether an error of the store or of the clock left `entity` with something its committed state owes the
    *  host (a timer, a breach, a unit), which the next entry on it that reads the store gives */
@@ -861,7 +864,7 @@ export class DurableRuntime {
   /** an operation of the store for the instance `x` (rule O): one that throws leaves x owing, whatever entry made it */
   private ofStore<T>(x: string, f: () => T): T {
     try { return f(); } catch (e) {
-      this.owedError(e);
+      this.storeError(e);
       this.owe(x);
       throw e;
     }
@@ -901,7 +904,7 @@ export class DurableRuntime {
 
   /** rule H: an entry, `steps`, whose errors are kept in one place while it runs, and thrown whole at its one end */
   private *entry<T>(x: string, steps: Gen<T>): Gen<T> {
-    const frame: Frame = { kept: [], came: new Map(), clock: 0, own: new Set(), cut: new Set(), read: new Set(), found: new Set(), since: giftsSoFar() };
+    const frame: Frame = { kept: [], came: new Map(), clock: 0, own: new Set(), cut: new Set(), read: new Map(), found: new Set(), since: giftsSoFar() };
     // Q12: a store breach on x that a callback of the host found while the entry goes on, in an entry of its own (the restart is
     // none of one instance)
     const before = this.mems.get(x)?.breach, on = this.started;
@@ -933,8 +936,12 @@ export class DurableRuntime {
    *  when `e` cannot hold them; and `outer`, the entry it is thrown into by a callback, what came with it. The errors are
    *  read here, once; what is done with them after goes over what was read */
   private whole(x: string, e: unknown, { kept, came, since, read }: Frame, outer: Frame | undefined): void {
-    // (rule O: one that a reading of the entry's own work threw is such a one, whatever an arming threw since)
-    for (const k of read) { if (this.isArmingError(k)) this.owedError(k, "clock"); outer?.read.add(k); }
+    // (rule O: one that the store, or a reading of the entry's own work, threw is such a one, whatever an arming threw since)
+    for (const [k, its] of read) {
+      const now = this.owedOf(k);
+      if (now !== undefined && now !== its) this.kindOf(k, its);
+      if (outer && outer.read.get(k) !== "store") outer.read.set(k, its);
+    }
     const met = new ErrorsRead([e, ...kept], since), its = met.held.get(e)!;
     const others = [...new Set(kept)].filter((k) => !same(k, e) && !(its.step && same(k, its.cause)));
     for (const k of met.held.keys()) for (const c of came.get(k) ?? []) if (!met.held.has(c)) { others.push(c); met.add(c); }
@@ -2502,7 +2509,7 @@ export class DurableRuntime {
    * settles them, `settledBy`). Before the log line and the commit, nothing is changed.
    */
   private *operatorSteps(x: string, o: UnitSettlement): Gen<void> {
-    const { unit, as, reason, log } = o, at = o.at ?? new Date().toISOString();
+    const { unit, as, reason } = o, at = o.at ?? new Date().toISOString();
     if (as !== "taken" && as !== "lost") throw new Error(`settleUnit: a unit is settled as 'taken' or 'lost', not ${String(as)}`);
     if (typeof reason !== "string" || !reason.trim()) throw new Error("settleUnit: a reason is required (it is logged and kept in the settlement's trace)");
     this.alive(x);
@@ -2528,7 +2535,7 @@ export class DurableRuntime {
       this.inner.importInstance(x, P.inst, true);
       for (const e of u.entries) { const s = messageOf(e); this.inner.settle(x, s.port, s.ref ?? s.id, as); }
       // logged first: a settlement the store has is never missing from the log
-      log(`OU: the operator asserts that ${named} ${as === "taken" ? "was taken by its receiver" : "was taken by no receiver, and will be by none"}, and settles it ${as}${under ? ", a hand-off of it under way" : ""} (${reason}; ${at})`);
+      o.log(`OU: the operator asserts that ${named} ${as === "taken" ? "was taken by its receiver" : "was taken by no receiver, and will be by none"}, and settles it ${as}${under ? ", a hand-off of it under way" : ""} (${reason}; ${at})`);
       // (a callback of the host, the log or one the commit calls, took an entry that handed it: the operator's word is of before that
       // hand-off, and the line has none of it)
       const still = () => {
