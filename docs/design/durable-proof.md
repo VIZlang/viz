@@ -822,7 +822,7 @@ design: an `onOwed` and an `onNotice` that throw are ignored, being no part of t
 quarantines it, and nothing more is given (Q12); one of another instance, thrown through a callback, is an error of the
 host here. The HTTP adapter writes to standard error, or gives `onError` for a timer, each error no answer carries to
 the operator: one of the store or of the clock at any entry, any error past the take point (the client sees a cut
-connection), a store breach whose report to the host threw, and every error that came with another. An error's own cause
+connection), a store breach that the host has no `onStoreBreach` for or whose report to it threw, and every error that came with another. An error's own cause
 is no error that came with it: it stays in the error, which `onError` is given whole.
 
 **Rule H (what is read of an error).** *The host may throw any value, one that cannot be read too (a getter that throws,

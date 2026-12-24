@@ -1599,7 +1599,9 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   `id`, the id of its attempt's own commit when that commit recorded any of them, else the one its first breach was
   recorded under, when every one was recorded. `serveDurable` gives the runtime an `onBreach` of its own when the host
   gives none, which writes each breach to standard error with its id; so every breach is reported and marked reported,
-  and none also goes to `onError`.
+  and none also goes to `onError`. On standard error, in both modes, a breach that names the timer of a map's entry has the
+  entry's key left out (`timer 'm[...].t'`), since a key may be personal data; `onBreach`, `onError` and the answer give it
+  whole.
 - **Timelines** (0.1, F6b). The runtime reads each timeline's counter from `counters` (by the type's name, a
   function returning a whole number below 2^53) once at the start of each step: that reading is now(H) for the
   whole step, and an instance starts at its first reading. A move back by more than R, more than N times, or at all

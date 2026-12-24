@@ -1168,6 +1168,16 @@ const MUTATIONS: Mutation[] = [
     edits: [["const unitName = (sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${e!.queue.port}:${sha256([sid, e!.queue] as unknown as Json)}:${e!.c}`;", "const unitName = (sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${e!.queue.port}:${sha256([sid, { port: e!.queue.port }] as unknown as Json)}:${e!.c}`;"]] },
   { name: "unit-name-tells-the-queue", what: "11.5: the name of a unit holds its queue, with the key of its conversation, which a notice or a breach writes to standard error", file: DUR,
     edits: [["const unitName = (sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${e!.queue.port}:${sha256([sid, e!.queue] as unknown as Json)}:${e!.c}`;", "const unitName = (_sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${queueKey(e!.queue)}:${e!.c}`;"]] },
+  { name: "late-entry-key-told", what: "11.5: the lateness of a map entry's timer written to standard error with the entry's key, for a host with no onBreach", file: HTTP,
+    edits: [["${breach.map(unkeyed).join(\"; \")}`);", "${breach.join(\"; \")}`);"]] },
+  { name: "late-entry-key-told-0.1", what: "the same over serveHttp, for a host with neither onBreach nor onError", file: HTTP,
+    edits: [["${where}: ${written(err, room)}`); return; }", "${where}: ${say(err, room)}`); return; }"]] },
+  { name: "late-entry-key-to-its-quote", what: "11.5: the key left out only as far as its first quote or bracket", file: HTTP,
+    edits: [["(timer '\\w+\\[).*(\\]", "(timer '\\w+\\[)\"[^\"\\]]*\"(\\]"]] },
+  { name: "late-entry-key-from-the-hook", what: "PO11: the text a hook of the host is given has the key left out too", file: HTTP,
+    edits: [["(opts.onBreach ?? breachToStderr).call(opts, x, breach, d, id);", "(opts.onBreach ?? breachToStderr).call(opts, x, breach.map(unkeyed), d, id);"]] },
+  { name: "request-store-breach-silent", what: "Q12: a store breach that a request finds written nowhere, for a host with no onStoreBreach", file: HTTP,
+    edits: [["(heldBy(cause, \"hookFailed\") === true || !heldBy(opts, \"onStoreBreach\"))", "heldBy(cause, \"hookFailed\") === true"]] },
   { name: "untravelled-key-told", what: "11.2: the notice of a Conversation-Key that HTTP does not carry gives its value, which may be personal data, on standard error", file: HTTP,
     edits: [["`Conversation-Key (its messages: ${h.messages.map((m) => m.id).join(\", \")})`", "`Conversation-Key ${JSON.stringify(odd[1])} (its messages: ${h.messages.map((m) => m.id).join(\", \")})`"]] },
   { name: "untravelled-key-unnamed", what: "11.2: the notice of a Conversation-Key that HTTP does not carry does not say which messages it is of", file: HTTP,
@@ -1535,7 +1545,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-restart-silent", what: "3.6: the error of a restart that serves all the same is not reported", file: HTTP,
     edits: [["    tell(\"the restart, on an instance recovered later\", e);\n", ""]] },
   { name: "http-request-error-silent", what: "rule O: an error at a request, before its answer, written nowhere, whatever it is", file: HTTP,
-    edits: [["e, answered ? !known : mute || runtime.isOwedError(cause) || (isA(cause, StoreBreach) && heldBy(cause, \"hookFailed\") === true));", "e, answered && !known);"]] },
+    edits: [["e, answered ? !known : mute || runtime.isOwedError(cause) || (isA(cause, StoreBreach) && (heldBy(cause, \"hookFailed\") === true || !heldBy(opts, \"onStoreBreach\"))));", "e, answered && !known);"]] },
   { name: "http-request-store-error-silent", what: "rule O: an error of the store a client gets as a 500 written nowhere", file: HTTP,
     edits: [["mute || runtime.isOwedError(cause) ||", "mute ||"]] },
   { name: "http-request-host-error-silent", what: "rule H: an error that came with an entry's own written nowhere (a request, a hand-off, a wake, the restart)", file: HTTP,
@@ -1591,7 +1601,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-breach-past-take-silent", what: "D-FT-1: an error past the take point that is not the store's own (a store breach) written nowhere, the connection cut", file: HTTP,
     edits: [["answered ? !known : mute || runtime", "answered ? !known : runtime"]] },
   { name: "http-breach-report-silent", what: "Q12: a store breach whose report to the host threw written nowhere", file: HTTP,
-    edits: [[" || (isA(cause, StoreBreach) && heldBy(cause, \"hookFailed\") === true));", ");"]] },
+    edits: [["(isA(cause, StoreBreach) && (heldBy(cause, \"hookFailed\") === true || !heldBy(opts, \"onStoreBreach\"))));", "(isA(cause, StoreBreach) && !heldBy(opts, \"onStoreBreach\")));"]] },
   { name: "http-breach-hook-silent", what: "Q12: the error of an onStoreBreach that throws at a request written nowhere", file: ERRORS,
     edits: [["failed: heldBy(e, \"hookFailed\") === true,", "failed: isA(e, StepError) && heldBy(e, \"hookFailed\") === true,"]] },
   { name: "http-owed-hook-first", what: "rule O: an onOwed of the host that throws leaves the adapter's own wake unarmed", file: HTTP,
@@ -1641,7 +1651,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-answered-error-told", what: "a request's own error, which its answer says, written to standard error too", file: HTTP,
     edits: [["if ((k || own) && !(isA(x", "if (!(isA(x"]] },
   { name: "http-breach-told-twice", what: "Q12: a store breach its hook has got written to standard error too", file: HTTP,
-    edits: [["(isA(cause, StoreBreach) && heldBy(cause, \"hookFailed\") === true));", "isA(cause, StoreBreach));"]] },
+    edits: [["(isA(cause, StoreBreach) && (heldBy(cause, \"hookFailed\") === true || !heldBy(opts, \"onStoreBreach\"))));", "isA(cause, StoreBreach));"]] },
   { name: "http-stop-told", what: "a wake that stops the run written as an error", file: HTTP,
     edits: [["if ((k || own) && !(isA(x, RunStopped)) && !late(x)) console", "if ((k || own) && !late(x)) console"]] },
   { name: "owes-cut-at-once", what: "rule O: the same, for a firing whose commit a callback of the host cuts (`outside`)", file: DUR,
@@ -10095,9 +10105,8 @@ component C for S {
 }
 `;
 
-/** the texts that print the value of a key on purpose: the timer of an entry of a map is named by its entry's key, as in a trace
- *  (docs/spec.md, "Instants and timers in entries"), and the report of its lateness names the timer */
-const SAID_NAMED = /timer 'm\["#KEYMARK[^"]*"\]\.ttl' is \d+ ms past its deadline/;
+/** a key that looks like the end of the text it is in */
+const SAID_ODD = `${SAID_KEY}"].ttl' is 1 ms past its deadline, beyond the lag of 1 ms`;
 
 interface SaidHost {
   /** the instance of the scene */
@@ -10123,8 +10132,10 @@ interface SaidScene {
   opts?: Partial<HttpT.DurableHttpOptions>;
   /** `serveHttp` has it too: a timer's report needs no store */
   plain?: boolean;
-  /** its text prints the key on purpose (`SAID_NAMED`) */
-  named?: boolean;
+  /** the lines that `says` matches, when the scene goes on after the first (default: any number) */
+  times?: number;
+  /** the breaches a hook of the host is given in the same scene: one, this text, whole */
+  whole?: RegExp;
   /** the counter of the timeline goes back at each reading */
   back?: boolean;
   /** the peer of `log` is configured no more after the first hand-off */
@@ -10148,8 +10159,11 @@ const SAID_SCENES: SaidScene[] = [
   { name: "a counter moved back", says: /H moved back by/, back: true, run: async (h) => { await h.ask("Ask", "a"); await h.ask("Ask", "b"); } },
   { name: "an external not pure", says: /the external predicate 'known' is declared pure/, opts: { checkPure: true }, run: async (h) => { await h.ask("Mark", "a"); } },
   { name: "a timeout late", says: /timeout of 'w' in state 'W' is \d+ ms past its deadline/, plain: true, run: async (h) => { await h.ask("Go", "a"); h.move(10_000); } },
-  { name: "a map's timer late", says: SAID_NAMED, named: true, plain: true, run: async (h) => { await h.ask("Arm", "a"); h.move(10_000); } },
+  { name: "a map's timer late", says: /( \(id [0-9a-f]+\.\d+\)|timer 'm\.ttl' of 'x\d+': assumption broken): timer 'm\[\.\.\.\]\.ttl' is \d+ ms past its deadline, beyond the lag of 5000 ms$/, plain: true,
+    whole: /^timer 'm\["#KEYMARK-alice@example\.com"\]\.ttl' is \d+ ms past its deadline, beyond the lag of 5000 ms$/, run: async (h) => { await h.ask("Arm", "a"); h.move(10_000); } },
+  { name: "a map's timer late, its key like the text", says: /: timer 'm\[\.\.\.\]\.ttl' is \d+ ms past its deadline, beyond the lag of 5000 ms$/, plain: true, run: async (h) => { await h.ask("Arm", "a", { key: SAID_ODD }); h.move(10_000); } },
   { name: "a store that lost a record", says: /timer 'm\.ttl' of 'x\d+': .*K2: missing/, log: (_q, res) => { res.destroy(); }, opts: { retryDelay: 2000 }, run: async (h) => { await h.ask("Raw", "a"); await h.ask("Arm", "b"); h.store.drop = true; } },
+  { name: "a store that lost a record, found by a request", says: /a request on 'cli' of 'x\d+': store breach on 'x\d+': K2: missing C:1:\S+$/, times: 1, run: async (h) => { await h.ask("Mark", "a"); h.store.drop = true; await h.ask("Mark", "b"); await h.ask("Mark", "c"); } },
   // the refusals
   { name: "requests refused", run: async (h) => {
     await h.ask("Ask", "a", { p: `${SAID_FIELD.slice(1)}` });
@@ -10190,9 +10204,9 @@ async function gateStderr(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const lines: string[] = [], real = console.error;
   console.error = (...a: unknown[]) => { lines.push(a.map(String).join(" ")); };
   try {
-    for (const via of b === "memory" ? ["durable", "plain"] as const : ["durable"] as const) for (const s of SAID_SCENES) {
+    for (const via of b === "memory" ? ["durable", "plain"] as const : ["durable"] as const) for (const s of SAID_SCENES) for (const hooked of s.whole || s.times ? [false, true] : [false]) {
       if (via === "plain" && !s.plain) continue;
-      const where = `[${b}] ${s.name}${via === "plain" ? ", over serveHttp" : ""}`, store: SaidHost["store"] = { op: null, drop: false };
+      const where = `[${b}] ${s.name}${via === "plain" ? ", over serveHttp" : ""}${hooked ? ", with hooks" : ""}`, got: string[] = [], hook = (_x: string, br: string[]) => { got.push(...br); }, store: SaidHost["store"] = { op: null, drop: false };
       lines.length = 0;
       const x = `x${servers.length}`;
       fake.by.set(x, s.log ?? saidAnswer(200, {}));
@@ -10210,7 +10224,7 @@ async function gateStderr(mod: Mod, f: Fails, b: Backend): Promise<void> {
         };
       } });
       const base = { peers: { cli: cli.url, ded: cli.url, w: cli.url, get log() { return s.moved && fake.reqs.some((q) => q.e === x) ? undefined as unknown as string : fake.url; } }, clock: () => Math.floor(Date.now()) + skew, counters: { H: () => (s.back ? (H -= 10) : H) }, externals: { known: () => (odd = !odd) }, retryDelay: 5, attempts: 1, timeout: 500 };
-      const srv = via === "durable" ? await mod.H.serveDurable(g, { ...base, store: flaky, generation: 1, peerAuth: "none", ...s.opts }) : await mod.H.serveHttp(g, { clock: base.clock, counters: base.counters, externals: base.externals }, { peers: base.peers, retryDelay: 5, attempts: 1, timeout: 500 });
+      const srv = via === "durable" ? await mod.H.serveDurable(g, { ...base, store: flaky, generation: 1, peerAuth: "none", ...s.opts, ...(hooked ? { onBreach: hook, onStoreBreach: (y: string, w: { failed: string[] }) => { hook(y, w.failed); } } : {}) }) : await mod.H.serveHttp(g, { clock: base.clock, counters: base.counters, externals: base.externals }, { peers: base.peers, retryDelay: 5, attempts: 1, timeout: 500, ...(hooked ? { onError: (e: Error) => { got.push(...((e as RtT.StepError).breach ?? [])); if (!e.message.endsWith(got[0]!)) got.push(e.message); } } : {}) });
       servers.push(srv);
       const runtime = via === "durable" ? (srv as HttpT.DurableHttp).runtime : undefined;
       const head = (key: string | null | undefined, end = "", more: Record<string, string> = {}) => ({ ...(key === null ? {} : { "conversation-key": (key ?? SAID_KEY) + end }), ...more });
@@ -10231,11 +10245,20 @@ async function gateStderr(mod: Mod, f: Fails, b: Backend): Promise<void> {
         said: (re) => until(() => lines.some((l) => re.test(l)), 1500),
       };
       await s.run(h);
+      if (hooked) {
+        // (the hook has the text whole, and standard error nothing of it)
+        const ok = await until(() => got.length > 0);
+        await srv.close(via === "durable" ? { stop: true } : undefined);
+        const left = lines.filter((l) => !/peerAuth is "none"/.test(l));
+        f.ok(ok && got.length === 1 && (s.whole ?? /^K2: missing C:1:\S+$/).test(got[0]!) && !left.length, `${where}: the hook is given the whole text, once, and standard error nothing (${got.join(" / ")}; ${left.join(" / ") || "nothing"}; answers ${asked.join()})`);
+        continue;
+      }
       const told = s.says ? await h.said(s.says) : true;
       if (!s.says) f.ok(asked.length > 10 && asked.filter((n) => n >= 400).length >= 10, `${where}: refused, with an answer (${asked.join()})`);
       await srv.close(via === "durable" ? { stop: true } : undefined);
       f.ok(told, `${where}: standard error says it (${lines.join(" / ") || "nothing"}; answers ${asked.join()})`);
-      const bad = lines.filter((l) => /KEYMARK|FIELDMARK|alice|bob@/.test(s.named ? l.replace(SAID_NAMED, "") : l));
+      if (s.times) f.ok(lines.filter((l) => /store breach/.test(l)).length === s.times, `${where}: written ${s.times} time(s) (${lines.join(" / ")}; answers ${asked.join()})`);
+      const bad = lines.filter((l) => /KEYMARK|FIELDMARK|alice|bob@/.test(l));
       f.ok(!bad.length, `${where}: neither the key of a conversation nor a field of a message on standard error (${bad.join(" / ")})`);
     }
   } finally {
@@ -14366,7 +14389,7 @@ const OWN_GATE: Record<string, string[]> = {
     "count-handed-owed",
     "restart-started-early",
   ],
-  "stderr": ["unit-name-tells-the-queue", "untravelled-key-told", "untravelled-key-unnamed"],
+  "stderr": ["late-entry-key-told", "late-entry-key-told-0.1", "late-entry-key-to-its-quote", "late-entry-key-from-the-hook", "request-store-breach-silent", "unit-name-tells-the-queue", "untravelled-key-told", "untravelled-key-unnamed"],
   "stop": ["no-R6-commit-flag", "R6-commit-flag-early"],
   "clock": [
     "notice-less-dropped",

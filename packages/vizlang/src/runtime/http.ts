@@ -108,6 +108,18 @@ class Told {
 /** a thrown value as text, for a report, which never throws */
 const say = (x: unknown, room?: Room): string => { try { return String(describeThrown(x, room)); } catch { return "a value whose description throws"; } };
 /**
+ * The text of a breach as an adapter writes it to standard error for a host with no hook. One text has a value of the program:
+ * the lateness of the timer of a map's entry names the entry by its key, which may be personal data. There the timer is written
+ * with the key left out, `m[...].ttl`; a hook, the store and the trace have the text whole. The text is known by its form, all of
+ * it (`observeLag` of the runtime makes it, one breach a string): one that an earlier run recorded is no more than its text.
+ */
+const unkeyed = (text: string): string => text.replace(/^(timer '\w+\[).*(\]\.\w+' is \d+ ms past its deadline, beyond the lag of \d+ ms)$/s, "$1...$2");
+/** what an adapter writes of `err`, for a host with no hook: a StepError that only carries breaches gives them `unkeyed` */
+const written = (err: unknown, room?: Room): string => {
+  const breach = isA(err, StepError) && heldBy(err, "cause") === undefined ? breachOf(err) : undefined;
+  return say(breach ? new StepError(breach.map(unkeyed)) : err, room);
+};
+/**
  * PO11: what the step of a timer that an adapter fires has to report, `e`, to the host's onError, or to standard error. The
  * one report of both adapters: it never throws, and leaves no rejection behind. An onError that cannot be read (a getter that
  * throws), that throws, or that returns a promise that rejects, is written to standard error with what it was to be given, and
@@ -118,7 +130,7 @@ function reportOf(opts: { onError?: (error: Error, timer: Scheduled) => void }, 
   const where = `viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}'`;
   try {
     const tell = opts.onError;
-    if (!tell) { console.error(`${where}: ${say(err, room)}`); return; }
+    if (!tell) { console.error(`${where}: ${written(err, room)}`); return; }
     const r: unknown = tell.call(opts, err, t);
     if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function")
       (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { console.error(`${where}: onError rejected with ${say(h, room)} on: ${say(err, room)}`); });
@@ -851,9 +863,9 @@ function senderHeaders(h: http.IncomingHttpHeaders): { from?: string; generation
 }
 
 /** The durable adapter's onBreach when the host gives none: each breach written to standard error, with its id (the id
- *  every report of it carries, PO11) */
+ *  every report of it carries, PO11), the key of a map's entry left out (`unkeyed`) */
 export function breachToStderr(entity: string, breach: string[], _d?: Delivery, id?: string): void {
-  console.error(`viz runtime: a breach on '${entity}'${id !== undefined ? ` (id ${id})` : ""}: ${breach.join("; ")}`);
+  console.error(`viz runtime: a breach on '${entity}'${id !== undefined ? ` (id ${id})` : ""}: ${breach.map(unkeyed).join("; ")}`);
 }
 
 /** Serves `generated` with the durable runtime over HTTP (the durable mode above). The runtime restarts (RESTART:
@@ -1381,10 +1393,11 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         const known = stored || isA(e, RunStopped) || isA(e, StaleGeneration) || isA(e, OverCapacity) || isA(e, StepError) || isA(e, BadMessage);
         const cause = causeOf(e);
         // what no answer tells the operator goes to standard error: an error of the store or of the clock (the client's
-        // answer is a 500, or none), a store breach whose report to the host threw, any error past the take point (the
+        // answer is a 500, or none), a store breach that the host has no `onStoreBreach` for, or whose report to it threw (one
+        // of the instance is found once: a later request is refused as of a quarantined one, Q12), any error past the take point (the
         // connection is cut, D-FT-1) or after the answer, and every error the entry's own came with (rule H)
         const mute = begun !== undefined && runtime.takesBegun !== begun;
-        tell(`a request on '${port}' of '${entity}'${answered ? ", after its answer" : ""}`, e, answered ? !known : mute || runtime.isOwedError(cause) || (isA(cause, StoreBreach) && heldBy(cause, "hookFailed") === true));
+        tell(`a request on '${port}' of '${entity}'${answered ? ", after its answer" : ""}`, e, answered ? !known : mute || runtime.isOwedError(cause) || (isA(cause, StoreBreach) && (heldBy(cause, "hookFailed") === true || !heldBy(opts, "onStoreBreach"))));
         if (answered) return;
         if (isA(e, RunStopped)) { answered = true; req.socket.destroy(); return; } // R6: nothing is sent after the stop
         if (isA(e, StaleGeneration)) { reply(412, { outcome: "fenced", error: describeThrown(e) }); return; }
