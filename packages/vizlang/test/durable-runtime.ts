@@ -2201,7 +2201,7 @@ const MUTATIONS: Mutation[] = [
   { name: "said-stop-record-raw", what: "the line of a stop record not written, as it is", file: HTTP,
     edits: [["{ line(`viz runtime: the stop record", "{ console.error(`viz runtime: the stop record"]] },
   { name: "late-entry-key-to-its-line", what: "11.5: the key left out of a late timer's text only when it is of one line", file: HTTP,
-    edits: [["\\d+ ms)$/s,", "\\d+ ms)$/,"]] },
+    edits: [["\\d[\\d.e+]* ms)$/s,", "\\d[\\d.e+]* ms)$/,"]] },
   { name: "untravelled-key-first-named", what: "11.5: of a unit whose key does not travel, the first message alone is named", file: HTTP,
     edits: [["h.messages.map((m) => m.id).join(\", \")})`", "h.messages.slice(0, 1).map((m) => m.id).join(\", \")})`"]] },
   { name: "dot-instance-key-told", what: "11.5: the notice of an instance no path names has the conversation's key", file: HTTP,
