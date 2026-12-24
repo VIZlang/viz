@@ -241,7 +241,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
           const body = jsonOf(raw);
           if (u) msgs = unitOf(its, body);
           else {
-            values = valuesOf(event, its.messages.get(event)!, body);
+            values = valuesOf(event, its.messages.get(event)!, body.value, body.rounded);
             if (wire && id !== undefined && idem !== undefined && id !== idem) throw new Malformed("Message-Id and Idempotency-Key differ: in durable mode the key is the message id");
             msgs = [{ msg: event, values, ...(id ?? idem) !== undefined ? { id: id ?? idem } : {} }];
           }

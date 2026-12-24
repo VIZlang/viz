@@ -925,7 +925,7 @@ const MUTANTS: Mutant[] = [
   { gate: "order", name: "two ids of one request are taken", file: F, from: "if (wire && id !== undefined && idem !== undefined && id !== idem) throw", to: "if (false) throw" },
   { gate: "order", name: "a unit's equal ids are taken", file: W, from: "if (new Set(msgs.map((m) => m.id)).size !== msgs.length) throw", to: "if (false) throw" },
   { gate: "order", name: "allow is asked for a unit's first message alone", file: F, from: "new Set(msgs.map((x) => x.msg))", to: "[msgs[0].msg]" },
-  { gate: "order", name: "a unit's form is not checked before who sends it", file: W, from: "return checked(fields, fields.map((f) => o[f.name]));", to: "return fields.map((f) => o[f.name]) as Value[];", also: [["if (new Set(msgs.map((m) => m.id)).size !== msgs.length) throw", "if (false) throw"]] },
+  { gate: "order", name: "a unit's form is not checked before who sends it", file: W, from: "const values = checked(fields, fields.map((f) => o[f.name]));", to: "const values = fields.map((f) => o[f.name]) as Value[];", also: [["if (new Set(msgs.map((m) => m.id)).size !== msgs.length) throw", "if (false) throw"]] },
   { gate: "order", name: "a read says the store of serveHttp", file: F, from: "wire ? {} : { \"viz-store\"", to: "false ? {} : { \"viz-store\"" },
   { gate: "order", name: "the instance's key is the option's, not the record's", file: DUR, from: "this.payloadOf(D).inst?.state.ik ?? this.inner.ownConversation(x, port)", to: "(void D, this.inner.ownConversation(x, port))" },
   { gate: "peers", name: "the string holds neither header", file: HTTP, from: "...more, String(body.length)]", to: "String(body.length)]" },

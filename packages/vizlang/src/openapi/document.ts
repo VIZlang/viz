@@ -27,7 +27,7 @@ export function fragment(t: WireType, query = false): Obj {
     case "enum": return { enum: t.values };
     case "duration": return { type: "integer", enum: t.values, description: "ms" };
     case "opaque": return { type: "string", pattern: "^#" };
-    case "ordered": return query ? { type: "string", pattern: DECIMAL } : { type: ["number", "string"], exclusiveMinimum: -LIMIT, exclusiveMaximum: LIMIT, pattern: DECIMAL };
+    case "ordered": return query ? { type: "string", pattern: DECIMAL } : { type: ["number", "string"], exclusiveMinimum: -LIMIT, exclusiveMaximum: LIMIT, pattern: DECIMAL, "x-viz-exact": true };
     case "time": return { type: "integer", minimum: 1 - UNSAFE, maximum: UNSAFE - 1, description: "an instant, in ms of the service's clock" };
     case "timeline": return { type: "integer", minimum: 1 - UNSAFE, maximum: UNSAFE - 1, description: `a value of the timeline ${t.name}` };
     case "date": {
@@ -61,6 +61,8 @@ export function rulesOf(table: WireTable, adapter: AdapterName): Obj[] {
       { name: "fencing-headers", of: all, part: "headers", answer: 400, together: [["Viz-Store", "Viz-Generation"], ["Viz-Fence", "Viz-Fence-Store"]], needs: [["Viz-Fence", "Viz-Store"], ["Viz-Signature", "Viz-Store"]],
         positive_integers: ["Viz-Generation", "Viz-Fence"], not_empty: ["Viz-Store", "Viz-Fence-Store"], text: "Only a VIZ peer sends these headers: those of a pair in together are both there or neither, the first of a pair in needs comes with the second, and a positive integer is a decimal below 2^53." },
     ] : []),
+    ...(ports.some((p) => [...p.messages.values()].some((fs) => fs.some((f) => f.type.k === "ordered"))) ? [{ name: "exact-numbers", of: posts, part: "values", answer: 400,
+      text: "A number whose schema has x-viz-exact is, as the decimal that is written, the shortest decimal of the double that it is read as (what JSON.stringify writes); any other value is sent as a string." }] : []),
     ...(dates.length ? [{ name: "dates", of: dates, part: "values", answer: 400, text: "A value whose schema has x-viz-date is a date from first to last, a whole number of unit_ms after first, both in the time zone of the type; the exact expression would be too long." }] : []),
   ];
 }
@@ -151,7 +153,7 @@ export function documentOf(name: string, table: WireTable, adapter: AdapterName,
       description: [
         `The service ${name} over HTTP, as ${adapter} serves it${always ? "" : " for a host that gives authenticate or cors; for another host it runs the checks of 0.1, which take every request that this description takes, do not read Viz-Contract, and give answers with more members"}.`,
         "A request is taken for its form when it is valid against this description and keeps the rules of x-viz-rules.",
-        "Each number of a body is read as the IEEE 754 double nearest to it, as JSON.parse reads it, and the schemas are of that value (x-viz-numbers). So a value of an ordered type with more digits than a double holds is sent as a string.",
+        "Each number of a body is read as the IEEE 754 double nearest to it, as JSON.parse reads it, and the schemas are of that value (x-viz-numbers). So a value of an ordered type that a double does not hold as it is written is refused as a number, and is sent as a string; a whole number of 2^53 or more in size is best sent so too, as the service writes it.",
         "Who the sender of a request is, the host decides (401), and what that sender may do, the service (403).",
         "x-viz-answers says what a client may conclude from each answer, on the first attempt of a request and on a retry with the same id, while the service has that id on record.",
       ].join(" "),

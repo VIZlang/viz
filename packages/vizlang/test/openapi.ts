@@ -10,10 +10,9 @@ import fs from "node:fs";
 import nodeHttp from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { type DateSpec, format, parseUnit } from "../src/lang/dates.js";
 import { compDir, frontendPort, type Value } from "../src/lang/typecheck.js";
-import { ordOut } from "../src/lang/ordered.js";
 import * as answersM from "../src/openapi/answers.js";
 import * as datesM from "../src/openapi/dates.js";
 import * as openapi from "../src/openapi/index.js";
@@ -26,6 +25,7 @@ import type { WireType } from "../src/runtime/wire.js";
 import { type Pair, MODEL_OPTIONS, dateBase, load, loadGenerated } from "../../../test/conformance/harness.js";
 import { newStore } from "./engine-store.js";
 import { type Mutation, eachMutant } from "./mutant.js";
+import { checkNames } from "./names.js";
 
 let failures = 0, passes = 0;
 const line = (ok: boolean, msg: string) => { if (ok) passes++; else failures++; console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`); };
@@ -51,10 +51,11 @@ class Exact {
   private readonly m: bigint; private readonly e: number;
   constructor(token: string) { const [, sign, whole, frac = "", exp = "0"] = /^(-?)([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$/.exec(token)!; this.m = BigInt(`${sign}${whole}${frac}`); this.e = Number(exp) - frac.length; }
   whole(): boolean { return this.e >= 0 || this.m % 10n ** BigInt(-this.e) === 0n; }
+  is(x: Exact): boolean { const e = Math.min(this.e, x.e); return this.m * 10n ** BigInt(this.e - e) === x.m * 10n ** BigInt(x.e - e); }
   /** negative, 0 or positive, against an integer */
   against(x: number | bigint): number { const [a, b] = [this.m * 10n ** BigInt(Math.max(this.e, 0)), BigInt(x) * 10n ** BigInt(Math.max(-this.e, 0))]; return a < b ? -1 : a > b ? 1 : 0; }
 }
-const ANNOTATIONS = ["description", "x-viz-date"];
+const ANNOTATIONS = ["description", "x-viz-date", "x-viz-exact"];
 const KEYWORDS = ["$ref", "type", "const", "enum", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "pattern", "minLength", "required", "properties", "additionalProperties", "items", "minItems", "anyOf", ...ANNOTATIONS];
 const equal = (a: unknown, b: unknown): boolean => (a instanceof Exact ? typeof b === "number" && a.against(b) === 0 : a === b);
 /** against a bound, exactly: a double and an integer of any size */
@@ -196,10 +197,22 @@ const RULES: Record<string, (rule: Doc, r: Request, s: Seen, doc: Doc) => boolea
   "read-body": (_x, r) => !r.body?.length,
   "one-id": (x, r, s) => { const [a, b] = (x.equal as string[]).map((n) => header(r, n)); return !x.ports.includes(s.port) || a === undefined || b === undefined || a === b; },
   dates: (_x, r, s, doc) => valuesIn(r, s).every(([schema, v]) => [...datesIn(doc, schema, v)].every(([d, x]) => { const t = msOf(x as string), a = msOf(d.first); return t >= a && t <= msOf(d.last) && (t - a) % d.unit_ms === 0; })),
+  "exact-numbers": (_x, r, s, doc) => {
+    const raw = r.body ?? Buffer.alloc(0), t = lenient(raw);
+    return !t.trim() || [...exactIn(doc, s.op.requestBody.content["application/json"].schema, JSON.parse(t), parsed(t))].every((n) => !Number.isFinite(Number(n)) || new Exact(n).is(new Exact(JSON.stringify(Number(n)))));
+  },
   "unit-ids": (_x, r) => { const ids = ((JSON.parse(text(r.body!)) as Doc).messages as Doc[]).map((m) => m.id as string); return new Set(ids).size === ids.length; },
   "fencing-headers": (x, r) => (x.together as string[][]).every(([a, b]) => (header(r, a) === undefined) === (header(r, b) === undefined)) && (x.needs as string[][]).every(([a, b]) => header(r, a) === undefined || header(r, b) !== undefined)
     && (x.positive_integers as string[]).every((n) => { const v = header(r, n); return v === undefined || (/^[1-9][0-9]*$/.test(v) && Number(v) < 2 ** 53); }) && (x.not_empty as string[]).every((n) => header(r, n) !== ""),
 };
+/** the numbers, as they are written, under a schema that has `x-viz-exact`; `v`, the same value as JSON.parse reads it */
+function* exactIn(doc: Doc, s: Doc, v: unknown, x: Read): Generator<string> {
+  if (s.$ref) { yield* exactIn(doc, at(doc, s.$ref), v, x); return; }
+  if (s["x-viz-exact"] && "token" in x) yield x.token;
+  if (s.items && "items" in x) for (const [i, y] of x.items.entries()) yield* exactIn(doc, s.items, (v as unknown[])[i], y);
+  if ("entries" in x) for (const [k, y] of x.entries) if (Object.hasOwn(s.properties ?? {}, k)) yield* exactIn(doc, s.properties[k], (v as Doc)[k], y);
+  for (const y of (s.anyOf ?? []) as Doc[]) if (valid(doc, y, v)) yield* exactIn(doc, y, v, x);
+}
 /** the schemas of a request's values, each with its value */
 const valuesIn = (r: Request, s: Seen): [Doc, unknown][] => (s.op.requestBody ? [[s.op.requestBody.content["application/json"].schema, bodyOf(r.body ?? Buffer.alloc(0), {})]] : (s.op.parameters as Doc[]).filter((p) => p.in === "query").map((p) => [p.schema, pairsIn(s.query).find(([k]) => k === p.name)![1]]));
 /** the ms of a date's text, which a schema's pattern has let through; NaN for a day or a time that is none */
@@ -303,7 +316,7 @@ const CORPUS = [...fs.readdirSync(path.join(root, "examples")).map((d) => `examp
 const L = 2n ** 1024n - 2n ** 970n;
 /** texts of JSON values that are tried as every field: the ones of G9-5, and the forms of the other types */
 const TOKENS = ["1.00000000000000001", "0.99999999999999999", "1e-400", "-1e-400", "-0.00000000000000001", "1.0000000000000002", "9007199254740991", "-9007199254740991", "9007199254740992", "-9007199254740992", "9007199254740991.4", "9007199254740991.5", "12.5", "0", "-0", "1", "1.0",
-  "0.10000000000000001", `${L - 1n}`, `${1n - L}`, `${L}`, `-${L}`, "1e400", "-1e400", "1e21", "18446744073709551616", "true", "false", "null", "[]", "[1]", "{}", '""', '"#"', '"#a"', '"\\u0023a"', '"a"', '" #a"', '"12.5"', '"-0"', '"-0.0"', '"18446744073709551617"', '"01"', '"1."', '".5"', '"+1"', '"1e3"', '" 1"', '"1 "', '"1\\n"', '"-"', '"~1"', '"1"', '"true"', '"x1"', '"constructor"'];
+  "0.10000000000000001", `${L - 1n}`, `${1n - L}`, `${L}`, `-${L}`, "1e400", "-1e400", "1e21", "-1E+21", "1000000000000000000000", "1e23", "99999999999999991611392", "9007199254740993", "9007199254740994", "-9007199254740995", "12.50", "0.125e2", "1250E-2", "0.1", "0.0", "0e5", "1.7976931348623157e308", "1.7976931348623158e308", "5e-324", "4e-324", "18446744073709551616", "true", "false", "null", "[]", "[1]", "{}", '""', '"#"', '"#a"', '"\\u0023a"', '"a"', '" #a"', '"12.5"', '"-0"', '"-0.0"', '"18446744073709551617"', '"01"', '"1."', '".5"', '"+1"', '"1e3"', '" 1"', '"1 "', '"1\\n"', '"-"', '"~1"', '"1"', '"true"', '"x1"', '"constructor"'];
 /** the ms of each unit of a date and the other texts that a date is tried in */
 function dateTexts(s: DateSpec, units: readonly number[]): string[] {
   const out = new Set<string>(), p = (x: number, n = 2) => String(x).padStart(n, "0");
@@ -381,6 +394,10 @@ function requests(p: Program, adapter: Adapter, whole: boolean): Request[] {
     post(base, u(one(its[0])), keyed);
     for (const [k, m] of its.entries()) if (whole || k === 0) for (const x of [one(m), one(m, '"message"'), one(m, '""'), one(m, '"\\n"'), one(m, '"\\na"'), one(m, '"a\\n"'), one(m, "1"), one(m, "null"), one(m, '"a"', "null"), one(m, '"a"', "{}"), one(m, '"a"', "[]"), one(m, '"a"', "1"), `{"message":${JSON.stringify(m.name)},"id":"a"}`, one(m, '"a"', undefined, ',"more":1'), one(m, '"a"', undefined, ',"more":9007199254740992'), one(m, '"a"', undefined, ',"id":"a"'), one(m, '"a"', '{"none":1}')]) post(base, u(x), keyed);
     if (whole) for (const f of wireM.wireFields(port, its[0])) for (const x of tokens(f.type)) post(base, u(one(its[0], '"a"', of(wireM.wireFields(port, its[0]), { [f.name]: x }))), keyed);
+    for (const m of whole ? its : []) for (const f of wireM.wireFields(port, m)) if (f.type.k === "ordered") for (const x of ["9007199254740993", "9007199254740994", "12.50", '"9007199254740993"']) {
+      const it = (id: string) => one(m, id, of(wireM.wireFields(port, m), { [f.name]: x }));
+      for (const y of [u(it('"a"')), u(it('"a"'), one(its[0], '"b"')), u(one(its[0], '"a"'), it('"b"'))]) post(base, y, keyed);
+    }
     for (const m of port.contract.messages.values()) if (compDir(port, m.name) !== "?") post(base, u(one(m)), keyed);
     for (const x of ["", "{}", "[]", "null", '{"messages":1}', '{"messages":{}}', u(), u("null"), u("1"), u("[]"), u('{"id":"a"}'), u('{"message":"None"}'), u('{"message":"none","id":"a","fields":{}}'), u(one(its[0]), one(its[0])), u(one(its[0]), one(its[0], '"b"')), u(one(its[0]), one(its[0], '"\\u0061"')), u(one(its[0])).replace(/}$/, ',"more":[1]}'), u(one(its[0])).replace(/}$/, ',"messages":[]}')]) post(base, x, keyed);
     if (whole) headers(base, u(one(its[0])), "POST");
@@ -517,7 +534,7 @@ async function agree(w: typeof wireM, programs: Program[]): Promise<string | num
     const g = await genOf(p), rt = new Runtime(g as never, hostOf(g) as never), says = (f: () => unknown) => { try { f(); return null; } catch (e) { return (e as Error).message; } };
     for (const { port, msg, fields, k, v } of fieldValues(p)) {
       const values = fields.map((f, i) => (i === k ? v : JSON.parse(good(f.type)) as unknown)) as Value[];
-      const a = says(() => w.valuesOf(msg, fields, Object.fromEntries(fields.map((f, i) => [f.name, values[i]])))), b = says(() => rt.message(port, msg, [...values])), big = fields[k].type.k === "time" && Number.isInteger(v) && !Number.isSafeInteger(v);
+      const a = says(() => w.valuesOf(msg, fields, Object.fromEntries(fields.map((f, i) => [f.name, values[i]])), new Set())), b = says(() => rt.message(port, msg, [...values])), big = fields[k].type.k === "time" && Number.isInteger(v) && !Number.isSafeInteger(v);
       if (big ? a === null || b !== null : a !== b) return `${p.name}, ${port}?${msg}, ${fields[k].name} = ${JSON.stringify(v)}: the table says ${a}, and the runtime ${b}`;
       n++;
     }
@@ -529,15 +546,76 @@ await gate("the table refuses a value when Runtime.message does, with the same t
   must(typeof did === "number", String(did));
   return `${did} values`;
 });
-await gate("every ordered value that a VIZ sender writes is taken, a number of 2^53 or more too", () => {
-  const field = [{ name: "p", type: { k: "ordered", name: "Price" } as never }];
-  for (const v of ["0", "-0.25", "9007199254740991", "9007199254740992", "9007199254740993", "9007199254740994", "18446744073709551616", "1000000000000000000000", "0.10000000000000001", "0.1"]) wireM.valuesOf("Put", field, wireM.jsonOf(Buffer.from(JSON.stringify({ p: ordOut(`~${v}`) }))));
+/** ordered values, as their decimals: on both sides of 2^53, those that a double holds and those that none does */
+const DECIMALS = ["0", "-0.25", "12.5", "0.1", "0.10000000000000001", "9007199254740991", "-9007199254740991", "9007199254740992", "-9007199254740992", "9007199254740993", "9007199254740994", "18446744073709551616", "1000000000000000000000", "-1000000000000000000000", "0.0000001", "1" + "0".repeat(308)];
+const HANDS = `type P = ordered  contract G { message Go(p: P)  message Two(p: P)  protocol { initial I  I ? Go -> I  I ? Two -> I } }
+contract T { message Put(p: P)  message Also(p: P)  protocol { initial I  I ? Put -> I  I ? Also -> I } READ }`;
+const receiver = (read: boolean) => program(`a receiver${read ? " with a read" : ""}`, `${HANDS.replace("READ", read ? "read Last: P  read Is(p: P): bool" : "")}  service R { provides cli: T dedup }`, `component C for R { var a: P  var b: P  ${read ? "read Last = a  read Is(p) = a == p" : ""}  on cli?Put(q) { a = q }  on cli?Also(q) { b = q } }`);
+const sending = program("a sender", `${HANDS.replace("READ", "")}  service S { provides go: G dedup  requires cli: T }`, "component C for S { var a: P  on go?Go(p) { a = p  send cli!Put(p) }  on go?Two(p) { a = p  send cli!Put(p)  send cli!Also(p) } }");
+const RECEIVERS = [receiver(true), receiver(false)];
+const until = async <T>(f: () => T | undefined): Promise<T | undefined> => { for (let i = 0; i < 2500; i++) { try { const x = f(); if (x !== undefined) return x; } catch { /* no instance yet */ } await new Promise((r) => setTimeout(r, 2)); } return undefined; };
+const varsOf = (runtime: unknown, e: string): Doc => (runtime as Runtime).snapshot(e)!.variables as Doc;
+/** hands each value from a component of `a` to one of `b`, over every pair of adapters: what is wrong, or null */
+async function hands(a: H, b: H): Promise<string | null> {
+  for (const [ri, r] of RECEIVERS.entries()) for (const to of ADAPTERS) for (const authenticate of ri ? [null, () => "me"] : [() => "me"]) {
+    const store = newStore(), rec = await serve(b, await genOf(r), to, { store, authenticate }), { ask, end } = asker(rec.url);
+    const what = (by: string, x: string) => `${x} from ${by} to ${to}${ri ? "" : " with a read"}${authenticate ? "" : ", the handler of 0.1"}`;
+    try {
+      for (const by of ADAPTERS) {
+        const bodies: string[] = [], tap = nodeHttp.createServer((q, w) => { // (between the two, to see what is sent)
+          const parts: Buffer[] = [];
+          q.on("data", (c: Buffer) => parts.push(c)).on("end", () => {
+            const body = Buffer.concat(parts);
+            bodies.push(body.toString());
+            nodeHttp.request(rec.url + q.url, { method: q.method, headers: q.headers }, (p) => { w.writeHead(p.statusCode!, p.headers); p.pipe(w); }).end(body);
+          });
+        });
+        await new Promise<void>((ok) => tap.listen(0, "127.0.0.1", ok));
+        const s = await serve(a, await genOf(sending), by, { peers: { cli: `http://127.0.0.1:${(tap.address() as { port: number }).port}` }, authenticate: null }), out = asker(s.url);
+        try {
+          for (const [xi, x] of DECIMALS.entries()) for (const two of by === "serveDurable" && to === "serveHttp" ? [false] : [false, true]) { // (serveHttp takes no unit)
+            const e = `${by}${two}${xi}`;
+            if ((await out.ask({ method: "POST", target: `/v0/${e}/go/${two ? "Two" : "Go"}`, headers: {}, body: Buffer.from(JSON.stringify({ p: x })) })).status !== 200) return `${what(by, x)}: not taken by the sender`;
+            const did = await until(() => (varsOf(rec.runtime, e)[two ? "b" : "a"] as string | null) ?? undefined);
+            if (did !== `~${x}` || varsOf(s.runtime, e).a !== did || varsOf(rec.runtime, e).a !== did) return `${what(by, x)}: the receiver has ${did}`;
+            if (!ri) {
+              const got = await ask({ method: "GET", target: `/v0/${e}/cli/Last`, headers: {} }), is = await ask({ method: "GET", target: `/v0/${e}/cli/Is?p=${x}`, headers: {} });
+              if (JSON.stringify(got.body?.value) !== form(x) || is.body?.value !== true) return `${what(by, x)}: a read gives ${JSON.stringify(got.body)}`;
+            }
+          }
+        } finally { out.end(); await s.close(); tap.close(); tap.closeAllConnections(); }
+        const sent = bodies.flatMap((t) => [...t.matchAll(/"p":("[^"]*"|[^,}]*)/g)].map((m) => m[1])), forms = new Set(DECIMALS.map(form)), other = sent.find((t) => !forms.has(t));
+        if (other || !DECIMALS.every((x) => sent.includes(form(x)))) return `${what(by, String(other))}: not the form of the wire`;
+      }
+    } finally { end(); await rec.close(); }
+    if (to === "serveDurable") { // the store gives the same values to a later run
+      const again = await serve(b, await genOf(r), to, { store, generation: 2, authenticate });
+      try { for (const [xi, x] of DECIMALS.entries()) if (varsOf(again.runtime, `serveHttptrue${xi}`).b !== `~${x}`) return `${x} is another value after a restart`; } finally { await again.close(); }
+    }
+  }
+  return null;
+}
+/** the form of a value on the wire, by its rule: a number where it is the shortest form of a double that is no integer of 2^53 or more */
+const form = (x: string): string => (new Exact(x).is(new Exact(JSON.stringify(Number(x)))) && !(Number.isInteger(Number(x)) && Math.abs(Number(x)) >= 2 ** 53) ? JSON.stringify(Number(x)) : JSON.stringify(x));
+await gate("an ordered value is the same in the state of a sender and of a receiver, in a read and after a restart, for each pair of adapters and with each handler, and is a string on the wire from 2^53 on", async () => { const why = await hands(http, http); must(why === null, String(why)); return `${DECIMALS.length} values`; });
+await gate("a number that a sender of a version before writes for such a value is taken as that value; one that JSON.parse rounds is refused", async () => {
+  for (const adapter of ADAPTERS) {
+    const s = await serve(http, await genOf(RECEIVERS[0]), adapter, { authenticate: () => "me" }), { ask, end } = asker(s.url);
+    try {
+      for (const [t, x] of [["9007199254740992", "9007199254740992"], ["9007199254740994", "9007199254740994"], ["1e+21", "1000000000000000000000"], ["-1e+21", "-1000000000000000000000"], ["9007199254740993", null], ["18446744073709551616", null], ["0.10000000000000001", null]] as const) {
+        const a = await ask({ method: "POST", target: `/v0/${t}/cli/Put`, headers: {}, body: Buffer.from(`{"p":${t}}`) });
+        must(x === null ? a.status === 400 : a.status === 200 && varsOf(s.runtime, t).a === `~${x}`, `${adapter}: ${t} is answered ${a.status} ${JSON.stringify(a.body)}`);
+      }
+    } finally { end(); await s.close(); }
+  }
 });
-await gate("the check for a key given twice costs the size of the body", () => {
-  const n = 1 << 20, bodies = ["[".repeat(n / 2) + "]".repeat(n / 2), `{"a":`.repeat(n / 8) + "1" + "}".repeat(n / 8), `{${Array.from({ length: n / 16 }, (_x, i) => `"${String(i).padStart(9, "k")}":1`).join()}}`, `{"a":"${"\\\\".repeat(n / 2)}"}`, `{"${"\\u0061".repeat(n / 6)}":1}`], t = Date.now();
-  for (const b of bodies) must(wireM.repeated(b) === null, `a key is twice in ${cut(b)}`);
+await gate("the pass over a body, for a key given twice and a number that is rounded, costs the size of the body", () => {
+  const n = 1 << 20, bodies = ["[".repeat(n / 2) + "]".repeat(n / 2), `{"a":`.repeat(n / 8) + "1" + "}".repeat(n / 8), `{${Array.from({ length: n / 16 }, (_x, i) => `"${String(i).padStart(9, "k")}":1`).join()}}`, `{"a":"${"\\\\".repeat(n / 2)}"}`, `{"${"\\u0061".repeat(n / 6)}":1}`, `{"a":0.${"0".repeat(n - 20)}1e9}`, `{"a":${"10".repeat(n / 2)}}`, `{"a":1e${"9".repeat(n)}}`, `{"messages":[${Array.from({ length: n / 64 }, () => '{"fields":{"a":0.10000000000000001}}').join()}]}`], t = Date.now();
+  for (const b of bodies) must(wireM.scan(b).twice === null, `a key is twice in ${cut(b)}`);
   must(Date.now() - t < 2000, `${Date.now() - t} ms for ${bodies.length} bodies of 1 MiB`);
 });
+/** the same requests, each few of them to an instance of their own: a step costs what its instance has on record */
+const spread = (list: Request[]): Request[] => list.map((r, i) => ({ ...r, target: r.target.replace("/v0/e/", `/v0/e${i >> 6}/`) }));
 /** the handler of 0.1 */
 const OLD = [program("every form, for the handler of 0.1", allOf("max 2").replace(/ {2}read (Sum|Last|Size)[^\n}]*/g, ""), allComp().replace(/ {2}read [^\n]*/, "")), ...SERVED.filter((p) => !frontendPort(p.pair.service))];
 await gate("the handler of 0.1 takes the form of every request that the description takes", async () => {
@@ -546,7 +624,7 @@ await gate("the handler of 0.1 takes the form of every request that the descript
     const s = await serve(http, await genOf(p), adapter, { authenticate: null }), { ask, end } = asker(s.url), doc = docOf(openapi, p, adapter);
     must(doc["x-viz-adapter"].when === "the host gives authenticate or cors", `${p.name} does not say which handler it is of`);
     try {
-      for (const [i, r] of requests(p, adapter, OLD[0] === p).entries()) {
+      for (const [i, r] of spread(requests(p, adapter, OLD[0] === p)).entries()) {
         if ((OLD[0] !== p && i % 5) || !accepted(doc, r) || broken(doc, r).length) continue;
         const a = await ask(r), other = a.status === 400 && /instance/.test(String(a.body?.error)); // (another instance's key: a check 6a, on both)
         must(a.status !== 401, `${p.name} has no handler of 0.1`);
@@ -604,7 +682,7 @@ await gate("every answer is one of its operation: its status, its body, its head
   for (const p of [...DIRECTED, ...SERVED]) for (const adapter of ADAPTERS) {
     const s = await serve(http, await genOf(p), adapter, { authenticate: (r: HttpT.AuthRequest) => (r.headers["x-nobody"] ? null : frontendPort(p.pair.service) && p.pair.service.portByName.get(r.port)?.from ? "A" : "me") }), { ask, end } = asker(s.url), doc = docOf(openapi, p, adapter);
     try {
-      for (const [i, r] of requests(p, adapter, false).entries()) {
+      for (const [i, r] of spread(requests(p, adapter, false)).entries()) {
         // (every request of a right form, and one in 11 of the others)
         if (r.method === "OPTIONS" || (i % 11 && !(r.body && r.body.length > http.MAX_BODY) && (!accepted(doc, r) || broken(doc, r).length))) continue;
         const were = met.size, a = await ask(r), why = told(doc, r, a);
@@ -649,8 +727,8 @@ for (const x of new Map(cases.flatMap((c) => (c.doc["x-viz-rules"] as Doc[]).map
   const [name, c] = x, but = (f: (r: Doc) => Doc[]) => differs(c, { ...c.doc, "x-viz-rules": (c.doc["x-viz-rules"] as Doc[]).flatMap((r) => (r.name === name ? f(r) : [r])) });
   line(but(() => []) !== null && but((r) => [{ ...r, answer: 499 }]) !== null, `without the rule ${name}, or with another answer to it, the description differs from the adapter`);
 }
-type How = "requests" | "text" | "answers" | "starts" | "dates" | "values" | "adapter";
-const D = "openapi/document.ts" as const, P = "openapi/dates.ts" as const, A = "openapi/answers.ts" as const, I = "openapi/index.ts" as const, W = "runtime/wire.ts" as const, F = "runtime/http-frontend.ts" as const;
+type How = "hands" | "requests" | "text" | "answers" | "starts" | "dates" | "values" | "adapter";
+const D = "openapi/document.ts" as const, P = "openapi/dates.ts" as const, A = "openapi/answers.ts" as const, I = "openapi/index.ts" as const, W = "runtime/wire.ts" as const, F = "runtime/http-frontend.ts" as const, O = "lang/ordered.ts" as const;
 const MUTANTS: (Mutation & { by: How | null })[] = [
   { by: null, name: "none", file: D, from: "/** `DECIMAL` of", to: "/** (the control) `DECIMAL` of" },
   { by: "requests", name: "the least integer is one more", file: D, from: 'type: "integer", minimum: t.lo,', to: 'type: "integer", minimum: t.lo + 1,' },
@@ -734,13 +812,25 @@ const MUTANTS: (Mutation & { by: How | null })[] = [
   { by: "values", name: "the table: a number of any size for an instant", file: W, from: 'case "time": return Number.isSafeInteger(v)', to: 'case "time": return Number.isInteger(v)' },
   { by: "values", name: "the table: a number of any size for a timeline", file: W, from: 'case "timeline": return Number.isSafeInteger(v)', to: 'case "timeline": return Number.isInteger(v)' },
   { by: "values", name: "the table: another refusal", file: W, from: "should be bool, ${it()}", to: "should be a bool, ${it()}" },
-  { by: "adapter", name: "a key given twice is taken", file: W, from: "if (keys.has(name)) return", to: "if (false) return" },
+  { by: "hands", name: "a sender writes a large integer as a number", file: O, from: "!(Number.isInteger(x) && Math.abs(x) >= 2 ** 53) && ", to: "" },
+  { by: "hands", name: "a sender writes a large integer as a number when it is negative", file: O, from: "Math.abs(x) >= 2 ** 53", to: "x >= 2 ** 53" },
+  { by: "hands", name: "a sender writes 2^53 as a number", file: O, from: "Math.abs(x) >= 2 ** 53", to: "Math.abs(x) > 2 ** 53" },
+  { by: "hands", name: "a sender writes a rounded number", file: O, from: " && ordOf(x) === v ? x : s;", to: " ? x : s;" },
+  { by: "adapter", name: "a number that JSON.parse rounds is taken", file: W, from: "const other = rounded.size ?", to: "const other = false ?" },
+  { by: "adapter", name: "a number that JSON.parse rounds is refused for an integer too", file: W, from: 'f.type.k === "ordered" && rounded.has', to: "rounded.has" },
+  { by: "adapter", name: "a number that JSON.parse rounds is taken in a unit", file: W, from: "|| unit) && rounded(", to: "|| false) && rounded(" },
+  { by: "adapter", name: "a rounded number of one message of a unit is of each", file: W, from: "unit ? open[1].at as number : undefined", to: "unit ? 0 : undefined" },
+  { by: "adapter", name: "the size alone of a rounded number", file: W, from: "decimalOf(token) !== decimalOf(String(x));", to: "Number.isInteger(x) && Math.abs(x) >= 2 ** 53;" },
+  { by: "adapter", name: "another writing of the same number is refused", file: W, from: "decimalOf(token) !== decimalOf(String(x));", to: "token !== String(x);" },
+  { by: "adapter", name: "a number too small is read as 0", file: W, from: "return Number.isFinite(x) && decimalOf", to: "return Number.isFinite(x) && x !== 0 && decimalOf" },
+  { by: "requests", name: "no schema says that its number is exact", file: D, from: ', "x-viz-exact": true }', to: " }" },
+  { by: "adapter", name: "a key given twice is taken", file: W, from: "if (top.keys!.has(name)) return", to: "if (false) return" },
   { by: "adapter", name: "a key given twice with an escape is taken", file: W, from: "const name = plain ?", to: "const name = true ?" },
-  { by: "adapter", name: "a key is one in the whole body", file: W, from: "open.push(new Set()); key = true;", to: "open.push(open[0] ?? new Set()); key = true;" },
+  { by: "adapter", name: "a key is one in the whole body", file: W, from: "open.push({ keys: new Set(), at: \"\" });", to: "open.push({ keys: open[0]?.keys ?? new Set(), at: \"\" });" },
   { by: "adapter", name: "a value is a key", file: W, from: "      key = false;\n      const name", to: "      const name" },
   { by: "adapter", name: "bytes that are not UTF-8 are taken", file: W, from: "{ fatal: true, ignoreBOM: true }", to: "{ ignoreBOM: true }" },
   { by: "adapter", name: "a byte order mark is taken", file: W, from: "{ fatal: true, ignoreBOM: true }", to: "{ fatal: true }" },
-  { by: "adapter", name: "a body with nothing is refused", file: W, from: "text.trim() ? JSON.parse(text) : {}", to: "JSON.parse(text)" },
+  { by: "adapter", name: "a body with nothing is refused", file: W, from: "text.trim() ? JSON.parse(text) : {};", to: "JSON.parse(text);" },
   { by: "adapter", name: "a list is a body", file: W, from: 'typeof body !== "object" || Array.isArray(body)) throw', to: 'typeof body !== "object") throw' },
   { by: "adapter", name: "a field that the message does not have", file: W, from: "if (!fields.some((f) => f.name === k)) throw", to: "if (false) throw" },
   { by: "adapter", name: "a parameter that the read does not have", file: W, from: "if (!params.some((p) => p.name === k)) throw", to: "if (false) throw" },
@@ -770,19 +860,43 @@ const wrong: Record<How, (load: (file: string) => Promise<unknown>) => Promise<s
   starts: async (load) => { const o = (await load("openapi/index.ts")) as typeof openapi; for (const p of [...DIRECTED, ...CORPUS, CLIENT]) for (const x of ADAPTERS) if ((o.describe(p.service, p.component, x).result === "described") !== (started.get(`${p.name} ${x}`) === "")) return `${p.name}, ${x}`; return null; },
   dates: async (load) => lemmaO3((await load("openapi/dates.ts")) as typeof datesM),
   values: async (load) => { const did = await agree((await load("runtime/wire.ts")) as typeof wireM, DIRECTED); return typeof did === "string" ? did : null; },
+  hands: async (load) => hands((await load("runtime/http.ts")) as H, http),
   adapter: async (load) => {
     const h = (await load("runtime/http.ts")) as H;
     for (const c of [first, last]) { const did = await verdicts(h, c.p, c.adapter, c.requests, c.statuses), i = did.findIndex((x, k) => (x === 401) !== c.passes[k]); if (i >= 0) return `${c.p.name}, ${c.adapter}: ${did[i]}, and not ${c.statuses[i]}, to ${show(c.requests[i])}`; }
     return null;
   },
 };
-await eachMutant(MUTANTS, async (x, _check, load) => {
+/** One copy of the sources has each mutant of a file that few others import: the file and those that lead to it, under names of their own.
+ *  A copy for each mutant would load the whole runtime again */
+const LEADS: Partial<Record<Mutation["file"], Mutation["file"][]>> = { [A]: [D, I], [P]: [D, I], [D]: [I], [I]: [], [W]: [F, "runtime/http.ts"], [F]: ["runtime/http.ts"] };
+const src = path.resolve(here, "..", "src"), copy = path.join(tmp, "copy", "src");
+fs.cpSync(src, copy, { recursive: true });
+fs.cpSync(path.join(src, "..", "tz"), path.join(copy, "..", "tz"), { recursive: true });
+/** what loads a file of the mutant `as` */
+function mutant(m: Mutation, as: string): (file: string) => Promise<unknown> {
+  const files = [m.file, ...LEADS[m.file]!], named = (f: string) => f.replace(/\.ts$/, `-${as}.ts`);
+  for (const f of files) {
+    const was = fs.readFileSync(path.join(copy, f), "utf8").replace(/\r\n/g, "\n");
+    let is = was;
+    if (f === m.file) {
+      for (const [from, to] of [[m.from, m.to], ...(m.also ?? [])]) { const n = is.split(from).length - 1; if (n !== 1) throw new Error(`mutation ${m.name}: the text to replace occurs ${n} times in ${f}`); is = is.replace(from, () => to); }
+      checkNames(m.name, f, was, is);
+    }
+    is = is.replace(/from "(\.[^"]+)\.js"/g, (all, to: string) => (files.includes(path.posix.join(path.posix.dirname(f), `${to}.ts`) as Mutation["file"]) ? `from "${to}-${as}.js"` : all));
+    fs.writeFileSync(path.join(copy, named(f)), is);
+  }
+  return (f) => import(pathToFileURL(path.join(copy, files.includes(f as Mutation["file"]) ? named(f) : f)).href);
+}
+const play = async (x: Mutation, load: (file: string) => Promise<unknown>) => {
   const m = x as (typeof MUTANTS)[number];
   const see = async (how: How): Promise<string | null> => { try { return await wrong[how](load); } catch (e) { if (e instanceof Fails) return e.message; throw e; } };
   if (m.by === null) { const all: string[] = []; for (const how of Object.keys(wrong) as How[]) { const why = await see(how); if (why) all.push(`${how}: ${why}`); } line(!all.length, `the control, a copy with no mutation, ${all.length ? `fails ${all.join("; ")}` : "passes every gate"}`); return; }
   const why = await see(m.by);
   line(why !== null, `the mutation '${m.name}' ${why ? `fails (${m.by}): ${cut(why)}` : `PASSES (${m.by})`}`);
-}, true, false);
+};
+for (const [i, m] of MUTANTS.entries()) if (LEADS[m.file]) await play(m, mutant(m, `m${i}`));
+await eachMutant(MUTANTS.filter((m) => !LEADS[m.file]), (m, _check, load) => play(m, load), true, false);
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`${failures ? `${failures} FAILED, ${passes} ok` : `all ${passes} ok`} in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);

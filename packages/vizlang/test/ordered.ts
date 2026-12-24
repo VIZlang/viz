@@ -89,6 +89,8 @@ console.log("[the decimals]");
   line(g.length === 3 && g.flat().every((v, i, all) => i === 0 || compare(all[i - 1], v) < 0) && compare(g[1][0], "~0") > 0 && compare(g[1][2], "~1") < 0,
     `w values in each gap, in order: ${JSON.stringify(g)}`);
   line(ordOut("~3") === 3 && ordOut("~18446744073709551617") === "18446744073709551617", "a trace writes a number, or a string when no number holds it exactly");
+  line(ordOut("~9007199254740991") === 2 ** 53 - 1 && [["~9007199254740992", "9007199254740992"], ["~-9007199254740992", "-9007199254740992"], ["~1000000000000000000000", "1000000000000000000000"]].every(([v, out]) => ordOut(v!) === out && ordOf(out) === v),
+    "an integer of 2^53 or more in size is written as a string, and read back as the same value");
 }
 
 const report = (extra = "") => `

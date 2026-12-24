@@ -256,8 +256,8 @@ breaking changes.
   keeps its rules (`x-viz-rules`), and only then. `x-viz-numbers` says how numbers are read, and `x-viz-answers` what a client may
   conclude from each answer. `--adapter` names the adapter described, and `--json` prints `{"result": "described", "code":
   "gen.described", "adapter", "document"}`. A service that the adapter does not start is the error `gen.openapi_not_served`.
-  In a service with reads or senders, or whose host gives `authenticate` or `cors`, a body that gives a key twice in one object, and an instant of 2^53 or
-  more in size, are now refused (400).
+  In a service with reads or senders, or whose host gives `authenticate` or `cors`, a body that gives a key twice in one object, an instant of 2^53 or
+  more in size, and a number of an `ordered` field that JSON rounds when it is read (`9007199254740993`: send it as a string) are now refused (400).
 - **The operator's settlement of a unit no answer settles (docs/design/durable-op6.md 11.5, the assumption OU).** A unit
   that its receiver refuses for ever, or has recorded and cannot answer, held its queue with no way to end the wait.
   `DurableRuntime.settleUnit` settles it `taken` or `lost` on the operator's word, with a reason that is logged first;
@@ -1235,6 +1235,10 @@ breaking changes.
 
 ### Changed
 
+- **An `ordered` whole number of 2^53 or more in size is written as a string** (`"1000000000000000000000"`, before `1e+21`): in
+  the messages a component sends, the answers of reads, the events of a delivery, and the traces of `viz check` and `viz run`. Another reader of JSON
+  could round it. Both forms are read as before, by 0.1.1 too, so traces and messages of earlier versions are taken; a program that reads such a value from an output
+  gets a string where it got a number.
 - **The checker is faster on long searches.** The copy of a state is written with its keys in the source, and the entries of
   a map or a set with fewer than two entries are not turned into text to be ordered. A proof of 1.3 million states took
   about a fifth less time. No result changes.

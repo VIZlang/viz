@@ -787,7 +787,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "order", name: "check 1: a method without allow", file: F, from: "}, { allow: method }); return; }", to: "}); return; }" },
   { gate: "order", name: "check 1: a path that does not decode", file: F, from: "[m[1], m[2], m[3]].map(decodeURIComponent);", to: "[m[1], m[2], m[3]].map((x) => decodeURIComponent(x.replace(/%ff/g, \"\")));" },
   { gate: "order", name: "check 2: any origin", file: F, from: "if (origin !== undefined && !listed && !(wire?.fenced && !preflight)) {", to: "if (false) {" },
-  { gate: "order", name: "check 3: the values of a message are not checked", file: W, from: "return checked(fields, fields.map((f) => o[f.name]));", to: "return fields.map((f) => o[f.name]) as Value[];" },
+  { gate: "order", name: "check 3: the values of a message are not checked", file: W, from: "const values = checked(fields, fields.map((f) => o[f.name]));", to: "const values = fields.map((f) => o[f.name]) as Value[];" },
   { gate: "order", name: "check 3: the arguments of a read are not checked", file: W, from: "return checked(params, params.map(", to: "return ((_p: unknown, v: unknown[]) => v as Value[])(params, params.map(" },
   { gate: "order", name: "check 3: bytes that are not UTF-8", file: W, from: "{ fatal: true, ignoreBOM: true }", to: "{ ignoreBOM: true }" },
   { gate: "order", name: "check 3: a conversation's key is not asked", file: F, from: "if (its.conversation === \"message\" && (", to: "if (false && (" },
