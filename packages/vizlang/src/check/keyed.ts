@@ -160,12 +160,35 @@ function opaqueNames1(n: number): string[] {
 /** The entries of a map or a set in the order of the canonical form: by their text with each opaque value replaced by
  *  its name so far (`vmap`), or "#?" when it has none yet, and each ordered value by its rank (`ord`); ties keep their
  *  place. Shared by `canonical` and `stateEncoder`. */
-function sortEntries(xs: unknown[], vmap: { get(x: string): string | undefined }, ord: (y: string) => string | undefined): unknown[] {
+function sortEntries(xs: unknown[], vmap: { get(x: string): string | undefined }, ord: (y: string) => string | undefined, plain = false): unknown[] {
   if (xs.length < 2) return xs.slice(); // no order to find, so no text of the entry is needed
-  const sortKey = (e: unknown) => JSON.stringify(e, (_k, y) => (typeof y === "string" && y.startsWith("#") ? vmap.get(y) ?? "#?" : typeof y === "string" && y.startsWith("~") ? ord(y) : y));
+  const sortKey = plain ? (e: unknown) => entryText(e, vmap, ord) ?? "" : (e: unknown) => JSON.stringify(e, (_k, y) => (typeof y === "string" && y.startsWith("#") ? vmap.get(y) ?? "#?" : typeof y === "string" && y.startsWith("~") ? ord(y) : y));
   const items = xs.map((e, i) => ({ e, i, key: sortKey(e) }));
   items.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.i - b.i));
   return items.map((it) => it.e);
+}
+/** The text `sortKey` above writes with JSON.stringify and its replacer, for a value of a program of the language (a JSON
+ *  value, with undefined or a function where JSON leaves a property out or writes null): without a call per value. The
+ *  self-check compares the two, since `canonical` keeps the other. Undefined where JSON.stringify gives undefined. */
+function entryText(x: unknown, vmap: { get(x: string): string | undefined }, ord: (y: string) => string | undefined): string | undefined {
+  if (typeof x === "string") {
+    const c = x.charCodeAt(0);
+    if (c === 35 /* # */) return `"${vmap.get(x) ?? "#?"}"`;
+    const y = c === 126 /* ~ */ ? ord(x) : x;
+    return y === undefined ? undefined : JSON.stringify(y);
+  }
+  if (typeof x === "number") return Number.isFinite(x) ? String(x) : "null";
+  if (x === null || typeof x !== "object") return JSON.stringify(x);
+  let t = "";
+  if (Array.isArray(x)) {
+    for (let i = 0; i < x.length; i++) t += (i ? "," : "") + (entryText(x[i], vmap, ord) ?? "null");
+    return `[${t}]`;
+  }
+  for (const k of Object.keys(x)) {
+    const y = entryText((x as Record<string, unknown>)[k], vmap, ord);
+    if (y !== undefined) t += `${t ? "," : ""}${JSON.stringify(k)}:${y}`;
+  }
+  return `{${t}}`;
 }
 /** `s` with the entries of its maps and sets in the order of its canonical form, and its own names: a renaming of the
  *  stored state, entry for entry. (The names met first are those of the variables, in their order, as in `canonical`) */
@@ -184,9 +207,17 @@ function inStoredOrder(s: State, colls: ReadonlySet<string>, ow: number): State 
 /** The order of the memo's entries (F7): by their text. Shared by `canonical` and `stateEncoder`. */
 const byText = (a: unknown, b: unknown) => { const x = JSON.stringify(a), y = JSON.stringify(b); return x < y ? -1 : x > y ? 1 : 0; };
 
-/** The encoder of the states without time (item 11, docs/design/item11-encoding.md, 3.2 and 4.3): it writes into
- *  `w` the code of the JSON value of the canonical key, T(JSON.parse(canonical(s, colls, ow).key)), in one walk of
- *  `s` without building the renamed copy or its text, and returns the number of opaque values it named.
+/** The keys of a state and of a conversation in the stored form, in the order `canonical` writes them. */
+const STATE_KEYS = ["v", "mv", "ev", "ci", "co", "last", "fb", "mon", "goal", "cv", "ik", "now", "tm", "tc", "dk", "tl", "dd", "px", "uk"];
+const CONV_KEYS = ["k", "o", "mv", "ev", "ci", "co", "last", "te", "rd", "nk"];
+/** For the self-check: a key of a state, or of one of its conversations, that its stored form does not keep, or undefined.
+ *  `fg` is not kept on purpose (6.12 of item9-proof.md: only the replay of a counterexample notes it). */
+function keyNotStored(s: State): string | undefined {
+  return Object.keys(s).find((k) => k !== "fg" && !STATE_KEYS.includes(k)) ?? s.cv?.flat().flatMap((c) => Object.keys(c)).find((k) => !CONV_KEYS.includes(k));
+}
+/** The encoder of the states (item 11, docs/design/item11-encoding.md, 3.2 and 4.3; with time, of their discrete part,
+ *  docs/design/item11-timed.md): it writes into `w` the code of the JSON value of the canonical key,
+ *  T(JSON.parse(canonical(s, colls, ow).key)), in one walk of `s` without building the renamed copy or its text, and returns the number of opaque values it named.
  *
  *  IT IS BOUND TO `canonical` ABOVE, line for line: the same fields in the same order, `rv` and `rid` called on the
  *  same values in the same order, entries of maps and sets sorted by `sortEntries` and the memo by `byText`, each
@@ -195,9 +226,9 @@ const byText = (a: unknown, b: unknown) => { const x = JSON.stringify(a), y = JS
  *  (VIZ_SELFCHECK_ENCODING=1, run on the corpus by test/encode-corpus.ts) and test/encode.ts catch a miss. */
 export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: number): (s: State) => number {
   // the shapes, by the bits of the keys present: the state, a message, a conversation, a record of a dedup port
-  const TOP = ["v", "mv", "ev", "ci", "co", "last", "fb", "mon", "goal", "cv", "ik", "now", "tm", "tc", "dk", "tl", "dd", "px", "uk"];
+  const TOP = STATE_KEYS;
   const MSG = ["m", "a", "d", "id"];
-  const CONV = ["k", "o", "mv", "ev", "ci", "co", "last", "te", "rd", "nk"];
+  const CONV = CONV_KEYS;
   const DED = ["p", "k", "id", "r"];
   const cache = (names: string[]) => {
     let ids = new Map<number, number>(), ep = w.epoch;
@@ -270,7 +301,7 @@ export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: numb
     for (const k of ks) {
       const x = vs[k];
       if (!colls.has(k)) { if (!omitted(x)) w.json(rv(x)); continue; }
-      const es = sortEntries(x as unknown[], vmap, ord);
+      const es = sortEntries(x as unknown[], vmap, ord, true);
       w.arr(es.length);
       // JSON.parse(JSON.stringify(e), (_k, y) => rv(y)): rv on each string in the order of the text
       for (const e of es) {
@@ -618,8 +649,10 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         // `a.order ?? []` (into Watch and Order, which only read them), an action of `enabled` has neither, and nothing
         // in step.ts writes into the action or the options. A copy of the action (of many shapes) per step was most of
         // the time of `expand` (item 11).
+        // (the options as one literal, of one shape: Semantics.step reads each by its name, and one that is undefined or
+        // false as one left out)
         const given = watch.length || order.length ? { ...a, watch, order } : a;
-        const r = stepper.step(s, given, ext, !clock && !lines ? plainStep : { ...plainStep, ...(clock ? { clock } : {}), ...(lines ? { lines } : {}) });
+        const r = stepper.step(s, given, ext, !clock && !lines ? plainStep : { fork: true, everyOrder: !!opts.everyOrder, clock, lines });
         if (r.k === "need_external") { stack.push({ ext: [...ext, true], watch, tests, order }, { ext: [...ext, false], watch, tests, order }); continue; }
         // D6 (PO9): a run that needs a 13th result is cut, and no other run of this action at this state is listed
         if (r.k === "cut") {
@@ -684,12 +717,11 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     return { kind: "deadlock", step: null, detail: `nothing else can happen and the component still owes a response on ${owed.join(", ")}` };
   };
 
-  /** With time, the stored form of a successor: its key, its canonical state and zone, and its discrete key. (Without
-   *  time, the store keeps the code of the canonical form instead, `addEncoded`.) */
-  const keyOf = (n: State, zone?: Zone, atoms: Atom[] = []): { key: string; state: State; zone: Zone | null; discrete?: string } => {
-    const c = normalize(n, zone!, slots, K, true, atoms);
-    const discrete = canonical(c.state, colls, owidth).key;
-    return { key: `${discrete}|${c.zone.encode()}`, state: c.state, zone: c.zone, discrete };
+  /** With time, the stored form of a successor: the record of its discrete part in `store` (docs/design/item11-timed.md;
+   *  a new one is added to it: a record is not yet a state) and its zone, both in normal form. */
+  const keyOf = (n: State, zone: Zone, atoms: Atom[] = []): { d: number; zone: Zone } => {
+    const c = normalize(n, zone, slots, K, true, atoms);
+    return { d: internState(c.state, -1, 0), zone: c.zone };
   };
 
   // ---- the search: breadth-first; states are numbered in the order they are found
@@ -707,18 +739,17 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       ...ms(),
     };
   }
-  // with time, a state is its key text (`index`, `states`), its body and its zone; without, it is a record of `store`
-  // (item 11, docs/design/item11-encoding.md): the code of its canonical form, found again by its bytes, decoded to
-  // be expanded, with the count of its opaque values, its predecessor and its successor number
-  const index = new Map<string, number>();
-  const states: string[] = [];
-  const bodies: State[] = [];
-  const zones: (Zone | null)[] = [];
+  // a state is a record of `store` (item 11, docs/design/item11-encoding.md): the code of its canonical form, found again
+  // by its bytes, decoded to be expanded, with the count of its opaque values, its predecessor and its successor number.
+  // With time (docs/design/item11-timed.md) that is its discrete part: state `id` is the record `disc[id]` and the zone
+  // `zones[id]`, with its predecessor in `parent` and its successor number in `how`
+  const store = new StateStore();
+  const disc: number[] = [];
+  const zones: Zone[] = [];
   const parent: number[] = [];
   const how: number[] = [];
-  const store = timed ? null : new StateStore();
   // for the tests of the parallel search: the store of the last search
-  if (store && !worker && encodingHooks.keepStore) encodingHooks.lastStore = store;
+  if (!timed && !worker && encodingHooks.keepStore) encodingHooks.lastStore = store;
   // a host's own component (any ComponentImpl the interpreter did not construct itself: a subclass, an object with
   // DslComponent.prototype, an instance whose init or run was replaced) may put in its
   // variables a value JSON writes another way (a Date, a toJSON, a class, a Proxy): for its states the store keeps
@@ -726,78 +757,90 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   // called once, by that text, with its key), the state to expand is that text read back, and the values present come
   // from canonical, as before. The one-walk encoder and lemma 4.5 are for the programs of the language, whose states
   // hold JSON values only (checkValue on what enters a variable or a message, the checker's own choices for the rest).
-  // asked only without time: with time every component keeps the text keys, and nothing of the component is inspected
-  const host = !!store && !isOwnComponent(impl);
+  // Nothing of a host's component is inspected to tell it (isOwnComponent looks it up in a WeakSet first)
+  const host = !isOwnComponent(impl);
   let hostKey: { key: string; values: string[] } | null = null;
-  const encode = !store ? null
-    : host ? (n: State): number => { hostKey = canonical(n, colls, owidth); store.json(hostKey.key); return 0; }
-      : stateEncoder(store, colls, owidth);
-  /** The stored state `id`, to expand. */
-  const stored = (id: number): State => (host ? JSON.parse(store!.decode(id) as string) : store!.decode(id)) as State;
-  const count = () => (store ? store.size : states.length);
-  const parentOf = (id: number) => (store ? store.parent(id) : parent[id]);
-  const howOf = (id: number) => (store ? store.how(id) : how[id]);
+  const encode = host ? (n: State): number => { hostKey = canonical(n, colls, owidth); store.json(hostKey.key); return 0; }
+    : stateEncoder(store, colls, owidth);
+  /** The stored record `r` (without time, state `r`), to expand. */
+  const stored = (r: number): State => (host ? JSON.parse(store.decode(r) as string) : store.decode(r)) as State;
+  const recordOf = (id: number) => (timed ? disc[id] : id);
+  const count = () => (timed ? disc.length : store.size);
+  const parentOf = (id: number) => (timed ? parent[id] : store.parent(id));
+  const howOf = (id: number) => (timed ? how[id] : store.how(id));
   /** For tests (VIZ_SELFCHECK_ENCODING=1): the search keeps the canonical keys beside the store, and stops at the
-   *  first decision where the two differ (membership, id, decoded text, count of values, expanded code, replay). */
-  const selfCheck = !!store && typeof process !== "undefined" && process.env?.VIZ_SELFCHECK_ENCODING === "1";
+   *  first decision where the two differ (membership, id, decoded text, count of values, expanded code, replay; with
+   *  time, also the states added and their ids). `selfKeys`: the text of each record, `selfIndex` its inverse. */
+  const selfCheck = typeof process !== "undefined" && process.env?.VIZ_SELFCHECK_ENCODING === "1";
   const selfKeys: string[] = [];
-  const observe = store ? encodingHooks.observe : undefined;
+  const selfIndex = new Map<string, number>();
+  const observe = encodingHooks.observe;
   const selfFail = (what: string, id: number): never => {
     throw new Error(`internal error: the encoding of states disagrees with the canonical keys (${what}, state ${id})`);
   };
-  /** Without time: adds the successor `n` of state `from` (its successor number `h`) unless an equal state is stored. */
-  const addEncoded = (n: State, from: number, h: number) => {
+  /** The record of `n` in the store: an equal one, or a new one (`store.added`) with the predecessor `from` and the
+   *  successor number `h`. */
+  const internState = (n: State, from: number, h: number): number => {
     observe?.(n, colls, owidth);
-    store!.begin();
-    const nv = encode!(n);
-    const id = store!.intern(nv, from, h);
-    if (!selfCheck) return;
+    store.begin();
+    const nv = encode(n);
+    const id = store.intern(nv, from, h);
+    if (selfCheck) checkRecord(n, nv, id);
+    return id;
+  };
+  const checkRecord = (n: State, nv: number, id: number): void => {
+    const extra = keyNotStored(n);
+    if (extra !== undefined) selfFail(`a state has the key '${extra}', which its stored form leaves out`, id);
     // a host's state: the canonical result its encoding was made from (a toJSON may give another value if called again)
     const c = host ? hostKey! : canonical(n, colls, owidth);
-    const known = index.get(c.key);
-    if ((known === undefined) !== store!.added) selfFail("membership", id);
+    const known = selfIndex.get(c.key);
+    if ((known === undefined) !== store.added) selfFail("membership", id);
     if (known !== undefined && known !== id) selfFail("id", id);
-    if (!store!.added) return;
+    if (!store.added) return;
     if (id !== selfKeys.length) selfFail("id", id);
-    index.set(c.key, id);
+    selfIndex.set(c.key, id);
     selfKeys.push(c.key);
-    if (host ? store!.decode(id) !== c.key : !sameJson(store!.decode(id), JSON.parse(c.key))) selfFail("decoded text", id);
+    if (host ? store.decode(id) !== c.key : !sameJson(store.decode(id), JSON.parse(c.key))) selfFail("decoded text", id);
     if (!host && c.values.length !== nv) selfFail("count of values", id);
     // sharing (docs/design/item11-sharing.md): the stored form with each reference replaced by its sub-record is the
     // code of the key's JSON value (of the key text itself for a host's state), byte for byte
-    const x = store!.expand(id);
-    store!.begin();
-    store!.json(host ? c.key : JSON.parse(c.key));
-    const t = store!.written();
+    const x = store.expand(id);
+    store.begin();
+    store.json(host ? c.key : JSON.parse(c.key));
+    const t = store.written();
     if (x.length !== t.length || x.some((b, i) => b !== t[i])) selfFail("expanded code", id);
   };
-  /** Without time: whether `n` has the stored form of state `id` (equal codes, 4.4). */
-  const sameAs = (n: State, id: number): boolean => {
-    store!.begin();
-    encode!(n);
-    const r = store!.equals(id);
-    if (selfCheck && r !== ((host ? hostKey! : canonical(n, colls, owidth)).key === selfKeys[id])) selfFail("replay", id);
-    return r;
+  /** Whether `n` has the stored form of record `r` (equal codes, 4.4). */
+  const sameAs = (n: State, r: number): boolean => {
+    store.begin();
+    encode(n);
+    const same = store.equals(r);
+    if (selfCheck && same !== ((host ? hostKey! : canonical(n, colls, owidth)).key === selfKeys[r])) selfFail("replay", r);
+    return same;
   };
-  /** with time: the stored states of each discrete part, for inclusion (D3, decided for 0.1 on 2026-12-08): a zone
+  /** with time: per record, the states with that discrete part, for inclusion (D3, decided for 0.1 on 2026-12-08): a zone
    *  inside a stored zone of the same discrete state adds nothing, since every successor of it is inside a
    *  successor of the stored one */
-  const byDiscrete = new Map<string, number[]>();
-  /** With time: adds a successor unless its key is stored, or its zone is inside a stored zone of its discrete part. */
-  const add = (k: { key: string; state: State; zone: Zone | null; discrete?: string }, from: number, h: number) => {
-    if (index.has(k.key)) return;
-    if (k.discrete !== undefined) {
-      opts.discrete?.add(k.discrete);
-      const same = byDiscrete.get(k.discrete) ?? [];
-      if (same.some((id) => k.zone!.within(zones[id]!))) return;
-      same.push(states.length);
-      byDiscrete.set(k.discrete, same);
+  const byRecord: number[][] = [];
+  /** for the self-check, what the text keys kept: the keys of the states, and the states of each discrete text */
+  const selfStates = new Set<string>(), selfDiscrete = new Map<string, number[]>();
+  /** With time: adds a successor unless its zone is inside a stored zone of its discrete part (so also when the state
+   *  is stored: a zone is inside an equal one). */
+  const add = (k: { d: number; zone: Zone }, from: number, h: number) => {
+    const same = (byRecord[k.d] ??= []), id = disc.length;
+    // (tests: offered for each successor that is not the same state as one stored)
+    if (opts.discrete && !same.some((i) => zones[i].encode() === k.zone.encode())) opts.discrete.add(host ? store.decode(k.d) as string : JSON.stringify(store.decode(k.d)));
+    let known = false;
+    for (let i = 0; i < same.length && !known; i++) known = k.zone.within(zones[same[i]]);
+    if (selfCheck) {
+      const text = selfKeys[k.d], key = `${text}|${k.zone.encode()}`, ids = selfDiscrete.get(text) ?? [];
+      // what the text keys decided: a state with this key, or a zone around it among those with its discrete text
+      if (known !== (selfStates.has(key) || ids.some((i) => k.zone.within(zones[i])))) selfFail("states of a discrete part", id);
+      if (!known) { selfStates.add(key); ids.push(id); selfDiscrete.set(text, ids); }
     }
-    index.set(k.key, states.length);
-    states.push(k.key);
-    // the search reads the stored body (in canonical form: opaque values renamed too, so that the values present are
-    // #1 … #n and the fresh ones absent)
-    bodies.push(JSON.parse(k.discrete!) as State);
+    if (known) return;
+    same.push(id);
+    disc.push(k.d);
     zones.push(k.zone);
     parent.push(from);
     how.push(h);
@@ -816,7 +859,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   const accelerated = (id: number, s: State, values: (t: RType) => Value[], x: Succ, k: ReturnType<typeof keyOf>): ReturnType<typeof keyOf>[] => {
     const c = cycleOf({ a: x.a, ops: x.ops!, n: x.n, whole: x.whole! }, slots, opts.noSplit ? [] : K.K);
     // C1: the successor's discrete part is the state's
-    if (!c || states[id] !== `${k.discrete}|${zones[id]!.encode()}`) return [k];
+    if (!c || disc[id] !== k.d) return [k];
     /** pass-through: from the elapsed zone, no alarm can pass and the only run of any action is the cycle's */
     const pass = (z: Zone): boolean => {
       const outer = cutHere; // the expansion of `s` this one runs inside
@@ -831,14 +874,14 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const inv = sem.invariants(s).filter((y) => y.h !== c.h);
     // the new zone is normalized as every successor is (its handles are in canonical order already)
     const as = (z: Zone) => keyOf(normalize(x.n, x.zone!, slots, K, true, x.atoms).state, z, x.atoms);
-    if (!pass(k.zone!)) {
+    if (!pass(k.zone)) {
       // Theorem A needs a lag: without one the periods never meet (item7-proof.md O4)
       if (!(sem.lag > 0)) { stepped++; return [k]; }
       tails++;
-      const t = tail(k.zone!, c, sem.lag, K, inv);
+      const t = tail(k.zone, c, sem.lag, K, inv);
       return t ? [k, as(t)] : [k];
     }
-    const j = jump(k.zone!, c, sem.lag, K.M, inv, pass);
+    const j = jump(k.zone, c, sem.lag, K.M, inv, pass);
     jumps++;
     return j ? [as(j.zone)] : [];
   };
@@ -876,7 +919,14 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   /** The numbered names of a state that a later value may not take: its values, and those it forgot (6.12) */
   const namesIn = (s: State): string[] => [...canonical(s, colls, owidth).values, ...(s.fg ?? []).filter((x) => x[0] === "#")];
   /** Whether `x` has the stored form of state `id` */
-  const reaches = (x: Succ, id: number): boolean => (timed ? keyOf(x.n, x.zone, x.atoms).key === states[id] : sameAs(x.n, id));
+  const reaches = (x: Succ, id: number): boolean => {
+    if (!timed) return sameAs(x.n, id);
+    const c = normalize(x.n, x.zone!, slots, K, true, x.atoms);
+    const same = sameAs(c.state, disc[id]) && c.zone.encode() === zones[id].encode();
+    // two zones are the same bounds exactly when each is inside the other
+    if (selfCheck && same !== (sameAs(c.state, disc[id]) && c.zone.within(zones[id]) && zones[id].within(c.zone))) selfFail("replay with time", id);
+    return same;
+  };
   /** The replay follows the search by the pairs of 9.1 (item3-proof.md), and not by the stored forms alone */
   let paired = false;
   /** The maps, whose entries are pairs of a key and a record; an entry of a set is its key */
@@ -1185,8 +1235,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   // a worker of the parallel search (par.ts): it expands states of the main store as `stepSerial` does, and writes
   // the stored forms of their successors with its own encoder, into its replica of the main store's tables
   if (worker) {
-    if (!store || host) throw new Error("internal error: a worker of the parallel search for a search with time or a host's component");
-    const enc = encode!;
+    if (timed || host) throw new Error("internal error: a worker of the parallel search for a search with time or a host's component");
+    const enc = encode;
     worker({
       store,
       initKey: canonical(init, colls, owidth).key,
@@ -1208,32 +1258,32 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     return { result: "inconclusive", reason: "a worker of the parallel search", states: 0, max_states: maxStates };
   }
 
-  if (store) addEncoded(init, -1, 0);
+  if (!timed) internState(init, -1, 0);
   else add(keyOf(init, new Zone()), -1, 0);
 
   /** One step of the search: expands state `id`, adding its successors; a result ends the search. */
   const stepSerial = (id: number): CheckResult | null => {
-    const s = store ? stored(id) : bodies[id];
+    const r = recordOf(id), s = stored(r);
     const keepCut: string | null = firstCut;
     service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goalReached[i] = true; });
     const before = count();
-    // #1 … #n: the state is in canonical form; without time, n is the count stored with it (4.5)
-    const present = store && !host ? opaqueNames1(store.count(id)) : canonical(s, colls, owidth).values;
+    // #1 … #n: the state is in canonical form, and n is the count stored with it (4.5)
+    const present = !host ? opaqueNames1(store.count(r)) : canonical(s, colls, owidth).values;
     if (selfCheck && JSON.stringify(canonical(s, colls, owidth).values) !== JSON.stringify(present)) selfFail("values present", id);
     // the state expanded is the state stored, read again now (not only when it was added)
-    if (selfCheck && (host ? store.decode(id) !== selfKeys[id] : !sameJson(s, JSON.parse(selfKeys[id])))) selfFail("decoded text at expansion", id);
+    if (selfCheck && (host ? store.decode(r) !== selfKeys[r] : !sameJson(s, JSON.parse(selfKeys[r])))) selfFail("decoded text at expansion", id);
     // F6 and item 9: a peer message takes every combination of the candidates of its ordered fields, and a read those of
     // its opaque and ordered parameters, which grow with the values present; more than the state budget are not listed
     const values = valuesOf(s, fresh(present.length), present);
     const lim = stateLimit(s, values);
     if (lim) return limitResult(lim);
     let k = 0, over = false;
-    const f = expand(s, store ? null : zones[id], values, (x) => {
+    const f = expand(s, timed ? zones[id] : null, values, (x) => {
       transitions++;
       if (over) { k++; return; }
-      if (store) addEncoded(x.n, id, k++);
+      if (!timed) internState(x.n, id, k++);
       else {
-        const own = keyOf(x.n, x.zone, x.atoms);
+        const own = keyOf(x.n, x.zone!, x.atoms);
         for (const next of accelerate ? accelerated(id, s, values, x, own) : [own]) add(next, id, k);
         k++;
       }
@@ -1248,11 +1298,11 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
 
   // the parallel search (docs/design/item11-parallel.md): off with time, with a host's own component, with the
   // self-check and with the encoder's observer; it gives what the loop below gives, byte for byte
-  const par = store && !host && !selfCheck && !observe && opts.workers !== undefined && opts.workers >= 1 && opts.sources
+  const par = !timed && !host && !selfCheck && !observe && opts.workers !== undefined && opts.workers >= 1 && opts.sources
     ? parallelSearch(opts.workers, opts.sources, opts) : null;
   if (par) {
     const r = par.run({
-      store: store!,
+      store,
       initKey: canonical(init, colls, owidth).key,
       programKey: programKey(service, impl.declaration()),
       maxStates,

@@ -508,7 +508,7 @@ const MUTATIONS: Mutation[] = [
     [A, "r.ops.length !== 2) return null;\n  const [due, arm] = r.ops;", "r.ops.length < 2) return null;\n  const due = r.ops[0], arm = r.ops[r.ops.length - 1];"],
     [A, HANDLES, HANDLES.replace("x === (i", "r.ops.some((o) => o.k === \"make\" && o.h === x) || x === (i")]] },
   { name: "clocks-move", by: "two instants exchanged each period", what: "the other clocks are not compared, only the log is read", edits: [[A, HANDLES, "if (handlesOf(r.n, slots)[h - 1] !== arm.h) return null;"]] },
-  { name: "discrete-changes", by: "G2: the gap of section 5", what: "a run that changes the discrete state is a cycle", edits: [[K, "if (!c || states[id] !== `${k.discrete}|${zones[id]!.encode()}`) return [k];", "if (!c) return [k];"]] },
+  { name: "discrete-changes", by: "G2: the gap of section 5", what: "a run that changes the discrete state is a cycle", edits: [[K, "if (!c || disc[id] !== k.d) return [k];", "if (!c) return [k];"]] },
   // (a send alone would not show: it commutes with the cycle, and the state after it has the delivery enabled)
   { name: "environment", by: "a message whose answer depends on the instant", what: "a message of the environment enabled at the state, sent or delivered, is ignored", edits: [[K, "if (!sameRun(y.a, y.ext, x.a, x.ext))", "if (y.a.type !== \"env_send\" && y.a.type !== \"deliver\" && !sameRun(y.a, y.ext, x.a, x.ext))"]] },
   { name: "externals", by: 709, what: "the same firing with other external results is taken as the cycle", edits: [[A, " && ea.length === eb.length && ea.every((x, i) => x === eb[i]);", ";"]] },
@@ -524,9 +524,9 @@ const MUTATIONS: Mutation[] = [
   { name: "tail-from-1", by: "G2: the gap of section 5", what: "the tail starts at the first period", edits: [[A, "const n0 = Math.ceil(c.P / L);", "const n0 = 1;"]] },
   { name: "tail-early", by: "a gap after a firing at one instant", what: "the tail is counted from the firing before R1", edits: [[A, "Math.min(n0 * c.P,", "Math.min((n0 - 1) * c.P,"]] },
   { name: "tail-lag-0", by: 597, what: "a tail is taken with a lag of 0, as if it were 1 ms", edits: [[K, "if (!(sem.lag > 0)) { stepped++; return [k]; }", ""], [A, "Math.ceil(c.P / L)", "Math.ceil(c.P / Math.max(L, 1))"]] },
-  { name: "tail-invariants", by: 64, what: "the invariants of the other clocks are not applied to the tail", edits: [[K, "tail(k.zone!, c, sem.lag, K, inv)", "tail(k.zone!, c, sem.lag, K, [])"]] },
+  { name: "tail-invariants", by: 64, what: "the invariants of the other clocks are not applied to the tail", edits: [[K, "tail(k.zone, c, sem.lag, K, inv)", "tail(k.zone, c, sem.lag, K, [])"]] },
   { name: "tail-alarms", by: 355, what: "the alarms of timed properties are not checked on a tail", edits: [
-    [K, "const t = tail(k.zone!, c, sem.lag, K, inv);", "const t = tail(k.zone!, c, sem.lag, K, inv);\n      if (t) noAlarm.add(as(t).zone!.encode());"],
+    [K, "const t = tail(k.zone, c, sem.lag, K, inv);", "const t = tail(k.zone, c, sem.lag, K, inv);\n      if (t) noAlarm.add(as(t).zone.encode());"],
     [K, "let jumps = 0, tails = 0, stepped = 0;", "let jumps = 0, tails = 0, stepped = 0;\n  const noAlarm = new Set<string>();"],
     [K, "for (const x of sem.alarms(s)) {\n        if (alarmAllowed", "for (const x of sem.alarms(s)) {\n        if (!noAlarm.has(z!.encode()) && alarmAllowed"]] },
   { name: "tail-alone", by: "a period before the tail's first", what: "the tail replaces R1, and the periods before n0 are lost", edits: [[K, "return t ? [k, as(t)] : [k];", "return t ? [as(t)] : [k];"]] },

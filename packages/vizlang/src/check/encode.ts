@@ -1,5 +1,6 @@
 // Item 11, second part (docs/design/item11-encoding.md, option C, and docs/design/item11-sharing.md, option G): the
-// store of the states of the search without time. A state is kept as the byte code of its canonical form (the JSON
+// store of the states of the 0.1 search; with time, of their discrete parts, each state being a record of it and a zone
+// (docs/design/item11-timed.md). A state is kept as the byte code of its canonical form (the JSON
 // value of its canonical key), with its sub-records (the fields of the state and each conversation) stored
 // once each in exact tables and referenced by id; a table of ids answers "seen before?" by comparing the stored
 // bytes in full; `decode` rebuilds the JSON value.
@@ -38,9 +39,9 @@ import type { State } from "../run/step.js";
 
 /** For tests only. With `constantHash`, every record has the same hash, in every table, so that every look-up
  *  compares bytes with every stored record of its table (section 5, "the table under collisions"); read when a store
- *  is made. `observe` receives each successor the search without time stores or finds again, with the collections and
- *  the width of the ordered values its encoder takes (test/encode.ts); read when a search starts. With `keepStore`,
- *  `lastStore` is the store of the last search without time (test/parallel.ts compares two stores). */
+ *  is made. `observe` receives each successor the search stores or finds again (with time, its discrete part), with the
+ *  collections and the width of the ordered values its encoder takes (test/encode.ts); read when a search starts. With
+ *  `keepStore`, `lastStore` is the store of the last search without time (test/parallel.ts compares two stores). */
 export const encodingHooks: { constantHash: boolean; observe?: (s: State, colls: ReadonlySet<string>, ow: number) => void; keepStore?: boolean; lastStore?: StateStore } = { constantHash: false };
 
 /** The largest chunk of an arena: a table's chunks start at 4 KiB and double up to this (a record longer than a

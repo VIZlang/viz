@@ -2110,7 +2110,7 @@ proof that it changes nothing for any program the rules read, or with what is no
 when a mutant of that list is caught, or no program reaches it; when one with a proof has another search on some program
 (where the proof is that only names differ, the two are compared with their identities and opaque values numbered as
 they come); when no random program has a fault on the way to a backend; when no mutant is run; and when the numbers of
-the next sentence are not its own. As of this version it makes 3142 mutants, and 1774 are in a place that a program
+the next sentence are not its own. As of this version it makes 3186 mutants, and 1774 are in a place that a program
 reaches: all are caught but 85 that have a proof and 84 that are not held. The others are in a place that no program of
 it reaches (`--unreached` lists them): forms that the rules do not read or no program has (OI-16), tests of an action
 that no search asks for, what an earlier check stops first, and conditions that have one value in all of these programs.
@@ -2131,8 +2131,10 @@ changes the state it is given:
 | `copyJson` | the copy of any part of a state; `test/clone.ts` holds that it is what JSON gives |
 | `queue`, `queues`, `conv`, `prims`, `monitors` | the copy of one field of a state: a new array, with its messages shared |
 | `share` | the copy of a state, field by field with those above |
+| `convAny`, `shareAny` | the same copies key by key, for a conversation or a state with an optional part or a key of a checker |
+| `keysAre` | whether a state or a conversation has the plain keys only, so that its copy is one literal; `test/share.ts` copies one with each other key |
 | `zeroed` | the copy of a message's values, with 0 for -0, which no program of the sweep makes (OI-16) |
-| `shareHooks`, `deepFreeze`, `freezeLeaves` | the check of the copies itself: they freeze what is shared, only in a test |
+| `shareHooks`, `deepFreeze`, `freezeLeaves`, `sameCopy` | the check of the copies itself: they freeze what is shared, and compare the copy by a literal with the one key by key, only in a test |
 
 `newTexts`, with the comparisons of values it uses, is not one of them: it picks the messages that may be taken out of
 order, so its mutants are made. No program of the sweep has such a port, so they are counted as not reached (OI-16);

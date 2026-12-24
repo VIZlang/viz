@@ -41,8 +41,12 @@ export class RuntimeErr extends Error {
   /** the code, for a consumer of the runtime (`RuntimeError.code`) */
   get code(): RuntimeCode | undefined { return this.coded?.code; }
 }
+/** What a step throws to ask its caller for one more choice, once for each choice of a search. It is an Error to
+ *  `instanceof`, as it was, but it does not run Error's constructor, which writes a stack trace that nothing reads. */
+export class Asked { constructor(readonly message: string) {} }
+Object.setPrototypeOf(Asked.prototype, Error.prototype);
 /** Thrown by `choose` when the handler asks for an external result not yet decided. */
-export class NeedChoice extends Error { constructor() { super("need-choice"); } }
+export class NeedChoice extends Asked { constructor() { super("need-choice"); } }
 
 /** The result of a call to an external predicate; `at`: the number of sends of the handler before the call (F7: where
  *  its outcome event falls among the sends). */
@@ -331,7 +335,7 @@ export function collKeys(c: MapValue | SetValue | CollRun, map: boolean): Value[
 // ---------------------------------------------------------------- DSL interpreter
 
 /** The components the interpreter constructed itself, as `new DslComponent(…)` (not a subclass): their states hold JSON
- *  values only, so the search without time may encode them in one walk (keyed.ts, item 11). */
+ *  values only, so the search may encode them in one walk (keyed.ts, item 11). */
 const ownComponents = new WeakSet<object>();
 /** Whether `impl` is a component the interpreter constructed, its `init` and `run` its own: a WeakSet lookup, which no
  *  Proxy can intercept, then own properties of that very object. */

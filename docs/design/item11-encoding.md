@@ -182,7 +182,8 @@ receives, and the replay's `saw`, which needs the original values in order (`val
 
 With time (`timed`), states keep their text keys and bodies. The same encoder applies to the discrete part and the
 zone's own encoding is already compact, so the timed path is the next step, with its own measurement; it is not in
-this change. Timelines (F6b) go through the path without time and are covered: their zones are data in `tl`.
+this change. (Since then: `docs/design/item11-timed.md`, which stores the discrete part of a state with time as this note
+stores a state.) Timelines (F6b) go through the path without time and are covered: their zones are data in `tl`.
 
 ### 3.6 A key `__proto__`
 
@@ -212,8 +213,8 @@ key text `K(s)` itself, as one string record: two states are one exactly when th
 text keys, and each `toJSON` is called once, by that text, with its key. The state to expand is that text read back,
 and the values present come from `canonical` of it, as before, instead of the stored count. Its states are the same
 states, in the same order, as with the text keys; `test/encode.ts` runs twelve such components under the self-check,
-which reuses the text the record was made from. The search with time inspects nothing of the component: it keeps its
-text keys for every component.
+which reuses the text the record was made from. So is it with
+time (`docs/design/item11-timed.md`), and nothing of a host's component is inspected.
 
 ## 4. PO18: the argument
 
