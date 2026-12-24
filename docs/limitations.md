@@ -110,12 +110,21 @@ suggests. The language reference is [spec.md](spec.md).
   - Comparing two stored instants (D2) splits zones: a program with many such constants, or a `duration` type with
     many values in them, has finer zones and more states. Its exactness argument is docs/design/at14-proof.md
     (reviewed; two cited results still to be checked against the papers before the release).
-  - A timer re-armed periodically inside a long deadline costs about deadline / period zones (a 5 s poll inside
-    24 h is about 17,000); a year of 1 s polls exhausts the default budget. `--accelerate` (0.2) skips the periods in
-    which nothing else can happen, and with a timer lag it explores the others (clients that may send at any time)
-    together from the (period / lag)-th on: the cost no longer depends on the deadline. The others keep the cost when the
-    lag is 0, and so does every timer of a program with a clock of dates (`now(D)`, a timer at a date, a window of a
-    date field; docs/design/item7-proof.md, O4 and O3).
+  - A timer re-armed periodically inside a long deadline costs about deadline / period zones (a 5 s poll inside 24 h is
+    about 17,000); a year of 1 s polls exhausts the default budget. `--accelerate` (0.2) skips the periods in which
+    nothing else can happen, and with a timer lag it explores the others (clients that may send at any time) together
+    from the (period / lag)-th on: with one periodic timer, the cost then does not depend on the deadline. It still does
+    where clients may send at any time and the lag is 0, or a second periodic timer cuts the first one's waits short
+    (two heartbeats of 1 s with a lag of 300 ms: 391 states inside 10 s, 3,631 inside 80 s, with and without the
+    option), and for every timer of a program with a clock of dates (`now(D)`, a timer at a date, a window of a date
+    field). A result that the search without the option reaches within the state budget is not lost with it: that search
+    runs when the accelerated one stops, so a check that ends `inconclusive` may take twice the time. These are open
+    items, with their proposed solutions: docs/design/item7-proof.md, O4, O6 and O3.
+  - With `--accelerate`, a counterexample marked `counterexample: "accelerated"` is a real run of the program, replayed
+    by `viz run`, but it may not be the shortest: the search that finds the shortest stopped at the state budget first.
+    A larger `--max-states` may give the shorter one. One that skips more than 100,000 periods, or whose steps in them
+    take more than 100,000,000 characters, is not given: the result is `inconclusive` (`limit.accelerated_trace`), and
+    its reason names the violation found.
   - An instant cannot be sent, passed to an external or bound in a property.
   - The runtime checks the timed responses (`within`) when time passes (`tick`) and at each step, not between.
 - **Faults (0.1).**

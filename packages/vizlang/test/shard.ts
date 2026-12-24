@@ -1,10 +1,12 @@
 // The seeds of a differential test (test/differential/shard.ts): a whole run, and the merge of its parts, take every
 // seed of --count or fail; and the cases of test/exactness are all compared. Run on run.ts, in a copy of the sources,
 // as it is and with a fault: a run that takes no seed, parts that lose half of theirs or run those of another part, a
-// reference that gives up on an exactness case. And run-timed.ts on no program, and on too few for its table of rules.
+// reference that gives up on an exactness case. And run-timed.ts on no program, on too few for its table of rules, and on 3,000 that miss
+// the least counts of --periodic.
 //   tsx test/shard.ts
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +19,13 @@ const root = path.resolve(pkg, "..", "..");
 const tsx = path.join(root, "node_modules", "tsx", "dist", "cli.mjs");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-shard-"));
 const COUNT = 10;
+// (run-timed.ts imports the package `typescript`: the copies, in directories below this one, find this checkout's)
+{
+  const dir = path.join(tmp, "node_modules", "typescript");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "typescript", main: "index.js" }));
+  fs.writeFileSync(path.join(dir, "index.js"), `module.exports = require(${JSON.stringify(createRequire(import.meta.url).resolve("typescript"))});\n`);
+}
 
 /** A copy of what run.ts reads, with one edit of a file of test/differential; its directory. */
 let copies = 0;
@@ -25,6 +34,7 @@ function copy(file?: string, from = "", to = ""): string {
   fs.mkdirSync(p, { recursive: true });
   fs.copyFileSync(path.join(pkg, "package.json"), path.join(p, "package.json"));
   fs.cpSync(path.join(pkg, "src"), path.join(p, "src"), { recursive: true });
+  fs.cpSync(path.join(pkg, "tz"), path.join(p, "tz"), { recursive: true });
   fs.cpSync(path.join(pkg, "test", "differential"), path.join(p, "test", "differential"), { recursive: true });
   fs.cpSync(path.join(root, "test", "exactness"), path.join(dir, "test", "exactness"), { recursive: true });
   if (file) {
@@ -95,6 +105,22 @@ try {
       const none = await ran(root, f, ["--count", "0"]);
       line(none.code === 1 && /FAILED: --count is 0/.test(none.out) && !/PASSED/.test(none.out), `${f} --count 0: ${last(none)}`);
     }
+    // the least counts of --periodic, from 3,000 programs on: the merge of a part that says it ran them, and in none of
+    // them was a period skipped
+    const least = async (dir: string): Promise<Ran> => {
+      const one = await ran(dir, "run-timed.ts", ["--periodic", "--count", "1", "--shard", "1/1"]);
+      const part = JSON.parse(/^SHARD-RESULT (.*)$/m.exec(one.out)?.[1] ?? "null") as { run: { args: string[] }; seeds: { n: number }; extra: Record<string, number>; tally: Record<string, number> };
+      part.run.args = part.run.args.map((x) => (x === "--count 1" ? "--count 3000" : x));
+      part.seeds.n = 3000;
+      for (const k of Object.keys(part.extra)) if (/prov|viol/.test(k)) part.extra[k] = 1500;
+      part.tally = { "agree: proved": 1500, "agree: violation/property": 1500 };
+      const file = path.join(tmp, "least.json");
+      fs.writeFileSync(file, JSON.stringify([part]));
+      return ran(dir, "run-timed.ts", ["--periodic", "--count", "3000", "--merge", file]);
+    };
+    const short = await least(copy()), unheld = await least(copy("run-timed.ts", "if (short.length && count >= 3000)", "if (short.length && count >= 30000)"));
+    line(short.code === 1 && /FAILED: too few programs: periods skipped, proofs: 0, and not 150/.test(short.out), `--periodic, 3,000 programs with no period skipped: ${last(short).slice(0, 130)}`);
+    line(unheld.code === 0 && /PASSED/.test(unheld.out), `mutation 'the least counts are held from 30,000 on': ${last(unheld)}`);
     const few = await ran(root, "run-timed.ts", ["--frontend", "--count", "5"]), says = few.out.split("\n").find((x) => /cells of the table/.test(x))?.trim();
     line(few.code === 0 && !!says && /are NOT held by a run of fewer than 150 programs: this one reaches \d+ of them/.test(says) && !/are reached/.test(few.out), `--frontend --count 5: ${says ?? "nothing of its table"}`);
   }
