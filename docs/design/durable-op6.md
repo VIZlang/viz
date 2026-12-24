@@ -1518,7 +1518,7 @@ than what is left of it once a step has settled a part.
   its own hooks. The port, the version and the commit are readable, for the operator.
   One other text of a breach holds a key: the lateness of the timer of a map's entry names the entry by it
   (`timer 'm["k"].ttl' is N ms past its deadline, ...`), as a trace does. The adapters write it to standard error, for a
-  host with no hook, as `m[...].ttl`, and change nothing else: the breach the store holds, the one a hook or an answer is
+  host with no hook or whose `onError` fails, as `m[...].ttl`, and change nothing else: the breach the store holds, the one a hook or an answer is
   given, and the trace have the text whole. One id has one text all the same: the line is a function of the text alone, so
   the breach reported again in a later run, under its id, gives the same line; two entries late in one commit are two
   breaches of one id, and two parts of its line; and the text of a unit's copies, below, holds no such key and is written
@@ -1735,8 +1735,8 @@ before its commit are named, so that one that is made no more, or one more, is s
 as the key of a conversation, one as the field of a message and one as the client's message id, on keyed ports, through each
 finding, each refusal of a request, a timer's step refused, an error of the store at each kind of entry, and each notice of
 a hand-off: the text is written, and neither the key nor the field is in it, the message id allowed. The lateness of the
-timer of a map's entry is there with its key left out, and whole in the hook of a host that has one; a store breach that a
-request finds is written once, and not at all for a host whose `onStoreBreach` is given it.
+timer of a map's entry is there with its key left out, and whole in the hook of a host that has one, also when that hook throws or rejects; a store breach that a
+request finds, or the restart, is written once, and not at all for a host whose `onStoreBreach` is given it.
 
 **Mutations**, each of which must fail the gate: the verification skipped (every signature taken); the body left out of
 the signed string (or its length prefix left out); the request's string left out of the answer's; the generation left

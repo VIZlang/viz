@@ -822,7 +822,8 @@ design: an `onOwed` and an `onNotice` that throw are ignored, being no part of t
 quarantines it, and nothing more is given (Q12); one of another instance, thrown through a callback, is an error of the
 host here. The HTTP adapter writes to standard error, or gives `onError` for a timer, each error no answer carries to
 the operator: one of the store or of the clock at any entry, any error past the take point (the client sees a cut
-connection), a store breach that the host has no `onStoreBreach` for or whose report to it threw, and every error that came with another. An error's own cause
+connection), a store breach that the host has no `onStoreBreach` for (one the restart finds too, though the restart goes
+on) or whose report to it threw, and every error that came with another. An error's own cause
 is no error that came with it: it stays in the error, which `onError` is given whole.
 
 **Rule H (what is read of an error).** *The host may throw any value, one that cannot be read too (a getter that throws,
@@ -2377,6 +2378,16 @@ M4c needs M4b-2, and item 9's M3 needs M4c.
   written in the program, from the old state to the new one, with the obligation that the state it gives is one the new
   model reaches; (c) an operator's command that accepts the state as it is, recorded as a breach. Proposed: (a) before
   the durable runtime is exported, then (b).
+- **OP-13, an entity's name is written whole.** The name of an instance is in every line the adapters write of it, in the
+  ids of the messages it sends (`<entity>:<run>:<n>`) and in the URLs; for a `per k` component it is the key without its
+  `#`. docs/spec.md ("Routing") says that it is an address and must not be personal data, which nothing checks. Solution:
+  (a) the texts and the ids have a pseudonym of the name, a hash with the store's id as in a unit's name (durable-op6.md
+  11.5), and a command of the operator gives the entity of a pseudonym, from the names the store lists, since
+  `settleUnit`, `wake` and a request take the entity. It is not done with the other texts because it changes ids that
+  peers see and keep: the message id is what a receiver knows a copy by, so a message sent under the old form and handed
+  again under the new one would be taken as another. So (a) needs the ids already stored kept as they are, and the new
+  form given only to messages sent after it. The name stays in the URL of a hand-off in any case: it is the address the
+  receiver routes by.
 
 ### 10.2 Findings on the current runtime
 

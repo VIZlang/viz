@@ -363,7 +363,8 @@ service Orders {
   on its first message. Every `provides` port must be keyed by `K`; on those ports the instance key is
   implicit (`on cli?Open`, `send cli!Done`) and readable as `k`. Properties are per instance. The checker
   checks one instance, whose key is `#1`; instances share nothing, so one instance's verdict is every
-  instance's (see "Cutoff" below).
+  instance's (see "Cutoff" below). A value of `K` is the name of an instance: it must not be personal data ("Routing", in
+  "Generating code and running it").
 - **`key fresh k: K`** (0.2), in a contract with request clauses, says that a key is used by one conversation only: once a
   conversation closed, no other opens with its key ("Requests, reads and senders"). `fresh` is a word of the language only
   there, before a name: `key fresh: K` is a key named `fresh`.
@@ -1460,7 +1461,12 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   hook (`onError`, standard error); what it was not told does, or to the next hook (a breach the durable runtime found
   with no `onBreach` is in the call's own result, and goes to an `onBreach` after the next restart).
 - **Routing.** One instance per entity identifier, created on its first message; one message at a time
-  per instance. The entity is the runtime's routing key; there are no ids in the model. A call that runs a step
+  per instance. The entity is the runtime's routing key; there are no ids in the model. **An entity's name is an address: it
+  goes to the logs (every report of the adapters names it), into the ids of the messages the instance sends, which its
+  peers see, and into URLs. It must not be personal data**, nor must the key of a `per k` component, which is the name with
+  `#` in front: use an identifier made for the purpose, a random one (a UUID) that the host, or a table of its own, maps to
+  the person or the account; not an e-mail address, a document's number or a phone number, nor a hash of one, which can be
+  guessed. The personal data itself, where the component needs it, is in the fields of the messages. A call that runs a step
   or changes an instance's state (`receive`, `fire`, `timeout`, `tick`, `settle`), or a `read`, made by a host callback while
   another call on the same entity is going on, is refused: it throws a `RuntimeError` of code
   `runtime.reentrant_delivery` (`values`: `entity`, `entry`) before it reads or records anything, so the

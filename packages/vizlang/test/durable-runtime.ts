@@ -1176,6 +1176,14 @@ const MUTATIONS: Mutation[] = [
     edits: [["(timer '\\w+\\[).*(\\]", "(timer '\\w+\\[)\"[^\"\\]]*\"(\\]"]] },
   { name: "late-entry-key-from-the-hook", what: "PO11: the text a hook of the host is given has the key left out too", file: HTTP,
     edits: [["(opts.onBreach ?? breachToStderr).call(opts, x, breach, d, id);", "(opts.onBreach ?? breachToStderr).call(opts, x, breach.map(unkeyed), d, id);"]] },
+  { name: "late-entry-key-told-by-a-throw", what: "11.5: the lateness of a map entry's timer written with the entry's key when the host's onError throws", file: HTTP,
+    edits: [["onError threw ${say(h, room)} on: ${written(err, room)}`", "onError threw ${say(h, room)} on: ${say(err, room)}`"]] },
+  { name: "late-entry-key-told-by-a-rejection", what: "11.5: the same when the promise the host's onError returns rejects", file: HTTP,
+    edits: [["onError rejected with ${say(h, room)} on: ${written(err, room)}`", "onError rejected with ${say(h, room)} on: ${say(err, room)}`"]] },
+  { name: "restart-store-breach-silent", what: "Q12: a store breach that the restart finds written nowhere, for a host with no onStoreBreach", file: HTTP,
+    edits: [["  restarting = true;\n", ""]] },
+  { name: "restart-store-breach-for-ever", what: "Q12: the restart's own writing of a store breach not ended with it: one a request finds is written twice", file: HTTP,
+    edits: [["  } finally { restarting = false; }", "  }"]] },
   { name: "request-store-breach-silent", what: "Q12: a store breach that a request finds written nowhere, for a host with no onStoreBreach", file: HTTP,
     edits: [["(heldBy(cause, \"hookFailed\") === true || !heldBy(opts, \"onStoreBreach\"))", "heldBy(cause, \"hookFailed\") === true"]] },
   { name: "untravelled-key-told", what: "11.2: the notice of a Conversation-Key that HTTP does not carry gives its value, which may be personal data, on standard error", file: HTTP,
@@ -10122,6 +10130,8 @@ interface SaidHost {
   /** a line of standard error that `re` matches, awaited */
   said: (re: RegExp) => Promise<boolean>;
   store: { op: string | null; drop: boolean };
+  /** the service closed as at a crash, and a later run started on its store */
+  restart: () => Promise<void>;
 }
 interface SaidScene {
   name: string;
@@ -10136,6 +10146,8 @@ interface SaidScene {
   times?: number;
   /** the breaches a hook of the host is given in the same scene: one, this text, whole */
   whole?: RegExp;
+  /** over `serveHttp` alone, with this onError of the host */
+  onError?: HttpT.HttpOptions["onError"];
   /** the counter of the timeline goes back at each reading */
   back?: boolean;
   /** the peer of `log` is configured no more after the first hand-off */
@@ -10164,6 +10176,9 @@ const SAID_SCENES: SaidScene[] = [
   { name: "a map's timer late, its key like the text", says: /: timer 'm\[\.\.\.\]\.ttl' is \d+ ms past its deadline, beyond the lag of 5000 ms$/, plain: true, run: async (h) => { await h.ask("Arm", "a", { key: SAID_ODD }); h.move(10_000); } },
   { name: "a store that lost a record", says: /timer 'm\.ttl' of 'x\d+': .*K2: missing/, log: (_q, res) => { res.destroy(); }, opts: { retryDelay: 2000 }, run: async (h) => { await h.ask("Raw", "a"); await h.ask("Arm", "b"); h.store.drop = true; } },
   { name: "a store that lost a record, found by a request", says: /a request on 'cli' of 'x\d+': store breach on 'x\d+': K2: missing C:1:\S+$/, times: 1, run: async (h) => { await h.ask("Mark", "a"); h.store.drop = true; await h.ask("Mark", "b"); await h.ask("Mark", "c"); } },
+  { name: "a map's timer late, the host's onError throwing", says: /onError threw the sink is down on: assumption broken: timer 'm\[\.\.\.\]\.ttl' is \d+ ms past its deadline/, onError: () => { throw new Error("the sink is down"); }, run: async (h) => { await h.ask("Arm", "a"); h.move(10_000); } },
+  { name: "a map's timer late, the host's onError rejecting", says: /onError rejected with the sink is down on: assumption broken: timer 'm\[\.\.\.\]\.ttl' is \d+ ms past its deadline/, onError: (async () => { throw new Error("the sink is down"); }) as () => void, run: async (h) => { await h.ask("Arm", "a"); h.move(10_000); } },
+  { name: "a store that lost a record, found by the restart", says: /viz runtime: the restart: store breach on 'x\d+': K2: missing C:1:\S+$/, times: 1, run: async (h) => { await h.ask("Mark", "a"); h.store.drop = true; await h.restart(); await h.ask("Mark", "b"); } },
   // the refusals
   { name: "requests refused", run: async (h) => {
     await h.ask("Ask", "a", { p: `${SAID_FIELD.slice(1)}` });
@@ -10205,14 +10220,14 @@ async function gateStderr(mod: Mod, f: Fails, b: Backend): Promise<void> {
   console.error = (...a: unknown[]) => { lines.push(a.map(String).join(" ")); };
   try {
     for (const via of b === "memory" ? ["durable", "plain"] as const : ["durable"] as const) for (const s of SAID_SCENES) for (const hooked of s.whole || s.times ? [false, true] : [false]) {
-      if (via === "plain" && !s.plain) continue;
+      if (via === "plain" ? !s.plain && !s.onError : s.onError) continue;
       const where = `[${b}] ${s.name}${via === "plain" ? ", over serveHttp" : ""}${hooked ? ", with hooks" : ""}`, got: string[] = [], hook = (_x: string, br: string[]) => { got.push(...br); }, store: SaidHost["store"] = { op: null, drop: false };
       lines.length = 0;
       const x = `x${servers.length}`;
       fake.by.set(x, s.log ?? saidAnswer(200, {}));
       let skew = 0, H = 100, odd = false;
-      const st = backendOf(mod, b).forRun();
-      const flaky = new Proxy(st, { get(t, k) {
+      const be = backendOf(mod, b);
+      const flaky = () => new Proxy(be.forRun(), { get(t, k) {
         const v = Reflect.get(t, k, t) as unknown;
         if (typeof v !== "function") return v;
         return (...a: unknown[]) => {
@@ -10224,13 +10239,14 @@ async function gateStderr(mod: Mod, f: Fails, b: Backend): Promise<void> {
         };
       } });
       const base = { peers: { cli: cli.url, ded: cli.url, w: cli.url, get log() { return s.moved && fake.reqs.some((q) => q.e === x) ? undefined as unknown as string : fake.url; } }, clock: () => Math.floor(Date.now()) + skew, counters: { H: () => (s.back ? (H -= 10) : H) }, externals: { known: () => (odd = !odd) }, retryDelay: 5, attempts: 1, timeout: 500 };
-      const srv = via === "durable" ? await mod.H.serveDurable(g, { ...base, store: flaky, generation: 1, peerAuth: "none", ...s.opts, ...(hooked ? { onBreach: hook, onStoreBreach: (y: string, w: { failed: string[] }) => { hook(y, w.failed); } } : {}) }) : await mod.H.serveHttp(g, { clock: base.clock, counters: base.counters, externals: base.externals }, { peers: base.peers, retryDelay: 5, attempts: 1, timeout: 500, ...(hooked ? { onError: (e: Error) => { got.push(...((e as RtT.StepError).breach ?? [])); if (!e.message.endsWith(got[0]!)) got.push(e.message); } } : {}) });
+      const serve = async (n: number) => via === "durable" ? await mod.H.serveDurable(g, { ...base, store: flaky(), generation: n, peerAuth: "none", ...s.opts, ...(hooked ? { onBreach: hook, onStoreBreach: (y: string, w: { failed: string[] }) => { hook(y, w.failed); } } : {}) }) : await mod.H.serveHttp(g, { clock: base.clock, counters: base.counters, externals: base.externals }, { peers: base.peers, retryDelay: 5, attempts: 1, timeout: 500, ...(hooked ? { onError: (e: Error) => { got.push(...((e as RtT.StepError).breach ?? [])); if (!e.message.endsWith(got[0]!)) got.push(e.message); } } : s.onError ? { onError: s.onError } : {}) });
+      let srv = await serve(1);
       servers.push(srv);
       const runtime = via === "durable" ? (srv as HttpT.DurableHttp).runtime : undefined;
       const head = (key: string | null | undefined, end = "", more: Record<string, string> = {}) => ({ ...(key === null ? {} : { "conversation-key": (key ?? SAID_KEY) + end }), ...more });
       const asked: number[] = [];
       const h: SaidHost = {
-        x, open: () => openOf(st, x), ...(runtime ? { runtime } : {}), move: (ms) => { skew += ms; }, store,
+        x, open: () => openOf(be.now(), x), ...(runtime ? { runtime } : {}), move: (ms) => { skew += ms; }, store,
         ask: async (msg, id, o = {}) => {
           const body = o.body !== undefined ? o.body : msg === "Mark" || msg === "Stop" ? {} : { p: o.p ?? SAID_FIELD };
           const r = await fetch(`${srv.url}/v0/${x}/${o.port ?? "cli"}/${msg}`, { method: "POST", headers: { "content-type": "application/json", ...head(o.key, o.end, o.headers), "message-id": `${SAID_ID}-${id}` }, body: typeof body === "string" ? body : JSON.stringify(body) }).catch(() => undefined);
@@ -10242,6 +10258,7 @@ async function gateStderr(mod: Mod, f: Fails, b: Backend): Promise<void> {
           asked.push(r?.status ?? 0);
           await r?.arrayBuffer().catch(() => undefined);
         },
+        restart: async () => { await srv.close({ stop: false }); srv = await serve(2); servers.push(srv); },
         said: (re) => until(() => lines.some((l) => re.test(l)), 1500),
       };
       await s.run(h);
@@ -14389,7 +14406,7 @@ const OWN_GATE: Record<string, string[]> = {
     "count-handed-owed",
     "restart-started-early",
   ],
-  "stderr": ["late-entry-key-told", "late-entry-key-told-0.1", "late-entry-key-to-its-quote", "late-entry-key-from-the-hook", "request-store-breach-silent", "unit-name-tells-the-queue", "untravelled-key-told", "untravelled-key-unnamed"],
+  "stderr": ["late-entry-key-told-by-a-throw", "late-entry-key-told-by-a-rejection", "restart-store-breach-silent", "restart-store-breach-for-ever", "late-entry-key-told", "late-entry-key-told-0.1", "late-entry-key-to-its-quote", "late-entry-key-from-the-hook", "request-store-breach-silent", "unit-name-tells-the-queue", "untravelled-key-told", "untravelled-key-unnamed"],
   "stop": ["no-R6-commit-flag", "R6-commit-flag-early"],
   "clock": [
     "notice-less-dropped",

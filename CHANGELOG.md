@@ -170,9 +170,10 @@ breaking changes.
   report one copy too many. The step now ends with `RunStopped` before its commit (docs/design/durable-op6.md, Fact S).
 - **The notice of a `Conversation-Key` that HTTP does not carry printed the key**, on standard error for a host with no
   `onNotice`. It now names the reason and the unit's messages.
-- **The lateness of the timer of a map's entry printed the entry's key on standard error**, for a host with no hook. The
-  adapters now write the timer there as `m[...].t`; the hooks, the answers and the traces are unchanged.
-- **A store breach that a request found was written nowhere for a host with no `onStoreBreach`**: only the client had a 500.
+- **The lateness of the timer of a map's entry printed the entry's key on standard error**, for a host with no hook, or
+  whose `onError` failed. The adapters now write the timer there as `m[...].t`; the hooks, the answers and the traces are unchanged.
+- **A store breach that a request or the restart found was written nowhere for a host with no `onStoreBreach`**: only the
+  client had a 500.
   It is now written to standard error, once.
 - **The ledger of the responses reported late grew with each of them, in the runtime and in the durable store (OP-11).** An
   instance now keeps the entries of what it still owes, at most one for each `respond … within` property. What is

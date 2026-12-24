@@ -108,13 +108,13 @@ class Told {
 /** a thrown value as text, for a report, which never throws */
 const say = (x: unknown, room?: Room): string => { try { return String(describeThrown(x, room)); } catch { return "a value whose description throws"; } };
 /**
- * The text of a breach as an adapter writes it to standard error for a host with no hook. One text has a value of the program:
+ * The text of a breach as an adapter writes it to standard error, for a host with no hook or whose hook failed. One text has a value of the program:
  * the lateness of the timer of a map's entry names the entry by its key, which may be personal data. There the timer is written
  * with the key left out, `m[...].ttl`; a hook, the store and the trace have the text whole. The text is known by its form, all of
  * it (`observeLag` of the runtime makes it, one breach a string): one that an earlier run recorded is no more than its text.
  */
 const unkeyed = (text: string): string => text.replace(/^(timer '\w+\[).*(\]\.\w+' is \d+ ms past its deadline, beyond the lag of \d+ ms)$/s, "$1...$2");
-/** what an adapter writes of `err`, for a host with no hook: a StepError that only carries breaches gives them `unkeyed` */
+/** what an adapter writes of `err` to standard error: a StepError that only carries breaches gives them `unkeyed` */
 const written = (err: unknown, room?: Room): string => {
   const breach = isA(err, StepError) && heldBy(err, "cause") === undefined ? breachOf(err) : undefined;
   return say(breach ? new StepError(breach.map(unkeyed)) : err, room);
@@ -133,8 +133,8 @@ function reportOf(opts: { onError?: (error: Error, timer: Scheduled) => void }, 
     if (!tell) { console.error(`${where}: ${written(err, room)}`); return; }
     const r: unknown = tell.call(opts, err, t);
     if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function")
-      (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { console.error(`${where}: onError rejected with ${say(h, room)} on: ${say(err, room)}`); });
-  } catch (h) { console.error(`${where}: onError threw ${say(h, room)} on: ${say(err, room)}`); }
+      (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { console.error(`${where}: onError rejected with ${say(h, room)} on: ${written(err, room)}`); });
+  } catch (h) { console.error(`${where}: onError threw ${say(h, room)} on: ${written(err, room)}`); }
 }
 
 const PATH = /^\/v0\/([^/]+)\/([^/]+)\/([^/]+)$/;
@@ -1256,10 +1256,18 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     waits.set(q, { turn, end: () => { stop(); release(); } });
   };
 
+  let restarting = false;
   const runtime: DurableRuntime = new DurableRuntime(generated, optionsOver(opts, {
     // PO11: the host's onBreach, or the adapter's own (see Breaches above); and the host's timers, or the adapter's
     onBreach: (x: string, breach: string[], d?: Delivery, id?: string) => { (opts.onBreach ?? breachToStderr).call(opts, x, breach, d, id); },
     get onViolation() { return told.by(opts, opts.onViolation); },
+    // Q12: a breach the restart finds has no caller to throw it to: with no onStoreBreach it is written here. (One found later is
+    // written by the entry that met it: a request, a timer, a wake, a settlement)
+    get onStoreBreach() {
+      const hook = opts.onStoreBreach;
+      if (hook) return (x: string, b: StoreBreach["result"]) => { hook.call(opts, x, b); };
+      return restarting ? (x: string, b: StoreBreach["result"]) => { console.error(`viz runtime: the restart: ${new StoreBreach(x, b).message}`); } : undefined;
+    },
     schedule: (t: Scheduled) => { const arms = opts.schedule; if (arms) arms.call(opts, t); else arm(t); },
     unschedule: (t: Scheduled) => { const drops = opts.unschedule; if (drops) drops.call(opts, t); else unarm(t); },
     transport,
@@ -1299,10 +1307,11 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   // a restart that fails (fenced at its fence, by a check, or by an error of the host) leaves nothing armed. One that has
   // checked every instance, and whose store or clock then threw on one, is made: that instance is owed (rule O), and is
   // woken after `retryDelay`; the others are served
+  restarting = true;
   try { runtime.start(); } catch (e) {
     if (!runtime.isStarted || runtime.isStopped || !runtime.isOwedError(e)) { quiesce(); throw e; }
     tell("the restart, on an instance recovered later", e);
-  }
+  } finally { restarting = false; }
   // 11.2: the store's id goes in every answer's Viz-Store, signed; one that does not travel as it is would be read
   // otherwise by every peer (no answer would verify, and R3's fence and R4's echo would name another store)
   if (!travels(runtime.storeId)) { quiesce(); throw new Error(`the store's id ${JSON.stringify(runtime.storeId)} does not travel as it is in an HTTP header (${untravelled(runtime.storeId)}): serveDurable does not start`); }
