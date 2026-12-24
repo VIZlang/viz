@@ -482,7 +482,7 @@ order; each refusal is answered before anything after it runs:
 
 | # | check | answer when it fails | reads the instance |
 |---|---|---|---|
-| 1 | path and method | 404, 405 | no |
+| 1 | the target: visible ASCII, a path that is there, percent-encoded, the method, and for `serveDurable` a name of at most 256 bytes (OI-30) | 400, 404, 405 | no |
 | 2 | CORS: an `Origin` that is present and not allowed (3.5) | 403 `runtime.origin_refused` | no |
 | 3 | size, I-JSON, the wire shape (PO15) | 413, 400 | no |
 | 4 | `Viz-Contract` | 409 `runtime.contract_mismatch` | no |
@@ -537,7 +537,7 @@ it, not at the answer.
 | 429 `refused` | an opening beyond `max`, not taken | definite | the conversation is not open | `~Refused`, RR-R |
 | 503 `deferred` | not taken yet (also a new id on an rr port whose retention is full, reason `retention`: OI-12 (b), durable-proof.md 3.7) | transient | asks again with the same id, at `Retry-After`; when that instant is past `t0 + E` (a full port may ask for up to `E + σ`), the retry is refused as expired (OI-11's check, M3): an unknown outcome, no longer a delay | none (a delay, or a request that stays in flight) |
 | 400, 401, 403, 404, 405, 413 | this attempt not taken | definite on a first attempt; on a retry, unknown (below) | first attempt: error to the application (a generated client never sends 400, 404, 405 or 413: PO15); retry: as unknown, the code to the application | first attempt: none; retry: as unknown |
-| 412 | a request of a VIZ sender's store at a generation below the instance's fence of that store (R3) | definite | never sent to the generated client, which sends no fencing header (3.7); if seen, unknown (a forged raise of the fence was open item OI-13, closed by its form (a): from item 1's M4c a raise needs the store's signature, durable-op6.md 11) | none |
+| 412 | a request of a VIZ sender's store at a generation below the instance's fence of that store (R3) | definite on a first attempt; on a retry, unknown (below): an earlier run of the peer sent it and it was taken, a later run was heard, and the earlier one asks again | never sent to the generated client, which sends no fencing header (3.7); if seen, unknown (a forged raise of the fence was open item OI-13, closed by its form (a): from item 1's M4c a raise needs the store's signature, durable-op6.md 11) | none |
 | 500 `violation` | the step refused | definite | state as before; error to the application | the model's run ends (a proved program has none, but under a breach); a request refused by RR-H (kind `outside_date_range` before `t_end`), at a first attempt or at a retry: none, the peer has not sent (3.2, 6.9; a retry of a taken request, or of one the gate refused, meets its record at check 8, before RR-H) |
 | 500 `error`, other 5xx, network error, reset, timeout, a response the browser hides, a response of a lower generation than taken | unknown | unknown | asks again with the same id until a definite answer, or until the application gives up (`client.gave_up`): the conversation is then `unknown` and the client sends no new request on it (only `resolve()`, 4.2, or a resume after a restart, 4.3, asks again with the same id) | none: the request stays as the server left it, in flight, delivered, replied (the peer took the reply, RR-S) or refused by the gate (D-FT-1, PO19 (v)) |
 
@@ -1420,7 +1420,7 @@ value. N is printed in the description: the root extension `x-viz-numbers: "json
 | `date U in A..B zone Z` | the date's wire form, in range, valid in the calendar | `{"type": "string", "pattern": π(U, A, B, Z)}` |
 | `time[A..B]` | a whole number of ms of either sign (`message` checks `Number.isInteger`; the I-JSON rule refuses an integer of magnitude 2^53 or more), so a safe integer; the window is checked at arrival: 409, not 400 | `{"type": "integer", "minimum": -(2^53 - 1), "maximum": 2^53 - 1}`, the bounds written as integers |
 | timeline value `H[A..B]` | a whole number of the counter of either sign, a safe integer (`message` checks `Number.isSafeInteger`); the window, `[A, B]` from the step's reading of the counter, is checked at arrival: 409 `rejected`, not 400 (a reading of `-10` takes `-9` in `H[1..1]`) | the same |
-| `ordered` | both wire forms `ordOf` reads (F6): a JSON number that `JSON.parse` reads as finite, so of magnitude below `L = 2^1024 - 2^970` (from `L` on it reads `±Infinity`, which `ordOf` refuses; below it, the nearest double, `1e-400` included as 0), or a string matching δ = `^-?(0\|[1-9][0-9]*)(\.[0-9]+)?$` (`ordOf`'s `DECIMAL`; its rewrite of `"-0"` and `"-0.0…"` to `"0"` changes no answer, since `DECIMAL` matches them) | `{"type": ["number", "string"], "exclusiveMinimum": -L, "exclusiveMaximum": L, "pattern": δ}`, `L` written as its exact integer |
+| `ordered` | both wire forms `ordOf` reads (F6): a JSON number that `JSON.parse` reads as finite, so of magnitude below `L = 2^1024 - 2^970` (from `L` on it reads `±Infinity`, which `ordOf` refuses; below it, the nearest double, `1e-400` included as 0), or a string matching δ = `^-?(0\|[1-9][0-9]*)(\.[0-9]+)?$` (`ordOf`'s `DECIMAL`; its rewrite of `"-0"` and `"-0.0…"` to `"0"` changes no answer, since `DECIMAL` matches them) | `{"type": ["number", "string"], "minimum": -M, "maximum": M, "pattern": δ}`, `M = 1.7976931348623157e308`, the largest double (6.8.1, 10) |
 | message body | an object with exactly the fields | `{"type": "object", "required": [all], "properties": {…}, "additionalProperties": false}` |
 | port keyed by the message (a keyed port, but the next row's) | `Conversation-Key` present, starting with `#` | a required header parameter, `{"type": "string", "pattern": "^#"}` |
 | port keyed by the instance (a `provides` port of a `per` component), its messages and its reads | `Conversation-Key` absent, or any string: whether it is the instance's key is check 6a, which reads the instance | an optional header parameter, `{"type": "string"}` |
@@ -1440,20 +1440,19 @@ I-JSON, refused by the adapter (400) and named in `x-viz-rules`. The `time` and 
 fragment's bounds are `±(2^53 - 1)`, the safe integers, which is `message`'s `Number.isSafeInteger` for a timeline
 value and `Number.isInteger` with the I-JSON rule for an instant; no `minimum: 0`, since `message` takes a negative
 instant or counter value, and their windows are checks at arrival (409), outside both sides. The `ordered` row has two forms in one fragment: in JSON Schema
-2020-12 `pattern` applies to strings only and `exclusiveMinimum`, `exclusiveMaximum` to numbers only, so a number
-passes iff `-L < v < L` for its value `v` under N (G9-5's evaluator compares a double with the integer `L` exactly),
+2020-12 `pattern` applies to strings only and `minimum`, `maximum` to numbers only, so a number
+passes iff `-M <= v <= M` for its value `v` under N,
 which is exactly when `v` is finite, that is when `ordOf` gives a value, and a string passes iff it matches δ, which is exactly
 `ordOf`'s string test (δ is anchored, and its `$` does not match before a final newline, as in `DECIMAL`). A number
-that `JSON.parse` rounds passes the fragment and `ordOf`, and would give the component another value than the one written
-(`9007199254740993` is read as `9007199254740992`). It is refused by the rule `exact-numbers` (check 3, `x-viz-rules`) on both sides: an
+that is not the one its double is written as passes the fragment and `ordOf`, and would give the component another value than the one written
+(`9007199254740993` is read as `9007199254740992`; `18446744073709551616` is a double, and `ordOf` gives it the double's shortest form `18446744073709552000`). It is refused by the rule `exact-numbers` (check 3, `x-viz-rules`) on both sides: an
 `ordered` number token is taken iff the decimal it writes is the shortest decimal of its value under N, which is the value `ordOf` gives it. So
-`12.50`, `1e21` and `9007199254740994` are taken, `9007199254740993`, `18446744073709551616` (whose double's shortest form is
-`18446744073709552000`), `0.10000000000000001` and `1e-400` are refused, and what is taken is exactly what was written; any other value is sent as a string
+`12.50`, `1e21` and `9007199254740994` are taken, `9007199254740993`, `18446744073709551616`, `0.10000000000000001` and `1e-400` are refused, and what is taken is exactly what was written; any other value is sent as a string
 (OI-29). *Lemma O3 (dates)*:
 `π(U, A, B, Z)` is a regular expression, built by `viz openapi`, whose language is exactly the wire forms of the dates of the type (a finite language, so one exists);
 the gate checks it exhaustively over every unit of `[A, B]` and one unit beyond each end, and over the malformed forms
 of the date grammar. *Lemma O4 (the rules no parameter can say).* The body cap (`MAX_BODY`), no duplicate
-key in an object (I-JSON), no `ordered` number that is rounded, "the fencing headers go together", "`Message-Id` equals `Idempotency-Key`
+key in an object (I-JSON), no `ordered` number that is not the one its double is written as (called "rounded" below), "the fencing headers go together", "`Message-Id` equals `Idempotency-Key`
 when both are present": each is a rule of the adapter's check 3 and an entry of `x-viz-rules` (a name, the headers or
 part it reads, and its predicate as data), and the adapter's check 3 is `Sh(P)`'s standard part and these rules, no
 more. Then `Acc_A = Acc_O ∧ X_O` by O1, O2, O3 and O4. A header the description does not list is ignored by OpenAPI
@@ -1465,8 +1464,7 @@ precision of a parser to the implementation; a validator that reads each token a
 every token whose decimal value is a double as N does, and may differ on the others. It refuses
 `1.00000000000000001`, `0.99999999999999999` and `1e-400` for `int[0..1]`, which N reads as 1, 1 and 0 and the
 adapter takes; it refuses `9007199254740991.4` for a `time` or timeline field, which N reads as 2^53 - 1 and the
-adapter takes. (In an `ordered` field the rule `exact-numbers` leaves only tokens that both readings take; for the `ordered` bound the two readings
-agree: a token is below `L` in magnitude exactly when `JSON.parse` gives a finite double.) PO15 is stated with N,
+adapter takes. (In an `ordered` field the rule `exact-numbers` leaves only tokens that both readings take; a token between `M` and `L`, which N reads as `M`, is refused by that rule and by the bound.) PO15 is stated with N,
 and `x-viz-numbers` and `info.description` tell such a validator that the description means N. On every request the
 generated client writes the two readings give the same verdict: its integers are safe integers, written exactly; an
 `ordered` number is `ordOut`'s shortest form of a double, which for a non-integer is a non-integer decimal of
@@ -1504,12 +1502,12 @@ refusal text by refusal text. What the document left open was decided so, by the
 5. *A date's texts.* `parseUnit` reads more than the printed form: a leading `@`, no time at midnight, no seconds at a whole
    minute, no ms at a whole second, and the ms without their last zeros. π covers exactly these. It is built as a tree of blocks (years,
    days, hours, minutes, seconds, ms), where blocks whose units fall alike share one expression: 9,999 years of days take 897
-   characters. Where the unit does not divide a day the expression can be of any length; past 65,536 characters the schema has the
+   characters. Where the unit does not divide a day the expression can be of any length; past 65,536 characters, or past 2^21 steps of work (9,999 years of days take 11,385), the schema has the
    general form of a date and `x-viz-date` (`first`, `last`, `unit_ms`), and `x-viz-rules` has the rule `dates`, so the equality stays exact.
 6. *The query of a read.* Every value there is text. An integer or a duration has the form `^(0|-?[1-9][0-9]{0,15})$`, a boolean is `true` or
    `false`, an ordered value is a string of δ; each parameter once and no other. OpenAPI's reading of a query value by its type is looser
    (`+1`, `1.0`), so the rule `query` states the form.
-7. *The rules* are `path-encoding`, `body-size`, `body-json` (UTF-8, no byte order mark, whatever the `Content-Type`; a body
+7. *The rules* are `target` (9), `path-encoding`, for `serveDurable` `entity-size` (OI-30), `body-size`, `body-json` (UTF-8, no byte order mark, whatever the `Content-Type`; a body
    with nothing but white space is `{}`), `unique-keys`, `query`, `read-body`, `exact-numbers` when a message has an `ordered` field, and for `serveDurable` `one-id`, `unit-ids` and `fencing-headers`; `dates`
    when it is needed. Each has the requests it is of, the part it reads, its data, and the status of its refusal, which the gate checks too.
 8. *An `ordered` integer of 2^53 or more* (OI-29 (c)). The rule that 6.8 had first refused each one written as a number, and it lost messages
@@ -1521,9 +1519,19 @@ refusal text by refusal text. What the document left open was decided so, by the
    with the rule has `x-viz-exact`. The two forms of a value are two contents for `runtime.id_reuse` (3.11, 8), as `12.5` and `"12.5"` are: a client repeats a request as it sent it.
    A durable sender that sent such a value as a number before this version, and writes the same message again from its record after it, sends the string: a receiver that keeps the
    content of the id answers 409. No published version has a durable runtime, so no store of one is concerned; this was read in the code, not run.
+9. *What Node's HTTP parser answers.* PO15 is of requests that are HTTP/1.1: the parser stands before the adapter, and answers a request that is not by itself (400), or one that is
+   larger than it takes (431: 16 KiB of path and headers), whose `Expect` it does not know (417), or that does not end in time (408), with no body and no `Content-Type`. The description says so (`info.description`, `x-viz-http`). Its
+   class is `unknown`: where bytes that are not HTTP follow a whole request, the adapter may have taken that request, and the client sees the parser's 400 in place of its answer. The versions of the parser are not alike
+   (seen: Node 20.14 and 22.24). A target with a byte that is not ASCII, a tab or a form feed is refused by 22 and let pass by 20, so check 1 refuses it as well (rule `target`), and it is 400 on
+   both. The rest that differs is outside the description: a header's name with a space, which 20 drops and 22 refuses; more than 2,000 headers, of which 20 drops the last and 22 answers 431; and a method that only one of them has.
+   A header given twice reaches the adapter as one, joined by `, `, on both. The gate sends each such request as bytes and names who answers it (all but the 408, which Node gives after minutes).
 
-*A mutation that cannot be seen.* `exclusiveMaximum: L` made inclusive changes nothing under N: a token of `L` reads as infinity, which is
-over `L`, and no double lies between the largest one and `L`. The gate sees the bound dropped (`1e400`) and holds its digits in the text.
+10. *The bounds of an `ordered` number* are the largest double and its negative, against the text of 6.8 that had them as `L`, exclusive. Under N the two take the same values, since no double lies between `M` and `L`.
+   But a tool that reads the description with `JSON.parse` reads `L` as infinite and writes `null`, which is no schema. The gate holds that a description read and written again is the same text.
+11. *White space.* A body is `{}` when it is empty or has only the four characters that JSON calls white space (space, tab, line feed, carriage return): the expression `blank` of the rule `body-json`. Before, the checks used `trim`, which takes
+   a byte order mark, U+00A0 and others as well, against the rule. The handler of 0.1 is as it was.
+12. *What the requests cannot show* the gate asks of the text: the parameters and the body of each operation, and whether they are needed, are compared with the program, since a header that is not described
+   is passed over, and one that is told as not needed is refused by a rule all the same. The class of each answer (`first_attempt`, `retry`) is compared with 3.6, and each refusal is also given to a request that was taken before.
 
 ### 6.9 PO19
 
@@ -2583,9 +2591,10 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   client wrote. But a VIZ sender wrote those that a double holds as numbers, and its message was lost (6.8.1, 8). Solutions: (a) the senders write such a value as its string, and
   the receiver refuses every such number: a sender of a version before still loses to a receiver with the rule; (b) the rule refuses only a number that is rounded, that is, whose decimal is
   not the shortest one of the double it is read as: a client that rounded the value before it wrote it is not caught; (c) both: (a) for what is sent, (b) for what is taken. **Built: (c)**.
-- **OI-30, a name of an instance longer than 256 bytes over `serveDurable`.** The path is well formed, so checks 1 to 4 take it; the runtime then refuses it before it writes a byte (durable-proof.md),
-  and the adapter closes the connection without an answer, which a client reads as an outcome it does not know. The service goes on. It is so for the handler of 0.1 as well. Solutions: (a) check 1 refuses
-  it (400), and the description has a rule with the largest size; (b) the error gets a 400 of its own where the runtime throws it. Recommended: (a) for the checks of 3.4 and (b) for the handler of 0.1.
+- **OI-30, a name of an instance longer than 256 bytes over `serveDurable`. Closed.** The store keeps no longer name (durable-proof.md 6.3). The runtime refused it before it wrote a byte, but the adapter had
+  passed it, and closed the connection without an answer, which a client reads as an outcome it does not know. Solutions: (a) check 1 refuses
+  it (400), and the description has a rule with the largest size; (b) the error gets a 400 of its own where the runtime throws it. **Built**: (a) for the checks of 3.4 (rule `entity-size`), and the
+  handler of 0.1 refuses it with 400 before it enters the runtime. `serveHttp` keeps no store and has no such limit.
 
 ## 14. Decisions for the owner
 

@@ -65,6 +65,9 @@ export function refusalOf(t: WireType, v: unknown, name: string): string | null 
   }
 }
 
+/** The target of a request, its path and its query: visible ASCII, as a URI has. Some versions of Node's parser refuse any other themselves,
+ *  and some let it pass, each byte as a character of Latin-1 */
+export const TARGET = /^[!-~]*$/;
 /** The least integer that a number of JSON may give for another: an instant or a timeline's value is below it */
 export const UNSAFE = 2 ** 53;
 /** The value of a number's text, exactly, in one form: its digits without the zeros at both ends, and the power of ten. It costs the
@@ -76,22 +79,23 @@ function decimalOf(token: string): string {
   while (to > from && digits[to - 1] === "0") to--;
   return from === to ? "0" : `${sign}${digits.slice(from, to)}e${Number(exp) - frac.length + digits.length - to}`;
 }
-/** Whether JSON.parse reads the number `token` as another value than the one written: the value of a double is its shortest form, as
- *  `ordOf` reads it and `ordOut` and JSON.stringify write it. A number read as infinite is refused for that */
+/** Whether the number `token` is not the one that its double is written as. An ordered value read from a double is the double's shortest
+ *  decimal (`ordOf`, `ordOut`, and JSON.stringify), so another number would come to be another value in the state: 2^53 + 1, which no double is, and
+ *  2^60 = 1152921504606846976 too, which a double holds and is written as 1152921504606847000. A number read as infinite is refused for that */
 function rounded(token: string): boolean {
   const x = Number(token);
   return Number.isFinite(x) && decimalOf(token) !== decimalOf(String(x));
 }
 
-/** A body: its value, and which of its fields have a number that is `rounded`, by `fieldKey` */
-export interface Body { value: unknown; rounded: Set<string> }
-/** The name of a field of a message in `Body.rounded`: `at`, the place of its message in a unit */
-const fieldKey = (name: string, at?: number): string => (at === undefined ? name : `${at}:${name}`);
+/** The fields of a body with a number that is `rounded`: those of the body itself, and those of each message of a unit, by its place. A name is the
+ *  client's, so the two are kept apart, and no name can be taken for a place */
+export interface Rounded { own: Set<string>; unit: Map<number, Set<string>> }
+export interface Body { value: unknown; rounded: Rounded }
 /** What JSON.parse does not tell of `text`, which it took: the first key that an object gives twice, as a refusal, and the fields with a
  *  number that is `rounded`. One pass, with a list for the depth, so it costs the size of the text (Lemma W) */
-export function scan(text: string): { twice: string | null; rounded: Set<string> } {
+export function scan(text: string): { twice: string | null; rounded: Rounded } {
   /** the objects and lists open: the keys of an object, null for a list; `at`, the key or the place of the value read */
-  const open: { keys: Set<string> | null; at: string | number }[] = [], out = new Set<string>();
+  const open: { keys: Set<string> | null; at: string | number }[] = [], out: Rounded = { own: new Set(), unit: new Map() };
   let key = false;
   for (let i = 0; i < text.length;) {
     const c = text[i], top = open[open.length - 1];
@@ -113,7 +117,11 @@ export function scan(text: string): { twice: string | null; rounded: Set<string>
       while (i < text.length && "0123456789.eE+-".includes(text[i])) i++;
       // (a field of the message, or of one of a unit: `{"messages": [{"fields": {...}}]}`)
       const unit = open.length === 4 && open[0].at === "messages" && open[1].keys === null && open[2].at === "fields";
-      if (top?.keys && (open.length === 1 || unit) && rounded(text.slice(from, i))) out.add(fieldKey(top.at as string, unit ? open[1].at as number : undefined));
+      if (top?.keys && (open.length === 1 || unit) && rounded(text.slice(from, i))) {
+        const k = open[1]?.at as number, its = unit ? out.unit.get(k) ?? new Set<string>() : out.own;
+        if (unit) out.unit.set(k, its);
+        its.add(top.at as string);
+      }
       continue;
     }
     if (c === "{") { open.push({ keys: new Set(), at: "" }); key = true; }
@@ -125,25 +133,28 @@ export function scan(text: string): { twice: string | null; rounded: Set<string>
   return { twice: null, rounded: out };
 }
 
-/** The value of a request's body: UTF-8, JSON, and no key twice; a body with nothing but white space is `{}`. Its Content-Type is not read */
+/** The bodies that are `{}`: empty, or with nothing but JSON's white space, which is these four characters. (`trim` would take a byte order
+ *  mark, U+00A0 and others) */
+export const BLANK = /^[ \t\n\r]*$/;
+/** The value of a request's body: UTF-8, JSON, and no key twice; a `BLANK` one is `{}`. Its Content-Type is not read */
 export function jsonOf(raw: Buffer): Body {
   let text: string, value: unknown;
-  try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw); value = text.trim() ? JSON.parse(text) : {}; } catch { throw new Malformed("the body is not JSON in UTF-8"); }
-  const { twice, rounded } = text.trim() ? scan(text) : { twice: null, rounded: new Set<string>() };
+  try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw); value = BLANK.test(text) ? {} : JSON.parse(text); } catch { throw new Malformed("the body is not JSON in UTF-8"); }
+  const { twice, rounded } = scan(text);
   if (twice) throw new Malformed(twice);
   return { value, rounded };
 }
 
 /** The values of `msg` from its body, in the order of its fields: every field there, each of its type, and no other key. An ordered value is
- *  never `rounded`: the component would have another value than the client wrote. `at`: its place in a unit */
-export function valuesOf(msg: string, fields: readonly WireField[], body: unknown, rounded: ReadonlySet<string>, at?: number): Value[] {
+ *  never `rounded`: the component would have another value than the client wrote. `rounded`: its fields that are */
+export function valuesOf(msg: string, fields: readonly WireField[], body: unknown, rounded?: ReadonlySet<string>): Value[] {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new Malformed("the body must be a JSON object, one key per field");
   const o = body as Record<string, unknown>;
   for (const k of Object.keys(o)) if (!fields.some((f) => f.name === k)) throw new Malformed(`${msg} has no field '${k}'`);
   for (const f of fields) if (!Object.prototype.hasOwnProperty.call(o, f.name)) throw new Malformed(`${msg} needs the field '${f.name}'`);
   const values = checked(fields, fields.map((f) => o[f.name]));
-  const other = rounded.size ? fields.find((f) => f.type.k === "ordered" && rounded.has(fieldKey(f.name, at))) : undefined;
-  if (other) throw new Malformed(`field '${other.name}' has a number that JSON reads as another one, ${String(o[other.name])}: write it as a string, such as "12.5"`);
+  const other = rounded ? fields.find((f) => f.type.k === "ordered" && rounded.has(f.name)) : undefined;
+  if (other) throw new Malformed(`field '${other.name}' has a number that is not the one its double is written as, ${String(o[other.name])}: send it as a string, such as "12.5"`);
   return values;
 }
 function checked(fields: readonly WireField[], values: unknown[]): Value[] {
@@ -183,7 +194,7 @@ export function unitOf(p: WirePort, { value: body, rounded }: Body): { msg: stri
     if (typeof message !== "string" || typeof id !== "string" || !id) throw new Malformed(`message ${k + 1} of the unit needs "message" and a non-empty "id"`);
     const its = p.messages.get(message);
     if (!its) throw new Malformed(`'${message}' is not a message that '${p.name}' receives`);
-    return { msg: message, id, values: valuesOf(message, its, fields ?? {}, rounded, k) };
+    return { msg: message, id, values: valuesOf(message, its, fields ?? {}, rounded.unit.get(k)) };
   });
   if (new Set(msgs.map((m) => m.id)).size !== msgs.length) throw new Malformed("the messages of a unit have different ids");
   return msgs;

@@ -64,7 +64,7 @@ export const ANSWERS: readonly AnswerRow[] = [
   { status: 409, to: POSTS, outcome: "rejected", code: "runtime.id_reuse", more: ERROR, when: "the id of the request is on record for another request", ...BEFORE },
   { status: 409, to: ALL, outcome: "rejected", code: "runtime.instance_key_taken", more: ERROR, when: "nothing ran: the instance key of this name is another instance's", ...D },
   { status: 409, to: POSTS, ...DURABLE, outcome: "unknown", code: "runtime.received_before", more: ERROR, when: "a request with this id was received when the service told its callers apart otherwise than now", ...NOBODY },
-  { status: 412, to: POSTS, ...DURABLE, outcome: "fenced", more: ERROR, when: "the request is of an earlier run of the VIZ peer that sent it", ...D },
+  { status: 412, to: POSTS, ...DURABLE, outcome: "fenced", more: ERROR, when: "the request is of an earlier run of the VIZ peer that sent it: this attempt was not taken, and one before it may have been", ...BEFORE },
   { status: 500, to: POSTS, ...DURABLE, outcome: "error", code: "runtime.recorded_not_run", more: ERROR, when: "the id of the request is on record, and what became of it is not", ...NOBODY },
   { status: 500, to: ALL, outcome: "error", more: ERROR, when: "an error of the service or of its host", ...NOBODY },
   { status: 503, to: ALL, ...DURABLE, outcome: "refused", code: "runtime.tz_stored_mismatch", more: ERROR, when: "the instance is stored under other rules of a time zone, and waits for a version of the service that has them", ...LATER },

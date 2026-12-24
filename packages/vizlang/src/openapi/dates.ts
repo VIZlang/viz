@@ -11,6 +11,10 @@ import { utc, type DateSpec } from "../lang/dates.js";
 const DAY = 86_400_000;
 /** the longest expression printed: units that do not divide a day (of 13 ms, say) can need any length */
 export const LONGEST = 1 << 16;
+/** the most work that an expression may take: the blocks of the tree that are looked at, and the units of ms in a second. Units that do not divide
+ *  a day make each year another one, so without a bound the 9,999 years are all built before the length is known. It is more than any
+ *  expression of `LONGEST` characters that the test builds needs: 9,999 years of days take 11,385 steps */
+export const WORK = 1 << 21;
 class TooLong extends Error {}
 const kept = (s: string): string => { if (s.length > LONGEST) throw new TooLong(); return s; };
 
@@ -40,8 +44,9 @@ const any = (alts: string[], none = false): string => kept(none ? (alts.length ?
 const pad = (x: number, n = 2): string => String(x).padStart(n, "0");
 
 /** The expression, without a flag and in the forms that every dialect reads alike but for `$` (JSON Schema's is ECMA-262's: the end
- *  of the text); null when it would be longer than `LONGEST` */
-export function datePattern({ g, a, n }: Pick<DateSpec, "g" | "a" | "n">): string | null {
+ *  of the text); null when it would be longer than `LONGEST` or take more than `WORK`. `work` is given what it took */
+export function datePattern({ g, a, n }: Pick<DateSpec, "g" | "a" | "n">, work = { steps: 0 }): string | null {
+  const step = (k: number) => { work.steps += k; if (work.steps > WORK) throw new TooLong(); };
   const z = a + (n - 1) * g;
   /** whether a unit is in [from, to] */
   const some = (from: number, to: number): boolean => a + Math.ceil((Math.max(from, a) - a) / g) * g <= Math.min(to, z);
@@ -49,9 +54,11 @@ export function datePattern({ g, a, n }: Pick<DateSpec, "g" | "a" | "n">): strin
   const place = (start: number, len: number): string => `${(((start - a) % g) + g) % g}|${Math.max(0, a - start)}|${Math.min(len, z - start + 1)}`;
   const memo = new Map<string, string | null>();
   const once = (what: string, start: number, len: number, make: () => string | null): string | null => {
+    step(1);
+    if (!some(start, start + len - 1)) return null;
     const k = `${what}|${place(start, len)}`;
     let x = memo.get(k);
-    if (x === undefined) memo.set(k, (x = some(start, start + len - 1) ? make() : null));
+    if (x === undefined) memo.set(k, (x = make()));
     return x;
   };
   /** the blocks of a block: `mark`, the number of the block, and what follows it */
@@ -61,7 +68,8 @@ export function datePattern({ g, a, n }: Pick<DateSpec, "g" | "a" | "n">): strin
     return [...by].map(([x, ws]) => kept(mark + words(ws) + x));
   };
   const second = (s: number): string | null => once("s", s, 1000, () => {
-    const ms = Array.from({ length: 1000 }, (_x, i) => i).filter((i) => some(s + i, s + i)), alts: string[] = [];
+    const ms: number[] = [], alts: string[] = [];
+    for (let t = a + Math.ceil((Math.max(s, a) - a) / g) * g; t <= Math.min(s + 999, z); t += g) { step(1); ms.push(t - s); }
     for (const [k, size] of [[1, 100], [2, 10], [3, 1]] as const) { const ws = ms.filter((i) => i % size === 0).map((i) => pad(i / size, k)); if (ws.length) alts.push(words(ws)); }
     return any([`\\.${any(alts)}`], some(s, s));
   });

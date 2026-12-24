@@ -12,7 +12,8 @@ import { breachOf, isA } from "./hooks.js";
 import { RuntimeError, StepError, describeThrown, type Delivery, type Runtime, type Violation } from "./index.js";
 import type { ReceiveOptions } from "./durable/index.js";
 import { sha256 } from "./store/canonical.js";
-import { Malformed, argumentsOf, jsonOf, tableOf, unitOf, valuesOf, wireFields } from "./wire.js";
+import { MAX_INSTANCE_BYTES, instanceTooLong } from "./store/types.js";
+import { Malformed, TARGET, argumentsOf, jsonOf, tableOf, unitOf, valuesOf, wireFields } from "./wire.js";
 
 /** What `authenticate` is asked with: the request, before anything of the instance is read. `event`: the message or read. */
 export interface AuthRequest {
@@ -172,6 +173,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
 
     // check 1: the path names a message that the component receives, or a read; and the method is its own
     const url = req.url ?? "", q = url.indexOf("?"), path = q < 0 ? url : url.slice(0, q);
+    if (!TARGET.test(url)) { refuse(400, { error: "the target of the request has a character that is not visible ASCII: it is percent-encoded" }); return; }
     const m = /^\/v0\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(path);
     let entity = "", port = "", event = "";
     try { if (m) [entity, port, event] = [m[1], m[2], m[3]].map(decodeURIComponent); } catch { refuse(400, { error: "the path is not percent-encoded UTF-8" }); return; }
@@ -182,6 +184,8 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
     if (!p || !its || !(u || read || its.messages.has(event))) { refuse(404, { error: `not found: POST /v0/{entity}/{port}/{message}, or GET /v0/{entity}/{port}/{read}?{parameters}${wire ? ", or a unit: POST /v0/{entity}/{port}" : ""}` }); return; }
     const method = read ? "GET" : "POST", preflight = req.method === "OPTIONS" && origin !== undefined && req.headers["access-control-request-method"] !== undefined;
     if (req.method !== method && !preflight) { refuse(405, { error: `only ${method}` }, { allow: method }); return; }
+    // (the store of `serveDurable` keeps no longer name: OI-30)
+    if (wire && instanceTooLong(entity)) { refuse(400, { error: `the name of the instance is longer than ${MAX_INSTANCE_BYTES} bytes of UTF-8` }); return; }
     // check 2: a page of another origin causes nothing; the layer answers a preflight itself
     if (origin !== undefined && !listed && !(wire?.fenced && !preflight)) { refuse(403, { code: "runtime.origin_refused", error: "the page's origin is not one of cors.origins" }); return; }
     if (preflight) {
@@ -241,7 +245,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
           const body = jsonOf(raw);
           if (u) msgs = unitOf(its, body);
           else {
-            values = valuesOf(event, its.messages.get(event)!, body.value, body.rounded);
+            values = valuesOf(event, its.messages.get(event)!, body.value, body.rounded.own);
             if (wire && id !== undefined && idem !== undefined && id !== idem) throw new Malformed("Message-Id and Idempotency-Key differ: in durable mode the key is the message id");
             msgs = [{ msg: event, values, ...(id ?? idem) !== undefined ? { id: id ?? idem } : {} }];
           }

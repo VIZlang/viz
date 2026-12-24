@@ -10,6 +10,7 @@ breaking changes.
 
 ### Fixed
 
+- **A request to a name longer than 256 bytes over `serveDurable`** is answered 400. Before, the connection was closed without an answer, though nothing had been taken.
 - **The runtime could lose a message to a client that keeps its contract (L0-F8 of docs/design/durable-l0.md).** When
   the client's message crossed one of the component's and was rejected, the runtime took it for never sent. The
   client's next message could then imply that it had taken a message it had not: that one left the queue, and the
@@ -257,7 +258,9 @@ breaking changes.
   conclude from each answer. `--adapter` names the adapter described, and `--json` prints `{"result": "described", "code":
   "gen.described", "adapter", "document"}`. A service that the adapter does not start is the error `gen.openapi_not_served`.
   In a service with reads or senders, or whose host gives `authenticate` or `cors`, a body that gives a key twice in one object, an instant of 2^53 or
-  more in size, and a number of an `ordered` field that JSON rounds when it is read (`9007199254740993`: send it as a string) are now refused (400).
+  more in size, and a number of an `ordered` field that is not the one its double is written as (`9007199254740993`, which no double is, and also 2^60 = `1152921504606846976`, whose double is
+  written `1152921504606847000`: send such a value as a string) are now refused (400), as are a body of nothing but a byte order mark or other white space than JSON's, which was read as `{}`, and
+  a path or a query with a byte that is not ASCII, or a tab, that is not percent-encoded: Node 22 refuses it itself, and Node 20 let it pass.
 - **The operator's settlement of a unit no answer settles (docs/design/durable-op6.md 11.5, the assumption OU).** A unit
   that its receiver refuses for ever, or has recorded and cannot answer, held its queue with no way to end the wait.
   `DurableRuntime.settleUnit` settles it `taken` or `lost` on the operator's word, with a reason that is logged first;

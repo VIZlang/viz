@@ -4,16 +4,18 @@
 import { format } from "../lang/dates.js";
 import { MAX_BODY } from "../runtime/http.js";
 import { sha256 } from "../runtime/store/index.js";
-import { QUERY_INTEGER, UNSAFE, type WireField, type WirePort, type WireTable, type WireType } from "../runtime/wire.js";
+import { MAX_INSTANCE_BYTES } from "../runtime/store/types.js";
+import { BLANK, QUERY_INTEGER, TARGET, UNSAFE, type WireField, type WirePort, type WireTable, type WireType } from "../runtime/wire.js";
 import { DELIVERIES, answersOf, type AdapterName, type AnswerRow, type Asked } from "./answers.js";
 import { datePattern } from "./dates.js";
 
-type Json = null | boolean | number | bigint | string | Json[] | { [k: string]: Json };
+type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 type Obj = { [k: string]: Json };
 const obj = (entries: [string, Json][]): Obj => Object.fromEntries(entries);
 
-/** 2^1024 - 2^970, the least magnitude that JSON.parse reads as infinite */
-const LIMIT = 2n ** 1024n - 2n ** 970n;
+/** The largest double: a number of JSON is read as one of at most this size, or as infinite. As a number it is the same once a tool has read the
+ *  description and written it again, which 2^1024 - 2^970, the least that is read as infinite, is not */
+const LIMIT = Number.MAX_VALUE;
 /** `DECIMAL` of ../lang/ordered.ts */
 const DECIMAL = "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$";
 /** The text of a date, whatever its type: with `x-viz-date`, where the exact expression would be too long */
@@ -27,7 +29,7 @@ export function fragment(t: WireType, query = false): Obj {
     case "enum": return { enum: t.values };
     case "duration": return { type: "integer", enum: t.values, description: "ms" };
     case "opaque": return { type: "string", pattern: "^#" };
-    case "ordered": return query ? { type: "string", pattern: DECIMAL } : { type: ["number", "string"], exclusiveMinimum: -LIMIT, exclusiveMaximum: LIMIT, pattern: DECIMAL, "x-viz-exact": true };
+    case "ordered": return query ? { type: "string", pattern: DECIMAL } : { type: ["number", "string"], minimum: -LIMIT, maximum: LIMIT, pattern: DECIMAL, "x-viz-exact": true };
     case "time": return { type: "integer", minimum: 1 - UNSAFE, maximum: UNSAFE - 1, description: "an instant, in ms of the service's clock" };
     case "timeline": return { type: "integer", minimum: 1 - UNSAFE, maximum: UNSAFE - 1, description: `a value of the timeline ${t.name}` };
     case "date": {
@@ -47,9 +49,11 @@ export function rulesOf(table: WireTable, adapter: AdapterName): Obj[] {
   const long = (fields: readonly WireField[]) => fields.some((f) => fragment(f.type)["x-viz-date"] !== undefined);
   const dates = [...(ports.some((p) => [...p.messages.values()].some(long)) ? posts : []), ...(ports.some((p) => [...p.reads.values()].some((r) => long(r.params))) ? ["read"] : [])];
   return [
-    { name: "path-encoding", of: all, part: "path", answer: 400, text: "Each part of the path is percent-encoded UTF-8, is not empty, and is compared once it is decoded." },
+    { name: "target", of: all, part: "target", answer: 400, characters: TARGET.source, text: "The path and the query have only visible ASCII characters, as a URI has: any other is percent-encoded." },
+    { name: "path-encoding", of: all, part: "path", answer: 400, text: "Each part of the path is percent-encoded UTF-8, and is compared once it is decoded." },
+    ...(adapter === "serveDurable" ? [{ name: "entity-size", of: all, part: "path", answer: 400, max_bytes: MAX_INSTANCE_BYTES, text: "The name of the instance is at most max_bytes long, in UTF-8, once it is decoded." }] : []),
     { name: "body-size", of: posts, part: "body", answer: 413, max_bytes: MAX_BODY, text: "The body is at most max_bytes long, unless the host sets another maxBody." },
-    { name: "body-json", of: posts, part: "body", answer: 400, text: "The body is JSON in UTF-8, without a byte order mark, whatever the Content-Type of the request; a body with nothing but white space is {}." },
+    { name: "body-json", of: posts, part: "body", answer: 400, blank: BLANK.source, text: "The body is JSON in UTF-8, without a byte order mark, whatever the Content-Type of the request; one of the expression blank, which is empty or has only spaces, tabs, line feeds and carriage returns, is {}." },
     { name: "unique-keys", of: posts, part: "body", answer: 400, text: "No object of the body gives a key twice." },
     ...(reads ? [
       { name: "query", of: ["read"], part: "query", answer: 400, integers: QUERY_INTEGER, text: "The query gives each parameter once and no other, percent-encoded in UTF-8; an integer has the form of the expression integers, and a boolean is true or false." },
@@ -63,7 +67,7 @@ export function rulesOf(table: WireTable, adapter: AdapterName): Obj[] {
     ] : []),
     ...(ports.some((p) => [...p.messages.values()].some((fs) => fs.some((f) => f.type.k === "ordered"))) ? [{ name: "exact-numbers", of: posts, part: "values", answer: 400,
       text: "A number whose schema has x-viz-exact is, as the decimal that is written, the shortest decimal of the double that it is read as (what JSON.stringify writes); any other value is sent as a string." }] : []),
-    ...(dates.length ? [{ name: "dates", of: dates, part: "values", answer: 400, text: "A value whose schema has x-viz-date is a date from first to last, a whole number of unit_ms after first, both in the time zone of the type; the exact expression would be too long." }] : []),
+    ...(dates.length ? [{ name: "dates", of: dates, part: "values", answer: 400, text: "A value whose schema has x-viz-date is a date from first to last, a whole number of unit_ms after first. It is counted on the dates as they are written, with days of 24 hours each: no time zone, and no change of its clocks, is part of it. The exact expression would be too long." }] : []),
   ];
 }
 
@@ -153,13 +157,15 @@ export function documentOf(name: string, table: WireTable, adapter: AdapterName,
       description: [
         `The service ${name} over HTTP, as ${adapter} serves it${always ? "" : " for a host that gives authenticate or cors; for another host it runs the checks of 0.1, which take every request that this description takes, do not read Viz-Contract, and give answers with more members"}.`,
         "A request is taken for its form when it is valid against this description and keeps the rules of x-viz-rules.",
-        "Each number of a body is read as the IEEE 754 double nearest to it, as JSON.parse reads it, and the schemas are of that value (x-viz-numbers). So a value of an ordered type that a double does not hold as it is written is refused as a number, and is sent as a string; a whole number of 2^53 or more in size is best sent so too, as the service writes it.",
+        "Each number of a body is read as the IEEE 754 double nearest to it, as JSON.parse reads it, and the schemas are of that value (x-viz-numbers). A number of an ordered type is refused when it is not the number that its double is written as, the shortest decimal of that double: 9007199254740993, which no double is, and 1152921504606846976 (2^60) too, since its double is written 1152921504606847000. Such a value is sent as a string, which is always taken as it is; the service sends each whole number of 2^53 or more in size so.",
         "Who the sender of a request is, the host decides (401), and what that sender may do, the service (403).",
+        "This is of requests that are HTTP/1.1. One that is not (a header or a chunk with a wrong form, a Content-Length that is not the body's), or whose path and headers are more than the HTTP server of Node takes (16 KiB together and 2,000 headers, unless the host sets others), is answered by that server, with a status such as 400, 408, 417 or 431, no Content-Type and no body (x-viz-http). A client concludes nothing from such an answer. A header given twice is read as one, with its values joined by a comma and a space.",
         "x-viz-answers says what a client may conclude from each answer, on the first attempt of a request and on a retry with the same id, while the service has that id on record.",
       ].join(" "),
     },
     jsonSchemaDialect: "https://json-schema.org/draft/2020-12/schema",
     "x-viz-adapter": { name: adapter, when: always ? "always" : "the host gives authenticate or cors" },
+    "x-viz-http": { by: "node:http", answers: [400, 408, 417, 431], content: false, first_attempt: "unknown", retry: "unknown" },
     "x-viz-numbers": "json-parse-binary64",
     "x-viz-rules": rulesOf(table, adapter),
     "x-viz-answers": rows.map(({ status, to, outcome, reason, code, when, first, retry }) => ({ status, to, ...(outcome ? { outcome } : {}), ...(reason ? { reason } : {}), ...(code ? { code } : {}), when, first_attempt: first, retry })),
@@ -168,7 +174,7 @@ export function documentOf(name: string, table: WireTable, adapter: AdapterName,
   };
 }
 
-/** The text of a description: JSON, with an integer that no number holds written in full */
+/** The text of a description */
 export function textOf(doc: Obj): string {
-  return `${JSON.stringify(doc, (_k, v: unknown) => (typeof v === "bigint" ? `\0${v}` : v), 2).replace(/"\\u0000(-?[0-9]+)"/g, "$1")}\n`;
+  return `${JSON.stringify(doc, null, 2)}\n`;
 }
