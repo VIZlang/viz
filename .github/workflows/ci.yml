@@ -1,7 +1,9 @@
 name: CI
 
+# A pull request has its own run; a push has one only where no pull request may follow it.
 on:
   push:
+    branches: [main, "release/**"]
   pull_request:
 
 permissions:
