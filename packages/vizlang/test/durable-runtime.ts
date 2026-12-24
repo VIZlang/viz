@@ -9511,9 +9511,10 @@ async function gatePeerWaits(mod: Mod, f: Fails, b: Backend): Promise<void> {
         if (conv === refusedOne && times.filter((t) => t.conv === conv).length > 1) answer(res, 422, {}); else res.destroy();
       });
       const s = await run(await kImplGen(mod), backendOf(mod, b), { attempts: 1, retryDelay: pause });
-      // (the waits that the adapter asks for: every one but the 5 ms of this test's own and the 2 and 10 s that end a request; and those it takes back once both
+      // (the waits that the adapter asks for, by the file that calls: the `fetch` of this test asks for some too, others in each version of Node.js; but the 2
+      // and 10 s that end a request; and those it takes back once both
       // units go on by their waits alone: none. The instants of the requests, which a slow machine moves, say nothing)
-      globalThis.setTimeout = ((fn: () => void, ms?: number, ...a: unknown[]) => { const h = realTimeout(fn, ms, ...(a as [])); if (ms !== 5 && ms !== 2000 && ms !== 10_000) { asked.push((ms ?? 0) / pause); arms.add(h); } return h; }) as typeof setTimeout;
+      globalThis.setTimeout = ((fn: () => void, ms?: number, ...a: unknown[]) => { const h = realTimeout(fn, ms, ...(a as [])); if (/[\\/]runtime[\\/]http\.[jt]s/.test(new Error().stack!.split("\n")[2] ?? "") && ms !== 2000 && ms !== 10_000) { asked.push((ms ?? 0) / pause); arms.add(h); } return h; }) as typeof setTimeout;
       globalThis.clearTimeout = ((h?: NodeJS.Timeout) => { if (arms.has(h) && times.filter((t) => t.conv === refusedOne).length > 2) back++; realClear(h); }) as typeof clearTimeout;
       try {
         await go(s, "WK");
