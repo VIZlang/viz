@@ -960,9 +960,10 @@ The runtime runs with real peers and a real network. The theorems hold for every
   peer's protocol state, given the messages the peer has taken (E1 of durable-l0.md). The first draft had "nothing: a
   peer that sends outside its protocol is rejected (rule 4)", which is not what the runtime does: its gate reads the
   component's side of the protocol (`mv`), not the peer's (`ev`). With the late sends and lazy receipts of 4.4, a
-  message the gate accepts is one the peer's protocol allows after taking the component's messages before it (the two
-  sides of a contract move together once both queues are drained), so the theorems need EA1. A peer that does not
-  follow its contract is then either rejected (no action of the model, a stutter: case 5 of 4.6) or taken as one that
+  message the gate accepts is one that a peer which took the component's messages before it, and had none rejected, may
+  send, so the theorems need EA1. A peer that keeps its contract may be rejected too, when its message crosses one of
+  the component's, and has then moved where the component has not (durable-l0.md, L0-F8). A peer that does not
+  follow its contract is either rejected (case 5 of 4.6) or taken as one that
   took what it had not (a premature lazy receipt, harmless as in L0-F3).
 - **EA2, the network** (0.1's "network beyond the declared faults"): each queue is delivered in the order it was
   sent, unless the contract is `order none` or has a `reorder` budget; losses stay within the `loss` budgets.
@@ -1315,10 +1316,10 @@ For each transition `t` of `E`, with `K` before and `K'` after:
    deadline plus its lag is a breach of A1, which ends the prefix, L6), and its observation is the model step's. Its
    outbox entries are the messages the model appends (L3). Extend `ρ` with the lazy receipts and the late send the
    step needs (case 3), `advance` and the step.
-5. **A commit of an invisible step**: a discard, a rejection, a replay. A rejected original is no action of `ρ`: the
-   message is not sent in `ρ` (late send), and the step is a stutter, not rule 4, which would need the message's
-   `env_send`, not enabled for a message outside the peer's protocol. For a copy (discarded, replayed), L4. In both,
-   `α(K')` is `α(K)` but for `now`, and `ρ` takes only the `advance` to the step's `now`.
+5. **A commit of an invisible step**: a discard, a rejection, a replay. A rejected original is
+   its `env_send` and the `deliver` that rule 4 rejects, or no action, as the run that lemma F of durable-l0.md chooses
+   has it (its peer may keep its contract: L0-F8); the commit stores the peer's side with both. For a copy (discarded,
+   replayed), L4. In both, `α(K')` is `α(K)` but for `now`, and `ρ` takes only the `advance` to the step's `now`.
 6. **A hand-off.** A first hand-off changes nothing of `α` (the unit is in its queue since its commit). A hand-off of
    a copy (after a restart, or the transport's own retry) changes nothing of `α` by L4 (b) and (c).
 7. **A settlement commit.** For each message of the unit in `G`, `ρ` took its `env_receive` or `lose` already (a
@@ -2388,6 +2389,10 @@ check of its fix). The owner approved the fixes (L0-F1 to L0-F6 on 2026-12-15, L
   first reading and translates at the boundary (a reading and a value on the wire on the way in, the events and the
   snapshot on the way out), so the step function's checks are the model's; a reading the model's counter cannot
   reach, or a value the world could not read as an exact absolute number, is a step the runtime refuses.
+- **L0-F8. A rejected message of an honest peer did not move its side** (found by a conformance case). A client's
+  message that crosses one of the component's is rejected, and the client has moved by its send. The runtime counted
+  no send, so a later message could settle one the client never took: this runtime did not hand it again. Fixed: the
+  peer's side counts the send and its absence (durable-l0.md, section 3).
 
 ## 11. Decisions for the owner
 

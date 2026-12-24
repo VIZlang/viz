@@ -35,30 +35,34 @@
 //
 //   tsx test/durable-l0.ts [--max-states N] [--viz-run] [--late-settle [--strict-g]] [filter]
 //   tsx test/durable-l0.ts --findings
+//   tsx test/durable-l0.ts --mutations   (the rule of L0-F8, broken in each of its parts)
 // (An unknown option, a wrong value, --strict-g without --late-settle, or a filter that matches nothing is an error.)
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { DslComponent } from "../src/check/impl.js";
 import { datesOf, unitStart } from "../src/lang/dates.js";
 import { Value, isFinal } from "../src/lang/typecheck.js";
 import { Action, Conv, Ded, Msg, Semantics, State, StepResult } from "../src/run/step.js";
 import { Delivery, Outbound, Runtime } from "../src/runtime/index.js";
-import { Pair, VirtualTime, dateBase, eventName, inProcessOnly, load, loadGenerated, semantics, strictEqual, strictText, traces, type Trace } from "../../../test/conformance/harness.js";
+import { rng } from "./differential/generate-timed.js";
+import { Pair, VirtualTime, dateBase, domains, eventName, inProcessOnly, load, loadGenerated, semantics, strictEqual, strictText, traces, type Trace } from "../../../test/conformance/harness.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const argv = process.argv.slice(2);
 // a selection that plays nothing, and an option this script does not know, are errors, never an empty pass
 const usage = (why: string): never => {
-  console.error(`durable-l0: ${why}\nusage: tsx test/durable-l0.ts [--max-states N] [--viz-run] [--late-settle [--strict-g]] [filter]\n       tsx test/durable-l0.ts --findings`);
+  console.error(`durable-l0: ${why}\nusage: tsx test/durable-l0.ts [--max-states N] [--viz-run] [--late-settle [--strict-g]] [filter]\n       tsx test/durable-l0.ts --findings\n       tsx test/durable-l0.ts --mutations`);
   process.exit(2);
 };
 const maxAt = argv.indexOf("--max-states");
 if (maxAt >= 0 && !/^[1-9]\d*$/.test(argv[maxAt + 1] ?? "")) usage(`--max-states needs a positive integer, not ${argv[maxAt + 1] ?? "nothing"}`);
-for (const a of argv) if (a.startsWith("--") && !["--max-states", "--viz-run", "--late-settle", "--strict-g", "--findings"].includes(a)) usage(`unknown option ${a}`);
-if (argv.includes("--findings") && argv.length > 1) usage("--findings takes no other option and no filter");
+for (const a of argv) if (a.startsWith("--") && !["--max-states", "--viz-run", "--late-settle", "--strict-g", "--findings", "--mutations"].includes(a)) usage(`unknown option ${a}`);
+for (const o of ["--findings", "--mutations"]) if (argv.includes(o) && argv.length > 1) usage(`${o} takes no other option and no filter`);
 if (argv.includes("--strict-g") && !argv.includes("--late-settle")) usage("--strict-g needs --late-settle");
+/** the generated contracts with messages that cross; those that a component cannot follow without a violation are left out */
+const CROSSINGS = 100;
 const MAX_STATES = maxAt >= 0 ? Number(argv[maxAt + 1]) : 20_000;
 /** `--viz-run`: the model is `viz run`'s step function (it keeps every memo entry of the pure externals) instead of
  *  the checker's (which forgets an entry once its opaque arguments leave the state) */
@@ -146,10 +150,11 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
   const slot = (i: number, key: Value | undefined) => (sem.kind[i] === "keyed" ? `${i}|${JSON.stringify(key)}` : `${i}|`);
   const toComp = new Map<string, Flying[]>(), fromComp = new Map<string, Flying[]>();
   const last = new Map<string, Flying>(), delivered = new Map<string, Flying>();
-  // the queues on which the runtime rejected a message: the step does not take it, so no side is made for it
-  const rejected = new Set<string>();
-  // (and those whose side the runtime was seen to keep: one of them that is lost later is not such a queue)
-  const kept = new Set<string>();
+  // the queues to a `provides` port on which a message with a value of an opaque or ordered type was rejected: the
+  // model keeps it as the client's last message, and the runtime follows no run that sends it (lemma F, L0-F8)
+  const unfollowed = new Set<string>();
+  // the messages rejected on a queue that may be reordered: each is a send the component has not taken (I6's `u`)
+  const untaken = new Map<string, string[]>();
   const q = (m: Map<string, Flying[]>, k: string) => { if (!m.has(k)) m.set(k, []); return m.get(k)!; };
   const exch = ports.map((): Value | undefined => undefined);
   // the `dedup` ids: the runtime's number of a message, by port, to the model's id of the same message
@@ -244,7 +249,8 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
     // the memo of the pure externals: every entry the checker's model keeps, with the same result (condition C2)
     for (const m of s.px ?? []) {
       const x = (r.px ?? []).find((y) => y.n === m.n && strictEqual(y.a, m.a));
-      if (!x && !VIZ_RUN) return `the model's memo of ${m.n}${strictText(m.a)} has no entry in the runtime`;
+      // (one the model keeps only for a rejected message, `unfollowed`, is not in the run the runtime follows)
+      if (!x && !VIZ_RUN && !unfollowed.size) return `the model's memo of ${m.n}${strictText(m.a)} has no entry in the runtime`;
       if (x && x.r !== m.r) return `memo ${m.n}${strictText(m.a)}: runtime ${x.r}, model ${m.r}`;
     }
     if (sem.timed) {
@@ -282,10 +288,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
       // (a peer's final state on a conversation counts as its initial one: the runtime starts it again there)
       const queues: [string, string][] = sem.kind[i] === "plain" ? [[slot(i, undefined), s.ev[i]]] : s.cv![i].filter((c) => c.o === 1).map((c) => [slot(i, c.k), isFinal(p.contract, c.ev) ? p.contract.initial : c.ev]);
       for (const [sl, ev] of queues) {
-        // a side the runtime does not keep is the start: the peer at its initial state, with nothing sent to it (but
-        // for a peer whose only messages the component's protocol rejected: it moved, and the runtime keeps no side)
-        if (inst.peer.has(sl)) kept.add(sl);
-        else if (rejected.has(sl) && !kept.has(sl)) continue;
+        // a side the runtime does not keep is the start: the peer at its initial state, with nothing sent to it
         const start = (): Conf[] => [{ e: p.contract.initial, p: [], f: [], u: [] }];
         const side: Side = inst.peer.get(sl) ?? { log: [], cfg: start(), fol: start() };
         stats.peers++;
@@ -294,9 +297,9 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
         const reaches = (c: Conf): boolean => {
           if (side.log.some((x) => c.p.includes(x.n) && x.id !== undefined && there.has(x.id))) return false; // it passed a message the model's peer has not taken
           const left = side.log.filter((x) => !c.p.includes(x.n) && !(x.id !== undefined && there.has(x.id)));
-          const seen = new Set<string>(), todo = [{ e: c.e, left, coming }];
+          const seen = new Set<string>(), todo = [{ e: c.e, left, coming, gone: ordered ? [] : untaken.get(sl) ?? [] }];
           while (todo.length) {
-            const y = todo.pop()!, k = JSON.stringify([y.e, y.left.map((x) => x.n), y.coming]);
+            const y = todo.pop()!, k = JSON.stringify([y.e, y.left.map((x) => x.n), y.coming, y.gone]);
             if (seen.has(k)) continue;
             seen.add(k);
             if (y.e === ev && !y.left.length && !y.coming.length) return true;
@@ -310,12 +313,16 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
               if (to !== undefined) todo.push({ ...y, e: to, coming: rest });
               if (c.u[0] === "\u0002" || c.u.includes(m)) todo.push({ ...y, coming: rest });
             }
+            for (const [j, m] of y.gone.entries()) {
+              const to = move(i, y.e, sends, m);
+              if (to !== undefined) todo.push({ ...y, e: to, gone: y.gone.filter((_z, q) => q !== j) });
+            }
             for (const dm of p.contract.trans.get(y.e)?.keys() ?? [])
               if (dm[0] === sends ? loss : dup || c.f.includes(dm.slice(1))) todo.push({ ...y, e: move(i, y.e, dm[0], dm.slice(1))! });
           }
           return false;
         };
-        const whole = !loss && !dup && ordered, early = side.log.some((x) => x.v || (x.a ?? 0) > p.contract.queue);
+        const whole = !loss && !dup && ordered, early = unfollowed.has(sl) || side.log.some((x) => x.v || (x.a ?? 0) > p.contract.queue);
         if (!side.cfg.some(reaches) && !(whole && side.fol?.some(reaches))) return `the peer's side of ${sl}: the model's peer is in ${ev}, which no configuration reaches (${JSON.stringify(side)}; coming ${coming})`;
         if (whole && !side.fol) return `the peer's side of ${sl}: no followed configurations are kept, on a queue whose network is seen whole (${JSON.stringify(side)})`;
         if (whole && !LATE && !early && !side.fol!.some(reaches)) return `the peer's side of ${sl}: the model's peer is in ${ev}, which no followed configuration reaches (${JSON.stringify(side)}; coming ${coming})`;
@@ -446,6 +453,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
             return vt.now + off;
           });
           const key = sem.kind[i] === "keyed" ? act.key : f.key;
+          const followed = JSON.stringify(instOf(rt, entity)?.peer.get(sl)?.fol);
           const deliver = () => rt.receive(entity, act.port, f.m, datesOf(fields, values, "out") as Value[],
             { id: f.id, ...(typeof key === "string" ? { key } : {}) });
           got = deliver();
@@ -475,8 +483,13 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
           // the runtime's number of this id, matched with the model's id of the message it took (lemma R)
           const inst = instOf(rt, entity);
           if (ports[i].dedup && head?.id !== undefined && inst?.seen[i].has(f.id)) ids[i].set(inst.seen[i].get(f.id)!, head.id);
+          if (got.outcome === "rejected" && !f.d) untaken.set(sl, [...untaken.get(sl) ?? [], f.m]);
           if (got.outcome === "received") delivered.set(sl, f);
-          else if (got.outcome === "rejected") rejected.add(sl);
+          else if (got.outcome === "rejected" && ports[i].provided && fields.some((x) => x.type.k === "opaque" || x.type.k === "ordered")) {
+            unfollowed.add(sl);
+            const now = instOf(rt, entity)?.peer.get(sl)?.fol;
+            if (now && followed ? JSON.stringify(now) !== followed : now && now.length !== 1) return `${where}: a followed configuration sends the rejected ${f.m}, whose value the model keeps (${JSON.stringify(now)})`;
+          }
           break;
         }
         case "advance": vt.now += act.ms; got = { late: rt.tick(entity).late }; break;
@@ -625,11 +638,162 @@ service S { provides cli: Cli  requires be: Back }
 const CX1_VALUED_COMP = "component C for S { on cli?Go { send be!A }  on be?M(v) { }  on be?N { send be!B }"
   + "  on be?P { send be!C } }";
 
+/** A pair, as source texts. `every`: every run of the model of at most that many actions is played, not only the shortest
+ *  one to each coverage target; `script`: these runs. In both, a run may end on a deferral that waits for a settlement
+ *  only with `waits`. */
+interface Source { name: string; svc: string; comp: string; every?: number; script?: Action[][]; waits?: true }
+
+/** L0-F8: a client whose message crosses the component's on the way is rejected, and goes on from the state it moved to:
+ *  its Again is one the component takes after Expired, which the client has not taken. `ask`: the declaration of the
+ *  message that is rejected; `port`: how the service provides the port; `rest`: the service's other clauses. */
+const crossed = (o: { ask?: string; port?: string; rest?: string } = {}): string => `
+contract Admin { message Stop  protocol { initial I  I ? Stop -> D } }
+contract Session {
+  message Open
+  ${o.ask ?? "message Ask"}
+  message Again
+  message Expired
+  queue 2
+  protocol {
+    initial Idle
+    Idle ? Open -> Live  Live ? Ask -> Asked  Live ! Expired -> Closed  Asked ! Expired -> Closed
+    Asked ? Again -> Wait  Wait ! Expired -> End  Closed ? Again -> Done
+  }
+}
+service S { provides cli: Session${o.port ?? ""}  provides adm: Admin${o.rest ?? ""} }
+`;
+const CROSSED_COMP = `component C for S {
+  var live: bool = false
+  on cli?Open { live = true }
+  on adm?Stop { if live { live = false  send cli!Expired } }
+  on cli?Ask { }
+  on cli?Again { if live { live = false  send cli!Expired } }
+}`;
+/** A client that may send Ask twice, and a network that may copy it: Ask is rejected, and then its copy is, which the
+ *  client did not send. */
+const COPIED = [`
+contract Admin { message Stop  protocol { initial I  I ? Stop -> D } }
+contract Session {
+  message Open  message Ask  message Again  message Expired
+  queue 2
+  protocol {
+    initial Idle
+    Idle ? Open -> Live  Live ? Ask -> One  One ? Ask -> Two
+    Live ! Expired -> Closed  One ! Expired -> Closed  Two ! Expired -> End  Closed ? Again -> Done
+  }
+}
+service S { provides cli: Session  provides adm: Admin  faults { dup 1 on cli } }
+`, `component C for S {
+  var live: bool = false
+  on cli?Open { live = true }
+  on adm?Stop { if live { live = false  send cli!Expired } }
+  on cli?Ask { }
+  on cli?Again { }
+}`] as const;
+/** The same on a port with conversations: `max 2`, each its own side. */
+const CROSSED_KEYED = [`
+type K = opaque
+contract Admin { message Stop(k: K)  queue 1  protocol { initial I  I ? Stop -> I } }
+contract Session {
+  key k: K
+  message Open
+  message Ask
+  message Again
+  message Expired
+  queue 2
+  protocol {
+    initial Idle
+    Idle ? Open -> Live  Live ? Ask -> Asked  Live ! Expired -> Closed  Asked ! Expired -> Closed
+    Asked ? Again -> Wait  Wait ! Expired -> End  Closed ? Again -> Done
+  }
+}
+service S { provides cli: Session max 2  provides adm: Admin }
+`, `component C for S {
+  var live: map K -> { up: bool } max 3
+  on cli[k]?Open { live[k] = { up: true } }
+  on adm?Stop(k) { if k in live { remove live[k]  send cli[k]!Expired } }
+  on cli[k]?Ask { }
+  on cli[k]?Again { if k in live { remove live[k]  send cli[k]!Expired } }
+}`] as const;
+/** #a's Ask is rejected and #b's client follows the component: each Again is judged by its own conversation's side. #b's
+ *  Again comes before the settlement of its Expired, which it implies; #a's implies none, whichever comes first. */
+const KEYED_RUNS: Action[][] = (() => {
+  const send = (key: string, msg: string): Action => ({ type: "env_send", port: "cli", key, msg, values: [] });
+  const take = (key: string): Action => ({ type: "deliver", port: "cli", key }), got = (key: string): Action => ({ type: "env_receive", port: "cli", key, index: 0 } as Action);
+  const stop = (key: string): Action[] => [{ type: "env_send", port: "adm", msg: "Stop", values: [key] }, { type: "deliver", port: "adm" }];
+  const open = ["#a", "#b"].flatMap((k) => [send(k, "Open"), take(k)]);
+  const a = [send("#a", "Ask"), send("#a", "Again"), ...stop("#a"), take("#a")], b = [...stop("#b"), got("#b"), send("#b", "Again")];
+  return [[...open, ...a, ...b, take("#a"), take("#b"), got("#a")], [...open, ...a, ...b, take("#b"), take("#a"), got("#a")]];
+})();
+/** A race as CX1's, and a peer that sends R before it takes A: R is rejected, and the peer sends the rest without taking
+ *  A or B. The runtime settled A, which the peer had not taken, or deferred P, which the model takes. */
+const CROSSED_RACE = [`
+contract Cli { message Go  protocol { initial I  I ? Go -> D } }
+contract Back {
+  message A  message B  message M  message N  message O  message P  message R
+  queue 2
+  protocol {
+    initial I
+    I ! M -> J  J ! N -> K  K ! O -> K2  K2 ? A -> L  L ! P -> Q
+    I ? A -> IA  IA ! M -> JA  JA ! N -> JB  JB ! O -> L2  L2 ? B -> L2B  L2B ! P -> Q
+    I ! R -> R0  R0 ! M -> R1  R1 ! N -> R2  R2 ! O -> R3  R3 ! P -> Q
+  }
+}
+service S { provides cli: Cli  requires be: Back }
+`, `component C for S {
+  var other: bool = false
+  var a: bool = false
+  on cli?Go { if not other { a = true  send be!A } }
+  on be?R { other = true }
+  on be?M { other = true }
+  on be?N { }
+  on be?O { if a { send be!B } }
+  on be?P { }
+}`] as const;
+
+/** Generated contracts between a client and a component that follows them from its own side, `T` making it send: their
+ *  messages cross, and some are rejected. A few of the client's messages carry an opaque value. */
+function crossings(n: number): Source[] {
+  const out: Source[] = [];
+  for (let seed = 1; seed <= n; seed++) {
+    const rnd = rng(seed), int = (k: number) => Math.floor(rnd() * k);
+    const states = 4 + int(3), queue = 1 + int(2), opaque = rnd() < 0.3 ? "C" : "";
+    const moves = [...Array(states).keys()].flatMap((from) => ["A", "B", "C", "X", "Y"].flatMap((m) =>
+      (rnd() < (m < "X" ? 0.45 : 0.3) ? [{ from, m, to: int(states) }] : [])));
+    const chain = (xs: { from: number; to: number }[], more: (k: number) => string) =>
+      xs.reduceRight((rest, x, k) => `if st == ${x.from} { st = ${x.to}${more(k)} }${rest && ` else { ${rest} }`}`, "");
+    const sends = moves.filter((x) => x.m >= "X").filter((x, k, all) => all.findIndex((y) => y.from === x.from) === k);
+    const used = ["A", "B", "C", "X", "Y"].filter((m) => moves.some((x) => x.m === m));
+    out.push({
+      name: `generated/crossing-${seed}`, every: 6, ...(opaque && used.includes(opaque) ? { waits: true as const } : {}),
+      svc: `type V = opaque
+contract Admin { message T  protocol { initial I  I ? T -> J  J ? T -> K } }
+contract Cli {
+${used.map((m) => `  message ${m}${m === opaque ? "(v: V)" : ""}`).join("\n")}
+  queue ${queue}
+  protocol {
+    initial S0
+${moves.map((x) => `    S${x.from} ${x.m < "X" ? "?" : "!"} ${x.m} -> S${x.to}`).join("\n")}
+  }
+}
+service S { provides cli: Cli  provides adm: Admin }
+`,
+      comp: `component C for S {
+  var st: int[0..${states - 1}] = 0
+${used.filter((m) => m < "X").map((m) => `  on cli?${m}${m === opaque ? "(v)" : ""} { ${chain(moves.filter((x) => x.m === m), () => "")} }`).join("\n")}
+  on adm?T { ${chain(sends, (k) => `  send cli!${sends[k].m}`)} }
+}
+`,
+    });
+  }
+  return out;
+}
+
 /** Pairs written for this check, with shapes the examples and the cases do not have: a contract whose peer may send
  *  messages before it takes one the component sent, and the component's side and the peer's then part (L0-F1: the
  *  peer's side must keep the state of a peer that took A after it sent M and N, which A's settlement before M's
  *  arrival does not show). */
-const INLINE: { name: string; svc: string; comp: string }[] = [
+const INLINE: Source[] = [
   {
     name: "inline/peer-race",
     svc: `
@@ -698,7 +862,21 @@ service S { provides p: C max 2  external pure ok(v: V): bool }
   // L0-G's counterexample CX2: the runtime takes A off only at N, after the explanation the model's run follows took it
   { name: "inline/cx2", svc: CX2, comp: CX2_COMP },
   // C4r: an early send of a message with an opaque value is not one the proof's run makes (lemma F)
-  { name: "inline/cx1-valued", svc: CX1_VALUED, comp: CX1_VALUED_COMP },  // a step the runtime refuses while a settlement is held back (`queue_full`, A in flight on `queue 1`), after its
+  { name: "inline/cx1-valued", svc: CX1_VALUED, comp: CX1_VALUED_COMP },
+  // L0-F8: a rejected message of an honest peer, which moved it: the message crossed the component's (on a queue seen
+  // whole, with `dedup`, with a `dup` budget, in one of several conversations), its instant came too late, it carries an
+  // opaque value that a pure external was asked about, or it is one of a race
+  { name: "inline/rejected", svc: crossed(), comp: CROSSED_COMP, every: 10 },
+  { name: "inline/rejected-dedup", svc: crossed({ port: " dedup" }), comp: CROSSED_COMP, every: 10 },
+  { name: "inline/rejected-dup", svc: crossed({ rest: "  faults { dup 1 on cli }" }), comp: CROSSED_COMP, every: 8 },
+  // (here a copy of a rejected Ask, which the runtime cannot tell, is rejected where the client could have sent another)
+  { name: "inline/rejected-copy", svc: COPIED[0], comp: COPIED[1], every: 9 },
+  { name: "inline/rejected-late", svc: crossed({ ask: "message Ask(at: time[0ms..1ms])", rest: "  time { timer lag 1ms }" }), comp: CROSSED_COMP.replace("cli?Ask", "cli?Ask(at)"), every: 10 },
+  { name: "inline/rejected-max", svc: CROSSED_KEYED[0], comp: CROSSED_KEYED[1], script: KEYED_RUNS },
+  { name: "inline/rejected-valued", svc: `type V = opaque\n${crossed({ ask: "message Ask(v: V)", rest: "  external pure ok(v: V): bool" }).replace("message Stop ", "message Stop(v: V) ")}`,
+    comp: CROSSED_COMP.replace("cli?Ask", "cli?Ask(v)").replace("adm?Stop { if live", "adm?Stop(v) { if ok(v) and live"), every: 10, waits: true },
+  { name: "inline/rejected-race", svc: CROSSED_RACE[0], comp: CROSSED_RACE[1], every: 13 },
+  // a step the runtime refuses while a settlement is held back (`queue_full`, A in flight on `queue 1`), after its
   // handler called an external and made a value with `new`: it is made again once the settlement comes, with the
   // model's results and values again (--late-settle)
   {
@@ -715,8 +893,8 @@ service S { provides cli: Cli  requires be: Back  external ok(): bool }
 ];
 
 /** The pairs, as source texts: each component of each example, each conformance case, and `INLINE`. */
-function pairs(): { name: string; svc: string; comp: string }[] {
-  const out: { name: string; svc: string; comp: string }[] = [];
+function pairs(): Source[] {
+  const out: Source[] = [];
   const read = (f: string) => fs.readFileSync(f, "utf8");
   const ex = path.join(ROOT, "examples");
   for (const d of fs.readdirSync(ex).sort()) {
@@ -726,7 +904,32 @@ function pairs(): { name: string; svc: string; comp: string }[] {
   }
   const cases = path.join(ROOT, "test", "conformance", "cases");
   for (const d of fs.readdirSync(cases).sort()) out.push({ name: `test/conformance/cases/${d}`, svc: read(path.join(cases, d, "service.viz")), comp: read(path.join(cases, d, "component.viz")) });
-  return [...out.filter((x) => !inProcessOnly(x.name, load(x.svc, x.comp).service)), ...INLINE];
+  return [...out.filter((x) => !inProcessOnly(x.name, load(x.svc, x.comp).service)), ...INLINE, ...crossings(CROSSINGS)];
+}
+
+/** Every run of the model of at most `depth` actions, each to its end, or null once an action is refused with a violation
+ *  (a program the checker would not prove: a generated one is left out then). */
+function everyRun(pair: Pair, depth: number): { traces: Trace[]; states: number; complete: boolean } | null {
+  const sem = semantics(pair, undefined, true), values = domains(pair), out: Trace[] = [], seen = new Set<string>();
+  let refused = false;
+  const go = (s: State, steps: Trace["steps"]) => {
+    seen.add(JSON.stringify(s));
+    let last = true;
+    if (steps.length < depth) for (const act of sem.enabled(s, values)) {
+      for (const ext of [[], [true], [false]]) {
+        const r = sem.step(s, act, ext);
+        if (r.k === "need_external" && !ext.length) continue;
+        if (r.k === "violation") refused = true;
+        if (r.k !== "ok") { if (ext.length) continue; else break; }
+        last = false;
+        go(r.state, [...steps, { act, externals: ext }]);
+        if (!ext.length) break;
+      }
+    }
+    if (last) out.push({ target: `run ${out.length + 1}`, steps });
+  };
+  go((sem.initial() as { state: State }).state, []);
+  return refused ? null : { traces: out, states: seen.size, complete: true };
 }
 
 /** The model of a pair, stepped by hand: the step function with the checker's options. */
@@ -1148,6 +1351,10 @@ service S { provides p: C  external pure ok(v: V): bool }
         + `protocol ${modelM.mv}: G = {A}), N ${dn.outcome} (runtime: ${heldN} in flight, protocol ${protoN}; `
         + `model ${rn.outcome}, protocol ${m.s.mv[1]})` });
   }
+  // L0-F8: a rejected message of an honest peer, where the model has no run, and the bound of the peer's side
+  const line = await rejectedLine(tmp, Runtime), flood = await rejectedFlood(tmp, Runtime);
+  out.push({ id: "L0-F8 (a timeline value outside its window)", fixed: !line, saw: line ?? "Again waits for Expired's settlement, and implies none" });
+  out.push({ id: "L0-F8 (rejected messages for ever)", fixed: !flood, saw: flood ?? "the client's side is as large after 200 as after 6, a configuration per state" });
   return out;
 }
 
@@ -1163,28 +1370,118 @@ if (argv.includes("--findings")) {
   process.exit(bad ? 1 : 0);
 }
 
+/** Plays the runs of a pair on the model and on the runtime `R`; null for a generated program that the checker would refuse. */
+async function playPair(e: Source, pair: Pair, tmp: string, R: typeof Runtime) {
+  const generated = await loadGenerated(pair, tmp, e.name);
+  // the model: the step function with the checker's options; its `new` values recorded for the runtime
+  const impl = new DslComponent(pair.component, pair.service);
+  const made: Value[] = [];
+  const watched = Object.create(impl) as DslComponent;
+  watched.run = (vars, port, msg, args, choose, ctx) => impl.run(vars, port, msg, args, choose, ctx?.fresh ? { ...ctx, fresh: (t: string) => { const v = ctx.fresh!(t); made.push(v); return v; } } : ctx);
+  const sem = VIZ_RUN ? new Semantics(pair.service, watched, { ...semantics(pair, watched).opts, keepMemo: true }) : semantics(pair, watched);
+  const t = e.script ? { traces: e.script.map((acts, k) => ({ target: `run ${k + 1}`, steps: acts.map((act) => ({ act, externals: [] })) })), states: 0, complete: true }
+    : e.every ? everyRun(pair, e.every) : traces(pair, MAX_STATES);
+  if (!t) { if (!e.name.startsWith("generated/")) throw new Error(`${e.name}: a step is refused with a violation`); return null; }
+  const stats: Stats = { compared: 0, withG: 0, peers: 0, calls: 0, deferred: 0, waits: 0 };
+  let bad = 0, first = "";
+  let n = 0;
+  for (const tr of t.traces) {
+    const d = await play(pair, sem, made, tr, (o) => new R(generated, o), `l0-${++n}`, stats);
+    if (d) { bad++; first ||= `"${tr.target}": ${d}`; if (process.env.L0_DEBUG) console.log(d, JSON.stringify(tr.steps.map((x) => x.act))); }
+  }
+  if (stats.waits && (e.every || e.script) && !e.waits) { bad++; first ||= `${stats.waits} run(s) end on a deferral that waits for a settlement, and none should`; }
+  return { t, stats, bad, first };
+}
+
+/** L0-F8 where the model has no run: a timeline value outside its window when it arrives. Its peer may have sent it before
+ *  the counter moved on, and goes on from there: Again implies no receipt of Expired. */
+async function rejectedLine(tmp: string, R: typeof Runtime): Promise<string | null> {
+  const pair = load(`type H = timeline\n${crossed({ ask: "message Ask(h: H[0..1])" })}`, CROSSED_COMP.replace("cli?Ask", "cli?Ask(h)"));
+  let h = 5;
+  const rt = new R(await loadGenerated(pair, tmp, "line"), { output: () => {}, counters: { H: () => h } });
+  const say = (port: string, msg: string, id: string, values: Value[] = []) => rt.receive("e", port, msg, values, { id }).outcome;
+  const got = [say("cli", "Open", "o"), say("adm", "Stop", "s")];
+  h = 9;
+  got.push(say("cli", "Ask", "k", [5]), say("cli", "Again", "g"));
+  const held = rt.snapshot("e").in_flight.cli?.length;
+  // (the runtime follows no run that sends Ask, which the model does not have: Again waits for Expired's settlement)
+  return got.join() === "received,received,rejected,deferred" && held === 1 ? null : `${got.join()}, ${held} in flight`;
+}
+
+/** L0-F8, the bound: a client outside its contract that sends rejected messages for ever, with 64 settled messages it may
+ *  not have taken, makes the instance no larger past one round of its states, and leaves a configuration per state. */
+async function rejectedFlood(tmp: string, R: typeof Runtime): Promise<string | null> {
+  const n = 6, states = [...Array(n).keys()];
+  const rt = new R(await loadGenerated(load(`
+contract Admin { message Go  message End  protocol { initial I  I ? Go -> I  I ? End -> D } }
+contract Ring {
+  message A  message X  message Z
+  protocol { initial S0 ${states.map((k) => ` S${k} ? A -> S${(k + 1) % n}  S${k} ! X -> S${k}  S${k} ! Z -> D`).join("")} }
+}
+service S { provides cli: Ring  provides adm: Admin }`, "component C for S { on cli?A { }  on adm?Go { send cli!X }  on adm?End { send cli!Z } }"), tmp, "flood"),
+  { output: (m) => { sent = m.id; } });
+  let sent = "";
+  for (let k = 0; k < 64; k++) { rt.receive("e", "adm", k < 63 ? "Go" : "End", [], {}); rt.settle("e", "cli", sent); }
+  const side = () => [...instOf(rt, "e")!.peer.values()].reduce((x, y) => (y.log.length > x.log.length ? y : x));
+  let size = 0;
+  for (let k = 1; k <= 200; k++) {
+    if (rt.receive("e", "cli", "A", [], {}).outcome !== "rejected") return `message ${k} is not rejected`;
+    if (k === n) size = JSON.stringify(side()).length;
+  }
+  const last = side();
+  if (last.log.length !== 64 || last.cfg.length !== n) return `${last.cfg.length} configurations for ${n} states, with ${last.log.length} settled messages`;
+  return JSON.stringify(last).length === size ? null : `the client's side has ${size} characters after ${n} rejected messages, ${JSON.stringify(last).length} after 200`;
+}
+
+/** The mutations of L0-F8's rule: each must fail one of its checks. */
+const MUTATIONS: { name: string; from: string; to: string }[] = [
+  { name: "a rejected message moves nothing", from: "const moved = sent(was.cfg), all", to: "const moved: PeerConf[] = [], all" },
+  { name: "the configurations before a rejected message are dropped", from: "all = [...was.cfg, ...moved];", to: "all = moved.length ? moved : was.cfg;" },
+  { name: "a rejected message moves another conversation's side", from: "return side && { qk, cut: [], side };", to: "return side && { qk: [...inst.peer.keys()].find((k) => k !== qk && k.startsWith(`${i}|`)) ?? qk, cut: [], side };" },
+  { name: "a followed configuration sends a rejected message whose value the model keeps", from: "const fol = valued && p.provided ? [] : sent(", to: "const fol = sent(" },
+  { name: "a rejected message is not counted in the model's queue", from: "a: Math.min((x.a ?? 0) + 1, ct.queue + 1), v: !!x.v || !early", to: "" },
+  { name: "a configuration that another reaches is kept", from: "const cfg = all.filter((c) => !next.has(confKey(c)));", to: "const cfg = all;" },
+  { name: "a message rejected for its instant moves nothing", from: "const got = head && !att?.request ?", to: "const got = head && !act.late && !win && !att?.request ?" },
+  { name: "a message with a timeline value outside its window moves nothing", from: "if (side) inst.peer.set(this.qkey(i, key), side);", to: "" },
+];
+async function mutations(tmp: string): Promise<number> {
+  const src = path.join(ROOT, "packages", "vizlang", "src");
+  const small = pairs().filter((e) => e.name.startsWith("inline/rejected") && e.name !== "inline/rejected-dup");
+  let bad = 0;
+  for (const [n, mu] of [null, ...MUTATIONS].entries()) {
+    const dir = path.join(tmp, `mutant-${n}`), file = path.join(dir, "runtime", "index.ts");
+    fs.cpSync(src, dir, { recursive: true });
+    const text = fs.readFileSync(file, "utf8");
+    if (mu && text.split(mu.from).length !== 2) throw new Error(`the text to replace of '${mu.name}' occurs ${text.split(mu.from).length - 1} times in runtime/index.ts`);
+    if (mu) fs.writeFileSync(file, text.replace(mu.from, () => mu.to));
+    const R = ((await import(pathToFileURL(file).href)) as { Runtime: typeof Runtime }).Runtime;
+    let why = "";
+    for (const e of small) { const r = await playPair(e, load(e.svc, e.comp), tmp, R); if (r?.bad) { why = `${e.name}: ${r.first}`; break; } }
+    why ||= await rejectedLine(tmp, R) ?? await rejectedFlood(tmp, R) ?? "";
+    if (mu ? !why : why) bad++;
+    console.log(`  ${(mu ? why : !why) ? "ok  " : "FAIL"} ${mu ? `mutation '${mu.name}'` : "the code"}: ${why.slice(0, 260) || "every check passes"}`);
+  }
+  return bad;
+}
+if (argv.includes("--mutations")) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-durable-l0-"));
+  let bad = 0;
+  try { bad = await mutations(tmp); } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  console.log(bad ? `\n${bad} FAILED` : "\nevery mutation fails a check");
+  process.exit(bad ? 1 : 0);
+}
+
 if (filter && !pairs().some((e) => e.name.includes(filter))) usage(`no pair's name holds '${filter}'`);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-durable-l0-"));
-let failures = 0, passes = 0, runs = 0, compared = 0, calls = 0, withG = 0, peers = 0, deferred = 0, waits = 0;
+let failures = 0, passes = 0, runs = 0, compared = 0, calls = 0, withG = 0, peers = 0, deferred = 0, waits = 0, left = 0;
 try {
   for (const e of pairs()) {
     if (filter && !e.name.includes(filter)) continue;
     const pair = load(e.svc, e.comp);
-    const generated = await loadGenerated(pair, tmp, e.name);
-    // the model: the step function with the checker's options; its `new` values recorded for the runtime
-    const impl = new DslComponent(pair.component, pair.service);
-    const made: Value[] = [];
-    const watched = Object.create(impl) as DslComponent;
-    watched.run = (vars, port, msg, args, choose, ctx) => impl.run(vars, port, msg, args, choose, ctx?.fresh ? { ...ctx, fresh: (t: string) => { const v = ctx.fresh!(t); made.push(v); return v; } } : ctx);
-    const sem = VIZ_RUN ? new Semantics(pair.service, watched, { ...semantics(pair, watched).opts, keepMemo: true }) : semantics(pair, watched);
-    const t = traces(pair, MAX_STATES);
-    const stats: Stats = { compared: 0, withG: 0, peers: 0, calls: 0, deferred: 0, waits: 0 };
-    let bad = 0, first = "";
-    let n = 0;
-    for (const tr of t.traces) {
-      const d = await play(pair, sem, made, tr, (o) => new Runtime(generated, o), `l0-${++n}`, stats);
-      if (d) { bad++; first ||= `"${tr.target}": ${d}`; if (process.env.L0_DEBUG) console.log(d, JSON.stringify(tr.steps.map((x) => x.act))); }
-    }
+    const got = await playPair(e, pair, tmp, Runtime);
+    if (!got) { left++; continue; }
+    const { t, stats } = got;
+    let { bad, first } = got;
     runs += t.traces.length;
     compared += stats.compared;
     calls += stats.calls;
@@ -1211,6 +1508,7 @@ console.log(failures ? `\n${failures} FAILED, ${passes} passed`
   : `\nall ${passes} pairs agree: ${runs} runs, alpha compared ${compared} times`
   + `${withG ? ` (${withG} with G not empty)` : ""}, the peer's side of a queue ${peers} times, ${calls} external calls matched by name and arguments`
   + `${deferred ? `, ${deferred} steps deferred or refused then taken` : ""}`
+  + `${left ? `, ${left} generated programs left out, which the checker would refuse` : ""}`
   + `${waits ? `, ${waits} runs ending on a deferral that waits for a settlement` : ""}`);
 process.exit(failures ? 1 : 0);
 

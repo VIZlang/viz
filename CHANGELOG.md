@@ -10,6 +10,14 @@ breaking changes.
 
 ### Fixed
 
+- **The runtime could lose a message to a client that keeps its contract (L0-F8 of docs/design/durable-l0.md).** When
+  the client's message crossed one of the component's and was rejected, the runtime took it for never sent. The
+  client's next message could then imply that it had taken a message it had not: that one left the queue, and the
+  durable runtime did not hand it again. A rejected message, for its protocol, its instant, its date or its timeline
+  value, now counts as one the client may have sent, and implies nothing. 0.1.1 is not affected. The stored form is
+  the same, but an instance stored by a development version may have missed such a send, until its conversation ends.
+  `test/durable-l0.ts` no longer leaves out the queues whose only messages were rejected, and has generated contracts
+  whose messages cross and `--mutations`.
 - **`viz run` with a `scale` below 1 reported violations that are not of the program.** Only the API has that option. A
   duration that is no whole number of ticks was rounded: at 0.1 ticks per ms a timer of 4 ms fired with one of 1 ms, and a
   property that `viz check` proves was broken. Such a scale is now refused (`trace.invalid`), for programs with and without

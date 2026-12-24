@@ -1058,6 +1058,11 @@ export class Runtime {
         if (!t.win || o < BigInt(t.win.lo) || o > BigInt(t.win.hi)) {
           // item 9: a refusal like the gate's: the id is seen, and its record answers a retry
           if (rr) this.refuseEarly(entity, inst, i, opts.id!, rk, h, { outcome: "rejected", reason: "window" }, fresh);
+          else {
+            // L0-F8: its peer may have sent it before the counter moved on; kept as the counters' reading is
+            const side = this.peerRejected(inst, inst.state, i, key, msg, false);
+            if (side) inst.peer.set(this.qkey(i, key), side);
+          }
           return { outcome: "rejected", reason: "window", events: [], sent: [] };
         }
         offs.push(Number(o));
@@ -1504,7 +1509,7 @@ export class Runtime {
       // item 9, on a port with request clauses: no reply is in flight (RR-S), so the client's state is known: it moves
       // by its send, the model's rule 1, before the step takes the message
       if (head && att?.request) this.clientSends(s, i, conv, head);
-      const got = head && !act.late && !win && !att?.request ? this.lazyReceipt(inst, s, i, key, head) : null;
+      const got = head && !att?.request ? this.lazyReceipt(inst, s, i, key, head, !!act.late || !!win) : null;
       // C4r: no run of the model takes the message now with the receipts the runtime may infer; it is not taken, and
       // nothing is recorded (its id included): a delay of the peer's send, which the model has. A later settlement
       // makes it taken (durable-l0.md, lemma F's liveness)
@@ -1874,23 +1879,62 @@ export class Runtime {
     }
   }
 
+  /** L0-F8 (durable-l0.md, section 3, "The rejected send"): the peer's side of port `i` (conversation `key`) after its
+   *  message `m` was rejected: the peer that sent it has moved by the send, though the component has not. The
+   *  configurations that could send it are added, moved, and those before stay (it may be a copy, or no message of the
+   *  contract): no receipt is inferred. A followed configuration is moved only where the run of the model that sends it
+   *  has the runtime's state (`run`: the model has the send; lemma F): not on a `provides` port with a value of an opaque
+   *  or ordered type, which the model would keep as the client's last message. Null when nothing is added: no
+   *  configuration sends it, or the side counts the sends it does not see already (`loss`, a queue out of order). */
+  private peerRejected(inst: Instance, s: State, i: number, key: Value | undefined, m: string, run: boolean): PeerSide | null {
+    const p = this.sem.ports[i], ct = p.contract, kind = this.sem.kind[i];
+    const conv = kind === "plain" ? null : s.cv![i][this.sem.convIndex(s, i, kind === "inst" ? s.ik : key)];
+    if (conv === undefined || !this.inOrder(i) || this.hasFault(i, "loss")) return null;
+    const was = this.peerOf(inst, this.qkey(i, key), i);
+    const sent = (cs: PeerConf[]) => this.peerClosure(i, was, cs).flatMap((c) => {
+      const t = this.peerMove(i, c.e, Semantics.peerSendDir(p), m);
+      return t === undefined ? [] : [{ ...c, e: t }];
+    });
+    const moved = sent(was.cfg), all = [...was.cfg, ...moved];
+    // one that another reaches by taking its next message adds nothing: `cfg` is read through `peerClosure`. So the
+    // rejected messages of a client outside its contract leave a configuration per state, not one per message too
+    const next = new Set(all.flatMap((c) => was.log.filter((x) => !c.p.includes(x.n)).slice(0, 1).map((x) =>
+      confKey({ ...c, e: this.peerTakes(i, c.e, x.m), p: [...c.p, x.n].sort((a, b) => a - b) }))));
+    const cfg = all.filter((c) => !next.has(confKey(c)));
+    if (!was.fol || !run) return moved.length ? this.peerNorm(i, was, cfg, was.fol) : null;
+    // the conditions of a send made early (`lazyReceipt`), and its place in the model's queue counted
+    const valued = this.valued(i, m), early = !valued && !p.dedup;
+    const fol = valued && p.provided ? [] : sent(this.peerRestart(i, was, was.fol, !!conv && conv.o === 0)).filter((c) => {
+      const first = was.log.find((x) => x.id === undefined && !c.p.includes(x.n));
+      return !first || ((first.a ?? 0) + 1 <= ct.queue && !first.v && early);
+    });
+    if (!moved.length && !fol.length) return null;
+    const log = was.log.map((x) => (x.id === undefined ? { ...x, a: Math.min((x.a ?? 0) + 1, ct.queue + 1), v: !!x.v || !early } : x));
+    return this.peerNorm(i, { ...was, log }, cfg, [...was.fol, ...fol]);
+  }
+
   /** L0-F1, the lazy receipt of docs/design/durable-l0.md (section 3), made operational: a message `head` of the peer
    *  of port `i` (conversation `key`) that the step will take (the protocol gate lets it in, it is not a copy the
    *  step discards or replays): the messages still in flight on the same queue from the component that the peer took
    *  (or the network lost) before it sent `head`, in every explanation of what the runtime saw (`PeerSide`), are taken
    *  off `s`'s queue (as the model's `env_receive` before its `env_send`), and returned with the peer's side after the
    *  message, for `apply` to commit with the step. A message some explanation lets the peer send without passing a
-   *  message in flight implies no receipt of it. Null when the step does not take it. */
-  private lazyReceipt(inst: Instance, s: State, i: number, key: Value | undefined, head: Msg):
+   *  message in flight implies no receipt of it. A message the step rejects implies none, and moves the side
+   *  (`peerRejected`). Null when the side stays as it is. */
+  private lazyReceipt(inst: Instance, s: State, i: number, key: Value | undefined, head: Msg, refused: boolean):
     { qk: string; cut: number[]; side: PeerSide } | "defer" | null {
     const p = this.sem.ports[i], kind = this.sem.kind[i], ct = p.contract;
     const conv = kind === "plain" ? null : s.cv![i][this.sem.convIndex(s, i, kind === "inst" ? s.ik : key)];
-    // the step does not take a copy on a requires port (rule 3), a copy answered from a record, or a message outside
-    // the component's protocol (rule 4): the model's peer does not send them (a copy, or no action of the run)
+    // the step does not take a copy on a requires port (rule 3) or a copy answered from a record: the peer sent nothing
+    // new. It rejects a message outside the component's protocol, or one `refused` for its instant or date (rule 4): the
+    // peer may have sent it all the same, while a message of the component was on its way to it
     if (head.d && !p.provided) return null;
     if (p.dedup && head.id !== undefined && s.dd!.some((r) => r.p === i && r.k === (conv ? conv.k : null) && r.id === head.id)) return null;
-    if (!ct.trans.get(conv ? conv.mv : s.mv[i])!.get(Semantics.peerSendDir(p) + head.m)) return null;
     const qk = this.qkey(i, key);
+    if (refused || !ct.trans.get(conv ? conv.mv : s.mv[i])!.get(Semantics.peerSendDir(p) + head.m)) {
+      const side = this.peerRejected(inst, s, i, key, head.m, true);
+      return side && { qk, cut: [], side };
+    }
     const was = this.peerOf(inst, qk, i);
     const co = conv ? conv.co : s.co[i];
     // F9: a broker's redelivery of the unacknowledged message comes once the peer passed everything the component

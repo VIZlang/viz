@@ -636,6 +636,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["...(a.state.tl ? { tl: a.state.tl } : {}) }, late, origin: a.origin,", "}, late, origin: a.origin,"]] },
   { name: "unit-counts-forgotten", what: "PO11 (i): a refused unit's commit keeps the counts of the observations as before the unit (the next occurrence gets the number of one recorded)", file: "runtime/index.ts",
     edits: [["...(a.obs ? { obs: a.obs } : {}) };\n  }", "...(b.obs ? { obs: b.obs } : {}) };\n  }"]] },
+  { name: "rejected-moves-nothing", what: "L0-F8: a message of an honest client that the component rejects does not move the client's side (its next message then settles one it never took)", file: "runtime/index.ts",
+    edits: [["const moved = sent(was.cfg), all", "const moved: PeerConf[] = [], all"]] },
   { name: "unit-found-uncounted", what: "PO11 (i): a refused unit that finds an occurrence and leaves the ledgers as they were commits no count (an episode begun and ended in it)", file: "runtime/index.ts",
     edits: [["late.join() === b.late.join() && !found.some((o) => o !== null && /^A[235]\\|/.test(o))) return before;", "late.join() === b.late.join()) return before;"]] },
   { name: "unit-end-uncommitted", what: "PO11 (i): a refused unit that finds no breach commits nothing (the end of an episode, or a counter's reading, is lost)", file: DUR,
@@ -6137,10 +6139,61 @@ component C for S {
 }
 `;
 
+/** a client whose Ask crosses the component's Expired (durable-l0.md, L0-F8) */
+const CROSS_SVC = `
+contract Admin { message Stop  protocol { initial I  I ? Stop -> D } }
+contract Session {
+  message Open  message Ask  message Again  message Expired
+  queue 2
+  protocol {
+    initial Idle
+    Idle ? Open -> Live  Live ? Ask -> Asked  Live ! Expired -> Closed  Asked ! Expired -> Closed
+    Asked ? Again -> Wait  Wait ! Expired -> End  Closed ? Again -> Done
+  }
+}
+service S { provides cli: Session  provides adm: Admin }`;
+const CROSS_COMP = `component C for S {
+  var live: bool = false
+  on cli?Open { live = true }
+  on adm?Stop { if live { live = false  send cli!Expired } }
+  on cli?Ask { }
+  on cli?Again { if live { live = false  send cli!Expired } }
+}`;
 /** The publisher and the copy monitors past what one hand-off and one run show: a unit an earlier run may have handed,
  *  after a clean stop; a unit partly settled; a store or a clock that throws once; a host that takes a step from its
  *  report; copies the contract's order allows; a peer heard only through deferrals; on the store `b` */
 async function gateSettle(mod: Mod, f: Fails, b: Backend): Promise<void> {
+  // L0-F8: a client that keeps its contract sends Ask before Expired reaches it. Ask is rejected, and Again implies no
+  // receipt of Expired, whose first hand-off had no answer: it is handed, after a wake and after a restart, until taken
+  {
+    const gen = await generatedFor(mod, load(CROSS_SVC, CROSS_COMP), "rejected-send");
+    const stores = backendOf(mod, b);
+    let answer: DurT.Answer = "unknown";
+    const run = (g: number) => {
+      const handed: string[] = [];
+      const dr = new mod.D.DurableRuntime(gen, { store: stores.forRun(), generation: g, clock: () => 1000, copies: () => false, onBreach: () => {}, onUnknown: () => {},
+        schedule: () => {}, transport: (h) => { handed.push(...h.messages.map((m) => m.msg)); h.done(answer); } });
+      dr.start();
+      return { dr, handed };
+    };
+    const first = run(1);
+    const say = (port: string, msg: string) => first.dr.receive("x", port, msg, [], { id: `${port}-${msg}`, ack: () => {} }).outcome;
+    const outs = [say("cli", "Open"), say("adm", "Stop"), say("cli", "Ask"), say("cli", "Again")];
+    const open = [openOf(stores.now(), "x")];
+    first.dr.wake("x");
+    open.push(openOf(stores.now(), "x"));
+    const second = run(2);
+    second.dr.wake("x");
+    open.push(openOf(stores.now(), "x"));
+    answer = "taken";
+    const third = run(3);
+    third.dr.wake("x");
+    open.push(openOf(stores.now(), "x"));
+    const fourth = run(4);
+    fourth.dr.wake("x");
+    f.ok(outs.join() === "received,received,rejected,received" && open.join() === "1,1,1,0" && [second, third].every((r) => r.handed.includes("Expired")) && !fourth.handed.length,
+      `[${b}] a message in flight stays in the outbox, and is handed until it is taken, when its client's crossing message was rejected (${outs.join()}; unsettled ${open.join()}; handed ${[first, second, third, fourth].map((r) => r.handed.length).join()})`);
+  }
   const gen = await generatedFor(mod, load(COPY_SVC, COPY_COMP), "copies");
   const roomy = await generatedFor(mod, load(COPY_SVC.replace("dup 1 on log", "dup 9 on log"), COPY_COMP), "copies-roomy");
   const tryIt = (fn: () => unknown) => { try { fn(); return undefined; } catch (e) { return e as Error; } };
@@ -12324,6 +12377,7 @@ const OWN_GATE: Record<string, string[]> = {
     "record-gone-told",
   ],
   "settle": [
+    "rejected-moves-nothing",
     "count-handed-owed",
     "restart-started-early",
   ],
