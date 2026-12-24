@@ -987,7 +987,8 @@ const MUTANTS: Mutant[] = [
   { gate: "answers", name: "a run that ended is a fault", file: HTTP, from: "    if (isA(e, RunStopped)) return \"stopped\";\n", to: "" },
   { gate: "faults", name: "a host whose promise is rejected is a 500 to a VIZ peer", file: F, from: "(e: unknown) => { still(() => { unknown(e); }); }).catch(unknown);", to: "(e: unknown) => { still(() => { failed(e, \"the sender could not be established\"); }); }).catch(unknown);" },
   { gate: "handOff", name: "a unit that is taken is told as not taken", file: HTTP, from: "for (const d of a.deliveries) t.met(d);\n        ack(status,", to: "for (const d of a.deliveries) t.met(d);\n        ack(replayed ? status : 503," },
-  { gate: "bounded", name: "a unit's messages are compared with each other", file: F, from: "  return msgs;\n}", to: "  let z = 0; for (const a of msgs) for (const b of msgs) if (a.id + b.id === \"q\") z++;\n  return z ? [] : msgs;\n}" },
+  // (four times over: once takes about as long as the gate allows, on a fast machine)
+  { gate: "bounded", name: "a unit's messages are compared with each other", file: F, from: "  return msgs;\n}", to: "  let z = 0; for (let k = 0; k < 4; k++) for (const a of msgs) for (const b of msgs) if (a.id + b.id === \"q\") z++;\n  return z ? [] : msgs;\n}" },
   { gate: "credentials", name: "the string signed is of the headers given to Node", file: HTTP, from: "requestString(req.method, req.path, headerOf(req.getHeaders()), bytes)", to: "requestString(req.method, req.path, headerOf(headers), bytes)" },
   { gate: "credentials", name: "the credentials are not sent", file: HTTP, from: "      if (auth.key) headers[\"viz-try\"] = newTry();\n", to: "      if (auth.key) headers[\"viz-try\"] = newTry();\n      url.username = url.password = \"\";\n" },
   { gate: "withdrawn", name: "an id under a caller is a new one", file: HTTP, from: ": text.startsWith(\"\\n\") ? at.get(", to: ": false ? at.get(" },
