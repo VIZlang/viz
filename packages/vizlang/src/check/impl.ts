@@ -13,8 +13,8 @@ export interface RunContext {
   /** the unit of the step's instant of each date type with a clock (F5b), by type */
   today?: Record<string, number>;
   /** the order of a `for` whose body does not commute (F3): of the `n` entries (n >= 2) not visited yet, in the
-   *  collection's order, the index of the next one. Without it, the collection's order */
-  pick?: (n: number) => number;
+   *  collection's order, the index of the next one; `left`, their keys. Without it, the collection's order */
+  pick?: (n: number, left: readonly Value[]) => number;
   /** ask `pick` also for a body that commutes (the reference explorer explores every order) */
   everyOrder?: boolean;
   /** the counter of each timeline (F6b), by type: `now` in a TimeRef is now(H), and offsets are integers */
@@ -552,7 +552,7 @@ export class DslComponent implements ComponentImpl {
         }
       } else {
         while (left.length) {
-          const i = left.length > 1 ? this.ctx.pick(left.length) : 0;
+          const i = left.length > 1 ? this.ctx.pick(left.length, left) : 0;
           const [k] = left.splice(i, 1);
           env.set(s.x, k);
           this.exec(s.body, st, env, sends, choose);

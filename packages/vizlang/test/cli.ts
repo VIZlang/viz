@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { jsonLines, pieces, renderText, textLines } from "../src/text.js";
 
 const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8")) as { version: string };
@@ -195,6 +196,51 @@ for (const [name, run] of runners) {
   for (const bad of [["--out"], ["--runtime"], ["--frob"]]) {
     const r = run(["gen", service, good, ...bad]);
     line(r.status === 2 && r.stderr.includes("Usage: viz check"), `gen '${bad.join(" ")}': usage error, exit 2`);
+  }
+  // the output is written entry by entry, with the bytes of JSON.stringify: a counterexample can be longer than any string
+  {
+    const all = (xs: Iterable<string>) => [...xs].join("\n");
+    const odd = { result: "violation", kind: "property", none: undefined, steps: [{ step: 0, "a\nb": "x\n    y", list: [[], {}, [1, null]], u: undefined }, "steps", null, 3, []], after: { steps: [1] }, version: "1" };
+    const same = [odd, { ...odd, steps: [] }, { ...odd, steps: undefined }, { result: "proved", states: 3 }, { steps: [{}] }].filter((r) => all(jsonLines(r)) !== JSON.stringify(r, null, 2) || all(pieces(jsonLines(r))) !== JSON.stringify(r, null, 2));
+    line(!same.length, `the pieces of a result are those of JSON.stringify${same.length ? `: ${JSON.stringify(same)}` : ""}`);
+    const long = { result: "violation", kind: "property", steps: Array.from({ length: 600 }, (_, i) => ({ step: i, action: "x".repeat(1_000_000) })), version: "1" };
+    for (const [what, lines] of [["JSON", () => jsonLines(long)], ["text", () => textLines(long)]] as const) {
+      let size = 0, most = 0;
+      for (const p of pieces(lines())) { size += p.length + 1; most = Math.max(most, p.length); }
+      let whole = "";
+      try { whole = what === "JSON" ? JSON.stringify(long, null, 2) : renderText(long); } catch (e) { whole = (e as Error).message; }
+      line(size > 600_000_000 && most < 3_000_000 && whole === "Invalid string length", `600 million characters as ${what}: ${size}, at most ${most} in a piece; as one string: ${whole.slice(0, 40)}`);
+    }
+  }
+  // and the command itself: with a longest string of 1.5 million characters in place of the platform's, a counterexample of more
+  // is printed whole. The limit is on what `join` and `JSON.stringify` give and on each string printed, whatever built it
+  // (a string built in another way and not printed is not seen)
+  {
+    const limit = `--import=data:text/javascript,${encodeURIComponent(`const cap = (f) => function (...a) { const s = f.apply(this, a); if (typeof s === "string" && s.length > 1.5e6) throw new RangeError("Invalid string length"); return s; };
+Array.prototype.join = cap(Array.prototype.join); JSON.stringify = cap(JSON.stringify);
+const same = cap((x) => x), log = console.log, write = process.stdout.write;
+console.log = (...a) => log(...a.map((x) => same(x))); process.stdout.write = function (x, ...a) { return write.call(this, same(x), ...a); };`)}`;
+    const svc = file("long-service.viz", "contract C {\n  message Open\n  message Bad\n  protocol { initial I  I ? Open -> W  W ! Bad -> D }\n}\nservice S {\n  provides cli: C\n  time { timer lag 0ms }\n  property no: never cli!Bad\n}\n");
+    const comp = file("long.viz", `component K for S {\n  var m: map int[0..99] -> { n: int[0..1] } max 100\n  timer hb\n  timer end\n  on cli?Open { ${Array.from({ length: 100 }, (_, i) => `m[${i}] = { n: 1 }`).join("  ")}  start hb after 1ms  start end after 700ms }\n  on hb { start hb after 1ms }\n  on end { cancel hb  send cli!Bad }\n}\n`);
+    const cut = (r: { status: number | null; stdout: string }) => `exit ${r.status}, ${r.stdout.length} characters${r.status === 1 ? "" : `: ${r.stdout.slice(0, 200)}`}`;
+    const cliOf = name === "src" ? [tsx, path.join(pkgDir, "src", "cli.ts")] : [dist];
+    const long = (cli: string[], text: string[]) => spawnSync(process.execPath, [...cli, "check", ...text, svc, comp], { encoding: "utf8", maxBuffer: 1e9, env: { ...process.env, NODE_OPTIONS: limit } });
+    for (const text of [[], ["--text"]]) {
+      const r = long(cliOf, text);
+      line(r.status === 1 && r.stdout.length > 1_500_000 && (text.length ? r.stdout.startsWith("violation: ") : JSON.parse(r.stdout).steps.length > 1400), `a counterexample longer than any string${text.length ? ", --text" : ""}: ${cut(r)}`);
+    }
+    if (name === "src") {
+      const root = path.join(tmp, "one-string"), from = "for (const piece of pieces(textMode ? textLines(o) : jsonLines(o))) console.log(piece);";
+      fs.cpSync(path.join(pkgDir, "src"), path.join(root, "src"), { recursive: true });
+      fs.copyFileSync(path.join(pkgDir, "package.json"), path.join(root, "package.json"));
+      const cli = path.join(root, "src", "cli.ts"), code = fs.readFileSync(cli, "utf8");
+      if (code.split(from).length !== 2) throw new Error(`mutation one-string: the text to replace occurs ${code.split(from).length - 1} times in cli.ts`);
+      for (const [what, to] of [["", "console.log(textMode ? textLines(o).join(\"\\n\") : JSON.stringify(o, null, 2));"], [", built piece by piece", `let all = "";\n  ${from.replace("console.log(piece);", "all += piece + \"\\n\";")}\n  console.log(all);`]]) {
+        fs.writeFileSync(cli, code.replace(from, () => to));
+        const r = long([tsx, cli], []);
+        line(r.status === 4 && r.stdout.includes("Invalid string length"), `mutation 'the result is printed as one string${what}': ${cut(r)}`);
+      }
+    }
   }
   // item 10: the version on every output, --text, viz gen --json and --text, an unwritable file
   const proved = JSON.parse(run(["check", service, good]).stdout) as { result: string; version?: string };
