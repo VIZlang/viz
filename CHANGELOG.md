@@ -56,8 +56,8 @@ breaking changes.
   or a unit was taken to have received it, and the durable runtime did not hand it again; a client that gave up a
   deferred message, and a broker that delivered again before an earlier reply had reached it, could have the same. No
   verdict of `viz check`, nothing on the wire but the words of the 503, and no field of the stored form changes; before
-  going back to an older version, let the queues drain. One wait is left, after a contract timeout in a contract with
-  two loops (L0-F15, open). `test/two-services.ts` plays two services against each other, in memory and over HTTP, and
+  going back to an older version, let the queues drain. One wait is left, in a contract with two loops, after a contract
+  timeout (L0-F15, open). `test/two-services.ts` plays two services against each other, in memory and over HTTP, and
   fails on a wait without end; `test/honest-peers.ts` records that none of its messages waits.
 - **`close` of `serveHttp` left the waits between tries.** A message waiting for its next try held the process for up to `retryDelay` and was
   told lost only then. The waits now end at `close`, and `onLost` is called for each such message before its promise resolves.

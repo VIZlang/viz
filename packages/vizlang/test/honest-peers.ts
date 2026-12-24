@@ -33,6 +33,9 @@ const SEEDS = 546, WALKS = 12, STEPS = 34, LONG = 4, DAY = 86_400_000;
 /** the messages that these walks may have deferred, all in all: none comes as far ahead of its peer as durable-l0.md, 6.7,
  *  lets it (rule 3). A rule that made one wait more would show here alone. */
 const DEFERRED = 0;
+/** the messages that a later one of their peer settled, all in all: fewer is a receipt that is no longer inferred, more is
+ *  one that needs a proof */
+const SETTLED_BY_SEND = 183;
 const FORMS = ["", "late", "line", "date", "timeout", "dedup", "dup", "loss", "reorder", "redeliver", "dead_letter", "redeliver_dedup", "redeliver_loss"] as const;
 const KINDS = ["plain", "keyed", "instance"] as const;
 type Form = (typeof FORMS)[number];
@@ -582,8 +585,9 @@ if (!ONLY) {
     const name = `${f || "no fault"}, ${k}`;
     if ((byForm[name] ?? 0) < 5) { failures++; console.log(`  FAIL ${byForm[name] ?? 0} programs with ${name}, and at least 5 are asked for`); }
   }
-  for (const [name, least] of [["rejected", 500], ["refused", 50], ["settledBySend", 100], ["restarts", 200], ["points", 20_000], ["timeouts", 100], ["units", 300], ["requires", 40], ["anew", 20], ["kept", 200]] as const)
+  for (const [name, least] of [["rejected", 500], ["refused", 50], ["restarts", 200], ["points", 20_000], ["timeouts", 100], ["units", 300], ["requires", 40], ["anew", 20], ["kept", 200]] as const)
     if (stats[name] < least) { failures++; console.log(`  FAIL ${name}: ${stats[name]}, and at least ${least} are asked for`); }
+  if (stats.settledBySend !== SETTLED_BY_SEND) { failures++; console.log(`  FAIL settledBySend: ${stats.settledBySend}, and ${SETTLED_BY_SEND} are recorded`); }
   // (a wait that is longer than it must be loses nothing and ends, so no walk fails for it: the count shows it)
   if (stats.deferred !== DEFERRED) { failures++; console.log(`  FAIL deferred: ${stats.deferred}, and ${DEFERRED} are recorded`); }
 }

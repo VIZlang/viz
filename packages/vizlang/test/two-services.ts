@@ -311,40 +311,75 @@ async function walk(pair: Pair, p: Program, seed: number, written: string | unde
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// L0-F15, open: after a timeout at one end, two loops of the contract keep each side to its own, and both directions grow
+// L0-F15, open: once the two ends part, two loops of the contract keep each to its own, and both directions grow
 
-async function open15(code: Code, tmp: string): Promise<string | null> {
-  const cli = `contract Cli { key k: K  message H  message P  message R  message Late  queue 2
+const VAR = (n: number) => `var st: map K -> { s: int[1..${n}] } max 1`;
+/** Each way to part that is known between two programs that `viz check` proves: `begin` plays it, up to where each end goes on
+ *  in its own loop on `#a`. */
+const PART: { name: string; queue: number; ends: Program["ends"]; begin(pair: Pair): Promise<void> }[] = [
+  { name: "a contract timeout, and the end that timed out opens the key again", queue: 2,
+    ends: ends(`contract Cli { key k: K  message H  message P  message R  message Late  queue 2
   protocol { initial I  I ! H -> T  T after 5ms ? Late -> E
     I ! P -> U1  U1 ! P -> U2  U2 ? R -> U0  U0 ! P -> U1
-    T ! P -> V0  V0 ? R -> V1  V1 ? R -> V2  V2 ! P -> V0 } }`;
-  const p: Program = { name: "L0-F15", keyed: true, keys: 1, told: [["Open", "Go"], []], ends: ends(cli, 1,
-    [adm("Open", "Go"), `component C for V { var st: map K -> { s: int[1..2] } max 1
+    T ! P -> V0  V0 ? R -> V1  V1 ? R -> V2  V2 ! P -> V0 } }`, 1,
+      [adm("Open", "Go"), `component C for V { ${VAR(2)}
   on adm?Open(k) { if not (k in st) and size(st) < 1 { st[k] = { s: 1 }  send cli[k]!H } }
   on adm?Go(k) { if not (k in st) and size(st) < 1 { st[k] = { s: 2 }  send cli[k]!P  send cli[k]!P } }
   on cli[k]?Late { remove st[k] }
   on cli[k]?R { send cli[k]!P  send cli[k]!P } }`],
-    [adm("None"), `component D for V { var st: map K -> { s: int[1..3] } max 1
+      [adm("None"), `component D for V { ${VAR(3)}  on adm?None(k) { }
   on cli[k]?H { st[k] = { s: 1 } }
   on cli[k]?P { if k in st { if st[k].s == 1 { send cli[k]!R  send cli[k]!R } else { if st[k].s == 2 { st[k] = { s: 3 }  send cli[k]!R } else { st[k] = { s: 2 } } } } else { st[k] = { s: 2 } } } }`],
-    "  time { timer lag 1ms }") };
-  const gens = await gensOf(p, tmp), pair = inProcess(code, gens!, "memory", p);
-  pair.tell(0, "Open", "#a", "o");
-  await pair.way[0][0].come();
-  pair.now.t += 5;
-  pair.due();
-  pair.tell(0, "Go", "#a", "g");
+      "  time { timer lag 1ms }"),
+    begin: async (pair) => {
+      pair.tell(0, "Open", "#a", "o");
+      await pair.way[0][0].come();
+      pair.now.t += 5;
+      pair.due();
+      pair.tell(0, "Go", "#a", "g");
+    } },
+  // (so a component that uses a key once does not close it: the late message is the other end's)
+  { name: "a contract timeout, and a late message opens a key that the component opens once", queue: 2,
+    ends: ends(`contract Cli { key k: K  message H  message R  message Q  message Late  queue 2
+  protocol { initial I  I ! H -> T  T after 5ms ? Late -> E  T ? Q -> T1  T1 ? Q -> T2  T2 ! R -> T
+    I ? Q -> S0  S0 ! R -> S1  S1 ! R -> S2  S2 ? Q -> S0 } }`, 1,
+      [adm("Open"), `component C for V { var once: bool = false  ${VAR(3)}
+  on adm?Open(k) { if not once and not (k in st) and size(st) < 1 { once = true  st[k] = { s: 1 }  send cli[k]!H } }
+  on cli[k]?Late { remove st[k] }
+  on cli[k]?Q { if k in st { if st[k].s == 1 { st[k] = { s: 2 } } else { if st[k].s == 2 { st[k] = { s: 1 }  send cli[k]!R } else { send cli[k]!R  send cli[k]!R } } } else { st[k] = { s: 3 }  send cli[k]!R  send cli[k]!R } } }`],
+      [adm("None"), `component D for V { var n: int[0..1] = 0  on adm?None(k) { }
+  on cli[k]?H { send cli[k]!Q  send cli[k]!Q }  on cli[k]?R { send cli[k]!Q  send cli[k]!Q } }`],
+      "  time { timer lag 1ms }"),
+    begin: async (pair) => {
+      pair.tell(0, "Open", "#a", "o");
+      await pair.way[0][0].come();
+      pair.now.t += 5;
+      pair.due();
+    } },
+];
+async function open15(code: Code, tmp: string): Promise<string | null> {
+  for (const c of PART) {
+    const p: Program = { name: `L0-F15 ${PART.indexOf(c)}`, keyed: true, keys: 1, told: [[], []], ends: c.ends };
+    const pair = inProcess(code, (await gensOf(p, tmp))!, "memory", p), wrong = await grown(pair, c);
+    if (wrong) return `${c.name}: ${wrong}`;
+  }
+  return null;
+}
+/** plays `#a` from where the two ends parted until neither takes the other's next message */
+async function grown(pair: Pair, { queue, begin }: (typeof PART)[number]): Promise<string | null> {
+  await begin(pair);
+  const bound = queue + 64;
   for (let k = 0; k < 200; k++) {
     let moved = 0;
     for (const e of [1, 0]) { const [u] = pair.way[e]; if (!u) continue; const d = await u.come(); if (d.startsWith("violation")) return `round ${k}: ${d}`; if (d !== "deferred") { moved++; await u.settle(d === "received"); } }
     if (moved) continue;
     const held = [0, 1].map((e) => pair.flight(e).size), told = [0, 1].map((e) => pair.way[e].length);
     // (when a solution of it is built, this is a wait that no walk may end in: then this check goes, and the walk joins WRITTEN)
-    if (held.some((h) => h <= 66 || h > 68)) return `both ends wait with ${held.join(" and ")} messages in flight, and the bound is 66 and one step more`;
+    if (held.some((h) => h <= bound || h > bound + 2)) return `both ends wait with ${held.join(" and ")} messages in flight, and the bound is ${bound} and one step more`;
     if (held.join() !== told.join()) return `of ${held.join(" and ")} messages in flight, ${told.join(" and ")} have not come: one settled that did not`;
     return pair.notices.some((x) => x.includes("port 'cli'")) && !pair.notices.some((x) => x.includes("#a")) ? null : `the hosts are not told: ${pair.notices.join(" | ") || "no notice"}`;
   }
-  return "the two ends go on: L0-F15 is closed, and this check is to be replaced by its walk";
+  return "the two ends go on: it is closed there, and this check is to be replaced by its walk";
 }
 
 /** A receiver that defers a message for ever and asks for no pause (`Retry-After: 0`, or `retry_in: 0`) gets it again after a
@@ -376,7 +411,7 @@ async function gensOf(p: Program, tmp: string): Promise<unknown[] | null> {
 type Edit = { from: string; to: string; file?: "http.ts" };
 /** Each rule of 6.7 undone that a walk between two services shows (the room of rule 2: test/durable-l0.ts, test/brokers.ts) */
 const MUTATIONS: { name: string; edits: Edit[] }[] = [
-  { name: "a message waits until some run holds every message in flight (L0-F12)", edits: [{ from: "|| held.length <= queue + Math.max(queue, PEER_AHEAD) ||", to: "||" }] },
+  { name: "a message waits while any is in flight (L0-F12)", edits: [{ from: "held.length <= queue + Math.max(queue, PEER_AHEAD)", to: "!held.length" }] },
   { name: "an opening waits at max + 1 entries, at both ends (L0-F13)", edits: [{ from: "this.sem.cap(i) + PEER_AHEAD", to: "this.sem.cap(i)" }, { from: "if (held >= most && p.provided) return", to: "if (held >= most) return" }] },
   { name: "no timeout of the peer (L0-F14)", edits: [{ from: "return !!p.contract.timeouts?.get(e)?.some((x) => x.dm[0] === dir);", to: "return !dir;" }] },
   { name: "a peer at its max takes an opening (L0-F14)", edits: [{ from: "(this.sem.kind[i] !== \"plain\" && e === ct.initial) || this.takesUnits()", to: "this.takesUnits()" }] },

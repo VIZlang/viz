@@ -2107,15 +2107,14 @@ export class Runtime {
   }
   /** L0-F14: whether the peer, in state `e`, may turn away message `m` of the component, which settles it all the same,
    *  though its state takes it: `m` would open a conversation, and the peer is at its own `max`; a date of `m` is outside
-   *  the window of the peer's contract when it comes (the component sends no instant or timeline value); `m` came in a unit of which the peer turned another
-   *  message away; or `m` was sent in a conversation that a timeout of the peer ended. */
+   *  the window of the peer's contract when it comes (the component sends no instant or timeline value); or `m` came in
+   *  a unit of which the peer turned another message away. A message of a conversation that a timeout of the peer ended
+   *  needs no case of its own: the peer reads it as one of the state it is in by then (6.7, rule 5). */
   private peerTurns(i: number, e: string, m: string): boolean {
     const p = this.sem.ports[i], ct = p.contract;
-    return (this.sem.kind[i] !== "plain" && e === ct.initial) || this.takesUnits() || this.peerTimes(i)
+    return (this.sem.kind[i] !== "plain" && e === ct.initial) || this.takesUnits()
       || ct.messages.get(m)!.fields.some((x) => x.type.k === "date");
   }
-  /** whether the contract of port `i` has a timeout toward the peer */
-  private peerTimes(i: number): boolean { return [...(this.sem.ports[i].contract.timeouts?.keys() ?? [])].some((e) => this.peerEnds(i, e)); }
   /** L0-F9, L0-F12 (durable-l0.md, 6.7, rule 2): how many messages in flight on the queue of port `j`, conversation `k`,
    *  every followed run has passed: the least that one of them has, so the component has the room that this run has.
    *  `now`: the side after the message that the step takes, with the messages it takes off (`cut`). A port that is not
@@ -2127,11 +2126,11 @@ export class Runtime {
     const held = side.log.filter((x) => x.id !== undefined && !cut.has(x.id));
     return Math.min(...side.fol.map((c) => held.filter((x) => hasPassed(c, x.n, true)).length));
   }
-  /** Rule 3 of the same: whether a message that comes on the queue waits, `fol` being the runs that take it and `taken` what
-   *  it settles: none of them holds every message in flight, and there are too many of those to go on. */
-  private peerFull(i: number, side: PeerSide, fol: PeerConf[], taken: Sent[]): boolean {
+  /** Rule 3 of the same: whether a message that comes on the queue waits, `taken` being what it settles: there are too
+   *  many messages in flight to go on. */
+  private peerFull(i: number, side: PeerSide, taken: Sent[]): boolean {
     const held = side.log.filter((x) => x.id !== undefined && !taken.includes(x)), { queue } = this.sem.ports[i].contract;
-    if (!held.length || held.length <= queue + Math.max(queue, PEER_AHEAD) || fol.some((c) => !hasPassed(c, held[0].n, true))) return false;
+    if (held.length <= queue + Math.max(queue, PEER_AHEAD)) return false;
     this.notice(i, "queue", `port '${this.sem.ports[i].name}' holds back a message of its peer: ${held.length} messages the component sent on the same queue are not settled (the contract's queue is ${queue})`);
     return true;
   }
@@ -2345,7 +2344,7 @@ export class Runtime {
       const first = was.log.find((x) => x.id === undefined && !hasPassed(c, x.n, true));
       return !first || ((first.a ?? 0) + 1 <= ct.queue && !first.v && early);
     });
-    if (run === "refused" && this.peerFull(i, was, fol, [])) return "defer";
+    if (run === "refused" && this.peerFull(i, was, [])) return "defer";
     if (!moved.length && !fol.length) return null;
     const log = was.log.map((x) => (x.id === undefined ? { ...x, a: Math.min((x.a ?? 0) + 1, ct.queue + 1), v: !!x.v || !early } : x));
     return this.peerNorm(i, { ...was, log }, cfg, run === "refused" && fol.length ? fol : [...was.fol, ...fol]);
@@ -2449,7 +2448,7 @@ export class Runtime {
           const first = was.log.find((x) => x.id === undefined && !hasPassed(c, x.n, true));
           return !first || ((first.a ?? 0) + 1 <= ct.queue && !first.v && !valued);
         });
-        if (this.peerFull(i, was, ok, taken)) return "defer";
+        if (this.peerFull(i, was, taken)) return "defer";
         const log = was.log.map((x) => (x.id === undefined ? { ...x, a: (x.a ?? 0) + 1, v: !!x.v || valued } : x));
         side = this.peerNorm(i, { ...was, log }, after.length ? after : was.cfg, ok);
       }

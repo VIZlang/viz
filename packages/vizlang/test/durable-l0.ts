@@ -45,7 +45,7 @@ import { DslComponent } from "../src/check/impl.js";
 import { datesOf, unitStart } from "../src/lang/dates.js";
 import { Value, isFinal } from "../src/lang/typecheck.js";
 import { Action, Conv, Ded, Msg, Semantics, State, StepResult } from "../src/run/step.js";
-import { Delivery, Outbound, Runtime } from "../src/runtime/index.js";
+import { Delivery, Outbound, Runtime, type Scheduled } from "../src/runtime/index.js";
 import { rng } from "./differential/generate-timed.js";
 import { Pair, VirtualTime, dateBase, domains, eventName, inProcessOnly, load, loadGenerated, semantics, strictEqual, strictText, traces, type Trace } from "../../../test/conformance/harness.js";
 
@@ -356,7 +356,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
         const whole = !loss && !dup && ordered, followed = !!side.fol?.some(reaches);
         if (followed) crossed.delete(sl); else if (side.log.some((x) => x.v || (x.a ?? 0) > p.contract.queue)) crossed.add(sl);
         const early = unfollowed.has(sl) || behind.has(sl) || crossed.has(sl);
-        if (!side.cfg.some(reaches) && !(whole && side.fol?.some(reaches))) return `the peer's side of ${sl}: the model's peer is in ${ev}, which no configuration reaches (${JSON.stringify(side)}; coming ${coming})`;
+        if (!side.cfg.some(reaches)) return `the peer's side of ${sl}: the model's peer is in ${ev}, which no configuration reaches (${JSON.stringify(side)}; coming ${coming})`;
         if (whole && !side.fol) return `the peer's side of ${sl}: no followed configurations are kept, on a queue whose network is seen whole (${JSON.stringify(side)})`;
         if (whole) {
           // lemma F (3), whatever run the trace's peer makes: the mirror of the component is followed (it passed every
@@ -1687,8 +1687,9 @@ service S { provides p: C  external pure ok(v: V): bool }
   out.push({ id: "L0-F14 (a peer that passes a message without its move)", fixed: !turned, saw: turned ?? "past its max, for a date, in a unit and after its own timeout: what it has not taken stays in flight" });
   out.push({ id: "L0-F9, L0-F12 (past the bound of the messages in flight)", fixed: !ahead, saw: ahead ?? "the peer's message waits with a notice, nothing is changed, and it is taken once some settled" });
   const given = await givenUp(tmp, Runtime);
-  const room = await roomLeft(tmp, Runtime);
-  out.push({ id: "L0-F9 (the room of the queue)", fixed: !room, saw: room ?? "past what the followed run that passed the fewest has taken, a send is queue_full" });
+  const room = await roomLeft(tmp, Runtime) ?? await roomLater(tmp, Runtime), entries = await entriesHeld(tmp, Runtime);
+  out.push({ id: "L0-F9 (the room of the queue)", fixed: !room, saw: room ?? "past what the followed run that passed the fewest has taken, a send is queue_full, by a timer too; a timeout's own queue starts empty" });
+  out.push({ id: "L0-F13 (the bound of the conversations held)", fixed: !entries, saw: entries ?? "at the provides end alone, for an opening alone: 200 are taken at the requires end, and a message that opens nothing is rejected" });
   out.push({ id: "L0-F11 (a client that gives a deferred message up)", fixed: !given, saw: given ?? "its next message implies no receipt that it does not owe, and the retries write once" });
   out.push({ id: "L0-F8 (a timeline value outside its window)", fixed: !line, saw: line ?? "Again is taken with Expired in flight, and does not settle it" });
   out.push({ id: "L0-F8 (rejected messages for ever)", fixed: !flood, saw: flood ?? "the client's side is as large after 200 as after 6, a configuration per state" });
@@ -1840,6 +1841,50 @@ contract Back { message A  message P  ${v}  queue ${queue}  protocol { initial I
 service S { provides cli: Cli  requires be: Back }`, `component C for S { on cli?Go { send be!A }  ${on} }`), tmp, `room-${k}`), { output: () => {} });
     const got = steps.split(" ").map((m, j) => { const d = rt.receive("e", m === "Go" ? "cli" : "be", m, m === "V" ? ["#v"] : [], { id: `i${j}` }); return `${d.outcome}${d.violation ? ` ${d.violation.kind}` : ""}`; }).join();
     if (got !== want) return `${name}: ${steps} are ${got}, and not ${want}`;
+  }
+  return null;
+}
+
+/** Rule 2 where no message comes: a timer has the room that the followed runs left, as a delivery has, and the contract
+ *  timeout that ends a conversation begins with an empty queue: what the peer passed of what it drops is no room. */
+async function roomLater(tmp: string, R: typeof Runtime): Promise<string | null> {
+  const cases = [
+    ["timer", "requires", "message P  message Q  message Late  queue 3", "I ! M -> S  S ? P -> J  J ! M -> S  J ? Q -> L  L ! M -> S  S after 5ms ? Late -> E",
+      "var st: map K -> { t: timer, n: int[0..1] } max 1  on cli[k]?M { st[k] = { n: 1 }  start st[k].t after 5ms  send cli[k]!P }  on st[k].t { send cli[k]!Q }", "received"],
+    ["timeout", "provides", "message P  message X  message Late  queue 2", "I ? M -> S  S ! P -> J  J ? M -> S  J after 5ms ? Late -> E  I ! X -> A  A ! X -> B  B ! X -> E",
+      "on cli[k]?M { send cli[k]!P }  on cli[k]?Late { send cli[k]!X  send cli[k]!X  send cli[k]!X }", "violation queue_full"],
+  ] as const;
+  for (const [what, side, ms, protocol, on, want] of cases) {
+    const due: Scheduled[] = [], now = { t: 1000 };
+    const rt = new R(await loadGenerated(load(`type K = opaque
+contract Cli { key k: K  message M  ${ms}  protocol { initial I  ${protocol} } }
+service S { ${side} cli: Cli max 1  time { timer lag 1ms } }`, `component C for S { ${on} }`), tmp, `room-${what}`), { output: () => {}, clock: () => now.t, schedule: (x) => { due.push(x); } });
+    for (let n = 0; n < 5; n++) { const d = rt.receive("e", "cli", "M", [], { id: `m${n}`, key: "#a" }); if (d.outcome !== "received") return `the ${what}: M ${n} is ${d.outcome}`; }
+    const x = due.filter((t) => (what === "timeout") === "port" in t).at(-1)!;
+    now.t = x.at;
+    const d = "port" in x ? rt.timeout("e", x.port, x.msg, x.generation, x.key) : rt.fire("e", x.timer, x.generation, x.key);
+    const got = `${d?.outcome}${d?.violation ? ` ${d.violation.kind}` : ""}`;
+    if (got !== want) return `the ${what} with 5 messages in flight that the peer took is ${got}, and not ${want}`;
+  }
+  return null;
+}
+
+/** Rule 4: the bound on the conversations held is at the `provides` end alone, and holds back openings alone. A message
+ *  that opens nothing is the gate's, which rejects it; an opening on a port the component requires is taken, however many
+ *  closed conversations have a message in flight. */
+async function entriesHeld(tmp: string, R: typeof Runtime): Promise<string | null> {
+  for (const side of ["provides", "requires"] as const) {
+    const [its, mine] = side === "provides" ? ["?", "!"] : ["!", "?"], told: string[] = [];
+    const rt = new R(await loadGenerated(load(`type K = opaque
+contract Cli { key k: K  message A  message B  message X  queue 2  protocol { initial I  I ${its} A -> S  S ${mine} X -> E  S ${its} B -> S  I ${mine} X -> W  W ${its} A -> E } }
+service V { ${side} cli: Cli max 1 }`, `component C for V { var n: int[0..1] = 0  on cli[k]?A { send cli[k]!X }  on cli[k]?B { n = 1 } }`), tmp, `entries-${side}`), { output: () => {}, onNotice: (x) => { told.push(x); } });
+    const say = (m: string, k: string) => { const d = rt.receive("e", "cli", m, [], { id: `${m}${k}`, key: k }); return `${d.outcome}${d.reason ? `/${d.reason}` : ""}`; };
+    let n = 0, got = "";
+    while (n < 200 && (got = say("A", `#k${n}`)) === "received") n++;
+    if (side === "requires" ? n !== 200 : n !== 66 || got !== "deferred") return `at the ${side} end ${n} openings are taken, and the next is ${got}`;
+    if (!told.length) return `at the ${side} end the host has no notice of ${n} conversations`;
+    const b = say("B", "#z");
+    if (b !== "rejected/protocol") return `at the ${side} end, with ${n} conversations, a message that opens nothing is ${b}`;
   }
   return null;
 }
@@ -2489,7 +2534,7 @@ const MUTATIONS: { name: string; from: string; to: string; also?: { from: string
   { name: "a stored side forgets its bound", from: "peer: [...i.peer], replies", to: "peer: [...i.peer].map(([q, { w: _w, ...x }]) => [q, x] as [string, PeerSide]), replies" },
   { name: "a peer takes no opening for refused (L0-F14)", from: "return (this.sem.kind[i] !== \"plain\" && e === ct.initial) || this.takesUnits()", to: "return this.takesUnits()" },
   { name: "no message is turned away for its date (L0-F14)", from: "|| ct.messages.get(m)!.fields.some((x) => x.type.k === \"date\");", to: ";" },
-  { name: "no unit is turned away (L0-F14)", from: "|| this.takesUnits() || this.peerTimes(i)", to: "|| this.peerTimes(i)" },
+  { name: "no unit is turned away (L0-F14)", from: "|| this.takesUnits()\n", to: "\n" },
   { name: "no timeout ends the peer's conversation (L0-F14)", from: "return !!p.contract.timeouts?.get(e)?.some((x) => x.dm[0] === dir);", to: "return !!p.contract.timeouts?.get(e)?.some((x) => !dir && x.dm[0] === dir);" },
   { name: "a followed run ends by a timeout of the peer (L0-F14)", from: "if (!run && this.peerEnds(i, c.e))", to: "if (this.peerEnds(i, c.e))" },
   { name: "no timeout of the peer in the start (L0-F14)", from: "if (this.peerEnds(i, e)) add({ ...n, e: ct.initial });", to: "" },
@@ -2497,8 +2542,12 @@ const MUTATIONS: { name: string; from: string; to: string; also?: { from: string
   { name: "the component has the room of the run that passed the most", from: "return Math.min(...side.fol.map((c) => held", to: "return Math.max(...side.fol.map((c) => held" },
   { name: "the room is the one before the message", from: "side = mine ? now.side : inst.peer.get(qk);", to: "side = inst.peer.get(qk);" },
   { name: "no message in flight leaves its room", from: "if (!side?.fol?.length) return 0;", to: "if (!side || side.log) return 0;" },
-  { name: "past the bound on the messages in flight, a message is taken", from: "if (!held.length || held.length <= queue", to: "if (held.length || held.length <= queue" },
-  { name: "a message waits where no run holds all in flight, however few those are", from: "|| held.length <= queue + Math.max(queue, PEER_AHEAD) ||", to: "||" },
+  { name: "a timer has the room of all that is in flight", from: "(act.type === \"timeout\" && this.qkey(j, k!)", to: "(act.type === \"timer\" || act.type === \"timeout\" && this.qkey(j, k!)" },
+  { name: "a timeout has the room of the messages it drops", from: "act.type === \"timeout\" && this.qkey(j, k!) === this.qkey(i, key) ? 0 : this.peerPassed(", to: "this.peerPassed(" },
+  { name: "the requires end holds an opening back too (L0-F13)", from: "if (held >= most && p.provided) return", to: "if (held >= most) return" },
+  { name: "a message that opens nothing is held back", from: "if ((!c || !entry(c)) && p.contract.trans.get(p.contract.initial)!.has(Semantics.peerSendDir(p) + msg)) {", to: "if (!c || !entry(c)) {" },
+  { name: "past the bound on the messages in flight, a message is taken", from: "if (held.length <= queue + Math.max(queue, PEER_AHEAD)) return false;", to: "if (held.length >= 0) return false;" },
+  { name: "a message waits past the contract's queue", from: "held.length <= queue + Math.max(queue, PEER_AHEAD)", to: "held.length <= queue" },
   { name: "a message that waits is refused with a violation", from: "        return { outcome: \"deferred\", reason: \"receipt\", events: [], sent: [] };", to: "        return { outcome: \"violation\", events: [], sent: [], violation: { kind: \"runtime_error\", message: \"x\" } };" },
   { name: "a message that waits, which its client may give up, moves nothing (L0-F11)", from: "        this.turnAway(inst, i, key, [{ msg: head!.m, copy: !!head!.d }]);\n", to: "" },
   { name: "past the bound, a later message is not told from those before", from: "x.n > side.w!));", to: "x.n > side.n));", also: BOUNDED },
@@ -2532,7 +2581,7 @@ async function mutations(tmp: string): Promise<number> {
     narrow = mu.also === BOUNDED;
     const R = ((await import(pathToFileURL(file).href)) as { Runtime: typeof Runtime }).Runtime;
     // (the quick checks first; with a bound at its smallest a peer may wait, so what asks for no wait is not asked)
-    let why = await rejectedLine(tmp, R) ?? await rejectedEarly(tmp, R) ?? await redelivery(tmp, R) ?? await rejectedRetry(tmp, R) ?? await rejectedFlood(tmp, R, 64) ?? await rejectedFlood(tmp, R, 24) ?? await rejectedLarge(tmp, R) ?? await refusedOpening(tmp, R) ?? (mu.also || !mu.from && mu.name ? null : await largeHeals(tmp, R) ?? await firstConversation(tmp, R) ?? await startWork(tmp, R)) ?? await subsets(tmp, R) ?? await closedToTheEnd(tmp, R) ?? await turnedByPeer(tmp, R) ?? await farAhead(tmp, R) ?? await givenUp(tmp, R) ?? await roomLeft(tmp, R, !!mu.also) ?? "";
+    let why = await rejectedLine(tmp, R) ?? await rejectedEarly(tmp, R) ?? await redelivery(tmp, R) ?? await rejectedRetry(tmp, R) ?? await rejectedFlood(tmp, R, 64) ?? await rejectedFlood(tmp, R, 24) ?? await rejectedLarge(tmp, R) ?? await refusedOpening(tmp, R) ?? (mu.also || !mu.from && mu.name ? null : await largeHeals(tmp, R) ?? await firstConversation(tmp, R) ?? await startWork(tmp, R)) ?? await subsets(tmp, R) ?? await closedToTheEnd(tmp, R) ?? await turnedByPeer(tmp, R) ?? await farAhead(tmp, R) ?? await givenUp(tmp, R) ?? await roomLeft(tmp, R, !!mu.also) ?? (mu.also ? null : await roomLater(tmp, R)) ?? await entriesHeld(tmp, R) ?? "";
     if (!why) for (const e of small) { const r = await playPair(e, load(e.svc, e.comp), tmp, R); if (r?.bad) { why = `${e.name}: ${r.first}`; break; } }
     why ||= await startWalks(tmp, R) ?? "";
     const fails = mu.from !== undefined;

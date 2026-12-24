@@ -1636,7 +1636,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   explanations do not agree on. What stays in flight then does not count against the component where the peer may have
   taken it: `queue` is compared with what is in flight less what the explanation that took the fewest has taken. So more
   than `queue` messages can wait for their settlement, up to a bound: with more than `queue + max(queue, 64)` in flight
-  on the queue, and no explanation in which the peer had taken none of them, the peer's message is not taken (outcome
+  on the queue, the peer's message is not taken (outcome
   `deferred` with `reason` `"receipt"`, no event, its id not recorded; the sender delivers it again later) until some
   have settled (docs/design/durable-l0.md, C4r, 6.7 and lemma F; docs/limitations.md). Its step is then made as any
   delivery's: a message with a value of type `time` or a timeline value is checked against its window at each attempt,
