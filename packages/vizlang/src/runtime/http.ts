@@ -110,13 +110,13 @@ class Told {
  * message's id and more of what they hold, and a control character of it, written as it is, would act on the operator's terminal, or
  * begin a line that looks like another report. So where a line has one (an invisible one that orders the text, or half of a
  * surrogate pair, included), the line is written as the text between the quotes of a JSON string, and says so: what is between
- * them can be given to a command as such a string. A hook is given its texts as they are.
+ * them, a double quote included, can be given to a command as such a string. A hook is given its texts as they are.
  */
 const plain = (line: string): string => {
   const odd = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}\p{Cs}]/u;
   if (!odd.test(line)) return line;
   const code = (c: string) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
-  return `${line.replace(/\\/g, "\\\\").replace(new RegExp(odd, "gu"), code)} (written as in a JSON string: \\u and four hexadecimal digits are one character, and \\\\ is a backslash)`;
+  return `${line.replace(/[\\"]/g, "\\$&").replace(new RegExp(odd, "gu"), code)} (written as in a JSON string: \\u and four hexadecimal digits are one character, \\\\ is a backslash, and \\" a double quote)`;
 };
 const line = (text: string): void => { console.error(plain(text)); };
 
@@ -1086,7 +1086,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     // unknown, the answering run of every try is kept (R3 judges each), a request that cannot be built is never written
     // with `bare`, whether the answer that decides carried no verified fencing headers (the runtime judges the
     // binding again with it at the settlement, 11.2)
-    const done = (how: Answer, from?: Peer, seen?: Peer[], bare?: boolean) => { h.done(how, from, seen, bare); };
+    // (an error here is the settlement's, told as it is thrown: another entry may take its object as its own, `isArmingError`)
+    const done = (how: Answer, from?: Peer, seen?: Peer[], bare?: boolean) => { try { h.done(how, from, seen, bare); } catch (e) { failed(e); } };
+    const failed = (e: unknown) => { tell(`a hand-off of '${h.entity}' on '${h.queue.port}'`, e); };
     // 11.2: the port is bound to a VIZ peer when `peerAuth.ports` names its store, or when the peer the instance has
     // learned binds it (`HandOff.bound`: by `binds`, and unless that peer was learned under "none"); under "none" no
     // port is bound (as built)
@@ -1166,10 +1168,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       // a stale generation, at any try, makes the outcome unknown
       // (and whether the last answer itself carried no verified fencing headers: the binding judged again, 11.2)
       done("lost", seen[seen.length - 1], seen.slice(0, -1), lastBare);
-    })().catch((e: unknown) => {
-      // a try resolves, it never rejects: an error here is the settlement's, thrown by `done` once the answer was given
-      tell(`a hand-off of '${h.entity}' on '${h.queue.port}'`, e);
-    });
+    })().catch(failed); // (a try resolves, it never rejects, and `done` tells its own)
     sending.add(run);
     void run.finally(() => sending.delete(run));
   };

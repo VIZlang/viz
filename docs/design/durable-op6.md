@@ -1520,7 +1520,7 @@ than what is left of it once a step has settled a part.
   *What a client chose is written escaped.* The unit's name has no text of a client. The name of an instance, from the URL, and a
   message's id are a client's, and a notice or a breach holds them. A line that the runtime itself writes to standard error, and
   that has a control character (or one that orders the text, ends a line, or is half of a pair), is written as the text between the
-  quotes of a JSON string, each such character as `\u001b`, each backslash as `\\`, and says so at its end. So it is one line, it
+  quotes of a JSON string, each such character as `\u001b`, each backslash as `\\` and each double quote as `\"`, and says so at its end. So it is one line, it
   moves nothing on a terminal, and the operator gives the command the name as that string, which is the name. A hook, the store, the
   trace and the `log` of the command have the text as it is.
   One other text of a breach holds a key: the lateness of the timer of a map's entry names the entry by it
@@ -1734,11 +1734,14 @@ throwing at each operation. A mutation for each.
 **Gate `stop`** (same file and stores), Fact S (6.3): every kind of entry with a commit (a message, with and without the
 first commit of the run and retention by age, and with a stop record of an earlier run that cannot be read; one to a new
 instance with a key; a unit; a retry that raises the fence; a finding before any step, and one within a unit, which
-commits twice; a timer, a timeout and a tick; a settlement; the count of the copies, at a wake and at the restart; the
-operator's command), the clock forward and gone back, the run stopped from each call of the host the entry makes, in
+commits twice; a message that finds a breach and arms timers; a timer, a timeout and a tick; a settlement, as taken, as lost and of an outcome unknown; the
+count of the copies, at a wake and at the restart; the operator's command), and three with an answer and no new commit of a step (a step
+refused, a retry from the index, a deferral, acknowledged or returned), the clock forward and gone back, the run stopped from each call of the host the entry makes, in
 turn: nothing committed, answered or handed after the stop record, and the next run starts. The same with the store losing a
-record at that call, from which an entry is taken that finds it (Q12): nothing committed, answered or handed on the instance after
-the breach, which is reported once. The calls each entry makes
+record at that call, from which an entry is taken that finds it (Q12): nothing committed, answered, handed or reported on the instance after
+the breach, which is reported once; the entry ends with that breach, and with what its report threw; the restart goes on, and gives
+neither. A case that finds no breach fails. The same breach let through by a callback of another instance's work is given by the restart, and
+one found from the last notice of an entry ends it. The calls each entry makes
 before its commit are named, so that one that is made no more, or one more, is seen.
 
 **Gate `stderr`** (same file and stores), what the adapters write to standard error for a host with no hook: a marked value
@@ -1749,8 +1752,8 @@ timer of a map's entry is there with its key left out, and whole in the hook of 
 request finds, or the restart, is written once, also when the host's clock found it there and lets it through, and not at all for a
 host whose `onStoreBreach` is given it. An instance's name with a terminal's sequence, a line of its own, characters that turn the
 text around and a text like an escape in it, and a message's id with some, at each place that writes: no such character in any
-line, each line that names the instance read back gives its name, and the command given the name and the unit so read settles the
-unit; the store's public key as it is, in its lines.
+line, each line that names the instance read back, as the JSON string it says it is, gives its name (a double quote in it too), and the command given the name and the unit so read settles the
+unit; the store's public key as it is, in its lines. The host's hooks are given the same names and ids as they are.
 
 **Mutations**, each of which must fail the gate: the verification skipped (every signature taken); the body left out of
 the signed string (or its length prefix left out); the request's string left out of the answer's; the generation left

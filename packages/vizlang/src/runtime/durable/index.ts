@@ -427,11 +427,12 @@ interface HostErrors { first: { e: unknown } | null; x?: string }
  *  clock the entry itself has met (rule O: one met by an entry the host took from a callback of this one, on another
  *  instance, is that one's); `own`: the errors of the store and of the clock the entry itself has met (one of another
  *  entry, let through by a callback, is the host's), and `cut`, those of them the store threw, also when the clock threw
- *  the same; `since`: the count of the errors given to carry when the entry began */
+ *  the same; `read`: those the clock threw at a reading of the entry's own work, also when it threw the same at one to arm a timer;
+ *  `found`: the store breaches the entry itself found; `since`: the count of the errors given to carry when the entry began */
 /** where an error that leaves an instance owing comes from (rule O): the store, a reading of the clock that the entry's own work
  *  asked for, or one to arm a timer, which cuts none of it */
 type Owed = "store" | "clock" | "arming";
-interface Frame { kept: unknown[]; came: Map<unknown, Set<unknown>>; clock: number; own: Set<unknown>; cut: Set<unknown>; since: number }
+interface Frame { kept: unknown[]; came: Map<unknown, Set<unknown>>; clock: number; own: Set<unknown>; cut: Set<unknown>; read: Set<unknown>; found: Set<unknown>; since: number }
 /** the entry going on, of whatever runtime of the process: a callback of one may take an entry of another */
 let going: Frame | undefined;
 /** the messages of `es`, each once, for a notice */
@@ -714,7 +715,10 @@ export class DurableRuntime {
       };
     } });
     const host = this.opts;
+    const quarantined = (x: string) => this.quarantined(x);
     return optionsOver(host, {
+      // (Q12: a refusal of an instance that a callback of the step had quarantined is no answer of the entry, which ends with the breach)
+      get onViolation(): RuntimeOptions["onViolation"] { const tell = host.onViolation; return tell && ((x, v, d) => { if (!quarantined(x)) tell.call(host, x, v, d); }); },
       ...caught, clock: () => this.now(), retention: { ids: host.idHorizon ?? 4096, records: host.recordHorizon ?? 64 },
       get externals() { const given = host.externals; return given && externalsOf(given); },
     });
@@ -817,7 +821,11 @@ export class DurableRuntime {
     return t;
   }
   /** an error of the clock (rule O): the step it cuts leaves its instance owing (`enter`) */
-  private clockError(e: unknown, arms = false): unknown { this.owedError(e, arms ? "arming" : "clock"); if (this.frame) this.frame.clock++; return e; }
+  private clockError(e: unknown, arms = false): unknown {
+    this.owedError(e, arms ? "arming" : "clock");
+    if (this.frame) { this.frame.clock++; if (!arms) this.frame.read.add(e); }
+    return e;
+  }
   /** rule O: a reading below the instance's last instant, or the deadline of the timer fired, is one the 0.1 runtime refuses:
    *  the clock's error, of the entry on `x`; one of an entry on another instance, or of another runtime, which a callback
    *  passes on, is an error of the host */
@@ -835,7 +843,9 @@ export class DurableRuntime {
   private owedOf(e: unknown): Owed | undefined { return typeof e === "object" && e !== null ? this.owedErrors.get(e) : this.owedValue !== null && Object.is(this.owedValue.e, e) ? this.owedValue.from : undefined; }
   /** whether `e` is an error of this run's clock, and not of its store */
   isClockError(e: unknown): boolean { const from = this.owedOf(e); return from === "clock" || from === "arming"; }
-  /** whether `e` is an error of its clock at a reading to arm a timer (`now`), which cut nothing of the step that armed it */
+  /** whether `e`, just thrown by an entry, is an error of its clock at a reading to arm a timer (`now`), which cut nothing of the step
+   *  that armed it. A clock may throw one object at every reading: what tells the two is which readings of that entry threw it
+   *  (`whole`), so it is asked before another entry is taken */
   isArmingError(e: unknown): boolean { return this.owedOf(e) === "arming"; }
   /** rule O (3.9): whether an error of the store or of the clock left `entity` with something its committed state owes the
    *  host (a timer, a breach, a unit), which the next entry on it that reads the store gives */
@@ -891,14 +901,29 @@ export class DurableRuntime {
 
   /** rule H: an entry, `steps`, whose errors are kept in one place while it runs, and thrown whole at its one end */
   private *entry<T>(x: string, steps: Gen<T>): Gen<T> {
-    const frame: Frame = { kept: [], came: new Map(), clock: 0, own: new Set(), cut: new Set(), since: giftsSoFar() };
+    const frame: Frame = { kept: [], came: new Map(), clock: 0, own: new Set(), cut: new Set(), read: new Set(), found: new Set(), since: giftsSoFar() };
+    // Q12: a store breach on x that a callback of the host found while the entry goes on, in an entry of its own (the restart is
+    // none of one instance)
+    const before = this.mems.get(x)?.breach, on = this.started;
+    const unsound = () => { const sb = on ? this.mems.get(x)?.breach : undefined; return sb === before ? undefined : sb; };
+    /** the error it ends with, for `e`, which it throws: that breach, with `e` (the run's own stop is over all) */
+    const over = (e: unknown): unknown => { const sb = unsound(); return sb && !this.cuts(e, x) ? sb : e; };
     for (;;) {
       const mine = this.frame, outer = going;
       this.frame = going = frame;
       let r: IteratorResult<Point, T>;
-      try { r = steps.next(); } catch (e) {
+      try {
+        r = steps.next();
+        // (whatever it was to answer: it ends with the breach, 3.4)
+        if (r.done && unsound()) this.sound(x);
+      } catch (thrown) {
+        const e = over(thrown);
+        if (e !== thrown) frame.kept.push(thrown);
         this.whole(x, e, frame, outer);
-        throw e;
+        // (a notice of an error that can hold no other is a call of the host too)
+        const last = over(e);
+        if (last !== e) { frame.kept.push(e); this.whole(x, last, frame, outer); }
+        throw last;
       } finally { this.frame = mine; going = outer; }
       if (r.done) return r.value;
       yield r.value;
@@ -907,7 +932,9 @@ export class DurableRuntime {
   /** rule H: gives `e`, the error an entry on `x` throws, every other one the entry met (`ErrorsRead.give`), or a notice
    *  when `e` cannot hold them; and `outer`, the entry it is thrown into by a callback, what came with it. The errors are
    *  read here, once; what is done with them after goes over what was read */
-  private whole(x: string, e: unknown, { kept, came, since }: Frame, outer: Frame | undefined): void {
+  private whole(x: string, e: unknown, { kept, came, since, read }: Frame, outer: Frame | undefined): void {
+    // (rule O: one that a reading of the entry's own work threw is such a one, whatever an arming threw since)
+    for (const k of read) { if (this.isArmingError(k)) this.owedError(k, "clock"); outer?.read.add(k); }
     const met = new ErrorsRead([e, ...kept], since), its = met.held.get(e)!;
     const others = [...new Set(kept)].filter((k) => !same(k, e) && !(its.step && same(k, its.cause)));
     for (const k of met.held.keys()) for (const c of came.get(k) ?? []) if (!met.held.has(c)) { others.push(c); met.add(c); }
@@ -1022,7 +1049,8 @@ export class DurableRuntime {
     // (reported already by this run: by the payment of rule O, made in an entry the host took from a callback of the
     // step that committed it)
     const tell = this.opts.onBreach;
-    if (!tell || m.reported.has(b.id)) return;
+    // (nothing is given of a quarantined instance, Q12: the breach stays pending in the store's payload)
+    if (!tell || m.quarantined || m.reported.has(b.id)) return;
     m.reported.add(b.id);
     for (const o of b.occ ?? []) m.occ.set(o, b.id);
     tell.call(this.opts, x, b.breach, d, b.id);
@@ -1082,12 +1110,13 @@ export class DurableRuntime {
     this.mem(x).breach = sb;
     this.ownBreaches.add(sb);
     this.frame?.own.add(sb);
+    this.frame?.found.add(sb);
     try { this.opts.onStoreBreach?.(x, result); } catch (e) { sb.hookError = e; sb.hookFailed = true; }
     return sb;
   }
 
   /** Q12: an entry going on, on `x`, one of whose callbacks took an entry that found a store breach there ends here, with that
-   *  breach: it is reported already, and x is neither checked nor committed to any more */
+   *  breach: it is reported already, and x is neither checked, nor committed to, nor answered for any more */
   private sound(x: string): void {
     const sb = this.mem(x).breach;
     if (!sb) return;
@@ -1136,9 +1165,10 @@ export class DurableRuntime {
     this.opts.observe?.({ t: "stop", g: this.g });
   }
 
-  /** an effect: sent only if the stop flag is unset, tested in the same synchronous turn (R6, Fact S) */
+  /** an effect: sent only if the stop flag is unset (R6, Fact S), and x not quarantined (Q12), tested in the same synchronous turn */
   private effect(x: string, kind: "ack" | "retry" | "handoff" | "refusal", keys: RecordKey[], send: () => void): void {
     if (this.stopped) throw new RunStopped("an effect after the stop is not sent");
+    this.sound(x);
     send();
     this.opts.observe?.({ t: "effect", x, kind, keys });
   }
@@ -1193,8 +1223,9 @@ export class DurableRuntime {
     const cut: HostErrors = { first: null };
     const kept = (e: unknown) => {
       // a store breach the payment or a publisher finds quarantines its instance, as one of the checks above, and the
-      // others go on (Q12); one an entry of the host found, let through by a callback, is an error of the host
-      if (isA(e, StoreBreach) && this.frame!.own.has(e)) { if (e.hookFailed) this.keep(errs, e.hookError); return; }
+      // others go on (Q12), as they do when an entry of the host's found it, from a callback here: what its report threw then is that
+      // entry's. One that a callback lets through is an error of the host
+      if (isA(e, StoreBreach) && this.frame!.own.has(e)) { if (e.hookFailed && this.frame!.found.has(e)) this.keep(errs, e.hookError); return; }
       this.keep(this.isOwedError(e) ? cut : errs, e);
     };
     for (const x of healthy) this.mem(x).owes = "all";
@@ -2713,7 +2744,7 @@ export class DurableRuntime {
       const h = p.h;
       // 11.2: reported as the transport reports such an answer on a port bound before the hand-off (a notice only)
       if (late !== undefined) { giveNotice(this.opts, late); }
-      if (h) this.opts.onUnknown?.(x, h);
+      if (h && !m.quarantined) this.opts.onUnknown?.(x, h);
       return;
     }
     // as STEP lines 12 and 13: the timers of the committed state, and the reports (the 0.1 settle runs no monitor and
