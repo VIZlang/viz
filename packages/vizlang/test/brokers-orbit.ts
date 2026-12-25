@@ -1,7 +1,7 @@
 // Item 3, milestone M2 (docs/design/item3-proof.md, sections 6, 9 and 14): layer B, which stores one state for all the orders
 // of a broker port's conversations (src/check/broker-orbit.ts).
 //   G3      Theorem B on whole graphs: the map from a state to its representative is a bisimulation from the reference's graph
-//           to the native one, which has one node for each orbit, in F9 and in F9'
+//           to the native one, which has one node for each orbit
 //   G4      Lemma B1 at every state: the conversations reversed, the same futures; by the explorer on those graphs, and by the
 //           checker itself (VIZ_SELFCHECK_BROKERS), with time as well
 //   G1, G2  the checker in both modes, on the corpus and on random programs: the same result; every counterexample of the native
@@ -18,13 +18,13 @@ import { check, runComponent } from "../src/check/oracle.js";
 import { parStats } from "../src/check/par.js";
 import type { SearchInfo } from "../src/check/brokers.js";
 import type { Conv, Msg, State } from "../src/run/step.js";
-import { type Program, brokerPrograms, corpus, handler, load, sub, withF9Prime, worker } from "./broker-corpus.js";
+import { type Program, brokerPrograms, corpus, handler, load, sub, worker } from "./broker-corpus.js";
 import { Explorer, compare, graph, listOf } from "./broker-explorer.js";
 import { generateBroker } from "./broker-random.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 
 //   --find   the mutations only, each on every program: prints the programs that show it
-const find = process.argv.includes("--find"), args = process.argv.slice(2).filter((a) => a !== "--find"), opt = { from: 300_000, count: 110, "max-states": 1_500, nodes: 700 };
+const find = process.argv.includes("--find"), args = process.argv.slice(2).filter((a) => a !== "--find"), opt = { from: 300_000, count: 110, "max-states": 2_000, nodes: 700 };
 for (let i = 0; i < args.length; i += 2) {
   const k = args[i].slice(2) as keyof typeof opt, n = Number(args[i + 1]);
   if (!args[i].startsWith("--") || !Object.hasOwn(opt, k) || !Number.isSafeInteger(n) || n < 1) throw new Error(`brokers-orbit: unknown option '${args[i]} ${args[i + 1]}'`);
@@ -52,7 +52,7 @@ const directed: Program[] = [
   load("one body, max 1", sub(worker(R), ["type Body = opaque", "type Body = int[0..0]"]), handler("send jobs[m]!Ack")),
   load("a timer beside the port", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = int[0..0]"], ["  external", "  time { timer lag 1ms }\n  external"]), "component W for Worker { timer T  on T { }  on jobs[m]?Job(b) { start T after 5ms  send jobs[m]!Ack } }"),
   load("a run cut at its 13th result", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = int[0..0]"], ["external ok(b: Body): bool", "external ok(n: int[0..12]): bool"]), handler(`if ${THIRTEEN} { send jobs[m]!Ack } else { send jobs[m]!Nack }`)),
-  load("no reply, max 2", worker("dead_letter 1 on jobs", "", "", MAX2), handler("")),
+  load("no reply, max 2", worker(`${R}, dead_letter 1 on jobs`, "", "", MAX2), handler("")),
   load("no reply, max 3", worker(R, "", "", "provides jobs: Deliver max 3"), handler("")),
   load("two goals never reached", worker(R, "  goal g1: reach jobs!Nack, jobs!Ack\n  goal g2: reach jobs!Nack\n"), handler("send jobs[m]!Ack")),
   load("a timeline of the component", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = int[0..0]\ntype H = timeline"]), "component W for Worker { var h: H  on jobs[m]?Job(b) { h = now(H)  send jobs[m]!Ack } }"),
@@ -60,7 +60,7 @@ const directed: Program[] = [
   load("a date clock", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = int[0..0]\ntype D = date 1d in @2026-01-01 .. @2026-01-02 zone +00:00"]), "component W for Worker { var d: D  on jobs[m]?Job(b) { d = now(D)  send jobs[m]!Ack } }"),
   load("a date clock, two Nacks", sub(worker(R, "  property p: at_most 1 jobs!Nack\n", "", MAX2), ["type Body = opaque", "type Body = int[0..0]\ntype D = date 1d in @2026-01-01 .. @2026-01-02 zone +00:00"]), "component W for Worker { var d: D  on jobs[m]?Job(b) { d = now(D)  send jobs[m]!Nack } }"),
   load("a loop whose order does not matter", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = int[0..0]"]), handler("if size(held) < 2 or m in held { held[m] = { n: 0 } }  for x in held { held[x].n = 1 }  send jobs[m]!Ack", "  var held: map MsgKey -> { n: int[0..1] } max 2\n")),
-  load("no reply, max 2, with a timer", sub(worker("dead_letter 1 on jobs", "", "", MAX2), ["  external", "  time { timer lag 1ms }\n  external"]), "component W for Worker { timer T  on T { }  on jobs[m]?Job(b) { start T after 5ms } }"),
+  load("no reply, max 3, with a timer", sub(worker(R, "", "", "provides jobs: Deliver max 3"), ["  external", "  time { timer lag 1ms }\n  external"]), "component W for Worker { timer T  on T { }  on jobs[m]?Job(b) { start T after 5ms } }"),
   load("a timeout in the contract", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = int[0..0]"], ["Ready   ? Job  -> Working", "Ready   ? Job  -> Working\n    Working after 10ms ! Nack -> Done"], ["  external", "  time { timer lag 1ms }\n  external"]), handler("")),
 ];
 const extra: Program[] = []; // the programs of the sections below
@@ -109,12 +109,12 @@ function onGraph(p: Program, max: number, make = arranger): { nodes: number; nat
 console.log(`[G3, G4 and G5 on whole graphs up to ${opt.nodes} nodes]`);
 if (!find) {
   const whole = new Set<Program>();
-  const sum = (ps: readonly Program[], what: string, least: number) => {
+  const sum = (ps: readonly Program[], what: string, least: number, most = opt.nodes) => {
     let graphs = 0, nodes = 0, native = 0;
     const wrong: string[] = [];
     for (const p of ps) {
       if (timed(p) || lined(p) || !new Explorer(p).hasB) continue;
-      const r = onGraph(p, opt.nodes);
+      const r = onGraph(p, most);
       if (!r) continue;
       whole.add(p);
       graphs++; nodes += r.nodes; native += r.native;
@@ -123,15 +123,15 @@ if (!find) {
     line(!wrong.length && graphs >= least && native < nodes, `${what}: ${graphs} graphs, ${nodes} nodes and ${native} in the native ones${wrong.length ? `; ${wrong[0].slice(0, 400)}` : ""}`);
   };
   sum([...directed, ...programs], "the corpus", 14);
+  sum([by("no reply, max 3")], "more conversations", 1, 2_500);
   sum(random.map((x) => x.p), "random programs", Math.floor(opt.count / 10));
   // (the small ones, for what the others have only in graphs that are too large)
   const small = Array.from({ length: Math.ceil(opt.count / 2) }, (_x, i) => generateBroker(opt.from + 20_000 + i, { time: 0, small: true })).map((g) => ({ g, p: load(`random program ${g.seed}`, g.svc, g.comp) }));
   sum(small.map((x) => x.p), "small random programs", Math.floor(opt.count / 10));
   const f = features([...random, ...small].filter((x) => whole.has(x.p)).map((x) => x.g), FEATURES, 1);
   line(!f.few.length, `what those random programs have: ${f.text}${f.few.length ? `; none has ${f.few.join(", ")}` : ""}`);
-  line(orbitStats.tried > 20 && orbitStats.most > 2, `the representative: ${orbitStats.tied} states with two conversations of one signature, ${orbitStats.tried} where orders were tried, ${orbitStats.most} at most`);
-  const parts = { acked: "taken", counts: "deliveries" } as const;
-  sum(Array.from({ length: Math.ceil(opt.count / 2) }, (_x, i) => generateBroker(opt.from + 50_000 + i, { time: 0, loss: 0.8, small: true })).map((g) => withF9Prime(load(`random program ${g.seed}`, g.svc, g.comp), parts)), "random programs with F9'", Math.floor(opt.count / 10));
+  line(orbitStats.tried > 10 && orbitStats.most > 2, `the representative: ${orbitStats.tied} states with two conversations of one signature, ${orbitStats.tried} where orders were tried, ${orbitStats.most} at most`);
+  sum(Array.from({ length: Math.ceil(opt.count / 2) }, (_x, i) => generateBroker(opt.from + 50_000 + i, { time: 0, loss: 0.8, small: true })).map((g) => load(`random program ${g.seed}`, g.svc, g.comp)), "random programs, most with a `loss` budget", Math.floor(opt.count / 10));
 }
 
 // ------------------------------------------------------------------ G1, G2: the checker in both modes
@@ -195,8 +195,8 @@ if (!find) {
     return compared;
   };
   const part = (n: number) => Math.floor(opt.count * n);
-  over([...directed, ...programs], "the corpus", { compared: 36, proved: 20, violation: 13, "unreachable goal": 1, "with time": 3, "a cut": 1, "with a timeline": 2, "fewer states": 20, "another violation of the same level": 1 });
-  const done = over(random.map((x) => x.p), "random programs", { compared: part(0.65), proved: part(0.15), violation: part(0.35), "a cut": 1, "unreachable goal": part(0.05), "with time": part(0.05), "fewer states": part(0.22) });
+  over([...directed, ...programs], "the corpus", { compared: 36, proved: 20, violation: 13, "unreachable goal": 1, "with time": 3, "a cut": 1, "with a timeline": 2, "fewer states": 8 });
+  const done = over(random.map((x) => x.p), "random programs", { compared: part(0.65), proved: part(0.15), violation: part(0.3), "a cut": 1, "unreachable goal": part(0.05), "with time": part(0.05), "fewer states": part(0.18) });
   const f = features(random.filter((x) => done.has(x.p)).map((x) => x.g), [...FEATURES, "time", "a long run", "a loop whose order matters"], 1);
   line(!f.few.length, `what those compared have: ${f.text}${f.few.length ? `; none has ${f.few.join(", ")}` : ""}`);
   // (a generator that stopped making one of them)
@@ -206,7 +206,7 @@ if (!find) {
   over(loops, "with everyOrder, the programs with a loop", { compared: 4 }, { everyOrder: true });
   line(!wrong.length && every.some(({ e }) => e[0]), `everyOrder changes the search in both modes or in neither: ${loops.length} programs, ${every.filter(({ e }) => e[0]).length} changed${wrong.length ? `; ${wrong[0].p.name}` : ""}`);
   const steps = [level(9, 10), level(10, 9)].map((p) => [undefined, "native" as const].map((brokers) => { const r = check(p.svc, p.comp, { brokers }) as Result; return r.result === "violation" ? `${r.kind} ${r.steps.length - 1}` : r.result; }).join(" / "));
-  line(steps.join("; ") === "property 5 / runtime_error 4; runtime_error 4 / property 5", `at one level, the reported violation and the length of its counterexample may differ by one step: ${steps.join("; ")}`);
+  line(steps.every((x) => /^((property 5|runtime_error 4) \/ (property 5|runtime_error 4))$/.test(x)), `two violations at one level, whose counterexamples differ by one step: each mode reports one of them: ${steps.join("; ")}`);
 }
 
 // ------------------------------------------------------------------ the options that touch the layer
@@ -228,7 +228,7 @@ function timeline(run: Check, p: Program, stats: typeof parStats): string | null
   if (stats.fallbacks !== back) return `the search fell back to one thread: ${stats.lastFallback.split("\n")[0].slice(0, 120)}`;
   return JSON.stringify(a) !== JSON.stringify(b) ? "another output with --accelerate" : JSON.stringify(a) !== JSON.stringify(c) ? "another output with --accelerate and workers" : stats.chunks === chunks ? "no state was sent to a worker" : null;
 }
-const WIDE = load("a timeline, opaque bodies", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = opaque\ntype H = timeline"]), "component W for Worker { var h: H  on jobs[m]?Job(b) { h = now(H)  send jobs[m]!Ack } }");
+const WIDE = load("a timeline, opaque bodies", sub(worker(R, "", "", "provides jobs: Deliver max 3"), ["type Body = opaque", "type Body = opaque\ntype H = timeline"]), "component W for Worker { var h: H  on jobs[m]?Job(b) { h = now(H) } }");
 extra.push(WIDE, again(""), again("  property q: at_most 2 jobs!Ack\n"));
 console.log("[layer B and --accelerate]");
 if (!find) {
@@ -260,6 +260,7 @@ function synthetic(seed: number, make: typeof arranger): string | null {
     ...(rnd(4) ? {} : { uk: [few(keys, 3), []] }),
     ...(rnd(4) ? {} : { px: few(keys.slice(0, n).flatMap((x) => keys.slice(0, n).map((y) => [x, y])), 3).map((xs) => ({ n: "ok", a: xs, r: rnd(2) === 0 })) }),
   } as unknown as State;
+  if (seed % 4 === 0) s.cv![0].forEach((c, i) => { if (i % 2) c.gu = 1; }); // (given up, and alike in all else)
   const form = (t: State) => canonical(t), ports = rnd(2) ? [0] : [0, 1], rho = make(ports, form);
   const first = form(rho(s)).key;
   for (let i = 0; i < 6; i++) {
@@ -285,9 +286,9 @@ function pairs(make: typeof arranger): string | null {
     return canonical(a).key === canonical(b).key ? null : "two representatives for one orbit of 48 pairs";
   } catch (e) { return (e as Error).message; } finally { Array.prototype.sort = sort; }
 }
-/** `max` conversations that are alike: the native search ends, at the reference's result, with one state for each count of the
- *  conversations in each of their states. */
-const wide = (max: number, dedup = false, props = "") => load(`max ${max}${dedup ? " dedup" : ""}${props && ", violated"}`, sub(worker(R, props, "", `provides jobs: Deliver max ${max}${dedup ? " dedup" : ""}`), ["type Body = opaque", "type Body = int[0..0]"]), handler("send jobs[m]!Ack"));
+/** Up to `max` conversations that are alike, each on its way or with the component, which never answers. The reference has a state for each
+ *  arrangement of them (3 choices for each: a redelivery may be on its way too), the native search one for each count: `n + 3` over 3. */
+const wide = (max: number, dedup = false, props = "") => load(`max ${max}${dedup ? " dedup" : ""}${props && ", violated"}`, sub(worker(R, props, "", `provides jobs: Deliver max ${max}${dedup ? " dedup" : ""}`), ["type Body = opaque", "type Body = int[0..0]"]), handler(""));
 /** The search made again without the layer, for a program with a state that passes the bound: null, or what is wrong. */
 function bounded(run: Check, p: Program, opts: CheckOptions = {}): string | null {
   const a = run(p.svc, p.comp, opts) as Result, b = run(p.svc, p.comp, { ...opts, brokers: "native" }) as Result, port = b.search!.ports![0];
@@ -309,16 +310,17 @@ if (!find) {
   let bad: string | null = null;
   for (let i = 0; i < SYNTHETIC && !bad; i++) { bad = synthetic(i, arranger); if (bad) bad = `state ${i}: ${bad}`; }
   line(!bad && orbitStats.tried > 1_000, `${SYNTHETIC} states made at random, each in 6 orders and names: one representative (${orbitStats.tied} with a tie, ${orbitStats.tried} where orders were tried, ${orbitStats.most} at most)${bad ? `; ${bad.slice(0, 400)}` : ""}`);
-  for (const [max, dedup, props] of [[7, false, ""], [8, false, ""], [9, false, ""], [10, false, ""], [12, false, ""], [5, true, ""], [8, false, "  property p: at_most 8 jobs!Ack\n"]] as const) {
-    const p = wide(max, dedup, props), t = Date.now(), b = check(p.svc, p.comp, { brokers: "native" }) as Result & { states: number }, ms = Date.now() - t, r = check(p.svc, p.comp) as Result & { states: number };
-    const alike = r.result === b.result && (r.result !== "violation" || (b.result === "violation" && levelOf(r) === levelOf(b) && r.property === b.property));
-    line(alike && (props !== "" ? b.states < r.states : b.states === ((max + 2) * (max + 3)) / 2), `${p.name}: ${r.result}, ${r.states} states, and natively ${b.states}`);
+  for (const [max, dedup, props] of [[5, false, ""], [7, false, ""], [8, false, ""], [12, false, ""], [4, true, ""], [7, false, "  property p: at_most 6 jobs?Job\n"]] as const) {
+    const p = wide(max, dedup, props), t = Date.now(), b = check(p.svc, p.comp, { brokers: "native" }) as Result & { states: number }, ms = Date.now() - t, count = ((max + 3) * (max + 2) * (max + 1)) / 6;
+    if (max > 10) { line(b.result === "proved" && b.states === count, `${p.name}: natively ${b.result}, ${b.states} states (the reference has (3^${max + 1} - 1) / 2)`); continue; }
+    const r = check(p.svc, p.comp) as Result & { states: number }, alike = r.result === b.result && (r.result !== "violation" || (b.result === "violation" && levelOf(r) === levelOf(b) && r.property === b.property));
+    line(alike && (props !== "" || dedup ? b.states < r.states : b.states === count && r.states === (3 ** (max + 1) - 1) / 2), `${p.name}: ${r.result}, ${r.states} states, and natively ${b.states}`);
     if (ms > 20_000) line(false, `${p.name}: the native search took ${ms} ms`);
   }
   const limit = orbitHooks.limit;
   try {
     orbitHooks.limit = 1;
-    const wrong = ["no reply, max 2", "no reply, max 2, with a timer"].flatMap((n) => { const w = bounded(check, by(n)) ?? bounded(check, by(n), { maxStates: 200 }); return w ? [`${n}: ${w}`] : []; });
+    const wrong = ["no reply, max 3", "no reply, max 3, with a timer"].flatMap((n) => { const w = bounded(check, by(n)) ?? bounded(check, by(n), { maxStates: 200 }); return w ? [`${n}: ${w}`] : []; });
     line(!wrong.length, `a state past the bound: the reference searches, and the result says so${wrong.length ? `; ${wrong[0].slice(0, 300)}` : ""}`);
   } finally { orbitHooks.limit = limit; }
 }
@@ -361,7 +363,7 @@ function byWorkers(run: Check, p: Program, stats: typeof parStats): string | nul
 }
 console.log("[G5: one output]");
 if (!find) {
-  const some = ["examples/queue-worker/component.viz", "brokers.ts: a redelivery past the Ack", "two entries of a set with no name", "table: case broker, max 2"].map(by);
+  const some = ["no reply, max 3", "table: always-nack worker, dead_letter 3, max 2", "two entries of a set with no name", "table: case broker, max 2"].map(by);
   const wrong = some.flatMap((p) => { const w = byWorkers(check, p, parStats); return w ? [`${p.name}: ${w}`] : []; });
   line(!wrong.length, `${some.length} programs: the same output twice, and with two workers${wrong.length ? `; ${wrong[0]}` : ""}`);
 }
@@ -373,9 +375,11 @@ console.log("[mutations; each must fail on the program that it names]");
   type Gate = "graph" | "pairs" | "modes" | "self" | "self, with workers" | "workers" | "accelerate" | "timeline" | "synthetic" | "bound" | "bound, with workers" | "everyOrder";
   const KEY = "JSON.stringify([service, component, ...layers],", OPTS = "noSplit: opts.noSplit, brokers: opts.brokers }";
   const FIND = "          if (!got && (mine || colls.size || orbit) && is(x)) got = x;";
+  /** the workers have the search from its first states on, where the orders are tried */
+  const SMALL: [string, string, typeof P] = ["serialBelow: 64, minChunk: 16", "serialBelow: 1, minChunk: 1", P];
   const M: (Mutation & { gate: Gate; by: string; max?: number })[] = [
     { name: "none (the control)", file: K, from: FIND, to: FIND, gate: "graph", by: "two ordered bodies held" },
-    { name: "1: the first order, not the least", file: O, from: "if (k < least)", to: "if (k < least && !least)", gate: "graph", by: "no reply, max 2" },
+    { name: "1: the first order, not the least", file: O, from: "if (k < least)", to: "if (k < least && !least)", gate: "graph", by: "no reply, max 3" },
     { name: "1: the first order, not the least, on the states made at random", file: O, from: "if (k < least)", to: "if (k < least && !least)", gate: "synthetic", by: "no reply, max 2" },
     { name: "an exchange that moves a name held elsewhere", file: O, from: "else if (this.fixed.has(x)) return false;", to: "", gate: "synthetic", by: "no reply, max 2" },
     { name: "an exchange that does not read the other conversations", file: O, from: "return same(all, (e) => e.names, (e, f) => [e.color, e.names.map(f)])\n      &&", to: "return", gate: "synthetic", by: "no reply, max 2" },
@@ -386,12 +390,12 @@ console.log("[mutations; each must fail on the program that it names]");
     { name: "the first conversation of a tie only is tried", file: O, from: "if (tries.some((x) => rest.swaps(x, e, xs))) continue;", to: "if (tries.length) continue;", gate: "synthetic", by: "no reply, max 2" },
     { name: "the names told apart by their number", file: O, from: "`${typeof x} ${known.get(x) ?? \"\"}`", to: "`${x}`", gate: "synthetic", by: "no reply, max 2" },
     { name: "the colors are not numbered again after a split", file: O, from: "  recolor(es, () => \"\");\n", to: "", gate: "pairs", by: "no reply, max 2" },
-    { name: "the bound is not kept", file: O, from: "if (++tried > orbitHooks.limit)", to: "if (++tried > orbitHooks.limit && !tried)", also: [["limit: 120", "limit: 1"]], gate: "bound", by: "no reply, max 2" },
-    { name: "the result does not say that the bound was passed", file: "check/explore.ts", from: "service, impl, opts, gaveUp);", to: "service, impl, opts);", also: [["limit: 120", "limit: 1", O]], gate: "bound", by: "no reply, max 2" },
+    { name: "the bound is not kept", file: O, from: "if (++tried > orbitHooks.limit)", to: "if (++tried > orbitHooks.limit && !tried)", also: [["limit: 120", "limit: 1"]], gate: "bound", by: "no reply, max 3" },
+    { name: "the result does not say that the bound was passed", file: "check/explore.ts", from: "service, impl, opts, gaveUp);", to: "service, impl, opts);", also: [["limit: 120", "limit: 1", O]], gate: "bound", by: "no reply, max 3" },
     { name: "the search that runs again after a violation has the layer", file: K, from: "accelerate: false, brokers: undefined, discrete", to: "accelerate: false, discrete", gate: "accelerate", by: "a timer that starts itself again, violated" },
     { name: "the search that runs again after a budget has the layer", file: K, from: "accelerate: false, brokers: undefined, stats", to: "accelerate: false, stats", gate: "accelerate", by: "a timer that starts itself again, violated" },
     { name: "a timeline taken as accelerated", file: B, from: "(service.time || component?.clocks?.length) ?", to: "timeOf(service, component) ?", workers: true, gate: "timeline", by: "a timeline, opaque bodies" },
-    { name: "natively, a spent budget is a proof", file: K, from: "    if (over) return stopped(budgetResult());\n    return null;\n  };", to: "    if (over) return orbit ? { result: \"proved\", states: count(), transitions } as never : stopped(budgetResult());\n    return null;\n  };", gate: "modes", max: 100, by: "examples/queue-worker/component.viz" },
+    { name: "natively, a spent budget is a proof", file: K, from: "    if (over) return stopped(budgetResult());\n    return null;\n  };", to: "    if (over) return orbit ? { result: \"proved\", states: count(), transitions } as never : stopped(budgetResult());\n    return null;\n  };", gate: "modes", max: 100, by: "brokers.ts: a broker port and a plain one" },
     { name: "natively, a goal never reached is a proof", file: K, from: "if (missing.length) {", to: "if (missing.length && !orbit) {", gate: "modes", by: "two goals never reached" },
     { name: "natively, the last goal never reached is named", file: K, from: "const g = missing[0]", to: "const g = missing[orbit ? missing.length - 1 : 0]", gate: "modes", by: "two goals never reached" },
     { name: "natively, a cut names another external", file: K, from: "if (firstCut) return { ...cutResult(firstCut,", to: "if (firstCut) return { ...cutResult(orbit ? firstCut.replace(\"the call \", \"the call x\") : firstCut,", gate: "modes", by: "a run cut at its 13th result" },
@@ -399,23 +403,24 @@ console.log("[mutations; each must fail on the program that it names]");
     { name: "natively, a program with a date clock is proved at once", file: K, from: "  if (!timed) internState(stands(init), -1, 0);\n", to: "  if (orbit && sem.clocks) return { result: \"proved\", states: 0, transitions: 0 } as never;\n  if (!timed) internState(stands(init), -1, 0);\n", gate: "modes", by: "a date clock, two Nacks" },
     { name: "natively, a program with time stops at once", file: K, from: "  if (!timed) internState(stands(init), -1, 0);\n", to: "  if (orbit && timed) return budgetResult();\n  if (!timed) internState(stands(init), -1, 0);\n", gate: "modes", by: "a timer beside the port" },
     { name: "natively, everyOrder is not read", file: K, from: "...(opts.everyOrder ? {", to: "...(opts.everyOrder && !opts.brokers ? {", gate: "everyOrder", by: "a loop whose order does not matter" },
-    { name: "a rule that reads the place of a conversation, with workers", file: S, from: "for (const c of cs) if (c.rd && !c.ci.length", to: "for (const c of cs.slice(0, 1)) if (c.rd && !c.ci.length", workers: true, gate: "self, with workers", by: "table: case broker, max 2" },
-    { name: "2: the signature names the values as the stored order does", file: O, from: 'x[0] === "#" ? "#"', to: 'x[0] === "#" ? x', also: [["return JSON.stringify([c.mv,", "return JSON.stringify([c.k, c.mv,"]], gate: "graph", by: "examples/queue-worker/component-always-nack.viz" },
+    { name: "a rule that reads the place of a conversation, with workers", file: S, from: "for (const c of cs) if (!this.nameless(i, c) && this.again(", to: "for (const c of cs.slice(0, 1)) if (!this.nameless(i, c) && this.again(", workers: true, gate: "self, with workers", by: "table: case broker, max 2" },
+    { name: "2: the signature names the values as the stored order does", file: O, from: 'x[0] === "#" ? "#"', to: 'x[0] === "#" ? x', also: [["return JSON.stringify([c.mv,", "return JSON.stringify([c.k, c.mv,"]], gate: "graph", by: "no reply, max 2" },
+    { name: "the signature without the mark of a message given up", file: O, from: ", c.gu ?? 0]", to: "]", gate: "synthetic", by: "no reply, max 2" },
     { name: "7: the rebuild takes any edge", file: K, from: FIND, to: "          if (!got && mine) got = x;", gate: "modes", by: "a state's violation and a step's at one level (9 then 10)" },
     { name: "the rebuild compares the state, and not the one of its orbit", file: K, from: "return sameAs(stands(x.n), id);", to: "return sameAs(x.n, id);", gate: "modes", by: "two entries of a set with no name" },
     { name: "with time, the state stored is not the one of its orbit", file: K, from: "return orbit ? { ...c, state: orbit(c.state) } : c;", to: "return c;", gate: "self", by: "a timer beside the port" },
-    { name: "the states of the search that stopped at the bound are left", file: "check/explore.ts", from: "    opts.discrete?.clear();\n", to: "", also: [["limit: 120", "limit: 1", O]], gate: "bound", by: "no reply, max 2, with a timer" },
+    { name: "the states of the search that stopped at the bound are left", file: "check/explore.ts", from: "    opts.discrete?.clear();\n", to: "", also: [["limit: 120", "limit: 1", O]], gate: "bound", by: "no reply, max 3, with a timer" },
     { name: "the rebuild takes the edge of the same number only", file: K, from: FIND, to: "          if (!got && (mine || colls.size) && is(x)) got = x;", gate: "modes", by: "a state's violation and a step's at one level (10 then 9)" },
-    { name: "the time of the search that stopped is left out", file: "check/explore.ts", from: "if (r.ms !== undefined) r.ms = Date.now() - t0;", to: "", also: [["limit: 120", "limit: 1", O]], gate: "bound", by: "no reply, max 2" },
-    { name: "none (the bound at 3, met by a worker)", file: O, from: "limit: 120", to: "limit: 3", workers: true, gate: "bound, with workers", by: "no reply, max 3" },
-    { name: "a worker passes the bound without a word", file: O, from: "if (++tried > orbitHooks.limit)", to: "if (++tried > orbitHooks.limit && isMainThread)", also: [["limit: 120", "limit: 3"], ["export class OrbitBound", "import { isMainThread } from \"node:worker_threads\";\nexport class OrbitBound"]], workers: true, gate: "bound, with workers", by: "no reply, max 3" },
+    { name: "the time of the search that stopped is left out", file: "check/explore.ts", from: "if (r.ms !== undefined) r.ms = Date.now() - t0;", to: "", also: [["limit: 120", "limit: 1", O]], gate: "bound", by: "no reply, max 3" },
+    { name: "none (the bound at 2, met by a worker)", file: O, from: "limit: 120", to: "limit: 2", also: [SMALL], workers: true, gate: "bound, with workers", by: "no reply, max 3" },
+    { name: "a worker passes the bound without a word", file: O, from: "if (++tried > orbitHooks.limit)", to: "if (++tried > orbitHooks.limit && isMainThread)", also: [SMALL, ["limit: 120", "limit: 2"], ["export class OrbitBound", "import { isMainThread } from \"node:worker_threads\";\nexport class OrbitBound"]], workers: true, gate: "bound, with workers", by: "no reply, max 3" },
     { name: "none (the control, with workers)", file: P, from: KEY, to: KEY, workers: true, gate: "workers", by: "table: case broker, max 2" },
     { name: "13: the workers' key and options without the mode", file: P, from: KEY, to: "JSON.stringify([service, component],", also: [[OPTS, "noSplit: opts.noSplit }"]], workers: true, gate: "workers", by: "table: case broker, max 2" },
     { name: "the workers' options without the mode, which the key refuses", file: P, from: OPTS, to: "noSplit: opts.noSplit }", workers: true, gate: "workers", by: "table: case broker, max 2" },
     { name: "15: raw ordered values in the signature", file: O, from: '? `~${rank(x)}`', to: "? x", gate: "graph", by: "two ordered bodies held" },
-    { name: "a rule that reads the place of a conversation", file: S, from: "for (const c of cs) if (c.rd && !c.ci.length", to: "for (const c of cs.slice(0, 1)) if (c.rd && !c.ci.length", gate: "self", by: "table: case broker, max 2" },
+    { name: "a rule that reads the place of a conversation", file: S, from: "for (const c of cs) if (!this.nameless(i, c) && this.again(", to: "for (const c of cs.slice(0, 1)) if (!this.nameless(i, c) && this.again(", gate: "self", by: "table: case broker, max 2" },
   ];
-  const fails = (gate: Gate, p: Program, run: Check, make?: typeof arranger, stats = parStats, max = 20_000): string | null => {
+  const fails = (gate: Gate, p: Program, run: Check, make?: typeof arranger, stats = parStats, max = 2_000): string | null => {
     switch (gate) {
       case "graph": { const r = onGraph(p, find ? 250 : 3_000, make); return r ? r.bad : find ? null : "too many nodes"; }
       case "modes": return modes(run, p, { maxStates: find ? 1_200 : max });
@@ -433,8 +438,9 @@ console.log("[mutations; each must fail on the program that it names]");
       case "everyOrder": { const e = orderly(run, p, 3_000); return e[0] === e[1] && e[0] ? null : `the option changes the reference: ${e[0]}, the native search: ${e[1]}`; }
     }
   };
-  const sound = find ? [] : M.flatMap((m) => { const w = fails(m.gate, by(m.by), check, undefined, parStats, m.max); return w ? [`${m.by}: ${w}`] : []; });
-  line(!sound.length, `the code as it is passes the gate of every mutation${sound.length ? `; ${sound[0].slice(0, 300)}` : ""}`);
+  const gates = [...new Map(M.map((m) => [`${m.gate} ${m.by} ${m.max}`, m])).values()];
+  const sound = find ? [] : gates.flatMap((m) => { const t = Date.now(), w = fails(m.gate, by(m.by), check, undefined, parStats, m.max); if (Date.now() - t > 5_000) console.log(`       (${m.gate}, ${m.by}: ${Math.round((Date.now() - t) / 1000)} s)`); return w ? [`${m.by}: ${w}`] : []; });
+  line(!sound.length && gates.length > 20, `the code as it is passes the gate of every mutation${sound.length ? `; ${sound[0].slice(0, 300)}` : ""}`);
   await eachMutant(M.filter((m) => !find || !/^(none|2:|a rule|an exchange|two places|the first conv|the names|1: the first order, not the least, on)/.test(m.name)), async (m, run, loadFile) => {
     const { gate, by: name, max } = m as (typeof M)[number], par = (await loadFile(P)) as { parStats: typeof parStats; disposePools(): void }, stats = par.parStats, make = ((await loadFile(O)) as { arranger: typeof arranger }).arranger;
     if (find) {

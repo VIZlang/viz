@@ -1,4 +1,4 @@
-// Brokers (F9): the std Deliver contract, with redeliveries and a dead letter at the second Nack of a message.
+// Brokers (F9): the std Deliver contract, with redeliveries and a dead letter after two deliveries of a message.
 type MsgKey = opaque
 type Body = opaque
 

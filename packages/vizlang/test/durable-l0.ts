@@ -829,37 +829,36 @@ service S { provides cli: Deliver max 1  provides adm: Admin  faults { redeliver
   on adm?Ack(k) { if k in busy { if busy[k].s == 1 { ${more ? "busy[k] = { s: 0 }" : "remove busy[k]"}  send cli[k]!Ack } } }
 }`,
 });
-/** L0-F8: the dead letter ends the conversation, though Nack leads to R; the client's Job, sent after a rejected Cancel,
- *  opens the next one from X. */
+/** L0-F8: the dead letter ends the conversation, though Nack leads to R; the broker's next Job opens another one from I. (The client
+ *  has sent nothing past the Job when the Nack goes, since a broker's contract takes no message before the answer to the last one.) */
 const DEAD_LETTER = {
   svc: `
 type K = opaque
-contract Admin { message Step(k: K)  message Nack(k: K)  queue 1  protocol { initial I  I ? Step -> I  I ? Nack -> I } }
+contract Admin { message Step(k: K)  message Nack(k: K)  message Ack(k: K)  queue 1  protocol { initial I  I ? Step -> I  I ? Nack -> I  I ? Ack -> I } }
 contract Jobs {
   key k: K
-  message Job  message Cancel  message Fin  message Zed  message Step  message Ack  message Nack
+  message Job  message Fin  message Zed  message Step  message Ack  message Nack
   queue 3
   protocol {
     initial I
-    I ? Job -> B  B ! Step -> B2  B2 ? Cancel -> X  X ? Job -> Y  Y ? Fin -> D
-    B2 ! Nack -> R  R ? Zed -> D  B2 ? Fin -> D  B ! Ack -> D
+    I ? Job -> B  B ! Nack -> R  R ? Zed -> D  B ! Ack -> A  A ! Step -> A2  A ? Fin -> D  A2 ? Fin -> D
   }
 }
-service S { provides cli: Jobs max 2  provides adm: Admin  faults { dead_letter 1 on cli } }
+service S { provides cli: Jobs max 2  provides adm: Admin  faults { redeliver on cli, dead_letter 1 on cli } }
 `,
   comp: `component C for S {
   var st: map K -> { s: int[0..3] } max 3
   on cli[k]?Job { st[k] = { s: 1 } }
-  on cli[k]?Cancel { }
   on cli[k]?Fin { if k in st { remove st[k] } }
-  on cli[k]?Zed { if k in st { remove st[k] } }
-  on adm?Step(k) { if k in st { if st[k].s == 1 { st[k] = { s: 2 }  send cli[k]!Step } } }
-  on adm?Nack(k) { if k in st { if st[k].s == 2 { remove st[k]  send cli[k]!Nack } } }
+  on cli[k]?Zed { }
+  on adm?Step(k) { if k in st { if st[k].s == 2 { st[k] = { s: 3 }  send cli[k]!Step } } }
+  on adm?Ack(k) { if k in st { if st[k].s == 1 { st[k] = { s: 2 }  send cli[k]!Ack } } }
+  on adm?Nack(k) { if k in st { if st[k].s == 1 { remove st[k]  send cli[k]!Nack } } }
 }`,
   script: [((): Action[] => {
     const send = (msg: string): Action => ({ type: "env_send", port: "cli", key: "#a", msg, values: [] }), take: Action = { type: "deliver", port: "cli", key: "#a" };
     const adm = (msg: string): Action[] => [{ type: "env_send", port: "adm", msg, values: ["#a"] }, { type: "deliver", port: "adm" }], got: Action = { type: "env_receive", port: "cli", key: "#a", index: 0 };
-    return [send("Job"), take, ...adm("Step"), got, ...adm("Nack"), send("Cancel"), send("Job"), got, take, take, ...adm("Step"), send("Fin"), take];
+    return [send("Job"), take, ...adm("Nack"), got, send("Job"), take, ...adm("Ack"), got, ...adm("Step"), send("Fin"), take];
   })()],
 };
 /** A client that may send Ask twice, and a network that may copy it: Ask is rejected, and then its copy is, which the
@@ -1333,9 +1332,9 @@ function walks(e: Source, pair: Pair): { traces: Trace[]; states: number; comple
 }
 
 /** The model of a pair, stepped by hand: the step function with the checker's options. */
-function modelOf(pair: Pair) {
+function modelOf(pair: Pair, own: Value = "#1") {
   const sem = semantics(pair);
-  let s = (sem.initial(sem.opts.per ? { key: "#1" } : {}) as { state: State }).state;
+  let s = (sem.initial(sem.opts.per ? { key: own } : {}) as { state: State }).state;
   return {
     get s() { return s; },
     /** a step that must be enabled and not refused */
@@ -1367,14 +1366,14 @@ async function findings(tmp: string): Promise<{ id: string; fixed: boolean; saw:
     const rt = new Runtime(g, { externals: { run: () => false }, output: () => {} });
     const d1 = rt.receive("e", "jobs", "Job", ["#b"], { key: "#k1", id: "j1" });
     const d2 = rt.receive("e", "jobs", "Job", ["#b"], { key: "#k1", id: "j1" });
-    const m = modelOf(pair);
+    const m = modelOf(pair, "#k1");
     m.st({ type: "env_send", port: "jobs", key: "#k1", msg: "Job", values: ["#b"] });
     m.st({ type: "deliver", port: "jobs", key: "#k1" }, [false]);
     const early = m.enabled({ type: "redeliver", port: "jobs", key: "#k1" });
     m.st({ type: "env_receive", port: "jobs", key: "#k1" });
     m.st({ type: "redeliver", port: "jobs", key: "#k1" });
     const r = m.st({ type: "deliver", port: "jobs", key: "#k1" }, [false]);
-    const inFlight = rt.snapshot("e").in_flight["jobs[#k1]"]?.length;
+    const inFlight = rt.snapshot("e").in_flight.jobs?.length;
     out.push({ id: "L0-F1", fixed: !early && d2.outcome === r.outcome && evText(d2.events) === evText(r.events) && inFlight === 2,
       saw: `runtime: ${d1.outcome} [${evText(d1.events)}], then the redelivery before the Nack settles: ${d2.outcome} [${evText(d2.events)}] ${d2.violation?.kind ?? ""}, ${inFlight} in flight; model: redeliver with the Nack in flight ${early ? "enabled" : "not enabled"}, after env_receive ${r.outcome} [${evText(r.events)}]` });
     // the same over HTTP: a broker that, on the POST of the Nack, first POSTs the redelivery, then answers the Nack
@@ -2812,9 +2811,9 @@ async function startWalks(tmp: string, R: typeof Runtime): Promise<string | null
   let checked = 0, left = 0;
   const played: Record<string, number> = {};
   // (the written ones first, since most mutations of the start fail there)
-  const written = [245, 246, 247, 248, 278];
-  for (const seed of [...written, ...Array.from({ length: 307 }, (_x, k) => k + 1).filter((k) => !written.includes(k))]) {
-    const rnd = rng(7000 + seed), int = (k: number) => Math.floor(rnd() * k), late = seed > 277, ends = seed > 247, fixed = seed > 244 && !ends, wide = seed > 240 && !fixed && !ends, form = late ? "peer" : ends ? "timeout" : seed === 247 ? "" : fixed ? "time" : seed > 96 && !wide ? (["time", "broker", "dead"] as const)[seed % 3] : FORMS[seed % 9], broker = form === "broker" || form === "dead", timed = fixed || seed % 2 ? "B" : "A", window = seed === 246 ? "(t: Day[0..1])" : "(t: time[0ms..1ms])";
+  const written = [245, 246, 247, 248, 278, 308];
+  for (const seed of [...written, ...Array.from({ length: 308 }, (_x, k) => k + 1).filter((k) => !written.includes(k))]) {
+    const rnd = rng(7000 + seed), int = (k: number) => Math.floor(rnd() * k), letter = seed === 308, late = seed > 277 && !letter, ends = seed > 247 && !letter, fixed = seed > 244 && !ends && !letter, wide = seed > 240 && !fixed && !ends && !letter, form = letter ? "dead" : late ? "peer" : ends ? "timeout" : seed === 247 ? "" : fixed ? "time" : seed > 96 && !wide ? (["time", "broker", "dead"] as const)[seed % 3] : FORMS[seed % 9], broker = form === "broker" || form === "dead", timed = fixed || seed % 2 ? "B" : "A", window = seed === 246 ? "(t: Day[0..1])" : "(t: time[0ms..1ms])";
     const states = wide ? 16 : 3 + int(3), its = fixed ? ["A", "B", "C"] : ["A", "B"], mine = seed === 247 ? ["X", "Y", "W"] : wide ? [...Array(14).keys()].map((k) => `X${k}`) : broker ? ["Ack", "Nack"] : ["X", "Y"], end = states - 1;
     const moves = [...Array(end).keys()].flatMap((from) => [...its, ...mine].flatMap((m) =>
       (rnd() < (wide ? 0.8 : 0.5) && !(from === 0 && !its.includes(m) && form !== "both") && !(broker && !its.includes(m) && !from)
@@ -2828,7 +2827,26 @@ async function startWalks(tmp: string, R: typeof Runtime): Promise<string | null
     else if (seed === 248) moves.splice(0, moves.length, { from: 2, m: "X", to: 3 }, { from: 0, m: "A", to: 1 }, { from: 1, m: "X", to: 2 }, { from: 3, m: "B", to: 7 }, { from: 2, m: "Y", to: 4 }, { from: 4, m: "B", to: 7 }, { from: 0, m: "Y", to: 5 }, { from: 5, m: "B", to: 7 });
     // B on its way at the peer's timeout: it opens a conversation that the peer, which is in S0, has not begun
     else if (seed === 278) moves.splice(0, moves.length, { from: 1, m: "B", to: 2 }, { from: 0, m: "A", to: 1 }, { from: 1, m: "X", to: 4 }, { from: 0, m: "B", to: 3 }, { from: 3, m: "Y", to: 4 }, { from: 2, m: "X", to: 4 });
+    // the dead letter leads to S2, which ends no conversation in the contract: the peer sends the next A from there
+    else if (letter) moves.splice(0, moves.length, { from: 0, m: "A", to: 1 }, { from: 1, m: "Nack", to: 2 }, { from: 1, m: "Ack", to: 3 }, { from: 2, m: "A", to: 1 });
     if (!moves.some((x) => x.from === 0 && x.m === "A")) moves.unshift({ from: 0, m: "A", to: 1 });
+    // (a broker's contract takes no message while the last one has no answer: `type.broker_second_message`)
+    if (broker) for (const x of moves) if (its.includes(x.m) && x.to === 0) x.to = 1; // (nor in the initial state, where one always may come)
+    for (let k = 0; broker && k >= 0;) {
+      const seen = new Set([0]), open = new Set<number>(), todo: [number, boolean][] = [[0, false]];
+      for (const [s, was] of todo) for (const x of moves) if (x.from === s) {
+        const owes = its.includes(x.m), set = owes ? open : seen; // (its own messages are Ack and Nack)
+        if (!was || !owes) if (!set.has(x.to)) { set.add(x.to); todo.push([x.to, owes]); }
+      }
+      k = moves.findIndex((x) => its.includes(x.m) && open.has(x.from));
+      if (k >= 0) moves.splice(k, 1);
+    }
+    // (and it has both answers: where the move to the state of one went, the first answer that is reached gets the other beside it)
+    if (broker) for (const m of mine) {
+      const live = new Set([0]);
+      for (const x of live) for (const y of moves) if (y.from === x) live.add(y.to);
+      if (!moves.some((x) => x.m === m && live.has(x.from))) moves.push({ from: moves.find((x) => mine.includes(x.m) && live.has(x.from))?.from ?? moves.find((x) => x.from === 0)!.to, m, to: end });
+    }
     // (what no state reaches is no part of the contract)
     const live = new Set([0]);
     for (const x of live) for (const y of moves) if (y.from === x) live.add(y.to);
@@ -2844,7 +2862,7 @@ ${used.map((m) => `  message ${m}${form === "time" && m === timed ? window : ""}
   queue 2
   protocol { initial S0 ${on.map((x) => ` S${x.from} ${its.includes(x.m) ? "?" : "!"} ${x.m} -> S${x.to}`).join("")}${ends ? ` S${after} after 1ms ${late ? "!" : "?"} Late -> E` : ""} }
 }
-service S { provides cli: Cli max 1${form === "dedup" ? " dedup" : ""}${form === "time" || ends ? "  time { timer lag 1ms }" : ""}${["dup", "loss", "reorder"].includes(form) ? `  faults { ${form} 1 on cli }` : form === "broker" ? "  faults { redeliver on cli }" : form === "dead" ? "  faults { dead_letter 1 on cli }" : ""} }`;
+service S { provides cli: Cli max 1${form === "dedup" ? " dedup" : ""}${form === "time" || ends ? "  time { timer lag 1ms }" : ""}${["dup", "loss", "reorder"].includes(form) ? `  faults { ${form} 1 on cli }` : form === "broker" ? "  faults { redeliver on cli }" : form === "dead" ? "  faults { redeliver on cli, dead_letter 1 on cli }" : ""} }`;
     const comp = `component C for S { ${used.filter((m) => its.includes(m)).map((m) => `on cli[k]?${m}${form === "time" && m === timed ? "(t)" : ""} { }`).join("  ")}${ends && !late ? "  on cli[k]?Late { }" : ""} }`;
     let pair: Pair;
     try { pair = load(svc, comp); } catch (e) { if (fixed) throw e; if (process.env.L0_DEBUG) console.log(form, (e as Error).message); left++; continue; }
@@ -2876,8 +2894,9 @@ service S { provides cli: Cli max 1${form === "dedup" ? " dedup" : ""}${form ===
         const opened = () => { if (m === -1) old = { left: y.length, u: [...u] }; };
         for (const x of mine) if (to(at, x) !== undefined) go(`!${x}`, () => {
           opened(); y.push(x); m = to(at, x)!;
-          if (x === "Ack" || (form === "dead" && x === "Nack")) owed = null;
-          if (form === "dead" && x === "Nack") m = -1;
+          // (a Nack after the answer is no dead letter)
+          if (form === "dead" && x === "Nack" && owed) m = -1;
+          if (x === "Ack" || form === "dead") owed = null;
         });
         for (const [j, x] of (ordered ? y.slice(0, 1) : y).entries()) {
           const pass = (moved: boolean) => {

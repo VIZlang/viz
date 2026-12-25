@@ -771,7 +771,12 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
         break;
       }
       case "resend": q(toComp, sl).push({ ...last.get(sl)!, d: 1 }); break;
-      case "redeliver": q(toComp, sl).push({ ...delivered.get(sl)!, d: 1 }); break;
+      case "redeliver":
+        // F9': past the last delivery of `dead_letter N` the broker gives the message up, and puts nothing in the queue. The
+        // component took no part: the event is the model's alone, as its `env_send`s are
+        if (want?.events?.some((e) => e.endsWith("~DeadLetter"))) deadLetters(got = { events: want.events });
+        else q(toComp, sl).push({ ...delivered.get(sl)!, d: 1 });
+        break;
     }
     if (!want) return `step ${k + 1}: viz run stopped before it (${ir.result})`;
     const replied = modelReplies(trace.steps[k]);
@@ -900,7 +905,8 @@ export type Extended =
  * `lose`. That trace holds the original in its queue until the delivery, where the copy held no place, so it may not
  * be a run of the model (`extendedRun` tries it, and keeps it only when it is). A copy the network made whose delivery
  * changed nothing (`noop(k)` of its delivery's step: rejected, or refused for a violation) is left out with that
- * delivery and the `dup` or `resend` that made it (Lemma N of durable-proof.md 4.7). `acts[k]`: step k as it is in the
+ * delivery and the `dup` or `resend` that made it (Lemma N of durable-proof.md 4.7). `noop(k)` of a `redeliver`: the broker
+ * gave the message up, and put no copy in the queue. `acts[k]`: step k as it is in the
  * reduced trace, or null when it is left out; a string when an index cannot be mapped.
  */
 export function withoutUnseen(trace: Trace, ports: RService["ports"], slot: (i: number, key: Value | undefined) => string, lost = false,
@@ -921,6 +927,7 @@ export function withoutUnseen(trace: Trace, ports: RService["ports"], slot: (i: 
     const sk = slot(i, a.key), t = q(sk);
     const push = (e: E) => { t.push(e); made[k] = e; };
     const dedup = !!ports[i].dedup;
+    if (a.type === "redeliver" && noop(k)) return; // the broker gave the message up, and put nothing in the queue
     if (a.type === "env_send" || a.type === "redeliver") { const o = orig++; push({ o, d: false, id: dedup, made: k, copy: false }); if (a.type === "env_send") last.set(sk, o); }
     else if (a.type === "resend") { const o = last.get(sk); if (o !== undefined) push({ o, d: true, id: dedup, made: k, copy: true }); }
     else if (a.type === "dup" && a.queue === "to_component") {
@@ -1070,8 +1077,8 @@ function extendedOnce(pair: Pair, trace: Trace, plan: CopyPlan, lost: boolean): 
   // refusal beyond `max` is not one: its event `~Refused` is observed by the properties
   const ofTrace = run(pair.service, new DslComponent(pair.component, pair.service), { trace: trace.steps.map((s) => ({ act: writtenOf(pair, s.act), externals: s.externals.map((result) => ({ result })) })) });
   const refusedAt = ofTrace.result === "violation" && ofTrace.kind !== "obligation" && ofTrace.kind !== "deadlock" ? trace.steps.length - 1 : -1;
-  const noop = (k: number) => trace.steps[k].act.type === "deliver"
-    && (k === refusedAt || /^runtime rejects /.test(ofTrace.steps?.[k + 1]?.action ?? ""));
+  const noop = (k: number) => trace.steps[k].act.type === "redeliver" ? !!ofTrace.steps?.[k + 1]?.events?.some((e) => e.endsWith("~DeadLetter"))
+    : trace.steps[k].act.type === "deliver" && (k === refusedAt || /^runtime rejects /.test(ofTrace.steps?.[k + 1]?.action ?? ""));
   // the copies to the component the runtime never saw (lost, discarded, or in flight at the end) are left out of ρ'
   const seenOnly = withoutUnseen(trace, ports, slot, lost, noop);
   if (typeof seenOnly === "string") return { verdict: "refused", replayed: 0, injected: 0, message: seenOnly, networkDups: { component: [], unseen: 0, budgets: [] } };

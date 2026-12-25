@@ -96,6 +96,7 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.broker_port_needs_key` | A broker freedom on a port whose contract declares no 'key k: K'. | `port`, `contract` | [brokers-01](spec.md#brokers-01) |
 | `type.broker_port_needs_message` | A broker freedom on a port whose contract lacks a message the component sends ('Ack' or 'Nack'). | `port`, `contract`, `message` | [brokers-01](spec.md#brokers-01) |
 | `type.broker_port_not_provided` | A broker freedom on a port that the component does not provide. | `port` | [brokers-01](spec.md#brokers-01) |
+| `type.broker_second_message` | A port with a broker freedom whose contract takes a second message before the component's Ack or Nack of the first. | `port`, `contract`, `state`, `message`, `first` | [brokers-01](spec.md#brokers-01) |
 | `type.calendar_argument_count` | A calendar function called with the wrong number of arguments. | `function` | [dates-01](spec.md#dates-01) |
 | `type.calendar_needs_date` | A calendar function called on a value that is not a date of a type. | `function` | [dates-01](spec.md#dates-01) |
 | `type.calendar_unit` | A calendar function on a date type whose unit does not divide a day. | `function`, `type` | [dates-01](spec.md#dates-01) |
@@ -127,6 +128,7 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.date_types_differ` | A subtraction of dates of two different date types. | `left`, `right` | [dates-01](spec.md#dates-01) |
 | `type.dead_letter_below_one` | 'dead_letter N' with N below 1. | `n` | [brokers-01](spec.md#brokers-01) |
 | `type.dead_letter_event_needs_fault` | A '~DeadLetter' event on a port without 'dead_letter N' in the faults. | `port` | [brokers-01](spec.md#brokers-01) |
+| `type.dead_letter_needs_redeliver` | 'dead_letter N' on a port without 'redeliver'. | `port`, `n` | [brokers-01](spec.md#brokers-01) |
 | `type.dedup_on_requires` | 'dedup' on a 'requires' port. | `port` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
 | `type.duplicate_bind` | A name bound twice in one event. | `name` | [properties](spec.md#properties) |
 | `type.duplicate_broker_fault` | 'redeliver' or 'dead_letter' written twice on one port. | `port` | [brokers-01](spec.md#brokers-01) |

@@ -1,6 +1,6 @@
 import {
   AllowDecl, ComponentDecl, ContractDecl, Dir, EventRef, Expr, Handler, LangError, Loc, Program, Property,
-  ROUND_MODES, RoundMode, ServiceDecl, Stmt, TypeRef, amountsOf, propEvents,
+  ROUND_MODES, RoundMode, ServiceDecl, Stmt, Transition, TypeRef, amountsOf, propEvents,
 } from "./ast.js";
 import { DateSpec, InModule, absEnd, absStart, format, indexOf, onBoundary } from "./dates.js";
 import { namedZone, tzRelease, zoneNames } from "./zones.js";
@@ -36,15 +36,11 @@ export type SetValue = Value[];
 /** A contract timeout `S after D ! M -> F` (F5), by its state S: `dm` is the direction and message, as in `trans` */
 export interface RTimeout { d: number; dm: string; to: string }
 
-/** The broker's freedoms on a port (F9). `acked` and `counts` are F9' (docs/design/f9-redelivery-proof.md), which awaits the
- *  owner's review: no program sets them (only `withF9Prime` of test/f9-prime.ts), and without them the semantics is F9's. */
+/** The broker's freedoms on a port (F9; the rules, F9', are proved in docs/design/f9-redelivery-proof.md): `redeliver`, a
+ *  message may come again until the broker takes its Ack; `dead_letter N`, a message has at most N deliveries. */
 export interface BrokerFreedoms {
   redeliver?: true;
   deadLetter?: number;
-  /** a message may come again until the broker takes its Ack, and not only until the component sends it (OI-1) */
-  acked?: "taken";
-  /** `dead_letter N` counts the deliveries of a message, and not the Nacks its handlers sent (OI-8 (b)) */
-  counts?: "deliveries";
 }
 
 export interface RMessage { name: string; fields: { name: string; type: RType }[] }
@@ -601,7 +597,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     // item 9, SN3: a runtime event is the broker's or the port's, and nobody sends it
     if (e.dir === "~" && e.from) err("type.sender_value", `'${e.port}~${e.msg}' is an event of the runtime, which no client sends; only what the component receives has a sender: remove 'from ${e.from.name}'`, e.from.loc, undefined, { values: { port: e.port, value: e.from.name } });
     if (e.dir === "~" && e.msg === "DeadLetter") {
-      // F9: the broker gave up on a message after `dead_letter N` Nacks
+      // F9: the broker gave up on a message after the N deliveries of `dead_letter N`
       if (!s.broker?.some((b) => b.kind === "dead_letter" && b.on.some((o) => o.name === e.port))) err("type.dead_letter_event_needs_fault", `'${e.port}~DeadLetter' needs 'dead_letter N on ${e.port}' in the faults: only a broker that gives up on a message emits it`, e.loc, undefined, { values: { port: e.port } });
       // item 9, SN3: the sender is no field of the message, and is not bound by its position
       if (port.from && e.binds) {
@@ -798,7 +794,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
   // sent by the component
   let broker: RService["broker"];
   for (const b of s.broker ?? []) {
-    if (b.kind === "dead_letter" && b.n! < 1) err("type.dead_letter_below_one", `'dead_letter ${b.n}': the broker gives up at the N-th Nack, so N is at least 1`, b.loc, undefined, { values: { n: b.n } });
+    if (b.kind === "dead_letter" && b.n! < 1) err("type.dead_letter_below_one", `'dead_letter ${b.n}': the broker gives up after N deliveries, so N is at least 1`, b.loc, undefined, { values: { n: b.n } });
     for (const o of b.on) {
       const p = portByName.get(o.name);
       if (!p) err("type.unknown_port", `'${b.kind} … on ${o.name}': there is no port '${o.name}'`, o.loc, undefined, { values: { port: o.name } });
@@ -807,12 +803,17 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       for (const m of b.kind === "redeliver" ? ["Ack"] : ["Ack", "Nack"]) {
         if (compDir(p, m) !== "!") err("type.broker_port_needs_message", `'${b.kind} on ${o.name}': contract '${p.contract.name}' needs the message '${m}', sent by the component`, o.loc, undefined, { values: { port: o.name, contract: p.contract.name, message: m } });
       }
+      const second = secondMessage(allDecls.find((x) => x.d.kind === "contract" && x.d.name === p.contract.name)!.d as ContractDecl);
+      if (second) err("type.broker_second_message", `state '${second.from}' takes '${second.msg}' while '${second.first}' can still have no 'Ack' or 'Nack': with '${b.kind}' on '${o.name}' the broker keeps one message of a conversation at a time. Answer '${second.first}' before this transition, or remove it: a message delivered again needs no transition here. Messages that the component works on together need a key each`, second.loc, undefined, { values: { port: o.name, contract: p.contract.name, state: second.from, message: second.msg, first: second.first } });
       // no prototype: a port may be named __proto__ or constructor
       broker ??= Object.create(null) as NonNullable<RService["broker"]>;
       const x = (Object.hasOwn(broker, o.name) ? broker[o.name] : (broker[o.name] = {}));
       if (b.kind === "redeliver") { if (x.redeliver) err("type.duplicate_broker_fault", `'redeliver' on port '${o.name}' twice`, o.loc, undefined, { values: { port: o.name } }); x.redeliver = true; }
       else { if (x.deadLetter !== undefined) err("type.duplicate_broker_fault", `'dead_letter' on port '${o.name}' twice`, o.loc, undefined, { values: { port: o.name } }); x.deadLetter = b.n!; }
     }
+  }
+  for (const b of s.broker ?? []) for (const o of b.on) {
+    if (b.kind === "dead_letter" && !broker![o.name].redeliver) err("type.dead_letter_needs_redeliver", `'dead_letter ${b.n} on ${o.name}' without 'redeliver on ${o.name}': a broker counts the deliveries of a message that it delivers again. Add 'redeliver on ${o.name}'`, o.loc, undefined, { values: { port: o.name, n: b.n } });
   }
   // the fields of a message the broker gives up on: those of the one message the component receives on the port
   function deadFields(p: RPort) {
@@ -1282,6 +1283,25 @@ function buildContract(
     ...(requests ? { requests } : {}),
     ...(reads.length ? { reads } : {}),
   };
+}
+
+/** F9'-8 (a) (docs/design/f9-redelivery-proof.md, 1.2): the first transition, in the order written, that takes a message of the client in a state that
+ *  a conversation can reach after another one, `first`, with no `Ack` or `Nack` of the component since; or undefined. A timeout ends the conversation, so
+ *  none is between the two. */
+function secondMessage(d: ContractDecl): (Transition & { first: string }) | undefined {
+  /** the states met: `open`, with a message that waits for its answer (the first one found), and the others */
+  const open = new Map<string, string>(), other = new Set([d.initial]), todo: [string, string | undefined][] = [[d.initial, undefined]];
+  for (const [st, first] of todo) {
+    for (const t of d.transitions) {
+      if (t.from !== st || t.after !== undefined) continue;
+      const next = t.dir === "?" ? t.msg : t.msg === "Ack" || t.msg === "Nack" ? undefined : first;
+      if (next === undefined ? other.has(t.to) : open.has(t.to)) continue;
+      if (next === undefined) other.add(t.to); else open.set(t.to, next);
+      todo.push([t.to, next]);
+    }
+  }
+  const t = d.transitions.find((x) => x.dir === "?" && x.after === undefined && open.has(x.from));
+  return t && { ...t, first: open.get(t.from)! };
 }
 
 /** item 9, RR1 to RR4 (docs/design/item9-proof.md, 2.1): the clauses pair every request with its replies, and the

@@ -207,6 +207,15 @@ suggests. The language reference is [spec.md](spec.md).
 - **Brokers (0.1).**
   - `redeliver` and `dead_letter` apply to a keyed `provides` port. The contracts of `std/broker.viz` are copied
     into a service file: VIZ 0.1 has no imports.
+  - The contract takes one message of a conversation at a time (`type.broker_second_message`). A partitioned log that is read again from
+    its last committed offset, across keys, is not in the model (docs/spec.md, "Brokers"; planned for 0.4).
+  - The search may reach the limit of states, whatever it is, for a message with an instant or a value of a timeline on a port
+    with `redeliver`, and for a contract in which the broker may send a message while the last answers of a conversation are on
+    their way (docs/design/f9-redelivery-proof.md, J2 and J3, with their solutions).
+  - The broker's adapter has three duties, which `viz check` lists with `proved` (docs/spec.md, "Brokers").
+  - The runtime can keep one conversation, with its `dedup` record, for each key it has seen on a port with `redeliver`, and does
+    not see a dead letter: neither its monitors nor its trace have that event (docs/design/f9-redelivery-proof.md, section 9; 0.2
+    is not released without it).
   - That a real broker behaves like its declared variant is an assumption, which no proof covers; the runtime has no
     adapter to a real broker in 0.1. A broker may deliver a message again before the component's replies have reached
     it: no reply is then taken for received, and each stays in flight until the transport settles it

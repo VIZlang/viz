@@ -1,5 +1,5 @@
 // A queue worker (0.1: brokers). The broker delivers each job in a conversation of its own and redelivers it until
-// the worker acknowledges it; at the third refusal (Nack) of a job, it gives up and moves it to its dead-letter queue.
+// it has the worker's Ack, three times at most; at the Nack of the third, it gives up and moves it to its dead-letter queue.
 // The property states that no job ever ends there. The contracts are those of std/broker.viz.
 type MsgKey = opaque
 type Body = opaque

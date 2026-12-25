@@ -29,9 +29,9 @@ export class OrbitBound extends Error {
  *  one by its rank in the whole state: raw, their text order is not their rank order, and two states of one canonical form
  *  would get two representatives. */
 export function signature(c: Conv, rank: (y: string) => number): string {
-  const msg = (m: Msg | null | undefined) => (m ? [m.m, m.d ?? 0, m.id === undefined ? 0 : 1,
+  const msg = (m: Msg | null | undefined) => (m ? [m.m, m.d ?? 0, m.g ?? 0, m.id === undefined ? 0 : 1,
     m.a.map((x) => (typeof x !== "string" ? x : x[0] === "#" ? "#" : x[0] === "~" ? `~${rank(x)}` : x))] : 0);
-  return JSON.stringify([c.mv, c.ev, c.o, c.ci.map(msg), c.co.map(msg), msg(c.last), msg(c.rd), c.nk ?? -1]);
+  return JSON.stringify([c.mv, c.ev, c.o, c.ci.map(msg), c.co.map(msg), msg(c.last), msg(c.rd), c.nk ?? -1, c.gu ?? 0]);
 }
 
 /** A name the signature leaves out: an opaque value, or a message id (a number). */

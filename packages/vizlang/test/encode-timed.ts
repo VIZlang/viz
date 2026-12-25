@@ -229,11 +229,25 @@ service S { provides c: C  provides g: G  time { timer lag 1ms }  property p: ne
   on c?M2 { on1 = on1 }
 }`,
 };
+/** a broker port beside a timer (docs/design/f9-redelivery-proof.md): the message kept, its deliveries and marks are in the record */
+const brokerPort = (faults: string, after: string, handlers: string): Program => ({
+  service: `type K = opaque
+type B = int[0..1]
+contract J { key k: K  message Job(b: B)  message Ack  message Nack  queue 2
+  protocol { initial R  R ? Job -> W  ${after} } }
+service S { provides jobs: J max 1  faults { ${faults} }  time { timer lag 0ms } }`,
+  component: `component X for S {\n  var last: K\n  timer t\n${handlers}\n}`,
+});
 const DONE = "send web!Done", DONE_UNLESS_ZZ = "if zz(m) { send web!Bad } else { send web!Done }", DONE_UNLESS_AA = "if aa(m) { send web!Bad } else { send web!Done }";
 const DIRECTED: Record<string, Program> = {
   pieces: PIECES, ordered: ordered(true), "ordered, no time": ordered(false), memo: memo(DONE), "memo, a set": memo(DONE, true), "memo closed": MEMO_CLOSED,
   tied: tied(ONE_FIRST, true, false), "tied, with time": tied(ONE_FIRST, true, true), "tied, with an instant": tied(ONE_FIRST, true, true, { of: "instant", first: "one" }), "tied, with a timer": tied(ONE_FIRST, true, true, { of: "timer", first: "one" }), "tied, with ten clocks": tied(TWO_FIRST, true, true, { of: "ten", first: "two" }), "many zones": MANY_ZONES,
   "answers after a skip": skipping({ calls: ["gg(x, m)", "ff(x, l)"] }),
+  // the worker answers 2 ms later: the broker may have given the job up by then (F9'-1)
+  "given up": brokerPort("redeliver on jobs, dead_letter 1 on jobs", "W ! Ack -> D  W ! Nack -> R", "  on jobs[k]?Job(b) { last = k  start t after 2ms }\n  on t { if last != none { send jobs[last]!Ack  last = none } }"),
+  // an Ack and a Nack of one delivery: the Ack may be lost, and the Nack is then the dead letter
+  "two answers": brokerPort("redeliver on jobs, dead_letter 1 on jobs, loss 1 on jobs", "W ! Ack -> A  A ! Nack -> D", "  on jobs[k]?Job(b) { send jobs[k]!Ack  send jobs[k]!Nack  start t after 2ms }\n  on t { }"),
+  "a copy": brokerPort("redeliver on jobs, dup 1 on jobs", "W ! Ack -> D  W ! Nack -> R", "  on jobs[k]?Job(b) { send jobs[k]!Ack  start t after 2ms }\n  on t { }"),
 };
 
 /** the counterexamples of the accelerated search itself, after a jump and after a tail */
@@ -362,6 +376,11 @@ const MUTATIONS: Seen[] = [
   { name: "a new key of a message is lost", by: ["timed", 1, 0], file: "run/step.ts", from: "a[i] = q[i]; return a; };", to: "a[i] = { ...q[i], pos: 0 } as Msg; return a; };" },
   { name: "a new key of a record of a dedup port is lost", by: ["memo", 1, 0], file: "run/step.ts", from: "id: rec.id, r: replies });", to: "id: rec.id, r: replies, pos: 0 } as Ded);" },
   { name: "a new key of an entry of the memo is lost", by: ["memo", 1, 0], file: "run/step.ts", from: "added.push({ n: name, a: [...args], r });", to: "added.push({ n: name, a: [...args], r, pos: 0 } as Memo);" },
+  // the message a broker keeps
+  { name: "a message given up is not in the record", by: ["given up", 1, 0], file: K, from: " | (c.gu ? 1024 : 0)", to: "", also: [["          if (c.gu) w.num(1);\n", ""]] },
+  { name: "the deliveries of a message are not in the record", by: ["given up", 1, 0], file: K, from: "(!omitted(c.nk) ? 512 : 0)", to: "0", also: [["          if (!omitted(c.nk)) w.json(c.nk);\n", ""]] },
+  { name: "the mark of a copy is not in the record", by: ["a copy", 1, 0], file: K, from: "(m.d ? 4 : 0)", to: "0", also: [["    if (m.d) w.num(1);\n", ""]] },
+  { name: "the mark of a Nack behind an Ack is not in the record", by: ["two answers", 1, 0], file: K, from: "(m.g ? 16 : 0)", to: "0", also: [["    if (m.g) w.num(1);\n", ""]] },
   // the order of the entries, by the rank of an ordered value
   { name: "an ordered value is sorted by its own text", by: ["ordered", 1, 0], file: K, from: "const y = c === 126 /* ~ */ ? ord(x) : x;", to: "const y = x;" },
   { name: "an ordered value is sorted by its own text, without time", by: ["ordered, no time", 1, 0], file: K, from: "const y = c === 126 /* ~ */ ? ord(x) : x;", to: "const y = x;" },

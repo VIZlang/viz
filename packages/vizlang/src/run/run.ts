@@ -32,6 +32,11 @@ export interface RunOptions {
   /** item 9: the most combinations of arguments of a read that a state evaluates, as `maxStates` of `check`
    *  (default 10,000,000): beyond it the run ends `inconclusive` */
   maxStates?: number;
+  /** for the search: at the end of the trace, the ends of the messages whose last Nack the broker took. The search does not see
+   *  them when nothing else does, and its state is quiet before them */
+  ends?: boolean;
+  /** for the search: the state at the end of the trace */
+  atEnd?: (s: State) => void;
 }
 
 /** An action that can happen next. A peer's send lists the fields to fill in rather than every value; on a keyed
@@ -346,7 +351,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
   };
   /** The peer's sends that open a conversation on a keyed port, with `key` unset: a key of the caller's choice. */
   const openings = (s: State): Action[] => sem.ports.flatMap((p, i): Action[] => {
-    if (sem.kind[i] !== "keyed" || s.cv![i].length >= sem.cap(i)) return [];
+    if (sem.kind[i] !== "keyed" || !sem.mayOpen(s, i)) return [];
     return [...p.contract.trans.get(p.contract.initial)!.keys()].filter((dm) => dm[0] === Semantics.peerSendDir(p))
       .map((dm) => ({ type: "env_send", port: p.name, key: null, msg: dm.slice(1), values: [] }));
   });
@@ -461,6 +466,8 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
       }
       if (end) return end;
     }
+    for (let a: Action | null; opts.ends && (a = sem.lastEnd(s)); ) { const end = apply(a, []); if (end) return end; }
+    opts.atEnd?.(s);
     if (opts.seed === undefined) return { result: "stopped", reason: "end of trace", steps, enabled: listEnabled(s), code: "stop.end_of_trace" };
 
     const rand = rng(opts.seed);

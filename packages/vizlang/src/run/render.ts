@@ -156,11 +156,11 @@ export class Renderer {
 
   /** An action as a trace writes it: the dates of a message as "@2026-01-31" (F5b) */
   private actShown(a: Action): Action {
-    if (a.type !== "env_send" && a.type !== "read") return a;
+    if (a.type !== "env_send" && a.type !== "read" && !("from" in a)) return a;
     const p = this.sem.ports.find((x) => x.name === a.port)!;
-    const fs = a.type === "read" ? this.sem.readSent(p, a.read) : p.contract.messages.get(a.msg)!.fields;
+    const fs = a.type === "read" ? this.sem.readSent(p, a.read) : p.contract.messages.get(a.msg!)!.fields;
     if (!fs.some((f) => f.type.k === "date" || f.type.k === "ordered")) return a;
-    return { ...a, values: a.values.map((v, k) => shown(fs[k].type, v) as Value) };
+    return { ...a, values: a.values!.map((v, k) => shown(fs[k].type, v) as Value) };
   }
 
   /** The conversation an action on port `i` names in `s`, if the port is keyed. */
@@ -238,8 +238,13 @@ export class Renderer {
         const where = a.queue === "to_component" ? "to the component" : "from the component";
         return `FAULT: the network ${a.type === "lose" ? "loses" : "duplicates"} ${this.showMsg(p, m)} (${where} on '${lab}')`;
       }
-      case "resend": return `FAULT: the client of '${lab}' resends ${this.showMsg(p, (c ? c.last : s.last[i])!)}`;
-      case "redeliver": return `the broker of '${lab}' delivers again ${this.showMsg(p, c!.rd!)}, not acknowledged (redeliver)`;
+      case "resend":
+        if (a.from !== undefined) return `FAULT: the client of '${a.port}' resends a message that its broker kept`; // (as for "redeliver")
+        return `FAULT: the client of '${lab}' resends ${this.showMsg(p, (c ? c.last : s.last[i])!)}`;
+      case "redeliver":
+        if (a.from !== undefined) return `the broker of '${a.port}' delivers again a message that it kept`; // (the search's; a counterexample has `viz run`'s words)
+        if ((r.k === "ok" || r.k === "violation") && r.events.some((e) => e.msg === "DeadLetter")) return `the broker of '${lab}' gives up on ${this.showMsg(p, c!.rd!)}: it had its last delivery, and no Ack came (dead_letter)`;
+        return `the broker of '${lab}' delivers again ${this.showMsg(p, c!.rd!)}, not acknowledged (redeliver)`;
     }
   }
 

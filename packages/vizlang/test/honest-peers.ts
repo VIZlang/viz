@@ -49,7 +49,7 @@ const redelivers = (f: Form) => f.startsWith("redeliver"), loses = (f: Form) => 
 const rng = (seed: number) => { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; };
 
 interface Move { from: number; m: string; to: number }
-interface Program { lead: string[]; form: Form; kind: (typeof KINDS)[number]; states: number; queue: number; max: number; moves: Move[]; svc: string; comp: string; valued: boolean; needs: boolean; noId: boolean; its: string[]; mine: string[] }
+interface Program { lead: string[]; form: Form; kind: (typeof KINDS)[number]; states: number; queue: number; max: number; moves: Move[]; /** the states where a message of the broker waits for its answer */ owes: Set<number>; svc: string; comp: string; valued: boolean; needs: boolean; noId: boolean; its: string[]; mine: string[] }
 
 /** Contracts written for what a generated one seldom has, by the number of the seed after the last. A move is `from
  *  message to`. Every second walk begins with `lead`, on `#a` unless it says `#b`: the client `sends` a message, the
@@ -91,9 +91,9 @@ const WRITTEN: { form: Form; needs?: true; queue: number; max: number; waits?: n
   { form: "redeliver_loss", queue: 3, max: 1, moves: "0 A 1, 1 Nack 0, 1 Ack 2, 2 X 3, 3 Y 4, 4 A 1",
     lead: "sends A, comes, again, tells Ack, tells X, takes, takes, settles, settles, tells Y, comes" },
   // the dead letter leads to S2, which ends no conversation in the contract; #b holds the only place, and A is refused
-  // past `max` with the Nack in flight; D opens the conversation then, and the component answers it
-  { form: "dead_letter", queue: 1, max: 1, moves: "0 A 1, 0 D 3, 1 D 3, 1 Nack 2, 1 Ack 4, 2 D 3, 3 Ack 4",
-    lead: "sends A, comes, tells Nack, takes, #b sends A, #b comes, anew, sends A, comes, #b tells Ack, #b takes, sends D, comes, tells Ack" },
+  // past `max` with the Nack in flight; handed again, it opens the conversation then, and the component answers it
+  { form: "dead_letter", queue: 1, max: 1, moves: "0 A 1, 0 D 3, 1 Nack 2, 1 Ack 4, 2 D 3, 3 Ack 4",
+    lead: "sends A, comes, tells Nack, takes, #b sends A, #b comes, anew, sends A, comes kept, #b tells Ack, #b takes, comes, tells Ack" },
   // the timeout's handler opens the conversation again with Z, and the client never gets the X of the first
   { form: "timeout", needs: true, queue: 2, max: 1, waits: 1, reopens: "Z", moves: "0 X 1, 1 A 2, 0 Z 3, 3 A 4, 4 Y 5, 2 Y 5, 5 B 6",
     lead: "tells X, day drops, takes, sends A, comes, tells Y, takes, sends B, comes" },
@@ -101,6 +101,16 @@ const WRITTEN: { form: Form; needs?: true; queue: number; max: number; waits?: n
   { form: "timeout", needs: true, queue: 1, max: 1, waits: 3, reopens: "Z", moves: "0 X 1, 0 E 6, 1 A 2, 2 Y 3, 3 B 6, 2 Z 4, 4 C 5, 5 X 6, 0 Z 7, 7 X 8, 8 C 6",
     lead: "tells X, takes, settles, sends A, comes, tells Y, day drops, takes, settles, tells X, sends C, comes" },
 ];
+
+/** The states a contract may be in with a message of the broker that has no Ack or Nack yet, and those where none waits for one. */
+function answered(all: readonly Move[]): { owes: Set<number>; settled: Set<number> } {
+  const owes = new Set<number>(), settled = new Set([0]), todo: [number, boolean][] = [[0, false]];
+  for (const [s, open] of todo) for (const x of all) if (x.from === s) {
+    const next = x.m === "Ack" || x.m === "Nack" ? false : "ABCDE".includes(x.m) ? true : open, set = next ? owes : settled;
+    if (!set.has(x.to)) { set.add(x.to); todo.push([x.to, next]); }
+  }
+  return { owes, settled };
+}
 
 /** A contract, and the component whose state is the contract's: `adm` tells it what to send. */
 function program(seed: number): Program | null {
@@ -118,6 +128,15 @@ function program(seed: number): Program | null {
   if (!all.some((x) => !x.from && its.includes(x.m))) all.push({ from: 0, m: "A", to: 1 });
   if (!given && form === "timeout" && needs && !all.some((x) => !x.from && mine.includes(x.m))) all.push({ from: 0, m: "X", to: 1 + seed % (states - 1) });
   if (broker) for (const m of ["Ack", "Nack"]) if (!all.some((x) => x.m === m)) all.push({ from: 1, m, to: 1 + int(states - 1) });
+  // (a broker's contract takes no message while the last one has no answer: `type.broker_second_message`)
+  let { owes, settled } = answered(all);
+  while (broker) {
+    const at = all.findIndex((x) => owes.has(x.from) && its.includes(x.m));
+    if (at < 0) break;
+    if (given) throw new Error(`honest-peers: the contract '${given.moves}' takes a second message before the answer`);
+    all.splice(at, 1);
+    ({ owes, settled } = answered(all));
+  }
   const live = new Set([0]);
   for (const x of live) for (const y of all) if (y.from === x) live.add(y.to);
   const moves = all.filter((x) => live.has(x.from)), used = [...its, ...mine].filter((m) => moves.some((x) => x.m === m));
@@ -126,8 +145,9 @@ function program(seed: number): Program | null {
   const field = (m: string) => (m === "B" && timed ? form === "late" ? "(t: time[0ms..1ms])" : form === "date" ? "(t: Day[0..1])" : "(t: H[0..1])" : m === "C" && valued ? "(v: K)" : "");
   const at = open && !one ? "st[k].s" : "st", port = open && !one ? "cli[k]" : "cli";
   const go = (x: Move) => (open && !one ? (final(x.to) ? "remove st[k]" : `st[k] = { s: ${x.to} }`) : `st = ${open && final(x.to) ? 0 : x.to}`) + (mine.includes(x.m) ? `  send ${port}!${x.m}` : "");
-  // (the dead letter ends the conversation wherever its Nack leads)
-  const dead = (x: Move): Move => (form === "dead_letter" && x.m === "Nack" ? { ...x, to: moves.find((y) => final(y.to))?.to ?? -1 } : x);
+  // (the dead letter ends the conversation wherever its Nack leads; a Nack after an answer is none. A state where both may be is left out)
+  if (form === "dead_letter" && moves.some((x) => x.m === "Nack" && owes.has(x.from) && settled.has(x.from))) return null;
+  const dead = (x: Move): Move => (form === "dead_letter" && x.m === "Nack" && owes.has(x.from) ? { ...x, to: moves.find((y) => final(y.to))?.to ?? -1 } : x);
   if (moves.some((x) => dead(x).to < 0)) return null;
   const chain = (xs: Move[]) => xs.map(dead).reduceRight((rest, x) => `if ${at} == ${x.from} { ${go(x)} }${rest && ` else { ${rest} }`}`, "");
   const body = (m: string, sends: boolean) => {
@@ -145,7 +165,7 @@ function program(seed: number): Program | null {
   const sends = used.filter((m) => mine.includes(m)), key = open ? "key k: K  " : "", keyField = open && !one ? "(k: K)" : "";
   const fault = redelivers(form) ? `redeliver on cli${loses(form) ? ", loss 1 on cli" : ""}` : broker || ["dup", "loss", "reorder"].includes(form) ? `${form} 1 on cli` : "";
   const args = (m: string) => (field(m) ? `(${field(m)[1]})` : "");
-  return { lead: given?.lead.split(", ") ?? [], form, kind, states, queue, max, moves, valued, needs, noId: form === "redeliver" && (!!given || seed % 2 === 0), its: used.filter((m) => its.includes(m)), mine: sends,
+  return { lead: given?.lead.split(", ") ?? [], form, kind, states, queue, max, moves, owes, valued, needs, noId: form === "redeliver" && (!!given || seed % 2 === 0), its: used.filter((m) => its.includes(m)), mine: sends,
     svc: `type K = opaque${form === "line" ? "\ntype H = timeline" : form === "date" ? "\ntype Day = date 1d in @2027-01-01 .. @2028-01-01 zone +00:00" : ""}
 contract Admin { ${one ? key : ""}${["Tick", ...sends.map((m) => `T${m}`)].map((m) => `message ${m}${m === "Tick" ? "" : keyField}`).join("  ")}  queue 1
   protocol { initial I  I ? Tick -> I${sends.map((m) => `  I ? T${m} -> I`).join("")} } }
@@ -346,7 +366,7 @@ class Runs {
     // (where the runtime does not see the network whole, it may hold fewer messages than any run here)
     const all = this.all(), room = all.filter((x) => this.held(x) < this.p.queue);
     this.sent.add(m);
-    this.m = this.p.form === "dead_letter" && m === "Nack" ? 0 : this.to(this.m, m) ?? this.m;
+    this.m = this.p.form === "dead_letter" && m === "Nack" && this.p.owes.has(this.m) ? 0 : this.to(this.m, m) ?? this.m;
     this.keep((room.length ? room : all).map((x) => ({ ...x, co: [...x.co, m] })));
     return room.length || this.p.form === "dup" ? null : `${m} is sent, and the queue is full in every run`;
   }
@@ -549,7 +569,8 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
 }
 
 /** The defects this test once passed with, each a change of the runtime. */
-const MUTATIONS: { name: string; edits: Edit[]; tight?: 0 | 1 | 2; at?: number }[] = [
+/** (`open`: no walk shows the mutation now, and why. The written contracts are walked all the same: once one shows it, this test fails, and `open` goes) */
+const MUTATIONS: { name: string; edits: Edit[]; tight?: 0 | 1 | 2; at?: number; open?: string }[] = [
   { name: "the side of a conversation that a timeout closed goes on (L0-F17)", edits: [{ from: "      inst.peer.delete(qk);\n      if (this", to: "      if (this" }], at: 12 },
   { name: "after a timeout the peer is at the start alone", edits: [{ from: "      inst.peer.delete(qk);\n      if (this", to: "      inst.peer.set(qk, { log: [], n: 0, cfg: [{ e: this.sem.ports[i].contract.initial, p: [], f: [], u: [] }], fol: [{ e: this.sem.ports[i].contract.initial, p: [], f: [], u: [] }] });\n      if (this" }], at: 1 },
   { name: "a timeout's handler has less room than a new conversation (rule 2)", edits: [{ from: "=== this.qkey(i, key) ? 0 : this.peerPassed(", to: "=== this.qkey(i, key) ? -(inst.inflight.get(this.qkey(i, key))?.length ?? 0) : this.peerPassed(" }], at: 13 },
@@ -586,8 +607,8 @@ async function programOf(seed: number): Promise<{ p: Program; gen: unknown } | n
 }
 /** Plays the walks of the seeds, from the written contract `at` first if given; `codes`: of every six walks, three
  *  with the first, and one with each other. Stops at the first failure if `first`, and gives it. */
-async function play(codes: Code[], first: boolean, at = 0): Promise<string | null> {
-  const seeds = ONLY ? [ONLY] : [...WRITTEN.map((_x, k) => SEEDS + 1 + (k + at) % WRITTEN.length), ...Array.from({ length: SEEDS }, (_x, k) => k + 1)];
+async function play(codes: Code[], first: boolean, at = 0, written = false): Promise<string | null> {
+  const seeds = ONLY ? [ONLY] : [...WRITTEN.map((_x, k) => SEEDS + 1 + (k + at) % WRITTEN.length), ...Array.from({ length: written ? 0 : SEEDS }, (_x, k) => k + 1)];
   for (const seed of seeds) {
     const made = await programOf(seed);
     if (!made) {
@@ -616,12 +637,13 @@ async function play(codes: Code[], first: boolean, at = 0): Promise<string | nul
 try {
   if (MUTATE) for (const m of MUTATIONS) {
     const t1 = performance.now(), code = await codeOf(tmp, [...m.edits, ...(m.tight === undefined ? [] : TIGHT[m.tight])]);
-    const why = await play([code], true, m.at);
+    const why = await play([code], true, m.at, !!m.open);
+    if (m.open) { if (why) failures++; console.log(`  ${why ? `FAIL mutation '${m.name}' is shown again, so it is no longer open: ${why.slice(0, 260)}` : `open mutation '${m.name}': ${m.open}`}`); continue; }
     if (!why) failures++;
     console.log(`  ${why ? "ok  " : "FAIL"} mutation '${m.name}': ${why?.slice(0, 260) ?? "every walk passes"} (~${Math.round((performance.now() - t1) / 1000)} s)`);
   } else await play([await codeOf(tmp, []), await codeOf(tmp, TIGHT[0]), await codeOf(tmp, TIGHT[2]), await codeOf(tmp, TIGHT[1])], false);
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
-if (MUTATE) { console.log(failures ? `\n${failures} FAILED` : "\nevery mutation fails a walk"); process.exit(failures ? 1 : 0); }
+if (MUTATE) { console.log(failures ? `\n${failures} FAILED` : `\nevery mutation fails a walk, but ${MUTATIONS.filter((m) => m.open).length} that are open`); process.exit(failures ? 1 : 0); }
 if (!ONLY) {
   // (a generator that makes few of a kind checks little of it)
   for (const f of FORMS) for (const k of redelivers(f) || f === "dead_letter" ? ["keyed"] as const : f === "timeout" ? ["keyed", "instance"] as const : KINDS) {

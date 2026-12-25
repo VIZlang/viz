@@ -545,9 +545,6 @@ breaking changes.
   program with time. Only `--brokers native` changes: without the option, and with `reference`, every output is the same,
   byte for byte. New test: `test/brokers-orbit.ts`. The document claimed counterexamples of the same length; they can differ
   by one step, and it now says when.
-- **F9', off and for review: a broker that redelivers until it takes the `Ack`, and `dead_letter N` as a count of deliveries
-  (docs/design/f9-redelivery-proof.md).** The step function has both rules, and no program can turn them on, so no output
-  changes. `test/f9-prime.ts` holds the rules, the proof's two statements and the list of the outputs that they would change.
 - **Acceleration of periodic timers: `viz check --accelerate` (item 7 of 0.2, milestones M1 to M5;
   docs/design/item7-proof.md).** Off by default; without it every output is as before, byte for byte. With it
   (`accelerate: true` in the library), the search with time skips the whole periods of a timer that re-arms itself in
@@ -1373,6 +1370,52 @@ breaking changes.
 
 ### Changed
 
+- **Broker ports: a program proved before may now be refused (F9'; docs/design/f9-redelivery-proof.md).** The broker of a port
+  with `redeliver` has a ledger that it alone writes, from what it sends and the answers that it takes, as an at-least-once broker
+  does:
+  - *It sends a message again until it takes the `Ack`*, and not only until the component sends it: after a lost `Ack`, after a
+    contract's `Nack -> Done`, and when no answer comes in its time. For one `dup` it does so past a job or an answer on its way
+    too.
+  - *`dead_letter N` counts the broker's sends of a message*, and not the `Nack`s of its handlers. A send that is lost, not
+    answered, rejected or answered from a `dedup` record counts; a copy that the network makes does not.
+  - *A refused message leaves the component free.* The place of `max` is free when the component sends the `Nack`, so it may have
+    other jobs before the same one comes again, and any number of refused jobs may wait. The broker sends only where there is a
+    place, so nothing is refused on such a port.
+  - *The dead letter is told by the broker's adapter*, and may come later than the last `Nack`, with other jobs in between.
+  - *A message has one answer for each delivery, and none when the broker is done with it.* A late `Ack` or `Nack` has no effect
+    on the next message of its key. While the broker has a message it sends no other with that key.
+
+  Two new errors: `type.dead_letter_needs_redeliver`, for `dead_letter` without `redeliver` on the port (add it: a broker that
+  gives a message up has sent it again before); and `type.broker_second_message`, for a contract that takes a message while an
+  earlier one of the conversation has no `Ack` or `Nack` (remove the transition: a copy needs none; for jobs worked on together,
+  give each a key of its own).
+
+  A result `proved` on such a port has the new key `assumes`, with the duties of the adapter: it asks the broker only when the
+  port has a place (`broker_places`); every delivery of a message meets the state that the ones before it left
+  (`one_state_per_key`); and, with `dead_letter`, it reports each message that the broker gave up (`dead_letter_reported`).
+
+  Every result that changes is of one of these kinds:
+
+  | Your program | Before | After | Why, and what to do |
+  |---|---|---|---|
+  | `never p~DeadLetter`, and a counter in the component that is one for all the jobs | proved | violation | another job uses up the tries. Count by key, or in a component `per` key, as `examples/queue-worker` does now |
+  | `never p~DeadLetter`, and: `loss` for every `Ack`; a `Nack` answered again from the `dedup` record; or a contract with `Nack -> Done` | proved | violation | those sends count |
+  | `never p~DeadLetter`, and a worker that answers in a later step, or not at all | proved | violation | the broker does not wait for ever. Answer in the step that takes the message, or leave the property out |
+  | `p?Job(b) precedes each p~DeadLetter(b)`, with no key | proved | may be a violation | another job with the same `b` comes in between. Say it by the key: `for each k: p[k]?Job(b) precedes each p[k]~DeadLetter(b)` |
+  | `Ack` and then `Nack` for one delivery, or two `Nack`s; a property about `p~DeadLetter` | violation | proved, or a violation some steps later | they are one answer, the first that the broker takes |
+  | a `goal` that only a lost `Ack` reaches | `unreachable_goal` | proved | the `Ack` can be lost |
+  | a `queue_full` that came from a redelivery past the `Ack` | violation | another result | the broker is done with the message |
+  | a second answer outside the protocol, with `loss` | `send_outside_protocol` | violation of the property | both are true; the other one shows when you correct the first |
+  | a message with a field of type `time`, or a contract in which the broker may send while the last answers are on their way | any result | may be `inconclusive` | the search may not end (docs/limitations.md) |
+
+  A program whose states ran out may now have a result, and one with many jobs that wait for an answer may run out. Of 46 broker
+  programs of the examples, tests and benchmarks 30 have the same result, and of 420 random ones that both take 287 (section 5 of
+  the document has the tables). A program without `redeliver` or `dead_letter` has the same output, byte for byte. A
+  counterexample on a broker port can be longer than the shortest one. New tests: `test/f9-prime.ts`, `test/broker-ledger.ts`.
+
+  **The generated code does not have the broker's part yet** (section 9 of the document), and 0.2 is not released without it.
+- **The spec's row of a partitioned log is an approximation, and says so** (docs/spec.md, "Brokers"). A consumer that starts again from its last committed
+  offset gets every message after it again, of every key, acknowledged ones too. That rewind across keys is not in the model; it is planned for 0.4.
 - **An `ordered` whole number of 2^53 or more in size is written as a string** (`"1000000000000000000000"`, before `1e+21`): in
   the messages a component sends, the answers of reads, the events of a delivery, and the traces of `viz check` and `viz run`. Another reader of JSON
   could round it. Both forms are read as before, by 0.1.1 too, so traces and messages of earlier versions are taken; a program that reads such a value from an output

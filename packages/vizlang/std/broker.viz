@@ -2,8 +2,10 @@
 // into your service file, and give Body the fields of your messages.
 //
 // A broker is the peer of these ports. What it may do besides the protocol is declared in the service's faults:
-//   redeliver on p       while the component has not sent Ack for a message, the broker may deliver it again
-//   dead_letter N on p   at the N-th Nack of a message, the broker gives up on it: the event p~DeadLetter(fields)
+//   redeliver on p       while the broker has not taken the component's Ack for a message, it may deliver it again
+//   dead_letter N on p   the broker sends a message N times at most, and then gives up on it: the event p~DeadLetter(fields).
+//                        It needs redeliver on p
+// The contract of such a port takes one message of a conversation at a time: none while the last one has no Ack or Nack.
 // together with loss, dup and order, which describe the broker's variant (see the spec's table).
 
 type MsgKey = opaque

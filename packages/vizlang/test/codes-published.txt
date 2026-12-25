@@ -108,6 +108,7 @@ type.binding_not_allowed
 type.broker_port_needs_key
 type.broker_port_needs_message
 type.broker_port_not_provided
+type.broker_second_message
 type.calendar_argument_count
 type.calendar_needs_date
 type.calendar_unit
@@ -138,6 +139,7 @@ type.date_ranges_disjoint
 type.date_types_differ
 type.dead_letter_below_one
 type.dead_letter_event_needs_fault
+type.dead_letter_needs_redeliver
 type.dedup_on_requires
 type.duplicate_bind
 type.duplicate_broker_fault

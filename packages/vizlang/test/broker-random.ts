@@ -37,12 +37,13 @@ export function generateBroker(seed: number, { time = 0.15, loss = 0.2, small = 
     "contract Deliver {", "  key m: MsgKey", "  message Job(b: Body)", "  message Ack", ...(nack ? ["  message Nack"] : []), ...(shape === "stop" ? ["  message Stop"] : []),
     `  queue ${queue}`, ...(orderNone ? ["  order none"] : []),
     `  protocol { initial ${S0}  ${S0} ? Job -> ${S1}  ${S1} ! Ack -> ${shape === "loop" ? S0 : "Done"}${nack ? `  ${S1} ! Nack -> ${S0}` : ""}` +
-      `${shape === "loop" ? `  ${S1} ? Job -> ${S1}` : ""}${shape === "stop" ? `  ${S0} ? Stop -> Done` : ""}${timeout ? `  ${S1} after 10ms ! ${nack ? "Nack" : "Ack"} -> Done` : ""} }`,
+      `${shape === "stop" ? `  ${S0} ? Stop -> Done` : ""}${timeout ? `  ${S1} after 10ms ! ${nack ? "Nack" : "Ack"} -> Done` : ""} }`,
     "}"];
   const dedup = maybe(0.3, "dedup");
   const faults: string[] = [];
-  const redeliver = r.chance(0.75), dead = nack && (!redeliver || r.chance(0.6)) ? r.pick([1, 2, 2, 3]) : 0;
-  if (redeliver || !dead) { faults.push("redeliver on jobs"); has.push("redeliver"); }
+  const dead = nack && r.chance(0.7) ? r.pick([1, 2, 2, 3]) : 0;
+  faults.push("redeliver on jobs");
+  has.push("redeliver");
   if (dead) { faults.push(`dead_letter ${dead} on jobs`); has.push("dead_letter"); }
   if (maybe(loss, "loss")) faults.push("loss 1 on jobs");
   if (maybe(0.2, "dup")) faults.push("dup 1 on jobs");
@@ -103,4 +104,71 @@ export function generateBroker(seed: number, { time = 0.15, loss = 0.2, small = 
     `  faults { ${faults.join(", ")} }`, ...props.map((p) => `  ${p}`), "}"].join("\n") + "\n";
   const comp = ["component C for W {", ...vars, ...(timer ? ["  timer T"] : []), ...handlers, "}"].join("\n") + "\n";
   return { seed, svc, comp, has };
+}
+
+/** A program of these generators with a contract that takes a second job before the reply to the first one: what `redeliver` and `dead_letter`
+ *  refuse (`type.broker_second_message`). */
+export const secondJob = (svc: string): string => {
+  const out = svc.replace(/(protocol \{ initial \w+  \w+ \? Job -> (\w+))/, "$1  $2 ? Job -> $2");
+  if (out === svc) throw new Error("broker-random: no contract with a job");
+  return out;
+};
+
+/** The program of `seed` on a contract beyond `Deliver` (docs/design/f9-redelivery-proof.md, section 5): several replies in one
+ *  handling, a reply after another, a component that may send first, several jobs in one conversation, each after the reply to the one before. */
+export function generateReplies(seed: number): BrokerProgram {
+  const r = rng(seed * 6_007 + 29);
+  const has: string[] = [];
+  const maybe = (p: number, what: string): boolean => { const y = r.chance(p); if (y) has.push(what); return y; };
+  // the contract: from each state, the component's replies and the state each leads to
+  const shape = r.pick(["after", "after", "nacks", "either", "first", "jobs"]);
+  has.push(`contract ${shape}`);
+  const back = r.pick(["Ready", "Done"]);
+  const moves = ({
+    after: [["Working", "Ack After"], ["Working", "Nack Ready"], ["After", `Nack ${back}`], ...(r.chance(0.5) ? [["After", "Ack Done"] as [string, string]] : [])],
+    nacks: [["Working", "Ack Done"], ["Working", "Nack Working"]],
+    either: [["Working", "Ack Done"], ["Working", "Nack Left"], ["Left", "Ack Done"], ["Left", `Nack ${back}`]],
+    first: [["Ready", "Hello Said"], ["Said", "Ack Done"], ["Said", "Nack Ready"], ["Working", "Ack Done"], ["Working", "Nack Ready"]],
+    jobs: [["Working", "Ack Next"], ["Working", "Nack Ready"]],
+  } as Record<string, [string, string][]>)[shape];
+  const from = (s: string) => moves.filter(([x]) => x === s).map(([, y]) => y.split(" ") as [string, string]);
+  const body = r.pick(["int[0..0]", "int[0..0]", "int[0..1]"]), queue = r.pick([2, 3]);
+  const orderNone = maybe(0.15, "order none"), dedup = maybe(0.25, "dedup"), other = shape === "first" || maybe(0.35, "a reply from another handler");
+  const faults: string[] = [], dead = r.pick([0, 1, 1, 2, 2, 2]);
+  faults.push("redeliver on jobs");
+  if (dead) { faults.push(`dead_letter ${dead} on jobs`); has.push("dead_letter"); }
+  const loss = maybe(0.6, "loss") ? r.pick(["1", "1", "2", "any"]) : null;
+  if (loss) faults.push(`loss ${loss} on jobs`);
+  if (maybe(0.2, "dup")) faults.push("dup 1 on jobs");
+  // a run of replies from a state, one at least on the way out most of the time
+  const replies = (s: string, key: string): string => {
+    let text = "";
+    for (let i = 0; i < 3 && s !== "Done"; i++) {
+      const next = from(s);
+      if (!next.length || (s === "Ready" && i > 0) || r.chance(i === 0 ? 0.1 : 0.25)) break;
+      const [m, to] = r.pick(next);
+      text += `send jobs[${key}]!${m}  `;
+      s = to;
+    }
+    return text;
+  };
+  const vars = ["  var last: MsgKey"], cond = r.pick(["ok(b)", "ok(b)", "seen == b"]);
+  if (cond === "seen == b") vars.push("  var seen: Body = 0");
+  const note = cond === "seen == b" ? "seen = b  " : "";
+  const job = r.chance(0.5) ? `${note}${replies("Working", "m")}` : `if ${cond} { ${note}${replies("Working", "m")}} else { ${note}${replies("Working", "m")}}`;
+  const at = shape === "first" ? r.pick(["Ready", "Ready", "Said"]) : r.pick(["Working", ...(shape === "after" ? ["After", "After"] : shape === "either" ? ["Left"] : [])]);
+  const handlers = [`  on jobs[m]?Job(b) { last = m  ${job} }`, ...(other ? [`  on more?Go { if last != none { ${replies(at, "last")}}  send more!Ok }`] : [])];
+  const pool = [
+    ...(dead ? ["never jobs~DeadLetter", "never jobs~DeadLetter", "jobs?Job(b) precedes each jobs~DeadLetter(b)", "jobs!Nack precedes each jobs~DeadLetter", "after jobs~DeadLetter never jobs?Job", "at_most 1 jobs~DeadLetter", "for each k: after jobs[k]!Ack never jobs[k]~DeadLetter"] : []),
+    `at_most ${dead || 2} jobs?Job`, "after jobs!Nack never jobs!Ack", "at_most 2 jobs!Nack", "at_most 1 jobs!Ack", "for each k: after jobs[k]!Ack never jobs[k]?Job", "after jobs?Job respond jobs!Ack",
+  ];
+  const props = [`  property a: ${r.pick(pool)}`, ...(r.chance(0.4) ? [`  property c: ${r.pick(pool)}`] : []), ...(dead && r.chance(0.15) ? ["  goal g: reach jobs~DeadLetter"] : [])];
+  const svc = [
+    "type MsgKey = opaque", `type Body = ${body}`,
+    "contract Deliver {", "  key m: MsgKey", "  message Job(b: Body)", "  message Ack", "  message Nack", ...(shape === "first" ? ["  message Hello"] : []), `  queue ${queue}`, ...(orderNone ? ["  order none"] : []),
+    `  protocol { initial Ready  Ready ? Job -> Working${shape === "jobs" ? "  Next ? Job -> Working" : ""}  ${moves.map(([s, y]) => `${s} ! ${y.replace(" ", " -> ")}`).join("  ")} }`, "}",
+    ...(other ? ["contract More { message Go  message Ok  queue 1  protocol { initial I  I ? Go -> X  X ! Ok -> E } }"] : []),
+    "service W {", `  provides jobs: Deliver max ${r.chance(0.1) ? 2 : 1}${dedup ? " dedup" : ""}`, ...(other ? ["  provides more: More"] : []), "  external ok(b: Body): bool",
+    `  faults { ${faults.join(", ")} }`, ...props, "}"].join("\n") + "\n";
+  return { seed, svc, comp: ["component C for W {", ...vars, ...handlers, "}"].join("\n") + "\n", has };
 }

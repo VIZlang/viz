@@ -2038,7 +2038,7 @@ and configurations that differ in `f` alone are joined. **What the second fix le
 this section and the review of the code). (1) A broker's redelivery that crosses the component's Nack settled it, and
 one that crosses the Ack opens a conversation, which the start did not have (`inline/broker-crossing`). (2) The dead
 letter closes a conversation whose contract goes on, which rule 1 of the start did not have
-(`inline/broker-dead-letter`). (3) Rule 2 lost nodes of a joined one. (4) A message rejected in a unit moved nothing,
+(`inline/broker-dead-letter`, and contract 278 of the start's walks). (3) Rule 2 lost nodes of a joined one. (4) A message rejected in a unit moved nothing,
 so L0-F8 was still there for every hand-off of a VIZ sender. (5) A retry of a message on record, outside its window by
 then, moved its peer. (6) Rejected messages made a side of megabytes with a large `queue`. All are fixed in section 3,
 each with its case. **What the third fix left out** (found by the review of the code). (1) A unit refused whole turned

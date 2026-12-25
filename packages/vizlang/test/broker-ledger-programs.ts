@@ -1,0 +1,132 @@
+// The programs of the proof of the broker's ledger (docs/design/f9-redelivery-proof.md, "What the search forgets"), each with its result:
+// what the search forgets of the messages that wait at a broker, what gives them back, when it takes an answer first, the bound of the
+// conversations, and the ends of messages that nobody sees. test/broker-ledger.ts runs them; each mutation there fails one of them.
+
+/** `want`: the results that are right, of either mode; "limit": the states run out. `second`: whether the search may run a second time, which
+ *  forgets nothing (the first one found what no run gives). */
+export interface LedgerProgram { name: string; svc: string; comp: string; want: ("proved" | "property" | "obligation" | "unreachable_goal" | "limit")[]; second?: true }
+
+export const TYPES = "type K = opaque\ntype Body = opaque\n";
+const KEYS = "type K = opaque\n";
+/** The contract `Deliver` with other fields, states after `Ack` and `Nack`, queue, and more messages and transitions. */
+export const deliver = ({ body = "", ack = "Done", nack = "Ready", queue = 1, messages = "", more = "", none = false } = {}): string => `contract Deliver {
+  key m: K
+  message Job${body && `(${body})`}  message Ack  message Nack${messages && `  ${messages}`}
+  queue ${queue}${none ? "\n  order none" : ""}
+  protocol { initial Ready  Ready ? Job -> Working  Working ! Ack -> ${ack}  Working ! Nack -> ${nack}${more && `  ${more}`} }
+}
+`;
+export const BELL = "contract Bell { message Gone  queue 1  protocol { initial I  I ! Gone -> E } }\n";
+const ADM = "contract Adm { message Go  queue 1  protocol { initial I  I ? Go -> E } }\n";
+export const CLOCK = "contract Clk { message Tick(t: time[0s .. 5s])  queue 1  protocol { initial I  I ? Tick -> I } }\n";
+/** `rule`: a property or a goal */
+export const service = (faults: string, rule: string, { ports = "", max = 1, time = "", dedup = false } = {}): string =>
+  `service W { provides jobs: Deliver max ${max}${dedup ? " dedup" : ""}  ${ports}  faults { ${faults} }  ${time}  ${rule} }`;
+const RD = "redeliver on jobs", DL = (n: number) => `${RD}, dead_letter ${n} on jobs`, RING = "provides bell: Bell", LAG = "time { timer lag 50ms }";
+export const component = (vars: string, job: string, rest = "", head = "on jobs[m]?Job"): string => `component C for W { ${vars}  ${head} { ${job} }  ${rest} }`;
+const ACK = "send jobs[m]!Ack", NACK = "send jobs[m]!Nack";
+
+/** Refuses `n` jobs, whatever they are: the counts of the waiting messages alone tell them apart. */
+const first = (n: number) => component(`var g: int[0..${n}] = 0`, `if g < ${n} { g = g + 1  ${NACK} } else { ${ACK} }`);
+/** Refuses `n` jobs, then rings the bell once. */
+const thenBell = (n: number) => component(`var g: int[0..${n + 1}] = 0`, `if g < ${n} { g = g + 1  ${NACK} } else if g == ${n} { g = ${n + 1}  send bell!Gone  ${ACK} } else { ${ACK} }`);
+const ONCE = component("var g: bool = false", `if g { ${ACK} } else { g = true  ${NACK} }`), ALWAYS = component("", NACK), FINE = component("", ACK);
+const plain = KEYS + deliver(), bell = plain + BELL;
+
+// the key that another port names after the message was forgotten
+const named = `${plain}contract Adm { message Ask  message Go(k: K)  queue 1  protocol { initial I  I ! Ask -> W  W ? Go -> E } }\n${BELL}`;
+const namedPorts = { ports: "provides adm: Adm provides bell: Bell" };
+const nameLater = (go: string) => component("var g: int[0..4] = 0  var h: set K max 1  var s: set K max 1",
+  `if g == 0 { g = 1  ${NACK} } else if g == 1 { g = 2  add m to h  send adm!Ask } else if g == 3 and m in s { g = 4  send bell!Gone  ${NACK} } else { ${ACK} }`, `on adm?Go(k) { if g == 2 { g = 3  ${go} } }`);
+const OWN = "for x in h { remove x from h  add x to s  send jobs[x]!Ack }"; // (the key that the port named is not used)
+const ALIEN = "goal p: reach bell!Gone, jobs~DeadLetter";
+
+const forgets: LedgerProgram[] = [
+  { name: "a new body after a dead letter that nobody saw", svc: KEYS + deliver({ body: "b: bool" }) + BELL + service(DL(2), "property p: never bell!Gone", { ports: RING }),
+    comp: component("var g: int[0..3] = 0  var s: set K max 1", `if g == 0 { g = 1  ${NACK} } else if g == 1 and b { g = 2  add m to s  ${NACK} } else if g == 2 { if m in s and not b { send bell!Gone }  g = 3  ${ACK} } else { g = 3  ${ACK} }`, "", "on jobs[m]?Job(b)"), want: ["property"] },
+  { name: "the key named after it was forgotten", svc: named + service(DL(2), "property p: after bell!Gone never jobs~DeadLetter", namedPorts), comp: nameLater("add k to s  for x in h { remove x from h  send jobs[x]!Ack }"), want: ["property"], second: true },
+  { name: "a goal that only a wrong name reaches", svc: named + service(DL(2), ALIEN, namedPorts), comp: nameLater(OWN), want: ["unreachable_goal"], second: true },
+  { name: "the same with time", svc: named + service(DL(2), ALIEN, { ...namedPorts, time: "time { timer lag 1ms }" }), comp: nameLater(OWN), want: ["unreachable_goal"], second: true },
+  { name: "a violation that only a wrong name gives: the second search proves", svc: named + service(DL(2), "property p: after bell!Gone never jobs~DeadLetter", namedPorts), comp: nameLater(OWN), want: ["proved"], second: true },
+  { name: "two sets of refused jobs, max 2", svc: plain + service(DL(2), "property p: at_most 1 jobs~DeadLetter"), want: ["property"],
+    comp: component("var bad: bool = false  var one: set K max 2  var two: set K max 2", `if bad or m in two { ${ACK} } else if size(one) + size(two) < 2 { if m in one { bad = true  for x in one { remove x from one }  for x in two { remove x from two }  ${ACK} } else { add m to one  ${NACK} } } else if m in one { remove m from one  add m to two  ${NACK} } else { ${ACK} }`) },
+  ...[1, 2, 3, 4].map((n): LedgerProgram => ({ name: `${n + 1} jobs refused, at most ${n} dead letters`, svc: plain + service(DL(1), `property p: at_most ${n} jobs~DeadLetter`), comp: first(n + 1), want: ["property"] })),
+  ...[2, 3, 4].map((n): LedgerProgram => ({ name: `${n} lost answers, at most ${n - 1} dead letters`, svc: plain + service(`${DL(1)}, loss ${n} on jobs`, `property p: at_most ${n - 1} jobs~DeadLetter`), comp: FINE, want: ["property"] })),
+  { name: "one lost Ack, at most one dead letter", svc: plain + service(`${DL(1)}, loss 1 on jobs`, "property p: at_most 1 jobs~DeadLetter"), comp: FINE, want: ["proved"] },
+  { name: "a key in the state is not forgotten", svc: plain + service(DL(2), "property p: never jobs~DeadLetter"), comp: component("var s: set K max 1", `if size(s) == 0 { add m to s  ${NACK} } else { ${ACK} }`), want: ["proved"] },
+  { name: "the count of the waiting messages, two refusals of three", svc: plain + service(DL(3), "property p: never jobs~DeadLetter"), comp: first(2), want: ["proved"] },
+  { name: "the count of the waiting messages, one refusal more", svc: plain + service(DL(3), "property p: never jobs~DeadLetter"), comp: first(3), want: ["property"] },
+  { name: "dedup: a copy answered from the record", svc: plain + service(`${DL(2)}, dup 1 on jobs`, "property p: never jobs~DeadLetter", { dedup: true }), comp: ONCE, want: ["property"] },
+  { name: "dedup: a redelivery answered from the record, with a body", svc: KEYS + deliver({ body: "b: bool" }) + service(DL(2), "property p: at_most 1 jobs~DeadLetter", { dedup: true }), comp: component("var g: int[0..2] = 0", `if g < 2 { g = g + 1  ${NACK} } else { ${ACK} }`, "", "on jobs[m]?Job(b)"), want: ["property"] },
+  { name: "dedup: each refusal once", svc: plain + service(DL(2), "property p: for each k: at_most 1 jobs[k]!Nack", { dedup: true }), comp: ALWAYS, want: ["property"] },
+  { name: "without dedup, each refusal once", svc: plain + service(DL(2), "property p: for each k: at_most 1 jobs[k]!Nack"), comp: ALWAYS, want: ["property"] },
+  { name: "a watched key is never a forgotten one", svc: bell + service(DL(2), "property p: for each k: at_most 2 jobs[k]!Nack"), comp: ALWAYS, want: ["property"] },
+  { name: "a watched key is not the key of a forgotten one", svc: plain + service(`${DL(2)}, loss 1 on jobs`, "property p: for each k: jobs[k]!Nack precedes each jobs[k]~DeadLetter  goal r: reach jobs~DeadLetter"), comp: ONCE, want: ["proved"] },
+  { name: "a bool comes back as it was, refused twice", svc: KEYS + deliver({ body: "b: bool" }) + service(DL(2), "property p: never jobs~DeadLetter"), comp: component("var g: bool = false", `if b and not g { g = true  ${NACK} } else if g and not b { ${NACK} } else { ${ACK} }`, "", "on jobs[m]?Job(b)"), want: ["property"] },
+  { name: "a bool comes back as it was, refused once", svc: KEYS + deliver({ body: "b: bool" }) + service(DL(2), "property p: never jobs~DeadLetter"), comp: component("var g: int[0..2] = 0", `if b and g == 0 { g = 1  ${NACK} } else if g == 1 and not b { g = 2  ${NACK} } else { ${ACK} }`, "", "on jobs[m]?Job(b)"), want: ["proved"] },
+  { name: "four messages alike wait at once", svc: bell + service(DL(2), `goal p: reach bell!Gone, ${Array(4).fill("jobs~DeadLetter").join(", ")}`, { ports: RING }), want: ["proved"], second: true,
+    comp: component("var g: int[0..6] = 0  var s: set K max 4", `if g == 0 { if m in s { g = 6  ${ACK} } else if size(s) < 4 { add m to s  ${NACK} } else { g = 1  for x in s { remove x from s }  send bell!Gone  ${ACK} } } else if g < 5 { g = g + 1  ${NACK} } else { ${ACK} }`) },
+  { name: "a violation that the first search meets and cannot show", svc: TYPES + deliver({ body: "b: Body" }) + service(DL(3), "property p: jobs?Job(b) precedes each jobs~DeadLetter(b)"), comp: component("", NACK, "", "on jobs[m]?Job(b)"), want: ["property"], second: true },
+  { name: "the first search finds no run, and the second does", svc: TYPES + deliver({ body: "b: Body" }) + service(`${DL(2)}, loss 1 on jobs`, "property p: jobs?Job(b) precedes each jobs~DeadLetter(b)", { dedup: true }), comp: component("", NACK, "", "on jobs[m]?Job(b)"), want: ["property"], second: true },
+  { name: "a kept message is sent again, and the counterexample shows it", svc: KEYS + deliver({ queue: 2 }) + BELL + service(`${DL(2)}, dup 3 on jobs`, "property p: after bell!Gone until jobs~Refused: at_most 1 jobs~DeadLetter", { ports: RING }), comp: component("var g: int[0..2] = 0", `if g < 1 { g = g + 1  ${NACK} } else if g == 1 { g = 2  send bell!Gone }`), want: ["property"] },
+];
+
+const crossing: LedgerProgram[] = [
+  { name: "the give-up overtakes the job", svc: plain + service(`${DL(1)}, dup 1 on jobs`, "property p: jobs?Job precedes each jobs~DeadLetter"), comp: FINE, want: ["property"] },
+  { name: "the redelivery overtakes the job", svc: plain + service(`${DL(2)}, dup 2 on jobs`, "property p: jobs?Job precedes each jobs~DeadLetter"), comp: FINE, want: ["property"] },
+  { name: "one dup is one overtaking", svc: plain + service(`${DL(2)}, dup 1 on jobs`, "property p: jobs?Job precedes each jobs~DeadLetter"), comp: FINE, want: ["proved"] },
+  { name: "without a dup the job comes before its dead letter", svc: plain + service(DL(2), "property p: jobs?Job precedes each jobs~DeadLetter"), comp: ONCE, want: ["proved"] },
+  { name: "a lost Ack", svc: plain + service(`${DL(1)}, loss 1 on jobs`, "property p: never jobs~DeadLetter"), comp: FINE, want: ["property"] },
+  { name: "the dead letter comes after the answer to another job", svc: plain + service(DL(1), "goal p: reach jobs!Nack, jobs!Ack, jobs~DeadLetter"), comp: ONCE, want: ["proved"] },
+  { name: "the end of a message needs no place", svc: plain + service(DL(1), "goal p: reach jobs!Nack, jobs?Job, jobs~DeadLetter"), comp: component("var g: bool = false", `if not g { g = true  ${NACK} }`), want: ["proved"] },
+  { name: "the end is still to come: an obligation", svc: plain + service(DL(1), "property p: for each k: after jobs[k]!Nack respond jobs[k]~DeadLetter"), comp: ALWAYS, want: ["proved"] },
+  { name: "an Ack after the last Nack says nothing", svc: KEYS + deliver({ queue: 2, nack: "W2", more: "W2 ! Ack -> Done" }) + service(DL(1), "property p: for each k: after jobs[k]!Nack until jobs[k]~DeadLetter: never jobs[k]?Job"), comp: component("", `${NACK}  ${ACK}`), want: ["proved"] },
+  { name: "a late copy of a message whose last Nack was taken", svc: plain + service(`${DL(1)}, dup 1 on jobs`, "property p: for each k: after jobs[k]!Ack never jobs[k]~DeadLetter"), comp: component("var s: set K max 1", `if m in s { ${ACK} } else if size(s) == 0 { add m to s  ${NACK} } else { ${ACK} }`), want: ["property"] },
+  { name: "a lost Ack after a refusal", svc: plain + service(`${DL(2)}, loss 1 on jobs`, "property p: for each k: after jobs[k]!Ack until jobs[k]?Job: never jobs[k]~DeadLetter"), comp: ONCE, want: ["property"] },
+];
+
+const bound: LedgerProgram[] = [
+  ...[[1, 2], [1, 3], [2, 3]].map(([max, n]): LedgerProgram => ({ name: `max ${max}: ${n} refusals, then the bell`, svc: bell + service(DL(1), "property p: jobs~DeadLetter precedes bell!Gone", { ports: RING, max }), comp: thenBell(n), want: ["property"] })),
+  { name: "three dead letters after the bell", svc: bell + service(DL(1), "property p: after bell!Gone until jobs~Refused: at_most 2 jobs~DeadLetter", { ports: RING }), comp: thenBell(3), want: ["property"] },
+  { name: "two jobs answered, each given up at the cost of a dup, after the bell", svc: bell + service(`${DL(1)}, dup 2 on jobs`, "property p: after bell!Gone until jobs~Refused: at_most 2 jobs~DeadLetter", { ports: RING }), comp: component("var g: int[0..3] = 0", `if g < 2 { g = g + 1  ${ACK} } else if g == 2 { g = 3  send bell!Gone }`), want: ["property"] },
+  ...[1, 2].map((max): LedgerProgram => ({ name: `max ${max}: two dead letters after a third job`, svc: bell + service(DL(1), "goal p: reach bell!Gone, jobs~DeadLetter, jobs~DeadLetter", { ports: RING, max }), comp: thenBell(2), want: ["proved"] })),
+  { name: "the broker sends in the middle of a conversation: no bound", want: ["property", "limit"],
+    svc: KEYS + deliver({ ack: "A2", messages: "message Ping", more: "A2 ? Ping -> W3  W3 ! Ack -> Done  W3 ! Nack -> Ready" }) + BELL + service(RD, "property p: after bell!Gone until jobs~Refused: at_most 2 jobs!Nack", { ports: RING }),
+    comp: component("var g: int[0..4] = 0", `if g < 3 { g = g + 1 } else if g == 3 { g = 4  send bell!Gone }  ${ACK}`, `on jobs[m]?Ping { if g == 4 { ${NACK} } else { ${ACK} } }`) },
+];
+
+// messages whose dead letter nobody sees: a state is quiet only after their ends, which `viz run` adds to the counterexample
+const calls = plain + BELL + ADM, desk = "provides bell: Bell provides adm: Adm", OWED = "property p: after adm?Go respond bell!Gone";
+const refuseAll = component("var g: bool = false", `g = true  ${NACK}`, "on adm?Go { if not g { send bell!Gone } }");
+/** a second broker port, `work` */
+const twoPorts = (n: number, rule: string, time = "", more = "") => `${more}${calls}${service(`redeliver on jobs, redeliver on work, dead_letter 1 on jobs, dead_letter ${n} on work`, rule, { ports: `${desk} provides work: Deliver max 1${more && " provides clk: Clk"}`, time })}`;
+const RET = "property p: after work~DeadLetter respond bell!Gone", tick = "on clk?Tick(t) { }";
+const back = (more = "") => component("var g: bool = false", `g = true  ${NACK}`, `on work[m]?Job { if g { send work[m]!Nack } else { send work[m]!Ack } }  on adm?Go { }  ${more}`);
+const line = (s: string) => `type Height = timeline\ncontract Tl { message Open(by: Height[1..2])  queue 1  protocol { initial I  I ? Open -> E } }\n${s.replace("faults {", "provides tl: Tl  faults {")}`;
+const lined = (c: string) => c.replace("{ var", "{ var dl: Height = none  var").replace(/\}$/, " on tl?Open(by) { dl = by } }");
+const ends: LedgerProgram[] = ([
+  ["one message", calls + service(DL(1), OWED, { ports: desk }), refuseAll],
+  ["with a loss", calls + service(`${DL(2)}, loss 1 on jobs`, OWED, { ports: desk }), refuseAll],
+  ["with a dup", calls + service(`${DL(1)}, dup 1 on jobs`, OWED, { ports: desk }), refuseAll],
+  ["with time", calls + CLOCK + service(DL(1), OWED, { ports: `${desk} provides clk: Clk`, time: LAG }), refuseAll.replace(/\}$/, `${tick} }`)],
+  ["two ports", twoPorts(1, OWED), component("var g: bool = false  var h: bool = false", `g = true  ${NACK}`, "on work[m]?Job { if g { h = true }  send work[m]!Nack }  on adm?Go { if not h { send bell!Gone } }")],
+  ["two messages", calls + service(DL(1), OWED, { ports: desk }), component("var g: bool = false  var h: bool = false", `if g { h = true }  g = true  ${NACK}`, "on adm?Go { if not h { send bell!Gone } }")],
+  ["a goal sees the dead letter", calls + service(DL(1), `${OWED}  goal d: reach jobs~DeadLetter`, { ports: desk }), refuseAll],
+  ["after a message of another port came back", twoPorts(2, RET), back()],
+  ["after a message of another port came back, with time", twoPorts(2, RET, LAG, CLOCK), back(tick)],
+  ["with a timeline", line(calls + service(DL(1), OWED, { ports: desk })), lined(refuseAll)],
+  ["with a timeline, after a message of another port came back", line(twoPorts(2, RET)), lined(back())],
+] as const).map(([name, svc, comp]) => ({ name: `the ends of unseen messages: ${name}`, svc, comp, want: ["obligation"] }));
+
+const DEAD_EACH = "property p: for each k:";
+const respond: LedgerProgram[] = [
+  { name: "an answer owed after the dead letter", svc: plain + service(DL(1), `${DEAD_EACH} after jobs[k]~DeadLetter respond jobs[k]!Ack`), comp: ALWAYS, want: ["obligation"] },
+  { name: "a dead letter seen by its key", svc: plain + service(DL(1), `${DEAD_EACH} never jobs[k]~DeadLetter`), comp: ALWAYS, want: ["property"] },
+  { name: "an Ack owed after a Nack", svc: plain + service(DL(2), `${DEAD_EACH} after jobs[k]!Nack respond jobs[k]!Ack`), comp: ALWAYS, want: ["obligation"] },
+  { name: "a dead letter seen by its key beside another obligation", svc: calls + service(DL(1), `${OWED}  property r: for each k: after jobs[k]~DeadLetter never jobs[k]!Ack`, { ports: desk }), comp: refuseAll, want: ["obligation"] },
+  { name: "the dead letter owed after the first Nack of two: the broker may never deliver again", svc: plain + service(DL(2), `${DEAD_EACH} after jobs[k]!Nack respond jobs[k]~DeadLetter`), comp: ALWAYS, want: ["obligation"] },
+  { name: "nothing says how soon the broker gives up", svc: plain + CLOCK + service(DL(1), "property p: after jobs!Nack respond jobs~DeadLetter within 5s", { ports: "provides clk: Clk", time: LAG }), comp: component("", NACK, tick), want: ["property"] },
+  { name: "the same of a worker that never says Nack", svc: plain + CLOCK + service(DL(1), "property p: after jobs!Nack respond jobs~DeadLetter within 5s", { ports: "provides clk: Clk", time: LAG }), comp: component("", ACK, tick), want: ["proved"] },
+];
+
+export const ledgerPrograms: LedgerProgram[] = [...forgets, ...crossing, ...bound, ...ends, ...respond];

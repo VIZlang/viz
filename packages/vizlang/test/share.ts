@@ -38,7 +38,7 @@ const wrongCopy = (copy: typeof shareHooks.copy): string => {
     cv: [[c as Conv]], ik: "#1", dd: [{ p: 0, k: "#1", id: 1, r: [m] }], uk: [["#1"]], fg: ["x"], px: [["f"]] as unknown as Required<State>["px"], now: 3, tm: [null, 1], tc: [[2]],
     dk: { t: [1], h: [null], ta: [null] }, tl: { h: [1], r: [2] },
   };
-  const own: Required<Omit<Conv, keyof typeof c>> = { te: 4, rd: m, nk: 2 };
+  const own: Required<Omit<Conv, keyof typeof c>> = { te: 4, rd: m, nk: 2, gu: 1 };
   const states: [string, unknown][] = [["a plain state", s], ["a keyed state", { ...s, cv: [[c, c]] }],
     ["a keyed state with a conversation that is not open", { ...s, cv: [[{ ...c, o: 0, k: "#2", mv: "T", ev: "S", ci: [], last: null }, c], []] }]];
   for (const [k, x] of Object.entries(parts)) states.push([k, { ...s, [k]: x }], [`${k}, keyed`, { ...s, cv: [[c]], [k]: x }]);

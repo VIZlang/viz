@@ -17,7 +17,7 @@ import { brokerPorts } from "../src/check/brokers.js";
 import type { OracleResult } from "../src/check/oracle.js";
 import { gaps, orderedIn } from "../src/lang/ordered.js";
 import type { RType, Value } from "../src/lang/typecheck.js";
-import { Semantics, type Action, type State } from "../src/run/step.js";
+import { Semantics, type Action, type Event, type State } from "../src/run/step.js";
 import type { Program } from "./broker-corpus.js";
 
 export { describeProperty };
@@ -33,10 +33,11 @@ export class Explorer {
   /** the ports, by index, whose conversations B leaves unordered and whose replies C takes at once */
   readonly nb: number[];
   private readonly nc: number[];
-  /** `Sem`: the step function of a mutated copy, for the gates' mutations */
-  constructor(readonly p: Program, Sem: typeof Semantics = Semantics) {
+  /** `Sem`: the step function of a mutated copy, for the gates' mutations. `whole`: that of `viz run`, which forgets no message that waits
+   *  at a broker, and not that of the search */
+  constructor(readonly p: Program, Sem: typeof Semantics = Semantics, whole = false) {
     const impl = new DslComponent(p.component, p.service), per = p.component.per;
-    this.sem = new Sem(p.service, impl, per ? { per: per.type } : {});
+    this.sem = new Sem(p.service, impl, { ...(per ? { per: per.type } : {}), brokerSearch: !whole });
     if (this.sem.timed || this.sem.lines.length) throw new Error(`${p.name}: the explorer takes programs without time and timelines`);
     if (!p.service.ports.some((x) => x.contract.key)) throw new Error(`${p.name}: no keyed port`);
     this.colls = new Set(impl.variables().filter((v) => v.type.k === "map" || v.type.k === "set").map((v) => v.name));
@@ -65,8 +66,8 @@ export class Explorer {
     return r.state;
   }
 
-  /** The successor list of a canonical state, in the checker's order; every entry, also past a violation. */
-  successors(s: State): { a: Action; out: Out }[] {
+  /** The successor list of a canonical state, in the checker's order; every entry, also past a violation, with its events. */
+  successors(s: State): { a: Action; out: Out; events: Event[] }[] {
     const present = canonical(s, this.colls, this.ow).values;
     const opaque: Value[] = [...present, ...Array.from({ length: this.width }, (_x, k) => `#${present.length + 1 + k}`)];
     const o = this.ow ? orderedIn(s) : [], ordered: Value[] = [...o, ...gaps(o, this.ow).flat()];
@@ -81,7 +82,7 @@ export class Explorer {
         default: throw new Error(`${this.p.name}: a message field of type ${t.k}`);
       }
     };
-    const outs: { a: Action; out: Out }[] = [];
+    const outs: { a: Action; out: Out; events: Event[] }[] = [];
     for (const a of this.sem.enabled(s, values)) {
       // depth first, false before true, the first order first; a cut drops the action's runs not listed yet (D6)
       const runs = (ext: boolean[], watch: boolean[], order: number[]): boolean => {
@@ -90,9 +91,9 @@ export class Explorer {
           case "need_external": return runs([...ext, false], watch, order) && runs([...ext, true], watch, order);
           case "need_watch": return runs(ext, [...watch, false], order) && runs(ext, [...watch, true], order);
           case "need_order": { for (let i = 0; i < r.n; i++) if (!runs(ext, watch, [...order, i])) return false; return true; }
-          case "cut": outs.push({ a, out: { k: "cut" } }); return false;
-          case "violation": outs.push({ a, out: { k: "violation", what: `${r.kind}${r.property !== undefined ? ` of ${r.property}` : ""}` } }); return true;
-          case "ok": outs.push({ a, out: { k: "edge", to: r.state } }); return true;
+          case "cut": outs.push({ a, out: { k: "cut" }, events: [] }); return false;
+          case "violation": outs.push({ a, out: { k: "violation", what: `${r.kind}${r.property !== undefined ? ` of ${r.property}` : ""}` }, events: r.events }); return true;
+          case "ok": outs.push({ a, out: { k: "edge", to: r.state }, events: r.events }); return true;
           default: throw new Error(`${this.p.name}: ${a.type} gives ${r.k}`);
         }
       };

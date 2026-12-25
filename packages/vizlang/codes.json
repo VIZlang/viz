@@ -1030,6 +1030,19 @@
       ]
     },
     {
+      "code": "type.broker_second_message",
+      "area": "type",
+      "rule": "spec.md#brokers-01",
+      "summary": "A port with a broker freedom whose contract takes a second message before the component's Ack or Nack of the first.",
+      "values": [
+        "port",
+        "contract",
+        "state",
+        "message",
+        "first"
+      ]
+    },
+    {
       "code": "type.calendar_argument_count",
       "area": "type",
       "rule": "spec.md#dates-01",
@@ -1300,6 +1313,16 @@
       "summary": "A '~DeadLetter' event on a port without 'dead_letter N' in the faults.",
       "values": [
         "port"
+      ]
+    },
+    {
+      "code": "type.dead_letter_needs_redeliver",
+      "area": "type",
+      "rule": "spec.md#brokers-01",
+      "summary": "'dead_letter N' on a port without 'redeliver'.",
+      "values": [
+        "port",
+        "n"
       ]
     },
     {

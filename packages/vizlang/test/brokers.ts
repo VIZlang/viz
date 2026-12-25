@@ -13,6 +13,8 @@ import { parse } from "../src/lang/parser.js";
 import { buildModel, type Value } from "../src/lang/typecheck.js";
 import { DslComponent } from "../src/check/impl.js";
 import { Semantics, State } from "../src/run/step.js";
+import { generateBroker, generateReplies, secondJob } from "./broker-random.js";
+import { eachMutant } from "./mutant.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 
 let failures = 0, passes = 0;
@@ -38,14 +40,16 @@ ${vars}  on jobs[m]?Job(b) { ${job} }
 }
 `;
 
-/** the checker's verdict, the reference's at the same level, and the counterexample replayed by viz run */
+/** the checker's verdict, the reference's, not later than the checker's, and the counterexample replayed by viz run */
 function agree(name: string, s: string, c: string, want: "proved" | "violation") {
   const r = check(s, c);
-  const ref = referenceKeyed(s, c, { maxStates: 1_000_000 });
+  // (the reference forgets nothing, and any number of messages may wait at a broker: where they do, it does not end)
+  const ref = referenceKeyed(s, c, { maxStates: want === "proved" ? 60_000 : 1_000_000 });
   let ok = r.result === want, why = show(r);
-  if (r.result === "proved") ok &&= ref.result === "proved";
+  if (r.result === "proved") ok &&= ref.result === "proved" || ref.result === "inconclusive";
   else if (r.result === "violation") {
-    ok &&= ref.result === "violation" && ref.level === r.steps.length - 2 && ref.failures.some((f) => f.kind === r.kind && f.property === r.property);
+    // (the search takes some steps at once, and forgets messages: its run may have more steps than the shortest one)
+    ok &&= ref.result === "violation" && ref.level! <= r.steps.length - 2 && ref.failures.some((f) => f.kind === r.kind && f.property === r.property);
     const run = runComponent(s, c, { trace: r.steps });
     const same = run.result === "violation" && JSON.stringify(run.steps) === JSON.stringify(r.steps);
     ok &&= same;
@@ -65,9 +69,15 @@ console.log("[the language]");
   bad("redeliver on nope", "", /there is no port 'nope'/, "an unknown port");
   bad("redeliver on out", "", /the port is one it provides/, "a requires port", "  requires out: Publish max 1\n");
   bad("dead_letter 0 on jobs", "", /N is at least 1/, "dead_letter 0");
+  bad("dead_letter 2 on jobs", "", /without 'redeliver on jobs'.*Add 'redeliver on jobs'/, "dead_letter without redeliver");
+  {
+    const s = svc("dead_letter 2 on jobs, redeliver on jobs", ""), r = check(s.replace("provides jobs: Deliver max 1", "provides jobs: Deliver max 1\n  provides more: Deliver max 1").replace("dead_letter 2 on jobs,", "dead_letter 2 on jobs, more,"),
+      "component W for Worker { on jobs[m]?Job(b) { send jobs[m]!Ack }  on more[m]?Job(b) { send more[m]!Ack } }");
+    line(r.result === "error" && r.errors.length === 1 && r.errors[0].code === "type.dead_letter_needs_redeliver" && /on more'/.test(errs(r)), `the port that lacks it is named, whatever the order of the two: ${errs(r)}`);
+  }
   bad("redeliver on jobs, redeliver on jobs", "", /'redeliver' on port 'jobs' twice/, "redeliver twice");
   bad("redeliver on jobs", "  property p: never jobs~DeadLetter\n", /needs 'dead_letter N on jobs'/, "~DeadLetter without dead_letter");
-  bad("dead_letter 2 on jobs", "  property p: never jobs~Lost\n", /the '~' events are/, "an unknown ~ event");
+  bad("redeliver on jobs, dead_letter 2 on jobs", "  property p: never jobs~Lost\n", /the '~' events are/, "an unknown ~ event");
   const plain = check(`${STD}
 contract Bare {
   message Job(b: Body)
@@ -91,7 +101,7 @@ contract OnlyAck {
 }
 service S {
   provides jobs: OnlyAck max 2
-  faults { dead_letter 2 on jobs }
+  faults { redeliver on jobs, dead_letter 2 on jobs }
 }
 `, `component C for S { on jobs[m]?Job(b) { send jobs[m]!Ack } }`);
   line(noNack.result === "error" && /needs the message 'Nack', sent by the component/.test(errs(noNack)), `dead_letter without Nack: ${errs(noNack)}`);
@@ -101,17 +111,51 @@ service S {
 
 console.log("[AT10: dead_letter 3 and never jobs~DeadLetter]");
 const HANDLED = "  property handled: never jobs~DeadLetter\n";
-agree("a handler that always Nacks", svc("dead_letter 3 on jobs", HANDLED), comp("send jobs[m]!Nack"), "violation");
-agree("a handler that Nacks when the job fails", svc("dead_letter 3 on jobs", HANDLED), comp("if ok(b) { send jobs[m]!Ack } else { send jobs[m]!Nack }"), "violation");
+agree("a handler that always Nacks", svc("redeliver on jobs, dead_letter 3 on jobs", HANDLED), comp("send jobs[m]!Nack"), "violation");
+agree("a handler that Nacks when the job fails", svc("redeliver on jobs, dead_letter 3 on jobs", HANDLED), comp("if ok(b) { send jobs[m]!Ack } else { send jobs[m]!Nack }"), "violation");
 const twice = comp("if nacks < 2 and not ok(b) { nacks = nacks + 1  send jobs[m]!Nack } else { send jobs[m]!Ack }", "  var nacks: int[0..2] = 0\n");
-agree("a handler that Nacks at most twice", svc("dead_letter 3 on jobs", HANDLED), twice, "proved");
-agree("the same handler with dead_letter 2", svc("dead_letter 2 on jobs", HANDLED), twice, "violation");
+agree("a handler that Nacks at most twice", svc("redeliver on jobs, dead_letter 3 on jobs", HANDLED), twice, "proved");
+agree("the same handler with dead_letter 2", svc("redeliver on jobs, dead_letter 2 on jobs", HANDLED), twice, "violation");
 agree("a handler that always Acks", svc("redeliver on jobs, dead_letter 1 on jobs", HANDLED), comp("send jobs[m]!Ack"), "proved");
+// F9' (docs/design/f9-redelivery-proof.md): `N` counts the deliveries, and a lost Ack is followed by another one. Under the
+// rules before it, F9, the programs marked `new` were proved
 {
-  // the event carries the fields of the message the broker gave up on, and ends its conversation
-  const s = svc("dead_letter 1 on jobs", "  property kept: jobs?Job(b) precedes each jobs~DeadLetter(b)\n");
-  agree("~DeadLetter(b) binds the message's field", s, comp("send jobs[m]!Nack"), "proved");
-  const r = check(svc("dead_letter 1 on jobs", HANDLED), comp("send jobs[m]!Nack"));
+  const LOST = "redeliver on jobs, dead_letter 2 on jobs, loss 2 on jobs", all = agree("new: a handler that always Acks, as many Acks lost as deliveries", svc(LOST, HANDLED), comp("send jobs[m]!Ack"), "violation");
+  const said = all.result === "violation" ? all.steps[all.steps.length - 1].action : "";
+  line(/^the broker of 'jobs\[#\d\]' gives up on Job\(b="#\d"\): it had its last delivery, and no Ack came \(dead_letter\)$/.test(said), `the step says that the broker gave up: ${said}`);
+  agree("one lost Ack less", svc("redeliver on jobs, dead_letter 2 on jobs, loss 1 on jobs", HANDLED), comp("send jobs[m]!Ack"), "proved");
+  // a worker that answers later: a redelivery that comes while it works is rejected, and is a delivery all the same
+  // (the queue holds two replies: with one, the answer to a job that came again past the Ack finds it full)
+  const slow = (faults: string) => svc(faults, HANDLED, "  provides adm: Admin\n").replace("queue 1\n  protocol {\n    initial Ready", "queue 2\n  protocol {\n    initial Ready")
+    .replace("service Worker {", "contract Admin {\n  message Go\n  queue 1\n  protocol { initial I  I ? Go -> I }\n}\nservice Worker {");
+  const once = `
+component W for Worker {
+  var last: MsgKey
+  var failed: bool = false
+  on jobs[m]?Job(b) { last = m }
+  on adm?Go { if last != none { if failed { send jobs[last]!Ack } else { failed = true  send jobs[last]!Nack }  last = none } }
+}
+`;
+  agree("new: one Nack, by a worker that answers later", slow("redeliver on jobs, dead_letter 2 on jobs"), once, "violation");
+  // F9'-1: the broker does not wait for ever for the answer of the N-th delivery
+  agree("new: a worker that answers later, and always with an Ack", slow("redeliver on jobs, dead_letter 1 on jobs"), once.replace("if failed { send jobs[last]!Ack } else { failed = true  send jobs[last]!Nack }", "send jobs[last]!Ack"), "violation");
+  agree("new: a handler that sends no reply", svc("redeliver on jobs, dead_letter 2 on jobs", HANDLED), comp(""), "violation");
+  const one = (p: string) => slow("redeliver on jobs, dead_letter 1 on jobs").replace(HANDLED, `  property one: ${p}\n`);
+  agree("the worker that answers later, with the answer after the dead letter: one dead letter for a message", one("for each k: jobs[k]?Job precedes each jobs[k]~DeadLetter"), once, "proved");
+  // the place of a message is free once its Nack is sent: a second one is given up before the first
+  agree("the same without the key: the dead letters of two messages, after the second job", one("jobs?Job precedes each jobs~DeadLetter"), once, "violation");
+  const dedup = (s: string) => s.replace("Deliver max 1", "Deliver max 1 dedup");
+  agree("a Nack answered from its record is a delivery (OI-8)", dedup(svc("redeliver on jobs, dead_letter 2 on jobs, dup 1 on jobs", HANDLED)), comp("send jobs[m]!Nack"), "violation");
+}
+{
+  // the event carries the fields of the message the broker gave up on, and comes at some time after the last Nack is taken: another job
+  // may come between the two, so a property that ties the event to its job names the key
+  const s = (p: string) => svc("redeliver on jobs, dead_letter 1 on jobs", `  property kept: ${p}\n`);
+  agree("~DeadLetter(b) binds the message's field", s("for each k: jobs[k]?Job(b) precedes each jobs[k]~DeadLetter(b)"), comp("send jobs[m]!Nack"), "proved");
+  agree("the same without the key: another job comes before the dead letter", s("jobs?Job(b) precedes each jobs~DeadLetter(b)"), comp("send jobs[m]!Nack"), "violation");
+  agree("the dead letter is still to come after the last Nack, and comes", s("for each k: after jobs[k]!Nack respond jobs[k]~DeadLetter"), comp("send jobs[m]!Nack"), "proved");
+  agree("after the last Nack the component has the message no more", s("for each k: after jobs[k]!Nack until jobs[k]~DeadLetter: never jobs[k]?Job"), comp("send jobs[m]!Nack"), "proved");
+  const r = check(svc("redeliver on jobs, dead_letter 1 on jobs", HANDLED), comp("send jobs[m]!Nack"));
   const last = r.result === "violation" ? r.steps[r.steps.length - 1] as { events?: string[] } : {};
   line(r.result === "violation" && (last.events ?? []).some((e) => /~DeadLetter/.test(e)), `the trace shows the event: ${JSON.stringify(last.events)}`);
 }
@@ -137,12 +181,16 @@ component W for Worker {
 }
 `;
   const ONCE = "once: after jobs?Job until jobs!Ack or jobs!Nack: at_most 1 jobs?Job";
-  // at least once: a redelivery already on its way when the component sends Ack reaches a closed conversation, opens
-  // it again and is processed a second time (here the second Ack finds the queue full)
-  const twiceDone = agree("a redelivery in flight past the Ack is processed again", later(ONCE), c("send jobs[w]!Ack"), "violation");
-  const acts = twiceDone.result === "violation" ? twiceDone.steps.map((st) => (st as { action: string }).action) : [];
-  const again = acts.findIndex((x) => /delivers again Job/.test(x)), ack = acts.findIndex((x, k) => k > again && /up\[#1\]\?Done/.test(x));
-  line(again > 0 && ack > again && acts.slice(ack + 1).some((x) => /delivers jobs\[#1\]\?Job/.test(x)), `the counterexample: the redelivery, the Ack, then the copy delivered again (steps ${again}, ${ack})`);
+  // at least once: a redelivery already on its way when the component sends Ack reaches a closed conversation, opens it again and is
+  // processed a second time. That is no violation of `once`, which the Ack ends, and its answer always has room
+  agree("one job at a time, also with a redelivery on its way past the Ack", later(ONCE), c("send jobs[w]!Ack"), "proved");
+  {
+    const J = { port: "jobs", key: "#1" }, U = { port: "up", key: "#1" };
+    const past = runComponent(later(ONCE), c("send jobs[w]!Ack"), { trace: [{ type: "env_send", ...J, msg: "Job", values: ["#2"] }, { type: "deliver", ...J }, { type: "env_receive", ...U }, { type: "redeliver", ...J },
+      { type: "env_send", ...U, msg: "Done", values: [] }, { type: "deliver", ...U }, { type: "env_receive", ...J }, { type: "deliver", ...J }].map((act) => ({ act })) }) as unknown as { steps: { events?: string[] }[] };
+    const evs = past.steps.slice(-3).map((x) => (x.events ?? []).join(" ")).join(" / ");
+    line(evs === "up[#1]?Done jobs[#1]!Ack /  / jobs[#1]?Job up[#1]!Do", `the redelivery on its way, the Ack, then the copy processed again: ${evs}`);
+  }
   agree("after a Nack the message comes again", later("again: after jobs!Nack never jobs?Job"), c("send jobs[w]!Nack"), "violation");
   // viz run: a redelivered copy delivered while the component works is rejected
   const trace = [
@@ -219,9 +267,11 @@ component W for Worker per m: MsgKey {
     { act: { type: "env_receive", port: "jobs" } },
     { act: { type: "redeliver", port: "jobs" } },
     { act: { type: "deliver", port: "jobs" } },
+    { act: { type: "env_receive", port: "jobs" } },
+    { act: { type: "redeliver", port: "jobs" } },
   ] }) as unknown as Run;
   const ev = nack.steps.flatMap((st) => st.events ?? []);
-  line(ev.includes("jobs~DeadLetter"), `a per component: the second Nack, after a redelivery, is a dead letter (${ev.join(", ")})`);
+  line(ev.join() === "jobs?Job,jobs!Nack,jobs?Job,jobs!Nack,jobs~DeadLetter", `a per component: the second Nack, after a redelivery, is the last, and the broker then gives up (${ev.join(", ")})`);
   const ack = runComponent(perSvc, perComp("Ack"), { trace: [
     { act: { type: "env_send", port: "jobs", msg: "Job", values: ["#2"] } },
     { act: { type: "deliver", port: "jobs" } },
@@ -230,24 +280,94 @@ component W for Worker per m: MsgKey {
   line(ack.result !== "ok" && /not enabled/.test(JSON.stringify(ack)), `a per component: after Ack there is no redelivery (${ack.result}: ${(ack.message ?? ack.reason ?? "").slice(0, 120)})`);
 }
 
+console.log("[one message of a conversation at a time (F9'-8 (a))]");
+{
+  const text = (moves: string[], { faults = "redeliver on jobs", extra = "", messages = "message Job(b: Body)\n  message Note" } = {}) => `type MsgKey = opaque
+type Body = opaque
+contract C {
+  key m: MsgKey
+  ${messages}
+  message Ack
+  message Nack
+  queue 2
+${extra}  protocol {
+    initial R
+${moves.map((x) => `    ${x}`).join("\n")}
+  }
+}
+service S {
+  provides jobs: C max 1
+  faults { ${faults} }
+}
+`;
+  /** the error of the service: its code, its values and the text at its place; or "accepted" */
+  const said = (s: string, build = buildModel): string => {
+    try { build(parse(s, "service"), null); return "accepted"; } catch (e) {
+      const x = (e as { toJSON?: () => { code?: string; line?: number; column?: number; values?: Record<string, unknown> } }).toJSON?.();
+      return x ? `${x.code} at '${s.split("\n")[x.line! - 1].slice(x.column! - 1).trim()}' ${JSON.stringify(x.values)}` : String(e);
+    }
+  };
+  const E = (at: string, state: string, message: string, first: string) => `type.broker_second_message at '${at}' {"port":"jobs","contract":"C","state":"${state}","message":"${message}","first":"${first}"}`;
+  const ACK = ["W ! Ack -> D", "W ! Nack -> R"];
+  const rows: [string, string, string][] = [
+    ["the same message again before the answer", text(["R ? Job -> W", "W ? Job -> W", "W ? Note -> W", ...ACK]), E("W ? Job -> W", "W", "Job", "Job")],
+    ["another one", text(["R ? Job -> W", "W ? Note -> W", ...ACK]), E("W ? Note -> W", "W", "Note", "Job")],
+    ["after a reply that is no answer", text(["R ? Job -> P", "P ! Hello -> W", "W ? Note -> W", ...ACK], { messages: "message Job(b: Body)\n  message Note\n  message Hello" }), E("W ? Note -> W", "W", "Note", "Job")],
+    ["with dead_letter too", text(["R ? Job -> W", "W ? Note -> W", ...ACK], { faults: "redeliver on jobs, dead_letter 2 on jobs" }), E("W ? Note -> W", "W", "Note", "Job")],
+    ["with order none: the condition is on the protocol, not on the channel", text(["R ? Job -> W", "W ? Note -> W", ...ACK], { extra: "  order none\n" }), E("W ? Note -> W", "W", "Note", "Job")],
+    ["a state met with an answer and without one", text(["R ? Job -> W", "W ! Ack -> A", "W ! Nack -> R", "W ! Hello -> A", "A ? Note -> B", "B ! Ack -> D"], { messages: "message Job(b: Body)\n  message Note\n  message Hello" }), E("A ? Note -> B", "A", "Note", "Job")],
+    ["a second message after the Ack", text(["R ? Job -> W", "W ! Ack -> A", "W ! Nack -> R", "A ? Note -> B", "B ! Ack -> D"]), "accepted"],
+    ["a second message after the Nack", text(["R ? Job -> W", "W ! Ack -> D", "W ! Nack -> A", "A ? Note -> B", "B ! Ack -> D"]), "accepted"],
+    ["either of two first messages", text(["R ? Job -> W", "R ? Note -> W", ...ACK]), "accepted"],
+    ["a transition that no conversation reaches", text(["R ? Job -> W", "X ? Note -> X", "X ? Job -> X", ...ACK]), "accepted"],
+    ["the same contract with no broker on the port", text(["R ? Job -> W", "W ? Note -> W", ...ACK], { faults: "loss 1 on jobs" }), "accepted"],
+  ];
+  for (const [name, s, want] of rows) { const got = said(s); line(got === want, `${name}: ${got}`); }
+  // a timeout ends the conversation, so none stands between two messages
+  const timed = text(["R ? Job -> W", "W after 5s ! Nack -> D", ...ACK, "R ? Note -> W"]).replace("  faults", "  time { timer lag 50ms }\n  faults");
+  line(said(timed) === "accepted", `a contract timeout while the answer is due: ${said(timed)}`);
+  // each part of the condition left out: a row above, or the timeout, shows it
+  const T = "lang/typecheck.ts" as const, all: [string, string, string][] = [...rows, ["a timeout", timed, "accepted"]];
+  await eachMutant([
+    { name: "no contract is refused", file: T, from: "if (second) err(", to: "if (second && !second) err(" },
+    { name: "a Nack is no answer", file: T, from: 't.msg === "Ack" || t.msg === "Nack" ? undefined : first', to: 't.msg === "Ack" ? undefined : first' },
+    { name: "any reply is an answer", file: T, from: 't.msg === "Ack" || t.msg === "Nack" ? undefined : first', to: "undefined" },
+    { name: "a state is met once, with an answer or without", file: T, from: "if (next === undefined ? other.has(t.to) : open.has(t.to)) continue;", to: "if (other.has(t.to) || open.has(t.to)) continue;" },
+    { name: "the last transition, not the first", file: T, from: "const t = d.transitions.find((x) => x.dir", to: "const t = [...d.transitions].reverse().find((x) => x.dir" },
+    { name: "every state counts, reached or not", file: T, from: "&& open.has(x.from));\n  return t && { ...t, first: open.get(t.from)! };", to: "&& (open.has(x.from) || !other.has(x.from)));\n  return t && { ...t, first: open.get(t.from) ?? \"\" };" },
+  ], async (m, _check, loadFile) => {
+    const { buildModel: build } = (await loadFile(T)) as { buildModel: typeof buildModel }, bad = all.find(([, s, want]) => said(s, build) !== want);
+    line(!!bad, `mutation "${m.name}": ${bad ? `fails '${bad[0]}'` : "NOT FOUND"}`);
+  }, true, false);
+  // the programs of the generators, with a second job before the reply: each is refused, and not without it
+  let refused = 0;
+  const seeds = Array.from({ length: 300 }, (_x, i) => i), wrong: string[] = [];
+  for (const g of [...seeds.map((i) => generateBroker(i)), ...seeds.map((i) => generateReplies(i))]) {
+    if (said(g.svc) !== "accepted") wrong.push(`${g.seed}: ${said(g.svc)}`);
+    if (said(secondJob(g.svc)).startsWith("type.broker_second_message at '")) refused++; else wrong.push(`${g.seed}, a second job: ${said(secondJob(g.svc))}`);
+  }
+  line(!wrong.length && refused === 600, `${refused} random programs refused with a second job before the reply, and accepted without${wrong.length ? `; ${wrong[0]}` : ""}`);
+}
+
 console.log("[dedup with redeliver]");
 {
-  // a record stays while the broker may still redeliver its message, even once the client's last message is another
+  // the broker sends one message of a key at a time (rule 1 of its ledger), and the record of a message stays while it may come again
   const loop = `${STD}
 contract Loop {
   key m: MsgKey
   message Job(b: Body)
   message Ack
+  message Nack
   queue 2
-  protocol { initial R  R ? Job -> W  W ? Job -> W  W ! Ack -> R }
+  protocol { initial R  R ? Job -> W  W ! Ack -> R  W ! Nack -> R }
 }
 service S {
   provides jobs: Loop max 1 dedup
-  faults { redeliver on jobs }
+  faults { redeliver on jobs, loss 1 on jobs }
 }
 `;
-  const handler = `component C for S { on jobs[m]?Job(b) { } }`;
-  // the step function itself: the first Job handled (its record, and `rd`), then a second one sent before any Ack
+  const handler = `component C for S { on jobs[m]?Job(b) { send jobs[m]!Nack } }`;
+  // the step function itself: the first Job answered with a Nack (its record, and `rd`)
   const model = buildModel(parse(loop, "service"), parse(handler, "component"));
   const sem = new Semantics(model.service, new DslComponent(model.component!, model.service), {});
   const go = (st: State, a: object) => { const r = sem.step(st, a as never); if (r.k !== "ok") throw new Error(`${JSON.stringify(a)}: ${r.k}`); return r.state; };
@@ -255,20 +375,21 @@ service S {
   st = go(st, { type: "env_send", port: "jobs", key: "#1", msg: "Job", values: ["#2"] });
   st = go(st, { type: "deliver", port: "jobs", key: "#1" });
   const firstId = st.dd![0]?.id;
-  st = go(st, { type: "env_send", port: "jobs", key: "#1", msg: "Job", values: ["#3"] });
-  line(firstId !== undefined && st.dd!.some((r) => r.id === firstId), `the first Job's record stays while the broker may redeliver it, though the client's last message is the second (${JSON.stringify(st.dd)})`);
-  // a redelivery needs an empty queue and the replies taken: not while the second Job waits
+  st = go(st, { type: "env_receive", port: "jobs", key: "#1" });
+  line(firstId !== undefined && st.dd!.some((r) => r.id === firstId), `the Job's record stays while the broker may redeliver it (${JSON.stringify(st.dd)})`);
   const values = (t: { k: string; values?: string[] }) => (t.k === "opaque" ? ["#2", "#3", "#4"] : t.k === "bool" ? [false, true] : []) as never[];
-  line(!sem.enabled(st, values as never).some((a) => a.type === "redeliver"), "no redelivery while the second Job waits in the queue");
-  // after it, the redelivered copy of the message the component has not acknowledged is answered from its record
+  const can = sem.enabled(st, values as never).flatMap((a) => ("key" in a && a.key === "#1" ? [a.type] : []));
+  line(can.join() === "redeliver", `the broker keeps the message, so it sends no other Job of that key, and may deliver this one again: ${can.join()}`);
+  // the redelivered copy of the message the component has not acknowledged is answered from its record
   const run = runComponent(loop, handler, { trace: [
     { act: { type: "env_send", port: "jobs", key: "#1", msg: "Job", values: ["#2"] } },
     { act: { type: "deliver", port: "jobs", key: "#1" } },
+    { act: { type: "env_receive", port: "jobs", key: "#1" } },
     { act: { type: "redeliver", port: "jobs", key: "#1" } },
     { act: { type: "deliver", port: "jobs", key: "#1" } },
   ] }) as unknown as { result: string; message?: string; steps: { action: string }[] };
   const last = run.steps[run.steps.length - 1]?.action ?? run.message ?? run.result;
-  line(/replies it recorded for that message \(dedup\)/.test(last), `a redelivered copy during processing is replayed: ${last}`);
+  line(/replies it recorded for that message \(dedup\)/.test(last), `a redelivered copy of the Job is replayed: ${last}`);
 }
 
 console.log("[redeliver: once the broker took the replies, and once]");
@@ -321,9 +442,9 @@ console.log("[the runtime: a redelivery before the Nack settles (L0-F1, L0-F10)]
     `the redelivery is received (${d2.outcome} ${ev(d2)} ${d2.violation?.kind ?? ""}), and both Nacks are in flight`);
   rt.settle("e", "jobs", out[0].id);
   line(flight().join() === out[1]?.id, "the settlement of the first Nack leaves the second one in flight");
-  // a message that does not imply the receipt settles nothing: a new job on another key
+  // a message that does not imply the receipt settles nothing: a new job on another key, whose place the Nack gave back
   const d3 = rt.receive("e", "jobs", "Job", ["#c"], { key: "#q", id: "j2" });
-  line(d3.outcome === "refused" && flight().join() === out[1]?.id, `an opening on another key implies nothing of #k (${d3.outcome})`);
+  line(d3.outcome === "received" && flight().join() === out[1]?.id, `an opening on another key implies nothing of #k (${d3.outcome})`);
   // a lost message is not taken: the broker's state does not move, and a redelivery then implies nothing
   rt.settle("e", "jobs", out[1].id, "lost");
   const d4 = rt.receive("e", "jobs", "Job", ["#b"], { key: "#k", id: "j1" });
@@ -589,7 +710,7 @@ service S { provides api: Api }
     `B settled before A: ${left} left in flight, A's late settlement changes nothing, and the next Go is ${d.outcome} [${d.events.map((e) => `${e.dir}${e.msg}`).join(" ")}] ${d.violation?.kind ?? ""}`);
 }
 
-console.log("[-0 in a message the runtime receives: 0 in every event, the dead letter's too]");
+console.log("[-0 in a message the runtime receives: 0 in every event]");
 {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-zero-"));
   const s = `type MsgKey = opaque
@@ -603,14 +724,14 @@ contract Deliver {
 }
 service Worker {
   provides jobs: Deliver max 1
-  faults { dead_letter 1 on jobs }
+  faults { redeliver on jobs, dead_letter 1 on jobs }
 }
 `;
   const g = await loadGenerated(load(s, `component W for Worker { on jobs[m]?Job(b) { send jobs[m]!Nack } }`), dir, "zero");
   const rt = new Runtime(g, {});
   const d = rt.receive("e", "jobs", "Job", [-0], { key: "#k" });
-  const vals = d.events.flatMap((e) => (e.msg === "Job" || e.msg === "DeadLetter" ? [`${e.msg}:${Object.is(e.values[0], -0) ? "-0" : String(e.values[0])}`] : []));
-  line(vals.includes("DeadLetter:0") && vals.every((x) => !x.endsWith(":-0")), `-0 in a received Job: its events and the dead letter have 0 (${vals.join(" ")})`);
+  const vals = d.events.flatMap((e) => (e.msg === "Job" ? [`${e.msg}:${Object.is(e.values[0], -0) ? "-0" : String(e.values[0])}`] : []));
+  line(vals.join() === "Job:0", `-0 in a received Job: its event has 0 (${vals.join(" ")})`);
 }
 
 console.log("[durable (F10): the profile, as warnings]");

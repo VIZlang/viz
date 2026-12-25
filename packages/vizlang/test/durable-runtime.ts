@@ -6954,18 +6954,6 @@ async function gateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const eh = (() => { try { return hq.receive("h", "jobs", "Job", ["#1"], { id: "j1", key: "#1", retry: true, ack: () => {} }).outcome; } catch (e) { return e as Error; } })();
     f.ok(eh instanceof Error && /response horizon/.test(eh.message),
       `[${b}] on a port whose broker redelivers, a retry whose commit left the response horizon is not run (Q10) (${String(eh)})`);
-    // a dead letter alone redelivers nothing: on such a port a copy is a copy, and spends the port's dup
-    const dl = load(fs.readFileSync(path.join(ROOT, "examples", "queue-worker", "service.viz"), "utf8").replace("faults { redeliver on jobs, dead_letter 3 on jobs }", "faults { dead_letter 10 on jobs, dup 1 on jobs }"),
-      fs.readFileSync(path.join(ROOT, "examples", "queue-worker", "component.viz"), "utf8"));
-    const dGen = await generatedFor(mod, dl, "queue-worker-dead-letter");
-    const dCalls: string[][] = [];
-    const dd = new mod.D.DurableRuntime(dGen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, transport: (h) => h.done("taken"), externals: { run: () => false },
-      onBreach: (_x, br) => { dCalls.push([...br]); } });
-    dd.start();
-    const dOuts = [1, 2, 3].map(() => { try { const r = dd.receive("d", "jobs", "Job", ["#1"], { id: "j1", key: "#1", ack: () => {} }); return r.outcome === "violation" ? `violation ${JSON.stringify(r.violation)}` : r.outcome; } catch (e) { return String(e); } });
-    const dBeyond = dCalls.filter((c) => c.some((t) => /beyond the port's dup budget/.test(t)));
-    f.ok(dOuts.every((o) => o === "received") && dBeyond.length === 1,
-      `[${b}] a port with a dead letter and no redelivery: two copies, one dup, the second beyond it (${JSON.stringify(dOuts)}; ${JSON.stringify(dCalls)})`);
   }
   // input copies on a provides port without dedup: the handler runs; the copy of the queue's last id spends the port's
   // one dup, one out of place is a breach, and one beyond the budget is another

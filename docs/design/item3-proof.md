@@ -5,9 +5,10 @@ It states what the checker does with a broker today, what "a broker as a built-i
 theorems, their proofs, the effect on the search (state count, order, PO18), how the result composes with the
 runtime and the durable runtime, the rows it adds to the assumption ledger, the gates, the milestones, the open items
 and the owner's decisions. **Status: M1 and M2 are built** (sections 15.1 and 15.2): the mode, the conditions, the
-measurements, and layer B, on with `--brokers native` alone. F9', which was to land before M2, is built and off: it changes
-verdicts, so it waits for the owner's review ([f9-redelivery-proof.md](f9-redelivery-proof.md)). Layer C is not built. A
-proof that does not close stops its layer.
+measurements, and layer B, on with `--brokers native` alone. F9' ([f9-redelivery-proof.md](f9-redelivery-proof.md)), the ledger of
+the broker, landed after M2, approved by the owner with the results it changes. Sections 1.1, 1.3, 3.2 and 6 (layer B) are stated and measured
+with it. **Sections 3.3, 3.4, 7 and 8, of layer C, and 15 are of the rules before it:** layer C is not built, and its proof has to be made again
+first (OI-12). A proof that does not close stops its layer.
 
 ## 0. The results in brief
 
@@ -18,7 +19,8 @@ proof that does not close stops its layer.
 - **Where the search spends its states.** Two sources, both measured (section 1.3): the conversations of a broker
   port are kept in the order they opened, so two states that differ only in that order are two states; and the
   broker's take of the component's `Ack` or `Nack` is a step of its own, which interleaves with everything else. On
-  the queue worker with two jobs at once, 209,450 states fall to 11,790 when both are removed.
+  the queue worker with two jobs at once, 209,450 states fell to 11,790 when both were removed, before F9'. With F9' both sources are
+  smaller (an answered job leaves the state, and the search takes some answers first), and the same program has 37 and 25.
 - **"Native" is three layers, each with its own theorem** (section 2):
   - **A, a compact broker record** (an injective re-encoding): Theorem A, an isomorphism of the graphs. Everything is
     byte for byte the same, PO18 included, except the output's mode fields (`search.brokers`, section 10). Built only
@@ -40,10 +42,9 @@ proof that does not close stops its layer.
   mechanically (G3) is the one 0.4's new forms need (section 12).
 - **Open items** (section 16): the reply's take with `loss` or `dup` on the port (OI-2, with a proof sketch), time on
   a broker port (OI-3), symmetry on every keyed port (OI-4), `Publish` (OI-5), layer C with `pure` externals over
-  opaque values (OI-7), and a question on F9 itself: a real broker redelivers a message whose `Ack` was lost, where
-  the reference offers a reopening of the key instead (OI-1, decided by Q8 (b): F9' in 0.2, before M2); and, with
-  F9', a message that always fails on a port with `dedup` and `dead_letter N` (`N` at least 2), whose replayed `Nack`s
-  never reach the bound: without end with `redeliver`, up to the `dup` budget with `dup` (OI-8).
+  opaque values (OI-7). Two questions on F9 itself are closed by F9' (Q8 (b)): a real broker redelivers a message whose
+  `Ack` was lost, where F9 offered a reopening of the key instead (OI-1); and a message that always fails on a port with
+  `dedup` and `dead_letter N` (`N` at least 2) never reached the bound (OI-8).
 
 ## 1. What 0.1 does: the reference broker `R`
 
@@ -60,34 +61,22 @@ the typechecker requires a contract with `key`, `Ack`, and `Nack` for `dead_lett
 | `mv`, `ev` | the component's and the peer's protocol states | the rules | reset to the initial state when final |
 | `ci`, `co` | the queues to and from the component | sends, faults | deliveries, takes, losses |
 | `last` | the client's last message (rule 8, `resend`) | `env_send` | the entry's removal |
-| `rd` | the last message delivered, while not acknowledged (F9) | each delivery | the component's `Ack`; the dead letter |
-| `nk` | the `Nack`s of the message (F9, `dead_letter`) | each `Nack` the component sends | `Ack`; the dead letter |
+| `rd` | the message that the broker keeps (F9') | each send of the broker | the taking of its `Ack`; the dead letter |
+| `nk` | the broker's sends of `rd`, at most `N`; `N + 1` once the last `Nack` is taken: *due* (`dead_letter`) | each send, the taking of the last `Nack` | with `rd` |
+| `g`, on a message in flight and on `last` | the broker is done with its message: *stale* | the taking of an `Ack` or of the last `Nack`; the dead letter | never; the message goes |
+| `gu` | the same mark on the conversation that the component is in: its answers are stale | as `g`, or the delivery of a stale message | the component's taking of a message without the mark; the end of the conversation |
 
 The broker's moves are the generic peer's moves on its contract, plus F9's:
 - `env_send p[k] Job(v)`: any body the search offers (values present, or new), whenever the peer's state allows it;
 - `env_receive p[k]`: the broker takes the head of `co` (its "take" of the component's reply); it moves `ev`, has no
   event, and once `ev` is final it resets;
-- `redeliver p[k]`: a copy of `rd` into `ci`, enabled when `rd` is set and both queues of the conversation are empty,
-  moving `ev` as a send would;
-- the component's `Ack` clears `rd` and `nk` at its send (`brokerReply`); its `N`-th `Nack` sent by a handler emits
-  `p~DeadLetter`, ends the conversation on the component's side and drops the copies in `ci`;
+- `redeliver p[k]`: the broker sends `rd` again, or, when `nk` has reached `N`, gives it up with `p~DeadLetter`; when it may, and
+  what the answers do, are the rules of section 1 of [f9-redelivery-proof.md](f9-redelivery-proof.md);
 - on a `dedup` port, the delivery of a copy whose message id has a record (a redelivered copy and a `dup` copy carry
-  their message's id) runs no handler: `deliver` pushes the recorded replies into `co` and returns `replayed`, and
-  `brokerReply` is not called for them. So a replayed `Nack` does not count toward the dead letter (`nk` unchanged) and
-  does not clear or move `rd`. A probe of the step function confirms it: on a `dedup` port with `dead_letter 2` and a
-  handler that always sends `Nack`, three redeliveries of the first message are each replayed, `nk` stays 1 and no
-  `p~DeadLetter` happens (so on a port with `redeliver`, `dedup` and `dead_letter N`, `N` at least 2, a message whose
-  handler always sends `Nack` is redelivered without end: open item OI-8; with `dead_letter 1` the handler's first
-  `Nack`, on the first delivery, which no record answers, dead-letters it), while without `dedup` the first redelivery
-  runs the handler and dead-letters. No broker redelivery replays an `Ack`: the component's `Ack` clears `rd`, so the
-  broker never redelivers an acknowledged message. A copy made by `dup` (rule 7) while the `Job` waited in `ci`, on a
-  port whose budget allows it, can still be delivered after its original's handler sent `Ack`: it is replayed like any
-  copy with a record, the recorded `Ack` pushed into `co` without `brokerReply` (`rd` and `nk` stay cleared); after a
-  `Nack`, the recorded `Nack` is replayed the same way, `nk` unchanged, where without `dedup` the copy runs the handler
-  and its `Nack` counts: with `dup` alone, at most the `dup` budget's uncounted `Nack`s in a run (OI-8). Under NC (c2:
-  no `dup`) no such copy exists;
-- after every step, `tidy` removes an entry whose component is out (`o = 0`) and whose queues are empty, and drops
-  the `dedup` records no copy can reach.
+  their message's id) runs no handler: `deliver` pushes the recorded replies into `co` and returns `replayed`;
+- after every step, `tidy` removes an entry whose component is out (`o = 0`), whose queues are empty and which has no `rd`, and
+  drops the `dedup` records no copy can reach. In the search, an entry with nothing but its `rd` may lose its key and its opaque
+  values, or go whole (section 3 of the same note).
 
 The checker for programs with keys (`exploreKeyed`, `src/check/keyed.ts`) stores each state by its canonical form
 `κ(s)`: opaque values and message ids renamed `#1`, `#2`, … by first appearance in a fixed traversal, ordered values
@@ -109,26 +98,27 @@ two new ones, every external result and `for each` choice) counted the states of
 `B`, each state replaced by the least `κ` over the orders of its conversations (one state per orbit, so the same
 count as with `ρ` of section 3.2, which takes the least over the sorted orders); `C`, the broker's takes of the
 component's replies made at once, in the step that sends them; and both. Its `R` column reproduces the checker's
-count where the checker explores the whole graph (1,206 and 2,322, as `scripts/bench.ts`); for a violation it
-finishes the level of the first one, where the checker stops at it (the checker's 60,258 for "dead_letter 3, max 2").
-M1 made the explorer a test tool (`test/broker-explorer.ts`, run by `test/broker-measure.ts`), whose counts these are. Two
-rows differ from the scratch explorer's: "dead_letter 3, max 2" has 92,028 states in `R` and 20,598 in `C`, where the
-draft had 91,914 and 20,507. The checker's own expansion of the states (`expandOne` of `keyed.ts`), run level by level to
-the end of the violating one, gives 92,028 as well. The row of `kept` has 209,450, 58,414 and 46,108, where the draft
-had 209,085, 58,225 and 46,064; `viz check` proves that program with 209,450 states, at the draft's commit too.
+count where the checker explores the whole graph; for a violation it finishes the level of the first one, where the checker stops
+at it. M1 made the explorer a test tool (`test/broker-explorer.ts`, run by `test/broker-measure.ts`), whose counts these are, with
+the rules of F9'. The first queue worker keeps its count in a component `per` key, so `max` does not matter to it. (`C` is what
+the closure of section 3.4 would store on these programs, a measurement and no claim: OI-12.)
 
 | Program | `R` | `B` | `C` | `B` and `C` | verdict (the same in every column) |
 |---|---|---|---|---|---|
-| queue worker, `dead_letter 3`, `max 1` | 1,206 | 638 | 518 | 284 | proved |
-| queue worker, `dead_letter 5`, `max 1` | 2,322 | 1,218 | 1,010 | 548 | proved |
-| queue worker, `dead_letter 2`, `max 2`, property `kept` of the conformance case instead of `handled` | 209,450 | 58,414 | 46,108 | 11,790 | proved |
-| queue worker, `dead_letter 3`, `max 2` | 92,028 | 16,812 | 20,598 | 4,345 | violation of `handled`, at level 10 (`R`, `B`), 8 (`C`) |
-| always-nack worker, `dead_letter 3`, `max 2` | 20,200 | 3,865 | 5,429 | 1,181 | violation of `handled`, at level 8, 6 |
-| conformance case `broker`, `max 1` | 283 | 159 | 179 | 103 | violation of `handled`, at level 5, 4 |
-| conformance case `broker`, `max 2` | 2,779 | 633 | 507 | 179 | violation of `handled`, at level 5, 4 |
+| queue worker, `dead_letter 3`, `max 1` | 42 | 42 | 22 | 22 | proved |
+| queue worker, `dead_letter 5`, `max 1` | 74 | 74 | 38 | 38 | proved |
+| queue worker, `dead_letter 2`, `max 2`, property `kept` of the conformance case instead of `handled` | 37 | 37 | 25 | 25 | proved |
+| queue worker, `dead_letter 3`, `max 2` | 42 | 42 | 22 | 22 | proved |
+| always-nack worker, `dead_letter 3`, `max 2` | 1,768 | 783 | 428 | 211 | violation of `handled`, at level 10 (`R`, `B`), 7 (`C`) |
+| conformance case `broker`, `max 1` | 70 | 66 | 52 | 52 | violation of `handled`, at level 7, 5 |
+| conformance case `broker`, `max 2` | 845 | 367 | 417 | 209 | violation of `handled`, at level 7, 5 |
 
-The order of conversations matters even at `max 1`: an entry stays while its reply or a refused opening is in flight,
-so a port holds up to `max + 1` entries. These numbers are evidence for the design, not part of any proof; section 15.1
+Before F9' the same seven rows had 1,206, 2,322, 209,450, 92,028, 20,200, 283 and 2,779 states in `R`, and 284, 548, 11,790,
+4,345, 1,181, 103 and 179 with both layers; most of that was orders of jobs that were answered. A worker that answers in a later
+step is where layer B matters now: with `max` jobs that are alike `R` has (3^(max + 1) - 1) / 2 states (compared up to `max 8`:
+9,841), and `B` 165; at `max 12` `B` has 455 (`test/brokers-orbit.ts`).
+
+These numbers are evidence for the design, not part of any proof; section 15.1
 has those of the whole corpus.
 
 ## 2. What "a broker as a built-in" means
@@ -210,7 +200,7 @@ The **level** of a node is its distance from the initial node.
 For a state `s` and a permutation `π = (π_p)` of the entries of `cv[p]` for each broker port `p` under NB, `π·s` is `s`
 with those entries reordered. The **signature** of an entry is what renaming does not change: its protocol states (`mv`,
 `ev`), `o`, the names and shapes of the messages in its queues, `last` and `rd` with their opaque values and message ids
-left out and each ordered value written as its rank name, `nk` and its flags; signatures are ordered by their text. The
+left out and each ordered value written as its rank name, `nk` and the marks `g` and `gu`; signatures are ordered by their text. The
 rank name of an ordered value is the name `canonical` gives it, `~r·(ow + 1)` for its rank `r` among the distinct
 ordered values of the whole state, and the text `sortEntries` sorts a map's entries by; ranks do not change when entries
 are permuted or when ordered values are renamed preserving their order (which `κ` does not see). Raw ordered values
@@ -263,14 +253,20 @@ that Lemma B2 and Theorem B need, and leaves only the orders inside classes of e
 
 ### 3.3 The broker machine
 
+(Of the rules before F9', as sections 3.4, 7 and 8: OI-12.)
+
 For a conversation of a port under NC, the reachable values of `(mv, ev, ci, co, rd, nk)` follow one small machine,
 which Lemma C0 proves:
-- *ready*: `ev = Ready`, queues empty; the broker may send `Job(v)` (a new message) or, with `rd` set, redeliver `rd`;
+- *ready*: `ev = Ready`, queues empty; the broker may send `Job(v)` (a new message) or, with `rd` set and `nk < N`,
+  redeliver `rd`;
 - *offered*: a `Job` (original or copy) in `ci`, `ev = Working`; it is delivered (rule 5), rejected (rule 4), on a
   `dedup` port replayed from its record (a copy: to *replied* when the record holds the handler's `Nack`, back to
-  *handling* when it holds no reply) or, for a copy, discarded with the dead letter;
+  *handling* when it holds no reply; at `nk = N` a `Nack` replayed is the dead letter, and *replied* has `o = 0`) or, for a
+  copy, discarded with the dead letter. Every delivery but the discarded one counts in `nk`;
 - *handling*: `mv = Working`, queues empty, the component has not replied (its handler sent nothing); only
-  `redeliver` (a copy the component's protocol rejects, or on a `dedup` port replays with no reply) moves it;
+  `redeliver` moves it: while `nk < N` a copy, which the component's protocol rejects, or on a `dedup` port is replayed with no reply; at
+  `nk = N` the dead letter, to *given up*;
+- *given up*: `mv = ev = Working`, queues empty, no `rd`. No handler answers any more (c3), so nothing moves it;
 - *replied*: the component's `Ack` or `Nack` in `co` (sent by its handler, or replayed from a `dedup` record),
   `ev = Working`, `ci` empty; only the take moves it, to *ready* (after `Nack`) or to the removal of the entry (after
   `Ack`, or after the dead letter).
@@ -360,6 +356,9 @@ and `checkState(π·s) = checkState(s)`, with the same goal positions.
   send, some entry owes a reply;
 - `freshId`, `freshValue` and the values the search offers are sets of the values present; `introduce` (the
   `for each` choices) reads the action's values and the set of values present;
+- a waiting message that the search keeps without its key (F9') is one of a kind: each step sorts them by their text, a return is
+  offered once for each kind, and names the first of it; and the answers that the search takes first are offered for every
+  conversation that has one, not for the first (section 4 of f9-redelivery-proof.md, Lemma T);
 - the `dedup` records are found by port, key and id; the monitors and the goals read events, which name keys by
   value;
 - a handler sees no conversation, only the key it is bound to;
@@ -441,7 +440,7 @@ it is. So the result and the first level are the same, but `states(N) ≤ states
 All of this section assumes NC for the ports it names; other ports are searched as in `R`.
 
 **Lemma C0 (the machine of 3.3).** In every reachable state, each conversation `c` of a port under NC is in one of the
-four situations of section 3.3. In particular `|co| ≤ 1`; `ci` holds at most one message; and when `co` is not empty,
+five situations of section 3.3. In particular `|co| ≤ 1`; `ci` holds at most one message; and when `co` is not empty,
 `ev = Working` and `ci` is empty.
 
 *Proof.* By induction over the steps. The initial state has no entry. An entry is created by `env_send Job` from *ready*
@@ -451,15 +450,18 @@ every send on `p` in that run goes to `c`, and by `Deliver`'s protocol at most o
 run with a violation in `R` and in `N` alike). So the run ends in *replied* or, with no send, in *handling*. On a
 `dedup` port, a delivery from *offered* of a copy whose id has a record is replayed instead (`deliver`, before the
 protocol gate): every redelivered copy has one, since its message was handled and `tidy` keeps the record while `rd` is
-set. No handler runs and `brokerReply` is not called, so `mv`, `rd` and `nk` are unchanged, `ci` is empty,
+set. No handler runs and `brokerReply` is not called, so `mv` and `rd` are unchanged, `nk` is one more, `ci` is empty,
 `ev = Working` (the redelivery moved it), and `co` receives the recorded replies: `[Nack]` when the handler sent `Nack`
-(the copy was redelivered from *ready*), so the entry is in *replied*; none when the handler sent nothing (the copy was
+(the copy was redelivered from *ready*), so the entry is in *replied*, with the dead letter and `o = 0` when `nk` is now `N`; none
+when the handler sent nothing (the copy was
 redelivered from *handling*), so it is back in *handling*. The record of a handler that sent `Ack` is never replayed:
-`Ack` cleared `rd`, so no copy of its message is redelivered, and by (c2) no `dup` makes one. A delivery the protocol
+`Ack` cleared `rd` at its send (by (c2) no `loss` budget covers the port), so no copy of its message is redelivered, and by (c2)
+no `dup` makes one. A delivery the protocol
 rejects leaves `mv` as it was and empties `ci`. An opening refused beyond `max` empties `ci`, leaves `o = 0`, and `tidy`
-removes the entry. From *handling*, the only moves on `c` are `redeliver` (enabled: `rd` set, queues empty;
+removes the entry. From *handling*, the only moves on `c` are `redeliver` (enabled while `nk < N`: `rd` set, queues empty;
 `ev = Working` has no send, so `ev` stays) and the delivery of that copy, which `mv = Working` rejects, or which a
-`dedup` port replays with no reply (above): back to *handling* either way. From *replied*, `env_send` is disabled
+`dedup` port replays with no reply (above): back to *handling* either way; and at `nk = N` the dead letter, to *given up*, where `rd` is gone, so
+`redeliver` is disabled, `ev = Working` has no send, and no other handler sends on `c` (c3). From *replied*, `env_send` is disabled
 (`ev = Working` sends nothing), `redeliver` is disabled (`co` not empty), `ci` is empty so nothing is delivered on `c`,
 no fault touches `c` (c2), and no other handler sends on `c` (c3): only the take moves `c`. The take of `Nack` moves
 `ev` to `Ready` (*ready*, `rd` kept); the take of `Ack` moves `ev` to `Done`, final, reset to `Ready`, and `tidy`
@@ -676,9 +678,8 @@ The native broker exists only inside `viz check`. Every other part of 0.2 runs o
 - **The contract 0.4's queue must refine.** The machine of section 3.3 is what the reference assumes of a broker on a
   port under NC. N5 (every trace the native service produces on a port is one the user's component was checked
   against) can be proved against that machine instead of the general peer, which is smaller to state and to check.
-  Where the machine and a real queue differ (OI-1), F9' (Q8 (b)) changes `R` in 0.2, before M2, with its own proof
-  note, which restates this machine and Lemma C0 under F9' and shows that item 3's theorems hold for it (OI-1's
-  note).
+  Where the machine and a real queue differed (OI-1), F9' (Q8 (b)) changed `R` in 0.2, with its own proof note, which
+  shows that item 3's theorems hold for it.
 - **The library model and the native service.** 0.4 asks, for each new form, "a library model with a bisimulation
   to the native service, and a differential test". Item 3 is the first instance of that pattern: a reference (`R`), a
   native search, a bisimulation (B) or a reduction (C), and the gates of section 14, G3 among them, which checks a
@@ -699,7 +700,8 @@ The rows item 3 adds to the design's ledger, and how they change existing ones:
 | the native search gives `R`'s verdict | proven | PO5: Theorems A, B and C (sections 5 to 8), under NB and NC, which the checker tests per port before the search; a port that fails them is searched by `R` |
 | the code of the native search follows sections 3 and 9 | proven for the design; the code checked by G1 to G5 | as for every change under PO18: the theorem is about the algorithm, the gates tie the code to it (section 14) |
 | a real broker behaves like its row of the spec | assumed, named | unchanged from 0.1 (F9); 0.4's N5 makes it a theorem for VIZ's own queue |
-| a real broker's redelivery after a lost `Ack` | in the model once F9' lands (Q8 (b)); until then an open item (OI-1) | F9': `rd` lives until the broker takes the `Ack`, so the redelivery is a run of `R` |
+| a real broker's redelivery after a lost `Ack` | in the model (F9', Q8 (b)) | `rd` lives until the broker takes the `Ack`, so the redelivery is a run of `R` |
+| the adapter asks only for messages that have a place, keeps one state for each key, and reports the dead letters | assumed, named in `assumes` of the result | section 6 of f9-redelivery-proof.md (A1, A5, A6) |
 | the broker's take of a reply is observed by no property | proven | Lemma C1 (iii): `env_receive` has no event |
 
 Every verdict in native mode carries these rows; the reference mode carries only the third and the fourth, as 0.1.
@@ -780,6 +782,9 @@ Every verdict in native mode carries these rows; the reference mode carries only
 
 ### 15.1 M1, as built
 
+(The numbers of 15.1 and 15.2 were measured when M1 and M2 were built, before F9'. `npx tsx test/broker-measure.ts` prints the
+first table with the rules as they are.)
+
 - **The mode.** `viz check --brokers native` or `reference` (`brokers` in `CheckOptions`). The default is the reference,
   and its output has no new key. Given, the result has `search` (section 10): the mode, and for `native`, per broker
   port, `searched_by`, `layers` (what the search performed), `not_built` (the layers whose conditions hold and that the
@@ -830,7 +835,7 @@ Every verdict in native mode carries these rows; the reference mode carries only
 | brokers.ts: redeliver, always Nack | 158, 6 | 158, 6 | 158 | 88 | 136 | 76 | proved |
 | brokers.ts: a per component, Nack | 16, 1 | 16, 1 | 16 | 16 | 12 | 12 | proved |
 | brokers.ts: a per component, Ack | 5, 0 | 5, 0 | 5 | 5 | 3 | 3 | proved |
-| brokers.ts: dedup, no reply | 4,527, 206 | 4,527, 204 | 4,527 | 2,301 | no (NC) | no (NC) | proved |
+| brokers.ts: dedup, no reply (its contract is refused since F9'-8 (a)) | 4,527, 206 | 4,527, 204 | 4,527 | 2,301 | no (NC) | no (NC) | proved |
 | brokers.ts: a body of integers | 43, 3 | 43, 2 | 43 | 28 | 13 | 10 | proved |
 | durable-runtime.ts: queue worker, dead_letter 10, dup 1 | 144, 10 | 144, 9 | 272 | 156 | no (NC) | no (NC) | violation, queue_full (4) |
 | po17-o7.ts: a worker with other state names | 45, 2 | 45, 2 | 45 | 29 | no (NC) | no (NC) | proved |
@@ -871,7 +876,7 @@ Every verdict in native mode carries these rows; the reference mode carries only
 | brokers.ts: redeliver, always Nack | 158 | 453 | 20.6% (lists 11.8%, records 8.8%) | 15.4% | 0.0% | -11.0% |
 | brokers.ts: a per component, Nack | 16 | 4240 | 15.3% (lists 7.6%, records 7.6%) | 4.9% | 0.0% | -8.1% |
 | brokers.ts: a per component, Ack | 5 | 13568 | 15.3% (lists 7.6%, records 7.6%) | 5.0% | 0.0% | -1.7% |
-| brokers.ts: dedup, no reply | 4,527 | 134 | 48.9% (lists 33.1%, records 15.9%) | 19.4% | 11.0% | -17.4% |
+| brokers.ts: dedup, no reply (its contract is refused since F9'-8 (a)) | 4,527 | 134 | 48.9% (lists 33.1%, records 15.9%) | 19.4% | 11.0% | -17.4% |
 | brokers.ts: a body of integers | 43 | 1457 | 16.5% (lists 8.3%, records 8.3%) | 7.7% | 0.0% | -14.8% |
 | durable-runtime.ts: queue worker, dead_letter 10, dup 1 | 144 | 497 | 20.6% (lists 11.8%, records 8.8%) | 5.2% | 0.0% | -7.7% |
 | po17-o7.ts: a worker with other state names | 45 | 1392 | 16.5% (lists 8.3%, records 8.3%) | 7.5% | 0.0% | -13.3% |
@@ -901,11 +906,12 @@ Every verdict in native mode carries these rows; the reference mode carries only
   stops early may count some states more or fewer (13,522 for 13,524 on a queue worker), since the order of the search is another.
 - **What building it found in this document**: the length of the counterexample (Corollary B), the count with time (OI-10),
   the states of Lemma B2 that differ in more than names, and the two conditions above. Each is corrected where it stands.
-- **F9' did not land first.** It changes verdicts, so it waits for the review. Layer B is checked on F9 and, on the graphs of
-  random programs, on F9' too (`test/brokers-orbit.ts`).
+- **F9' did not land first.** It changes verdicts, so it waited for the owner's review, and landed after M2 as a change of its
+  own. The gates of layer B run on it now.
 - **The regression of the native counts, for the review (O5).** States, and transitions where the search explored the whole
   graph. The result, the violation and the number of steps are the reference's on every row; "another run" marks a
-  counterexample with other steps.
+  counterexample with other steps. F9' changed one row, the design's Worker, and no other output of either mode; and it refuses the contract of one
+  program, whose place another one takes.
 
 | Program | reference | native | result |
 |---|---|---|---|
@@ -920,7 +926,7 @@ Every verdict in native mode carries these rows; the reference mode carries only
 | table: always-nack worker, dead_letter 3, max 2 | 13,865 | 3,196 | handled, 8 steps |
 | table: case broker, max 1 | 193 | 128 | handled, 5 steps |
 | table: case broker, max 2 | 1,190 | 430 | handled, 5 steps |
-| brokers.ts: the design's Worker (loss 1) | 90 / 332 | 58 / 236 | proved |
+| brokers.ts: the design's Worker (loss 1) | 90 / 332; with F9' 2,864 / 9,621 | 58 / 236; with F9' 1,011 / 3,598 | proved |
 | brokers.ts: always Nack | 232 | 142 | handled, 8 steps |
 | brokers.ts: Nack when the job fails | 411 | 238 | handled, 8 steps |
 | brokers.ts: at most two Nacks, dead_letter 3 | 846 / 2,757 | 456 / 1,649 | proved |
@@ -935,7 +941,8 @@ Every verdict in native mode carries these rows; the reference mode carries only
 | brokers.ts: redeliver, always Nack | 158 / 540 | 88 / 353 | proved |
 | brokers.ts: a per component, Nack | 16 / 22 | 16 / 22 | proved |
 | brokers.ts: a per component, Ack | 5 / 6 | 5 / 6 | proved |
-| brokers.ts: dedup, no reply | 4,527 / 19,488 | 2,301 / 10,204 | proved |
+| brokers.ts: dedup, no reply (its contract is refused since F9'-8 (a)) | 4,527 / 19,488 | 2,301 / 10,204 | proved |
+| brokers.ts: dedup, a Nack, and another job (in its place) | 180 / 600 | 100 / 393 | proved |
 | brokers.ts: a body of integers | 43 / 99 | 28 / 69 | proved |
 | durable-runtime.ts: queue worker, dead_letter 10, dup 1 | 144 | 103 | queue_full, 4 steps |
 | po17-o7.ts: a worker with other state names | 45 / 124 | 29 / 92 | proved |
@@ -950,7 +957,8 @@ Every verdict in native mode carries these rows; the reference mode carries only
     other futures: the state holds the clock of a conversation in its entry, so the clock moves with it. NB still excludes
     timeouts, since Lemma B1 is not proved for them; this is evidence for OI-3.
   - *What the gates compare* is counted, with a least number: both modes end by themselves on 41 of the 49 programs of the
-    corpus and 74 of the 110 random ones, those that spend 1,500 states with 4 times as many. They compare the level of a
+    corpus and 71 of the 110 random ones (74 before F9', and since F9'-1 with 2,000 states for 1,500), those that spend them with
+    4 times as many. They compare the level of a
     violation and the number of states with time too, the goal that is not reached, the external of a cut, timelines, date
     clocks and `everyOrder`.
   - *Mutation 13* needs workers that run the mutated copy (`workers` in `test/mutant.ts`), with a control that they do.
@@ -959,9 +967,8 @@ Every verdict in native mode carries these rows; the reference mode carries only
 
 ## 16. Open items
 
-- **Built, off, for the owner's review:** solution (a) of OI-1 and solution (b) of OI-8, as F9'
-  ([f9-redelivery-proof.md](f9-redelivery-proof.md)). Both items stay open until it is on.
-- **OI-1, a redelivery after a lost `Ack`.** In `R`, `rd` is cleared when the component sends `Ack`, so a run where
+- **OI-1, a redelivery after a lost `Ack` (closed by F9', solution (a); the runtime's side is section 9 of
+  [f9-redelivery-proof.md](f9-redelivery-proof.md)).** Under F9, `rd` was cleared when the component sent `Ack`, so a run where
   the `Ack` is lost (with `loss` on the port) has no redelivery of that message; a real at-least-once broker
   redelivers it after its visibility timeout or from its last committed offset. `R` has a nearby behavior: the peer
   may reopen the same key with the same body once the conversation closed (a check of a worker that always acks, with
@@ -973,8 +980,8 @@ Every verdict in native mode carries these rows; the reference mode carries only
   still holds, since under (c2) no `Ack` is lost and a take that clears `rd` disables nothing that was enabled while
   the `Ack` was pending; (b) decide it with N5 in 0.4's M2, where the real queue is proved against the machine of 3.3. **Decided (Q8 (b)):**
   solution (a), F9', as a separate change with its own proof note (this machine and Lemma C0 restated under F9') and a
-  regression update reviewed by a human (O5), in 0.2 and before M2 (so the native mode is built and measured on
-  F9'); the open item in docs/spec.md's broker section until it lands.
+  regression update reviewed by a human (O5), in 0.2. It landed after M2, with the owner's approval of the outputs it
+  changes.
 - **OI-2, layer C with `loss` or `dup` on the port.** Decided (Q10 (a)): in 0.2, as milestone M3b, built only once
   its proof closes. Proposed: the closure decides each reply's fate at once, among
   the take, a loss (if the budget allows) and a copy followed by the take (the copy left in `co`, taken later by an
@@ -1087,7 +1094,9 @@ Every verdict in native mode carries these rows; the reference mode carries only
   (i) is the one change of `R` both options need for the cap, and (a) adds no other. Open after the owner's decision
   below: (a) with (i) proves only the one-sided result above; the owner is to choose (iii) or (iv) before M3b's proof
   note, and (c5) stays until then.
-- **OI-8, a message that always fails, on a `dedup` broker port.** A copy of a message whose `dedup` record holds the
+- **OI-8, a message that always fails, on a `dedup` broker port (closed by F9', solution (b): `nk` counts the broker's sends;
+  rule 2 of [f9-redelivery-proof.md](f9-redelivery-proof.md) is the bound asked for, and its section 8 has the gates and the
+  mutations).** What follows is F9's behavior. A copy of a message whose `dedup` record holds the
   handler's `Nack` is replayed (section 1.1): no handler runs, `brokerReply` is not called, and the replayed `Nack` does
   not count toward `dead_letter` (`nk` unchanged). Two moves deliver such a copy, each keeping the message's id:
   `redeliver` (a copy of `rd` into `ci`) and `dup` (rule 7: a copy of the `Job` while it waits in `ci`, within the
@@ -1146,9 +1155,28 @@ Every verdict in native mode carries these rows; the reference mode carries only
   not from the text; (b) keep the arrangement of a port whose conversations the step did not change. Recommended: (a),
   measured before the native mode becomes the default (Q2).
 
+- **OI-12, layer C on the ledger of F9'.** Sections 3.3, 3.4, 7 and 8 use rules that F9' changed: when `rd` goes, what `nk`
+  counts, the dead letter at the last `Nack`, and the place of `max`. The search has the part of the closure that is proved for
+  the new rules (Lemma T of f9-redelivery-proof.md, in both modes), so what is left to gain is smaller: 42 states to 22 on the
+  queue worker. Solutions: (a) prove C again on the ledger, as an extension of Lemma T to the contracts and faults that it leaves
+  out; (b) drop C, and keep Lemma T. Recommended: (a) measured first on the programs where it could matter, and (b) if none has a
+  gain above 2.
+
 ## 17. Decisions for the owner
 
 **Decided by the owner (2026-12-19):** Q1 (c), all three layers (A, then B, then C), with the design's PO5 row and gate restated; Q2 yes, native by default once M3's gates pass, keeping `--brokers reference`, with one reviewed regression update (O5). **The other questions, decided by the owner (2026-12-19) under the condition that each obeys the principles of the design:** Q3 (a), Q4 (a), with (c) as OI-4 after M3, Q5 (a), Q6 (a), with (c) only if a program of the corpus needs it, Q7 (a), Q8 (b, changed under the owner's condition: principles 4 and 5 of the design, proven and the closed loop: under (a) every 0.2 verdict on a broker port rests on a row assumption that an at-least-once broker is known not to keep after a lost `Ack`, a behavior outside the model that nothing proves or reports until 0.4; with (b) F9' puts that redelivery in `R`, with its own proof note and a reviewed regression update (O5), in 0.2 and before M2, not deferred to 0.4), Q9 (a), Q10 (a), as milestone M3b, built only once its proof closes.
+
+**Decided by the owner (2026-12-24):** F9' becomes the semantics of every broker port, both parts (`acked` and `counts`),
+knowing that programs proved before may be refused. What a broker does with a message whose last delivery has no reply
+(F9'-1) was not part of the approval. The review then found that a violation of F9 can also become another one, or `proved`:
+section 5 of f9-redelivery-proof.md lists the changes.
+
+**Decided by the owner (2026-12-25), for 0.2:** that list is accepted; a message whose `N`-th delivery gets no answer is given up
+(F9'-1, solution (c)); a port with `redeliver` or `dead_letter` needs a contract that takes one message of a conversation at a
+time (F9'-8, solution (a)); and the spec's row of a partitioned log is an approximation. Several messages without an `Ack`, and
+`rewind`, are for 0.4 (D-MSG-4). Then, the same day, the ledger that the broker alone writes, which replaces the first form of
+F9': a send counts and not a delivery, the place of `max` is free at the `Nack`, `dead_letter` needs `redeliver`, the dead letter
+may come later than the last `Nack`, and the adapter has the three duties of section 6 of that note.
 
 **Decided by the owner (2026-12-20):** OI-7 as recommended: (a) with (i), with M3b: the two simulations of (a), and
 D6 counting every result of a run, memo answers included (a change of `R`: spec rule 5.3, the count in `step.ts` and
@@ -1215,7 +1243,7 @@ are proved.
   - **Recommended: (a)**, as item 11 measures first.
 - **Q8. OI-1 (a redelivery after a lost `Ack`).**
   - (a) Item 3 stays neutral; decide with N5 in 0.4's M2.
-  - (b) F9' now, as a separate change with its own proof note and regression update, before 0.4's M1.
+  - (b) F9' now, as a separate change with its own proof note and regression update, before 0.4's M1. **Chosen, and landed.**
   - **Recommended: (a)**, with the open item in docs/spec.md's broker section now, so that the row assumption names it.
 - **Q9. The output.**
   - (a) `search.brokers` and per port the layers or the failed condition in the versioned JSON, the ledger rows of
