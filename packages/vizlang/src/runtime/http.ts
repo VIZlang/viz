@@ -386,8 +386,9 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
    *  not have it in flight (./left.ts). `look`, once it is being sent: looks whether it needs no try more, and ends its wait, or its try, then */
   type Flight = { readonly entity: string; readonly id: string; left: boolean; look?: () => void };
   const flights = new Map<string, Flight>();
-  /** those that the runtime took off, and that the last state put in place has in flight again */
-  const again = new Set<Flight>();
+  /** those that the runtime took off, and that the last state put in place has in flight again, by entity (none: no entry) */
+  const again = new Map<string, Set<Flight>>();
+  const notAgain = (f: Flight) => { const those = again.get(f.entity); if (those?.delete(f) && !those.size) again.delete(f.entity); };
   /** the ports with `key exchange`, whose messages carry an exchange's id and are one queue */
   const oneQueue = new Set<string>();
   /** the queue `q` is done with its message: the next one starts, or the queue is idle */
@@ -506,7 +507,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     turns.delete(o.id);
     flight.look = undefined;
     flights.delete(own);
-    again.delete(flight);
+    notAgain(flight);
     // (an answer that came with the word goes before it)
     if (turn.word && end === "lost") ({ as: end, why } = turn.word);
     if (end === "gone") { advance(q); return; }
@@ -647,15 +648,18 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       for (const id of ids) {
         const flight = flights.get(id);
         if (flight?.entity !== entity) continue;
-        again.delete(flight);
+        notAgain(flight);
         gone(flight);
       }
     },
     put(entity, ids) {
-      for (const flight of again) if (flight.entity === entity && !ids.has(flight.id)) { again.delete(flight); gone(flight); }
+      for (const flight of again.get(entity) ?? []) if (!ids.has(flight.id)) { notAgain(flight); gone(flight); }
       for (const id of ids) {
         const flight = flights.get(id);
-        if (flight?.entity === entity && flight.left) { flight.left = false; again.add(flight); }
+        if (flight?.entity !== entity || !flight.left) continue;
+        flight.left = false;
+        const those = again.get(entity);
+        if (those) those.add(flight); else again.set(entity, new Set([flight]));
       }
     },
   });

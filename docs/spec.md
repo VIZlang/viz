@@ -1859,8 +1859,8 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   A host that takes an instance out (`runtime.importInstance` of `null`), or puts another state in its place, says nothing of
   what the peer has: what the instance had sent is sent on, by the rules above, and `idle` waits for it. If the peer is down and the
   instance does not come back, that ends when the message is lost by those rules (after `attempts`, or for a URL that cannot be
-  used, when no try can still be taken), or by `settleMessage` or `close`. A message that a contract timeout had discarded is sent on
-  too while the state put in place last has it in flight, and no more once a state without it is put in place.
+  used, when no try can still be taken), or by `settleMessage` or `close`. A message that a contract timeout had discarded, and whose send has
+  not ended, is sent on too while the state put in place last has it in flight, and no more once a state without it is put in place.
   **A state is right to put back only if nothing came to the instance since it was exported.** Else the peers know of steps
   that the state does not have: a question asked again with another content, say, may take the answer to the first one for its own. So:
   - *Before*: the host waits for `idle`, and for its own late work for the instance (`idle` does not wait for a promise that `onLost`
@@ -1871,8 +1871,13 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
     and a timer that comes due does not fire later. A host that cannot rule these out leaves the instance in place.
   - *After*: that same state is put back. If a message of it was answered or lost since the export (the host did not wait for
     `idle`), the state still has it in flight, and it is not sent again: the host calls `runtime.settle` for it, as taken
-    or as lost (a later message of the peer may show that it was taken, but not that it was lost). Before the state is in place,
+    or as lost (a later message of the peer may show that it was taken, but not that it was lost). So it is with one that a contract
+    timeout had discarded, if its send ended before a state from before that timeout is put in place. Before the state is in place,
     that call changes nothing.
+
+  All this is for a state put back under its own name in the same adapter. Under another name, in another adapter or in a later process, nothing
+  that the state holds goes on by itself: a message it has in flight is not sent, and a timer or a contract timeout it has armed does
+  not fire (a timer that a later step starts again, for another instant, does). `serveDurable` does both after a restart.
 
   The words of an answer (`rejected`, `refused`, `violation`, `deferred`, the codes) are believed whoever gives them. `peers`
   is read at each try, so a peer may move; the new URL must be the same receiver's, with its record of ids, since a try sent to the

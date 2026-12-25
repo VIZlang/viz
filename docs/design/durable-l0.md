@@ -2390,21 +2390,22 @@ compared below is the one that was chosen and built, on every port, with a `loss
   point above, until its peer answers, no try can still be taken and it is given up, or the operator says what became
   of it, also when the instance never comes back: its contract timeouts do not fire meanwhile. A state that the host
   puts in place tells the adapter what it has in flight, and what was said before of those messages holds no more,
-  until a state without them is put in place: one that a timeout had discarded, and that an older state brings back, is
-  sent on, also when that state is taken out later, and ends when the newer state comes back, so that the next question
-  is not behind it. All this is said of one entity: a state that the host gives another one too has the same ids, and
-  what comes of them there ends nothing here. A try that waits for its answer gets `retryDelay` more, and is then ended
-  by its signal: a peer that sends its reply and answers after it keeps its connection, and one that never answers
-  holds the queue no longer. The cut is harmless: the peer has taken Q already, and a request whose body did not come
-  whole is taken by no VIZ receiver. It rests on E1, and is not used against what the sender knows: a message of which
-  no try can have come (none was made, or each was answered as not taken) is sent on, whatever the peer's message says.
-  Nor is it used for a copy that a `dedup` replay sends, which no explanation holds: it waits for its answer, and the
-  messages after it on its queue wait behind it for as long as its answers are lost. The copy has the id of the
-  original on the wire, but one of its own in the runtime (its `ref`), so the original does not wait for it. On a port
-  with a contract timeout a message that is no longer in flight may be one that the timeout discarded: then it is not
-  sent again either, by the point below. There a pause ends at once too, but a try that waits for its answer goes on to
-  it, or to `timeout`, whatever took the message off, since the peer may still take one that was discarded: the bound
-  of `retryDelay` does not hold on such a port, and what waits behind the message, and `idle`, wait for that try.
+  until a state without them is put in place: one that a timeout had discarded, and that an older state brings back
+  before its send ended, is sent on, also when that state is taken out later, and ends when the newer state comes back,
+  so that the next question is not behind it. All this is said of one entity: a state that the host gives another one
+  too has the same ids, and what comes of them there ends nothing here. A try that waits for its answer gets
+  `retryDelay` more, and is then ended by its signal: a peer that sends its reply and answers after it keeps its
+  connection, and one that never answers holds the queue no longer. The cut is harmless: the peer has taken Q already,
+  and a request whose body did not come whole is taken by no VIZ receiver. It rests on E1, and is not used against what
+  the sender knows: a message of which no try can have come (none was made, or each was answered as not taken) is sent
+  on, whatever the peer's message says. Nor is it used for a copy that a `dedup` replay sends, which no explanation
+  holds: it waits for its answer, and the messages after it on its queue wait behind it for as long as its answers are
+  lost. The copy has the id of the original on the wire, but one of its own in the runtime (its `ref`), so the original
+  does not wait for it. On a port with a contract timeout a message that is no longer in flight may be one that the
+  timeout discarded: then it is not sent again either, by the point below. There a pause ends at once too, but a try
+  that waits for its answer goes on to it, or to `timeout`, whatever took the message off, since the peer may still
+  take one that was discarded: the bound of `retryDelay` does not hold on such a port, and what waits behind the
+  message, and `idle`, wait for that try.
 - *What is assumed* (of E2): that nothing on the way answers 2xx by itself, nor a 307, a 308 or a 4xx to a request it
   passed on; that the words of this wire (`rejected`, `refused`, `violation`, `deferred`, the codes) are the
   receiver's, whoever gives them; that the record of an id outlives the requests that carry it; that a peer whose URL
