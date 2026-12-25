@@ -265,6 +265,22 @@ async function operator(h: H) {
     must(await until(() => x.ab() === "AB"), `the peer got ${x.ab()}`);
     must((as === "taken" ? !x.lost.length : json(x.lost) === '["A: settled by the operator: seen in its log"]') && x.told.some((t) => /settled as '(taken|lost)' by the operator: seen in its log/.test(t)), `lost ${json(x.lost)}, told ${json(x.told)}`);
   });
+  // a host's `fetch` that throws, and does not reject: the try failed, and the operator's word after it leaves no rejection behind
+  const real = globalThis.fetch, loose: string[] = [], note = (e: unknown) => { loose.push(String(e)); };
+  process.on("unhandledRejection", note);
+  try {
+    let threw = 0;
+    globalThis.fetch = (() => { threw++; throw new Error("the host's fetch"); }) as typeof fetch;
+    await sends(h, [], { retryDelay: 3_600_000 }, async (x) => {
+      must(await until(() => threw >= 2), "no try is made");
+      await sleep(5);
+      globalThis.fetch = real;
+      await x.s.settleMessage(x.s.runtime.snapshot("e").in_flight.out[0], "taken", "seen in its log");
+      must(await until(() => x.ab() === "B"), `after a fetch that throws, the peer got ${x.ab()}`);
+      await sleep(5);
+      must(!loose.length, `after a fetch that throws, nobody handles ${loose.join("; ")}`);
+    });
+  } finally { globalThis.fetch = real; process.off("unhandledRejection", note); }
   let asked = 0, took = 0;
   await sends(h, [drop, say(403)], { retryDelay: 400 }, async (x) => {
     must(await until(() => took > 0) && took < 300 && await until(() => x.ab() === "AAB"), `settleMessage in the notice: settled after ${took} ms; the peer got ${x.ab()}`);
@@ -600,6 +616,7 @@ const MUTANTS = [
   M("operator", "the operator's word while peers is read is not heard", "      if (turn.word) break;\n      if (over && !open) break;\n", "      if (over && !open) break;\n"),
   M("collected", "nobody keeps the request of a try", "          turn.req = req;\n", ""),
   M("collected", "a try ends only when its fetch does", ", ended]);", "]);"),
+  M("operator", "a fetch that throws leaves a rejection behind", "[asked(req)", "[fetch(req)"),
   M("implied", "a message that its peer replied to waits for an answer", "(open && o.ref === undefined)", "false"),
   M("implied", "a message that no try can have brought is taken for one that came", "(open && o.ref === undefined)", "(o.ref === undefined)"),
   M("implied", "a message that a reply says nothing of is not sent on", " && !runtime.inFlight(o.entity, o.ref ?? o.id);", ";"),

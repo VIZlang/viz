@@ -316,13 +316,15 @@ function answerOf(status: number, body: string, replayed: boolean): "every" | "t
 const unmade = new WeakSet<object>();
 subscribe("undici:client:connectError", (m) => { const { error } = m as { error?: unknown }; if (error !== null && typeof error === "object") unmade.add(error); });
 
+/** `fetch`, that rejects where a host's own one throws: `answerTo` would else leave its `ended` with nobody to handle it */
+async function asked(req: Request): Promise<Response> { return fetch(req); }
 /** the answer to `req`, with its body, or the reason for which `cut` ended the wait. It does not rest on `fetch` for that end: a
  *  `Request` follows the signal it is given through a reference that a collection may clear, and `fetch` then hears of no abort.
  *  So the caller keeps `req` until then (`turn.req`), which ends the request itself and closes its connection, and what a `fetch`
  *  that was left says later is dropped */
 function answerTo(req: Request, cut: AbortSignal): Promise<{ res: Response; text: string }> {
   const ended = new Promise<never>((_ok, no) => { cut.addEventListener("abort", () => { no(cut.reason as Error); }, { once: true }); });
-  return Promise.race([fetch(req).then(async (res) => ({ res, text: await res.text() })), ended]);
+  return Promise.race([asked(req).then(async (res) => ({ res, text: await res.text() })), ended]);
 }
 /** whether `fetch` failed before a byte of the request left, for certain: its connection was never made (no address found, none
  *  that answers, no TLS), as it says itself. A try that `timeout` ends while it connects is not known to be one */
