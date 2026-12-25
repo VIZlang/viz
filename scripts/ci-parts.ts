@@ -21,7 +21,7 @@ export interface Part { name: string; commands: Command[] }
 export interface Split { test: string; name: string; parts: number }
 export const SPLIT: readonly Split[] = [{ test: "test/durable-runtime.ts", name: "durable-runtime", parts: 4 }];
 /** the tests of the part `long`, with whatever options they are run */
-export const LONG: readonly string[] = ["test/parallel.ts", "test/differential/run-timed.ts", "test/conformance/conformance.ts", "test/tz-host.ts", "test/frontend.ts", "test/durable-l0.ts", "test/honest-peers.ts"];
+export const LONG: readonly string[] = ["test/parallel.ts", "test/differential/run-timed.ts", "test/encode-timed.ts", "test/conformance/conformance.ts", "test/tz-host.ts", "test/frontend.ts", "test/durable-l0.ts", "test/honest-peers.ts"];
 
 export function partsOf(all: readonly Command[], split = SPLIT, long = LONG): Part[] {
   const of = (c: Command): Split | undefined => split.find((s) => s.test === c.words[0]);

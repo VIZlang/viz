@@ -1,5 +1,6 @@
 // Item 11, second part (docs/design/item11-encoding.md, option C, and docs/design/item11-sharing.md, option G): the
-// store of the states of the search without time. A state is kept as the byte code of its canonical form (the JSON
+// store of the states of the 0.1 search; with time, of their discrete parts, each state being a record of it and a zone
+// (docs/design/item11-timed.md). A state is kept as the byte code of its canonical form (the JSON
 // value of its canonical key), with its sub-records (the fields of the state and each conversation) stored
 // once each in exact tables and referenced by id; a table of ids answers "seen before?" by comparing the stored
 // bytes in full; `decode` rebuilds the JSON value.
@@ -38,9 +39,9 @@ import type { State } from "../run/step.js";
 
 /** For tests only. With `constantHash`, every record has the same hash, in every table, so that every look-up
  *  compares bytes with every stored record of its table (section 5, "the table under collisions"); read when a store
- *  is made. `observe` receives each successor the search without time stores or finds again, with the collections and
- *  the width of the ordered values its encoder takes (test/encode.ts); read when a search starts. With `keepStore`,
- *  `lastStore` is the store of the last search without time (test/parallel.ts compares two stores). */
+ *  is made. `observe` receives each successor the search stores or finds again (with time, its discrete part), with the
+ *  collections and the width of the ordered values its encoder takes (test/encode.ts); read when a search starts. With
+ *  `keepStore`, `lastStore` is the store of the last search without time (test/parallel.ts compares two stores). */
 export const encodingHooks: { constantHash: boolean; observe?: (s: State, colls: ReadonlySet<string>, ow: number) => void; keepStore?: boolean; lastStore?: StateStore } = { constantHash: false };
 
 /** The largest chunk of an arena: a table's chunks start at 4 KiB and double up to this (a record longer than a
@@ -317,13 +318,13 @@ export class StateStore {
 
   private readonly constHash = encodingHooks.constantHash;
   /** the states: their stored forms, by id */
-  private readonly states = new ExactTable(this.constHash);
+  private states = new ExactTable(this.constHash);
   /** the sub-tables, made when first used */
   private readonly subs: ExactTable[] = [];
   // per state, by id
-  private readonly nOf = new SmallCol((n) => new Uint8Array(n), 255);
-  private readonly parentOf = new Col((n) => new Int32Array(n));
-  private readonly howOf = new SmallCol((n) => new Uint16Array(n), 65535);
+  private nOf = new SmallCol((n) => new Uint8Array(n), 255);
+  private parentOf = new Col((n) => new Int32Array(n));
+  private howOf = new SmallCol((n) => new Uint16Array(n), 65535);
   /** the number of states */
   size = 0;
   /** whether the last `intern` added a state */
@@ -331,6 +332,47 @@ export class StateStore {
 
   // ---- writing a record
 
+  /** Lets go of every record and of the tables they name: the search that made them is over (item7-proof.md, section 8,
+   *  Proposition D: another one runs beside it), and nothing is read from the store after this. */
+  release(): void {
+    this.strs.length = this.shapes.length = this.subs.length = this.size = 0;
+    this.strIds.clear();
+    this.shapeRoot.next.clear();
+    this.node = this.shapeRoot;
+    this.states = new ExactTable(this.constHash);
+    this.nOf = new SmallCol((n) => new Uint8Array(n), 255);
+    this.parentOf = new Col((n) => new Int32Array(n));
+    this.howOf = new SmallCol((n) => new Uint16Array(n), 65535);
+    // and of the chunks that the last state read names, which are not those of the new tables
+    this.hint.fill(-1);
+    this.hintChunk.fill(new Uint8Array(0));
+    this.rb = new Uint8Array(0);
+    this.tablesByShape.length = 0;
+    this.buf = new Uint8Array(4096);
+  }
+  /** For tests: what the store holds more than a new one: the entries of its lists and maps and the bytes of its arrays,
+   *  found by a walk of every field, so that what `release` forgets to let go of is counted too. */
+  held(): number {
+    const size = (x: StateStore): number => {
+      const met = new Set<unknown>(), todo: unknown[] = [x];
+      let n = 0;
+      while (todo.length) {
+        const y = todo.pop();
+        if (y === null || typeof y !== "object" || met.has(y)) continue;
+        met.add(y);
+        if (ArrayBuffer.isView(y)) n += y.byteLength;
+        else if (y instanceof Map) { n += y.size; todo.push(...y.keys(), ...y.values()); }
+        else {
+          if (Array.isArray(y)) n += y.length;
+          for (const z of Object.values(y)) todo.push(z);
+        }
+      }
+      return n;
+    };
+    const fresh = new StateStore();
+    fresh.fields([...this.fieldTable.keys()]);
+    return size(this) - size(fresh);
+  }
   /** Starts a new record. */
   begin(): void { this.p = 0; }
 

@@ -60,6 +60,7 @@ const directed: Program[] = [
   load("a date clock", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = int[0..0]\ntype D = date 1d in @2026-01-01 .. @2026-01-02 zone +00:00"]), "component W for Worker { var d: D  on jobs[m]?Job(b) { d = now(D)  send jobs[m]!Ack } }"),
   load("a date clock, two Nacks", sub(worker(R, "  property p: at_most 1 jobs!Nack\n", "", MAX2), ["type Body = opaque", "type Body = int[0..0]\ntype D = date 1d in @2026-01-01 .. @2026-01-02 zone +00:00"]), "component W for Worker { var d: D  on jobs[m]?Job(b) { d = now(D)  send jobs[m]!Nack } }"),
   load("a loop whose order does not matter", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = int[0..0]"]), handler("if size(held) < 2 or m in held { held[m] = { n: 0 } }  for x in held { held[x].n = 1 }  send jobs[m]!Ack", "  var held: map MsgKey -> { n: int[0..1] } max 2\n")),
+  load("no reply, max 2, with a timer", sub(worker("dead_letter 1 on jobs", "", "", MAX2), ["  external", "  time { timer lag 1ms }\n  external"]), "component W for Worker { timer T  on T { }  on jobs[m]?Job(b) { start T after 5ms } }"),
   load("a timeout in the contract", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = int[0..0]"], ["Ready   ? Job  -> Working", "Ready   ? Job  -> Working\n    Working after 10ms ! Nack -> Done"], ["  external", "  time { timer lag 1ms }\n  external"]), handler("")),
 ];
 const extra: Program[] = []; // the programs of the sections below
@@ -292,6 +293,9 @@ function bounded(run: Check, p: Program, opts: CheckOptions = {}): string | null
   const a = run(p.svc, p.comp, opts) as Result, b = run(p.svc, p.comp, { ...opts, brokers: "native" }) as Result, port = b.search!.ports![0];
   if (port.searched_by !== "reference" || port.layers.length || port.failed[0]?.condition !== "bound" || !port.failed[0].reason.includes("orders of its conversations")) return `the port says ${JSON.stringify(port)}`;
   if (JSON.stringify({ ...b, search: undefined }) !== JSON.stringify(a)) return "another output than the reference's";
+  // the states of the search that stopped are not left among those given to the tests
+  const parts = (brokers?: "native"): string => { const discrete = new Set<string>(); run(p.svc, p.comp, { ...opts, workers: undefined, discrete, ...(brokers ? { brokers } : {}) }); return [...discrete].join("\n"); };
+  if (parts("native") !== parts()) return "other states than the reference's";
   if (opts.workers) return null;
   // `--timing` counts the search that stopped too: with a clock that moves by 1 at each reading, more than the reference's
   const now = Date.now, ms = (brokers?: "native"): number => { let t = 0; Date.now = () => t++; try { return (run(p.svc, p.comp, { ...opts, timing: true, ...(brokers ? { brokers } : {}) }) as { ms?: number }).ms ?? -1; } finally { Date.now = now; } };
@@ -314,7 +318,7 @@ if (!find) {
   const limit = orbitHooks.limit;
   try {
     orbitHooks.limit = 1;
-    const wrong = ["no reply, max 2"].flatMap((n) => { const w = bounded(check, by(n)) ?? bounded(check, by(n), { maxStates: 200 }); return w ? [`${n}: ${w}`] : []; });
+    const wrong = ["no reply, max 2", "no reply, max 2, with a timer"].flatMap((n) => { const w = bounded(check, by(n)) ?? bounded(check, by(n), { maxStates: 200 }); return w ? [`${n}: ${w}`] : []; });
     line(!wrong.length, `a state past the bound: the reference searches, and the result says so${wrong.length ? `; ${wrong[0].slice(0, 300)}` : ""}`);
   } finally { orbitHooks.limit = limit; }
 }
@@ -326,15 +330,25 @@ if (!find) for (const [name, pairs] of [["two entries of a set with no name", tr
 }
 
 // ------------------------------------------------------------------ G4 by the checker
-/** The checker's own test of Lemma B1 at every state it expands: null, or what it says. */
-function selfChecked(run: Check, p: Program, max: number, workers?: number): string | null {
-  process.env.VIZ_SELFCHECK_BROKERS = "1";
-  try { run(p.svc, p.comp, { brokers: "native", maxStates: max, ...(workers ? { workers } : {}) }); return null; } catch (e) { return (e as Error).message; } finally { delete process.env.VIZ_SELFCHECK_BROKERS; }
+/** The checker's own test of Lemma B1 at every state it expands: null, or what it says. `encoding`: with the self-check of the
+ *  encoding of states at once (item11-timed.md), and the output, with the states given to the tests, is the one without either. */
+function selfChecked(run: Check, p: Program, max: number, workers?: number, encoding = false): string | null {
+  const out = () => { const discrete = new Set<string>(), r = run(p.svc, p.comp, { brokers: "native", maxStates: max, discrete, ...(workers ? { workers } : {}) }); return JSON.stringify([r, [...discrete]]); };
+  try {
+    const plain = encoding ? out() : null;
+    process.env.VIZ_SELFCHECK_BROKERS = "1";
+    if (encoding) process.env.VIZ_SELFCHECK_ENCODING = "1";
+    const got = out();
+    return plain === null || got === plain ? null : "another output than without the self-checks";
+  } catch (e) { return (e as Error).message; } finally { delete process.env.VIZ_SELFCHECK_BROKERS; delete process.env.VIZ_SELFCHECK_ENCODING; }
 }
 console.log("[G4: the checker's self-check of Lemma B1]");
 if (!find) {
   const ps = [...directed, ...programs, ...random.map((x) => x.p)], wrong = ps.flatMap((p) => { const e = selfChecked(check, p, 250); return e ? [`${p.name}: ${e.slice(0, 300)}`] : []; });
   line(!wrong.length, `${ps.length} programs, ${ps.filter(timed).length} with time${wrong.length ? `; ${wrong[0]}` : ""}`);
+  // (every program with time, and one of four of the others)
+  const some = ps.filter((p, i) => timed(p) || i % 4 === 0), both = some.flatMap((p) => { const e = selfChecked(check, p, 150, undefined, true); return e ? [`${p.name}: ${e.slice(0, 300)}`] : []; });
+  line(!both.length, `with the self-check of the encoding at once, the same output: ${some.length} programs${both.length ? `; ${both[0]}` : ""}`);
 }
 
 // ------------------------------------------------------------------ G5
@@ -381,13 +395,16 @@ console.log("[mutations; each must fail on the program that it names]");
     { name: "natively, a goal never reached is a proof", file: K, from: "if (missing.length) {", to: "if (missing.length && !orbit) {", gate: "modes", by: "two goals never reached" },
     { name: "natively, the last goal never reached is named", file: K, from: "const g = missing[0]", to: "const g = missing[orbit ? missing.length - 1 : 0]", gate: "modes", by: "two goals never reached" },
     { name: "natively, a cut names another external", file: K, from: "if (firstCut) return { ...cutResult(firstCut,", to: "if (firstCut) return { ...cutResult(orbit ? firstCut.replace(\"the call \", \"the call x\") : firstCut,", gate: "modes", by: "a run cut at its 13th result" },
-    { name: "natively, a program with a timeline is proved at once", file: K, from: "  if (store) addEncoded(init, -1, 0);\n", to: "  if (orbit && lined) return { result: \"proved\", states: 0, transitions: 0 } as never;\n  if (store) addEncoded(init, -1, 0);\n", gate: "modes", by: "a timeline, two Nacks" },
-    { name: "natively, a program with a date clock is proved at once", file: K, from: "  if (store) addEncoded(init, -1, 0);\n", to: "  if (orbit && sem.clocks) return { result: \"proved\", states: 0, transitions: 0 } as never;\n  if (store) addEncoded(init, -1, 0);\n", gate: "modes", by: "a date clock, two Nacks" },
-    { name: "natively, a program with time stops at once", file: K, from: "  if (store) addEncoded(init, -1, 0);\n", to: "  if (orbit && timed) return budgetResult();\n  if (store) addEncoded(init, -1, 0);\n", gate: "modes", by: "a timer beside the port" },
+    { name: "natively, a program with a timeline is proved at once", file: K, from: "  if (!timed) internState(stands(init), -1, 0);\n", to: "  if (orbit && lined) return { result: \"proved\", states: 0, transitions: 0 } as never;\n  if (!timed) internState(stands(init), -1, 0);\n", gate: "modes", by: "a timeline, two Nacks" },
+    { name: "natively, a program with a date clock is proved at once", file: K, from: "  if (!timed) internState(stands(init), -1, 0);\n", to: "  if (orbit && sem.clocks) return { result: \"proved\", states: 0, transitions: 0 } as never;\n  if (!timed) internState(stands(init), -1, 0);\n", gate: "modes", by: "a date clock, two Nacks" },
+    { name: "natively, a program with time stops at once", file: K, from: "  if (!timed) internState(stands(init), -1, 0);\n", to: "  if (orbit && timed) return budgetResult();\n  if (!timed) internState(stands(init), -1, 0);\n", gate: "modes", by: "a timer beside the port" },
     { name: "natively, everyOrder is not read", file: K, from: "...(opts.everyOrder ? {", to: "...(opts.everyOrder && !opts.brokers ? {", gate: "everyOrder", by: "a loop whose order does not matter" },
     { name: "a rule that reads the place of a conversation, with workers", file: S, from: "for (const c of cs) if (c.rd && !c.ci.length", to: "for (const c of cs.slice(0, 1)) if (c.rd && !c.ci.length", workers: true, gate: "self, with workers", by: "table: case broker, max 2" },
     { name: "2: the signature names the values as the stored order does", file: O, from: 'x[0] === "#" ? "#"', to: 'x[0] === "#" ? x', also: [["return JSON.stringify([c.mv,", "return JSON.stringify([c.k, c.mv,"]], gate: "graph", by: "examples/queue-worker/component-always-nack.viz" },
     { name: "7: the rebuild takes any edge", file: K, from: FIND, to: "          if (!got && mine) got = x;", gate: "modes", by: "a state's violation and a step's at one level (9 then 10)" },
+    { name: "the rebuild compares the state, and not the one of its orbit", file: K, from: "return sameAs(stands(x.n), id);", to: "return sameAs(x.n, id);", gate: "modes", by: "two entries of a set with no name" },
+    { name: "with time, the state stored is not the one of its orbit", file: K, from: "return orbit ? { ...c, state: orbit(c.state) } : c;", to: "return c;", gate: "self", by: "a timer beside the port" },
+    { name: "the states of the search that stopped at the bound are left", file: "check/explore.ts", from: "    opts.discrete?.clear();\n", to: "", also: [["limit: 120", "limit: 1", O]], gate: "bound", by: "no reply, max 2, with a timer" },
     { name: "the rebuild takes the edge of the same number only", file: K, from: FIND, to: "          if (!got && (mine || colls.size) && is(x)) got = x;", gate: "modes", by: "a state's violation and a step's at one level (10 then 9)" },
     { name: "the time of the search that stopped is left out", file: "check/explore.ts", from: "if (r.ms !== undefined) r.ms = Date.now() - t0;", to: "", also: [["limit: 120", "limit: 1", O]], gate: "bound", by: "no reply, max 2" },
     { name: "none (the bound at 3, met by a worker)", file: O, from: "limit: 120", to: "limit: 3", workers: true, gate: "bound, with workers", by: "no reply, max 3" },

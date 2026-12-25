@@ -5,7 +5,8 @@
 // default budget, with a budget of 500 states and with every order:
 // - once as it is, and once with `shareHooks.freeze` on (the shared parts of each step's input are frozen first, so
 //   a write into one throws): the two results are the same, byte for byte;
-// - in the frozen run, each copy `share` makes by a literal is compared with the one made key by key;
+// - in the frozen run, each copy of a state and of a conversation that `share` makes by a literal is compared with the one
+//   made key by key, and the two are counted apart;
 // - in the frozen run, every call of `Semantics.step` is checked: its input is the same after the step as before,
 //   strictly (-0, undefined properties and holes included), and the messages of the input are frozen.
 import fs from "node:fs";
@@ -18,6 +19,7 @@ import { buildModel } from "../src/lang/typecheck.js";
 import { ComponentImpl, DslComponent } from "../src/check/impl.js";
 import { exploreKeyed } from "../src/check/keyed.js";
 import { Action, Conv, Msg, NEW_TEXTS_PAIRWISE, Semantics, State, newTexts, shareHooks } from "../src/run/step.js";
+import { eachMutant } from "./mutant.js";
 
 let failed = 0, passed = 0;
 const line = (ok: boolean, what: string) => { if (ok) passed++; else { failed++; console.log(`  FAIL ${what}`); } };
@@ -26,8 +28,8 @@ const dirs = ["examples", "test/conformance/cases", "test/exactness"].flatMap((d
 
 // `share` on states written by hand: a plain one, and one with each optional part of a state and of a conversation. Its
 // copy has the keys and the values of a plain copy through JSON, in the same order (the plain ones are copied by a literal,
-// so an optional part that its condition forgets would be lost here)
-{
+// so an optional part that its condition forgets would be lost here). What is wrong with a copy, or ""
+const wrongCopy = (copy: typeof shareHooks.copy): string => {
   const m: Msg = { m: "A", a: ["#1", 2] };
   const c = { k: "#1", o: 1, mv: "S", ev: "T", ci: [m], co: [m, m], last: m };
   const s = { v: { n: 1 }, mv: ["S"], ev: ["T"], ci: [[m]], co: [[]], last: [m], fb: [1], mon: [0, ["#1"]], goal: [2] };
@@ -37,7 +39,8 @@ const dirs = ["examples", "test/conformance/cases", "test/exactness"].flatMap((d
     dk: { t: [1], h: [null], ta: [null] }, tl: { h: [1], r: [2] },
   };
   const own: Required<Omit<Conv, keyof typeof c>> = { te: 4, rd: m, nk: 2 };
-  const states: [string, unknown][] = [["a plain state", s], ["a keyed state", { ...s, cv: [[c, c]] }]];
+  const states: [string, unknown][] = [["a plain state", s], ["a keyed state", { ...s, cv: [[c, c]] }],
+    ["a keyed state with a conversation that is not open", { ...s, cv: [[{ ...c, o: 0, k: "#2", mv: "T", ev: "S", ci: [], last: null }, c], []] }]];
   for (const [k, x] of Object.entries(parts)) states.push([k, { ...s, [k]: x }], [`${k}, keyed`, { ...s, cv: [[c]], [k]: x }]);
   for (const [k, x] of [...Object.entries(own), ["te", null] as const]) states.push([`a conversation with ${k} ${x === null ? "null" : ""}`, { ...s, cv: [[{ ...c, [k]: x }, c]] }]);
   // a key that a checker adds (`pos` of E4), and the order of a stored text
@@ -46,10 +49,37 @@ const dirs = ["examples", "test/conformance/cases", "test/exactness"].flatMap((d
   states.push(["a state in the order of its text", sorted(s)], ["a keyed state in the order of its text", sorted({ ...s, cv: [[sorted(c)]] })]);
   states.push(["a conversation with a key more", { ...s, cv: [[{ ...c, zz: 1 }]] }]);
   for (const [what, x] of states) for (const ownVars of [false, true]) {
-    const want = JSON.stringify(x), got = JSON.stringify(shareHooks.copy(x as State, ownVars));
-    line(got === want, `the copy of ${what}${ownVars ? ", its variables shared" : ""}: ${got} for ${want}`);
+    const want = JSON.stringify(x), got = JSON.stringify(copy(x as State, ownVars));
+    if (got !== want) return `the copy of ${what}${ownVars ? ", its variables shared" : ""}: ${got} for ${want}`;
   }
+  return "";
+};
+line(wrongCopy(shareHooks.copy) === "", wrongCopy(shareHooks.copy));
+/** the same copies with the self-check on, which stops at a literal that is not the copy key by key */
+const checked = (hooks: typeof shareHooks): string => {
+  hooks.freeze = true;
+  try { return wrongCopy(hooks.copy); } catch (e) { return (e as Error).message; } finally { hooks.freeze = false; }
+};
+line(checked(shareHooks) === "", `the copies by hand, with the self-check: ${checked(shareHooks)}`);
+{
+  // a key with the value undefined, which a literal would keep: the self-check stops at it
+  const c = { k: undefined, o: 0, mv: "S", ev: "T", ci: [], co: [], last: null }, s = { v: {}, mv: [], ev: [], ci: [], co: [], last: [], fb: [], mon: [], goal: [], cv: [[c]] };
+  let said = "";
+  shareHooks.freeze = true;
+  try { shareHooks.copy(s as unknown as State, true); } catch (e) { said = (e as Error).message; } finally { shareHooks.freeze = false; }
+  line(said.includes("is not the copy key by key"), `the self-check stops at a key with the value undefined: ${said || "it does not"}`);
 }
+await eachMutant([
+  { name: "every copied conversation is open", file: "run/step.ts", from: "const o: Conv = { k: c.k, o: c.o,", to: "const o: Conv = { k: c.k, o: 1," },
+  { name: "a copied conversation has the last message of none", file: "run/step.ts", from: "co: queue(c.co), last: c.last };", to: "co: queue(c.co), last: null };" },
+  { name: "the literal of a state exchanges two parts", file: "run/step.ts", from: "ev = prims(s.ev) as string[], ci", to: "ev = prims(s.mv) as string[], ci" },
+  { name: "every state is a plain one", file: "run/step.ts", from: "  if (ks.length !== n) return false;", to: "  if (ks.length < n) return false;" },
+], async (m, _check, load) => {
+  const { shareHooks: hooks } = (await load("run/step.ts")) as { shareHooks: typeof shareHooks };
+  const [plain, frozen] = [wrongCopy(hooks.copy), checked(hooks)];
+  line(plain !== "" && frozen.startsWith("internal error: the copy of a state by its literal"), `mutation "${m.name}": ${plain ? `the self-check says: ${frozen || "nothing"}` : "not caught"}`);
+}, false, false);
+shareHooks.compared = { states: 0, conversations: 0 };
 // every step of the frozen runs: its input before and after, and whether its messages were frozen
 let steps = 0, changed = 0, unfrozen = 0, firstChange = "";
 // the -0 pass: every 0 an environment sends is -0 (as a caller of Runtime.receive may pass it), and no state or event
@@ -247,7 +277,7 @@ service X { provides p: C  external pure ok(x: int[0..1]): bool  external other(
 line(runs > 100, `the corpus: ${runs} runs`);
 line(zeroSteps > 10_000 && zeroFound === 0, `-0 sent for every 0 over the corpus: no state or event of a step holds -0 (${zeroFound} of ${zeroSteps} steps${firstZero ? `; first: ${firstZero}` : ""})`);
 line(steps > 10_000, `the frozen runs went through Semantics.step (${steps} steps)`);
-line(shareHooks.compared > 10_000, `the copy by literals was compared with the copy key by key, the order of the keys included (${shareHooks.compared} copies)`);
+for (const [what, n] of Object.entries(shareHooks.compared)) line(n > 10_000, `the copy by literals was compared with the copy key by key, the order of the keys included (${n} ${what})`);
 line(changed === 0, `no step changed its input (${changed} of ${steps}${firstChange ? `; the first: ${firstChange}` : ""})`);
 line(unfrozen === 0, `the messages of every step's input were frozen (${unfrozen} of ${steps} were not)`);
 
