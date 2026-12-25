@@ -2,10 +2,16 @@
 // 6.7, rule 6). The runtime keeps a set of the places where its peer may be, and a receipt is implied only where every
 // one of them passed the message. This test has a second definition of that set, written apart from the runtime: a
 // component and a peer that keep a contract, and a network between them which holds each message for any time. The network
-// keeps the order of what is alive. What a contract timeout discarded, at either end, may still come at any time, after
-// newer messages too, or never. Every state of that world is visited, for every contract of a size. Asked at each step:
+// keeps the order of what is alive. What a contract timeout discarded, at either end, and what a sender gave up within a
+// `loss` budget, may still come at any time, after newer messages too, or never. With a `dup` budget a message may come
+// twice, with `reorder` in any order. A broker delivers its last message again at any time, until it takes an `Ack` of it
+// in a state that has one: a redelivery is a message on the network as any other, and moves the broker where its state
+// sends it. A unit may be turned away at either end. Every state of that world is visited, for every contract of a size,
+// over the rules of the runtime alone or over the runtime itself, with a component made for the contract. Asked at each
+// step:
 //   - the place of the peer is in the set the runtime computed (`peerStarts` where no side is kept);
-//   - what the runtime takes for received was taken, or turned away, by the peer.
+//   - what the runtime takes for received was taken, or turned away, by the peer;
+//   - the runtime takes what its contract has it take: nothing waits, and nothing is a violation.
 //   tsx test/peer-worlds.ts               (the contracts of the size that `npm test` plays)
 //   tsx test/peer-worlds.ts --wide        (larger ones)
 //   tsx test/peer-worlds.ts --mutations   (the runtime with each defect: each must fail)
@@ -17,57 +23,70 @@ import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { Runtime } from "../src/runtime/index.js";
 
 /** a contract: `to[s][m]`, the state that message `m` leads to from `s` (-1: none); the first `mine` messages are the
- *  component's; `ends`: the state with a contract timeout at the component, `late`: with one at the peer (-1: none) */
-export interface Small { states: number; mine: number; its: number; to: number[][]; ends: number; late: number }
+ *  component's; `ends`: the state with a contract timeout at the component, `late`: with one at the peer (-1: none); `opens`: the
+ *  handler of the first sends the component's first message in its step; `queue`: the messages in flight it allows */
+export interface Small { states: number; mine: number; its: number; to: number[][]; ends: number; late: number; opens?: true; queue?: number }
 /** the port: what the runtime reads of it. `echo`: a peer with one state
- *  for all its exchanges, that sends back the id of one of which it read a message */
-export interface Port { name: string; kind: "keyed" | "inst" | "exchange"; provided: boolean; units?: boolean; fault?: "loss" | "dup" | "reorder"; dedup?: boolean; echo?: boolean }
+ *  for all its exchanges, that sends back the id of one of which it read a message. `broker`: the peer is one, whose
+ *  component's first message is `Ack` (and the second `Nack`, with `deadLetter`); `bare`: its messages come without ids.
+ *  `dated`: every message has a date, which may be outside its window where it comes */
+export interface Port { name: string; kind: "keyed" | "inst" | "exchange" | "plain"; provided: boolean; units?: boolean; faults?: ("loss" | "dup" | "reorder")[]; dedup?: boolean; echo?: boolean; broker?: { redeliver: true; deadLetter?: number }; bare?: true; dated?: true }
 interface Conf { e: string; p: number[]; f: string[]; u: string[] }
-interface Side { log: { n: number; m: string; id?: string }[]; n: number; cfg: Conf[]; w?: number }
+interface Side { log: { n: number; m: string; id?: string }[]; n: number; cfg: Conf[]; w?: number; rd?: { m: string; id?: string } }
 interface Inst { state: { cv: { k: string; o: number; mv: string; ev: string; ci: unknown[]; co: { m: string }[]; last: null }[][]; ik: string }; inflight: Map<string, string[]>; peer: Map<string, Side> }
 interface Inner {
   peerStarts(i: number): Conf[]; peerSent(inst: Inst, qk: string, i: number, m: string, id: string): Side; peerClosure(i: number, log: Side["log"], from: Conf[]): Conf[];
-  lazyReceipt(inst: Inst, s: Inst["state"], i: number, key: string | undefined, head: { m: string; a: unknown[] }, refused: boolean): { qk: string; cut: number[]; side: Side } | "defer" | null;
+  lazyReceipt(inst: Inst, s: Inst["state"], i: number, key: string | undefined, head: { m: string; a: unknown[] }, refused: boolean, id?: string): { qk: string; cut: number[]; side: Side } | "defer" | null;
 }
 
-/** a message of the component on its way: `n`, `old` once a timeout discarded it, `x` the exchange it belongs to */
-interface Out { n: number; m: number; old: boolean; x: number }
+/** a message of the component on its way: `n`, `old` once a timeout discarded it or its transport gave it up, `x` the
+ *  exchange it belongs to, `of` the message that an `Ack` is for */
+interface Out { n: number; m: number; old: boolean; x: number; of?: string }
 /** a place of the peer: its state, and the messages it had not passed there (`un`, their numbers) */
 interface Place { e: number; un: number[] }
-/** a message of the peer on its way, and the places of the peer from its send to the next one */
-interface In { m: number; old: boolean; at: Place[]; x: number }
+/** a message of the peer on its way, and the places of the peer from its send to the next one. `re`: a broker delivered it
+ *  again; `still`: and its state did not send it, so nothing moved */
+interface In { m: number; old: boolean; at: Place[]; x: number; id: string; re?: true; still?: true }
+/** one of its messages that may still come: discarded, given up, or the network's copy of one that came */
+type Stray = Pick<In, "m" | "id" | "re" | "x">
 /** `m`: the component's state (-1: no conversation); `base`: the places since the last message that came; `lost`: what an
  *  older send than that left on the way; `sent`: the kinds of the component's messages by number; the budgets */
-/** `x`: the last exchange with an id, which the component's first message in it makes; `own`: the open one has it */
-interface World { m: number; out: Out[]; in: In[]; base: Place[]; lost: number[]; sent: number[]; d?: Data; left: [number, number, number, number, number]; x: number; own: boolean; read: number[] }
+/** `x`: the last exchange with an id, which the component's first message in it makes; `own`: the open one has it;
+ *  `copies`: what the network may bring a second time; `up`: the messages that the component's transport gave up, and has
+ *  not told yet, `gone` all of them; `took`: the message the component took last in its conversation; `due`: the one the broker sent last,
+ *  until it takes its `Ack` */
+interface World { m: number; out: Out[]; in: In[]; base: Place[]; lost: Stray[]; copies: Stray[]; sent: number[]; d?: Data; left: [number, number, number, number, number]; x: number; own: boolean; read: number[]; up: number[]; gone: number[]; took?: string; due?: Stray }
 
 /** the steps to a world, the last first */
 type Path = [Path, string] | null;
 const steps = (p: Path): string[] => { const l: string[] = []; for (let q = p; q; q = q[0]) l.unshift(q[1]); return l; };
 
 /** an instance of the runtime, as it is stored; `now`, the clock */
-interface Data { inst: { peer: [string, Side][]; inflight: [string, string[]][]; due: [string, { at: number; generation: number; port: string; msg: string; key?: string }][] } | null; now: number }
+interface Data { inst: { state: { mv: string[]; cv: { o: number; mv: string }[][] }; seen: [string, number][][]; peer: [string, Side][]; inflight: [string, string[]][]; due: [string, { at: number; generation: number; port: string; msg: string; key?: string }][]; exch: (string | null)[] } | null; now: number }
 /** the runtime itself, with a component that sends what its port `adm` tells it: each step of the world is made on it */
 export interface Real { rt: Runtime; clock: { now: number } }
 
 const KEY = "#a", QK = `0|"#a"`;
 const S = (e: number) => `S${e}`;
+const named = (c: Small, p: Port, m: number) => (m >= c.mine ? `A${m - c.mine}` : p.broker && m === 0 ? "Ack" : p.broker?.deadLetter !== undefined && m === 1 ? "Nack" : `X${m}`);
+/** whether the list `all` of a configuration has the messages `ms`: a name is any number of them, and one after \u0005 one */
+export const holds = (all: string[], ms: string[]) => all[0] === "\u0002" || ms.every((m, k) => all.includes(m) || (all.includes(`\u0005${m}`) && ms.indexOf(m) === k));
 /** the runtime's private functions over a contract that is not compiled: they read the port and nothing else */
 export function innerOf(R: typeof Runtime, c: Small, p: Port): Inner {
-  const names = (m: number) => (m < c.mine ? `X${m}` : `A${m - c.mine}`), comp = p.provided ? "!" : "?", peer = p.provided ? "?" : "!";
+  const names = (m: number) => named(c, p, m), comp = p.provided ? "!" : "?", peer = p.provided ? "?" : "!";
   const contract = {
-    name: "Cli", queue: 3, initial: "S0", messages: new Map([...Array(c.mine + c.its).keys()].map((m) => [names(m), { name: names(m), fields: [] }])),
+    name: "Cli", queue: 3, initial: "S0", messages: new Map([...Array(c.mine + c.its).keys()].map((m) => [names(m), { name: names(m), fields: p.dated ? [{ name: "d", type: { k: "date" } }] : [] }])),
     trans: new Map(c.to.map((row, s) => [S(s), new Map(row.flatMap((t, m) => (t < 0 ? [] : [[(m < c.mine ? comp : peer) + names(m), S(t)] as const])))])),
     timeouts: new Map([...(c.ends >= 0 ? [[c.ends, peer]] as const : []), ...(c.late >= 0 ? [[c.late, comp]] as const : [])].reduce((all, [s, d]) => all.set(S(s), [...(all.get(S(s)) ?? []), { d: 1, dm: `${d}Late`, to: S(c.states - 1) }]), new Map<string, unknown[]>())),
-    ...(p.kind === "exchange" ? { exchange: true } : { key: { name: "k" } }),
+    ...(p.kind === "exchange" ? { exchange: true } : p.kind === "plain" ? {} : { key: { name: "k" } }),
   };
   const rt = Object.create(R.prototype) as Record<string, unknown>;
   Object.assign(rt, {
-    sem: { ports: [{ name: "cli", provided: p.provided, contract, max: 1, ...(p.dedup ? { dedup: true } : {}) }], kind: [p.kind], faults: p.fault ? [{ kind: p.fault, n: 1, ports: [0] }] : [],
+    sem: { ports: [{ name: "cli", provided: p.provided, contract, max: 1, ...(p.dedup ? { dedup: true } : {}) }], kind: [p.kind], faults: (p.faults ?? []).map((kind) => ({ kind, n: 1, ports: [0] })),
       max: () => 1, cap: () => 2, convIndex: (s: Inst["state"], i: number) => (s.cv[i].length ? 0 : -1) },
     starts: [], opts: {}, noted: new Map(), ageFn: p.units ? () => null : undefined,
   });
-  Object.defineProperty(rt, "service", { value: {} });
+  Object.defineProperty(rt, "service", { value: p.broker ? { broker: { cli: p.broker } } : {} });
   return rt as unknown as Inner;
 }
 const final = (c: Small, s: number) => c.to[s].every((t) => t < 0) && s !== c.ends && s !== c.late;
@@ -76,34 +95,45 @@ const LIMITS: World["left"] = [4, 3, 2, 2, 1];
 /** Visits every state of the world of `c` on port `p`; what is wrong, or null. `left`: how many messages the component and
  *  the peer send, the timeouts of each, and the faults */
 export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, count = { worlds: 0, checks: 0 }, real?: Real): string | null {
-  const rt = innerOf(R, c, p), dead = c.to.map((_x, s) => final(c, s)), ordered = p.fault !== "reorder";
-  const name = (m: number) => (m < c.mine ? `X${m}` : `A${m - c.mine}`);
-  const next = (s: number, m: number) => { const t = c.to[s][m]; return t < 0 ? undefined : t && dead[t] ? 0 : t; };
-  const start: World = { m: -1, out: [], in: [], base: [{ e: 0, un: [] }], lost: [], sent: [], left, x: 0, own: false, read: [] };
+  const rt = innerOf(R, c, p), dead = c.to.map((_x, s) => final(c, s)), can = (f: "loss" | "dup" | "reorder") => !!p.faults?.includes(f), ordered = !can("reorder");
+  const name = (m: number) => named(c, p, m);
+  const next = (s: number, m: number) => { const t = c.to[s][m]; return t < 0 ? undefined : t && dead[t] && p.kind !== "plain" ? 0 : t; };
+  // (a port without conversations has one state for good)
+  const plain = p.kind === "plain", ended = (t: number) => (dead[t] && !plain ? -1 : t);
+  const start: World = { m: plain ? 0 : -1, out: [], in: [], base: [{ e: 0, un: [] }], lost: [], copies: [], sent: [], left, x: 0, own: false, read: [], up: [], gone: [] };
   const seen = new Set<string>(), todo: { w: World; how: Path }[] = [{ w: start, how: null }];
   const sideOf = (d: Data) => d.inst?.peer.find(([k]) => k.startsWith("0|"))?.[1], flight = (d: Data) => d.inst?.inflight.find(([k]) => k.startsWith("0|"))?.[1] ?? [];
-  const stored = (w: World, num: (n: number) => string) => {
+  const stored = (w: World, num: (n: number) => string, same: (id: string) => number) => {
     const s = sideOf(w.d!), from = s ? w.sent.length - s.n : 0;
-    return JSON.stringify([flight(w.d!).map((x) => num(Number(x))), s && [s.log.map((x) => [num(from + x.n - 1), x.id === undefined]), s.w !== undefined, [s.cfg, (s as { fol?: Conf[] }).fol].map((l) => l?.map((q) => [q.e, q.p.length, q.f, q.u]))]]);
+    return JSON.stringify([flight(w.d!).map((x) => num(Number(x))), s && [s.log.map((x) => [num(from + x.n - 1), x.id === undefined]), s.w !== undefined, s.rd && [s.rd.m, s.rd.id !== undefined && same(s.rd.id)], [s.cfg, (s as { fol?: Conf[] }).fol].map((l) => l?.map((q) => [q.e, q.p.length, q.f, q.u]))]]);
   };
   /** the same worlds with other numbers are one */
   const text = (w: World) => {
+    const ids = new Map<string, number>(), same = (id: string) => { if (!p.broker && !p.dedup) return 0; if (!ids.has(id)) ids.set(id, ids.size); return ids.get(id)!; };
+    const strays = (l: Stray[]) => l.map((i) => `${i.m}${i.re ? "r" : ""}${same(i.id)}`).sort();
     const at = new Map<number, number>(), num = (n: number) => { if (!at.has(n)) at.set(n, at.size); return `${at.get(n)}:${w.sent[n]}`; };
     const places = (ps: Place[]) => ps.map((q) => `${q.e}(${q.un.map(num)})`).join();
-    return `${w.d ? stored(w, num) : ""}${w.m}|${w.out.map((o) => `${num(o.n)}${o.old ? "-" : ""}${p.echo ? w.x - o.x : ""}`)}|${places(w.base)}|${w.in.map((i) => `${i.m}${i.old ? "-" : ""}${p.echo ? (i.x ? w.x - i.x : "none") : ""}[${places(i.at)}]`)}|${w.lost}|${w.left}|${p.echo ? `${w.m !== -1 && w.own}${w.read.map((x) => w.x - x)}` : ""}`;
+    return `${w.d ? stored(w, num, same) : ""}${w.m}|${w.took === undefined || !p.broker ? "" : same(w.took)}|${w.due ? strays([w.due]) : ""}|${w.d && p.dedup ? w.d.inst?.seen[0].map(([id]) => same(id)) : ""}|${w.up.map(num)}|${w.gone.filter((n) => w.base.some((q) => q.un.includes(n)) || w.in.some((i) => i.at.some((q) => q.un.includes(n)))).map(num)}|${strays(w.copies)}|${w.out.map((o) => `${num(o.n)}${o.old ? "-" : ""}${p.echo ? w.x - o.x : ""}${o.of === undefined ? "" : `a${same(o.of)}`}`)}|${places(w.base)}|${w.in.map((i) => `${i.m}${i.old ? "-" : ""}${i.re ? "r" : ""}${i.still ? "s" : ""}${same(i.id)}${p.echo ? (i.x ? w.x - i.x : "none") : ""}[${places(i.at)}]`)}|${strays(w.lost)}|${w.left}|${p.echo ? `${w.m !== -1 && w.own}${w.read.map((x) => w.x - x)}` : ""}`;
   };
   /** the places from which the next message that comes is explained: after each send that a timeout discarded and that has
-   *  not come, the peer went on */
+   *  not come, the peer went on. So it did after a redelivery that moved nothing: it asks for no place, and the runtime
+   *  keeps every one when it comes, so the next send that moves the broker is the one to explain */
   const places = (w: World): { at: Place; u: number[] }[] => {
-    const got = w.base.map((at) => ({ at, u: w.lost })), u = [...w.lost];
-    for (const i of w.in) { if (!i.old) break; u.push(i.m); got.push(...i.at.map((at) => ({ at, u: [...u] }))); }
+    // (a message that a broker delivered again needs no place of its own: the first is one)
+    const kinds = (l: Stray[]) => l.flatMap((i) => (i.re ? [] : [i.m])), u = kinds(w.lost), got = w.base.map((at) => ({ at, u: [...u] }));
+    for (const i of w.in) { if (!i.old && !i.still) break; u.push(...kinds([i])); got.push(...i.at.map((at) => ({ at, u: [...u] }))); }
     return got;
   };
   /** whether a place of the peer in `w` is one of `side`, whose log has the messages from number `from` on */
   const held = (w: World, { log, all }: Reach, from: number): boolean => {
     count.checks++;
-    return places(w).some(({ at, u }) => all.some((q) => q.e === S(at.e) && log.every((x) => q.p.includes(x.n) === !at.un.includes(from + x.n - 1))
-      && at.un.every((n) => n >= from || q.f.includes(name(w.sent[n]))) && u.every((m) => q.u[0] === "\u0002" || q.u.includes(name(m)))));
+    // (one that was given up is in the log as passed, and may still come)
+    const old = new Set(w.gone);
+    return places(w).some(({ at, u }) => all.some((q) => {
+      const passed = (n: number) => { const x = log.find((y) => from + y.n - 1 === n); return !x || (old.has(n) && q.p.includes(x.n)); };
+      return q.e === S(at.e) && log.every((x) => { const n = from + x.n - 1; return q.p.includes(x.n) ? !at.un.includes(n) || old.has(n) : at.un.includes(n); })
+        && holds(q.f, at.un.filter(passed).map((n) => name(w.sent[n]))) && holds(q.u, u.map(name));
+    }));
   };
   type Reach = { log: Side["log"]; all: Conf[] };
   const reach = (side: Side): Reach => ({ log: side.log, all: rt.peerClosure(0, side.log, side.cfg) });
@@ -116,7 +146,7 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
       else {
         const s = inst().state;
         s.cv[0].push({ k: KEY, o: 0, mv: "S0", ev: "S0", ci: [], co: [], last: null });
-        const got = rt.lazyReceipt(inst(), s, 0, p.kind === "keyed" ? KEY : undefined, { m: name(m), a: [] }, false);
+        const got = rt.lazyReceipt(inst(), s, 0, p.kind === "keyed" ? KEY : undefined, { m: name(m), a: [] }, false, "s");
         opens.set(m, got && got !== "defer" ? reach(got.side) : null);
       }
     }
@@ -140,12 +170,23 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
     if (!side) return null;
     return held(w, { log: side.log.filter((x) => side.w === undefined || x.n > side.w), all: rt.peerClosure(0, side.log.filter((x) => side.w === undefined || x.n > side.w), side.cfg) }, w.sent.length - side.n) ? null : `no configuration of the side is there: ${JSON.stringify(side)}`;
   };
-  const fired = (w: World): Partial<World> => {
-    const t = w.d!.inst!.due.map(([, x]) => x).find((x) => x.msg === "Late")!, { d, got } = on(w, (r) => r.timeout("e", t.port, t.msg, t.generation, t.key), t.at);
-    if (got !== "received") throw new Error(`the timeout is ${got}`);
-    return { d };
+  /** the component's state that the runtime has */
+  const state = (d: Data): number => { if (plain) return Number(d.inst?.state.mv[0].slice(1) ?? 0); const v = d.inst?.state.cv[0][0]; return v && v.o === 1 ? Number(v.mv.slice(1)) : -1; };
+  /** the data `d`, in which the message `id` has its number in the world, `n`, for its id, and a new exchange its own, `x` */
+  const numbered = (d: Data, id: string, n: number, x: number): Data => {
+    const inst = JSON.parse(JSON.stringify(d.inst).replaceAll(JSON.stringify(id), `"${n}"`)) as NonNullable<Data["inst"]>, it = inst.exch[0];
+    if (it !== null && !/^x\d+$/.test(it)) inst.exch[0] = `x${x}`;
+    return { ...d, inst };
   };
-  if (real) start.d = { inst: null, now: 1000 };
+  const fired = (w: World): Partial<World> => {
+    const t = w.d!.inst!.due.map(([, x]) => x).find((x) => x.msg === "Late")!;
+    let id = "";
+    const { d, got } = on(w, (r) => { const a = r.timeout("e", t.port, t.msg, t.generation, t.key); id = a.sent[0]?.id ?? ""; return a; }, t.at);
+    if (got !== "received") throw new Error(`the timeout is ${got}`);
+    return { d: c.opens ? numbered(d, id, w.sent.length, w.x + 1) : d };
+  };
+  const day = p.dated ? ["2027-01-03"] : [];
+  if (real) start.d = { inst: null, now: p.dated ? Date.UTC(2027, 0, 3) : 1000 };
   while (todo.length) {
     const { w, how } = todo.pop()!, k = text(w);
     if (seen.has(k)) continue;
@@ -161,41 +202,66 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
       if (last.some((o) => o.e === q.e && o.un.join() === q.un.join())) return {};
       return w.in.length ? { in: w.in.map((i, j) => (j === w.in.length - 1 ? { ...i, at: [...i.at, q] } : i)) } : { base: [...w.base, q] };
     };
+    // `w` after the component's message `m`, the runtime aside
+    const sends = (w: World, m: number): World => {
+      const n = w.sent.length, more = (ps: Place[]) => ps.map((q) => ({ ...q, un: [...q.un, n] })), x = w.m === -1 || !w.own ? w.x + 1 : w.x, m1 = ended(c.to[Math.max(w.m, 0)][m]), left = [...w.left] as World["left"];
+      left[0]--;
+      return { ...w, m: m1, sent: [...w.sent, m], out: [...w.out, { n, m, old: false, x, ...(p.broker && m === 0 ? { of: w.took } : {}) }], base: more(w.base), in: w.in.map((i) => ({ ...i, at: more(i.at) })), left, x, own: true, ...(m1 < 0 ? { took: undefined } : {}) };
+    };
     // the component sends
     if (w.left[0]) for (let m = 0; m < c.mine; m++) {
       const t = c.to[at][m];
       if (t < 0) continue;
-      const n = w.sent.length, more = (ps: Place[]) => ps.map((q) => ({ ...q, un: [...q.un, n] })), x = w.m === -1 || !w.own ? w.x + 1 : w.x;
-      const to: World = { ...w, m: dead[t] ? -1 : t, sent: [...w.sent, m], out: [...w.out, { n, m, old: false, x }], base: more(w.base), in: w.in.map((i) => ({ ...i, at: more(i.at) })), left: spend(0), x, own: true };
+      const n = w.sent.length, to = sends(w, m);
       if (w.d) {
         let id = "";
-        const { d, got } = on(w, (r) => { const a = r.receive("e", "adm", `T${name(m)}`, p.kind === "keyed" ? [KEY] : [], { id: `t${n}` }); id = a.sent[0]?.id ?? ""; return a; });
+        const { d, got } = on(w, (r) => { const a = r.receive("e", "adm", `T${name(m)}`, [...(p.kind === "keyed" ? [KEY] : []), ...day], { id: `t${n}` }); id = a.sent[0]?.id ?? ""; return a; });
         if (got !== "received") return says(w, [...steps(how), `the component sends ${name(m)}`], `it is ${got}`);
         // (its number in the world is its id from now on)
-        to.d = { ...d, inst: JSON.parse(JSON.stringify(d.inst).replaceAll(JSON.stringify(id), `"${n}"`)) };
+        to.d = numbered(d, id, n, to.x);
+        to.m = state(to.d);
+        if (to.m === -1) to.took = undefined;
       } else if (none) {
         if (!held(to, opening(m)!, n)) return says(to, [...steps(how), `the component opens with ${name(m)}`], "no configuration of the side is there");
       }
       todo.push({ w: to, how: [how, `!${name(m)}`] });
+      // (the last `Nack` of a message ends the conversation wherever it leads)
+      if (!w.d && p.broker?.deadLetter !== undefined && m === 1) todo.push({ w: { ...to, m: -1, took: undefined }, how: [how, `!${name(m)}, the last`] });
     }
     // its timeout: what it has in flight is discarded, and the peer is not told
-    if (w.left[2] && w.m >= 0 && w.m === c.ends) go("the component's timeout", { ...(w.d ? fired(w) : {}), m: -1, out: w.out.map((o) => ({ ...o, old: true })), left: spend(2) });
+    if (w.left[2] && w.m >= 0 && w.m === c.ends && (!c.opens || w.left[0])) {
+      const x: World = { ...w, ...(w.d ? fired(w) : {}), m: -1, took: undefined, up: [], out: w.out.map((o) => ({ ...o, old: true })), left: spend(2) };
+      todo.push({ w: c.opens ? sends(x, 0) : x, how: [how, c.opens ? `the component's timeout, whose handler opens with ${name(0)}` : "the component's timeout"] });
+    }
+    // the model's peer starts again once the conversation is over and nothing is in its queues; what was discarded is in none
+    if (w.m === -1 && now.e && !w.out.some((o) => !o.old) && !w.in.some((i) => !i.old)) go("the peer starts again", moved({ e: 0, un: now.un }));
     // the transport tells that one was taken
-    if (w.d) for (const id of flight(w.d)) if (!now.un.includes(Number(id))) go(`${name(w.sent[Number(id)])} settles`, { d: on(w, (r) => { r.settle("e", "cli", id); return { outcome: "" }; }).d });
-    // the peer passes a message: the oldest that is alive (or any, out of order), or any that was discarded
+    const settled = (id: string, how: "taken" | "lost"): Data => on(w, (r) => { r.settle("e", "cli", id, how); return { outcome: "" }; }).d;
+    if (w.d) for (const id of flight(w.d)) {
+      const n = Number(id), what = name(w.sent[n]);
+      if (w.up.includes(n)) { go(`${what} settles as lost`, { d: settled(id, "lost"), up: w.up.filter((x) => x !== n) }); continue; }
+      if (!now.un.includes(n)) go(`${what} settles`, { d: settled(id, "taken") });
+      // its transport gives it up, though the peer may have taken it (no answer came)
+      if (w.left[4] && can("loss") && !now.un.includes(n)) go(`the transport gives ${what} up, which the peer took`, { up: [...w.up, n], left: spend(4) });
+    }
+    // the peer passes a message: the oldest that is alive (or any, out of order), or any that was discarded or given up
     for (const [j, o] of w.out.entries()) {
       if (!o.old && ordered && w.out.findIndex((y) => !y.old) !== j) continue;
       const out = w.out.filter((y) => y !== o), un = now.un.filter((n) => n !== o.n), e = next(now.e, o.m) ?? now.e;
-      go(`the peer takes ${name(o.m)}`, { out, ...moved({ e, un }), ...(p.echo && !w.read.includes(o.x) ? { read: [...w.read, o.x].sort((a, b) => a - b) } : {}) });
-      if (e !== now.e && (p.units || !now.e)) go(`the peer turns ${name(o.m)} away`, { out, ...moved({ e: now.e, un }) });
-      if (w.left[4] && p.fault === "loss") go(`${name(o.m)} is lost`, { out, ...moved({ e: now.e, un }), left: spend(4) });
-      if (w.left[4] && p.fault === "dup") go(`the peer takes ${name(o.m)}, which will come again`, { ...moved({ e, un: now.un }), left: spend(4) });
+      const acked = o.of !== undefined && o.of === w.due?.id && next(now.e, o.m) !== undefined ? { due: undefined } : {};
+      go(`the peer takes ${name(o.m)}`, { out, ...acked, ...moved({ e, un }), ...(p.echo && !w.read.includes(o.x) ? { read: [...w.read, o.x].sort((a, b) => a - b) } : {}) });
+      if (e !== now.e && (p.units || p.dated || (!now.e && !plain))) go(`the peer turns ${name(o.m)} away`, { out, ...moved({ e: now.e, un }) });
+      if (w.left[4] && can("loss") && !o.old) go(`the transport gives ${name(o.m)} up`, { gone: [...w.gone, o.n], out: w.out.map((y) => (y === o ? { ...o, old: true } : y)), ...(w.d && flight(w.d).includes(`${o.n}`) ? { up: [...w.up, o.n] } : {}), left: spend(4) });
+      if (w.left[4] && can("dup")) go(`the peer takes ${name(o.m)}, which will come again`, { out: w.out.map((y) => (y === o ? { ...o, old: true } : y)), ...acked, ...moved({ e, un }), left: spend(4) });
     }
     // the peer sends
     if (w.left[1]) for (let m = c.mine; m < c.mine + c.its; m++) {
       const e = next(now.e, m);
-      if (e !== undefined) for (const x of p.echo && w.read.length ? w.read : [0]) go(`the peer sends ${name(m)}${p.echo ? ` for exchange ${x}` : ""}`, { in: [...w.in, { m, old: false, at: [{ e, un: now.un }], x }], left: spend(1) });
+      if (e !== undefined) for (const x of p.echo && w.read.length ? w.read : [0]) go(`the peer sends ${name(m)}${p.echo ? ` for exchange ${x}` : ""}`, { in: [...w.in, { m, old: false, at: [{ e, un: now.un }], x, id: `s${w.sent.length}.${w.left}` }], ...(p.broker ? { due: { m, id: `s${w.sent.length}.${w.left}`, x: 0 } } : {}), left: spend(1) });
     }
+    // a broker delivers its last message again, while it has not taken the `Ack` of it. That is a send, where its state has it
+    if (w.left[1] && w.due) go(`the broker delivers ${name(w.due.m)} again`, { in: [...w.in, { ...w.due, old: false, at: [{ e: next(now.e, w.due.m) ?? now.e, un: now.un }], x: 0, re: true, ...(next(now.e, w.due.m) === undefined ? { still: true } : {}) }], left: spend(1) });
+    if (w.left[4] && can("loss")) for (const i of w.in) if (!i.old) go(`the peer's transport gives ${name(i.m)} up`, { in: w.in.map((y) => (y === i ? { ...i, old: true } : y)), left: spend(4) });
     // its timeout: what it has on its way is discarded too, and the component is not told
     if (w.left[3] && now.e === c.late) {
       const x: World = { ...w, in: w.in.map((i) => ({ ...i, old: true })), left: spend(3) };
@@ -203,18 +269,33 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
       todo.push({ w: x.in.length ? { ...x, in: x.in.map((i, j) => (j === x.in.length - 1 ? { ...i, at: [...l, q] } : i)) } : { ...x, base: [...l, q] }, how: [how, "the peer's timeout"] });
     }
     // a message of the peer comes: the oldest that is alive (or any), or any that was discarded
-    const comes = (m: number, x: Partial<World>, stale: boolean) => {
-      const t = c.to[at][m], to: World = { ...w, ...x };
-      if (w.left[4] && p.fault === "loss") todo.push({ w: { ...to, left: spend(4) }, how: [how, `${name(m)} is lost on its way`] });
+    const comes = (i: Stray, x: Partial<World>, stale: boolean) => {
+      const { m } = i, t = c.to[at][m], to: World = { ...w, ...x };
+      if (w.left[4] && can("dup") && !w.copies.includes(i)) todo.push({ w: { ...w, copies: [...w.copies, i], left: spend(4) }, how: [how, `the network copies ${name(m)}`] });
       if (w.d) {
-        const { d, got } = on(w, (r) => r.receive("e", "cli", name(m), [], { id: `p${w.left[1]}.${w.sent.length}.${count.worlds}`, ...(p.kind === "keyed" ? { key: KEY } : p.kind === "exchange" ? { key: stale ? "x-old" : undefined } : {}) } as never));
-        const want = stale ? "discarded" : t < 0 ? "rejected/protocol" : "received";
-        if (got !== want) return says(w, [...steps(how), `${name(m)} comes`], `it is ${got}, and not ${want}`);
-        todo.push({ w: { ...to, d, ...(got === "received" ? { m: dead[t] ? -1 : t, ...(w.m === -1 ? { own: false } : {}) } : {}) }, how: [how, `${name(m)} comes, ${got}`] });
+        const { d, got } = on(w, (r) => r.receive("e", "cli", name(m), day, { ...(p.bare ? {} : { id: i.id }), ...(p.kind === "keyed" ? { key: KEY } : p.kind === "exchange" ? { key: p.echo && i.x ? `x${i.x}` : undefined } : {}) } as never));
+        const want = stale || (!p.provided && w.copies.length > to.copies.length) ? "discarded" : t < 0 ? "rejected/protocol" : "received";
+        if (got !== want && !(p.dedup && got === "replayed")) return says(w, [...steps(how), `${name(m)} comes`], `it is ${got}, and not ${want}`);
+        todo.push({ w: { ...to, d, m: state(d), ...(got === "received" ? { took: state(d) === -1 ? undefined : i.id, ...(w.m === -1 ? { own: false } : {}) } : {}) }, how: [how, `${name(m)} comes, ${got}`] });
+        // (on a port with `dedup` the peer sends it again until it is answered: this one is answered from the record)
+        if (w.left[4] && p.dedup && !can("dup") && got === "received") { const l = todo[todo.length - 1]; todo.push({ w: { ...l.w, copies: [...w.copies, i], left: spend(4) }, how: [l.how, `the peer sends ${name(m)} again`] }); }
+        // its date is outside its window
+        if (p.dated) {
+          const { d, got } = on(w, (r) => r.receive("e", "cli", name(m), ["2027-02-01"], { id: i.id, key: KEY }));
+          if (!got.startsWith("rejected")) return says(w, [...steps(how), `${name(m)} comes with a date outside its window`], `it is ${got}`);
+          todo.push({ w: { ...to, d }, how: [how, `${name(m)} comes with a date outside its window`] });
+        }
+        // in a unit, of which this one or another is not taken
+        let away: Data["inst"] = null;
+        if (p.units) for (const first of t < 0 ? [true, false] : [false]) {
+          const { d } = on(w, (r) => { if (!w.d!.inst) r.receive("e", "cli", name(m), [], { id: i.id, ...(p.kind === "keyed" ? { key: KEY } : {}) } as never);
+            away = (r as unknown as { turnedAway(e: string, b: unknown, port: string, key: string, ms: unknown[], first: boolean): Data["inst"] }).turnedAway("e", structuredClone(w.d!.inst), "cli", KEY, [{ msg: name(m), id: i.id }], first); return { outcome: "" }; });
+          todo.push({ w: { ...to, d: { ...d, inst: away } }, how: [how, `${name(m)} comes in a unit that is turned away`] });
+        }
         return null;
       }
-      // (not taken: outside the component's state, in a unit turned away, past `max`, or of another exchange)
-      if (t < 0 || p.units || w.m === -1 || stale) todo.push({ w: to, how: [how, `${name(m)} comes, and is not taken`] });
+      // (not taken: outside the component's state, in a unit turned away, past `max`, of another exchange, or with a date outside its window)
+      if (t < 0 || p.units || p.dated || w.m === -1 || stale) todo.push({ w: to, how: [how, `${name(m)} comes, and is not taken`] });
       if (t < 0 || stale) return null;
       const open = w.m === -1 ? { own: false } : {};
       if (none) {
@@ -222,20 +303,24 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
         if (!got) return says(to, [...steps(how), `${name(m)} opens`], "it makes no side");
         if (!held(to, got, w.sent.length)) return says(to, [...steps(how), `${name(m)} opens`], "no configuration of the side is there");
       }
-      todo.push({ w: { ...to, ...open, m: dead[t] ? -1 : t }, how: [how, `?${name(m)}`] });
+      todo.push({ w: { ...to, ...open, m: ended(t), took: ended(t) < 0 ? undefined : i.id }, how: [how, `?${name(m)}`] });
       return null;
     };
     for (const [j, i] of w.in.entries()) {
       if (!i.old && ordered && w.in.findIndex((y) => !y.old) !== j) continue;
-      // what was sent before it and has not come was discarded, or is out of order
-      const d = comes(i.m, { base: i.at, in: w.in.slice(j + 1), lost: [...w.lost, ...w.in.slice(0, j).map((y) => y.m)].sort() }, !!p.echo && w.m !== -1 && w.own && !!i.x && i.x !== w.x);
+      // what was sent before it and has not come was discarded, given up, or is out of order
+      const d = comes(i, { base: i.at, in: w.in.slice(j + 1), lost: [...w.lost, ...w.in.slice(0, j)] }, !!p.echo && w.m !== -1 && w.own && !!i.x && i.x !== w.x);
       if (d) return d;
     }
-    for (const m of new Set(w.lost)) { const q = w.lost.indexOf(m), d = comes(m, { lost: w.lost.filter((_y, z) => z !== q) }, false); if (d) return d; }
+    for (const [j, i] of w.lost.entries()) { const d = comes(i, { lost: w.lost.filter((_y, z) => z !== j) }, false); if (d) return d; }
+    for (const [j, i] of w.copies.entries()) {
+      // (of two copies that are alike the one that comes first is the message)
+      if (w.in.some((y) => y.id === i.id) || w.lost.some((y) => y.id === i.id)) continue;
+      const d = comes(i, { copies: w.copies.filter((_y, z) => z !== j) }, false); if (d) return d; }
   }
   return null;
 }
-export const shape = (c: Small) => c.to.flatMap((row, s) => row.flatMap((t, m) => (t < 0 ? [] : [`S${s} ${m < c.mine ? `!X${m}` : `?A${m - c.mine}`} S${t}`]))).join(", ") + (c.ends >= 0 ? `, a timeout of the component in S${c.ends}` : "") + (c.late >= 0 ? `, one of the peer in S${c.late}` : "");
+export const shape = (c: Small) => c.to.flatMap((row, s) => row.flatMap((t, m) => (t < 0 ? [] : [`S${s} ${m < c.mine ? `!X${m}` : `?A${m - c.mine}`} S${t}`]))).join(", ") + (c.ends >= 0 ? `, a timeout of the component in S${c.ends}` : "") + (c.opens ? ", whose handler opens again" : "") + (c.late >= 0 ? `, one of the peer in S${c.late}` : "");
 
 /** Every contract with `states` states, `mine` messages of the component, `its` of the peer and at most `most` moves: each
  *  state reached from S0, one of the names of states and messages that say the same, a timeout at each state or none. */
@@ -271,19 +356,21 @@ export function* contracts(states: number, mine: number, its: number, most: numb
 
 /** `c` on port `p` as a program, whose component sends what `adm` tells it */
 export function sources(c: Small, p: Port): [string, string] {
-  const names = (m: number) => (m < c.mine ? `X${m}` : `A${m - c.mine}`), comp = p.provided ? "!" : "?", peer = p.provided ? "?" : "!", keyed = p.kind === "keyed", at = keyed ? "cli[k]" : "cli";
+  const names = (m: number) => named(c, p, m), comp = p.provided ? "!" : "?", peer = p.provided ? "?" : "!", keyed = p.kind === "keyed", at = keyed ? "cli[k]" : "cli";
   const all = [...Array(c.mine + c.its).keys()], end = c.to.findIndex((_r, s) => final(c, s));
   const late = [...(c.ends >= 0 ? [`S${c.ends} after 1ms ${peer} Late -> ${end < 0 ? "E" : S(end)}`] : []), ...(c.late >= 0 ? [`S${c.late} after 1ms ${comp} Ate -> ${end < 0 ? "E" : S(end)}`] : [])];
-  return [`type K = opaque
-contract Cli { ${p.kind === "exchange" ? "key exchange" : "key k: K"}
-  ${all.map((m) => `message ${names(m)}`).join("  ")}${c.ends >= 0 ? "  message Late" : ""}${c.late >= 0 ? "  message Ate" : ""}  queue 9
+  // (a component has no date of its own to send: `adm` gives it one)
+  const given = [...(keyed ? ["k: K"] : []), ...(p.dated ? ["d: Day"] : [])], got = [...(keyed ? ["k"] : []), ...(p.dated ? ["d"] : [])], d = p.dated ? "(d)" : "";
+  return [`type K = opaque${p.dated ? "\ntype Day = date 1d in @2027-01-01 .. @2028-01-01 zone +00:00" : ""}
+contract Cli { ${p.kind === "exchange" ? "key exchange" : p.kind === "plain" ? "" : "key k: K"}
+  ${all.map((m) => `message ${names(m)}${p.dated ? m < c.mine ? "(d: Day)" : "(d: Day[0..1])" : ""}`).join("  ")}${c.ends >= 0 ? "  message Late" : ""}${c.late >= 0 ? "  message Ate" : ""}  queue ${c.queue ?? 9}
   protocol { initial S0  ${c.to.flatMap((r, s) => r.flatMap((t, m) => (t < 0 ? [] : [`S${s} ${m < c.mine ? comp : peer} ${names(m)} -> S${t}`]))).join("  ")}  ${late.join("  ")} } }
-contract Adm { ${p.kind === "inst" ? "key k: K  " : ""}${all.slice(0, c.mine).map((m) => `message T${names(m)}${keyed ? "(k: K)" : ""}`).join("  ")}  queue 9  protocol { initial I ${all.slice(0, c.mine).map((m) => ` I ? T${names(m)} -> I`).join("")} } }
-service V { ${p.provided ? "provides" : "requires"} cli: Cli${keyed ? " max 3" : ""}${p.dedup ? " dedup" : ""}  provides adm: Adm${p.fault ? `  faults { ${p.fault} 1 on cli }` : ""}${late.length ? "  time { timer lag 1ms }" : ""} }`,
+contract Adm { ${p.kind === "inst" ? "key k: K  " : ""}${all.slice(0, c.mine).map((m) => `message T${names(m)}${given.length ? `(${given.join()})` : ""}`).join("  ")}  queue 9  protocol { initial I ${all.slice(0, c.mine).map((m) => ` I ? T${names(m)} -> I`).join("")} } }
+service V { ${p.provided ? "provides" : "requires"} cli: Cli${keyed ? " max 3" : ""}${p.dedup ? " dedup" : ""}  provides adm: Adm${p.faults || p.broker ? `  faults { ${[...(p.faults ?? []).map((f) => `${f} 1 on cli`), ...(p.broker ? ["redeliver on cli"] : []), ...(p.broker?.deadLetter !== undefined ? [`dead_letter ${p.broker.deadLetter} on cli`] : [])].join(", ")} }` : ""}${late.length ? "  time { timer lag 1ms }" : ""} }`,
   `component C for V${p.kind === "inst" ? " per one: K" : ""} {
-${all.slice(0, c.mine).map((m) => `  on adm?T${names(m)}${keyed ? "(k)" : ""} { send ${at}!${names(m)} }`).join("\n")}
-${all.slice(c.mine).map((m) => `  on ${at}?${names(m)} { }`).join("\n")}
-${c.ends >= 0 ? `  on ${at}?Late { }` : ""}
+${all.slice(0, c.mine).map((m) => `  on adm?T${names(m)}${got.length ? `(${got.join()})` : ""} { send ${at}!${names(m)}${d} }`).join("\n")}
+${all.slice(c.mine).map((m) => `  on ${at}?${names(m)}${d} { }`).join("\n")}
+${c.ends >= 0 ? `  on ${at}?Late { ${c.opens ? `send ${at}!${names(0)}` : ""} }` : ""}
 }`];
 }
 
@@ -293,19 +380,36 @@ export const PORTS: Port[] = [
   { name: "an instance per key", kind: "inst", provided: true }, { name: "exchange, provided", kind: "exchange", provided: true },
   { name: "exchange, required", kind: "exchange", provided: false }, { name: "exchange, required, its id sent back", kind: "exchange", provided: false, echo: true },
   { name: "units, required", kind: "keyed", provided: false, units: true }, { name: "units, provided", kind: "keyed", provided: true, units: true },
-  { name: "dedup", kind: "keyed", provided: true, dedup: true }, { name: "loss", kind: "keyed", provided: true, fault: "loss" },
-  { name: "loss, units", kind: "keyed", provided: false, fault: "loss", units: true }, { name: "dup", kind: "keyed", provided: true, fault: "dup" },
-  { name: "reorder", kind: "keyed", provided: true, fault: "reorder" },
+  { name: "dedup", kind: "keyed", provided: true, dedup: true }, { name: "loss", kind: "keyed", provided: true, faults: ["loss"] },
+  { name: "loss, units", kind: "keyed", provided: false, faults: ["loss"], units: true }, { name: "dup", kind: "keyed", provided: true, faults: ["dup"] },
+  { name: "reorder", kind: "keyed", provided: true, faults: ["reorder"] },
+  { name: "dates", kind: "keyed", provided: true, dated: true }, { name: "dates, required", kind: "keyed", provided: false, dated: true },
+  { name: "loss, dedup", kind: "keyed", provided: true, faults: ["loss"], dedup: true }, { name: "dup, dedup", kind: "keyed", provided: true, faults: ["dup"], dedup: true },
+  { name: "loss, dup", kind: "keyed", provided: true, faults: ["loss", "dup"] }, { name: "loss, reorder", kind: "keyed", provided: true, faults: ["loss", "reorder"] },
+  { name: "loss, dup, reorder, dedup", kind: "keyed", provided: true, faults: ["loss", "dup", "reorder"], dedup: true },
+  { name: "loss, an instance per key", kind: "inst", provided: true, faults: ["loss"] }, { name: "loss, reorder, an instance per key", kind: "inst", provided: true, faults: ["loss", "reorder"] },
+  { name: "loss, exchange, required", kind: "exchange", provided: false, faults: ["loss"] }, { name: "loss, dup, exchange, provided", kind: "exchange", provided: true, faults: ["loss", "dup"] },
+  { name: "broker", kind: "keyed", provided: true, broker: { redeliver: true } }, { name: "broker, no ids", kind: "keyed", provided: true, broker: { redeliver: true }, bare: true },
+  { name: "broker, dead letter", kind: "keyed", provided: true, broker: { redeliver: true, deadLetter: 2 } }, { name: "broker, dedup", kind: "keyed", provided: true, broker: { redeliver: true }, dedup: true },
+  { name: "broker, an instance per key", kind: "inst", provided: true, broker: { redeliver: true } }, { name: "broker, units", kind: "keyed", provided: true, broker: { redeliver: true }, units: true },
+  { name: "broker, loss", kind: "keyed", provided: true, broker: { redeliver: true }, faults: ["loss"] }, { name: "broker, dup", kind: "keyed", provided: true, broker: { redeliver: true }, faults: ["dup"] },
+  { name: "broker, reorder", kind: "keyed", provided: true, broker: { redeliver: true }, faults: ["reorder"] },
+  { name: "broker, loss, dead letter", kind: "keyed", provided: true, broker: { redeliver: true, deadLetter: 2 }, faults: ["loss"] },
 ];
-/** those the runtime itself is played on: units need the durable runtime, and the faults a peer that has them */
-export const PLAYED = PORTS.filter((p) => !p.units && !p.fault && !p.dedup);
-/** Contracts in which one thing decides, by the name of what it shows, each with the steps it needs (`left`). Every one is
- *  played on every port, and a mutation of the runtime on the one it names */
-const WRITTEN: Record<string, { c: Small; left: World["left"] }> = {
+/** the plain ones; on the others (units, budgets, records, a broker) the runtime itself has many more worlds. */
+export const PLAYED = PORTS.filter((p) => !p.dated && !p.units && !p.faults && !p.dedup && !p.broker);
+const OTHERS = PORTS.filter((p) => !PLAYED.includes(p)), REAL = OTHERS.filter((p) => p.broker?.deadLetter === undefined), BROKERS = PORTS.filter((p) => p.broker), LETTERS = PORTS.filter((p) => p.broker?.deadLetter !== undefined);
+/** those with two of these things at once */
+const BOTH = REAL.filter((p) => p.faults && (p.faults.length > 1 || p.dedup || p.units || p.broker || p.kind !== "keyed"));
+/** ports whose one conversation never ends: nothing came before a side there */
+const PLAIN: Port[] = [{ name: "plain", kind: "plain", provided: true }, { name: "plain, loss", kind: "plain", provided: true, faults: ["loss"] }, { name: "plain, units", kind: "plain", provided: false, units: true }];
+/** Contracts in which one thing decides, by the name of what it shows, each with the steps it needs (`left`). One is
+ *  played on the port it names (`on`), or on every one, and a mutation of the runtime on the contract it names */
+const WRITTEN: Record<string, { c: Small; left: World["left"]; on?: string }> = {
   "the component's message is discarded, and comes never, or after the next one": { left: [3, 2, 1, 1, 0],
     c: { states: 3, mine: 1, its: 1, to: [[1, -1], [-1, 2], [0, -1]], ends: 1, late: -1 } },
-  "the component's messages are discarded, and one comes in a later exchange": { left: [3, 2, 2, 0, 0],
-    c: { states: 3, mine: 2, its: 1, to: [[-1, 0, 1], [0, 2, -1], [2, -1, -1]], ends: 2, late: -1 } },
+  "the component's messages are discarded, and one comes in a later exchange": { left: [2, 4, 1, 0, 0],
+    c: { states: 8, mine: 2, its: 3, to: [[-1, -1, 1, -1, 3], [2, -1, -1, -1, -1], [-1, -1, -1, -1, -1], [4, 7, -1, -1, -1], [-1, -1, -1, 5, -1], [-1, -1, 6, -1, -1], [-1, 7, -1, -1, -1], [-1, -1, -1, -1, -1]], ends: 2, late: -1 } },
   "the peer's message is discarded, and one after it opens": { left: [3, 2, 1, 1, 0],
     c: { states: 3, mine: 1, its: 1, to: [[-1, 1], [0, 2], [-1, -1]], ends: 1, late: 1 } },
   "the peer's message is discarded, and is the one that opens": { left: [3, 2, 1, 1, 0],
@@ -318,35 +422,83 @@ const WRITTEN: Record<string, { c: Small; left: World["left"] }> = {
     c: { states: 5, mine: 1, its: 2, to: [[1, -1, 3], [-1, 2, 3], [2, -1, -1], [-1, 4, -1], [4, -1, -1]], ends: -1, late: 2 } },
   "the peer comes to one place in the log with a message discarded, and without": { left: [2, 3, 0, 1, 0],
     c: { states: 8, mine: 2, its: 2, to: [[1, 7, -1, -1], [-1, 5, 2, 3], [-1, 2, -1, -1], [-1, 4, -1, -1], [-1, -1, 6, -1], [-1, -1, 2, 4], [6, -1, -1, -1], [-1, -1, -1, 4]], ends: -1, late: 2 } },
+  "the handler of a timeout opens the conversation again": { left: [4, 2, 1, 0, 0],
+    c: { states: 3, mine: 1, its: 1, to: [[1, -1], [-1, 2], [0, -1]], ends: 1, late: -1, opens: true, queue: 2 } },
+  "the peer starts again with a discarded message on its way": { left: [2, 3, 1, 0, 0],
+    c: { states: 3, mine: 1, its: 2, to: [[-1, 1, -1], [2, -1, -1], [-1, -1, 1]], ends: 2, late: -1 } },
+  "the peer sends without what the component sent": { left: [1, 2, 0, 0, 0],
+    c: { states: 2, mine: 1, its: 1, to: [[0, 1], [1, 1]], ends: -1, late: -1 } },
+  "a message is outside its window, and the component goes on without it": { left: [2, 4, 0, 0, 0], on: "dates",
+    c: { states: 6, mine: 1, its: 2, to: [[1, 5, -1], [-1, 2, 3], [-1, -1, 4], [-1, -1, -1], [-1, 3, -1], [3, -1, -1]], ends: -1, late: -1 } },
+  "a broker delivers again after a timeout of the component": { left: [2, 3, 1, 0, 0], on: "broker",
+    c: { states: 2, mine: 1, its: 1, to: [[-1, 1], [1, -1]], ends: 1, late: -1 } },
+  "a redelivery crosses the answer": { left: [1, 3, 0, 0, 0], on: "broker",
+    c: { states: 2, mine: 1, its: 1, to: [[-1, 1], [0, -1]], ends: -1, late: -1 } },
+  "a redelivery that the broker's timeout discarded comes after a later message": { left: [2, 4, 0, 1, 0], on: "broker",
+    c: { states: 3, mine: 1, its: 2, to: [[-1, 1, 1], [2, -1, -1], [-1, 1, 2]], ends: -1, late: 2 } },
+  "the component's message is given up, and comes after the next one": { left: [2, 2, 0, 0, 1], on: "loss",
+    c: { states: 2, mine: 1, its: 1, to: [[0, 1], [0, -1]], ends: -1, late: -1 } },
+  "a message settles as lost, which the peer took": { left: [1, 2, 0, 0, 1], on: "loss",
+    c: { states: 2, mine: 1, its: 1, to: [[-1, 1], [0, 1]], ends: -1, late: -1 } },
+  "the peer's message is given up, and opens a conversation later": { left: [1, 2, 0, 0, 1], on: "loss",
+    c: { states: 2, mine: 1, its: 1, to: [[-1, 1], [0, -1]], ends: -1, late: -1 } },
+  "the peer's message is given up, and the conversation ends before it comes": { left: [2, 4, 0, 0, 1], on: "loss",
+    c: { states: 5, mine: 1, its: 2, to: [[-1, 1, 3], [-1, -1, 2], [4, -1, -1], [4, -1, -1], [-1, -1, -1]], ends: -1, late: -1 } },
 };
-const [NEVER, LATER, OPENED, OPENS, NAMED, GOES_ON, ONE_STATE, ONE_PLACE] = Object.keys(WRITTEN);
+const [NEVER, LATER, OPENED, OPENS, NAMED, GOES_ON, ONE_STATE, ONE_PLACE, REOPENED, ANEW, AHEAD, DATED, AFTER, CROSSES, AGAIN, GIVEN_UP, SETTLED_LOST, OPENS_LATE, ITS_OWN] = Object.keys(WRITTEN);
+const writtenOn = (p: Port) => Object.values(WRITTEN).filter((x) => x.on === undefined || x.on === p.name);
 
 type Edit = { from: string; to: string };
+const ONCE_MORE: Edit = { from: "      if (n.m === CLOSED && !n.h && !y.length && !f.length) add({ ...n, e: ct.initial });\n", to: "" };
 const START: Edit = { from: "const PEER_START_WORK = 120_000;", to: "const PEER_START_WORK = 1;" };
 /** `real`: found with the runtime itself, not by the start alone */
-export const MUTATIONS: { name: string; on: string; edits: Edit[]; real?: true }[] = [
-  { name: "what a timeout discarded comes before the next message", on: NEVER, edits: [{ from: "add({ ...n, m: CLOSED, y: [], f: [], g: joined(g, joined([...new Set(y)].sort(), f)) });", to: "add({ ...n, m: CLOSED });" }] },
-  { name: "what a timeout discarded never comes", on: LATER, edits: [{ from: "      for (const z of g) add({ ...n, e: this.peerTakes(i, e, z) });\n", to: "" }] },
-  { name: "what a timeout discarded is not to come any more once a side is made", on: NEVER, edits: [{ from: "f: joined(was.f, joined(n.g, joined([...new Set(n.y)].sort(), n.f)))", to: "f: joined(was.f, joined([...new Set(n.y)].sort(), n.f))" }] },
+/** a receipt of all that is in flight, whatever the places of the peer, on the ports `where` says */
+const settles = (what: string, port: string, where: string) => ({ name: `every message in flight is taken for received, ${what}`, on: AHEAD, port, real: true as const,
+  edits: [{ from: "x.id !== undefined && after.every((c) => hasPassed(c, x.n, ordered)))", to: `x.id !== undefined && (${where} || after.every((c) => hasPassed(c, x.n, ordered))))` }] });
+export const MUTATIONS: { name: string; on: string; port?: string; edits: Edit[]; real?: true }[] = [
+  { name: "what a timeout discarded comes before the next message", on: NEVER, edits: [{ from: "add({ ...n, m: CLOSED, y: [], f: [], g: joined(y.reduce(more, g), f) });", to: "add({ ...n, m: CLOSED });" }] },
+  { name: "what a timeout discarded never comes", on: LATER, edits: [{ from: "      for (const z of g) add({ ...n, e: this.peerTakes(i, e, nameOf(z)), g: less(g, nameOf(z)) });\n", to: "" }] },
+  { name: "what a timeout discarded is not to come any more once a side is made", on: NEVER, edits: [{ from: "joined(n.y.reduce(more, n.g), n.f)", to: "joined(n.y.reduce(more, [] as string[]), n.f)" }] },
   { name: "the peer tells one exchange from another", on: NEVER, edits: [{ from: "if (kind === \"plain\" || isRR(p)) return", to: "if (kind === \"plain\" || (kind === \"exchange\" && !p.provided) || isRR(p)) return" }] },
   { name: "a reply of a closed exchange is one that the component's state does not take", on: NAMED, edits: [{ from: "other || !mine.has(dm)", to: "!mine.has(dm)" }] },
-  { name: "the peer's timeout discards nothing before a side is made", on: OPENED, edits: [{ from: "        if (drops.has(to)) add({ ...n, e: to, h: true, u: joined(u, [msg]) });\n", to: "" }] },
-  { name: "what the peer's timeout discarded opens nothing", on: OPENS, edits: [{ from: "|| copies || again || drops.size > 0 ||", to: "|| copies || again ||" }] },
-  { name: "the widest start has nothing that the peer's timeout discarded", on: OPENED, edits: [START, { from: "u: this.inOrder(i) && !this.peerDrops(i).size ? [] : [U_ANY]", to: "u: this.inOrder(i) ? [] : [U_ANY]" }] },
+  { name: "the peer's timeout discards nothing before a side is made", on: OPENED, edits: [{ from: "        if (drops.has(to)) add({ ...n, e: to, h: true, u: gone(u, msg) });\n", to: "" }] },
+  { name: "what the peer's timeout discarded opens nothing", on: OPENS, edits: [{ from: "|| loss || drops.size > 0 ||", to: "|| loss ||" }] },
+  { name: "the widest start has nothing that the peer's timeout discarded", on: OPENED, edits: [START, { from: "&& !this.peerDrops(i).size && !this.hasFault", to: "&& !this.hasFault" }] },
   { name: "a reply of a closed exchange moves nothing", on: NAMED, real: true, edits: [{ from: "      this.turnAway(inst, i, key, [{ msg, copy: false }]);\n      return { outcome: \"discarded\"", to: "      return { outcome: \"discarded\"" }] },
-  { name: "the peer's timeout discards nothing once a side is made", on: GOES_ON, real: true, edits: [{ from: "const drops = run ? new Set<string>() : this.peerDrops(i),", to: "const drops = new Set<string>()," }] },
+  { name: "the peer's timeout discards nothing once a side is made", on: GOES_ON, real: true, edits: [{ from: "drops = run ? new Set<string>() : this.peerDrops(i),", to: "drops = new Set<string>()," }] },
   { name: "what the peer's timeout discarded is forgotten where two configurations meet", on: ONE_STATE, real: true, edits: [{ from: "f: joined(was.f, c.f), u: joined(was.u, c.u) } : c);", to: "f: joined(was.f, c.f), u: was.u } : c);" }] },
-  { name: "a configuration goes though it alone has what the peer's timeout discarded", on: ONE_PLACE, real: true, edits: [{ from: " || !c.u.every((m) => mayHaveSent(to, m)); });", to: "; });" }] },
+  { name: "a configuration goes though it alone has what the peer's timeout discarded", on: ONE_PLACE, real: true, edits: [{ from: " || joined(to.u, c.u) !== to.u; });", to: "; });" }] },
+  { name: "the peer's timeout discards nothing once a side is made, on a port with `dedup`", on: GOES_ON, port: "dedup", real: true, edits: [{ from: "drops = run ? new Set<string>() : this.peerDrops(i),", to: "drops = run || port.dedup ? new Set<string>() : this.peerDrops(i)," }] },
+  { name: "the side of a conversation that a timeout closed goes on", on: REOPENED, real: true, edits: [{ from: "      inst.peer.delete(qk);\n      if (this", to: "      if (this" }] },
+  { name: "the exchange that a timeout's handler opens has the id of the one that closed", on: REOPENED, port: "exchange, required, its id sent back", real: true, edits: [{ from: "      if (this.sem.kind[i] === \"exchange\") inst.exch[i] = null;\n", to: "" }] },
+  { name: "the peer does not start again while a discarded message is on its way", on: ANEW, edits: [ONCE_MORE] },
+  { name: "a message with a date is always taken", on: DATED, real: true, edits: [{ from: " || x.type.k === \"date\" || x.type.k === \"timeline\")) add", to: " || x.type.k === \"timeline\")) add" }] },
+  settles("a conversation per key", "keyed, provided", "(!!key && !again)"), settles("an instance per key", "an instance per key", "kind === \"inst\""), settles("exchanges", "exchange, required", "kind === \"exchange\""),
+  settles("units", "units, required", "this.takesUnits()"), settles("`dedup`", "dedup", "!!p.dedup"), settles("`loss`", "loss", "this.hasFault(i, \"loss\")"), settles("`dup`", "dup", "this.hasFault(i, \"dup\")"),
+  settles("`reorder`", "reorder", "!ordered"), settles("a broker", "broker", "again"), settles("dates", "dates", "p.contract.messages.get(head.m)!.fields.length > 0"),
+  // (the peer that starts again and is told all that a timeout discarded comes to the same places, so that rule goes with it)
+  { name: "a side made after a timeout takes no redelivery", on: AFTER, real: true, edits: [ONCE_MORE, { from: "again && (!mark || (mark.id", to: "again && !!mark && ((mark.id" }] },
+  { name: "a redelivery tells that the broker passed what was sent", on: CROSSES, real: true, edits: [{ from: "else if (owed) after.push(c);", to: "else if (owed && its.every((x) => hasPassed(c, x.n, ordered))) after.push(c);" }] },
+  { name: "what a broker delivered again never comes after a later message", on: AGAIN, real: true, edits: [{ from: "strays = again && (", to: "strays = !gone && (" }, { from: "this.peerDrops(i).size) ? cs.map(", to: "this.peerDrops(i).size) && !cs ? cs.map(" }] },
+  { name: "what the component's transport gave up never comes", on: GIVEN_UP, real: true, edits: [{ from: "add({ ...c, p, f: more(c.f, x.m) });", to: "add({ ...c, p });" }] },
+  { name: "what settled as lost never comes", on: SETTLED_LOST, real: true, edits: [{ from: ": late ? { ...c, f: more(c.f, lost.m) } : c);", to: ": c);" }] },
+  { name: "what the peer's transport gave up is not in the start", on: OPENS_LATE, real: true, edits: [{ from: "u: loss ? gone(u, msg) : u });", to: "u });" }] },
+  { name: "what the peer's transport gave up never comes", on: ITS_OWN, real: true, edits: [{ from: "u: gone(c.u, m) });", to: "u: ordered ? c.u : gone(c.u, m) });" }, { from: "u: loss ? gone(u, msg) : u });", to: "u });" }] },
 ];
 
-interface Row { ports: Port[]; size: [number, number, number, number]; timeouts?: "each" | "component" | "none"; step: number; left: World["left"]; real?: true; written?: true }
-/** what `npm test` plays: every contract of two states with one message each way (with a budget, units or `dedup`, one in `step`), and one in `step` of the larger ones */
+/** `written`: the contracts above too; `own`: of them, those that name the port */
+interface Row { ports: Port[]; size: [number, number, number, number]; timeouts?: "each" | "component" | "none"; step: number; left: World["left"]; real?: true; written?: true; own?: true }
+/** what `npm test` plays: every contract of two states with one message each way (with a budget, units, `dedup` or a broker, one in `step`), and one in `step` of the larger ones */
 const ROWS: Row[] = [
   { ports: PLAYED, size: [2, 1, 1, 4], step: 1, left: [2, 2, 1, 1, 0], written: true },
-  { ports: PORTS.filter((p) => !PLAYED.includes(p)), size: [2, 1, 1, 4], step: 5, left: [2, 2, 1, 1, 1], written: true },
+  { ports: OTHERS, size: [2, 1, 1, 4], step: 37, left: [2, 2, 1, 1, 1], written: true },
   { ports: PORTS, size: [3, 1, 1, 6], step: 1_009, left: [3, 2, 1, 1, 1] },
-  { ports: PORTS, size: [4, 1, 1, 5], step: 9_001, left: [3, 2, 1, 1, 1] },
+  { ports: PORTS, size: [4, 1, 1, 5], step: 5_003, left: [3, 2, 1, 1, 1] },
   { ports: PLAYED, size: [2, 1, 1, 4], step: 147, left: [2, 1, 1, 1, 0], real: true, written: true },
+  { ports: REAL.filter((p) => !BOTH.includes(p)), size: [2, 1, 1, 4], step: 73, left: [1, 2, 1, 0, 1], real: true, own: true },
+  { ports: BOTH, size: [2, 1, 1, 4], step: 59, left: [1, 2, 0, 0, 1], real: true, own: true },
+  { ports: LETTERS, size: [2, 2, 1, 4], step: 601, left: [2, 2, 1, 0, 1], real: true },
+  { ports: PLAIN, size: [2, 1, 1, 4], timeouts: "none", step: 11, left: [2, 2, 0, 0, 1], real: true },
 ];
 /** the enumeration behind section 3: hours on one core */
 const WIDE: Row[] = [
@@ -362,6 +514,11 @@ const WIDE: Row[] = [
   { ports: PORTS, size: [2, 2, 1, 6], step: 1, left: [3, 2, 2, 1, 1] },
   { ports: PORTS, size: [2, 1, 2, 6], step: 1, left: [2, 3, 1, 2, 1] },
   { ports: PORTS, size: [4, 1, 1, 5], step: 1, left: [3, 2, 1, 1, 1] },
+  { ports: REAL, size: [2, 1, 1, 4], step: 1, left: [2, 3, 1, 1, 1], real: true, own: true },
+  { ports: REAL, size: [3, 1, 1, 6], step: 401, left: [2, 3, 1, 1, 1], real: true },
+  { ports: BROKERS, size: [3, 2, 1, 5], step: 401, left: [2, 3, 1, 1, 1], real: true },
+  { ports: BROKERS.filter((p) => !LETTERS.includes(p)), size: [3, 1, 2, 5], step: 401, left: [2, 3, 1, 1, 1], real: true },
+  { ports: PLAIN, size: [3, 1, 2, 5], timeouts: "none", step: 17, left: [2, 3, 0, 0, 1], real: true },
 ];
 
 export async function codeOf(tmp: string, n: string, edits: Edit[]): Promise<typeof Runtime> {
@@ -387,7 +544,10 @@ export async function playReal(tmp: string, R: typeof Runtime, c: Small, p: Port
   }
   const gen = programs.get(k), clock = { now: 0 };
   if (!gen) return null;
-  return explore(R, c, p, left, count, { rt: new R(gen as never, { output: () => {}, clock: () => clock.now, schedule: () => {}, instanceKey: () => KEY } as never), clock });
+  const rt = new R(gen as never, { output: () => {}, clock: () => clock.now, schedule: () => {}, instanceKey: () => KEY } as never);
+  // (as the durable runtime makes it, which takes units)
+  if (p.units) (rt as unknown as { ageFn: () => null }).ageFn = () => null;
+  return explore(R, c, p, left, count, { rt, clock });
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -400,8 +560,8 @@ async function main(argv: string[]): Promise<number> {
       for (const [n, mu] of MUTATIONS.entries()) {
         const t0 = performance.now(), R = await codeOf(tmp, `mutant-${n}`, mu.edits), count = { worlds: 0, checks: 0 };
         let why: string | null = null;
-        const { c, left } = WRITTEN[mu.on];
-        for (const p of mu.real ? PLAYED : PORTS) why ??= mu.real ? await playReal(tmp, R, c, p, left, count) : explore(R, c, p, left, count);
+        const { c, left, on } = WRITTEN[mu.on], port = mu.port ?? on;
+        for (const p of port ? PORTS.filter((x) => x.name === port) : mu.real ? PLAYED : PORTS) why ??= mu.real ? await playReal(tmp, R, c, p, left, count) : explore(R, c, p, left, count);
         if (!why) bad++;
         console.log(`  ${why ? "ok  " : "FAIL"} mutation '${mu.name}': ${why?.slice(0, 400) ?? "every world passes"} (~${Math.round((performance.now() - t0) / 1000)} s)`);
       }
@@ -417,15 +577,21 @@ async function main(argv: string[]): Promise<number> {
     for (const row of mode ? WIDE : ROWS) for (const p of row.ports) {
       const t0 = performance.now(), count = { worlds: 0, checks: 0, left: 0 };
       let k = 0, n = 0, first: string | null = null;
-      for (const { c, left } of row.written ? Object.values(WRITTEN) : []) for (const [name, R] of row.real ? [codes[0], ...codes.slice(1).filter((_x, k) => k === row.ports.indexOf(p))] : codes.slice(0, 2)) { n++; const d = row.real ? await playReal(tmp, R, c, p, left, count) : explore(R, c, p, left, count); if (d) { bad++; first ??= `${name && `${name}: `}${d}`; } }
-      for (const c of contracts(...row.size, row.timeouts)) {
+      // (the runtime with a bound at its smallest: on one kind of port each, and over the rules, on the ports beyond the plain ones, one contract of three)
+      const at = row.ports.indexOf(p), known = row.written ? writtenOn(p) : row.own ? writtenOn(p).filter((x) => x.on) : [];
+      for (const [j, { c, left }] of known.entries()) for (const [name, R] of row.real ? [codes[0], ...codes.slice(1).filter((_x, k) => k === at)] : codes.slice(0, row.ports === PLAYED || j % 3 === at % 3 ? 2 : 1)) { n++; const d = row.real ? await playReal(tmp, R, c, p, left, count) : explore(R, c, p, left, count); if (d) { bad++; first ??= `${name && `${name}: `}${d}`; } }
+      for (const one of contracts(...row.size, row.timeouts)) {
         if (k++ % row.step || (part && turn++ % part[1] !== part[0] - 1)) continue;
-        n++;
-        const d = row.real ? await playReal(tmp, Runtime, c, p, row.left, count) : explore(Runtime, c, p, row.left, count);
-        if (d) { bad++; first ??= d; }
+        // (the component's messages have other names, which say the same, but to a broker: `Ack` and another)
+        // (over the rules alone a timeout and an opening are two steps with nothing between them, so `opens` adds none)
+        for (const c of [...(p.broker && one.mine === 2 ? [one, { ...one, to: one.to.map(([a, b, ...x]) => [b, a, ...x]) }] : [one])].flatMap((x): Small[] => (row.real && !p.dated && x.ends >= 0 && x.to[0][0] >= 0 ? [x, { ...x, opens: true }] : [x]))) {
+          n++;
+          const d = row.real ? await playReal(tmp, Runtime, c, p, row.left, count) : explore(Runtime, c, p, row.left, count);
+          if (d) { bad++; first ??= d; }
+        }
       }
       total.worlds += count.worlds; total.checks += count.checks; total.contracts += n;
-      if (first || mode) console.log(`  ${first ? "FAIL" : "ok  "} ${p.name}, ${row.size.slice(0, 3).join(" ")}${row.real ? ", the runtime itself" : ""}: ${n} contracts, ${count.left} left out, ${count.worlds} worlds, ${count.checks} sides compared (~${Math.round((performance.now() - t0) / 1000)} s)${first ? `\n       ${first}` : ""}`);
+      if (first || mode || process.env.WORLDS_DEBUG) console.log(`  ${first ? "FAIL" : "ok  "} ${p.name}, ${row.size.slice(0, 3).join(" ")}${row.real ? ", the runtime itself" : ""}: ${n} contracts, ${count.left} left out, ${count.worlds} worlds, ${count.checks} sides compared (~${Math.round((performance.now() - t0) / 1000)} s)${first ? `\n       ${first}` : ""}`);
       if (count.left > n / 2) { bad++; console.log(`  FAIL ${p.name}: ${count.left} of ${n} contracts make no program`); }
     }
     console.log(`${bad ? `\n${bad} FAILED` : "\nevery peer is where the runtime holds that it may be"}: ${total.contracts} contracts, ${total.worlds} worlds, ${total.checks} sides compared`);

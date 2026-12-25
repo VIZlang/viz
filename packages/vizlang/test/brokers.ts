@@ -502,8 +502,8 @@ service S { provides cli: Cli  provides fr: Front }
     line(without.mn && without.p1 === "violation queue_full" && withDedup.mn && withDedup.p1 === "received",
       `queue 2, the peer a client: P before B settles, answered with C twice: ${without.p1}; on a port with dedup ${withDedup.p1}`);
     const lossy = await Promise.all(["loss", "dup"].map((k) => race(k, svc(1).replace("requires be: Back }", `requires be: Back  faults { ${k} 1 on be } }`), comp())));
-    line(lossy.every((x) => x.mn && x.p1 === "violation queue_full" && x.p2 === "received"),
-      `queue 1, a loss or a dup budget on the port (the network not seen whole): P before B settles ${lossy.map((x) => x.p1).join(", ")}, after ${lossy.map((x) => x.p2).join(", ")}`);
+    line(lossy.every((x, k) => x.mn && x.p1 === (k ? "violation queue_full" : "received") && x.p2 === "received"),
+      `queue 1, a budget on the port, P before B settles and after: with loss ${lossy[0].p1}, ${lossy[0].p2}; with dup, whose copies the runtime does not see, ${lossy[1].p1}, ${lossy[1].p2}`);
   }
   {
     // X, then 65 T, then the race: X is settled longest, beyond the 64 settled messages a side keeps, and the

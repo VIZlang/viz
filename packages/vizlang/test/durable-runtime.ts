@@ -659,7 +659,7 @@ const MUTATIONS: Mutation[] = [
   { name: "unit-counts-forgotten", what: "PO11 (i): a refused unit's commit keeps the counts of the observations as before the unit (the next occurrence gets the number of one recorded)", file: "runtime/index.ts",
     edits: [["...(a.obs ? { obs: a.obs } : {}) };\n  }", "...(b.obs ? { obs: b.obs } : {}) };\n  }"]] },
   { name: "rejected-moves-nothing", what: "L0-F8: a message of an honest client that the component rejects does not move the client's side (its next message then settles one it never took)", file: "runtime/index.ts",
-    edits: [["const moved = sent(this.peerClosure(i, logOf(was), was.cfg)), cfg", "const moved: PeerConf[] = [], cfg"]] },
+    edits: [["sent(this.peerClosure(i, logOf(was), was.cfg)), m), cfg = [", "[], m), cfg = ["]] },
   { name: "a-unit-turned-away-moves-nothing", what: "L0-F8 on a unit receipt, the path of a VIZ sender's hand-offs: a unit refused since a member is rejected does not move the client's side", file: "runtime/durable/index.ts",
     edits: [["inst = this.inner.turnedAway(x, inst, inp.port, inp.key, inp.msgs, ds.length === 1 && last.outcome === \"rejected\");", "void 0;"]] },
   { name: "a-unit-refused-past-max-moves-nothing", what: "L0-F8 on a unit receipt: a unit refused since its opening is past `max` does not move the client's side", file: "runtime/durable/index.ts",

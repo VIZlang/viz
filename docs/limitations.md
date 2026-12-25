@@ -147,20 +147,23 @@ suggests. The language reference is [spec.md](spec.md).
     original, or after a restart of the runtime (a durable runtime is planned after 0.1). A proof that relies on
     `dedup` holds in the runtime only for copies that avoid these three cases.
   - The runtime infers that a peer took a message still in flight when the peer's next message implies it (a lazy
-    receipt). On a port with a `loss` or `dup` budget, or whose queue to the component may be reordered, it infers
-    only what every explanation that counts the network's faults without their budget implies, so it may infer less
-    than the peer took and refuse as `queue_full` a step the checker takes: the transport should settle a message as
-    soon as the peer takes it there (docs/design/durable-l0.md, C4f).
+    receipt). On a port with a `dup` budget, or whose queue to the component may be reordered, it infers only what
+    every explanation that counts the network's faults without their budget implies, so it may infer less than the peer
+    took and refuse as `queue_full` a step the checker takes: the transport should settle a message as soon as the peer
+    takes it there (docs/design/durable-l0.md, C4f). With a `loss` budget it also infers less, since a message that was
+    given up may still arrive, but the room of the queue is that of the ports below.
   - On the other ports, the runtime takes a peer's message although it cannot tell which messages in flight the peer
-    had taken before it sent it, and leaves those in flight until they settle. Past `queue + max(queue, 64)` messages in
-    flight on one queue it defers the peer's next message (outcome `deferred`, reason `receipt`; HTTP 503 with
-    `Retry-After: 1`), and tells the host through `onNotice` (docs/design/durable-l0.md, 6.7). The sender must then send
-    the same message, with the same id, before any later one of that conversation, for as long as it is deferred: the
-    adapters of VIZ do. A client that gives it up and goes on has lost a message, so its port must declare `loss`. The
-    same holds of a message given up for any other answer: `serveHttp` gives one up after `attempts` tries that failed
-    (a 502, say). The deferral ends as the messages in flight settle. A peer whose messages are never settled waits, and
-    so does one that acknowledges a message only once its own next message was accepted (C4w: over HTTP, answer the
-    POST, or answer it when the other request gets the 503).
+    had taken before it sent it, and leaves those in flight until they settle. Past `queue + max(queue, 64)` messages
+    in flight on one queue it defers the peer's next message (outcome `deferred`, reason `receipt`; HTTP 503 with
+    `Retry-After: 1`), and tells the host through `onNotice` (docs/design/durable-l0.md, 6.7). The sender must then
+    send the same message, with the same id, before any later one of that conversation, for as long as it is deferred:
+    the adapters of VIZ do. A client that gives it up and goes on has lost a message, so its port must declare `loss`:
+    the runtime then counts on it that the message may still arrive, after later ones. Without the budget it does not,
+    and may take a message of the component for received that the client never took (durable-l0.md, L0-F19, open there
+    with its solutions). The same holds of a message given up for any other answer: `serveHttp` gives one up after
+    `attempts` tries that failed (a 502, say). The deferral ends as the messages in flight settle. A peer whose
+    messages are never settled waits, and so does one that acknowledges a message only once its own next message was
+    accepted (C4w: over HTTP, answer the POST, or answer it when the other request gets the 503).
   - Two VIZ services on a contract with two loops can come to be in different ones, each keeping to its own model, with
     more messages sent in both directions than the other end takes. One event is enough: a contract timeout at one end,
     after which that end, or a late message of the other, opens the key again; or a unit that is turned away whole for

@@ -76,6 +76,23 @@ breaking changes.
   apart from the runtime, and compared over every contract of a small size (`test/peer-worlds.ts`). Some receipts are no
   longer inferred (about 2% of those of the test programs). Where the peer has a contract timeout, a message that comes
   with more than `queue + max(queue, 64)` in flight may wait for their settlement where it did not before.
+- **A broker that delivered again after a contract timeout of the component could lose a message of it (L0-F20).** The
+  timeout dropped the mark of the message that the broker may repeat. If the handler opened the conversation again, the
+  redelivery then settled what the component had sent since. The rule now follows a definition of the broker: it
+  delivers its last message again, at any time, until it takes an `Ack` of it. The same loss came where a redelivery was
+  discarded by a timeout of the broker, given up or overtaken, and arrived after a later message. Both are played by
+  `test/peer-worlds.ts`, which now has brokers, and ports with several budgets at once.
+- **A late message of a conversation that a contract timeout closed could settle a new one, with a peer that starts again.**
+  A peer that is not a VIZ service may forget a conversation that ended and begin anew while the message that the
+  timeout discarded is still on its way. The runtime now expects that message in the new conversation too.
+- **A message that its sender gave up within a `loss` budget could make the runtime lose another one (L0-F19).** After
+  its tries `serveHttp` goes on with the next message, and the request that was given up may still arrive. The runtime
+  took it for sent in its order, and could settle a message that the other end never had. On a port with `loss` such a
+  message is now expected at any later time, or never. Fewer receipts are inferred there: a message that the component
+  sent more often stays in flight until the transport settles it. It takes no room from the component: with `loss`,
+  `queue_full` no longer comes only since the transport settles late. A stored instance with such a port is corrected as
+  it is read. Without a `loss` budget a message must not be given up, and what happens when one is, as `serveHttp` does,
+  is open, with its solutions compared (docs/design/durable-l0.md).
 - **What the host is told.** A port on which the component itself opens conversations that do not settle, past `max +
   65`, gives the notice too. A promise that `HandOff.ended` returns and that rejects goes to `onNotice`, as what it
   throws does; it could end the process. docs/spec.md said that a runtime without `onNotice` writes notices to
