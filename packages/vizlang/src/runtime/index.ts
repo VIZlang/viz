@@ -1888,7 +1888,7 @@ export class Runtime {
     }
     this.openedPast(inst, r.state);
     inst.state = r.state;
-    if (gone.length) this.left?.off(gone);
+    if (gone.length) this.left?.off(entity, gone);
     this.peerRedelivers(inst, came && r.outcome === "received" ? { qk: this.qkey(i, key), m: came, ...(m?.id !== undefined ? { id: m.id } : {}) } : null);
     inst.steps = (inst.steps ?? 0) + 1;
     if (att?.request && (r.outcome === "rejected" || r.outcome === "refused")) {
@@ -2776,17 +2776,11 @@ export class Runtime {
       for (const x of [k, ...earlier].sort((a, b) => b - a)) { q.splice(x, 1); gone.push(...ids.splice(x, 1)); }
       this.sem.tidy(s);
       inst.state = s;
-      this.left?.off(gone);
+      this.left?.off(entity, gone);
       this.prune(inst, entity);
       this.peerRestarts(inst);
       return;
     }
-  }
-
-  /** Whether a message sent is still in flight: `id` as `settle` takes it, so a replay's copy is told from the reply whose id
-   *  it has (`snapshot` gives the ids on the wire) */
-  inFlight(entity: string, id: string): boolean {
-    return [...(this.instances.get(entity)?.inflight.values() ?? [])].some((ids) => ids.includes(id));
   }
 
   /** F1: the ids the replies of the `dedup` record of message `dedId` on port `i`, in the conversation of key `k`,
@@ -2846,7 +2840,7 @@ export class Runtime {
     if (pair.length && !settling) console.error(`viz runtime: ${pairText(d.state.ik as string, [...pair, entity])}`);
     this.instances.set(entity, inst);
     this.freeKey(entity, had); // (one that it has no more)
-    for (const ids of this.left ? inst.inflight.values() : []) this.left!.back(entity, ids);
+    this.left?.put(entity, new Set([...inst.inflight.values()].flat()));
   }
   /** The durable runtime's view of an instance: the keys that `other`'s instances have, so that a second name is refused here too */
   knowKeys(other: Runtime): void { for (const [k, names] of other.owners) this.owners.set(k, [...names]); }

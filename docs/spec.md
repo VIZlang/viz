@@ -1857,18 +1857,22 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
     told nothing, as after a 2xx.
 
   A host that takes an instance out (`runtime.importInstance` of `null`), or puts another state in its place, says nothing of
-  what the peer has: what the instance had sent is sent on, by the rules above, and `idle` waits for it. If the peer is down and the instance does not
-  come back, that ends when the message is lost by those rules (after `attempts`, or for a URL that cannot be used, when no try can
-  still be taken), or by `settleMessage` or `close`. An answer that comes while the instance is out settles nothing in the state that
-  the host puts back, and what that state has in flight is not sent for being there. The host calls `runtime.settle` for what was
-  answered meanwhile, once the state is in place: before that, it changes nothing.
-  **A state is right to put back only if nothing came to the instance since it was exported**: no message, no timer, no contract
-  timeout. Else the peers know of steps that the state does not have: a question asked again with another content, say, may
-  take the answer to the first one for its own. So a host waits for `idle`, then exports the state and takes the instance out in one turn
-  (no `await` between the two), when no peer has anything to send to it and no timer of it comes due meanwhile, and puts that same
-  state back. The adapter holds nothing back for an instance that is out: a message that comes then, over HTTP too, is taken by a new
-  instance, which the state put back replaces, and a timer that comes due then does not fire later. A host that cannot
-  rule these out leaves the instance in place.
+  what the peer has: what the instance had sent is sent on, by the rules above, and `idle` waits for it. If the peer is down and the
+  instance does not come back, that ends when the message is lost by those rules (after `attempts`, or for a URL that cannot be
+  used, when no try can still be taken), or by `settleMessage` or `close`. A message that a contract timeout had discarded is sent on
+  too while the state put in place last has it in flight, and no more once a state without it is put in place.
+  **A state is right to put back only if nothing came to the instance since it was exported.** Else the peers know of steps
+  that the state does not have: a question asked again with another content, say, may take the answer to the first one for its own. So:
+  - *Before*: the host waits for `idle`, and for its own late work for the instance (`idle` does not wait for a promise that `onLost`
+    returns). Then it exports the state and takes the instance out in one turn, with no `await` between the two.
+  - *While it is out*: no message comes to it, over HTTP or from the host, and none of its timers and contract timeouts comes due. Nor does anything come
+    to another name with its instance key, which is free meanwhile: two instances with one key would go on after the return.
+    The adapter holds nothing back: a message that comes all the same is taken by a new instance, which the state put back replaces,
+    and a timer that comes due does not fire later. A host that cannot rule these out leaves the instance in place.
+  - *After*: that same state is put back. If a message of it was answered or lost since the export (the host did not wait for
+    `idle`), the state still has it in flight, and it is not sent again: the host calls `runtime.settle` for it, as taken
+    or as lost (a later message of the peer may show that it was taken, but not that it was lost). Before the state is in place,
+    that call changes nothing.
 
   The words of an answer (`rejected`, `refused`, `violation`, `deferred`, the codes) are believed whoever gives them. `peers`
   is read at each try, so a peer may move; the new URL must be the same receiver's, with its record of ids, since a try sent to the

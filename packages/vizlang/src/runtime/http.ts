@@ -382,11 +382,12 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
    *  the messages waiting after it, in order */
   const queues = new Map<string, (() => void)[]>();
   /** the messages not yet settled, by id (a replay's copy: by its `ref`), those that wait behind another included. `left`: the runtime
-   *  told that it took this one off, for what the peer, a contract timeout or the host said of it, and that no state put in place since has it in flight
-   *  (./left.ts). `look`, once it is being
-   *  sent: looks whether it needs no try more, and ends its wait, or its try, then */
-  type Flight = { readonly entity: string; left: boolean; look?: () => void };
+   *  told that it took this one off, for what the peer, a contract timeout or the host said of it, and the last state put in place since, if any, does
+   *  not have it in flight (./left.ts). `look`, once it is being sent: looks whether it needs no try more, and ends its wait, or its try, then */
+  type Flight = { readonly entity: string; readonly id: string; left: boolean; look?: () => void };
   const flights = new Map<string, Flight>();
+  /** those that the runtime took off, and that the last state put in place has in flight again */
+  const again = new Set<Flight>();
   /** the ports with `key exchange`, whose messages carry an exchange's id and are one queue */
   const oneQueue = new Set<string>();
   /** the queue `q` is done with its message: the next one starts, or the queue is idle */
@@ -505,6 +506,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     turns.delete(o.id);
     flight.look = undefined;
     flights.delete(own);
+    again.delete(flight);
     // (an answer that came with the word goes before it)
     if (turn.word && end === "lost") ({ as: end, why } = turn.word);
     if (end === "gone") { advance(q); return; }
@@ -614,8 +616,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       // queue, as in the durable runtime (`queueOf`): the peer may have one state for them all, and rejects the first
       // message of one that comes before the last of the one before it
       const q = JSON.stringify([o.entity, o.port, oneQueue.has(o.port) ? null : o.key ?? null]);
-      const waiting = queues.get(q), flight: Flight = { entity: o.entity, left: false };
-      flights.set(o.ref ?? o.id, flight);
+      const waiting = queues.get(q), flight: Flight = { entity: o.entity, id: o.ref ?? o.id, left: false };
+      flights.set(flight.id, flight);
       let run: Promise<void>;
       if (!waiting) {
         queues.set(q, []);
@@ -636,17 +638,26 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     },
   });
   // a message taken off, whether another waits behind it or not, is looked at once the step that did it is over
+  const gone = (flight: Flight) => {
+    flight.left = true;
+    if (flight.look) queueMicrotask(() => { flight.look?.(); });
+  };
   leftOf.set(given, {
-    off(ids) {
+    off(entity, ids) {
       for (const id of ids) {
         const flight = flights.get(id);
-        if (!flight) continue;
-        flight.left = true;
-        if (flight.look) queueMicrotask(() => { flight.look?.(); });
+        if (flight?.entity !== entity) continue;
+        again.delete(flight);
+        gone(flight);
       }
     },
-    // (the state may be one that the host gives another entity too: its messages are then not of that one)
-    back(entity, ids) { for (const id of ids) { const flight = flights.get(id); if (flight?.entity === entity) flight.left = false; } },
+    put(entity, ids) {
+      for (const flight of again) if (flight.entity === entity && !ids.has(flight.id)) { again.delete(flight); gone(flight); }
+      for (const id of ids) {
+        const flight = flights.get(id);
+        if (flight?.entity === entity && flight.left) { flight.left = false; again.add(flight); }
+      }
+    },
   });
   runtime = new Runtime(generated, given);
 
