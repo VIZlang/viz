@@ -2545,10 +2545,15 @@ const gateWatch = {
 };
 
 let genCount = 0;
+const sourcesOf = new WeakMap<Generated, string>();
 async function generatedFor(mod: Mod, pair: Pair, name: string): Promise<Generated> {
-  const k = `${name}`;
+  // (a name is of one pair: two gates that gave one name to two would share the first's code, or not, by the order they run in)
+  const k = name, of = JSON.stringify([pair.serviceSrc, pair.componentSrc]);
   const have = mod.gens.get(k);
-  if (have) return have;
+  if (have) {
+    if (sourcesOf.get(have) !== of) throw new Error(`the name '${name}' is given to two programs`);
+    return have;
+  }
   const runtime = pathToFileURL(path.join(mod.src, "runtime", "index.ts")).href;
   const code = generateTs(pair.service, pair.component, { runtime, sources: { service: pair.serviceSrc, component: pair.componentSrc } });
   const dir = path.join(tmp(), "gen", mod.name);
@@ -2558,6 +2563,7 @@ async function generatedFor(mod: Mod, pair: Pair, name: string): Promise<Generat
   fs.writeFileSync(file, code);
   const g = ((await import(pathToFileURL(file).href)) as { generated: Generated }).generated;
   mod.gens.set(k, g);
+  sourcesOf.set(g, of);
   return g;
 }
 
@@ -5999,7 +6005,7 @@ async function refusedUnitsKeep(mod: Mod, f: Fails, b: Backend): Promise<void> {
   {
     const service = (two: boolean) => `contract Front {\n  message Ask\n  message Ping\n  message Arm\n  message Bad\n  message Nope\n  message Over\n  message Zed\n  message Say\n  message Ans\n  queue 4\n  protocol { initial I  I ? Ask -> W  W ? Ping -> W  W ? Arm -> W  W ? Bad -> W  W ? Say -> S  S ! Ans -> I  I ? Nope -> I  I ? Over -> I  W ? Over -> W  S ! Zed -> S }\n}\nservice S {\n  provides cli: Front\n  time { timer lag 10s }\n  property first: after cli?Ask respond cli!Ans within 100ms\n${two ? "  property second: after cli?Ask respond cli!Ans within 150ms\n" : ""}}\n`;
     const comp = "component C for S {\n  timer T\n  on cli?Ask { }\n  on cli?Ping { }\n  on cli?Arm { start T after 10ms }\n  on cli?Bad { send cli!Ans }\n  on cli?Nope { }  on cli?Over { send cli!Zed }\n  on cli?Say { send cli!Ans }\n  on T { }\n}\n";
-    const g = await generatedFor(mod, load(service(false), comp), "late-entries"), g2 = await generatedFor(mod, load(service(true), comp), "late-two");
+    const g = await generatedFor(mod, load(service(false), comp), "late-entries"), g2 = await generatedFor(mod, load(service(true), comp), "late-two-props");
     let now = 1000;
     const late: string[] = [], onViolation = (_x: string, v: { property?: string; message?: string }) => { if (/no response within/.test(v.message ?? "")) late.push(v.property!); };
     const start = (gen: Generated, store = backendOf(mod, b).forRun(), generation = 1, hook = true, transport: (h: DurT.HandOff) => void = () => {}) => {
