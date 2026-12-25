@@ -171,6 +171,12 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     ],
   },
   {
+    proof: "an answer is added only by a pure external, and a program with one has a memo in every state",
+    names: [
+      "handle: done.px -> true",
+    ],
+  },
+  {
     proof: "a message without an instant keeps its values, one by one",
     names: [
       "deliver: this.timed && fields.some((f) => f.type.k === \"time\") -> true",
@@ -264,11 +270,18 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     ],
   },
   {
+    open: "no program has a memo of 64 answers, from which on what it holds is read from an index",
+    names: [
+      "pastOf: this.opts.keepMemo -> true",
+    ],
+  },
+  {
     open: "no program has a collection, or a loop whose order is chosen",
     names: [
       "Order: this.list.length > 0 || this.fork -> false",
+      "Order: this.list.length > 0 || this.fork || !!this.follow -> false",
       "entryTimersOf: v.type.k === \"map\" -> true",
-      "step: this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder); -> gone",
+      "step: this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder, opts.follow); -> gone",
       "step: !opts.fork -> true (2)",
       "step: !opts.everyOrder -> true",
       "step: !!opts.fork -> false (2)",

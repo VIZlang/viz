@@ -51,7 +51,7 @@ const OTHER: Record<string, string> = {
   runtime_error: "missing_handler", missing_handler: "runtime_error", property: "runtime_error", obligation: "deadlock", deadlock: "obligation",
   send_outside_protocol: "queue_full", queue_full: "too_many_conversations", too_many_conversations: "send_outside_protocol", ok: "disabled", violation: "ok", "!": "?", "?": "!", "~": "!", "@": "?",
 };
-const COPIES = new Set(["copyJson", "zeroed", "queue", "queues", "conv", "convAny", "share", "shareAny", "sameCopy", "prims", "monitors", "shareHooks", "deepFreeze", "freezeLeaves"]);
+const COPIES = new Set(["copyJson", "zeroed", "queue", "queues", "keysAre", "conv", "convAny", "share", "shareAny", "sameCopy", "prims", "monitors", "shareHooks", "deepFreeze", "freezeLeaves"]);
 const WORDS = new Set(["k", "kind", "outcome", "dir"]);
 /** The text of the step function with every mutant in it: `vizMutant(i)` is so when the mutant i is the one that runs;
  *  `vizTest(i, j, x)` is x, or true for the mutant i, or false for j; `vizSwap(i, x, y)` is x, or y for the mutant i */

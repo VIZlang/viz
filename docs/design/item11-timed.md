@@ -1,0 +1,290 @@
+# Item 11, the search with time: its states in the compact store (for review)
+
+This document extends the store of `docs/design/item11-encoding.md` and `docs/design/item11-sharing.md` to the 0.1
+search with time (`exploreKeyed` in `packages/vizlang/src/check/keyed.ts`), which kept the text of each state. It is the
+step that section 3.5 of the encoding note left for later, with its own measurement.
+
+Nothing here changes a verdict, a state count, a counterexample or the order of the search of a program that had a result
+(PO18). One thing is new: some programs with a pure external, with time or without, ended in the internal error "the
+counterexample cannot be replayed" (or "the replayed state … differs from the state found by the search"), and now have their
+counterexample (3.4). Section 3 is the argument, section 5 the checks. The notation is that of the encoding note: `K(s)` is `canonical`'s key, `J(s)` its JSON
+value, `E(s)` the bytes that `stateEncoder` writes, `D` the decoder.
+
+## 1. What existed
+
+A state with time is a pair `(s, z)`: its discrete part `s`, whose instants are handles numbered 1, 2, … in a fixed
+order, and a zone `z` over those handles (`normalize`, `timed.ts`). For each successor the search
+
+1. wrote `K(s)` and the text `K(s) | z` (`Zone.encode`: its bounds in order);
+2. looked that text up in a `Map`: a state with the same text adds nothing;
+3. else looked `K(s)` up in a second `Map`, which gave the states with that discrete part, and added nothing when `z` was
+   inside the zone of one of them (D3);
+4. else added the state: its text, its parsed body, its zone, its predecessor and its successor number.
+
+At each expansion it called `canonical` again, for the values present.
+
+On `test/conformance/cases/frontend-keyed` (15,221 states, 89,430 successors), self time: `canonical` 30%, `add` 10% (the
+hash of the long texts and the parse), the walk of `orderedIn` 6%.
+
+## 2. What changes
+
+- **The discrete part is a record of the `StateStore`**, written by `stateEncoder`, as a whole state is without time.
+  `disc[id]` is the record of state `id`; its zone, predecessor and successor number are in arrays beside it. Several
+  states have one record: the store holds a discrete part once.
+- **A successor is looked up once**, by its bytes, which gives its record `d` (an equal one or a new one). `byRecord[d]`
+  lists the states with that record. The successor is added unless its zone is inside the zone of one of them. The first
+  look-up of section 1, by the whole text, is gone (3.2), and no text of a zone is written.
+- **The state to expand** is the record decoded, and the values present are `#1 … #n`, with `n` stored with the record; where
+  the memo of the pure externals alone holds two of them or more, they come in the order of `canonical`, as before (3.3).
+- **The acceleration** (item 7) asks whether a successor has the discrete part of the state expanded: `disc[id] === d`. The
+  periods skipped before a state are kept by its number (`skips`), as before.
+- **The replay** of a counterexample compares the encoding with the record, and the zones by their bounds (`isStored`). Where
+  periods were skipped, the same is asked of the state they lead to (`landing`). It adds no record (3.4).
+- **A search that stops at a limit after a jump or a tail** gives way to the search without acceleration (item7-proof.md,
+  section 8, Proposition D). It then empties its lists and lets go of the store (`StateStore.release`), so that the memory
+  is that of one search.
+- **A host's own component** keeps the text `K(s)` as its record, as it does without time (3.7 of the encoding note).
+  Nothing of the component is inspected to tell it apart: it is looked up in a `WeakSet`.
+- `opts.discrete` (tests only) receives the text of the discrete part of each successor that is not a stored state, as
+  before, written from the record. The parallel search stays off with time.
+
+With `canonical` gone from the search, three other costs came to the front. They are changes of the same code, each
+measured by itself (section 4):
+
+- **The options of a step** were spread together from two or three objects at every step with time. They are now one
+  literal, with every key.
+- **The order of the entries of a map or a set** in the encoder: the text that orders them was written by `JSON.stringify`
+  with a function called at each value; `entryText` writes the same text in one walk.
+- **What a step throws to ask for a choice** (`NeedTest`, `NeedWatch`, `NeedOrder`, `NeedChoice`) no longer runs the
+  constructor of `Error`, which writes a stack trace that nothing reads. `instanceof Error` and the message are as before.
+
+## 3. PO18: the two forms identify the same states
+
+### 3.1 Records and discrete texts are in bijection
+
+Claim: for two discrete parts `s1`, `s2` in normal form, `E(s1) = E(s2) ⇔ K(s1) = K(s2)`, and `D(E(s)) ≡ J(s)`.
+
+This is 4.1 to 4.4 of the encoding note, whose statement is about any state. Its proof goes key by key, and the keys that
+only a program with time has are in its table: `now`, `tm`, `tc` and `dk`, written as they are, and `te` of a conversation.
+One key came after that table, `uk` (the used keys of `key fresh`, item 9): `canonical` writes
+`s.uk.map((ks) => ks.map(rv).sort())` when `s.uk` is truthy, after `px`, and the encoder writes the same expression at the
+same place, so step (b) of 4.3 (the calls of `rv` in the same order) and step (c) hold for it.
+
+### 3.2 The search adds the same states
+
+Let `Z(z)` be the text of a zone, and `z ⊆ z'` the test `within`: the same number of clocks, and each bound at most the
+other's. The discrete parts of two states with equal `K` have the same handles 1 … k, so their zones are over the same
+clocks in the same order.
+
+- `Z(z) = Z(z')` implies `z ⊆ z'`: the text lists the bounds in order, and a bound's text (a whole number, or `i` for
+  none) determines the number, `-0` and `0` aside, which compare as equal; so the bounds are equal pairwise.
+- Every state stored was in the list of its discrete text (step 4 added it there), and is in the list of its record now.
+
+So a successor whose text was found at step 2 would also have been stopped at step 3, by the state with that text. Steps 2
+and 3 together therefore say: *not added exactly when a stored state has its `K` and a zone around its own*. By 3.1 "the
+same `K`" is "the same record", so `byRecord[d]` is the list that step 3 read, in the same order, and the answer is the
+same. By induction on the successors, the same states are added, in the same order, with the same ids, predecessors and
+successor numbers.
+
+A record may be written for a successor that is not added only if the record was there before: a new record has no state,
+and its first successor is added. (In the acceleration, a zone is made before it is known to be stored; its record is the
+one of the state expanded.) The number of states is the length of `disc`, not that of the store, so the budget is reached
+at the same successor.
+
+### 3.3 The state expanded and its choices
+
+`D(E(s)) ≡ J(s)`, with the keys in the same order, is what `JSON.parse` of the text gave. The values present are
+`canonical(J(s)).values`. By lemma 4.5 of the encoding note that is `#1 … #n` when the memo of the pure externals (`px`) alone
+holds at most one value of the state, and else the same names, the last of them in some order. Its proof names three
+places that need care; `uk` is a fourth:
+
+- every opaque value of `uk` is also elsewhere in `s`, at a place that `canonical` renames before `uk`: `tidy` (`step.ts`)
+  drops a used key that is no text of the rest of the state, the memo included. So the calls of `rv` on `uk`, in the stored
+  order in one run and in the sorted one in the other, name nothing new, and the order does not matter.
+
+(P1) holds with time: the places that `canonical` does not rename and that only time adds hold handles, units and numbers.
+
+**Two values in the memo alone.** `tidy` drops the entries of the memo before it closes conversations, so an entry may outlive
+by one state the conversation that held its values. With a `request` clause the reply closes the conversation in the step that
+adds the entry. `zz(l)` and then `aa(k)` are then named in the order of the calls, `zz(#1)`, `aa(#2)`, and sorted, `aa(#2)`,
+`zz(#1)`; `canonical` of that stored state meets `#2` first. The search with time took the values present in that order,
+`#2, #1`, and it still does (`presentIn`): taking `#1, #2` would number the successors otherwise, and the first violation could
+be another one. The test in `test/encode-timed.ts` has programs that had a result and where it would be: a message with `#2` in
+the place of `#1`, or 1,530 states in the place of 1,528. `canonical` is called for such a state only: when `px` has two entries
+or more, and the values outside `px` and `uk` are fewer than `n - 1`. When they are `n - 1` or `n`, the memo alone holds at
+most one value, and the order is `#1 … #n`.
+
+Closing the conversations before the memo is read would make (P2) of the first version true. It is not done: the entries would go
+one step earlier, so two states would be one, and the state counts of programs that have a result would change (the random
+program `forgotten 77`: 1,175 states in the place of 1,196).
+
+### 3.4 The acceleration and the replay
+
+`states[id]` was `K(s) | Z(zones[id])`, and the acceleration compared it with `K(s') | Z(zones[id])`: the same as
+`K(s) = K(s')`, which is `disc[id] === d`. The replay compared the texts of a pair; it now asks for equal records and equal
+texts of the zones, computed for the few states of the trace.
+
+After a skip of periods, the replay asked two things of a firing `x` and the stored state `id`: that the text of the state
+starts with `K(x) |`, and that the text of the landing is that of the state. The first is `K(x) = K(disc[id])`: a text `K` is one
+JSON object, so no other `K` followed by `|` starts the same text. By 3.1 it is asked as an equality of codes. The second is
+the comparison of the paragraph above, on the landing. The landing itself is made from the state before it, whose decoded
+record is the parsed body kept before (3.3), and from the zones, which are the same objects.
+
+**The replay adds no record.** It writes the code of a state in the store's buffer and compares it with one record
+(`StateStore.equals`); only the search calls `intern` on it. So the number of records and `disc` are, after a replay, what the
+search left. The parts that a code names (texts, and the fields kept once each) may get a new entry when the replay meets one
+that no record has. This changes nothing: entries are only added, so no entry of a record changes; a code that names a
+new entry equals no record, as it should; the counts and the budget are read from `disc` alone; and the search is over
+when a replay starts, or, for a search without acceleration that starts after it, has a store of its own.
+
+**The memo in the replay.** The replay takes, in the run's own state, the successor of the number that the search stored, or, with
+a map or a set, the first with the stored form; and it asks for the stored form in both cases. Where the memo alone holds two
+values, the run's state has its entries in the order of the calls, and the state that the search expanded has them sorted.
+Two things may then differ:
+
+- the order of the values present, so that the number is that of another successor. This happened with time only, where the
+  search takes the order of `canonical` on the stored state;
+- the names that `canonical` gives in the next state, when it still has both entries: it names the values in the order of the
+  entries, which are those of the calls in one and sorted in the other, so the two stored forms differ though the states are the
+  same up to names. This happened without time too.
+
+The check then ended in an internal error, for a violation that is one of the program. Now, when the replay misses and the program has a
+pure external, it starts again and keeps the memo of its state in the order of the stored form (`withMemo`: the entries sorted by
+their text with the names of `canonical`). The state it expands is then the search's with each name replaced by the run's, the
+entries of the memo in the same places, so `canonical` names the values of the two in the same order, in this state and in the
+next: the successor of a number is the same in both, and so is its form. The order of the memo decides nothing else: a step
+looks an answer up by its call. (In the search without time, which takes `#1 … #n`, the values are those of the run's state in the order that
+gives the stored form, before its memo is sorted.) The first replay is as it was, so a counterexample found without this stays
+the one it was; and `viz run` replays the new one before it is given, as for every program with a pure external.
+
+Can that error still come another way? For a program of the language, what `canonical` sorts is what a run may have in another
+order: the memo, above; the used keys, which are looked up by value and name nothing (3.3); and the entries of maps and sets,
+which are followed by pairs (item3-proof.md, 9.1). Everything else is in the order of the steps in both. So no other way is
+known, by this argument and not by a proof of the code; the error stays in it as a check. A host's own component may
+give another answer to the same call, and then the error is right.
+
+**The values forgotten.** During a replay a state may also list the values that the search forgot (`fg`), which no stored form
+has. An ordered value among them has no rank: `canonical`, the encoder and the order of the entries take the ranks
+from one function (`ranksOf`), which leaves `fg` out.
+
+### 3.5 The other changes
+
+- `Semantics.step` reads its options by name: `fork`, `everyOrder` (as a truth value), `clock` and `lines` (each tested for
+  truth). A key that is undefined or false is read as one left out.
+- `entryText(e)` is the text of `JSON.stringify(e, r)`, with `r` the replacer that names opaque and ordered values, for `e` a
+  value of a program of the language (no `toJSON`): by induction on `e`, as 4.3 (a) of the encoding note. A finite number is
+  `String(x)`, which writes `-0` as `0`; another number is `null`; a string is mapped as `r` maps it, then quoted by
+  `JSON.stringify` (a name `#k` or `#?` has nothing to escape); an element that JSON cannot write is `null`, and such a
+  property is left out; the keys are those of `Object.keys`, in that order. `canonical` keeps `JSON.stringify`, so the
+  self-check compares the two on every state it sees.
+- The four signals are caught by their class wherever they are caught: in `Semantics.step` and `handle`; in `explore.ts`, whose
+  search throws and catches `NeedChoice` itself; and in `e4.ts`, which passes `NeedTest` and `NeedChoice` on. Nothing reads
+  their stack trace.
+
+### 3.6 With layer B of the search of brokers
+
+With `--brokers native` (item3-proof.md, 3.2) the state stored for a successor is the one that stands for its orbit, whose
+conversations on the ports of layer B are in the order that the layer chooses. With time, `formOf` makes the normal form and
+then takes that state. The record is made from it and the replay compares it, so 3.1 to 3.4 are read with `K` of that state in
+the place of `K(s)`. A port of layer B has no timeout and no instant in its conversations, so the order moves no handle, and
+the zone and the constraints of the acceleration stay as they were made; the acceleration itself never meets the layer (NB fails).
+
+- **The values present** are those of the record, so they are taken after the layer has chosen. The replay accepts any successor
+  with the stored form, as with a map or a set, and not the one of the number only. When it starts again with the memo in the
+  order of the stored form, the names that order the memo are those of the state that stands for the orbit.
+- **The bound** (`OrbitBound`) is found while the order is chosen, before the store is asked to begin a record. The search
+  that is made again has a store and lists of its own, and the discrete parts given to the tests are cleared before it.
+- The two self-checks, of the encoding and of the layer, run at once too. The second makes forms and no record, so the first
+  sees only the records of the search.
+
+## 4. Measurements
+
+The built checker, release/0.2 without this change and with it, in processes that alternate, seven of each, and five for the
+two programs with the most states (AMD Ryzen 7 3800X, Node 20.14, Windows 10). The machine was busy with other work: the runs of
+one version differ by 10 to 40%, and a median moves by up to half between sessions, so only the two columns of a row compare.
+The second, third and fourth programs are larger variants of `examples/cart`, `frontend-dates` and `entry-time`.
+
+| Program | States | Before, ms (least to most) | After, ms | Ratio | Resident memory at the end, MB |
+|---|---|---|---|---|---|
+| `test/conformance/cases/frontend-keyed` | 15,221 | 6923 (6744 to 7471) | 3186 (3009 to 3256) | 2.2 | 164, 106 |
+| a cart with more items | 6,102 | 3198 (3117 to 3349) | 1287 (1250 to 1363) | 2.5 | 117, 75 |
+| dates over more days | 70,050 | 9669 (9441 to 12182) | 4072 (3838 to 4498) | 2.4 | 335, 128 |
+| instants in more entries | 89,265 | 23624 (21055 to 26239) | 6587 (6024 to 7824) | 3.6 | 545, 191 |
+| `examples/cart` | 2,216 | 927 (868 to 989) | 450 (434 to 471) | 2.1 | 95, 71 |
+| `test/conformance/cases/frontend-dates` | 5,262 | 859 (796 to 983) | 500 (481 to 613) | 1.7 | 101, 72 |
+| `test/conformance/cases/entry-time` | 1,931 | 639 (617 to 677) | 413 (387 to 430) | 1.5 | 92, 69 |
+| `examples/daily-cutoff` | 1,143 | 236 (198 to 282) | 191 (163 to 205) | 1.2 | 69, 66 |
+| `test/conformance/cases/faults` (no time) | 7,879 | 395 (369 to 436) | 400 (383 to 420) | 1.0 | 60, 60 |
+
+Each change by itself, over the one before it:
+
+| Change | frontend-keyed | cart | dates | entries |
+|---|---|---|---|---|
+| the compact store | 1.8 | 1.9 | 1.8 | 2.5 |
+| no stack trace in what asks for a choice (nine runs of each) | 1.12 | - | 1.00 | 1.12 |
+| the options of a step as one literal (measured with the context of a handler, below) | 1.1 | 1.1 | 1.4 | 1.3 |
+| `entryText` | none | none | none | 1.13 |
+
+Three more were tried and are not in the code:
+
+- **Ranks of the ordered values made only when first needed, in `canonical`**: 8,756 against 7,827 ms on `frontend-keyed` in
+  one session and nothing in another, nothing on the others; the search does not call `canonical` any more.
+- **`orderedIn` with loops in the place of a closure and `Object.values`**: nothing on three programs, 6% on the one with
+  dates, within the noise.
+- **The context of a handler assigned key by key**, in the place of the literal with spreads: no faster on three
+  programs with time and 15% on the one with entries (seven runs of each, whose ranges overlap), but the memory
+  of a search without time goes from 73 to 113 MB at 113,959 states (`test/conformance/cases/faults` with larger budgets), as more
+  of the young objects outlive a collection.
+
+## 5. How it is checked
+
+- **The self-check** (`VIZ_SELFCHECK_ENCODING=1`) now runs with time too. Beside the store it keeps what section 1 kept: the
+  text of each record, of each state, and the states of each text (released with the rest after a jump or a tail). It stops at the first difference: the record found, its
+  decoded value, its count, its expanded code, whether a successor is added, the values present and the state read at each
+  expansion, each comparison of the replay, those of a landing included, and a replay that
+  added a record. It also stops at a key that the stored form does not have, in a state or in one of the records that the stored
+  form writes key by key: a conversation, a message, a record of a `dedup` port, an entry of the memo. The rest of a state is
+  written whole. So a key that a checker adds for itself is not dropped in silence.
+- `test/encode-corpus.ts` runs the corpus with it, the programs with time included, at the default budget and at 500 states,
+  and again with every hash the same. `test/encode.ts` now checks the encoder on the discrete parts that the programs with
+  time meet, as found and changed at random, and twelve hosts' components with a timer.
+- `test/encode-timed.ts` (new, in `npm test`): random programs of six generators (timers, instants in entries, periodic
+  timers, request clauses and reads, forgotten keys, named zones), each with the default options, a budget of 37 states,
+  every order, accelerated, and with the counterexample of the accelerated search itself (some after a jump and some after a
+  tail, or the test fails): the result and the set of discrete parts are the same with the self-check and without it, and,
+  for each of these options at 300 states at most, with every hash the same. The same for six programs written by hand (a
+  set of ordered values whose texts and ranks are in another order, the memo that alone holds two values), and for programs run
+  as a host's own component, with a violation, and one after a jump and after a tail. The counterexamples of 3.3 and 3.4, with
+  the number of states and the value that they had before, where they had one. That none of the four signals has a stack trace.
+  Then 27 mutations, each of which fails on the program it names: a part of time left out of the record, the used keys
+  or the entries in another order, an ordered value sorted by its own text, zones compared the other way round, or with the
+  first state only, or across records, the replay without the zone, a host's state taken for any other, a key added to each
+  kind of record that the stored form writes key by key, the replay of 3.4 left out, and others.
+- `test/brokers-orbit.ts`: with layer B, the programs with time and a quarter of the others give, with both self-checks at once,
+  the output they give without them, and a program with time that passes the bound gives the reference's output and discrete
+  parts. A mutation that stores the state itself with time, one whose replay compares it, and one that keeps the discrete
+  parts of the search that stopped each fail.
+- `test/accelerate.ts`: after a search that gives way, its lists and its store hold no more than new ones. What the store holds
+  is found by a walk of its fields (`StateStore.held`), not read from a count that `release` resets: a `release` that lets go of
+  nothing, and one that keeps the chunks of the last state read, both fail.
+- **Before against after**, outside the repository: the built checker before and after this change, on the corpus and on
+  random programs of every generator: the result (verdict, states, transitions, counterexample, errors) byte for byte, the
+  set of discrete parts, and the counts of the acceleration. The 71 programs of the corpus with no cap, in seven modes
+  (default, budgets of 37 and 500 states, accelerated, the accelerated search's own counterexample, every order, two workers);
+  4,286 random programs in ten modes at 3,000 states at most; and the 39 programs written by hand in `test/accelerate.ts` in
+  eleven. 43,786 comparisons, none different. In 160 of them the accelerated search gives its own counterexample
+  after a jump, and in 157 after a tail (some after both). They were made again after the change of 3.3 and 3.4, with the
+  same answer; and so were 1,527 on 199 programs made for it, variants of the ones in `test/encode-timed.ts`: in 39 of these
+  a check that ended in the internal error now gives a violation, and the others are the same.
+  When layer B joined this change, the checker with both was compared with the two that had one of them each, on 1,060 programs
+  with a broker (501 of them with time or a timeline), the programs of `scripts/bench.ts`, and the lists above. Without
+  `--brokers`, against the checker with this change alone: 25,926 comparisons (three eighths of the random programs), none
+  different. With `--brokers native`, against the one with layer B alone: 8,099 (no random program), none different but 8 that
+  ended in the internal error and now give a violation.
+
+## 6. What remains
+
+The profile has no part of a state's identity in front any more. On `frontend-keyed` no function takes over 6% of the time by
+itself; the first are the expansion, the step, the reads and the encoder. On the program of dates the walk of `orderedIn` takes
+14%, and it is needed there: every state has ordered values. The zones (`extrapolate`, `normalize`, `within`) take 2 to 4% each
+where there are many. A further change of this kind would gain some 5% or less, so this stops here.

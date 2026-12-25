@@ -819,7 +819,7 @@ component K for S {
   "the tables of the search that stopped are released before the other one runs": (chk) => {
     const stats: { again?: boolean; kept?: number } = {};
     chk(...heartbeat(1000, 50, 60_000), { maxStates: 100, accelerate: true, stats });
-    return stats.again && stats.kept === 0 ? null : `${stats.kept} entries kept`;
+    return stats.again && stats.kept === 0 ? null : `${stats.kept} entries and bytes kept`;
   },
   // 9,000 periods of a state with 100 entries: some 177 million characters
   "the bound is on the size of the steps too": (chk) => {
@@ -887,14 +887,14 @@ interface Mutation { name: string; what: string; by?: string | number; cost?: tr
 const A = "accelerate.ts", K = "keyed.ts";
 /** the rule of cost off: every tail that is not empty is taken. The mutations of Theorem A carry it, so that they show on
  *  programs of short deadlines too; the code with it alone must agree with the plain search as the code does */
-const EVERY: [file: string, from: string, to: string] = [K, "worthATail(k.zone!, c, sem.lag, K, inv) ? tail(", "true ? tail("];
+const EVERY: [file: string, from: string, to: string] = [K, "worthATail(k.zone, c, sem.lag, K, inv) ? tail(", "true ? tail("];
 const HANDLES = "if (!handlesOf(r.n, slots).every((x, i) => x === (i + 1 === h ? arm.h : i + 1))) return null;";
 const MUTATIONS: Mutation[] = [
   { name: "stores-now", by: 69, what: "a cycle that also stores `now` in a variable is accelerated", edits: [
     [A, "r.ops.length !== 2) return null;\n  const [due, arm] = r.ops;", "r.ops.length < 2) return null;\n  const due = r.ops[0], arm = r.ops[r.ops.length - 1];"],
     [A, HANDLES, HANDLES.replace("x === (i", "r.ops.some((o) => o.k === \"make\" && o.h === x) || x === (i")]] },
   { name: "clocks-move", by: "two instants exchanged each period", what: "the other clocks are not compared, only the log is read", edits: [[A, HANDLES, "if (handlesOf(r.n, slots)[h - 1] !== arm.h) return null;"]] },
-  { name: "discrete-changes", by: "the same with nothing else possible: a jump", what: "a run that changes the discrete state is a cycle", edits: [[K, "if (!c || states[id] !== `${k.discrete}|${zones[id]!.encode()}`) return [k];", "if (!c) return [k];"]] },
+  { name: "discrete-changes", by: "the same with nothing else possible: a jump", what: "a run that changes the discrete state is a cycle", edits: [[K, "if (!c || disc[id] !== k.d) return [k];", "if (!c) return [k];"]] },
   // (a send alone would not show: it commutes with the cycle, and the state after it has the delivery enabled)
   { name: "environment", by: "a message whose answer depends on the instant", what: "a message of the environment enabled at the state, sent or delivered, is ignored", edits: [[K, "if (!sameRun(y.a, y.ext, x.a, x.ext))", "if (y.a.type !== \"env_send\" && y.a.type !== \"deliver\" && !sameRun(y.a, y.ext, x.a, x.ext))"]] },
   { name: "externals", by: 709, what: "the same firing with other external results is taken as the cycle", edits: [[A, " && ea.length === eb.length && ea.every((x, i) => x === eb[i]);", ";"]] },
@@ -911,10 +911,10 @@ const MUTATIONS: Mutation[] = [
   { name: "tail-from-1", by: "G2: the gap of section 5", what: "the tail starts at the first period", edits: [EVERY, [A, "const n0 = firstInTail(c, L);", "const n0 = 1;"]] },
   { name: "tail-early", by: "a gap after a firing at one instant", what: "the tail is counted from the firing before R1", edits: [EVERY, [A, "Math.min(n0 * c.P,", "Math.min((n0 - 1) * c.P,"]] },
   { name: "tail-lag-0", by: 597, what: "a tail is taken with a lag of 0, as if it were 1 ms", edits: [EVERY, [K, "if (!(sem.lag > 0)) { stepped++; return [k]; }", ""], [A, "Math.ceil(c.P / L)", "Math.ceil(c.P / Math.max(L, 1))"]] },
-  { name: "tail-invariants", by: 64, what: "the invariants of the other clocks are not applied to the tail", edits: [EVERY, [K, "tail(k.zone!, c, sem.lag, K, inv)", "tail(k.zone!, c, sem.lag, K, [])"]] },
+  { name: "tail-invariants", by: 64, what: "the invariants of the other clocks are not applied to the tail", edits: [EVERY, [K, "tail(k.zone, c, sem.lag, K, inv)", "tail(k.zone, c, sem.lag, K, [])"]] },
   { name: "tail-alarms", by: 355, what: "the alarms of timed properties are not checked on a tail", edits: [
     EVERY,
-    [K, "const next = t ? [k, as(t)] : [k];", "const next = t ? [k, as(t)] : [k];\n      if (t) noAlarm.add(as(t).zone!.encode());"],
+    [K, "const next = t ? [k, as(t)] : [k];", "const next = t ? [k, as(t)] : [k];\n      if (t) noAlarm.add(as(t).zone.encode());"],
     [K, "let jumps = 0, tails = 0, stepped = 0;", "let jumps = 0, tails = 0, stepped = 0;\n  const noAlarm = new Set<string>();"],
     [K, "for (const x of sem.alarms(s)) {\n        if (alarmAllowed", "for (const x of sem.alarms(s)) {\n        if (!noAlarm.has(z!.encode()) && alarmAllowed"]] },
   { name: "tail-alone", by: "a period before the tail's first", what: "the tail replaces R1, and the periods before n0 are lost", edits: [EVERY, [K, "const next = t ? [k, as(t)] : [k];", "const next = t ? [as(t), as(t)] : [k];"]] },
@@ -928,7 +928,7 @@ const MUTATIONS: Mutation[] = [
   { name: "first-delay", by: "a deadline only a late period can pass", what: "the firing that leads to a skip comes a period after the step before it", edits: [[K, "      compact.push({ inv, ops: got.ops! });", "      if (skip && j > 1) {\n        const p = tsteps[j - 2];\n        tsteps[j - 2] = { inv: p.inv, ops: [...p.ops, { k: \"make\", h: -j, lo: 0, hi: 0 }] };\n        tsteps[j - 1] = { inv: [...inv, { h: -j, b: skip.c.P + sem.lag }], ops: [{ k: \"bound\", a: 0, b: -j, bound: le(-skip.c.P) }, ...got.ops!] };\n      }\n      compact.push({ inv, ops: got.ops! });"]] },
   { name: "names-once", by: "a value made in each period", what: "the periods do not step the handler: the names are those of the first firing", edits: [[K, "        cur = x.state;\n", "        cur = { ...x.state, v: { ...x.state.v, ...(\"tok\" in cur.v ? { tok: cur.v.tok } : {}) } };\n"]] },
   // the same firing: each part of it as it was written for the first
-  { name: "landing-of-any", by: "a skip beside a step that cancels its timer", what: "the landing is computed for every successor, with the timer or without", edits: [[K, "if (x.a.type !== \"timer\" || arm?.k !== \"make\" || arm.lo !== k.c.P || arm.hi !== k.c.P || !states[id].startsWith(`${own.discrete}|`)) return false;", ""],
+  { name: "landing-of-any", by: "a skip beside a step that cancels its timer", what: "the landing is computed for every successor, with the timer or without", edits: [[K, "if (x.a.type !== \"timer\" || arm?.k !== \"make\" || arm.lo !== k.c.P || arm.hi !== k.c.P || !sameAs(own.state, disc[id])) return false;", ""],
     [K, "if (!handlesOf(x.n, slots).every((h, i) => h === (i + 1 === k.c.h ? arm.h : was[i]))) return false;", ""]] },
   { name: "key-once", by: "the entry of the timer renewed in each period", what: "each period fires the timer of the first one's entry", edits: [[K, "{ key: to(bare.key, []) }", "{ key: bare.key }"]] },
   { name: "order-index", by: "an order of `for` that each period changes", what: "each period visits the entries at the first one's places", edits: [[K, "const i = left.indexOf(to(visited[order.length], made));", "const i = own[order.length] ?? 0;"]] },
@@ -937,7 +937,10 @@ const MUTATIONS: Mutation[] = [
   { name: "other-start", by: "a skip right after another, with two equal entries in another order", what: "a skip that starts from another order of the entries ends the check", edits: [[K, "if (base.form !== form) throw new ReplayMiss(", "if (base.form !== form) throw new Error("]] },
   { name: "key-always", by: 1, what: "the key `acceleration` is given where no periodic cycle was met", edits: [[K, "=> (jumps || tails || stepped ? {\n", "=> (timed ? {\n"]] },
   { name: "second-time", what: "the time is that of the second search alone", bound: "the time is that of both searches", edits: [[K, "const plain = opts.timing ? { ...r, ...ms() } : r;", "const plain = r;"]] },
-  { name: "tables-kept", what: "the tables of the first search stay beside those of the second", bound: "the tables of the search that stopped are released before the other one runs", edits: [[K, "for (const x of [states, bodies, zones, parent, how]) x.length = 0;", ""]] },
+  { name: "tables-kept", what: "the tables of the first search stay beside those of the second", bound: "the tables of the search that stopped are released before the other one runs", edits: [[K, "for (const x of lists) x.length = 0;", ""]] },
+  { name: "store-kept", what: "the store of the first search stays beside that of the second", bound: "the tables of the search that stopped are released before the other one runs", edits: [[K, "store.release();", ""]] },
+  { name: "store-count", what: "the store of the first search says that it has no state, and lets go of nothing", bound: "the tables of the search that stopped are released before the other one runs", edits: [["encode.ts", "  release(): void {\n", "  release(): void {\n    this.size = 0;\n    if (!this.size) return;\n"]] },
+  { name: "store-chunks", what: "the store of the first search keeps the chunks that its last state read names", bound: "the tables of the search that stopped are released before the other one runs", edits: [["encode.ts", "    this.hintChunk.fill(new Uint8Array(0));\n    this.rb = new Uint8Array(0);\n    this.tablesByShape", "    this.tablesByShape"]] },
   { name: "tenths", by: "a violation at a fraction of a ms, after a tail", what: "the delay of a tail is read as whole ms where the solver gives tenths", edits: [[A, "Math.ceil(d / ((k.c.P + L) * scale))", "Math.ceil(d / (k.c.P + L))"]] },
   { name: "longest-skip", what: "the bound is on the periods of the longest skip", bound: "the bound is on the periods of all the skips together", edits: [[K, "if (periods.reduce((a, b) => a + b, 0) > MAX_PERIODS)", "if (Math.max(0, ...periods) > MAX_PERIODS)"]] },
   { name: "any-size", what: "the size of the steps has no bound", bound: "the bound is on the size of the steps too", edits: [[K, "if (text > MAX_TEXT) ", "if (text < 0) "]] },
