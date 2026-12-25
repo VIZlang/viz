@@ -506,6 +506,54 @@ async function implied(h: H) {
     reply(s);
     must(await until(() => p.got.length === 4), `a message that a reply says nothing of is not sent on: the peer got ${p.got.join("")}`);
   });
+  await Promise.all(ends(h));
+}
+
+/** A message that left flight holds nothing from then on, though no message follows it that would show so: not its queue, and not
+ *  `idle`. The handlers here send nothing. In each case the wait is an hour long, or the try has no answer and an hour to get one */
+function ends(h: H): Promise<void>[] {
+  const HOUR = 3_600_000, soon = (p: Promise<unknown>) => Promise.race([p.then(() => true), sleep(Math.min(patience, 3000)).then(() => false)]);
+  type S = HttpT.HttpRuntime;
+  type P = Awaited<ReturnType<typeof peer>>;
+  const after = async (what: string, g: Generated, acts: Act[], opts: Opts, f: (s: S, p: P, sent: string[]) => unknown, more: (s: S, p: P) => Promise<void> = async () => {}, first: (s: S, p: P) => void = () => {}) => {
+    const p = await peer({ A: [...acts], Q: [...acts] }), alarms: (() => unknown)[] = [];
+    let now = 0;
+    const s: S = await h.serveHttp(g, { clock: () => now, onNotice: () => {}, schedule: (t) => { if ("msg" in t) alarms.push(() => { now = t.at; return s.runtime.timeout("e", t.port, t.msg, t.generation, t.key).outcome; }); }, unschedule: () => {} }, { timeout: HOUR, peers: { q: p.url, cli: p.url }, ...opts });
+    try {
+      first(s, p);
+      const { sent } = g === timed ? s.runtime.receive("e", "adm", "Do", ["#k"], {}) : s.runtime.receive("e", "cli", "Go", []);
+      must(await until(() => p.got.length > 0), `${what}: no try is made`);
+      await sleep(20);
+      if (g === timed) must(alarms.pop()!() === "received", `${what}: the timeout is not taken`);
+      await f(s, p, sent.map((o) => o.id));
+      await more(s, p).catch((e: unknown) => { throw new Error(`${what}: ${(e as Error).message}`); });
+      must(await soon(s.idle()), `${what}: idle does not resolve`);
+    } finally { await p.close(); await s.close(); }
+  };
+  const says = (s: S) => { must(s.runtime.receive("e", "q", "R", []).outcome === "received", "the reply is not received"); };
+  const posts = async (s: S) => { must((await fetch(`${s.url}/v0/e/q/R`, { method: "POST", headers: { "message-id": "r" }, body: "{}" })).status === 200, "the reply is not received"); };
+  const goesOn = async (_s: S, p: P) => { must(await until(() => p.got.includes("B"), 3000), "the message behind it does not go"); };
+  let away = 0, answered = false;
+  return [
+    ...([[[hang], { retryDelay: 20 }, "a try with no answer"], [[drop], { retryDelay: HOUR }, "a pause"]] as [Act[], Opts, string][]).flatMap(([acts, opts, during]) => [
+      after(`a reply that the host gives, in ${during}`, asks, acts, opts, says),
+      after(`a reply over HTTP, in ${during}`, asks, acts, opts, posts),
+      after(`a reply, with a message behind, in ${during}`, twos, acts, opts, posts, goesOn),
+      after(`a settlement by the host, in ${during}`, asks, acts, opts, (s, _p, [q]) => { s.runtime.settle("e", "q", q); }),
+      after(`a settlement of a later message by the host, in ${during}`, twos, acts, opts, (s, _p, [, b]) => { s.runtime.settle("e", "q", b); }, goesOn),
+      after(`an instance that is no more, in ${during}`, asks, acts, opts, (s) => { s.runtime.importInstance("e", null); }),
+      after(`an instance put in its place, in ${during}`, asks, acts, opts, (s) => { s.runtime.receive("other", "q", "R", []); const d = s.runtime.exportInstance("other"); must(!!d, "the other has no instance"); s.runtime.importInstance("e", d); }),
+    ]),
+    after("a contract timeout, in a pause", timed, [drop], { retryDelay: HOUR }, () => {}),
+    // (what the timeout discarded may still be taken: the peer has its time to answer)
+    after("a contract timeout, in a try", timed, [(q, r) => { r.on("close", () => { if (!r.writableEnded) away++; }); setTimeout(() => { answered = !away; r.end("{}"); }, 150); }], { retryDelay: 1 }, () => {}, async () => { must(await until(() => answered || away > 0) && !away, "a try of a message that a contract timeout discarded is cut"); }),
+    // the reply comes while `peers` is read for the next try, which then has no answer
+    (async () => {
+      let reads = 0, url = "";
+      const s: S[] = [];
+      await after("a reply while the peers are read", asks, [drop, hang], { retryDelay: 60, peers: { get q() { if (++reads === 2) says(s[0]); return url; } } }, () => {}, async (_s, p) => { must(await until(() => p.got.length === 2), "no second try is made"); }, (x, p) => { s.push(x); ({ url } = p); });
+    })(),
+  ];
 }
 
 /** A try ends when it should, whatever a collection took of what `fetch` keeps: by its time, by the peer's reply, by the operator's
@@ -583,7 +631,7 @@ for (const [name, f] of Object.entries(GATES)) {
   line(!why, `${SAYS[name]}${why ? `: ${why}` : ""}`);
 }
 
-const M = (gate: string, name: string, from: string, to: string) => ({ gate, name, from, to });
+const M = (gate: string, name: string, from: string, to: string, of = "http.ts") => ({ gate, name, from, to, of });
 const MUTANTS = [
   M("late", "a message is given up after its tries, whatever became of them", "while (open || failed < attempts) {", "while (failed < attempts) {"),
   M("late", "a refusal of anyone ends a message with a try that may come", "if (proves === \"never\" && !open) break;", "if (proves === \"never\" || proves === \"later\") { end = \"taken\"; break; }"),
@@ -623,7 +671,15 @@ const MUTANTS = [
   M("implied", "a message known to be taken waits for a copy with its id", "!runtime.inFlight(o.entity, o.ref ?? o.id)", "!Object.values(runtime.snapshot(o.entity).in_flight).some((ids) => ids.includes(o.id))"),
   M("implied", "a try that hangs keeps the queue, though its peer replied", "setTimeout(() => turn.cut.abort(), Math.min(Math.max", "setTimeout(() => {}, Math.min(Math.max"),
   M("implied", "a try is cut as soon as its peer replied, before a slow answer", "cutting ??= setTimeout(() => turn.cut.abort(), Math.min(Math.max(1, retryDelay), MAX_WAIT)).unref();", "turn.cut.abort();"),
-  M("implied", "the queue waits out the pause of a message that its peer replied to", "queueMicrotask(() => { looks.get(q)?.(); });", ""),
+  M("implied", "the adapter does not hear of what left flight", "  leftOf.set(given,", "  new WeakMap<object, (ids: string[]) => void>().set(given,"),
+  M("implied", "a reply is not told to the adapter", "        this.left?.(gone);\n      }\n", "      }\n", "index.ts"),
+  M("implied", "a contract timeout is not told to the adapter", "      if (ids?.length) this.left?.(ids);\n", "", "index.ts"),
+  M("implied", "a settlement by the host is not told to the adapter", "gone.push(...ids.splice(x, 1)); }\n      this.left?.(gone);\n", "gone.push(...ids.splice(x, 1)); }\n", "index.ts"),
+  M("implied", "a settlement tells of the message that it names alone", "gone.push(...ids.splice(x, 1)); }", "const [id1] = ids.splice(x, 1); if (x === k) gone.push(id1); }", "index.ts"),
+  M("implied", "an instance that is no more is not told to the adapter", "if (!d) { told(); ", "if (!d) { ", "index.ts"),
+  M("implied", "an instance put in the place of another is not told to the adapter", "    told(inst);\n", "", "index.ts"),
+  M("implied", "a look is made while the adapter's own turn goes on", "queueMicrotask(() => { looks.get(id)?.(); });", "looks.get(id)?.();"),
+  M("implied", "a try of what a contract timeout discarded is cut", "if (flying && !lapses(o)) cutting", "if (flying) cutting"),
   M("operator", "the operator's word at the first try finds no send", "      if (!pending.has(id)) await Promise.resolve();\n      await pending.get(id)?.[0];\n", "      const [run] = pending.get(id)!;\n      await run;\n"),
   M("operator", "a message settled as taken is lost", "({ as: end, why } = turn.word)", "({ why } = turn.word)"),
   M("operator", "a message that waits is settled as the first", "if (!turn || turn.word) throw", "if (false) throw"),
@@ -645,14 +701,18 @@ const MUTANTS = [
 if (!only) {
   console.log("[the mutations: each must fail its gate]");
   patience = 1500;
-  // (a mutant is a copy of the adapter alone, on the runtime of the sources: nothing else of it is changed, and it loads at once)
-  const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/runtime"), was = fs.readFileSync(path.join(dir, "http.ts"), "utf8").replace(/\r\n/g, "\n");
-  for (const [i, { gate, name, from, to }] of MUTANTS.entries()) {
-    const n = was.split(from).length - 1;
+  // (a mutant is a copy of the adapter alone, on the runtime of the sources, or on a copy of that: it loads at once)
+  const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/runtime"), read = (f: string) => fs.readFileSync(path.join(dir, f), "utf8").replace(/\r\n/g, "\n"), texts: Record<string, string> = { "http.ts": read("http.ts"), "index.ts": read("index.ts") };
+  // (each import of the sources by its path; of the runtime, one of a mutant)
+  const at = (text: string, runtime?: string) => text.replace(/ from "(\.[^"]*)\.js";/g, (_x, p: string) => ` from ${json(pathToFileURL(runtime && p === "./index" ? runtime : path.join(dir, `${p}.ts`)).href)};`);
+  for (const [i, { gate, name, from, to, of }] of MUTANTS.entries()) {
+    const was = texts[of], n = was.split(from).length - 1;
     if (n !== 1) { line(false, `mutation ${name}: the text to replace occurs ${n} times`); continue; }
     const text = was.replace(from, () => to), file = path.join(tmp, `mutant${i}.ts`);
-    checkNames(name, "runtime/http.ts", was, text);
-    fs.writeFileSync(file, text.replace(/ from "(\.[^"]*)\.js";/g, (_x, p: string) => ` from ${json(pathToFileURL(path.join(dir, `${p}.ts`)).href)};`));
+    checkNames(name, `runtime/${of}`, was, text);
+    const inner = of === "http.ts" ? undefined : path.join(tmp, `runtime${i}.ts`);
+    if (inner) fs.writeFileSync(inner, at(text));
+    fs.writeFileSync(file, at(inner ? texts["http.ts"] : text, inner));
     const mod = (await import(pathToFileURL(file).href)) as H;
     let why: string | null = null;
     try { await GATES[gate](mod); } catch (e) { why = (e as Error).message; }

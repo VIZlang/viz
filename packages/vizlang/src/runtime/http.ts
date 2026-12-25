@@ -78,6 +78,7 @@ import { causeOf, errorsOf } from "./errors.js";
 import { frontendOf, refusePairs, type FrontendOptions, type Taken } from "./http-frontend.js";
 import { breachOf, giveNotice, heldBy, isA, optionsOver } from "./hooks.js";
 import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
+import { leftOf } from "./left.js";
 import { MAX_INSTANCE_BYTES, instanceTooLong } from "./store/types.js";
 export { contractHash, type AuthRequest, type FrontendOptions } from "./http-frontend.js";
 
@@ -380,7 +381,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   /** L0-F2: per queue (entity, port, conversation key on a keyed port) whose message is being sent, the starts of
    *  the messages waiting after it, in order */
   const queues = new Map<string, (() => void)[]>();
-  /** per queue, looks whether the message being sent needs no try more, and ends its wait, or its try, then */
+  /** per message being sent (a replay's copy: by its `ref`), looks whether it needs no try more, and ends its wait, or its try, then */
   const looks = new Map<string, () => void>();
   /** the ports with `key exchange`, whose messages carry an exchange's id and are one queue */
   const oneQueue = new Set<string>();
@@ -404,7 +405,6 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   /** sends `o`, settles it, and lets its queue `q` go on right after (so that, with no peer URL, the next message of it
    *  starts inside the same call). `waited`: behind another message of its queue */
   const send = async (o: Outbound, q: string, waited = false) => {
-    const done = () => { looks.delete(q); advance(q); };
     let why = `no try is made (attempts: ${attempts})`;
     const fields = runtime.service.portByName.get(o.port)!.contract.messages.get(o.msg)!.fields;
     const body = JSON.stringify(Object.fromEntries(fields.map((f, k) => [f.name, o.values[k]])));
@@ -412,7 +412,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     let end: "taken" | "lost" | "gone" = "lost", wait: number | undefined, open = false, tries = 0, failed = 0, told = 0, refused = false, unread = false, flying = false, cutting: ReturnType<typeof setTimeout> | undefined;
     const turn = { cut: new AbortController() } as { word?: { as: "taken" | "lost"; why: string }; cut: AbortController; req?: Request; ended?: () => void };
     turns.set(o.id, turn);
-    looks.set(q, () => {
+    const own = o.ref ?? o.id;
+    looks.set(own, () => {
       if (!needless(o, open || flying)) return;
       turn.ended?.();
       // a try with no answer yet can bring nothing more, since its peer has the message: it is ended, after `retryDelay`. (Not at once:
@@ -497,12 +498,13 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       }
     }
     turns.delete(o.id);
+    looks.delete(own);
     // (an answer that came with the word goes before it)
     if (turn.word && end === "lost") ({ as: end, why } = turn.word);
-    if (end === "gone") { done(); return; }
+    if (end === "gone") { advance(q); return; }
     // settled at once (with no peer URL, inside the runtime's `output`, where `settle` is taken: the slot of the queue
     // is free when the step's call returns); a loss is reported after, on its own (`lost`)
-    try { runtime.settle(o.entity, o.port, o.ref ?? o.id, end); } finally { done(); }
+    try { runtime.settle(o.entity, o.port, own, end); } finally { advance(q); }
     if (end === "lost") lost(o, why);
   };
   // onLost is called in a microtask of its own: after the call whose step sent the message has returned (with no peer
@@ -591,7 +593,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     const h = timers.get(nameOf(t));
     if (h) { clearTimeout(h); timers.delete(nameOf(t)); }
   };
-  runtime = new Runtime(generated, optionsOver(rt, {
+  const given = optionsOver(rt, {
     // the host's hooks where it has them, and the adapter's own timers where it has none; its clock, as the timers read it
     clock,
     schedule: (t: Scheduled) => { const arms = rt.schedule; if (arms) arms.call(rt, t); else arm(t); },
@@ -616,8 +618,6 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         const turn = new Promise<void>((r) => { start = r; });
         waiting.push(start);
         run = turn.then(() => send(o, q, true));
-        // (the step that sends this one may have taken what the peer sent after the one before it: read once the step is over)
-        queueMicrotask(() => { looks.get(q)?.(); });
       }
       const sends = pending.get(o.id) ?? [];
       const p: Promise<void> = run.finally(() => {
@@ -627,7 +627,10 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       sends.push(p);
       pending.set(o.id, sends);
     },
-  }));
+  });
+  // a message that left flight, whether another waits behind it or not, is looked at once the step that did it is over
+  leftOf.set(given, (ids) => { for (const id of ids) if (looks.has(id)) queueMicrotask(() => { looks.get(id)?.(); }); });
+  runtime = new Runtime(generated, given);
 
   for (const p of runtime.service.ports) if (p.contract.exchange) oneQueue.add(p.name);
   const front = frontendOf(runtime.service, opts, () => ({ runtime, closed: () => closed, maxBody, readBody, statusOf, keyTaken: (e, x) => (keyTaken(e, runtime, x) ? KEY_TAKEN_ANSWER : undefined), violation: peerViolation, told: (x) => told.has(x), refused: (v) => new RefusedStep(v) }), "serveHttp");

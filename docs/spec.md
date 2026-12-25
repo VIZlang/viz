@@ -1908,8 +1908,9 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   record that answers it (below, Q10's bounds). The 500's `code` is `runtime.recorded_not_run`: it does not say that the
   request was not taken. A request that was rejected (409), or refused past `max` (429), is on record too: its id, in
   the same conversation, gets the same answer, whatever the state is by then, also once its commit has left the response
-  horizon (for as long as the id is kept, below): **a client that wants to try again what got a 409 or a 429 sends a new
-  request, with a new id**. The same id in the same conversation asks only what became of the first one, whatever
+  horizon (for as long as the id is kept, below): **a client that wants to try again what was rejected, or refused past
+  `max`, sends a new request, with a new id**. (Not after a 409 `runtime.received_before`, which does not say what became of
+  the first: see `authenticate`, above.) The same id in the same conversation asks only what became of the first one, whatever
   message it comes with (where the adapter keeps a hash of each request, as in "Over HTTP", another content is refused).
   On a port that takes no `Conversation-Key`, a `provides` port with `key exchange` among them, an id counts for the whole port.
 - Every request and every response carries `Viz-Store` (the store's id) and `Viz-Generation` (the generation of the
