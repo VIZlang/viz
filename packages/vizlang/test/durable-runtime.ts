@@ -1135,6 +1135,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["includes(ds[k]?.outcome as string) ? [{ id: m.id, d: ds[k]! }]", "includes(ds[0]?.outcome as string) ? [{ id: m.id, d: ds[0]! }]"]] },
   { name: "unit-rejection-without-cause", what: "L0-F16: the notice of a message not taken does not name the cause that the receiver gives", file: HTTP,
     edits: [["`: ${NOT_TAKEN.get(d.reason) ?? shown(d.reason)}`", "\"\""]] },
+  { name: "window-rejection-without-cause", what: "L0-F16: the 0.1 handler's answer to a message rejected for a date's window has no cause", file: HTTP,
+    edits: [["    ...(d.reason === \"window\" ? { error: `${port}?${msg}: ${NOT_TAKEN.get(\"window\")}` } : {}),\n", ""]] },
   { name: "sides-mark-unread", what: "L0-F17: a side that an older version stored is read as one of these rules (a VIZ peer's message is refused as queue_full, and lost)", file: "runtime/index.ts",
     edits: [["    if (d.sides !== SIDES) this.peerWiden(inst);\n", ""]] },
   { name: "sides-mark-unwritten", what: "L0-F17: the rules of the sides are not stored, so each read widens them", file: "runtime/index.ts",
@@ -9741,6 +9743,22 @@ service T { requires log: C  provides adm: Adm }`, "component W for T { on adm?G
         `[${b}] the host of a unit's sender is told of each message that was not taken, and why (${name}: ${told.join(" | ") || "nothing"})`);
     } finally { await s.close(); await peer.close(); }
   }
+  // the same of a receiver that is a VIZ service, whose window for a date is the narrower one, on each of the two handlers:
+  // for a host with `authenticate`, and for one with neither that nor `cors`
+  const days = "type Day = date 1d in @2027-01-01 .. @2027-01-10 zone +00:00\n", b1 = (d: string) => `${days}contract B { message A(d: ${d})  queue 1  protocol { initial I  I ? A -> I } }\n`, day = (n: number) => Date.UTC(2027, 0, n, 12);
+  const to = await generatedFor(mod, load(`${b1("Day[0..3]")}service R { provides b: B }`, "component Q for R { var d: Day  on b?A(x) { d = now(Day) } }"), "told-window");
+  const from = await generatedFor(mod, load(`${b1("Day")}contract Adm { message Go  queue 1  protocol { initial I  I ? Go -> I } }\nservice S { requires b: B  provides adm: Adm }`, "component P for S { on adm?Go { send b!A(now(Day)) } }"), "told-window-from");
+  for (const auth of [false, true]) {
+    const told: string[] = [], all = { generation: 1, peerAuth: "none" as const, retryDelay: 20, onBreach: () => {} };
+    const r = await mod.H.serveDurable(to, { ...all, store: backendOf(mod, b).forRun(), clock: () => day(3), peers: {}, onNotice: () => {}, ...(auth ? { authenticate: () => "a" } : {}) });
+    const s = await mod.H.serveDurable(from, { ...all, store: backendOf(mod, b).forRun(), clock: () => day(9), peers: { b: r.url }, onNotice: (n) => { if (!n.startsWith("peerAuth")) told.push(n); } });
+    try {
+      s.runtime.receive("x", "adm", "Go", [], { id: "g", ack: () => {} });
+      await until(() => told.length > 0 && !Object.values(s.runtime.snapshot("x").in_flight).flat().length);
+      f.ok(told.length === 1 && /settled, and not handed again: .*: a date or a timeline value of the message is outside its window at arrival"?$/.test(told[0]),
+        `[${b}] the host of a sender is told of a date outside the window of a VIZ receiver ${auth ? "with" : "without"} authenticate (${told.join(" | ") || "nothing"})`);
+    } finally { await s.close(); await r.close(); }
+  }
 }
 
 /** L0-F17 over HTTP: a store whose last commit is by a version without the mark of the sides, in a contract timeout that
@@ -16020,7 +16038,7 @@ const OWN_GATE: Record<string, string[]> = {
     "peer-none-marks-known", "peer-mark-inherited", "peer-mark-unsaid-kept", "peer-mark-outlives",
   ],
   "peer-handoffs": [
-    "unit-answers-for-its-first-rejection", "unit-turned-by-its-first", "unit-rejections-unread", "unit-rejections-of-the-first", "unit-rejection-without-cause", "sides-mark-unread", "sides-mark-unwritten",
+    "unit-answers-for-its-first-rejection", "unit-turned-by-its-first", "unit-rejections-unread", "unit-rejections-of-the-first", "unit-rejection-without-cause", "window-rejection-without-cause", "sides-mark-unread", "sides-mark-unwritten",
     "handoff-body-string", "untravelled-cause-unnamed", "retry-after-any-date", "retry-after-asctime-unread",
     "retry-after-impossible-date", "retry-after-century", "timeout-over-longest-timer", "peer-key-private-encoded", "pause-over-longest-timer",
     "receiver-403-silent", "receiver-403-every", "receiver-403-unbounded", "recorded-not-run-uncoded",

@@ -783,8 +783,10 @@ that M3 is split into.
 
 1. *Which requests get the new order.* Every request of a program with a read or a sender, and of any program whose host
    gives `authenticate` or `cors`. No such program ran on `serveHttp` before, so no answer that exists changes; every other
-   program keeps the handler of 0.1, answer by answer. (Rejected: the new order for all, which changes 400 into 404 for
-   an unknown port, and the bodies, of programs that run today.)
+   program keeps the handler of 0.1, answer by answer. (One body has a member more since: a message rejected for a date
+   or a timeline value outside its window has its cause in `error`, as one rejected for its state or for an instant
+   always had. A sender that does not read it settles the message as before.) (Rejected: the new order for all, which
+   changes 400 into 404 for an unknown port, and the bodies, of programs that run today.)
 2. *What a name that the component does not receive is.* 404, like a port or a message that is not there: the path names
    nothing that can be asked. So a reply's name is refused at check 1, not by the protocol.
 3. *What an answer says.* On these programs, `outcome`, and `reason`, `code`, `retry_in` or the violation's kind, property

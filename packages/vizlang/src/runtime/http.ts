@@ -16,7 +16,8 @@
 //                    the open exchange's is stale, and is discarded.
 // For a `per` component, {entity} is the instance key ("#" is added in front unless it is there).
 // Responses: 200 {"outcome": "received" | "discarded" | "replayed", "events", "sent"}; 409 {"outcome": "rejected",
-// "state"}: the message is outside the component's protocol in its state; 429 {"outcome": "refused"}: an opening
+// "state", "error"}: the message is outside the component's protocol in its state, or, with no "state", an instant, a
+// date or a timeline value of it is outside its window, which "error" says; 429 {"outcome": "refused"}: an opening
 // beyond the port's `max`; 503 {"outcome": "deferred"} with Retry-After: an opening while a port that the component
 // provides has `max + 65` conversation entries (closed ones whose replies are still in flight), or, with "reason":
 // "receipt", a peer's message on whose queue too many messages of the component are in flight (C4r), not taken: the
@@ -599,6 +600,7 @@ function deliveryBody(d: Delivery, port: string, msg: string): Record<string, un
     sent: d.sent.map((o) => o.id),
     ...(d.state !== undefined ? { state: d.state, error: `${port}?${msg} is outside the protocol in state '${d.state}'` } : {}),
     ...(d.reason === "late" ? { error: `${port}?${msg}: an instant of the message is outside its window after arrival` } : {}),
+    ...(d.reason === "window" ? { error: `${port}?${msg}: ${NOT_TAKEN.get("window")}` } : {}),
     ...(d.outcome === "deferred" && d.reason === "receipt" ? {
       reason: "receipt",
       error: `${port}?${msg}: too many messages of the component on the same queue are not settled yet; `

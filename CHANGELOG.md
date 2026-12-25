@@ -56,7 +56,10 @@ breaking changes.
   deferred message, and a broker that delivered again before an earlier reply had reached it, could have the same. No
   verdict of `viz check` changes, and nothing on the wire but the words of the 503. A stored instance has a new optional
   field, `sides`, the number of the rules by which it was written: what an older version stored of a client is corrected
-  as it is read, and needs nothing done before the upgrade. Let the queues drain before going back to an older version.
+  as it is read, and needs nothing done before the upgrade. Where messages of the two ends of a contract may cross, or
+  come twice or out of order, or with a contract timeout or `key exchange`, a message to such a client waits for its own
+  settlement from then on, until the conversation ends (on a port without conversations, for good), where the client's
+  next message settled it before; nothing is lost for it. Let the queues drain before going back to an older version.
   One wait is left, in a contract with two loops, after a contract timeout (L0-F15, open).
   `test/two-services.ts` plays two services against each other, in memory and over HTTP, and fails on a wait without
   end; `test/honest-peers.ts` records that none of its messages waits.
@@ -75,7 +78,11 @@ breaking changes.
   (503 or 500), also after one that was rejected. A
   rejected unit that an earlier run had handed no longer holds its queue for ever, and what a unit's own messages leave
   in flight never defers it. A transport of the host's own may give the ids that the receiver rejected
-  (`HandOff.rejected`). The receiver is what has to be upgraded: one of an older version goes on refusing a unit whole.
+  (`HandOff.rejected`). The receiver is what has to be upgraded, and first: one of an older version goes on refusing a
+  unit whole, and one that the sender handed before its own restart, its upgrade too, then stays in flight and holds its
+  queue until the receiver is upgraded or the operator settles it (`settleUnit`). The body of the answer to a message
+  rejected for a date or a timeline value outside its window has the cause in `error`, as for the other rejections, on
+  a host that gives neither `authenticate` nor `cors` too.
   An older sender settles its units rightly, but its host has no notice of a message that was rejected. The stored form
   is the same, but for a mark on such a notice while it is not told. `test/two-services.ts` plays every walk of the
   durable runtime beside the same messages given one after the other.

@@ -170,7 +170,10 @@ suggests. The language reference is [spec.md](spec.md).
   - An instance that a version before these rules stored is corrected as it is read (durable-l0.md, 6.7, "Stores and
     versions"), but for one thing: an exchange that a contract timeout's handler opened again there has the id of the
     one that closed, and until it ends the late reply of the first is taken for its own, which is then rejected. So a
-    service whose handler does that lets its queues drain before the upgrade. To go back to such a version, let the
+    service whose handler does that lets its queues drain before the upgrade. And where the store does not say where the
+    peer is (messages of the two ends may cross, or come twice or out of order, or the contract has a timeout or `key
+    exchange`), the peer's messages settle nothing for it any more: each message to it waits for its own settlement,
+    until the conversation ends, or for good on a port without conversations. To go back to such a version, let the
     queues drain first: it counts every message in flight against `queue`, and can refuse a timer's step for it.
   - What the runtime keeps of a peer is bounded: the states of its contract times the messages of the component that
     it may not have taken yet, in flight or among the last 64 settled, 8,192 places in all. Past that the runtime no

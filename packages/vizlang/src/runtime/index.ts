@@ -605,6 +605,8 @@ const mayTake = (c: PeerConf, m: string) => c.f.includes(m);
  *  and `fol` is cut to its mirror and members that passed no message in flight. Under it is a client of one state with all of `PEER_KEEP` settled
  *  and some in flight. */
 const PEER_PLACES_MAX = 8_192;
+/** durable-l0.md, 6.7, "Where the peer is known again": the pairs of states of the two sides that are looked at */
+const PEER_PAIRS_MAX = 8_192;
 const peerLarge = (cs: PeerConf[], log: Sent[]) => log.length > 0 && cs.length * (log.length + 1) > PEER_PLACES_MAX;
 const mayHaveSent = (c: PeerConf, m: string) => c.u[0] === U_ANY || c.u.includes(m);
 /** L0-F8: the work `peerStarts` may do for one port at one length of the messages it keeps in order, and those lengths:
@@ -2018,7 +2020,8 @@ export class Runtime {
     if (d.sides !== SIDES) this.peerWiden(inst);
     return inst;
   }
-  /** L0-F14, L0-F17, of an instance whose sides are of other rules than this version's: the peer may be anywhere, and the
+  /** L0-F14, L0-F17, of an instance whose sides are of other rules than this version's: each is the one that the component's
+   *  state and the messages in flight say (`peerMet`), if they say it. Elsewhere the peer may be anywhere, and the
    *  mirror of the component, which passed every message, is the followed run that is known. A side that went on past a
    *  contract timeout of the component has messages in its log that are no longer in flight and that nothing will settle:
    *  they go, with those before them. */
@@ -2029,8 +2032,58 @@ export class Runtime {
       const c = inst.state.cv?.[i][this.sem.convIndex(inst.state, i, kind === "keyed" ? JSON.parse(qk.slice(qk.indexOf("|") + 1)) as Value : kind === "inst" ? inst.state.ik : null)];
       const at = kind === "plain" ? inst.state.mv[i] : c?.mv ?? this.sem.ports[i].contract.initial;
       const { w: _w, ...rest } = side;
+      const met = this.peerMet(inst, i, qk, at, log);
+      if (met) { inst.peer.set(qk, { ...rest, ...met }); continue; }
       inst.peer.set(qk, { ...rest, log, cfg: this.peerAnywhere(i), ...(side.fol ? { fol: [{ e: at, p: log.map((x) => x.n), f: [], u: [] }] } : {}) });
     }
+  }
+  private readonly turns: (Map<string, Set<string>> | null)[] = [];
+  /** Where the two sides of port `i` can be when nothing is on its way, by the component's state (durable-l0.md, 6.7, "Where
+   *  the peer is known again"): the pairs reached from the start by one send at a time, which the other side takes, or which
+   *  is not taken, whatever the reason. Null where that does not say where the peer is: both sides may send in one of the
+   *  pairs, so their messages may cross; a message may come twice or out of order; a contract timeout, or an exchange that
+   *  follows another, leaves messages that the pairs do not count; or the pairs are more than `PEER_PAIRS_MAX`. */
+  private peerTurnsOf(i: number): Map<string, Set<string>> | null {
+    return (this.turns[i] === undefined ? (this.turns[i] = this.peerPairs(i)) : this.turns[i]);
+  }
+  private peerPairs(i: number): Map<string, Set<string>> | null {
+    const p = this.sem.ports[i], ct = p.contract, S = Semantics.peerSendDir(p), T = Semantics.peerRecvDir(p);
+    if (!this.inOrder(i) || this.hasFault(i, "dup") || this.brokerOf(i) || (p.provided && p.dedup) || ct.timeouts?.size || ct.exchange) return null;
+    const pairs = new Map<string, Set<string>>(), todo: [string, string][] = [];
+    const add = (m: string, e: string) => {
+      const es = pairs.get(m) ?? new Set();
+      if (es.has(e)) return;
+      pairs.set(m, es.add(e));
+      todo.push([m, e]);
+    };
+    add(ct.initial, ct.initial);
+    for (const [m, e] of todo) {
+      const mine = [...ct.trans.get(m)!.keys()].filter((dm) => dm[0] === T), its = [...ct.trans.get(e)!.keys()].filter((dm) => dm[0] === S);
+      if ((mine.length && its.length) || todo.length > PEER_PAIRS_MAX) return null;
+      for (const dm of mine) for (const to of [e, this.peerTakes(i, e, dm.slice(1))]) add(this.peerMove(i, m, T, dm.slice(1))!, to);
+      for (const dm of its) for (const to of [m, this.peerMove(i, m, S, dm.slice(1)) ?? m]) add(to, this.peerMove(i, e, S, dm.slice(1))!);
+    }
+    return pairs;
+  }
+  /** The side of queue `qk` (port `i`) that follows from the component's state `at` and the messages in flight alone, `log`
+   *  being the side's: null where `peerTurnsOf` is, or where the log does not hold just those messages. The peer passed a
+   *  beginning of them, and is where the pairs say for what is left. */
+  private peerMet(inst: Instance, i: number, qk: string, at: string, log: Sent[]): Pick<PeerSide, "log" | "cfg" | "fol"> | null {
+    const pairs = this.peerTurnsOf(i);
+    if (!pairs) return null;
+    const q = this.outQueue(inst.state, i, this.sem.kind[i] === "keyed" ? JSON.parse(qk.slice(qk.indexOf("|") + 1)) as Value : undefined);
+    const held = log.filter((x) => x.id !== undefined), ids = (inst.inflight.get(qk) ?? []).filter((_id, k) => !q[k]?.d);
+    if (held.length !== ids.length || held.some((x, k) => x.id !== ids[k])) return null;
+    const cfg: PeerConf[] = [], T = Semantics.peerRecvDir(this.sem.ports[i]);
+    let from = new Set([at]);
+    for (let k = held.length; ; k--) {
+      const p = held.slice(0, k).map((x) => x.n);
+      for (const e of new Set([...from].flatMap((m) => [...(pairs.get(m) ?? [])]))) cfg.push({ e, p, f: [], u: [] });
+      if (!k) break;
+      from = new Set([...pairs.keys()].filter((m) => from.has(this.peerMove(i, m, T, held[k - 1].m) ?? "")));
+    }
+    if (!cfg.length) return null;
+    return { log: held, cfg, ...(this.exact(i) ? { fol: [{ e: at, p: held.map((x) => x.n), f: [], u: [] }] } : {}) };
   }
   /** The points of `peerStarts`: the least set closed under the moves of the two sides, over nodes of the component's
    *  state (`CLOSED`: no conversation), the peer's state and the messages of the component it has not passed: the oldest

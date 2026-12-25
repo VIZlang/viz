@@ -1230,7 +1230,8 @@ for each read, with the exact form of each value (JSON Schema 2020-12), the head
   A unit of messages is answered 200 also when some of them, or all, were not taken: a client that sends units reads the outcome of each in `deliveries`.
 - **The adapter.** `serveDurable` takes units of messages and gives answers that `serveHttp` does not, so the description is of one of them (`x-viz-adapter`): the one named, else `serveDurable` for a
   service declared `durable` and `serveHttp` for any other. It is of the checks of this section. A program without reads and senders whose host gives neither `authenticate` nor `cors` is
-  served as "Generating code and running it" says: every request described here is taken there too, but `Viz-Contract` is not read, and the answers have more members.
+  served as "Generating code and running it" says: every request described here is taken there too, but `Viz-Contract` is not read, and the answers have more members, such as the cause of a
+  rejection in `error`.
 - **A service that the adapter does not start** is an error, `gen.openapi_not_served` (exit code 2): one with a port with request clauses, or whose component is the
   client of a contract with request clauses or reads.
 

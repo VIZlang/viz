@@ -1511,8 +1511,37 @@ wire but the words of the 503.
   section. A version that corrects the rules of the sides takes the next number.
   *An instance is read with sides of these rules, always* (`stored`, by which every instance is made from data: at the
   start of an entry, for a unit turned away, and for the retention by age). If the number is this version's the sides
-  are read as they are. If it is another one, or none, each side is widened (`peerWiden`), and the next commit writes
-  the number.
+  are read as they are. If it is another one, or none, each side is made again (`peerWiden`), and the next commit writes
+  the number. It is made exact where the peer is known from the component's state and the messages in flight, and
+  widened elsewhere: the next two points.
+- *Where the peer is known again* (`peerPairs`, `peerMet`). What the sides of the version before said is not read, nor
+  `Start(i)`, nor what became of the messages settled before. Take a port kept in order, with no `dup` budget, no
+  broker, no `dedup` at a `provides` end, no contract timeout and no `key exchange`. Let `R` be the least set of pairs
+  (state of the component, state of the peer) that has the two initial states and is closed under one send at a time:
+  the end that receives the message takes it, or stays where it is. (A final state of a conversation is the initial
+  one, as in `peerTakes`.) A message may stay untaken for any reason: the gate, a window, a `max`, a loss, an answer
+  `lost`, a client that gave it up. The condition is: *(T) in no pair of `R` can both ends send*. Then at every point
+  of every run of honest ends, whatever was lost or turned away:
+  (1) *messages are on their way in one direction at most*, and (2) the state of the end that did not send them, with
+  the state in which the other end sent the first of them, is a pair of `R`. With none on its way the two states are a
+  pair.
+  *Proof.* By induction on the run. At the start nothing is on its way, and the pair is in `R`. An end sends: if
+  nothing is on its way toward it, the messages toward the other end grow by one, and (2) is as before, or holds since
+  the pair was in `R`. If something were, the other end could send in the state of its first message, and this end can
+  send now, and the two states are a pair of `R` by (2), against (T). The first message on its way arrives, and is
+  taken or not: the queue is in order, so it is the first that was sent, and the pair moves by one send, which `R` is
+  closed under. A message that the network loses is passed as one not taken, when its turn comes. A settlement moves
+  neither end. ∎
+  So let the component be in `m` with `F` in flight. If the peer has sent something that is still on its way, it had
+  passed all of `F` before, and was in a state that `R` pairs with `m`: this is its point (I6), with every message of
+  `F` passed. If not, its point is now. It has passed a beginning of `F`, since the queue is in order and a settled
+  message is behind it, and its state is paired with the one from which the rest of `F` leads the component to `m`.
+  `cfg` becomes all these points, for each beginning of `F`, with an empty `f`: I6 holds, and all that follows from it.
+  With nothing in flight `cfg` is the states paired with `m`. For a contract whose ends take turns, that is mostly `m`
+  alone, and nothing is lost by the upgrade. Whatever versions write the store in turn, each reading is right for
+  itself, as it rests on `m` and `F` only. In such a contract a version before inferred no receipt that is false
+  either: by (1), a peer that sends has passed all that was sent to it. If the log does not hold just the messages in
+  flight, or `R` is larger than `PEER_PAIRS_MAX` (8,192), the side is widened.
 - *What a widened side is.* `cfg` becomes the widest start: every state of the peer, with every kind of message in `f`,
   over the messages in flight. `fol` becomes the mirror: the component's state, with every message passed. If a message
   of the `log` is neither settled nor in flight, which rule 6 excludes, the messages up to the last such one go: a
@@ -1522,10 +1551,22 @@ wire but the words of the 503.
   whatever it saw, and what follows from every configuration follows for it. This does not use `Start(i)`. (2) No step is
   refused that the model takes, and no answer of the peer is without a followed run. By lemma F (3) the mirror is a
   member of `fol` in every side of these rules, and it is a run of the model whatever came before: the one in which the
-  peer took each message as it was sent. *What it costs.* From the messages in flight at that moment fewer receipts are
-  inferred, so they wait for their settlement. And of them only the mirror is followed, so a component that sends past
-  `queue` over them is found only once later messages fill it. Both last until those messages settle or the conversation
-  ends. An entry that would commit nothing may commit once, for the mark.
+  peer took each message as it was sent.
+  *What it costs.* Of the messages in flight at that moment only the mirror is followed, so a component that sends past
+  `queue` over them is found only once later messages fill it: this lasts until they settle. And no receipt is inferred
+  on a widened side, of a message sent later neither: each waits for its own settlement, as before L0-F1. *This lasts
+  until the conversation ends*, and on a port without conversations, or in a conversation with no end, for good. The
+  side then holds up to 64 settled messages. No message is lost, and no step is refused for it on a port whose network
+  the runtime sees whole.
+  *Which contracts have no moment at which it ends.* Those that the point above leaves out: where both ends may send in
+  one of the pairs (a cancellation that may cross the answer), where a message may come twice or out of order (a `dup`
+  or `reorder` budget, `order none`, a broker, `dedup` at a `provides` end), and those with a contract timeout or `key
+  exchange`, whose conversations mostly end. Take `I ? A -> S`, `S ! P -> I`, `S ? X -> I`. The component sent A, X, A
+  and X, and all are settled. In one run the peer answered each A before it took the X, and two P are still on their
+  way. In another it answered none. The store is the same in both. After the next A a P comes: it is the answer to that
+  A, or an old one. The same is so of the next one, and nothing that the runtime reads later says that the last old one
+  has come. A side that was never widened has the A and X of such a run in its `log`, and tells them apart.
+  An entry that would commit nothing may commit once, for the mark.
 - *The mark is right, whichever versions wrote the store in turn.* Let the mark of a stored instance be this version's
   number. Then each of its sides is of these rules. (a) A version with these rules writes the mark from an instance in
   memory, and that one has sides of these rules only: `stored` made it, or it began with none, and its steps follow the
@@ -2389,8 +2430,9 @@ in one commit. The points below settle what that asks. A choice that is open to 
    peer has not moved where the model's has: those are the two cases (b) of rule 5, which `cfg` has, as after a 429 to
    a message that comes alone. The case is the one of a message that comes alone, so keyed, `dedup`, `exchange` and
    broker ports have nothing of their own here. The host is told of each unit with messages that its receiver did not
-   take: how many, the last one, and the cause that the receiver gives of it (the protocol, a window, its `max`). The notice goes through the list of units settled `lost`,
-   in the commit of the settlement, so a crash does not lose it (item9-proof.md, 3.12).
+   take: how many, the last one, and the cause that the receiver gives of it (the protocol, a window, its `max`), which
+   either handler of `serveDurable` puts in the body. The notice goes through the list of units settled `lost`, in the
+   commit of the settlement, so a crash does not lose it (item9-proof.md, 3.12).
 5. *What defers a unit was there before it*: section 6.7, "A unit".
 6. *What is refused before any step* is refused for the whole unit, as before: a body that is not one, a key taken, a
    sender that the port does not `allow`, an id used for another message, more ids than the store keeps, a stale
@@ -2418,8 +2460,12 @@ host has a notice that the unit is settled `lost`. A sender of a version before 
 with no fencing headers, and nothing changes for it.
 
 **Two versions at the two ends.** What becomes of a unit is the receiver's doing, so it is the receiver that has to be
-upgraded. One of a version before refuses a unit whole for a message rejected in it, whatever version sends it, and the
-sender settles it `lost`, with the notice that says so. A sender of a version before reads the 200 of an upgraded
+upgraded. One of a version before refuses a unit whole for a message rejected in it, whatever version sends it. A unit
+that only this run of the sender has handed is then settled `lost`, with the notice that says so. One that an earlier
+run may have handed is not, by Lemma U: it is refused at every try, stays in flight and holds its queue, until the
+receiver takes it, once upgraded, or the operator settles it (`settleUnit`, which the sender's notice of the waiting
+unit names). An upgrade of the sender is a restart, so the first unit of each queue at that time is such a one: upgrade
+the receiver first. A sender of a version before reads the 200 of an upgraded
 receiver as the unit taken, and settles it, which is right; but it does not read what became of each message, so its
 host has no notice of the ones rejected.
 
@@ -2543,8 +2589,16 @@ After a timeout of the component, the late reply of a closed exchange is stale i
 instance with a side that went on past the timeout, as a version before stored it, goes on as a new one, also where the
 timeout discarded nothing (`timedOut`). A side that a version before rule 5 stored is widened and marked by each way in
 which an instance is read, one with the number of other rules too, and one of these rules is stored again byte for byte
-(`storedSides`). The gate `peer-handoffs` of test/durable-runtime.ts starts `serveDurable` on such a store: the answer
-of a VIZ peer, which was refused as `queue_full` three times and lost, is received.
+(`storedSides`). Drained, such a store settles by the peer's answers as one of these rules does, over 200 rounds, with a
+side of the same size (`storedRounds`). The pairs of 6.7 are compared with walks written apart from the runtime over
+every contract of three states with one message each way, of two states with two, and of three with two where a state
+has the messages of one end only, without conversations and keyed: at 386,547 points of the 4,704 whose messages never
+cross, with messages of either end on their way, turned away, lost, or settled late, the side made again holds the peer,
+and it is a widened one for the 9,782 whose messages may cross. The runtime itself is then played on some, over 3,152
+walks in which an older version writes the store in turn, and settles nothing that the peer has not passed
+(`storedPoints`). Each kind of port that the condition leaves out has a widened side (`storedWidest`). The gate
+`peer-handoffs` of test/durable-runtime.ts starts `serveDurable` on such a store: the answer of a VIZ peer, which was
+refused as `queue_full` three times and lost, is received.
 The bound of rule 3 is asked for with `queue` 2 and 100, for a message that settles what is in flight and for a refused
 opening (`farAhead`, `pastBound`), and the room of rule 2 after a step within the step (`nestedRoom`). And the set
 `Start(i)` is compared with 246 seeded contracts of eleven kinds (no fault, late, `dedup`, `dup`, `loss`, `reorder`, a
@@ -2552,7 +2606,7 @@ broker, its dead letter, an opening by either side, a contract timeout at the co
 60 walks of the two sides written apart from the runtime: each of the 73,590 points that the walks reach is in the
 set.
 
-`--mutations` breaks the rules in 99 ways, each of which fails a check. It also runs every check with each bound at its
+`--mutations` breaks the rules in 112 ways, each of which fails a check. It also runs every check with each bound at its
 smallest (each side bounded at once; one message kept in order; the widest start): the code must then pass all those
 that do not ask that nothing waits, as a bound may add a wait and never a loss.
 

@@ -155,7 +155,7 @@ export function documentOf(name: string, table: WireTable, adapter: AdapterName,
       title: name,
       version: sha256(Object.fromEntries([...table.values()].map((p) => [p.name, p.hash]))),
       description: [
-        `The service ${name} over HTTP, as ${adapter} serves it${always ? "" : " for a host that gives authenticate or cors; for another host it runs the checks of 0.1, which take every request that this description takes, do not read Viz-Contract, and give answers with more members"}.`,
+        `The service ${name} over HTTP, as ${adapter} serves it${always ? "" : " for a host that gives authenticate or cors; for another host it runs the checks of 0.1, which take every request that this description takes, do not read Viz-Contract, and give answers with more members, such as the cause of a rejection in error"}.`,
         "A request is taken for its form when it is valid against this description and keeps the rules of x-viz-rules.",
         "Each number of a body is read as the IEEE 754 double nearest to it, as JSON.parse reads it, and the schemas are of that value (x-viz-numbers). A number of an ordered type is refused when it is not the number that its double is written as, the shortest decimal of that double: 9007199254740993, which no double is, and 1152921504606846976 (2^60) too, since its double is written 1152921504606847000. Such a value is sent as a string, which is always taken as it is; the service sends each whole number of 2^53 or more in size so.",
         "Who the sender of a request is, the host decides (401), and what that sender may do, the service (403).",
