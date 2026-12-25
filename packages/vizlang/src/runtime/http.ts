@@ -511,6 +511,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         notice(`message '${o.id}' (${o.msg} of '${o.entity}' to port '${o.port}') is not settled after ${tries} ${tries === 1 ? "try" : "tries"}: ${why}. ${open ? "A try of it may still be taken, so it" : "It"} is sent again ${deferred ? "when its receiver asks" : `after longer and longer waits, up to ${Math.max(1, retryDelay) * 2 ** LONGER} ms`}, and those behind it on its queue wait; once it is known what became of it, settleMessage ends this`);
       }
     }
+    // (the host settled it after an answer that ends it had come, and before this: it knows, and is told nothing)
+    if (end === "lost" && !turn.word && settledBy(flight)) end = "gone";
     turns.delete(o.id);
     flight.look = undefined;
     flights.delete(own);
@@ -654,8 +656,9 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       for (const id of ids) {
         const flight = flights.get(id);
         if (flight?.entity !== entity) continue;
+        // (the last reason counts: one that a state put in place took back is over once the message is taken off again)
+        if (settled) flight.left = "settled"; else if (flight.back || !flight.left) flight.left = "shown";
         notAgain(flight);
-        if (settled) flight.left = "settled"; else flight.left ??= "shown";
         lookAt(flight);
       }
     },
