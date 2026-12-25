@@ -2389,9 +2389,10 @@ compared below is the one that was chosen and built, on every port, with a `loss
   it ends after the pause or the try it is in. It rests on E1, and is not used against what the sender knows: a message
   of which no try can have come (none was made, or each was answered as not taken) is sent on, whatever the peer's
   message says. Nor is it used for a copy that a `dedup` replay sends, which no explanation holds: it waits for its
-  answer. The copy has the id of the original on the wire, but one of its own in the runtime (`inFlight`), so the
-  original does not wait for it. On a port with a contract timeout a message that is no longer in flight may be one
-  that the timeout discarded: then it is not sent again either, by the point below.
+  answer, and the messages after it on its queue wait behind it for as long as its answers are lost. The copy has the
+  id of the original on the wire, but one of its own in the runtime (`inFlight`), so the original does not wait for it.
+  On a port with a contract timeout a message that is no longer in flight may be one that the timeout discarded: then
+  it is not sent again either, by the point below.
 - *What is assumed* (of E2): that nothing on the way answers 2xx by itself, nor a 307, a 308 or a 4xx to a request it
   passed on; that the words of this wire (`rejected`, `refused`, `violation`, `deferred`, the codes) are the
   receiver's, whoever gives them; that the record of an id outlives the requests that carry it; that a peer whose URL

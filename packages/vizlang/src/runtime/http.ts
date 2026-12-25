@@ -316,6 +316,14 @@ function answerOf(status: number, body: string, replayed: boolean): "every" | "t
 const unmade = new WeakSet<object>();
 subscribe("undici:client:connectError", (m) => { const { error } = m as { error?: unknown }; if (error !== null && typeof error === "object") unmade.add(error); });
 
+/** the answer to `req`, with its body, or the reason for which `cut` ended the wait. It does not rest on `fetch` for that end: a
+ *  `Request` follows the signal it is given through a reference that a collection may clear, and `fetch` then hears of no abort.
+ *  So the caller keeps `req` until then (`turn.req`), which ends the request itself and closes its connection, and what a `fetch`
+ *  that was left says later is dropped */
+function answerTo(req: Request, cut: AbortSignal): Promise<{ res: Response; text: string }> {
+  const ended = new Promise<never>((_ok, no) => { cut.addEventListener("abort", () => { no(cut.reason as Error); }, { once: true }); });
+  return Promise.race([fetch(req).then(async (res) => ({ res, text: await res.text() })), ended]);
+}
 /** whether `fetch` failed before a byte of the request left, for certain: its connection was never made (no address found, none
  *  that answers, no TLS), as it says itself. A try that `timeout` ends while it connects is not known to be one */
 const neverLeft = (e: unknown): boolean => unmade.has((e as { cause?: unknown }).cause as object);
@@ -363,8 +371,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   refusePairs(generated.service);
   const attempts = opts.attempts ?? Infinity, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000, maxBody = bodyCap(opts.maxBody);
   const notice = (text: string) => { if (heldBy(rt, "onNotice")) giveNotice(rt, text); else line(`viz runtime: ${text}`); };
-  /** the messages being sent, by id: `word`, what the operator said of one, and `cut`, which ends its try; `ended` ends its wait */
-  const turns = new Map<string, { word?: { as: "taken" | "lost"; why: string }; cut: AbortController; ended?: () => void }>();
+  /** the messages being sent, by id: `word`, what the operator said of one, `cut`, which ends its try, and `req`, its request; `ended` ends its wait */
+  const turns = new Map<string, { word?: { as: "taken" | "lost"; why: string }; cut: AbortController; req?: Request; ended?: () => void }>();
   /** the sends not yet settled, by message id: several when a `dedup` replay sent copies with the id (F1) */
   const pending = new Map<string, Promise<void>[]>();
   /** L0-F2: per queue (entity, port, conversation key on a keyed port) whose message is being sent, the starts of
@@ -386,7 +394,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   const lapses = (o: Outbound) => !!runtime.service.portByName.get(o.port)!.contract.timeouts?.size;
   /** whether `o` needs no try more, though no answer said so: the runtime has it no more in flight. On a port with a contract
    *  timeout, that may have discarded it: by E2 it may then arrive at any time, or never. On another port only a later message
-   *  of the peer settles it (L0-F1), one that the peer sends only after it took this one, or turned it away: it has the id on
+   *  of the peer settles it (L0-F1), one that the peer sends only after it took this one: it has the id on
    *  record, so each other try is a copy (durable-l0.md, L0-F19). `open`: a try of it may be that one. If none may, the peer
    *  broke its contract, and the message is sent on; so is a replay's copy, of which no message of the peer tells */
   const needless = (o: Outbound, open: boolean) => (lapses(o) || (open && o.ref === undefined)) && !runtime.inFlight(o.entity, o.ref ?? o.id);
@@ -400,7 +408,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     const body = JSON.stringify(Object.fromEntries(fields.map((f, k) => [f.name, o.values[k]])));
     // `open`: a try has no answer that proves it not taken, and may still be; `tries` so far, and `failed`, those that were not deferred
     let end: "taken" | "lost" | "gone" = "lost", wait: number | undefined, open = false, tries = 0, failed = 0, told = 0, refused = false, unread = false, flying = false, cutting: ReturnType<typeof setTimeout> | undefined;
-    const turn = { cut: new AbortController() } as { word?: { as: "taken" | "lost"; why: string }; cut: AbortController; ended?: () => void };
+    const turn = { cut: new AbortController() } as { word?: { as: "taken" | "lost"; why: string }; cut: AbortController; req?: Request; ended?: () => void };
     turns.set(o.id, turn);
     looks.set(q, () => {
       if (!needless(o, open || flying)) return;
@@ -447,7 +455,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         late.unref();
         try {
           flying = true;
-          const res = await fetch(req), text = await res.text();
+          turn.req = req;
+          const { res, text } = await answerTo(req, turn.cut.signal);
           // a message that its receiver defers is no try that failed: it is sent again, with its id, when the receiver asks,
           // for as long as it is deferred, and those behind it on its queue wait. Given up here, it would be a message that
           // the receiver may still count on (E2): the next one could imply a receipt that did not happen (durable-l0.md, 5.1)
@@ -471,6 +480,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
           }
         } finally {
           flying = false;
+          turn.req = undefined;
           clearTimeout(late); clearTimeout(cutting); cutting = undefined;
         }
       }

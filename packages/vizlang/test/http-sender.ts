@@ -7,6 +7,8 @@ import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
+import v8 from "node:v8";
+import vm from "node:vm";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -408,7 +410,8 @@ const TWOS = [`${ASK}service C { requires q: Two  provides cli: C }`, "component
 const MAYS = [`${ASK}service C { requires q: May  provides cli: C }`, "component X for C { var did: bool = false  on cli?Go { if not did { did = true  send q!A } }  on q?R { } }"] as const;
 const AGAIN = [`contract Once { message Q  message R  message Z  message N  queue 4  protocol { initial I  I ? Q -> W  W ! R -> X  X ! Z -> S  S ? N -> I } }
 service S { provides q: Once dedup }`, "component Y for S { on q?Q { send q!R  send q!Z }  on q?N { } }"] as const;
-const [asking, replier, twos, mays, again] = await Promise.all([ASKER, REPLIER, TWOS, MAYS, AGAIN].map(([s, c]) => gen(s, c)));
+const ASKS = [`${GO}contract One { message Q  message R  queue 1  protocol { initial I  I ? Q -> W  W ! R -> I } }\nservice C { requires q: One  provides cli: C }`, "component X for C { on cli?Go { send q!Q }  on q?R { } }"] as const;
+const [asking, replier, twos, mays, again, asks] = await Promise.all([ASKER, REPLIER, TWOS, MAYS, AGAIN, ASKS].map(([s, c]) => gen(s, c)));
 
 /** What the peer sends next can say that it took a message whose every answer was lost: the adapter then goes on, at once. Its
  *  late tries are copies to the receiver, which has its id. A message that no try can have brought, and one that the peer's
@@ -489,8 +492,63 @@ async function implied(h: H) {
   });
 }
 
-const GATES: Record<string, (h: H) => Promise<void>> = { channel, implied, answers, late, records, pace, closing, operator, down, timeouts };
+/** A try ends when it should, whatever a collection took of what `fetch` keeps: by its time, by the peer's reply, by the operator's
+ *  word, and before a close. The sender is warm (the engine keeps no variable of a compiled function past its last use), and each
+ *  request ends too: its peer sees the connection close */
+async function collected(h: H) {
+  v8.setFlagsFromString("--expose_gc");
+  const gc = vm.runInNewContext("gc") as () => void, N = 5;
+  let mode: "" | "no answer" | "half an answer" = "", closed = 0, n = 0;
+  const wrong: string[] = [], want = (ok: boolean, what: string) => { if (!ok) wrong.push(what); if (patience < 8000) must(!wrong.length, wrong[0]); };
+  const tries = new Map<string, number>(), p = http.createServer((q, r) => {
+    q.resume();
+    q.on("end", () => {
+      if (!mode) { r.end("{}"); return; }
+      const e = q.url!.split("/")[2];
+      tries.set(e, (tries.get(e) ?? 0) + 1);
+      r.on("close", () => { closed++; });
+      if (mode === "half an answer") { r.writeHead(200, { "content-length": "10" }); r.write("{"); }
+    });
+  });
+  await new Promise<void>((ok) => { p.listen(0, "127.0.0.1", ok); });
+  const url = `http://127.0.0.1:${(p.address() as net.AddressInfo).port}`, loose: unknown[] = [], hear = (e: unknown) => { loose.push(e); };
+  process.on("unhandledRejection", hear);
+  // (a `fetch` that hears of no abort at all: its request goes on, so the try counts as one that may be taken)
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (r: Request) => real(r.url, { method: r.method, headers: r.headers, body: await r.text() })) as typeof fetch;
+  try {
+    await sends(h, [hang, say(403), say(200)], { timeout: 60 }, async (x) => { const ok = await until(() => x.ab() === "AAAB", 1500) && !x.lost.length; if (!ok) await x.p.close(); must(ok, `a fetch that hears of no abort: the peer got ${x.ab()}; lost ${json(x.lost)}`); });
+  } finally { globalThis.fetch = real; }
+  try {
+    for (const how of ["no answer", "half an answer"] as const) for (const end of ["time", "reply", "word", "close"] as const) {
+      const s = await h.serveHttp(asks, { onNotice: () => {} }, { peers: { q: url }, retryDelay: end === "reply" ? 20 : 3_600_000, timeout: end === "time" || end === "close" ? 400 : 3_600_000 });
+      const all = Array.from({ length: N }, (_x, k) => `e${k}`), go = (e: string) => s.runtime.receive(e, "cli", "Go", []).sent[0].id, reply = (e: string) => { s.runtime.receive(e, "q", "R", [], { id: `r${++n}` }); };
+      let ended = false;
+      try {
+        mode = "";
+        for (let k = 0; k < 160; k++) { all.forEach(go); await s.idle(); all.forEach(reply); }
+        mode = how; tries.clear(); closed = 0;
+        const ids = all.map(go);
+        must(await until(() => tries.size === N), `${end}: no try is made`);
+        await sleep(20);
+        for (let k = 0; k < 5; k++) { gc(); await sleep(2); }
+        const what = `${how}, ended by ${end === "word" ? "settleMessage" : `the ${end}`}, after a collection`;
+        if (end === "reply") { for (const e of all) { reply(e); go(e); } want(await until(() => [...tries.values()].every((x) => x === 2), 1500), `${what}: ${[...tries.values()].filter((x) => x === 1).length} of ${N} queues wait`); }
+        if (end === "word") want(await Promise.race([Promise.all(ids.map((id) => s.settleMessage(id, "taken", "seen in its log"))).then(() => true), sleep(1500).then(() => false)]), `${what}: it does not resolve`);
+        if (end === "time" || end === "word" || end === "reply") want(await until(() => closed >= N, 1500), `${what}: ${N - closed} of ${N} requests go on`);
+        else want(await Promise.race([s.close().then(() => true), sleep(1500).then(() => false)]), `${what}: close does not resolve`);
+        ended = true;
+      } finally { p.closeAllConnections(); if (ended) await Promise.race([s.close(), sleep(1500)]); }
+    }
+    await sleep(20);
+    must(!wrong.length, wrong.join("; "));
+    must(!loose.length, `a try that was ended leaves a rejection: ${String(loose[0])}`);
+  } finally { process.off("unhandledRejection", hear); p.closeAllConnections(); p.close(); }
+}
+
+const GATES: Record<string, (h: H) => Promise<void>> = { channel, collected, implied, answers, late, records, pace, closing, operator, down, timeouts };
 const SAYS: Record<string, string> = {
+  collected: "a try ends by its time, its peer's reply, the operator's word and before a close, whatever a collection took",
   implied: "a message whose answers are all lost, and which its peer's next message shows taken: the queue goes on at once, and a late try is a copy",
   channel: "Node's own fetch tells each connection that was never made on the channel that serveHttp reads",
   answers: "each answer, after a try with no answer and without one: the next message goes only once no try of this one can be taken",
@@ -540,6 +598,8 @@ const MUTANTS = [
   M("operator", "the operator's word does not end a wait", "      turn.cut.abort();\n      turn.ended?.();\n", "      turn.cut.abort();\n"),
   M("operator", "the operator's word does not end a try", "      turn.cut.abort();\n", ""),
   M("operator", "the operator's word while peers is read is not heard", "      if (turn.word) break;\n      if (over && !open) break;\n", "      if (over && !open) break;\n"),
+  M("collected", "nobody keeps the request of a try", "          turn.req = req;\n", ""),
+  M("collected", "a try ends only when its fetch does", ", ended]);", "]);"),
   M("implied", "a message that its peer replied to waits for an answer", "(open && o.ref === undefined)", "false"),
   M("implied", "a message that no try can have brought is taken for one that came", "(open && o.ref === undefined)", "(o.ref === undefined)"),
   M("implied", "a message that a reply says nothing of is not sent on", " && !runtime.inFlight(o.entity, o.ref ?? o.id);", ";"),
