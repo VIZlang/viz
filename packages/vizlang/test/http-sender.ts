@@ -15,7 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type * as HttpT from "../src/runtime/http.js";
 import * as httpOf from "../src/runtime/http.js";
 import { check } from "../src/check/oracle.js";
-import type { Generated, InstanceData } from "../src/runtime/index.js";
+import type { Generated, InstanceData, Scheduled } from "../src/runtime/index.js";
 import { MemoryStore } from "../src/runtime/store/memory.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { checkNames } from "./names.js";
@@ -563,16 +563,21 @@ function ends(h: H): Promise<void>[] {
  *  what the peer has. The peer takes no request until it is `up`: the first breaks, or has no answer */
 function stays(h: H): Promise<void>[] {
   type S = HttpT.HttpRuntime;
-  type X = { s: S; got: string[]; up: () => void; id: string; before: InstanceData };
+  type X = { s: S; got: string[]; up: () => void; id: string; before: InstanceData; late: () => void; next: () => void };
   const one = async (what: string, g: Generated, breaks: boolean, wait: number, saw: RegExp, f: (x: X) => unknown) => {
     const got: string[] = [];
     let up = false;
     const p = http.createServer((q, r) => { q.resume(); q.on("end", () => { got.push(up ? q.url!.split("/").pop()! : "-"); if (up) r.end("{}"); else if (breaks) r.destroy(); }); });
     await new Promise<void>((ok) => { p.listen(0, "127.0.0.1", ok); });
     const url = `http://127.0.0.1:${(p.address() as net.AddressInfo).port}`, lost: string[] = [], how = `${what}, ${breaks ? "in a pause" : "in a try with no answer"}`;
-    const s = await h.serveHttp(g, { onNotice: () => {}, schedule: () => {}, unschedule: () => {} }, { peers: { q: url, cli: url }, retryDelay: wait, timeout: wait, onLost: (o) => { lost.push(o.msg); } });
+    const alarms: Scheduled[] = [];
+    let now = 0;
+    const s = await h.serveHttp(g, { clock: () => now, onNotice: () => {}, schedule: (t) => { alarms.push(t); }, unschedule: () => {} }, { peers: { q: url, cli: url }, retryDelay: wait, timeout: wait, onLost: (o) => { lost.push(o.msg); } });
+    // the contract timeout of the conversation comes, and the next conversation begins (on `timed`)
+    const late = () => { const t = alarms.pop()!; now = t.at; must("msg" in t && s.runtime.timeout("e", t.port, t.msg, t.generation, t.key).outcome === "received", `${how}: the timeout is not taken`); };
+    const next = () => { must(s.runtime.receive("e", "adm", "Do", ["#k"], {}).sent.length === 1, `${how}: nothing is sent`); };
     try {
-      if (g === timed) s.runtime.receive("e", "adm", "Do", ["#k"], {});
+      if (g === timed) next();
       else {
         s.runtime.receive("e", "q", "R", []); // (rejected: it makes the instance, with nothing sent)
         must(s.runtime.exportInstance("e") !== null, "a rejection makes no instance");
@@ -581,14 +586,14 @@ function stays(h: H): Promise<void>[] {
       const id = g === timed ? "" : s.runtime.receive("e", "cli", "Go", []).sent[0].id;
       must(await until(() => got.length > 0), `${how}: no try is made`);
       if (breaks) await sleep(15);
-      await f({ s, got, up: () => { up = true; }, id, before });
+      await f({ s, got, up: () => { up = true; }, id, before, late, next });
       up = true;
       must(await Promise.race([s.idle().then(() => true), sleep(Math.min(patience, 4000)).then(() => false)]), `${how}: idle does not resolve`);
       must(saw.test(got.join("")) && !lost.length, `${how}: the peer got ${got.join("")}; lost ${json(lost)}`);
       must(!Object.values(s.runtime.snapshot("e").in_flight).flat().length, `${how}: a message is left in flight`);
     } finally { p.closeAllConnections(); p.close(); await s.close(); }
   };
-  const out = (gap: number) => async ({ s }: X) => { const d = s.runtime.exportInstance("e"); s.runtime.importInstance("e", null); if (gap) await sleep(gap); s.runtime.importInstance("e", d); };
+  const out = (gap: number) => async ({ s }: Pick<X, "s">) => { const d = s.runtime.exportInstance("e"); s.runtime.importInstance("e", null); if (gap) await sleep(gap); s.runtime.importInstance("e", d); };
   return [true, false].flatMap((breaks) => [
     ...[0, 20, 250].flatMap((gap) => [
       one(`an instance taken out, and back after ${gap} ms`, asks, breaks, 100, /^-+Q$/, out(gap)),
@@ -600,6 +605,26 @@ function stays(h: H): Promise<void>[] {
     one("the state from before the message", asks, breaks, 100, /^-+Q$/, ({ s, before }) => { s.runtime.importInstance("e", before); }),
     // (a state in which the reply did not come has the message in flight again, and waits for it)
     one("the state from before the reply", asks, breaks, 100, /^-+Q$/, ({ s }) => { const d = s.runtime.exportInstance("e"); s.runtime.receive("e", "q", "R", []); s.runtime.importInstance("e", d); }),
+    // what a contract timeout discarded is in flight again in the state from before it. Taken out after that, it is as one that no timeout
+    // discarded, whether the state came back before the adapter looked or after, and whether the message was being sent or waited
+    one("the state from before a contract timeout, taken out later", timed, breaks, 100, /^-+Q$/, async ({ s, late }) => {
+      const d = s.runtime.exportInstance("e");
+      late();
+      s.runtime.importInstance("e", d);
+      await sleep(20);
+      await out(250)({ s });
+    }),
+    ...(breaks ? [] : [one("the state from before a contract timeout of a message that waits, put back later", timed, breaks, 100, /^-+Q$/, async ({ s, late, next }) => {
+      late();
+      next();
+      const d = s.runtime.exportInstance("e");
+      late();
+      await sleep(5);
+      s.runtime.importInstance("e", d);
+      await sleep(5);
+      await out(250)({ s });
+    })]),
+    one("the state from before a contract timeout, given to another entity", timed, breaks, 100, /^-+$/, ({ s, late }) => { const d = s.runtime.exportInstance("e"); late(); s.runtime.importInstance("f", d); }),
     // (no code of a host runs there: the step is made to throw between what it takes off and the state that it keeps)
     one("a reply whose step throws before its state is kept", asks, breaks, 100, /^-+Q$/, ({ s }) => {
       const r = s.runtime as unknown as Record<string, unknown>;
@@ -720,20 +745,22 @@ const MUTANTS = [
   M("operator", "a fetch that throws leaves a rejection behind", "[asked(req)", "[fetch(req)"),
   M("implied", "a message that its peer replied to waits for an answer", "(open && o.ref === undefined)", "false"),
   M("implied", "a message that no try can have brought is taken for one that came", "(open && o.ref === undefined)", "(o.ref === undefined)"),
-  M("implied", "a message that a reply says nothing of is not sent on", "f.left && (lapses(o) || (open && o.ref === undefined)) && !runtime.inFlight(o.entity, o.ref ?? o.id);", "(lapses(o) || (open && o.ref === undefined));"),
-  M("implied", "a message whose instance is taken out is taken for one that came", "=> f.left && (lapses(o)", "=> (lapses(o)"),
-  M("implied", "a message that an older state has in flight again is not sent on", " && !runtime.inFlight(o.entity, o.ref ?? o.id);", ";"),
-  M("implied", "a message known to be taken waits for a copy with its id", "!runtime.inFlight(o.entity, o.ref ?? o.id)", "!Object.values(runtime.snapshot(o.entity).in_flight).some((ids) => ids.includes(o.id))"),
+  M("implied", "a message that a reply says nothing of is not sent on", "f.left && (lapses(o) || (open && o.ref === undefined));", "(lapses(o) || (open && o.ref === undefined));"),
+  M("implied", "a message whose instance is taken out is taken for one that came", "=> f.left && (lapses(o)", "=> !runtime.inFlight(o.entity, o.ref ?? o.id) && (lapses(o)"),
+  M("implied", "a message that an older state has in flight again is not sent on", "if (flight?.entity === entity) flight.left = false;", ""),
+  M("implied", "a state that is put in place does not tell what it has in flight", "    for (const ids of this.left ? inst.inflight.values() : []) this.left!.back(entity, ids);\n", "", "index.ts"),
+  M("implied", "a state given to another entity is taken for the message's own", "if (flight?.entity === entity) flight.left", "if (flight) flight.left"),
+  M("implied", "a message known to be taken waits for a copy with its id", "f.left && (lapses(o)", "f.left && !Object.values(runtime.snapshot(o.entity).in_flight).some((ids) => ids.includes(o.id)) && (lapses(o)"),
   M("implied", "a try that hangs keeps the queue, though its peer replied", "setTimeout(() => turn.cut.abort(), Math.min(Math.max", "setTimeout(() => {}, Math.min(Math.max"),
   M("implied", "a try is cut as soon as its peer replied, before a slow answer", "cutting ??= setTimeout(() => turn.cut.abort(), Math.min(Math.max(1, retryDelay), MAX_WAIT)).unref();", "turn.cut.abort();"),
-  M("implied", "the adapter does not hear of what left flight", "  leftOf.set(given,", "  new WeakMap<object, (ids: string[]) => void>().set(given,"),
+  M("implied", "the adapter does not hear of what left flight", "  leftOf.set(given, {", "  const unheard: typeof leftOf = new WeakMap();\n  unheard.set(given, {"),
   M("implied", "a reply is not told to the adapter", "if (ids) gone = [...peer.cut]", "if (ids) [...peer.cut]", "index.ts"),
-  M("implied", "a reply is told before the state of its step is kept", "if (ids) gone = [...peer.cut].reverse().flatMap((k) => ids.splice(k, 1));", "if (ids) this.left?.((gone = [...peer.cut].reverse().flatMap((k) => ids.splice(k, 1))));", "index.ts"),
+  M("implied", "a reply is told before the state of its step is kept", "if (ids) gone = [...peer.cut].reverse().flatMap((k) => ids.splice(k, 1));", "if (ids) this.left?.off((gone = [...peer.cut].reverse().flatMap((k) => ids.splice(k, 1))));", "index.ts"),
   M("implied", "a contract timeout is not told to the adapter", "      gone = inst.inflight.get(qk) ?? [];\n", "", "index.ts"),
   M("implied", "what is told of a message that waits behind another is not kept", "      flights.set(o.ref ?? o.id, flight);\n", "      if (!waiting) flights.set(o.ref ?? o.id, flight);\n"),
-  M("implied", "a settlement by the host is not told to the adapter", "      inst.state = s;\n      this.left?.(gone);\n", "      inst.state = s;\n", "index.ts"),
+  M("implied", "a settlement by the host is not told to the adapter", "      inst.state = s;\n      this.left?.off(gone);\n", "      inst.state = s;\n", "index.ts"),
   M("implied", "a settlement tells of the message that it names alone", "gone.push(...ids.splice(x, 1)); }", "const [id1] = ids.splice(x, 1); if (x === k) gone.push(id1); }", "index.ts"),
-  M("implied", "an instance taken out is told to the adapter", "    if (!d) { this.instances", "    if (!d) { this.left?.([...(this.instances.get(entity)?.inflight.values() ?? [])].flat()); this.instances", "index.ts"),
+  M("implied", "an instance taken out is told to the adapter", "    if (!d) { this.instances", "    if (!d) { this.left?.off([...(this.instances.get(entity)?.inflight.values() ?? [])].flat()); this.instances", "index.ts"),
   M("implied", "a look is made while the adapter's own turn goes on", "if (flight.look) queueMicrotask(() => { flight.look?.(); });", "flight.look?.();"),
   M("implied", "a try of what a contract timeout discarded is cut", "if (flying && !lapses(o)) cutting", "if (flying) cutting"),
   M("operator", "the operator's word at the first try finds no send", "      if (!pending.has(id)) await Promise.resolve();\n      await pending.get(id)?.[0];\n", "      const [run] = pending.get(id)!;\n      await run;\n"),

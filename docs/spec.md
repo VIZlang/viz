@@ -1857,10 +1857,18 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
     told nothing, as after a 2xx.
 
   A host that takes an instance out (`runtime.importInstance` of `null`), or puts another state in its place, says nothing of
-  what the peer has: what the instance had sent is sent on, and `idle` waits for it. If the peer is down and the instance does not
-  come back, only `settleMessage` or `close` ends that. An answer that comes while the instance is out settles nothing in the state that
-  the host puts back, and what that state has in flight is not sent for being there: a host waits for `idle` before it
-  exports a state that it means to put back, or calls `runtime.settle` for what was answered since.
+  what the peer has: what the instance had sent is sent on, by the rules above, and `idle` waits for it. If the peer is down and the instance does not
+  come back, that ends when the message is lost by those rules (after `attempts`, or for a URL that cannot be used, when no try can
+  still be taken), or by `settleMessage` or `close`. An answer that comes while the instance is out settles nothing in the state that
+  the host puts back, and what that state has in flight is not sent for being there. The host calls `runtime.settle` for what was
+  answered meanwhile, once the state is in place: before that, it changes nothing.
+  **A state is right to put back only if nothing came to the instance since it was exported**: no message, no timer, no contract
+  timeout. Else the peers know of steps that the state does not have: a question asked again with another content, say, may
+  take the answer to the first one for its own. So a host waits for `idle`, then exports the state and takes the instance out in one turn
+  (no `await` between the two), when no peer has anything to send to it and no timer of it comes due meanwhile, and puts that same
+  state back. The adapter holds nothing back for an instance that is out: a message that comes then, over HTTP too, is taken by a new
+  instance, which the state put back replaces, and a timer that comes due then does not fire later. A host that cannot
+  rule these out leaves the instance in place.
 
   The words of an answer (`rejected`, `refused`, `violation`, `deferred`, the codes) are believed whoever gives them. `peers`
   is read at each try, so a peer may move; the new URL must be the same receiver's, with its record of ids, since a try sent to the

@@ -382,9 +382,10 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
    *  the messages waiting after it, in order */
   const queues = new Map<string, (() => void)[]>();
   /** the messages not yet settled, by id (a replay's copy: by its `ref`), those that wait behind another included. `left`: the runtime
-   *  told that it took this one off, for what the peer, a contract timeout or the host said of it (./left.ts). `look`, once it is being
+   *  told that it took this one off, for what the peer, a contract timeout or the host said of it, and that no state put in place since has it in flight
+   *  (./left.ts). `look`, once it is being
    *  sent: looks whether it needs no try more, and ends its wait, or its try, then */
-  type Flight = { left: boolean; look?: () => void };
+  type Flight = { readonly entity: string; left: boolean; look?: () => void };
   const flights = new Map<string, Flight>();
   /** the ports with `key exchange`, whose messages carry an exchange's id and are one queue */
   const oneQueue = new Set<string>();
@@ -398,14 +399,13 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   const pauses = new Pauses(true);
   /** whether a contract timeout of the component may discard `o` */
   const lapses = (o: Outbound) => !!runtime.service.portByName.get(o.port)!.contract.timeouts?.size;
-  /** whether `o` needs no try more, though no answer said so: the runtime took it off, and has it no more in flight. (Both: one that
-   *  is not in flight since the host took its instance out is sent on, as nobody said what became of it; and one that the host put back
-   *  with an older state is in flight again.) On a port with a contract
+  /** whether `o` needs no try more, though no answer said so: the runtime took it off (`left`). That it is not in flight says
+   *  less: the host may have taken its instance out, and nobody said what became of it, so it is sent on. On a port with a contract
    *  timeout, that may have discarded it: by E2 it may then arrive at any time, or never. On another port only a later message
    *  of the peer settles it (L0-F1), one that the peer sends only after it took this one: it has the id on
    *  record, so each other try is a copy (durable-l0.md, L0-F19). `open`: a try of it may be that one. If none may, the peer
    *  broke its contract, and the message is sent on; so is a replay's copy, of which no message of the peer tells */
-  const needless = (o: Outbound, f: Flight, open: boolean) => f.left && (lapses(o) || (open && o.ref === undefined)) && !runtime.inFlight(o.entity, o.ref ?? o.id);
+  const needless = (o: Outbound, f: Flight, open: boolean) => f.left && (lapses(o) || (open && o.ref === undefined));
 
   /** sends `o`, settles it, and lets its queue `q` go on right after (so that, with no peer URL, the next message of it
    *  starts inside the same call). `waited`: behind another message of its queue */
@@ -614,7 +614,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       // queue, as in the durable runtime (`queueOf`): the peer may have one state for them all, and rejects the first
       // message of one that comes before the last of the one before it
       const q = JSON.stringify([o.entity, o.port, oneQueue.has(o.port) ? null : o.key ?? null]);
-      const waiting = queues.get(q), flight: Flight = { left: false };
+      const waiting = queues.get(q), flight: Flight = { entity: o.entity, left: false };
       flights.set(o.ref ?? o.id, flight);
       let run: Promise<void>;
       if (!waiting) {
@@ -636,13 +636,17 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     },
   });
   // a message taken off, whether another waits behind it or not, is looked at once the step that did it is over
-  leftOf.set(given, (ids) => {
-    for (const id of ids) {
-      const flight = flights.get(id);
-      if (!flight) continue;
-      flight.left = true;
-      if (flight.look) queueMicrotask(() => { flight.look?.(); });
-    }
+  leftOf.set(given, {
+    off(ids) {
+      for (const id of ids) {
+        const flight = flights.get(id);
+        if (!flight) continue;
+        flight.left = true;
+        if (flight.look) queueMicrotask(() => { flight.look?.(); });
+      }
+    },
+    // (the state may be one that the host gives another entity too: its messages are then not of that one)
+    back(entity, ids) { for (const id of ids) { const flight = flights.get(id); if (flight?.entity === entity) flight.left = false; } },
   });
   runtime = new Runtime(generated, given);
 
