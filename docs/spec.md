@@ -1912,6 +1912,29 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
     contract of a request and a reply, say). Then nothing more of this one is sent, the queue goes on, and the host is
     told nothing, as after a 2xx.
 
+  A host that takes an instance out (`runtime.importInstance` of `null`), or puts another state in its place, says nothing of
+  what the peer has: what the instance had sent is sent on, by the rules above, and `idle` waits for it. If the peer is down and the
+  instance does not come back, that ends when the message is lost by those rules (after `attempts`, or for a URL that cannot be
+  used, when no try can still be taken), or by `settleMessage` or `close`. A message that a contract timeout had discarded, and whose send has
+  not ended, is sent on too while the state put in place last has it in flight, and no more once a state without it is put in place.
+  **A state is right to put back only if nothing came to the instance since it was exported.** Else the peers know of steps
+  that the state does not have: a question asked again with another content, say, may take the answer to the first one for its own. So:
+  - *Before*: the host waits for `idle`, and for its own late work for the instance (`idle` does not wait for a promise that `onLost`
+    returns). Then it exports the state and takes the instance out in one turn, with no `await` between the two.
+  - *While it is out*: no message comes to it, over HTTP or from the host, and none of its timers and contract timeouts comes due. Nor does anything come
+    to another name with its instance key, which is free meanwhile: two instances with one key would go on after the return.
+    The adapter holds nothing back: a message that comes all the same is taken by a new instance, which the state put back replaces,
+    and a timer that comes due does not fire later. A host that cannot rule these out leaves the instance in place.
+  - *After*: that same state is put back. If a message of it was answered or lost since the export (the host did not wait for
+    `idle`), the state still has it in flight, and it is not sent again: the host calls `runtime.settle` for it, as taken
+    or as lost (a later message of the peer may show that it was taken, but not that it was lost). So it is with one that a contract
+    timeout had discarded, if its send ended before a state from before that timeout is put in place. Before the state is in place,
+    that call changes nothing.
+
+  All this is for a state put back under its own name in the same adapter. Under another name, in another adapter or in a later process, nothing
+  that the state holds goes on by itself: a message it has in flight is not sent, and a timer or a contract timeout it has armed does
+  not fire (a timer that a later step starts again, for another instant, does). `serveDurable` does both after a restart.
+
   The words of an answer (`rejected`, `refused`, `violation`, `deferred`, the codes) are believed whoever gives them. `peers`
   is read at each try, so a peer may move; the new URL must be the same receiver's, with its record of ids, since a try sent to the
   old one may still be taken there. If it is another receiver, settle the message first. A URL to which no
@@ -1964,8 +1987,9 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   record that answers it (below, Q10's bounds). The 500's `code` is `runtime.recorded_not_run`: it does not say that the
   request was not taken. A request that was rejected (409), or refused past `max` (429), is on record too: its id, in
   the same conversation, gets the same answer, whatever the state is by then, also once its commit has left the response
-  horizon (for as long as the id is kept, below): **a client that wants to try again what got a 409 or a 429 sends a new
-  request, with a new id**. The same id in the same conversation asks only what became of the first one, whatever
+  horizon (for as long as the id is kept, below): **a client that wants to try again what was rejected, or refused past
+  `max`, sends a new request, with a new id**. (Not after a 409 `runtime.received_before`, which does not say what became of
+  the first: see `authenticate`, above.) The same id in the same conversation asks only what became of the first one, whatever
   message it comes with (where the adapter keeps a hash of each request, as in "Over HTTP", another content is refused).
   On a port that takes no `Conversation-Key`, a `provides` port with `key exchange` among them, an id counts for the whole port.
 - Every request and every response carries `Viz-Store` (the store's id) and `Viz-Generation` (the generation of the

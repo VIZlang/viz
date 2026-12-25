@@ -1,0 +1,14 @@
+// What the runtime tells `serveHttp` of the messages that it took off, so that a try of one, or the pause after it, ends then and
+// not at the next message of its queue, which may never come (docs/design/durable-l0.md, L0-F19). Internal, as `ageOf` (./age.ts)
+// is: this module is reached by no export path of the package, so no host can take the place of the adapter.
+
+/** Both hear of the messages of one entity: a state that the host gives another entity too has the same ids, and what comes of them
+ *  there says nothing of the first. `off` hears the ids (a replay's copy: its `ref`) of messages that are in flight no more for a reason that says so: the peer's next
+ *  message showed them taken, a contract timeout closed their conversation, or `settle` was called. It is called once the state of the
+ *  step is kept, while the step may still go on: what it reads of the runtime, it reads later. An instance that the host takes out or
+ *  replaces (`importInstance`) says nothing of its messages, and is no such reason. `put` hears what a state that the host puts in
+ *  place has in flight: what `off` told of those holds no more, until a state without them is put in place */
+export type Left = { off: (entity: string, ids: readonly string[]) => void; put: (entity: string, ids: ReadonlySet<string>) => void };
+
+/** the listener of a runtime, keyed by the options object it is made with */
+export const leftOf = new WeakMap<object, Left>();

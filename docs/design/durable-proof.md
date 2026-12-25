@@ -289,7 +289,13 @@ rebuild it (lemma L2):
   it has not, so that each id takes one slot in each); an entry past its `ξ` that the model keeps (with its id and its
   commit's entry) stays but is outside the count, since the take that replaces the model's record is what lets it
   leave, and is bounded by the model's own state (on a plain port the client's last message, one commit; per
-  conversation its `last` and `rd`, two commits). Since `ξ` is stored and the readings never go back, an entry once
+  conversation its `last` and `rd`, two commits). Ids and index are each counted, since either may be the fuller. Under
+  the option they are equal: an id on record is answered or refused, so one entry has it, a commit adds each id of its
+  entry to `seen` or `turned`, and they leave together. But a run without the option drops by count, with a horizon for
+  each: it may leave more ids in the index (an id horizon of 1 and `R` = 3: two commits have their entries, and one id
+  is left; so too a rejection of a store written before `turned`, whose id is in its entry alone), or fewer (`R` the
+  shorter). The records are at most the ids, a record being found by its id: they are counted as a check of that.
+  Since `ξ` is stored and the readings never go back, an entry once
   past its `ξ` never counts again, whatever `E` a later run has: a restart that raises `E` returns no entry to the count
   (the run: capacity 1, `E` = 60 s, `σ` = 5 s; conversation 1's record committed at 0, `ξ` = 65 s, kept by the model in
   its `last`; at 66 s it is outside the count and conversation 2's record is committed, `ξ` = 131 s; a restart at
