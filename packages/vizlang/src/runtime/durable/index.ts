@@ -2108,6 +2108,7 @@ export class DurableRuntime {
    * The stores of the aged port `port` at the reading `r` (3.2): its ids, its index (in ids) and, on a `dedup` port,
    * its records, each with the count of its counted entries (those whose stored ξ the reading has not passed; one not
    * stamped yet as if stamped at `r`) and the earliest ξ among the counted entries that hold a slot of it.
+   * After a run without the option, whose horizons drop by count, the ids or the index may be the fuller.
    */
   private occupancy(P: Payload, port: string, r: number): { count: number; first: number }[] {
     const a = this.agedPorts.get(port)!, st = own(P.aged, port);
