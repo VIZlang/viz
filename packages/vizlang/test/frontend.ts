@@ -818,7 +818,7 @@ disposePools();
 
 /** each breaks one rule in a copy of the sources: the file, the text (which occurs once) and what replaces it */
 /** `by`: the case that must fail; another one that fails does not count */
-const MUTATIONS: { name: string; by: string; file: string; from: string; to: string }[] = [
+const MUTATIONS: { name: string; by: string; file: string; from: string; to: string; also?: [from: string, to: string] }[] = [
   { name: "RR2: the initial state may send", by: "type.rr_state_mixed: an initial state that sends (RR2)", file: "lang/typecheck.ts", from: "if (pending(d.initial)) err", to: "if (false) err" },
   { name: "RR2: a state may receive and send", by: "type.rr_state_mixed: a state that receives and sends (RR2)", file: "lang/typecheck.ts", from: "if (new Set(outs(st).map((k) => k[0])).size > 1) err", to: "if (false) err" },
   { name: "RR3: a pending state may send another request's reply", by: "type.rr_alternation: a reply of another request (RR3)", file: "lang/typecheck.ts", from: "if (k.slice(1) !== q.else && !q.replies.includes(k.slice(1))) alt(", to: "if (false) alt(" },
@@ -899,7 +899,7 @@ const MUTATIONS: { name: string; by: string; file: string; from: string; to: str
   { name: "RR-K: viz run forgets a used key", by: "viz run refuses an opening with a used key, whenever its conversation closed", file: "run/run.ts", from: "keepMemo: true, keepUsed: true }", to: "keepMemo: true }" },
   { name: "RR-K: a key used on one port is used on every port", by: "a key used on one port opens on another", file: "run/step.ts", from: "return !!s.uk && s.uk[i].includes(k!);", to: "return !!s.uk && s.uk.some((ks) => ks.includes(k!));" },
   { name: "RR-K: a seeded run opens no conversation of a port with fresh keys", by: "a seeded run opens with keys that no conversation used", file: "run/run.ts", from: "fits(s, a)), ...openings(s)];", to: "fits(s, a)), ...openings(s).filter((a) => !ports[portOf((a as { port: string }).port)[1]].contract.key!.fresh)];" },
-  { name: "Lemma K: a counterexample names a new key as one of the state's would be", by: "the third answer, with any key: property p", file: "check/keyed.ts", from: "follow(cur, zone, chain[j], valuesOf(cur, fresh(top)), ids)", to: "follow(cur, zone, chain[j], valuesOf(cur, fresh(canonical(cur, colls, owidth).values.length)), ids)" },
+  { name: "Lemma K: a counterexample names a new key as one of the state's would be", by: "the third answer, with any key: property p", file: "check/keyed.ts", from: "const { s: from, values } = replayed(cur, top), fromZone", to: "const { s: from, values } = replayed(cur, canonical(cur, colls, owidth).values.length), fromZone" },
   { name: "Lemma K: 'new' takes the name of a used key that was forgotten", by: randomK("one port, a handler, a lease, no external"), file: "run/step.ts", from: "if (this.opts.noteForgotten) this.note(s, s.uk.flat()", to: "if (false as boolean) this.note(s, s.uk.flat()" },
   { name: "Lemma K: 'new' takes the name of a used key of the second port that was forgotten", by: randomK("two ports, a timer, a lease, no external, two key types"), file: "run/step.ts", from: "this.note(s, s.uk.flat().filter(", to: "this.note(s, s.uk[0].filter(" },
   { name: "Lemma K: 'new' takes the name of a forgotten value in a program without timers", by: randomK("one port, a handler, a key, asked"), file: "run/step.ts", from: "    if (own.length) s.fg =", to: "    if (own.length && this.opts.timers?.length) s.fg =" },
@@ -912,8 +912,9 @@ const MUTATIONS: { name: string; by: string; file: string; from: string; to: str
   { name: "RR-K: a seeded run draws a used key", by: "a seeded run opens with keys that no conversation used", file: "run/run.ts", from: "c.k === k) || sem.usedKey(s, i, k)) k =", to: "c.k === k)) k =" },
   { name: "RR-K: an opening that was refused uses its key", by: "an opening that was lost, or refused, does not use its key", file: "run/step.ts", from: "    const refused = () => {\n", to: "    const refused = () => {\n      if (n.uk && conv) n.uk[i].push(conv.k);\n" },
   { name: "Lemma K: the used keys are places of the values of the memo", by: "a used key asked of a pure external is forgotten: proved", file: "run/step.ts", from: "    // (a used key is no place of its value: it is forgotten itself when no other holds it)\n    const present = textsIn({ ...s, uk: null, fg: null });", to: "    const present = textsIn({ ...s, fg: null });" },
-  { name: "Lemma K: the order in which the used keys closed tells states apart", by: "with fresh keys and none kept, the states are those with any key, and two keys kept are used in one order", file: "check/keyed.ts", from: "if (s.uk) out.uk = s.uk.map((ks) => (ks.map(rv) as Value[]).sort());", to: "if (s.uk) out.uk = s.uk.map((ks) => ks.map(rv) as Value[]);" },
-  { name: "Lemma K: the used keys are not part of the state", by: "a key asks once, with fresh keys: proved", file: "check/keyed.ts", from: "if (s.uk) out.uk = s.uk.map((ks) => (ks.map(rv) as Value[]).sort());", to: "if (s.uk) out.uk = s.uk.map(() => []);" },
+  // (the form of a state is written twice: by `canonical`, and in the search by its encoder)
+  { name: "Lemma K: the order in which the used keys closed tells states apart", by: "with fresh keys and none kept, the states are those with any key, and two keys kept are used in one order", file: "check/keyed.ts", from: "if (s.uk) out.uk = s.uk.map((ks) => (ks.map(rv) as Value[]).sort());", to: "if (s.uk) out.uk = s.uk.map((ks) => ks.map(rv) as Value[]);", also: ["w.json(s.uk.map((ks) => (ks.map(rv) as Value[]).sort()))", "w.json(s.uk.map((ks) => ks.map(rv) as Value[]))"] },
+  { name: "Lemma K: the used keys are not part of the state", by: "a key asks once, with fresh keys: proved", file: "check/keyed.ts", from: "if (s.uk) out.uk = s.uk.map((ks) => (ks.map(rv) as Value[]).sort());", to: "if (s.uk) out.uk = s.uk.map(() => []);", also: ["w.json(s.uk.map((ks) => (ks.map(rv) as Value[]).sort()))", "w.json(s.uk.map(() => []))"] },
   { name: "a 'requires' port takes a reply when it is sent", by: "a 'requires' port with request clauses keeps the ordinary rules, with no generated property", file: "run/step.ts", from: "if (isRR(pj) && pj.provided) { done.ev[j]", to: "if (isRR(pj)) { done.ev[j]" },
   { name: "a 'requires' port of exchanges takes a reply when it is sent", by: "an exchange of a 'requires' port with request clauses keeps the ordinary rules, with no generated property", file: "run/step.ts", from: "if (isRR(pj) && pj.provided) { c.ev", to: "if (isRR(pj)) { c.ev" },
   { name: "a 'requires' port gets the generated property", by: "a 'requires' port with request clauses keeps the ordinary rules, with no generated property", file: "lang/typecheck.ts", from: "return ports.filter((p) => p.provided).flatMap((p) => (p.contract.requests", to: "return ports.flatMap((p) => (p.contract.requests" },
@@ -972,11 +973,11 @@ const caught = (a: Api, mu: { name: string; by: string }, beside = ""): void => 
   line(!!holds && !bad.has(mu.by) && !ok && !crash, `mutation "${mu.name}"${beside} ${crash ? `cannot run (${crash.slice(0, 120)})` : ok ? "is not caught" : "is caught"} by: ${mu.by}${holds ? bad.has(mu.by) ? ", which fails on the sources" : "" : ", which is no case"}`);
 };
 /** the modules of a copy of the sources with some mutations, or null when the text of one is not there once */
-const mutated = async (dir: string, mus: { name: string; file: string; from: string; to: string }[]): Promise<Api | null> => {
+const mutated = async (dir: string, mus: { name: string; file: string; from: string; to: string; also?: [from: string, to: string] }[]): Promise<Api | null> => {
   const root = path.join(tmp, dir, "src");
   fs.cpSync(path.join(pkgDir, "src"), root, { recursive: true });
   fs.copyFileSync(path.join(pkgDir, "package.json"), path.join(tmp, dir, "package.json"));
-  for (const mu of mus) {
+  for (const mu of mus.flatMap((m) => [m, ...(m.also ? [{ ...m, from: m.also[0], to: m.also[1] }] : [])])) {
     const src = fs.readFileSync(path.join(root, mu.file), "utf8").replace(/\r\n/g, "\n"), n = src.split(mu.from).length - 1;
     if (n !== 1) { line(false, `mutation "${mu.name}": its text occurs ${n} times in src/${mu.file}`); return null; }
     const now = src.replace(mu.from, () => mu.to);

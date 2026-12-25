@@ -13,7 +13,7 @@
 import { codedOf, errorCode, type RuntimeCode } from "../codes/index.js";
 import { Dir, EvDir, EventRef, EventSet, Property, Term, amountsOf, eventText, propEvents } from "../lang/ast.js";
 import { BrokerFreedoms, MapValue, RFault, RPort, RReadDef, RService, RType, Value, isFinal, isRR, isTimed, readFields, typeName } from "../lang/typecheck.js";
-import { ComponentImpl, HandlerClock, Int, NeedChoice, RuntimeErr, Send, TimeRef, TimerOp, Vars, iadd, imul, isub, isOwnComponent } from "../check/impl.js";
+import { Asked, ComponentImpl, HandlerClock, Int, NeedChoice, RuntimeErr, Send, TimeRef, TimerOp, Vars, iadd, imul, isub, isOwnComponent } from "../check/impl.js";
 import { Clocks, type RunStart, format, unitStart } from "../lang/dates.js";
 import { compare, gaps, orderedIn } from "../lang/ordered.js";
 
@@ -260,7 +260,7 @@ export interface LineSym extends HandlerClock {
   back(R: number): void;
 }
 /** Thrown by a symbolic clock that needs one more choice. */
-export class NeedTest extends Error { constructor() { super("need-test"); } }
+export class NeedTest extends Asked { constructor() { super("need-test"); } }
 /** Thrown by a clock when the action is not enabled at this instant. */
 export class Disabled extends Error {}
 
@@ -434,8 +434,6 @@ export const newTexts = (qu: Msg[], f: (index: number) => void): void => {
 const queue = (q: Msg[]): Msg[] => { const n = q.length, a = new Array<Msg>(n); for (let i = 0; i < n; i++) a[i] = q[i]; return a; };
 /** The queues of every port, each in a new array (`queue`). */
 const queues = (qs: Msg[][]): Msg[][] => { const n = qs.length, a = new Array<Msg[]>(n); for (let i = 0; i < n; i++) a[i] = queue(qs[i]); return a; };
-/** A conversation with new queues; its messages (`last`, `rd` and those of the queues) shared. Its keys in their order,
- *  an undefined one left out, as copyJson does. */
 /** the keys of a plain conversation, and of a plain state (the last one where a port is keyed), in the order of the literals below */
 const PLAIN_CONV = ["k", "o", "mv", "ev", "ci", "co", "last"], PLAIN_STATE = ["v", "mv", "ev", "ci", "co", "last", "fb", "mon", "goal", "cv"];
 /** whether the keys of `x` are the first `n` of `want`, in that order and no other: a checker may give a state a key of its own
@@ -446,12 +444,17 @@ const keysAre = (x: object, want: readonly string[], n: number): boolean => {
   for (let i = 0; i < n; i++) if (ks[i] !== want[i]) return false;
   return true;
 };
+/** A conversation with new queues; its messages (`last`, `rd` and those of the queues) shared. Its keys in their
+ *  order. An undefined one is left out by the copy key by key, as copyJson does; the literals do not look for one, since no
+ *  state that the code builds has a key with that value (an optional part is absent, not undefined), and the self-check
+ *  stops at one. */
 const conv = (c: Conv): Conv => {
   // the plain conversation as one literal, all its keys written in the source: an engine gives it one fixed shape
   // without having to learn it (`shareAny` and `convAny` copy key by key, and the self-check compares the two)
-  if (keysAre(c, PLAIN_CONV, 7))
-    return { k: c.k, o: c.o, mv: c.mv, ev: c.ev, ci: queue(c.ci), co: queue(c.co), last: c.last };
-  return convAny(c);
+  if (!keysAre(c, PLAIN_CONV, 7)) return convAny(c);
+  const o: Conv = { k: c.k, o: c.o, mv: c.mv, ev: c.ev, ci: queue(c.ci), co: queue(c.co), last: c.last };
+  if (shareHooks.freeze) sameCopy("conversations", o, convAny(c));
+  return o;
 };
 const convAny = (c: Conv): Conv => {
   const o: Record<string, unknown> = {};
@@ -467,8 +470,8 @@ const convAny = (c: Conv): Conv => {
  *  conversation's), `last`, `cv` and its conversations, `dd`, and the parts of time (`tm`, `tc`, `dk`, `tl`, `px`,
  *  copied whole). Shared with `s`, never written in place by any code (the invariant this rests on): the messages
  *  (Msg objects and their `a`), the records of `dd`, a long memo `px` or list `fg`, and with `ownVars` the variables
- *  object `v` and all it holds (the interpreter works on its own copy: `{ ...vars }` and collToRun; the step only replaces `v`). The keys keep the
- *  order of `s`, an undefined one left out, as copyJson does. */
+ *  object `v` and all it holds (the interpreter works on its own copy: `{ ...vars }` and collToRun; the step only replaces
+ *  `v`). The keys keep the order of `s` (an undefined one: see `conv`). */
 const share = (s: State, ownVars: boolean): State => {
   if (shareHooks.freeze) freezeLeaves(s, ownVars);
   // a state with none of the optional parts but `cv`, as one literal (see `conv`)
@@ -476,20 +479,19 @@ const share = (s: State, ownVars: boolean): State => {
     const v = (ownVars ? s.v : copyJson(s.v)) as State["v"], mv = prims(s.mv) as string[], ev = prims(s.ev) as string[], ci = queues(s.ci), co = queues(s.co);
     const last = queue(s.last as Msg[]), fb = prims(s.fb) as number[], mon = monitors(s.mon), goal = prims(s.goal) as number[];
     const o: State = s.cv === undefined ? { v, mv, ev, ci, co, last, fb, mon, goal } : { v, mv, ev, ci, co, last, fb, mon, goal, cv: s.cv.map((cs) => cs.map(conv)) };
-    if (shareHooks.freeze) sameCopy(o, shareAny(s, ownVars));
+    if (shareHooks.freeze) sameCopy("states", o, shareAny(s, ownVars, convAny));
     return o;
   }
-  const o = shareAny(s, ownVars);
-  if (shareHooks.freeze && s.cv) sameCopy(o.cv, s.cv.map((cs) => cs.map(convAny)));
-  return o;
+  return shareAny(s, ownVars);
 };
-/** For tests (`shareHooks.freeze`): the copy made by literals is the one made key by key, the order of the keys included. */
-const sameCopy = (a: unknown, b: unknown): void => {
-  shareHooks.compared++;
-  if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error("internal error: the copy of a state by its literal is not the copy key by key");
+/** For tests (`shareHooks.freeze`): the copy made by literals is the one made key by key, the order of the keys included,
+ *  and none with the value undefined (which the text would not show). */
+const sameCopy = (what: "states" | "conversations", a: object, b: object): void => {
+  shareHooks.compared[what]++;
+  if (JSON.stringify(a) !== JSON.stringify(b) || Object.keys(a).length !== Object.keys(b).length) throw new Error("internal error: the copy of a state by its literal is not the copy key by key");
 };
-/** `share` for any state: key by key, in their order. */
-const shareAny = (s: State, ownVars: boolean): State => {
+/** `share` for any state: key by key, in their order, each conversation by `one` (the self-check: also key by key). */
+const shareAny = (s: State, ownVars: boolean, one = conv): State => {
   const o: Record<string, unknown> = {};
   // each known key read and assigned by its name, not by `s[k]` and `o[k]` (item 11: the same properties, made
   // faster); a key whose value is undefined is left out
@@ -504,7 +506,7 @@ const shareAny = (s: State, ownVars: boolean): State => {
       case "ci": if (s.ci !== undefined) o.ci = queues(s.ci); break;
       case "co": if (s.co !== undefined) o.co = queues(s.co); break;
       case "last": if (s.last !== undefined) o.last = queue(s.last as Msg[]); break;
-      case "cv": if (s.cv !== undefined) o.cv = s.cv.map((cs) => cs.map(conv)); break;
+      case "cv": if (s.cv !== undefined) o.cv = s.cv.map((cs) => cs.map(one)); break;
       case "dd": if (s.dd !== undefined) o.dd = queue(s.dd as unknown as Msg[]); break;
       case "px": case "fg": if (s[k] !== undefined) o[k] = s[k]!.length < Past.LONG ? copyJson(s[k]) : s[k]; break; // (a step makes another list)
       default: { const y = (s as unknown as Record<string, unknown>)[k]; if (y !== undefined) o[k] = copyJson(y); }
@@ -528,7 +530,7 @@ const monitors = (ms: (number | Value[])[]): (number | Value[])[] => {
 };
 /** For tests (`freeze`, on with VIZ_SELFCHECK_SHARE=1): the parts a step shares with its input are frozen before the
  *  step, so that a write into one throws (modules are strict) instead of changing another state. */
-export const shareHooks = { compared: 0, copy: share, freeze: typeof process !== "undefined" && process.env?.VIZ_SELFCHECK_SHARE === "1" };
+export const shareHooks = { compared: { states: 0, conversations: 0 }, copy: share, freeze: typeof process !== "undefined" && process.env?.VIZ_SELFCHECK_SHARE === "1" };
 const deepFreeze = (x: unknown): void => {
   if (x === null || typeof x !== "object" || Object.isFrozen(x)) return;
   Object.freeze(x);
@@ -568,8 +570,8 @@ function textsIn(x: unknown, out: Set<string> = new Set()): Set<string> {
   return out;
 }
 
-class NeedWatch extends Error { constructor(public property: string, public value: Value) { super("need-watch"); } }
-class NeedOrder extends Error { constructor(public n: number) { super("need-order"); } }
+export class NeedWatch extends Asked { constructor(public property: string, public value: Value) { super("need-watch"); } }
+export class NeedOrder extends Asked { constructor(public n: number) { super("need-order"); } }
 
 export class Semantics {
   readonly ports: RPort[];
