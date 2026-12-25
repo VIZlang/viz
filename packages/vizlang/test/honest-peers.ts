@@ -4,7 +4,7 @@
 // not know what the component did with what it sent. The network holds what is on its way in both directions for any
 // time; each settlement comes any time after the take. A broker delivers again what it has not seen acknowledged. The
 // port is one the component provides or requires; a contract timeout ends a conversation, its peer is not told, and what the
-// component sent there still comes, or never; where the component can open a conversation, the timeout's handler does.
+// component sent there still comes, after what it sends next too, or never; where the component can open a conversation, the timeout's handler does.
 // A sender in durable mode hands up to two messages in one unit, and hands it again when its answer is lost.
 // Six claims, none of which reads how the runtime reached its answer:
 //   - no loss: a message leaves the messages in flight only once its peer took it, or the network lost it;
@@ -40,7 +40,7 @@ const SEEDS = 546, WALKS = 12, STEPS = 34, LONG = 4, DAY = 86_400_000;
 const DEFERRED = 0;
 /** the messages that a later one of their peer settled, all in all: fewer is a receipt that is no longer inferred, more is
  *  one that needs a proof */
-const SETTLED_BY_SEND = 185;
+const SETTLED_BY_SEND = 212;
 const FORMS = ["", "late", "line", "date", "timeout", "dedup", "dup", "loss", "reorder", "redeliver", "dead_letter", "redeliver_dedup", "redeliver_loss"] as const;
 const KINDS = ["plain", "keyed", "instance"] as const;
 type Form = (typeof FORMS)[number];
@@ -97,6 +97,9 @@ const WRITTEN: { form: Form; needs?: true; queue: number; max: number; waits?: n
   // the timeout's handler opens the conversation again with Z, and the client never gets the X of the first
   { form: "timeout", needs: true, queue: 2, max: 1, waits: 1, reopens: "Z", moves: "0 X 1, 1 A 2, 0 Z 3, 3 A 4, 4 Y 5, 2 Y 5, 5 B 6",
     lead: "tells X, day drops, takes, sends A, comes, tells Y, takes, sends B, comes" },
+  // the timeout discards Y, which never comes: the client takes the Z of its handler in S2, and sends C before the second X
+  { form: "timeout", needs: true, queue: 1, max: 1, waits: 3, reopens: "Z", moves: "0 X 1, 0 E 6, 1 A 2, 2 Y 3, 3 B 6, 2 Z 4, 4 C 5, 5 X 6, 0 Z 7, 7 X 8, 8 C 6",
+    lead: "tells X, takes, settles, sends A, comes, tells Y, day drops, takes, settles, tells X, sends C, comes" },
 ];
 
 /** A contract, and the component whose state is the contract's: `adm` tells it what to send. */
@@ -161,7 +164,7 @@ ${sends.map((m) => `  on adm?T${m}${keyField && "(k)"} { ${body(m, true)} }`).jo
 }
 
 interface Way { m: string; id: string; value: unknown[]; state: number; took: Set<string>; again?: true }
-interface Peer { state: number; coming: { id: string; m: string }[]; way: Way[]; took: Set<string>; lost: Set<string>; owed: string[]; turned: boolean; held?: Way[]; made: number; got: number; last?: Way; unacked?: Way }
+interface Peer { state: number; coming: { id: string; m: string; old?: true }[]; way: Way[]; took: Set<string>; lost: Set<string>; owed: string[]; turned: boolean; held?: Way[]; made: number; got: number; last?: Way; unacked?: Way }
 /** (a client that was turned away, or a broker after a dead letter, may start its conversation again once it took all
  *  that was sent to it and the component's side is closed). `each`: the outcomes of a unit's messages, in order */
 type Answer = { outcome: string; each?: string[]; reason?: string; violation?: { kind: string }; sent?: { id: string; port: string; msg: string; key?: unknown }[] };
@@ -290,7 +293,9 @@ class Runs {
     const add = (x: { e: number; co: string[]; u: string[] }) => { const k = JSON.stringify(x); if (!seen.has(k)) { seen.set(k, x); todo.push(x); } };
     for (let x = todo.pop(); x; x = todo.pop()) {
       const { e, co, u } = x;
-      for (let j = 0; j < (form === "reorder" ? co.length : Math.min(co.length, 1)); j++) {
+      const alive = co.findIndex((y) => !y.startsWith("-"));
+      for (let j = 0; j < co.length; j++) {
+        if (form !== "reorder" && j !== alive && !co[j].startsWith("-")) continue;
         const left = co.filter((_y, k) => k !== j);
         add({ e: this.to(e, co[j].replace("-", "")) ?? e, co: left, u });
         if (loses(form) || co[j].startsWith("-")) add({ e, co: left, u });
@@ -481,9 +486,11 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
         if (kind === "queue_full" ? !held : kind !== "too_many_conversations" || runs.get(k)!.m || open < p.max) return `${m} is refused with ${kind}, which no run of the model gives`;
       }
     } else if (what === 11) {
-      const j = ordered || !faults ? 0 : int(x.coming.length);
       if (!x.coming.length) continue;
-      if (j) faults--;
+      // (what a timeout discarded comes at any time; the others in their order)
+      const old = x.coming.flatMap((c, q) => (c.old ? [q] : [])), alive = x.coming.findIndex((c) => !c.old);
+      const j = old.length && !act ? [...old, ...(alive < 0 ? [] : [alive])][int(old.length + (alive < 0 ? 0 : 1))] : ordered || !faults ? 0 : int(x.coming.length);
+      if (j && !old.length) faults--;
       if (loses(p.form) && faults && int(3) === 0) {
         faults--;
         const [c] = x.coming.splice(0, 1);
@@ -507,7 +514,9 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
       now += (act ? 2 : int(3)) * (p.form === "date" ? DAY : 1);
       height += int(3);
       // a timeout: what the component sent on the conversation is its concern no more, and the peer is not told
-      for (const { key, d } of host.due(now)) if (d.outcome === "received") {
+      for (const { key, d } of host.due(now)) if (d.outcome !== "discarded") {
+        // (its handler sends one message at most, on a conversation that begins with an empty queue)
+        if (d.outcome !== "received") return `the timeout${key ? ` of ${key}` : ""} is ${d.outcome}${d.violation ? `, ${d.violation.kind}` : ""}, and it has the room of a new conversation`;
         const q = keyed ? key! : "";
         stats.timeouts++;
         trail.push(`${q} times out`);
@@ -515,6 +524,7 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
         // (what the handler sent on it is the start of another conversation)
         const y = peers.get(q)!, again = (d.sent ?? []).filter((o) => o.port === "cli");
         if (act ? which === "drops" : int(2)) y.coming = y.coming.filter((c) => again.some((o) => o.id === c.id));
+        for (const c of y.coming) if (!again.some((o) => o.id === c.id)) c.old = true;
         for (const o of again) { const wrong = runs.get(q)!.sends(o.msg); broken ??= wrong; stats.reopened++; trail.push(`it sends ${o.msg} again`); }
         y.owed = y.owed.filter((id) => again.some((o) => o.id === id));
         y.made = y.got + again.filter((o) => !known.has(o.id)).length;
@@ -542,12 +552,14 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
 const MUTATIONS: { name: string; edits: Edit[]; tight?: 0 | 1 | 2; at?: number }[] = [
   { name: "the side of a conversation that a timeout closed goes on (L0-F17)", edits: [{ from: "      inst.peer.delete(qk);\n      if (this", to: "      if (this" }], at: 12 },
   { name: "after a timeout the peer is at the start alone", edits: [{ from: "      inst.peer.delete(qk);\n      if (this", to: "      inst.peer.set(qk, { log: [], n: 0, cfg: [{ e: this.sem.ports[i].contract.initial, p: [], f: [], u: [] }], fol: [{ e: this.sem.ports[i].contract.initial, p: [], f: [], u: [] }] });\n      if (this" }], at: 1 },
+  { name: "a timeout's handler has less room than a new conversation (rule 2)", edits: [{ from: "=== this.qkey(i, key) ? 0 : this.peerPassed(", to: "=== this.qkey(i, key) ? -(inst.inflight.get(this.qkey(i, key))?.length ?? 0) : this.peerPassed(" }], at: 13 },
+  { name: "what a timeout discarded comes before the next message (L0-F17)", edits: [{ from: "add({ ...n, m: CLOSED, y: [], f: [], g: joined(g, joined([...new Set(y)].sort(), f)) });", to: "add({ ...n, m: CLOSED });" }], at: 13 },
   { name: "past the bound on a side, one state is kept", edits: [{ from: "cfg = cfg.map((c) => ({ ...c, p: [], f: joined(", to: "cfg = cfg.slice(0, 1).map((c) => ({ ...c, p: [], f: joined(" }], tight: 1 },
   { name: "a message dropped past PEER_KEEP is forgotten", edits: [{ from: ": free && !mayTake(c, x.m) ? { ...c, f: [...c.f, x.m].sort() } : c));", to: ": c));" }], tight: 0 },
   { name: "no date is outside its window", edits: [{ from: "|| x.type.k === \"date\" ||", to: "||" }], at: 0 },
-  { name: "no contract timeout ends a conversation in the start", edits: [{ from: "if (ct.timeouts?.get(at)?.length) add({ ...n, m: CLOSED });", to: "" }], at: 1 },
+  { name: "no contract timeout ends a conversation in the start", edits: [{ from: "if (ct.timeouts?.get(at)?.some((x) => x.dm[0] === S)) add(", to: "if (!at) add(" }], at: 1 },
   { name: "a redelivery without an id is another message", edits: [{ from: "(id === undefined || mark.id === undefined))", to: "false)" }], at: 2 },
-  { name: "a port the component requires starts from the initial state alone", edits: [{ from: "if (kind === \"plain\" || (kind", to: "if (!p.provided || kind === \"plain\" || (kind" }], at: 3 },
+  { name: "a port the component requires starts from the initial state alone", edits: [{ from: "if (kind === \"plain\" || isRR(p)) return [{", to: "if (!p.provided || kind === \"plain\" || isRR(p)) return [{" }], at: 3 },
   { name: "a unit is refused whole for a message rejected in it (L0-F16)", edits: [{ file: "durable", from: "(!inp && last.outcome === \"discarded\");", to: "(!inp && last.outcome === \"discarded\") || (unit && !ds.every(takes));" }] },
   { name: "what follows a rejected message of a unit is not looked at", edits: [{ file: "durable", from: "if (refused(d)) break;", to: "if (!takes(d)) break;" }] },
   { name: "the peer of a closed conversation does not start again (R2)", edits: [{ from: "this.peerNorm(i, side, this.peerAnew(i, side),", to: "this.peerNorm(i, side, side.cfg," }], at: 5 },

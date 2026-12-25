@@ -1,7 +1,8 @@
 // Two VIZ services on the two ends of one contract (docs/design/durable-l0.md, 6.7; L0-F9, L0-F12 to L0-F14, L0-F16, L0-F17):
 // each is the peer of the other, and either may defer what the other sends. A walk tells each service, through a port of its
 // own, what to send, and moves what is on its way in any order that keeps each queue: a message reaches the other end,
-// its settlement comes at once or later, a time passes. Then everything that is on its way comes. Five claims:
+// its settlement comes at once or later, a time passes. What a contract timeout discarded has no order any more: it comes
+// at any time, after newer messages too, or never. Then everything that is on its way comes. Five claims:
 //   - no wait without end: every message on its way is taken, rejected or refused once all the others are;
 //   - no loss: a message leaves the messages in flight of its service only once it reached the other one (or a contract
 //     timeout of its own service ended the conversation it was sent in);
@@ -38,7 +39,7 @@ const rng = (seed: number) => { let a = seed >>> 0; return () => { a = (a + 0x6d
 
 /** the two ends: 0 provides the port `cli`, 1 requires it. `told`: per end, the messages its port `adm` may tell. `fills`: its
  *  ports hold back an opening at `max + 1` entries, and not 64 later */
-interface Program { name: string; fills?: true; ends: readonly [readonly [string, string], readonly [string, string]]; told: readonly [readonly string[], readonly string[]]; keyed: boolean; keys: number }
+interface Program { name: string; fills?: true; ends: readonly [readonly [string, string], readonly [string, string]]; told: readonly [readonly string[], readonly string[]]; keyed: boolean; keys: number; exchange?: true }
 interface Code { serveHttp: typeof import("../src/runtime/http.js").serveHttp; serveDurable: typeof import("../src/runtime/http.js").serveDurable; Runtime: typeof import("../src/runtime/index.js").Runtime; DurableRuntime: typeof import("../src/runtime/durable/index.js").DurableRuntime }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -94,10 +95,61 @@ const plain = (cli: string, ...[s, c]: [string[], string][]): Program["ends"] =>
   const end = (side: string, [told, comp]: [string[], string]) => [`contract Adm { ${told.map((m) => `message ${m}`).join("  ")}  queue 1  protocol { initial J ${told.map((m) => ` J ? ${m} -> J`).join("")} } }\n${cli}\nservice V { ${side} cli: Cli  provides adm: Adm }`, comp] as const;
   return [end("provides", s), end("requires", c)];
 };
+/** L0-F17, a message that a timeout discarded and that comes out of its order, or never. The client's second conversation, in
+ *  the step of the timeout or (`later`) in one after it, finds the server in L still; from there, and from I, the server
+ *  comes to Y or X with a different number of the client's messages. With `exchange` the server, which has one state, does not
+ *  tell the second exchange from the first. */
+const discarded = (name: string, walk: string, after: boolean, o: { later?: true; exchange?: true } = {}): Program & { walk: string } => {
+  const K = o.exchange ? "" : "[k]", at = o.exchange ? "s" : "st[k].s", to = (n: number) => (o.exchange ? `s = ${n}` : `st[k] = { s: ${n} }`), over = o.exchange ? "s = 0" : "remove st[k]", go = o.exchange ? "" : "(k)";
+  const cli = `contract Cli { ${o.exchange ? "key exchange" : "key k: K"}  message Open  message Alt  message A  message B  message Hi  message M  message N  message Rep  message Late  queue 3
+  protocol { initial I  I ? Open -> S  S ! Hi -> L  L ? A -> T  T ! Rep -> E  T after 5ms ! Late -> E
+    L ? Alt -> Z  ${after ? "Z ? A -> U  U ! M -> Y" : "Z ! M -> Y"}  Y ? B -> X  X ! N -> E  I ? Alt -> P  P ? B -> Q  Q ! M -> X } }`;
+  const service = (side: string, m: string) => `type K = opaque
+contract Adm { message ${m}${o.exchange ? "" : "(k: K)"}  queue 1  protocol { initial I  I ? ${m} -> I } }
+${cli}
+service V { ${side} cli: Cli${o.exchange ? "" : " max 1"}  provides adm: Adm  time { timer lag 1ms } }`;
+  const vars = o.exchange ? "var s: int[0..6] = 0" : "var st: map K -> { s: int[0..6] } max 1", has = (yes: string, no: string) => (o.exchange ? `if s > 0 { ${yes} } else { ${no} }` : `if k in st { ${yes} } else { ${no} }`), send = (m: string) => `send cli${K}!${m}`;
+  const go2 = `if ${at} == 2 { ${to(3)}  ${send("B")} }${o.later ? ` else { if ${at} == 4 { ${to(2)}  ${send("Alt")} } }` : ""}`;
+  return { name, keyed: !o.exchange, keys: 1, ...(o.exchange ? { exchange: true as const } : {}), told: [["Tick"], ["Go"]], walk, ends: [
+    [service("provides", "Tick"), `component P for V { ${vars}
+  on cli${K}?Open { ${to(1)}  ${send("Hi")} }
+  on cli${K}?A { ${has(`${after ? `if ${at} == 2 { ${to(4)}  ${send("M")} } else { ${over}  ${send("Rep")} }` : `${over}  ${send("Rep")}`}`, "")} }
+  on cli${K}?Alt { ${has(to(2), to(3))} }
+  on adm?Tick${go} { ${after ? "" : has(`if ${at} == 2 { ${to(4)}  ${send("M")} }`, "")} }
+  on cli${K}?B { ${has(`if ${at} == 4 { ${over}  ${send("N")} } else { if ${at} == 3 { ${over}  ${send("M")}  ${send("N")} } }`, "")} } }`],
+    [service("requires", "Go"), `component C for V { ${vars}
+  on adm?Go${go} { ${has(go2, `${o.exchange ? "" : "if size(st) < 1 { "}${to(1)}  ${send("Open")}${o.exchange ? "" : " }"}`)} }
+  on cli${K}?Hi { ${send("A")} }  on cli${K}?Late { ${o.later ? to(4) : `${to(2)}  ${send("Alt")}`} }
+  on cli${K}?M { }  on cli${K}?N { ${over} }  on cli${K}?Rep { ${over} } }`]] };
+};
+const DISCARDED = [
+  discarded("L0-F17, a discarded message comes after the next", "c:Go#a Open#a Hi#a time Alt#a~ c:Go#a A#a~ M#a settle B#a N#a", true),
+  discarded("L0-F17, a discarded message never comes", "c:Go#a Open#a Hi#a time Alt#a~ c:Go#a s:Tick#a M#a settle B#a N#a", false),
+  discarded("L0-F17, a discarded message comes in a later step", "c:Go#a Open#a Hi#a time c:Go#a Alt#a~ c:Go#a A#a~ M#a settle B#a N#a", true, { later: true }),
+  discarded("L0-F17, a discarded message of an exchange", "c:Go Open Hi time Alt~ c:Go s:Tick M settle B N", false, { exchange: true }),
+];
+/** L0-F18, a message of the client that its own timeout discarded, and that comes after newer ones: the server, which goes
+ *  on, reads this A in V, where only a client that took M sends one */
+const CLIENTS: Program & { walk: string } = { name: "L0-F18, a message that the client's timeout discarded", keyed: true, keys: 1, told: [["TX", "TY"], ["TA", "TB"]], walk: "s:TX#a X#a c:TA#a time s:TY#a Y#a c:TB#a B#a A#a M#a",
+  ends: ends(`contract Cli { key k: K  message X  message Y  message A  message B  message M  message Late  queue 2
+  protocol { initial I  I ! X -> S  S ? A -> T  T ! Y -> P  T after 5ms ! Late -> E
+    S ! Y -> P  P ? A -> P  P ? B -> W  I ! Y -> P  W ! M -> V  V ? A -> E } }`, 1,
+    [adm("TX", "TY"), `component C for V { var st: map K -> { s: int[1..3] } max 1
+  on adm?TX(k) { if not (k in st) and size(st) < 1 { st[k] = { s: 1 }  send cli[k]!X } }
+  on adm?TY(k) { if k in st { if st[k].s == 1 { st[k] = { s: 2 }  send cli[k]!Y } } }
+  on cli[k]?A { if k in st { if st[k].s == 3 { remove st[k] } } }
+  on cli[k]?B { st[k] = { s: 3 }  send cli[k]!M } }`],
+    [adm("TA", "TB"), `component D for V { var st: map K -> { s: int[1..4] } max 1
+  on cli[k]?X { st[k] = { s: 1 } }
+  on cli[k]?Y { st[k] = { s: 3 } }
+  on adm?TA(k) { if k in st { if st[k].s == 1 { st[k] = { s: 2 }  send cli[k]!A } } }
+  on adm?TB(k) { if k in st { if st[k].s == 3 { st[k] = { s: 4 }  send cli[k]!B } } }
+  on cli[k]?M { remove st[k]  send cli[k]!A }  on cli[k]?Late { remove st[k] } }`], "  time { timer lag 1ms }") };
 /** The reproductions, each with the walk that shows it: `s:Go#a` tells the end that provides `Go` for the key `#a`, `c:`
  *  the other; `X#a` lets the first message on its way that is an X of `#a` reach the other end, its settlement at once (or
- *  with `~`, later; with `?`, if it is still on its way); `time` passes, and the timeouts fire; `all`: the next message of the end that provides comes, then that
- *  of the other. A port with no key has steps without one. */
+ *  with `~`, later; with `?`, if it is still on its way); `time` passes, and the timeouts fire; `settle` lets what waits
+ *  settle; `all`: the next message of the end that provides comes, then that of the other. A step has no key (`s:Go`, `X`)
+ *  where the contract has none, or has `key exchange`. */
 const WRITTEN: (Program & { walk: string })[] = [
   // X and C cross at the end of a conversation of the key, then X and B at the beginning of the next
   { name: "L0-F12", keyed: true, keys: 1, told: [["Tell"], ["SB", "SC"]],
@@ -141,6 +193,11 @@ const WRITTEN: (Program & { walk: string })[] = [
   on adm?Go(k) { if not once and not (k in st) and size(st) < 1 { once = true  st[k] = { s: 1 }  send cli[k]!Open } }
   on cli[k]?Late { send cli[k]!Alt  send cli[k]!Data }
   on cli[k]?Rep { remove st[k]  send cli[k]!D  send cli[k]!D } }`], "  time { timer lag 1ms }") },
+  // the client's A is discarded, and comes after B or never: M says that A came, or that Alt did, and nothing of B
+  ...DISCARDED,
+  // the client's own timeout discards its B, which comes once the server closed, and opens a conversation there that the
+  // client did not begin: its next A says nothing of Y
+  CLIENTS,
   // more timeouts in a row than the bound of rule 3 has messages, and then the answer
   { name: "L0-F17, a retry on every timeout", keyed: true, keys: 1, told: [["Rep"], ["Go"]], walk: `c:Go#a${" time".repeat(70)}${" Open#a".repeat(71)} s:Rep#a Rep#a`,
     ends: ends(`contract Cli { key k: K  message Open  message Rep  message Late  queue 1
@@ -276,11 +333,12 @@ const WRITTEN: (Program & { walk: string })[] = [
 // ---------------------------------------------------------------------------------------------------------------------
 // The network between the two ends
 
-/** what is on its way from one end: a message, or a unit. `come`: it reaches the other end, whose outcome for each message is
+/** what is on its way from one end: a message, or a unit. `old`: a contract timeout of its sender
+ *  discarded it. `come`: it reaches the other end, whose outcome for each message is
  *  given (`AWAY` first when none is taken from the network for good, but not to come again); one that is deferred stays on
  *  its way. `settle`: its sender hears of it, `taken` or turned away. `waits`: another one of its queue is not settled yet,
  *  and this end sends one at a time */
-interface Unit { key?: string; ids: string[]; ms: string[]; come(): Promise<string> | string; settle(taken: boolean): Promise<void> | void; waits?(): boolean }
+interface Unit { key?: string; old?: true; ids: string[]; ms: string[]; come(): Promise<string> | string; settle(taken: boolean): Promise<void> | void; waits?(): boolean; stray?(): void }
 const AWAY = "turned away: ";
 /** the outcome of a unit receipt, as `come` gives it */
 const unitSaid = (a: { outcome: string; deliveries: { outcome: string; violation?: { kind: string } }[] }) =>
@@ -309,6 +367,20 @@ type Rt = { receive(e: string, p: string, m: string, v: unknown[], o: object): {
 const flightOf = (rt: Rt) => new Map(Object.entries(rt.snapshot("e").in_flight).filter(([p]) => p === "cli" || p.startsWith("cli[")).flatMap(([q, ids]) => ids.map((id) => [id, q] as const)));
 const said = (d: { outcome: string; violation?: { kind: string } }) => (d.violation ? `violation ${d.violation.kind}` : d.outcome);
 
+/** The contract timeouts of `alarms` that are due fire. */
+function fire(rts: Rt[], alarms: Scheduled[][], now: number, way: [Unit[], Unit[]]): [string[], string[]] {
+  const fired: [string[], string[]] = [[], []];
+  for (const e of [0, 1]) for (const t of alarms[e].splice(0)) {
+    if (t.at > now) { alarms[e].push(t); continue; }
+    if (!("port" in t)) continue;
+    const d = said(rts[e].timeout("e", t.port, t.msg, t.generation, t.key));
+    // (one that was armed for a state the conversation left is `discarded`)
+    if (d === "received") fired[e].push(t.key === undefined || t.key === null ? t.port : `${t.port}[${String(t.key)}]`); else if (d !== "discarded") throw new Error(`a contract timeout of the ${e ? "client" : "server"} is a ${d}`);
+  }
+  for (const e of [0, 1]) if (fired[e].length) { const there = flightOf(rts[e]); for (const u of way[e]) if (!u.ids.some((id) => there.has(id))) u.old = true; }
+  return fired;
+}
+
 /** both ends in this process: `how` is the runtime of each; `grouped`, the one in memory, with the messages of a step on a
  *  queue given one after the other, and the next ones of the queue once they are settled, as the durable one hands them */
 function inProcess({ Runtime, DurableRuntime }: Code, gens: unknown[], how: "memory" | "grouped" | "durable", p: Program): Pair {
@@ -325,13 +397,14 @@ function inProcess({ Runtime, DurableRuntime }: Code, gens: unknown[], how: "mem
         if (m.port !== "cli") return;
         const at = way[e].find((u) => u.key === (p.keyed ? String(m.key) : undefined) && sentAt.get(u)!.step === step);
         if (at) { at.ids.push(m.id); at.ms.push(m.msg); sentAt.get(at)!.ms.push(m); return; }
-        const q = `${e}${String(m.key)}`, u: Unit = { ...(p.keyed ? { key: String(m.key) } : {}), ids: [m.id], ms: [m.msg], waits: () => !!busy.get(q)?.ids.some((id) => flightOf(rt as never).has(id)),
+        const q = `${e}${p.keyed ? String(m.key) : ""}`, u: Unit = { ...(p.keyed ? { key: String(m.key) } : {}), ids: [m.id], ms: [m.msg], waits: () => !!busy.get(q)?.ids.some((id) => flightOf(rt as never).has(id)),
           settle: () => { if (busy.get(q) === u) busy.delete(q); step++; for (const id of u.ids) rt.settle("e", "cli", id); },
           come: () => {
             step++;
-            const ds = sentAt.get(u)!.ms.map((x) => said(rts[1 - e].receive("e", "cli", x.msg, x.values, { id: x.id, ...(p.keyed ? { key: x.key } : {}) })));
+            const ds = sentAt.get(u)!.ms.map((x) => said(rts[1 - e].receive("e", "cli", x.msg, x.values, { id: x.id, ...(x.key !== undefined ? { key: x.key } : {}) })));
             if (ds.includes("deferred")) return "deferred";
-            busy.set(q, u);
+            // (one that a timeout discarded holds back nothing: the queue is that of the next conversation)
+            if (!u.old) busy.set(q, u);
             drop(e, u);
             return ds.join("+");
           } };
@@ -343,7 +416,7 @@ function inProcess({ Runtime, DurableRuntime }: Code, gens: unknown[], how: "mem
       const rt = new Runtime(gens[e] as never, { ...o, output: (m: Outbound) => {
         if (m.port !== "cli") return;
         const u: Unit = { ...(p.keyed ? { key: String(m.key) } : {}), ids: [m.id], ms: [m.msg], settle: () => { rt.settle("e", "cli", m.id); },
-          come: () => { const d = said(rts[1 - e].receive("e", "cli", m.msg, m.values, { id: m.id, ...(p.keyed ? { key: m.key } : {}) })); if (d !== "deferred") drop(e, u); return d; } };
+          come: () => { const d = said(rts[1 - e].receive("e", "cli", m.msg, m.values, { id: m.id, ...(m.key !== undefined ? { key: m.key } : {}) })); if (d !== "deferred") drop(e, u); return d; } };
         way[e].push(u);
       } } as never);
       rts.push(rt as never);
@@ -351,7 +424,7 @@ function inProcess({ Runtime, DurableRuntime }: Code, gens: unknown[], how: "mem
       const rt = new DurableRuntime(gens[e] as never, { ...o, store: new MemoryStore(), generation: 1, copies: () => false, onBreach: () => {}, onUnknown: () => {}, transport: (h: HandOff) => {
         const [m] = h.messages, u: Unit = { ...(p.keyed ? { key: String(m.key) } : {}), ids: h.messages.map((x) => x.id), ms: h.messages.map((x) => x.msg), settle: (taken) => { h.done(taken ? "taken" : "lost"); },
           come: () => {
-            const a = (rts[1 - e] as unknown as InstanceType<Code["DurableRuntime"]>).receiveUnit("e", "cli", h.messages.map((x) => ({ msg: x.msg, values: x.values, id: x.id })), { ...(p.keyed ? { key: m.key } : {}), ack: () => {} } as never);
+            const a = (rts[1 - e] as unknown as InstanceType<Code["DurableRuntime"]>).receiveUnit("e", "cli", h.messages.map((x) => ({ msg: x.msg, values: x.values, id: x.id })), { ...(m.key !== undefined ? { key: m.key } : {}), ack: () => {} } as never);
             const d = unitSaid(a);
             if (d !== "deferred") drop(e, u);
             return d;
@@ -368,24 +441,22 @@ function inProcess({ Runtime, DurableRuntime }: Code, gens: unknown[], how: "mem
     flight: (e) => flightOf(rts[e]),
     due: () => {
       step++;
-      const fired: [string[], string[]] = [[], []];
-      for (const e of [0, 1]) for (const t of alarms[e].splice(0)) {
-        if (t.at > now.t) { alarms[e].push(t); continue; }
-        if (!("port" in t)) continue;
-        const d = said(rts[e].timeout("e", t.port, t.msg, t.generation, t.key));
-        // (one that was armed for a state the conversation left is `discarded`)
-        if (d === "received") fired[e].push(`${t.port}[${String(t.key)}]`); else if (d !== "discarded") throw new Error(`a contract timeout of the ${e ? "client" : "server"} is a ${d}`);
-      }
+      // (of `grouped`: what a timeout discards behind another message of its queue is handed to nobody, as in the durable runtime)
+      const behind = way.map((us) => us.filter((u, j) => u.waits && !u.old && (us.findIndex((x) => x.key === u.key && !x.old) !== j || u.waits())));
+      const fired = fire(rts, alarms, now.t, way);
+      for (const e of [0, 1]) for (const u of behind[e]) if (u.old) drop(e, u);
       return fired;
     } };
 }
 
 /** The two ends over HTTP: each is served, and sends to a proxy that holds the request until the walk lets it come, and the
- *  answer until it lets the settlement come. An answer that defers goes back at once, with no pause asked for. */
+ *  answer until it lets the settlement come. An answer that defers goes back at once, with no pause asked for. What a
+ *  contract timeout discarded it gives up (502, at each try), so that the sender goes on, and may let come later. */
 async function overHttp({ serveHttp, serveDurable }: Code, gens: unknown[], how: "serveHttp" | "serveDurable", p: Program): Promise<Pair> {
-  const way: [Unit[], Unit[]] = [[], []], url = ["", ""], now = { t: 1000 }, notices: string[] = [], proxies: http.Server[] = [], hs: { runtime: unknown; close(): Promise<void> }[] = [];
+  const way: [Unit[], Unit[]] = [[], []], url = ["", ""], now = { t: 1000 }, notices: string[] = [], alarms: Scheduled[][] = [[], []], proxies: http.Server[] = [], hs: { runtime: unknown; close(): Promise<void> }[] = [];
   /** the units that came, whose answer the walk holds: the next one of their queue waits for it */
   const held: [Set<Unit>, Set<Unit>] = [new Set(), new Set()];
+  const strays = new Set<string>();
   const proxy = async (from: number) => {
     const s = http.createServer((req, res) => {
       const parts: Buffer[] = [];
@@ -393,9 +464,12 @@ async function overHttp({ serveHttp, serveDurable }: Code, gens: unknown[], how:
         const body = Buffer.concat(parts), inner = JSON.parse(body.toString() || "{}") as { messages?: { id: string; message: string }[] }, key = req.headers["conversation-key"];
         const ids = inner.messages?.map((m) => m.id) ?? [String(req.headers["message-id"])], ms = inner.messages?.map((m) => m.message) ?? [req.url!.split("/").pop()!];
         let answer: { status: number; headers: Record<string, string>; text: string } | undefined;
+        const lost = () => { res.writeHead(502, { "content-type": "application/json" }).end("{}"); };
+        if (strays.has(ids[0])) { lost(); return; }
         const back = () => { res.writeHead(answer!.status, answer!.headers).end(answer!.text); };
         const again = () => way[from].some((x) => x.ids[0] === ids[0]);
-        const u: Unit = { ...(key !== undefined ? { key: String(key) } : {}), ids, ms, settle: async () => {
+        const u: Unit = { ...(key !== undefined && p.keyed ? { key: String(key) } : {}), ids, ms, stray: () => { strays.add(ids[0]); lost(); }, settle: async () => {
+          if (strays.has(ids[0])) return;
           back();
           held[from].delete(u);
           await until(() => again() || ids.every((id) => !flightOf(hs[from].runtime as Rt).has(id)), "a settlement");
@@ -410,6 +484,7 @@ async function overHttp({ serveHttp, serveDurable }: Code, gens: unknown[], how:
             const d = a.deliveries ? unitSaid({ outcome: a.outcome, deliveries: a.deliveries }) : said(a);
             // (the sender keeps what is deferred by the status alone: any other gives it up after some tries)
             if (d === "deferred" && (r.status !== 503 || !r.headers.has("retry-after"))) throw new Error(`${ms.join("+")} is deferred with the status ${r.status}`);
+            if (strays.has(ids[0])) { if (d === "deferred") way[from].unshift(u); return d; }
             if (d === "deferred") { answer.headers["retry-after"] = "0"; back(); } else held[from].add(u);
             return d;
           } };
@@ -421,18 +496,19 @@ async function overHttp({ serveHttp, serveDurable }: Code, gens: unknown[], how:
     return `http://127.0.0.1:${(s.address() as { port: number }).port}`;
   };
   for (const e of [0, 1]) {
-    const o = { onNotice: (x: string) => { notices.push(x); } }, peers = { cli: await proxy(e) };
-    const h = how === "serveHttp" ? await serveHttp(gens[e] as never, o as never, { peers }) : await serveDurable(gens[e] as never, { ...o, store: new MemoryStore(), generation: 1, peerAuth: "none", peers, retryDelay: 1, onBreach: () => {} } as never);
+    const o = { clock: () => now.t, schedule: (t: Scheduled) => { alarms[e].push(t); }, onNotice: (x: string) => { notices.push(x); } }, peers = { cli: await proxy(e) };
+    const h = how === "serveHttp" ? await serveHttp(gens[e] as never, o as never, { peers, retryDelay: 1, onLost: () => {} }) : await serveDurable(gens[e] as never, { ...o, store: new MemoryStore(), generation: 1, peerAuth: "none", peers, retryDelay: 1, onBreach: () => {} } as never);
     hs.push(h as never);
     url[e] = (h as { url: string }).url;
   }
   const rts = hs.map((h) => h.runtime as Rt);
   if (p.fills) rts.forEach(fillsSoon);
-  return { way, now, notices, due: () => [[], []],
+  return { way, now, notices, due: () => { const was = way.map((us) => new Set(us.filter((u) => u.old))), fired = fire(rts, alarms, now.t, way); for (const e of [0, 1]) for (const u of way[e]) if (u.old && !was[e].has(u)) u.stray!(); return fired; },
     tell: (e, m, key, id) => said(rts[e].receive("e", "adm", m, p.keyed ? [key] : [], { id, ack: () => {} })),
     flight: (e) => flightOf(rts[e]),
     // (each queue with a message in flight has one at the proxy: on its way, or with its answer held)
-    quiet: () => until(() => [0, 1].every((e) => Object.entries(rts[e].snapshot("e").in_flight).every(([q, ids]) => !q.startsWith("cli") || !ids.length || [...way[e], ...held[e]].some((u) => q === (u.key === undefined ? "cli" : `cli[${u.key}]`)))), "the next message of a queue"),
+    quiet: () => until(() => [0, 1].every((e) => Object.entries(rts[e].snapshot("e").in_flight)
+      .every(([q, ids]) => !q.startsWith("cli") || !ids.length || [...way[e].filter((u) => !u.old), ...held[e]].some((u) => q === (u.key === undefined ? "cli" : `cli[${u.key}]`)))), "the next message of a queue"),
     close: async () => { for (const s of proxies) { s.close(); s.closeAllConnections(); } await Promise.all(hs.map((h) => h.close())); } };
 }
 async function until(done: () => boolean, what: string) {
@@ -442,7 +518,7 @@ async function until(done: () => boolean, what: string) {
 // ---------------------------------------------------------------------------------------------------------------------
 // A walk
 
-const stats: Record<string, number> = { programs: 0, walks: 0, http: 0, received: 0, rejected: 0, refused: 0, deferred: 0, timeouts: 0, late: 0, units: 0, mixed: 0 };
+const stats: Record<string, number> = { programs: 0, walks: 0, http: 0, received: 0, rejected: 0, refused: 0, deferred: 0, timeouts: 0, late: 0, units: 0, mixed: 0, gone: 0 };
 /** Plays the steps of `written`, or `STEPS` at random; then all that is on its way comes. What went wrong, or null. */
 async function walk(pair: Pair, p: Program, seed: number, written: string | undefined, trail: string[]): Promise<string | null> {
   const r = rng(seed), int = (n: number) => Math.floor(r() * n), late: { u: Unit; e: number; taken: boolean }[] = [], came = new Set<string>(), name = (u: Unit) => `${u.ms.join("+")}${u.key ?? ""}`;
@@ -469,7 +545,8 @@ async function walk(pair: Pair, p: Program, seed: number, written: string | unde
     if (d !== "deferred") { moved = true; for (const id of u.ids) came.add(id); if (lag) { late.push({ e, u, taken }); stats.late++; } else await u.settle(taken); }
     return lost();
   };
-  const heads = (e: number) => pair.way[e].filter((u, j, all) => all.findIndex((x) => x.key === u.key) === j && !u.waits?.()).sort((x, y) => ((x.key ?? "") < (y.key ?? "") ? -1 : 1));
+  // (what a timeout discarded, and the first of each queue)
+  const heads = (e: number) => pair.way[e].filter((u, j, all) => u.old || all.findIndex((x) => x.key === u.key && !x.old) === j && !u.waits?.()).sort((x, y) => ((x.key ?? "") < (y.key ?? "") ? -1 : (x.key ?? "") > (y.key ?? "") ? 1 : 0));
   const time = () => { pair.now.t += 5; const fired = pair.due(), n = fired.flat().length; stats.timeouts += n; trail.push(`a time passes${n ? `, and the timeouts fire of ${fired.map((qs, e) => qs.map((q) => `${q} at the ${e ? "client" : "server"}`)).flat().join()}` : ""}`); return lost(fired); };
   if (written !== undefined) for (const step of written.split(" ")) {
     let wrong: string | null = null;
@@ -492,11 +569,16 @@ async function walk(pair: Pair, p: Program, seed: number, written: string | unde
   } else for (let k = 0; k < STEPS; k++) {
     let wrong: string | null = null;
     await pair.quiet();
-    const e = int(2), what = int(11);
+    const e = int(2), what = int(12);
     if (what < 4) { if (p.told[e].length) wrong = tell(e, p.told[e][int(p.told[e].length)], p.keyed ? `#${"abc"[int(p.keys)]}` : undefined); }
     else if (what < 8) { const h = heads(e); if (h.length) wrong = await come(e, h[int(h.length)], int(2) === 0); }
     else if (what < 10) { const j = late.findIndex((x) => x.e === e); if (j >= 0) { const [x] = late.splice(j, 1); await x.u.settle(x.taken); wrong = lost(); } }
-    else wrong = time();
+    else if (what < 11) wrong = time();
+    else {
+      // (one that a timeout discarded may never come)
+      const end = pair.way.findIndex((us) => us.some((u) => u.old));
+      if (end >= 0) { const u = heads(end).find((x) => x.old)!; pair.way[end].splice(pair.way[end].indexOf(u), 1); stats.gone++; trail.push(`${name(u)}, which was discarded, never comes`); }
+    }
     if (wrong) return wrong;
   }
   for (const x of late.splice(0)) await x.u.settle(x.taken);
@@ -644,6 +726,9 @@ const MUTATIONS: { name: string; edits: Edit[]; net?: true }[] = [
   { name: "a unit is cut at the message rejected in it (L0-F16)", edits: [{ from: "if (refused(d)) break;", to: "if (!takes(d)) break;", file: "durable/index.ts" }] },
   { name: "the side of a conversation that a timeout closed goes on (L0-F17)", edits: [{ from: "      inst.peer.delete(qk);\n      if (this", to: "      if (this" }] },
   { name: "the answer of a unit that a timeout discarded settles the next one (L0-F16, L0-F17)", edits: [{ from: "=> this.answered(x, qk, token, how,", to: "=> this.answered(x, qk, p.token, how,", file: "durable/index.ts" }] },
+  { name: "what a timeout discarded comes before the next message (L0-F17)", edits: [{ from: "add({ ...n, m: CLOSED, y: [], f: [], g: joined(g, joined([...new Set(y)].sort(), f)) });", to: "add({ ...n, m: CLOSED });" }] },
+  { name: "the peer tells one exchange from another (L0-F17)", edits: [{ from: "if (kind === \"plain\" || isRR(p)) return [{", to: "if (kind !== \"keyed\" || isRR(p)) return [{" }] },
+  { name: "a timeout of the peer discards nothing that it sent (L0-F18)", edits: [{ from: ".filter((e) => this.peerEnds(i, e)) : []);", to: ".filter((e) => !i && !e) : []);" }] },
   { name: "a timeout drops what every conversation has in flight", edits: [{ from: "      inst.inflight.delete(qk);\n", to: "      for (const x of inst.inflight.keys()) inst.inflight.set(x, []);\n" }] },
   { name: "a unit deferred is answered for the message rejected in it (L0-F16)", net: true, edits: [{ from: "a.turned ? statusOf(a.turned) : 500; }", to: "statusOf(a.deliveries.find((d) => statusOf(d) !== 200)!); }", file: "http.ts" }] },
   { name: "a receiver that asks for no pause gets none", edits: [{ from: "Math.max(MIN_PAUSE, ms)", to: "ms", file: "http.ts" }] },
@@ -679,8 +764,9 @@ async function play(code: Code, first: boolean, seeds: number[], overNet: boolea
     const gens = made.get(p.name)!, script = (p as { walk?: string }).walk;
     if (one) console.log(p.ends.map(([s, c]) => `${s}\n${c}`).join("\n\n"));
     stats.programs++;
-    // (over HTTP the clock is the machine's: a program with a contract timeout is not played there)
-    const wire = overNet && !p.ends[0][0].includes("after 5ms") && (script !== undefined || (p.name.endsWith("units") !== last.endsWith("units") ? (net = 1) : ++net) <= OVER_HTTP) ? ["serveHttp", "serveDurable"] as const : [];
+    // (an adapter hands a message on once the one before it is answered: of the programs with a contract timeout, those
+    // whose walk asks for no more are played over HTTP, with the walk's clock and timers, as a host may give its own)
+    const wire = overNet && (!p.ends[0][0].includes("after 5ms") || [...DISCARDED, CLIENTS].some((x) => x === p)) && (script !== undefined || (p.name.endsWith("units") !== last.endsWith("units") ? (net = 1) : ++net) <= OVER_HTTP) ? ["serveHttp", "serveDurable"] as const : [];
     last = p.name;
     /** the walks of `grouped`, by their number: those of the durable runtime are the same */
     const each: string[] = [];
@@ -721,7 +807,7 @@ try {
 if (MUTATE) { console.log(failures ? `\n${failures} FAILED` : "\nevery mutation fails a walk"); process.exit(failures ? 1 : 0); }
 if (!one) {
   // (the numbers are of the usual seeds; of another number of them, half of its share is asked for)
-  for (const [name, usual] of [["programs", SEEDS / 2], ["received", 1000], ["rejected", 300], ["refused", 20], ["timeouts", 350], ["late", 500], ["http", 20], ["units", 150], ["mixed", 15]] as const) {
+  for (const [name, usual] of [["programs", SEEDS / 2], ["received", 1000], ["rejected", 300], ["refused", 20], ["timeouts", 350], ["late", 500], ["http", 20], ["units", 150], ["mixed", 15], ["gone", 20]] as const) {
     const least = many ? Math.floor(usual * Math.min(1, many / 90) / 2) : usual;
     if (stats[name] < least) { failures++; console.log(`  FAIL ${name}: ${stats[name]}, and at least ${least} are asked for`); }
   }

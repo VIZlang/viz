@@ -57,10 +57,13 @@ breaking changes.
   verdict of `viz check` changes, and nothing on the wire but the words of the 503. A stored instance has a new optional
   field, `sides`, the number of the rules by which it was written: what an older version stored of a client is corrected
   as it is read, and needs nothing done before the upgrade. Where messages of the two ends of a contract may cross, or
-  come twice or out of order, or with a contract timeout or `key exchange`, a message to such a client waits for its own
+  come twice or out of order, with a `loss` budget, `dedup`, a contract timeout or `key exchange`, and at the server's
+  end of a request/response contract, a message to such a client waits for its own
   settlement from then on, until the conversation ends (on a port without conversations, for good), where the client's
   next message settled it before; nothing is lost for it. Let the queues drain before going back to an older version.
-  One wait is left, in a contract with two loops, after a contract timeout (L0-F15, open).
+  One wait is left, in a contract with two loops, after a contract timeout (L0-F15, open). And one loss: where
+  `serveHttp` gives a message up after its tries and goes on, and the old request arrives after all, the other end can
+  take it for a later one (L0-F19, open).
   `test/two-services.ts` plays two services against each other, in memory and over HTTP, and fails on a wait without
   end; `test/honest-peers.ts` records that none of its messages waits.
 - **A message lost between two durable services, since another one of the same step was rejected (L0-F16 of
@@ -93,7 +96,16 @@ breaking changes.
   with the conversation; an instance that an older version stored after such a timeout is corrected as it is read (the
   field `sides`, above). An exchange that an older version opened again keeps its id until it ends, and the late reply
   of the first is taken for its own: so let the queues of a service whose handler does that, with `key exchange`, drain
-  before the upgrade.
+  before the upgrade. The late reply is discarded where the peer sends the id of the exchange back; a VIZ service does
+  not, and its reply is read in the exchange that is open.
+- **A message that a contract timeout discarded could make the runtime lose another one (L0-F17 and L0-F18).** Such a
+  message may reach the other end after newer ones, or never. The runtime took it to come first, in its order. Two
+  services that `viz check` proves could then stop for ever: a message was settled that the peer had not taken, and was
+  not handed over. It was so for a timeout at either end, where the key was opened again in the same step or in a later
+  one, and with `key exchange`. The places where a peer can be are now also computed by a second definition, written
+  apart from the runtime, and compared over every contract of a small size (`test/peer-worlds.ts`). Some receipts are no
+  longer inferred (about 2% of those of the test programs). Where the peer has a contract timeout, a message that comes
+  with more than `queue + max(queue, 64)` in flight may wait for their settlement where it did not before.
 - **What the host is told.** A port on which the component itself opens conversations that do not settle, past
   `max + 65`, gives the notice too, also when one step opens many: it says how many there are after the step. A promise
   that `HandOff.ended` returns and that rejects goes to `onNotice`, as what it throws does; it could end the process.

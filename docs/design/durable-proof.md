@@ -2445,7 +2445,9 @@ M4c needs M4b-2, and item 9's M3 needs M4c.
   handlers, without the release), and a run of another one refuses it, as with other rules; (b) with (a), a migration
   written in the program, from the old state to the new one, with the obligation that the state it gives is one the new
   model reaches; (c) an operator's command that accepts the state as it is, recorded as a breach. Proposed: (a) before
-  the durable runtime is exported, then (b).
+  the durable runtime is exported, then (b). A run that continues the store of another program must not use `peerWiden`
+  as it is for the sides of its peers: that first looks for an exact side (`peerMet`), by pairs of states that are of
+  one contract at both ends, where only the widest side is right (durable-l0.md, section 3, "A contract that changed").
 - **OP-13, an entity's name is written whole.** The name of an instance is in every line the adapters write of it, in the
   ids of the messages it sends (`<entity>:<run>:<n>`) and in the URLs; for a `per k` component it is the key without its
   `#`. docs/spec.md ("Routing") says that it is an address and must not be personal data, which nothing checks. Solution:

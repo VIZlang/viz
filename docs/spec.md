@@ -365,7 +365,8 @@ service Orders {
     `too_many_conversations`.
 - **`key exchange`**: one conversation at a time, whose key is not visible (`risk!Ask`, `on risk?Yes`). It
   closes when its component state is final. On a `requires` port the runtime gives each exchange an id; a
-  reply with the id of a closed exchange is stale and is discarded.
+  reply with the id of a closed exchange is stale and is discarded. A reply with no id, as a VIZ service sends it, is
+  read in the exchange that is open.
 - **`per k: K`** after `component C for S` makes one instance of the component per value of `K`, created
   on its first message. Every `provides` port must be keyed by `K`; on those ports the instance key is
   implicit (`on cli?Open`, `send cli!Done`) and readable as `k`. Properties are per instance. The checker

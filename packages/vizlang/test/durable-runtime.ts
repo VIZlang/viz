@@ -1141,6 +1141,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["    if (d.sides !== SIDES) this.peerWiden(inst);\n", ""]] },
   { name: "sides-mark-unwritten", what: "L0-F17: the rules of the sides are not stored, so each read widens them", file: "runtime/index.ts",
     edits: [["...(i.peer.size ? { sides: SIDES } : {}),", ""]] },
+  { name: "sides-exact-with-loss", what: "a side that an older version stored is exact again with a `loss` budget (a message given up that arrives late settles one that was not handed over)", file: "runtime/index.ts",
+    edits: [['this.hasFault(i, "dup") || this.hasFault(i, "loss") || this.brokerOf(i)', 'this.hasFault(i, "dup") || this.brokerOf(i)']] },
   { name: "unit-turned-by-its-first", what: "L0-F16: the runtime says that the first message of a unit turned it away", file: DUR,
     edits: [["deliveries: ds, turned: last }", "deliveries: ds, turned: ds[0] }"]] },
   { name: "handoff-body-string", what: "11.2: the hand-off's body written as a string (Node then writes the header block in UTF-8: a signed value with a character of U+0080 to U+00FF verifies nowhere)", file: HTTP,
@@ -9803,6 +9805,43 @@ service C { requires cli: Cli max 1  provides adm: Adm  time { timer lag 60s } }
   } finally { await s.close(); await hang.close(); }
 }
 
+/** A client that gives a message up within the `loss` budget and goes on, and whose old request arrives later (section 6.7,
+ *  "Where the peer is known again"): here A, which a client that took M would send too. On a store that an older version
+ *  wrote, M is not settled by it, and is handed over. */
+async function olderLoss(mod: Mod, f: Fails, b: Backend): Promise<void> {
+  const gen = await generatedFor(mod, load(`type K = opaque
+contract Adm { message Do(k: K)  queue 1  protocol { initial I  I ? Do -> I } }
+contract Cli { key k: K  message X  message A  message N  message B  message Y  message M  queue 3
+  protocol { initial I  I ? X -> S  S ? A -> S2  S2 ? N -> T  S ? N -> T  T ! Y -> P  P ? B -> W  W ! M -> V  V ? A -> E } }
+service S { provides cli: Cli max 1  provides adm: Adm  faults { loss 1 on cli } }`, `component T for S { var st: map K -> { s: int[1..3] } max 1  on adm?Do(k) { }
+  on cli[k]?X { st[k] = { s: 1 } }  on cli[k]?N { send cli[k]!Y }  on cli[k]?B { st[k] = { s: 3 }  send cli[k]!M }
+  on cli[k]?A { if k in st { if st[k].s == 3 { remove st[k] } } } }`), "older-loss");
+  const be = backendOf(mod, b), hs: DurT.HandOff[] = [];
+  const old = new mod.D.DurableRuntime(gen, { store: be.forRun(), generation: 1, copies: () => false, transport: (h) => { hs.push(h); }, onNotice: () => {}, onBreach: () => {}, onUnknown: () => {} });
+  old.start();
+  const { inner } = old as unknown as { inner: RtT.Runtime }, now1 = inner.exportInstance.bind(inner);
+  inner.exportInstance = (x) => { const d = now1(x); if (!d) return d; const { sides: _mark, ...known } = d; return known as typeof d; };
+  const say = (m: string) => old.receive("e", "cli", m, [], { id: m, key: "#a", ack: () => {} }).outcome;
+  const first = [say("X"), say("N")];
+  hs[0]?.done("taken");
+  first.push(say("B"));
+  const marked = "sides" in old.payload("e")!.inst!, peer = await fakeServer(), came: string[] = [];
+  let open = false;
+  peer.by.set("e", (q, res) => {
+    if (open) came.push(q.path.split("/").pop()!);
+    res.writeHead(open ? 200 : 502, { "content-type": "application/json" }).end(open ? JSON.stringify({ outcome: "received" }) : "{}");
+  });
+  const s = await mod.H.serveDurable(gen, { store: be.forRun(), generation: 2, peers: { cli: peer.url }, peerAuth: "none", retryDelay: 20, attempts: 10_000, onBreach: () => {}, onNotice: () => {} });
+  try {
+    const r = await rawSend(s.url, "/v0/e/cli/A", { "content-type": "application/json", "conversation-key": "#a", "message-id": "A" }, "{}");
+    const got = (JSON.parse(r.body.toString()) as { outcome: string }).outcome, held = Object.values(s.runtime.snapshot("e").in_flight).flat().length;
+    open = true;
+    if (held) await until(() => came.length > 0);
+    f.ok(first.join() === "received,received,received" && !marked && got === "received" && held === 1 && came.join() === "M",
+      `[${b}] on a store of an older version, a message that its client gave up and that arrives later settles nothing, and M is handed over (${first.join()}, then A ${got}; ${held} in flight; the client gets ${came.join() || "nothing"})`);
+  } finally { await s.close(); await peer.close(); }
+}
+
 async function gatePeerHandoffs(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const sink = await sinkGen(mod), impl = await implGen(mod);
   const pair = () => crypto.generateKeyPairSync("ed25519");
@@ -10018,6 +10057,7 @@ async function gatePeerHandoffs(mod: Mod, f: Fails, b: Backend): Promise<void> {
     await unitsTurnedAway(mod, f, b);
     await unitsTold(mod, f, b);
     await olderSides(mod, f, b);
+    await olderLoss(mod, f, b);
 
     // `peerAuth` holds what 11.2 writes and nothing else: a private key given for a peer, in any form, a Map, a field it
     // does not have are refused before the runtime starts; what `createPublicKey` takes for a public key is taken
@@ -16038,7 +16078,7 @@ const OWN_GATE: Record<string, string[]> = {
     "peer-none-marks-known", "peer-mark-inherited", "peer-mark-unsaid-kept", "peer-mark-outlives",
   ],
   "peer-handoffs": [
-    "unit-answers-for-its-first-rejection", "unit-turned-by-its-first", "unit-rejections-unread", "unit-rejections-of-the-first", "unit-rejection-without-cause", "window-rejection-without-cause", "sides-mark-unread", "sides-mark-unwritten",
+    "unit-answers-for-its-first-rejection", "unit-turned-by-its-first", "unit-rejections-unread", "unit-rejections-of-the-first", "unit-rejection-without-cause", "window-rejection-without-cause", "sides-mark-unread", "sides-mark-unwritten", "sides-exact-with-loss",
     "handoff-body-string", "untravelled-cause-unnamed", "retry-after-any-date", "retry-after-asctime-unread",
     "retry-after-impossible-date", "retry-after-century", "timeout-over-longest-timer", "peer-key-private-encoded", "pause-over-longest-timer",
     "receiver-403-silent", "receiver-403-every", "receiver-403-unbounded", "recorded-not-run-uncoded",
