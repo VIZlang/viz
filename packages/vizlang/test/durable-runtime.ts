@@ -6081,10 +6081,10 @@ async function refusedUnitsKeep(mod: Mod, f: Fails, b: Backend): Promise<void> {
     // two timed properties: an entry for each
     now = 1000;
     const t = start(g2);
-    t.go("Ask"); now = 1120; t.go("Ping"); const at1 = took(); now = 1200;
+    const asked = t.go("Ask"); now = 1120; const pinged = t.go("Ping"), at1 = took(); now = 1200;
     t.go("Ping"); t.go("Ping"); t.bad("Ping"); t.bad("Ping");
     const at2 = took();
-    f.ok(at1 === "first" && at2 === "second" && t.ledger() === "first|1000,second|1000", `[${b}] two timed properties of one trigger: each response reported once, at its own bound (${at1}; ${at2}; ${t.ledger()})`);
+    f.ok(at1 === "first" && at2 === "second" && t.ledger() === "first|1000,second|1000", `[${b}] two timed properties of one trigger: each response reported once, at its own bound (${at1}; ${at2}; ${t.ledger()}; ${String(asked)}; ${String(pinged)})`);
     // a payload written before the rule: a tick of the durable runtime drops the entry of a response answered, by a commit
     now = 1000;
     const old = start(g), inner = (old.d as unknown as { inner: { exportInstance(x: string): RtT.InstanceData | null } }).inner, real = inner.exportInstance;
