@@ -7,6 +7,8 @@ import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
+import v8 from "node:v8";
+import vm from "node:vm";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -263,6 +265,22 @@ async function operator(h: H) {
     must(await until(() => x.ab() === "AB"), `the peer got ${x.ab()}`);
     must((as === "taken" ? !x.lost.length : json(x.lost) === '["A: settled by the operator: seen in its log"]') && x.told.some((t) => /settled as '(taken|lost)' by the operator: seen in its log/.test(t)), `lost ${json(x.lost)}, told ${json(x.told)}`);
   });
+  // a host's `fetch` that throws, and does not reject: the try failed, and the operator's word after it leaves no rejection behind
+  const real = globalThis.fetch, loose: string[] = [], note = (e: unknown) => { loose.push(String(e)); };
+  process.on("unhandledRejection", note);
+  try {
+    let threw = 0;
+    globalThis.fetch = (() => { threw++; throw new Error("the host's fetch"); }) as typeof fetch;
+    await sends(h, [], { retryDelay: 3_600_000 }, async (x) => {
+      must(await until(() => threw >= 2), "no try is made");
+      await sleep(5);
+      globalThis.fetch = real;
+      await x.s.settleMessage(x.s.runtime.snapshot("e").in_flight.out[0], "taken", "seen in its log");
+      must(await until(() => x.ab() === "B"), `after a fetch that throws, the peer got ${x.ab()}`);
+      await sleep(5);
+      must(!loose.length, `after a fetch that throws, nobody handles ${loose.join("; ")}`);
+    });
+  } finally { globalThis.fetch = real; process.off("unhandledRejection", note); }
   let asked = 0, took = 0;
   await sends(h, [drop, say(403)], { retryDelay: 400 }, async (x) => {
     must(await until(() => took > 0) && took < 300 && await until(() => x.ab() === "AAB"), `settleMessage in the notice: settled after ${took} ms; the peer got ${x.ab()}`);
@@ -284,6 +302,18 @@ async function operator(h: H) {
         must(await until(() => ended && got().endsWith("B")) && got() === "AB" && x.lost.length === (as === "lost" ? 1 : 0), `settleMessage as ${as} while peers is read: the peer got ${got()}; lost ${json(x.lost)}`);
       }, peers);
     } finally { await p.close(); }
+  }
+  // at the very first try, while the step that sends the message is still going on
+  for (const as of ["taken", "lost"] as const) {
+    const p = await peer(), lost: string[] = [];
+    let said: Promise<string> | undefined;
+    const peers = { by: p.url, get out() { said ??= s.settleMessage(s.runtime.snapshot("e").in_flight.out[0], as, "seen in its log").then(() => `settled, ${s.runtime.snapshot("e").in_flight.out.length} left`, (e: Error) => e.message); return p.url; } };
+    const s = await h.serveHttp(pair, { onNotice: () => {} }, { peers, retryDelay: 1, onLost: (o, why) => { lost.push(`${o.msg}: ${why}`); } });
+    try {
+      s.runtime.receive("e", "cli", "Go", []);
+      await s.idle();
+      must(/^settled/.test(await said!) && p.got.filter((m) => m !== "Z").join("") === "B" && lost.length === (as === "lost" ? 1 : 0), `settleMessage as ${as} at the first try: ${await said}; the peer got ${p.got.join("")}; lost ${json(lost)}`);
+    } finally { await s.close(); await p.close(); }
   }
 }
 
@@ -387,8 +417,155 @@ async function discards(h: H, retryDelay: number, rounds: number, act: Act) {
   } finally { await s.close(); await p.close(); }
 }
 
-const GATES: Record<string, (h: H) => Promise<void>> = { channel, answers, late, records, pace, closing, operator, down, timeouts };
+const ASK = `${GO}contract Ask { message Q(n: int[0..3])  message R(n: int[0..3])  protocol { initial I  I ? Q -> W  W ! R -> I } }
+contract Two { message A  message B  message R  queue 2  protocol { initial I  I ? A -> S  S ? B -> T  T ! R -> I } }
+contract May { message A  message R  protocol { initial I  I ? A -> S  I ! R -> J  S ! R -> S } }\n`;
+const ASKER = [`${ASK}service C { requires q: Ask  provides cli: C }`, "component X for C { var n: int[0..3] = 0  on cli?Go { if n == 0 { n = 1  send q!Q(1) } }  on q?R(k) { if n < 3 { n = n + 1  send q!Q(n) } } }"] as const;
+const REPLIER = [`${ASK}service S { provides q: Ask }`, "component Y for S { on q?Q(n) { send q!R(n) } }"] as const;
+const TWOS = [`${ASK}service C { requires q: Two  provides cli: C }`, "component X for C { var did: bool = false  on cli?Go { if not did { did = true  send q!A  send q!B } }  on q?R { } }"] as const;
+const MAYS = [`${ASK}service C { requires q: May  provides cli: C }`, "component X for C { var did: bool = false  on cli?Go { if not did { did = true  send q!A } }  on q?R { } }"] as const;
+const AGAIN = [`contract Once { message Q  message R  message Z  message N  queue 4  protocol { initial I  I ? Q -> W  W ! R -> X  X ! Z -> S  S ? N -> I } }
+service S { provides q: Once dedup }`, "component Y for S { on q?Q { send q!R  send q!Z }  on q?N { } }"] as const;
+const ASKS = [`${GO}contract One { message Q  message R  queue 1  protocol { initial I  I ? Q -> W  W ! R -> I } }\nservice C { requires q: One  provides cli: C }`, "component X for C { on cli?Go { send q!Q }  on q?R { } }"] as const;
+const [asking, replier, twos, mays, again, asks] = await Promise.all([ASKER, REPLIER, TWOS, MAYS, AGAIN, ASKS].map(([s, c]) => gen(s, c)));
+
+/** What the peer sends next can say that it took a message whose every answer was lost: the adapter then goes on, at once. Its
+ *  late tries are copies to the receiver, which has its id. A message that no try can have brought, and one that the peer's
+ *  next message says nothing of, are sent on */
+async function implied(h: H) {
+  proved(...ASKER, "the client of the lost answers");
+  proved(...REPLIER, "the server of the lost answers");
+  await Promise.all((["serveHttp", "serveDurable"] as const).flatMap((to) => (["", "hangs", "slow"] as const).map(async (answers) => {
+    // each request's first copy is held on its way until the end, its second is taken, and no answer comes back; or the first
+    // is taken, and its connection stays open with no answer (`hangs`), or gets it a little after the reply (`slow`)
+    const hangs = answers !== "", how = `${to}${hangs ? `, a try whose answer ${answers === "slow" ? "is slow" : "never comes"}` : ""}`;
+    const urls = { c: "", s: "" }, held: (() => void)[] = [], taken: string[] = [], lost: string[] = [], seen = new Set<string>();
+    let closed = 0;
+    const proxy = http.createServer((q, r) => {
+      const xs: Buffer[] = [];
+      q.on("data", (x: Buffer) => xs.push(x));
+      q.on("end", () => {
+        const id = String(q.headers["message-id"]), body = Buffer.concat(xs);
+        const go = () => { const o = http.request(urls.s + q.url, { method: "POST", headers: q.headers }, (a) => { a.resume(); a.on("end", () => { taken.push(`${JSON.parse(String(body)).n}:${a.statusCode}${a.headers["idempotent-replayed"] ? "r" : ""}`); }); }); o.end(body); };
+        r.on("close", () => { if (!r.writableEnded) closed++; });
+        if (answers === "slow") setTimeout(() => { r.end("{}"); }, 100);
+        if (hangs || seen.has(id)) go(); else { seen.add(id); held.push(go); }
+        if (!hangs) r.destroy();
+      });
+    });
+    await new Promise<void>((ok) => { proxy.listen(0, "127.0.0.1", ok); });
+    const peers = { get q() { return urls.c; } };
+    const s = to === "serveHttp" ? await h.serveHttp(replier, { onNotice: () => {} }, { peers, retryDelay: 1 })
+      : await h.serveDurable(replier, { store: new MemoryStore(), generation: 1, peerAuth: "none", peers, retryDelay: 1, onNotice: () => {}, onBreach: () => {} });
+    const c = await h.serveHttp(asking, { onNotice: () => {} }, { peers: { q: `http://127.0.0.1:${(proxy.address() as net.AddressInfo).port}` }, retryDelay: 300, timeout: 1500, onLost: (o, why) => { lost.push(`${o.msg}: ${why}`); } });
+    Object.assign(urls, { c: c.url, s: s.url });
+    try {
+      c.runtime.receive("e", "cli", "Go", []);
+      const n = () => Number(c.runtime.snapshot("e").variables.n), t0 = performance.now();
+      must(await until(() => n() === 3 && !c.runtime.snapshot("e").in_flight.q.length, 6000), `${how}: the queue waits for an answer to a message that its peer replied to: ${n()} of 3 questions asked`);
+      const ms = performance.now() - t0;
+      must(ms < 1700, `${how}: it waits out the pause between two tries, or a try with no answer (${ms} ms)`);
+      must(await Promise.race([c.idle().then(() => true), sleep(2000).then(() => false)]) && !lost.length, `${how}: idle does not resolve, or a message is told lost: ${json(lost)}`);
+      const was = taken.filter((x) => !x.endsWith("r")).join();
+      for (const go of held) go();
+      must(await until(() => taken.length >= (hangs ? 3 : 6)) && was === "1:200,2:200,3:200" && taken.filter((x) => !x.endsWith("r")).length === 3 && c.runtime.snapshot("e").variables.n === 3, `${how}: a late try is taken as a new message: ${taken.join()}`);
+      if (hangs) must(answers === "slow" ? !closed : closed >= 2, `${how}: ${closed} tries were cut`);
+    } finally { await c.close(); await s.close(); proxy.closeAllConnections(); proxy.close(); }
+  })));
+  const run = async (g: Generated, script: Record<string, Act[]>, retryDelay: number, f: (s: HttpT.HttpRuntime, p: Awaited<ReturnType<typeof peer>>) => Promise<void>) => {
+    const p = await peer(script), s = await h.serveHttp(g, { onNotice: () => {} }, { peers: { q: p.url }, retryDelay });
+    try { s.runtime.receive("e", "cli", "Go", []); await f(s, p); } finally { await s.close(); await p.close(); }
+  };
+  const reply = (s: HttpT.HttpRuntime) => { const d = s.runtime.receive("e", "q", "R", []); must(d.outcome === "received", `the reply is ${d.outcome}`); };
+  // A may have come, B never left this side, though the reply says that both came
+  await run(twos, { A: Array<Act>(1000).fill(drop) }, 20, async (s, p) => {
+    must(await until(() => p.got.length > 0), "no try is made");
+    await sleep(5);
+    reply(s);
+    must(await until(() => p.got.includes("B")), `a message that was never sent is taken for one that came: the peer got ${p.got.join("")}`);
+  });
+  // every try of A was answered as not taken, though the reply says that it came
+  await run(twos, { A: Array<Act>(4).fill(say(429)) }, 20, async (s, p) => {
+    must(await until(() => p.got.length > 0), "no try is made");
+    await sleep(5);
+    reply(s);
+    must(await until(() => p.got.includes("B")) && p.got.join("") === "AAAAAB", `a message whose every try was turned away is taken for one that came: the peer got ${p.got.join("")}`);
+  });
+  // R was taken, as N says. The copies of R and Z that a repeated Q brought have the ids of those: R does not wait for its copy
+  {
+    const p = await peer({ R: Array<Act>(1000).fill(drop) }), s = await h.serveHttp(again, { onNotice: () => {} }, { peers: { q: p.url }, retryDelay: 20 });
+    try {
+      const saw = [["Q", "q1"], ["Q", "q1"], ["N", "n1"]].map(([m, id]) => s.runtime.receive("e", "q", m, [], { id }).outcome);
+      must(saw.join() === "received,replayed,received", `a repeated question is ${saw.join()}`);
+      must(await until(() => p.got.includes("Z")), `a message known to be taken waits for a copy with its id: the peer got ${[...new Set(p.got)].join("")}`);
+    } finally { await s.close(); await p.close(); }
+  }
+  // the peer may send this R before it takes A
+  await run(mays, { A: [drop, drop, drop] }, 20, async (s, p) => {
+    must(await until(() => p.got.length > 0), "no try is made");
+    reply(s);
+    must(await until(() => p.got.length === 4), `a message that a reply says nothing of is not sent on: the peer got ${p.got.join("")}`);
+  });
+}
+
+/** A try ends when it should, whatever a collection took of what `fetch` keeps: by its time, by the peer's reply, by the operator's
+ *  word, and before a close. The sender is warm (the engine keeps no variable of a compiled function past its last use), and each
+ *  request ends too: its peer sees the connection close */
+async function collected(h: H) {
+  v8.setFlagsFromString("--expose_gc");
+  const gc = vm.runInNewContext("gc") as () => void, N = 5;
+  let mode: "" | "no answer" | "half an answer" = "", closed = 0, n = 0;
+  const wrong: string[] = [], want = (ok: boolean, what: string) => { if (!ok) wrong.push(what); if (patience < 8000) must(!wrong.length, wrong[0]); };
+  const tries = new Map<string, number>(), p = http.createServer((q, r) => {
+    q.resume();
+    q.on("end", () => {
+      if (!mode) { r.end("{}"); return; }
+      const e = q.url!.split("/")[2];
+      tries.set(e, (tries.get(e) ?? 0) + 1);
+      r.on("close", () => { closed++; });
+      if (mode === "half an answer") { r.writeHead(200, { "content-length": "10" }); r.write("{"); }
+    });
+  });
+  await new Promise<void>((ok) => { p.listen(0, "127.0.0.1", ok); });
+  const url = `http://127.0.0.1:${(p.address() as net.AddressInfo).port}`, loose: unknown[] = [], hear = (e: unknown) => { loose.push(e); };
+  process.on("unhandledRejection", hear);
+  // (a `fetch` that hears of no abort at all: its request goes on, so the try counts as one that may be taken)
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (r: Request) => real(r.url, { method: r.method, headers: r.headers, body: await r.text() })) as typeof fetch;
+  try {
+    await sends(h, [hang, say(403), say(200)], { timeout: 60 }, async (x) => { const ok = await until(() => x.ab() === "AAAB", 1500) && !x.lost.length; if (!ok) await x.p.close(); must(ok, `a fetch that hears of no abort: the peer got ${x.ab()}; lost ${json(x.lost)}`); });
+  } finally { globalThis.fetch = real; }
+  try {
+    for (const how of ["no answer", "half an answer"] as const) for (const end of ["time", "reply", "word", "close"] as const) {
+      const s = await h.serveHttp(asks, { onNotice: () => {} }, { peers: { q: url }, retryDelay: end === "reply" ? 20 : 3_600_000, timeout: end === "time" || end === "close" ? 400 : 3_600_000 });
+      const all = Array.from({ length: N }, (_x, k) => `e${k}`), go = (e: string) => s.runtime.receive(e, "cli", "Go", []).sent[0].id, reply = (e: string) => { s.runtime.receive(e, "q", "R", [], { id: `r${++n}` }); };
+      let ended = false;
+      try {
+        mode = "";
+        for (let k = 0; k < 160; k++) { all.forEach(go); await s.idle(); all.forEach(reply); }
+        mode = how; tries.clear(); closed = 0;
+        const ids = all.map(go);
+        must(await until(() => tries.size === N), `${end}: no try is made`);
+        await sleep(20);
+        for (let k = 0; k < 5; k++) { gc(); await sleep(2); }
+        const what = `${how}, ended by ${end === "word" ? "settleMessage" : `the ${end}`}, after a collection`;
+        if (end === "reply") { for (const e of all) { reply(e); go(e); } want(await until(() => [...tries.values()].every((x) => x === 2), 1500), `${what}: ${[...tries.values()].filter((x) => x === 1).length} of ${N} queues wait`); }
+        if (end === "word") want(await Promise.race([Promise.all(ids.map((id) => s.settleMessage(id, "taken", "seen in its log"))).then(() => true), sleep(1500).then(() => false)]), `${what}: it does not resolve`);
+        if (end === "time" || end === "word" || end === "reply") want(await until(() => closed >= N, 1500), `${what}: ${N - closed} of ${N} requests go on`);
+        else want(await Promise.race([s.close().then(() => true), sleep(1500).then(() => false)]), `${what}: close does not resolve`);
+        ended = true;
+      } finally { p.closeAllConnections(); if (ended) await Promise.race([s.close(), sleep(1500)]); }
+    }
+    await sleep(20);
+    must(!wrong.length, wrong.join("; "));
+    must(!loose.length, `a try that was ended leaves a rejection: ${String(loose[0])}`);
+  } finally { process.off("unhandledRejection", hear); p.closeAllConnections(); p.close(); }
+}
+
+const GATES: Record<string, (h: H) => Promise<void>> = { channel, collected, implied, answers, late, records, pace, closing, operator, down, timeouts };
 const SAYS: Record<string, string> = {
+  collected: "a try ends by its time, its peer's reply, the operator's word and before a close, whatever a collection took",
+  implied: "a message whose answers are all lost, and which its peer's next message shows taken: the queue goes on at once, and a late try is a copy",
   channel: "Node's own fetch tells each connection that was never made on the channel that serveHttp reads",
   answers: "each answer, after a try with no answer and without one: the next message goes only once no try of this one can be taken",
   late: "a request held on its way comes before the next message or not at all, with a loss budget and without, over both receivers",
@@ -434,9 +611,20 @@ const MUTANTS = [
   M("pace", "a refusal is told at each try", "        refused ||= over;\n", ""),
   M("pace", "a close does not say that a try may be taken", "${open ? \" (a try", "${!open ? \" (a try"),
   M("closing", "the close waits for no try", "do { await idle(); await new Promise((r) => { setImmediate(r); }); } while (pending.size);", "await new Promise((r) => { setImmediate(r); });"),
-  M("operator", "the operator's word does not end a wait", "      turn.ended?.();\n", ""),
+  M("operator", "the operator's word does not end a wait", "      turn.cut.abort();\n      turn.ended?.();\n", "      turn.cut.abort();\n"),
   M("operator", "the operator's word does not end a try", "      turn.cut.abort();\n", ""),
   M("operator", "the operator's word while peers is read is not heard", "      if (turn.word) break;\n      if (over && !open) break;\n", "      if (over && !open) break;\n"),
+  M("collected", "nobody keeps the request of a try", "          turn.req = req;\n", ""),
+  M("collected", "a try ends only when its fetch does", ", ended]);", "]);"),
+  M("operator", "a fetch that throws leaves a rejection behind", "[asked(req)", "[fetch(req)"),
+  M("implied", "a message that its peer replied to waits for an answer", "(open && o.ref === undefined)", "false"),
+  M("implied", "a message that no try can have brought is taken for one that came", "(open && o.ref === undefined)", "(o.ref === undefined)"),
+  M("implied", "a message that a reply says nothing of is not sent on", " && !runtime.inFlight(o.entity, o.ref ?? o.id);", ";"),
+  M("implied", "a message known to be taken waits for a copy with its id", "!runtime.inFlight(o.entity, o.ref ?? o.id)", "!Object.values(runtime.snapshot(o.entity).in_flight).some((ids) => ids.includes(o.id))"),
+  M("implied", "a try that hangs keeps the queue, though its peer replied", "setTimeout(() => turn.cut.abort(), Math.min(Math.max", "setTimeout(() => {}, Math.min(Math.max"),
+  M("implied", "a try is cut as soon as its peer replied, before a slow answer", "cutting ??= setTimeout(() => turn.cut.abort(), Math.min(Math.max(1, retryDelay), MAX_WAIT)).unref();", "turn.cut.abort();"),
+  M("implied", "the queue waits out the pause of a message that its peer replied to", "queueMicrotask(() => { looks.get(q)?.(); });", ""),
+  M("operator", "the operator's word at the first try finds no send", "      if (!pending.has(id)) await Promise.resolve();\n      await pending.get(id)?.[0];\n", "      const [run] = pending.get(id)!;\n      await run;\n"),
   M("operator", "a message settled as taken is lost", "({ as: end, why } = turn.word)", "({ why } = turn.word)"),
   M("operator", "a message that waits is settled as the first", "if (!turn || turn.word) throw", "if (false) throw"),
   M("down", "a peer that is down may have taken the message", "if (!neverLeft(e)) open = true;", "open = true;"),
@@ -451,7 +639,7 @@ const MUTANTS = [
   M("down", "a port that fetch refuses may have taken the message", "if (badPort(e)) {", "if (false) {"),
   M("down", "a URL that cannot be used loses a message with a try that may come", "if (over && !open) break;", "if (over) break;"),
   M("down", "a connection with no TLS may have taken the message", "typeof error === \"object\") unmade", "typeof error === \"object\" && \"syscall\" in error) unmade"),
-  M("timeouts", "the pause after a try outlives the message", "if (discarded(o)) { wait = undefined; continue; }", ""),
+  M("timeouts", "the pause after a try outlives the message", "if (needless(o, open)) { wait = undefined; continue; }", ""),
   M("timeouts", "what a timeout discarded is sent on", "{ end = \"gone\"; break; }", "{ }"),
 ];
 if (!only) {

@@ -669,7 +669,7 @@ async function waits(h: H) {
       for (const e of ["e", "e", "f"]) ids.push(s.runtime.receive(e, "cli", "Go", []).sent[0].id);
       for (let i = 0; i < 200 && long.length < before + 2; i++) await new Promise((r) => real(r, 5));
       must(long.length === before + 2 && !lost.length, `${long.length - before} messages wait for their next try, 2 expected`);
-      await Promise.race([s.close(), new Promise((r) => real(r, 1000))]);
+      must(await Promise.race([s.close().then(() => true), new Promise<boolean>((r) => real(() => { r(false); }, 1000))]), "a close while messages wait for their next try does not end");
       must(n === 2 && cleared === 2, `after close, ${n} tries, 2 expected, and ${2 - cleared} waits that hold the process`);
       const told = ids.map((id) => lost.filter((x) => x.startsWith(`${id} the HTTP adapter is closed`)).length);
       must(json(told) === "[1,1,1]" && lost.length === 3 && lost.findIndex((x) => x.startsWith(ids[0])) < lost.findIndex((x) => x.startsWith(ids[1])), `once close resolves, the messages told lost are ${json(lost)}`);

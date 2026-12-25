@@ -864,7 +864,8 @@ service S {
   names it once when the run starts, the messages it had sent are still handed on, a retry of a request it took is
   answered, and any other request gets 503 with `Retry-After: 60`: it was not taken, and may be sent again. A sender of
   `serveDurable` keeps the message and sends it again after that time; one of `serveHttp` sends
-  it again after longer and longer waits, up to its `attempts` if the host set them. To go on
+  it again after longer and longer waits; if the host set `attempts`, they end the message as lost, but only when no
+  earlier try of it may still be taken. To go on
   with the instance, run the version that stored it on that store, and give the new version a store of its own.
 - The rules and their proof are in [docs/design/item4-proof.md](design/item4-proof.md).
 
@@ -1837,7 +1838,8 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   request after it; the refusal comes from a host callback that calls the runtime itself.)
 - Outgoing: each message the component sends is POSTed to the peer of its port with `Message-Id` and
   `Idempotency-Key` set to its id, and `Conversation-Key` on a keyed port. **The adapter goes on to the next message of a queue
-  only once no try of this one can still be taken** (docs/design/durable-l0.md, L0-F19); until then it sends the same
+  only once no try of this one can still be taken as a new message** (docs/design/durable-l0.md, L0-F19). That holds if its
+  receiver keeps the id on record until every earlier request with it has come or can come no more. Until then it sends the same
   message again, after `retryDelay` (200 ms), then after waits that double, up to 128 times that. What an answer proves:
   - *The message is settled*: a 2xx, whoever gives it; and an answer that the receiver gives from its record of the id
     (a 409 `rejected` or 429 `refused` with `Idempotent-Replayed: true`, or a 500 `runtime.recorded_not_run`).
@@ -1850,6 +1852,9 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
     taken yet, so from then on only an answer of the first kind ends the message, whatever refusals come. The host is told
     through `onNotice` at the first refusal that does not change, or after three tries, and again every 32 tries. Once it
     knows what became of the message, `settleMessage(id, "taken" | "lost", reason)` ends the tries, and the queue goes on; the adapter cannot check that word.
+    A later message of the peer can say it too: one that the peer sends only once it has taken this one (its answer in a
+    contract of a request and a reply, say). Then nothing more of this one is sent, the queue goes on, and the host is
+    told nothing, as after a 2xx.
 
   The words of an answer (`rejected`, `refused`, `violation`, `deferred`, the codes) are believed whoever gives them. `peers`
   is read at each try, so a peer may move; the new URL must be the same receiver's, with its record of ids, since a try sent to the
@@ -1877,8 +1882,8 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   `onLost` queued before `close`, an in-process delivery) leaves its timers to the host, and a message it sends is
   lost (settled, and passed to `onLost`). A message that waits for its next try when the adapter closes is not kept waiting:
   it is settled as lost and passed to `onLost`, once, and so is each one behind it on its queue. One whose try is in
-  flight goes on until its answer or its `timeout`. The promise of `close` resolves once all of them are settled and passed to `onLost`, so a host
-  may exit then; `why` says when a try of one may still be taken. (`serveDurable` ends its waits in the same way; it settles nothing at `close`, and the next run hands the units again.)
+  flight goes on until its answer or its `timeout`. The promise of `close` resolves once all of them are settled and `onLost` has been called for each lost one, so a host
+  may exit then. It does not wait for a promise that `onLost` returns: a host whose `onLost` has work to end waits for that itself; `why` says when a try of one may still be taken. (`serveDurable` ends its waits in the same way; it settles nothing at `close`, and the next run hands the units again.)
 
 In either mode, an adapter that cannot listen (its port taken, say) rejects, with nothing left running. Once it listens,
 an error of its server (the `server` it returns) is the host's: without an `error` listener, Node throws it, uncaught;
@@ -1895,13 +1900,18 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   start's look at the store and the fence, the look failed three times, or the store is one of the host's that can be read only once it is
   fenced and has no `look`. Then that run is over. What the instances have stored is not changed in any case: the messages that the service
   owes stay in the store, and a version that knows the names goes on from there. What was not taken is with its sender: a sender of `serveDurable`
-  keeps the message and hands it again; one of `serveHttp` sends it again until it is answered, for as long as its process runs; a client has no answer, and sends its request again with the same id.
+  keeps the message and hands it again; one of `serveHttp` sends it again until it is answered, for as long as its process runs (with `attempts` set, it gives the message up as lost after them if no try of it can have come: every connection refused, say); a client has no answer, and sends its request again with the same id.
 - `Idempotency-Key` is the message id (with `Message-Id`, both only if equal, else 400): a repeated request on a
   `provides` port whose step committed, also in an earlier run of the store, gets the step's response rebuilt from
   its commit record, with `Idempotent-Replayed: true`; nothing is run or committed. A retry whose commit left the
   response horizon gets a 500, and is not run; so does any other request with an id the instance has recorded and no
   record that answers it (below, Q10's bounds). The 500's `code` is `runtime.recorded_not_run`: it does not say that the
-  request was not taken.
+  request was not taken. A request that was rejected (409), or refused past `max` (429), is on record too: its id, in
+  the same conversation, gets the same answer, whatever the state is by then, also once its commit has left the response
+  horizon (for as long as the id is kept, below): **a client that wants to try again what got a 409 or a 429 sends a new
+  request, with a new id**. The same id in the same conversation asks only what became of the first one, whatever
+  message it comes with (where the adapter keeps a hash of each request, as in "Over HTTP", another content is refused).
+  On a port that takes no `Conversation-Key`, a `provides` port with `key exchange` among them, an id counts for the whole port.
 - Every request and every response carries `Viz-Store` (the store's id) and `Viz-Generation` (the generation of the
   run that sends or answers; with `peerAuth` keys, below, the answers written before the body is read, as 404, 405 and 413, carry
   neither); a request from a durable runtime also carries `Viz-Fence` and `Viz-Fence-Store`, the
@@ -1909,9 +1919,9 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   and a generation is a positive integer, else 400. A request of a store at a generation below the one the instance
   has taken of that store gets 412 (`"outcome": "fenced"`), and changes nothing; a sender that gets 412 stops its run,
   unless the answering run is itself at a generation below the one the sender has taken of the receiver (a stale
-  answer: the unit's outcome is unknown). Only a request the step takes (or discards or replays as a copy) raises
-  the receiver's fence and lets its `Viz-Fence` lift holds; one it rejects, committed as in 0.1, does neither, nor does
-  a unit of which it takes no message.
+  answer: the unit's outcome is unknown). A request that a commit answers raises the receiver's fence, one
+  that is rejected too, or a unit of which no message is taken. Only one that the step takes (or discards or replays as
+  a copy) lets its `Viz-Fence` lift holds.
 - The messages a step sends on one queue are handed as one unit. A unit of one message is POSTed as above, and a
   durable receiver takes such a request, when it carries the fencing headers and an id, as a unit of one. A unit
   of several is one `POST {base}/v0/{entity}/{port}` with body `{"messages": [{"message", "id", "fields"}, ...]}`. Its
@@ -1997,12 +2007,13 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   one message (which holds the sending instance's name), with a space or tab at an end, a control character or a
   character beyond Latin-1 (U+00FF). **Without `peerAuth` every request with a fencing header gets 403, and the sender
   takes no answer with fencing headers**: two durable services that exchange hand-offs configure keys, or `peerAuth:
-  "none"`, which takes the fencing headers from anyone (a forged one can raise a fence or lift a hold) and says so in a
-  notice at the start; it is set on both sides or on neither (a sender with keys, or without `peerAuth`, takes no
-  unsigned answer). A fence taken under `"none"` stays in the store after a switch to keys, a forged one too: the real
-  peer's hand-offs then get 412 and its run stops, until it is started with a generation above that fence, which the 412
-  names. With keys, the store's id and public key are written in a notice at the start (`onNotice`, or standard error
-  without it), for the peers' configuration.
+  "none"`, which takes the fencing headers from anyone (a forged one can raise a fence or lift a hold, and each store
+  id that a client makes up leaves a number in the instance for good) and says so in a notice at the start; it is set on
+  both sides or on neither (a sender with keys, or without `peerAuth`, takes no unsigned answer). A fence taken under
+  `"none"` stays in the store after a switch to keys, a forged one too: the real peer's hand-offs then get 412 and its
+  run stops, until it is started with a generation above that fence, which the 412 names. With keys, the store's id and
+  public key are written in a notice at the start (`onNotice`, or standard error without it), for the peers'
+  configuration.
 - Retention by age (docs/design/durable-proof.md 3.2, 3.7, L9a) is built in the durable runtime as an internal option
   that no host sets before item 9's milestone M3 (`serveDurable` refuses an option `aged` with a TypeError). On a
   port that has it, a request none of whose ids is recorded is answered 503, nothing committed or recorded, when it
@@ -2052,7 +2063,10 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   value of either outside its range (a fraction, a negative number, one beyond 2^53 - 1) is refused when the runtime
   is made; a copy whose record was dropped while its id is kept is a breach, and is
   not run; so is, on a keyed `dedup` port, a copy of an id taken in another conversation that finds no record in its
-  own (the 0.1 runtime runs it as a new record); beyond the ids kept, a copy cannot be told.
+  own (the 0.1 runtime runs it as a new record). The ids of messages that were rejected, or refused past `max`,
+  are kept too, up to `idHorizon` of them, each with its answer: a copy of one whose commit has left the response
+  horizon gets that answer and is not run, and none is a copy that spends a `dup`. (A unit with such a message and one
+  that was taken, or whose id is not kept, is a breach, and is not run.) Beyond the ids kept, a copy cannot be told.
 
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against
 `viz run`, in process and over HTTP, on traces that cover every protocol transition and every handler

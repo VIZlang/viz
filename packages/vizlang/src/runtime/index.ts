@@ -822,15 +822,6 @@ export function recordElsewhere(d: InstanceData | null, i: number, k: Value | nu
 /** Theorem 1' (4.7): whether the message `id`, seen on the `dedup` port `i`, was taken there before: a delivery of it
  *  made a `dedup` record, kept or dropped beyond the retention (in any conversation). An id whose delivery took nothing
  *  (the protocol rejected it, say: it is seen, and has no record) is not; its later delivery is no copy */
-/** the ids seen on port `i` whose delivery made a record, kept or dropped (`recordTaken` for every id, in one pass over
- *  the records: linear in the ids kept and the records, not their product) */
-export function recordsTaken(d: InstanceData | null, i: number): Set<string> {
-  const made = new Set<number>();
-  for (const r of d?.state.dd ?? []) if (r.p === i) made.add(r.id);
-  for (const k of d?.dropped ?? []) if (k.startsWith(`${i}|`)) made.add(Number(k.slice(k.lastIndexOf("|") + 1)));
-  return new Set((d?.seen[i] ?? []).filter(([, n]) => made.has(n)).map(([id]) => id));
-}
-
 export function recordTaken(d: InstanceData | null, i: number, id: string): boolean {
   const n = d?.seen[i]?.find(([x]) => x === id)?.[1];
   if (n === undefined) return false;
@@ -2782,6 +2773,12 @@ export class Runtime {
     }
   }
 
+  /** Whether a message sent is still in flight: `id` as `settle` takes it, so a replay's copy is told from the reply whose id
+   *  it has (`snapshot` gives the ids on the wire) */
+  inFlight(entity: string, id: string): boolean {
+    return [...(this.instances.get(entity)?.inflight.values() ?? [])].some((ids) => ids.includes(id));
+  }
+
   /** F1: the ids the replies of the `dedup` record of message `dedId` on port `i`, in the conversation of key `k`,
    *  were sent with, which its replay's `fresh` copies keep */
   private replyIds(inst: Instance, i: number, k: Value | null, dedId: number | undefined, fresh: number): string[] {
@@ -2803,11 +2800,16 @@ export class Runtime {
     return n !== undefined && inst.dropped.has(ddKey(i, k, n));
   }
 
-  /** The durable runtime, the copies of a unit (durable-proof.md 4.7): whether `port` keeps the message `id` among its ids
-   *  seen, in the instance of `entity` as it is now */
-  seenNow(entity: string, port: string, id: string): boolean {
-    const i = this.sem.ports.findIndex((p) => p.name === port);
-    return this.instances.get(entity)?.seen[i]?.has(id) === true;
+  /** The durable runtime, the copies of a unit (durable-proof.md 4.7): whether a message with the id `id` would be a copy on
+   *  `port` in the instance of `entity` as it is now (after the members of a unit run before it): `port` has the id among
+   *  those seen (a port that the component requires keeps one it rejected too) and, with `dedup`, its delivery made a record
+   *  (`recordTaken`) */
+  takenNow(entity: string, port: string, id: string): boolean {
+    const inst = this.instances.get(entity), i = this.sem.ports.findIndex((p) => p.name === port), n = inst?.seen[i]?.get(id);
+    if (!inst || n === undefined || !this.sem.ports[i].dedup) return n !== undefined;
+    if (inst.state.dd?.some((r) => r.p === i && r.id === n)) return true;
+    for (const k of inst.dropped ?? []) if (k.startsWith(`${i}|`) && k.slice(k.lastIndexOf("|") + 1) === String(n)) return true;
+    return false;
   }
 
   /** The durable runtime (src/runtime/durable/): the instance of `entity` as JSON (3.2 of
