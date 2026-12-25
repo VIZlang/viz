@@ -20,6 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
+import { LangError } from "../src/lang/ast.js";
 import { Runtime } from "../src/runtime/index.js";
 
 /** a contract: `to[s][m]`, the state that message `m` leads to from `s` (-1: none); the first `mine` messages are the
@@ -539,18 +540,29 @@ export async function codeOf(tmp: string, n: string, edits: Edit[]): Promise<typ
 }
 let made = 0;
 const programs = new Map<string, unknown>();
-/** `c` on `p` with the runtime `R` itself; null too where the checker refuses the contract, which `count` has */
+/** `c` on `p` with the runtime `R` itself; null too where the checker refuses the contract, which `count` has. Any other error,
+ *  one of the generated module too, is thrown */
 export async function playReal(tmp: string, R: typeof Runtime, c: Small, p: Port, left: World["left"], count: { worlds: number; checks: number; left?: number }): Promise<string | null> {
   const [svc, comp] = sources(c, p), k = `${svc}\n${comp}`;
   if (!programs.has(k)) {
-    let gen: unknown = null;
-    try { gen = await loadGenerated(load(svc, comp), tmp, `worlds-${++made}`); } catch { count.left = (count.left ?? 0) + 1; }
-    programs.set(k, gen);
+    let pair: ReturnType<typeof load> | null = null;
+    try { pair = load(svc, comp); } catch (e) { if (!(e instanceof LangError)) throw e; count.left = (count.left ?? 0) + 1; }
+    programs.set(k, pair && (await loadGenerated(pair, tmp, `worlds-${++made}`)));
   }
   const gen = programs.get(k), clock = { now: 0 };
   if (!gen) return null;
   const rt = new R(gen as never, { output: () => {}, clock: () => clock.now, schedule: () => {}, instanceKey: () => KEY } as never);
   return explore(R, c, p, left, count, { rt, clock });
+}
+/** What `playReal` leaves out: a contract that the checker refuses, and nothing else; a program whose module cannot be made or
+ *  loaded (its directory is a file) ends the run. Null, or what is wrong */
+async function leftOut(tmp: string): Promise<string | null> {
+  const file = path.join(tmp, "a-file"), count = { worlds: 0, checks: 0, left: 0 }, port = PORTS[0]!, one: Small = { states: 1, mine: 1, its: 1, to: [[0, 0]], ends: -1, late: -1 };
+  fs.writeFileSync(file, "");
+  const play = async (c: Small): Promise<string> => { try { return String(await playReal(file, Runtime, c, port, [0, 0, 0, 0, 0], count)); } catch (e) { return (e as { code?: string }).code ?? String(e); } };
+  // (the first has a queue of 0, which no contract may have)
+  const got = [`${await play({ ...one, queue: 0 })}, ${count.left} left out`, `${await play(one)}, ${count.left} left out`].join("; ");
+  return got === "null, 1 left out; EEXIST, 1 left out" ? null : `a contract refused, then a module that cannot be made: ${got}`;
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -575,6 +587,8 @@ async function main(argv: string[]): Promise<number> {
     const codes: [string, typeof Runtime][] = [["", Runtime], ["the widest start", await codeOf(tmp, "widest", [START])],
       ["each side bounded at once", await codeOf(tmp, "bounded", [{ from: "const PEER_PLACES_MAX = 8_192;", to: "const PEER_PLACES_MAX = 1;" }])],
       ["no settled message kept", await codeOf(tmp, "kept", [{ from: "const PEER_KEEP = 64;", to: "const PEER_KEEP = 0;" }])]];
+    const left = await leftOut(tmp);
+    if (left) { bad++; console.log(`  FAIL what is left out: ${left}`); }
     const total = { worlds: 0, checks: 0, contracts: 0 };
     let turn = 0;
     for (const row of mode ? WIDE : ROWS) for (const p of row.ports) {

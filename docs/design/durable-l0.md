@@ -2466,6 +2466,28 @@ test/peer-worlds.ts, with a contract and a mutation for this).
 - (c) *Every message on such a port may be a redelivery.* It is right, and nothing is stored. *Costs:* no message of a
   broker implies a receipt any more: a new Job does not settle the `Ack` of the one before.
 
+### L0-F22. A late copy of a rejected message, once its answer has left the index (open)
+
+**What.** A message that is taken raises the fence of its sender's store, so a hand-off of an earlier run of that store
+is refused after it. A committed rejection raises no fence. A sender's new run settles a message that was rejected, and
+only the response index then knows its id.
+
+**Reproduction.** On I ? Open -> B, B ? Close -> I, with `horizon: 1`: run 2 of a store hands `Close`, which is rejected
+in I and settled. Another client's `Open` takes the only place of the index. A copy of the same `Close` that run 1
+handed comes late, and is received. With a `horizon` that still holds the answer it is answered as rejected.
+
+**Consequence.** A message whose sender was told that it was not taken is taken, with no breach reported. It needs an
+earlier run's request that is still on its way, an answer that has left the index, no message of that store taken
+since, and a state that now takes the message. It is so for a message alone too, not only in a unit.
+
+**Solutions.** None is chosen here.
+
+- (a) *Every answer 200 to a VIZ sender raises the fence*, a rejection's too. An earlier run is over once a later one
+  has fenced its own store, so nothing of it is lost. *Costs:* one more write of the fence on the first rejection of a
+  run; and G5 of durable-op6.md and the rule that a rejection raises no fence have to be proved again.
+- (b) *The index keeps a rejection's entry until the store's fence is past its generation.* *Costs:* entries that no
+  horizon bounds.
+
 ### L0-F15. Two loops of a contract, once the two ends part: both directions of one key grow, and then wait (open)
 
 **What.** The two services on a contract can come to be in different places of it, and each goes on in its own model
@@ -2749,12 +2771,17 @@ in one commit. The points below settle what that asks. A choice that is open to 
    between them are never seen from outside, since there is one commit. *A deferral, a violation or a throw turns the
    whole unit away* (V). The messages before it could be kept only with a second kind of record, of a unit taken in
    part, on both ends: the sender would have to settle a part of a unit, and to hand the rest under the unit's name.
-   And a peer would see the unit's first messages without the others, which L5 of durable-proof.md excludes. Nothing
-   is lost by it: the unit stays at its sender, as a message that waits does, so it is a longer time on the network. A
+   And a peer would see the unit's first messages without the others, which L5 of durable-proof.md excludes. A deferral
+   loses nothing: the unit stays at its sender, as a message that waits does, so it is a longer time on the network. A
    violation or a throw is the receiver's own fault or its host's; of a proved receiver there is none under E1 to E5.
+   Its answer is a 500, which is a try, as it is for a message that comes alone: a unit whose tries (3 by default) all
+   had an answer that does not take it is settled `lost`, and the sender's host has the notice that says so. Where an
+   earlier run, or an attempt whose outcome is not known, may have handed it, it stays in flight (Lemma U of
+   durable-proof.md). So the host cannot count on such a unit being handed until the receiver is mended.
    The answer is that of the message that turned the unit away (`UnitAnswer.turned`): 503 with its `Retry-After`, or
-   500. It is not that of a message rejected before it, whose 409 would have the sender settle the whole unit `lost`
-   after its tries, where it only has to wait.
+   500 for a violation. It is not that of a message rejected before it, whose 409 would have the sender settle the whole
+   unit `lost` after its tries, where it only has to wait. A step that throws has no `UnitAnswer`: the error is thrown
+   to the caller of `receiveUnit`, and the adapter answers 500 with `"outcome": "error"` and no `deliveries`.
 2. *A unit in which nothing is taken is committed too, also a unit of one message* (V). Its answer is 200, with the
    outcome in the body, where it was 409 or 429 and the sender tried three times. The model takes the message off the
    network at its first arrival, and its outcome is the one of that arrival. It also ends a wait: a unit that an
@@ -2769,8 +2796,9 @@ in one commit. The points below settle what that asks. A choice that is open to 
    nothing new is stored and no bound changes, and a message that was rejected is rejected again whatever the state is
    by then. The monitors of Theorem 1' count a message that was not taken as they count one that came alone: not at
    all, but that a port which the component requires keeps the id of one it rejected, so a copy of it, in the same unit
-   too, is discarded and spends a `dup`. The unit raises the fence of its sender, and gives the echo of its own, if it took one message at least, as a
-   single one does.
+   too, is discarded and spends a `dup`, also when a later message of the unit moved that id out of the ids kept. The
+   unit raises the fence of its sender, and gives the echo of its own, if it took one message at least, as a single one
+   does. A retry that asks for some of the messages of a unit on record raises the fence only if one of those was taken.
 4. *The sender* settles the unit as taken. That is the model's step on every kind of port: the peer's `env_receive`
    takes the head of the queue off and moves the peer, or, where its state does not take the message, is `ignored` and
    leaves it (`peerTakes` does the same). For an opening refused past `max` and for a date outside its window the real

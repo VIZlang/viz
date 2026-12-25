@@ -2803,6 +2803,13 @@ export class Runtime {
     return n !== undefined && inst.dropped.has(ddKey(i, k, n));
   }
 
+  /** The durable runtime, the copies of a unit (durable-proof.md 4.7): whether `port` keeps the message `id` among its ids
+   *  seen, in the instance of `entity` as it is now */
+  seenNow(entity: string, port: string, id: string): boolean {
+    const i = this.sem.ports.findIndex((p) => p.name === port);
+    return this.instances.get(entity)?.seen[i]?.has(id) === true;
+  }
+
   /** The durable runtime (src/runtime/durable/): the instance of `entity` as JSON (3.2 of
    *  docs/design/durable-proof.md), or null when the runtime holds none. */
   exportInstance(entity: string): InstanceData | null {

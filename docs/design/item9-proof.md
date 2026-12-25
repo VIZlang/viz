@@ -573,7 +573,8 @@ library reads it.
 **Units, and a VIZ peer's message.** The rows 409 `rejected` and 429 are of a client's request with one message. A unit
 of messages, whoever sends it, is answered 200 with the outcome of each message in `deliveries`, also when none of them
 was taken (durable-l0.md, L0-F16). A deferred message or a refused step turns the whole unit away, with the 503 or the
-500 of that message, which is the last one in `deliveries`. A VIZ peer's message (fencing headers and an id) is a unit
+500 of that message, which is the last one in `deliveries`. A step that throws does too, with the row 500 `error`,
+which has no `deliveries`. A VIZ peer's message (fencing headers and an id) is a unit
 of one: its 409 or 429 is a 200 with the same body. Each of these outcomes has the class of its row above.
 
 ### 3.7 The durable mode
