@@ -672,6 +672,10 @@ const MUTATIONS: Mutation[] = [
     edits: [["if (kept ? kept.has(id) : takes(ds[k])) seen.add(id);", "if (takes(ds[k])) seen.add(id);"]] },
   { name: "unit-copy-is-any-message-taken", what: "Theorem 1' on a unit: on a requires port a reply of a closed exchange, repeated in the unit, spends a dup", file: DUR,
     edits: [["if (kept ? kept.has(id) : takes(ds[k])) seen.add(id);", "if (kept || takes(ds[k])) seen.add(id);"]] },
+  { name: "stale-with-none-open", what: "a reply that names a closed exchange, while none is open, is read as one that names none", file: "runtime/index.ts",
+    edits: [["(open === null ? this.gave(entity, opts.key) : opts.key !== open)", "(open !== null && opts.key !== open)"]] },
+  { name: "stale-any-key", what: "with no exchange open, a key that the runtime did not give is taken for a closed exchange", file: "runtime/index.ts",
+    edits: [["(open === null ? this.gave(entity, opts.key) : opts.key !== open)", "(opts.key !== open)"]] },
   { name: "unit-deferred-by-its-own", what: "L0-F9 on a unit: the durable runtime does not say that a message is one of a unit, whose own messages then defer it at every try", file: DUR,
     edits: [["{ sender: o.sender } : {}), unit: true });", "{ sender: o.sender } : {}) });"]] },
   { name: "unit-taken-by-its-first", what: "R3 and Theorem 1': a unit whose first message is rejected, and a later one taken, raises no fence of its sender and leaves no id", file: DUR,
@@ -3637,6 +3641,7 @@ async function gateUnit(mod: Mod, f: Fails): Promise<void> {
   f.ok(say(later) === "taken: rejected+received" && up.dr.payload("v")?.fence.ZS === 4 && up.dr.payload("v")?.mon.seen.cli?.join() === "v2" && stale instanceof mod.D.StaleGeneration,
     `a unit whose first message is rejected and a later one taken raises the fence of its sender, and leaves the id taken (${say(later)}; ${JSON.stringify(up.dr.payload("v")?.fence)}; ${JSON.stringify(up.dr.payload("v")?.mon.seen)}; then generation 3: ${String(stale).slice(0, 80)})`);
   await unitCopies(mod, f);
+    await staleWithNone(mod, f);
   const lone = up.dr.receive("u", "cli", "Open", [1], { id: "c1", ack: () => {} });
   const asUnitOne = up.dr.receiveUnit("u", "cli", unitOf([["Open", 1, "c1"]]), { ack: () => {} });
   f.ok(lone.outcome === "rejected" && say(asUnitOne) === "taken: rejected", `a message rejected alone, retried as a unit of one, has its outcome (${lone.outcome}; ${say(asUnitOne)})`);
@@ -3754,6 +3759,36 @@ service S { requires be: Back max 1  time { timer lag 1ms } }`, "component C for
   far.dr.receive("e", "be", "H", [], { id: "h", key: "#a", ack: () => {} });
   const long = unit(60, "p"), next = unit(1, "q");
   f.ok(long === "taken, 60 received" && next === "refused, 0 received", `a unit of 60 messages, each answered with two, is taken at the first try, and what comes after it waits (${long}; then ${next})`);
+}
+
+/** A reply that names a closed exchange, while none is open: it is discarded, also where the contract lets the peer open an
+ *  exchange with that message. One that names no exchange, or has a key that the runtime did not give, opens it as before. */
+async function staleWithNone(mod: Mod, f: Fails): Promise<void> {
+  const svc = (peerOpens: string) => `contract C { key exchange  message X  message Y  message A  message Late  queue 3
+  protocol { initial I  I ? X -> S  ${peerOpens}S ! A -> T  S after 5ms ! Late -> E  T ? Y -> E } }
+contract Adm { message Go  message On  queue 1  protocol { initial J  J ? Go -> J  J ? On -> J } }
+service V { requires cli: C  provides adm: Adm  time { timer lag 1ms } }`;
+  const comp = "component D for V { on adm?Go { send cli!X }  on adm?On { send cli!Y }  on cli?A { }  on cli?Late { } }";
+  const said: string[] = [];
+  for (const [how, peerOpens] of [["replies", ""], ["opens", "I ! A -> T  "]] as const) {
+    const gen = await generatedFor(mod, load(svc(peerOpens), comp), `stale-with-none-${how}`);
+    for (const names of ["the closed one", "none", "its own"] as const) for (const unit of [false, true]) {
+      let now = 1000;
+      const hs: DurT.HandOff[] = [], due: RtT.Scheduled[] = [], store = new mod.S.MemoryStore();
+      const dr = new mod.D.DurableRuntime(gen, { store, generation: 1, clock: () => now, transport: (h) => { hs.push(h); }, schedule: (t) => { due.push(t); }, onNotice: () => {}, onBreach: () => {}, onUnknown: () => {} });
+      dr.start();
+      dr.receive("e", "adm", "Go", [], { id: "g", ack: () => {} });
+      const id = String(hs[0].messages[0].key);
+      now += 5;
+      const t = due.at(-1)!;
+      if ("port" in t) dr.timeout("e", t.port, t.msg, t.generation, t.key);
+      const o = { ...(names === "none" ? {} : { key: names === "its own" ? "mine" : id }), ack: () => {} };
+      const d = unit ? dr.receiveUnit("e", "cli", [{ msg: "A", values: [], id: "a" }], o).deliveries[0] : dr.receive("e", "cli", "A", [], { ...o, id: "a" });
+      said.push(`${how}, names ${names}: ${d.outcome} at ${dr.snapshot("e").protocol.cli}`);
+    }
+  }
+  const want = (["replies", "opens"] as const).flatMap((how) => ["the closed one", "none", "its own"].flatMap((names) => { const x = `${how}, names ${names}: ${names === "the closed one" ? "discarded at I" : how === "opens" ? "received at T" : "rejected at I"}`; return [x, x]; }));
+  f.ok(said.join() === want.join(), `with no exchange open, a reply that names a closed one is discarded, and no other is (${said.join("; ")})`);
 }
 
 /** L0-F16 with L0-F17: a contract timeout of the end that sent a unit, and one of the end that receives it. */
@@ -15960,7 +15995,7 @@ const OWN_GATE: Record<string, string[]> = {
     "operator-unit-unnamed",
     "operator-recorded-unnamed",
   ],
-  "unit": ["unit-refused-whole", "unit-stops-at-a-rejection", "unit-rejection-is-an-id-taken", "unit-rejection-copied-unseen", "unit-copy-is-any-message-taken", "unit-deferred-by-its-own", "unit-taken-by-its-first", "unit-rejection-untold", "timed-out-unit-holds-its-queue", "timed-out-unit-settles-the-next", "timed-out-side-holds-a-unit"],
+  "unit": ["unit-refused-whole", "unit-stops-at-a-rejection", "unit-rejection-is-an-id-taken", "unit-rejection-copied-unseen", "unit-copy-is-any-message-taken", "stale-with-none-open", "stale-any-key", "unit-deferred-by-its-own", "unit-taken-by-its-first", "unit-rejection-untold", "timed-out-unit-holds-its-queue", "timed-out-unit-settles-the-next", "timed-out-side-holds-a-unit"],
   "settle": [
     "rejected-moves-nothing", "starts-at-initial", "a-unit-deferred-moves-nothing", "of-a-unit-the-first-moves",
     "count-handed-owed",

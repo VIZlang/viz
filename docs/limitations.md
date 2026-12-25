@@ -61,7 +61,14 @@ suggests. The language reference is [spec.md](spec.md).
   step was refused (its `Message-Id` is not kept, docs/spec.md), then reaches the new conversation under that key,
   and is processed there if its protocol admits it. The check covers that delivery, since the environment may send
   that reply to the new conversation; what it cannot know is that the reply was meant for the old one. Where that
-  matters, use a fresh key for each conversation, or `key exchange`, whose exchange id the reply carries.
+  matters, use a key for one conversation only: a late message then opens a conversation of its own, or is rejected.
+  (The key must be new for both ends. A contract timeout at one end tells the other nothing, which goes on in the old
+  conversation.) `key exchange` helps with a peer that sends back the exchange id of each request in `Conversation-Key`:
+  the runtime discards a reply that names a closed exchange. It does not help between two VIZ services: a VIZ service
+  names no exchange in its replies, so a late one is read in the exchange that is open, or opens one where the contract
+  lets the peer open it. A field of the messages that says which request a reply is for lets the component see that it
+  is an old one, but the protocol has moved by it all the same: it helps only where the contract still lets the right
+  reply come after it.
 
 ## Cost of checking
 

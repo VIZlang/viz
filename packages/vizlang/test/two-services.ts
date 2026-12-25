@@ -222,6 +222,14 @@ const WRITTEN: (Program & { walk: string })[] = [
   on adm?Go(k) { if not once and not (k in st) and size(st) < 1 { once = true  st[k] = { s: 1 }  send cli[k]!Open  send cli[k]!Data } }
   on cli[k]?Late { send cli[k]!Alt  send cli[k]!Data }
   on cli[k]?Hi { st[k] = { s: 2 } }  on cli[k]?Rep { remove st[k] } }`], "  time { timer lag 1ms }") },
+  // two exchanges of one port are one queue, over HTTP too: the last message of the first is on its way when the next one opens,
+  // which waits for it (`one queue` in `overHttp`). Were it sent at once and came first, it would be rejected and never sent again
+  { name: "two exchanges of one queue", keyed: false, keys: 1, told: [["None"], ["Go"]], walk: "c:Go Open Rep c:Go still Bye~ settle Open Rep Bye",
+    ends: plain(`contract Cli { key exchange  message Open  message Rep  message Bye  queue 3
+  protocol { initial I  I ? Open -> S  S ! Rep -> L  L ? Bye -> E } }`,
+      [["None"], "component C for V { on adm?None { }  on cli?Open { send cli!Rep }  on cli?Bye { } }"],
+      [["Go"], `component D for V { var s: int[0..1] = 0
+  on adm?Go { if s == 0 { s = 1  send cli!Open } }  on cli?Rep { s = 0  send cli!Bye } }`]) },
   // the other end is at its own max for Op, and has the conversation from W on
   { name: "L0-F14, max", keyed: true, keys: 2, told: [["TOp", "TW", "TV"], ["TN"]],
     walk: "s:TOp#b Op#b s:TOp#a Op#a s:TW#b W#b s:TV#b V#b c:TN#b N#b s:TW#a W#a s:TV#a c:TN#a N#a",
@@ -344,6 +352,8 @@ const AWAY = "turned away: ";
 const unitSaid = (a: { outcome: string; deliveries: { outcome: string; violation?: { kind: string } }[] }) =>
   (a.outcome === "taken" || a.deliveries.at(-1)!.outcome === "deferred" ? "" : AWAY) + (a.outcome === "taken" ? a.deliveries.map(said).join("+") : said(a.deliveries.at(-1)!));
 interface Pair {
+  /** the two ends are apart, over HTTP */
+  net?: true;
   /** per end, what it sent that has not come, in the order it was sent */
   way: [Unit[], Unit[]];
   tell(e: number, m: string, key: string | undefined, id: string): string;
@@ -457,6 +467,7 @@ async function overHttp({ serveHttp, serveDurable }: Code, gens: unknown[], how:
   /** the units that came, whose answer the walk holds: the next one of their queue waits for it */
   const held: [Set<Unit>, Set<Unit>] = [new Set(), new Set()];
   const strays = new Set<string>();
+  let crossed: string | undefined;
   const proxy = async (from: number) => {
     const s = http.createServer((req, res) => {
       const parts: Buffer[] = [];
@@ -488,6 +499,10 @@ async function overHttp({ serveHttp, serveDurable }: Code, gens: unknown[], how:
             if (d === "deferred") { answer.headers["retry-after"] = "0"; back(); } else held[from].add(u);
             return d;
           } };
+        // one queue: a message is not sent while one that the component sent before it there is in flight (what settles that
+        // one may be its answer, or a later message of the peer)
+        const flight = [...flightOf(hs[from].runtime as Rt)], q = flight.find(([id]) => id === ids[0])?.[1], first = flight.find(([, x]) => x === q)?.[0];
+        if (q !== undefined && first !== ids[0]) crossed ??= `${ms.join("+")} is sent on ${q} while a message before it is in flight`;
         way[from].push(u);
       });
     });
@@ -503,12 +518,12 @@ async function overHttp({ serveHttp, serveDurable }: Code, gens: unknown[], how:
   }
   const rts = hs.map((h) => h.runtime as Rt);
   if (p.fills) rts.forEach(fillsSoon);
-  return { way, now, notices, due: () => { const was = way.map((us) => new Set(us.filter((u) => u.old))), fired = fire(rts, alarms, now.t, way); for (const e of [0, 1]) for (const u of way[e]) if (u.old && !was[e].has(u)) u.stray!(); return fired; },
+  return { net: true, way, now, notices, due: () => { const was = way.map((us) => new Set(us.filter((u) => u.old))), fired = fire(rts, alarms, now.t, way); for (const e of [0, 1]) for (const u of way[e]) if (u.old && !was[e].has(u)) u.stray!(); return fired; },
     tell: (e, m, key, id) => said(rts[e].receive("e", "adm", m, p.keyed ? [key] : [], { id, ack: () => {} })),
     flight: (e) => flightOf(rts[e]),
     // (each queue with a message in flight has one at the proxy: on its way, or with its answer held)
     quiet: () => until(() => [0, 1].every((e) => Object.entries(rts[e].snapshot("e").in_flight)
-      .every(([q, ids]) => !q.startsWith("cli") || !ids.length || [...way[e].filter((u) => !u.old), ...held[e]].some((u) => q === (u.key === undefined ? "cli" : `cli[${u.key}]`)))), "the next message of a queue"),
+      .every(([q, ids]) => !q.startsWith("cli") || !ids.length || [...way[e].filter((u) => !u.old), ...held[e]].some((u) => q === (u.key === undefined ? "cli" : `cli[${u.key}]`)))), "the next message of a queue").then(() => { if (crossed) throw new Error(crossed); }),
     close: async () => { for (const s of proxies) { s.close(); s.closeAllConnections(); } await Promise.all(hs.map((h) => h.close())); } };
 }
 async function until(done: () => boolean, what: string) {
@@ -554,6 +569,8 @@ async function walk(pair: Pair, p: Program, seed: number, written: string | unde
     const told = /^([sc]):(\w+)(#\w+)?$/.exec(step), msg = /^(\w+)(#\w+)?([~?]?)$/.exec(step);
     if (told) wrong = tell(told[1] === "s" ? 0 : 1, told[2], told[3]);
     else if (step === "time") wrong = time();
+    // (what is sent, and must not be, has the time to come)
+    else if (step === "still") { if (pair.net) await new Promise((r) => setTimeout(r, 100)); await pair.quiet(); }
     else if (step === "all") for (const e of [0, 1]) { const [u] = heads(e); if (u) wrong ??= await come(e, u, false); await pair.quiet(); }
     else if (step === "settle") { for (const x of late.splice(0)) await x.u.settle(x.taken); wrong = lost(); }
     else {
@@ -714,7 +731,7 @@ async function gensOf(p: Program, tmp: string): Promise<unknown[]> {
   return out;
 }
 
-/** `net`: only the walk over HTTP of a unit deferred shows it */
+/** `net`: only a walk over HTTP shows it */
 type Edit = { from: string; to: string; file?: "http.ts" | "durable/index.ts" };
 /** Each rule of 6.7 undone that a walk between two services shows (the room of rule 2: test/durable-l0.ts, test/brokers.ts) */
 const MUTATIONS: { name: string; edits: Edit[]; net?: true }[] = [
@@ -731,6 +748,7 @@ const MUTATIONS: { name: string; edits: Edit[]; net?: true }[] = [
   { name: "a timeout of the peer discards nothing that it sent (L0-F18)", edits: [{ from: ".filter((e) => this.peerEnds(i, e)) : []);", to: ".filter((e) => !i && !e) : []);" }] },
   { name: "a timeout drops what every conversation has in flight", edits: [{ from: "      inst.inflight.delete(qk);\n", to: "      for (const x of inst.inflight.keys()) inst.inflight.set(x, []);\n" }] },
   { name: "a unit deferred is answered for the message rejected in it (L0-F16)", net: true, edits: [{ from: "a.turned ? statusOf(a.turned) : 500; }", to: "statusOf(a.deliveries.find((d) => statusOf(d) !== 200)!); }", file: "http.ts" }] },
+  { name: "serveHttp sends the exchanges of a port on queues of their own", net: true, edits: [{ from: "oneQueue.has(o.port) ? null : o.key ?? null", to: "o.key ?? null", file: "http.ts" }] },
   { name: "a receiver that asks for no pause gets none", edits: [{ from: "Math.max(MIN_PAUSE, ms)", to: "ms", file: "http.ts" }] },
   { name: "a host of serveHttp without onNotice is told nothing", edits: [{ from: "tell.call(rt, text) : line(`viz runtime: ${text}`)", to: "tell.call(rt, text) : undefined", file: "http.ts" }] },
 ];

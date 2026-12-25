@@ -43,9 +43,9 @@
 // `attempts`, and then the message is lost: it is settled as lost and reported to `onLost`. Until it settles, the
 // message is in flight and counts toward the contract's `queue` (unless the peer sends a message that it could send
 // only after taking it: the runtime then settles it first, L0-F1). The messages of one queue (a port, or a
-// conversation on a keyed or key exchange port) are POSTed one at a time, in the order the component sent them:
+// conversation on a keyed port) are POSTed one at a time, in the order the component sent them:
 // the next one starts once the previous one settled (taken, refused, or given up), so retries never reorder a queue
-// (L0-F2).
+// (L0-F2). A `key exchange` port is one queue, so an exchange waits for the messages of the one before it.
 //
 // A program with reads or senders, or a host that gives `authenticate` or `cors`, has its requests checked and answered by
 // ./http-frontend.ts instead: GET for a read, and answers that say only what the caller may know.
@@ -283,9 +283,11 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   const attempts = opts.attempts ?? 3, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000, maxBody = bodyCap(opts.maxBody);
   /** the sends not yet settled, by message id: several when a `dedup` replay sent copies with the id (F1) */
   const pending = new Map<string, Promise<void>[]>();
-  /** L0-F2: per queue (entity, port, conversation key on a keyed or key exchange port) whose message is being sent, the starts of
+  /** L0-F2: per queue (entity, port, conversation key on a keyed port) whose message is being sent, the starts of
    *  the messages waiting after it, in order */
   const queues = new Map<string, (() => void)[]>();
+  /** the ports with `key exchange`, whose messages carry an exchange's id and are one queue */
+  const oneQueue = new Set<string>();
   /** the queue `q` is done with its message: the next one starts, or the queue is idle */
   const advance = (q: string) => {
     const w = queues.get(q);
@@ -439,8 +441,10 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     output: (o: Outbound) => {
       // L0-F2: one message at a time per queue. A message whose queue is idle starts at once (with no peer URL it
       // settles inside this call, as before); a later one starts once the earlier one has settled. A queue is the
-      // model's: an entity's port, and on a port with conversations (keyed, key exchange) one conversation
-      const q = JSON.stringify([o.entity, o.port, o.key ?? null]);
+      // model's: an entity's port, and on a keyed port one conversation. The exchanges of a `key exchange` port are one
+      // queue, as in the durable runtime (`queueOf`): the peer may have one state for them all, and rejects the first
+      // message of one that comes before the last of the one before it
+      const q = JSON.stringify([o.entity, o.port, oneQueue.has(o.port) ? null : o.key ?? null]);
       const waiting = queues.get(q);
       let run: Promise<void>;
       if (!waiting) {
@@ -462,6 +466,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     },
   }));
 
+  for (const p of runtime.service.ports) if (p.contract.exchange) oneQueue.add(p.name);
   const front = frontendOf(runtime.service, opts, () => ({ runtime, closed: () => closed, maxBody, readBody, statusOf, keyTaken: (e, x) => (keyTaken(e, runtime, x) ? KEY_TAKEN_ANSWER : undefined), violation: peerViolation, told: (x) => told.has(x), refused: (v) => new RefusedStep(v) }), "serveHttp");
   /** responses kept for Idempotency-Key, per entity, port and key, and, on a keyed port, conversation */
   const replies = new Map<string, { status: number; body: string }>();

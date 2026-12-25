@@ -1012,7 +1012,7 @@ export class Runtime {
   /** Delivers one message to the instance of `entity`. `id` identifies the message on the network: on a requires
    *  port, a second message with an id already received is a copy; on a `dedup` port, it is answered with the
    *  replies recorded for the first. `key`: the conversation's key on a keyed port; on a requires port with
-   *  `key exchange`, the exchange id (a reply with another one than the open exchange's is stale). Item 9: on a port
+   *  `key exchange`, the exchange id (a reply with the id of a closed one is stale). Item 9: on a port
    *  with request clauses, `id` is required and names the request: a retry with it is answered from the record; on a
    *  port with `from`, `sender` says who sends, as the host authenticated it. `unit`: the durable runtime's, for each
    *  message of a unit (`Instance.unit`). */
@@ -1188,6 +1188,13 @@ export class Runtime {
     return v;
   }
 
+  /** Whether `key` has the form of the exchange ids that a runtime gives for `entity` (`apply`), in this run or an earlier
+   *  one. While no exchange is open this tells a reply of a closed one from an opening of the peer, to which it may give a
+   *  key of its own. */
+  private gave(entity: string, key: string): boolean {
+    return key.startsWith(`${entity}:`) && /^[0-9a-f-]+:x\d+$/.test(key.slice(entity.length + 1));
+  }
+
   private receiveIn(entity: string, port: string, msg: string, values: unknown[], opts: { id?: string; key?: string; sender?: Value; unit?: true }, fresh: string[], hold: Hold): Delivery {
     const i = this.port(port);
     const p = this.sem.ports[i];
@@ -1213,8 +1220,10 @@ export class Runtime {
     this.observeLines(inst, reading, fresh);
     const key: Value | undefined = kind === "keyed" ? opts.key : kind === "inst" ? inst.state.ik : null;
     if (opts.unit) inst.unit ??= { ids: new Set(inst.inflight.get(this.qkey(i, key))), keys: new Set((inst.state.cv?.[i] ?? []).filter(isEntry).map((c) => c.k)) };
-    if (kind === "exchange" && !p.provided && opts.key !== undefined && inst.exch[i] !== null && opts.key !== inst.exch[i]) {
-      // a reply of an exchange that is closed. (Its peer may keep one state for all its exchanges, and has moved by it)
+    const open = inst.exch[i];
+    if (kind === "exchange" && !p.provided && opts.key !== undefined && (open === null ? this.gave(entity, opts.key) : opts.key !== open)) {
+      // a reply of an exchange that is closed, whether or not another is open: a closed one takes no more messages, and its
+      // id opens none. (Its peer may keep one state for all its exchanges, and has moved by it)
       this.turnAway(inst, i, key, [{ msg, copy: false }]);
       return { outcome: "discarded", events: [], sent: [] };
     }

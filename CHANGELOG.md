@@ -98,6 +98,14 @@ breaking changes.
   of the first is taken for its own: so let the queues of a service whose handler does that, with `key exchange`, drain
   before the upgrade. The late reply is discarded where the peer sends the id of the exchange back; a VIZ service does
   not, and its reply is read in the exchange that is open.
+- **Two exchanges of a `key exchange` port could swap over `serveHttp`.** It sent each exchange on a queue of its own.
+  The first message of one could then reach the peer before the last of the exchange before it. A VIZ service rejects it
+  there, and two services that `viz check` proves waited for ever. The port is now one queue, as in the model and in
+  `serveDurable`. The cost: an exchange waits until every message of the ones before it is answered, or given up after
+  its tries.
+- **A reply that names a closed exchange is discarded also while no exchange is open.** It was rejected (409), or, where
+  the contract lets the peer open an exchange with that message, it opened one. It is now answered 200 with the outcome
+  `discarded`. A message with no exchange id, or with a key that the runtime did not give, is read as before.
 - **A message that a contract timeout discarded could make the runtime lose another one (L0-F17 and L0-F18).** Such a
   message may reach the other end after newer ones, or never. The runtime took it to come first, in its order. Two
   services that `viz check` proves could then stop for ever: a message was settled that the peer had not taken, and was
