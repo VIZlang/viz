@@ -555,9 +555,9 @@ const MUTATIONS: Mutation[] = [
   { name: "monitors-not-stored", what: "Theorem 1': the monitors are not written with the commit (a restart forgets the copies counted)", file: DUR,
     edits: [["    let mon = o.mon ?? P.mon;\n", "    let mon = P.mon;\n"]] },
   { name: "seen-unbounded", what: "Q10: the ids a port has seen kept without bound", file: DUR,
-    edits: [["seen : seen.slice(-(this.opts.idHorizon ?? 4096));", "seen : seen;"]] },
+    edits: [["Infinity : this.opts.idHorizon ?? 4096;", "Infinity : Infinity;"]] },
   { name: "last-unbounded", what: "Q10: a queue's last id kept after its id left the ids seen (the queues kept without bound)", file: DUR,
-    edits: [["      if (!(own(mon.seen, port) ?? []).includes(mon.last[k])) delete mon.last[k];\n",""]] },
+    edits: [["      if (gone.size) for (const o of queues) if (gone.has(own(mon.last, o)!)) delete mon.last[o];\n", ""]] },
   { name: "copy-output-uncounted", what: "Theorem 1': a unit handed again is not counted (Q16)", file: DUR,
     edits: [["    const count = again && (asked ??= !!(this.opts.copies ? this.opts.copies(u.queue) : !learned));","    const count = false;"]] },
   { name: "copies-default-none", what: "Theorem 1': by default no receiver acts on copies (a peer that does is not monitored)", file: DUR,
@@ -589,7 +589,7 @@ const MUTATIONS: Mutation[] = [
   { name: "redelivery-counted-as-copy", what: "Theorem 1', F9: a broker's redelivery on a port that may act on copies counted as a copy (spending a dup)", file: DUR,
     edits: [["      else if (!redelivers) {","      else {"]] },
   { name: "unit-copy-unseen", what: "Theorem 1': on a requires or dedup port, an id repeated within one unit not counted as a copy (no dup spent)", file: DUR,
-    edits: [["if (dedup ? takes(ds[k]) : inp.kept?.[k]) seen.add(id); return; }", "return; }"]] },
+    edits: [["const had = inp.had?.[k] ?? before(id);", "const had = before(id);"]] },
   { name: "dead-letter-redelivers", what: "Theorem 1', F9: a port with a dead letter but no redelivery taken for one whose broker redelivers (its copies spend no dup)", file: DUR,
     edits: [["Object.hasOwn(broker, inp.port) && !!broker[inp.port].redeliver;","Object.hasOwn(broker, inp.port);"]] },
   { name: "broker-ids-unkept", what: "Q10: a port whose broker redelivers keeps no ids in the monitors (a retry beyond the response horizon runs again)", file: DUR,
@@ -665,13 +665,17 @@ const MUTATIONS: Mutation[] = [
   { name: "unit-stops-at-a-rejection", what: "L0-F16: what follows a rejected message of a unit has no outcome", file: DUR,
     edits: [["if (refused(d)) break;", "if (!takes(d)) break;"]] },
   { name: "unit-rejection-is-an-id-taken", what: "Theorem 1' on a unit: the id of a member rejected counts as one taken, of which a copy spends a dup", file: DUR,
-    edits: [["if (dedup ? takes(ds[k]) : inp.kept?.[k]) seen.add(id);", "seen.add(id);"], ["      if (!takes(ds[k])) return;\n      if (!seen.includes(id))", "      if (!seen.includes(id))"]] },
+    edits: [["const had = inp.had?.[k] ?? before(id);", "const had = inp.had?.[k] || before(id) || inp.ids.indexOf(id) < k;"], ["      if (!takes(ds[k])) return;\n      if (!seen.includes(id))", "      if (!seen.includes(id))"]] },
   { name: "unit-rejection-untold", what: "L0-F16: the host of the sender is not told of a message that its receiver rejected", file: DUR,
     edits: [["Array.isArray(turned) ? ids.filter((id) => turned.includes(id)) : [];", "[];"]] },
   { name: "unit-rejection-copied-unseen", what: "Theorem 1' on a unit: an id rejected on a requires port and then repeated in the unit spends no dup, though its copy is discarded", file: DUR,
-    edits: [["if (dedup ? takes(ds[k]) : inp.kept?.[k]) seen.add(id);", "if (takes(ds[k])) seen.add(id);"]] },
+    edits: [["const had = inp.had?.[k] ?? before(id);", "const had = before(id) || inp.ids.some((o, j) => j < k && o === id && takes(ds[j]));"]] },
   { name: "unit-copy-is-any-message-taken", what: "Theorem 1' on a unit: on a requires port a reply of a closed exchange, repeated in the unit, spends a dup", file: DUR,
-    edits: [["if (dedup ? takes(ds[k]) : inp.kept?.[k]) seen.add(id);", "if (!dedup || takes(ds[k])) seen.add(id);"]] },
+    edits: [["const had = inp.had?.[k] ?? before(id);", "const had = inp.had?.[k] || (!dedup && inp.ids.indexOf(id) < k);"]] },
+  { name: "unit-copy-of-an-id-gone", what: "Theorem 1' on a unit: a reply of an exchange that the unit closed is a copy, though the id it repeats has left the ids kept (Q10)", file: DUR,
+    edits: [["const had = inp.had?.[k] ?? before(id);", "const had = inp.had?.[k] || before(id) || inp.ids.some((o, j) => j < k && o === id && ds[j].outcome === \"received\");"]] },
+  { name: "unit-ids-cut-at-its-end", what: "Theorem 1' on a unit: on a port that acts on copies, the ids beyond those kept leave after the unit, not after the message that moved them out (Q10)", file: DUR,
+    edits: [["seen.splice(0, Math.max(0, seen.length - keep))", "k < inp.ids.length - 1 ? [] : seen.splice(0, Math.max(0, seen.length - keep))"]] },
   { name: "stale-with-none-open", what: "a reply that names a closed exchange, while none is open, is read as one that names none", file: "runtime/index.ts",
     edits: [["(open === null ? this.gave(entity, opts.key) : opts.key !== open)", "(open !== null && opts.key !== open)"]] },
   { name: "stale-any-key", what: "with no exchange open, a key that the runtime did not give is taken for a closed exchange", file: "runtime/index.ts",
@@ -681,7 +685,7 @@ const MUTATIONS: Mutation[] = [
   { name: "index-fence-of-the-unit", what: "R3: a retry of the rejected message alone of a unit on record raises the fence, for a message of the unit that it does not ask for", file: DUR,
     edits: [["inp.generation !== undefined && taken(shaped)) {", "inp.generation !== undefined && taken(answer)) {"]] },
   { name: "unit-copy-by-the-ids-left", what: "Theorem 1': a copy within a unit is no copy when a later message moved its id out of the ids kept (Q10)", file: DUR,
-    edits: [["          kept.push(this.inner.seenNow(x, port, m.id));\n          if (refused(d)) break;\n        }\n", "          if (refused(d)) break;\n        }\n        for (const m of msgs) kept.push(this.inner.seenNow(x, port, m.id));\n"]] },
+    edits: [["          had.push(this.inner.takenNow(x, port, m.id));\n", ""], ["          if (refused(d)) break;\n        }\n", "          if (refused(d)) break;\n        }\n        msgs.forEach((m, k) => had.push(msgs.findIndex((o) => o.id === m.id) < k && this.inner.takenNow(x, port, m.id)));\n"]] },
   { name: "unit-taken-by-its-first", what: "R3 and Theorem 1': a unit whose first message is rejected, and a later one taken, raises no fence of its sender and leaves no id", file: DUR,
     edits: [["a.outcome === \"taken\" && a.deliveries.some(takes)", "a.outcome === \"taken\" && takes(a.deliveries[0])"]] },
   { name: "timed-out-unit-holds-its-queue", what: "L0-F16, L0-F17: the next unit of a queue waits for the answer of one that a timeout discarded", file: DUR,
@@ -877,7 +881,7 @@ const MUTATIONS: Mutation[] = [
   { name: "g1x-copy-counted-not-named", what: "Theorem 1': a copy counted but left out of its count commit's record (not replayed in the model's run)", file: DUR,
     edits: [["trace: { copies: { port, ids }, ...", "trace: { copies: { port, ids: ids.slice(1) }, ..."]] },
   { name: "g1x-seen-copy-unspent", what: "Theorem 1': a copy the runtime answers or discards spends no dup (a budget breach not reported where the model refuses dup)", file: DUR,
-    edits: [["if ((dedup ? takes(ds[k]) : ds[k].outcome === \"discarded\") && this.spend(mon, inp.port, 1))", "if (false && this.spend(mon, inp.port, 1))"]] },
+    edits: [["if (had && (dedup ? takes(ds[k]) : ds[k].outcome === \"discarded\") && this.spend(mon, inp.port, 1))", "if (false && this.spend(mon, inp.port, 1))"]] },
   // review of M4b-2: the retention's numbering, the queues' bound, the hold's listing, a rejected id on a dedup port,
   // an exchange port's record, the memory of occurrences reported
   { name: "ids-max-spread", what: "Q10: a new id numbered by a spread of every id seen as call arguments (a RangeError with many ids kept)", file: "runtime/index.ts",
@@ -922,7 +926,7 @@ const MUTATIONS: Mutation[] = [
   { name: "hold-listing-once", what: "O2 (b): the stop records listed again only while a tombstone waits, not a hold (a later stop record never lifts it)", file: DUR,
     edits: [[" || holdsWait(D, this.fenced, this.found);", ";"]] },
   { name: "rejected-id-copy-dedup", what: "Theorem 1': on a dedup port, an id the protocol rejected taken for a copy when its message is taken later", file: DUR,
-    edits: [["dedup ? recordsTaken(P.inst, pi) : ", ""]] },
+    edits: [["dedup ? recordTaken(P.inst, pi, id) : ", ""]] },
   { name: "exchange-record-key", what: "Q10: an exchange port's dropped record looked up by the key the host gives (the 0.1 instance's has none)", file: DUR,
     edits: [["const k: Value | null = kind === \"keyed\" ? (inp.key ?? null) : kind === \"inst\" ? (P.inst?.state.ik ?? null) : null;", "const k: Value | null = kind === \"plain\" ? null : kind === \"inst\" ? (P.inst?.state.ik ?? null) : (inp.key ?? null);"]] },
   { name: "occurrences-kept", what: "PO11 (i): the run's memory of the occurrences it reported never pruned (absorbed ones kept)", file: DUR,
@@ -3731,20 +3735,20 @@ component Unit for Units {
  *  the queue is taken (L0-F9: only what was there before it can defer it). */
 async function unitCopies(mod: Mod, f: Fails): Promise<void> {
   const make = async (svc: string, comp: string, name: string, idHorizon?: number) => {
-    const breaches: string[] = [], dr = new mod.D.DurableRuntime(await generatedFor(mod, load(svc, comp), name), { store: new mod.S.MemoryStore(), generation: 1, ...(idHorizon ? { idHorizon } : {}), clock: () => 1000, transport: () => {}, onBreach: (_x, bs) => { breaches.push(...bs); }, onNotice: () => {}, onUnknown: () => {} });
+    const breaches: string[] = [], sent: DurT.HandOff[] = [], dr = new mod.D.DurableRuntime(await generatedFor(mod, load(svc, comp), name), { store: new mod.S.MemoryStore(), generation: 1, ...(idHorizon ? { idHorizon } : {}), clock: () => 1000, transport: (h) => { sent.push(h); }, onBreach: (_x, bs) => { breaches.push(...bs); }, onNotice: () => {}, onUnknown: () => {} });
     dr.start();
-    return { dr, breaches };
+    return { dr, breaches, sent };
   };
   const names = (ds: Delivery[]) => ds.map((d) => d.outcome).join("+"), copy = /a copy of '(\w)' on 'cli' beyond the port's dup budget/;
   type M = [string, string];
-  const both = async (svc: string, comp: string, name: string, ms: M[], key: (dr: DurT.DurableRuntime) => string | undefined = () => undefined, go?: string, idHorizon?: number) => {
+  const both = async (svc: string, comp: string, name: string, ms: M[], key: (sent: DurT.HandOff[]) => string | undefined = () => undefined, go?: string, idHorizon?: number, left = false) => {
     const got: string[] = [];
     for (const how of ["unit", "one"] as const) {
-      const { dr, breaches } = await make(svc, comp, name, idHorizon);
+      const { dr, breaches, sent } = await make(svc, comp, name, idHorizon);
       if (go) for (const id of ["g1", "g2"]) dr.receive("e", "adm", go, [], { id, ack: () => {} });
-      const k = key(dr), o = k === undefined ? {} : { key: k };
+      const k = key(sent), o = k === undefined ? {} : { key: k };
       const ds = how === "unit" ? dr.receiveUnit("e", "cli", ms.map(([msg, id]) => ({ msg, values: [], id })), { ...o, ack: () => {} }).deliveries : ms.map(([msg, id]) => dr.receive("e", "cli", msg, [], { ...o, id, ack: () => {} }));
-      got.push(`${names(ds)}, ${breaches.map((x) => copy.exec(x)?.[1] ?? x).join() || "no"} breach`);
+      got.push(`${names(ds)}, ${breaches.map((x) => copy.exec(x)?.[1] ?? x).join() || "no"} breach${left ? `, leaves ${JSON.stringify([dr.payload("e")?.mon, dr.payload("e")?.inst?.seen])}` : ""}`);
     }
     return got;
   };
@@ -3766,6 +3770,29 @@ service S { requires cli: C  provides adm: Adm }`, "component X for S { on adm?G
     if (ids === "aab" && horizon === 1) gone = unit!;
   }
   f.ok(!differs.length && gone === "received+discarded+received, a breach", `with few ids kept, the copies of one unit are those of its messages one by one (${differs.length} differ: ${differs[0]}; of a, a, b: ${gone})`);
+  // (each member is asked as the ones before it left the port, whichever port it is: an exchange that the unit itself closes,
+  // whose reply is then stale and leaves no id; a `dedup` port; one that acts on copies. The monitors and the ids left are those
+  // of the messages one by one too)
+  const loop = "queue 2  protocol { initial I  I ? A -> O  O ? B -> I }", inTurn = "component X for S { on cli?A { }  on cli?B { } }";
+  const XC = `contract C { key exchange  message Ask  message Rep  message Stop  queue 2  protocol { initial I  I ? Ask -> W  W ! Rep -> W  W ! Stop -> E } }
+contract Adm { message Go  queue 1  protocol { initial I  I ? Go -> I } }
+service S { requires cli: C  provides adm: Adm`;
+  for (const [what, svc, comp, alphabet, most, show, wanted] of [
+    ["an exchange", XC, "component X for S { on adm?Go { send cli!Ask }  on cli?Rep { }  on cli?Stop { } }", ["Rep a", "Rep b", "Stop a", "Stop b"], 4, "Rep a,Stop b,Rep a", "received+received+discarded, no breach"],
+    ["a dedup port", `contract C { message A  message B  ${loop} }\nservice S { provides cli: C dedup`, inTurn, ["A a", "A b", "A c", "B a", "B b", "B c"], 3, "A a,A a", "received+replayed, a breach"],
+    ["a port that acts on copies", `contract C { message A  message B  ${loop} }\nservice S { provides cli: C`, inTurn, ["A a", "A b", "A c", "B a", "B b", "B c"], 3, "A a,B b,A a", "received+received+received, no breach"],
+  ] as [string, string, string, string[], number, string, string][]) for (const dup of [0, 1]) {
+    const words = (n: number): string[][] => (n ? words(n - 1).flatMap((x) => alphabet.map((a) => [...x, a])) : [[]]), exch = what === "an exchange";
+    let n = 0, shown = "";
+    const unlike: string[] = [];
+    for (let len = 1; len <= most; len++) for (const w of words(len)) for (const horizon of [1, 2]) {
+      const [unit, one] = await both(`${svc}${dup ? "  faults { dup 1 }" : ""} }`, comp, `unit-as-one-${what.split(" ").join("-")}-${dup}`, w.map((x) => x.split(" ") as M), exch ? (sent) => String(sent[0].messages[0].key) : undefined, exch ? "Go" : undefined, horizon, true);
+      n++;
+      if (unit !== one) unlike.push(`${w.join()}, ${horizon} kept: ${unit}; one by one ${one}`);
+      if (w.join() === show && horizon === 1) shown = unit!.replace(/, leaves .*/, "");
+    }
+    f.ok(!unlike.length && (dup === 1 || shown === wanted), `on ${what} (dup ${dup}), one unit is its messages one by one, with one or two ids kept (${unlike.length} of ${n} differ: ${unlike[0]}; of ${show}: ${shown})`);
+  }
   const far = await make(`type K = opaque
 contract Back { key k: K  message H  message P  message R  message Late  queue 2
   protocol { initial I  I ! H -> T  T after 5ms ? Late -> E  I ! P -> U1  U1 ! P -> U2  U2 ? R -> U0  U0 ! P -> U1
@@ -16055,7 +16082,7 @@ const OWN_GATE: Record<string, string[]> = {
     "steperror-ids-equal-exchanged",
   ],
   "copies": [
-    "record-gone-told",
+    "record-gone-told", "copy-monitor-rejected",
   ],
   "operator": ["attempt-end-told-within", "attempt-end-error-thrown", "attempt-end-by-prefix", "http-try-after-end", "http-deferred-try-after-end", "attempt-lives-after-throw", "attempt-over-after-any-throw", "attempt-lives-unread", "attempt-over-not-kept", "attempt-over-known", "attempt-over-vouched", "attempt-lives-quarantined", "attempt-end-untold-settled", "attempt-end-untold-step", "attempt-end-untold-quarantine", "attempt-end-untold-stop", "operator-at-pi1-handed", "ack-bare", "ack-bare-unit", "http-pause-outlives", "http-deferral-pause-after-end", "http-retry-pause-after-end",
     "copies-finding-each-count",

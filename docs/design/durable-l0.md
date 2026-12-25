@@ -2776,9 +2776,12 @@ in one commit. The points below settle what that asks. A choice that is open to 
    nothing new is stored and no bound changes, and a message that was rejected is rejected again whatever the state is
    by then. The monitors of Theorem 1' count a message that was not taken as they count one that came alone: not at
    all, but that a port which the component requires keeps the id of one it rejected, so a copy of it, in the same unit
-   too, is discarded and spends a `dup`, also when a later message of the unit moved that id out of the ids kept. The
-   unit raises the fence of its sender, and gives the echo of its own, if it took one message at least, as a single one
-   does. A retry that asks for some of the messages of a unit on record raises the fence only if one of those was taken.
+   too, is discarded and spends a `dup`. On every port a message of a unit is a copy where it would be one if it came
+   alone after the ones before it: what tells is the ids that the port keeps at that point, so a copy of an id that
+   an earlier message of the unit moved out of them is not told, as between units (Q10), and a reply of an exchange
+   that the unit itself closed is one only if its id is still kept. The unit raises the fence of its sender, and
+   gives the echo of its own, if it took one message at least, as a single one does. A retry that asks for some of
+   the messages of a unit on record raises the fence only if one of those was taken.
 4. *The sender* settles the unit as taken. That is the model's step on every kind of port: the peer's `env_receive`
    takes the head of the queue off and moves the peer, or, where its state does not take the message, is `ignored` and
    leaves it (`peerTakes` does the same). For an opening refused past `max` and for a date outside its window the real

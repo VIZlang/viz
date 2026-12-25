@@ -59,7 +59,7 @@
 // themselves, so that a test can pause a run at any point and resume it later (a pause is a delay, durable-op6.md
 // Lemma D). Everything is synchronous (decision Q13): the store's operations, the step, the checks.
 import { performance } from "node:perf_hooks";
-import { ClockWentBack, InstanceKeyTaken, Runtime, RuntimeError, StepError, checkModuleVersion, clocksOff, describeThrown, pairText, recordDropped, recordElsewhere, roomFor, recordsTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
+import { ClockWentBack, InstanceKeyTaken, Runtime, RuntimeError, StepError, checkModuleVersion, clocksOff, describeThrown, pairText, recordDropped, recordElsewhere, roomFor, recordTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
 import { ageOf, type AgeOf } from "../age.js";
 import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds, same } from "../errors.js";
 import { refuseClauses } from "../frontend.js";
@@ -326,9 +326,9 @@ const senderOf = (o: Sender): Sender => ({
   ...(o.from !== undefined ? { from: o.from } : {}), ...(o.generation !== undefined ? { generation: o.generation } : {}), ...(o.echo !== undefined ? { echo: o.echo } : {}),
 });
 const askedOf = (o: Asked): Asked => ({ ...(o.content ? { content: o.content } : {}), ...(o.callers ? { callers: true } : {}), ...(o.before ? { before: o.before } : {}) });
-/** the input of a step: its port, conversation and ids, its sender, and whether it may be a retry; `kept`: of a unit, whether
- *  the port kept the id of each message, as its delivery left it */
-type Inp = { port: string; conv: Json; key?: string; ids: string[]; msgs?: { msg: string; id: string }[]; kept?: boolean[]; retry: boolean } & Sender & Asked;
+/** the input of a step: its port, conversation and ids, its sender, and whether it may be a retry; `had`: of a unit, whether
+ *  each message was one taken before, as the messages of the unit before it left the instance (`Runtime.takenNow`) */
+type Inp = { port: string; conv: Json; key?: string; ids: string[]; msgs?: { msg: string; id: string }[]; had?: boolean[]; retry: boolean } & Sender & Asked;
 
 /** What the runtime tells a test about itself (`observe`). */
 export type RunEvent =
@@ -1602,17 +1602,17 @@ export class DurableRuntime {
     // L0-F16 (3.7): each member is taken, rejected or refused beyond `max` as a message that comes alone, and the next one
     // follows it, in one commit. Only a deferral, a violation or a throw stops the unit, of one message too: nothing of it is
     // committed. What a deferral counts is what was there before the unit (`unit`)
-    const kept: boolean[] = [];
-    return yield* this.stepSteps(x, { port, conv: this.convOf(port, o.key), ...(o.key !== undefined ? { key: o.key } : {}), ids, msgs, kept, ...senderOf(o), ...askedOf(o), retry: true },
+    const had: boolean[] = [];
+    return yield* this.stepSteps(x, { port, conv: this.convOf(port, o.key), ...(o.key !== undefined ? { key: o.key } : {}), ids, msgs, had, ...senderOf(o), ...askedOf(o), retry: true },
       () => {
         const ds: Delivery[] = [];
         for (const m of msgs) {
           // Q10 within the unit: the check before any step reads the instance before the unit; an earlier member may
           // have dropped this one's record since (an id repeated in the unit): not run, the unit refused whole
           if (this.inner.recordDroppedNow(x, port, m.id, o.key)) throw new RecordGone(m.id);
+          had.push(this.inner.takenNow(x, port, m.id));
           const d = this.inner.receive(x, port, m.msg, m.values, { id: m.id, ...(o.key !== undefined ? { key: o.key } : {}), ...(o.sender !== undefined ? { sender: o.sender } : {}), unit: true });
           ds.push(d);
-          kept.push(this.inner.seenNow(x, port, m.id));
           if (refused(d)) break;
         }
         return ds;
@@ -2196,16 +2196,17 @@ export class DurableRuntime {
       const pi = this.inner.sem.ports.findIndex((p) => p.name === inp.port);
       if (pi < 0) return mon;
       // an id taken before, or earlier in the same unit, is a copy. On a `dedup` port an id seen is taken before only
-      // when its delivery made a record (`recordsTaken`): one the protocol rejected is seen with none, and its later
+      // when its delivery made a record (`recordTaken`): one the protocol rejected is seen with none, and its later
       // delivery is no copy (as on a provides port without `dedup`, where a committed rejection is no receipt). A
       // requires port keeps the id of a message that it rejected too, so a later copy is discarded as one, in the same
-      // unit as after it; it does not keep the id of a reply of an exchange that is closed. Whether it kept one is asked
-      // right after its message (`kept`): a later message of the unit may have moved it out of the ids kept (Q10)
+      // unit as after it; it does not keep the id of a reply of an exchange that is closed, so such a reply is a copy only
+      // of one taken while it was open, for as long as that one's id is kept. Of a unit, each message is asked as the ones
+      // before it left the instance (`had`), as if it came alone: one of them may have moved an id out of the ids kept (Q10)
       const dedup = this.inner.sem.ports[pi].dedup;
-      const seen = dedup ? recordsTaken(P.inst, pi) : new Set((P.inst?.seen[pi] ?? []).map(([id]) => id));
+      const before = (id: string) => (dedup ? recordTaken(P.inst, pi, id) : P.inst?.seen[pi]?.some(([s]) => s === id) === true);
       inp.ids.forEach((id, k) => {
-        if (!seen.has(id)) { if (dedup ? takes(ds[k]) : inp.kept?.[k]) seen.add(id); return; }
-        if ((dedup ? takes(ds[k]) : ds[k].outcome === "discarded") && this.spend(mon, inp.port, 1))
+        const had = inp.had?.[k] ?? before(id);
+        if (had && (dedup ? takes(ds[k]) : ds[k].outcome === "discarded") && this.spend(mon, inp.port, 1))
           found(k, `a copy of '${id}' on '${inp.port}' beyond the port's dup budget (Theorem 1': each copy spends one, also one the runtime answers or discards)`);
       });
       return mon;
@@ -2219,6 +2220,11 @@ export class DurableRuntime {
     // whose commit left the response index is not shown to be of this queue, and stays reported)
     const anyOrder = !this.inner.inOrder(this.inner.sem.ports.findIndex((p) => p.name === inp.port));
     const here = new Set<string>();
+    // the ids kept (Q10; on a port with retention by age, no count: its ids leave with their commit, 3.2), and the queues
+    // of the port that have a last message: its id goes with it, and each id is the last of one queue at most, so the ids
+    // kept bound the queues kept
+    const keep = this.agedPorts.has(inp.port) ? Infinity : this.opts.idHorizon ?? 4096;
+    const queues = new Set([...Object.keys(mon.last).filter((k) => (JSON.parse(k) as [string, Json])[0] === inp.port), q]);
     const keyed = this.inner.sem.kind[this.inner.sem.ports.findIndex((p) => p.name === inp.port)] === "keyed";
     const ofQueue = (id: string) => !keyed || here.has(id) || this.firstTake(D, P, inp.port, id) === canonical(inp.conv);
     inp.ids.forEach((id, k) => {
@@ -2237,15 +2243,11 @@ export class DurableRuntime {
         if (own(mon.last, q) !== id && !(anyOrder && ofQueue(id))) found(k, `a copy of '${id}' on '${inp.port}' that is not the last message taken on its queue: no resend of the client makes it (Theorem 1', a copy out of place)`);
         if (this.spend(mon, inp.port, 1)) found(k, `a copy of '${id}' on '${inp.port}' beyond the port's dup budget (Theorem 1': each copy a receiver acts on spends one)`);
       }
+      // (after each message of a unit, as after one that comes alone: a copy of an id that has gone cannot be told)
+      const gone = new Set(seen.splice(0, Math.max(0, seen.length - keep)));
+      if (gone.size) for (const o of queues) if (gone.has(own(mon.last, o)!)) delete mon.last[o];
     });
-    // (on a port with retention by age, no count: its ids leave with their commit, 3.2)
-    const kept = this.agedPorts.has(inp.port) ? seen : seen.slice(-(this.opts.idHorizon ?? 4096));
-    setEntries(mon.seen, inp.port, kept);
-    // a queue's last id goes with its id (the ids kept bound the queues kept: each id is the last of one queue at most)
-    for (const k of Object.keys(mon.last)) {
-      const port = (JSON.parse(k) as [string, Json])[0];
-      if (!(own(mon.seen, port) ?? []).includes(mon.last[k])) delete mon.last[k];
-    }
+    setEntries(mon.seen, inp.port, seen);
     return mon;
   }
   /** the conversation (canonical) of the commit that took `id` first on `port`, by its record (its trace's `first`), while
