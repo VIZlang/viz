@@ -141,7 +141,9 @@ component W for Worker {
   agree("new: a worker that answers later, and always with an Ack", slow("redeliver on jobs, dead_letter 1 on jobs"), once.replace("if failed { send jobs[last]!Ack } else { failed = true  send jobs[last]!Nack }", "send jobs[last]!Ack"), "violation");
   agree("new: a handler that sends no reply", svc("redeliver on jobs, dead_letter 2 on jobs", HANDLED), comp(""), "violation");
   const one = (p: string) => slow("redeliver on jobs, dead_letter 1 on jobs").replace(HANDLED, `  property one: ${p}\n`);
-  agree("the worker that answers later, with the answer after the dead letter: one dead letter for a message", one("for each k: jobs[k]?Job precedes each jobs[k]~DeadLetter"), once, "proved");
+  // the broker does not know that the component still works on the message that it gave up: the next one of the key comes, is rejected, and dies unseen
+  agree("the worker that answers later: the next job of the key is given up too, and it was never received", one("for each k: jobs[k]?Job precedes each jobs[k]~DeadLetter"), once, "violation");
+  agree("a worker that answers in the step: each dead letter is of a job that it received", svc("redeliver on jobs, dead_letter 1 on jobs", HANDLED).replace(HANDLED, "  property one: for each k: jobs[k]?Job precedes each jobs[k]~DeadLetter\n"), comp("send jobs[m]!Nack"), "proved");
   // the place of a message is free once its Nack is sent: a second one is given up before the first
   agree("the same without the key: the dead letters of two messages, after the second job", one("jobs?Job precedes each jobs~DeadLetter"), once, "violation");
   const dedup = (s: string) => s.replace("Deliver max 1", "Deliver max 1 dedup");

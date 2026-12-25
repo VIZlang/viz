@@ -196,8 +196,13 @@ answers that it takes. It is done with a message when it takes its `Ack`, or giv
   - The dead letter may come later than the last `Nack`, and other jobs in between. It always comes: `for each k: after p[k]!Nack
     respond p[k]~DeadLetter` holds with `dead_letter 1`. Nothing says how soon, so with `within D` it is refused, whatever D is.
   - A worker that answers in a later step cannot have `never p~DeadLetter` proved, even if it always sends `Ack`: the broker's time may end first.
-  - The component is told nothing. If it is still in the conversation, it stays there, and its next answer is too late.
-  - Relate a dead letter to its message by the key. `for each k: p[k]?Job(b) precedes each p[k]~DeadLetter(b)` is proved; without
+  - The end of the N-th delivery is still to come while the broker waits for its answer, so such a state is no deadlock, and no obligation is
+    looked at there. With a delivery left the broker may send again and need not: a component that never answers is then a deadlock.
+  - The component is told nothing. If it is still in the conversation, it stays there, and its next answer is too late. The key is free, so
+    the next message of it may come before that answer.
+  - Relate a dead letter to its message by the key. `for each k: p[k]?Job(b) precedes each p[k]~DeadLetter(b)` is proved for a
+    worker that answers in the step that takes the job. One that answers later may still work on a job that was given up when the next one of
+    its key comes: that one is rejected, and may be given up without having been received. Without
     the key, `p?Job(b) precedes each p~DeadLetter(b)`, another job with the same `b` can come in between and violate it.
 - **One answer for a delivery, and none for a message that is over.** Two `Nack`s of one delivery are one. When the broker is done
   with a message, what is still on its way of it says nothing: a late `Ack` or `Nack` has no effect on the next message of its

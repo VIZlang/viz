@@ -80,8 +80,8 @@ export class Broker implements Model<World> {
     was.keys.forEach((c0, k) => {
       const quiet = !c0.open && !c0.jobs.length && !c0.replies.length;
       if (quiet && !c0.kept) { c0.side = "Ready"; c0.last = null; } // (nothing is left of the last message)
-      // a new message, which the component could take if it came now
-      if (!c0.kept && place(c0, was.keys) && !(c0.open && !this.move(c0.at, "?", "Job")) && this.move(c0.side, "?", "Job") && c0.jobs.filter((x) => !x.copy).length < p.queue) for (let body = 0; body < p.bodies; body++) {
+      // a new message: the broker keeps none of the key, whether the component still works on one that it gave up or not
+      if (!c0.kept && place(c0, was.keys) && this.move(c0.side, "?", "Job") && c0.jobs.filter((x) => !x.copy).length < p.queue) for (let body = 0; body < p.bodies; body++) {
         const s = copy(), c = s.keys[k], id = ++s.ids;
         c.kept = { id, body, sent: 1, over: false };
         c.side = this.move(c.side, "?", "Job")!;

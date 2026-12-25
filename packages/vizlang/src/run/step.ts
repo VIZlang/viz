@@ -1057,7 +1057,7 @@ export class Semantics {
     };
     // F9': a conversation kept for a redelivery alone takes no room, and its key may open another
     const open = cs.some(awaits) ? cs.filter((c) => !awaits(c)) : cs;
-    for (const c of open) if (!c.rd && !this.held(s, i, c) && !(this.brokerOf(port) && busy(p, c)) && used(c.ci) < p.contract.queue && !this.usedKey(s, i, c.k)) sends(c.ev, this.keyProp(i, c.k));
+    for (const c of open) if (!c.rd && !this.held(s, i, c) && used(c.ci) < p.contract.queue && !this.usedKey(s, i, c.k)) sends(c.ev, this.keyProp(i, c.k));
     if (open.length < this.room(i) && !this.held(s, i, null)) {
       const keys = kind === "exchange" ? [null] : kind === "inst" ? [s.ik!] : values(p.contract.key!.type).filter((v) => v !== null && !open.some((c) => c.k === v));
       for (const k of keys) if (!this.usedKey(s, i, k) && !cs.some((c) => c.k === k && c.rd)) sends(p.contract.initial, this.keyProp(i, k));
@@ -2014,11 +2014,14 @@ export class Semantics {
   }
   /** F9': the broker took the Nack of the last delivery: only the end of the message is left, and nothing on its way is of it */
   private due(port: string, c: Conv): boolean { const n = this.brokerOf(port)?.deadLetter; return n !== undefined && !!c.rd && c.nk! > n; }
-  /** The end of a message whose last Nack the broker took, or null when there is none in `s`. It needs no fault left and no place, and
+  /** F9': whether the broker, with no fault, is to give the message of `c` up: its last Nack is taken, or the last delivery had no answer and
+   *  nothing of it is on its way (rule 7) */
+  private ends(s: State, i: number, c: Conv): boolean { const p = this.ports[i].name; return this.due(p, c) || (!!c.rd && this.spent(p, c) && !c.ci.length && !c.co.length && !this.held(s, i, c)); }
+  /** The end of a message that waits at the broker after its last delivery, or null when there is none in `s`. It needs no fault left, and
    *  it takes away a conversation that waits: after it the others of `s` are as they were. */
   lastEnd(s: State): Action | null {
     for (const [i, p] of this.ports.entries()) {
-      const c = this.brokerOf(p.name) && s.cv?.[i].find((x) => x.k !== null && this.due(p.name, x));
+      const c = this.brokerOf(p.name) && s.cv?.[i].find((x) => x.k !== null && (this.due(p.name, x) || (awaits(x) && this.ends(s, i, x))));
       if (c) return { type: "redeliver", port: p.name, ...this.keyProp(i, c.k) };
     }
     return null;
@@ -2181,10 +2184,10 @@ export class Semantics {
       if (this.kind[i] !== "plain") {
         const cs = s.cv![i].filter((c) => !awaits(c));
         // (a new key is never a used one; the key of an instance may be)
-        const can = (cs.length < this.cap(i) && peerSends(p, p.contract.initial) && !(this.kind[i] === "inst" && this.usedKey(s, i, s.ik))) || cs.some((c) => !c.rd && !busy(p, c) && used(c.ci) < p.contract.queue && peerSends(p, c.ev) && !this.usedKey(s, i, c.k));
+        const can = (cs.length < this.cap(i) && peerSends(p, p.contract.initial) && !(this.kind[i] === "inst" && this.usedKey(s, i, s.ik))) || cs.some((c) => !c.rd && used(c.ci) < p.contract.queue && peerSends(p, c.ev) && !this.usedKey(s, i, c.k));
         if (can) { free = true; if (!p.provided) quiet = true; }
-        // (F9': the end of a message whose last Nack the broker took is still to come, as a message in flight)
-        if (cs.some((c) => c.ci.length || c.co.length) || s.cv![i].some((c) => this.due(p.name, c))) free = quiet = true;
+        // (F9': the end of a message that had its last delivery is still to come, as a message in flight)
+        if (cs.some((c) => c.ci.length || c.co.length) || s.cv![i].some((c) => this.ends(s, i, c))) free = quiet = true;
         return;
       }
       if (used(s.ci[i]) < p.contract.queue && peerSends(p, s.ev[i])) { free = true; if (!p.provided) quiet = true; }
@@ -2523,8 +2526,6 @@ function orphan(qu: Msg[], m: Msg, provided: boolean) {
   if (c >= 0) { const t = { ...qu[c] }; delete t.d; qu[c] = t; }
 }
 
-/** F9': the component works on a message of this key that the broker holds no more; a new one of the key waits for its answer */
-const busy = (p: RPort, c: Conv): boolean => !!c.gu && c.o === 1 && ![...p.contract.trans.get(c.mv)!.keys()].some((m) => m[0] === "?");
 /** Whether the protocol of the contract is that of `Deliver` in std/broker.viz, whatever its names: one message in, then `Ack`, which ends
  *  the conversation, or `Nack`, after which it may come again */
 const isDeliver = (p: RPort): boolean => {

@@ -6,7 +6,8 @@ import { parseArgs } from "node:util";
 import type { CheckOptions } from "../src/check/explore.js";
 import { check, runComponent, type OracleResult } from "../src/check/oracle.js";
 import { disposePools, parStats } from "../src/check/par.js";
-import { Semantics, searchHooks } from "../src/run/step.js";
+import { Renderer } from "../src/run/render.js";
+import { Semantics, searchHooks, type State } from "../src/run/step.js";
 import { load } from "./broker-corpus.js";
 import { Explorer } from "./broker-explorer.js";
 import { BELL, CLOCK, component, deliver, ledgerPrograms, service, type LedgerProgram } from "./broker-ledger-programs.js";
@@ -50,6 +51,25 @@ function told(run: Check, p: LedgerProgram): string | null {
     if (f(a.states - 1).result !== "inconclusive") return `${brokers ?? "reference"}: a result with ${a.states - 1} states, where ${a.states} are told`;
   }
   return null;
+}
+/** Each step in which a message comes back that the search kept without its key has a text of its own: no counterexample need show one of `dup`'s, so the
+ *  states of the search are walked. The two kinds must be met. */
+function texts(p: LedgerProgram, Show: typeof Renderer = Renderer): string | null {
+  const x = new Explorer(load(p.name, p.svc, p.comp)), show = new Show(x.sem, []), seen = new Set<string>(), met = new Set<string>(), todo = [x.initial()];
+  while (todo.length && seen.size < 3_000 && met.size < 2) {
+    const s = x.form(todo.shift()!), at = JSON.parse(s.key) as State;
+    if (seen.has(s.key)) continue;
+    seen.add(s.key);
+    for (const { a, out } of x.successors(at)) {
+      if ((a.type === "redeliver" || a.type === "resend") && a.from !== undefined) {
+        met.add(a.type);
+        const t = show.actionText(at, a, { k: "ok", state: at, events: [] });
+        if (!/ (kept|delivers again a message that it kept)$/.test(t)) return `${a.type}: '${t}'`;
+      }
+      if (out.k === "edge") todo.push(out.to);
+    }
+  }
+  return met.size === 2 ? null : `only ${[...met].join() || "none"} met`;
 }
 /** With two workers, the same output. `X`: ports beside the broker's, so that the states are enough to send to a worker. */
 function parallel(run: Check, p: LedgerProgram, stats = parStats): string | null {
@@ -124,6 +144,7 @@ if (!args.find) {
   timed("programs", () => { for (const p of ledgerPrograms) { const w = programs(check, p); line(!w, `${p.name}: ${w ?? p.want.join(" or ")}`); } });
   { const w = timed("states", () => first([...SOME, ...ledgerPrograms.filter((p, i) => !p.second && i % 8 === 0)], (p) => { const e = told(check, p); return e && `${p.name}: ${e}`; })); line(!w, `the number of states told is the least limit with that result${w ? `; ${w}` : ""}`); }
   { const w = timed("workers", () => first(WIDE, (p) => { const e = parallel(check, p); return e && `${p.name}: ${e}`; })); line(!w, `${WIDE.length} programs with a second search: the same output with two workers${w ? `; ${w}` : ""}`); }
+  { const w = texts(ledgerPrograms.find((p) => p.name === "a kept message is sent again")!); line(!w, `the texts of a message that comes back without its key${w ? `; ${w}` : ""}`); }
   console.log("[the model written apart, and the step function]");
   { const w = timed("model", () => first(seeds, (n) => model(n))); line(!w, `${count} random programs: the same sequences of events${w ? `; ${w}` : ""}`); }
   console.log("[the search, and one that forgets nothing, takes nothing first and has no bound]");
@@ -145,7 +166,7 @@ if (!args.find) {
 // ------------------------------------------------------------------ mutations
 {
   const S = "run/step.ts" as const, K = "check/keyed.ts" as const;
-  type Gate = "programs" | "bound" | "told" | "parallel" | "model";
+  type Gate = "programs" | "bound" | "told" | "parallel" | "model" | "texts";
   const M: (Mutation & { gate?: Gate; by: string | number })[] = [
     { name: "rule 1: a key in the state is forgotten too", file: S, from: "(named.has(c.k as string) || fields.some", to: "(fields.some", by: "without dedup, each refusal once" },
     { name: "rule 2: always forgotten whole (dead letters seen)", file: S, from: "if (!this.deadSeen(p.name) && (next", to: "if ((next", by: "2 jobs refused, at most 1 dead letters" },
@@ -163,12 +184,15 @@ if (!args.find) {
     { name: "A1: the message on its way holds the place of its own redelivery", file: S, from: "!(x === c && c.rd) && ", to: "", by: "the redelivery overtakes the job" },
     { name: "the last Nack: the give-up at the take", file: S, from: "rd, nk: nk! + 1, ev: p.contract.initial });", to: "rd, nk: nk! + 1, ev: p.contract.initial }); { const d = this.giveUp(i, c, this.keyProp(i, c.k)), v = this.observe(n, d); return v ? { k: \"violation\", kind: \"property\", property: v, state: n, events: [d] } : { k: \"ok\", state: n, events: [d], outcome: \"received\" }; }", by: "2 jobs refused, at most 1 dead letters" },
     { name: "the last Nack: what is on its way is not made stale", file: S, from: "            gone(c);\n            Object.assign", to: "            Object.assign", by: "an Ack after the last Nack says nothing" },
-    { name: "the last Nack: its end is not to come (obligation)", file: S, from: " || s.cv![i].some((c) => this.due(p.name, c))) free", to: " ) free", by: "the end is still to come: an obligation" },
-    { name: "the end of a message needs a place", file: S, from: "(c.o === 0 && !this.spent(p, c))", to: "c.o === 0", by: "two jobs answered, each given up at the cost of a dup, after the bell" },
-    { name: "the bound: max + 1 also with dup", file: S, from: "(n, f) => n + (f.kind === \"dup\"", to: "(n, f) => n + (false && f.kind === \"dup\"", by: "two jobs answered, each given up at the cost of a dup, after the bell" },
+    { name: "no message of a key while the component works on the one given up", file: S, from: "if (!c.rd && !this.held(s, i, c) && used", to: "if (!c.rd && !(this.brokerOf(port) && c.gu && c.o === 1) && !this.held(s, i, c) && used", by: "a dead letter of a job that was never received" },
+    { name: "the end of a job with no answer is not to come", file: S, from: "return this.due(p, c) || (!!c.rd && this.spent(p, c) &&", to: "return this.due(p, c) || (false && this.spent(p, c) &&", by: "the end of a job with no answer is still to come: its dead letter is owed" },
+    { name: "the end of a job is to come with a delivery left", file: S, from: "return this.due(p, c) || (!!c.rd && this.spent(p, c) &&", to: "return this.due(p, c) || (!!c.rd &&", by: "with a delivery left, the broker may never send again" },
+    { name: "the last Nack: its end is not to come (obligation)", file: S, from: " || s.cv![i].some((c) => this.ends(s, i, c))) free", to: " ) free", by: "the end is still to come: an obligation" },
+    { name: "the end of a message needs a place", file: S, from: "(c.o === 0 && !this.spent(p, c))", to: "c.o === 0", by: "an answered job given up at the cost of a dup, while another has the place" },
+    { name: "the bound: max + 1 also with dup", file: S, from: "(n, f) => n + (f.kind === \"dup\"", to: "(n, f) => n + (false && f.kind === \"dup\"", by: "an answered job given up at the cost of a dup, while another has the place" },
     { name: "first: the settlement alone, with a loss left", file: S, from: "return c.rd && !c.co[0].g && this.budget(s, \"loss\", i) >= 0 ?", to: "return false ?", by: "a lost Ack after a refusal" },
     { name: "first: only the loss of the answer", file: S, from: "? [take, {", to: "? [{", by: "a lost Ack after a refusal" },
-    { name: "first: also with a dup left", file: S, from: " || this.budget(s, \"dup\", i) >= 0) continue;", to: ") continue;", by: "two jobs answered, each given up at the cost of a dup, after the bell" },
+    { name: "first: also with a dup left", file: S, from: " || this.budget(s, \"dup\", i) >= 0) continue;", to: ") continue;", by: "an answered job given up at the cost of a dup, while another has the place" },
     { name: "a violation with a message that comes back is given as the search has it", file: K, from: "if (r.steps.some((x) => comesBack(x.act))) return real(", to: "if (false) return real(", by: "2 jobs refused, at most 1 dead letters" },
     { name: "a message that comes back is the last one sent, and no other", file: "check/waiting.ts", from: "  const go = (list", to: "  left = 3; const go = (list", by: "2 jobs refused, at most 1 dead letters" },
     { name: "a violation that no run gives ends the search", file: K, from: "if (unsures === known) return r;", to: "return r;", by: "a violation that only a wrong name gives: the second search proves" },
@@ -176,7 +200,7 @@ if (!args.find) {
     { name: "no second search for a goal", file: K, from: "    if (!sure) return again();\n", to: "", by: "a goal that only a wrong name reaches" },
     { name: "no second search for a goal, with time", file: K, from: "if (goalAt[i].every((id) => byReturn.has(id))) return again();", to: "", by: "the same with time" },
     { name: "the second search forgets too", file: K, from: "workers: undefined }, undefined, true);", to: "workers: undefined }, undefined, false);", by: "the same with time" },
-    { name: "the text of a kept message that is sent again", file: "run/render.ts", from: "if (a.from !== undefined) return `FAULT", to: "if (false) return `FAULT", by: "a kept message is sent again, and the counterexample shows it" },
+    { name: "the text of a kept message that is sent again", file: "run/render.ts", from: "if (a.from !== undefined) return `FAULT", to: "if (false) return `FAULT", gate: "texts", by: "a kept message is sent again" },
     { name: "names of forgotten messages are used again", file: S, from: "    if (this.opts.noteForgotten) this.note(n, [key, ...values]);", to: "    ", by: "2 lost answers, at most 1 dead letters" },
     { name: "the ends of unseen messages are not added", file: "run/run.ts", from: "opts.ends && (a", to: "false && (a", by: "the ends of unseen messages: one message" },
     { name: "only one end is added", file: "run/run.ts", from: "{ const end = apply(a, []); if (end) return end; }\n    opts.atEnd", to: "{ const end = apply(a, []); if (end) return end; break; }\n    opts.atEnd", by: "the ends of unseen messages: two messages" },
@@ -189,17 +213,17 @@ if (!args.find) {
     { name: "parallel: a violation of a worker is not looked at again", file: K, from: "redo: store.inlined !== inl || (!!f && !!service.broker),", to: "redo: store.inlined !== inl,", gate: "parallel", workers: true, by: "a violation that only a wrong name gives: the second search proves" },
     { name: "the states told are those of the second search alone", file: K, from: "{ states: spent + r.states }", to: "{ states: r.states }", gate: "told", by: "the key named after it was forgotten" },
   ];
-  const fails = (gate: Gate, by: string | number, run: Check, Sem?: typeof Semantics, hooks?: typeof searchHooks, stats?: typeof parStats): string | null => {
+  const fails = (gate: Gate, by: string | number, run: Check, Sem?: typeof Semantics, hooks?: typeof searchHooks, stats?: typeof parStats, Show?: typeof Renderer): string | null => {
     const p = ledgerPrograms.find((x) => x.name === by);
     if (gate === "model") return model(by as number, Sem, hooks);
     if (gate === "bound") { const b = belled(by as number), f = () => kind(run(b.svc, b.comp, { maxStates: 2_500 }) as OracleResult), w = hooked({ room: Infinity }, () => kind(check(b.svc, b.comp, { maxStates: 2_500 }) as OracleResult)), a = f(); return a === w || [a, w].includes("limit") ? null : `${a}, and ${w} with no bound`; }
     if (!p) throw new Error(`no program named ${by}`);
-    return gate === "programs" ? programs(run, p) : gate === "told" ? told(run, p) : parallel(run, p, stats);
+    return gate === "programs" ? programs(run, p) : gate === "told" ? told(run, p) : gate === "texts" ? texts(p, Show) : parallel(run, p, stats);
   };
   console.log("[mutations; each must fail on the program that it names]");
   await eachMutant(M, async (m, run, loadFile) => {
-    const { gate = "programs", by } = m as (typeof M)[number], step = (await loadFile(S)) as { Semantics: typeof Semantics; searchHooks: typeof searchHooks }, par = (await loadFile("check/par.ts")) as { parStats: typeof parStats; disposePools(): void };
-    const bad = (x: string | number) => { try { return fails(gate, x, run, step.Semantics, step.searchHooks, par.parStats); } catch (e) { return (e as Error).message.slice(0, 150); } };
+    const { gate = "programs", by } = m as (typeof M)[number], step = (await loadFile(S)) as { Semantics: typeof Semantics; searchHooks: typeof searchHooks }, { Renderer: Show } = (await loadFile("run/render.ts")) as { Renderer: typeof Renderer }, par = (await loadFile("check/par.ts")) as { parStats: typeof parStats; disposePools(): void };
+    const bad = (x: string | number) => { try { return fails(gate, x, run, step.Semantics, step.searchHooks, par.parStats, Show); } catch (e) { return (e as Error).message.slice(0, 150); } };
     if (args.find) {
       const hits: [number, string | number][] = [];
       for (const x of gate === "model" || gate === "bound" ? seeds : (gate === "parallel" ? WIDE : ledgerPrograms).map((p) => p.name)) { const t = Date.now(); if (hits.length < 5 && bad(x)) hits.push([Date.now() - t, x]); }

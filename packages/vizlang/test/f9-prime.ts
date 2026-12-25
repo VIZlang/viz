@@ -95,6 +95,7 @@ const RUNS: Run[] = [
   { name: "an Ack in a conversation that the component opened is not the broker's message's", p: other("redeliver on jobs, dead_letter 2 on jobs", [...STD, "Ready ! Hello -> Said", "Said ! Ack -> Done"], `last = m  ${NACK}`, { vars: "  var last: MsgKey\n", more: "  on more?Go { if last != none { send jobs[last]!Hello  send jobs[last]!Ack }  send more!Ok }\n" }), acts: [send, deliver, take, askGo, takeGo, take, take, again, deliver], now: "|?Job !Nack|||?Go !Hello !Ack !Ok||||?Job !Nack" },
   { name: "the Ack of the next message in the conversation of one given up", p: other("redeliver on jobs, dead_letter 1 on jobs", ["Working ! Ack  -> Next", "Working ! Nack -> Ready", "Next ? Job -> Working", "Next ! Hello -> Done"], `last = m  if n == 0 { n = 1 } else { ${ACK} }`, { vars: `${N}  var last: MsgKey\n`, more: "  on more?Go { if last != none { send jobs[last]!Ack }  send more!Ok }\n" }), acts: [send, deliver, again, askGo, takeGo, take, ANOTHER, deliver, take, again], now: "|?Job|~DeadLetter(#2)||?Go !Ack !Ok|||?Job !Ack||off" },
   { name: "the last Ack lost where the conversation goes on: its place of `max` is free after the dead letter", p: other("redeliver on jobs, dead_letter 1 on jobs, loss 1 on jobs", ["Working ! Ack  -> Ready", "Working ! Nack -> Ready"], ACK), acts: [send, deliver, loseAck, again, { ...send, key: "#4" } as Action, { ...deliver, key: "#4" } as Action], now: "|?Job !Ack||~DeadLetter(#2)||?Job !Ack" },
+  { name: "the next message of a key comes while the component works on the one given up: rejected, and given up too", p: std("redeliver on jobs, dead_letter 1 on jobs", ""), acts: [send, deliver, again, ANOTHER, deliver, again], now: "|?Job|~DeadLetter(#2)|||~DeadLetter(#3)" },
   { name: "no redelivery while the Nack is on its way", p: std("redeliver on jobs, dead_letter 2 on jobs", NACK), acts: [send, deliver, again], now: "|?Job !Nack|off" },
 ];
 const wrongRun = (r: Run, make?: (q: Program) => Explorer): string | null => {
@@ -110,6 +111,9 @@ for (const r of RUNS) { const bad = wrongRun(r); line(!bad, `${r.name}${bad ? `:
 const with1 = (p: Program, prop: string, body = "int[0..1]") => load("", p.svc.replace(/}\n$/, `  ${prop}\n}\n`).replace("type Body = opaque", `type Body = ${body}`), p.comp);
 const NEVER = "property a: never jobs~DeadLetter", SETTLED = "property a: for each k: after jobs[k]!Ack never jobs[k]~DeadLetter", BOTH = `${ACK}  ${NACK}`, TWO = `${NACK}  ${NACK}`;
 const FIELDS = "property a: jobs?Job(b) precedes each jobs~DeadLetter(b)", DEAD = "goal g: reach jobs~DeadLetter";
+const ACK_LAST = "send jobs[last]!Ack", BY_KEY = "property a: for each k: jobs[k]?Job(b) precedes each jobs[k]~DeadLetter(b)";
+/** a component per key that never answers */
+const silent = (n: number, prop = "", time = "") => load("", worker(`redeliver on jobs, dead_letter ${n} on jobs`, "", "").replace(/}\n$/, `  ${time}  ${prop}\n}\n`), "component W for Worker per m: MsgKey { on jobs?Job(b) { } }");
 const TURNED: [name: string, p: Program, was: string, now: string][] = [
   // proved in 0.1, and refused now
   ["always an Ack, and as many can be lost as there are deliveries", with1(std("redeliver on jobs, dead_letter 2 on jobs, loss 2 on jobs", ACK), NEVER), "proved", "property a, 5 steps"],
@@ -128,6 +132,17 @@ const TURNED: [name: string, p: Program, was: string, now: string][] = [
   ["a goal that only a lost Ack reaches", with1(std("redeliver on jobs, dead_letter 2 on jobs, loss 2 on jobs", ACK), DEAD), "unreachable_goal", "proved"],
   ["a second Ack outside the protocol, with Deliver: the dead letter after a lost Ack comes sooner", with1(other("redeliver on jobs, dead_letter 1 on jobs, loss 1 on jobs", [...STD, "Ready ! Hello -> Said", "Said ! Ack -> Done"], `last = m  ${ACK}`, { vars: "  var last: MsgKey\n", more: "  on more?Go { if last != none { send jobs[last]!Ack }  send more!Ok }\n" }), NEVER, "int[0..0]"), "send_outside_protocol, 4 steps", "property a, 3 steps"],
   ["one Ack or two Nacks", with1(other("redeliver on jobs, dead_letter 2 on jobs", ["Working ! Ack  -> Done", "Working ! Nack -> Left", "Left ! Ack -> Done", "Left ! Nack -> Ready"], `if ok(b) { ${ACK} } else { ${TWO} }`), SETTLED, "int[0..0]"), "property a, 5 steps", "property a, 11 steps"],
+  // the key of a message given up is free, whether the component still works on it or not
+  ["a job received before each dead letter, by key, and an answer in a later step", with1(later(ACK_LAST), BY_KEY), "property a, 7 steps", "property a, 6 steps"],
+  ["the same, answered in the step", with1(std("redeliver on jobs, dead_letter 1 on jobs", NACK), BY_KEY), "proved", "proved"],
+  // the end of the N-th delivery is still to come where no answer came: the state is not at rest
+  ["no answer, by a component per key, dead_letter 1", silent(1), "deadlock, 2 steps", "proved"],
+  ["the same with dead_letter 2: the broker may never send again", silent(2), "deadlock, 2 steps", "deadlock, 2 steps"],
+  ["the same with dead_letter 1, and never a dead letter", silent(1, "property a: never jobs~DeadLetter"), "deadlock, 2 steps", "property a, 3 steps"],
+  ["the dead letter owed after a job with no answer", silent(1, "property a: after jobs?Job respond jobs~DeadLetter"), "obligation a, 2 steps", "proved"],
+  ["an Ack owed after a job with no answer: the violation stays, later", silent(1, "property a: after jobs?Job respond jobs!Ack"), "obligation a, 2 steps", "obligation a, 3 steps"],
+  ["the same with time", silent(1, "property a: after jobs?Job respond jobs!Ack", "time { timer lag 1ms }"), "obligation a, 2 steps", "obligation a, 3 steps"],
+  ["never a dead letter, with time", silent(1, "property a: never jobs~DeadLetter", "time { timer lag 1ms }"), "deadlock, 2 steps", "property a, 3 steps"],
 ];
 console.log("[the results of 0.1 that are others now: section 5]");
 for (const [name, p, was, now] of TURNED) {
