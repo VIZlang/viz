@@ -2046,7 +2046,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-onbreach-read-once", what: "onBreach read once by serveHttp", file: HTTP,
     edits: [["get onBreach() { return told.by(rt, rt.onBreach); },", "onBreach: told.by(rt, rt.onBreach),"]] },
   { name: "http-schedule-read-once", what: "schedule read once by serveHttp", file: HTTP,
-    edits: [["{ const arms = rt.schedule; if", "{ if"], ["  runtime = new Runtime(generated, optionsOver(rt, {", "  const arms = rt.schedule;\n  runtime = new Runtime(generated, optionsOver(rt, {"]] },
+    edits: [["{ const arms = rt.schedule; if", "{ if"], ["  const given = optionsOver(rt, {", "  const arms = rt.schedule;\n  const given = optionsOver(rt, {"]] },
   { name: "externals-read-once", what: "the object of the externals read once by the durable runtime", file: DUR,
     edits: [["      get externals() { const given = host.externals; return given && externalsOf(given); },", "      externals: host.externals && externalsOf(host.externals),"]] },
   { name: "http-onerror-getter-thrown", what: "an onError that cannot be read ends the process at a timer's report", file: HTTP,

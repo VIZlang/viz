@@ -158,7 +158,9 @@ breaking changes.
   `Message-Id`. New: `settleMessage(id, as, reason)`, by which the operator ends a wait. What a contract timeout
   discarded is not sent again. Nor is a message whose every answer was lost, once a later message of the peer shows that
   it was taken: the queue goes on at once, or, while a try waits for its answer, after `retryDelay` at most, which ends the try. So `idle()` waits for
-  it no longer than that either, whether another message follows it or not. `test/http-sender.ts`.
+  it no longer than that either, whether another message follows it or not. (On a port with a contract timeout the
+  try goes on to its answer or `timeout`: the message may be one that the timeout discarded, which may still be taken.) A message whose instance the host takes out or replaces
+  (`importInstance`) is sent on, where it could be dropped with nothing told; if its peer is down, `settleMessage` ends the wait. `test/http-sender.ts`.
 - **`close` of `serveHttp` could resolve before a message was told lost,** when it waited behind a request in flight.
   It now resolves once every message is settled and `onLost` called (a promise that it returns is not waited for), which takes `timeout` at most for a peer that does
   not answer.

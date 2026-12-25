@@ -850,7 +850,7 @@ export class Runtime {
 
   /** retention by age (durable-proof.md 3.2): given by the durable runtime only, through `ageOf` (./age.ts) */
   private readonly ageFn: AgeOf | undefined;
-  /** what hears of the messages that leave flight: given by `serveHttp` only, through `leftOf` (./left.ts) */
+  /** what hears of the messages that a step or a settlement takes off: given by `serveHttp` only, through `leftOf` (./left.ts) */
   private readonly left: Left | undefined;
   constructor(readonly generated: Generated, readonly opts: RuntimeOptions = {}) {
     // retention by age is internal until item 9's M3: a host's key `age` in `retention` is refused
@@ -1841,12 +1841,14 @@ export class Runtime {
       if (!om.d) inst.peer.set(qk, this.peerSent(inst, qk, j, om.m, o.id));
       sent.push(o);
     };
+    // what this step takes off, told once its state is kept: a step that throws before then tells nothing
+    let gone: string[] = [];
     // a timeout closed its conversation: what the component sent on it is no longer in flight (the model drops it), and
     // what the handler sends is the start of another, with a side of its own (L0-F17) and an exchange id of its own
     if (act.type === "timeout") {
-      const qk = this.qkey(i, key), ids = inst.inflight.get(qk);
+      const qk = this.qkey(i, key);
+      gone = inst.inflight.get(qk) ?? [];
       inst.inflight.delete(qk);
-      if (ids?.length) this.left?.(ids);
       inst.peer.delete(qk);
       if (this.sem.kind[i] === "exchange") inst.exch[i] = null;
     }
@@ -1854,10 +1856,7 @@ export class Runtime {
     // the step started from), and its side moves on
     if (peer) {
       const ids = inst.inflight.get(peer.qk);
-      if (ids && peer.cut.length) {
-        const gone = [...peer.cut].reverse().flatMap((k) => ids.splice(k, 1));
-        this.left?.(gone);
-      }
+      if (ids) gone = [...peer.cut].reverse().flatMap((k) => ids.splice(k, 1));
       inst.peer.set(peer.qk, peer.side);
     }
     const answered: SentReply[] = [];
@@ -1889,6 +1888,7 @@ export class Runtime {
     }
     this.openedPast(inst, r.state);
     inst.state = r.state;
+    if (gone.length) this.left?.(gone);
     this.peerRedelivers(inst, came && r.outcome === "received" ? { qk: this.qkey(i, key), m: came, ...(m?.id !== undefined ? { id: m.id } : {}) } : null);
     inst.steps = (inst.steps ?? 0) + 1;
     if (att?.request && (r.outcome === "rejected" || r.outcome === "refused")) {
@@ -2774,9 +2774,9 @@ export class Runtime {
       }
       const gone: string[] = [];
       for (const x of [k, ...earlier].sort((a, b) => b - a)) { q.splice(x, 1); gone.push(...ids.splice(x, 1)); }
-      this.left?.(gone);
       this.sem.tidy(s);
       inst.state = s;
+      this.left?.(gone);
       this.prune(inst, entity);
       this.peerRestarts(inst);
       return;
@@ -2835,13 +2835,8 @@ export class Runtime {
    *  for what reads no rule (a settlement, a view of the state) */
   importInstance(entity: string, d: InstanceData | null, settling = false): void {
     if (this.holds.has(entity)) throw new Error(`internal error: an instance replaced while an entry on '${entity}' is going on`);
-    const was = this.instances.get(entity), had = was?.state.ik;
-    const told = (now?: Instance) => {
-      if (!was?.inflight.size || !this.left) return;
-      const kept = new Set([...(now?.inflight.values() ?? [])].flat()), gone = [...was.inflight.values()].flat().filter((id) => !kept.has(id));
-      if (gone.length) this.left(gone);
-    };
-    if (!d) { told(); this.instances.delete(entity); this.freeKey(entity, had); return; }
+    const had = this.instances.get(entity)?.state.ik;
+    if (!d) { this.instances.delete(entity); this.freeKey(entity, had); return; }
     const other = this.otherRules(entity, d);
     if (other && !settling) throw other;
     // (the same rules, under this module's release and names; made first: data of another shape throws here, and takes no key)
@@ -2851,7 +2846,6 @@ export class Runtime {
     if (pair.length && !settling) console.error(`viz runtime: ${pairText(d.state.ik as string, [...pair, entity])}`);
     this.instances.set(entity, inst);
     this.freeKey(entity, had); // (one that it has no more)
-    told(inst);
   }
   /** The durable runtime's view of an instance: the keys that `other`'s instances have, so that a second name is refused here too */
   knowKeys(other: Runtime): void { for (const [k, names] of other.owners) this.owners.set(k, [...names]); }

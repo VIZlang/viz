@@ -1856,6 +1856,12 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
     contract of a request and a reply, say). Then nothing more of this one is sent, the queue goes on, and the host is
     told nothing, as after a 2xx.
 
+  A host that takes an instance out (`runtime.importInstance` of `null`), or puts another state in its place, says nothing of
+  what the peer has: what the instance had sent is sent on, and `idle` waits for it. If the peer is down and the instance does not
+  come back, only `settleMessage` or `close` ends that. An answer that comes while the instance is out settles nothing in the state that
+  the host puts back, and what that state has in flight is not sent for being there: a host waits for `idle` before it
+  exports a state that it means to put back, or calls `runtime.settle` for what was answered since.
+
   The words of an answer (`rejected`, `refused`, `violation`, `deferred`, the codes) are believed whoever gives them. `peers`
   is read at each try, so a peer may move; the new URL must be the same receiver's, with its record of ids, since a try sent to the
   old one may still be taken there. If it is another receiver, settle the message first. A URL to which no

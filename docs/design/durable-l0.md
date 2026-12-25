@@ -2383,17 +2383,24 @@ compared below is the one that was chosen and built, on every port, with a `loss
   needs no more of the contract: with a `dup` or a `reorder` budget, `order none` or `key exchange` the runtime infers
   less, never wrongly, and with `loss` the run that gives Q up is not the real one. So the sender ends Q as taken, and
   tells the host nothing. It does so at once if Q is between two tries, whether a message waits behind Q or not, since
-  `idle` waits for Q too: the runtime tells the adapter of each message that leaves flight (`runtime/left.ts`,
-  internal), by the peer's message, a contract timeout, `settle` or an instance that is replaced. A try that waits for
-  its answer gets `retryDelay` more, and is then ended by its signal: a peer that sends its reply and answers after it
-  keeps its connection, and one that never answers holds the queue no longer. The cut is harmless: the peer has taken Q
-  already, and a request whose body did not come whole is taken by no VIZ receiver. It rests on E1, and is not used
-  against what the sender knows: a message of which no try can have come (none was made, or each was answered as not
-  taken) is sent on, whatever the peer's message says. Nor is it used for a copy that a `dedup` replay sends, which no
-  explanation holds: it waits for its answer, and the messages after it on its queue wait behind it for as long as its
-  answers are lost. The copy has the id of the original on the wire, but one of its own in the runtime (`inFlight`), so
-  the original does not wait for it. On a port with a contract timeout a message that is no longer in flight may be one
-  that the timeout discarded: then it is not sent again either, by the point below.
+  `idle` waits for Q too: the runtime tells the adapter of each message that it takes off (`runtime/left.ts`,
+  internal), by the peer's message, a contract timeout or `settle`. That a message is not in flight is no reason by
+  itself: a host may take its instance out (`importInstance` of `null`) or put another state in its place, which says
+  nothing of what the peer has, so the message is sent on, before those behind it on its queue. Until its peer answers,
+  that is, or the operator says what became of it, also when the instance never comes back: its contract timeouts do
+  not fire meanwhile. One that the runtime took off, and that an older state has in flight again by the time the
+  adapter looks, is sent on too. A try that waits for its answer gets `retryDelay` more, and is then ended by its
+  signal: a peer that sends its reply and answers after it keeps its connection, and one that never answers holds the
+  queue no longer. The cut is harmless: the peer has taken Q already, and a request whose body did not come whole is
+  taken by no VIZ receiver. It rests on E1, and is not used against what the sender knows: a message of which no try
+  can have come (none was made, or each was answered as not taken) is sent on, whatever the peer's message says. Nor is
+  it used for a copy that a `dedup` replay sends, which no explanation holds: it waits for its answer, and the messages
+  after it on its queue wait behind it for as long as its answers are lost. The copy has the id of the original on the
+  wire, but one of its own in the runtime (`inFlight`), so the original does not wait for it. On a port with a contract
+  timeout a message that is no longer in flight may be one that the timeout discarded: then it is not sent again
+  either, by the point below. There a pause ends at once too, but a try that waits for its answer goes on to it, or to
+  `timeout`, whatever took the message off, since the peer may still take one that was discarded: the bound of
+  `retryDelay` does not hold on such a port, and what waits behind the message, and `idle`, wait for that try.
 - *What is assumed* (of E2): that nothing on the way answers 2xx by itself, nor a 307, a 308 or a 4xx to a request it
   passed on; that the words of this wire (`rejected`, `refused`, `violation`, `deferred`, the codes) are the
   receiver's, whoever gives them; that the record of an id outlives the requests that carry it; that a peer whose URL
