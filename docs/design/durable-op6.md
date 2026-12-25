@@ -185,8 +185,14 @@ a fenced check is a crash of its executor at that point. A check that finds `F` 
 store lost the fence: SA3).
 
 **R3 (receivers, D-FEN-2).** A VIZ instance that receives a message of store `S` at generation `g` refuses it if `g`
-is below `fence[S]` (it answers with a refusal, takes no step and changes nothing); otherwise the step that takes it
-(or discards or replays it as a copy) sets `fence[S]` to `g` in its commit, atomically with the step. A VIZ sender
+is below `fence[S]` (it answers with a refusal, takes no step and changes nothing); otherwise the commit that answers it
+sets `fence[S]` to `g`, atomically with the step: one that takes it, or discards or replays it as a copy, and one that
+rejects it too, since its sender settles the unit by that answer (200, whatever became of each message: L0-F16 and
+L0-F22 of durable-l0.md). So does a retry answered from the response index, by an observation commit before its answer
+when `g` is above the fence. Only what is not answered so (a deferral, a violation, a throw: the unit is not settled as
+taken) commits no step, and raises none. No message is lost by the fence of a rejection: `S`'s run `g` fenced its own
+store before it handed anything (R5), so every lower run of `S` is over, and what it left unsettled is in `S`'s outbox,
+for run `g` or a later one to hand. A VIZ sender
 that receives an answer of store `S` at generation `g` treats it as no answer if `g` is below `fence[S]` (it keeps
 waiting or retries); otherwise the settlement commit that takes the answer sets `fence[S]`. A VIZ sender's requests
 carry `Viz-Fence` (2.2). Since `fence[S]` only grows and is in the receiver's store, a receiver once fenced for `S` at
@@ -203,10 +209,11 @@ of the live set it read that a lower run may still act on and whose receiver can
 A held key is not released (a third clause of the deletion rule, beside D1; called **D2** below). A hold is lifted
 only by:
 - for an outbox entry: the settlement commit of a hand-off of it by a run of generation at least the hold's, which
-  its receiver answered as taken or as a copy (that answer is the receiver's commit with `fence` at least that
-  generation);
-- for a commit record: a step that takes a request from its sender's store whose echo `Viz-Fence` is at least the
-  hold's generation (the sender has taken an answer of that generation, so it refuses lower ones);
+  its receiver answered 200: each message taken, a copy, or turned away (that answer is the receiver's commit with
+  `fence` at least that generation, R3);
+- for a commit record: a step that takes a request (one that it rejects lifts nothing) from its sender's store whose
+  echo `Viz-Fence` is at least the hold's generation (the sender has taken an answer of that generation, so it refuses
+  lower ones);
 - for either (O2 (b), section 10): a commit whose read found, before its check, the stop record of every generation
   from the record's up to below the hold's that fenced the store (R6): no run that the hold waits for acts any more.
   This lift needs no answer of the receiver, and says nothing of what those runs did before they stopped.
@@ -541,15 +548,16 @@ monotone along a chain) still holds with D2.
 **G5 (a lift comes after the lower runs' effects).** If a hold of `k` at generation `h` is lifted by a commit `ℓ`, then
 every effect on `k` of a run of generation `g < h` that `k`'s receiver takes precedes `ℓ`'s computation. Proof: by R4,
 `ℓ` is one of three.
-(a) A settlement whose hand-off the receiver answered after its commit set `fence ≥ h` (R3, or EF), or (b) a step that
-took a request whose echo is `≥ h`, which the sender sent after its settlement commit set `fence ≥ h` (R3). In both, the
-receiver's own store holds `fence ≥ h` from then on (P5 for the receiver's instance: no rollback), before `ℓ` was
-computed, and it takes no effect of generation `g < h` after.
-(c) A commit whose read, before its check, found `STOP-g'` for every `g'` from `g(k)`, the generation of the commit that
-wrote `k`, up to `h - 1` that fenced the store (O2 (b)). A run of generation `g` that has an effect on `k` read `k` at a
-pass, so `g ≥ g(k)` (G1, G2), and it fenced the store (R5); so `STOP-g` was found, and by Fact S (6.2; OL, 6.4, when the
-operator wrote it) every effect of `g` was sent before that listing, hence before `ℓ` was computed (the
-instant of an effect is its sending, as in P4F; its receiver may take it later). ∎
+(a) A settlement whose hand-off the receiver answered after its commit set `fence ≥ h` (R3, or EF; whatever became of
+the messages, since the answer to a rejected one raises the fence too), or (b) a step that took a request whose echo is
+`≥ h`, which the sender sent after its settlement commit set `fence ≥ h` (R3). In both, the receiver's own store holds
+`fence ≥ h` from then on (P5 for the receiver's instance: no rollback), before `ℓ` was computed, and it takes no effect
+of generation `g < h` after.
+(c) A commit whose read, before its check, found `STOP-g'` for every `g'` from `g(k)`, the generation of the commit
+that wrote `k`, up to `h - 1` that fenced the store (O2 (b)). A run of generation `g` that has
+an effect on `k` read `k` at a pass, so `g ≥ g(k)` (G1, G2), and it fenced the store (R5); so `STOP-g` was found, and by
+Fact S (6.2; OL, 6.4, when the operator wrote it) every effect of `g` was sent before that listing, hence before `ℓ` was
+computed (the instant of an effect is its sending, as in P4F; its receiver may take it later). ∎
 
 (Before O2 (b) the fact was "a lift fences the receiver", and only (a) and (b) existed. With (c) that is false: the lift
 needs no answer, and the receiver may hold any fence.)
@@ -1116,7 +1124,8 @@ R3 and R4 read the fencing headers (`Viz-Store`, `Viz-Generation`, `Viz-Fence`, 
 of the store they name, and nothing checks that the request comes from that store (`senderHeaders` in
 `packages/vizlang/src/runtime/http.ts` checks their form only). So any HTTP client can:
 - **raise a fence**: a request with the `Viz-Store` of a real peer store `S` and a very high `Viz-Generation`, once a
-  step takes it, sets the instance's `fence[S]` (R3); every later hand-off of the real `S` is answered 412, and its
+  commit answers it, sets the instance's `fence[S]` (R3), also when its message is rejected, so the client needs none
+  that the state takes; every later hand-off of the real `S` is answered 412, and its
   run, which takes a 412 as "fenced" (2.4), stops: a denial of service (item9-proof.md OI-13);
 - **lift a hold early**: a request with `Viz-Store: S` and an echo `Viz-Fence` of this store at least the hold's
   generation lifts R4's holds of `S`'s records. This is more than a denial of service: G5 ("a lift fences the

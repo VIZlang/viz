@@ -1877,7 +1877,9 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   its commit record, with `Idempotent-Replayed: true`; nothing is run or committed. A retry whose commit left the
   response horizon gets a 500, and is not run; so does any other request with an id the instance has recorded and no
   record that answers it (below, Q10's bounds). The 500's `code` is `runtime.recorded_not_run`: it does not say that the
-  request was not taken.
+  request was not taken. A request that was rejected (409) is on record as one that was taken, so its id gets the same
+  rejection, and later this 500, whatever the state is by then: **a client that wants to try again what was rejected
+  sends a new request, with a new id**. The same id asks only what became of the first one.
 - Every request and every response carries `Viz-Store` (the store's id) and `Viz-Generation` (the generation of the
   run that sends or answers; with `peerAuth` keys, below, the answers written before the body is read, as 404, 405 and 413, carry
   neither); a request from a durable runtime also carries `Viz-Fence` and `Viz-Fence-Store`, the
@@ -1885,9 +1887,9 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   and a generation is a positive integer, else 400. A request of a store at a generation below the one the instance
   has taken of that store gets 412 (`"outcome": "fenced"`), and changes nothing; a sender that gets 412 stops its run,
   unless the answering run is itself at a generation below the one the sender has taken of the receiver (a stale
-  answer: the unit's outcome is unknown). Only a request the step takes (or discards or replays as a copy) raises
-  the receiver's fence and lets its `Viz-Fence` lift holds; one it rejects, committed as in 0.1, does neither, nor does
-  a unit of which it takes no message.
+  answer: the unit's outcome is unknown). A request that a commit answers raises the receiver's fence, one
+  that is rejected too, or a unit of which no message is taken. Only one that the step takes (or discards or replays as
+  a copy) lets its `Viz-Fence` lift holds.
 - The messages a step sends on one queue are handed as one unit. A unit of one message is POSTed as above, and a
   durable receiver takes such a request, when it carries the fencing headers and an id, as a unit of one. A unit
   of several is one `POST {base}/v0/{entity}/{port}` with body `{"messages": [{"message", "id", "fields"}, ...]}`. Its
@@ -2031,7 +2033,9 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   value of either outside its range (a fraction, a negative number, one beyond 2^53 - 1) is refused when the runtime
   is made; a copy whose record was dropped while its id is kept is a breach, and is
   not run; so is, on a keyed `dedup` port, a copy of an id taken in another conversation that finds no record in its
-  own (the 0.1 runtime runs it as a new record); beyond the ids kept, a copy cannot be told.
+  own (the 0.1 runtime runs it as a new record). The ids of messages that were rejected, or refused past `max` in a
+  unit, are kept too, up to `idHorizon` of them: a copy of one whose answer has left the response horizon is a breach,
+  and is not run, but none is a copy that spends a `dup`. Beyond the ids kept, a copy cannot be told.
 
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against
 `viz run`, in process and over HTTP, on traces that cover every protocol transition and every handler

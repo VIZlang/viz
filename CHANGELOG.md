@@ -89,6 +89,16 @@ breaking changes.
   An older sender settles its units rightly, but its host has no notice of a message that was rejected. The stored form
   is the same, but for a mark on such a notice while it is not told. `test/two-services.ts` plays every walk of the
   durable runtime beside the same messages given one after the other.
+- **A message that its receiver had rejected could be taken later, from a copy that came late (L0-F22 of
+  docs/design/durable-l0.md; an answer that changes).** Over `serveDurable`, a copy of a request that was rejected (or
+  of an opening refused past `max` in a unit) is answered with the same rejection while that is on record. Once the
+  rejection had left the response horizon (`horizon`, by default the last 64 requests of a port), the copy was a new
+  request, and was taken if the state took it by then, though its sender had been told that it was not. Two rules close
+  it. A rejection now raises the fence of the store that sent the message, as a message taken does, so a copy of an
+  earlier run of that store gets 412. And the ids of rejected messages are kept as those of messages taken are (the last
+  `idHorizon` of a port), so any other copy gets the 500 `runtime.recorded_not_run`, is not run, and is reported as a
+  breach. **A client that wants to try again what was rejected sends a new id**: the same id asks only what became of
+  the first request. The stored form has one new optional field; an instance stored without it is read as before.
 - **After a contract timeout whose handler uses the key again, the runtime went on with the old conversation of its
   peer (L0-F17).** A proved program could be refused a step as `queue_full`, one that sends past `queue` could go
   through, and after enough such timeouts in a row the peer's answer was deferred for ever. With `key exchange` the new

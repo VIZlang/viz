@@ -263,25 +263,29 @@ rebuild it (lemma L2):
   with `lastId` and the copies counted, so that the 0.1 step is unchanged; each port keeps its last ids up to the id
   horizon, default 4,096, and its `dedup` records beyond the model's up to the record horizon, default 64, remembering
   a dropped record while its id is kept, Q10; an id is the `lastId` of one queue at most, the queue that took it first,
-  so the queues kept are at most the ids kept). **On a port with retention by age** (the option `aged`, allowed on a
-  provides port with or without `dedup`, Q10 amended; built with M4c), each id is kept with the instant `τ` of
-  the commit that recorded it and that commit's **expiry instant** `ξ = τ + E_c + σ̂_c`, and, on a `dedup` port, each
-  `dedup` record with the `τ` and `ξ` of the commit that made it; nothing is dropped by count. `E_c` is the expiry of
-  the run that made the commit, and `σ̂_c` the port's `σ̂` at that commit: `σ̂` is the largest skew any run has used on
-  the port, kept in the payload and never lowered, raised to the run's `σ` by its first commit on the port if that is
-  larger, so `σ̂_c` is at least the `σ` that let the `t0` of the commit's ids through (a run with a smaller `σ` thus
-  never shortens what an earlier run kept, and its own commits are kept at least as long as its `σ` needs). Each
-  commit's `ξ` is fixed when it commits and stored with its entries; no later run recomputes it. What one commit added
-  (its ids, its entry in the response index below, and on a `dedup` port the records it made) leaves together, at the
-  first reading past its `ξ` at which the model keeps none of those records (L0-F4: a record the model keeps stays, as
-  now, and with it its id and its commit's entry). Here and below, on an aged port, `E` written alone is the expiry of
-  the run that reads (the admission's `B + E`, 3.7, and item 9's check). The payload also keeps, per aged port, its
-  **drop bound** `B`: the largest `τ + σ̂_c` over the commits whose entries the port has dropped by age (each commit's
-  own `σ̂_c`, stored with its entries: the bound on the `t0` of its ids), which a run with a larger `E` than the one
-  that made a dropped commit reads at admission (3.7, L9a). The two roles stay apart: `ξ` says when a commit's entries
-  stop counting and may leave, `B` covers the ids already gone against a later, larger `E`. The id horizon, the record
-  horizon and `R` are then one capacity, which bounds the port's ids, its index (in ids) and, on a `dedup` port, its
-  records, counting only the entries whose stored `ξ` the reading has not passed (the model's records included while
+  so the queues kept are at most the ids kept). The ids of the messages that a commit answered and did not take
+  (rejected, or in a unit past `max`) are kept beside them, on any port where the 0.1 instance does not have them (a
+  provides port without `dedup`; elsewhere for a value outside its window or an opening past `max`), in a list of their
+  own of the same bound per port of an instance, `turned` of the monitors, an optional member: they are no copy's (4.7),
+  and Q10 finds a late copy of one (3.7, L0-F22 of durable-l0.md). **On a port with retention by age** (the option
+  `aged`, allowed on a provides port with or without `dedup`, Q10 amended; built with M4c), each id is kept with the
+  instant `τ` of the commit that recorded it and that commit's **expiry instant** `ξ = τ + E_c + σ̂_c`, and, on a
+  `dedup` port, each `dedup` record with the `τ` and `ξ` of the commit that made it; nothing is dropped by count. `E_c`
+  is the expiry of the run that made the commit, and `σ̂_c` the port's `σ̂` at that commit: `σ̂` is the largest skew any
+  run has used on the port, kept in the payload and never lowered, raised to the run's `σ` by its first commit on the
+  port if that is larger, so `σ̂_c` is at least the `σ` that let the `t0` of the commit's ids through (a run with a
+  smaller `σ` thus never shortens what an earlier run kept, and its own commits are kept at least as long as its `σ`
+  needs). Each commit's `ξ` is fixed when it commits and stored with its entries; no later run recomputes it. What one
+  commit added (its ids, its entry in the response index below, and on a `dedup` port the records it made) leaves
+  together, at the first reading past its `ξ` at which the model keeps none of those records (L0-F4: a record the model
+  keeps stays, as now, and with it its id and its commit's entry). Here and below, on an aged port, `E` written alone is
+  the expiry of the run that reads (the admission's `B + E`, 3.7, and item 9's check). The payload also keeps, per aged
+  port, its **drop bound** `B`: the largest `τ + σ̂_c` over the commits whose entries the port has dropped by age (each
+  commit's own `σ̂_c`, stored with its entries: the bound on the `t0` of its ids), which a run with a larger `E` than
+  the one that made a dropped commit reads at admission (3.7, L9a). The two roles stay apart: `ξ` says when a commit's
+  entries stop counting and may leave, `B` covers the ids already gone against a later, larger `E`. The id horizon, the
+  record horizon and `R` are then one capacity, which bounds the port's ids, its index (in ids) and, on a `dedup` port,
+  its records, counting only the entries whose stored `ξ` the reading has not passed (the model's records included while
   it has not, so that each id takes one slot in each); an entry past its `ξ` that the model keeps (with its id and its
   commit's entry) stays but is outside the count, since the take that replaces the model's record is what lets it
   leave, and is bounded by the model's own state (on a plain port the client's last message, one commit; per
@@ -1538,12 +1542,14 @@ model action:
   (durable-op6.md 11.5): the breach is that the unit was handed beyond the budget, each later count adds to it, and is
   committed before its hand-off like the first. N7 in 0.4 (copy insensitivity) is the way to remove the budget.
 - **Why a VIZ peer needs no count.** Only the durable mode answers with fencing headers, and it takes a hand-off
-  of a VIZ sender as a unit that may be a retry (3.7): a copy of a unit it took is answered from its response index,
-  with no step and no commit (gate `unit`); a copy whose commit left the response horizon is a finding, not run
-  (Q10, PO11 (ii)); a copy of a unit it did not take is, for it, the unit's first receipt. So the peer acts on no
-  copy: EA4 holds for it, and by case 6 of 4.6 the sender's run without the copy (no `dup` in `ρ`) is a run of the
-  model, the peer's answer to the copy being the one it gave. The copy, if any, is the receiver's to account for, in
-  its own model, by its own monitors. A port has one receiver in the model; the store id that answered names it.
+  of a VIZ sender as a unit that may be a retry (3.7): a copy of a unit it answered is answered from its response index,
+  with no step (gate `unit`; a commit only where it raises the fence, R3); a copy whose commit left the response horizon
+  is a finding, not run (Q10, PO11 (ii)), also of a message that was rejected, or refused past `max`, whose id is kept
+  as long as that of one taken (`turned`, 3.2; L0-F22 of durable-l0.md; gate `r3`), or it is fenced, when an earlier run
+  of the sender handed it (R3); a copy of a unit it did not answer is, for it, the unit's first receipt. So the peer
+  acts on no copy: EA4 holds for it, and by case 6 of 4.6 the sender's run without the copy (no `dup` in `ρ`) is a run
+  of the model, the peer's answer to the copy being the one it gave. The copy, if any, is the receiver's to account for,
+  in its own model, by its own monitors. A port has one receiver in the model; the store id that answered names it.
 
 **Lemma N (a copy whose delivery changes nothing; the owner's decision).** Let `ρ` be a run of the model in which a
 copy `c` to the component, made by a `dup` (rule 7) or a `resend` (rule 8) at step `j`, is delivered at step `k` and
@@ -2716,19 +2722,21 @@ before the refusal (3.7).
   breach instead of running its handler (0.1 runs it). **Recommended: yes**: the change of behavior turns an unseen
   divergence from the model into a reported one. *Amended:* a third horizon, the last `R` commits that took inputs on
   a port (default 64; a unit counts once, all conversations together), keeps the commit records that answer retries
-  (3.2, 3.4). *Amended for ports with retention by age (the owner's decision on item9-proof.md's OI-12 (b),
-  2026-12-21; built with M4c):* on a port that opts in (`aged`, per port, internal until item 9's M3 and then
-  set with its expiry check, 3.2; allowed on `dedup` ports and refused on `requires` ports, with `E` and `σ` required
-  and no defaults), an entry of `seen`, of the response index and, on a `dedup` port, each `dedup` record is kept
-  until the reading is past its commit's instant plus `E + σ` (the `E` of the run that made the commit and `σ̂`, stored
-  with the entry as its expiry instant `ξ`, section 11 (5); item 9's OI-11 shows that this retention from the
-  commit suffices; a record the model keeps stays, and what one commit added leaves together), never dropped by count,
-  and `evicted` is never counted there; the counts (the id horizon, the record horizon and `R`) become one capacity
-  (by default the id horizon, for `seen`, the index and the records alike, a unit taking one slot per id), and a new
-  id that finds any of them full once the expired entries are set aside is deferred: 503 `deferred` with `Retry-After`
-  from the oldest entry's expiry, nothing committed, the id not recorded (3.7). The clock is `runtime.now()`, taken
-  with the newest instant stored as its floor, a step back reported through `onNotice`. L9 becomes a theorem on such
-  ports (L9a). Item 9's M3 turns the option on for every rr port.
+  (3.2, 3.4). *Amended (L0-F22 of durable-l0.md):* the ids seen include those of the messages that a commit answered and
+  did not take, in a list of their own with the same bound, which leaves by age where the port's ids do; so a copy of
+  one, its answer gone, is a finding too, and is not run. *Amended for ports with retention by age (the owner's decision
+  on item9-proof.md's OI-12 (b), 2026-12-21; built with M4c):* on a port that opts in (`aged`, per port, internal until
+  item 9's M3 and then set with its expiry check, 3.2; allowed on `dedup` ports and refused on `requires` ports, with
+  `E` and `σ` required and no defaults), an entry of `seen`, of the response index and, on a `dedup` port, each `dedup`
+  record is kept until the reading is past its commit's instant plus `E + σ` (the `E` of the run that made the commit
+  and `σ̂`, stored with the entry as its expiry instant `ξ`, section 11 (5); item 9's OI-11 shows that this retention
+  from the commit suffices; a record the model keeps stays, and what one commit added leaves together), never dropped by
+  count, and `evicted` is never counted there; the counts (the id horizon, the record horizon and `R`) become one
+  capacity (by default the id horizon, for `seen`, the index and the records alike, a unit taking one slot per id), and
+  a new id that finds any of them full once the expired entries are set aside is deferred: 503 `deferred` with
+  `Retry-After` from the oldest entry's expiry, nothing committed, the id not recorded (3.7). The clock is
+  `runtime.now()`, taken with the newest instant stored as its floor, a step back reported through `onNotice`. L9
+  becomes a theorem on such ports (L9a). Item 9's M3 turns the option on for every rr port.
 - **Q11. PO11 across a crash** (OP-3): exactly once within a run, at least once across a crash, stable ids.
   **Recommended: yes**, with po11-proof.md amended (done with M4b-1, its section 9).
 - **Q12. After a store breach.** (a) Quarantine the instance: no further step or send until an operator acts; (b) go on

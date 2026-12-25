@@ -351,7 +351,7 @@ const MUTATIONS: Mutation[] = [
   { name: "r3-no-refusal", what: "R3 removed at the receiver: a message of a lower generation of its store is taken", file: DUR,
     edits: [["if (had !== undefined && inp.generation < had) throw new StaleGeneration(x, inp.from, inp.generation, had);", "void had;"]] },
   { name: "r3-fence-not-set", what: "R3: the step that takes a message does not set its store's generation in the fence", file: DUR,
-    edits: [["        ...(took && inp && inp.from !== undefined && inp.generation !== undefined ? { took: { store: inp.from, generation: inp.generation } } : {}),\n",""]] },
+    edits: [["        ...(inp && inp.from !== undefined && inp.generation !== undefined ? { took: { store: inp.from, generation: inp.generation } } : {}),\n",""]] },
   { name: "r3-fence-proto", what: "R3: the fence written by plain assignment (a store id `__proto__` is lost)", file: DUR,
     edits: [["if (by) setEntries(fence, by.store, Math.max(own(fence, by.store) ?? by.generation, by.generation));", "if (by) fence[by.store] = Math.max(own(fence, by.store) ?? by.generation, by.generation);"]] },
   { name: "r3-retry-not-refused", what: "R3 not applied to a retry: a stale run's request is answered from the response index", file: DUR,
@@ -470,8 +470,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["    this.rethrow(errs);\n    this.rethrow(cut);", "    this.rethrow(cut);"]] },
   { name: "store-breach-report-cuts", what: "Q12: a report of a store breach that throws hides the breach (and cuts the restart)", file: DUR,
     edits: [["try { this.opts.onStoreBreach?.(x, result); } catch (e) { sb.hookError = e; sb.hookFailed = true; }", "this.opts.onStoreBreach?.(x, result);"]] },
-  { name: "index-rejection-raises-fence", what: "R3: a retry answered from the index with a committed rejection raises the fence", file: DUR,
-    edits: [["inp.generation !== undefined && taken(shaped)) {", "inp.generation !== undefined) {"]] },
+  { name: "index-rejection-raises-no-fence", what: "R3, L0-F22: a retry answered from the index with a committed rejection raises no fence", file: DUR,
+    edits: [["if (inp.from !== undefined && inp.generation !== undefined) {", "if (inp.from !== undefined && inp.generation !== undefined && taken(shaped)) {"]] },
   { name: "deferred-error-loses-breach", what: "PO11: without onBreach, a host error thrown in place of the answer drops the step's breach", file: DUR,
     edits: [["    if (done?.breach.length && !this.mem(done.x).reported.has(done.id)) {", "    if (false) {"]] },
   { name: "clock-notice-cuts", what: "Q7: a wall clock notice that throws cuts the step", file: "runtime/hooks.ts",
@@ -518,8 +518,34 @@ const MUTATIONS: Mutation[] = [
     edits: [["prior[at + k] ?? (done?.breach.length ? done.id : undefined)", "prior[at + k]"]] },
   { name: "http-timer-breach-no-id", what: "PO11, option (a): the adapter's own onBreach writes a breach without its id", file: HTTP,
     edits: [["${id !== undefined ? ` (id ${id})` : \"\"}",""]] },
-  { name: "rejected-delivery-fences", what: "R3, R4: a rejected delivery raises the fence and its echo lifts holds", file: DUR,
-    edits: [["const took = taken(answer);","const took = true;"]] },
+  { name: "rejection-raises-no-fence", what: "R3, G5 (a), L0-F22: a message answered with a rejection raises no fence of its sender", file: DUR,
+    edits: [["...(inp && inp.from !== undefined && inp.generation", "...(took && inp && inp.from !== undefined && inp.generation"]] },
+  { name: "rejected-delivery-echoes", what: "R4: the echo of a rejected delivery lifts holds", file: DUR,
+    edits: [["...(took && inp && inp.from !== undefined && inp.echo", "...(inp && inp.from !== undefined && inp.echo"]] },
+  { name: "turned-unkept", what: "Q10, L0-F22: the ids of the messages turned away are not kept", file: DUR,
+    edits: [["const mons = inp ? this.turnedAway(mon, inp, ds, inst) : mon;", "const mons = mon;"]] },
+  { name: "turned-with-a-taken-one", what: "Q10, L0-F22: the ids of the messages turned away are kept only of a unit that took none", file: DUR,
+    edits: [["const mons = inp ? this", "const mons = inp && !took ? this"]] },
+  { name: "turned-unread", what: "Q10, L0-F22: a late copy of a message turned away is run, though its id is kept", file: DUR,
+    edits: [[" || turnedOn(P.mon, port).includes(id);", ";"]] },
+  { name: "turned-unbounded", what: "Q10: the ids of the messages turned away kept without bound", file: DUR,
+    edits: [["if (ids.size <= keep) break; ids.delete(first);", "if (first) break;"]] },
+  { name: "turned-where-seen", what: "Q10: an id that the 0.1 instance keeps is kept among those turned away too", file: DUR,
+    edits: [["if (!takes(ds[k]) && !has(id, k)) ids.add(id);", "if (!takes(ds[k])) ids.add(id);"]] },
+  { name: "turned-acting-ports-only", what: "Q10, L0-F22: the ids of the messages turned away are kept only on a provides port without `dedup` (a value outside its window is seen on none)", file: DUR,
+    edits: [["const mons = inp ? this", "const mons = inp && this.actsOnCopies(inp.port) ? this"]] },
+  { name: "turned-counts-as-taken", what: "Theorem 1', L0-F22: a message that comes again after it was turned away is counted as a copy", file: DUR,
+    edits: [["const seen = [...(own(mon.seen, inp.port) ?? [])];", "const seen = [...turnedOn(mon, inp.port), ...(own(mon.seen, inp.port) ?? [])];"]] },
+  { name: "turned-after-taken", what: "Q10: an id stays among those turned away once its message was taken", file: DUR,
+    edits: [["      ids.delete(id);\n      if (!takes(ds[k]) &&", "      if (!takes(ds[k])) ids.delete(id);\n      if (!takes(ds[k]) &&"]] },
+  { name: "turned-by-the-ids-left", what: "Q10: of a unit, an id turned away is kept where a later message of it moved that id out of the instance's", file: DUR,
+    edits: [["inp.kept?.[k] ?? (inst", "(inst"]] },
+  { name: "turned-outlives-its-age", what: "L9a: on a port with retention by age, the ids of the messages turned away stay after their commit's entry", file: DUR,
+    edits: [["if (away.some((id) => goneIds.has(id))) mon =", "if (false) mon ="]] },
+  { name: "turned-cut-by-count", what: "L9a: on a port with retention by age, the ids of the messages turned away leave by count", file: DUR,
+    edits: [["    const keep = this.agedPorts.has(inp.port) ? Infinity : this.opts.idHorizon ?? 4096;\n    const has =", "    const keep = this.opts.idHorizon ?? 4096;\n    const has ="]] },
+  { name: "turned-unstamped", what: "L9a: the ids turned away that a run without the option left are not stamped, and stay for ever", file: DUR,
+    edits: [["...(own(mon.seen, port) ?? []), ...turnedOn(mon, port)]);", "...(own(mon.seen, port) ?? [])]);"]] },
   { name: "stale-fenced-stops", what: "R3: a fenced answer of a stale run of the receiver stops the run", file: DUR,
     edits: [["if (had !== undefined && from.generation < had) {", "if (had !== undefined && from.generation < had && false) {"]] },
   { name: "http-no-peer-after-close", what: "rule S: a hand-off with no peer URL settled lost after the shutdown", file: HTTP,
@@ -555,7 +581,7 @@ const MUTATIONS: Mutation[] = [
   { name: "monitors-not-stored", what: "Theorem 1': the monitors are not written with the commit (a restart forgets the copies counted)", file: DUR,
     edits: [["    let mon = o.mon ?? P.mon;\n", "    let mon = P.mon;\n"]] },
   { name: "seen-unbounded", what: "Q10: the ids a port has seen kept without bound", file: DUR,
-    edits: [["Infinity : this.opts.idHorizon ?? 4096;", "Infinity : Infinity;"]] },
+    edits: [["Infinity : this.opts.idHorizon ?? 4096;\n    const queues", "Infinity : Infinity;\n    const queues"]] },
   { name: "last-unbounded", what: "Q10: a queue's last id kept after its id left the ids seen (the queues kept without bound)", file: DUR,
     edits: [["      if (gone.size) for (const o of queues) if (gone.has(own(mon.last, o)!)) delete mon.last[o];\n", ""]] },
   { name: "copy-output-uncounted", what: "Theorem 1': a unit handed again is not counted (Q16)", file: DUR,
@@ -623,7 +649,7 @@ const MUTATIONS: Mutation[] = [
   { name: "count-after-handoff", what: "Theorem 1': a unit handed again is handed before its count is committed (a crash between hands a copy uncounted)", file: DUR,
     edits: [["      if (count) {\n        const had = p.counted,","      yield \"pi1\";\n      if (count) {\n        const had = p.counted,"],["      yield \"pi1\";\n      // (OU: with `steps`","      // (OU: with `steps`"]] },
   { name: "seen-monitor-ignored", what: "Q10: a retry on a provides port without dedup whose commit left the horizon is run again (the monitors' ids not read)", file: DUR,
-    edits: [[" || (own(P.mon.seen, port) ?? []).includes(id);",";"]] },
+    edits: [[" || (own(P.mon.seen, port) ?? []).includes(id) ||"," ||"]] },
   { name: "record-drop-unchecked", what: "Q10: a copy whose dedup record left the retention runs its handler", file: DUR,
     edits: [["        if (gone.length) found =","        if (false) found ="]] },
   { name: "records-unbounded", what: "Q10: the dedup records kept beyond the model's are not bounded by the retention", file: "runtime/index.ts",
@@ -682,11 +708,9 @@ const MUTATIONS: Mutation[] = [
     edits: [["(open === null ? this.gave(entity, opts.key) : opts.key !== open)", "(opts.key !== open)"]] },
   { name: "unit-deferred-by-its-own", what: "L0-F9 on a unit: the durable runtime does not say that a message is one of a unit, whose own messages then defer it at every try", file: DUR,
     edits: [["{ sender: o.sender } : {}), unit: true });", "{ sender: o.sender } : {}) });"]] },
-  { name: "index-fence-of-the-unit", what: "R3: a retry of the rejected message alone of a unit on record raises the fence, for a message of the unit that it does not ask for", file: DUR,
-    edits: [["inp.generation !== undefined && taken(shaped)) {", "inp.generation !== undefined && taken(answer)) {"]] },
   { name: "unit-copy-by-the-ids-left", what: "Theorem 1': a copy within a unit is no copy when a later message moved its id out of the ids kept (Q10)", file: DUR,
     edits: [["          had.push(this.inner.takenNow(x, port, m.id));\n", ""], ["          if (refused(d)) break;\n        }\n", "          if (refused(d)) break;\n        }\n        msgs.forEach((m, k) => had.push(msgs.findIndex((o) => o.id === m.id) < k && this.inner.takenNow(x, port, m.id)));\n"]] },
-  { name: "unit-taken-by-its-first", what: "R3 and Theorem 1': a unit whose first message is rejected, and a later one taken, raises no fence of its sender and leaves no id", file: DUR,
+  { name: "unit-taken-by-its-first", what: "R3 and Theorem 1': a unit whose first message is rejected, and a later one taken, leaves no id for the monitors", file: DUR,
     edits: [["a.outcome === \"taken\" && a.deliveries.some(takes)", "a.outcome === \"taken\" && takes(a.deliveries[0])"]] },
   { name: "timed-out-unit-holds-its-queue", what: "L0-F16, L0-F17: the next unit of a queue waits for the answer of one that a timeout discarded", file: DUR,
     edits: [["        p.busy = false;\n        p.token = ++this.tokens;\n        this.end(p);", "        return;"]] },
@@ -3636,8 +3660,8 @@ async function gateUnit(mod: Mod, f: Fails): Promise<void> {
   f.ok(sameJson(mod, mix2, mix) && replayed === true && JSON.stringify(up.dr.payload("u")) === u0, `handed again, it is told the same of each member, the rejected one too, with no commit (${say(mix2)})`);
   const v0 = up.dr.payload("u")?.fence.ZS;
   const rej1 = up.dr.receiveUnit("u", "cli", unitOf([["Close", 1, "c0"]]), { from: "ZS", generation: 4, ack: () => {} });
-  f.ok(say(rej1) === "taken: rejected" && (up.dr.payload("u")?.index.cli ?? []).some((e) => e.ids.includes("c0")) && v0 === undefined && up.dr.payload("u")?.fence.ZS === undefined,
-    `a unit of one message that is rejected is taken from the network too, and raises no fence of its sender (${say(rej1)}; ${JSON.stringify(up.dr.payload("u")?.fence)})`);
+  f.ok(say(rej1) === "taken: rejected" && (up.dr.payload("u")?.index.cli ?? []).some((e) => e.ids.includes("c0")) && v0 === undefined && up.dr.payload("u")?.fence.ZS === 4,
+    `a unit of one message that is rejected is taken from the network too, and raises the fence of its sender (L0-F22) (${say(rej1)}; ${JSON.stringify(up.dr.payload("u")?.fence)})`);
   // (the component's state takes it by now: the answer is the one on record)
   up.dr.receiveUnit("u", "cli", unitOf([["Open", 1, "o4"]]), { from: "ZS", generation: 4, ack: () => {} });
   const again1 = up.dr.receive("u", "cli", "Close", [1], { id: "c0", retry: true, ack: () => {} }), again2 = up.dr.receiveUnit("u", "cli", unitOf([["Close", 1, "c0"]]), { ack: () => {} });
@@ -3648,10 +3672,10 @@ async function gateUnit(mod: Mod, f: Fails): Promise<void> {
   try { up.dr.receiveUnit("v", "cli", unitOf([["Close", 1, "v3"]]), { from: "ZS", generation: 3, ack: () => {} }); } catch (e) { stale = e; }
   f.ok(say(later) === "taken: rejected+received" && up.dr.payload("v")?.fence.ZS === 4 && up.dr.payload("v")?.mon.seen.cli?.join() === "v2" && stale instanceof mod.D.StaleGeneration,
     `a unit whose first message is rejected and a later one taken raises the fence of its sender, and leaves the id taken (${say(later)}; ${JSON.stringify(up.dr.payload("v")?.fence)}; ${JSON.stringify(up.dr.payload("v")?.mon.seen)}; then generation 3: ${String(stale).slice(0, 80)})`);
-  // (of a unit on record, a retry asks for some of its messages: only one of those that was taken raises the fence)
+  // (of a unit on record, a retry asks for some of its messages: it raises the fence, whether those were taken or not)
   const fenceV = () => up.dr.payload("v")?.fence.ZS, asks = (ms: [string, number, string][], generation: number) => { try { return `${say(up.dr.receiveUnit("v", "cli", unitOf(ms), { from: "ZS", generation, ack: () => {} }))}, fence ${fenceV()}`; } catch (e) { return (e as Error).name; } };
   const partly = [asks([["Close", 1, "v1"]], 5), `${up.dr.receive("v", "cli", "Close", [1], { id: "v1", retry: true, from: "ZS", generation: 5, ack: () => {} }).outcome}, fence ${fenceV()}`, asks([["Close", 1, "v1"], ["Open", 1, "v2"]], 4), asks([["Open", 1, "v2"]], 5), asks([["Close", 1, "v1"], ["Open", 1, "v2"]], 6)];
-  f.ok(partly.join("; ") === "taken: rejected, fence 4; rejected, fence 4; taken: rejected+received, fence 4; taken: received, fence 5; taken: rejected+received, fence 6", `a retry of the rejected message alone of a unit raises no fence, and one of a message taken does (${partly.join("; ")})`);
+  f.ok(partly.join("; ") === "taken: rejected, fence 5; rejected, fence 5; StaleGeneration; taken: received, fence 5; taken: rejected+received, fence 6", `a retry of the rejected message alone of a unit raises the fence, as one of a message taken does (L0-F22) (${partly.join("; ")})`);
   await unitCopies(mod, f);
     await staleWithNone(mod, f);
   const lone = up.dr.receive("u", "cli", "Open", [1], { id: "c1", ack: () => {} });
@@ -4483,8 +4507,8 @@ async function gateR3(mod: Mod, f: Fails, b: Backend): Promise<void> {
   f.ok(entry()?.held === 2, `[${b}] an echo below the hold's generation lifts nothing`);
   C2.receive("x", "log", "Put", [1], { id: "h5", from: "SA", generation: 1, echo: { store: C2.storeId, generation: 2 } });
   f.ok(!!entry() && entry()!.held === undefined, `[${b}] a request whose echo of this store is at least the hold's generation lifts the holds of its sender's records (R4)`);
-  // a delivery the step rejects (committed, as in 0.1) has no sender's fencing effects: its generation raises no
-  // fence (R3), its echo lifts no hold (R4)
+  // a delivery the step rejects (committed, as in 0.1) raises its sender's fence, since its sender settles it by the
+  // answer (R3, L0-F22); its echo lifts no hold (R4)
   const units = await generatedFor(mod, load(UNIT_SVC, UNIT_COMP), "units");
   const be4 = backendOf(mod, b);
   const runU = (g: number) => { const dr = new mod.D.DurableRuntime(units, { store: be4.forRun(), generation: g, clock: () => 1000, transport: () => {} }); dr.start(); return dr; };
@@ -4495,10 +4519,95 @@ async function gateR3(mod: Mod, f: Fails, b: Backend): Promise<void> {
   U2.receive("w", "cli", "Close", [1], { id: "o2", from: "SA", generation: 1 });
   const heldW = () => be4.now().read("w").state?.man.live.find((e) => e.key === kw)?.held;
   const rej = U2.receive("w", "cli", "Close", [1], { id: "o3", from: "SA", generation: 7, echo: { store: U2.storeId, generation: 2 } });
-  f.ok(rej.outcome === "rejected" && fenceOf(U2, "w").SA === 1 && heldW() === 2, `[${b}] a rejected delivery raises no fence and lifts no hold (${rej.outcome}, fence ${JSON.stringify(fenceOf(U2, "w"))}, held ${heldW()})`);
+  f.ok(rej.outcome === "rejected" && fenceOf(U2, "w").SA === 7 && heldW() === 2, `[${b}] a rejected delivery raises the fence and lifts no hold (${rej.outcome}, fence ${JSON.stringify(fenceOf(U2, "w"))}, held ${heldW()})`);
   let lower: unknown;
   try { U2.receive("w", "cli", "Open", [1], { id: "o4", from: "SA", generation: 2 }); } catch (e) { lower = e; }
-  f.ok(lower === undefined, `[${b}] so a later request of a lower generation than the rejected one is taken (${String(lower)})`);
+  f.ok(lower instanceof mod.D.StaleGeneration, `[${b}] so a later request of a lower generation than the rejected one is refused (${String(lower)})`);
+  await lateCopies(mod, f, b);
+}
+
+/** L0-F22: a late copy of a message that its receiver turned away, once its answer has left the response index (here after one
+ *  commit): of an earlier run of its sender it is fenced (R3), of the same run it is Q10's finding; it is not run. */
+async function lateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
+  const units = await generatedFor(mod, load(UNIT_SVC, UNIT_COMP), "units");
+  type M = [string, unknown[], string, string?];
+  /** the runs of one receiver, on one store */
+  const receiver = (gen: Generated, o: Partial<DurT.DurableOptions> = {}, store: (s: StoreT.Store) => StoreT.Store = (s) => s) => {
+    const be = backendOf(mod, b), breaches: string[] = [];
+    let g = 0, dr!: DurT.DurableRuntime;
+    const start = () => { dr = new mod.D.DurableRuntime(gen, { store: store(be.forRun()), generation: ++g, horizon: 1, clock: () => 1000, transport: () => {}, onBreach: (_x, bs) => { breaches.push(...bs); }, onNotice: () => {}, onUnknown: () => {}, ...o }); dr.start(); };
+    start();
+    /** a unit of the store SA at a generation, or, with none, a client's requests one by one; what became of each */
+    const give = (ms: M[], generation?: number): string => {
+      const { key } = { key: ms[0][3] }, k = key === undefined ? {} : { key };
+      try {
+        if (generation === undefined) return ms.map(([m, v, id]) => dr.receive("x", "cli", m, v, { id, ...k, retry: true, ack: () => {} }).outcome).join("+");
+        return dr.receiveUnit("x", "cli", ms.map(([msg, values, id]) => ({ msg, values, id })), { ...k, from: "SA", generation, ack: () => {} }).deliveries.map((d) => d.outcome).join("+");
+      } catch (e) { return (e as Error).name; }
+    };
+    return { give, start, breaches, P: () => dr.payload("x")!, v: () => be.now().read("x").state?.v, dr: () => dr };
+  };
+  const turned = (P: DurT.Payload) => JSON.stringify(P.mon.turned?.cli);
+  for (const how of ["alone", "in a unit"] as const) for (const restart of [false, true]) {
+    const r = receiver(units), what = `[${b}] a message rejected ${how}${restart ? ", its receiver started again" : ""}`;
+    // (run 2 of SA hands it, and is answered; then a client's message takes the only place of the index, and the state is one that
+    // takes the message)
+    const first = r.give(how === "alone" ? [["Close", [1], "c0"]] : [["Close", [1], "c0"], ["Open", [1], "o0"]], 2);
+    const evict = r.give(how === "alone" ? [["Open", [1], "o1"]] : [["Open", [2], "o1"]]);
+    if (restart) r.start();
+    const at = JSON.stringify(r.P().inst), v = r.v();
+    const early = r.give([["Close", [3], "c0"]], 1), v1 = r.v();
+    const same = r.give([["Close", [3], "c0"]], 2), told = r.breaches.splice(0), client = r.give([["Close", [3], "c0"]]);
+    f.ok(first === (how === "alone" ? "rejected" : "rejected+received") && evict === (how === "alone" ? "received" : "rejected") && early === "StaleGeneration" && v1 === v,
+      `${what}: a late copy of an earlier run of its sender is fenced, and changes nothing (${first}; ${evict}; ${early})`);
+    f.ok(same === "StepError" && client === "StepError" && JSON.stringify(r.P().inst) === at && told.length === 1 && /a retry of 'c0' on 'cli', whose commit left the response horizon/.test(told[0]),
+      `${what}: a late copy of the same run, or of a client, is not run, and is reported (Q10) (${same}; ${client}; ${told.join("; ") || "no breach"})`);
+    f.ok(r.give([["Close", [3], "c1"]], 2) === "received" && !(r.P().mon.seen.cli ?? []).includes("c0") && !r.breaches.length, `${what}: the same message with an id of its own is a new attempt, and is taken (${JSON.stringify(r.P().mon)}; ${r.breaches.join("; ")})`);
+  }
+  // (a retry answered from the index with a rejection raises the fence too, in a commit of its own, once)
+  const again0 = receiver(units);
+  const s1 = again0.give([["Close", [1], "c0"]], 2), v1 = again0.v()!, s2 = again0.give([["Close", [1], "c0"]], 3), v2 = again0.v()!, s3 = again0.give([["Close", [1], "c0"]], 3), v3 = again0.v()!;
+  again0.start();
+  const s4 = again0.give([["Close", [1], "c0"]], 2);
+  f.ok([s1, s2, s3, s4].join() === "rejected,rejected,rejected,StaleGeneration" && v2 === v1 + 1 && v3 === v2 && again0.P().fence.SA === 3 && !again0.breaches.length,
+    `[${b}] a retry of a rejected message by a later run of its sender has the same answer and raises the fence, once, and an earlier run is refused after it (${[s1, s2, s3, s4].join()}; versions ${v1}, ${v2}, ${v3}; ${JSON.stringify(again0.P().fence)})`);
+  // the ids turned away: the last `idHorizon` of them, per port and instance, each once; none is a copy of Theorem 1'
+  const few = receiver(units, { idHorizon: 2 });
+  for (const id of ["c1", "c2", "c3", "c2"]) few.dr().receive("x", "cli", "Close", [1], { id, ack: () => {} });
+  few.dr().receive("y", "cli", "Close", [1], { id: "c9", ack: () => {} });
+  const kept = turned(few.P());
+  const again = few.dr().receive("x", "cli", "Open", [1], { id: "c2", ack: () => {} }).outcome;
+  f.ok(kept === '["c3","c2"]' && again === "received" && turned(few.P()) === '["c3"]' && JSON.stringify(few.P().mon.seen) === '{"cli":["c2"]}' && !few.breaches.length,
+    `[${b}] of the ids turned away the last ones are kept, as many as of those taken, and one whose message is taken after all is no copy and leaves them (${kept}; ${again}; ${JSON.stringify(few.P().mon)}; ${few.breaches.join("; ")})`);
+  few.dr().receive("z", "cli", "Open", [1], { id: "o", ack: () => {} });
+  f.ok(few.dr().payload("z")!.mon.turned === undefined, `[${b}] an instance that turned nothing away stores no such member`);
+  // a store that an earlier version wrote has no such ids: as before, the copy is run, and nothing fails
+  const without = (s: StoreT.Store): StoreT.Store => new Proxy(s, { get: (o, k) => {
+    const v = Reflect.get(o, k, o) as unknown;
+    if (typeof v !== "function") return v;
+    if (k !== "read") return v.bind(o);
+    return (x: string) => { const D = structuredClone(o.read(x)); delete (D.state?.payload as unknown as DurT.Payload | undefined)?.mon.turned; return D; };
+  } });
+  const old = receiver(units, {}, without);
+  const was = [old.give([["Close", [1], "c0"]], 2), old.give([["Open", [1], "o1"]]), old.give([["Close", [3], "c0"]], 2)].join("; ");
+  f.ok(was === "rejected; received; received" && !old.breaches.length, `[${b}] with no ids turned away in the store, a late copy is run, as by the version that wrote it (${was}; ${old.breaches.join("; ")})`);
+  // where the 0.1 instance keeps the id of a message it rejected, it is kept once; but it has none of a value outside its window,
+  // nor of an opening of a unit past `max`
+  const ports = "contract C { message A  message B  queue 2  protocol { initial I  I ? A -> O  O ? B -> I } }\nservice S { provides cli: C dedup }";
+  const dd = receiver(await generatedFor(mod, load(ports, "component X for S { on cli?A { }  on cli?B { } }"), "late-dedup"));
+  const ddSaid = [dd.give([["B", [], "b"]], 2), turned(dd.P()), dd.give([["A", [], "a"]]), dd.give([["B", [], "b"]], 2)].join("; ");
+  f.ok(ddSaid === "rejected; ; received; StepError" && dd.breaches.length === 1, `[${b}] on a dedup port the instance has the id of a message it rejected, which is kept once (${ddSaid}; ${dd.breaches.join("; ")})`);
+  let line = 0;
+  const window = "type H = timeline\ncontract C { message A(s: H[0..1])  message B  queue 2  protocol { initial I  I ? A -> O  O ? B -> I } }\nservice S { provides cli: C dedup }";
+  const wd = receiver(await generatedFor(mod, load(window, "component X for S { on cli?A(s) { }  on cli?B { } }"), "late-window"), { counters: { H: () => line } });
+  const wdSaid = [wd.give([["A", [5], "a"]], 2), turned(wd.P()), wd.give([["B", [], "b"]])].join("; ");
+  line = 5;
+  const wdLate = wd.give([["A", [5], "a"]], 2);
+  f.ok(wdSaid === 'rejected; ["a"]; rejected' && wdLate === "StepError" && wd.breaches.length === 1, `[${b}] a value outside its window leaves no id in the instance, on a dedup port either: a late copy, inside it by then, is not run (${wdSaid}; ${wdLate}; ${wd.breaches.join("; ")})`);
+  const keyed = "type K = opaque\ncontract C { key k: K  message A  message B  queue 2  protocol { initial I  I ? A -> O  O ? B -> E } }\nservice S { provides cli: C max 1 }";
+  const mx = receiver(await generatedFor(mod, load(keyed, "component X for S { on cli[k]?A { }  on cli[k]?B { } }"), "late-max"));
+  const mxSaid = [mx.give([["A", [], "a1", "#a"]]), mx.give([["A", [], "a2", "#b"]], 2), turned(mx.P()), mx.give([["B", [], "b1", "#a"]]), mx.give([["A", [], "a2", "#b"]], 2)].join("; ");
+  f.ok(mxSaid === 'received; refused; ["a2"]; received; StepError' && mx.breaches.length === 1, `[${b}] an opening of a unit past max is turned away too: a late copy, with room by then, is not run (${mxSaid}; ${mx.breaches.join("; ")})`);
 }
 
 /** OL (durable-op6.md 6.4): the operator's stop records, logged, counted, lifting tombstones, listed in a breach */
@@ -8036,9 +8145,9 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const ri = await post(U.url, "/v0/w2/cli/Close", { v: 1 }, { "message-id": "j2", "viz-store": "SQ", "viz-generation": "1" });
     const riBody = await ri.text();
     f.ok(ri.status === 200 && (JSON.parse(riBody) as { outcome?: string }).outcome === "rejected" && ri.headers.get("idempotent-replayed") === "true", `[${b}] a VIZ hand-off answered from the index with a committed rejection gets 200, whose body says rejected (${ri.status} ${riBody})`);
-    // R3: an input not taken raises no fence, answered live or from the index (a unit, or a delivery)
+    // R3: an input answered raises the fence, also when it was not taken, live or from the index (a unit, or a delivery)
     U.runtime.receive("w2", "cli", "Close", [1], { id: "j2", retry: true, from: "SR", generation: 3, ack: () => {} });
-    f.ok(U.runtime.payload("w2")?.fence.SQ === undefined && U.runtime.payload("w2")?.fence.SR === undefined, `[${b}] a retry answered from the index with a committed rejection leaves the fence unchanged (${JSON.stringify(U.runtime.payload("w2")?.fence)})`);
+    f.ok(U.runtime.payload("w2")?.fence.SQ === 1 && U.runtime.payload("w2")?.fence.SR === 3, `[${b}] a retry answered from the index with a committed rejection raises the fence (L0-F22) (${JSON.stringify(U.runtime.payload("w2")?.fence)})`);
     // the sender: a unit of one message is taken only on a 2xx answer (a redirect, not followed, takes nothing)
     prox.mode = { status: 302 };
     const U2 = await serve(unitsGen, { store: backendOf(mod, b).forRun(), generation: 1, peers: { constructor: prox.url }, clock: () => 1000, attempts: 2, retryDelay: 10 });
@@ -15340,7 +15449,7 @@ function agedView(P: DurT.Payload, port: string, pi: number, kind: string, dedup
   const st = Object.hasOwn(P.aged, port) ? P.aged[port] : undefined;
   const r = st?.mark ?? -Infinity;
   const es = Object.hasOwn(P.index, port) ? P.index[port] : [];
-  const seenList = [...(P.inst?.seen[pi] ?? []).map(([i]) => i), ...((Object.hasOwn(P.mon.seen, port) ? P.mon.seen[port] : []))];
+  const seenList = [...(P.inst?.seen[pi] ?? []).map(([i]) => i), ...((Object.hasOwn(P.mon.seen, port) ? P.mon.seen[port] : [])), ...((P.mon.turned && Object.hasOwn(P.mon.turned, port) ? P.mon.turned[port] : []))];
   const seen = new Set(seenList);
   const live = es.filter((e) => e.x === undefined || !(r > e.x));
   const pre = st?.pre && !(r > st.pre.x) ? st.pre.ids : [];
@@ -15465,6 +15574,32 @@ async function gateRetention(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const a4 = one(r, "x", "cli", "Go", [1], "a4");
     f.ok(a4.out === "received" && ids(r, "x", "cli").join() === "a3,a4", `${tag} a port with a free slot takes a new id (${show(a4)}; ${ids(r, "x", "cli").join()})`);
     clean(r, "a full port");
+  }
+  // ---- L0-F22: the ids of messages turned away leave with their commit, not by count; those that a run without the option left
+  // are stamped, and leave as one commit
+  {
+    now = 0;
+    const be = backendOf(mod, b), r = mk(front, be, 1, A(3), { idHorizon: 1, horizon: 1 }), away = (q: Run) => q.dr.payload("x")?.mon.turned?.cli?.join();
+    one(r, "x", "cli", "Stop", [], "s1");
+    now = 1000;
+    one(r, "x", "cli", "Stop", [], "s2");
+    const both2 = away(r);
+    now = 65_001;
+    const g = one(r, "x", "cli", "Go", [1], "g1"), left = away(r);
+    f.ok(both2 === "s1,s2" && g.out === "received" && left === "s2", `${tag} the id of a message turned away leaves with its commit's entry, and not by count (${both2}; ${show(g)}; ${left})`);
+    clean(r, "messages turned away");
+    now = 0;
+    const be2 = backendOf(mod, b), r0 = mk(front, be2, 1, {}, { horizon: 1 });
+    one(r0, "x", "cli", "Stop", [], "s1");
+    one(r0, "x", "cli", "Stop", [], "s2");
+    now = 1000;
+    const r1 = mk(front, be2, 2, A(3), { ev0: 1 });
+    one(r1, "x", "cli", "Go", [1], "g1");
+    const pre = r1.dr.payload("x")?.aged.cli?.pre?.ids.join(), late = one(r1, "x", "cli", "Stop", [], "s1"), told = r1.breaches.splice(0).length;
+    now = 66_001;
+    one(r1, "x", "cli", "Go", [1], "g2");
+    f.ok(pre === "s1" && late.out === "error" && told === 1 && away(r1) === undefined, `${tag} an id turned away by a run without the option is stamped at the first commit under it, is not run, and leaves (${pre}; ${show(late)}; ${told}; ${away(r1)})`);
+    clean(r1, "messages turned away before the option");
   }
   // ---- the index full and the ids not (a committed rejection takes an index slot): deferred
   {
@@ -16121,7 +16256,12 @@ const OWN_GATE: Record<string, string[]> = {
     "operator-unit-unnamed",
     "operator-recorded-unnamed",
   ],
-  "unit": ["index-fence-of-the-unit", "unit-copy-by-the-ids-left", "unit-refused-whole", "unit-stops-at-a-rejection", "unit-rejection-is-an-id-taken", "unit-rejection-copied-unseen", "unit-copy-is-any-message-taken", "stale-with-none-open", "stale-any-key", "unit-deferred-by-its-own", "unit-taken-by-its-first", "unit-rejection-untold", "timed-out-unit-holds-its-queue", "timed-out-unit-settles-the-next", "timed-out-side-holds-a-unit"],
+  "r3": [
+    "index-rejection-raises-no-fence", "rejection-raises-no-fence", "rejected-delivery-echoes", "turned-unkept", "turned-with-a-taken-one", "turned-unread", "turned-unbounded",
+    "turned-acting-ports-only", "turned-counts-as-taken", "turned-after-taken", "turned-where-seen",
+  ],
+  "retention": ["turned-outlives-its-age", "turned-cut-by-count", "turned-unstamped"],
+  "unit": ["turned-by-the-ids-left", "unit-copy-by-the-ids-left", "unit-refused-whole", "unit-stops-at-a-rejection", "unit-rejection-is-an-id-taken", "unit-rejection-copied-unseen", "unit-copy-is-any-message-taken", "stale-with-none-open", "stale-any-key", "unit-deferred-by-its-own", "unit-taken-by-its-first", "unit-rejection-untold", "timed-out-unit-holds-its-queue", "timed-out-unit-settles-the-next", "timed-out-side-holds-a-unit"],
   "settle": [
     "rejected-moves-nothing", "starts-at-initial", "a-unit-deferred-moves-nothing", "of-a-unit-the-first-moves",
     "count-handed-owed",

@@ -2446,27 +2446,67 @@ test/peer-worlds.ts, with a contract and a mutation for this).
 - (c) *Every message on such a port may be a redelivery.* It is right, and nothing is stored. *Costs:* no message of a
   broker implies a receipt any more: a new Job does not settle the `Ack` of the one before.
 
-### L0-F22. A late copy of a rejected message, once its answer has left the index (open)
+### L0-F22. A late copy of a rejected message, once its answer has left the index (closed)
 
-**What.** A message that is taken raises the fence of its sender's store, so a hand-off of an earlier run of that store
-is refused after it. A committed rejection raises no fence. A sender's new run settles a message that was rejected, and
-only the response index then knows its id.
+**What.** A message that its receiver answered and did not take, one rejected or, in a unit, an opening past `max`, is
+settled by its sender. Only the response index of the receiver then knew its id: on a `provides` port without `dedup`
+the ids kept were those of messages taken, and no fence was raised. So once the answer had left the index, a copy of the
+message that came late was a new message.
 
-**Reproduction.** On I ? Open -> B, B ? Close -> I, with `horizon: 1`: run 2 of a store hands `Close`, which is rejected
-in I and settled. Another client's `Open` takes the only place of the index. A copy of the same `Close` that run 1
-handed comes late, and is received. With a `horizon` that still holds the answer it is answered as rejected.
+**Reproductions.** On I ? Open -> B, B ? Close -> I, with `horizon: 1`. A store hands `Close`, which is rejected in I
+and settled. Another client's `Open` takes the only place of the index. Then a copy of the same `Close` comes late, and
+was received with no breach reported, whether it is
 
-**Consequence.** A message whose sender was told that it was not taken is taken, with no breach reported. It needs an
-earlier run's request that is still on its way, an answer that has left the index, no message of that store taken
-since, and a state that now takes the message. It is so for a message alone too, not only in a unit.
+- (i) of an earlier run of the store: run 1 handed it, then run 2 did, and run 2 had the answer; or
+- (ii) of the same run: its first try was delayed on the way, and its second had the answer. Here the generation is the
+  same, so no fence tells the two apart.
 
-**Solutions.** None is chosen here.
+It is so for a message alone and in a unit. A `dedup` port, and one that the component requires, keep the id of a
+message that the protocol rejects, and refused the copy (Q10); but neither has the id of a value outside its window
+(L0-F8), nor of an opening past `max`.
 
-- (a) *Every answer 200 to a VIZ sender raises the fence*, a rejection's too. An earlier run is over once a later one
-  has fenced its own store, so nothing of it is lost. *Costs:* one more write of the fence on the first rejection of a
-  run; and G5 of durable-op6.md and the rule that a rejection raises no fence have to be proved again.
-- (b) *The index keeps a rejection's entry until the store's fence is past its generation.* *Costs:* entries that no
-  horizon bounds.
+**Consequence.** A message whose sender was told that it was not taken is taken, with no breach. It also made two proofs
+false: G5 (a) of durable-op6.md, by which the receiver of a hand-off that lifts a hold has raised its fence, and
+durable-proof.md 4.7, by which a VIZ receiver runs no copy of a unit that it answered.
+
+**The rule, now.**
+
+1. *The fence (i).* The commit that answers a message raises the fence of its sender's store, a rejection's too (R3). A
+   retry answered from the index does it by an observation commit before its answer. The rule before, that only a
+   message taken has the fencing effects of its sender, was made when a rejection was answered 409 and settled as lost,
+   so it lifted no hold; since L0-F16 its answer settles the unit. What it kept is kept: a request that is refused
+   changes nothing. A request of a lower run is now refused after a rejection as after a message taken, and nothing is
+   lost by it, since that run is over (R5). The echo of a rejected request lifts no hold, as before: G5 (b) does not
+   need it.
+   *Cost:* no write for a rejection, which has a commit of its own; one for a retry of it, once for each later
+   generation of the store.
+2. *The ids (ii).* The receiver keeps the ids of the messages that it answered and did not take, where the 0.1 instance
+   has not kept them, and Q10 reads them with the ids seen: a request with one of them that no entry of the index
+   answers is not run, and is reported. It is the rule for a message that was taken, with the same bound.
+   - *They are no copies.* The list is apart from the ids taken, so Theorem 1' counts nothing for them, in a unit too:
+     what was not taken has no copy (durable-proof.md 4.7). An id whose message is taken after all (a host's own call
+     that is no retry) leaves the list.
+   - *The bound* is `idHorizon`, for each port of each instance, as for the ids taken: the oldest leave first. On a port
+     with retention by age there is no count: an id leaves with its commit's entry, as those taken do (durable-proof.md
+     3.2).
+   - *The stored form* has one more optional member (`turned`, in the monitors), absent where nothing was turned away,
+     so such an instance is stored as before. An instance stored without it is served as before: a late copy of a
+     message that was turned away before then is run, if its answer has left the index. No released version has the
+     durable runtime without it, so nothing names it as needed (item9-proof.md 3.14). A development version from before
+     it keeps the member as it finds it, adds nothing to it and does not read it. So where the two write in turn, a copy
+     is found if this version runs then, and it was this version that turned the message away.
+   - *An honest client* that sends a rejected request again on purpose, with the same id, already got the first answer
+     while it was on record. After that it now gets the 500 `runtime.recorded_not_run`, where the request was run.
+     docs/spec.md says that a new attempt has a new id. A broker that delivers a rejected message again after that gets
+     the same, as it does for one that was taken.
+
+**Rejected:** to keep a rejection's entry in the index until the fence of its store is past its generation. The
+entries have no bound, and it leaves G5 (a) false.
+
+**Tests.** `test/durable-runtime.ts`, on the reference store and on the engine: in gate `r3` the two cases, for a
+message alone and in a unit, with the receiver started again between or not, the bound, a store without the list, a
+`dedup` port, a window and `max`; in gate `retention` the ids that leave by age; in gate `unit` every sequence of at
+most four messages as one unit and one by one, the list stored among what is compared. A mutation for each rule.
 
 ### L0-F15. Two loops of a contract, once the two ends part: both directions of one key grow, and then wait (open)
 
@@ -2773,15 +2813,15 @@ in one commit. The points below settle what that asks. A choice that is open to 
 3. *One commit.* A crash before it leaves nothing: the unit is handed again, a delay. A crash after it, before the
    answer: the sender hands the unit again, and gets the answer on record. That record is what it was, one entry for
    the unit with the ids of all its messages and one answer, which holds the outcome of each, those rejected too. So
-   nothing new is stored and no bound changes, and a message that was rejected is rejected again whatever the state is
-   by then. The monitors of Theorem 1' count a message that was not taken as they count one that came alone: not at
-   all, but that a port which the component requires keeps the id of one it rejected, so a copy of it, in the same unit
-   too, is discarded and spends a `dup`. On every port a message of a unit is a copy where it would be one if it came
-   alone after the ones before it: what tells is the ids that the port keeps at that point, so a copy of an id that
-   an earlier message of the unit moved out of them is not told, as between units (Q10), and a reply of an exchange
-   that the unit itself closed is one only if its id is still kept. The unit raises the fence of its sender, and
-   gives the echo of its own, if it took one message at least, as a single one does. A retry that asks for some of
-   the messages of a unit on record raises the fence only if one of those was taken.
+   nothing new is stored but the ids of those (L0-F22), and no bound changes, and a message that was rejected is
+   rejected again whatever the state is by then. The monitors of Theorem 1' count a message that was not taken as they
+   count one that came alone: not at all, but that a port which the component requires keeps the id of one it rejected,
+   so a copy of it, in the same unit too, is discarded and spends a `dup`. On every port a message of a unit is a copy
+   where it would be one if it came alone after the ones before it: what tells is the ids that the port keeps at that
+   point, so a copy of an id that an earlier message of the unit moved out of them is not told, as between units (Q10),
+   and a reply of an exchange that the unit itself closed is one only if its id is still kept. The unit raises the fence
+   of its sender, as every message answered does (L0-F22), and gives the echo of its own if it took one message at
+   least, as a single one does. A retry that asks for some of the messages of a unit on record raises the fence too.
 4. *The sender* settles the unit as taken. That is the model's step on every kind of port: the peer's `env_receive`
    takes the head of the queue off and moves the peer, or, where its state does not take the message, is `ignored` and
    leaves it (`peerTakes` does the same). For an opening refused past `max` and for a date outside its window the real
