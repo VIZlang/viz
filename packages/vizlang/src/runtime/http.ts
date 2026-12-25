@@ -60,6 +60,7 @@ import { causeOf, errorsOf } from "./errors.js";
 import { frontendOf, refusePairs, type FrontendOptions, type Taken } from "./http-frontend.js";
 import { breachOf, giveNotice, heldBy, isA, optionsOver } from "./hooks.js";
 import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
+import { MAX_INSTANCE_BYTES, instanceTooLong } from "./store/types.js";
 export { contractHash, type AuthRequest, type FrontendOptions } from "./http-frontend.js";
 
 export interface HttpOptions extends FrontendOptions {
@@ -460,7 +461,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     },
   }));
 
-  const front = frontendOf(runtime.service, opts, () => ({ runtime, closed: () => closed, maxBody, readBody, fieldsOf, statusOf, keyTaken: (e, x) => (keyTaken(e, runtime, x) ? KEY_TAKEN_ANSWER : undefined), violation: peerViolation, told: (x) => told.has(x), refused: (v) => new RefusedStep(v) }), "serveHttp");
+  const front = frontendOf(runtime.service, opts, () => ({ runtime, closed: () => closed, maxBody, readBody, statusOf, keyTaken: (e, x) => (keyTaken(e, runtime, x) ? KEY_TAKEN_ANSWER : undefined), violation: peerViolation, told: (x) => told.has(x), refused: (v) => new RefusedStep(v) }), "serveHttp");
   /** responses kept for Idempotency-Key, per entity, port and key, and, on a keyed port, conversation */
   const replies = new Map<string, { status: number; body: string }>();
 
@@ -574,6 +575,10 @@ function fieldsOf(p: { contract: { messages: Map<string, { fields: { name: strin
 function statusOf(d: Delivery): number {
   return d.outcome === "rejected" ? 409 : d.outcome === "refused" ? 429 : d.outcome === "violation" ? 500 : d.outcome === "deferred" ? 503 : 200;
 }
+
+/** What a rejection's `reason` says of the message, for the notice of its sender's host */
+const NOT_TAKEN = new Map([["protocol", "the protocol does not allow the message in the conversation's state"], ["late", "an instant of the message is outside its window at arrival"],
+  ["window", "a date or a timeline value of the message is outside its window at arrival"]]);
 
 /** The status of a unit's answer: 200 once it is taken, whatever became of each message; else that of the delivery that
  *  turned it away. One before it may be a rejection, whose 409 would have the sender give up a unit that only waits */
@@ -1157,9 +1162,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     const ds = Array.isArray(body.deliveries) ? body.deliveries as ({ outcome?: unknown; error?: unknown } | null)[] : h.messages.length === 1 ? [body] : [];
     const not = h.messages.flatMap((m, k) => (["rejected", "refused"].includes(ds[k]?.outcome as string) ? [{ id: m.id, d: ds[k]! }] : []));
     if (!not.length) return;
-    const { d } = not[not.length - 1];
+    const { d } = not[not.length - 1] as { d: { outcome?: unknown; reason?: unknown; error?: unknown } };
     h.rejected = not.map((x) => x.id);
-    h.words = typeof d.error === "string" ? shown(d.error, 300) : `the receiver says '${d.outcome as string}'`;
+    h.words = typeof d.error === "string" ? shown(d.error, 300) : `the receiver says '${d.outcome as string}'${d.outcome === "refused" ? ", as past the 'max' of its port" : typeof d.reason === "string" ? `: ${NOT_TAKEN.get(d.reason) ?? shown(d.reason)}` : ""}`;
   };
   /** a field of an answer's JSON body (`code`, `error`), if any */
   const fieldOf = (r: Got, name: "code" | "error"): unknown => { try { return r.body ? (JSON.parse(r.body.toString("utf8")) as Record<string, unknown>)[name] : undefined; } catch { return undefined; } };
@@ -1447,7 +1452,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   }), internalOf.get(opts) ?? {});
   auth = authOf(opts.peerAuth, (p) => runtime.inner.service.portByName.has(p));
   // item 9 (item9-proof.md 3.11): the checks of the requests of a program with reads or senders, or whose host tells its callers apart
-  const front = frontendOf(runtime.inner.service, opts, () => ({ runtime: runtime.inner, closed: () => closed || runtime.isStopped, maxBody, readBody, fieldsOf, statusOf, keyTaken: () => undefined, violation: peerViolation,
+  const front = frontendOf(runtime.inner.service, opts, () => ({ runtime: runtime.inner, closed: () => closed || runtime.isStopped, maxBody, readBody, statusOf, keyTaken: () => undefined, violation: peerViolation,
     // (a breach always goes to onBreach, the host's or the adapter's own)
     told: (x) => Array.isArray(x) || told.has(x), refused: (v) => new RefusedStep(v) }), "serveDurable");
   /**
@@ -1629,6 +1634,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       const m = (single ?? unit)!;
       let entity: string, port: string, msg = "";
       try { [entity, port] = [m[1], m[2]].map(decodeURIComponent); if (single) msg = decodeURIComponent(m[3]); } catch { reply(400, { error: "bad path" }); return; }
+      if (instanceTooLong(entity)) { reply(400, { error: `the name of the instance is longer than ${MAX_INSTANCE_BYTES} bytes of UTF-8` }); return; }
       const p = runtime.inner.service.portByName.get(port);
       if (!p) { reply(400, { error: `no port '${port}'` }); return; }
       const sender = peerOf(mq);

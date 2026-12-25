@@ -105,7 +105,8 @@ export function textLines(r: Obj): string[] {
       for (const s of list(r.steps)) append(out, step(s as Obj));
       break;
     case "generated":
-      out.push(`generated${typeof r.file === "string" ? ` ${str(r.file)}` : ""}`);
+    case "described":
+      out.push(`${str(r.result)}${typeof r.file === "string" ? ` ${str(r.file)}` : ""}`);
       break;
     case "refused":
       out.push(`refused${coded(r)}: ${str(r.message)}`);

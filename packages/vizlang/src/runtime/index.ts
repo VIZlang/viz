@@ -741,7 +741,15 @@ export interface InstanceData {
   rules?: StoredRule[];
   /** item 9: `Instance.rr` */
   rr?: ExchangesData;
+  /** L0-F14, L0-F17: the rules that every side of `peer` was made by (`SIDES`; none: an instance with no side, or one
+   *  whose last change was by an older version, which does not keep this field) */
+  sides?: number;
 }
+
+/** The number of the rules that make the peer's sides (durable-l0.md 6.7, "Stores and versions"). A version that corrects
+ *  them takes the next number: a side stored under another one may lack a place where the peer can be, and is widened as
+ *  it is read (`peerWiden`). */
+const SIDES = 1;
 
 /** The rules of a named zone that a clock of the module reads, as an instance carries them (item4-proof.md 5.8): the
  *  hash is what is compared; the clock's type, the zone and the release say which rules they are */
@@ -753,14 +761,14 @@ function dataOf(i: Instance): InstanceData {
     state: i.state, inflight: [...i.inflight], seen: i.seen.map((m) => [...m]), exch: i.exch, gen: [...i.gen], due: [...i.due],
     late: [...i.late], origin: i.origin ?? null, lagged: [...i.lagged], outside: !!i.outside, ...(i.tz?.length ? { tz: i.tz } : {}), peer: [...i.peer], replies: [...i.replies],
     ...(i.dropped?.size ? { dropped: [...i.dropped] } : {}), ...(i.obs ? { obs: i.obs } : {}), ...(i.rules ? { rules: i.rules } : {}),
-    ...(i.rr ? { rr: exchangesData(i.rr) } : {}),
+    ...(i.rr ? { rr: exchangesData(i.rr) } : {}), ...(i.peer.size ? { sides: SIDES } : {}),
   })) as InstanceData;
 }
 /** A5's ledger of `d`: the places of its clocks (one written before names a zone: every clock of that zone in `d`'s record) */
 export function clocksOff(d: InstanceData): number[] {
   return (d.tz ?? []).flatMap((z) => (typeof z === "number" ? [z] : (d.rules ?? []).flatMap((r, k) => (r.zone === z ? [k] : []))));
 }
-/** an instance from its JSON (`InstanceData`), a copy */
+/** an instance from its JSON (`InstanceData`), a copy; its sides are as they were stored (`Runtime.stored` corrects them) */
 function instanceOf(d: InstanceData): Instance {
   const x = JSON.parse(JSON.stringify(d)) as InstanceData, tz = clocksOff(x);
   return {
@@ -2003,17 +2011,25 @@ export class Runtime {
     const ct = this.sem.ports[i].contract;
     return [...ct.trans.keys()].map((e) => ({ e, p: [], f: [...ct.messages.keys()].sort(), u: this.inOrder(i) ? [] : [U_ANY] }));
   }
-  /** L0-F17, of an instance that a version before wrote: a side that went on past a contract timeout of the component has
-   *  messages in its log that are no longer in flight and that nothing will settle. They go; the peer may be anywhere, and
-   *  the mirror of the component, which passed every message, is the followed run that is known. */
-  private peerStale(inst: Instance) {
+  /** The instance that `d` stores. Every one that the runtime makes from data is made here, so that the sides of an
+   *  instance are always of this version's rules (`SIDES`), and its next export says so. */
+  private stored(d: InstanceData): Instance {
+    const inst = instanceOf(d);
+    if (d.sides !== SIDES) this.peerWiden(inst);
+    return inst;
+  }
+  /** L0-F14, L0-F17, of an instance whose sides are of other rules than this version's: the peer may be anywhere, and the
+   *  mirror of the component, which passed every message, is the followed run that is known. A side that went on past a
+   *  contract timeout of the component has messages in its log that are no longer in flight and that nothing will settle:
+   *  they go, with those before them. */
+  private peerWiden(inst: Instance) {
     for (const [qk, side] of inst.peer) {
       const ids = new Set(inst.inflight.get(qk)), gone = side.log.filter((x) => x.id !== undefined && !ids.has(x.id)).at(-1);
-      if (!gone) continue;
-      const i = Number(qk.slice(0, qk.indexOf("|"))), kind = this.sem.kind[i], log = side.log.filter((x) => x.n > gone.n);
+      const i = Number(qk.slice(0, qk.indexOf("|"))), kind = this.sem.kind[i], log = gone ? side.log.filter((x) => x.n > gone.n) : side.log;
       const c = inst.state.cv?.[i][this.sem.convIndex(inst.state, i, kind === "keyed" ? JSON.parse(qk.slice(qk.indexOf("|") + 1)) as Value : kind === "inst" ? inst.state.ik : null)];
+      const at = kind === "plain" ? inst.state.mv[i] : c?.mv ?? this.sem.ports[i].contract.initial;
       const { w: _w, ...rest } = side;
-      inst.peer.set(qk, { ...rest, log, cfg: this.peerAnywhere(i), ...(side.fol ? { fol: [{ e: c?.mv ?? this.sem.ports[i].contract.initial, p: log.map((x) => x.n), f: [], u: [] }] } : {}) });
+      inst.peer.set(qk, { ...rest, log, cfg: this.peerAnywhere(i), ...(side.fol ? { fol: [{ e: at, p: log.map((x) => x.n), f: [], u: [] }] } : {}) });
     }
   }
   /** The points of `peerStarts`: the least set closed under the moves of the two sides, over nodes of the component's
@@ -2687,8 +2703,7 @@ export class Runtime {
     const other = this.otherRules(entity, d);
     if (other && !settling) throw other;
     // (the same rules, under this module's release and names; made first: data of another shape throws here, and takes no key)
-    const inst: Instance = { ...instanceOf(d), ...(other || !this.rules.length ? {} : { rules: this.rules }), past: { owed: this.owedLate(d.state), dropped: [] } };
-    this.peerStale(inst);
+    const inst: Instance = { ...this.stored(d), ...(other || !this.rules.length ? {} : { rules: this.rules }), past: { owed: this.owedLate(d.state), dropped: [] } };
     // (a pair that a version without 3.12 made goes on, and is told: once, as the first import of the second name)
     const pair = d.state.ik !== undefined ? this.ownKey(entity, d.state.ik as string) : [];
     if (pair.length && !settling) console.error(`viz runtime: ${pairText(d.state.ik as string, [...pair, entity])}`);
@@ -2749,13 +2764,13 @@ export class Runtime {
   turnedAway(entity: string, before: InstanceData | null, port: string, key: Value | undefined, msgs: { msg: string; id: string }[]): InstanceData | null {
     const tried = this.instances.get(entity), from = before ?? (tried ? this.blank(tried) : null);
     if (!from) return before;
-    const i = this.port(port), inst = instanceOf(from);
+    const i = this.port(port), inst = this.stored(from);
     return this.turnAway(inst, i, key, msgs.map(({ msg, id }) => ({ msg, copy: inst.seen[i].has(id) }))) ? dataOf(inst) : before;
   }
   /** The durable runtime's retention by age (durable-proof.md 3.2), at a commit: the instance `d` (unchanged) with each
    *  group of `groups` on port `p` dropped as `prune` drops it (whole, unless the model keeps one of its records) */
   ageOut(d: InstanceData, p: number, groups: string[][]): InstanceData {
-    const inst = instanceOf(d);
+    const inst = this.stored(d);
     this.ageGroups(inst, p, groups);
     return dataOf(inst);
   }

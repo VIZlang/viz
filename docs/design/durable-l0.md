@@ -1501,37 +1501,50 @@ from that side is true is the question of rule 6, for a unit as for a single mes
 message is turned away. `cfg` counts the send (`turnAway`), so a client that gives the message up and goes on implies no
 receipt that it does not owe. See L0-F11 for why no id is kept, and why retries write a bounded number of times.
 
-**Stores and versions.** The rules add no field and no value to the stored form, and nothing on the wire but the words
-of the 503. Three things differ in what is stored.
+**Stores and versions.** The rules add one optional field to the stored form of an instance, `sides`, and nothing on the
+wire but the words of the 503.
 
-- *A side written by the version before.* Its `cfg` may lack the points of rule 5, if the peer passed a message without
-  its move before the side was written. Nothing in it says so: a side made by either version has the same fields, and a
-  mark would be a change of the stored form that the older version does not write. So it is not widened, and until the
-  conversation of such a side ends it may still imply the receipt of L0-F14, as it did under the version that wrote it.
-  Its messages settle as before. A store that must not have this drains its queues before the change.
-- *A side that went on past a timeout of the component* (rule 6, L0-F17). The version before kept it. It shows where a
-  message of its `log` is not settled and is not in flight either, which rule 6 excludes. Such a side is replaced as the
-  instance is read (`peerStale`): the messages up to the last of those go; `cfg` becomes the widest start, every state
-  with every kind in `f`, which holds each honest peer whatever it saw; and `fol` becomes the mirror, the component's
-  state with every message passed, which is a run of the model whatever came before. So no receipt is implied that is not
-  true, and no step is refused that the model takes. Of the messages in flight at that moment the mirror alone is
-  followed, so a component that sends past `queue` over them is found only once later ones fill it. Where every
-  configuration had passed the discarded messages the side does not show, and its `cfg` may lack a peer that never got
-  them, until the conversation ends or its next timeout.
-  *Where the timeout discarded nothing the side does not show either*: all that was sent had settled, and the handler
-  opened the key again. Its `cfg` holds the peer still, which is where it was before the timeout. But its `fol` follows
-  runs of the old conversation, which count as not passed what the peer took. So a step that answers the peer can be
-  refused as `queue_full`, in a proved program: each time that such a message comes, until the messages in flight
-  settle or the conversation ends. Over HTTP a VIZ peer settles its message `lost` after its tries, and both ends may
-  then stop where they are. (Run: an `Open` that settled, a timeout whose handler sends `Open` again, and the peer's
-  `Rep` before that one's answer. `Rep` is answered 500 three times and settled `lost`.) So a store with contract
-  timeouts drains its queues before the upgrade. That no member of `fol` ends at the component's state shows some of
-  these sides, and is not used. It misses the most common one, a handler that sends the same message again, since the
-  old run ignores that message and ends in the same state. And it is no sign of a timeout by itself: in the walks of
-  the two tests of two ends it is true of sides whose contract has no timeout at all.
-  *An exchange that the version before opened again* in a timeout's handler was sent with the id of the one that closed,
-  and keeps it, since the peer has it. The late reply of the first is still taken as the reply of the second, whose own
-  is then rejected, until that exchange ends. The next one has an id of its own.
+- *The mark of the sides.* A side that a version before wrote may be wrong in two ways. Its `cfg` may lack the points of
+  rule 5, where the peer passed a message without its move (L0-F14), and it may have gone on past a contract timeout of
+  the component (rule 6, L0-F17). The side does not show the first, nor the second where the timeout discarded nothing.
+  So an instance that has a side also has `sides`, the number of the rules that made its sides: 1 for the rules of this
+  section. A version that corrects the rules of the sides takes the next number.
+  *An instance is read with sides of these rules, always* (`stored`, by which every instance is made from data: at the
+  start of an entry, for a unit turned away, and for the retention by age). If the number is this version's the sides
+  are read as they are. If it is another one, or none, each side is widened (`peerWiden`), and the next commit writes
+  the number.
+- *What a widened side is.* `cfg` becomes the widest start: every state of the peer, with every kind of message in `f`,
+  over the messages in flight. `fol` becomes the mirror: the component's state, with every message passed. If a message
+  of the `log` is neither settled nor in flight, which rule 6 excludes, the messages up to the last such one go: a
+  timeout discarded them, and nothing will settle them.
+  *Why it is right.* (1) No receipt is implied that is not true. A configuration of the widest start has passed none of
+  the messages in flight, and may have passed any of them. So it holds each honest peer, wherever that peer is and
+  whatever it saw, and what follows from every configuration follows for it. This does not use `Start(i)`. (2) No step is
+  refused that the model takes, and no answer of the peer is without a followed run. By lemma F (3) the mirror is a
+  member of `fol` in every side of these rules, and it is a run of the model whatever came before: the one in which the
+  peer took each message as it was sent. *What it costs.* From the messages in flight at that moment fewer receipts are
+  inferred, so they wait for their settlement. And of them only the mirror is followed, so a component that sends past
+  `queue` over them is found only once later messages fill it. Both last until those messages settle or the conversation
+  ends. An entry that would commit nothing may commit once, for the mark.
+- *The mark is right, whichever versions wrote the store in turn.* Let the mark of a stored instance be this version's
+  number. Then each of its sides is of these rules. (a) A version with these rules writes the mark from an instance in
+  memory, and that one has sides of these rules only: `stored` made it, or it began with none, and its steps follow the
+  rules. Where a refused unit keeps the instance before it (`observed`), the sides and the mark, or its absence, are kept
+  together. (b) A version without the mark makes the instance anew from the fields that it knows, at each commit that
+  changes it. So its commit has no mark, whatever the instance had before. A commit of its own that keeps the instance
+  before it keeps the sides that came with the mark. (c) A version with other rules writes its own number. ∎ The
+  converse is not needed: an instance of these rules without a mark, which has no sides, or whose sides an older version
+  kept, is widened, and that is right for any side.
+  The mark is on the instance and not on each side, since an older version makes a side from all the fields of the one
+  before, and would keep the mark while it changes the side by its own rules.
+- *An older version reads a store with the mark.* It does not know the field, takes the instance as it did, and drops
+  the field at its next commit. It is not told through `needs` (item9-proof.md, 3.14), since nothing that it runs without
+  the field is wrong for that. What going back asks for is below.
+- *An exchange that the version before opened again* in a timeout's handler was sent with the id of the one that closed,
+  and keeps it, since the peer has it. No field can repair that. The late reply of the first is still taken as the reply
+  of the second, whose own is then rejected, until that exchange ends. The next one has an id of its own. So a service
+  that requires a contract with `key exchange` and a contract timeout of its own, whose handler opens the exchange
+  again, drains its queues before the upgrade.
 - *Going back.* A queue may hold more than `queue` messages, up to the bound above. The version before reads it, and
   counts all of them: an arrival is deferred there until they settle, and a *timer* step that sends on the queue is
   refused as `queue_full`, which no run of the model gives. (Run on one store: 6 messages in flight and a timer due. The
@@ -2031,8 +2044,9 @@ test/two-services.ts the first two between two services.
 **Consequence.** A message is settled that the peer did not take, as in L0-F8: the durable runtime does not hand it
 again.
 
-**Fixed** (rule 5 of section 6.7 for the receipt, in the closure and in `Start(i)`; rule 1 for the wait). A side that
-the version before wrote is not widened: section 6.7, "Stores and versions".
+**Fixed** (rule 5 of section 6.7 for the receipt, in the closure and in `Start(i)`; rule 1 for the wait). A side that a
+version before wrote is widened as it is read, by the mark of the sides: section 6.7, "Stores and versions". The check is
+`storedSides` of test/durable-l0.ts.
 
 ### L0-F17. The side of the peer went on past a contract timeout of the component
 
@@ -2357,13 +2371,17 @@ in one commit. The points below settle what that asks. A choice that is open to 
    outcome in the body, where it was 409 or 429 and the sender tried three times. The model takes the message off the
    network at its first arrival, and its outcome is the one of that arrival. It also ends a wait: a unit that an
    earlier run may have handed is never settled `lost` (Lemma U of durable-proof.md), so one that is refused at every
-   try held its queue for ever. A client's request, with no fencing headers, gets the 409 or 429 it always got.
+   try held its queue for ever. *A unit has one answer for every sender*, also for a client that sends no fencing
+   headers: 200 with the outcome of each message, which that client has to read, since a part of the unit may have been
+   taken and no other status says so (V). Its request with one message, with no fencing headers, gets the 409 or 429 it
+   always got: there the status can say what became of it.
 3. *One commit.* A crash before it leaves nothing: the unit is handed again, a delay. A crash after it, before the
    answer: the sender hands the unit again, and gets the answer on record. That record is what it was, one entry for
    the unit with the ids of all its messages and one answer, which holds the outcome of each, those rejected too. So
    nothing new is stored and no bound changes, and a message that was rejected is rejected again whatever the state is
    by then. The monitors of Theorem 1' count a message that was not taken as they count one that came alone: not at
-   all. The unit raises the fence of its sender, and gives the echo of its own, if it took one message at least, as a
+   all, but that a port which the component requires keeps the id of one it rejected, so a copy of it, in the same unit
+   too, is discarded and spends a `dup`. The unit raises the fence of its sender, and gives the echo of its own, if it took one message at least, as a
    single one does.
 4. *The sender* settles the unit as taken. That is the model's step on every kind of port: the peer's `env_receive`
    takes the head of the queue off and moves the peer, or, where its state does not take the message, is `ignored` and
@@ -2371,7 +2389,7 @@ in one commit. The points below settle what that asks. A choice that is open to 
    peer has not moved where the model's has: those are the two cases (b) of rule 5, which `cfg` has, as after a 429 to
    a message that comes alone. The case is the one of a message that comes alone, so keyed, `dedup`, `exchange` and
    broker ports have nothing of their own here. The host is told of each unit with messages that its receiver did not
-   take: how many, the last one, and what the receiver said. The notice goes through the list of units settled `lost`,
+   take: how many, the last one, and the cause that the receiver gives of it (the protocol, a window, its `max`). The notice goes through the list of units settled `lost`,
    in the commit of the settlement, so a crash does not lose it (item9-proof.md, 3.12).
 5. *What defers a unit was there before it*: section 6.7, "A unit".
 6. *What is refused before any step* is refused for the whole unit, as before: a body that is not one, a key taken, a
@@ -2522,7 +2540,11 @@ often than its sender's tries, and one behind it (`deferredBehind`); and a contr
 gets the widest one, and a common one does not (`startWork`). A unit whose own messages send past the bound, and leave
 more conversations than it, is taken, with the notice of the conversations, and the next message waits (`unitsOwn`).
 After a timeout of the component, the late reply of a closed exchange is stale in the one its handler opened, and an
-instance with a side that went on past the timeout, as a version before stored it, goes on as a new one (`timedOut`).
+instance with a side that went on past the timeout, as a version before stored it, goes on as a new one, also where the
+timeout discarded nothing (`timedOut`). A side that a version before rule 5 stored is widened and marked by each way in
+which an instance is read, one with the number of other rules too, and one of these rules is stored again byte for byte
+(`storedSides`). The gate `peer-handoffs` of test/durable-runtime.ts starts `serveDurable` on such a store: the answer
+of a VIZ peer, which was refused as `queue_full` three times and lost, is received.
 The bound of rule 3 is asked for with `queue` 2 and 100, for a message that settles what is in flight and for a refused
 opening (`farAhead`, `pastBound`), and the room of rule 2 after a step within the step (`nestedRoom`). And the set
 `Start(i)` is compared with 246 seeded contracts of eleven kinds (no fault, late, `dedup`, `dup`, `loss`, `reorder`, a
@@ -2530,7 +2552,7 @@ broker, its dead letter, an opening by either side, a contract timeout at the co
 60 walks of the two sides written apart from the runtime: each of the 73,590 points that the walks reach is in the
 set.
 
-`--mutations` breaks the rules in 92 ways, each of which fails a check. It also runs every check with each bound at its
+`--mutations` breaks the rules in 99 ways, each of which fails a check. It also runs every check with each bound at its
 smallest (each side bounded at once; one message kept in order; the widest start): the code must then pass all those
 that do not ask that nothing waits, as a bound may add a wait and never a loss.
 

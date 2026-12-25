@@ -1123,7 +1123,7 @@ export class DurableRuntime {
       m.lost.delete(t.id);
       m.lostTold.add(t.id);
       const { ids, port, why } = t;
-      if (t.rejected) giveNotice(this.opts, `a hand-off of '${x}' on '${port}': its receiver did not take ${ids.length === 1 ? "the message" : `${ids.length} of its messages, the last`} '${ids[ids.length - 1]}', in the state of the protocol it was in: settled, and not handed again${why !== undefined ? `: ${why}` : ""}`);
+      if (t.rejected) giveNotice(this.opts, `a hand-off of '${x}' on '${port}': its receiver did not take ${ids.length === 1 ? "the message" : `${ids.length} of its messages, the last`} '${ids[ids.length - 1]}': settled, and not handed again${why !== undefined ? `: ${why}` : ""}`);
       else giveNotice(this.opts, `a hand-off of '${x}' on '${port}': its unit (${ids.length === 1 ? "the message" : `${ids.length} messages, the last`} '${ids[ids.length - 1]}') is settled lost, no receiver having taken it${why !== undefined ? `: ${why}` : ""}`);
     }
   }
@@ -1951,7 +1951,7 @@ export class DurableRuntime {
       // breach they find is the step's: in the commit, and in the answer before it is recorded, on the delivery of the
       // message whose copy it is (a single delivery's, or a unit's member's)
       const first: string[] = [];
-      const mon = inp && took ? this.takeCopies(D, P, inp, ds, first, (k, t) => {
+      const mon = inp && took ? this.takeCopies(D, P, inp, ds, inst, first, (k, t) => {
         breach.push(t);
         const d = unit ? ds[k] : last;
         if (d) d.breach = [...(d.breach ?? []), t];
@@ -2176,8 +2176,9 @@ export class DurableRuntime {
    * (the last `idHorizon` kept, Q10), the last id of the queue, the copies counted. `first` gets the ids taken for the
    * first time, where the commit record keeps them (a keyed port whose queues may be reordered; `firstTake`). `ds`: the
    * deliveries, one for each id: a message of a unit that its step did not take is no receipt, as one that came alone.
+   * `after`: the instance after the step.
    */
-  private takeCopies(D: Snapshot, P: Payload, inp: Inp, ds: Delivery[], first: string[], found: (k: number, text: string) => void): Monitors {
+  private takeCopies(D: Snapshot, P: Payload, inp: Inp, ds: Delivery[], after: InstanceData | null, first: string[], found: (k: number, text: string) => void): Monitors {
     const mon = json(P.mon);
     if (!inp.ids.length) return mon;
     // a broker's redelivery (F9) is no copy, on any port: the model's `redeliver` spends no `dup`. Only a port whose
@@ -2194,13 +2195,15 @@ export class DurableRuntime {
       if (pi < 0) return mon;
       // an id taken before, or earlier in the same unit, is a copy. On a `dedup` port an id seen is taken before only
       // when its delivery made a record (`recordsTaken`): one the protocol rejected is seen with none, and its later
-      // delivery is no copy (as on a provides port without `dedup`, where a committed rejection is no receipt)
+      // delivery is no copy (as on a provides port without `dedup`, where a committed rejection is no receipt). A
+      // requires port keeps the id of a message that it rejected too, so a later copy is discarded as one, in the same
+      // unit as after it; it does not keep the id of a reply of an exchange that is closed
       const dedup = this.inner.sem.ports[pi].dedup;
       const seen = dedup ? recordsTaken(P.inst, pi) : new Set((P.inst?.seen[pi] ?? []).map(([id]) => id));
+      const kept = dedup ? null : new Set((after?.seen[pi] ?? []).map(([id]) => id));
       inp.ids.forEach((id, k) => {
-        if (!takes(ds[k])) return;
-        if (!seen.has(id)) seen.add(id);
-        else if (this.spend(mon, inp.port, 1))
+        if (!seen.has(id)) { if (kept ? kept.has(id) : takes(ds[k])) seen.add(id); return; }
+        if ((kept ? ds[k].outcome === "discarded" : takes(ds[k])) && this.spend(mon, inp.port, 1))
           found(k, `a copy of '${id}' on '${inp.port}' beyond the port's dup budget (Theorem 1': each copy spends one, also one the runtime answers or discards)`);
       });
       return mon;

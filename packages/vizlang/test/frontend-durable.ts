@@ -51,6 +51,8 @@ service S { provides cli: Desk }`, "component C for S { var n: int[0..99] = 0  r
 const chat = (dedup: string) => gen(`type Id = opaque
 contract K { key c: Id  message Hi(n: int[0..9])  protocol { initial I  I ? Hi -> I }  read N: int[0..99] }
 service S { provides chat: K max 4 ${dedup} }`, "component X for S { var n: int[0..99] = 0  read N = n  on chat?Hi(k) { if n < 80 { n = n + k } } }");
+const ends = (read: string) => gen(`contract C { message Begin  message End  protocol { initial I  I ? Begin -> O  O ? End -> I }${read ? "  read N: int[0..1]" : ""} }\nservice S { provides cli: C }`, `component C for S { ${read} on cli?Begin { }  on cli?End { } }`);
+const strict = [await ends("read N = 0 "), await ends("")];
 const chats = [await chat(""), await chat("dedup")];
 const each = await gen(`type Id = opaque
 contract K { key c: Id  message Hi(n: int[0..9])  protocol { initial I  I ? Hi -> I }  read N: int[0..99] }
@@ -786,6 +788,19 @@ async function withdrawn(h: H) {
     const s = await served(h, g, { authenticate: who }, store);
     try { must(sumOf(s) === 16, `sixteen messages of four starts give ${sumOf(s)}`); } finally { await s.close(); }
   }
+  // a hand-off that was rejected is on record as one that was received (L0-F16): its store, which asks again after the host
+  // changed, gets the same outcome, and is not refused; the component's state would take the message by then
+  for (const g of strict) for (const first of [true, false]) {
+    const kept = new Counted(), host = (names: boolean) => (names ? { authenticate: who } : { unnamedCallers: true });
+    const all = (s: Served) => [["a hand-off", () => s.ask("POST", "/v0/e/cli/End", { "message-id": "h" }, "{}", SQ)], ["a unit", () => s.ask("POST", "/v0/e/cli", {}, json({ messages: [{ message: "End", id: "u" }, { message: "End", id: "v" }] }), SQ)]] as const;
+    await withServer(h, g, host(first), async (s) => {
+      for (const [what, ask] of all(s)) { const a = await ask(); must(a.status === 200 && !replayed(a) && a.text.includes("rejected"), `${what} that the state rejects is answered ${seen(a)}`); }
+      must((await s.ask("POST", "/v0/e/cli/Begin", { "message-id": "b" }, "{}", SQ)).status === 200, "Begin is refused");
+    }, kept);
+    await withServer(h, g, host(!first), async (s) => {
+      for (const [what, ask] of all(s)) { const a = await ask(); must(a.status === 200 && replayed(a) && a.text.includes("rejected") && !a.text.includes("received"), `${what} rejected when the host ${first ? "gave" : "did not give"} \`authenticate\`, asked again after that changed, is answered ${seen(a)}`); }
+    }, kept);
+  }
   // an id that is only among the ids seen, and one on a port that the component requires
   const far = new Counted();
   await withServer(h, open, { horizon: 1, authenticate: who }, async (s) => { for (const i of ["a", "b"]) must((await post(s, i, {}, 1, SQ)).status === 200, "a hand-off is refused"); must((await s.ask("POST", "/v0/e/bank/Ok", { ...A, "message-id": "k" }, put(1))).status === 200, "the backend's message is refused"); }, far);
@@ -912,7 +927,7 @@ const GATES: Record<Gate, (h: H) => Promise<void>> = { reuse, elsewhere, answers
 
 // ---------------------------------------------------------------- the mutations
 
-const F = "runtime/http-frontend.ts" as const, HTTP = "runtime/http.ts" as const, DUR = "runtime/durable/index.ts" as const;
+const F = "runtime/http-frontend.ts" as const, HTTP = "runtime/http.ts" as const, DUR = "runtime/durable/index.ts" as const, W = "runtime/wire.ts" as const;
 type Mutant = Mutation & { gate: Gate | "none" | "before" };
 const WRITES = '...(inp.content ? { content: inp.content } : {})';
 const MUTANTS: Mutant[] = [
@@ -923,9 +938,9 @@ const MUTANTS: Mutant[] = [
   { gate: "none", name: "none", file: F, from: "const AUTH_WAIT = 10_000;", to: "const AUTH_WAIT = 10_000; // the control" },
   { gate: "order", name: "the signature is looked at after the body", file: F, from: "      const peer = wire?.peer(raw);\n      if (wire && !peer) return;\n", to: "      if (wire) { try { JSON.parse(raw.toString() || \"{}\"); } catch { answer(400, {}); return; } }\n      const peer = wire?.peer(raw);\n      if (wire && !peer) return;\n" },
   { gate: "order", name: "two ids of one request are taken", file: F, from: "if (wire && id !== undefined && idem !== undefined && id !== idem) throw", to: "if (false) throw" },
-  { gate: "order", name: "a unit's equal ids are taken", file: F, from: "if (new Set(msgs.map((m) => m.id)).size !== msgs.length) throw", to: "if (false) throw" },
+  { gate: "order", name: "a unit's equal ids are taken", file: W, from: "if (new Set(msgs.map((m) => m.id)).size !== msgs.length) throw", to: "if (false) throw" },
   { gate: "order", name: "allow is asked for a unit's first message alone", file: F, from: "new Set(msgs.map((x) => x.msg))", to: "[msgs[0].msg]" },
-  { gate: "order", name: "a unit's form is not checked before who sends it", file: F, from: "return runtime.message(port, msg, v) && v;", to: "return v;", also: [["if (new Set(msgs.map((m) => m.id)).size !== msgs.length) throw", "if (false) throw"]] },
+  { gate: "order", name: "a unit's form is not checked before who sends it", file: W, from: "const values = checked(fields, fields.map((f) => o[f.name]));", to: "const values = fields.map((f) => o[f.name]) as Value[];", also: [["if (new Set(msgs.map((m) => m.id)).size !== msgs.length) throw", "if (false) throw"]] },
   { gate: "order", name: "a read says the store of serveHttp", file: F, from: "wire ? {} : { \"viz-store\"", to: "false ? {} : { \"viz-store\"" },
   { gate: "order", name: "the instance's key is the option's, not the record's", file: DUR, from: "this.payloadOf(D).inst?.state.ik ?? this.inner.ownConversation(x, port)", to: "(void D, this.inner.ownConversation(x, port))" },
   { gate: "peers", name: "the string holds neither header", file: HTTP, from: "...more, String(body.length)]", to: "String(body.length)]" },
@@ -988,13 +1003,14 @@ const MUTANTS: Mutant[] = [
   { gate: "faults", name: "a host whose promise is rejected is a 500 to a VIZ peer", file: F, from: "(e: unknown) => { still(() => { unknown(e); }); }).catch(unknown);", to: "(e: unknown) => { still(() => { failed(e, \"the sender could not be established\"); }); }).catch(unknown);" },
   { gate: "handOff", name: "a unit that is taken is told as not taken", file: HTTP, from: "for (const d of a.deliveries) t.met(d);\n        ack(status,", to: "for (const d of a.deliveries) t.met(d);\n        ack(replayed ? status : 503," },
   // (four times over: once takes about as long as the gate allows, on a fast machine)
-  { gate: "bounded", name: "a unit's messages are compared with each other", file: F, from: "  return msgs;\n}", to: "  let z = 0; for (let k = 0; k < 4; k++) for (const a of msgs) for (const b of msgs) if (a.id + b.id === \"q\") z++;\n  return z ? [] : msgs;\n}" },
+  { gate: "bounded", name: "a unit's messages are compared with each other", file: W, from: "  return msgs;\n}", to: "  let z = 0; for (let k = 0; k < 4; k++) for (const a of msgs) for (const b of msgs) if (a.id + b.id === \"q\") z++;\n  return z ? [] : msgs;\n}" },
   { gate: "credentials", name: "the string signed is of the headers given to Node", file: HTTP, from: "requestString(req.method, req.path, headerOf(req.getHeaders()), bytes)", to: "requestString(req.method, req.path, headerOf(headers), bytes)" },
   { gate: "credentials", name: "the credentials are not sent", file: HTTP, from: "      if (auth.key) headers[\"viz-try\"] = newTry();\n", to: "      if (auth.key) headers[\"viz-try\"] = newTry();\n      url.username = url.password = \"\";\n" },
   { gate: "withdrawn", name: "an id under a caller is a new one", file: HTTP, from: ": text.startsWith(\"\\n\") ? at.get(", to: ": false ? at.get(" },
   { gate: "withdrawn", name: "a program of 0.1 takes a client's id under a caller for a new one", file: HTTP, from: "...sender, ...beforeOf([{ msg, values, ...(id !== undefined ? { id } : {}) }], false),", to: "...sender," },
   { gate: "withdrawn", name: "a program of 0.1 takes a hand-off's id under a caller for a new one", file: HTTP, from: "...sender, ...beforeOf([{ msg, values, id }], false),", to: "...sender," },
   { gate: "withdrawn", name: "a program of 0.1 takes a unit's ids under a caller for new ones", file: HTTP, from: "...sender, ...beforeOf(msgs, false),", to: "...sender," },
+  { gate: "withdrawn", name: "a message that was rejected is not on record for the store that handed it", file: DUR, from: "if (!own || !a || !(inp.callers", to: "if (!own || !a || !taken(a) || !(inp.callers" },
   { gate: "withdrawn", name: "the first response is given to every store", file: DUR, from: "all.find((e) => of(e)?.input?.from === inp.from), r", to: "all.find((e) => of(e)?.input?.from !== undefined), r" },
   { gate: "withdrawn", name: "an id under a caller is looked for in the index alone", file: DUR, from: "if (inp?.before && !fromIndex && !found) {", to: "if (false as boolean && inp?.before) {" },
   { gate: "withdrawn", name: "another content of a hand-off is told as received", file: DUR, from: "kept !== was.content()) throw", to: "false as boolean) throw" },
@@ -1038,7 +1054,7 @@ const MUTANTS: Mutant[] = [
   { gate: "needs", name: "this version writes the member", file: DUR, from: ", ...(P.callers || o.callers ? { callers: true } : {})", to: ", ...(P.callers || o.callers ? { callers: true } : {}), needs: []" },
   { gate: "needs", name: "a run that a later version fenced tells what the payload needs", file: DUR, from: "if (!isA(e, StoredNeeds) || D.F <= this.g) throw e;", to: "if (D.F > 0) throw e;" },
   { gate: "needs", name: "the state of a payload that needs more is given", file: DUR, from: "  if (refused) throw refused;\n  const p", to: "  const p" },
-  { gate: "bounded", name: "a unit reads the store before its form", file: F, from: "          if (u) msgs = messagesOf(", to: "          if (u) wire!.read(entity, port, \"Sum\", []);\n          if (u) msgs = messagesOf(" },
+  { gate: "bounded", name: "a unit reads the store before its form", file: F, from: "          if (u) msgs = unitOf(", to: "          if (u) wire!.read(entity, port, \"Sum\", []);\n          if (u) msgs = unitOf(" },
 ];
 
 console.log("[the gates, and the mutations: each must fail its gate]");

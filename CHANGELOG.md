@@ -10,6 +10,7 @@ breaking changes.
 
 ### Fixed
 
+- **A request to a name longer than 256 bytes over `serveDurable`** is answered 400. Before, the connection was closed without an answer, though nothing had been taken.
 - **The runtime could lose a message to a client that keeps its contract (L0-F8 of docs/design/durable-l0.md).** When
   the client's message crossed one of the component's and was rejected, the runtime took it for never sent. The
   client's next message could then imply that it had taken a message it had not: that one left the queue, and the
@@ -53,10 +54,10 @@ breaking changes.
   of the runtime and of `serveHttp` too). A client that passed a message over for its own contract timeout, its own
   `max` or a date was taken to have received it, and the durable runtime did not hand it again; a client that gave up a
   deferred message, and a broker that delivered again before an earlier reply had reached it, could have the same. No
-  verdict of `viz check`, nothing on the wire but the words of the 503, and no field of the stored form changes; let the
-  queues drain before going back to an older version, and before the upgrade too: what an older version stored of a
-  client that passed a message over is not corrected, and until that conversation ends the message may still be taken
-  for received. One wait is left, in a contract with two loops, after a contract timeout (L0-F15, open).
+  verdict of `viz check` changes, and nothing on the wire but the words of the 503. A stored instance has a new optional
+  field, `sides`, the number of the rules by which it was written: what an older version stored of a client is corrected
+  as it is read, and needs nothing done before the upgrade. Let the queues drain before going back to an older version.
+  One wait is left, in a contract with two loops, after a contract timeout (L0-F15, open).
   `test/two-services.ts` plays two services against each other, in memory and over HTTP, and fails on a wait without
   end; `test/honest-peers.ts` records that none of its messages waits.
 - **A message lost between two durable services, since another one of the same step was rejected (L0-F16 of
@@ -66,10 +67,12 @@ breaking changes.
   of the two services cross, in programs that `viz check` proves; the two could then go on in different places of the
   contract, end in a false `queue_full`, or wait for each other for ever, with no contract timeout. The receiver now
   takes a unit as `viz check` has it: each message as if it came alone, in one commit. The answer is 200, with the
-  outcome of each message, also when a message was rejected (before: 409 or 429, for a unit of one message too); a
-  client's request, without the fencing headers, is answered as before. The sender's `onNotice` tells of the messages
-  that the receiver did not take. A unit is still refused whole when a message of it is deferred, or its step is
-  refused for a violation, and the answer is then that message's (503 or 500), also after one that was rejected. A
+  outcome of each message, also when a message was rejected (before: 409 or 429, for a unit of one message too),
+  whoever sends the unit: **a client that sends units has to read the outcome of each message**, since a 200 no longer
+  says that all of them were taken. A client's request with one message, without the fencing headers, still gets its 409
+  or 429. The sender's `onNotice` tells of the messages that the receiver did not take, and why. A unit is still refused
+  whole when a message of it is deferred, or its step is refused for a violation, and the answer is then that message's
+  (503 or 500), also after one that was rejected. A
   rejected unit that an earlier run had handed no longer holds its queue for ever, and what a unit's own messages leave
   in flight never defers it. A transport of the host's own may give the ids that the receiver rejected
   (`HandOff.rejected`). The receiver is what has to be upgraded: one of an older version goes on refusing a unit whole.
@@ -80,12 +83,10 @@ breaking changes.
   peer (L0-F17).** A proved program could be refused a step as `queue_full`, one that sends past `queue` could go
   through, and after enough such timeouts in a row the peer's answer was deferred for ever. With `key exchange` the new
   exchange had the id of the old one, whose late reply was taken for its own. The peer's side and the exchange now end
-  with the conversation; an instance that an older version stored after such a timeout is corrected as it is read where
-  the timeout had discarded a message in flight, and what is stored shows it. Where it had discarded none, it goes on
-  as it was: a step may be refused as `queue_full` until the messages in flight settle or the conversation ends, and a
-  VIZ peer gives its message up after its tries, which may stop that conversation. So let the queues of a service with
-  contract timeouts drain before the upgrade. An exchange that an older version opened again keeps its id until it
-  ends, and the late reply of the first is taken for its own.
+  with the conversation; an instance that an older version stored after such a timeout is corrected as it is read (the
+  field `sides`, above). An exchange that an older version opened again keeps its id until it ends, and the late reply
+  of the first is taken for its own: so let the queues of a service whose handler does that, with `key exchange`, drain
+  before the upgrade.
 - **What the host is told.** A port on which the component itself opens conversations that do not settle, past
   `max + 65`, gives the notice too, also when one step opens many: it says how many there are after the step. A promise
   that `HandOff.ended` returns and that rejects goes to `onNotice`, as what it throws does; it could end the process.
@@ -298,6 +299,16 @@ breaking changes.
 
 ### Added
 
+- **`viz openapi` (item 9, M4).** It prints the OpenAPI 3.1 description of a service over HTTP: the messages and reads that a
+  client may send, the exact form of each value (dates included), the headers and the answers. The adapters' checks of a request's form and
+  the description are read from one table, so a request has a right form when it is valid against the description and
+  keeps its rules (`x-viz-rules`), and only then. `x-viz-numbers` says how numbers are read, and `x-viz-answers` what a client may
+  conclude from each answer (to a unit of messages, 200 with the outcome of each: L0-F16 above). `--adapter` names the adapter described, and `--json` prints `{"result": "described", "code":
+  "gen.described", "adapter", "document"}`. A service that the adapter does not start is the error `gen.openapi_not_served`.
+  In a service with reads or senders, or whose host gives `authenticate` or `cors`, a body that gives a key twice in one object, an instant of 2^53 or
+  more in size, and a number of an `ordered` field that is not the one its double is written as (`9007199254740993`, which no double is, and also 2^60 = `1152921504606846976`, whose double is
+  written `1152921504606847000`: send such a value as a string) are now refused (400), as are a body of nothing but a byte order mark or other white space than JSON's, which was read as `{}`, and
+  a path or a query with a byte that is not ASCII, or a tab, that is not percent-encoded: Node 22 refuses it itself, and Node 20 let it pass.
 - **The operator's settlement of a unit no answer settles (docs/design/durable-op6.md 11.5, the assumption OU).** A unit
   that its receiver refuses for ever, or has recorded and cannot answer, held its queue with no way to end the wait.
   `DurableRuntime.settleUnit` settles it `taken` or `lost` on the operator's word, with a reason that is logged first;
@@ -1274,6 +1285,10 @@ breaking changes.
 
 ### Changed
 
+- **An `ordered` whole number of 2^53 or more in size is written as a string** (`"1000000000000000000000"`, before `1e+21`): in
+  the messages a component sends, the answers of reads, the events of a delivery, and the traces of `viz check` and `viz run`. Another reader of JSON
+  could round it. Both forms are read as before, by 0.1.1 too, so traces and messages of earlier versions are taken; a program that reads such a value from an output
+  gets a string where it got a number.
 - **The checker is faster on long searches.** The copy of a state is written with its keys in the source, and the entries of
   a map or a set with fewer than two entries are not turned into text to be ordered. A proof of 1.3 million states took
   about a fifth less time. No result changes.

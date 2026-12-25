@@ -588,7 +588,7 @@ const MUTATIONS: Mutation[] = [
   { name: "redelivery-counted-as-copy", what: "Theorem 1', F9: a broker's redelivery on a port that may act on copies counted as a copy (spending a dup)", file: DUR,
     edits: [["      else if (!redelivers) {","      else {"]] },
   { name: "unit-copy-unseen", what: "Theorem 1': on a requires or dedup port, an id repeated within one unit not counted as a copy (no dup spent)", file: DUR,
-    edits: [["        if (!seen.has(id)) seen.add(id);\n        else if (this.spend(mon, inp.port, 1))","        if (seen.has(id) && this.spend(mon, inp.port, 1))"]] },
+    edits: [["if (kept ? kept.has(id) : takes(ds[k])) seen.add(id); return; }", "return; }"]] },
   { name: "dead-letter-redelivers", what: "Theorem 1', F9: a port with a dead letter but no redelivery taken for one whose broker redelivers (its copies spend no dup)", file: DUR,
     edits: [["Object.hasOwn(broker, inp.port) && !!broker[inp.port].redeliver;","Object.hasOwn(broker, inp.port);"]] },
   { name: "broker-ids-unkept", what: "Q10: a port whose broker redelivers keeps no ids in the monitors (a retry beyond the response horizon runs again)", file: DUR,
@@ -664,9 +664,17 @@ const MUTATIONS: Mutation[] = [
   { name: "unit-stops-at-a-rejection", what: "L0-F16: what follows a rejected message of a unit has no outcome", file: DUR,
     edits: [["if (refused(d)) break;", "if (!takes(d)) break;"]] },
   { name: "unit-rejection-is-an-id-taken", what: "Theorem 1' on a unit: the id of a member rejected counts as one taken, of which a copy spends a dup", file: DUR,
-    edits: [["        if (!takes(ds[k])) return;\n        if (!seen.has(id))", "        if (!seen.has(id))"], ["      if (!takes(ds[k])) return;\n      if (!seen.includes(id))", "      if (!seen.includes(id))"]] },
+    edits: [["if (kept ? kept.has(id) : takes(ds[k])) seen.add(id);", "seen.add(id);"], ["      if (!takes(ds[k])) return;\n      if (!seen.includes(id))", "      if (!seen.includes(id))"]] },
   { name: "unit-rejection-untold", what: "L0-F16: the host of the sender is not told of a message that its receiver rejected", file: DUR,
     edits: [["Array.isArray(turned) ? ids.filter((id) => turned.includes(id)) : [];", "[];"]] },
+  { name: "unit-rejection-copied-unseen", what: "Theorem 1' on a unit: an id rejected on a requires port and then repeated in the unit spends no dup, though its copy is discarded", file: DUR,
+    edits: [["if (kept ? kept.has(id) : takes(ds[k])) seen.add(id);", "if (takes(ds[k])) seen.add(id);"]] },
+  { name: "unit-copy-is-any-message-taken", what: "Theorem 1' on a unit: on a requires port a reply of a closed exchange, repeated in the unit, spends a dup", file: DUR,
+    edits: [["if (kept ? kept.has(id) : takes(ds[k])) seen.add(id);", "if (kept || takes(ds[k])) seen.add(id);"]] },
+  { name: "unit-deferred-by-its-own", what: "L0-F9 on a unit: the durable runtime does not say that a message is one of a unit, whose own messages then defer it at every try", file: DUR,
+    edits: [["{ sender: o.sender } : {}), unit: true });", "{ sender: o.sender } : {}) });"]] },
+  { name: "unit-taken-by-its-first", what: "R3 and Theorem 1': a unit whose first message is rejected, and a later one taken, raises no fence of its sender and leaves no id", file: DUR,
+    edits: [["a.outcome === \"taken\" && a.deliveries.some(takes)", "a.outcome === \"taken\" && takes(a.deliveries[0])"]] },
   { name: "timed-out-unit-holds-its-queue", what: "L0-F16, L0-F17: the next unit of a queue waits for the answer of one that a timeout discarded", file: DUR,
     edits: [["        p.busy = false;\n        p.token = ++this.tokens;\n        this.end(p);", "        return;"]] },
   { name: "timed-out-unit-settles-the-next", what: "L0-F16, L0-F17: the answer of a unit that a timeout discarded settles the unit handed after it", file: DUR,
@@ -860,7 +868,7 @@ const MUTATIONS: Mutation[] = [
   { name: "g1x-copy-counted-not-named", what: "Theorem 1': a copy counted but left out of its count commit's record (not replayed in the model's run)", file: DUR,
     edits: [["trace: { copies: { port, ids }, ...", "trace: { copies: { port, ids: ids.slice(1) }, ..."]] },
   { name: "g1x-seen-copy-unspent", what: "Theorem 1': a copy the runtime answers or discards spends no dup (a budget breach not reported where the model refuses dup)", file: DUR,
-    edits: [["        else if (this.spend(mon, inp.port, 1))","        else if (false && this.spend(mon, inp.port, 1))"]] },
+    edits: [["if ((kept ? ds[k].outcome === \"discarded\" : takes(ds[k])) && this.spend(mon, inp.port, 1))", "if (false && this.spend(mon, inp.port, 1))"]] },
   // review of M4b-2: the retention's numbering, the queues' bound, the hold's listing, a rejected id on a dedup port,
   // an exchange port's record, the memory of occurrences reported
   { name: "ids-max-spread", what: "Q10: a new id numbered by a spread of every id seen as call arguments (a RangeError with many ids kept)", file: "runtime/index.ts",
@@ -1121,6 +1129,16 @@ const MUTATIONS: Mutation[] = [
   // the hand-offs of authenticated peers at the edges of what HTTP and a host carry: each fails the gate peer-handoffs
   { name: "unit-answers-for-its-first-rejection", what: "L0-F16: a unit that is deferred, or a violation, after a message of it was rejected is answered 409", file: HTTP,
     edits: [["a.turned ? statusOf(a.turned) : 500; }", "statusOf(a.deliveries.find((d) => statusOf(d) !== 200)!); }"]] },
+  { name: "unit-rejections-unread", what: "L0-F16: the HTTP sender does not read what became of each message of a unit taken: its host is not told of one rejected", file: HTTP,
+    edits: [["{ h.words = undefined; rejections(r, h); }", "{ h.words = undefined; }"]] },
+  { name: "unit-rejections-of-the-first", what: "L0-F16: the HTTP sender reads the outcome of the first message of a unit for each of them", file: HTTP,
+    edits: [["includes(ds[k]?.outcome as string) ? [{ id: m.id, d: ds[k]! }]", "includes(ds[0]?.outcome as string) ? [{ id: m.id, d: ds[0]! }]"]] },
+  { name: "unit-rejection-without-cause", what: "L0-F16: the notice of a message not taken does not name the cause that the receiver gives", file: HTTP,
+    edits: [["`: ${NOT_TAKEN.get(d.reason) ?? shown(d.reason)}`", "\"\""]] },
+  { name: "sides-mark-unread", what: "L0-F17: a side that an older version stored is read as one of these rules (a VIZ peer's message is refused as queue_full, and lost)", file: "runtime/index.ts",
+    edits: [["    if (d.sides !== SIDES) this.peerWiden(inst);\n", ""]] },
+  { name: "sides-mark-unwritten", what: "L0-F17: the rules of the sides are not stored, so each read widens them", file: "runtime/index.ts",
+    edits: [["...(i.peer.size ? { sides: SIDES } : {}),", ""]] },
   { name: "unit-turned-by-its-first", what: "L0-F16: the runtime says that the first message of a unit turned it away", file: DUR,
     edits: [["deliveries: ds, turned: last }", "deliveries: ds, turned: ds[0] }"]] },
   { name: "handoff-body-string", what: "11.2: the hand-off's body written as a string (Node then writes the header block in UTF-8: a signed value with a character of U+0080 to U+00FF verifies nowhere)", file: HTTP,
@@ -3607,6 +3625,13 @@ async function gateUnit(mod: Mod, f: Fails): Promise<void> {
   up.dr.receiveUnit("u", "cli", unitOf([["Open", 1, "o4"]]), { from: "ZS", generation: 4, ack: () => {} });
   const again1 = up.dr.receive("u", "cli", "Close", [1], { id: "c0", retry: true, ack: () => {} }), again2 = up.dr.receiveUnit("u", "cli", unitOf([["Close", 1, "c0"]]), { ack: () => {} });
   f.ok(again1.outcome === "rejected" && say(again2) === "taken: rejected" && up.dr.payload("u")?.fence.ZS === 4, `a rejected message handed again is rejected, whatever the state takes by then (${again1.outcome}; ${say(again2)})`);
+  // (one message taken is enough, also when the first is not: the fence of the sender is raised, and the ids are the monitors')
+  const later = up.dr.receiveUnit("v", "cli", unitOf([["Close", 1, "v1"], ["Open", 1, "v2"]]), { from: "ZS", generation: 4, ack: () => {} });
+  let stale: unknown;
+  try { up.dr.receiveUnit("v", "cli", unitOf([["Close", 1, "v3"]]), { from: "ZS", generation: 3, ack: () => {} }); } catch (e) { stale = e; }
+  f.ok(say(later) === "taken: rejected+received" && up.dr.payload("v")?.fence.ZS === 4 && up.dr.payload("v")?.mon.seen.cli?.join() === "v2" && stale instanceof mod.D.StaleGeneration,
+    `a unit whose first message is rejected and a later one taken raises the fence of its sender, and leaves the id taken (${say(later)}; ${JSON.stringify(up.dr.payload("v")?.fence)}; ${JSON.stringify(up.dr.payload("v")?.mon.seen)}; then generation 3: ${String(stale).slice(0, 80)})`);
+  await unitCopies(mod, f);
   const lone = up.dr.receive("u", "cli", "Open", [1], { id: "c1", ack: () => {} });
   const asUnitOne = up.dr.receiveUnit("u", "cli", unitOf([["Open", 1, "c1"]]), { ack: () => {} });
   f.ok(lone.outcome === "rejected" && say(asUnitOne) === "taken: rejected", `a message rejected alone, retried as a unit of one, has its outcome (${lone.outcome}; ${say(asUnitOne)})`);
@@ -3683,6 +3708,49 @@ component Unit for Units {
   on constructor?Ping { send constructor!Pong }
 }
 `;
+/** L0-F16, what the durable runtime makes of a unit that no HTTP request gives: an id twice in one unit is a copy where the
+ *  same messages one by one have one, on a port that the component requires; and a unit whose own replies are past the bound of
+ *  the queue is taken (L0-F9: only what was there before it can defer it). */
+async function unitCopies(mod: Mod, f: Fails): Promise<void> {
+  const make = async (svc: string, comp: string, name: string) => {
+    const breaches: string[] = [], dr = new mod.D.DurableRuntime(await generatedFor(mod, load(svc, comp), name), { store: new mod.S.MemoryStore(), generation: 1, clock: () => 1000, transport: () => {}, onBreach: (_x, bs) => { breaches.push(...bs); }, onNotice: () => {}, onUnknown: () => {} });
+    dr.start();
+    return { dr, breaches };
+  };
+  const names = (ds: Delivery[]) => ds.map((d) => d.outcome).join("+"), copy = /a copy of '(\w)' on 'cli' beyond the port's dup budget/;
+  type M = [string, string];
+  const both = async (svc: string, comp: string, name: string, ms: M[], key: (dr: DurT.DurableRuntime) => string | undefined = () => undefined, go?: string) => {
+    const got: string[] = [];
+    for (const how of ["unit", "one"] as const) {
+      const { dr, breaches } = await make(svc, comp, name);
+      if (go) for (const id of ["g1", "g2"]) dr.receive("e", "adm", go, [], { id, ack: () => {} });
+      const k = key(dr), o = k === undefined ? {} : { key: k };
+      const ds = how === "unit" ? dr.receiveUnit("e", "cli", ms.map(([msg, id]) => ({ msg, values: [], id })), { ...o, ack: () => {} }).deliveries : ms.map(([msg, id]) => dr.receive("e", "cli", msg, [], { ...o, id, ack: () => {} }));
+      got.push(`${names(ds)}, ${breaches.map((x) => copy.exec(x)?.[1] ?? x).join() || "no"} breach`);
+    }
+    return got;
+  };
+  const AB = "contract C { message A  message B  queue 2  protocol { initial I  I ! A -> O  O ! B -> I } }\nservice S { requires cli: C }";
+  const twice = await both(AB, "component X for S { on cli?A { }  on cli?B { } }", "unit-twice", [["B", "b"], ["A", "a"], ["B", "b"]]);
+  f.ok(twice.every((x) => x === "rejected+received+discarded, b breach"), `an id rejected on a port that the component requires, then repeated, is a copy past the dup budget in one unit as one by one (${twice.join("; ")})`);
+  // (the reply of an exchange that is closed is discarded, and its id is kept nowhere: the same reply again is no copy that the port can tell)
+  const ex = await both(`contract C { key exchange  message Ask  message Rep  message Stop  queue 2  protocol { initial I  I ? Ask -> W  W ! Rep -> E  W ! Stop -> E } }
+contract Adm { message Go  queue 1  protocol { initial I  I ? Go -> I } }
+service S { requires cli: C  provides adm: Adm }`, "component X for S { on adm?Go { send cli!Ask }  on cli?Rep { }  on cli?Stop { } }", "unit-stale-twice", [["Rep", "r"], ["Rep", "r"]], () => "no exchange", "Go");
+  f.ok(ex.every((x) => x === "discarded+discarded, no breach"), `a reply of a closed exchange, repeated, is no copy, in one unit as one by one (${ex.join("; ")})`);
+  const far = await make(`type K = opaque
+contract Back { key k: K  message H  message P  message R  message Late  queue 2
+  protocol { initial I  I ! H -> T  T after 5ms ? Late -> E  I ! P -> U1  U1 ! P -> U2  U2 ? R -> U0  U0 ! P -> U1
+    T ! P -> V0  V0 ? R -> V1  V1 ? R -> V2  V2 ! P -> V0 } }
+service S { requires be: Back max 1  time { timer lag 1ms } }`, "component C for S { on be[k]?H { }  on be[k]?P { send be[k]!R  send be[k]!R } }", "unit-far");
+  const unit = (n: number, of: string) => { const a = far.dr.receiveUnit("e", "be", Array.from({ length: n }, (_x, k) => ({ msg: "P", values: [], id: `${of}${k}` })), { key: "#a", ack: () => {} }); return `${a.outcome}, ${a.deliveries.filter((d) => d.outcome === "received").length} received`; };
+  // (after H the peer may be in the loop of the P or, once its timeout has come, in the other one, in which it takes one R for two
+  // P: so what it sends says little of what it took)
+  far.dr.receive("e", "be", "H", [], { id: "h", key: "#a", ack: () => {} });
+  const long = unit(60, "p"), next = unit(1, "q");
+  f.ok(long === "taken, 60 received" && next === "refused, 0 received", `a unit of 60 messages, each answered with two, is taken at the first try, and what comes after it waits (${long}; then ${next})`);
+}
+
 /** L0-F16 with L0-F17: a contract timeout of the end that sent a unit, and one of the end that receives it. */
 async function unitTimed(mod: Mod, f: Fails): Promise<void> {
   // the end that sent: Ask sends Open and Data on `#a`, and each timeout sends them again
@@ -3741,7 +3809,7 @@ service S { requires be: Back max 1  time { timer lag 1ms } }`, `component C for
   const tries = [unit("u", "w", "P", "H", "P"), unit("u", "w", "P", "H", "P")];
   now += 5;
   const fired = [time("u"), time("one")];
-  // (the next read of the instance would hide a side that went on, `peerStale`: so what the timeout's commit stored)
+  // (the next read of the instance would hide a side that went on if it had no mark, `peerWiden`: so what the timeout's commit stored)
   const log = (dr.payload("u")!.inst!.peer.find(([qk]) => qk === '0|"#a"')?.[1].log ?? []).map((m) => m.m).join();
   f.ok(log === "Again", `after the timeout the side stored has what the timeout's handler sent alone (${log.slice(0, 200)})`);
   const after = unit("u", "w", "P", "H", "P"), alone = ["P", "H", "P"].map((m, k) => dr.receive("one", "be", m, [], { id: `w${k}`, key: "#a", ack: () => {} }).outcome);
@@ -5107,6 +5175,8 @@ const KEPT_OF_REFUSED: Record<Exclude<keyof RtT.InstanceData, "state">, From> = 
   origin: "attempt", outside: "attempt", tz: "attempt", obs: "attempt",
   // the requests' records: no entry here has one, since this runtime refuses their ports until item 9's M3
   rr: "fixed",
+  // the rules that the sides were made by: they are those of the instance before the unit (L0-F14, L0-F17)
+  sides: "before",
 };
 const KEPT_OF_REFUSED_STATE: Record<Exclude<keyof RtT.InstanceData["state"], "tl">, From> & { "tl.h": From; "tl.r": From; "tl.z": From } = {
   v: "before", mv: "before", co: "before", last: "before", mon: "before", goal: "before", cv: "before",
@@ -9644,6 +9714,77 @@ service S { provides p: C max 1  external ok(): bool }`, `component P for S { va
   f.ok(met === 6, `[${b}] units rejected in part and then turned away: ${met}, and 6 are asked for`);
 }
 
+/** L0-F16, the sender over HTTP: of a unit that its receiver took, its host is told of the messages that were not taken, and
+ *  of no other, with the cause that the receiver gives of the last one; and once. */
+async function unitsTold(mod: Mod, f: Fails, b: Backend): Promise<void> {
+  const gen = await generatedFor(mod, load(`contract C { message P  message Q  queue 2  protocol { initial I  I ? P -> J  J ? Q -> I } }
+contract Adm { message Go  queue 2  protocol { initial I  I ? Go -> I } }
+service T { requires log: C  provides adm: Adm }`, "component W for T { on adm?Go { send log!P  send log!Q } }"), "units-told");
+  // what the receiver says of P and Q; the ones that the host is told of; the cause
+  const none = { events: [], sent: [] }, cases: [string, object[], string, RegExp][] = [
+    ["both", [{ outcome: "received", ...none }, { outcome: "discarded", ...none }], "", /^$/],
+    ["state", [{ outcome: "received", ...none }, { outcome: "rejected", ...none, state: "I", error: "log?Q is outside the protocol in state 'I'" }], "Q", /the message '[^']+': settled, and not handed again: "log\?Q is outside the protocol in state 'I'"$/],
+    ["protocol", [{ outcome: "rejected", reason: "protocol" }, { outcome: "received" }], "P", /the message '[^']+': settled, .*: the receiver says 'rejected': the protocol does not allow the message in the conversation's state$/],
+    ["window", [{ outcome: "received" }, { outcome: "rejected", reason: "window" }], "Q", /the receiver says 'rejected': a date or a timeline value of the message is outside its window at arrival$/],
+    ["max", [{ outcome: "rejected", reason: "late" }, { outcome: "refused" }], "PQ", /2 of its messages, the last '[^']+': .*: the receiver says 'refused', as past the 'max' of its port$/],
+  ];
+  for (const [name, deliveries, want, says] of cases) {
+    const peer = await fakeServer(), told: string[] = [];
+    let ids: string[] = [];
+    peer.by.set("x", (q, res) => { ids = (JSON.parse(q.body.toString()) as { messages: { id: string }[] }).messages.map((m) => m.id); res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ outcome: "taken", deliveries })); });
+    const s = await mod.H.serveDurable(gen, { store: backendOf(mod, b).forRun(), generation: 1, peers: { log: peer.url }, peerAuth: "none", retryDelay: 20, clock: () => 1000, onBreach: () => {}, onNotice: (n) => { if (!n.startsWith("peerAuth")) told.push(n); } });
+    try {
+      s.runtime.receive("x", "adm", "Go", [], { id: "g", ack: () => {} });
+      await until(() => ids.length === 2 && !Object.values(s.runtime.snapshot("x").in_flight).flat().length);
+      const last = want ? ids["PQ".indexOf(want.at(-1)!)] : "";
+      f.ok(want ? told.length === 1 && says.test(told[0]) && told[0].includes(last) && ids.every((id) => id === last || !told[0].includes(id)) : !told.length,
+        `[${b}] the host of a unit's sender is told of each message that was not taken, and why (${name}: ${told.join(" | ") || "nothing"})`);
+    } finally { await s.close(); await peer.close(); }
+  }
+}
+
+/** L0-F17 over HTTP: a store whose last commit is by a version without the mark of the sides, in a contract timeout that
+ *  discarded nothing and whose handler opened the key again. The peer's answer to the first Open comes before the second one is
+ *  settled: it is received (its side counted the first as not passed, and the step was refused), and the sides are marked. */
+async function olderSides(mod: Mod, f: Fails, b: Backend): Promise<void> {
+  const gen = await generatedFor(mod, load(`type K = opaque
+contract Adm { message Go(k: K)  queue 1  protocol { initial I  I ? Go -> I } }
+contract Cli { key k: K  message Open  message Rep  message D  message Late  queue 2
+  protocol { initial I  I ? Open -> W  W ! Rep -> L  L ? D -> L1  L1 ? D -> E  W after 5ms ! Late -> E } }
+service C { requires cli: Cli max 1  provides adm: Adm  time { timer lag 60s } }`, `component D for C { var n: int[0..1] = 0
+  on adm?Go(k) { if n == 0 { n = 1  send cli[k]!Open } }  on cli[k]?Late { send cli[k]!Open }  on cli[k]?Rep { send cli[k]!D  send cli[k]!D } }`), "older-sides");
+  let now = 1000;
+  const be = backendOf(mod, b), due: RtT.Scheduled[] = [], hs: DurT.HandOff[] = [];
+  const old = new mod.D.DurableRuntime(gen, { store: be.forRun(), generation: 1, clock: () => now, copies: () => false, transport: (h) => { hs.push(h); }, schedule: (t) => { due.push(t); }, onNotice: () => {}, onBreach: () => {}, onUnknown: () => {} });
+  old.start();
+  old.receive("e", "adm", "Go", ["#a"], { id: "g", ack: () => {} });
+  hs[0].done("taken");
+  // what the version before stores: no mark, and the side goes on past the timeout
+  const { inner } = old as unknown as { inner: RtT.Runtime }, now1 = inner.exportInstance.bind(inner), [qk, was] = now1("e")!.peer.find(([, x]) => x.log.length)!;
+  inner.exportInstance = (x) => {
+    const d = now1(x);
+    if (!d) return d;
+    const { sides: _mark, ...known } = d;
+    return { ...known, peer: d.peer.map(([k, y]) => [k, k === qk ? { ...was, log: [...was.log, ...y.log.map((m, j) => ({ ...m, n: was.n + j + 1 }))], n: was.n + y.log.length } : y]) };
+  };
+  now += 5;
+  const t = due.at(-1)!, fired = "port" in t ? old.timeout("e", t.port, t.msg, t.generation, t.key).outcome : "no timeout";
+  const stored = old.payload("e")!.inst!, log = stored.peer.find(([k]) => k === qk)![1].log.map((m) => m.m).join();
+  const hang = await fakeServer();
+  hang.by.set("e", (_q, res) => { hang.hung.push(res); });
+  const s = await mod.H.serveDurable(gen, { store: be.forRun(), generation: 2, peers: { cli: hang.url }, peerAuth: "none", clock: () => now, onBreach: () => {}, onNotice: () => {} });
+  try {
+    const got: string[] = [];
+    for (let k = 0; k < 2; k++) {
+      const r = await rawSend(s.url, "/v0/e/cli/Rep", { "content-type": "application/json", "conversation-key": "#a", "message-id": "r", "viz-store": "SA", "viz-generation": "1" }, "{}");
+      got.push(`${r.status} ${(JSON.parse(r.body.toString()) as { outcome: string }).outcome}`);
+    }
+    const inst = s.runtime.payload("e")!.inst!;
+    f.ok(fired === "received" && log === "Open,Open" && !("sides" in stored) && got.join() === "200 received,200 received" && inst.sides === 1 && (s.runtime.snapshot("e").in_flight["cli[#a]"] ?? []).length === 3,
+      `[${b}] the answer of a peer whose side an older version stored past a timeout is received over HTTP, nothing of the component is taken for received, and the sides are marked (stored ${log}; ${got.join()}; mark ${inst.sides}; ${JSON.stringify(s.runtime.snapshot("e").in_flight)})`);
+  } finally { await s.close(); await hang.close(); }
+}
+
 async function gatePeerHandoffs(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const sink = await sinkGen(mod), impl = await implGen(mod);
   const pair = () => crypto.generateKeyPairSync("ed25519");
@@ -9857,6 +9998,8 @@ async function gatePeerHandoffs(mod: Mod, f: Fails, b: Backend): Promise<void> {
         `[${b}] a unit of two messages deferred at a full port: 503 with Retry-After 1 (${rs.map((r) => r.status).join(", ")}; ${JSON.stringify(last.headers["retry-after"])})`);
     } finally { await hang.close(); }
     await unitsTurnedAway(mod, f, b);
+    await unitsTold(mod, f, b);
+    await olderSides(mod, f, b);
 
     // `peerAuth` holds what 11.2 writes and nothing else: a private key given for a peer, in any form, a Map, a field it
     // does not have are refused before the runtime starts; what `createPublicKey` takes for a public key is taken
@@ -15758,7 +15901,7 @@ const OWN_GATE: Record<string, string[]> = {
     "operator-unit-unnamed",
     "operator-recorded-unnamed",
   ],
-  "unit": ["unit-refused-whole", "unit-stops-at-a-rejection", "unit-rejection-is-an-id-taken", "unit-rejection-untold", "timed-out-unit-holds-its-queue", "timed-out-unit-settles-the-next", "timed-out-side-holds-a-unit"],
+  "unit": ["unit-refused-whole", "unit-stops-at-a-rejection", "unit-rejection-is-an-id-taken", "unit-rejection-copied-unseen", "unit-copy-is-any-message-taken", "unit-deferred-by-its-own", "unit-taken-by-its-first", "unit-rejection-untold", "timed-out-unit-holds-its-queue", "timed-out-unit-settles-the-next", "timed-out-side-holds-a-unit"],
   "settle": [
     "rejected-moves-nothing", "starts-at-initial", "a-unit-deferred-moves-nothing", "of-a-unit-the-first-moves",
     "count-handed-owed",
@@ -15877,7 +16020,7 @@ const OWN_GATE: Record<string, string[]> = {
     "peer-none-marks-known", "peer-mark-inherited", "peer-mark-unsaid-kept", "peer-mark-outlives",
   ],
   "peer-handoffs": [
-    "unit-answers-for-its-first-rejection", "unit-turned-by-its-first",
+    "unit-answers-for-its-first-rejection", "unit-turned-by-its-first", "unit-rejections-unread", "unit-rejections-of-the-first", "unit-rejection-without-cause", "sides-mark-unread", "sides-mark-unwritten",
     "handoff-body-string", "untravelled-cause-unnamed", "retry-after-any-date", "retry-after-asctime-unread",
     "retry-after-impossible-date", "retry-after-century", "timeout-over-longest-timer", "peer-key-private-encoded", "pause-over-longest-timer",
     "receiver-403-silent", "receiver-403-every", "receiver-403-unbounded", "recorded-not-run-uncoded",

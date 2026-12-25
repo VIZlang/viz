@@ -488,13 +488,13 @@ function pairs({ D }: Mod) {
 
 /** the stores of programs whose names have different keys, or none, and what they answered, sent and asked: the digest of
  *  what the version before this rule gives (a run's own id is random, and so is each hash over it: left out; and so is
- *  `peer`, what the runtime keeps of a client's sends, whose form L0-F8 changed since: test/durable-l0.ts and
- *  test/honest-peers.ts are its tests) */
+ *  `peer`, what the runtime keeps of a client's sends, whose form L0-F8 changed since, with `sides`, the number of its
+ *  rules: test/durable-l0.ts and test/honest-peers.ts are its tests) */
 const BEFORE = "427ac5da10b345fd8e77898cd046058d4cefd0d6ae3ae050d363722eb6f877e2";
 const noPeer = (v: unknown): unknown => {
   if (typeof v === "string" && /^[[{]/.test(v)) { try { return noPeer(JSON.parse(v)); } catch { return v; } }
   if (Array.isArray(v)) return v.map(noPeer);
-  return v && typeof v === "object" ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "peer").map(([k, x]) => [k, noPeer(x)])) : v;
+  return v && typeof v === "object" ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "peer" && k !== "sides").map(([k, x]) => [k, noPeer(x)])) : v;
 };
 const digest = (D: typeof DurableT): string => {
   const out: string[] = [];
@@ -633,7 +633,7 @@ const MUTANTS: (Mutation & { gate: string | null })[] = [
   { gate: "races", name: "a claim that made no instance is kept", file: RT, from: "      if (there) { if (mine) this.freeKey(entity, key); return there; }\n", to: "      if (there) return there;\n" },
   { gate: "races", name: "the key asked for is lost to another name's entry", file: RT, from: "    const a = this.asked.get(entity);\n    this.asked.delete(entity);\n", to: "    const a = this.asked.get(entity);\n    this.asked.clear();\n" },
   { gate: "races", name: "the key asked for is kept after the turn", file: RT, from: "    queueMicrotask(() => { if (this.asked.get(entity) === a) this.asked.delete(entity); });\n", to: "" },
-  { gate: "inProcess", name: "an import that throws has the key", file: RT, from: "    const inst: Instance = { ...instanceOf(d), ", to: "    if (d.state.ik !== undefined) this.ownKey(entity, d.state.ik as string);\n    const inst: Instance = { ...instanceOf(d), " },
+  { gate: "inProcess", name: "an import that throws has the key", file: RT, from: "    const inst: Instance = { ...this.stored(d), ", to: "    if (d.state.ik !== undefined) this.ownKey(entity, d.state.ik as string);\n    const inst: Instance = { ...this.stored(d), " },
   { gate: "inProcess", name: "an import that changes the key keeps the old one", file: RT, from: "    this.freeKey(entity, had); // (one that it has no more)\n", to: "" },
   { gate: "stored", name: "the restart does not read the keys", file: DUR, from: "others = k === undefined ? [] : this.inner.ownKey(x, k);", to: "others: string[] = [];" },
   { gate: "stored", name: "a snapshot of a second name gives a state", file: DUR, from: "      view.knowKeys(this.inner);\n", to: "" },

@@ -14,6 +14,12 @@
       "summary": "A file that cannot be written (its path is the key `file`)."
     },
     {
+      "code": "gen.described",
+      "area": "gen",
+      "rule": "spec.md#describing-the-service-openapi",
+      "summary": "viz openapi described the service."
+    },
+    {
       "code": "gen.frontend_forms",
       "area": "gen",
       "rule": "spec.md#requests-reads-and-senders-01",
@@ -35,6 +41,16 @@
       "summary": "Retired: before the generated code computed the clock of a named zone, viz gen refused a program whose date types name one.",
       "values": [
         "zone"
+      ]
+    },
+    {
+      "code": "gen.openapi_not_served",
+      "area": "gen",
+      "rule": "spec.md#describing-the-service-openapi",
+      "summary": "viz openapi refused a service that the adapter does not start, because of a port: it would describe requests that nobody answers.",
+      "values": [
+        "port",
+        "adapter"
       ]
     },
     {

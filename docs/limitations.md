@@ -167,14 +167,11 @@ suggests. The language reference is [spec.md](spec.md).
     the other for ever (durable-l0.md, L0-F15, open): no message is lost, but that conversation stops, and keeps its
     place in the port's `max`. Each host is told through `onNotice`. That a component opens each key once does not
     prevent it.
-  - An instance stored by a version before these rules may have missed a move of its peer that the contract does not
-    show (a timeout or a `max` of the peer's own). Until that conversation ends, the runtime may still take a message
-    for received that the peer passed over (durable-l0.md, L0-F14). And where a contract timeout of the component
-    discarded nothing and its handler used the key again, a step may be refused as `queue_full` until the messages in
-    flight settle or the conversation ends (L0-F17): a peer that gives its message up by then loses it, and that
-    conversation may stop. A store that must not have this lets its queues drain before the upgrade. To go back to
-    such a version, let the queues drain first: it counts every message in flight against `queue`, and can refuse a
-    timer's step for it.
+  - An instance that a version before these rules stored is corrected as it is read (durable-l0.md, 6.7, "Stores and
+    versions"), but for one thing: an exchange that a contract timeout's handler opened again there has the id of the
+    one that closed, and until it ends the late reply of the first is taken for its own, which is then rejected. So a
+    service whose handler does that lets its queues drain before the upgrade. To go back to such a version, let the
+    queues drain first: it counts every message in flight against `queue`, and can refuse a timer's step for it.
   - What the runtime keeps of a peer is bounded: the states of its contract times the messages of the component that
     it may not have taken yet, in flight or among the last 64 settled, 8,192 places in all. Past that the runtime no
     longer tells apart the messages it had up to there: it infers no receipt from one of those alone, and they stay in

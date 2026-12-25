@@ -1765,6 +1765,8 @@ service S { provides p: C  external pure ok(v: V): bool }
   out.push({ id: "L0-F9, L0-F12 (past the bound of the messages in flight)", fixed: !ahead, saw: ahead ?? "the peer's message waits with a notice, nothing is changed, and it is taken once some settled; one that settles them is taken" });
   const timed = await timedOut(tmp, Runtime);
   out.push({ id: "L0-F17 (after a contract timeout of the component)", fixed: !timed, saw: timed ?? "a late reply is stale in the exchange that the handler opens, and a side stored before goes on as a new one" });
+  const kept = await storedSides(tmp, Runtime);
+  out.push({ id: "L0-F14, L0-F17 (a side that an older version stored)", fixed: !kept, saw: kept ?? "it is widened once, however it is read, and marked; one of these rules is read as it is" });
   const given = await givenUp(tmp, Runtime);
   const room = await roomLeft(tmp, Runtime) ?? await roomLater(tmp, Runtime) ?? await nestedRoom(tmp, Runtime), entries = await entriesHeld(tmp, Runtime);
   out.push({ id: "L0-F9 (the room of the queue)", fixed: !room, saw: room ?? "past what the followed run that passed the fewest has taken, a send is queue_full, by a timer too; a timeout's own queue starts empty" });
@@ -1972,6 +1974,69 @@ async function nestedRoom(tmp: string, R: typeof Runtime): Promise<string | null
   return got.join() === "received,received,received,received" ? null : `Go, M, N and P, whose external delivers to another entity: ${got.join()}`;
 }
 
+type Stored = NonNullable<ReturnType<Runtime["exportInstance"]>>;
+/** The instance `d` as a version without the mark of the sides stores it, with the sides `peer` that it made: it makes the
+ *  instance anew from the fields that it knows, and a side from all the fields of the one before (durable-l0.md 6.7). */
+function olderWriter(d: Stored, peer: Stored["peer"]): Stored { const { sides: _mark, ...known } = d; return { ...known, peer }; }
+
+/** 6.7, "Stores and versions": the mark of the rules that made the sides. The peer refused Op past its own `max` and took W,
+ *  which opened for it, and then sent M: a version before rule 5 kept its place after Op and W alone, and took what the peer
+ *  sends next for a receipt of V. Such a side is widened as it is read, by each way that an instance is made from data, and
+ *  marked from then on; one of these rules is never changed by being read; and an instance without a side has no mark
+ *  (`bound`: sides bounded at once need not infer the receipt that shows a side read as it is). */
+async function storedSides(tmp: string, R: typeof Runtime, bound = false): Promise<string | null> {
+  const g = await loadGenerated(load(`type K = opaque
+contract Adm { message Go(k: K)  queue 1  protocol { initial I  I ? Go -> I } }
+contract Cli { key k: K  message Op  message W  message V  message M  message N  queue 3
+  protocol { initial I  I ? Op -> S  S ? W -> R  R ! M -> RM  RM ? V -> R2  R2 ! N -> E  I ? W -> Q  Q ! M -> QM  QM ! N -> E } }
+service S { requires cli: Cli max 1  provides adm: Adm }`, `component C for S { var n: int[0..1] = 0
+  on adm?Go(k) { if n == 0 { n = 1  send cli[k]!Op  send cli[k]!W } }  on cli[k]?M { send cli[k]!V }  on cli[k]?N { } }`), tmp, "stored-sides");
+  const make = () => {
+    const sent: Outbound[] = [], rt = new R(g, { output: (o) => { sent.push(o); } });
+    const say = (port: string, m: string) => { const d = rt.receive("e", port, m, port === "adm" ? ["#a"] : [], { id: m, ...(port === "cli" ? { key: "#a" } : {}) }); return `${d.outcome}${d.violation ? ` ${d.violation.kind}` : ""}`; };
+    return { rt, sent, say };
+  };
+  const h = make();
+  if (h.rt.importInstance("e", null), h.say("adm", "Go") !== "received") return "Go is not taken";
+  for (const o of [...h.sent]) h.rt.settle("e", "cli", o.id);
+  if (h.say("cli", "M") !== "received") return "M is not taken";
+  const now = h.rt.exportInstance("e")!, its = (d: Stored) => d.peer.find(([, x]) => x.log.length)!, [qk, side] = its(now), V = h.sent.at(-1)!.id;
+  if (now.sides !== 1) return `the mark of an instance with a side is ${now.sides}, and the rules of the sides are number 1`;
+  const cfg = side.cfg.filter((c) => c.e === "RM");
+  if (!cfg.length || cfg.length === side.cfg.length) return `the peer is at ${side.cfg.map((c) => c.e).join()}, which a version before rule 5 has too`;
+  const old = olderWriter(now, now.peer.map(([k, x]) => [k, k === qk ? { ...x, cfg } : x]));
+  /** whether V is in flight after N, from the instance `d` */
+  const after = (d: Stored) => { const x = make(); x.rt.importInstance("e", d); const got = x.say("cli", "N"); return got !== "received" ? `N is ${got}` : Object.values(x.rt.snapshot("e").in_flight).flat().includes(V) ? "in flight" : "settled"; };
+  // (settled: it is read as it is, which shows also what the widening is for)
+  const cases: [string, Stored, string][] = [["these rules", now, "in flight"], ["these rules, whose peer is after Op and W alone", { ...old, sides: now.sides }, "settled"],
+    ["an older version", old, "in flight"], ["other rules, with a higher number", { ...old, sides: now.sides + 1 }, "in flight"], ["other rules, with a lower number", { ...old, sides: now.sides - 1 }, "in flight"]];
+  for (const [what, d, want] of cases) { if (bound && want === "settled") continue; const is = after(d); if (is !== want) return `a side of ${what}: after N the message V is ${is}, and not ${want}`; }
+  // by each way: read and exported, a unit turned away (N, and its own port then has the peer at both places), and retention by age
+  const by: [string, (d: Stored) => Stored][] = [["read and stored", (d) => { h.rt.importInstance("e", d); return h.rt.exportInstance("e")!; }],
+    ["with a unit turned away", (d) => { h.rt.importInstance("e", d); return h.rt.turnedAway("e", d, "cli", "#a", [{ msg: "N", id: "n" }])!; }], ["with records dropped by age", (d) => h.rt.ageOut(d, 0, [])]];
+  for (const [what, f] of by) {
+    const d = f(old), at = its(d)[1].cfg;
+    if (d.sides !== now.sides || !at.some((c) => c.e === "QM" || c.e === "E" && !c.p.length)) return `an older side ${what} has the mark ${d.sides}, and the peer at ${at.map((c) => `${c.e} after ${c.p.length}`).join()}`;
+  }
+  if (JSON.stringify(by[0][1](now)) !== JSON.stringify(now) || JSON.stringify(by[2][1](now)) !== JSON.stringify(now)) return "an instance of these rules is changed by being read";
+  // no side, no mark: what is stored of a program without conversations and queues is as it was
+  h.rt.importInstance("e", { ...now, peer: [], sides: undefined });
+  if ("sides" in h.rt.exportInstance("e")!) return "an instance with no side has a mark";
+  return await storedPlain(tmp, R);
+}
+/** The same on a port without conversations: the followed run of a widened side is where the component is, so an answer of the
+ *  peer that comes before the settlement of what it took leaves room for the component's own. */
+async function storedPlain(tmp: string, R: typeof Runtime): Promise<string | null> {
+  const g = await loadGenerated(load(`contract Cli { message Go  queue 1  protocol { initial I  I ? Go -> I } }
+contract Back { message A  message P  message B  message Q  queue 1  protocol { initial I  I ? A -> S  S ! P -> T  T ? B -> U  U ! Q -> I } }
+service S { provides cli: Cli  requires be: Back }`, "component C for S { var n: int[0..1] = 0  on cli?Go { if n == 0 { n = 1  send be!A } }  on be?P { send be!B }  on be?Q { } }"), tmp, "stored-plain");
+  const rt = new R(g, { output: () => {} }), say = (port: string, m: string) => { const d = rt.receive("e", port, m, [], { id: m }); return `${d.outcome}${d.violation ? ` ${d.violation.kind}` : ""}`; };
+  const go = say("cli", "Go"), d = rt.exportInstance("e")!;
+  rt.importInstance("e", olderWriter(d, d.peer));
+  const got = [go, say("be", "P"), say("be", "Q")].join();
+  return got === "received,received,received" ? null : `an older side of a port without conversations: Go, P and Q are ${got}`;
+}
+
 /** L0-F17: after a contract timeout of the component. The replies of the exchange that it closed are stale, also where the
  *  handler opens the next one at once. And an instance that a version before wrote, whose side went on past the timeout, is
  *  as good as new: no `queue_full` that is none, no wait past the bound, and nothing settled that the peer may not have taken. */
@@ -1989,8 +2054,10 @@ async function timedOut(tmp: string, R: typeof Runtime): Promise<string | null> 
   x.time();
   const stale = x.say("cli", "Rep", "r1", String(x.sent[0].key)), own = x.say("cli", "Rep", "r2", String(x.sent[1].key));
   if (stale !== "discarded" || own !== "received") return `the reply of an exchange that a timeout closed is ${stale} in the next one, whose own is ${own}`;
-  for (const [what, times, takes] of [["room", 1, 0], ["retry", 70, 0], ["retry", 1, 1]] as const) {
+  // (`first`: the peer took the first Open and its settlement came, so the timeout discards nothing, and the side does not show it)
+  for (const [what, times, takes, first] of [["room", 1, 0, 0], ["retry", 70, 0, 0], ["retry", 1, 1, 0], ["room", 1, 0, 1]] as const) {
     const h = await host(what, "keyed");
+    if (first) h.rt.settle("e", "cli", h.sent[0].id);
     // what the version before kept: the same side, with what the component sent after each timeout at its end
     const sideOf = () => h.rt.exportInstance("e")!.peer.find(([qk]) => qk.startsWith("0|"))!;
     let side = sideOf()[1];
@@ -1999,12 +2066,12 @@ async function timedOut(tmp: string, R: typeof Runtime): Promise<string | null> 
       const { log } = sideOf()[1], n = side.n;
       side = { ...side, log: [...side.log, ...log.map((y, j) => ({ ...y, n: n + j + 1 }))], n: n + log.length };
     }
-    h.rt.importInstance("e", { ...h.rt.exportInstance("e")!, peer: [[sideOf()[0], side]] });
+    h.rt.importInstance("e", olderWriter(h.rt.exportInstance("e")!, [[sideOf()[0], side]]));
     const last = h.sent.at(-1)!.id;
     if (takes) h.rt.settle("e", "cli", last);
     // (the peer may answer the first Open, which came late: the last one is still on its way then)
     const got = h.say("cli", "Rep", "r"), held = Object.values(h.rt.snapshot("e").in_flight).flat();
-    if (got !== "received" || (what === "retry" && held.includes(last) === !!takes)) return `${what}, a stored side that went on past ${times} timeout${times > 1 ? "s" : ""}: the answer is ${got}, and the last message ${held.includes(last) ? "is in flight" : "is settled"}`;
+    if (got !== "received" || (what === "retry" && held.includes(last) === !!takes)) return `${what}, a stored side that went on past ${times} timeout${times > 1 ? "s" : ""}${first ? " that discarded nothing" : ""}: the answer is ${got}, and the last message ${held.includes(last) ? "is in flight" : "is settled"}`;
   }
   return null;
 }
@@ -2700,9 +2767,17 @@ const MUTATIONS: { name: string; from: string; to: string; file?: string; also?:
   { name: "the side of a conversation that a timeout closed goes on (L0-F17)", from: "      inst.peer.delete(qk);\n      if (this", to: "      if (this", first: pairsOf("inline/reopened-retry") },
   { name: "a timeout ends the side once the handler sent (L0-F17)", from: "      inst.peer.delete(qk);\n      if (this", to: "      queueMicrotask(() => inst.peer.delete(qk));\n      if (this", first: pairsOf("inline/reopened-retry") },
   { name: "the exchange that a timeout's handler opens has the id of the one that closed (L0-F17)", from: "      if (this.sem.kind[i] === \"exchange\") inst.exch[i] = null;\n", to: "", first: timedOut },
-  { name: "a stored side goes on past the timeout (L0-F17)", from: "    this.peerStale(inst);\n", to: "", first: timedOut },
+  { name: "the mark of the sides is not read (L0-F14, L0-F17)", from: "    if (d.sides !== SIDES) this.peerWiden(inst);\n", to: "", first: timedOut },
+  { name: "the mark of the sides is not written", from: "...(i.peer.size ? { sides: SIDES } : {}),", to: "", first: storedSides },
+  { name: "the mark of the sides is read as a yes or no", from: "if (d.sides !== SIDES)", to: "if (!d.sides)", first: storedSides },
+  { name: "every side is widened as it is read", from: "if (d.sides !== SIDES)", to: "if (true)", first: storedSides },
+  { name: "the mark is in each side, where an older version keeps it", from: "peer: [...i.peer], replies", to: "peer: [...i.peer].map(([k, x]) => [k, { ...x, by: SIDES }]), replies",
+    also: { from: "if (d.sides !== SIDES)", to: "if (d.peer.some(([, x]) => (x as { by?: number }).by !== SIDES))" }, first: storedSides },
+  { name: "a unit turned away marks an older side that is not widened", from: "inst = this.stored(from);", to: "inst = instanceOf(from);", first: storedSides },
+  { name: "retention by age marks an older side that is not widened", from: "const inst = this.stored(d);\n    this.ageGroups", to: "const inst = instanceOf(d);\n    this.ageGroups", first: storedSides },
+  { name: "the followed run of a widened side without conversations is at the start", from: "const at = kind === \"plain\" ? inst.state.mv[i] : c?.mv", to: "const at = c?.mv", first: storedSides },
   { name: "a stored side past a timeout has its peer at the start alone (L0-F17)", from: "log, cfg: this.peerAnywhere(i),", to: "log, cfg: [{ e: this.sem.ports[i].contract.initial, p: [], f: [], u: [] }],", first: timedOut },
-  { name: "a stored side past a timeout has its peer where the component is (L0-F17)", from: "log, cfg: this.peerAnywhere(i),", to: "log, cfg: [{ e: c!.mv, p: log.map((x) => x.n), f: [], u: [] }],", first: timedOut },
+  { name: "a stored side past a timeout has its peer where the component is (L0-F17)", from: "log, cfg: this.peerAnywhere(i),", to: "log, cfg: [{ e: at, p: log.map((x) => x.n), f: [], u: [] }],", first: timedOut },
   { name: "what the message settles counts for the bound", from: "x.id !== undefined && !taken.includes(x) && (inst", to: "x.id !== undefined && (inst", first: pastBound },
   { name: "the bound is the queue and 64", from: "held.length <= queue + Math.max(queue, PEER_AHEAD)", to: "held.length <= queue + PEER_AHEAD", first: (tmp, R) => farAhead(tmp, R, 100) },
   { name: "an opening past max is refused past the bound", from: "    if (run === \"refused\" && this.peerFull(inst, i, was, [])) return \"defer\";\n", to: "", first: pastBound },
@@ -2813,7 +2888,7 @@ async function mutations(tmp: string): Promise<number> {
     narrow = mu.also === BOUNDED;
     const R = ((await import(pathToFileURL(main).href)) as { Runtime: typeof Runtime }).Runtime;
     // (the quick checks first; with a bound at its smallest a peer may wait, so what asks for no wait is not asked)
-    let why = await mu.first?.(tmp, R) ?? await rejectedLine(tmp, R) ?? await rejectedEarly(tmp, R) ?? await redelivery(tmp, R) ?? await rejectedRetry(tmp, R) ?? await rejectedFlood(tmp, R, 64) ?? await rejectedFlood(tmp, R, 24) ?? await rejectedLarge(tmp, R) ?? await refusedOpening(tmp, R) ?? (mu.also || !mu.from && mu.name ? null : await largeHeals(tmp, R) ?? await firstConversation(tmp, R) ?? await startWork(tmp, R)) ?? await subsets(tmp, R) ?? await closedToTheEnd(tmp, R) ?? await turnedByPeer(tmp, R, !!mu.also) ?? await unitsOwn(tmp, R) ?? await farAhead(tmp, R) ?? await farAhead(tmp, R, 100) ?? (mu.also ? null : await pastBound(tmp, R)) ?? await timedOut(tmp, R) ?? await nestedRoom(tmp, R) ?? await givenUp(tmp, R) ?? await roomLeft(tmp, R, !!mu.also) ?? (mu.also ? null : await roomLater(tmp, R)) ?? await entriesHeld(tmp, R) ?? "";
+    let why = await mu.first?.(tmp, R) ?? await rejectedLine(tmp, R) ?? await rejectedEarly(tmp, R) ?? await redelivery(tmp, R) ?? await rejectedRetry(tmp, R) ?? await rejectedFlood(tmp, R, 64) ?? await rejectedFlood(tmp, R, 24) ?? await rejectedLarge(tmp, R) ?? await refusedOpening(tmp, R) ?? (mu.also || !mu.from && mu.name ? null : await largeHeals(tmp, R) ?? await firstConversation(tmp, R) ?? await startWork(tmp, R)) ?? await subsets(tmp, R) ?? await closedToTheEnd(tmp, R) ?? await turnedByPeer(tmp, R, !!mu.also) ?? await unitsOwn(tmp, R) ?? await farAhead(tmp, R) ?? await farAhead(tmp, R, 100) ?? (mu.also ? null : await pastBound(tmp, R)) ?? await timedOut(tmp, R) ?? await storedSides(tmp, R, !!mu.also) ?? await nestedRoom(tmp, R) ?? await givenUp(tmp, R) ?? await roomLeft(tmp, R, !!mu.also) ?? (mu.also ? null : await roomLater(tmp, R)) ?? await entriesHeld(tmp, R) ?? "";
     if (!why) for (const e of small) { const r = await playPair(e, load(e.svc, e.comp), tmp, R); if (r?.bad) { why = `${e.name}: ${r.first}`; break; } }
     why ||= await startWalks(tmp, R) ?? "";
     const fails = mu.from !== undefined;
