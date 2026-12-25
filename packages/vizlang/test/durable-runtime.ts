@@ -592,6 +592,10 @@ const MUTATIONS: Mutation[] = [
     edits: [["          this.takes++; // the take point: the input was committed before (`takesBegun`)\n",""]] },
   { name: "http-5xx-refusal", what: "D-FT-1: a 5xx of a receiver outside VIZ taken for proof the unit was not taken (settled lost)", file: HTTP,
     edits: [["        if (r.status >= 500 && !r.from) { done(\"unknown\"); return; }\n",""]] },
+  { name: "http-redirect-refusal", what: "D-FT-1: any redirect of a receiver outside VIZ taken for proof the unit was not taken (settled lost)", file: HTTP,
+    edits: [["        if (vagueRedirect(r.status) && !r.from) {\n", "        if (false) {\n"]] },
+  { name: "http-redirect-silent", what: "11.5: a unit answered with a redirect that says nothing handed again without a stop, the operator told nothing", file: HTTP,
+    edits: [["          lasting.set(h, { why: `it was answered ${r.status}", "          void ({ why: `it was answered ${r.status}"]] },
   { name: "http-steperror-one-report", what: "rule of one report: a timer's step that threw after a breach goes to onError whole, its breach with it (reported twice)", file: HTTP,
     edits: [["errorsOf(e).forEach((x, k) => { if (!late(x)) report(", "[isA(e, StepError) ? e.cause : e].forEach((x, k) => { report("]] },
   { name: "http-retry-copies", what: "Q16: the transport tries a unit again after a try with no answer, handing a copy the publisher did not count", file: HTTP,
@@ -2094,11 +2098,11 @@ const MUTATIONS: Mutation[] = [
   { name: "timer-firing-at-once", what: "a firing that the clock cut is tried again with no pause", file: HTTP,
     edits: [["(runtime.cutByClock(t.entity, e) ? later : report)(e)", "(runtime.cutByClock(t.entity, e) ? (x: unknown) => { hold(t, 0, a); reportOf(opts, t, x); } : report)(e)"]] },
   { name: "peers-no-pause", what: "a message whose peers cannot be read is tried again with no pause", file: HTTP,
-    edits: [["      if (wait !== undefined) await pauses.of(wait);\n", "      if (wait !== undefined && base) await pauses.of(wait);\n"]] },
+    edits: [["      if (wait !== undefined && !turn.word) await pauses.of(wait, turn);\n", "      if (wait !== undefined && !turn.word && !unread) await pauses.of(wait, turn);\n"]] },
   { name: "peers-two-tries", what: "a message whose peers cannot be read is lost before its last try", file: HTTP,
-    edits: [["if (!base) continue;", "if (!base) { if (k >= 1) break; continue; }"]] },
+    edits: [["      if (!deferred) failed++;\n", "      failed++;\n      if (!base && failed >= 2) break;\n"]] },
   { name: "peers-many-tries", what: "a message whose peers cannot be read is tried more than `attempts` times", file: HTTP,
-    edits: [["for (let k = 0; k < attempts; k++) {\n      if (wait", "for (let k = 0; k < 2 * attempts; k++) {\n      if (wait"]] },
+    edits: [["while (open || failed < attempts) {", "while (open || failed < 2 * attempts) {"], ["(!open && failed >= attempts)", "(!open && failed >= 2 * attempts)"]] },
   { name: "timer-close-dispatch", what: "a timer's callback of serveHttp whose clock read closes the adapter still takes the step", file: HTTP,
     edits: [["      if (closed) return;\n      if (t.at - now > 0) { hold(t, partOf", "      if (t.at - now > 0) { hold(t, partOf"]] },
   { name: "timer-close-arm", what: "an arm of serveHttp whose clock read closes the adapter still arms the timer", file: HTTP,
@@ -2114,9 +2118,9 @@ const MUTATIONS: Mutation[] = [
   { name: "no-try-no-reason", what: "a message lost with no try made says nothing of why", file: HTTP,
     edits: [["why = `no try is made (attempts: ${attempts})`;", "why = \"\";"]] },
   { name: "deferral-is-a-try", what: "serveHttp gives up a message that its receiver defers after `attempts` tries, and sends the next one", file: HTTP,
-    edits: [["?? undefined, retryDelay); k--; continue; }", "?? undefined, retryDelay); continue; }"]] },
+    edits: [["?? undefined, retryDelay); deferred = true;", "?? undefined, retryDelay);"]] },
   { name: "deferral-wait-unread", what: "serveHttp sends a deferred message again after `retryDelay`, whatever its receiver asks", file: HTTP,
-    edits: [["wait = waitAsked(text, res.headers.get(\"retry-after\") ?? undefined, retryDelay); k--;", "wait = retryDelay; k--;"]] },
+    edits: [["wait = waitAsked(text, res.headers.get(\"retry-after\") ?? undefined, retryDelay);", "wait = retryDelay;"]] },
   { name: "deferral-any-503", what: "every 503 with an outcome is a deferral (a message that its receiver refuses is sent for ever)", file: HTTP,
     edits: [["as { outcome?: unknown }).outcome === \"deferred\"", "as { outcome?: unknown }).outcome !== undefined"]] },
   { name: "deferral-bare-unknown", what: "serveDurable takes the deferral of a receiver without fencing headers for no answer: each hand-off after it is counted as a copy", file: HTTP,
@@ -2128,7 +2132,7 @@ const MUTATIONS: Mutation[] = [
   { name: "peers-uncaught", what: "serveHttp reads `peers` outside a try when it sends", file: HTTP,
     edits: [["catch (e) { unread = true; why = `the peer URL", "catch (e) { if (e) throw e; unread = true; why = `the peer URL"]] },
   { name: "peers-lost-at-once", what: "a message of serveHttp whose peers cannot be read at the first try is lost", file: HTTP,
-    edits: [["if (!base && !unread) {", "if (!base) {"]] },
+    edits: [["if (!unread) { over = true;", "if (true) { over = true;"]] },
   { name: "clock-getter-unmarked", what: "rule O: a clock of the durable runtime that cannot be read (a getter that throws) is no error of the clock, and leaves nothing owed", file: DUR,
     edits: [["try { const clock = this.opts.clock; if (clock)", "const clock = this.opts.clock;\n    try { if (clock)"]] },
   { name: "error-read-again", what: "rule H: an error that several lists hold is read again for each of them", file: ERRORS,
@@ -8394,13 +8398,31 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
     // R3: an input answered raises the fence, also when it was not taken, live or from the index (a unit, or a delivery)
     U.runtime.receive("w2", "cli", "Close", [1], { id: "j2", retry: true, from: "SR", generation: 3, ack: () => {} });
     f.ok(U.runtime.payload("w2")?.fence.SQ === 1 && U.runtime.payload("w2")?.fence.SR === 3, `[${b}] a retry answered from the index with a committed rejection raises the fence (L0-F22) (${JSON.stringify(U.runtime.payload("w2")?.fence)})`);
-    // the sender: a unit of one message is taken only on a 2xx answer (a redirect, not followed, takes nothing)
-    prox.mode = { status: 302 };
+    // the sender: a unit of one message is taken only on a 2xx answer (a 307 asks for it elsewhere, is not followed, and takes nothing)
+    prox.mode = { status: 307, headers: { location: `${prox.url}/else` } };
     const U2 = await serve(unitsGen, { store: backendOf(mod, b).forRun(), generation: 1, peers: { constructor: prox.url }, clock: () => 1000, attempts: 2, retryDelay: 10 });
     const n1 = prox.reqs.length;
     await post(U2.url, "/v0/u/constructor/Ping", {}, { "message-id": "k2" });
     await U2.idle();
-    f.ok(prox.reqs.length === n1 + 2, `[${b}] a unit of one message answered 302 is not taken: tried again (${prox.reqs.length - n1} tries)`);
+    f.ok(prox.reqs.length === n1 + 2, `[${b}] a unit of one message answered 307 is not taken: tried again (${prox.reqs.length - n1} tries)`);
+    // a receiver that took the unit may answer it with another redirect: its outcome is not known, it is not settled lost, and the
+    // operator is told how to end it
+    for (const status of [300, 301, 302, 303]) {
+      prox.mode = { status, headers: { location: `${prox.url}/else` } };
+      const store = backendOf(mod, b), told: string[] = [], n3 = prox.reqs.length;
+      let unknown = 0;
+      const U5 = await serve(unitsGen, { store: store.forRun(), generation: 1, peers: { constructor: prox.url }, clock: () => 1000, attempts: 2, retryDelay: 5, onNotice: (t) => { told.push(t); }, onUnknown: () => { unknown++; }, onBreach: () => {} });
+      await post(U5.url, "/v0/u/constructor/Ping", {}, { "message-id": "k5" });
+      await until(() => told.some((t) => t.includes("settleUnit")) || told.some((t) => t.includes("settled lost")), 3000);
+      const unit = /the unit is (\S+) \(/.exec(told.join())?.[1], open = openOf(store.now(), "u"), sent = prox.reqs.slice(n3);
+      f.ok(open === 1 && unknown >= 2 && unit !== undefined && told.some((t) => t.includes(`answered ${status}, a redirect`)) && sent.length === unknown && sent.every((q) => q.path.endsWith("/Pong")),
+        `[${b}] a unit that its receiver took and answered ${status}: in flight, its outcome not known, not followed, and told (${open} in flight; ${unknown} unknown of ${sent.map((q) => q.path).join()}; ${JSON.stringify(told)})`);
+      if (unit !== undefined) U5.runtime.settleUnit("u", { unit, as: "taken", reason: "seen in its log", log: () => {} });
+      const n5 = prox.reqs.length;
+      await new Promise((r) => setTimeout(r, 60));
+      f.ok(openOf(store.now(), "u") === 0 && prox.reqs.length === n5, `[${b}] settleUnit ends the wait of a unit answered ${status} (${openOf(store.now(), "u")} in flight, ${prox.reqs.length - n5} tries after)`);
+      await U5.close({ stop: false });
+    }
     // a try is bounded by \`timeout\` from its start, whatever its socket does: a peer that answers its headers and then
     // trickles a byte every 20 ms, never ending, keeps the socket busy (a socket's idle timeout never fires)
     const trickle = http.createServer((req, res) => {
@@ -9191,7 +9213,7 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     await new Promise<void>((r) => sink.listen(0, "127.0.0.1", r));
     const url = `http://127.0.0.1:${(sink.address() as { port: number }).port}`;
     let n = 0;
-    const at: number[] = [], ad: Record<string, unknown> = { retryDelay: PAUSE, onLost: (_o: unknown, why: string) => { lost.push(why); } };
+    const at: number[] = [], ad: Record<string, unknown> = { retryDelay: PAUSE, attempts: 3, onLost: (_o: unknown, why: string) => { lost.push(why); } };
     Object.defineProperty(ad, "peers", { enumerable: true, get() { at.push(performance.now()); if (n++ < times) throw new Error("the peers are down"); return { out: url }; } });
     const s = how === "serveHttp" ? await mod.H.serveHttp(out, {}, ad as unknown as Parameters<typeof HttpT.serveHttp>[2])
       : await mod.H.serveDurable(out, Object.defineProperties({ store: backendOf(mod, b).forRun(), generation: 1, peerAuth: "none", onNotice: () => {}, onBreach: () => {} }, Object.getOwnPropertyDescriptors(ad)) as unknown as Parameters<typeof HttpT.serveDurable>[1]);
@@ -9199,7 +9221,7 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
       // (in the durable adapter an error of the transport goes to the entry, rule H: its step is taken)
       for (const id of ["g1", "g2"]) try { s.runtime.receive("e", "cli", "Go", [], { id }); } catch (e) { if (how === "serveHttp" || says(e) !== "the peers are down") throw e; }
       await until(() => got.length + lost.length >= 2, 6000);
-    } finally { await s.close(); sink.closeAllConnections(); sink.close(); }
+    } finally { await Promise.race([s.close(), sleep(5000)]); sink.closeAllConnections(); sink.close(); }
     f.ok((times === 1 ? got.length === 2 && got[0]! < got[1]! && !lost.length : !got.length && lost.length === 2 && lost.every((x) => /cannot be read: the peers are down/.test(x)) && n === 6 && [1, 2, 4, 5].every((k) => at[k]! - at[k - 1]! >= PAUSE - 2)),
       `[${b}] ${how}, peers that cannot be read ${times === 1 ? "at the first try" : "at any"}: ${times === 1 ? "both messages arrive, in order" : "both messages lost, and said so"} (${got.join()} arrived; lost ${JSON.stringify(lost)}; ${n} readings, at ${at.map((x) => Math.round(x - at[0]!)).join()} ms)`);
   })());
@@ -9221,9 +9243,9 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
         });
       });
       await new Promise<void>((r) => sink.listen(0, "127.0.0.1", r));
-      const ad = { retryDelay: what === "another 503" ? 5 : 20_000, onLost: (_o: unknown, why: string) => { lost.push(why); }, peers: { out: `http://127.0.0.1:${(sink.address() as { port: number }).port}` } };
-      const pair = () => crypto.generateKeyPairSync("ed25519"), peerAuth = what === "a bound port" ? { key: pair().privateKey, peers: { SB: pair().publicKey }, ports: { out: "SB" } } : "none" as const;
-      const s = how === "serveHttp" ? await mod.H.serveHttp(out, {}, ad)
+      const ad = { attempts: 3, retryDelay: what === "another 503" ? 5 : 20_000, onLost: (_o: unknown, why: string) => { lost.push(why); }, peers: { out: `http://127.0.0.1:${(sink.address() as { port: number }).port}` } };
+      const notes: string[] = [], pair = () => crypto.generateKeyPairSync("ed25519"), peerAuth = what === "a bound port" ? { key: pair().privateKey, peers: { SB: pair().publicKey }, ports: { out: "SB" } } : "none" as const;
+      const s = how === "serveHttp" ? await mod.H.serveHttp(out, { onNotice: (x) => { notes.push(x); } }, ad)
         : await mod.H.serveDurable(out, { ...ad, store: backendOf(mod, b).forRun(), generation: 1, peerAuth, onNotice: (x) => { if (!x.startsWith("peerAuth")) told.push(x); }, onBreach: (_x, xs) => { told.push(...xs); } });
       let closed = false;
       try {
@@ -9231,10 +9253,16 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
         await until(() => (what === "deferred" ? got.length >= 7 : what === "another 503" ? lost.length >= 2 : what === "a close" ? got.length >= 1 : told.length > 0), 6000);
         // (the answer to the first POST, before the close)
         if (what === "a close") await sleep(PAUSE);
-      } finally { await s.close(); closed = await until(() => how === "serveDurable" || what !== "a close" || lost.length === 2, 2000); sink.closeAllConnections(); sink.close(); }
+      } finally {
+        // (a close that waits for the hour is the failure, not the end of this test)
+        await Promise.race([s.close(), sleep(5000)]);
+        closed = await until(() => how === "serveDurable" || what !== "a close" || lost.length === 2, 2000);
+        sink.closeAllConnections(); sink.close();
+      }
       const [m1, m2] = [...new Set(got)], n1 = got.filter((x) => x === m1).length, saw = `${got.join()} arrived; lost ${JSON.stringify(lost)}; told ${JSON.stringify(told)}`;
-      if (what === "deferred") f.ok(got.length === 7 && n1 === 6 && got[6] === m2 && at[5]! - at[4]! >= PAUSE - 2 && !lost.length && !told.length,
-        `[${b}] ${how}, a message deferred five times: sent again when its receiver asks, then taken, then the next one, none lost and none counted as a copy (${saw}; the last wait ${Math.round(at[5]! - at[4]!)} ms, ${PAUSE} asked)`);
+      if (what === "deferred") f.ok(got.length === 7 && n1 === 6 && got[6] === m2 && at[5]! - at[4]! >= PAUSE - 2 && !lost.length && !told.length
+        && (how === "serveDurable" || (notes.length === 1 && /after 3 tries: HTTP 503, deferred/.test(notes[0]!))),
+        `[${b}] ${how}, a message deferred five times: sent again when its receiver asks, then taken, then the next one, none lost and none counted as a copy, and the host of serveHttp told once (${saw}; ${JSON.stringify(notes)}; the last wait ${Math.round(at[5]! - at[4]!)} ms, ${PAUSE} asked)`);
       else if (what === "another 503") f.ok(got.length === 6 && n1 === 3 && lost.length === 2, `[${b}] ${how}, a 503 that is no deferral: a try, and the message is lost after three (${saw})`);
       else if (what === "a close") f.ok(got.length === 1 && closed && lost.every((x) => /closed/.test(x)), `[${b}] ${how}, a close while a message waits for an hour: it ends the wait (${saw})`);
       else f.ok(got.length === 1 && told.length === 1 && /asserts nothing/.test(told[0]!), `[${b}] ${how}, a deferral without fencing headers on a port bound to a VIZ peer: no answer (${saw})`);
@@ -16444,6 +16472,7 @@ const gateOf = (n: string) => GATES.find(([m]) => m === n)![1];
 type MutantResult = { n: string; fails: string[] } | null;
 /** the mutations a gate was written for, by the gate: each must fail that one */
 const OWN_GATE: Record<string, string[]> = {
+  "http": ["http-redirect-refusal", "http-redirect-silent"],
   "f3": [
     "class-externals-lost", "unknown-hook-by-name", "unknown-hook-alias-of-alias",
     "hook-late-detached", "hook-clock-detached", "hook-counter-detached", "hook-external-detached", "hook-fresh-detached",

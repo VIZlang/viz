@@ -603,15 +603,14 @@ and would tell an episode that goes on once more; it loses none.)
   are not armed: a firing could only be refused. One notice per instance and run names it (`onNotice`). The restart goes
   on with the others.
 - *A message or a unit*: a retry of one taken before is answered from its record. Any other is refused before any step,
-  nothing committed or recorded: the error `runtime.tz_stored_mismatch`, and over HTTP 503 with `Retry-After: 60`. A 503
-  says that the message was not taken and may be sent again. What the sender then does is its own rule. A durable VIZ
-  sender keeps it in flight, never settled `lost`, and hands it again after that delay (docs/design/durable-op6.md,
+  nothing committed or recorded: the error `runtime.tz_stored_mismatch`, and over HTTP 503 with `Retry-After: 60`. A
+  503 says that the message was not taken and may be sent again. What the sender then does is its own rule. A durable
+  VIZ sender keeps it in flight, never settled `lost`, and hands it again after that delay (docs/design/durable-op6.md,
   11.5): from it no message is lost, and one run of it does not hand the message again sooner. (It holds the instant in
   memory. A sender that restarts hands its messages in flight at its restart, so it may ask again before the delay is
-  over, and is refused again.) A sender of `serveHttp` does what it does with any 5xx: it
-  reads no `Retry-After`, makes its `attempts` (3 unless set), `retryDelay` apart (200 ms), then settles the message
-  lost and tells its host (`onLost`), which has the message and may keep it. A client outside VIZ is asked to wait by
-  the header, and nothing here rests on its doing so.
+  over, and is refused again.) A sender of `serveHttp` reads no `Retry-After` here: it sends the message again after
+  longer and longer waits, and tells its host; if the host set `attempts`, it settles the message lost after them
+  (`onLost`). A client outside VIZ is asked to wait by the header, and nothing here rests on its doing so.
 - *A timer or a timeout* that the host fires all the same, and *a tick*, are refused by the same error. The runtime
   arms nothing again after one: its timers are not a due of this run (rule O).
 - *A wake* and *a settlement* go on, by (ii). A message committed under the old rules reaches its receiver.

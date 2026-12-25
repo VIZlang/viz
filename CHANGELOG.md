@@ -61,9 +61,7 @@ breaking changes.
   end of a request/response contract, a message to such a client waits for its own
   settlement from then on, until the conversation ends (on a port without conversations, for good), where the client's
   next message settled it before; nothing is lost for it. Let the queues drain before going back to an older version.
-  One wait is left, in a contract with two loops, after a contract timeout (L0-F15, open). And one loss: where
-  `serveHttp` gives a message up after its tries and goes on, on a port without a `loss` budget, and the old request
-  arrives after all, the other end can take it for a later one (L0-F19, open there).
+  One wait is left, in a contract with two loops, after a contract timeout (L0-F15, open).
   `test/two-services.ts` plays two services against each other, in memory and over HTTP, and fails on a wait without
   end; `test/honest-peers.ts` records that none of its messages waits.
 - **A message lost between two durable services, since another one of the same step was rejected (L0-F16 of
@@ -137,13 +135,31 @@ breaking changes.
   again.** A peer that is not a VIZ service may forget a conversation that ended and begin anew while the message that
   the timeout discarded is still on its way. The runtime now expects that message in the new conversation too.
 - **A message that its sender gave up within a `loss` budget could make the runtime lose another one (L0-F19).** After
-  its tries `serveHttp` goes on with the next message, and the request that was given up may still arrive. The runtime
-  took it for sent in its order, and could settle a message that the other end never had. On a port with `loss` such a
-  message is now expected at any later time, or never. Fewer receipts are inferred there: a message that the component
-  sent more often stays in flight until the transport settles it. It takes no room from the component: with `loss`,
-  `queue_full` no longer comes only since the transport settles late. A stored instance with such a port is corrected as
-  it is read (the field `sides`, above). Without a `loss` budget a message must not be given up, and what happens when
-  one is, as `serveHttp` does, is open, with its solutions compared (docs/design/durable-l0.md).
+  its tries `serveHttp` went on with the next message, and the request that was given up could still arrive. The
+  runtime took it for sent in its order, and could settle a message that the other end never had. On a port with `loss`
+  such a message is now expected at any later time, or never. Fewer receipts are inferred there: a message that the
+  component sent more often stays in flight until the transport settles it. It takes no room from the component: with
+  `loss`, `queue_full` no longer comes only since the transport settles late. A stored instance with such a port is
+  corrected as it is read (the field `sides`, above). `serveHttp` gives none up any more (next).
+- **`serveHttp` went on past a message that could still arrive (L0-F19; its behaviour changes).** It gave a message up
+  after three tries, and took any answer below 500, a proxy's 429 say, for its receiver's. If an earlier request then
+  arrived after the next message, the other end read it out of order and could lose a message, though neither end broke
+  its contract. It now goes on only once no try can still be taken: after a try with no answer (a 5xx, a time out, a
+  broken connection) the message is sent again, after waits that double up to 128 times `retryDelay`, until its
+  receiver answers. **For a user who upgrades:** `attempts` has no default any more, and ends a message only when every
+  try was answered as not taken, or never left; without it, a peer that is down makes its conversation wait, `idle()`
+  waits with it, and `onNotice` is told after three tries, where `onLost` was called. A 401, 403, 404 or another 4xx
+  that is no answer of the protocol, which was passed over in silence, is now a loss told to `onLost`, at once if no
+  earlier try can still be taken; so is a 307 or a 308. No redirect is followed any more, and another 3xx proves
+  nothing: the message is sent on. So a peer behind a plain 301 from http to https, which was followed before, now holds
+  its conversation, with a notice: give `peers` its https URL. `peers` is read at each try, so a peer may move (the new URL must be the same
+  receiver's); a URL to which no request can be sent is told to `onLost` at once, by its cause. A message that its
+  receiver defers on and on is told to `onNotice`. A peer outside VIZ answers 2xx to what it has, and drops a repeated
+  `Message-Id`. New: `settleMessage(id, as, reason)`, by which the operator ends a wait. What a contract timeout
+  discarded is not sent again. `test/http-sender.ts`.
+- **`close` of `serveHttp` could resolve before a message was told lost,** when it waited behind a request in flight.
+  It now resolves once every message is settled and `onLost` called, which takes `timeout` at most for a peer that does
+  not answer.
 - **What the host is told.** A port on which the component itself opens conversations that do not settle, past
   `max + 65`, gives the notice too, also when one step opens many: it says how many there are after the step. A promise
   that `HandOff.ended` returns and that rejects goes to `onNotice`, as what it throws does; it could end the process.
@@ -924,8 +940,9 @@ breaking changes.
     nothing); a request body over 1 MiB (`MAX_BODY`) is answered 413 and not buffered, by both adapters; past an
     input's take point (`takesBegun`: its commit begun, or the input found in the response index) a durable receiver
     answers only with the step's own answer, and closes the connection on any other failure, and the sender counts
-    only an answer that proves the unit not taken as a refusal (a 3xx or 4xx, or any answer of a durable receiver; a
-    5xx without fencing headers is no answer), D-FT-1 (since M4b-2, the first try with no such answer ends the
+    only an answer that proves the unit not taken as a refusal (a 307, a 308 or a 4xx, or any answer of a durable
+    receiver; a 5xx or another 3xx without fencing headers is no answer, since a receiver may answer 303 to a unit that
+    it took, and the operator is told of the unit), D-FT-1 (since M4b-2, the first try with no such answer ends the
     hand-off `unknown`, above); a repeated request is
     answered from the index only on a `provides` port; a stopped run closes the connections it would answer; a
     held unit that a lazy receipt settles keeps its hold, and so its entry is kept (no lift of R4 reaches a settled
