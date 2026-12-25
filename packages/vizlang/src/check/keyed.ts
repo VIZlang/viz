@@ -28,7 +28,7 @@ import { Renderer } from "../run/render.js";
 import { Action, Conv, Ded, MAX_EXTERNAL_CALLS, Memo, Msg, Semantics, State, StepResult, entryTimersOf, opaqueIn, readLimitText, termText } from "../run/step.js";
 import { run as runTrace } from "../run/run.js";
 import { Zone, ZoneTable, le } from "./dbm.js";
-import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, handlesOf, normalize, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
+import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, handlesOf, normalize, renameHandles, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
 import { Acceleration, CheckOptions, CheckResult, DEFAULT_MAX_STATES, Step, cutResult } from "./explore.js";
 import { ComponentImpl, isOwnComponent } from "./impl.js";
 import { layerB } from "./brokers.js";
@@ -1073,10 +1073,19 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
    *  name yet in the order they have, which in the run may not be the search's: the forms of the two then differ. `paired`
    *  keeps beside `cur` its `mate`, the same state with the entries in the search's order, whose successors are the search's */
   const follower = () => {
-    let mate = init;
-    /** The next step starts from `y`, the state after the periods of a skip with its entries in the order of the firing's successor */
-    const after = (y: State, z: Zone): void => { if (paired) mate = asStored(y, formed(y, { zone: z }), true); };
-    const follow = (cur: State, zone: Zone | null, id: number, values: (t: RType) => Value[], ids?: () => number): { got: Succ | null; next: State; fl: Failure | null; pair: { from: State; to: State } } => {
+    let cur = init, raw = init, mate = init;
+    /** The replay stands at state `id` of the chain, in `n`, a state as its steps left it (`beside`: with its entries in the order of
+     *  the search's successor, for the mate). This is the only place where the states that it goes on from are given, so that they
+     *  always have their entries and their memo in the places of the stored form, whatever led there: the start, a step, or
+     *  the periods of a skip (docs/design/item11-timed.md, 3.4) */
+    const stand = (id: number, n: State, x: Pick<Succ, "zone" | "atoms">, beside: State = n): void => {
+      raw = n;
+      cur = memoAsStored ? asStored(n, formed(n, x), false) : n;
+      if (paired) mate = asStored(beside, formed(beside, x), true);
+      if (selfCheck && !inPlaces(paired ? mate : cur, id)) selfFail("the places of the replay", id);
+    };
+    stand(0, init, { zone: new Zone() });
+    const follow = (zone: Zone | null, id: number, values: (t: RType) => Value[], ids?: () => number): { got: Succ | null; fl: Failure | null; pair: { from: State; to: State } } => {
       const want = howOf(id);
       const find = (s: State, is: (x: Succ) => boolean, others?: (f: Failure) => boolean) => {
         let k = 0, got: Succ | null = null;
@@ -1086,44 +1095,66 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         }, ids, lined ? () => got !== null : undefined, others); // (the pieces after the one taken are not made)
         return { got: got as Succ | null, fl };
       };
-      /** the state that the run goes on from: its entries stay as they came in */
-      const next = (x: Succ | null): State => (!x ? cur : memoAsStored ? asStored(x.n, formed(x.n, x), false) : x.n);
       if (!paired) {
-        const r = find(cur, (x) => reaches(x, id, cur), others());
-        return { ...r, next: next(r.got), pair: { from: cur, to: r.got?.n ?? cur } };
+        const from = cur, r = find(from, (x) => reaches(x, id, from), others());
+        if (r.got) stand(id, r.got.n, r.got);
+        return { ...r, pair: { from, to: r.got?.n ?? from } };
       }
       const was = pruneCuts;
       pruneCuts = true; // as the search listed them
       const from = mate, to = find(from, (x) => reaches(x, id, from)).got;
       pruneCuts = was;
-      if (!to) return { got: null, next: cur, fl: null, pair: { from, to: from } };
+      if (!to) return { got: null, fl: null, pair: { from, to: from } };
       let n: State | null = null;
       const r = find(cur, (x) => { const y = orderedAs(x.n, to.n); if (!y || !reaches({ ...x, n: y }, id, from)) return false; n = y; return true; }, others());
-      if (n && r.got) mate = asStored(n, formed(n, r.got), true);
-      return { ...r, next: next(r.got), pair: { from, to: n ?? from } };
+      if (n && r.got) stand(id, r.got.n, r.got, n);
+      return { ...r, pair: { from, to: n ?? from } };
     };
-    return Object.assign(follow, { after });
+    return {
+      follow, stand,
+      /** the state of the run: read it again after each `follow` and `stand` */
+      cur: () => cur,
+      /** the values that the environment may choose in it (`choicesIn`) */
+      choices: (top: number) => choicesIn(cur, top, raw),
+    };
+  };
+  /** For the self-check: whether `s`, a state of the replay, has its lists in the places of the record of state `id`: the
+   *  entries of the collections (of the run's own state only when there is none), and the memo when it is kept as stored. The two are then one, up to a
+   *  one-to-one renaming of the values, the message ids and the clocks. The conversations are left aside, since layer B orders them */
+  const inPlaces = (s: State, id: number): boolean => {
+    const r = stored(timed ? disc[id] : id), there = new Map<unknown, unknown>(), back = new Map<unknown, unknown>();
+    const one = (a: unknown, b: unknown): boolean => {
+      if (!there.has(a) && !back.has(b)) { there.set(a, b); back.set(b, a); return true; }
+      return there.get(a) === b && back.get(b) === a;
+    };
+    // (a clock is a number like an integer: both states get theirs in the order in which they are met)
+    const plain = (x: State): State => (timed ? renameHandles(x, slots, new Map(handlesOf(x, slots).map((h, i) => [h, i + 1]))) : x);
+    const alike = (a: unknown, b: unknown): boolean => {
+      if (typeof a === "string" && typeof b === "string" && /^[#~]/.test(a) && a[0] === b[0]) return one(a, b);
+      if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return a === b;
+      const ks = Object.keys(a);
+      return ks.length === Object.keys(b).length && ks.every((k) => k in b && alike((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+    };
+    const own = colls.size > 0 && !paired, x = plain(host ? (JSON.parse(JSON.stringify(s)) as State) : s), y = plain(r);
+    return own || alike(x.v, y.v) && (!memoAsStored || alike(x.px ?? [], y.px ?? []));
   };
   /** The trace to state `id`, with real values: from the initial state, the successor that led to each state of the
    *  chain. A value the environment brings in is one the trace never used before. */
   const replay = (id: number): { state: State; steps: Step[]; values: (t: RType) => Value[] } => {
     const chain = chainTo(id);
-    let cur = init;
     let top = 0;
     const saw = (s: State) => { for (const v of namesIn(s)) { const n = Number(v.slice(1)); if (Number.isInteger(n)) top = Math.max(top, n); } };
-    saw(cur);
-    let raw = cur;
-    const steps: Step[] = [view.step(cur, 0, "initial state")], follow = follower();
+    const run = follower();
+    saw(run.cur());
+    const steps: Step[] = [view.step(run.cur(), 0, "initial state")];
     for (let j = 1; j < chain.length; j++) {
-      const { got, next, fl } = follow(cur, null, chain[j], choicesIn(cur, top, raw));
+      const from = run.cur(), { got, fl } = run.follow(null, chain[j], run.choices(top));
       if (!got && fl) throw new ReplayMiss(`internal error: the counterexample cannot be replayed at step ${j}`);
       if (!got) throw new ReplayMiss(`internal error: the replayed state at step ${j} differs from the state found by the search`);
-      steps.push(view.step(got.n, j, view.actionText(cur, got.a, got.r), got.a, view.eventNames(got.r), got.r.calls));
-      cur = next;
-      raw = got.n;
-      saw(cur);
+      steps.push(view.step(got.n, j, view.actionText(from, got.a, got.r), got.a, view.eventNames(got.r), got.r.calls));
+      saw(run.cur());
     }
-    return { state: cur, steps, values: choicesIn(cur, top, raw) };
+    return { state: run.cur(), steps, values: run.choices(top) };
   };
   /** The replayed state has the stored form of the search's, but its collections may keep their entries in another
    *  order (the search sorts them), so that its steps, and their `for` orders, come in another sequence: the first
@@ -1231,22 +1262,19 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
    *  and the offset of each window field. Then `viz run` replays it. */
   const violationLines = (id: number, f: Failure, count: number): CheckResult => {
     const chain = chainTo(id);
-    let cur = init;
     let top = 0;
     const saw = (s: State) => { for (const v of namesIn(s)) { const n = Number(v.slice(1)); if (Number.isInteger(n)) top = Math.max(top, n); } };
-    saw(cur);
-    let raw = cur;
-    const path: { a: Action; ext: boolean[]; lp: PathStep; names: string }[] = [], follow = follower();
+    const run = follower();
+    saw(run.cur());
+    const path: { a: Action; ext: boolean[]; lp: PathStep; names: string }[] = [];
     for (let j = 1; j < chain.length; j++) {
-      const { got, next } = follow(cur, null, chain[j], choicesIn(cur, top, raw));
+      const { got } = run.follow(null, chain[j], run.choices(top));
       if (!got) throw new ReplayMiss(`internal error: the counterexample cannot be replayed at step ${j}`);
       path.push({ a: got.a, ext: got.ext, lp: got.lp!, names: namedIn(got.n, got.r) });
-      cur = next;
-      raw = got.n;
-      saw(cur);
+      saw(run.cur());
     }
     // only the violating step matters: one piece of each other successor is enough
-    const g = expand(cur, null, choicesIn(cur, top, raw), () => {}, undefined, () => true, colls.size || orbit ? same(f) : undefined);
+    const g = expand(run.cur(), null, run.choices(top), () => {}, undefined, () => true, colls.size || orbit ? same(f) : undefined);
     if (!g || g.kind !== f.kind || g.property !== f.property) throw new ReplayMiss("internal error: the replay does not reproduce the violation");
     if (g.step) path.push({ a: g.step.a, ext: g.step.ext, lp: { ops: g.step.lineOps ?? [] }, names: g.step.r.k === "violation" ? namedIn(g.step.r.state, g.step.r) : "" });
     const sol = solveLines(path.map((p) => p.lp), sem.lines.length);
@@ -1374,7 +1402,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     // item 9: viz run keeps every used key, and its `new` takes no name that it holds (Lemma K, the counterexample)
     let next = 0;
     const ids = () => ++next;
-    let cur = init, zone = new Zone();
+    let zone = new Zone();
     let top = 0;
     // (`fg` only grows: the names in it before were seen)
     let past = 0;
@@ -1382,26 +1410,28 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       for (const v of [...values, ...forgottenIn(s, past)]) { const n = Number(v.slice(1)); if (Number.isInteger(n)) top = Math.max(top, n); }
       past = s.fg?.length ?? 0;
     };
-    saw(cur);
+    const run = follower();
+    saw(run.cur());
     const trace: { act: Action; ext: boolean[]; windows: number[]; names: string }[] = [];
-    const tsteps: TraceStep[] = [], follow = follower();
+    const tsteps: TraceStep[] = [];
     // item 7: the same steps with one for all the periods of a skip, which has their delay (section 8), and where they are
     const compact: TraceStep[] = [], at: { step: number; k: Skip }[] = [];
     /** the characters that the steps of the skipped periods take */
     let text = 0;
     const windowsOf = (ops: ClockOp[]) => ops.filter((o): o is Extract<ClockOp, { k: "make" }> => o.k === "make" && !!o.w).map((o) => o.h);
     for (let j = 1; j < chain.length; j++) {
-      const inv = sem.invariants(cur).map((x) => ({ h: x.h, b: x.b }));
+      const from = run.cur(), fromZone = zone;
+      const inv = sem.invariants(from).map((x) => ({ h: x.h, b: x.b }));
       const skip = skips.get(chain[j]);
-      const from = cur, fromZone = zone;
-      const { got, next: to, fl, pair } = follow(from, zone, chain[j], choicesIn(from, top), ids);
+      const { got, fl, pair } = run.follow(zone, chain[j], run.choices(top), ids);
       if (!got) throw new ReplayMiss(`internal error: the counterexample cannot be replayed at step ${j}${fl ? ` (${fl.kind})` : ""}`);
       const c = normalize(got.n, got.zone!, slots, K, false, got.atoms);
       tsteps.push({ inv, ops: got.ops! });
       compact.push({ inv, ops: got.ops! });
       trace.push({ act: got.a, ext: got.ext, windows: windowsOf(got.ops!), names: namedIn(got.n, got.r) });
-      cur = to;
       zone = c.zone;
+      // (the state of the run through the periods, which carry their steps by the names and not by the places)
+      let cur = run.cur();
       saw(cur);
       if (!skip) continue;
       // the periods: each the firing `got` carried to the state it starts from (section 8, "The same firing"), then the zone
@@ -1423,7 +1453,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       const live = handlesOf(carried.mate(cur), slots), { lo, hi } = delayOf(skip, sem.lag), P = skip.c.P;
       zone = zones[chain[j]]!.copy();
       zone.ids = [0, ...live];
-      follow.after(carried.mate(cur), zone);
+      run.stand(chain[j], cur, { zone }, carried.mate(cur));
       at.push({ step: compact.length, k: skip });
       compact.push({ inv: others2, ops: [
         // the clock of T's deadline is the delay less P
@@ -1432,8 +1462,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         { k: "make", h: live[skip.c.h - 1], lo: P, hi: P },
       ] });
     }
-    const inv = sem.invariants(cur).map((x) => ({ h: x.h, b: x.b }));
-    const g = expand(cur, zone, choicesIn(cur, top), () => {}, ids, undefined, colls.size || orbit ? same(f) : undefined);
+    const cur = run.cur(), inv = sem.invariants(cur).map((x) => ({ h: x.h, b: x.b }));
+    const g = expand(cur, zone, run.choices(top), () => {}, ids, undefined, colls.size || orbit ? same(f) : undefined);
     if (!g || g.kind !== f.kind || g.property !== f.property) throw new ReplayMiss("internal error: the replay does not reproduce the violation");
     let last: { h: number; b: number; inv: { h: number; b: number }[] } | null = null;
     if (g.alarm) last = { ...g.alarm, inv };

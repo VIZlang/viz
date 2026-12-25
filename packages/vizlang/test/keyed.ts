@@ -627,7 +627,7 @@ ${o.vars ?? ""}  var x: L
   await eachMutant([
     { name: "the replay goes by the stored forms alone", file: "check/keyed.ts", from: "      paired = !cut;\n", to: "      paired = false;\n      if (!cut) throw new ReplayMiss(\"internal error: the counterexample cannot be replayed\");\n" },
     { name: "a replay past a cut that misses ends the check", file: "check/keyed.ts", from: "if (cut && e2 instanceof ReplayMiss && !(e2 instanceof ReplayBudget))", to: "if (cut && !e2)" },
-    { name: "the mate keeps the order of the step, not the stored one", file: "check/keyed.ts", from: "mate = asStored(n, formed(n, r.got), true);", to: "mate = n;" },
+    { name: "the mate keeps the order of the step, not the stored one", file: "check/keyed.ts", from: "if (paired) mate = asStored(beside, formed(beside, x), true);", to: "if (paired) mate = beside;" },
     { name: "the ranks of ordered values are left out of the stored order", file: "check/keyed.ts", from: "vmap, (y) => omap.get(y), false, order", to: "vmap, (y) => (order ? undefined : omap.get(y)), false, order" },
     { name: "a map or a set names no value for the ones after it", file: "check/keyed.ts", from: "sortEntries(x as unknown[], vmap, (y) => omap", to: "sortEntries(x as unknown[], order ? new Map([...vmap].filter(([y]) => ![...colls].some((c) => JSON.stringify(s.v[c]).includes(JSON.stringify(y))))) : vmap, (y) => omap" },
     { name: "the replay by pairs has no bound", file: "check/keyed.ts", from: "else if (++cutRuns > maxStates)", to: "else if (!paired && ++cutRuns > maxStates)" },

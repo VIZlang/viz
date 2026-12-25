@@ -17,7 +17,7 @@ import { generateCollections } from "./differential/generate-collections.js";
 import { generateEntryTime } from "./differential/generate-entry-time.js";
 import { generateForgotten, generateFrontend } from "./differential/generate-frontend.js";
 import { generatePeriodic } from "./differential/generate-periodic.js";
-import { generateTimed } from "./differential/generate-timed.js";
+import { generateTimed, rng } from "./differential/generate-timed.js";
 import { generateZones } from "./differential/generate-zones.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 
@@ -39,6 +39,8 @@ const ENOUGH = 10;
 const HOSTS: Record<string, number[]> = { timed: [1, 2, 3], entries: [1, 2], periodic: [1, 4, 6, 7, 17], forgotten: [1, 2], pieces: [1], memo: [1], "memo closed": [1] };
 const OPTIONS: [string, CheckOptions][] = [["", { maxStates: 3000 }], ["a small budget", { maxStates: 37 }], ["every order", { maxStates: 1000, everyOrder: true }], ["accelerated", { maxStates: 3000, accelerate: true }],
   ["the accelerated search's own counterexample", { maxStates: 3000, accelerate: true, ownTrace: true }]];
+/** the last of them with a larger budget, for the programs whose counterexample skips periods, and how many of those at random */
+const OWN: CheckOptions = { maxStates: 20_000, accelerate: true, ownTrace: true }, SKIPPING = 12;
 
 /** A checker, the one of the sources or a mutant's: `check`; `host`, the same with the component given as a host's own (a
  *  subclass of the language's); its hooks for tests; and what is wrong with the errors that its steps throw to ask for a choice */
@@ -173,6 +175,43 @@ ${f?.vars ?? ""}${timed ? "  timer t  on t { }\n" : ""}${f?.handler ?? ""}  on c
 }`,
 });
 const ONE_FIRST = "if ff(one, l) { if ff(two, m) { done = true  was = c } }", TWO_FIRST = "if ff(two, m) { if ff(one, l) { done = true  was = c } }";
+// each period of a timer keeps new answers of pure externals and drops the old ones, so their order in the run is that of the calls;
+// after the periods that the accelerated search skips, the last message closes its conversation and leaves two values, its key and
+// its value, in the answers alone, whose names follow the order of the answers in the state before
+interface Skipping { calls: string[]; wait?: number; lag?: number; more?: { vars: string; put: string; drop: string }; fresh?: string; then?: string }
+const skipping = ({ calls, wait = 55, lag = 5, more = { vars: "", put: "", drop: "" }, fresh = "", then = "" }: Skipping): Program => {
+  const dead = `ph = 3  x = none  y = none  l = none  m = none  s = none  cancel t  ${more.drop}`;
+  return {
+    service: `type K = opaque
+contract C { key k: K  message Ask(b: K)  message End(b: K)  queue 1  protocol { initial A  A ? Ask -> B  B ? End -> E } }
+contract G { message Go  message Bad  message Fin  protocol { initial A  A ? Go -> F  F ! Bad -> E  F ! Fin -> E } }
+service S { provides cli: C max 1  provides g: G  external pure ff(a: K, b: K): bool  external pure gg(a: K, b: K): bool  external pure hh(a: K, b: K): bool
+  time { timer lag ${lag}ms }  property p: never g!Bad }`,
+    component: `component X for S {
+  var x: K
+  var y: K
+  var l: K
+  var m: K
+  var s: time
+${more.vars}  var ph: int[0..3] = 0
+  timer t
+  on cli[c]?Ask(b) { if ph == 0 and b != c { l = c  m = b  s = now  ph = 1  ${more.put}start t after 10ms } else { if ph != 2 { ${dead} } } }
+  on g?Go { if ph == 2${then} { send g!Bad } else { ${dead}  send g!Fin } }
+  on t { x = new  ${fresh}${calls.reduceRight((body, call) => `if ${call} { ${body} } else { ${dead} }`, "start t after 10ms")} }
+  on cli[c]?End(b) { if ph == 1 and c == l and b == m and x != none and now >= s + ${wait}ms { ph = 2  cancel t  l = none  m = none  s = none  ${more.drop}} else { ${dead} } }
+}`,
+  };
+};
+/** the same at random: the calls and their order, a second value that each period makes, a map or a set beside them */
+const skippingOf = (seed: number): Program => {
+  const r = rng(seed * 7919 + 5), of = <T,>(xs: T[]): T => xs[Math.floor(r() * xs.length)], fresh = r() < 0.2 ? "y = new  " : "";
+  const call = (a: string, b: string) => `${of(["ff", "gg", "hh"])}(${r() < 0.7 ? `${a}, ${b}` : `${b}, ${a}`})`;
+  const calls = [call("x", "m"), call("x", "l")];
+  if (r() < 0.4) calls.splice(Math.floor(r() * 3), 0, call(of(fresh ? ["y"] : ["x", "l", "m"]), of(["l", "m"])));
+  const more = of([undefined, undefined, undefined, { vars: "  var q: set K max 1\n", put: "add c to q  ", drop: "for z in q { remove z from q }  " },
+    { vars: "  var q: map K -> { at: time } max 1\n", put: "q[c] = { at: now }  ", drop: "for z in q { remove q[z] }  " }]);
+  return skipping({ calls: [...new Set(calls)], wait: of([55, 75]), lag: of([3, 5]), more, fresh, then: r() < 0.3 ? " and not gg(x, x)" : "" });
+};
 // two timers whose periods drift apart: one discrete part has hundreds of zones, and most successors are states already stored
 const MANY_ZONES: Program = {
   service: `contract G { message Go  protocol { initial A  A ? Go -> E } }
@@ -194,6 +233,7 @@ const DONE = "send web!Done", DONE_UNLESS_ZZ = "if zz(m) { send web!Bad } else {
 const DIRECTED: Record<string, Program> = {
   pieces: PIECES, ordered: ordered(true), "ordered, no time": ordered(false), memo: memo(DONE), "memo, a set": memo(DONE, true), "memo closed": MEMO_CLOSED,
   tied: tied(ONE_FIRST, true, false), "tied, with time": tied(ONE_FIRST, true, true), "tied, with an instant": tied(ONE_FIRST, true, true, { of: "instant", first: "one" }), "tied, with a timer": tied(ONE_FIRST, true, true, { of: "timer", first: "one" }), "tied, with ten clocks": tied(TWO_FIRST, true, true, { of: "ten", first: "two" }), "many zones": MANY_ZONES,
+  "answers after a skip": skipping({ calls: ["gg(x, m)", "ff(x, l)"] }),
 };
 
 /** the counterexamples of the accelerated search itself, after a jump and after a tail */
@@ -251,8 +291,26 @@ if (!FIND) for (const [what, p, states, value] of [
     [`entries that tie, each with ${of === "timer" ? "a timer" : of === "ten" ? "an instant after eight others" : "an instant"}, '${first}' first${i ? ", the calls exchanged" : ""}`, tied(calls, true, true, { of, first }), { instant: 8688, timer: 9188, ten: 9948 }[of], "#3"] as const)))),
 ] as const) {
   let got = "";
-  try { const r = sources.check(p.service, p.component, { maxStates: 20_000 }); got = r.result === "violation" ? `${r.states} states, ${r.steps.map((x) => x.act).filter((a) => a?.type === "env_send").pop()?.values}` : r.result; } catch (e) { got = (e as Error).message; }
+  try {
+    // (with the self-check, which also compares the places of the entries and of the answers at each state of the replay)
+    const text = outcome(sources, p, { maxStates: 20_000 }, true);
+    if (text.startsWith("threw")) throw new Error(text);
+    const [r] = JSON.parse(text) as [ReturnType<typeof check>];
+    got = r.result === "violation" ? `${r.states} states, ${r.steps.map((x) => x.act).filter((a) => a?.type === "env_send").pop()?.values}` : r.result;
+  } catch (e) { got = (e as Error).message; }
   line(got === `${states} states, ${value}`, `two values in the memo alone, ${what}: ${got}`);
+}
+
+// the same after the periods that the accelerated search skips (3.4): its own counterexample, at random
+if (!FIND) {
+  let skipped = 0;
+  for (let seed = 1; seed <= SKIPPING; seed++) {
+    const p = skippingOf(seed), plain = outcome(sources, p, OWN, false), r = plain.startsWith("threw") ? null : (JSON.parse(plain) as [ReturnType<typeof check>])[0];
+    line(r?.result === "violation", `answers after a skip ${seed}: ${plain.slice(0, 200)}`);
+    if (r && "acceleration" in r && r.acceleration?.counterexample) skipped++;
+    line(outcome(sources, p, OWN, true) === plain, `answers after a skip ${seed}: another result with the self-check`);
+  }
+  line(skipped === SKIPPING, `answers after a skip: ${skipped} of ${SKIPPING} counterexamples are the accelerated search's own`);
 }
 
 // what the search with time costs: the zones it compares, for a program with many of them for one discrete part (1,132 states
@@ -266,14 +324,14 @@ line(sources.signals() === "", `what asks for a choice is an Error with its mess
 /** how a mutation is seen: the program as it is, or as a host's own component, or with every hash the same; or by what asks for
  *  a choice, with no program */
 type Way = "check" | "host" | "constant hash" | "signals" | "zones compared";
-/** (`options`: a place in OPTIONS, or one past its end for the default options with a larger budget) */
+/** (`options`: a place in OPTIONS, or one past its end for the default options with a larger budget, or two for OWN) */
 type Found = [generator: string, seed: number, options: number, way?: Way];
 /** what is wrong with a checker on one program: the self-check stops it, or its result is not the one of the sources */
 const wrong = (c: Checker, [name, seed, option, way = "check"]: Found): string => {
   if (way === "signals") return c.signals();
   if (way === "zones compared") return zonesOf(c);
   const p = all[name](seed), hash = way === "constant hash", how = way === "host" ? way : "check";
-  const own = option < OPTIONS.length ? OPTIONS[option][1] : { maxStates: 20_000 }, opts = hash ? { ...own, maxStates: FEW } : own;
+  const own = option < OPTIONS.length ? OPTIONS[option][1] : option > OPTIONS.length ? OWN : { maxStates: 20_000 }, opts = hash ? { ...own, maxStates: FEW } : own;
   const got = outcome(c, p, opts, true, hash, how);
   if (got.startsWith("threw")) return got.slice(0, 160);
   return outcome(c, p, opts, false, hash, how) === outcome(sources, p, opts, false, false, how) ? "" : "another result";
@@ -319,6 +377,10 @@ const MUTATIONS: Seen[] = [
     { name: `the replay sorts the memo by the names of the entries as the run has them: ${of}`, by, file: K, from: "    canonical(form, colls, owidth, order);", to: "    canonical(form, colls, owidth, order);\n    if (n.px) { const o: ListOrder = { entries: {}, memo: [] }; canonical(stands(n), colls, owidth, o); order.memo = o.memo; }" },
   ]; }),
   { name: "the replay sorts the entries a second time", by: ["tied, with ten clocks", 1, OPTIONS.length], file: K, from: "      const from = mate, to = find(", to: "      if (timed && memoAsStored) mate = asStored(mate, normalize(mate, zone!, slots, K, true).state, true);\n      const from = mate, to = find(" },
+  // the state that the replay goes on from after a skip, as it is and without the check of its places
+  { name: "the replay goes on from a skip with the memo in the order of the calls", by: ["answers after a skip", 1, OPTIONS.length + 1], file: K, from: "cur = memoAsStored ? asStored(", to: "cur = memoAsStored && \"n\" in x ? asStored(" },
+  { name: "the replay goes on from a skip with the memo in the order of the calls, and nothing compares it", by: ["answers after a skip", 1, OPTIONS.length + 1], file: K, from: "cur = memoAsStored ? asStored(", to: "cur = memoAsStored && \"n\" in x ? asStored(",
+    also: [["if (selfCheck && !inPlaces(", "if (selfCheck && !id && !inPlaces("]] },
   // the look-up of a state by its record and zone
   { name: "a state already stored is looked for among all the zones of its record", by: ["many zones", 1, 0, "zones compared"], file: K, from: "let known = same.length > ZoneTable.FEW && exact.has(k.d, k.zone);", to: "let known = false;" },
   { name: "the table of zones loses its states when it grows", by: ["many zones", 1, 0, "zones compared"], file: D, from: "if (ids[i] !== 0) this.put(", to: "if (ids[i] < 0) this.put(" },

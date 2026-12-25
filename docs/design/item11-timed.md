@@ -181,7 +181,7 @@ collection their order decides nothing, since the first successor with the store
 
 **Lemma M.** *For a program of the language, let the second replay (the memo as stored) be at state `j` of the chain, whose stored
 state is `r`. Without a map or a set, the state it expands is `r` with its values, message ids and clocks renamed one to one,
-each list in the order of `r`, the used keys and the forgotten values aside. With one, that holds of the mate, and the run's
+each list in the order of `r`, the used keys and the forgotten values aside, whether a step led there or a skip of periods. With one, that holds of the mate, and the run's
 state is the mate up to the order of the entries and of the memo. With layer B (3.6) it holds up to the order of the conversations of its ports.*
 
 The renaming of the clocks is one to one and need not keep the order of their numbers: the lemma does not say that the texts of two entries compare the same way in
@@ -207,12 +207,43 @@ memo changes no step). It leads to a state with the same entries and the same ca
 puts in the order of `m'` before it takes `f`.
 
 After a skip of periods, `r'` is `canonical` of the successor of the first firing with the zone of the landing (`landing`), and the periods lead
-to a state that is this successor renamed. The replay puts its entries in the order that they had in that successor (`carry`), not in the stored one, and
-then takes `f` and the permutations once, as above. `carry` also reads the names of the state before the firing, `r` renamed, from the form of that state,
+to a state that is this successor renamed, up to the order of its lists. Each period drops answers and adds new ones, in the order of its calls, so the memo is in
+that order and not in the one of `r'`. That matters: no value is in the memo alone here (`tidy` drops at each step the calls with a value that nothing else
+holds, so such a call is in one state only, and a cycle comes back to its record), but the next step may close a conversation and leave two values in the memo alone,
+and `canonical` then names them in the order of the memo. So this state gets its places as every other does. For the mate, the replay first puts the
+entries in the order that they had in the successor of the firing (`carry`). Then it takes `f` and the permutations, as above. The order in which the periods left
+the memo does not count for `f`: every value has its name from elsewhere in the state, before the memo is read, and two different calls then have two different texts, so
+the sort gives one order. The result has the lists of `r'` in their order.
+
+During the periods themselves the state has not these places, and needs none: a period runs the action of the first firing again, visits the entries by their
+keys, looks an answer up by its call, and its state is compared with the stored form. `carry` also reads the names of the state before the firing, `r` renamed, from the form of that state,
 already sorted and numbered again. There this changes nothing: a firing is a cycle only when every clock keeps its canonical place
 (`cycleOf`), so the numbers in `r` already are 1, 2, … in the order of its sorted entries, the new numbering is that of `r`, and
-sorting `r` leaves it as it is. (The build compares the two forms, and stops if they differ.) The memo alone holds no value there: `tidy` drops at each step the calls with a value that nothing else
-holds, so such a call is in one state only, and a cycle comes back to its record. ∎
+sorting `r` leaves it as it is. (The build compares the two forms, and stops if they differ.) ∎
+
+**Where the invariant is kept.** *The state that the replay goes on from has its memo, and the mate its entries and its memo, in the places of
+the stored form.* `follower` holds both states, and one function gives them, `stand`; no other code can assign them. What calls it:
+
+| The replay stands at | Called with | Why the places are those of the record |
+|---|---|---|
+| the start | the initial state, with no clock | no entry, no answer: nothing to place |
+| the successor of a step, without a pair | the successor found, its zone and its constraints | the step of the proof: `f` is what the search stored |
+| the same, by pairs | that successor, and the same with its entries in the order of the mate's successor | the same for the mate; the run's own entries stay as they came in, and no number of a successor is read from them |
+| the end of a skip of periods | the state after the last period, and the same with its entries in the order of the firing's successor | the paragraph on skips |
+
+The other ways to a counterexample have no assignment of their own:
+
+- the violating step starts from the state where the replay stands, and nothing is replayed after it;
+- past a cut (D6), the replay lists more runs of a state, and takes one by the same function;
+- the accelerated search's own counterexample is the replay with time, with its skips; the search without acceleration that runs in its place
+  has a replay of its own, from its own start;
+- with layer B, `formed` is the state that stands for the orbit, and the conversations are left as they are (3.6);
+- the workers only expand states: their violation is replayed by the same function in the process that owns the store;
+- without time and with timelines the replay is the same loop, without clocks.
+
+The first replay does not sort the memo, and claims the invariant of the entries of the mate only. With `VIZ_SELFCHECK_ENCODING=1`, `stand` compares the
+state that it gives with the decoded record, list by list and place by place, up to a one-to-one renaming of the values and the clocks
+(`inPlaces`), and the check stops if they differ. So a new way to a state that forgot the order ends in an error in the tests, also when the counterexample comes out right.
 
 What the proof uses of the parts of a state that can hold a clock: a timer of an entry is a field that `handlesOf` meets with the instants of
 that entry, in the order of the entries; a date is an index in its field, with no clock, and the clocks of the date clock itself come after the lists; the
@@ -325,14 +356,15 @@ Three more were tried and are not in the code:
   timers, request clauses and reads, forgotten keys, named zones), each with the default options, a budget of 37 states,
   every order, accelerated, and with the counterexample of the accelerated search itself (some after a jump and some after a
   tail, or the test fails): the result and the set of discrete parts are the same with the self-check and without it, and,
-  for each of these options at 300 states at most, with every hash the same. The same for twelve programs written by hand (a
+  for each of these options at 300 states at most, with every hash the same. The same for thirteen programs written by hand (a
   set of ordered values whose texts and ranks are in another order, the memo that alone holds two values, entries that tie, alone and with an instant
   or a timer each, a discrete part with hundreds of zones), and for programs run
   as a host's own component, with a violation, and one after a jump and after a tail. The counterexamples of 3.3 and 3.4, with
-  the number of states and the value that they had before, where they had one. That none of the four signals has a stack trace.
+  the number of states and the value that they had before, where they had one, now with the self-check. Twelve random programs whose counterexample skips periods that renew the
+  answers kept, before a step that leaves two values in the memo alone. That none of the four signals has a stack trace.
   How many zones the search compares on the program with hundreds of them (a count, not a time): at most 100,000 for 1,132
   states and 3,549 successors.
-  Then 38 mutations, each of which fails on the program it names: a part of time left out of the record, the used keys
+  Then 40 mutations, each of which fails on the program it names: a part of time left out of the record, the used keys
   or the entries in another order, an ordered value sorted by its own text, zones compared the other way round, or with the
   first state only, or across records, the replay without the zone, a host's state taken for any other, a key added to each
   kind of record that the stored form writes key by key, the replay of 3.4 left out, the memo of a
@@ -367,6 +399,9 @@ Three more were tried and are not in the code:
   with a periodic timer and without: 114 errors that are now a violation, and 822 the same output (468 of them stop at the budget of 20,000
   states). The accelerated search's own counterexamples of 156 of them: 64 errors that are now a violation, some after a tail, and 92 the same. 512 programs
   whose periodic timer may exchange the two entries, in three modes: 1,536, none different.
+  After the one place where the replay's states are given (`stand`), against the same checker, in the two accelerated modes: 7,128
+  comparisons on the corpus, the programs written by hand and the random ones, 58 counterexamples that skip periods which renew the answers kept, and 512 on
+  the programs that exchange entries, none different; and 131 of tied entries, 29 of them errors that are now a violation, the others the same.
 
 ## 6. What remains
 
