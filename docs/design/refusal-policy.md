@@ -20,8 +20,8 @@ of section 3 were run against that code.
   the runtime takes it); a refused message is answered once (409 or 429 over HTTP), and a VIZ sender settles any 4xx
   as taken and sends the next. Nothing ever waits on purpose. What looks like waiting (a 5xx that the sender retries
   three times and then loses) is an accident of the adapter, not a policy. (L0-F3's fix, item 1 M2, adds the first
-  deliberate wait: an opening while the port has `max + 1` conversation entries is answered 503 `deferred`, whatever
-  the policy; section 4.2.)
+  deliberate wait: an opening on a port that the component provides, while it has `max + 1 + 64` conversation entries,
+  is answered 503 `deferred`, whatever the policy; section 4.2.)
 - **A refusal is almost invisible.** Only the opening beyond `max` has an event (`p~Refused`). Rule 4 and the window
   rejections have none, so no property can count or forbid them, no verdict says that one is reachable, and the
   model's peer is never told: its protocol state stays ahead of the component's.
@@ -79,7 +79,7 @@ the message; a 5xx or a network error is retried, `attempts` times, then the mes
 | R1 | protocol gate (rule 4) | the head leaves its queue, outcome `rejected`, no event; the peer's protocol state is not moved back | `rejected`, `reason: "protocol"`, `state`; the step commits (the id stays in `seen`); 409 | settles: taken | continue | a retry with the same id on a `requires` port is `discarded` (RP-F4); on a `dedup` port no record is made, a copy is checked again |
 | R2 | instant outside `time[A..B]` | `deliver` with `late: true` (`Semantics.delivers`, for every message with an instant except a copy on a `requires` port), `rejected`, no event | `receiveIn` computes `late` for an offset below A **or above B**; the step returns `rejected`; `reason: "late"`; 409 | settles | continue | a `dedup` copy is replayed before the check, late or not |
 | R3 | date outside `D[lo..hi]` | the checker sends every unit; `Semantics.outOfWindow` in `deliver`, `rejected`, no event | the same step; `apply` sets `reason: "window"`; 409 with no `reason`, `state` or `error` in the body (RP-F3) | settles | continue | a `dedup` copy is replayed before the check |
-| R4 | timeline value outside `H[A..B]` | never: the environment chooses an offset inside the window (`Disabled` outside) | 0.1 runtime (`Runtime.receive`, `serveHttp`): `receiveIn` rejects before the step and before the record lookup, with no event (L0-F6, fixed; it had a `?` event), `reason: "window"`, nothing recorded (no id in `seen`, no `dedup` record); 409, kept for the `Idempotency-Key` (RP-F5). Durable runtime (`DurableRuntime`, `serveDurable`): the same rejection, but for a single delivery (`receive`) `runSteps` commits it, as it commits every `rejected` delivery: the commit has an entry in the response index, with the 409 as its response (a committed rejection is no receipt: no fence raised, no copy counted), and it also records the breaches its attempt found before the window check (a timeline that moved back beyond its budget, say), reported with the commit's id; a unit (`receiveUnit`, and over HTTP a VIZ sender's hand-off) with a member rejected is refused whole: none of its input is committed (no id in the response index, no copy counted) and none of its component changes (the state, the messages it sent, its timers), but what its attempt observed is kept and a breach it found is still recorded, by an observation commit with an id from the occurrences (`o-…`), and reported once (durable-proof.md 3.7, po11-proof.md section 9) | settles | continue | 0.1 runtime: a copy is rejected, not replayed (spec, "dedup"). Durable runtime: a retry of a committed rejection (`retry`; over HTTP a request with a `Message-Id` or `Idempotency-Key` on a `provides` port) is answered from the response index with the same rejection, also once the value is inside its window (item9-proof.md 3.1, `ref`, and check 8) |
+| R4 | timeline value outside `H[A..B]` | never: the environment chooses an offset inside the window (`Disabled` outside) | 0.1 runtime (`Runtime.receive`, `serveHttp`): `receiveIn` rejects before the step and before the record lookup, with no event (L0-F6, fixed; it had a `?` event), `reason: "window"`, nothing recorded (no id in `seen`, no `dedup` record); 409, kept for the `Idempotency-Key` (RP-F5). Durable runtime (`DurableRuntime`, `serveDurable`): the same rejection, but for a single delivery (`receive`) `runSteps` commits it, as it commits every `rejected` delivery: the commit has an entry in the response index, with the 409 as its response (a committed rejection is no receipt: no fence raised, no copy counted), and it also records the breaches its attempt found before the window check (a timeline that moved back beyond its budget, say), reported with the commit's id; a unit (`receiveUnit`, and over HTTP a VIZ sender's hand-off) with a member rejected is committed the same way, that member with its rejection and the others as they are taken, and answered 200 with the outcome of each (durable-proof.md 3.7; durable-l0.md, L0-F16) | settles | continue | 0.1 runtime: a copy is rejected, not replayed (spec, "dedup"). Durable runtime: a retry of a committed rejection (`retry`; over HTTP a request with a `Message-Id` or `Idempotency-Key` on a `provides` port) is answered from the response index with the same rejection, also once the value is inside its window (item9-proof.md 3.1, `ref`, and check 8) |
 | R5 | opening beyond `max` | rule 5's refused branch: event `p~Refused` (properties see it), outcome `refused`; the entry goes at `tidy` | `refused`, committed; 429. L0-F3: the runtime also refuses openings the model cannot send (its fix defers them: 503, section 4.2) | settles | continue | the copy of a refused opening is a new opening |
 | R6 | stale reply of a closed `key exchange` | discarded (a closed exchange) | `discarded` before anything, 200 | settles | continue | |
 | R7 | network copy on a `requires` port | rule 3, `discarded` | `discarded` by `seen`, 200 | settles | continue | |
@@ -163,8 +163,10 @@ the `Idempotency-Key` of a `provides` port.
 received the message and its protocol state moved. Between two VIZ components the receiver can refuse with
 `capacity` (its `max` is not in the shared contract) or `protocol` (a copy or a reordered message): the sender's
 model then has a peer that moved and a component that waits for an answer that will not come, which is a loss its
-model has only if the port declares `loss`. (Windows cannot cause it between VIZ components: a component cannot send
-a field with a window, `type.window_on_sent_field`, nor an instant.)
+model has only if the port declares `loss`. (In durable mode a VIZ receiver answers a VIZ sender 200 with the outcome
+of each message, and the sender's host is told of those rejected or refused: durable-l0.md, L0-F16.) (Windows cannot
+cause it between VIZ components: a component cannot send a field with a window, `type.window_on_sent_field`, nor an
+instant.)
 
 ### RP-F7. A rejection on a broker port is neither acknowledged nor redelivered in the model
 
@@ -336,19 +338,20 @@ seconds, rounded down, as HTTP requires (a retry that comes early is deferred ag
 trip can still be missed; holding the message at the receiver, which would remove the condition, is 0.4 (Timers).
 
 **L0-F3's deferral, under every policy.** L0-F3's fix (a) (durable-l0.md, T4') already defers one case, whatever the
-policy of `capacity`: an opening on a keyed port while the port has `max + 1` conversation entries (`Semantics.cap`:
-open conversations, and closed ones a message of which the component sent is still in flight), which the model's
-peer cannot send. With `max` conversations open and no closed one in flight, an opening beyond `max` is taken and
-refused as before (under `reject`, 429 and `p~Refused`); with `max + 1` entries it is deferred, and so is an opening
-that `max` alone would admit while closed conversations fill the entries. The runtime's outcome is `deferred`, with
-no event, and nothing is recorded (no id in `seen`, no `dedup` record). Over HTTP the answer is 503 with
-`Retry-After: 1` (seconds; when a slot frees is not known) and the body `{"outcome": "deferred", "events": [],
-"sent": [], "error": "…"}`, to which RP-M1 adds `"cause": "capacity"`. It is not kept under the `Idempotency-Key`:
-the adapter keeps only the responses of steps the runtime took (durable-l0.md, "Incoming"), so a retry with the same
-key is delivered again. Under `capacity wait` every opening beyond `max` gets this answer; under `park` the
-`max + 1` case is still deferred, not parked. A VIZ sender, until RP-M3, treats this 503 as any 5xx (retried after
-`retryDelay`, ignoring `Retry-After`, within `attempts`, then lost), so a deferral that outlasts the attempts is a
-loss; from RP-M3 it is a `deferred` 503 and is retried as above.
+policy of `capacity`: an opening on a keyed port that the component provides, while the port has `max + 1 + 64`
+conversation entries (open conversations, and closed ones a message of which the component sent is still in flight).
+Below that an opening beyond `max` is taken and refused as before (under `reject`, 429 and `p~Refused`), and one that
+`max` admits is received, whatever closed conversations there are. (The fix first deferred from `max + 1` entries on,
+`Semantics.cap`, at both ends, which is the number that Q8 names. Two services could then wait for each other for
+ever, L0-F13, so rule 4 of durable-l0.md 6.7 took the bound to 64 more, and to the `provides` end alone.) The
+runtime's outcome is `deferred`, with no event, and nothing is recorded (no id in `seen`, no `dedup` record). Over
+HTTP the answer is 503 with `Retry-After: 1` (seconds; when a slot frees is not known) and the body `{"outcome":
+"deferred", "events": [], "sent": [], "error": "…"}`, to which RP-M1 adds `"cause": "capacity"`. It is not kept under
+the `Idempotency-Key`: the adapter keeps only the responses of steps the runtime took (durable-l0.md, "Incoming"), so
+a retry with the same key is delivered again. Under `capacity wait` every opening beyond `max` gets this answer;
+under `park` the case of `max + 1 + 64` entries is still deferred, not parked. A VIZ sender, until RP-M3, treats this
+503 as any 5xx (retried after `retryDelay`, ignoring `Retry-After`, within `attempts`, then lost), so a deferral that
+outlasts the attempts is a loss; from RP-M3 it is a `deferred` 503 and is retried as above.
 
 ### 4.3 `park`: set aside, flag, read the next
 
@@ -434,8 +437,8 @@ service Market {
 
 - **Causes:** `protocol`, `late`, `early`, `capacity`. **Policies:** `reject`, `wait`, `park`.
 - Without `on`, a line covers every port where the cause can happen. Each port has at most one policy per cause.
-- No block: every cause is `reject`, which is today's behavior, except the opening that L0-F3's fix defers while the
-  port has `max + 1` entries (503, section 4.2), whatever the policy.
+- No block: every cause is `reject`, which is today's behavior, except the opening that L0-F3's fix defers while a
+  port that the component provides has `max + 1 + 64` entries (503, section 4.2), whatever the policy.
 
 ### 5.2 Type rules and codes
 
@@ -480,7 +483,7 @@ warning, it may become an error (Q3).
   refusal, and `Runtime.refusals()` returns counters per port, cause and policy.
 - **HTTP:** 409 bodies carry `reason` and `cause` (RP-F3); `deferred` is 503 with `Retry-After` (and `retry_in`, ms,
   in the body when known) and is not kept for the `Idempotency-Key`; `parked` is 202; `capacity` under `reject` stays
-  429, except L0-F3's deferral of an opening while the port has `max + 1` entries, a 503 `deferred` under every
+  429, except L0-F3's deferral of an opening while the port has `max + 1 + 64` entries, a 503 `deferred` under every
   policy (4.2).
 
 ## 6. Keeping it proved
@@ -561,7 +564,7 @@ it). (2) `wait_forever` (Q9) covers dates and `capacity` only: the model never h
 at a head, so the check cannot see them; timelines are covered by `warning.refusal_wait_unbounded` alone. (3) A cause
 is `reached` when the search reaches a head refused or held for it, whatever the policy (5.4). (4) "429 unchanged"
 (Q7) and "as today" (Q8, and the default of 5.1) hold except for L0-F3's deferral, which Q8 already applies under
-every policy: an opening while the port has `max + 1` entries is answered 503 `deferred` with `Retry-After: 1`,
+every policy: an opening while the port has `max + 1 + 64` entries is answered 503 `deferred` with `Retry-After: 1`,
 records nothing and is not kept under the `Idempotency-Key`; a VIZ sender retries it as any 5xx until RP-M3, and as a
 deferral after (4.2). (5) `park` is not allowed for `early` or `late` on a port whose messages have a timeline window
 (`type.refusal_park_timeline`, 4.3): the model never sends such a value outside its window, so it could not show the
@@ -614,7 +617,7 @@ assumption already named for handled messages (durable-proof.md OP-4, horizon in
 - **Foreign senders** that ignore 503 or `Retry-After` turn `wait` into a loss or a retry storm (EW is assumed, not
   monitored, at the receiver).
 - **API changes** in 0.x: `reason: "late"` no longer covers "above"; HTTP bodies gain keys; an opening while the port
-  has `max + 1` entries is a 503 instead of a 429 under the default (L0-F3). Within the 0.x rule that minor versions
+  has `max + 1 + 64` entries is a 503 instead of a 429 under the default (L0-F3). Within the 0.x rule that minor versions
   may break, and listed in the changelog.
 - **Warning noise** on every program with a window or `max` until it declares its policies.
 

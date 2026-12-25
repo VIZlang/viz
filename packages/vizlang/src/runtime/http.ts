@@ -16,11 +16,13 @@
 //                    the open exchange's is stale, and is discarded.
 // For a `per` component, {entity} is the instance key ("#" is added in front unless it is there).
 // Responses: 200 {"outcome": "received" | "discarded" | "replayed", "events", "sent"}; 409 {"outcome": "rejected",
-// "state"}: the message is outside the component's protocol in its state; 429 {"outcome": "refused"}: an opening
-// beyond the port's `max`; 503 {"outcome": "deferred"} with Retry-After: an opening while the port has `max + 1`
-// conversation entries (closed ones whose replies are still in flight), or, with "reason": "receipt", a peer's
-// message that waits for the settlement of messages in flight (C4r), not taken, nothing recorded: the sender
-// sends the same message again, before any later one of its conversation (durable-l0.md, 5.1, E2); 500 {"outcome": "violation", "violation"}: the step broke a property or hit a runtime error and was
+// "state", "error"}: the message is outside the component's protocol in its state, or, with no "state", an instant, a
+// date or a timeline value of it is outside its window, which "error" says; 429 {"outcome": "refused"}: an opening
+// beyond the port's `max`; 503 {"outcome": "deferred"} with Retry-After: an opening while a port that the component
+// provides has `max + 65` conversation entries (closed ones whose replies are still in flight), or, with "reason":
+// "receipt", a peer's message on whose queue too many messages of the component are in flight (C4r), not taken: the
+// sender sends the same message again, before any later one of its conversation (durable-l0.md, 5.1, E2); 500
+// {"outcome": "violation", "violation"}: the step broke a property or hit a runtime error and was
 // refused, nothing changed (the id of the message is not recorded either, nor is the response kept for its
 // Idempotency-Key: a retry is delivered again).
 // The sender gets the violation's `kind`, `property` and `code` only: its message and values, which can come from
@@ -35,14 +37,15 @@
 // Idempotency-Key set to the message's id, so that the peer can drop the copies that retries make, and
 // Conversation-Key set to its conversation's key (or exchange id) on a keyed port. A 2xx or 4xx
 // answer settles it (the peer took it, or refused it), but for a 409 `runtime.instance_key_taken`, which says that no
-// instance took it; a 503 `deferred` does not either, and is no try: the message is sent again when the peer asks, for as
-// long as it is deferred, until the adapter is closed; that 409, a network error, a timeout or a 5xx is retried, up to
+// instance took it; a 503 `deferred` does not either, and is no try: the message is sent again when the peer asks
+// (after 100 ms at least), for as long as it is deferred, until the adapter is closed; that 409, a network error, a
+// timeout or a 5xx is retried, up to
 // `attempts`, and then the message is lost: it is settled as lost and reported to `onLost`. Until it settles, the
 // message is in flight and counts toward the contract's `queue` (unless the peer sends a message that it could send
 // only after taking it: the runtime then settles it first, L0-F1). The messages of one queue (a port, or a
-// conversation on a keyed or key exchange port) are POSTed one at a time, in the order the component sent them:
+// conversation on a keyed port) are POSTed one at a time, in the order the component sent them:
 // the next one starts once the previous one settled (taken, refused, or given up), so retries never reorder a queue
-// (L0-F2).
+// (L0-F2). A `key exchange` port is one queue, so an exchange waits for the messages of the one before it.
 //
 // A program with reads or senders, or a host that gives `authenticate` or `cors`, has its requests checked and answered by
 // ./http-frontend.ts instead: GET for a read, and answers that say only what the caller may know.
@@ -53,10 +56,10 @@ import { KeyObject, createHash, createPrivateKey, createPublicKey, randomBytes, 
 import http from "node:http";
 import https from "node:https";
 import { Value } from "../lang/typecheck.js";
-import { DurableRuntime, IdReuse, OverCapacity, Quarantined, ReceivedBefore, RunStopped, StaleGeneration, StoreBreach, giveNotice, internalOf, type DurableOptions, type Answer, type Asked, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
+import { DurableRuntime, IdReuse, OverCapacity, Quarantined, ReceivedBefore, RunStopped, StaleGeneration, StoreBreach, internalOf, type DurableOptions, type Answer, type Asked, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
 import { causeOf, errorsOf } from "./errors.js";
 import { frontendOf, refusePairs, type FrontendOptions, type Taken } from "./http-frontend.js";
-import { breachOf, heldBy, isA, optionsOver } from "./hooks.js";
+import { breachOf, giveNotice, heldBy, isA, optionsOver } from "./hooks.js";
 import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
 import { MAX_INSTANCE_BYTES, instanceTooLong } from "./store/types.js";
 export { contractHash, type AuthRequest, type FrontendOptions } from "./http-frontend.js";
@@ -255,8 +258,11 @@ function isDeferral(status: number, body: string | undefined): boolean {
   try { return (JSON.parse(body) as { outcome?: unknown }).outcome === "deferred"; } catch { return false; }
 }
 
-/** 11.5: the ms a deferral asks for: the body's `retry_in` (ms), else `Retry-After` (whole seconds, or an HTTP date), else
- *  (neither, or one in no such form, "1.5" say) `retryDelay` */
+/** the least pause (ms) before a deferred message is sent again: a receiver that asks for none (`Retry-After: 0`) would
+ *  else be sent the same message without a stop */
+const MIN_PAUSE = 100;
+/** 11.5: the ms a deferral asks for, `MIN_PAUSE` at least: the body's `retry_in` (ms), else `Retry-After` (whole
+ *  seconds, or an HTTP date), else (neither, or one in no such form, "1.5" say) the host's `retryDelay` */
 function waitAsked(body: string | undefined, retryAfter: string | undefined, retryDelay: number): number {
   let ms: number | undefined;
   try {
@@ -268,7 +274,7 @@ function waitAsked(body: string | undefined, retryAfter: string | undefined, ret
     if (/^\d+$/.test(v)) ms = Number(v) * 1000;
     else { const t = httpDate(v); if (t !== undefined) ms = Math.max(0, t - Date.now()); }
   }
-  return ms ?? retryDelay;
+  return ms === undefined ? retryDelay : Math.max(MIN_PAUSE, ms);
 }
 
 export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "output">, opts: HttpOptions): Promise<HttpRuntime> {
@@ -277,9 +283,11 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   const attempts = opts.attempts ?? 3, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000, maxBody = bodyCap(opts.maxBody);
   /** the sends not yet settled, by message id: several when a `dedup` replay sent copies with the id (F1) */
   const pending = new Map<string, Promise<void>[]>();
-  /** L0-F2: per queue (entity, port, conversation key on a keyed or key exchange port) whose message is being sent, the starts of
+  /** L0-F2: per queue (entity, port, conversation key on a keyed port) whose message is being sent, the starts of
    *  the messages waiting after it, in order */
   const queues = new Map<string, (() => void)[]>();
+  /** the ports with `key exchange`, whose messages carry an exchange's id and are one queue */
+  const oneQueue = new Set<string>();
   /** the queue `q` is done with its message: the next one starts, or the queue is idle */
   const advance = (q: string) => {
     const w = queues.get(q);
@@ -429,11 +437,14 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     unschedule: (t: Scheduled) => { const drops = rt.unschedule; if (drops) drops.call(rt, t); else unarm(t); },
     get onBreach() { return told.by(rt, rt.onBreach); },
     get onViolation() { return told.by(rt, rt.onViolation); },
+    get onNotice() { const tell = rt.onNotice; return (text: string) => (tell ? tell.call(rt, text) : line(`viz runtime: ${text}`)); },
     output: (o: Outbound) => {
       // L0-F2: one message at a time per queue. A message whose queue is idle starts at once (with no peer URL it
       // settles inside this call, as before); a later one starts once the earlier one has settled. A queue is the
-      // model's: an entity's port, and on a port with conversations (keyed, key exchange) one conversation
-      const q = JSON.stringify([o.entity, o.port, o.key ?? null]);
+      // model's: an entity's port, and on a keyed port one conversation. The exchanges of a `key exchange` port are one
+      // queue, as in the durable runtime (`queueOf`): the peer may have one state for them all, and rejects the first
+      // message of one that comes before the last of the one before it
+      const q = JSON.stringify([o.entity, o.port, oneQueue.has(o.port) ? null : o.key ?? null]);
       const waiting = queues.get(q);
       let run: Promise<void>;
       if (!waiting) {
@@ -455,6 +466,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     },
   }));
 
+  for (const p of runtime.service.ports) if (p.contract.exchange) oneQueue.add(p.name);
   const front = frontendOf(runtime.service, opts, () => ({ runtime, closed: () => closed, maxBody, readBody, statusOf, keyTaken: (e, x) => (keyTaken(e, runtime, x) ? KEY_TAKEN_ANSWER : undefined), violation: peerViolation, told: (x) => told.has(x), refused: (v) => new RefusedStep(v) }), "serveHttp");
   /** responses kept for Idempotency-Key, per entity, port and key, and, on a keyed port, conversation */
   const replies = new Map<string, { status: number; body: string }>();
@@ -570,6 +582,14 @@ function statusOf(d: Delivery): number {
   return d.outcome === "rejected" ? 409 : d.outcome === "refused" ? 429 : d.outcome === "violation" ? 500 : d.outcome === "deferred" ? 503 : 200;
 }
 
+/** What a rejection's `reason` says of the message, for the notice of its sender's host */
+const NOT_TAKEN = new Map([["protocol", "the protocol does not allow the message in the conversation's state"], ["late", "an instant of the message is outside its window at arrival"],
+  ["window", "a date or a timeline value of the message is outside its window at arrival"]]);
+
+/** The status of a unit's answer: 200 once it is taken, whatever became of each message; else that of the delivery that
+ *  turned it away. One before it may be a rejection, whose 409 would have the sender give up a unit that only waits */
+function unitStatus(a: UnitAnswer): number { return a.outcome === "taken" ? 200 : a.turned ? statusOf(a.turned) : 500; }
+
 /** The Retry-After of a deferral (see the header): for retention by age (durable-proof.md 3.7), its `retryIn` in whole
  *  seconds, rounded down (the body's `retry_in` has the ms, refusal-policy.md 4.2); otherwise 1 */
 function retryAfterOf(d: Delivery): Record<string, string> {
@@ -585,10 +605,11 @@ function deliveryBody(d: Delivery, port: string, msg: string): Record<string, un
     sent: d.sent.map((o) => o.id),
     ...(d.state !== undefined ? { state: d.state, error: `${port}?${msg} is outside the protocol in state '${d.state}'` } : {}),
     ...(d.reason === "late" ? { error: `${port}?${msg}: an instant of the message is outside its window after arrival` } : {}),
+    ...(d.reason === "window" ? { error: `${port}?${msg}: ${NOT_TAKEN.get("window")}` } : {}),
     ...(d.outcome === "deferred" && d.reason === "receipt" ? {
       reason: "receipt",
-      error: `${port}?${msg}: the message may follow a receipt of a message still in flight whose settlement `
-        + "has not arrived; retry later",
+      error: `${port}?${msg}: too many messages of the component on the same queue are not settled yet; `
+        + "send it again later, before any other of its conversation",
     } : {}),
     ...(d.outcome === "deferred" && d.reason === "retention" ? {
       reason: "retention", retry_in: d.retryIn,
@@ -654,14 +675,15 @@ export function scheduledName(t: Scheduled): string {
 //     Retry-After: 60, nothing committed or recorded (a VIZ sender takes it as a deferral); its timers are not armed.
 //   - Units (Q1, EA5). The publisher hands each commit's messages of a queue as one unit. A unit of one message is POSTed
 //     on the message's path (so that a peer outside VIZ takes it); a receiver in durable mode takes a request there
-//     that carries the fencing headers and an id as a unit of one, whole or not at all (of a message its step does not
-//     take, at most what the attempt observed of the world is committed, PO11; it is answered with that step's status).
+//     that carries the fencing headers and an id as a unit of one: 200, the body the delivery's, also when the step
+//     rejects it, or refuses it beyond `max` (a client's request gets 409 or 429 for that).
 //     A unit of several is one POST to {base}/v0/{entity}/{port}, whose body is
 //       {"messages": [{"message": Msg, "id": id, "fields": {...}}, ...]}
-//     in order (each with its id), taken by the receiver in one commit, whole (200 {"outcome": "taken",
-//     "deliveries"}) or not at all ({"outcome": "refused", "deliveries"}, with the status of the first delivery that did
-//     not take its message, and its Retry-After when that is a deferral: nothing of the unit is committed, and the
-//     sender hands it again).
+//     in order (each with its id), taken by the receiver in one commit, each message as if it came alone (200
+//     {"outcome": "taken", "deliveries"}, in order: received, rejected or refused, L0-F16), or not at all ({"outcome":
+//     "refused", "deliveries"}, 503 with a Retry-After when a message is deferred, 500 when its step is refused for a
+//     violation: at most what the attempt observed of the world is committed, PO11, and the sender hands it again). The
+//     sender settles a unit taken, and tells its host of the messages rejected (`HandOff.rejected`).
 //   - Fencing headers (durable-op6.md 2.2). Every hand-off and every answer carries Viz-Store (the store's id) and
 //     Viz-Generation (the generation of the run that hands or answers, not of the run that committed), but for the
 //     404, 405 and 413 of a service with `peerAuth` keys, written before the body is read; a hand-off also
@@ -1138,6 +1160,19 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   /** 11.5: the delay a deferral asks for */
   const textOf = (r: Got) => r.body?.toString("utf8");
   const deferralDelay = (r: Got): number => waitAsked(textOf(r), r.retryAfter, retryDelay);
+  /** L0-F16: notes on the hand-off of a unit that `r` takes the messages its receiver says it did not take, in the order of
+   *  the unit (a unit of one: the body is the delivery), for the runtime to tell the host of once it has settled them */
+  const rejections = (r: Got, h: HandOff): void => {
+    let body: { outcome?: unknown; error?: unknown; deliveries?: unknown } | null;
+    try { body = JSON.parse(textOf(r) ?? "null"); } catch { return; } // (a peer outside VIZ may say anything, or nothing)
+    if (typeof body !== "object" || body === null) return;
+    const ds = Array.isArray(body.deliveries) ? body.deliveries as ({ outcome?: unknown; error?: unknown } | null)[] : h.messages.length === 1 ? [body] : [];
+    const not = h.messages.flatMap((m, k) => (["rejected", "refused"].includes(ds[k]?.outcome as string) ? [{ id: m.id, d: ds[k]! }] : []));
+    if (!not.length) return;
+    const { d } = not[not.length - 1] as { d: { outcome?: unknown; reason?: unknown; error?: unknown } };
+    h.rejected = not.map((x) => x.id);
+    h.words = typeof d.error === "string" ? shown(d.error, 300) : `the receiver says '${d.outcome as string}'${d.outcome === "refused" ? ", as past the 'max' of its port" : typeof d.reason === "string" ? `: ${NOT_TAKEN.get(d.reason) ?? shown(d.reason)}` : ""}`;
+  };
   /** a field of an answer's JSON body (`code`, `error`), if any */
   const fieldOf = (r: Got, name: "code" | "error"): unknown => { try { return r.body ? (JSON.parse(r.body.toString("utf8")) as Record<string, unknown>)[name] : undefined; } catch { return undefined; } };
   const codeOf = (r: Got): unknown => fieldOf(r, "code");
@@ -1199,7 +1234,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
           if (!h.live()) return;
           await pauses.of(retryDelay, h);
         }
-        if (closed) return; // the adapter closed during the pause: no answer is given (nothing settles)
+        // the adapter closed during the pause, or the attempt is over: no answer is given (nothing settles), and no request made,
+        // which might wait for its connection until its deadline
+        if (closed || !h.live()) return;
         let r = await post(h, base);
         // a deferral of a receiver that sends no fencing headers (a `serveHttp`), on a port not bound to a VIZ peer: it
         // proves that the unit was not taken, so it is tried again here, when the receiver asks, outside `attempts`, and is
@@ -1208,7 +1245,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
           // (the attempt may be over since the request left, or be in the pause: no answer is given)
           if (!h.live()) return;
           await pauses.of(deferralDelay(r), h);
-          if (closed) return;
+          if (closed || !h.live()) return;
           r = await post(h, base);
         }
         // the run stopped, or the adapter closed (before the bytes left, or while the answer came: a closed adapter
@@ -1251,14 +1288,16 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
           done("unknown", r.from, undefined, false);
           return;
         }
-        // a unit, of one message too, is taken whole or not at all: only a 2xx answer takes it (a refusal, a rejection,
-        // a redirect, which is not followed, take nothing; the unit is handed again, then lost). A 412 stops the run
+        // a unit, of one message too, is taken in one commit or not at all: only a 2xx answer takes it, and says of each
+        // message what became of it (a refusal, or a redirect, which is not followed, takes nothing; the unit is handed
+        // again, then lost). A 412 stops the run
         // only from a VIZ receiver (Lemma AP (b): with keys, a verified answer); without fencing headers, outside
         // "none", it is a receiver outside VIZ's refusal
         const how = r.status === 412 && (r.from || auth.mode === "none") ? "fenced" : r.status >= 200 && r.status < 300 ? "taken" : null;
         // the answer's own words name the fence, which the operator needs to start a run above it: the runtime gives them
         // in its notice, once it has judged the answer (one of a stale run of the receiver stops nothing, R3)
         if (how === "fenced") h.words = `412, ${errorOf(r)}`;
+        if (how === "taken") { h.words = undefined; rejections(r, h); }
         const r0 = how && rounds.get(queueOf(h));
         if (r0 && r0.unit === h.unit) { forgotten.set(h, r0); rounds.delete(queueOf(h)); }
         if (how) { done(how, r.from, undefined, !r.from); return; }
@@ -1501,8 +1540,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     const headers = (d: Delivery | undefined, replayed: boolean | undefined) => ({ ...(d ? retryAfterOf(d) : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) });
     if (t.unit || (from !== undefined && bare.length)) {
       runtime.receiveUnit(entity, port, msgs.map((m, k) => ({ msg: m.msg, values: m.values, id: ids[k] })), { ...asks, ack: (a, replayed) => {
-        const bad = a.deliveries.find((d) => statusOf(d) !== 200), late = a.outcome !== "taken" && bad?.outcome === "deferred" ? bad : undefined;
-        const status = a.outcome === "taken" ? 200 : bad ? statusOf(bad) : 500;
+        const late = a.turned?.outcome === "deferred" ? a.turned : undefined, status = unitStatus(a);
         if (!replayed) for (const d of a.deliveries) t.met(d);
         ack(status, t.unit ? { outcome: a.outcome, ...(late?.reason === "retention" ? { retry_in: late.retryIn } : {}), deliveries: a.deliveries.map(t.body) } : a.deliveries[0] ? t.body(a.deliveries[0]) : { outcome: a.outcome }, headers(late, replayed));
       } });
@@ -1649,9 +1687,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         const mid = req.headers["message-id"], ikey = p.provided ? req.headers["idempotency-key"] : undefined;
         if (typeof mid === "string" && typeof ikey === "string" && mid !== ikey) { reply(400, { error: "Message-Id and Idempotency-Key differ: in durable mode the key is the message id (Q8)" }); return; }
         const id = typeof mid === "string" ? mid : typeof ikey === "string" ? ikey : undefined;
-        // a hand-off of a VIZ sender (its fencing headers, and an id) is a unit of one message: taken whole or refused
-        // whole (of a message the step does not take, at most what the attempt observed is committed, and the sender hands
-        // it again), as on the unit path; its answer has the shape of a single message's
+        // a hand-off of a VIZ sender (its fencing headers, and an id) is a unit of one message: taken, or refused
+        // whole, as on the unit path: a message that the step rejects is taken from the network, and its answer is a 200
+        // that says so (L0-F16: 409 or 429 would have the sender hand it again); its shape is a single message's
         if (sender.from !== undefined && id) {
           try {
             runtime.receiveUnit(entity, port, [{ msg, values, id }], {
@@ -1697,13 +1735,11 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         runtime.receiveUnit(entity, port, msgs, {
           ...key, ...sender, ...beforeOf(msgs, false),
           ack: (a: UnitAnswer, replayed) => {
-            const bad = a.deliveries.find((d) => statusOf(d) !== 200);
-            const status = a.outcome === "taken" ? 200 : bad ? statusOf(bad) : 500;
             // a deferred unit has its deferral's Retry-After, as a single message has (11.5); one deferred by retention by
             // age, its retry_in in the body too, where a VIZ sender reads it
-            const late = a.outcome !== "taken" && bad?.outcome === "deferred" ? bad : undefined;
+            const late = a.turned?.outcome === "deferred" ? a.turned : undefined;
             const wait = late?.reason === "retention" ? late : undefined;
-            reply(status, { outcome: a.outcome, ...(wait ? { retry_in: wait.retryIn } : {}), deliveries: a.deliveries.map((d, k) => deliveryBody(d, port, msgs[k]?.msg ?? "")) },
+            reply(unitStatus(a), { outcome: a.outcome, ...(wait ? { retry_in: wait.retryIn } : {}), deliveries: a.deliveries.map((d, k) => deliveryBody(d, port, msgs[k]?.msg ?? "")) },
               { ...(late ? retryAfterOf(late) : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) }, true);
           },
         });

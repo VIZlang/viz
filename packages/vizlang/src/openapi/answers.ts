@@ -42,14 +42,15 @@ export const DELIVERIES: readonly AnswerRow[] = [
   { status: 503, to: ["message"], outcome: "deferred", when: "not taken yet: the port has as many conversations as it can hold", ...LATER },
   { status: 503, to: ["message"], outcome: "deferred", reason: "receipt", when: "not taken yet: the message waits for the settlement of messages still in flight", ...LATER },
 ];
+/** A VIZ peer's message (a request with the fencing headers and an id) is a unit of one, whose answer is a 200 also when the message is not taken:
+ *  what became of it is in the body (durable-l0.md, L0-F16) */
+const OF_PEERS: readonly AnswerRow[] = DELIVERIES.filter((r) => r.status === 409 || r.status === 429).map((r) => ({ ...r, ...DURABLE, status: 200, when: `to a VIZ peer, ${r.when}` }));
 export const ANSWERS: readonly AnswerRow[] = [
-  ...DELIVERIES,
+  ...DELIVERIES, ...OF_PEERS,
   { status: 200, to: ["read"], more: { read: "always", value: "always", version: "always" }, when: "the value of the read, and the version of the state it is of", ...D },
-  { status: 200, to: ["unit"], ...DURABLE, outcome: "taken", more: { deliveries: "always" }, when: "every message of the unit was taken, or was before", ...D },
-  { status: 409, to: ["unit"], ...DURABLE, outcome: "refused", more: { deliveries: "always" }, when: "no message of the unit was taken: one of them is rejected", ...D },
-  { status: 429, to: ["unit"], ...DURABLE, outcome: "refused", more: { deliveries: "always" }, when: "no message of the unit was taken: the port has as many conversations open as its max", ...D },
-  { status: 500, to: ["unit"], ...DURABLE, outcome: "refused", more: { deliveries: "always" }, when: "no message of the unit was taken: the step of one of them was refused", ...D },
-  { status: 503, to: ["unit"], ...DURABLE, outcome: "refused", more: { deliveries: "always" }, when: "no message of the unit was taken yet: one of them is deferred", ...LATER },
+  { status: 200, to: ["unit"], ...DURABLE, outcome: "taken", more: { deliveries: "always" }, when: "the unit is answered: each of its messages has its own outcome in deliveries, in their order, and one or all of them may not have been taken", ...D },
+  { status: 500, to: ["unit"], ...DURABLE, outcome: "refused", more: { deliveries: "always" }, when: "no message of the unit was taken: the step of the last one in deliveries was refused, and the state is as before", ...D },
+  { status: 503, to: ["unit"], ...DURABLE, outcome: "refused", more: { deliveries: "always" }, when: "no message of the unit was taken yet: the last one in deliveries is deferred", ...LATER },
   // refusals before anything of the instance is read (checks 1 to 7 of 3.4): of this attempt alone
   { status: 400, to: [...ALL, "path"], more: ERROR, when: "the request does not have the form described here, or gives the key of another conversation than the instance's", ...BEFORE },
   { status: 401, to: ALL, code: "runtime.unauthenticated", more: ERROR, when: "the host does not know the sender of the request", ...BEFORE },

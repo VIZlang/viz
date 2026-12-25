@@ -843,12 +843,12 @@ await gate("Lemma O3: the expression of a date takes the texts that its reader t
 
 /** the rows that this gate does not meet, each with the kind of request: they need a store under other rules of a time zone (zones-runtime.ts), an id
  *  whose record is gone (durable-runtime.ts), or closed conversations and receipts with messages still in flight (honest-peers.ts) */
-const UNMET = ["serveHttp message 503 deferred", "serveHttp message 503 deferred receipt", "serveDurable message 200 replayed", "serveDurable message 503 deferred", "serveDurable message 503 deferred receipt", "serveDurable message 500 error runtime.recorded_not_run",
+const UNMET = ["serveHttp message 503 deferred", "serveHttp message 503 deferred receipt", "serveDurable message 200 replayed", "serveDurable message 503 deferred receipt", "serveDurable message 500 error runtime.recorded_not_run",
   ...["message", "read", "unit"].map((to) => `serveDurable ${to} 503 refused runtime.tz_stored_mismatch`)];
 /** what a client may conclude, by 3.6 of the document: the answers that say what became of the request itself, on any attempt; those that are of this
  *  attempt alone, so that on a retry the request may have been taken before; those of a request that was not taken yet; and those that say nothing */
 const CLASSES: [string[], string, string][] = [
-  [["200 received", "200 discarded", "200 replayed", "200", "200 taken", "409 rejected protocol", "409 rejected late", "409 rejected window", "409 refused", "409 rejected runtime.instance_key_taken", "429 refused", "500 violation", "500 refused"], "definite", "definite"],
+  [["200 received", "200 discarded", "200 replayed", "200", "200 taken", "200 rejected protocol", "200 rejected late", "200 rejected window", "200 refused", "409 rejected protocol", "409 rejected late", "409 rejected window", "409 rejected runtime.instance_key_taken", "429 refused", "500 violation", "500 refused"], "definite", "definite"],
   [["400", "401 runtime.unauthenticated", "403 runtime.origin_refused", "403 runtime.sender_refused", "403 refused runtime.peer_unauthenticated", "404", "405", "409 rejected runtime.contract_mismatch", "409 rejected runtime.id_reuse", "412 fenced", "413"], "definite", "unknown"],
   [["503 deferred", "503 deferred receipt", "503 refused", "503 refused runtime.tz_stored_mismatch", "503 error"], "transient", "transient"],
   [["409 unknown runtime.received_before", "500 error", "500 error runtime.recorded_not_run"], "unknown", "unknown"],
@@ -878,6 +878,48 @@ function told(doc: Doc, r: Request, a: Answer, after = false): string | null {
   const names = Object.keys((response.headers ?? {}) as Doc).map((h) => h.toLowerCase()), more = Object.keys(a.headers).find((h) => !PLAIN.includes(h) && !names.includes(h));
   return more ? `its header ${more} is not described` : null;
 }
+/** a keyed port with a rejection, an opening past `max`, a refused step and a deferral */
+const UNITS = program("units", `type K = opaque
+contract C { key k: K  message Open  message More  message Twice  message Done  queue 4  protocol { initial I  I ? Open -> G  G ? More -> B  B ! Done -> E  I ? Twice -> B }  read N: int[0..1] }
+service S { provides p: C max 1 }`, "component P for S { read N = 0  on p[k]?Open { }  on p[k]?More { send p[k]!Done }  on p[k]?Twice { send p[k]!Done  send p[k]!Done } }");
+/** The answers to units and to a VIZ peer's messages, by what became of each message: the status is 200, or that of the message
+ *  that turned the unit away, which is the last one told, by the rows of `answers.ts` for a message alone. Each is one of the
+ *  description's, and the description has no other. Null, or what is wrong */
+async function units(h: H, o: typeof openapi, rows: typeof answersM): Promise<string | null> {
+  const doc = docOf(o, UNITS, "serveDurable"), hung: nodeHttp.ServerResponse[] = [], peer = nodeHttp.createServer((_q, res) => { hung.push(res); }), seen = new Set<string>();
+  await new Promise<void>((ok) => peer.listen(0, "127.0.0.1", ok));
+  const s = await serve(h, await genOf(UNITS), "serveDurable", { authenticate: () => "me", peers: { p: `http://127.0.0.1:${(peer.address() as net.AddressInfo).port}` } }), { ask, end } = asker(s.url);
+  try {
+    // (an opening is deferred at `max + 1` entries, not 64 later: how many there may be is the runtime's gate, not this one's)
+    const { sem } = (s.runtime as { inner: { sem: { cap(i: number): number } } }).inner, cap = sem.cap.bind(sem);
+    sem.cap = (i) => cap(i) - 64;
+    let n = 0;
+    const fence = { "viz-store": "s", "viz-generation": "1" };
+    // the key, the messages, what becomes of each, and the status that a message alone gets from a client (none: units only)
+    const steps: [string, string[], string, number?][] = [
+      ["#v", ["More", "Twice"], "rejected+violation"], ["#v", ["Twice"], "violation", 500],
+      ["#a", ["More", "Open"], "rejected+received"], ["#b", ["Open"], "refused", 429], ["#b", ["More", "Open"], "rejected+refused"], ["#b", ["More"], "rejected", 409],
+      ["#a", ["More", "More"], "received+rejected"], ["#c", ["Open", "More"], "received+received"],
+      ["#d", ["More", "Open"], "rejected+deferred"], ["#d", ["Open"], "deferred", 503],
+    ];
+    for (const [k, ms, want, alone] of steps) for (const by of ["client", "peer"]) {
+      if (by === "peer" && want.includes("received")) continue; // (once: it moves the conversation)
+      const head = { "conversation-key": k, ...(by === "peer" ? fence : {}) }, id = () => `m${++n}`;
+      const r: Request = { method: "POST", target: "/v0/e/p", headers: head, body: Buffer.from(JSON.stringify({ messages: ms.map((message) => ({ message, id: id() })) })) };
+      const a = await ask(r), ds = (a.body?.deliveries ?? []) as Doc[], got = ds.map((d) => d.outcome).join("+"), last = ds.at(-1);
+      const row = rows.DELIVERIES.find((x) => x.outcome === last?.outcome && x.reason === last?.reason), status = row && row.status >= 500 ? row.status : 200, why = told(doc, r, a);
+      if (got !== want || a.status !== status || a.body?.outcome !== (status === 200 ? "taken" : "refused")) return `a unit of a ${by} whose messages are ${got}, and not ${want}, is answered ${a.status} ${a.body?.outcome}, and not ${status}`;
+      if (why) return `the answer ${a.status} to a unit that is ${got}: ${why}`;
+      seen.add(`${a.status} ${a.body?.outcome}`);
+      if (alone === undefined) continue;
+      const m: Request = { method: "POST", target: `/v0/e/p/${ms[0]}`, headers: { ...head, "message-id": id() } }, b = await ask(m), as = by === "peer" && alone < 500 ? 200 : alone, whyOne = told(doc, m, b);
+      if (b.status !== as || b.body?.outcome !== want || whyOne) return `a message of a ${by} that is ${want} is answered ${b.status} ${b.body?.outcome}, and not ${as}${whyOne ? `: ${whyOne}` : ""}`;
+    }
+  } finally { end(); await s.close(); for (const r of hung) r.destroy(); await new Promise<void>((ok) => { peer.closeAllConnections(); peer.close(() => ok()); }); }
+  const more = (doc["x-viz-answers"] as Doc[]).filter((r) => (r.to as string[]).includes("unit") && ["taken", "refused"].includes(r.outcome) && r.code === undefined && !seen.has(`${r.status} ${r.outcome}`));
+  return more.length ? `no unit is answered ${more.map((r) => `${r.status} ${r.outcome}`).join(", ")}, which the description has` : null;
+}
+await gate("a unit is answered by what became of its messages, as the description says: 200 also when none was taken, and else as the message that turned it away; and a VIZ peer's message as a unit of one", async () => { const why = await units(http, openapi, answersM); must(why === null, String(why)); return "10 units, of a client and of a VIZ peer"; });
 await gate("every answer is one of its operation: its status, its body, its headers, and one row of x-viz-answers", async () => {
   let n = 0;
   for (const p of [...DIRECTED, ...SERVED]) for (const adapter of ADAPTERS) {
@@ -906,7 +948,7 @@ service Few { provides chat: Chat from Role dedup max 1 allow { chat?Hi by A  ch
     };
     const durable = adapter === "serveDurable", who = { authenticate: (r: HttpT.AuthRequest) => (r.headers.authorization === "none" ? null : r.headers.authorization ?? "A"), cors: { origins: ["https://shop.example"] } }, none = { authorization: "none" }, B = { authorization: "B" }, evil = { origin: "https://evil.example" }, fence = { "viz-store": "s", "viz-generation": "1" };
     await asks(who, [[hi("#1", "a"), 200], [hi("#1", "a"), 200], [hi("#1", "a", {}, "#b"), durable ? 409 : 200], [hi("#1", "k", { "idempotency-key": "k" }), 200], [hi("#1", "k", { "idempotency-key": "k" }, "#b"), 409], [hi("#2", "b"), 429], [get(), 200], ...[none, B, evil].flatMap((h): [Request, number][] => [[hi("#1", "c", h), h === none ? 401 : 403], [get(h), h === none ? 401 : 403], ...(durable ? [[unit("#1", "c", h), h === none ? 401 : 403] as [Request, number]] : [])]),
-      ...(durable ? [[unit("#1", "u"), 200], [unit("#2", "v"), 429]] as [Request, number][] : [])]);
+      ...(durable ? [[unit("#1", "u"), 200], [unit("#2", "v"), 200], [hi("#2", "w", { "viz-store": "s", "viz-generation": "1" }), 200]] as [Request, number][] : [])]);
     // each refusal of a form or of a sender, first of a new request, then of one that was taken before
     const large = (r: Request): Request => ({ ...r, body: Buffer.concat([r.body!, Buffer.alloc(http.MAX_BODY, " ")]) }), other = { "viz-contract": "x" }, gen = (g: number) => ({ "viz-store": "s", "viz-generation": String(g) });
     await asks(who, [...(["n", "a"] as const).flatMap((id): [Request, number][] => [...(id === "a" ? [[hi("#1", "a"), 200] as [Request, number]] : []), [hi("#1", id, none), 401], [hi("#1", id, B), 403], [hi("#1", id, evil), 403], [hi("#1", id, other), 409], [large(hi("#1", id)), 413], [hi("1", id), 400]]), [get(other), 409], [{ ...get(), target: "/v0/%ff/none/Size" }, 400], [{ ...get(), target: "/v0/e/none/Size" }, 404], [{ ...get(), method: "POST" }, 405],
@@ -916,6 +958,9 @@ service Few { provides chat: Chat from Role dedup max 1 allow { chat?Hi by A  ch
     if (!durable) continue;
     await asks({ ...who, peerAuth: undefined }, [[hi("#1", "a", fence), 403], [get(fence), 403], [unit("#1", "u", fence), 403]]);
     await asks({ authenticate: () => { throw new Error("away"); } }, [[hi("#1", "a", fence), 503], [get(fence), 503], [unit("#1", "u", fence), 503], [get(), 500]]);
+    // a message of a VIZ peer whose instant, or whose date, is outside its window
+    const outside = (msg: string, body: Doc): Request => ({ method: "POST", target: `/v0/e/cli/${msg}`, headers: { "message-id": msg, ...gen(1) }, body: Buffer.from(JSON.stringify(body)) });
+    await asks({ authenticate: () => "me" }, [[outside("At", { t: 0 }), 200], [outside("Near", { d: "2025-03-01" }), 200]], DIRECTED[0], docOf(openapi, DIRECTED[0], adapter));
     const d1 = docOf(openapi, one, adapter), store = newStore(), first: Request = { method: "POST", target: "/v0/e/chat/Hi", headers: { "message-id": "a" }, body: Buffer.from('{"t":"#a"}') };
     await asks({ store, authenticate: null }, [[first, 200]], one, d1);
     await asks({ store, generation: 2, authenticate: () => "me" }, [[first, 409], [{ ...first, target: "/v0/e/chat", headers: {}, body: Buffer.from(`{"messages":[${body("a")}]}`) }, 409]], one, d1);
@@ -934,7 +979,7 @@ for (const x of new Map(cases.flatMap((c) => (c.doc["x-viz-rules"] as Doc[]).map
   const [name, c] = x, but = (f: (r: Doc) => Doc[]) => differs(c, { ...c.doc, "x-viz-rules": (c.doc["x-viz-rules"] as Doc[]).flatMap((r) => (r.name === name ? f(r) : [r])) });
   line(but(() => []) !== null && but((r) => [{ ...r, answer: 499 }]) !== null, `without the rule ${name}, or with another answer to it, the description differs from the adapter`);
 }
-type How = "adapters" | "targets" | "names" | "hands" | "requests" | "text" | "answers" | "starts" | "dates" | "values" | "adapter";
+type How = "adapters" | "targets" | "names" | "hands" | "requests" | "text" | "answers" | "starts" | "dates" | "values" | "adapter" | "units";
 const D = "openapi/document.ts" as const, P = "openapi/dates.ts" as const, A = "openapi/answers.ts" as const, I = "openapi/index.ts" as const, W = "runtime/wire.ts" as const, F = "runtime/http-frontend.ts" as const, HTTP = "runtime/http.ts" as const, O = "lang/ordered.ts" as const;
 const MUTANTS: (Mutation & { by: How | null })[] = [
   { by: null, name: "none", file: D, from: "/** `DECIMAL` of", to: "/** (the control) `DECIMAL` of" },
@@ -1006,6 +1051,11 @@ const MUTANTS: (Mutation & { by: How | null })[] = [
   { by: "answers", name: "the refused step is left out", file: A, from: 'outcome: "violation", more: { violation: "always" }', to: 'outcome: "violation"' },
   { by: "answers", name: "the value of a read has another type", file: D, from: "own && fragment(own.type)", to: 'own && { type: "null" }' },
   { by: "answers", name: "the messages of a unit are not told", file: D, from: "schemas.Delivery = { anyOf: DELIVERIES.map((r) => answerSchema(r)) };", to: "schemas.Delivery = { anyOf: DELIVERIES.slice(1).map((r) => answerSchema(r)) };" },
+  { by: "units", name: "a unit that is turned away is answered for its first message that is not taken", file: HTTP, from: "a.turned ? statusOf(a.turned) : 500; }", to: "statusOf(a.deliveries.find((d) => statusOf(d) !== 200)!); }" },
+  { by: "units", name: "a unit is answered 409 when one of its messages is rejected", file: HTTP, from: 'return a.outcome === "taken" ? 200 :', to: 'const no = a.deliveries.find((d) => statusOf(d) !== 200); return a.outcome === "taken" ? (no ? statusOf(no) : 200) :' },
+  { by: "units", name: "a unit is refused for a rejected message", file: A, from: '  { status: 500, to: ["unit"],', to: '  { status: 409, to: ["unit"], ...DURABLE, outcome: "refused", more: { deliveries: "always" }, when: "no message of the unit was taken: one of them is rejected", ...D },\n  { status: 500, to: ["unit"],' },
+  { by: "units", name: "a unit is never deferred", file: A, from: '  { status: 503, to: ["unit"], ...DURABLE, outcome: "refused"', to: '  { status: 502, to: ["unit"], ...DURABLE, outcome: "refused"' },
+  { by: "units", name: "a VIZ peer's message that is not taken has a client's status", file: A, from: "...DELIVERIES, ...OF_PEERS,", to: "...DELIVERIES," },
   { by: "answers", name: "a header of an answer has another name", file: D, from: '"WWW-Authenticate": string', to: '"Authenticate": string' },
   { by: "answers", name: "an answer of an earlier attempt is not told", file: D, from: "![400, 401, 403, 413].includes(status)", to: "![200, 400, 401, 403, 413].includes(status)" },
   { by: "text", name: "a reference names nothing", file: D, from: "#/components/schemas/Delivery", to: "#/components/schemas/Deliveries" },
@@ -1113,6 +1163,7 @@ const wrong: Record<How, (load: (file: string) => Promise<unknown>) => Promise<s
     return null;
   },
   starts: async (load) => { const o = (await load("openapi/index.ts")) as typeof openapi; for (const p of [...DIRECTED, ...CORPUS, CLIENT]) for (const x of ADAPTERS) if ((o.describe(p.service, p.component, x).result === "described") !== (started.get(`${p.name} ${x}`) === "")) return `${p.name}, ${x}`; return null; },
+  units: async (load) => units((await load("runtime/http.ts")) as H, (await load("openapi/index.ts")) as typeof openapi, answersM),
   dates: async (load) => lemmaO3((await load("openapi/dates.ts")) as typeof datesM),
   values: async (load) => { const did = await agree((await load("runtime/wire.ts")) as typeof wireM, DIRECTED); return typeof did === "string" ? did : null; },
   adapters: async (load) => adapters((await load("openapi/index.ts")) as typeof openapi),

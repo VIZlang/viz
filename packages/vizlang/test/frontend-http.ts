@@ -534,16 +534,17 @@ async function others(h: H) {
       // one key on two ports is two requests; and on a port that reads no Conversation-Key one, whatever is given
       const [p1, p2, p3] = [await post("cli/Put", as("A", "z"), '{"n":1}'), await post("two/Add", as("A", "z"), '{"n":1}'), await post("cli/Put", { ...as("A", "z"), "conversation-key": "#q" }, '{"n":1}')];
       must(!replayed(p1) && p2.status === 200 && !replayed(p2) && replayed(p3) && await n() === 12, `one key on two ports, and with a Conversation-Key, gets ${seen(p1)}, ${seen(p2)}, ${seen(p3)}`);
-      // one key on two conversations is two requests; the third conversation waits, and its 503 is not kept
+      // one key on two conversations is two requests; with 66 whose reply is not settled (max + 1 and 64 more) the next one waits, and its 503 is not kept
       const hi = (c: string, k: string) => s.ask("POST", "/v0/c/chat/Hi", { ...as("A", k), origin: PAGE, "conversation-key": c }, "{}");
       const [h1, h2] = [await hi("#1", "a"), await hi("#2", "a")];
       must(h1.status === 200 && h2.status === 200 && !replayed(h2) && await n("c") === 2, `one key on two conversations gets ${seen(h1)} and ${seen(h2)}`);
-      const wait = await hi("#3", "b");
+      for (let c = 3; c <= 66; c++) { const more = await hi(`#${c}`, "a"); must(more.status === 200, `conversation ${c} gets ${seen(more)}`); }
+      const wait = await hi("#67", "b");
       must(wait.status === 503 && wait.text === '{"outcome":"deferred"}' && wait.headers["retry-after"] === "1" && wait.headers["access-control-allow-origin"] === PAGE, `an opening that must wait gets ${seen(wait)}, retry-after ${wait.headers["retry-after"]}`);
       hold = false; held.forEach((r) => r.end());
       for (let i = 0; i < 200 && s.rt.exportInstance("c")!.inflight.some(([, ids]) => ids.length); i++) await new Promise((r) => setTimeout(r, 5));
-      const then = await hi("#3", "b");
-      must(then.status === 200 && !replayed(then) && await n("c") === 3, `the same opening, once a reply settled, gets ${seen(then)}`);
+      const then = await hi("#67", "b");
+      must(then.status === 200 && !replayed(then) && await n("c") === 67, `the same opening, once a reply settled, gets ${seen(then)}`);
     }, open);
   } finally { hold = false; held.forEach((r) => r.end()); peer.closeAllConnections(); peer.close(); }
   // callers whose values have one text, or are nothing in a test of truth, are callers apart; and a caller and an id are no text joined
