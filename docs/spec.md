@@ -188,7 +188,7 @@ service Worker {
 |---|---|
 | queue with at-least-once delivery and no order (SQS standard) | `order none` in the contract, `redeliver`, `dup N` |
 | FIFO queue with deduplication (SQS FIFO) | `order fifo` per message group (the key), `redeliver` |
-| partitioned log (Kafka) | `order fifo` per partition key, `redeliver` (reprocessing from the last committed offset) |
+| partitioned log (Kafka) | `order fifo` per partition key, `redeliver` (reprocessing from the last committed offset), with `dedup` on the port if a key can have more than one message without its `Ack` |
 
 That the real broker behaves like its row is an assumption, which no proof covers.
 
@@ -1651,33 +1651,31 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
 - **Monitors.** Every property is checked at every event. A step that breaks a property, sends outside the
   protocol, overflows a queue or hits a runtime error is refused as a whole: the instance keeps its state,
   nothing is sent, and the violation is returned (and passed to `onViolation`).
-- **In flight.** A message the component sent stays in flight until the transport calls `settle(entity, port,
-  id, how)` (`how` is `"taken"`, the default, when the peer took it, `"lost"` when it was lost; `id` is the
-  message's `ref` when it has one: a `dedup` replay's copy carries the id of the reply it repeats, and `ref` is its
-  own); the contract's
-  `queue` bounds the messages in flight on a port. The runtime follows each peer's protocol state from what it
-  sees (the messages it takes, and the settlements): a message from a peer that the peer could send only after
-  taking earlier messages still in flight settles them before its step (a lazy receipt), as the semantics frees a
-  queue's place when the peer takes the message, so a peer that answers before its acknowledgement arrives is
-  not refused as `queue_full`. A later `settle` of such a message changes nothing. On a queue the network keeps in
-  order (no `order none`, no `reorder` budget), a message settled as taken settles every earlier one of its queue
-  first: the peer took them before it. The runtime settles only what every explanation of what it saw implies: a
-  settlement says that the peer took a message, not when relative to the peer's messages still on their way, so it
-  keeps, per queue, what the component sent and the points every explanation may have reached
-  (docs/design/durable-l0.md, I6): the ways of the contract, and what a peer that keeps it may do and the contract does
-  not show, such as its own contract timeout or its own `max`. On a port with a `loss` or `dup` budget, or whose queue
-  to the component may be
-  reordered, the explanations include the network's faults it cannot see (C4f): settle a message as soon as the
-  peer takes it there. On the other ports, a peer's message that some explanation could send only after taking a
-  message still in flight, while another explanation sent it without, is taken, and settles nothing that the
-  explanations do not agree on. What stays in flight then does not count against the component where the peer may have
-  taken it: `queue` is compared with what is in flight less what the explanation that took the fewest has taken. So more
-  than `queue` messages can wait for their settlement, up to a bound: with more than `queue + max(queue, 64)` in flight
-  on the queue, the peer's message is not taken (outcome
-  `deferred` with `reason` `"receipt"`, no event, its id not recorded; the sender delivers it again later) until some
-  have settled (docs/design/durable-l0.md, C4r, 6.7 and lemma F; docs/limitations.md). Its step is then made as any
-  delivery's: a message with a value of type `time` or a timeline value is checked against its window at each attempt,
-  and one whose window has passed by then is rejected (`late` or `window`).
+- **In flight.** A message the component sent stays in flight until the transport calls `settle(entity, port, id, how)`
+  (`how` is `"taken"`, the default, when the peer took it, `"lost"` when it was lost; `id` is the message's `ref` when
+  it has one: a `dedup` replay's copy carries the id of the reply it repeats, and `ref` is its own); the contract's
+  `queue` bounds the messages in flight on a port. The runtime follows each peer's protocol state from what it sees
+  (the messages it takes, and the settlements): a message from a peer that the peer could send only after taking
+  earlier messages still in flight settles them before its step (a lazy receipt), as the semantics frees a queue's
+  place when the peer takes the message, so a peer that answers before its acknowledgement arrives is not refused as
+  `queue_full`. A later `settle` of such a message changes nothing. On a queue the network keeps in order (no `order
+  none`, no `reorder` budget), a message settled as taken settles every earlier one of its queue first: the peer took
+  them before it. The runtime settles only what every explanation of what it saw implies: a settlement says that the
+  peer took a message, not when relative to the peer's messages still on their way, so it keeps, per queue, what the
+  component sent and the points every explanation may have reached (docs/design/durable-l0.md, I6): the ways of the
+  contract, and what a peer that keeps it may do and the contract does not show, such as its own contract timeout or
+  its own `max`. With a `loss` budget the explanations include a message that its sender gave up and that arrives
+  later, or never. On a port with a `dup` budget, or whose queue to the component may be reordered, they include the
+  network's faults it cannot see (C4f): settle a message as soon as the peer takes it there. On the other ports, a
+  peer's message that some explanation could send only after taking a message still in flight, while another
+  explanation sent it without, is taken, and settles nothing that the explanations do not agree on. What stays in
+  flight then does not count against the component where the peer may have taken it: `queue` is compared with what is
+  in flight less what the explanation that took the fewest has taken. So more than `queue` messages can wait for their
+  settlement, up to a bound: with more than `queue + max(queue, 64)` in flight on the queue, the peer's message is not
+  taken (outcome `deferred` with `reason` `"receipt"`, no event, its id not recorded; the sender delivers it again
+  later) until some have settled (docs/design/durable-l0.md, C4r, 6.7 and lemma F; docs/limitations.md). Its step is
+  then made as any delivery's: a message with a value of type `time` or a timeline value is checked against its window
+  at each attempt, and one whose window has passed by then is rejected (`late` or `window`).
 - **Keys.** On a keyed port, `receive(entity, port, msg, values, { key })` names the conversation, and each
   outbound message has `key`. A `per` component's instance key is the entity with `#` in front
   (`instanceKey` changes it). **Two instances never have one key**: an entry (a message, a read, a tick) for an entity

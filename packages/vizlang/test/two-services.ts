@@ -743,7 +743,7 @@ const MUTATIONS: { name: string; edits: Edit[]; net?: true }[] = [
   { name: "a unit is cut at the message rejected in it (L0-F16)", edits: [{ from: "if (refused(d)) break;", to: "if (!takes(d)) break;", file: "durable/index.ts" }] },
   { name: "the side of a conversation that a timeout closed goes on (L0-F17)", edits: [{ from: "      inst.peer.delete(qk);\n      if (this", to: "      if (this" }] },
   { name: "the answer of a unit that a timeout discarded settles the next one (L0-F16, L0-F17)", edits: [{ from: "=> this.answered(x, qk, token, how,", to: "=> this.answered(x, qk, p.token, how,", file: "durable/index.ts" }] },
-  { name: "what a timeout discarded comes before the next message (L0-F17)", edits: [{ from: "add({ ...n, m: CLOSED, y: [], f: [], g: joined(g, joined([...new Set(y)].sort(), f)) });", to: "add({ ...n, m: CLOSED });" }] },
+  { name: "what a timeout discarded comes before the next message (L0-F17)", edits: [{ from: "add({ ...n, m: CLOSED, y: [], f: [], g: joined(y.reduce(more, g), f) });", to: "add({ ...n, m: CLOSED });" }] },
   { name: "the peer tells one exchange from another (L0-F17)", edits: [{ from: "if (kind === \"plain\" || isRR(p)) return [{", to: "if (kind !== \"keyed\" || isRR(p)) return [{" }] },
   { name: "a timeout of the peer discards nothing that it sent (L0-F18)", edits: [{ from: ".filter((e) => this.peerEnds(i, e)) : []);", to: ".filter((e) => !i && !e) : []);" }] },
   { name: "a timeout drops what every conversation has in flight", edits: [{ from: "      inst.inflight.delete(qk);\n", to: "      for (const x of inst.inflight.keys()) inst.inflight.set(x, []);\n" }] },

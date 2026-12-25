@@ -62,8 +62,8 @@ breaking changes.
   settlement from then on, until the conversation ends (on a port without conversations, for good), where the client's
   next message settled it before; nothing is lost for it. Let the queues drain before going back to an older version.
   One wait is left, in a contract with two loops, after a contract timeout (L0-F15, open). And one loss: where
-  `serveHttp` gives a message up after its tries and goes on, and the old request arrives after all, the other end can
-  take it for a later one (L0-F19, open).
+  `serveHttp` gives a message up after its tries and goes on, on a port without a `loss` budget, and the old request
+  arrives after all, the other end can take it for a later one (L0-F19, open there).
   `test/two-services.ts` plays two services against each other, in memory and over HTTP, and fails on a wait without
   end; `test/honest-peers.ts` records that none of its messages waits.
 - **A message lost between two durable services, since another one of the same step was rejected (L0-F16 of
@@ -114,6 +114,25 @@ breaking changes.
   apart from the runtime, and compared over every contract of a small size (`test/peer-worlds.ts`). Some receipts are no
   longer inferred (about 2% of those of the test programs). Where the peer has a contract timeout, a message that comes
   with more than `queue + max(queue, 64)` in flight may wait for their settlement where it did not before.
+- **A broker that delivered again after a contract timeout of the component could lose a message of it (L0-F20).** The
+  timeout dropped the mark of the message that the broker may repeat. If the handler opened the conversation again, the
+  redelivery then settled what the component had sent since. The rule now follows a definition of the broker: it
+  delivers again the message it sent last, or the one the component took last, at any time, until it takes an `Ack` of
+  it. The same loss came where a redelivery was discarded by a timeout of the broker, given up or overtaken, and arrived
+  after a later message. Both are played by `test/peer-worlds.ts`, which now has brokers, and ports with several budgets
+  at once. A log that is read again repeats older messages too: with more than one message of a key without its `Ack`,
+  such a port needs `dedup` (L0-F21, open; docs/spec.md).
+- **A late message of a conversation that a contract timeout closed could settle a new one, with a peer that starts
+  again.** A peer that is not a VIZ service may forget a conversation that ended and begin anew while the message that
+  the timeout discarded is still on its way. The runtime now expects that message in the new conversation too.
+- **A message that its sender gave up within a `loss` budget could make the runtime lose another one (L0-F19).** After
+  its tries `serveHttp` goes on with the next message, and the request that was given up may still arrive. The runtime
+  took it for sent in its order, and could settle a message that the other end never had. On a port with `loss` such a
+  message is now expected at any later time, or never. Fewer receipts are inferred there: a message that the component
+  sent more often stays in flight until the transport settles it. It takes no room from the component: with `loss`,
+  `queue_full` no longer comes only since the transport settles late. A stored instance with such a port is corrected as
+  it is read (the field `sides`, above). Without a `loss` budget a message must not be given up, and what happens when
+  one is, as `serveHttp` does, is open, with its solutions compared (docs/design/durable-l0.md).
 - **What the host is told.** A port on which the component itself opens conversations that do not settle, past
   `max + 65`, gives the notice too, also when one step opens many: it says how many there are after the step. A promise
   that `HandOff.ended` returns and that rejects goes to `onNotice`, as what it throws does; it could end the process.

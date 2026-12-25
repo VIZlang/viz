@@ -659,7 +659,7 @@ const MUTATIONS: Mutation[] = [
   { name: "unit-counts-forgotten", what: "PO11 (i): a refused unit's commit keeps the counts of the observations as before the unit (the next occurrence gets the number of one recorded)", file: "runtime/index.ts",
     edits: [["...(a.obs ? { obs: a.obs } : {}) };\n  }", "...(b.obs ? { obs: b.obs } : {}) };\n  }"]] },
   { name: "rejected-moves-nothing", what: "L0-F8: a message of an honest client that the component rejects does not move the client's side (its next message then settles one it never took)", file: "runtime/index.ts",
-    edits: [["const moved = sent(this.peerClosure(i, logOf(was), was.cfg)), cfg", "const moved: PeerConf[] = [], cfg"]] },
+    edits: [["sent(this.peerClosure(i, logOf(was), was.cfg)), m), cfg = [", "[], m), cfg = ["]] },
   { name: "unit-refused-whole", what: "L0-F16: a unit is refused whole for a message rejected in it, or refused past `max`", file: DUR,
     edits: [["(!inp && last.outcome === \"discarded\");", "(!inp && last.outcome === \"discarded\") || (unit && !ds.every(takes));"]] },
   { name: "unit-stops-at-a-rejection", what: "L0-F16: what follows a rejected message of a unit has no outcome", file: DUR,

@@ -40,7 +40,7 @@ const SEEDS = 546, WALKS = 12, STEPS = 34, LONG = 4, DAY = 86_400_000;
 const DEFERRED = 0;
 /** the messages that a later one of their peer settled, all in all: fewer is a receipt that is no longer inferred, more is
  *  one that needs a proof */
-const SETTLED_BY_SEND = 212;
+const SETTLED_BY_SEND = 207;
 const FORMS = ["", "late", "line", "date", "timeout", "dedup", "dup", "loss", "reorder", "redeliver", "dead_letter", "redeliver_dedup", "redeliver_loss"] as const;
 const KINDS = ["plain", "keyed", "instance"] as const;
 type Form = (typeof FORMS)[number];
@@ -553,21 +553,20 @@ const MUTATIONS: { name: string; edits: Edit[]; tight?: 0 | 1 | 2; at?: number }
   { name: "the side of a conversation that a timeout closed goes on (L0-F17)", edits: [{ from: "      inst.peer.delete(qk);\n      if (this", to: "      if (this" }], at: 12 },
   { name: "after a timeout the peer is at the start alone", edits: [{ from: "      inst.peer.delete(qk);\n      if (this", to: "      inst.peer.set(qk, { log: [], n: 0, cfg: [{ e: this.sem.ports[i].contract.initial, p: [], f: [], u: [] }], fol: [{ e: this.sem.ports[i].contract.initial, p: [], f: [], u: [] }] });\n      if (this" }], at: 1 },
   { name: "a timeout's handler has less room than a new conversation (rule 2)", edits: [{ from: "=== this.qkey(i, key) ? 0 : this.peerPassed(", to: "=== this.qkey(i, key) ? -(inst.inflight.get(this.qkey(i, key))?.length ?? 0) : this.peerPassed(" }], at: 13 },
-  { name: "what a timeout discarded comes before the next message (L0-F17)", edits: [{ from: "add({ ...n, m: CLOSED, y: [], f: [], g: joined(g, joined([...new Set(y)].sort(), f)) });", to: "add({ ...n, m: CLOSED });" }], at: 13 },
+  { name: "what a timeout discarded comes before the next message (L0-F17)", edits: [{ from: "add({ ...n, m: CLOSED, y: [], f: [], g: joined(y.reduce(more, g), f) });", to: "add({ ...n, m: CLOSED });" }], at: 13 },
   { name: "past the bound on a side, one state is kept", edits: [{ from: "cfg = cfg.map((c) => ({ ...c, p: [], f: joined(", to: "cfg = cfg.slice(0, 1).map((c) => ({ ...c, p: [], f: joined(" }], tight: 1 },
-  { name: "a message dropped past PEER_KEEP is forgotten", edits: [{ from: ": free && !mayTake(c, x.m) ? { ...c, f: [...c.f, x.m].sort() } : c));", to: ": c));" }], tight: 0 },
+  { name: "a message dropped past PEER_KEEP is forgotten", edits: [{ from: ": free ? { ...c, f: more(c.f, x.m) } : c));", to: ": c));" }], tight: 0 },
   { name: "no date is outside its window", edits: [{ from: "|| x.type.k === \"date\" ||", to: "||" }], at: 0 },
   { name: "no contract timeout ends a conversation in the start", edits: [{ from: "if (ct.timeouts?.get(at)?.some((x) => x.dm[0] === S)) add(", to: "if (!at) add(" }], at: 1 },
-  { name: "a redelivery without an id is another message", edits: [{ from: "(id === undefined || mark.id === undefined))", to: "false)" }], at: 2 },
+  { name: "a redelivery without an id is another message", edits: [{ from: "mark.id === undefined || id === undefined ? mark.m === head.m : mark.id === id", to: "mark.id !== undefined && mark.id === id" }], at: 2 },
   { name: "a port the component requires starts from the initial state alone", edits: [{ from: "if (kind === \"plain\" || isRR(p)) return [{", to: "if (!p.provided || kind === \"plain\" || isRR(p)) return [{" }], at: 3 },
   { name: "a unit is refused whole for a message rejected in it (L0-F16)", edits: [{ file: "durable", from: "(!inp && last.outcome === \"discarded\");", to: "(!inp && last.outcome === \"discarded\") || (unit && !ds.every(takes));" }] },
   { name: "what follows a rejected message of a unit is not looked at", edits: [{ file: "durable", from: "if (refused(d)) break;", to: "if (!takes(d)) break;" }] },
   { name: "the peer of a closed conversation does not start again (R2)", edits: [{ from: "this.peerNorm(i, side, this.peerAnew(i, side),", to: "this.peerNorm(i, side, side.cfg," }], at: 5 },
   { name: "an opening refused past max moves the configurations before it, and keeps none", edits: [{ from: "cfg = [...was.cfg, ...moved];", to: "cfg = conv?.o === 0 && moved.length ? moved : [...was.cfg, ...moved];" }], at: 6 },
   { name: "a redelivery that a record answers moves nothing", edits: [{ from: "(copy && !this.redelivers(i))", to: "copy" }], at: 7 },
-  { name: "a bounded side forgets a redelivery at the settlement of the answer (W1)", edits: [{ from: "rd?.end === x.n && x.n > (side.w ?? 0)", to: "rd?.end === x.n" }], tight: 2, at: 10 },
   { name: "the followed runs start again before they take the last message (W3)", edits: [{ from: "this.peerRestart(i, side, this.peerClosure(i, side.log, side.fol!, true), closed)", to: "this.peerClosure(i, side.log, this.peerRestart(i, side, side.fol!, closed), true)" }], at: 11 },
-  { name: "a redelivery tells that the broker took what was sent before (L0-F10)", edits: [{ from: "const left = (c: PeerConf) => ", to: "const left = (c: PeerConf) => (!mark || its.every((x) => x.n > mark.n || hasPassed(c, x.n, ordered))) && (" }, { from: "|| !its.some((x) => x.n === mark.end);", to: "|| !its.some((x) => x.n === mark.end));" }], at: 2 },
+  { name: "a redelivery tells that the broker took what was sent before (L0-F10)", edits: [{ from: "else if (owed) after.push(c);", to: "else if (owed && (!was.rd || its.every((x) => x.n > was.rd!.n || hasPassed(c, x.n, ordered)))) after.push(c);" }], at: 2 },
 ];
 
 const t0 = performance.now();
