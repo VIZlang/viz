@@ -16676,15 +16676,15 @@ const OWN_GATE: Record<string, string[]> = {
 }
 /** the gate written for a mutation, if there is one */
 const ownGate = (name: string): string | undefined => Object.keys(OWN_GATE).find((g) => OWN_GATE[g]!.includes(name));
-/** a mutation with a gate of its own must fail that one; another stops at the first gate it fails, in the order of the gates */
 /** The gate `timers` allows a timer the time for which the machine stood still, so a mutation that is late by less than that passes it on
- *  a slow machine. A mutation needs to be found once, so one that passes is tried again, three times in all; the gate on the
+ *  a slow machine. A mutation needs to be found once, so one written for this gate that passes is tried again, three times in all; the gate on the
  *  code runs once, and none of its failures is forgiven. */
 const TRIES: Record<string, number> = { timers: 3 };
+/** a mutation with a gate of its own must fail that one; another stops at the first gate it fails, in the order of the gates */
 async function mutantRun(mu: Mutation, gates: string[]): Promise<MutantResult> {
   const mod = await loadMod(mu);
   const own = gates.find((g) => OWN_GATE[g]?.includes(mu.name));
-  for (const n of own ? [own] : gates) for (let i = TRIES[n] ?? 1; i > 0; i--) { const fails = await attempt(mod, gateOf(n)); if (fails.length) return { n, fails }; }
+  for (const n of own ? [own] : gates) for (let i = own ? TRIES[n] ?? 1 : 1; i > 0; i--) { const fails = await attempt(mod, gateOf(n)); if (fails.length) return { n, fails }; }
   return null;
 }
 /** prints a mutation's lines; true when it counts as a failure of the suite */
@@ -16840,7 +16840,10 @@ async function workerMain(): Promise<void> {
  *  place there ends with "heap out of memory". */
 const codeSpace = (): number => v8.getHeapSpaceStatistics().filter((x) => /^code_/.test(x.space_name)).reduce((a, x) => a + x.space_used_size, 0);
 /** a worker that holds more compiled code than this takes no other unit: a new one does */
-const CODE_MAX = Number(process.env.VIZ_DURABLE_CODE_MAX ?? 80 * 1024 * 1024);
+const CODE_MAX_SET = process.env.VIZ_DURABLE_CODE_MAX;
+// (Number("") and Number(" ") are 0, which means a new worker for each unit: an empty value is refused, and "0" is not)
+const CODE_MAX = CODE_MAX_SET === undefined ? 80 * 1024 * 1024 : CODE_MAX_SET.trim() === "" ? NaN : Number(CODE_MAX_SET);
+if (!(CODE_MAX >= 0)) throw new Error(`VIZ_DURABLE_CODE_MAX is a number of bytes, not ${JSON.stringify(CODE_MAX_SET)}`);
 
 /** the workers: a unit goes to a free worker, which takes first a waiting part of a pair it has already loaded (its
  *  traces and generated module are kept per process) among the next few */

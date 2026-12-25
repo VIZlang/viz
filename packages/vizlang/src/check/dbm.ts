@@ -150,3 +150,61 @@ export class Zone {
     return this.m.map((b) => (b === INF ? "i" : String(b))).join(",");
   }
 }
+
+/** An exact look-up of the states of the search with time (item 11, docs/design/item11-timed.md, 3.2): state `id` is the
+ *  record `disc[id]` and the zone `zones[id]`, in the lists of the search; here are only the ids, in an open-addressing table
+ *  at most half full, with the hash of each. Records and bounds are compared in full: the hash only skips comparisons.
+ *  A record's states are here once it has more than `FEW` of them: fewer are looked at one by one, which costs less. */
+export class ZoneTable {
+  static readonly FEW = 8;
+  private ids = new Uint32Array(0); // id + 1, or 0 for none
+  private hashes = new Uint32Array(0);
+  size = 0;
+  /** the zones that `has` compared, for the test of what the search costs */
+  compared = 0;
+  /** `constantHash`: for tests, every state with one hash */
+  constructor(private readonly disc: readonly number[], private readonly zones: readonly Zone[], private readonly constantHash = false) {}
+  private hash(d: number, m: readonly number[]): number {
+    if (this.constantHash) return 7;
+    let h = Math.imul(d ^ 0x811c9dc5, 0x01000193);
+    for (let k = 0; k < m.length; k++) h = Math.imul(h ^ (m[k] === INF ? 0x7fffffff : m[k] | 0), 0x01000193), h ^= h >>> 15;
+    h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+    return (h ^ (h >>> 13)) >>> 0;
+  }
+  /** Whether a state in the table has the record `d` and the bounds of `z`. */
+  has(d: number, z: Zone): boolean {
+    if (!this.size) return false;
+    const mask = this.ids.length - 1, h = this.hash(d, z.m), m = z.m;
+    for (let i = h & mask; this.ids[i] !== 0; i = (i + 1) & mask) {
+      if (this.hashes[i] !== h) continue;
+      this.compared++;
+      const id = this.ids[i] - 1, o = this.zones[id].m;
+      let k = this.disc[id] === d && o.length === m.length ? 0 : -1;
+      while (k >= 0 && k < m.length) k = m[k] === o[k] ? k + 1 : -1;
+      if (k >= 0) return true;
+    }
+    return false;
+  }
+  /** Adds state `id`, which is not there. */
+  add(id: number): void {
+    if (2 * (this.size + 1) > this.ids.length) {
+      const ids = this.ids, hashes = this.hashes, n = Math.max(64, 2 * ids.length);
+      this.ids = new Uint32Array(n);
+      this.hashes = new Uint32Array(n);
+      for (let i = 0; i < ids.length; i++) if (ids[i] !== 0) this.put(ids[i], hashes[i]);
+    }
+    this.put(id + 1, this.hash(this.disc[id], this.zones[id].m));
+    this.size++;
+  }
+  private put(entry: number, h: number): void {
+    const mask = this.ids.length - 1;
+    let i = h & mask;
+    while (this.ids[i] !== 0) i = (i + 1) & mask;
+    this.ids[i] = entry;
+    this.hashes[i] = h;
+  }
+  /** Lets go of everything. */
+  release(): void { this.ids = new Uint32Array(0); this.hashes = new Uint32Array(0); this.size = 0; }
+  /** For tests: the bytes it holds. */
+  held(): number { return this.ids.byteLength + this.hashes.byteLength; }
+}

@@ -33,7 +33,9 @@ hash of the long texts and the parse), the walk of `orderedIn` 6%.
   states have one record: the store holds a discrete part once.
 - **A successor is looked up once**, by its bytes, which gives its record `d` (an equal one or a new one). `byRecord[d]`
   lists the states with that record. The successor is added unless its zone is inside the zone of one of them. The first
-  look-up of section 1, by the whole text, is gone (3.2), and no text of a zone is written.
+  look-up of section 1, by the whole text, is gone (3.2), and no text of a zone is written. A record with more than 8 states
+  has them in a table too (`ZoneTable`, `dbm.ts`), found by the record and the bounds of the zone, compared in full: most
+  successors are a state already stored, and the scan of the list is for the others.
 - **The state to expand** is the record decoded, and the values present are `#1 … #n`, with `n` stored with the record; where
   the memo of the pure externals alone holds two of them or more, they come in the order of `canonical`, as before (3.3).
 - **The acceleration** (item 7) asks whether a successor has the discrete part of the state expanded: `disc[id] === d`. The
@@ -84,7 +86,8 @@ So a successor whose text was found at step 2 would also have been stopped at st
 and 3 together therefore say: *not added exactly when a stored state has its `K` and a zone around its own*. By 3.1 "the
 same `K`" is "the same record", so `byRecord[d]` is the list that step 3 read, in the same order, and the answer is the
 same. By induction on the successors, the same states are added, in the same order, with the same ids, predecessors and
-successor numbers.
+successor numbers. The table changes no answer: it says yes only for a stored state with the same record and the same bounds,
+whose zone is around the successor's, and after a no the list is read.
 
 A record may be written for a successor that is not added only if the record was there before: a new record has no state,
 and its first successor is added. (In the acceleration, a zone is made before it is known to be stored; its record is the
@@ -149,19 +152,110 @@ Two things may then differ:
   same up to names. This happened without time too.
 
 The check then ended in an internal error, for a violation that is one of the program. Now, when the replay misses and the program has a
-pure external, it starts again and keeps the memo of its state in the order of the stored form (`withMemo`: the entries sorted by
-their text with the names of `canonical`). The state it expands is then the search's with each name replaced by the run's, the
+pure external, it starts again and keeps the memo of its state in the order of the stored form (`asStored`: the order that `canonical` finds on the very state
+that the search stored). The state it expands is then the search's with each name replaced by the run's, the
 entries of the memo in the same places, so `canonical` names the values of the two in the same order, in this state and in the
 next: the successor of a number is the same in both, and so is its form. The order of the memo decides nothing else: a step
 looks an answer up by its call. (In the search without time, which takes `#1 … #n`, the values are those of the run's state in the order that
 gives the stored form, before its memo is sorted.) The first replay is as it was, so a counterexample found without this stays
 the one it was; and `viz run` replays the new one before it is given, as for every program with a pure external.
 
-Can that error still come another way? For a program of the language, what `canonical` sorts is what a run may have in another
-order: the memo, above; the used keys, which are looked up by value and name nothing (3.3); and the entries of maps and sets,
-which are followed by pairs (item3-proof.md, 9.1). Everything else is in the order of the steps in both. So no other way is
-known, by this argument and not by a proof of the code; the error stays in it as a check. A host's own component may
-give another answer to the same call, and then the error is right.
+With a map or a set the replay goes by pairs when the stored forms alone find no successor (item3-proof.md, 9.1): beside the run's
+state it keeps its mate, with the entries in the search's order. Two entries that tie may stand in the run in the other order. Then
+`canonical` exchanges their names in the run's state, and a memo sorted by those names is in another order than the search's,
+which the names that the memo alone gives follow. So the mate does not take its memo from the run as it is: like its entries,
+the memo is put in the order that it has in the mate's own successor (`orderedAs`), and then in that of the stored form. Before, this program ended in the internal error: a map with two
+tied entries, each of them in a call with one of two values that no other place holds.
+
+**The clocks in the text.** `canonical` sorts entries by their text, and the text of an entry with an instant or a timer has the number
+of its clock. The search numbers the clocks 1, 2, … before it sorts (`normalize`: `handlesOf` meets the variables, then the entries in the order in which the
+step left them), while in the run a clock has the number of the moment when it was made. So the texts of two entries that differ by their clocks alone may
+compare one way in the search and the other way in the run, where one step sets the clock of the second entry first; and in the search itself, a
+state that is sorted and then numbered again may be sorted otherwise (the text of clock 10 comes before that of clock 9: the entries that have them
+change places at each sort). The names and the order therefore come from one state
+in both: `formOf` of the successor as the step left it (without time, the successor, or the one that stands for its orbit),
+which the search stores and on which the replay calls `canonical` (`formed`, `asStored`). Its result says which place each entry of a
+collection and of the memo had, and the replay moves its own entries to those places. For an order that a stored form depends on, it sorts neither a state
+with the run's clocks nor one already sorted. (The values that the environment may choose are still read from the run's own state. With a
+collection their order decides nothing, since the first successor with the stored form is taken; without one there is no entry to sort.) Before, two tied entries with an instant set by one step, or with a timer started by one step, ended in the internal error.
+
+**Lemma M.** *For a program of the language, let the second replay (the memo as stored) be at state `j` of the chain, whose stored
+state is `r`. Without a map or a set, the state it expands is `r` with its values, message ids and clocks renamed one to one,
+each list in the order of `r`, the used keys and the forgotten values aside, whether a step led there or a skip of periods. With one, that holds of the mate, and the run's
+state is the mate up to the order of the entries and of the memo. With layer B (3.6) it holds up to the order of the conversations of its ports.*
+
+The renaming of the clocks is one to one and need not keep the order of their numbers: the lemma does not say that the texts of two entries compare the same way in
+the state and in `r`.
+
+*Proof.* By induction on `j`. At the start there is no entry, no call and no conversation. For the step, take the renamed state `m` of
+`r` (the run's own, or the mate). The step function reads names and the numbers of clocks by equality alone, and `m` has the lists of `r` in the same
+order, so its successors are those of `r`, renamed, in their order when the values present are taken in that of `r`, and one of
+them, `m'`, has the stored form of the next state `r'`. (Under layer B its conversations may be in another order: Lemma B1.) Whichever
+successor with that form is taken, equal forms are one JSON text.
+
+Let `f` be the state that `formed` makes of `m'`. This is where the order of the text counts, the numbers of the clocks in it, and it is
+used on `f` only. `r'` is `canonical(f)`: the search made it from its own successor, whose form is the same text. `f` is `m'` with its clocks numbered by the
+places where `handlesOf` meets them, so each list of `f` has the order that it has in `m'`, and the numbers do not depend on those that the run gave. `canonical` takes the
+lists of `f` to those of `r'` by a permutation of each and a one-to-one renaming of the values, memo included, and the replay applies these
+permutations to `m'`. So the result has the lists of `r'` in their order, whatever the ties: an entry goes with its place and not with its text. (Equal texts of two
+calls are one call, so the memo has no tie.) The values, message ids and clocks of the result are those of `r'` renamed one to one, by the renaming of `canonical` and
+the numbering of `f`, both one to one. The numbers in `r'` are those of `f`, given before the sort; the next step numbers the
+clocks of its successor again, by the order of the lists, which is one in both.
+
+With a map or a set, the run's state `x` has the same step as the mate (Lemma R (ii); an answer is looked up by its call, so the order of the
+memo changes no step). It leads to a state with the same entries and the same calls, which the replay
+puts in the order of `m'` before it takes `f`.
+
+After a skip of periods, `r'` is `canonical` of the successor of the first firing with the zone of the landing (`landing`), and the periods lead
+to a state that is this successor renamed, up to the order of its lists. Each period drops answers and adds new ones, in the order of its calls, so the memo is in
+that order and not in the one of `r'`. That matters: no value is in the memo alone here (`tidy` drops at each step the calls with a value that nothing else
+holds, so such a call is in one state only, and a cycle comes back to its record), but the next step may close a conversation and leave two values in the memo alone,
+and `canonical` then names them in the order of the memo. So this state gets its places as every other does. For the mate, the replay first puts the
+entries in the order that they had in the successor of the firing (`carry`). Then it takes `f` and the permutations, as above. The order in which the periods left
+the memo does not count for `f`: every value has its name from elsewhere in the state, before the memo is read, and two different calls then have two different texts, so
+the sort gives one order. The result has the lists of `r'` in their order.
+
+During the periods themselves the state has not these places, and needs none: a period runs the action of the first firing again, visits the entries by their
+keys, looks an answer up by its call, and its state is compared with the stored form. `carry` also reads the names of the state before the firing, `r` renamed, from the form of that state,
+already sorted and numbered again. There this changes nothing: a firing is a cycle only when every clock keeps its canonical place
+(`cycleOf`), so the numbers in `r` already are 1, 2, … in the order of its sorted entries, the new numbering is that of `r`, and
+sorting `r` leaves it as it is. (The build compares the two forms, and stops if they differ.) ∎
+
+**Where the invariant is kept.** *The state that the replay goes on from has its memo, and the mate its entries and its memo, in the places of
+the stored form.* `follower` holds both states, and one function gives them, `stand`; no other code can assign them. What calls it:
+
+| The replay stands at | Called with | Why the places are those of the record |
+|---|---|---|
+| the start | the initial state, with no clock | no entry, no answer: nothing to place |
+| the successor of a step, without a pair | the successor found, its zone and its constraints | the step of the proof: `f` is what the search stored |
+| the same, by pairs | that successor, and the same with its entries in the order of the mate's successor | the same for the mate; the run's own entries stay as they came in, and no number of a successor is read from them |
+| the end of a skip of periods | the state after the last period, and the same with its entries in the order of the firing's successor | the paragraph on skips |
+
+The other ways to a counterexample have no assignment of their own:
+
+- the violating step starts from the state where the replay stands, and nothing is replayed after it;
+- past a cut (D6), the replay lists more runs of a state, and takes one by the same function;
+- the accelerated search's own counterexample is the replay with time, with its skips; the search without acceleration that runs in its place
+  has a replay of its own, from its own start;
+- with layer B, `formed` is the state that stands for the orbit, and the conversations are left as they are (3.6);
+- the workers only expand states: their violation is replayed by the same function in the process that owns the store;
+- without time and with timelines the replay is the same loop, without clocks.
+
+The first replay does not sort the memo, and claims the invariant of the entries of the mate only. With `VIZ_SELFCHECK_ENCODING=1`, `stand` compares the
+state that it gives with the decoded record, list by list and place by place, up to a one-to-one renaming of the values and the clocks
+(`inPlaces`), and the check stops if they differ. So a new way to a state that forgot the order ends in an error in the tests, also when the counterexample comes out right.
+
+What the proof uses of the parts of a state that can hold a clock: a timer of an entry is a field that `handlesOf` meets with the instants of
+that entry, in the order of the entries; a date is an index in its field, with no clock, and the clocks of the date clock itself come after the lists; the
+timeouts of conversations and the instants of properties come after the lists too. An entry of a set has no clock, a value
+of a timeline is in no entry, and maps do not nest.
+
+So the second replay finds a successor at every step, for a program of the language, but where Lemma R's list of the runs past
+a cut passes the budget, and then the result is `inconclusive` with that reason. The lemma is about the replay's choice of
+a successor. That the code does what the lemma reads is tested and not proved, so the error stays in it as a check; so
+does the comparison with `viz run`. A host's own component may give another answer to the same call, and then the
+error is right. A program with neither a pure external, nor a map, a set or layer B has one replay, whose state is `r`
+renamed at every step for the same reason.
 
 **The values forgotten.** During a replay a state may also list the values that the search forgot (`fg`), which no stored form
 has. An ordered value among them has no rank: `canonical`, the encoder and the order of the entries take the ranks
@@ -191,7 +285,7 @@ the zone and the constraints of the acceleration stay as they were made; the acc
 
 - **The values present** are those of the record, so they are taken after the layer has chosen. The replay accepts any successor
   with the stored form, as with a map or a set, and not the one of the number only. When it starts again with the memo in the
-  order of the stored form, the names that order the memo are those of the state that stands for the orbit.
+  order of the stored form, the names that order the memo are those of the state that stands for the orbit (`formed`).
 - **The bound** (`OrbitBound`) is found while the order is chosen, before the store is asked to begin a record. The search
   that is made again has a store and lists of its own, and the discrete parts given to the tests are cleared before it.
 - The two self-checks, of the encoding and of the layer, run at once too. The second makes forms and no record, so the first
@@ -199,22 +293,32 @@ the zone and the constraints of the acceleration stay as they were made; the acc
 
 ## 4. Measurements
 
-The built checker, release/0.2 without this change and with it, in processes that alternate, seven of each, and five for the
-two programs with the most states (AMD Ryzen 7 3800X, Node 20.14, Windows 10). The machine was busy with other work: the runs of
-one version differ by 10 to 40%, and a median moves by up to half between sessions, so only the two columns of a row compare.
-The second, third and fourth programs are larger variants of `examples/cart`, `frontend-dates` and `entry-time`.
+The built checker, release/0.2 before this change and with it, in processes that alternate, seven of each, five for the
+two programs with the most states and those with two timers, and three for the last (AMD Ryzen 7 3800X, Node 20.14, Windows 10).
+The machine was busy with other work: the runs of one version differ by 10 to 40%, and a median moves by up to half between
+sessions, so only the two columns of a row compare. The second, third and fourth programs are larger variants of
+`examples/cart`, `frontend-dates` and `entry-time`. The last four have two timers whose periods drift apart, so that one discrete
+part has up to thousands of zones.
 
 | Program | States | Before, ms (least to most) | After, ms | Ratio | Resident memory at the end, MB |
 |---|---|---|---|---|---|
-| `test/conformance/cases/frontend-keyed` | 15,221 | 6923 (6744 to 7471) | 3186 (3009 to 3256) | 2.2 | 164, 106 |
-| a cart with more items | 6,102 | 3198 (3117 to 3349) | 1287 (1250 to 1363) | 2.5 | 117, 75 |
-| dates over more days | 70,050 | 9669 (9441 to 12182) | 4072 (3838 to 4498) | 2.4 | 335, 128 |
-| instants in more entries | 89,265 | 23624 (21055 to 26239) | 6587 (6024 to 7824) | 3.6 | 545, 191 |
-| `examples/cart` | 2,216 | 927 (868 to 989) | 450 (434 to 471) | 2.1 | 95, 71 |
-| `test/conformance/cases/frontend-dates` | 5,262 | 859 (796 to 983) | 500 (481 to 613) | 1.7 | 101, 72 |
-| `test/conformance/cases/entry-time` | 1,931 | 639 (617 to 677) | 413 (387 to 430) | 1.5 | 92, 69 |
-| `examples/daily-cutoff` | 1,143 | 236 (198 to 282) | 191 (163 to 205) | 1.2 | 69, 66 |
-| `test/conformance/cases/faults` (no time) | 7,879 | 395 (369 to 436) | 400 (383 to 420) | 1.0 | 60, 60 |
+| `test/conformance/cases/frontend-keyed` | 15,221 | 4351 (4116 to 4461) | 2010 (1968 to 2067) | 2.2 | 162, 105 |
+| a cart with more items | 6,102 | 2316 (2103 to 2476) | 897 (876 to 988) | 2.6 | 116, 74 |
+| dates over more days | 70,050 | 10569 (9555 to 10723) | 4306 (4126 to 4825) | 2.5 | 333, 127 |
+| instants in more entries | 89,265 | 20207 (19379 to 22022) | 5810 (5717 to 6450) | 3.5 | 545, 190 |
+| `examples/cart` | 2,216 | 1019 (976 to 1054) | 512 (473 to 585) | 2.0 | 94, 70 |
+| `test/conformance/cases/frontend-dates` | 5,262 | 997 (892 to 1197) | 598 (556 to 661) | 1.7 | 100, 70 |
+| `test/conformance/cases/entry-time` | 1,931 | 657 (553 to 730) | 406 (379 to 423) | 1.6 | 90, 68 |
+| `examples/daily-cutoff` | 1,143 | 202 (189 to 214) | 168 (153 to 172) | 1.2 | 68, 65 |
+| `test/conformance/cases/faults` (no time) | 7,879 | 346 (312 to 360) | 337 (333 to 362) | 1.0 | 58, 58 |
+| two timers, periods of 1,500 and 10 ms | 5,383 | 568 (547 to 600) | 304 (295 to 326) | 1.9 | 93, 70 |
+| the same, 5,000 ms | 17,798 | 2174 (2069 to 2376) | 1144 (1138 to 1296) | 1.9 | 129, 92 |
+| the same, 5,000 ms and eight messages | 45,178 | 7767 (7721 to 7887) | 4049 (3986 to 4148) | 1.9 | 208, 106 |
+| the same, 15,000 ms | 53,249 | 15420 (12249 to 17208) | 12632 (9782 to 13264) | 1.2 | 204, 103 |
+
+The first version of this change had no table of zones (section 2) and scanned the list for every successor. That is as fast
+where a discrete part has few zones, and slower where it has many: 96.6 s in the place of 33.5 on the last program, one run of
+each in a busier session, and 21.5 with the table. What is left there is the scan for each new state, which the search had before too.
 
 Each change by itself, over the one before it:
 
@@ -252,14 +356,19 @@ Three more were tried and are not in the code:
   timers, request clauses and reads, forgotten keys, named zones), each with the default options, a budget of 37 states,
   every order, accelerated, and with the counterexample of the accelerated search itself (some after a jump and some after a
   tail, or the test fails): the result and the set of discrete parts are the same with the self-check and without it, and,
-  for each of these options at 300 states at most, with every hash the same. The same for six programs written by hand (a
-  set of ordered values whose texts and ranks are in another order, the memo that alone holds two values), and for programs run
+  for each of these options at 300 states at most, with every hash the same. The same for thirteen programs written by hand (a
+  set of ordered values whose texts and ranks are in another order, the memo that alone holds two values, entries that tie, alone and with an instant
+  or a timer each, a discrete part with hundreds of zones), and for programs run
   as a host's own component, with a violation, and one after a jump and after a tail. The counterexamples of 3.3 and 3.4, with
-  the number of states and the value that they had before, where they had one. That none of the four signals has a stack trace.
-  Then 27 mutations, each of which fails on the program it names: a part of time left out of the record, the used keys
+  the number of states and the value that they had before, where they had one, now with the self-check. Twelve random programs whose counterexample skips periods that renew the
+  answers kept, before a step that leaves two values in the memo alone. That none of the four signals has a stack trace.
+  How many zones the search compares on the program with hundreds of them (a count, not a time): at most 100,000 for 1,132
+  states and 3,549 successors.
+  Then 40 mutations, each of which fails on the program it names: a part of time left out of the record, the used keys
   or the entries in another order, an ordered value sorted by its own text, zones compared the other way round, or with the
   first state only, or across records, the replay without the zone, a host's state taken for any other, a key added to each
-  kind of record that the stored form writes key by key, the replay of 3.4 left out, and others.
+  kind of record that the stored form writes key by key, the replay of 3.4 left out, the memo of a
+  pair left in the order of the run, the entries sorted by the run's own clocks, or a second time, the table of zones not asked, or one that forgets states or compares less, and others.
 - `test/brokers-orbit.ts`: with layer B, the programs with time and a quarter of the others give, with both self-checks at once,
   the output they give without them, and a program with time that passes the bound gives the reference's output and discrete
   parts. A mutation that stores the state itself with time, one whose replay compares it, and one that keeps the discrete
@@ -281,6 +390,18 @@ Three more were tried and are not in the code:
   `--brokers`, against the checker with this change alone: 25,926 comparisons (three eighths of the random programs), none
   different. With `--brokers native`, against the one with layer B alone: 8,099 (no random program), none different but 8 that
   ended in the internal error and now give a violation.
+  After the table of zones and the pairs of 3.4 were added, against the checker without them: 9,707 comparisons without
+  `--brokers` and 706 with it, none different; and 576 programs made with entries that tie, a map or a set, with time, with a
+  timeline and without: 72 that ended in the internal error give a violation, and the other 504 the same output. The accelerated
+  search's own counterexamples of a third of them: 24 errors that are now a violation, and 168 the same.
+  After the order of 3.4 was taken from the stored state (`formed`), against the same checker: those 9,707 and 706 again, none
+  different. 936 programs whose tied entries hold an instant, two, a timer, both, a date or another value, set in one step in either order,
+  with a periodic timer and without: 114 errors that are now a violation, and 822 the same output (468 of them stop at the budget of 20,000
+  states). The accelerated search's own counterexamples of 156 of them: 64 errors that are now a violation, some after a tail, and 92 the same. 512 programs
+  whose periodic timer may exchange the two entries, in three modes: 1,536, none different.
+  After the one place where the replay's states are given (`stand`), against the same checker, in the two accelerated modes: 7,128
+  comparisons on the corpus, the programs written by hand and the random ones, 58 counterexamples that skip periods which renew the answers kept, and 512 on
+  the programs that exchange entries, none different; and 131 of tied entries, 29 of them errors that are now a violation, the others the same.
 
 ## 6. What remains
 
