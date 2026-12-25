@@ -413,6 +413,18 @@ breaking changes.
   corpus (the design document, 15.1), `scripts/bench.ts` has the broker family in both modes and `scripts/bench-scale.ts` takes
   `--brokers`. Two rows of the document's section 1.3 are corrected (92,028 and
   209,450 states in the reference; no count of the checker changed). Layer A is not built (Q7).
+- **`--brokers native` searches with fewer states (item 3 of 0.2, milestone M2; docs/design/item3-proof.md, 15.2).** On a
+  port with `redeliver` or `dead_letter` that meets the condition NB, the search stores one state for all the orders of the
+  port's conversations (layer B). The result is the same and every counterexample replays with `viz run`; of several
+  violations of one depth, another may be reported. A state whose conversations hold each other's keys in too many ways
+  makes the search start again without the reduction (the condition `bound` in `failed`). `search` says `"searched_by":
+  "native"` and `"layers": ["B"]`. Two more cases fail NB: a component not written in the language, and `--accelerate` on a
+  program with time. Only `--brokers native` changes: without the option, and with `reference`, every output is the same,
+  byte for byte. New test: `test/brokers-orbit.ts`. The document claimed counterexamples of the same length; they can differ
+  by one step, and it now says when.
+- **F9', off and for review: a broker that redelivers until it takes the `Ack`, and `dead_letter N` as a count of deliveries
+  (docs/design/f9-redelivery-proof.md).** The step function has both rules, and no program can turn them on, so no output
+  changes. `test/f9-prime.ts` holds the rules, the proof's two statements and the list of the outputs that they would change.
 - **Acceleration of periodic timers: `viz check --accelerate` (item 7 of 0.2, milestones M1 to M5;
   docs/design/item7-proof.md).** Off by default; without it every output is as before, byte for byte. With it
   (`accelerate: true` in the library), the search with time skips the whole periods of a timer that re-arms itself in
@@ -1306,9 +1318,9 @@ breaking changes.
   (PO17, decision Q2): it is one of the orders `viz check` explores; `viz run`'s `order` is the model's, not the
   generated code's (docs/spec.md, "Generating code and running it"; docs/limitations.md).
 
-- The 0.1 search with time is about twice as fast, with less memory (docs/design/item11-timed.md): 2,880 ms instead of 6,289
-  on `test/conformance/cases/frontend-keyed` (15,221 states), 1.3 to 3.3 times faster on the other programs measured, more
-  where there are more states; the memory of a search of 89,265 states is 187 MB instead of 534. A program that had a
+- The 0.1 search with time is about twice as fast, with less memory (docs/design/item11-timed.md): 3,186 ms instead of 6,923
+  on `test/conformance/cases/frontend-keyed` (15,221 states), 1.2 to 3.6 times faster on the other programs measured, more
+  where there are more states; the memory of a search of 89,265 states is 191 MB instead of 545. A program that had a
   result has the same one, with the same state count, counterexample and order of the search. A program with an
   `external pure`, with time or without, could end in the internal error "the counterexample cannot be replayed" (or "the
   replayed state … differs from the state found by the search") when the answers kept were the last place of two values; it

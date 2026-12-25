@@ -45,9 +45,9 @@ export interface ParMerged extends ParOutcome { nSucc: number; add: (k: number, 
 
 /** The SHA-256 of the typechecked program (the service and the component as `buildModel` gives them, every field,
  *  positions included, maps and sets as their entries in order), computed on main and in each worker: a worker whose
- *  texts build another program refuses them. About 0.1 to 0.4 ms on the programs of the corpus. */
-export function programKey(service: RService, component: RComponent): string {
-  const text = JSON.stringify([service, component], (_k, v: unknown) => {
+ *  texts build another program refuses them, and so does one that searches brokers with other `layers` (item 3). About 0.1 to 0.4 ms on the programs of the corpus. */
+export function programKey(service: RService, component: RComponent, layers: readonly string[] = []): string {
+  const text = JSON.stringify([service, component, ...layers], (_k, v: unknown) => {
     if (v instanceof Map) return { map: [...v] };
     if (v instanceof Set) return { set: [...v] };
     if (typeof v === "bigint") return { bigint: String(v) };
@@ -331,7 +331,7 @@ export function parallelSearch(n: number, sources: { service: string; component:
       const giveProgram = (p: Pool, i: number) => {
         p.ports[i].postMessage({
           t: "load", service: sources.service, component: sources.component, initKey: ctx.initKey, programKey: ctx.programKey,
-          opts: { maxStates: opts.maxStates, everyOrder: opts.everyOrder, noSplit: opts.noSplit },
+          opts: { maxStates: opts.maxStates, everyOrder: opts.everyOrder, noSplit: opts.noSplit, brokers: opts.brokers },
         });
         p.sent[i] = empty(); // its replica of the tables starts empty
         loaded[i] = true;

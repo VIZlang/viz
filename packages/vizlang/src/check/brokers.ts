@@ -3,21 +3,24 @@
 // conversations) and NC (layer C, the take of a reply in the step that sends it: NB and c1 to c5). A condition is a
 // test on the typechecked program, never on a state.
 //
-// Milestone M1: no layer is built. `--brokers native` tests the conditions and reports them, and every port is searched
-// by the reference `R` (the step function's semantics, src/run/step.ts), so every other field of the result is the
-// reference mode's, byte for byte. A layer is listed in `layers` only when the search performs it.
+// Milestone M2: layer B is built (src/check/broker-orbit.ts, called by src/check/keyed.ts through `layerB`), layer C is
+// not. A port under NB is searched with its conversations in one order for all, a port that fails NB by the reference `R`
+// (the step function's semantics, src/run/step.ts). A layer is listed in `layers` only when the search performs it.
 import type { Expr, Handler } from "../lang/ast.js";
 import type { RComponent, RContract, RPort, RService, RType } from "../lang/typecheck.js";
+import type { State } from "../run/step.js";
+import { type Orbit, arranger } from "./broker-orbit.js";
+import { type ComponentImpl, isOwnComponent } from "./impl.js";
 
 /** The mode of the search of brokers: `reference` is `R` (the default), `native` the layers whose conditions hold. */
 export type BrokersMode = "native" | "reference";
 /** The layers of the native search (section 2.1). A, the compact record, has no condition here: Q7 decides it. */
 export type BrokerLayer = "B" | "C";
-/** The layers this version performs: none before milestone M2. */
-export const BUILT_LAYERS: readonly BrokerLayer[] = [];
+/** The layers this version performs (C: milestone M3). */
+export const BUILT_LAYERS: readonly BrokerLayer[] = ["B"];
 
 /** A condition of section 2.2 that a port fails, and why. */
-export interface FailedCondition { condition: "NB" | "c1" | "c2" | "c3" | "c4" | "c5"; reason: string }
+export interface FailedCondition { condition: "NB" | "bound" | "c1" | "c2" | "c3" | "c4" | "c5"; reason: string }
 /** What the native mode says of one broker port. */
 export interface BrokerPort {
   port: string;
@@ -27,7 +30,8 @@ export interface BrokerPort {
   layers: BrokerLayer[];
   /** the layers whose conditions hold on the port and that this version does not have */
   not_built: BrokerLayer[];
-  /** the conditions the port fails: NB keeps layers B and C off, c1 to c5 keep C off */
+  /** the conditions the port fails: NB keeps layers B and C off, c1 to c5 keep C off; `bound`: the search met a state on which
+   *  layer B passed its bound, and was made again without it (src/check/explore.ts) */
   failed: FailedCondition[];
 }
 /** `search` of a result (an additive key, present when the mode is asked for). */
@@ -35,7 +39,7 @@ export interface SearchInfo { brokers: BrokersMode; ports?: BrokerPort[] }
 
 /** What a condition reads: the program, and the broker port. `component`: null when the component is not one of the
  *  language's own, whose handlers cannot be read. */
-interface Cx { service: RService; component: RComponent | null; port: RPort }
+interface Cx { service: RService; component: RComponent | null; port: RPort; accelerate: boolean }
 /** One test of a condition: null when the port meets it, or why it does not. */
 export interface ConditionTest { condition: FailedCondition["condition"]; name: string; fails: (x: Cx) => string | null }
 
@@ -112,6 +116,11 @@ export const CONDITIONS: readonly ConditionTest[] = [
     for (const m of p.contract.messages.values()) for (const f of m.fields) if (f.type.k === "time" || f.type.k === "timeline") return `the field '${f.name}' of '${m.name}' is ${f.type.k === "time" ? "an instant" : "a timeline value"}`;
     return null;
   } },
+  // Lemma B1 is an audit of what a handler of the language can do; a host's own code is outside it
+  { condition: "NB", name: "host", fails: ({ component }) => (component ? null : "the component is not written in the language: that it treats its values alike cannot be read") },
+  // Theorem B of item 7 repeats a step that leads back to its state: with layer B, back to the state of its orbit (OI-9). The
+  // test is that of the search (`accelerate` in keyed.ts): the clocks, and not a timeline, which it does not accelerate
+  { condition: "NB", name: "accelerate", fails: ({ service, component, accelerate }) => (accelerate && (service.time || component?.clocks?.length) ? "the search accelerates periodic timers (--accelerate), which is not proved together with layer B" : null) },
   { condition: "c1", name: "deliver", fails: ({ port: p }) => { const d = deliverDiff(p.contract); return d && `the contract '${p.contract.name}' is not Deliver of std/broker.viz: ${d}`; } },
   { condition: "c2", name: "budget", fails: ({ service, port: p }) => {
     const f = service.faults.list.find((x) => x.n !== 0 && x.ports.includes(p.name));
@@ -128,18 +137,31 @@ export const CONDITIONS: readonly ConditionTest[] = [
 ];
 
 /** The conditions of each broker port of the program, in the order of the ports. `tests`: for the gate's mutations. */
-export function brokerPorts(service: RService, component: RComponent | null, tests: readonly ConditionTest[] = CONDITIONS): BrokerPort[] {
+export function brokerPorts(service: RService, component: RComponent | null, opts: { accelerate?: boolean } = {}, tests: readonly ConditionTest[] = CONDITIONS): BrokerPort[] {
   const broker = service.broker;
   if (!broker) return [];
   return service.ports.filter((p) => Object.hasOwn(broker, p.name)).map((port) => {
-    const failed = tests.flatMap((t): FailedCondition[] => { const reason = t.fails({ service, component, port }); return reason === null ? [] : [{ condition: t.condition, reason }]; });
+    const failed = tests.flatMap((t): FailedCondition[] => { const reason = t.fails({ service, component, port, accelerate: !!opts.accelerate }); return reason === null ? [] : [{ condition: t.condition, reason }]; });
     const holds: BrokerLayer[] = failed.some((f) => f.condition === "NB") ? [] : failed.length ? ["B"] : ["B", "C"];
     const layers = holds.filter((l) => BUILT_LAYERS.includes(l));
     return { port: port.name, searched_by: layers.length ? "native" : "reference", layers, not_built: holds.filter((l) => !BUILT_LAYERS.includes(l)), failed };
   });
 }
 
-/** `search` of the result, for the mode asked. */
-export function searchInfo(mode: BrokersMode, service: RService, component: RComponent | null): SearchInfo {
-  return mode === "reference" ? { brokers: mode } : { brokers: mode, ports: brokerPorts(service, component) };
+/** What the conditions read of a component: its declaration, when it is one of the language's own. */
+const readable = (impl: ComponentImpl): RComponent | null => (isOwnComponent(impl) ? impl.declaration() : null);
+
+/** `search` of the result, for the mode asked. `gaveUp`: why the search was made again without layer B, or null. */
+export function searchInfo(mode: BrokersMode, service: RService, impl: ComponentImpl, opts: { accelerate?: boolean } = {}, gaveUp: string | null = null): SearchInfo {
+  if (mode === "reference") return { brokers: mode };
+  const ports = brokerPorts(service, readable(impl), opts);
+  return { brokers: mode, ports: gaveUp === null ? ports : ports.map((p) => (p.layers.length ? { ...p, searched_by: "reference", layers: [], failed: [{ condition: "bound", reason: gaveUp }, ...p.failed] } : p)) };
+}
+
+/** Layer B for a search with these options: the state of its orbit that the search stores in the place of a state, for the
+ *  ports whose `layers` have B; null when none has. `form`: the canonical form κ. */
+export function layerB(service: RService, impl: ComponentImpl, opts: { brokers?: BrokersMode; accelerate?: boolean }, form: (s: State) => { key: string; values: string[] }): Orbit | null {
+  if (opts.brokers !== "native") return null;
+  const on = new Set(brokerPorts(service, readable(impl), opts).filter((p) => p.layers.includes("B")).map((p) => p.port));
+  return on.size ? arranger(service.ports.flatMap((p, i) => (on.has(p.name) ? [i] : [])), form) : null;
 }

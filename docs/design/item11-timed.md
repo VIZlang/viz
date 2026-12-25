@@ -181,28 +181,40 @@ from one function (`ranksOf`), which leaves `fg` out.
   search throws and catches `NeedChoice` itself; and in `e4.ts`, which passes `NeedTest` and `NeedChoice` on. Nothing reads
   their stack trace.
 
+### 3.6 With layer B of the search of brokers
+
+With `--brokers native` (item3-proof.md, 3.2) the state stored for a successor is the one that stands for its orbit, whose
+conversations on the ports of layer B are in the order that the layer chooses. With time, `formOf` makes the normal form and
+then takes that state. The record is made from it and the replay compares it, so 3.1 to 3.4 are read with `K` of that state in
+the place of `K(s)`. A port of layer B has no timeout and no instant in its conversations, so the order moves no handle, and
+the zone and the constraints of the acceleration stay as they were made; the acceleration itself never meets the layer (NB fails).
+
+- **The values present** are those of the record, so they are taken after the layer has chosen. The replay accepts any successor
+  with the stored form, as with a map or a set, and not the one of the number only. When it starts again with the memo in the
+  order of the stored form, the names that order the memo are those of the state that stands for the orbit.
+- **The bound** (`OrbitBound`) is found while the order is chosen, before the store is asked to begin a record. The search
+  that is made again has a store and lists of its own, and the discrete parts given to the tests are cleared before it.
+- The two self-checks, of the encoding and of the layer, run at once too. The second makes forms and no record, so the first
+  sees only the records of the search.
+
 ## 4. Measurements
 
-The built checker, before and after, in processes that alternate, seven of each (AMD Ryzen 7 3800X, Node 20.14, Windows 10).
-The machine was busy with other work: the runs of one version differ by 10 to 40%, and a median moves by up to half between
-sessions, so only the two columns of a row compare. The second, third and fourth programs are larger variants of
-`examples/cart`, `frontend-dates` and `entry-time`.
+The built checker, release/0.2 without this change and with it, in processes that alternate, seven of each, and five for the
+two programs with the most states (AMD Ryzen 7 3800X, Node 20.14, Windows 10). The machine was busy with other work: the runs of
+one version differ by 10 to 40%, and a median moves by up to half between sessions, so only the two columns of a row compare.
+The second, third and fourth programs are larger variants of `examples/cart`, `frontend-dates` and `entry-time`.
 
 | Program | States | Before, ms (least to most) | After, ms | Ratio | Resident memory at the end, MB |
 |---|---|---|---|---|---|
-| `test/conformance/cases/frontend-keyed` | 15,221 | 6289 (5964 to 6499) | 2880 (2667 to 2972) | 2.2 | 160, 105 |
-| a cart with more items | 6,102 | 2857 (2766 to 3007) | 1094 (1014 to 1204) | 2.6 | 115, 73 |
-| dates over more days | 70,050 | 13438 (12029 to 16224) | 5970 (5434 to 6630) | 2.3 | 325, 126 |
-| instants in more entries | 89,265 | 35156 (29419 to 39168) | 10577 (8308 to 12068) | 3.3 | 534, 187 |
-| `examples/cart` | 2,216 | 1419 (1344 to 1458) | 696 (647 to 707) | 2.0 | 93, 69 |
-| `test/conformance/cases/frontend-dates` | 5,262 | 1339 (1232 to 1437) | 764 (730 to 818) | 1.8 | 99, 70 |
-| `test/conformance/cases/entry-time` | 1,931 | 814 (762 to 862) | 524 (502 to 548) | 1.6 | 86, 65 |
-| `examples/daily-cutoff` | 1,143 | 269 (245 to 302) | 210 (194 to 229) | 1.3 | 67, 65 |
-| `test/conformance/cases/faults` (no time) | 7,879 | 517 (490 to 540) | 509 (490 to 561) | 1.0 | 58, 58 |
-
-Three programs again, seven runs of each, after the counterexamples of the accelerated search (item 7, section 8) were
-joined with this change: `frontend-keyed` 7257 against 3289 ms (2.2), the cart 3343 against 1326 (2.5), the entries 25995
-against 7288 (3.6).
+| `test/conformance/cases/frontend-keyed` | 15,221 | 6923 (6744 to 7471) | 3186 (3009 to 3256) | 2.2 | 164, 106 |
+| a cart with more items | 6,102 | 3198 (3117 to 3349) | 1287 (1250 to 1363) | 2.5 | 117, 75 |
+| dates over more days | 70,050 | 9669 (9441 to 12182) | 4072 (3838 to 4498) | 2.4 | 335, 128 |
+| instants in more entries | 89,265 | 23624 (21055 to 26239) | 6587 (6024 to 7824) | 3.6 | 545, 191 |
+| `examples/cart` | 2,216 | 927 (868 to 989) | 450 (434 to 471) | 2.1 | 95, 71 |
+| `test/conformance/cases/frontend-dates` | 5,262 | 859 (796 to 983) | 500 (481 to 613) | 1.7 | 101, 72 |
+| `test/conformance/cases/entry-time` | 1,931 | 639 (617 to 677) | 413 (387 to 430) | 1.5 | 92, 69 |
+| `examples/daily-cutoff` | 1,143 | 236 (198 to 282) | 191 (163 to 205) | 1.2 | 69, 66 |
+| `test/conformance/cases/faults` (no time) | 7,879 | 395 (369 to 436) | 400 (383 to 420) | 1.0 | 60, 60 |
 
 Each change by itself, over the one before it:
 
@@ -248,6 +260,10 @@ Three more were tried and are not in the code:
   or the entries in another order, an ordered value sorted by its own text, zones compared the other way round, or with the
   first state only, or across records, the replay without the zone, a host's state taken for any other, a key added to each
   kind of record that the stored form writes key by key, the replay of 3.4 left out, and others.
+- `test/brokers-orbit.ts`: with layer B, the programs with time and a quarter of the others give, with both self-checks at once,
+  the output they give without them, and a program with time that passes the bound gives the reference's output and discrete
+  parts. A mutation that stores the state itself with time, one whose replay compares it, and one that keeps the discrete
+  parts of the search that stopped each fail.
 - `test/accelerate.ts`: after a search that gives way, its lists and its store hold no more than new ones. What the store holds
   is found by a walk of its fields (`StateStore.held`), not read from a count that `release` resets: a `release` that lets go of
   nothing, and one that keeps the chunks of the last state read, both fail.
@@ -260,6 +276,11 @@ Three more were tried and are not in the code:
   after a jump, and in 157 after a tail (some after both). They were made again after the change of 3.3 and 3.4, with the
   same answer; and so were 1,527 on 199 programs made for it, variants of the ones in `test/encode-timed.ts`: in 39 of these
   a check that ended in the internal error now gives a violation, and the others are the same.
+  When layer B joined this change, the checker with both was compared with the two that had one of them each, on 1,060 programs
+  with a broker (501 of them with time or a timeline), the programs of `scripts/bench.ts`, and the lists above. Without
+  `--brokers`, against the checker with this change alone: 25,926 comparisons (three eighths of the random programs), none
+  different. With `--brokers native`, against the one with layer B alone: 8,099 (no random program), none different but 8 that
+  ended in the internal error and now give a violation.
 
 ## 6. What remains
 

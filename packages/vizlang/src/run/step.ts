@@ -12,7 +12,7 @@
 // States are plain JSON data, so a caller can clone, compare and print them.
 import { codedOf, errorCode, type RuntimeCode } from "../codes/index.js";
 import { Dir, EvDir, EventRef, EventSet, Property, Term, amountsOf, eventText, propEvents } from "../lang/ast.js";
-import { MapValue, RFault, RPort, RReadDef, RService, RType, Value, isFinal, isRR, isTimed, readFields, typeName } from "../lang/typecheck.js";
+import { BrokerFreedoms, MapValue, RFault, RPort, RReadDef, RService, RType, Value, isFinal, isRR, isTimed, readFields, typeName } from "../lang/typecheck.js";
 import { Asked, ComponentImpl, HandlerClock, Int, NeedChoice, RuntimeErr, Send, TimeRef, TimerOp, Vars, iadd, imul, isub, isOwnComponent } from "../check/impl.js";
 import { Clocks, type RunStart, format, unitStart } from "../lang/dates.js";
 import { compare, gaps, orderedIn } from "../lang/ordered.js";
@@ -30,9 +30,10 @@ export interface Conv {
   k: Value; o: 0 | 1; mv: string; ev: string; ci: Msg[]; co: Msg[]; last: Msg | null;
   /** the instant the component's side entered `mv`, while `mv` has a timeout toward the component (F5) */
   te?: number | null;
-  /** F9, on a port with a broker's freedom: the last message delivered to the component, until it sends Ack */
+  /** F9, on a port with a broker's freedom: the last message delivered to the component, until it sends Ack. F9': until the
+   *  broker takes the Ack, and `d` marks that the component has sent it */
   rd?: Msg;
-  /** F9, with `dead_letter`: the Nacks the component sent for the message */
+  /** F9, with `dead_letter`: the Nacks the component sent for the message (F9': its deliveries, at most N) */
   nk?: number;
 }
 
@@ -1027,9 +1028,11 @@ export class Semantics {
         for (const vs of product(this.offered(p, dm, fields, values))) out.push({ type: "env_send", port, ...key, msg, values: vs });
       }
     };
-    for (const c of cs) if (used(c.ci) < p.contract.queue && !this.usedKey(s, i, c.k)) sends(c.ev, this.keyProp(i, c.k));
-    if (cs.length < this.cap(i)) {
-      const keys = kind === "exchange" ? [null] : kind === "inst" ? [s.ik!] : values(p.contract.key!.type).filter((v) => v !== null && !cs.some((c) => c.k === v));
+    // F9': a conversation kept for a redelivery alone takes no room, and its key may open another
+    const open = cs.some(awaits) ? cs.filter((c) => !awaits(c)) : cs;
+    for (const c of open) if (used(c.ci) < p.contract.queue && !this.usedKey(s, i, c.k)) sends(c.ev, this.keyProp(i, c.k));
+    if (open.length < this.cap(i)) {
+      const keys = kind === "exchange" ? [null] : kind === "inst" ? [s.ik!] : values(p.contract.key!.type).filter((v) => v !== null && !open.some((c) => c.k === v));
       for (const k of keys) if (!this.usedKey(s, i, k)) sends(p.contract.initial, this.keyProp(i, k));
     }
     for (const c of cs) if (c.co.length) out.push({ type: "env_receive", port, ...this.keyProp(i, c.k) });
@@ -1052,7 +1055,7 @@ export class Semantics {
     // a message again once, as a redelivery or as a new send, not both) and once it has taken the component's
     // replies (it redelivers what it has not seen acknowledged); so the search stays finite
     if (this.brokerOf(port)?.redeliver) {
-      for (const c of cs) if (c.rd && !c.ci.length && !c.co.length) out.push({ type: "redeliver", port, ...this.keyProp(i, c.k) });
+      for (const c of cs) if (c.rd && !c.ci.length && !c.co.length && (awaits(c) || !this.spent(port, c))) out.push({ type: "redeliver", port, ...this.keyProp(i, c.k) });
     }
   }
 
@@ -1099,6 +1102,7 @@ export class Semantics {
         else if (a.type === "timeout") r = this.timeout(n, i, a, externals, watch);
         else r = this.kind[i] === "plain" ? this.stepPlain(n, s, i, a, externals, watch) : this.stepConv(n, s, i, a, externals, watch);
       }
+      if (r.k === "ok" && a.type !== "env_send" && this.service.broker) this.keepRoom(r.state, a);
       if (r.k === "ok") this.tidy(r.state);
       // an amount of an `always` beyond its bound (F4): the message says which
       if (r.k === "violation" && r.kind === "property" && r.message === undefined) {
@@ -1493,8 +1497,9 @@ export class Semantics {
     const cs = n.cv![i];
     let ci = this.convIndex(n, i, key);
     if (a.type === "env_send" && this.usedKey(n, i, key)) throw new Error(`env_send ${a.port}: a conversation of the key ${JSON.stringify(key)} closed, and 'key fresh' opens no other with it`);
+    if (a.type === "env_send" && ci >= 0 && awaits(cs[ci])) { cs.splice(ci, 1); ci = -1; } // (F9')
     if (a.type === "env_send" && ci < 0) { // a new conversation
-      if (cs.length >= this.cap(i)) throw new Error(`env_send ${a.port}: no room for another conversation`);
+      if (cs.filter((c) => !awaits(c)).length >= this.cap(i)) throw new Error(`env_send ${a.port}: no room for another conversation`);
       cs.push({ k: key!, o: 0, mv: p.contract.initial, ev: p.contract.initial, ci: [], co: [], last: null });
       ci = cs.length - 1;
     }
@@ -1516,6 +1521,7 @@ export class Semantics {
       case "env_receive": { // rule 2
         if (!c.co.length) throw new Error(`env_receive ${a.port}: the queue from the component is empty`);
         const m = this.take(n, i, c.co, a.index, "env_receive");
+        if (m.m === "Ack" && c.rd?.d) { delete c.rd; delete c.nk; } // F9': the broker has seen the Ack
         if (m.d && !p.provided && p.contract.idempotent.has(m.m)) return { k: "ok", state: n, events: [], outcome: "discarded" };
         const to = p.contract.trans.get(c.ev)!.get(Semantics.peerRecvDir(p) + m.m);
         if (!to) return { k: "ok", state: n, events: [], outcome: "ignored" };
@@ -1550,7 +1556,12 @@ export class Semantics {
         return { k: "ok", state: n, events: [] };
       }
       case "redeliver": { // F9: a copy of the unacknowledged message; outside the protocol, it is rejected (rule 4)
-        if (!this.brokerOf(p.name)?.redeliver || !c.rd || c.ci.length || c.co.length) throw new Error(`redeliver ${a.port} is not enabled`);
+        if (!this.brokerOf(p.name)?.redeliver || !c.rd || c.ci.length || c.co.length || (this.spent(p.name, c) && !awaits(c))) throw new Error(`redeliver ${a.port} is not enabled`);
+        if (this.spent(p.name, c)) { // F9': the N deliveries are used, and the Ack of none was seen
+          const dead = this.giveUp(n, i, c, this.keyProp(i, c.k));
+          const vd = this.observe(n, dead);
+          return vd ? { k: "violation", kind: "property", property: vd, state: n, events: [dead] } : { k: "ok", state: n, events: [dead] };
+        }
         c.ci.push(copyOf(c.rd));
         // the broker sent it again: its side of the protocol moves as for a send, if it can (after a Nack it is back
         // where the message may be sent), so that it does not also send the message anew
@@ -1576,6 +1587,8 @@ export class Semantics {
     if (head.d && !p.provided) { // rule 3
       return { k: "ok", state: n, events: [], outcome: "discarded" };
     }
+    const bk = conv && this.brokerOf(p.name);
+    if (bk && bk.counts && bk.deadLetter !== undefined) conv.nk = !m.d && (!conv.rd || conv.rd.d) ? 1 : Math.min(bk.deadLetter, (conv.nk ?? 0) + 1); // F9'
     if (p.dedup && head.id !== undefined) {
       const rec = n.dd!.find((r) => r.p === i && r.k === (conv ? conv.k : null) && r.id === head.id);
       if (rec) {
@@ -1583,6 +1596,11 @@ export class Semantics {
         // returned to its state when the request was refused (RR-R)
         if (isRR(p)) return { k: "ok", state: n, events: [], outcome: "replayed" };
         (conv ? conv.co : n.co[i]).push(...rec.r.map(copyOf));
+        if (conv && this.spent(p.name, conv) && rec.r.some((x) => x.m === "Nack")) { // F9': a replayed Nack is one more
+          const dead = this.giveUp(n, i, conv, key);
+          const vd = this.observe(n, dead);
+          return vd ? { k: "violation", kind: "property", property: vd, state: n, events: [dead] } : { k: "ok", state: n, events: [dead], outcome: "replayed" };
+        }
         return { k: "ok", state: n, events: [], outcome: "replayed" };
       }
     }
@@ -1804,11 +1822,21 @@ export class Semantics {
     // the event of an instance-keyed port carries no key: its conversation is the instance's
     const c = done.cv![j][this.convIndex(done, j, this.kind[j] === "inst" ? done.ik! : ev.key!)];
     if (!c) return null;
-    if (ev.msg === "Ack") { delete c.rd; delete c.nk; return null; }
+    if (ev.msg === "Ack") {
+      // (F9': an Ack that nothing can lose is taken, so the broker need not keep the message)
+      if (bk.acked && c.rd && this.budget(done, "loss", j) >= 0) c.rd = copyOf(c.rd); else delete c.rd;
+      if (!bk.counts || !c.rd) delete c.nk;
+      return null;
+    }
     if (bk.deadLetter === undefined) return null;
-    c.nk = (c.nk ?? 0) + 1;
-    if (c.nk < bk.deadLetter) return null;
-    const dead: Event = { port: ev.port, dir: "~", msg: "DeadLetter", values: c.rd ? [...c.rd.a] : [], ...(ev.key !== undefined ? { key: ev.key } : {}) };
+    if (!bk.counts) c.nk = (c.nk ?? 0) + 1;
+    if ((c.nk ?? 0) < bk.deadLetter) return null;
+    return this.giveUp(done, j, c, ev.key !== undefined ? { key: ev.key } : {});
+  }
+
+  /** F9: the broker gives up on the message of conversation `c` of port `j`: the event, which the caller observes. */
+  private giveUp(done: State, j: number, c: Conv, key: { key?: Value }): Event {
+    const dead: Event = { port: this.ports[j].name, dir: "~", msg: "DeadLetter", values: c.rd ? [...c.rd.a] : [], ...key };
     const ct = this.ports[j].contract;
     c.o = 0; c.mv = ct.initial;
     delete c.rd; delete c.nk; delete c.te;
@@ -1817,9 +1845,23 @@ export class Semantics {
   }
 
   /** F9: the broker's freedoms on a port, by its own name only (never an inherited property) */
-  private brokerOf(port: string): { redeliver?: true; deadLetter?: number } | undefined {
+  private brokerOf(port: string): BrokerFreedoms | undefined {
     const b = this.service.broker;
     return b && Object.hasOwn(b, port) ? b[port] : undefined;
+  }
+
+  /** F9': the message of `c` had the N deliveries of `dead_letter N` */
+  private spent(port: string, c: Conv): boolean {
+    const b = this.brokerOf(port);
+    return !!b?.counts && b.deadLetter !== undefined && (c.nk ?? 0) >= b.deadLetter;
+  }
+  /** F9': at most `cap` conversations of a port are kept for a redelivery alone; one more is forgotten, as F9 forgets each
+   *  (with `loss any` there would be no end of them). It is the one of the step's key: no order is read. */
+  private keepRoom(s: State, a: Action): void {
+    if (!("port" in a) || a.port === undefined || !this.brokerOf(a.port)?.acked) return;
+    const i = this.ports.findIndex((p) => p.name === a.port), cs = s.cv![i];
+    const c = cs[this.convIndex(s, i, this.kind[i] === "inst" ? s.ik! : (a as { key?: Value }).key)];
+    if (c && awaits(c) && cs.filter(awaits).length > this.cap(i)) delete c.rd;
   }
 
   /** Item 9, RR-S: the peer of request/response port `pj`, in state `ev`, takes the component's reply `msg` in the step
@@ -1854,6 +1896,7 @@ export class Semantics {
     const ev: Event = { port: snd.port, dir: "!", msg: snd.msg, values: zeroed(snd.args), ...this.keyProp(j, key) };
     const cs = done.cv![j];
     let c: Conv | undefined = cs[this.convIndex(done, j, key)];
+    if (c && awaits(c)) { cs.splice(cs.indexOf(c), 1); c = undefined; } // (F9')
     const tj = pj.contract.trans.get(c ? c.mv : pj.contract.initial)!.get(Semantics.peerRecvDir(pj) + snd.msg);
     if (!tj) return { k: "send_outside_protocol", ev };
     if (!c || c.o === 0) {
@@ -1890,7 +1933,7 @@ export class Semantics {
           }
           if (x.ev !== c.initial && final(c, x.ev)) x.ev = c.initial;
         }
-        s.cv![i] = cs.filter((x) => x.o === 1 || x.ci.length || x.co.length);
+        s.cv![i] = cs.filter((x) => x.o === 1 || x.ci.length || x.co.length || x.rd?.d); // (F9': rd.d)
       });
     }
     if (s.dd && !this.opts.keepRecords) {
@@ -1973,7 +2016,7 @@ export class Semantics {
     const peerSends = (p: RPort, st: string) => [...p.contract.trans.get(st)!.keys()].some((dm) => dm[0] === Semantics.peerSendDir(p));
     this.ports.forEach((p, i) => {
       if (this.kind[i] !== "plain") {
-        const cs = s.cv![i];
+        const all = s.cv![i], cs = all.some(awaits) ? all.filter((c) => !awaits(c)) : all;
         // (a new key is never a used one; the key of an instance may be)
         const can = (cs.length < this.cap(i) && peerSends(p, p.contract.initial) && !(this.kind[i] === "inst" && this.usedKey(s, i, s.ik))) || cs.some((c) => used(c.ci) < p.contract.queue && peerSends(p, c.ev) && !this.usedKey(s, i, c.k));
         if (can) { free = true; if (!p.provided) quiet = true; }
@@ -2317,6 +2360,9 @@ function orphan(qu: Msg[], m: Msg, provided: boolean) {
 }
 
 /** A copy of message `m` made by the network: it keeps the message's identity. */
+/** F9': a conversation kept only because the broker may deliver its message again: the component sent the Ack, the broker did
+ *  not take it, and nothing is in flight. F9 has none (`tidy` removes them). */
+const awaits = (c: Conv): boolean => c.o === 0 && !!c.rd?.d && !c.ci.length && !c.co.length;
 const copyOf = (m: Msg): Msg => (m.id === undefined ? { m: m.m, a: [...m.a], d: 1 } : { m: m.m, a: [...m.a], d: 1, id: m.id });
 
 /** Item 9: a read without a value: its name, the arguments, and the error, as a runtime_error of a step has it. */

@@ -31,6 +31,7 @@ import { Zone, le } from "./dbm.js";
 import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, handlesOf, normalize, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
 import { Acceleration, CheckOptions, CheckResult, DEFAULT_MAX_STATES, Step, cutResult } from "./explore.js";
 import { ComponentImpl, isOwnComponent } from "./impl.js";
+import { layerB } from "./brokers.js";
 import { Skip, cycleOf, delayOf, jump, periodsOf, sameRun, skipped, tail, worthATail } from "./accelerate.js";
 import { StateStore, encodingHooks, omitted, sameJson } from "./encode.js";
 import { ParMerged, ParWorkerApi, StateLimit, parallelSearch, programKey } from "./par.js";
@@ -745,7 +746,10 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
 
   /** With time, the normal form of a state: its discrete part (not a record yet) and its zone. */
   type Form = { state: State; zone: Zone };
-  const formOf = (n: State, zone: Zone, atoms: Atom[] = []): Form => normalize(n, zone, slots, K, true, atoms);
+  const formOf = (n: State, zone: Zone, atoms: Atom[] = []): Form => {
+    const c = normalize(n, zone, slots, K, true, atoms);
+    return orbit ? { ...c, state: orbit(c.state) } : c;
+  };
   /** With time, the stored form of a successor: the record of its discrete part in `store` (docs/design/item11-timed.md;
    *  a new one is added to it: a record is not yet a state) with that part, its zone, both in normal form, and (item 7) the
    *  periods skipped before it. For the search only: the replay of a counterexample adds no record (`isStored`). */
@@ -754,6 +758,11 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const c = formOf(n, zone, atoms);
     return { d: internState(c.state, -1, 0), state: c.state, zone: c.zone };
   };
+
+  /** Item 3, layer B (item3-proof.md, 3.2): the state of the orbit of a successor that the search stores; null without */
+  const orbit = layerB(service, impl, opts, (s) => canonical(s, colls, owidth));
+  /** For tests (VIZ_SELFCHECK_BROKERS=1): Lemma B1 at every state the search expands (gate G4) */
+  const selfOrbit = !!orbit && typeof process !== "undefined" && process.env?.VIZ_SELFCHECK_BROKERS === "1";
 
   // ---- the search: breadth-first; states are numbered in the order they are found
   const start = sem.initial();
@@ -811,6 +820,9 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   const selfFail = (what: string, id: number): never => {
     throw new Error(`internal error: the encoding of states disagrees with the canonical keys (${what}, state ${id})`);
   };
+  /** Without time, the state that is stored for `n`: `n`, or with layer B the one of its orbit (with time, `formOf` takes it).
+   *  It may throw `OrbitBound`, so it is made before the store is written to. */
+  const stands = (n: State): State => (orbit ? orbit(n) : n);
   /** The record of `n` in the store: an equal one, or a new one (`store.added`) with the predecessor `from` and the
    *  successor number `h`. */
   const internState = (n: State, from: number, h: number): number => {
@@ -930,11 +942,12 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     },
   } : {});
   /** Q2 (b): once a chain was skipped or a tail was taken, a violation is reported by the search without
-   *  acceleration, so that it is the one, and the counterexample, of that search. If that search stops at a limit first,
+   *  acceleration, so that it is the one, and the counterexample, of that search (and by the reference search of brokers:
+   *  NB fails for a search that accelerates, and `search` in the result says so). If that search stops at a limit first,
    *  the counterexample is the accelerated search's, marked so; past the bound of its periods there is none. */
   const plainViolation = (id: number, f: Failure, count: number): CheckResult => {
     const r: CheckResult = opts.ownTrace ? { result: "inconclusive", reason: "not run (ownTrace)", states: 0, max_states: maxStates }
-      : exploreKeyed(service, impl, { ...opts, accelerate: false, discrete: undefined, stats: undefined });
+      : exploreKeyed(service, impl, { ...opts, accelerate: false, brokers: undefined, discrete: undefined, stats: undefined });
     if (r.result === "violation" && r.kind !== "unreachable_goal") return opts.timing ? { ...r, ...ms() } : r;
     if (r.result !== "inconclusive") throw new Error(`internal error: the accelerated search finds a violation (${f.kind}${f.property !== undefined ? ` of ${f.property}` : ""}) that the search without acceleration does not`);
     let why = "";
@@ -971,7 +984,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     for (const x of maps) x.clear();
     store.release();
     if (opts.stats) opts.stats.kept = lists.reduce((a, x) => a + x.length, 0) + maps.reduce((a, x) => a + x.size, 0) + store.held();
-    const r: CheckResult = exploreKeyed(service, impl, { ...opts, accelerate: false, stats: undefined });
+    const r: CheckResult = exploreKeyed(service, impl, { ...opts, accelerate: false, brokers: undefined, stats: undefined });
     const plain = opts.timing ? { ...r, ...ms() } : r;
     if (plain.result !== "inconclusive") return plain;
     const a = acceleration().acceleration!;
@@ -1001,7 +1014,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   /** Whether `x`, a successor of `from`, leads to state `id`: has its stored form or, where periods were skipped (item 7),
    *  is the firing before them. Any other successor may not have the timer that `landing` moves. */
   const reaches = (x: Succ, id: number, from: State): boolean => {
-    if (!timed) return sameAs(x.n, id);
+    if (!timed) return sameAs(stands(x.n), id);
     const own = formOf(x.n, x.zone!, x.atoms), k = skips.get(id);
     if (!k) return isStored(own, id);
     const arm = x.ops!.length === 2 ? x.ops![1] : null, was = handlesOf(from, slots);
@@ -1016,7 +1029,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   let memoAsStored = false;
   const withMemo = (s: State): State => {
     if (!memoAsStored || !s.px || s.px.length < 2) return s;
-    const names = new Map(canonical(s, colls, owidth).values.map((v, i) => [v, opaqueName(i + 1)])), ranks = ranksOf(s, owidth);
+    // (layer B: the names are those of the state of the orbit that is stored, whose conversations may stand in another order)
+    const names = new Map(canonical(stands(s), colls, owidth).values.map((v, i) => [v, opaqueName(i + 1)])), ranks = ranksOf(s, owidth);
     const name = (v: Value): Value => (typeof v === "string" ? names.get(v) ?? ranks.get(v) ?? v : v);
     return { ...s, px: s.px.map((m) => ({ m, as: { n: m.n, a: m.a.map(name), r: m.r } })).sort((a, b) => byText(a.as, b.as)).map((x) => x.m) };
   };
@@ -1040,7 +1054,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   };
   /** The replay's way from one state of the chain to the next: given the state `cur` of the run and its zone, its successor
    *  with the stored form of state `id`: the one of the same number, or with collections (whose entries the stored state has
-   *  sorted, so that the successors may come in another order) the first one. The stored form leaves two entries with no
+   *  sorted, so that the successors may come in another order) or layer B (whose conversations it has sorted) the first one. The stored form leaves two entries with no
    *  name yet in the order they have, which in the run may not be the search's: the forms of the two then differ. `paired`
    *  keeps beside `cur` its `mate`, the same state with the entries in the search's order, whose successors are the search's */
   const follower = () => {
@@ -1053,7 +1067,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         let k = 0, got: Succ | null = null;
         const fl = expand(s, zone, values, (x) => {
           const mine = k++ === want;
-          if (!got && (mine || colls.size) && is(x)) got = x;
+          if (!got && (mine || colls.size || orbit) && is(x)) got = x;
         }, ids, lined ? () => got !== null : undefined, others); // (the pieces after the one taken are not made)
         return { got: got as Succ | null, fl };
       };
@@ -1182,7 +1196,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   };
   const violationPlain = (id: number, f: Failure, count: number): CheckResult => {
     const { state: end, steps, top } = replay(id), { s: state, values } = replayed(end, top);
-    const g = expand(state, null, values, () => {}, undefined, undefined, colls.size ? same(f) : undefined);
+    const g = expand(state, null, values, () => {}, undefined, undefined, colls.size || orbit ? same(f) : undefined);
     if (!g || g.kind !== f.kind || g.property !== f.property) throw new ReplayMiss("internal error: the replay does not reproduce the violation");
     if (g.step) {
       const { a, r } = g.step;
@@ -1208,7 +1222,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       saw(cur);
     }
     // only the violating step matters: one piece of each other successor is enough
-    const end = replayed(cur, top), g = expand(end.s, null, end.values, () => {}, undefined, () => true, colls.size ? same(f) : undefined);
+    const end = replayed(cur, top), g = expand(end.s, null, end.values, () => {}, undefined, () => true, colls.size || orbit ? same(f) : undefined);
     if (!g || g.kind !== f.kind || g.property !== f.property) throw new ReplayMiss("internal error: the replay does not reproduce the violation");
     if (g.step) path.push({ a: g.step.a, ext: g.step.ext, lp: { ops: g.step.lineOps ?? [] }, names: g.step.r.k === "violation" ? namedIn(g.step.r.state, g.step.r) : "" });
     const sol = solveLines(path.map((p) => p.lp), sem.lines.length);
@@ -1396,7 +1410,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const inv = sem.invariants(cur).map((x) => ({ h: x.h, b: x.b }));
     const { s: end, values: endValues } = replayed(cur, top);
     cur = end;
-    const g = expand(cur, zone, endValues, () => {}, ids, undefined, colls.size ? same(f) : undefined);
+    const g = expand(cur, zone, endValues, () => {}, ids, undefined, colls.size || orbit ? same(f) : undefined);
     if (!g || g.kind !== f.kind || g.property !== f.property) throw new ReplayMiss("internal error: the replay does not reproduce the violation");
     let last: { h: number; b: number; inv: { h: number; b: number }[] } | null = null;
     if (g.alarm) last = { ...g.alarm, inv };
@@ -1509,7 +1523,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     worker({
       store,
       initKey: canonical(init, colls, owidth).key,
-      programKey: programKey(service, impl.declaration()),
+      programKey: programKey(service, impl.declaration(), orbit ? ["B"] : []),
       expandOne: (s, nv, emit) => {
         const goals: number[] = [];
         service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goals.push(i); });
@@ -1517,7 +1531,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         const lim = stateLimit(s, values);
         if (lim) return { goals, limit: lim, failure: null, cut: null, redo: false };
         const inl = store.inlined;
-        const f = expand(s, null, values, (x) => { store.begin(); emit(enc(x.n)); });
+        const f = expand(s, null, values, (x) => { const n = stands(x.n); store.begin(); emit(enc(n)); });
         return {
           goals, limit: null, cut: cutHere, redo: store.inlined !== inl,
           failure: f ? { kind: f.kind, ...(f.property !== undefined ? { property: f.property } : {}) } : null,
@@ -1527,7 +1541,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     return { result: "inconclusive", reason: "a worker of the parallel search", states: 0, max_states: maxStates };
   }
 
-  if (!timed) internState(init, -1, 0);
+  if (!timed) internState(stands(init), -1, 0);
   else add(keyOf(init, new Zone()), -1, 0);
 
   /** One step of the search: expands state `id`, adding its successors; a result ends the search. */
@@ -1549,11 +1563,24 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const values = valuesOf(s, fresh(present.length), present);
     const lim = stateLimit(s, values);
     if (lim) return stopped(limitResult(lim));
+    if (selfOrbit) {
+      const list = (t: State): string[] => {
+        const out: string[] = [];
+        const g = expand(t, timed ? zones[id] : null, valuesOf(t, fresh(present.length)), (x) => {
+          const c = timed ? formOf(x.n, x.zone!, x.atoms) : null; // (a form, and no record: the store has the search's only)
+          out.push(c ? `${canonical(c.state, colls, owidth).key}|${c.zone.encode()}` : canonical(stands(x.n), colls, owidth).key);
+        }, undefined, undefined,
+          (h) => { out.push(`step ${h.kind} ${h.property}`); return false; });
+        return [...out, `state ${g?.kind} ${g?.property}`, `cut ${cutHere !== null}`];
+      };
+      const d = orbit!.selfCheck(s, list);
+      if (d) throw new Error(`internal error: two orders of the conversations of state ${id} have other futures: ${d}`);
+    }
     let k = 0, over = false;
     const f = expand(s, timed ? zones[id] : null, values, (x) => {
       transitions++;
       if (over) { k++; return; }
-      if (!timed) internState(x.n, id, k++);
+      if (!timed) internState(stands(x.n), id, k++);
       else {
         const own = keyOf(x.n, x.zone!, x.atoms);
         for (const next of accelerate ? accelerated(id, s, values, x, own) : [own]) add(next, id, k);
@@ -1570,13 +1597,13 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
 
   // the parallel search (docs/design/item11-parallel.md): off with time, with a host's own component, with the
   // self-check and with the encoder's observer; it gives what the loop below gives, byte for byte
-  const par = !timed && !host && !selfCheck && !observe && opts.workers !== undefined && opts.workers >= 1 && opts.sources
+  const par = !timed && !host && !selfCheck && !selfOrbit && !observe && opts.workers !== undefined && opts.workers >= 1 && opts.sources
     ? parallelSearch(opts.workers, opts.sources, opts) : null;
   if (par) {
     const r = par.run({
       store,
       initKey: canonical(init, colls, owidth).key,
-      programKey: programKey(service, impl.declaration()),
+      programKey: programKey(service, impl.declaration(), orbit ? ["B"] : []),
       maxStates,
       stepSerial,
       count,
