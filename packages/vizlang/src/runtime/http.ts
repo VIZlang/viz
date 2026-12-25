@@ -658,9 +658,11 @@ export function scheduledName(t: Scheduled): string {
 //     on a provides port is looked up in the response index first, and a request whose step committed, also in an
 //     earlier run of the store, is answered from its commit record with the step's response and
 //     Idempotent-Replayed: true, nothing run and nothing committed. Nothing of the adapter is kept in memory for it. A
-//     retry whose commit left the response horizon is answered 500 (Q10), not run, as is any other request with an id
-//     the instance has recorded and no record to answer it from: its body has the code `runtime.recorded_not_run`, and
-//     it does not say that the request was not taken (a VIZ sender takes the outcome as unknown).
+//     request of which nothing was taken (409, 429, or a unit with each message so) has its answer also once its commit
+//     left the response horizon (L0-F22). A retry of any other whose commit left it is answered 500 (Q10), not run, as
+//     is any other request with an id the instance has recorded and no record to answer it from: its body has the code
+//     `runtime.recorded_not_run`, and it does not say that the request was not taken (a VIZ sender takes the outcome as
+//     unknown).
 //   - Retention by age (durable-proof.md 3.2, 3.7, L9a), on a port that has it: an option internal to the durable
 //     runtime until item 9's M3 (`serveDurable` refuses `aged`; the gate gives it through `internalOf`). A request with
 //     an id is always looked up in the response index first; one none of whose ids is recorded, on a port full of

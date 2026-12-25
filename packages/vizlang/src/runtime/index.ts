@@ -2794,10 +2794,6 @@ export class Runtime {
     return n !== undefined && inst.dropped.has(ddKey(i, k, n));
   }
 
-  /** The durable runtime (Q10): whether `port` has the id `id` among those seen, in the instance of `entity` as it is now */
-  seenNow(entity: string, port: string, id: string): boolean {
-    return this.instances.get(entity)?.seen[this.sem.ports.findIndex((p) => p.name === port)]?.has(id) === true;
-  }
   /** The durable runtime, the copies of a unit (durable-proof.md 4.7): whether a message with the id `id` would be a copy on
    *  `port` in the instance of `entity` as it is now (after the members of a unit run before it): `port` has the id among
    *  those seen (a port that the component requires keeps one it rejected too) and, with `dedup`, its delivery made a record

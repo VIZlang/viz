@@ -96,9 +96,10 @@ breaking changes.
   request, and was taken if the state took it by then, though its sender had been told that it was not. Two rules close
   it. A rejection now raises the fence of the store that sent the message, as a message taken does, so a copy of an
   earlier run of that store gets 412. And the ids of rejected messages are kept as those of messages taken are (the last
-  `idHorizon` of a port), so any other copy gets the 500 `runtime.recorded_not_run`, is not run, and is reported as a
-  breach. **A client that wants to try again what was rejected sends a new id**: the same id asks only what became of
-  the first request. The stored form has one new optional field; an instance stored without it is read as before.
+  `idHorizon` of a port), each with its answer, so any other copy gets the same answer again, as a replay, and is not
+  run. A store whose one answer was lost so settles its message by the second, however late it asks. **A client that
+  wants to try again what got a 409 or a 429 sends a new id**: the same id asks only what became of the first request.
+  The stored form has one new optional field; an instance stored without it is read as before.
 - **After a contract timeout whose handler uses the key again, the runtime went on with the old conversation of its
   peer (L0-F17).** A proved program could be refused a step as `queue_full`, one that sends past `queue` could go
   through, and after enough such timeouts in a row the peer's answer was deferred for ever. With `key exchange` the new

@@ -1877,9 +1877,10 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   its commit record, with `Idempotent-Replayed: true`; nothing is run or committed. A retry whose commit left the
   response horizon gets a 500, and is not run; so does any other request with an id the instance has recorded and no
   record that answers it (below, Q10's bounds). The 500's `code` is `runtime.recorded_not_run`: it does not say that the
-  request was not taken. A request that was rejected (409) is on record as one that was taken, so its id gets the same
-  rejection, and later this 500, whatever the state is by then: **a client that wants to try again what was rejected
-  sends a new request, with a new id**. The same id asks only what became of the first one.
+  request was not taken. A request that was rejected (409), or refused past `max` (429), is on record too: its id gets
+  the same answer, whatever the state is by then, also once its commit has left the response horizon (for as long as the
+  id is kept, below): **a client that wants to try again what got a 409 or a 429 sends a new request, with a new id**.
+  The same id asks only what became of the first one.
 - Every request and every response carries `Viz-Store` (the store's id) and `Viz-Generation` (the generation of the
   run that sends or answers; with `peerAuth` keys, below, the answers written before the body is read, as 404, 405 and 413, carry
   neither); a request from a durable runtime also carries `Viz-Fence` and `Viz-Fence-Store`, the
@@ -1978,12 +1979,13 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   one message (which holds the sending instance's name), with a space or tab at an end, a control character or a
   character beyond Latin-1 (U+00FF). **Without `peerAuth` every request with a fencing header gets 403, and the sender
   takes no answer with fencing headers**: two durable services that exchange hand-offs configure keys, or `peerAuth:
-  "none"`, which takes the fencing headers from anyone (a forged one can raise a fence or lift a hold) and says so in a
-  notice at the start; it is set on both sides or on neither (a sender with keys, or without `peerAuth`, takes no
-  unsigned answer). A fence taken under `"none"` stays in the store after a switch to keys, a forged one too: the real
-  peer's hand-offs then get 412 and its run stops, until it is started with a generation above that fence, which the 412
-  names. With keys, the store's id and public key are written in a notice at the start (`onNotice`, or standard error
-  without it), for the peers' configuration.
+  "none"`, which takes the fencing headers from anyone (a forged one can raise a fence or lift a hold, and each store
+  id that a client makes up leaves a number in the instance for good) and says so in a notice at the start; it is set on
+  both sides or on neither (a sender with keys, or without `peerAuth`, takes no unsigned answer). A fence taken under
+  `"none"` stays in the store after a switch to keys, a forged one too: the real peer's hand-offs then get 412 and its
+  run stops, until it is started with a generation above that fence, which the 412 names. With keys, the store's id and
+  public key are written in a notice at the start (`onNotice`, or standard error without it), for the peers'
+  configuration.
 - Retention by age (docs/design/durable-proof.md 3.2, 3.7, L9a) is built in the durable runtime as an internal option
   that no host sets before item 9's milestone M3 (`serveDurable` refuses an option `aged` with a TypeError). On a
   port that has it, a request none of whose ids is recorded is answered 503, nothing committed or recorded, when it
@@ -2033,9 +2035,10 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   value of either outside its range (a fraction, a negative number, one beyond 2^53 - 1) is refused when the runtime
   is made; a copy whose record was dropped while its id is kept is a breach, and is
   not run; so is, on a keyed `dedup` port, a copy of an id taken in another conversation that finds no record in its
-  own (the 0.1 runtime runs it as a new record). The ids of messages that were rejected, or refused past `max` in a
-  unit, are kept too, up to `idHorizon` of them: a copy of one whose answer has left the response horizon is a breach,
-  and is not run, but none is a copy that spends a `dup`. Beyond the ids kept, a copy cannot be told.
+  own (the 0.1 runtime runs it as a new record). The ids of messages that were rejected, or refused past `max`,
+  are kept too, up to `idHorizon` of them, each with its answer: a copy of one whose commit has left the response
+  horizon gets that answer and is not run, and none is a copy that spends a `dup`. (A unit with such a message and one
+  that was taken, or whose id is not kept, is a breach, and is not run.) Beyond the ids kept, a copy cannot be told.
 
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against
 `viz run`, in process and over HTTP, on traces that cover every protocol transition and every handler

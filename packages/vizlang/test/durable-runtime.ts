@@ -523,29 +523,43 @@ const MUTATIONS: Mutation[] = [
   { name: "rejected-delivery-echoes", what: "R4: the echo of a rejected delivery lifts holds", file: DUR,
     edits: [["...(took && inp && inp.from !== undefined && inp.echo", "...(inp && inp.from !== undefined && inp.echo"]] },
   { name: "turned-unkept", what: "Q10, L0-F22: the ids of the messages turned away are not kept", file: DUR,
-    edits: [["const mons = inp ? this.turnedAway(mon, inp, ds, inst) : mon;", "const mons = mon;"]] },
+    edits: [["const mons = inp ? this.turnedAway(P, mon, inp, ds) : mon;", "const mons = mon;"]] },
   { name: "turned-with-a-taken-one", what: "Q10, L0-F22: the ids of the messages turned away are kept only of a unit that took none", file: DUR,
     edits: [["const mons = inp ? this", "const mons = inp && !took ? this"]] },
-  { name: "turned-unread", what: "Q10, L0-F22: a late copy of a message turned away is run, though its id is kept", file: DUR,
-    edits: [[" || turnedOn(P.mon, port).includes(id);", ";"]] },
+  { name: "turned-unread", what: "Q10, L0-F22: a unit with a message turned away and one not on record is run", file: DUR,
+    edits: [[" || turnedIds(P.mon, port).includes(id);", ";"]] },
+  { name: "turned-unanswered", what: "L0-F22: a late copy of a message turned away is a finding, not answered (its sender's queue waits)", file: DUR,
+    edits: [["const away = hit ? null : this.turnedBefore(P, inp);", "const away = null as Delivery[] | null;"]] },
+  { name: "turned-answered-unfenced", what: "R3, G5 (a), L0-F22: the answer to a late copy of a message turned away raises no fence of its sender", file: DUR,
+    edits: [["            if (had === undefined || inp.generation > had)\n              yield*", "            if (hit && (had === undefined || inp.generation > had))\n              yield*"]] },
+  { name: "turned-answered-as-new", what: "L0-F22: the answer to a late copy of a message turned away is not marked as a replay", file: DUR,
+    edits: [["this.effect(x, \"retry\", keys, tell(shaped, true));", "this.effect(x, \"retry\", keys, tell(shaped, !!hit));"]] },
+  { name: "turned-answered-without-cause", what: "L0-F22: the answer to a late copy does not say why the message was not taken", file: DUR,
+    edits: [["...(why === \"rejected\" ? {} : { reason: why }), ", ""]] },
+  { name: "turned-answered-without-state", what: "L0-F22: the answer to a late copy does not have the state that the message met", file: DUR,
+    edits: [["...(typeof state === \"string\" ? { state } : {}) });", "});"]] },
+  { name: "turned-refused-as-rejected", what: "L0-F22: a late copy of an opening past max is told that the message was rejected", file: DUR,
+    edits: [["d.outcome === \"refused\" ? \"refused\" : (d.reason", "(d.reason"]] },
+  { name: "turned-answered-though-taken", what: "L0-F22: a message on record as taken is said to have been rejected, on a port that acts on copies", file: DUR,
+    edits: [[" || (own(P.mon.seen, inp.port) ?? []).includes(id)) return null;", ") return null;"]] },
+  { name: "turned-a-copy-of-a-taken-one", what: "L0-F22: a message on record as taken is said to have been rejected, on a port that keeps the ids it saw", file: DUR,
+    edits: [["if (!takes(d) && !copy) all.set(", "if (!takes(d)) all.set("]] },
+  { name: "turned-of-any-caller", what: "item 9, L0-F22: a caller has the answer to an id recorded for nobody, and the reverse", file: DUR,
+    edits: [["!!t[3] !== !!inp.callers || ", ""]] },
   { name: "turned-unbounded", what: "Q10: the ids of the messages turned away kept without bound", file: DUR,
-    edits: [["if (ids.size <= keep) break; ids.delete(first);", "if (first) break;"]] },
-  { name: "turned-where-seen", what: "Q10: an id that the 0.1 instance keeps is kept among those turned away too", file: DUR,
-    edits: [["if (!takes(ds[k]) && !has(id, k)) ids.add(id);", "if (!takes(ds[k])) ids.add(id);"]] },
+    edits: [["if (all.size <= keep) break; all.delete(first);", "if (first) break;"]] },
   { name: "turned-acting-ports-only", what: "Q10, L0-F22: the ids of the messages turned away are kept only on a provides port without `dedup` (a value outside its window is seen on none)", file: DUR,
     edits: [["const mons = inp ? this", "const mons = inp && this.actsOnCopies(inp.port) ? this"]] },
   { name: "turned-counts-as-taken", what: "Theorem 1', L0-F22: a message that comes again after it was turned away is counted as a copy", file: DUR,
-    edits: [["const seen = [...(own(mon.seen, inp.port) ?? [])];", "const seen = [...turnedOn(mon, inp.port), ...(own(mon.seen, inp.port) ?? [])];"]] },
+    edits: [["const seen = [...(own(mon.seen, inp.port) ?? [])];", "const seen = [...turnedIds(mon, inp.port), ...(own(mon.seen, inp.port) ?? [])];"]] },
   { name: "turned-after-taken", what: "Q10: an id stays among those turned away once its message was taken", file: DUR,
-    edits: [["      ids.delete(id);\n      if (!takes(ds[k]) &&", "      if (!takes(ds[k])) ids.delete(id);\n      if (!takes(ds[k]) &&"]] },
-  { name: "turned-by-the-ids-left", what: "Q10: of a unit, an id turned away is kept where a later message of it moved that id out of the instance's", file: DUR,
-    edits: [["inp.kept?.[k] ?? (inst", "(inst"]] },
+    edits: [["      all.delete(id);\n", "      if (!takes(d)) all.delete(id);\n"]] },
   { name: "turned-outlives-its-age", what: "L9a: on a port with retention by age, the ids of the messages turned away stay after their commit's entry", file: DUR,
-    edits: [["if (away.some((id) => goneIds.has(id))) mon =", "if (false) mon ="]] },
+    edits: [["if (away.some(([id]) => goneIds.has(id))) mon =", "if (false) mon ="]] },
   { name: "turned-cut-by-count", what: "L9a: on a port with retention by age, the ids of the messages turned away leave by count", file: DUR,
-    edits: [["    const keep = this.agedPorts.has(inp.port) ? Infinity : this.opts.idHorizon ?? 4096;\n    const has =", "    const keep = this.opts.idHorizon ?? 4096;\n    const has ="]] },
+    edits: [["    const keep = this.agedPorts.has(inp.port) ? Infinity : this.opts.idHorizon ?? 4096;\n    // (a Map", "    const keep = this.opts.idHorizon ?? 4096;\n    // (a Map"]] },
   { name: "turned-unstamped", what: "L9a: the ids turned away that a run without the option left are not stamped, and stay for ever", file: DUR,
-    edits: [["...(own(mon.seen, port) ?? []), ...turnedOn(mon, port)]);", "...(own(mon.seen, port) ?? [])]);"]] },
+    edits: [["...(own(mon.seen, port) ?? []), ...turnedIds(mon, port)]);", "...(own(mon.seen, port) ?? [])]);"]] },
   { name: "stale-fenced-stops", what: "R3: a fenced answer of a stale run of the receiver stops the run", file: DUR,
     edits: [["if (had !== undefined && from.generation < had) {", "if (had !== undefined && from.generation < had && false) {"]] },
   { name: "http-no-peer-after-close", what: "rule S: a hand-off with no peer URL settled lost after the shutdown", file: HTTP,
@@ -4526,43 +4540,55 @@ async function gateR3(mod: Mod, f: Fails, b: Backend): Promise<void> {
   await lateCopies(mod, f, b);
 }
 
-/** L0-F22: a late copy of a message that its receiver turned away, once its answer has left the response index (here after one
- *  commit): of an earlier run of its sender it is fenced (R3), of the same run it is Q10's finding; it is not run. */
+/** L0-F22: a late copy of a message that its receiver turned away, once its commit has left the response index (here after one
+ *  more): of an earlier run of its sender it is fenced (R3), else it has the same answer; it is not run. */
 async function lateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const units = await generatedFor(mod, load(UNIT_SVC, UNIT_COMP), "units");
   type M = [string, unknown[], string, string?];
   /** the runs of one receiver, on one store */
   const receiver = (gen: Generated, o: Partial<DurT.DurableOptions> = {}, store: (s: StoreT.Store) => StoreT.Store = (s) => s) => {
-    const be = backendOf(mod, b), breaches: string[] = [];
+    const be = backendOf(mod, b), breaches: string[] = [], said: { ds: string[]; replayed: boolean } = { ds: [], replayed: false };
     let g = 0, dr!: DurT.DurableRuntime;
     const start = () => { dr = new mod.D.DurableRuntime(gen, { store: store(be.forRun()), generation: ++g, horizon: 1, clock: () => 1000, transport: () => {}, onBreach: (_x, bs) => { breaches.push(...bs); }, onNotice: () => {}, onUnknown: () => {}, ...o }); dr.start(); };
     start();
-    /** a unit of the store SA at a generation, or, with none, a client's requests one by one; what became of each */
-    const give = (ms: M[], generation?: number): string => {
+    /** a unit of the store SA at a generation, or, with none, a client's requests one by one (`retry`: Q8); what became of each.
+     *  `said` has the deliveries as they were acknowledged, and whether the last was a replay */
+    const give = (ms: M[], generation?: number, retry = true, asks: DurT.Asked = {}): string => {
       const { key } = { key: ms[0][3] }, k = key === undefined ? {} : { key };
+      said.ds = [];
+      const tell = (ds: Delivery[], replayed?: boolean) => { said.ds.push(...ds.map((d) => JSON.stringify(sortedKeys(d)))); said.replayed = replayed === true; };
       try {
-        if (generation === undefined) return ms.map(([m, v, id]) => dr.receive("x", "cli", m, v, { id, ...k, retry: true, ack: () => {} }).outcome).join("+");
-        return dr.receiveUnit("x", "cli", ms.map(([msg, values, id]) => ({ msg, values, id })), { ...k, from: "SA", generation, ack: () => {} }).deliveries.map((d) => d.outcome).join("+");
+        if (generation === undefined) return ms.map(([m, v, id]) => dr.receive("x", "cli", m, v, { id, ...k, ...asks, retry, ack: (d, r) => { tell([d], r); } }).outcome).join("+");
+        return dr.receiveUnit("x", "cli", ms.map(([msg, values, id]) => ({ msg, values, id })), { ...k, ...asks, from: "SA", generation, ack: (a, r) => { tell(a.deliveries, r); } }).deliveries.map((d) => d.outcome).join("+");
       } catch (e) { return (e as Error).name; }
     };
-    return { give, start, breaches, P: () => dr.payload("x")!, v: () => be.now().read("x").state?.v, dr: () => dr };
+    return { give, start, breaches, said, P: () => dr.payload("x")!, v: () => be.now().read("x").state?.v, dr: () => dr };
   };
-  const turned = (P: DurT.Payload) => JSON.stringify(P.mon.turned?.cli);
+  const sortedKeys = (d: Delivery) => Object.fromEntries(Object.entries(d).sort(([x], [y]) => (x < y ? -1 : 1)));
+  const turned = (P: DurT.Payload) => (P.mon.turned?.cli ?? []).map((t) => t.join(" ")).join();
   for (const how of ["alone", "in a unit"] as const) for (const restart of [false, true]) {
     const r = receiver(units), what = `[${b}] a message rejected ${how}${restart ? ", its receiver started again" : ""}`;
     // (run 2 of SA hands it, and is answered; then a client's message takes the only place of the index, and the state is one that
     // takes the message)
-    const first = r.give(how === "alone" ? [["Close", [1], "c0"]] : [["Close", [1], "c0"], ["Open", [1], "o0"]], 2);
+    const first = r.give(how === "alone" ? [["Close", [1], "c0"]] : [["Close", [1], "c0"], ["Open", [1], "o0"]], 2), told = r.said.ds[0];
     const evict = r.give(how === "alone" ? [["Open", [1], "o1"]] : [["Open", [2], "o1"]]);
     if (restart) r.start();
-    const at = JSON.stringify(r.P().inst), v = r.v();
+    const at = JSON.stringify(r.P().inst), v = r.v()!;
     const early = r.give([["Close", [3], "c0"]], 1), v1 = r.v();
-    const same = r.give([["Close", [3], "c0"]], 2), told = r.breaches.splice(0), client = r.give([["Close", [3], "c0"]]);
     f.ok(first === (how === "alone" ? "rejected" : "rejected+received") && evict === (how === "alone" ? "received" : "rejected") && early === "StaleGeneration" && v1 === v,
       `${what}: a late copy of an earlier run of its sender is fenced, and changes nothing (${first}; ${evict}; ${early})`);
-    f.ok(same === "StepError" && client === "StepError" && JSON.stringify(r.P().inst) === at && told.length === 1 && /a retry of 'c0' on 'cli', whose commit left the response horizon/.test(told[0]),
-      `${what}: a late copy of the same run, or of a client, is not run, and is reported (Q10) (${same}; ${client}; ${told.join("; ") || "no breach"})`);
-    f.ok(r.give([["Close", [3], "c1"]], 2) === "received" && !(r.P().mon.seen.cli ?? []).includes("c0") && !r.breaches.length, `${what}: the same message with an id of its own is a new attempt, and is taken (${JSON.stringify(r.P().mon)}; ${r.breaches.join("; ")})`);
+    const says: string[] = [];
+    const same = r.give([["Close", [3], "c0"]], 2), v2 = r.v();
+    says.push(`${same} ${r.said.replayed} ${r.said.ds[0]}`);
+    const client = r.give([["Close", [3], "c0"]]), v3 = r.v();
+    says.push(`${client} ${r.said.replayed} ${r.said.ds[0]}`);
+    f.ok(says.every((x) => x === `rejected true ${told}`) && /"reason":"protocol","sent":\[\],"state":"(Idle|Busy)"/.test(told) && v2 === v && v3 === v && !r.breaches.length,
+      `${what}: a late copy of the same run, or of a client, has the answer that the message had, as a replay, with no commit and no breach (first ${told}; then ${says.join("; ")}; versions ${[v, v2, v3].join()}; ${r.breaches.join("; ") || "no breach"})`);
+    // (a later run of its sender: the fence is raised first, by one commit, and the run before is refused from then on)
+    const later = r.give([["Close", [3], "c0"]], 4), v4 = r.v(), once = r.give([["Close", [3], "c0"]], 4), v5 = r.v(), before = r.give([["Close", [3], "c0"]], 2);
+    f.ok(later === "rejected" && r.P().fence.SA === 4 && v4 === v + 1 && once === "rejected" && v5 === v4 && before === "StaleGeneration" && JSON.stringify(r.P().inst) === at && !r.breaches.length,
+      `${what}: answered so to a later run of its sender, it raises the fence, once, and an earlier run is refused after it (${[later, once, before].join()}; versions ${[v, v4, v5].join()}; ${JSON.stringify(r.P().fence)})`);
+    f.ok(r.give([["Close", [3], "c1"]], 4) === "received" && !(r.P().mon.seen.cli ?? []).includes("c0") && !r.breaches.length, `${what}: the same message with an id of its own is a new attempt, and is taken (${JSON.stringify(r.P().mon)}; ${r.breaches.join("; ")})`);
   }
   // (a retry answered from the index with a rejection raises the fence too, in a commit of its own, once)
   const again0 = receiver(units);
@@ -4571,17 +4597,37 @@ async function lateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const s4 = again0.give([["Close", [1], "c0"]], 2);
   f.ok([s1, s2, s3, s4].join() === "rejected,rejected,rejected,StaleGeneration" && v2 === v1 + 1 && v3 === v2 && again0.P().fence.SA === 3 && !again0.breaches.length,
     `[${b}] a retry of a rejected message by a later run of its sender has the same answer and raises the fence, once, and an earlier run is refused after it (${[s1, s2, s3, s4].join()}; versions ${v1}, ${v2}, ${v3}; ${JSON.stringify(again0.P().fence)})`);
-  // the ids turned away: the last `idHorizon` of them, per port and instance, each once; none is a copy of Theorem 1'
+  // a unit none of whose messages was taken is answered whole, whichever commits turned them away, and so is a part of it; one with
+  // a message taken, or not on record, is Q10's finding as before
+  const parts = receiver(units);
+  const partsSaid = [
+    parts.give([["Close", [1], "c0"], ["Close", [2], "c1"]], 2), parts.give([["Open", [1], "o1"], ["Open", [1], "o2"]], 2), parts.give([["Close", [1], "x"]]),
+    ...([[["Close", [1], "c0"], ["Close", [2], "c1"]], [["Close", [2], "c1"]], [["Open", [1], "o2"], ["Close", [1], "c0"]]] as M[][]).map((ms) => `${parts.give(ms, 2)} (${parts.breaches.length})`),
+    ...([[["Open", [1], "o1"], ["Open", [1], "o2"]], [["Close", [1], "c0"], ["Open", [1], "new"]]] as M[][]).map((ms) => `${parts.give(ms, 2)} (${parts.breaches.length})`),
+  ].join("; ");
+  f.ok(partsSaid === "rejected+rejected; received+rejected; received; rejected+rejected (0); rejected (0); rejected+rejected (0); StepError (1); StepError (2)",
+    `[${b}] a unit is answered so only when each of its messages is on record as not taken; one with a message taken, or not on record, is not run, and is reported (${partsSaid}; ${parts.breaches.join("; ")})`);
+  // an id taken that a call with no retry has rejected afterwards: on record as both, so nothing is said of it
+  const twice = receiver(units);
+  const twiceSaid = [twice.give([["Open", [1], "o"]]), twice.give([["Open", [1], "o"]], undefined, false), twice.give([["Close", [1], "x"]]), twice.give([["Open", [1], "o"]])].join("; ");
+  f.ok(twiceSaid === "received; rejected; received; StepError" && turned(twice.P()) === "o protocol Busy", `[${b}] a message taken, whose copy was rejected later, is not said to have been rejected (${twiceSaid}; ${turned(twice.P())})`);
+  // the ids of callers are apart from those of nobody (item9-proof.md 3.11): neither has the other's answer
+  const whose = receiver(units), callers = { callers: true };
+  const whoseSaid = [whose.give([["Close", [1], "n"]]), whose.give([["Close", [1], "c"]], undefined, true, { ...callers, content: ["h"] }), whose.give([["Open", [1], "o"]], undefined, true, { ...callers, content: ["h"] }), turned(whose.P()),
+    whose.give([["Close", [1], "n"]]), whose.give([["Close", [1], "c"]], undefined, true, { ...callers, content: ["h"] }), whose.give([["Close", [1], "n"]], undefined, true, { ...callers, content: ["h"] }), whose.give([["Close", [1], "c"]])].join("; ");
+  f.ok(whoseSaid === "rejected; rejected; received; n protocol Idle,c protocol Idle 1; rejected; rejected; StepError; StepError", `[${b}] an id is answered so only to those it was recorded for: a caller, or nobody told apart (${whoseSaid})`);
+  // the messages turned away: the last `idHorizon` of them, per port and instance, each once; none is a copy of Theorem 1'
   const few = receiver(units, { idHorizon: 2 });
   for (const id of ["c1", "c2", "c3", "c2"]) few.dr().receive("x", "cli", "Close", [1], { id, ack: () => {} });
   few.dr().receive("y", "cli", "Close", [1], { id: "c9", ack: () => {} });
   const kept = turned(few.P());
   const again = few.dr().receive("x", "cli", "Open", [1], { id: "c2", ack: () => {} }).outcome;
-  f.ok(kept === '["c3","c2"]' && again === "received" && turned(few.P()) === '["c3"]' && JSON.stringify(few.P().mon.seen) === '{"cli":["c2"]}' && !few.breaches.length,
+  f.ok(kept === "c3 protocol Idle,c2 protocol Idle" && again === "received" && turned(few.P()) === "c3 protocol Idle" && JSON.stringify(few.P().mon.seen) === '{"cli":["c2"]}' && !few.breaches.length,
     `[${b}] of the ids turned away the last ones are kept, as many as of those taken, and one whose message is taken after all is no copy and leaves them (${kept}; ${again}; ${JSON.stringify(few.P().mon)}; ${few.breaches.join("; ")})`);
   few.dr().receive("z", "cli", "Open", [1], { id: "o", ack: () => {} });
   f.ok(few.dr().payload("z")!.mon.turned === undefined, `[${b}] an instance that turned nothing away stores no such member`);
-  // a store that an earlier version wrote has no such ids: as before, the copy is run, and nothing fails
+  // a store that an earlier version wrote has no such ids: as before, the copy is run, or is a finding where the 0.1 instance has
+  // the id, and nothing fails
   const without = (s: StoreT.Store): StoreT.Store => new Proxy(s, { get: (o, k) => {
     const v = Reflect.get(o, k, o) as unknown;
     if (typeof v !== "function") return v;
@@ -4591,23 +4637,189 @@ async function lateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const old = receiver(units, {}, without);
   const was = [old.give([["Close", [1], "c0"]], 2), old.give([["Open", [1], "o1"]]), old.give([["Close", [3], "c0"]], 2)].join("; ");
   f.ok(was === "rejected; received; received" && !old.breaches.length, `[${b}] with no ids turned away in the store, a late copy is run, as by the version that wrote it (${was}; ${old.breaches.join("; ")})`);
-  // where the 0.1 instance keeps the id of a message it rejected, it is kept once; but it has none of a value outside its window,
-  // nor of an opening of a unit past `max`
-  const ports = "contract C { message A  message B  queue 2  protocol { initial I  I ? A -> O  O ? B -> I } }\nservice S { provides cli: C dedup }";
-  const dd = receiver(await generatedFor(mod, load(ports, "component X for S { on cli?A { }  on cli?B { } }"), "late-dedup"));
-  const ddSaid = [dd.give([["B", [], "b"]], 2), turned(dd.P()), dd.give([["A", [], "a"]]), dd.give([["B", [], "b"]], 2)].join("; ");
-  f.ok(ddSaid === "rejected; ; received; StepError" && dd.breaches.length === 1, `[${b}] on a dedup port the instance has the id of a message it rejected, which is kept once (${ddSaid}; ${dd.breaches.join("; ")})`);
-  let line = 0;
+  // every kind of port has the same answer, whether or not the 0.1 instance keeps the id: a port with `dedup`, one that the
+  // component requires, a value outside its window, an opening past `max` (in a unit, and a client's own), a reply that an exchange
+  // rejected, sent back once the exchange is closed, or while the next one is open
+  const loop = "contract C { message A  message B  queue 2  protocol { initial I  I ? A -> O  O ? B -> I } }", both = "component X for S { on cli?A { }  on cli?B { } }";
+  const dedup = await generatedFor(mod, load(`${loop}\nservice S { provides cli: C dedup }`, both), "late-dedup");
   const window = "type H = timeline\ncontract C { message A(s: H[0..1])  message B  queue 2  protocol { initial I  I ? A -> O  O ? B -> I } }\nservice S { provides cli: C dedup }";
-  const wd = receiver(await generatedFor(mod, load(window, "component X for S { on cli?A(s) { }  on cli?B { } }"), "late-window"), { counters: { H: () => line } });
-  const wdSaid = [wd.give([["A", [5], "a"]], 2), turned(wd.P()), wd.give([["B", [], "b"]])].join("; ");
-  line = 5;
-  const wdLate = wd.give([["A", [5], "a"]], 2);
-  f.ok(wdSaid === 'rejected; ["a"]; rejected' && wdLate === "StepError" && wd.breaches.length === 1, `[${b}] a value outside its window leaves no id in the instance, on a dedup port either: a late copy, inside it by then, is not run (${wdSaid}; ${wdLate}; ${wd.breaches.join("; ")})`);
   const keyed = "type K = opaque\ncontract C { key k: K  message A  message B  queue 2  protocol { initial I  I ? A -> O  O ? B -> E } }\nservice S { provides cli: C max 1 }";
+  const XC = `contract C { key exchange  message Ask  message Rep  message Stop  queue 2  protocol { initial I  I ? Ask -> W  W ! Rep -> V  V ! Stop -> E } }
+contract Adm { message Go  queue 1  protocol { initial I  I ? Go -> I } }
+service S { requires cli: C  provides adm: Adm }`;
+  let line = 0;
+  type R = ReturnType<typeof receiver>;
+  const ports: [string, Generated, Partial<DurT.DurableOptions>, (r: R) => (string | (() => void))[], string, string][] = [
+    ["a dedup port", dedup, {}, (r) => [r.give([["B", [], "b"]], 2), r.give([["A", [], "a"]], 2)], "rejected; received", "b"],
+    ["a port the component requires", await generatedFor(mod, load(loop.replace("I ? A", "I ! A").replace("O ? B", "O ! B") + "\nservice S { requires cli: C }", both), "late-requires"), {}, (r) => [r.give([["B", [], "b"]], 2), r.give([["A", [], "a"]], 2)], "rejected; received", "b"],
+    ["a timeline value outside its window", await generatedFor(mod, load(window, "component X for S { on cli?A(s) { }  on cli?B { } }"), "late-window"), { counters: { H: () => line } },
+      (r) => [(line = 0, r.give([["A", [5], "a"]], 2)), r.give([["B", [], "b"]], 2), (line = 5, "the counter moves")], "rejected; rejected; the counter moves", "a"],
+    ["an opening past max", await generatedFor(mod, load(keyed, "component X for S { on cli[k]?A { }  on cli[k]?B { } }"), "late-max"), {}, (r) => [r.give([["A", [], "a1", "#a"]]), r.give([["A", [], "a2", "#b"]], 2), r.give([["B", [], "b1", "#a"]])], "received; refused; received", "a2 #b"],
+  ];
+  for (const [what, gen, o, first, want, id0] of ports) for (const restart of [false, true]) {
+    const r = receiver(gen, o), said = new Map<string, string>(), give = r.give, [id, key] = id0.split(" ");
+    r.give = (ms, ...x) => { const a = give(ms, ...x); ms.forEach(([, , i], k) => { if (!said.has(i)) said.set(i, r.said.ds[k]); }); return a; };
+    const got = first(r).join("; ");
+    if (restart) r.start();
+    const at = JSON.stringify([r.P().inst, r.P().index]), msg = id.startsWith("a") ? "A" : "B", m: M = [msg, what.includes("window") ? [5] : [], id, key];
+    const again = [r.give([m], 2), r.said.replayed, r.said.ds[0], r.give([m]), r.said.replayed, r.said.ds[0]].join("; "), firstly = said.get(id), out = /refused/.test(want) ? "refused" : "rejected";
+    f.ok(got === want && again === [out, true, firstly, out, true, firstly].join("; ") && JSON.stringify([r.P().inst, r.P().index]) === at && !r.breaches.length,
+      `[${b}] on ${what}${restart ? ", started again" : ""}: a late copy of a message turned away has its answer, and is not run (${got}; first ${firstly}; then ${again}; ${r.breaches.join("; ") || "no breach"})`);
+  }
+  for (const next of [false, true]) {
+    const sent: DurT.HandOff[] = [], x = receiver(await generatedFor(mod, load(XC, "component X for S { on adm?Go { send cli!Ask }  on cli?Rep { }  on cli?Stop { } }"), "late-exchange"), { transport: (h) => { sent.push(h); } });
+    x.dr().receive("x", "adm", "Go", [], { id: "g1", ack: () => {} });
+    const key = String(sent[0].messages[0].key);
+    const said = [x.give([["Stop", [], "s", key]], 2), x.give([["Rep", [], "r", key]], 2), x.give([["Stop", [], "t", key]], 2)];
+    if (next) x.dr().receive("x", "adm", "Go", [], { id: "g2", ack: () => {} });
+    const at = JSON.stringify(x.P().inst);
+    said.push(x.give([["Stop", [], "s", key]], 2), String(x.said.replayed));
+    f.ok(said.join("; ") === "rejected; received; received; rejected; true" && JSON.stringify(x.P().inst) === at && !x.breaches.length,
+      `[${b}] a reply that an exchange rejected, sent back ${next ? "while the next one is open" : "once it is closed"}, has its answer (${said.join("; ")}; ${x.breaches.join("; ") || "no breach"})`);
+  }
+  // a copy of a message taken, outside its window by then, on a port that keeps the id: nothing says that it was not taken
+  for (const [what, svc] of [["with dedup", window], ["that the component requires", window.replace("I ? A", "I ! A").replace("O ? B", "O ! B").replace("provides cli: C dedup", "requires cli: C")]] as const) for (const twice of [false, true]) {
+    const w = receiver(await generatedFor(mod, load(svc, "component X for S { on cli?A(s) { }  on cli?B { } }"), `late-window-${what.split(" ")[0]}`), { counters: { H: () => line } });
+    line = 0;
+    const said = [w.give([["A", [1], "a"]])];
+    line = 5;
+    const copy = w.dr().receiveUnit("x", "cli", [...(twice ? [{ msg: "B", values: [], id: "z" }] : []), { msg: "A", values: [1], id: "a2" }], { ack: () => {} }).deliveries.map((d) => d.outcome).join("+");
+    said.push(copy, w.give([["A", [1], "a"]], undefined, false), String(turned(w.P()).split(",").some((t) => t.startsWith("a "))), w.give([["B", [], "b"]]), w.give([["A", [1], "a"]]));
+    f.ok(said.join("; ") === `received; ${twice ? "received+" : ""}rejected; rejected; false; ${twice ? "rejected" : "received"}; StepError`, `[${b}] on a port ${what}, a message taken whose copy came outside its window is not said to have been rejected (${said.join("; ")}; ${JSON.stringify(w.P().mon)})`);
+  }
   const mx = receiver(await generatedFor(mod, load(keyed, "component X for S { on cli[k]?A { }  on cli[k]?B { } }"), "late-max"));
-  const mxSaid = [mx.give([["A", [], "a1", "#a"]]), mx.give([["A", [], "a2", "#b"]], 2), turned(mx.P()), mx.give([["B", [], "b1", "#a"]]), mx.give([["A", [], "a2", "#b"]], 2)].join("; ");
-  f.ok(mxSaid === 'received; refused; ["a2"]; received; StepError' && mx.breaches.length === 1, `[${b}] an opening of a unit past max is turned away too: a late copy, with room by then, is not run (${mxSaid}; ${mx.breaches.join("; ")})`);
+  // (what no commit answered leaves nothing: a client's message that a step refuses is asked again as new)
+  const mxSaid = [mx.give([["A", [], "a1", "#a"]]), mx.give([["A", [], "a2", "#b"]]), mx.give([["B", [], "b1", "#a"]]), mx.give([["A", [], "a2", "#b"]]), mx.give([["A", [], "a3", "#b"]])].join("; ");
+  f.ok(mxSaid === "received; refused; received; refused; received" && turned(mx.P()) === "a2 refused", `[${b}] a client's own opening past max has its answer too, with room by then, and one with an id of its own is taken (${mxSaid}; ${turned(mx.P())})`);
+  // a step refused for a violation, or deferred, answers nothing that stays: its id is not on record
+  const vi = receiver(await generatedFor(mod, load(`contract C { message A  message B  queue 2  protocol { initial I  I ? A -> I  I ? B -> I } }\nservice S { provides cli: C }`, "component X for S { var n: int[0..1] = 0  on cli?A { n = n + 1 }  on cli?B { n = 0 } }"), "late-violation"));
+  const viSaid = [vi.give([["A", [], "a1"]], 2), vi.give([["A", [], "a2"]]), vi.give([["B", [], "b"]], 2), vi.give([["A", [], "a2"]])].join("; ");
+  f.ok(viSaid === "received; violation; received; received" && vi.P().mon.turned === undefined, `[${b}] a message whose step was refused is not on record as turned away: it is run when it comes again (${viSaid}; ${JSON.stringify(vi.P().mon)})`);
+  await randomReceivers(mod, f, b);
+  await answerLost(mod, f, b);
+}
+
+/** L0-F22, random receivers: units of two stores and clients' requests, at a run or a lower one, new or late copies of any
+ *  before, with restarts, `horizon` 1 to 3, and an acknowledgement that throws after its commit. A copy never moves the instance:
+ *  it is fenced, or has the answer of the first time, or, only when one of its messages was taken, is a finding, reported. */
+async function randomReceivers(mod: Mod, f: Fails, b: Backend): Promise<void> {
+  const loop = "message A  message B  queue 2  protocol { initial I  I ? A -> O  O ? B -> I }", both = "component X for S { on cli?A { }  on cli?B { } }";
+  const kinds: [string, string, string, boolean?][] = [
+    ["acts on copies", `contract C { ${loop} }\nservice S { provides cli: C }`, both], ["dedup", `contract C { ${loop} }\nservice S { provides cli: C dedup }`, both],
+    ["requires", `contract C { ${loop.replace("I ? A", "I ! A").replace("O ? B", "O ! B")} }\nservice S { requires cli: C }`, both],
+    ["keyed", `type K = opaque\ncontract C { key k: K  ${loop.replace("B -> I", "B -> E")} }\nservice S { provides cli: C max 1 }`, "component X for S { on cli[k]?A { }  on cli[k]?B { } }", true],
+  ];
+  let seed = 1;
+  const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; };
+  for (const [kind, svc, comp, keyed] of kinds) {
+    const gen = await generatedFor(mod, load(svc, comp), `late-random-${kind.split(" ")[0]}`), wrong: string[] = [], met = { fenced: 0, same: 0, finding: 0 };
+    for (let run = 1; run <= (b === "engine" ? 10 : 60); run++) {
+      seed = run * 7919;
+      const be = backendOf(mod, b), horizon = 1 + rnd(3), log: string[] = [], sends: Record<string, number> = { SA: 1, SB: 1 };
+      let g = 0, dr!: DurT.DurableRuntime, br: string[] = [];
+      const start = () => { dr = new mod.D.DurableRuntime(gen, { store: be.forRun(), generation: ++g, horizon, clock: () => 1000, transport: () => {}, onBreach: (_x, bs) => { br.push(...bs); }, onNotice: () => {}, onUnknown: () => {} }); dr.start(); };
+      start();
+      type Q = { from?: string; generation?: number; key?: string; ms: { msg: string; values: unknown[]; id: string }[]; said?: string[] };
+      const asked: Q[] = [];
+      let id = 0;
+      for (let k = 0; k < 25; k++) {
+        const what = rnd(10);
+        if (what === 0) { start(); log.push("started again"); continue; }
+        if (what === 1) { sends[rnd(2) ? "SA" : "SB"]++; continue; }
+        const of = what < 5 && asked.length ? asked[rnd(asked.length)] : undefined, from = [undefined, "SA", "SB"][rnd(3)];
+        const q: Q = of ?? { ...(from ? { from, generation: sends[from] } : {}), ...(keyed ? { key: ["#a", "#b"][rnd(2)] + (rnd(3) ? "" : rnd(4)) } : {}), ms: Array.from({ length: from ? 1 + rnd(keyed ? 2 : 3) : 1 }, () => ({ msg: "AB"[rnd(2)], values: [], id: `m${++id}` })) };
+        const generation = q.from && of && rnd(2) ? sends[q.from] : q.generation, crash = rnd(6) === 0;
+        const P0 = dr.payload("e"), had = q.from ? P0?.fence[q.from] ?? 0 : 0, cut = new Error("the acknowledgement is cut");
+        br = [];
+        let got: string[] | undefined, e = "", acked: string[] | undefined;
+        const o = { ...(q.key ? { key: q.key } : {}), ...(q.from ? { from: q.from, generation } : {}) }, names = (ds: Delivery[]) => ds.map((d) => `${d.outcome} ${d.reason ?? ""} ${d.state ?? ""}`);
+        const ack = (ds: Delivery[]) => { acked = names(ds); if (crash) throw cut; };
+        try { got = names(q.from ? dr.receiveUnit("e", "cli", q.ms, { ...o, ack: (a) => { ack(a.deliveries); } }).deliveries : [dr.receive("e", "cli", q.ms[0].msg, [], { ...o, id: q.ms[0].id, retry: true, ack: (d) => { ack([d]); } })]); } catch (x) { e = x === cut ? "" : (x as Error).name; got = x === cut ? acked : undefined; }
+        const P1 = dr.payload("e"), F = q.from ? P1?.fence[q.from] ?? 0 : 0;
+        log.push(`${of ? "copy " : ""}${q.from ?? "client"}${generation ?? ""} ${q.key ?? ""} ${q.ms.map((m) => m.msg + m.id).join()} -> ${got?.join() ?? e}${crash ? " (cut)" : ""}${br.length ? `, a breach: ${br[0]}` : ""}`);
+        const bad = (why: string) => { wrong.push(`${why}, run ${run}, horizon ${horizon}: ${log.join(" | ")}`); };
+        const low = q.from !== undefined && generation! < had;
+        if (low !== (e === "StaleGeneration")) bad("the fence");
+        if (F !== (q.from && got ? Math.max(generation!, had) : had)) bad("the fence of an answer");
+        if (of) {
+          if (JSON.stringify(P0?.inst) !== JSON.stringify(P1?.inst)) bad("a copy moved the instance");
+          if (low) met.fenced++;
+          else if (got) { met.same++; if (got.join() !== q.said!.join()) bad("another answer"); if (br.length) bad("a breach with an answer"); }
+          else { met.finding++; if (e !== "StepError" || br.length > 1) bad("neither answered nor found"); if (q.said!.every((x) => /^re(jected|fused)/.test(x))) bad("no answer, though none of it was taken"); }
+        } else if (low) { /* (a new request is of the last run) */ } else if (!got) bad("a new request not answered"); else { q.said = got; asked.push(q); }
+        if (crash) { start(); log.push("started again"); }
+      }
+    }
+    f.ok(!wrong.length && met.fenced > (b === "engine" ? 0 : 4) && met.same > 9 && met.finding > (b === "engine" ? 0 : 9), `[${b}] random receivers on a port that ${kind}: each late copy is fenced, or answered as the first time, or a finding (${JSON.stringify(met)}; ${wrong.length} wrong: ${wrong[0] ?? "none"})`);
+  }
+}
+
+/** L0-F22 over HTTP: the one answer that turns a unit away is lost, others' requests push its commit out of the index, and the
+ *  sender hands the unit again. It gets the same answer, and its queue goes on. */
+async function answerLost(mod: Mod, f: Fails, b: Backend): Promise<void> {
+  const C = `contract C { message Hold  message Free  message Open  message More  message Close  queue 3
+  protocol { initial I  I ? Hold -> H  H ? Free -> I  I ? Open -> B  B ? More -> B  B ? Close -> I } }
+contract Adm { message Go  message Two  message Fin  queue 1  protocol { initial J  J ? Go -> J  J ? Two -> J  J ? Fin -> J } }
+service S { requires log: C  provides adm: Adm }`;
+  const R = C.replace(/contract Adm[^]*/, "service R { provides log: C }");
+  const K = `type K = opaque\ncontract C { key k: K  message Open  message Close  queue 2  protocol { initial I  I ? Open -> B  B ? Close -> E } }
+contract Adm { message Go(k: K)  message Fin(k: K)  queue 1  protocol { initial J  J ? Go -> J  J ? Fin -> J } }
+service S { requires log: C max 4  provides adm: Adm }`;
+  const KR = K.replace(/contract Adm[^]*/, "service R { provides log: C max 1 }");
+  const S0 = await generatedFor(mod, load(C, "component X for S { on adm?Go { send log!Open }  on adm?Two { send log!Open  send log!More }  on adm?Fin { send log!Close } }"), "lost-s");
+  const R0 = await generatedFor(mod, load(R, "component Y for R { on log?Hold { }  on log?Free { }  on log?Open { }  on log?More { }  on log?Close { } }"), "lost-r");
+  const S1 = await generatedFor(mod, load(K, "component X for S { on adm?Go(k) { send log[k]!Open }  on adm?Fin(k) { send log[k]!Close } }"), "lost-ks");
+  const R1 = await generatedFor(mod, load(KR, "component Y for R { on log[k]?Open { }  on log[k]?Close { } }"), "lost-kr");
+  for (const [what, gs, gr, go, before, evict, want] of [
+    ["a message rejected", S0, R0, "Go", "Hold", ["Free", "Hold", "Free"], ["rejected"]],
+    ["a unit, each message rejected", S0, R0, "Two", "Hold", ["Free", "Hold", "Free"], ["rejected", "rejected"]],
+    ["an opening past max", S1, R1, "Go", "Open", ["Close"], ["refused"]],
+  ] as [string, Generated, Generated, string, string, string[], string[]][]) for (const restart of [false, true]) {
+    const beS = backendOf(mod, b), beR = backendOf(mod, b), keyed = gs === S1, breaches: string[] = [], notes: string[] = [], lost: string[] = [];
+    const open: HttpT.DurableHttp[] = [];
+    let gS = 0, gR = 0, n = 0, toR = "", more = () => {};
+    const evicted = new Promise<void>((r) => { more = r; });
+    const got: { status: number; body: string; replayed: boolean }[] = [];
+    const proxy = http.createServer((req, res) => {
+      const parts: Buffer[] = [];
+      req.on("data", (c: Buffer) => { parts.push(c); });
+      req.on("end", () => { void (async () => {
+        const first = !got.length;
+        if (!first) await evicted;
+        const a = await rawSend(toR, req.url!, Object.fromEntries(Object.entries(req.headers).filter(([k]) => !/^(host|connection|content-length|transfer-encoding)$/.test(k))) as Record<string, string>, Buffer.concat(parts));
+        got.push({ status: a.status, body: a.body.toString(), replayed: a.headers["idempotent-replayed"] === "true" });
+        if (first) { res.destroy(); return; }
+        res.writeHead(a.status, Object.fromEntries(Object.entries(a.headers).filter(([k]) => !/^(connection|content-length|transfer-encoding|keep-alive|date)$/.test(k))));
+        res.end(a.body);
+      })().catch(() => { res.destroy(); }); });
+    });
+    await new Promise<void>((r) => { proxy.listen(0, "127.0.0.1", r); });
+    const { port } = proxy.address() as { port: number };
+    const startR = async () => { const s = await mod.H.serveDurable(gr, { store: beR.forRun(), generation: ++gR, peers: {}, peerAuth: "none", horizon: 1, clock: () => 1000, onNotice: () => {}, onBreach: (_x, bs) => { breaches.push(...bs); } }); open.push(s); toR = s.url; return s; };
+    const startS = async () => { const s = await mod.H.serveDurable(gs, { store: beS.forRun(), generation: ++gS, peers: { log: `http://127.0.0.1:${port}` }, peerAuth: "none", copies: () => false, retryDelay: 20, clock: () => 1000, onNotice: (t) => { notes.push(t); }, onBreach: (_x, bs) => { lost.push(...bs); } }); open.push(s); return s; };
+    const send = async (url: string, on: string, m: string, key: string) => (await post(url, `/v0/e/${on}/${m}`, keyed && on === "adm" ? { k: key } : {}, { "message-id": `p${++n}`, ...(keyed && on === "log" ? { "conversation-key": key } : {}) })).status;
+    const inFlight = () => openOf(beS.now(), "e");
+    try {
+      let rr = await startR(), ss = await startS();
+      const said = [await send(toR, "log", before, "#other"), await send(ss.url, "adm", go, "#mine")];
+      const first = await until(() => got.length === 1);
+      if (restart) { await rr.close(); rr = await startR(); await ss.close(); ss = await startS(); }
+      for (const m of evict) said.push(await send(toR, "log", m, "#other"));
+      const at = JSON.stringify(rr.runtime.payload("e")?.inst);
+      more();
+      const settled = await until(() => got.length >= 2 && inFlight() === 0);
+      const still = JSON.stringify(rr.runtime.payload("e")?.inst) === at, outs = (x: string) => { const o = JSON.parse(x) as { outcome: string; deliveries?: { outcome: string }[] }; return (o.deliveries ?? [o]).map((d) => d.outcome).join(); };
+      said.push(await send(ss.url, "adm", "Fin", "#mine"));
+      const goesOn = await until(() => got.length >= 3 && inFlight() === 0);
+      f.ok(first && settled && still && goesOn && said.every((x) => x === 200) && got.length === 3 && got[0].status === 200 && outs(got[0].body) === want.join() && got[1].status === 200 && got[1].body === got[0].body && !got[0].replayed && got[1].replayed && !breaches.length && !lost.length,
+        `[${b}] ${what}, its answer lost${restart ? ", both ends started again" : ""}, its commit gone from the index: handed again, it has the same answer, and the queue goes on (${settled} ${still} ${goesOn}; ${said.join()}; ${got.map((x) => `${x.status} ${x.body} ${x.replayed}`).join(" | ")}; ${[...breaches, ...lost].join("; ") || "no breach"})`);
+      f.ok(notes.filter((t) => /did not take|not taken|rejected|refused/.test(t)).length >= 1, `[${b}] ${what}: the sender's host is told that it was not taken (${notes.join(" | ")})`);
+    } finally {
+      more();
+      for (const s of open) await s.close({ stop: false });
+      await new Promise<void>((r) => { proxy.close(() => { r(); }); proxy.closeAllConnections(); });
+    }
+  }
 }
 
 /** OL (durable-op6.md 6.4): the operator's stop records, logged, counted, lifting tombstones, listed in a breach */
@@ -15449,7 +15661,7 @@ function agedView(P: DurT.Payload, port: string, pi: number, kind: string, dedup
   const st = Object.hasOwn(P.aged, port) ? P.aged[port] : undefined;
   const r = st?.mark ?? -Infinity;
   const es = Object.hasOwn(P.index, port) ? P.index[port] : [];
-  const seenList = [...(P.inst?.seen[pi] ?? []).map(([i]) => i), ...((Object.hasOwn(P.mon.seen, port) ? P.mon.seen[port] : [])), ...((P.mon.turned && Object.hasOwn(P.mon.turned, port) ? P.mon.turned[port] : []))];
+  const seenList = [...(P.inst?.seen[pi] ?? []).map(([i]) => i), ...((Object.hasOwn(P.mon.seen, port) ? P.mon.seen[port] : [])), ...((P.mon.turned && Object.hasOwn(P.mon.turned, port) ? P.mon.turned[port].map(([i]) => i) : []))];
   const seen = new Set(seenList);
   const live = es.filter((e) => e.x === undefined || !(r > e.x));
   const pre = st?.pre && !(r > st.pre.x) ? st.pre.ids : [];
@@ -15579,7 +15791,7 @@ async function gateRetention(mod: Mod, f: Fails, b: Backend): Promise<void> {
   // are stamped, and leave as one commit
   {
     now = 0;
-    const be = backendOf(mod, b), r = mk(front, be, 1, A(3), { idHorizon: 1, horizon: 1 }), away = (q: Run) => q.dr.payload("x")?.mon.turned?.cli?.join();
+    const be = backendOf(mod, b), r = mk(front, be, 1, A(3), { idHorizon: 1, horizon: 1 }), away = (q: Run) => q.dr.payload("x")?.mon.turned?.cli?.map(([id]) => id).join();
     one(r, "x", "cli", "Stop", [], "s1");
     now = 1000;
     one(r, "x", "cli", "Stop", [], "s2");
@@ -15598,7 +15810,7 @@ async function gateRetention(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const pre = r1.dr.payload("x")?.aged.cli?.pre?.ids.join(), late = one(r1, "x", "cli", "Stop", [], "s1"), told = r1.breaches.splice(0).length;
     now = 66_001;
     one(r1, "x", "cli", "Go", [1], "g2");
-    f.ok(pre === "s1" && late.out === "error" && told === 1 && away(r1) === undefined, `${tag} an id turned away by a run without the option is stamped at the first commit under it, is not run, and leaves (${pre}; ${show(late)}; ${told}; ${away(r1)})`);
+    f.ok(pre === "s1" && late.out === "rejected" && late.replayed && told === 0 && away(r1) === undefined, `${tag} an id turned away by a run without the option is stamped at the first commit under it, has its answer, and leaves (${pre}; ${show(late)}; ${told}; ${away(r1)})`);
     clean(r1, "messages turned away before the option");
   }
   // ---- the index full and the ids not (a committed rejection takes an index slot): deferred
@@ -16258,10 +16470,11 @@ const OWN_GATE: Record<string, string[]> = {
   ],
   "r3": [
     "index-rejection-raises-no-fence", "rejection-raises-no-fence", "rejected-delivery-echoes", "turned-unkept", "turned-with-a-taken-one", "turned-unread", "turned-unbounded",
-    "turned-acting-ports-only", "turned-counts-as-taken", "turned-after-taken", "turned-where-seen",
+    "turned-acting-ports-only", "turned-counts-as-taken", "turned-after-taken", "turned-unanswered", "turned-answered-unfenced", "turned-answered-as-new", "turned-answered-without-cause",
+    "turned-answered-without-state", "turned-refused-as-rejected", "turned-answered-though-taken", "turned-a-copy-of-a-taken-one", "turned-of-any-caller",
   ],
   "retention": ["turned-outlives-its-age", "turned-cut-by-count", "turned-unstamped"],
-  "unit": ["turned-by-the-ids-left", "unit-copy-by-the-ids-left", "unit-refused-whole", "unit-stops-at-a-rejection", "unit-rejection-is-an-id-taken", "unit-rejection-copied-unseen", "unit-copy-is-any-message-taken", "stale-with-none-open", "stale-any-key", "unit-deferred-by-its-own", "unit-taken-by-its-first", "unit-rejection-untold", "timed-out-unit-holds-its-queue", "timed-out-unit-settles-the-next", "timed-out-side-holds-a-unit"],
+  "unit": ["unit-copy-by-the-ids-left", "unit-refused-whole", "unit-stops-at-a-rejection", "unit-rejection-is-an-id-taken", "unit-rejection-copied-unseen", "unit-copy-is-any-message-taken", "stale-with-none-open", "stale-any-key", "unit-deferred-by-its-own", "unit-taken-by-its-first", "unit-rejection-untold", "timed-out-unit-holds-its-queue", "timed-out-unit-settles-the-next", "timed-out-side-holds-a-unit"],
   "settle": [
     "rejected-moves-nothing", "starts-at-initial", "a-unit-deferred-moves-nothing", "of-a-unit-the-first-moves",
     "count-handed-owed",
