@@ -207,8 +207,8 @@ node packages/vizlang/dist/cli.js check examples/payment/service.viz examples/pa
 
 `viz check` prints one JSON object. The exit code is 0 for `proved`, 1 for a violation, 2 for an error (a syntax
 or type error, an unreadable file, a usage error), 3 when the state budget runs out (`inconclusive`) and 4 for an
-internal error of the checker. `viz run` replays a counterexample step by step, and `viz gen` writes a component as
-TypeScript for the runtime.
+internal error of the checker. `viz run` replays a counterexample step by step, `viz gen` writes a component as
+TypeScript for the runtime, and `viz openapi` prints the OpenAPI description of its service over HTTP.
 
 ## Documentation
 

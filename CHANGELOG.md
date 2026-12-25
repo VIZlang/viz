@@ -10,6 +10,7 @@ breaking changes.
 
 ### Fixed
 
+- **A request to a name longer than 256 bytes over `serveDurable`** is answered 400. Before, the connection was closed without an answer, though nothing had been taken.
 - **The runtime could lose a message to a client that keeps its contract (L0-F8 of docs/design/durable-l0.md).** When
   the client's message crossed one of the component's and was rejected, the runtime took it for never sent. The
   client's next message could then imply that it had taken a message it had not: that one left the queue, and the
@@ -286,6 +287,16 @@ breaking changes.
 
 ### Added
 
+- **`viz openapi` (item 9, M4).** It prints the OpenAPI 3.1 description of a service over HTTP: the messages and reads that a
+  client may send, the exact form of each value (dates included), the headers and the answers. The adapters' checks of a request's form and
+  the description are read from one table, so a request has a right form when it is valid against the description and
+  keeps its rules (`x-viz-rules`), and only then. `x-viz-numbers` says how numbers are read, and `x-viz-answers` what a client may
+  conclude from each answer. `--adapter` names the adapter described, and `--json` prints `{"result": "described", "code":
+  "gen.described", "adapter", "document"}`. A service that the adapter does not start is the error `gen.openapi_not_served`.
+  In a service with reads or senders, or whose host gives `authenticate` or `cors`, a body that gives a key twice in one object, an instant of 2^53 or
+  more in size, and a number of an `ordered` field that is not the one its double is written as (`9007199254740993`, which no double is, and also 2^60 = `1152921504606846976`, whose double is
+  written `1152921504606847000`: send such a value as a string) are now refused (400), as are a body of nothing but a byte order mark or other white space than JSON's, which was read as `{}`, and
+  a path or a query with a byte that is not ASCII, or a tab, that is not percent-encoded: Node 22 refuses it itself, and Node 20 let it pass.
 - **The operator's settlement of a unit no answer settles (docs/design/durable-op6.md 11.5, the assumption OU).** A unit
   that its receiver refuses for ever, or has recorded and cannot answer, held its queue with no way to end the wait.
   `DurableRuntime.settleUnit` settles it `taken` or `lost` on the operator's word, with a reason that is logged first;
@@ -438,6 +449,18 @@ breaking changes.
   corpus (the design document, 15.1), `scripts/bench.ts` has the broker family in both modes and `scripts/bench-scale.ts` takes
   `--brokers`. Two rows of the document's section 1.3 are corrected (92,028 and
   209,450 states in the reference; no count of the checker changed). Layer A is not built (Q7).
+- **`--brokers native` searches with fewer states (item 3 of 0.2, milestone M2; docs/design/item3-proof.md, 15.2).** On a
+  port with `redeliver` or `dead_letter` that meets the condition NB, the search stores one state for all the orders of the
+  port's conversations (layer B). The result is the same and every counterexample replays with `viz run`; of several
+  violations of one depth, another may be reported. A state whose conversations hold each other's keys in too many ways
+  makes the search start again without the reduction (the condition `bound` in `failed`). `search` says `"searched_by":
+  "native"` and `"layers": ["B"]`. Two more cases fail NB: a component not written in the language, and `--accelerate` on a
+  program with time. Only `--brokers native` changes: without the option, and with `reference`, every output is the same,
+  byte for byte. New test: `test/brokers-orbit.ts`. The document claimed counterexamples of the same length; they can differ
+  by one step, and it now says when.
+- **F9', off and for review: a broker that redelivers until it takes the `Ack`, and `dead_letter N` as a count of deliveries
+  (docs/design/f9-redelivery-proof.md).** The step function has both rules, and no program can turn them on, so no output
+  changes. `test/f9-prime.ts` holds the rules, the proof's two statements and the list of the outputs that they would change.
 - **Acceleration of periodic timers: `viz check --accelerate` (item 7 of 0.2, milestones M1 to M5;
   docs/design/item7-proof.md).** Off by default; without it every output is as before, byte for byte. With it
   (`accelerate: true` in the library), the search with time skips the whole periods of a timer that re-arms itself in
@@ -1263,6 +1286,10 @@ breaking changes.
 
 ### Changed
 
+- **An `ordered` whole number of 2^53 or more in size is written as a string** (`"1000000000000000000000"`, before `1e+21`): in
+  the messages a component sends, the answers of reads, the events of a delivery, and the traces of `viz check` and `viz run`. Another reader of JSON
+  could round it. Both forms are read as before, by 0.1.1 too, so traces and messages of earlier versions are taken; a program that reads such a value from an output
+  gets a string where it got a number.
 - **The checker is faster on long searches.** The copy of a state is written with its keys in the source, and the entries of
   a map or a set with fewer than two entries are not turned into text to be ordered. A proof of 1.3 million states took
   about a fifth less time. No result changes.

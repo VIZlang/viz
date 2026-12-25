@@ -62,11 +62,12 @@ export function ordOf(v: unknown): string | null {
   return canonical(v);
 }
 
-/** An ordered value as a trace or the wire writes it: a number when it reads back exactly, else a string. */
+/** An ordered value as a trace or the wire writes it: a number when it reads back exactly, else a string; and a string for an
+ *  integer of 2^53 or more in size, which another reader of JSON may take for another integer (item9-proof.md 6.8.1, OI-29) */
 export function ordOut(v: string): number | string {
   const s = v.slice(1);
   const x = Number(s);
-  return Number.isFinite(x) && ordOf(x) === v ? x : s;
+  return Number.isFinite(x) && !(Number.isInteger(x) && Math.abs(x) >= 2 ** 53) && ordOf(x) === v ? x : s;
 }
 
 /** The order of two ordered values: negative, 0 or positive. */

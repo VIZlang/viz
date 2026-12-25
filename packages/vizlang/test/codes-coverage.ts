@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CODES, type CodeInfo } from "../src/codes/index.js";
 import { check, generate, runComponent } from "../src/check/oracle.js";
+import { describe } from "../src/openapi/index.js";
 import type { CheckOptions } from "../src/check/explore.js";
 import type { RunOptions } from "../src/run/run.js";
 import { Runtime, RuntimeError, type RuntimeOptions } from "../src/runtime/index.js";
@@ -162,6 +163,8 @@ const err = (code: string, s: string, c: string = comp()) => { E.push([code, s, 
   err("type.sender_value", sd("from Id", "cli?Ping by A"));
   // the component is the client of the contract: viz check takes it and viz gen refuses it, until the runtime runs it
   const g = generate(svc("", "", echo({ extra: "  read N: bool" }), "  requires cli: Echo"), comp("on cli?Pong(n) { }"));
+  const o = describe(svc("", "", echo({ extra: "  read N: bool" }), "  requires cli: Echo"), comp("on cli?Pong(n) { }"));
+  expect("gen.openapi_not_served", "viz openapi of a component that requires a contract with a read", o.result === "error" ? o.errors[0] : { code: o.result });
   expect("gen.frontend_forms", "viz gen of a component that requires a contract with a read", g.result === "error" ? g.errors[0] : { code: g.result });
 }
 
@@ -964,6 +967,7 @@ console.log("[the command line: usage, file and gen]");
   viaCli("file.unreadable", "file_error", ["check", path.join(tmp, "missing.viz"), c]);
   viaCli("file.unwritable", "file_error", ["gen", s, c, "--json", "--out", path.join(tmp, "no-such-dir", "out.ts")]);
   viaCli("gen.generated", "generated", ["gen", s, c, "--json"]);
+  viaCli("gen.described", "described", ["openapi", s, c, "--json"]);
   // PO17 (G5): viz gen refuses a module its validator rejects; a bug of viz gen, so the case loads a mutated generator
   // in its place (a copy of the sources with it, test/po17-mutants.ts), as test/po17-validate.ts does
   {

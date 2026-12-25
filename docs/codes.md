@@ -402,11 +402,13 @@ In `"result": "file_error"`.
 
 ## Generated code
 
-In `"result": "generated"` of viz gen --json, and `"result": "refused"` of viz gen.
+In `"result": "generated"` of viz gen --json, `"result": "refused"` of viz gen, `"result": "described"` of viz openapi --json, and `"result": "error"` of viz openapi for a service that the adapter does not start.
 
 | code | meaning | values | rule |
 |---|---|---|---|
+| `gen.described` | viz openapi described the service. |  | [describing-the-service-openapi](spec.md#describing-the-service-openapi) |
 | `gen.frontend_forms` | viz gen refused a component that requires a contract with request clauses or reads: the runtime does not run a component as their client yet, so no code is generated without them. | `port` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `gen.generated` | viz gen generated the module. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `gen.named_zones` | Retired: before the generated code computed the clock of a named zone, viz gen refused a program whose date types name one. | `zone` | [named-zones](spec.md#named-zones) |
+| `gen.openapi_not_served` | viz openapi refused a service that the adapter does not start, because of a port: it would describe requests that nobody answers. | `port`, `adapter` | [describing-the-service-openapi](spec.md#describing-the-service-openapi) |
 | `gen.validation_failed` | viz gen refused to write a module its validator rejects (PO17): a bug of viz gen, not of the component. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |

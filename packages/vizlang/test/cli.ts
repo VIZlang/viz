@@ -121,7 +121,8 @@ for (const [name, run] of runners) {
     line(r.status === 2 && usageError(r.stdout) && j.code === "usage.bad_value" && r.stderr.includes("viz: --workers needs a whole number from 1 to 64") && r.stderr.includes("Usage: viz check"),
       `'${bad.join(" ")}': usage error usage.bad_value, exit 2`);
   }
-  // --brokers MODE (item 3, M1): the output without it, and `search`, on a program with a violation and one with no broker
+  // --brokers MODE (item 3): the output without it, and `search`, on a program with a violation and one with no broker; with a
+  // layer (M2), other counts and the same violation
   for (const c of ["broker", "faults"]) {
     const files = ["service.viz", "component.viz"].map((f) => path.join(cases, c, f));
     const plain = run(["check", ...files]);
@@ -129,9 +130,10 @@ for (const [name, run] of runners) {
       const r = run(["check", ...w, ...files]);
       const { search, ...rest } = JSON.parse(r.stdout) as { search?: { brokers?: string; ports?: { port: string; searched_by: string; layers: string[] }[] } };
       const native = w[1] === "native";
-      line(r.status === plain.status && r.stderr === plain.stderr && JSON.stringify(rest, null, 2) + "\n" === plain.stdout && !plain.stdout.includes('"search"') && search?.brokers === (native ? "native" : "reference") &&
-        JSON.stringify(search?.ports?.map((x) => [x.port, x.searched_by, x.layers.length])) === (native ? (c === "broker" ? '[["jobs","reference",0]]' : "[]") : undefined),
-        `${c}, ${w.join(" ")}: the output without it and "search" (${JSON.stringify(search)}), exit ${r.status}`);
+      const layer = native && c === "broker", of = (x: object) => { const { result, kind, property, steps } = x as Record<string, unknown>; return JSON.stringify([result, kind, property, (steps as unknown[]).length]); };
+      line(r.status === plain.status && r.stderr === plain.stderr && (layer ? of(rest) === of(JSON.parse(plain.stdout) as object) : JSON.stringify(rest, null, 2) + "\n" === plain.stdout) && !plain.stdout.includes('"search"') && search?.brokers === (native ? "native" : "reference") &&
+        JSON.stringify(search?.ports?.map((x) => [x.port, x.searched_by, x.layers.length])) === (native ? (c === "broker" ? '[["jobs","native",1]]' : "[]") : undefined),
+        `${c}, ${w.join(" ")}: the output without it${layer ? ", with other counts," : ""} and "search" (${JSON.stringify(search)}), exit ${r.status}`);
     }
   }
   for (const bad of [["--brokers"], ["--brokers", "fast"], ["--brokers="]]) {
@@ -196,6 +198,21 @@ for (const [name, run] of runners) {
   for (const bad of [["--out"], ["--runtime"], ["--frob"]]) {
     const r = run(["gen", service, good, ...bad]);
     line(r.status === 2 && r.stderr.includes("Usage: viz check"), `gen '${bad.join(" ")}': usage error, exit 2`);
+  }
+  // viz openapi
+  const described = run(["openapi", service, good]), api = JSON.parse(described.stdout) as { openapi?: string; "x-viz-adapter"?: { name?: string }; paths?: object };
+  line(described.status === 0 && api.openapi === "3.1.0" && api["x-viz-adapter"]?.name === "serveHttp" && JSON.stringify(Object.keys(api.paths ?? {})) === '["/v0/{entity}/cli/Ping"]', "openapi prints the description of the service, exit 0");
+  line(run(["openapi", service, good]).stdout === described.stdout, "openapi prints the same description, byte for byte, on a second run");
+  const apiOut = path.join(tmp, `openapi-${name}.json`), apiFile = run(["openapi", "--adapter=serveDurable", "--out", apiOut, service, good]);
+  line(apiFile.status === 0 && apiFile.stdout === "" && Object.keys((JSON.parse(fs.readFileSync(apiOut, "utf8")) as { paths: object }).paths).includes("/v0/{entity}/cli"), "openapi --adapter serveDurable --out FILE writes the file, with the path of a unit");
+  const apiJson = JSON.parse(run(["openapi", "--json", service, good]).stdout) as { result?: string; code?: string; adapter?: string; document?: string; version?: string };
+  line(apiJson.result === "described" && apiJson.code === "gen.described" && apiJson.adapter === "serveHttp" && apiJson.document === described.stdout && apiJson.version === pkg.version, "openapi --json: the description in an object, the same one as without it");
+  line(run(["openapi", "--text", service, good]).stdout.startsWith("described"), "openapi --text: a line, not the description");
+  const apiErr = run(["openapi", service, broken]);
+  line(apiErr.status === 2 && JSON.parse(apiErr.stdout).result === "error", "openapi with a syntax error: the error result, exit 2");
+  for (const bad of [["--out"], ["--adapter"], ["--adapter", "serveOther"], ["--runtime", "x"], ["--json", "--text"]]) {
+    const r = run(["openapi", service, good, ...bad]);
+    line(r.status === 2 && r.stderr.includes("Usage: viz check"), `openapi '${bad.join(" ")}': usage error, exit 2`);
   }
   // the output is written entry by entry, with the bytes of JSON.stringify: a counterexample can be longer than any string
   {
