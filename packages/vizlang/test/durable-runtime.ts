@@ -2612,7 +2612,8 @@ class Fails {
 // ---------------------------------------------------------------------------------------------------------------
 // The pairs: the examples and the conformance cases.
 
-interface Named { name: string; pair: Pair }
+/** `own`: its traces, written here, in place of the ones that the explorer finds */
+interface Named { name: string; pair: Pair; own?: Trace[] }
 function allPairs(): Named[] {
   const read = (p: string) => fs.readFileSync(p, "utf8");
   const out: Named[] = [];
@@ -2630,13 +2631,51 @@ function allPairs(): Named[] {
     out.push({ name: `cases/${d}`, pair: load(read(path.join(cases, d, "service.viz")), read(path.join(cases, d, "component.viz"))) });
   }
   // and one of this file, for F1: a `dedup` port whose handler answers on it
-  out.push({ name: "dedup-reply", pair: load(DEDUP_SVC, DEDUP_COMP) });
+  out.push({ name: "dedup-reply", pair: load(DEDUP_SVC, DEDUP_COMP) }, ...longPairs());
   return out.filter((x) => !inProcessOnly(x.name, x.pair.service));
+}
+/** Traces that go on past what the explorer's do, which are the shortest to each target. Each shows a fault whose difference comes only
+ *  later: a crossing message rejected, then one that would say that the message in flight was taken (`crossed`); a conversation opened
+ *  before the last one ended (`reopened`); a copy that `order none` allows, after a later message (`order-none`); a copy on a port with a
+ *  dead letter and no redelivery (`dead-letter`); a reply given again by a copy, taken after the first (`replay-taken`).
+ *  Of the faults of Theorem 1' and L0-F8 that g1 does not see, `again-whole-unit` and `unknown-first-entry` need a unit answered in part
+ *  and then handed again, or lost, which this transport does not do (it answers a unit once, whole); `copy-origin-by-index` needs one id
+ *  in two conversations, and no copy of the model changes its own; `rejected-id-copy-dedup` counts a copy that ρ' has as a `dup` as
+ *  well, so the two counts agree. Each has a gate of its own.
+ *  No pair has a `dup` budget on a port with timeouts: a copy that is in flight when the timeout comes is discarded with its original, and
+ *  G1' refuses such a run (`dropped`) on sound code too, though viz run takes it. Nor does a trace here have a copy of an opening refused
+ *  past `max` that is taken later: ρ' has it as a `dup`, which the runtime does not count, and G1' then finds a refusal with no breach; the
+ *  model has the same run with a second send of the client in its place */
+function longPairs(): Named[] {
+  type S = Trace["steps"][number];
+  const act = (a: Record<string, unknown>, externals: boolean[] = []): S => ({ act: a as unknown as S["act"], externals });
+  const k = (key?: string) => (key !== undefined ? { key } : {});
+  const send = (port: string, msg: string, key?: string, values: Value[] = []) => act({ type: "env_send", port, ...k(key), msg, values });
+  const deliver = (port: string, key?: string, externals?: boolean[], index?: number) => act({ type: "deliver", port, ...k(key), ...(index ? { index } : {}) }, externals);
+  const resend = (port: string, key?: string) => act({ type: "resend", port, ...k(key) }), take = (port: string, key?: string) => act({ type: "env_receive", port, ...k(key) });
+  const long = (name: string, svc: string, comp: string, steps: S[]): Named => ({ name, pair: load(svc, comp), own: [{ target: "long", steps }] });
+  return [
+    long("crossed", CROSS_SVC, CROSS_COMP, [send("cli", "Open"), deliver("cli"), send("adm", "Stop"), deliver("adm"), send("cli", "Ask"), deliver("cli"), send("cli", "Again"), deliver("cli"), take("cli")]),
+    long("reopened", REOPEN_SVC, REOPEN_COMP, [send("cli", "A", "#1"), deliver("cli", "#1"), send("cli", "A", "#1"), send("adm", "Close", undefined, ["#1"]), deliver("adm"), take("cli", "#1"),
+      deliver("cli", "#1"), send("adm", "Tell", undefined, ["#1"]), deliver("adm"), send("cli", "B", "#1"), deliver("cli", "#1"), take("cli", "#1")]),
+    long("order-none", `contract Api { message A  message B  message Ok  order none  queue 3  protocol { initial I  I ? A -> M  M ? B -> N  M ! Ok -> I  N ! Ok -> I } }
+service S { provides cli: Api  faults { dup 2 on cli } }`, `component C for S {
+  var again: bool = false
+  on cli?A { if again { send cli!Ok } else { again = true } }
+  on cli?B { send cli!Ok }
+}`, [send("cli", "A"), resend("cli"), deliver("cli"), send("cli", "B"), deliver("cli", undefined, undefined, 1), deliver("cli"), take("cli")]),
+    long("dead-letter", `type K = opaque
+contract Jobs { key m: K  message Job  message Ack  message Nack  queue 1  protocol { initial R  R ? Job -> W  W ! Ack -> D  W ! Nack -> R } }
+service S { provides jobs: Jobs max 1  external ok(m: K): bool  faults { dup 1 on jobs, dead_letter 2 on jobs } }`, `component C for S {
+  on jobs[m]?Job { if ok(m) { send jobs[m]!Ack } else { send jobs[m]!Nack } }
+}`, [send("jobs", "Job", "#1"), deliver("jobs", "#1", [false]), take("jobs", "#1"), resend("jobs", "#1"), deliver("jobs", "#1", [true]), take("jobs", "#1")]),
+    long("replay-taken", DEDUP_SVC, DEDUP_COMP, [send("cli", "Req", undefined, [0]), resend("cli"), deliver("cli"), deliver("cli"), take("cli"), take("cli"), send("cli", "Req", undefined, [1]), deliver("cli"), take("cli")]),
+  ];
 }
 let pairsCache: Named[] | null = null;
 const pairs = () => (pairsCache ??= allPairs());
 const tracesCache = new Map<string, Trace[]>();
-const tracesOf = (n: Named) => { let t = tracesCache.get(n.name); if (!t) tracesCache.set(n.name, (t = traces(n.pair).traces)); return t; };
+const tracesOf = (n: Named) => { let t = tracesCache.get(n.name); if (!t) tracesCache.set(n.name, (t = n.own ?? traces(n.pair).traces)); return t; };
 
 /** the crash point that may come between a commit or an effect and the check after it (3.8): χ3 after a commit, χ5
  *  after an acknowledgement, π2 after a hand-off; no other point, and nothing else on the instance */
@@ -2910,7 +2949,9 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
       const uns = [...D.records.entries()].flatMap(([k, r]) => (r.kind === "outbox" && live.get(k)?.kind === "outbox" && (live.get(k) as { status: string }).status === "unsettled" ? [[k, r] as const] : []))
         .sort(([, a], [, b]) => a.v - b.v || a.j - b.j);
       const free = uns.filter(([k]) => !pending.some((p) => p.key === k));
-      const cand = free.find(([, r]) => { const o = mod.D.messageOf(r); return o.port === port && o.id === id && o.ref === undefined; });
+      // (a reply given again by a copy has the id of the first, and is the one taken once the first is settled)
+      const same = free.filter(([, r]) => { const o = mod.D.messageOf(r); return o.port === port && o.id === id; });
+      const cand = same.find(([, r]) => mod.D.messageOf(r).ref === undefined) ?? same[0];
       if (!cand) return; // settled already: the step took it (a lazy receipt), as the 0.1 runtime's settle changes nothing
       const q = mod.S.canonical(cand[1].queue as unknown as StoreT.Json);
       const head = free.find(([, r]) => mod.S.canonical(r.queue as unknown as StoreT.Json) === q);
@@ -18181,6 +18222,10 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "dedup-reply \"…\" crashed twice, at …: step …: ": ["retry-last-run-only"],
     "dedup-reply \"…\": the retry of '…' on '…' got ": ["retry-answer-bare"],
     "cases/faults \"…\" crashed at …: the unit … handed again on '…' as a first hand-off, its copies uncounted": ["unknown-first-queue"],
+    "crossed \"long\": step 8: in flight the runtime holds ": ["rejected-moves-nothing"],
+    "reopened \"long\": step 11: in flight the runtime holds ": ["starts-at-initial"],
+    "order-none \"long\": a breach other than of a dup budget on a trace, which is a run of the model: ": ["copy-order-ignored"],
+    "dead-letter \"long\" crashed at …: viz run refuses a copy of ρ' for want of budget": ["dead-letter-redelivers"],
     "cases/keyed-max \"…\": a breach other than of a dup budget on a trace, which is a run of the model: ": ["copy-in-place-reported"],
     "dedup-reply \"…\" crashed at …: the unit … handed again on '…' with no count of its … copies by the commit before it": ["count-not-committed"],
     "dedup-reply \"…\" crashed at …: viz run refuses a copy of ρ' for want of budget": ["g1x-spend-past-budget"],
@@ -18222,6 +18267,10 @@ const G1_AT: Record<string, { pair: string; trace: string }> = {
   "retry-last-run-only": { pair: "dedup-reply", trace: "deliver cli Req: received" },
   "retry-answer-bare": { pair: "dedup-reply", trace: "deliver cli Req: received" },
   "unknown-first-queue": { pair: "cases/faults", trace: "deliver cli Get: received" },
+  "rejected-moves-nothing": { pair: "crossed", trace: "long" },
+  "starts-at-initial": { pair: "reopened", trace: "long" },
+  "copy-order-ignored": { pair: "order-none", trace: "long" },
+  "dead-letter-redelivers": { pair: "dead-letter", trace: "long" },
   "copy-in-place-reported": { pair: "cases/keyed-max", trace: "deliver cli Open (copy): received" },
   "count-not-committed": { pair: "dedup-reply", trace: "deliver cli Req: received" },
   "g1x-spend-past-budget": { pair: "dedup-reply", trace: "deliver cli Req (copy): replayed" },
