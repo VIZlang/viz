@@ -15630,10 +15630,14 @@ const OWN_GATE: Record<string, string[]> = {
 /** the gate written for a mutation, if there is one */
 const ownGate = (name: string): string | undefined => Object.keys(OWN_GATE).find((g) => OWN_GATE[g]!.includes(name));
 /** a mutation with a gate of its own must fail that one; another stops at the first gate it fails, in the order of the gates */
+/** The gate `timers` allows a timer the time for which the machine stood still, so a mutation that is late by less than that passes it on
+ *  a slow machine. A mutation needs to be found once, so one that passes is tried again, three times in all; the gate on the
+ *  code runs once, and none of its failures is forgiven. */
+const TRIES: Record<string, number> = { timers: 3 };
 async function mutantRun(mu: Mutation, gates: string[]): Promise<MutantResult> {
   const mod = await loadMod(mu);
   const own = gates.find((g) => OWN_GATE[g]?.includes(mu.name));
-  for (const n of own ? [own] : gates) { const fails = await attempt(mod, gateOf(n)); if (fails.length) return { n, fails }; }
+  for (const n of own ? [own] : gates) for (let i = TRIES[n] ?? 1; i > 0; i--) { const fails = await attempt(mod, gateOf(n)); if (fails.length) return { n, fails }; }
   return null;
 }
 /** prints a mutation's lines; true when it counts as a failure of the suite */
