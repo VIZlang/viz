@@ -35,16 +35,27 @@
 //
 // Outgoing. Each message the component sends is POSTed to the peer of its port, `peers[port]`, with Message-Id and
 // Idempotency-Key set to the message's id, so that the peer can drop the copies that retries make, and
-// Conversation-Key set to its conversation's key (or exchange id) on a keyed port. A 2xx or 4xx
-// answer settles it (the peer took it, or refused it), but for a 409 `runtime.instance_key_taken`, which says that no
-// instance took it; a 503 `deferred` does not either, and is no try: the message is sent again when the peer asks
-// (after 100 ms at least), for as long as it is deferred, until the adapter is closed; that 409, a network error, a
-// timeout or a 5xx is retried, up to
-// `attempts`, and then the message is lost: it is settled as lost and reported to `onLost`. Until it settles, the
+// Conversation-Key set to its conversation's key (or exchange id) on a keyed port. The adapter goes on to the next message
+// of a queue only once no try of this one can still be taken (L0-F19); until then it sends it again, after longer and
+// longer waits. What an answer proves (`answerOf`):
+//   - every try of it is over: a 2xx (its receiver has it, and drops a later copy by its id), or an answer that the
+//     receiver gives from its record of the id (`Idempotent-Replayed: true`, or 500 `runtime.recorded_not_run`). The
+//     message is settled;
+//   - this try is not taken: any other 3xx (not followed) or 4xx, whoever gives it, and a 500 `violation` or 503
+//     `refused` of this wire. If every try before had such an answer, or never left (no address, no connection), nothing
+//     of the message is on its way: a 409 `rejected` or 429 `refused` of this wire settles it, and another 3xx or 4xx,
+//     which no later try would change (the 409 `runtime.instance_key_taken` too: no instance took it), settles it as lost,
+//     told to `onLost` at once. 408, 425, 429 and the two 5xx may change: it is sent again, up to `attempts` times if the host sets it;
+//   - nothing: another 5xx, a time that ran out, a connection that broke, a 409 `unknown`. That try may still be taken, so
+//     from then on only the first kind of answer ends it. The host is told after three tries, or at the first refusal, and
+//     again at a slow pace, and may settle it (`settleMessage`) once it knows what became of it.
+// A 503 `deferred` is no try: the message is sent again when the peer asks
+// (after 100 ms at least), for as long as it is deferred. Closing the adapter ends every wait: the message is lost. One
+// that a contract timeout of the component discarded is not sent again (E2). Until it settles, the
 // message is in flight and counts toward the contract's `queue` (unless the peer sends a message that it could send
 // only after taking it: the runtime then settles it first, L0-F1). The messages of one queue (a port, or a
 // conversation on a keyed port) are POSTed one at a time, in the order the component sent them:
-// the next one starts once the previous one settled (taken, refused, or given up), so retries never reorder a queue
+// the next one starts once the previous one settled, so retries never reorder a queue
 // (L0-F2). A `key exchange` port is one queue, so an exchange waits for the messages of the one before it.
 //
 // A program with reads or senders, or a host that gives `authenticate` or `cors`, has its requests checked and answered by
@@ -70,14 +81,18 @@ export interface HttpOptions extends FrontendOptions {
   host?: string;
   /** the base URL of the peer of each port, where the runtime POSTs what it sends there */
   peers: Record<string, string>;
-  /** tries for each message sent (default 3) */
+  /** the tries after which a message is given up, when none of them can still be taken: each was answered as not taken, or never
+   *  left (default: none, it is sent until it is answered). One with a try whose outcome is not known is sent on all the
+   *  same: given up, it could arrive after a later one */
   attempts?: number;
-  /** ms between tries (default 200); also before a timer whose clock could not be read is tried again (`onError`) */
+  /** ms before the second try (default 200): each wait is twice the one before, up to 128 times this; also before a timer
+   *  whose clock could not be read is tried again (`onError`) */
   retryDelay?: number;
-  /** ms before a try is given up (default 10,000) */
+  /** ms before a try with no answer is ended (default 10,000): its outcome is not known */
   timeout?: number;
-  /** a message sent that was lost after every try (or at once, with no peer URL for its port): called once it is
-   *  settled, in a microtask after the call that sent it returns, so it may deliver to the same entity; nothing waits
+  /** a message sent that is lost: refused by its receiver (a 4xx that is no answer of the protocol, a redirect), given up
+   *  after `attempts`, with no peer URL for its port, settled as lost by `settleMessage`, or not settled at `close` (then a try
+   *  of it may still arrive, as `why` says): called once it is settled, in a microtask after the call that sent it returns, so it may deliver to the same entity; nothing waits
    *  for it, and its error goes to stderr */
   onLost?: (m: Outbound, why: string) => void;
   /** an error of a timer or timeout that the adapter fired (default: written to stderr); the process goes on. A clock that
@@ -102,8 +117,13 @@ export interface HttpRuntime {
   /** resolves when the message `id` has settled (at once if it is not being sent), and every copy of it a `dedup`
    *  replay sent with the same id (F1) */
   settled(id: string): Promise<void>;
-  /** stops the server, the timers and the waits for a next try: each message that waited is lost, and `onLost` called, before
-   *  this resolves; one whose try is in flight goes on to its answer (`idle` waits for it) */
+  /** the operator's word on the message `id`, the one of its queue being sent, whose outcome the adapter cannot learn: its
+   *  receiver took it, or nothing of it is taken nor will be (`"lost"`). The adapter cannot check it. It ends the tries,
+   *  goes on with the queue, and is told to `onNotice` with its reason. Rejects when `id` is not being sent */
+  settleMessage(id: string, as: "taken" | "lost", reason: string): Promise<void>;
+  /** stops the server, the timers and the waits for a next try, and makes no try more. A try in flight goes on to its answer, or
+   *  to its `timeout`. This resolves once every message is settled, and `onLost` called for each one lost, those that waited
+   *  behind such a try included: a host may exit then */
   close(): Promise<void>;
 }
 
@@ -230,13 +250,16 @@ function partOf(a: Armed, left: number, pause: number): number {
 class Pauses {
   private held = new Set<{ h: ReturnType<typeof setTimeout>; go: () => void }>();
   private ended = false;
-  /** one longer than setTimeout's longest is taken in parts; one between the tries of the hand-off `of` ends with it */
-  async of(ms: number, of?: HandOff): Promise<void> {
+  /** `free`: they do not keep the process alive */
+  constructor(private readonly free = false) {}
+  /** one longer than setTimeout's longest is taken in parts; one between the tries of `of` ends with it */
+  async of(ms: number, of?: Pick<HandOff, "ended">): Promise<void> {
     let over = false, cut = () => {};
     if (of) of.ended = () => { over = true; cut(); };
     for (let left = ms; !this.ended && !over; left -= MAX_WAIT) {
       await new Promise<void>((go) => {
         const p = { h: setTimeout(() => { this.held.delete(p); go(); }, Math.min(MAX_WAIT, left)), go };
+        if (this.free) p.h.unref();
         this.held.add(p);
         cut = () => { clearTimeout(p.h); this.held.delete(p); go(); };
       });
@@ -257,6 +280,33 @@ function isDeferral(status: number, body: string | undefined): boolean {
   if (status !== 503 || !body) return false;
   try { return (JSON.parse(body) as { outcome?: unknown }).outcome === "deferred"; } catch { return false; }
 }
+
+/** What an answer to a try of `serveHttp` proves of its message (see the header). `every`: no try of it can be taken any more;
+ *  `turned`: this try is not taken, by the receiver's protocol; `never`: nor would a later one be; `later`: a later one may be;
+ *  `nothing`: this try may still be taken. Whose answer it is, the words of its body say */
+function answerOf(status: number, body: string, replayed: boolean): "every" | "turned" | "never" | "later" | "nothing" {
+  let said: { outcome?: unknown; code?: unknown } = {};
+  try { said = (JSON.parse(body) as typeof said | null) ?? {}; } catch { /* not of this wire */ }
+  const { outcome, code } = said;
+  if (status >= 200 && status < 300 || replayed && (outcome === "rejected" || outcome === "refused") || code === RECORDED_NOT_RUN) return "every";
+  if (status >= 500) return outcome === "violation" || outcome === "refused" ? "later" : "nothing";
+  if (outcome === "unknown") return "nothing";
+  // (one with a code is not the protocol's word on the message: it names a contract of another version, say, or a name whose key
+  // is another instance's, which made no instance: nothing took it, item9-proof.md 3.12)
+  if (code === undefined && (status === 409 && outcome === "rejected" || status === 429 && outcome === "refused")) return "turned";
+  return status === 408 || status === 425 || status === 429 ? "later" : "never";
+}
+
+/** whether `fetch` failed before a byte of the request left: no address was found, or no connection made */
+function neverLeft(e: unknown): boolean {
+  const cause = (e as { cause?: unknown }).cause, all: unknown[] = cause instanceof AggregateError && cause.errors.length ? cause.errors : [cause];
+  return all.every((x) => { const { syscall, code } = (x ?? {}) as { syscall?: unknown; code?: unknown }; return syscall === "connect" || syscall === "getaddrinfo" || code === "UND_ERR_CONNECT_TIMEOUT"; });
+}
+
+/** how many times `serveHttp` doubles the wait between two tries, at most */
+const LONGER = 7;
+/** the tries after which it tells the host that a message is not settled, and how many more before it says so again */
+const TELL_AFTER = 3, TELL_EVERY = 32;
 
 /** the least pause (ms) before a deferred message is sent again: a receiver that asks for none (`Retry-After: 0`) would
  *  else be sent the same message without a stop */
@@ -280,7 +330,10 @@ function waitAsked(body: string | undefined, retryAfter: string | undefined, ret
 export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "output">, opts: HttpOptions): Promise<HttpRuntime> {
   checkModuleVersion(generated);
   refusePairs(generated.service);
-  const attempts = opts.attempts ?? 3, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000, maxBody = bodyCap(opts.maxBody);
+  const attempts = opts.attempts ?? Infinity, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000, maxBody = bodyCap(opts.maxBody);
+  const notice = (text: string) => { if (heldBy(rt, "onNotice")) giveNotice(rt, text); else line(`viz runtime: ${text}`); };
+  /** the messages being sent, by id: `word`, what the operator said of one, and `cut`, which ends its try; `ended` ends its wait */
+  const turns = new Map<string, { word?: { as: "taken" | "lost"; why: string }; cut: AbortController; ended?: () => void }>();
   /** the sends not yet settled, by message id: several when a `dedup` replay sent copies with the id (F1) */
   const pending = new Map<string, Promise<void>[]>();
   /** L0-F2: per queue (entity, port, conversation key on a keyed port) whose message is being sent, the starts of
@@ -295,54 +348,89 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     if (next) next(); else queues.delete(q);
   };
   let runtime: Runtime;
-  const pauses = new Pauses();
+  const pauses = new Pauses(true);
+  /** whether a contract timeout of the component discarded `o`: the runtime has it no more in flight (or it knows by a later
+   *  message of the peer that this one was taken). By E2 it may then arrive at any time, or never: it is not sent again */
+  const discarded = (o: Outbound) => !!runtime.service.portByName.get(o.port)!.contract.timeouts?.size
+    && !Object.values(runtime.snapshot(o.entity).in_flight).some((ids) => ids.includes(o.id));
 
   /** sends `o`, settles it, and calls `done` right after (so that, with no peer URL, the next message of its queue
-   *  starts inside the same call) */
-  const send = async (o: Outbound, done: () => void) => {
+   *  starts inside the same call). `waited`: behind another message of its queue */
+  const send = async (o: Outbound, done: () => void, waited = false) => {
     // the host's peers: read by the first try, and by each later one while they cannot be read (a getter that throws: a try
     // that failed)
     let base: string | undefined, why = `no try is made (attempts: ${attempts})`;
     const fields = runtime.service.portByName.get(o.port)!.contract.messages.get(o.msg)!.fields;
     const body = JSON.stringify(Object.fromEntries(fields.map((f, k) => [f.name, o.values[k]])));
-    let taken = false, wait: number | undefined;
+    // `open`: a try has no answer that proves it not taken, and may still be; `failed`, the tries so far
+    let end: "taken" | "lost" | "gone" = "lost", wait: number | undefined, open = false, failed = 0, told = 0, refused = false;
+    const turn = { cut: new AbortController() } as { word?: { as: "taken" | "lost"; why: string }; cut: AbortController; ended?: () => void };
+    turns.set(o.id, turn);
     // after close, no request is started (a first try or a retry): the message is lost, settled and reported
-    for (let k = 0; k < attempts; k++) {
-      if (wait !== undefined) await pauses.of(wait);
-      wait = retryDelay;
-      let unread = false;
+    while (open || failed < attempts) {
+      if (wait !== undefined) await pauses.of(wait, turn);
+      if (turn.word) break;
+      if ((waited || failed || wait !== undefined) && discarded(o)) { end = "gone"; break; }
+      wait = Math.max(1, retryDelay) * 2 ** Math.min(failed, LONGER);
+      let unread = false, over = false;
       try { base ??= peerUrl(opts.peers, o.port); } catch (e) { unread = true; why = `the peer URL of port '${o.port}' cannot be read: ${say(e)}`; }
       if (!base && !unread) { why = `no peer URL for port '${o.port}'`; break; }
-      if (closed) { why = "the HTTP adapter is closed"; break; }
-      if (!base) continue;
-      try {
-        const res = await fetch(`${base.replace(/\/$/, "")}/v0/${encodeURIComponent(o.entity)}/${encodeURIComponent(o.port)}/${encodeURIComponent(o.msg)}`, {
-          method: "POST",
-          headers: { "content-type": "application/json", "message-id": o.id, "idempotency-key": o.id, ...(o.key !== undefined && o.key !== null ? { "conversation-key": String(o.key) } : {}) },
-          body,
-          signal: AbortSignal.timeout(Math.min(MAX_WAIT, timeout)),
-        });
-        const text = await res.text();
-        // a message that its receiver defers is no try that failed: it is sent again, with its id, when the receiver asks,
-        // for as long as it is deferred, and those behind it on its queue wait. Given up here, it would be a message that
-        // the receiver may still count on (E2): the next one could imply a receipt that did not happen (durable-l0.md, 5.1)
-        if (isDeferral(res.status, text)) { wait = waitAsked(text, res.headers.get("retry-after") ?? undefined, retryDelay); k--; continue; }
-        // (a name whose key is another instance's made no instance: nothing took the message, item9-proof.md 3.12)
-        const none = res.status === 409 && text.includes(KEY_TAKEN) && codeIn(text) === KEY_TAKEN;
-        if (res.status < 500 && !none) { taken = true; break; }
-        why = `HTTP ${res.status}${none ? ` ${KEY_TAKEN}: the receiver has an instance with the key of '${o.entity}' under another name` : ""}`;
-      } catch (e) {
-        why = (e as Error).message;
+      if (closed) { why = `the HTTP adapter is closed${open ? " (a try of the message had no answer: it may have been taken, or be taken yet)" : ""}`; break; }
+      if (base) {
+        const late = setTimeout(() => turn.cut.abort(new DOMException("the try had no answer in time", "TimeoutError")), Math.min(timeout, MAX_WAIT));
+        late.unref();
+        try {
+          let req: Request;
+          // a request that cannot be built (a key that no header can carry, a URL that is none) is built by no later try either
+          try {
+            req = new Request(`${base.replace(/\/$/, "")}/v0/${encodeURIComponent(o.entity)}/${encodeURIComponent(o.port)}/${encodeURIComponent(o.msg)}`, {
+              method: "POST",
+              headers: { "content-type": "application/json", "message-id": o.id, "idempotency-key": o.id, ...(o.key !== undefined && o.key !== null ? { "conversation-key": String(o.key) } : {}) },
+              body,
+              // (the answer to another request is no answer to this one)
+              redirect: "manual",
+              signal: turn.cut.signal,
+            });
+          } catch (e) { why = (e as Error).message; break; }
+          const res = await fetch(req), text = await res.text();
+          // a message that its receiver defers is no try that failed: it is sent again, with its id, when the receiver asks,
+          // for as long as it is deferred, and those behind it on its queue wait. Given up here, it would be a message that
+          // the receiver may still count on (E2): the next one could imply a receipt that did not happen (durable-l0.md, 5.1)
+          if (isDeferral(res.status, text)) { wait = waitAsked(text, res.headers.get("retry-after") ?? undefined, retryDelay); continue; }
+          const proves = answerOf(res.status, text, res.headers.get("idempotent-replayed") === "true");
+          if (proves === "every" || (proves === "turned" && !open)) { end = "taken"; break; }
+          const code = codeIn(text);
+          why = `HTTP ${res.status}${code === KEY_TAKEN ? ` ${KEY_TAKEN}: the receiver has an instance with the key of '${o.entity}' under another name` : typeof code === "string" ? ` ${code.slice(0, 100)}` : ""}`;
+          if (proves === "never" && !open) break;
+          over = proves === "never";
+          open ||= proves === "nothing";
+        } catch (e) {
+          // (the operator's word, or the time, ended the try)
+          if (turn.word) break;
+          if (!neverLeft(e)) open = true;
+          why = (e as Error).message;
+        } finally {
+          clearTimeout(late);
+          if (turn.cut.signal.aborted) turn.cut = new AbortController();
+        }
+      }
+      failed++;
+      if (discarded(o)) { wait = undefined; continue; }
+      if (closed || (!open && failed >= attempts)) continue;
+      if ((over && !refused) || failed === TELL_AFTER || (told && failed - told >= TELL_EVERY)) {
+        told = failed;
+        refused ||= over;
+        notice(`message '${o.id}' (${o.msg} of '${o.entity}' to port '${o.port}') is not settled after ${failed} ${failed === 1 ? "try" : "tries"}: ${why}. ${open ? "A try of it may still be taken, so it" : "It"} is sent again after longer and longer waits, up to ${Math.max(1, retryDelay) * 2 ** LONGER} ms, and those behind it on its queue wait; once it is known what became of it, settleMessage ends this`);
       }
     }
-    if (taken) {
-      try { runtime.settle(o.entity, o.port, o.ref ?? o.id); } finally { done(); }
-      return;
-    }
+    turns.delete(o.id);
+    // (an answer that came with the word goes before it)
+    if (turn.word && end === "lost") ({ as: end, why } = turn.word);
+    if (end === "gone") { done(); return; }
     // settled at once (with no peer URL, inside the runtime's `output`, where `settle` is taken: the slot of the queue
-    // is free when the step's call returns); the loss is reported after, on its own (`lost`)
-    try { runtime.settle(o.entity, o.port, o.ref ?? o.id, "lost"); } finally { done(); }
-    lost(o, why);
+    // is free when the step's call returns); a loss is reported after, on its own (`lost`)
+    try { runtime.settle(o.entity, o.port, o.ref ?? o.id, end); } finally { done(); }
+    if (end === "lost") lost(o, why);
   };
   // onLost is called in a microtask of its own: after the call whose step sent the message has returned (with no peer
   // URL, `send` runs inside the runtime's `output`, where a delivery to the same entity is refused), and outside
@@ -454,7 +542,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         let start!: () => void;
         const turn = new Promise<void>((r) => { start = r; });
         waiting.push(start);
-        run = turn.then(() => send(o, () => advance(q)));
+        run = turn.then(() => send(o, () => advance(q), true));
       }
       const sends = pending.get(o.id) ?? [];
       const p: Promise<void> = run.finally(() => {
@@ -535,18 +623,32 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     server.listen(opts.port ?? 0, opts.host ?? "127.0.0.1", () => { server.off("error", reject); resolve(); });
   });
   const addr = server.address() as { port: number; address: string };
+  const idle = async () => { while (pending.size) await Promise.allSettled([...pending.values()].flat()); };
   return {
     runtime,
     server,
     url: `http://${opts.host ?? "127.0.0.1"}:${addr.port}`,
-    async idle() { while (pending.size) await Promise.allSettled([...pending.values()].flat()); },
+    idle,
     async settled(id) { await Promise.all(pending.get(id) ?? []); },
-    close: () => new Promise((resolve) => {
+    async settleMessage(id, as, reason) {
+      if (as !== "taken" && as !== "lost") throw new Error(`settleMessage: a message is settled as 'taken' or 'lost', not ${String(as)}`);
+      if (typeof reason !== "string" || !reason.trim()) throw new Error("settleMessage: a reason is required (it is told to onNotice)");
+      const turn = turns.get(id);
+      if (!turn || turn.word) throw new Error(`settleMessage: '${id}' is not a message being sent${pending.has(id) && !turn ? ": it waits behind another of its queue" : ""}`);
+      const [run] = pending.get(id)!;
+      turn.word = { as, why: `settled by the operator: ${reason}` };
+      notice(`message '${id}' is settled as '${as}' by the operator: ${reason}`);
+      turn.cut.abort();
+      turn.ended?.();
+      await run;
+    },
+    async close() {
       closed = true; pauses.cut(); for (const h of timers.values()) clearTimeout(h); timers.clear();
       server.closeAllConnections();
-      // (a turn later: with no try to make, the messages that waited, and those behind them, are settled and told by then)
-      server.close(() => setImmediate(resolve));
-    }),
+      await new Promise<void>((resolve) => { server.close(() => { resolve(); }); });
+      // (a turn after the last one is settled, it is told; what onLost sent then is lost in its turn)
+      do { await idle(); await new Promise((r) => { setImmediate(r); }); } while (pending.size);
+    },
   };
 }
 

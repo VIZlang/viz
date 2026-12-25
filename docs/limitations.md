@@ -166,11 +166,13 @@ suggests. The language reference is [spec.md](spec.md).
     send the same message, with the same id, before any later one of that conversation, for as long as it is deferred:
     the adapters of VIZ do. A client that gives it up and goes on has lost a message, so its port must declare `loss`:
     the runtime then counts on it that the message may still arrive, after later ones. Without the budget it does not,
-    and may take a message of the component for received that the client never took (durable-l0.md, L0-F19, open there
-    with its solutions). The same holds of a message given up for any other answer: `serveHttp` gives one up after
-    `attempts` tries that failed (a 502, say). The deferral ends as the messages in flight settle. A peer whose
-    messages are never settled waits, and so does one that acknowledges a message only once its own next message was
-    accepted (C4w: over HTTP, answer the POST, or answer it when the other request gets the 503).
+    and may take a message of the component for received that the client never took (durable-l0.md, L0-F19, with the
+    solutions for such a client). The same holds of a message given up after a try with no answer: `serveHttp` and
+    `serveDurable` send it until its receiver answers (spec.md, "Outgoing"), so a conversation waits while its peer is
+    down. A `serveHttp` whose process ends loses what it had not settled, and a try of it may still arrive. The
+    deferral ends as the messages in flight settle. A peer whose messages are never settled waits, and so does one that
+    acknowledges a message only once its own next message was accepted (C4w: over HTTP, answer the POST, or answer it
+    when the other request gets the 503).
   - Two VIZ services on a contract with two loops can come to be in different ones, each keeping to its own model, with
     more messages sent in both directions than the other end takes. One event is enough: a contract timeout at one end,
     after which that end, or a late message of the other, opens the key again. Past the bound above each then waits for

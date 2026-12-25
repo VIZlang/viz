@@ -565,7 +565,7 @@ async function overHttp({ R, H, D }: Mod) {
     must(await read("#a") === `409 ${BODY}` && (await read("a")).startsWith("200") && (await read("new")).startsWith("200"), `a read of a second name gives ${await read("#a")}`);
     must(await read("#a", bothS) === `409 ${BODY}` && (await read("a", bothS)).startsWith("200") && (await read("new", bothS)).startsWith("200"), `serveDurable: a read of a second name gives ${await read("#a", bothS)}`);
 
-    // a VIZ sender whose message is refused so: lost after its tries, and its host is told the code
+    // a VIZ sender whose message is refused so: lost, on serveDurable after its tries, and its host is told the code
     const told: string[] = [], lost: string[] = [];
     const tries = { attempts: 2, retryDelay: 1 };
     const mem = await keep(H.serveHttp(teller, {}, { peers: { cli: plainS.url }, ...tries, onLost: (o, why) => { lost.push(`${o.entity} ${why}`); } }));
@@ -675,12 +675,12 @@ const MUTANTS: (Mutation & { gate: string | null })[] = [
   { gate: "overHttp", name: "the refusal of another runtime is this one's", file: HTTP, from: " && heldBy(e, \"runtime\") === runtime && heldBy(e, \"entity\") === entity;", to: ";" },
   { gate: "overHttp", name: "a message with a sender is answered as an error", file: FRONT, from: "if (!other(e)) fault(e, \"the step failed\");", to: "fault(e, \"the step failed\");" },
   { gate: "overHttp", name: "a read is answered as an error", file: FRONT, from: "if (!refusal(e) && !other(e)) failed(e, \"the read failed\");", to: "if (!refusal(e)) failed(e, \"the read failed\");" },
-  { gate: "overHttp", name: "serveHttp's sender takes the refusal for an answer", file: HTTP, from: "if (res.status < 500 && !none) {", to: "if (res.status < 500) {" },
-  { gate: "overHttp", name: "serveHttp's sender does not tell the code", file: HTTP, from: "why = `HTTP ${res.status}${none ?", to: "why = `HTTP ${res.status}${false ?" },
+  { gate: "overHttp", name: "serveHttp's sender takes the refusal for an answer", file: HTTP, from: "if (code === undefined && (status", to: "if (true && (status" },
+  { gate: "overHttp", name: "serveHttp's sender does not tell the code", file: HTTP, from: "why = `HTTP ${res.status}${code === KEY_TAKEN ?", to: "why = `HTTP ${res.status}`; void `${code === KEY_TAKEN ?" },
   { gate: "overHttp", name: "serveDurable's sender is not told of a unit lost", file: DUR, from: "    if (c) this.tellLost(x, m);\n", to: "" },
   { gate: "overHttp", name: "serveDurable's sender is told of this code alone", file: DUR, from: "      const { ids, port, why } = t;\n", to: "      const { ids, port, why } = t;\n      if (!why?.includes(\"instance_key_taken\")) continue;\n" },
   { gate: "overHttp", name: "serveDurable's sender with no peer is not told why", file: HTTP, from: "    if (!base) h.words = \"the port has no peer URL\";\n", to: "" },
-  { gate: "overHttp", name: "serveHttp's sender sends again at any 409", file: HTTP, from: "const none = res.status === 409 && text.includes(KEY_TAKEN) && codeIn(text) === KEY_TAKEN;", to: "const none = res.status === 409;" },
+  { gate: "overHttp", name: "serveHttp's sender takes a rejection for a loss", file: HTTP, from: "if (code === undefined && (status === 409 &&", to: "if (code === undefined && (false &&" },
   { gate: "overHttp", name: "serveDurable's sender is not told why", file: HTTP, from: "        last = h.words = `the last answer", to: "        last = `the last answer" },
 ];
 console.log("[the mutations: each must fail its gate]");

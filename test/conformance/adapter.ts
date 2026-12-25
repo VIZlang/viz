@@ -108,11 +108,11 @@ console.log("[retries]");
   await rt.close();
   await p.close();
 
-  const q = await peer([503, 503, 503]);
+  const q = await peer([429, 429, 429]);
   const rt2 = await serveHttp(g, {}, { peers: { cli: q.url, acq: q.url }, attempts: 3, retryDelay: 10, onLost: (o) => lost.push(o.id) });
   await post(`${rt2.url}/v0/o/cli/Authorize`, { amount: 3 });
   await rt2.idle();
-  line(q.got.length === 3 && lost.length === 1 && rt2.runtime.snapshot("o").in_flight.acq.length === 0, "503 on every try: the message is lost, reported, and no longer in flight");
+  line(q.got.length === 3 && lost.length === 1 && rt2.runtime.snapshot("o").in_flight.acq.length === 0, "with `attempts`, 429 on every try, which says that it was not taken: the message is lost, reported, and no longer in flight");
   await rt2.close();
   await q.close();
 }
@@ -209,13 +209,13 @@ service S { provides api: Api }
   const order = p.got.map((x) => x.path.slice(x.path.lastIndexOf("/") + 1)).join(",");
   line(go.status === 200 && order === "A,A,B" && rt.runtime.snapshot("e").in_flight.api.length === 0, `A failed once, B waited for its retry: the peer got ${order}`);
   // a queue whose first message is lost goes on with the next
-  const q = await peer([503, 503, 503]);
+  const q = await peer([403]);
   const lost: string[] = [];
   const rt2 = await serveHttp(g, {}, { peers: { api: q.url }, retryDelay: 10, onLost: (o) => lost.push(o.msg) });
   await post(`${rt2.url}/v0/e/api/Go`, {});
   await rt2.idle();
   const order2 = q.got.map((x) => x.path.slice(x.path.lastIndexOf("/") + 1)).join(",");
-  line(order2 === "A,A,A,B" && lost.join() === "A", `A lost after three tries, then B: the peer got ${order2}, lost ${lost.join()}`);
+  line(order2 === "A,B" && lost.join() === "A", `A refused at its first try, then B: the peer got ${order2}, lost ${lost.join()}`);
   await rt.close(); await rt2.close(); await p.close(); await q.close();
 }
 

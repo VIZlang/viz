@@ -144,7 +144,7 @@ async function served(h: H, g = shop, o: Options = {}): Promise<Served> {
 }
 async function withServer<T>(h: H, o: Options, f: (s: Served) => Promise<T>, g = shop): Promise<T> {
   const s = await served(h, g, o);
-  try { return await f(s); } finally { await s.close(); }
+  try { return await f(s); } finally { let late!: NodeJS.Timeout; try { await Promise.race([s.close(), new Promise((_r, no) => { late = setTimeout(() => { no(new Error("the close does not end in 15 s")); }, 15_000); })]); } finally { clearTimeout(late); } }
 }
 const A = { authorization: "A" }, B = { authorization: "B" };
 const replayedOf = (a: Answer) => a.headers["idempotent-replayed"] === "true";
@@ -671,7 +671,7 @@ async function waits(h: H) {
       must(long.length === before + 2 && !lost.length, `${long.length - before} messages wait for their next try, 2 expected`);
       await Promise.race([s.close(), new Promise((r) => real(r, 1000))]);
       must(n === 2 && cleared === 2, `after close, ${n} tries, 2 expected, and ${2 - cleared} waits that hold the process`);
-      const told = ids.map((id) => lost.filter((x) => x === `${id} the HTTP adapter is closed`).length);
+      const told = ids.map((id) => lost.filter((x) => x.startsWith(`${id} the HTTP adapter is closed`)).length);
       must(json(told) === "[1,1,1]" && lost.length === 3 && lost.findIndex((x) => x.startsWith(ids[0])) < lost.findIndex((x) => x.startsWith(ids[1])), `once close resolves, the messages told lost are ${json(lost)}`);
       must(["e", "f"].every((e) => s.runtime.exportInstance(e)!.inflight.every(([, xs]) => !xs.length)), "a message told lost is in flight");
     } finally { globalThis.clearTimeout = of; peer.closeAllConnections(); peer.close(); }
@@ -915,8 +915,8 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "waits", name: "close leaves the waits for a next try", file: HTTP, from: "closed = true; pauses.cut(); for", to: "closed = true; for" },
   { gate: "waits", name: "a try that fails after the close is waited for", file: HTTP, from: "for (let left = ms; !this.ended && !over; left", to: "for (let left = ms; !over; left" },
   { gate: "waits", name: "close drops the messages that wait", file: HTTP, from: "{ clearTimeout(p.h); p.go(); }", to: "clearTimeout(p.h);" },
-  { gate: "waits", name: "close resolves before the messages are told", file: HTTP, from: "server.close(() => setImmediate(resolve));", to: "server.close(); resolve();" },
-  { gate: "waits", name: "a try cut at once by a timeout over the longest timer", file: HTTP, from: "AbortSignal.timeout(Math.min(MAX_WAIT, timeout))", to: "AbortSignal.timeout(timeout)" },
+  { gate: "waits", name: "close resolves before the messages are told", file: HTTP, from: "      await new Promise<void>((resolve) => { server.close(() => { resolve(); }); });\n", to: "      server.close();\n      return;\n" },
+  { gate: "waits", name: "a try cut at once by a timeout over the longest timer", file: HTTP, from: "Math.min(timeout, MAX_WAIT)", to: "timeout" },
 ];
 console.log("[the mutations: each must fail its gate]");
 let run = 0;

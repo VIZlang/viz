@@ -405,7 +405,7 @@ take a message that a peer may have sent. Each path ends in `peerNotTaken`, or h
 | a request turned away early (a key used again, a window; item 9) | none: a request port has no reply in flight (RR-S), and RR-R returns the client |
 | a reply of a closed exchange (T2) | as a message that is not taken: the peer of a `key exchange` port may have one state for all its exchanges (6.7, rule 6), and has moved by it |
 | a copy (rule 3, or on record) on a port without `redeliver`, a retry answered from the response index | none: no send. A broker's redelivery is none of these: it comes as a delivery, not as a retry of a request whose answer was lost |
-| a hand-off that its sender settles `lost` | none here. No try was answered, so the receiver may take it later, or never. On a port without a `loss` budget that is a breach of E2, reported by the sender (D-FT-1), and open (L0-F19); with one, `cfg` counts it at both ends |
+| a hand-off that its sender settles `lost` | none here. A VIZ sender does so only when no try can still be taken, or on the operator's word (L0-F19); the receiver may take one of another sender later, or never. On a port without a `loss` budget it is a breach of E2, reported by the sender (D-FT-1); with one, `cfg` counts it at both ends |
 | a quarantined instance, a stopped run | none: no step of the instance follows |
 
 *A unit turned away* (`turnedAway`). A hand-off of a VIZ sender is a unit, also with one message. Its messages are
@@ -788,16 +788,18 @@ spent only by `move`; a move before the first step is no move in the runtime, so
 - **E1 (peers follow their contracts).** Every message a peer sends is one its contract allows in the peer's protocol
   state, given the messages the peer has taken. (durable-proof.md 4.2 has "EA1: nothing": section 9.)
 - **E2 (the network).** Each queue is delivered in the order it was sent, unless the contract is `order none` or has a
-  `reorder` budget; losses stay within the `loss` budgets. A message that the transport reports lost got no answer from
-  its receiver: within a `loss` budget it may have been taken, may still arrive, once, at any time, also after messages
-  that were sent later, or may never arrive (L0-F19). Without one, it was not taken and does not arrive. A message that
-  the runtime answered without taking it (`deferred`, a violation, a step that threw) was not delivered: it is still on
-  its way, and its sender sends the same message, with the same id, before any later one of that conversation. A sender
-  that gives it up and goes on has lost a message, which is allowed only within a `loss` budget. What a contract
-  timeout discarded, at either end, is no longer in a queue: it may still arrive, once, at any time, also after
-  messages that were sent later and in another conversation of the key, or it may never arrive (rules 5 and 6 of
-  section 6.7). `serveHttp` and `serveDurable` keep a deferred message, and those behind it, until it is taken (section
-  6.6); of a client outside VIZ it is asked (docs/limitations.md; L0-F11).
+  `reorder` budget; losses stay within the `loss` budgets. A message that the transport reports lost may have got no
+  answer from its receiver: within a `loss` budget it may have been taken, may still arrive, once, at any time, also
+  after messages that were sent later, or may never arrive (L0-F19). Without one, it was not taken and does not arrive.
+  A message that the runtime answered without taking it (`deferred`, a violation, a step that threw) was not delivered:
+  it is still on its way, and its sender sends the same message, with the same id, before any later one of that
+  conversation. A sender that gives it up and goes on has lost a message, which is allowed only within a `loss` budget.
+  What a contract timeout discarded, at either end, is no longer in a queue: it may still arrive, once, at any time,
+  also after messages that were sent later and in another conversation of the key, or it may never arrive (rules 5 and
+  6 of section 6.7). `serveHttp` and `serveDurable` keep a deferred message, and those behind it, until it is taken
+  (section 6.6), and go on past a message only once no try of it can still be taken (L0-F19); of a client outside VIZ
+  both are asked (docs/limitations.md; L0-F11). A `serveHttp` whose process ends loses the messages it had not settled,
+  and a try of one may still arrive: for a peer that outlives it, that is a loss beyond the budget.
 - **E3 (identity).** Every message carries an id (`receive`'s `id`, the `Message-Id` header), the same for the
   original and its copies and distinct for distinct messages, and, on a keyed port, its conversation's key.
 - **E4 (copies).** A copy of a peer's message that reaches the runtime is, on a `provides` port without `dedup`, a
@@ -1338,22 +1340,23 @@ the transport and calls `settle`, its `arm` is the scheduler. Its role in L0:
   A message deferred by T4' or T4'' is answered 503 with `Retry-After: 1`, which the sender retries.
 - **Outgoing.** `output` hands each message to its queue's publisher (one per entity, port and, on a keyed port,
   conversation; the exchanges of a `key exchange` port are one queue): the first message of an idle queue is POSTed at
-  once (with no peer URL, it settles inside `output`, as before), a later one waits until the one before it settled,
-  taken, refused or given up. A 2xx or 4xx settles it (`settle`, T13 as `env_receive`: a peer that refused it ignores
-  it, rule 2's "ignored"), a last failure settles it as lost (`settle(…, "lost")`, T13 as `lose`, within the `loss`
-  budget by E2). So one queue reaches the peer in order, whatever the retries (E2 for the adapter; before the fix of
-  L0-F2 each message was POSTed at once and retried apart). A 503 whose body says `deferred` settles nothing and is no
-  try: the message is sent again when the receiver asks (`retry_in`, else `Retry-After`), as often as it is deferred,
-  and those behind it on its queue wait, as E2 asks. Before, it was given up after three tries 200 ms apart, on a port
-  without a `loss` budget too, and the next message could imply a receipt that did not happen. The adapter bounds that
-  wait by nothing but `close`, which settles the message as lost: it is as long as the receiver's deferral, whose end is
-  that of lemma W (section 6.7; L0-F15 for the case left). A receiver that asks for no pause (`Retry-After: 0`) gets one
-  of 100 ms all the same, in both adapters, so that a message is not sent again and again without a stop. `serveDurable`
-  does the same towards a receiver that sends no fencing headers, inside the hand-off: the answer proves that the unit
-  was not taken, so what follows is no copy. A message a contract timeout discarded is still POSTed until its tries end,
-  and a new conversation with the same key waits for it: a delay of the network, which the model has. A settlement is
-  processed only after the answer reaches this process, while the peer may already have acted; the lazy receipt (section
-  3) covers that window (L0-F1).
+  once (with no peer URL, it settles inside `output`, as before), a later one waits until the one before it settled. A
+  2xx, or a rejection or refusal of its protocol, settles it (`settle`, T13 as `env_receive`: a peer that refused it
+  ignores it, rule 2's "ignored"). It is settled as lost (`settle(…, "lost")`, T13 as `lose`, within the `loss` budget
+  by E2) only when no try of it can still be taken, on the operator's word, or at `close` (L0-F19). So one queue
+  reaches the peer in order, whatever the retries (E2 for the adapter; before the fix of L0-F2 each message was POSTed
+  at once and retried apart). A 503 whose body says `deferred` settles nothing and is no try: the message is sent again
+  when the receiver asks (`retry_in`, else `Retry-After`), as often as it is deferred, and those behind it on its queue
+  wait, as E2 asks. Before, it was given up after three tries 200 ms apart, on a port without a `loss` budget too, and
+  the next message could imply a receipt that did not happen. The adapter bounds that wait by nothing but `close`,
+  which settles the message as lost: it is as long as the receiver's deferral, whose end is that of lemma W (section
+  6.7; L0-F15 for the case left). A receiver that asks for no pause (`Retry-After: 0`) gets one of 100 ms all the same,
+  in both adapters, so that a message is not sent again and again without a stop. `serveDurable` does the same towards
+  a receiver that sends no fencing headers, inside the hand-off: the answer proves that the unit was not taken, so what
+  follows is no copy. A message a contract timeout discarded is not POSTed again; a try of it in flight goes on to its
+  end, and a new conversation with the same key waits for that: a delay of the network, which the model has. A
+  settlement is processed only after the answer reaches this process, while the peer may already have acted; the lazy
+  receipt (section 3) covers that window (L0-F1).
 - **Timers.** `arm` fires each scheduled firing with its generation when the clock reaches its deadline, and arms it
   again if it wakes early: E5 holds for it, up to the event loop's delay (beyond the lag, A1).
 
@@ -1557,8 +1560,8 @@ of the body allows.
 **Lemma W (every deferral ends).** Assume, on an exact port:
 
 - W1: while the adapter hands a message to the peer, the peer answers it in finite time, and what it takes, rejects or
-  refuses is settled in finite time (E2; C4w). A hand-off that an adapter gives up on is not one of these: `serveHttp`
-  settles it as lost after its tries, which E2 allows only within a `loss` budget;
+  refuses is settled in finite time (E2; C4w). A peer that is down, or whose answer proves nothing, makes its queue wait
+  for as long (L0-F19);
 - W2: a sender hands a deferred message again, and before any later one of its conversation (E2);
 - W3: some retry of an opening finds fewer than `max + 1 + 64` entries at the `provides` end. It fails only if the
   component's own openings hold that many in flight at every retry.
@@ -1662,44 +1665,41 @@ U+0005 is one message at most (section 3).
   widened elsewhere: the next two points.
 - *Where the peer is known again* (`peerPairs`, `peerMet`). What the sides of the version before said is not read, nor
   `Start(i)`, nor what became of the messages settled before. Take a port kept in order, with no `dup` budget, no
-  `loss` budget, no broker, no `dedup` at a `provides` end (which a request/response port always has there), no contract
-  timeout of either end and no `key exchange`. The condition on the network is E2, in one point: *(O) no message arrives
-  after a later one of the same sender*. Let `R` be the least
-  set of pairs (state of the component, state of the peer) that has the two initial states and is closed under one send
-  at a time: the end that receives the message takes it, or stays where it is. (A final state of a conversation is the
-  initial one, as in `peerTakes`.) A message may stay untaken for any reason: the gate, a window, a `max`. It may
-  also never arrive, since it was lost or its sender gave it up: by (O) it then does not arrive later either. The
-  condition on the contract is: *(T) in no pair of `R` can both ends send*. Then at every point of every run of honest
-  ends in which (O) holds, whatever was lost or turned away:
-  (1) *messages are on their way in one direction at most*, and (2) the state of the end that did not send them, with
-  the state in which the other end sent the first of them, is a pair of `R`. With none on its way the two states are a
-  pair.
-  *Proof.* By induction on the run. At the start nothing is on its way, and the pair is in `R`. An end sends: if
-  nothing is on its way toward it, the messages toward the other end grow by one, and (2) is as before, or holds since
-  the pair was in `R`. If something were, the other end could send in the state of its first message, and this end can
-  send now, and the two states are a pair of `R` by (2), against (T). The first message on its way arrives, and is
-  taken or not: by (O) it is the first that was sent, but for those that never arrive, and the pair moves by one send,
-  which `R` is closed under. A message that never arrives is passed as one not taken, when its turn comes. A settlement
-  moves neither end. The model's peer that starts again (rule 9 of section 3) is no exception: it does so with nothing
-  in either queue and the component in a final state or the initial one, which are one here, and becomes initial, and
-  that pair is in `R`. What makes that rule more than this is a message that was discarded or given up and is still on
-  its way when the peer starts again. That needs a contract timeout or a `loss` budget, and ports with either are left
-  out. ∎
-  *Why a `loss` budget is left out, at either end.* There a sender may give a message up and go on, and (O) is what it
-  then loses if the old request is still on its way: it arrives after the later ones, in a state that may take it, and a
-  pair would say that its sender took what is in flight. The first form of this reading had only `whatever was lost`,
-  and settled a message that no one had taken (`olderLoss` of test/durable-runtime.ts, over HTTP). Without the
-  budget E2 forbids to give a message up, but `serveHttp` does it after its tries: L0-F19, open there.
-  So let the component be in `m` with `F` in flight. If the peer has sent something that is still on its way, it had
-  passed all of `F` before, and was in a state that `R` pairs with `m`: this is its point (I6), with every message of
-  `F` passed. If not, its point is now. It has passed a beginning of `F`, since the queue is in order and a settled
-  message is behind it, and its state is paired with the one from which the rest of `F` leads the component to `m`.
-  `cfg` becomes all these points, for each beginning of `F`, with an empty `f`: I6 holds, and all that follows from it.
-  With nothing in flight `cfg` is the states paired with `m`. For a contract whose ends take turns, that is mostly `m`
-  alone, and nothing is lost by the upgrade. Whatever versions write the store in turn, each reading is right for
-  itself, as it rests on `m` and `F` only. In such a contract a version before inferred no receipt that is false
-  either: by (1), a peer that sends has passed all that was sent to it. If the log does not hold just the messages in
-  flight, or `R` is larger than `PEER_PAIRS_MAX` (8,192), the side is widened.
+  `loss` budget, no broker, no `dedup` at a `provides` end (which a request/response port always has there), no
+  contract timeout of either end and no `key exchange`. The condition on the network is E2, in one point: *(O) no
+  message arrives after a later one of the same sender*. Let `R` be the least set of pairs (state of the component,
+  state of the peer) that has the two initial states and is closed under one send at a time: the end that receives the
+  message takes it, or stays where it is. (A final state of a conversation is the initial one, as in `peerTakes`.) A
+  message may stay untaken for any reason: the gate, a window, a `max`. It may also never arrive, since it was lost or
+  its sender gave it up: by (O) it then does not arrive later either. The condition on the contract is: *(T) in no pair
+  of `R` can both ends send*. Then at every point of every run of honest ends in which (O) holds, whatever was lost or
+  turned away: (1) *messages are on their way in one direction at most*, and (2) the state of the end that did not send
+  them, with the state in which the other end sent the first of them, is a pair of `R`. With none on its way the two
+  states are a pair. *Proof.* By induction on the run. At the start nothing is on its way, and the pair is in `R`. An
+  end sends: if nothing is on its way toward it, the messages toward the other end grow by one, and (2) is as before,
+  or holds since the pair was in `R`. If something were, the other end could send in the state of its first message,
+  and this end can send now, and the two states are a pair of `R` by (2), against (T). The first message on its way
+  arrives, and is taken or not: by (O) it is the first that was sent, but for those that never arrive, and the pair
+  moves by one send, which `R` is closed under. A message that never arrives is passed as one not taken, when its turn
+  comes. A settlement moves neither end. The model's peer that starts again (rule 9 of section 3) is no exception: it
+  does so with nothing in either queue and the component in a final state or the initial one, which are one here, and
+  becomes initial, and that pair is in `R`. What makes that rule more than this is a message that was discarded or
+  given up and is still on its way when the peer starts again. That needs a contract timeout or a `loss` budget, and
+  ports with either are left out. ∎ *Why a `loss` budget is left out, at either end.* There a sender may give a message
+  up and go on, and (O) is what it then loses if the old request is still on its way: it arrives after the later ones,
+  in a state that may take it, and a pair would say that its sender took what is in flight. The first form of this
+  reading had only `whatever was lost`, and settled a message that no one had taken (`olderLoss` of
+  test/durable-runtime.ts, over HTTP). Without the budget E2 forbids to give a message up, and no VIZ sender does
+  (L0-F19). So let the component be in `m` with `F` in flight. If the peer has sent something that is still on its way,
+  it had passed all of `F` before, and was in a state that `R` pairs with `m`: this is its point (I6), with every
+  message of `F` passed. If not, its point is now. It has passed a beginning of `F`, since the queue is in order and a
+  settled message is behind it, and its state is paired with the one from which the rest of `F` leads the component to
+  `m`. `cfg` becomes all these points, for each beginning of `F`, with an empty `f`: I6 holds, and all that follows
+  from it. With nothing in flight `cfg` is the states paired with `m`. For a contract whose ends take turns, that is
+  mostly `m` alone, and nothing is lost by the upgrade. Whatever versions write the store in turn, each reading is
+  right for itself, as it rests on `m` and `F` only. In such a contract a version before inferred no receipt that is
+  false either: by (1), a peer that sends has passed all that was sent to it. If the log does not hold just the
+  messages in flight, or `R` is larger than `PEER_PAIRS_MAX` (8,192), the side is widened.
 - *What a widened side is.* `cfg` becomes the widest start: every state of the peer, with every kind of message in `f`
   (and in `u`, where the queue may be reordered, or a timeout of the peer or a `loss` budget can leave what it sent on
   its way), over the messages in flight. `fol`, where the port has one, becomes the mirror: the component's state, with
@@ -2320,10 +2320,10 @@ it: solution (c) of L0-F15, by which an old message shows itself; or a longest t
 declared for the port and kept by the adapters, after which what a timeout discarded is no longer expected. The second
 needs no change on the wire, and an instant in the side.
 
-### L0-F19. A message that its sender gave up arrives after a later one (closed with a `loss` budget, open without one)
+### L0-F19. A message that its sender gave up arrives after a later one (closed)
 
-**What.** `serveHttp` tries a message `attempts` times, each for a time, then settles it as lost, tells the host
-(`onLost`), and hands over the next one of its queue. A request whose answer did not come in time may still be on its
+**What.** `serveHttp` tried a message `attempts` times, each for a time, then settled it as lost, told the host
+(`onLost`), and handed over the next one of its queue. A request whose answer did not come in time may still be on its
 way. If it arrives after the next message, its receiver reads it as sent after that one. This is L0-F18 without a
 contract timeout. A sender on `serveDurable` does not go on: a try without an answer leaves the message in flight, with
 those behind it, and only answers that prove it not taken settle it as lost. The receiver can be either.
@@ -2348,29 +2348,49 @@ and end in the wait of L0-F15. Before, the component's own step was refused ther
 in flight, and the conversation stopped sooner. No pair of section 8 waits. The checks: `comesLate` and `startWalks` of
 test/durable-l0.ts, and test/peer-worlds.ts, with a mutation for each part.
 
-**Open without a budget.** E2 forbids to give a message up there, so no statement of this document covers it, and the
-sender reports it (D-FT-1). But `serveHttp` does so after its tries, on any port, and the program that breaks for it
-can be the one at the other end, which broke nothing. What stays false there is the same as above: a message of the
-component can be settled that the peer never took, and the reading of where the peer is, from the component's state and
-the messages in flight, can be wrong. I ? X -> S, S ? A -> S2, S2 ? N -> T, S ? N -> T, T ! Y -> P, P ? B -> W, W ! M
--> V, V ? A -> E, proved: the client sends X, A and N in one step, the request of A is held on its way, and after its
-tries `serveHttp` gives it up and sends N. The server sends Y, the client answers with B, and the server sends M, whose
-tries fail. Then the old A comes, and M is settled. The client is on `serveHttp`, the server on either adapter. On a
-port with the budget a side that an older version stored does not add to this: it is widened (section 6.7, "Where the
-peer is known again"; `olderLoss` of test/durable-runtime.ts). The solutions, compared:
+**Closed without a budget, in the sender.** E2 forbids to give a message up there, so no statement of this document
+covers it. But `serveHttp` did so after its tries, on any port, and the program that breaks for it can be the one at
+the other end, which broke nothing. What stays false there is the same as above: a message of the component can be
+settled that the peer never took, and the reading of where the peer is, from the component's state and the messages in
+flight, can be wrong. I ? X -> S, S ? A -> S2, S2 ? N -> T, S ? N -> T, T ! Y -> P, P ? B -> W, W ! M -> V, V ? A -> E,
+proved: the client sends X, A and N in one step, the request of A is held on its way, and after its tries `serveHttp`
+gave it up and sent N. The server sends Y, the client answers with B, and the server sends M, whose tries fail. Then
+the old A comes, and M is settled. It was so with a budget of the client's port too. The client is on `serveHttp`, the
+server on either adapter. On a port with the budget a side that an older version stored does not add to this: it is
+widened (section 6.7, "Where the peer is known again"; `olderLoss` of test/durable-runtime.ts). (a) of the solutions
+compared below is the one that was chosen and built, on every port, with a `loss` budget too:
+
+- *What ends a message.* A 2xx, or an answer of its receiver from the record of its id (`Idempotent-Replayed: true` with
+  a rejection or a refusal, or `runtime.recorded_not_run`): a later copy gets the same answer, or none is run. A VIZ
+  receiver gives it at the next try at the latest: today's answers already say whose they are, and no field was added.
+  Any other 3xx or 4xx, a `violation` and a 503 `refused` prove that this one try is not taken, whoever gives them. If
+  every try so far has one, or never left, nothing is on its way, and the message may be settled, as lost where it was
+  not turned away by the protocol. Otherwise only the first kind of answer ends it.
+- *What is assumed* (of E2): that nothing on the way answers 2xx by itself, nor 4xx to a request it passed on, and that
+  the record of an id outlives the requests that carry it.
+- *What it costs.* The queue waits while the peer is down; the waits double up to 128 times `retryDelay`; the host is
+  told, and may settle the message (`settleMessage`), as `settleUnit` does for `serveDurable`. `attempts` ends a message
+  only when nothing of it is on its way. A `loss` budget gives the sender nothing here: with it a message could be given
+  up at the cost of itself and of the receipts of the port, and only the operator may decide that.
+- *What a contract timeout discarded* is not sent again, since E2 lets it arrive at any time or never: a peer that is
+  down for many conversations leaves nothing behind.
+- *What is left.* A sender outside VIZ, or an older one, that gives a message up on a port without a budget: (b) and (c)
+  are the solutions for it.
+
+The checks: test/http-sender.ts, with a mutation for each point. The solutions, compared:
 
 - (a) *The sender does not go on* past a message while one of its tries may still arrive. What may it rely on? On an
   answer of the receiver to a try with that id (it was taken, refused, or answered from its record: a later copy then
   gets the same answer, on a port that keeps ids); or on a failure before any byte of the request left (no address, a
   connection refused). A time that ran out, a connection that broke, and a 502 or 504 of something in between prove
   nothing, and a longest time that a request can be on its way is an assumption and no proof. So the sender tries until
-  it is answered, as `serveDurable` does. Nor is every answer the receiver's. `serveHttp` settles a message as taken on
-  any answer below 500, whoever sent it: a 429 of something in between, to the second try, settles the message while the
-  first try is still on its way, and what follows is as above, with no message given up and no notice. So (a) has to
+  it is answered, as `serveDurable` does. Nor is every answer the receiver's. `serveHttp` settled a message as taken on
+  any answer below 500, whoever sent it: a 429 of something in between, to the second try, settled the message while the
+  first try was still on its way, and what followed was as above, with no message given up and no notice. So (a) has to
   take as proof only the answer that the receiver recorded for that id. A 401, 403, 413 or 429 is no such record, also
   when the receiver itself sends it: an old try may be taken after it. *Guarantees:* E2 holds of the adapter, so
   everything proved here holds with no budget. It is the only one of these that gives that. *Costs:* while the receiver
-  is down the queue of that conversation waits, without an end, where today it goes on with a message missing. *Others:*
+  is down the queue of that conversation waits, without an end, where it went on with a message missing. *Others:*
   it needs nothing of an older peer or of a client that is not VIZ, and does not help against one that gives up.
 - (b) *The receiver refuses what is older than a message it took* from the same sender in the same conversation. A
   message carries its number in its queue and the sender's run, or the id of the one before it, and the receiver keeps
