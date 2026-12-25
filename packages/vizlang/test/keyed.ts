@@ -651,9 +651,9 @@ ${o.vars ?? ""}  var x: L
   await eachMutant([
     { name: "the replay goes by the stored forms alone", file: "check/keyed.ts", from: "      paired = !cut;\n", to: "      paired = false;\n      if (!cut) throw new ReplayMiss(\"internal error: the counterexample cannot be replayed\");\n" },
     { name: "a replay past a cut that misses ends the check", file: "check/keyed.ts", from: "if (cut && e2 instanceof ReplayMiss && !(e2 instanceof ReplayBudget))", to: "if (cut && !e2)" },
-    { name: "the mate keeps the order of the step, not the stored one", file: "check/keyed.ts", from: "mate = orderedAs(n, inStoredOrder(timed ? normalize(n, r.got.zone!, slots, K, true, r.got.atoms).state : n, colls, owidth))!;", to: "mate = n;" },
-    { name: "the ranks of ordered values are left out of the stored order", file: "check/keyed.ts", from: "v[k] = sortEntries(v[k] as unknown[], names, (y) => ranks.get(y));", to: "v[k] = sortEntries(v[k] as unknown[], names, () => undefined);" },
-    { name: "a map or a set names no value for the ones after it", file: "check/keyed.ts", from: "names, (y) => ranks.get(y));\n    name(v[k]);", to: "names, (y) => ranks.get(y));\n    if (!colls.has(k)) name(v[k]);" },
+    { name: "the mate keeps the order of the step, not the stored one", file: "check/keyed.ts", from: "if (paired) mate = asStored(beside, formed(beside, x), true);", to: "if (paired) mate = beside;" },
+    { name: "the ranks of ordered values are left out of the stored order", file: "check/keyed.ts", from: "vmap, (y) => omap.get(y), false, order", to: "vmap, (y) => (order ? undefined : omap.get(y)), false, order" },
+    { name: "a map or a set names no value for the ones after it", file: "check/keyed.ts", from: "sortEntries(x as unknown[], vmap, (y) => omap", to: "sortEntries(x as unknown[], order ? new Map([...vmap].filter(([y]) => ![...colls].some((c) => JSON.stringify(s.v[c]).includes(JSON.stringify(y))))) : vmap, (y) => omap" },
     { name: "the replay by pairs has no bound", file: "check/keyed.ts", from: "else if (++cutRuns > maxStates)", to: "else if (!paired && ++cutRuns > maxStates)" },
     { name: "the replay by pairs ends in an error at its bound", file: "check/keyed.ts", from: "if (!(e2 instanceof ReplayBudget)) throw e2;", to: "if (!(e2 instanceof ReplayBudget) || paired) throw e2;" },
     { name: "the replay by pairs is not built again with the notes", file: "check/keyed.ts", from: "if (!(e instanceof NotReproduced)) throw e; }", to: "if (!(e instanceof NotReproduced) || paired) throw e; }" },
