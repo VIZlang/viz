@@ -343,6 +343,35 @@ export class StateStore {
     this.nOf = new SmallCol((n) => new Uint8Array(n), 255);
     this.parentOf = new Col((n) => new Int32Array(n));
     this.howOf = new SmallCol((n) => new Uint16Array(n), 65535);
+    // and of the chunks that the last state read names, which are not those of the new tables
+    this.hint.fill(-1);
+    this.hintChunk.fill(new Uint8Array(0));
+    this.rb = new Uint8Array(0);
+    this.tablesByShape.length = 0;
+    this.buf = new Uint8Array(4096);
+  }
+  /** For tests: what the store holds more than a new one: the entries of its lists and maps and the bytes of its arrays,
+   *  found by a walk of every field, so that what `release` forgets to let go of is counted too. */
+  held(): number {
+    const size = (x: StateStore): number => {
+      const met = new Set<unknown>(), todo: unknown[] = [x];
+      let n = 0;
+      while (todo.length) {
+        const y = todo.pop();
+        if (y === null || typeof y !== "object" || met.has(y)) continue;
+        met.add(y);
+        if (ArrayBuffer.isView(y)) n += y.byteLength;
+        else if (y instanceof Map) { n += y.size; todo.push(...y.keys(), ...y.values()); }
+        else {
+          if (Array.isArray(y)) n += y.length;
+          for (const z of Object.values(y)) todo.push(z);
+        }
+      }
+      return n;
+    };
+    const fresh = new StateStore();
+    fresh.fields([...this.fieldTable.keys()]);
+    return size(this) - size(fresh);
   }
   /** Starts a new record. */
   begin(): void { this.p = 0; }

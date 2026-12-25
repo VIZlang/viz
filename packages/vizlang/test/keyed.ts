@@ -524,11 +524,11 @@ ${time}}
     { name: "the environment brings the name of a value that was dropped", file: "check/keyed.ts", from: "(s.fg ?? []).slice(k).filter((x) => x[0] === \"#\");", to: "[];" },
     { name: "the values forgotten at a step take the place of those before", file: "run/step.ts", from: "[...new Set([...(s.fg ?? []), ...own])]", to: "[...new Set(own)]" },
     { name: "a build with a timeline that viz run does not give ends the check", file: "check/keyed.ts", from: "throw new NotReproduced(`internal error: viz run does not reproduce the counterexample on the timelines", to: "throw new Error(`internal error: viz run does not reproduce the counterexample on the timelines" },
-    { name: "every counterexample is built again", file: "check/keyed.ts", from: "try { return replayed(); }", to: "try { if (forgets) throw new NotReproduced(); return replayed(); }" },
+    { name: "every counterexample is built again", file: "check/keyed.ts", from: "try { return checked(); }", to: "try { if (forgets) throw new NotReproduced(); return checked(); }" },
   ], (m, mutated) => { const why = wrong(mutated); line(!!why, `the mutation '${m.name}' fails: ${why || "nothing fails"}`); });
   // a second build that has wrong names (here one that notes nothing) is an internal error, never a counterexample
   const unnoted = { name: "the second build notes nothing", file: "check/keyed.ts" as const, from: "{ ...sem.opts, noteForgotten: true }", to: "{ ...sem.opts }" };
-  await eachMutant([unnoted, { ...unnoted, name: "and is given as it is", also: [["    return replayed();\n  };", "    return build(id, f, count);\n  };"]] }], (m, mutated) => {
+  await eachMutant([unnoted, { ...unnoted, name: "and is given as it is", also: [["    return checked();\n  };", "    return build(id, f, count);\n  };"]] }], (m, mutated) => {
     let said: string;
     try { const r = mutated(TOKEN[0], TOKEN[1]); said = r.result === "violation" ? `a counterexample, for which viz run gives ${runComponent(TOKEN[0], TOKEN[1], { trace: r.steps }).result}` : show(r); } catch (e) { said = (e as Error).message; }
     line(m.also ? said === "a counterexample, for which viz run gives stopped" : /^internal error: viz run does not reproduce the counterexample step for step/.test(said), `${m.name}: ${said.slice(0, 120)}`);

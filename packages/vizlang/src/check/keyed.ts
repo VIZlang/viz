@@ -25,7 +25,7 @@ import { RService, RType, Value, typeName } from "../lang/typecheck.js";
 import { Clocks, datesOf, format, startBefore } from "../lang/dates.js";
 import { gaps, ordOut, orderedIn } from "../lang/ordered.js";
 import { Renderer } from "../run/render.js";
-import { Action, Conv, Ded, MAX_EXTERNAL_CALLS, Msg, Semantics, State, StepResult, entryTimersOf, readLimitText, termText } from "../run/step.js";
+import { Action, Conv, Ded, MAX_EXTERNAL_CALLS, Msg, Semantics, State, StepResult, entryTimersOf, opaqueIn, readLimitText, termText } from "../run/step.js";
 import { run as runTrace } from "../run/run.js";
 import { Zone, le } from "./dbm.js";
 import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, handlesOf, normalize, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
@@ -105,10 +105,11 @@ export function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow =
   // F6b: the timelines; with the checker, their zones
   if (s.tl) out.tl = s.tl;
   if (s.dd) out.dd = s.dd.map((r): Ded => ({ p: r.p, k: rv(r.k) as Value, id: rid(r.id), r: r.r.map((m) => rm(m)!) }));
-  // F7: the memo of the pure externals, renamed with the rest of the state (each opaque or ordered argument is
-  // elsewhere in it, so it has its name already) and sorted: the order of its entries changes nothing
+  // F7: the memo of the pure externals, renamed with the rest of the state and sorted: the order of its entries changes
+  // nothing that can happen. A value that only the memo still holds (its conversation closed in this step) gets its name
+  // here, in the order of the entries before they are sorted (docs/design/item11-timed.md, 3.3)
   if (s.px) out.px = s.px.map((m) => ({ n: m.n, a: m.a.map(rv) as Value[], r: m.r })).sort(byText);
-  // item 9, RR-K: the used keys, each elsewhere in the state, so named already, and sorted: their order changes nothing
+  // item 9, RR-K: the used keys, each elsewhere in the state (the memo included), so named already, and sorted: their order changes nothing
   if (s.uk) out.uk = s.uk.map((ks) => (ks.map(rv) as Value[]).sort());
   return { key: JSON.stringify(out), values: [...vmap.keys()] };
 }
@@ -210,13 +211,21 @@ function inStoredOrder(s: State, colls: ReadonlySet<string>, ow: number): State 
 /** The order of the memo's entries (F7): by their text. Shared by `canonical` and `stateEncoder`. */
 const byText = (a: unknown, b: unknown) => { const x = JSON.stringify(a), y = JSON.stringify(b); return x < y ? -1 : x > y ? 1 : 0; };
 
-/** The keys of a state and of a conversation in the stored form, in the order `canonical` writes them. */
+/** The keys of a state in the stored form, and those of each kind of record in it (a conversation, a message, a record of a
+ *  `dedup` port, an entry of the memo), in the order `canonical` writes them. */
 const STATE_KEYS = ["v", "mv", "ev", "ci", "co", "last", "fb", "mon", "goal", "cv", "ik", "now", "tm", "tc", "dk", "tl", "dd", "px", "uk"];
 const CONV_KEYS = ["k", "o", "mv", "ev", "ci", "co", "last", "te", "rd", "nk"];
-/** For the self-check: a key of a state, or of one of its conversations, that its stored form does not keep, or undefined.
+const MSG_KEYS = ["m", "a", "d", "id"];
+const DED_KEYS = ["p", "k", "id", "r"];
+const MEMO_KEYS = ["n", "a", "r"];
+/** For the self-check: a key of a state, or of a record in it, that its stored form does not keep, or undefined. The rest of
+ *  a state is written whole, so no key of it is lost.
  *  `fg` is not kept on purpose (6.12 of item9-proof.md: only the replay of a counterexample notes it). */
 function keyNotStored(s: State): string | undefined {
-  return Object.keys(s).find((k) => k !== "fg" && !STATE_KEYS.includes(k)) ?? s.cv?.flat().flatMap((c) => Object.keys(c)).find((k) => !CONV_KEYS.includes(k));
+  const other = (xs: readonly (object | null | undefined)[], keys: readonly string[]) => { for (const x of xs) for (const k of Object.keys(x ?? {})) if (!keys.includes(k)) return k; return undefined; };
+  const cs = s.cv?.flat() ?? [], ds = s.dd ?? [];
+  return other([s], [...STATE_KEYS, "fg"]) ?? other(cs, CONV_KEYS) ?? other(ds, DED_KEYS) ?? other(s.px ?? [], MEMO_KEYS)
+    ?? other([...s.ci.flat(), ...s.co.flat(), ...s.last, ...cs.flatMap((c) => [...c.ci, ...c.co, c.last, c.rd]), ...ds.flatMap((r) => r.r)], MSG_KEYS);
 }
 /** The encoder of the states (item 11, docs/design/item11-encoding.md, 3.2 and 4.3; with time, of their discrete part,
  *  docs/design/item11-timed.md): it writes into `w` the code of the JSON value of the canonical key,
@@ -230,9 +239,9 @@ function keyNotStored(s: State): string | undefined {
 export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: number): (s: State) => number {
   // the shapes, by the bits of the keys present: the state, a message, a conversation, a record of a dedup port
   const TOP = STATE_KEYS;
-  const MSG = ["m", "a", "d", "id"];
+  const MSG = MSG_KEYS;
   const CONV = CONV_KEYS;
-  const DED = ["p", "k", "id", "r"];
+  const DED = DED_KEYS;
   const cache = (names: string[]) => {
     let ids = new Map<number, number>(), ep = w.epoch;
     return (bits: number): number => {
@@ -606,6 +615,13 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   const valuesOf = (s: State, fr: string[], present: string[] = canonical(s, colls, owidth).values) => choices(present, fr, () => orderedIn(s), owidth, s.fg?.filter((v) => v[0] !== "#"));
   /** `width` values absent from a state whose values are #1 … #top */
   const fresh = (top: number) => { const a: string[] = new Array(width); for (let k = 0; k < width; k++) a[k] = opaqueName(top + 1 + k); return a; };
+  /** The `n` values present in the stored state `s`, in the order in which the search gives them to the choices: `#1` … `#n`
+   *  without time; with time, and for a host's component, the order in which `canonical` meets them in `s`. The two are the
+   *  same but where the memo of the pure externals alone holds two values: `canonical` named those in the order of the
+   *  entries, which it then sorted (docs/design/item11-timed.md, 3.3). With at most one such value it is the last one named,
+   *  so `canonical` is not needed to know the order. */
+  const presentIn = (s: State, n: number): string[] =>
+    host || (timed && n > 1 && s.px && s.px.length > 1 && opaqueIn({ ...s, px: null, uk: null }).size < n - 1) ? canonical(s, colls, owidth).values : opaqueNames1(n);
 
   /** The successors of `s` (with zone `z`, with time) in a fixed order, through `sink`; or the first violation. Every
    *  combination of external results, of `for each` choices and of the sides of a guard on time is a separate
@@ -954,7 +970,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     for (const x of lists) x.length = 0;
     for (const x of maps) x.clear();
     store.release();
-    if (opts.stats) opts.stats.kept = lists.reduce((a, x) => a + x.length, 0) + maps.reduce((a, x) => a + x.size, 0) + store.size;
+    if (opts.stats) opts.stats.kept = lists.reduce((a, x) => a + x.length, 0) + maps.reduce((a, x) => a + x.size, 0) + store.held();
     const r: CheckResult = exploreKeyed(service, impl, { ...opts, accelerate: false, stats: undefined });
     const plain = opts.timing ? { ...r, ...ms() } : r;
     if (plain.result !== "inconclusive") return plain;
@@ -995,6 +1011,20 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   };
   /** The replay follows the search by the pairs of 9.1 (item3-proof.md), and not by the stored forms alone */
   let paired = false;
+  /** The replay keeps the memo of the pure externals in the order of the stored form, as the state that the search expands has
+   *  it (docs/design/item11-timed.md, 3.4). The names of the values that the memo alone holds follow that order */
+  let memoAsStored = false;
+  const withMemo = (s: State): State => {
+    if (!memoAsStored || !s.px || s.px.length < 2) return s;
+    const names = new Map(canonical(s, colls, owidth).values.map((v, i) => [v, opaqueName(i + 1)])), ranks = ranksOf(s, owidth);
+    const name = (v: Value): Value => (typeof v === "string" ? names.get(v) ?? ranks.get(v) ?? v : v);
+    return { ...s, px: s.px.map((m) => ({ m, as: { n: m.n, a: m.a.map(name), r: m.r } })).sort((a, b) => byText(a.as, b.as)).map((x) => x.m) };
+  };
+  /** The state `s` of the replay to expand, and the values that the environment may choose in it, in the search's order */
+  const replayed = (s: State, top: number): { s: State; values: (t: RType) => Value[] } => {
+    const own = withMemo(s);
+    return { s: own, values: valuesOf(own, fresh(top), canonical(timed || host ? own : s, colls, owidth).values) };
+  };
   /** The maps, whose entries are pairs of a key and a record; an entry of a set is its key */
   const maps = new Set(impl.variables().filter((v) => v.type.k === "map").map((v) => v.name));
   /** `s` with the entries of each collection in the order that `by` has their keys; null when their keys differ */
@@ -1030,7 +1060,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       if (!paired) { const r = find(cur, (x) => reaches(x, id, cur), others()); return { ...r, pair: { from: cur, to: r.got?.n ?? cur } }; }
       const was = pruneCuts;
       pruneCuts = true; // as the search listed them
-      const from = mate, to = find(from, (x) => reaches(x, id, from)).got;
+      const from = withMemo(mate), to = find(from, (x) => reaches(x, id, from)).got;
       pruneCuts = was;
       if (!to) return { got: null, fl: null, pair: { from, to: from } };
       let n: State | null = null;
@@ -1050,7 +1080,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     saw(cur);
     const steps: Step[] = [view.step(cur, 0, "initial state")], follow = follower();
     for (let j = 1; j < chain.length; j++) {
-      const { got, fl } = follow(cur, null, chain[j], valuesOf(cur, fresh(top)));
+      const at = replayed(cur, top), { got, fl } = follow(at.s, null, chain[j], at.values);
       if (!got && fl) throw new ReplayMiss(`internal error: the counterexample cannot be replayed at step ${j}`);
       if (!got) throw new ReplayMiss(`internal error: the replayed state at step ${j} differs from the state found by the search`);
       steps.push(view.step(got.n, j, view.actionText(cur, got.a, got.r), got.a, view.eventNames(got.r), got.r.calls));
@@ -1065,6 +1095,19 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
    *  equivalence of the two states guarantees. */
   const same = (f: Failure) => (g: Failure) => g.kind === f.kind && g.property === f.property;
   const violation = (id: number, f: Failure, count: number): CheckResult => {
+    try {
+      return violationAs(id, f, count);
+    } catch (e) {
+      // two values that the memo alone holds: the run's memo has its entries in the order of the calls, the search's sorted,
+      // so the replay may have taken another successor. It follows the search's order now, and not at once, so that a
+      // counterexample found without it stays the one it was
+      if (!(e instanceof ReplayMiss) || !sem.pure.size) throw e;
+    }
+    memoAsStored = true;
+    cutRuns = 0;
+    try { return violationAs(id, f, count); } finally { memoAsStored = false; }
+  };
+  const violationAs = (id: number, f: Failure, count: number): CheckResult => {
     pruneCuts = true;
     paired = false;
     let cut = false;
@@ -1109,7 +1152,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     // steps then note the values that the search forgets (Lemma K, the counterexample). With a pure external alone the
     // names are the search's own as long as `viz run` gives the counterexample with them. Either way `viz run` replays it
     // before it is given: with time and timelines the build does so itself
-    const replayed = (): CheckResult => {
+    const checked = (): CheckResult => {
       const r = build(id, f, count);
       if (timed || lined || r.result !== "violation") return r;
       const ran = runTrace(service, impl, { trace: r.steps, maxStates });
@@ -1118,12 +1161,12 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     };
     if (!ports.some((p) => p.contract.key?.fresh)) {
       stepper = sem;
-      try { return replayed(); } catch (e) { if (!(e instanceof NotReproduced)) throw e; }
+      try { return checked(); } catch (e) { if (!(e instanceof NotReproduced)) throw e; }
       // the runs past a cut that the first build listed are not the second one's
       cutRuns = 0;
     }
     stepper = new Semantics(service, impl, { ...sem.opts, noteForgotten: true });
-    return replayed();
+    return checked();
   };
   /** whether the search forgets a value that `viz run` keeps: a used key, or an answer of a pure external */
   const forgets = sem.pure.size > 0 || ports.some((p) => p.contract.key?.fresh);
@@ -1138,8 +1181,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     if (j >= 0) throw new NotReproduced(`internal error: viz run gives the counterexample with other names at step ${j + 1}: ${numbered(steps[j + 1])}, not ${names[j]}`);
   };
   const violationPlain = (id: number, f: Failure, count: number): CheckResult => {
-    const { state, steps, top } = replay(id);
-    const g = expand(state, null, valuesOf(state, fresh(top)), () => {}, undefined, undefined, colls.size ? same(f) : undefined);
+    const { state: end, steps, top } = replay(id), { s: state, values } = replayed(end, top);
+    const g = expand(state, null, values, () => {}, undefined, undefined, colls.size ? same(f) : undefined);
     if (!g || g.kind !== f.kind || g.property !== f.property) throw new ReplayMiss("internal error: the replay does not reproduce the violation");
     if (g.step) {
       const { a, r } = g.step;
@@ -1158,14 +1201,14 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     saw(cur);
     const path: { a: Action; ext: boolean[]; lp: PathStep; names: string }[] = [], follow = follower();
     for (let j = 1; j < chain.length; j++) {
-      const { got } = follow(cur, null, chain[j], valuesOf(cur, fresh(top)));
+      const at = replayed(cur, top), { got } = follow(at.s, null, chain[j], at.values);
       if (!got) throw new ReplayMiss(`internal error: the counterexample cannot be replayed at step ${j}`);
       path.push({ a: got.a, ext: got.ext, lp: got.lp!, names: namedIn(got.n, got.r) });
       cur = got.n;
       saw(cur);
     }
     // only the violating step matters: one piece of each other successor is enough
-    const g = expand(cur, null, valuesOf(cur, fresh(top)), () => {}, undefined, () => true, colls.size ? same(f) : undefined);
+    const end = replayed(cur, top), g = expand(end.s, null, end.values, () => {}, undefined, () => true, colls.size ? same(f) : undefined);
     if (!g || g.kind !== f.kind || g.property !== f.property) throw new ReplayMiss("internal error: the replay does not reproduce the violation");
     if (g.step) path.push({ a: g.step.a, ext: g.step.ext, lp: { ops: g.step.lineOps ?? [] }, names: g.step.r.k === "violation" ? namedIn(g.step.r.state, g.step.r) : "" });
     const sol = solveLines(path.map((p) => p.lp), sem.lines.length);
@@ -1311,8 +1354,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     for (let j = 1; j < chain.length; j++) {
       const inv = sem.invariants(cur).map((x) => ({ h: x.h, b: x.b }));
       const skip = skips.get(chain[j]);
-      const from = cur, fromZone = zone;
-      const { got, fl, pair } = follow(cur, zone, chain[j], valuesOf(cur, fresh(top)), ids);
+      const { s: from, values } = replayed(cur, top), fromZone = zone;
+      const { got, fl, pair } = follow(from, zone, chain[j], values, ids);
       if (!got) throw new ReplayMiss(`internal error: the counterexample cannot be replayed at step ${j}${fl ? ` (${fl.kind})` : ""}`);
       const c = normalize(got.n, got.zone!, slots, K, false, got.atoms);
       tsteps.push({ inv, ops: got.ops! });
@@ -1351,7 +1394,9 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       ] });
     }
     const inv = sem.invariants(cur).map((x) => ({ h: x.h, b: x.b }));
-    const g = expand(cur, zone, valuesOf(cur, fresh(top)), () => {}, ids, undefined, colls.size ? same(f) : undefined);
+    const { s: end, values: endValues } = replayed(cur, top);
+    cur = end;
+    const g = expand(cur, zone, endValues, () => {}, ids, undefined, colls.size ? same(f) : undefined);
     if (!g || g.kind !== f.kind || g.property !== f.property) throw new ReplayMiss("internal error: the replay does not reproduce the violation");
     let last: { h: number; b: number; inv: { h: number; b: number }[] } | null = null;
     if (g.alarm) last = { ...g.alarm, inv };
@@ -1491,9 +1536,12 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const keepCut: string | null = firstCut;
     service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goalReached[i] = true; });
     const before = count();
-    // #1 … #n: the state is in canonical form, and n is the count stored with it (4.5)
-    const present = !host ? opaqueNames1(store.count(r)) : canonical(s, colls, owidth).values;
-    if (selfCheck && JSON.stringify(canonical(s, colls, owidth).values) !== JSON.stringify(present)) selfFail("values present", id);
+    // #1 … #n in some order: the state is in canonical form, and n is the count stored with it (4.5)
+    const present = presentIn(s, host ? 0 : store.count(r));
+    if (selfCheck) {
+      const own = canonical(s, colls, owidth).values;
+      if (timed || host ? own.join() !== present.join() : own.length !== present.length || !present.every((v) => own.includes(v))) selfFail("values present", id);
+    }
     // the state expanded is the state stored, read again now (not only when it was added)
     if (selfCheck && (host ? store.decode(r) !== selfKeys[r] : !sameJson(s, JSON.parse(selfKeys[r])))) selfFail("decoded text at expansion", id);
     // F6 and item 9: a peer message takes every combination of the candidates of its ordered fields, and a read those of

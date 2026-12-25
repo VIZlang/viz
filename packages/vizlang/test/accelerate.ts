@@ -819,7 +819,7 @@ component K for S {
   "the tables of the search that stopped are released before the other one runs": (chk) => {
     const stats: { again?: boolean; kept?: number } = {};
     chk(...heartbeat(1000, 50, 60_000), { maxStates: 100, accelerate: true, stats });
-    return stats.again && stats.kept === 0 ? null : `${stats.kept} entries kept`;
+    return stats.again && stats.kept === 0 ? null : `${stats.kept} entries and bytes kept`;
   },
   // 9,000 periods of a state with 100 entries: some 177 million characters
   "the bound is on the size of the steps too": (chk) => {
@@ -939,6 +939,8 @@ const MUTATIONS: Mutation[] = [
   { name: "second-time", what: "the time is that of the second search alone", bound: "the time is that of both searches", edits: [[K, "const plain = opts.timing ? { ...r, ...ms() } : r;", "const plain = r;"]] },
   { name: "tables-kept", what: "the tables of the first search stay beside those of the second", bound: "the tables of the search that stopped are released before the other one runs", edits: [[K, "for (const x of lists) x.length = 0;", ""]] },
   { name: "store-kept", what: "the store of the first search stays beside that of the second", bound: "the tables of the search that stopped are released before the other one runs", edits: [[K, "store.release();", ""]] },
+  { name: "store-count", what: "the store of the first search says that it has no state, and lets go of nothing", bound: "the tables of the search that stopped are released before the other one runs", edits: [["encode.ts", "  release(): void {\n", "  release(): void {\n    this.size = 0;\n    if (!this.size) return;\n"]] },
+  { name: "store-chunks", what: "the store of the first search keeps the chunks that its last state read names", bound: "the tables of the search that stopped are released before the other one runs", edits: [["encode.ts", "    this.hintChunk.fill(new Uint8Array(0));\n    this.rb = new Uint8Array(0);\n    this.tablesByShape", "    this.tablesByShape"]] },
   { name: "tenths", by: "a violation at a fraction of a ms, after a tail", what: "the delay of a tail is read as whole ms where the solver gives tenths", edits: [[A, "Math.ceil(d / ((k.c.P + L) * scale))", "Math.ceil(d / (k.c.P + L))"]] },
   { name: "longest-skip", what: "the bound is on the periods of the longest skip", bound: "the bound is on the periods of all the skips together", edits: [[K, "if (periods.reduce((a, b) => a + b, 0) > MAX_PERIODS)", "if (Math.max(0, ...periods) > MAX_PERIODS)"]] },
   { name: "any-size", what: "the size of the steps has no bound", bound: "the bound is on the size of the steps too", edits: [[K, "if (text > MAX_TEXT) ", "if (text < 0) "]] },

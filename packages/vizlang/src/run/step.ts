@@ -569,8 +569,8 @@ function textsIn(x: unknown, out: Set<string> = new Set()): Set<string> {
   return out;
 }
 
-class NeedWatch extends Asked { constructor(public property: string, public value: Value) { super("need-watch"); } }
-class NeedOrder extends Asked { constructor(public n: number) { super("need-order"); } }
+export class NeedWatch extends Asked { constructor(public property: string, public value: Value) { super("need-watch"); } }
+export class NeedOrder extends Asked { constructor(public n: number) { super("need-order"); } }
 
 export class Semantics {
   readonly ports: RPort[];
