@@ -200,9 +200,10 @@ async function records(h: H) {
 async function pace(h: H) {
   const real = globalThis.setTimeout, waits: number[] = [], refs: boolean[] = [];
   let watch = true;
-  // (the waits of the adapter are told by their length: 3 ms, doubled; each is cut to 1 ms)
+  // (the waits of the adapter are told by their length, 3 ms doubled some times, since `fetch` sets
+  // timers of its own, one of 3000 ms on Node 22; each is cut to 1 ms)
   globalThis.setTimeout = ((f: () => void, ms?: number, ...a: unknown[]) => {
-    const is = watch && ms! >= 3 && ms! % 3 === 0 && /pause|held|go/.test(String(f)), t = real(f, is ? 1 : ms, ...a) as unknown as NodeJS.Timeout;
+    const is = watch && Number.isInteger(Math.log2(ms! / 3)) && /pause|held|go/.test(String(f)), t = real(f, is ? 1 : ms, ...a) as unknown as NodeJS.Timeout;
     if (is) { waits.push(ms!); real(() => { refs.push(t.hasRef()); }, 0); }
     return t;
   }) as typeof setTimeout;
