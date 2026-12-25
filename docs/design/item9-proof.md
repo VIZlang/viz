@@ -570,6 +570,13 @@ and the client would reset to `idle` while `r` was taken. That is part of open i
 This table is data: `viz openapi` prints it (`x-viz-answers`, with the column "first attempt or retry") and the client
 library reads it.
 
+**Units, and a VIZ peer's message.** The rows 409 `rejected` and 429 are of a client's request with one message. A unit
+of messages, whoever sends it, is answered 200 with the outcome of each message in `deliveries`, also when none of them
+was taken (durable-l0.md, L0-F16). A deferred message or a refused step turns the whole unit away, with the 503 or the
+500 of that message, which is the last one in `deliveries`. A step that throws does too, with the row 500 `error`,
+which has no `deliveries`. A VIZ peer's message (fencing headers and an id) is a unit
+of one: its 409 or 429 is a 200 with the same body. Each of these outcomes has the class of its row above.
+
 ### 3.7 The durable mode
 
 `serveDurable` serves rr ports with item 1's runtime. What item 9 adds:
@@ -664,7 +671,7 @@ and what the text above left open or said otherwise:
   | 7 | the instant is inside the ranges of dates | any | `violation`, `outside_date_range` | what is observed (below), and A3 once a stretch; no id, no record |
   | 8 | a request's bound ends before the end of the ranges (RR-H; a reply's name has no bound) | with request clauses | the same | what is observed, and A9 once a stretch; no id, no record |
   | 9 | under `key fresh`, the request opens no conversation with a used key (RR-K) | with request clauses | `rejected`, `runtime.key_reuse` | what is observed, the id and its record, and A6, once |
-  | 10 | an entry is free for a new conversation (`max + 1`) | keyed, without request clauses | `deferred` | what is observed; no id |
+  | 10 | an entry is free for a new conversation (`max + 1 + 64`: durable-l0.md 6.7, rule 4) | keyed, `provides`, without request clauses | `deferred` | what is observed; no id |
   | 11 | each timeline value is in its window | any | `rejected`, `window` | what is observed; with request clauses, the id and its record |
   | 12 | each instant and each date is in its window | any | `rejected`, `late` or `window` | the same |
   | 13 | the message is one the component's state takes | any | `rejected`, `protocol` | the same; with request clauses, A6 |
@@ -719,7 +726,7 @@ and what the text above left open or said otherwise:
   with `code` `runtime.key_reuse`, its record written as the gate's refusals write theirs (so a retry gets the same answer,
   with `replayed`), nothing else of the instance changed, and A6 reported once (6.5). It stands after check 8, so a retry of
   the first conversation's opening is answered from its record and is no reuse; after the ranges of dates and RR-H, which
-  record nothing; and before the `max + 1` entries are counted, for a delay would not make the key a fresh one. *How long
+  record nothing; and before the entries are counted (check 10), for a delay would not make the key a fresh one. *How long
   a key is remembered.* The runtime takes a key for used while the instance's state holds it as used (RR-K) or while one
   record of a request that was taken in a conversation of it is kept; nothing else is stored. So without `retention` a key
   is remembered as long as the instance, and with it at least as long as the last request of its conversation; in a `per`
@@ -777,8 +784,10 @@ that M3 is split into.
 
 1. *Which requests get the new order.* Every request of a program with a read or a sender, and of any program whose host
    gives `authenticate` or `cors`. No such program ran on `serveHttp` before, so no answer that exists changes; every other
-   program keeps the handler of 0.1, answer by answer. (Rejected: the new order for all, which changes 400 into 404 for
-   an unknown port, and the bodies, of programs that run today.)
+   program keeps the handler of 0.1, answer by answer. (One body has a member more since: a message rejected for a date
+   or a timeline value outside its window has its cause in `error`, as one rejected for its state or for an instant
+   always had. A sender that does not read it settles the message as before.) (Rejected: the new order for all, which
+   changes 400 into 404 for an unknown port, and the bodies, of programs that run today.)
 2. *What a name that the component does not receive is.* 404, like a port or a message that is not there: the path names
    nothing that can be asked. So a reply's name is refused at check 1, not by the protocol.
 3. *What an answer says.* On these programs, `outcome`, and `reason`, `code`, `retry_in` or the violation's kind, property
@@ -915,7 +924,7 @@ the owner's standing approval; all are for the owner's veto.
    asker may be another sender. *One caller is known*: a VIZ peer. The commit's record names the store that handed a
    unit (`from`, durable-op6.md 2.2), and with keys the signature says that the same store asks; its unit, taken before, is
    answered as a retry of its own, or its queue would wait for ever behind a unit that was taken. (Under `"none"` the store is the one the
-   request names, as in everything that option takes on trust. Such an answer is the same for every unit taken: that each message was received.)
+   request names, as in everything that option takes on trust. Such an answer says of each message of the unit whether it was received or rejected: durable-l0.md, L0-F16.)
    The id as it came is looked up in the form it has, which no pair has (6): what is found was written without a sender.
    A unit whose ids are seen and whose commit left the response index is Q10's finding, 500 `runtime.recorded_not_run`, as before.
    *The reverse*: a host that no longer gives `authenticate`. The id as it came is looked up as it is, and one found so is answered as it is today. One that is not is looked for inside the pairs of every sender, in
@@ -964,6 +973,8 @@ points are for the owner's veto; it changes an answer that exists, and the chang
    the run ends before, by the next one at its restart, whatever was committed meanwhile. A run that starts while the last commit is one from before the telling tells it again. One case is left without it: the store lost or altered the instance's state record, so that
    no such payload can be read, after a run that ended before it told, or that did not get its commit's answer. (Rejected: the settlement's own record, looked for in the last commit alone, as this was first made: any other commit hides it; and the notices of every instance gathered at the restart, which a run that ends
    between two of them loses all the same.) A message of the unit that the receiver was seen to take is not named as lost.
+   *A message that its receiver rejected*, or refused past `max`, in a unit that it took (durable-l0.md, L0-F16) is told the same way: the settlement `taken` puts these of the unit in the list, marked `rejected`, with what the receiver said of the last one,
+   and the notice says that the receiver did not take them, and that they are settled and not handed again. A receiver outside VIZ whose 2xx answer has no such body says nothing of them, and there is no notice.
    Only the refusal of this runtime for this name is answered so: one that another runtime of the host gave, and that a hook passed on, is an error of the host.
 3. *Where it stands.* After the form, the contract, `authenticate`, `allow` and check 6a, and before the instance is made: a caller who may not send learns no more than today. One who may
    learns that the key has another name, and nothing of the instance: not its name, its state or whether it goes on. The refused entry runs no handler, commits nothing, records no id, arms nothing and takes no key.
@@ -1532,6 +1543,9 @@ refusal text by refusal text. What the document left open was decided so, by the
    a byte order mark, U+00A0 and others as well, against the rule. The handler of 0.1 is as it was.
 12. *What the requests cannot show* the gate asks of the text: the parameters and the body of each operation, and whether they are needed, are compared with the program, since a header that is not described
    is passed over, and one that is told as not needed is refused by a rule all the same. The class of each answer (`first_attempt`, `retry`) is compared with 3.6, and each refusal is also given to a request that was taken before.
+13. *The answer to a unit* is described by the rule of 3.6, "Units, and a VIZ peer's message", and the gate plays it: units with a message rejected, or refused past `max`, before and after one that is taken, deferred or refused for a
+   violation, sent by a client and by a VIZ peer. The status must be 200, or the one that the rows of a message alone give for the last message of `deliveries`; and the description has no row for a unit that none of these answers is, so one that says 409 for a
+   unit is found, as an adapter that gives it is.
 
 ### 6.9 PO19
 

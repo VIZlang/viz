@@ -1176,7 +1176,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "exchange", name: "a reply is sent as a message too", file: RT, from: "answered.push(this.answer(entity, inst, j, e)); else emit(j, e.key);", to: "answered.push(this.answer(entity, inst, j, e)); emit(j, e.key);" },
   { gate: "exchange", name: "the reply is not written on the record", file: RT, from: "    x.reply = { message:", to: "    ({ ...x }).reply = { message:" },
   { gate: "exchange", name: "the request stays pending after its reply", file: RT, from: "    inst.rr!.pend.delete(qk);\n", to: "" },
-  { gate: "exchange", name: "the records are not exported", file: RT, from: "    ...(i.rr ? { rr: exchangesData(i.rr) } : {}),\n", to: "" },
+  { gate: "exchange", name: "the records are not exported", file: RT, from: "...(i.rr ? { rr: exchangesData(i.rr) } : {}), ", to: "" },
   { gate: "exchange", name: "the records are not restored", file: RT, from: "    ...(x.rr ? { rr: exchangesOf(x.rr) } : {}),\n", to: "" },
   { gate: "exchange", name: "a request out of the protocol is its client's last message, so the pending one's record may be dropped", file: RT, from: "    if (to === undefined) return;\n    const last", to: "    if (to === undefined) { if (conv) conv.last = { m: m.m, a: [...m.a], id: m.id! }; return; }\n    const last" },
   { gate: "exchange", name: "a record outlives its id", file: RT, from: ".has(k.slice(k.indexOf(\"|\") + 1))) { inst.rr.x.delete(k);", to: ".has(k.slice(k.indexOf(\"|\") + 1))) { void 0;" },

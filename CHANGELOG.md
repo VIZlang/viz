@@ -19,19 +19,18 @@ breaking changes.
   client's message that was on its way while its conversation closed, or behind an opening that was rejected or
   refused, opened the next conversation of its key, whose client the runtime then took to be at the initial state. A
   conversation now starts from every state its client may be in. Where a contract lets the client send an opening from
-  another state too, some receipts are no longer inferred: the message is deferred until the settlement. The same holds
+  another state too, some receipts are no longer inferred. The same holds
   for a message rejected in a unit (every hand-off between two durable services is one), for a broker's redelivery that
-  crossed the component's `Nack` or `Ack`, and for the opening after a dead letter. A unit refused whole also turns
-  away messages that the component would have taken alone, and the next conversation of the key now counts that too. An
-  opening refused past `max` implies no receipt, and one sent while messages of the last conversation are in flight may
-  wait for their settlement (`deferred`, reason `receipt`) before it is refused; before, its retry could settle a
-  message that its client was never handed. A broker's redelivery that is answered from its record now counts as one
+  crossed the component's `Nack` or `Ack`, and for the opening after a dead letter. An
+  opening refused past `max` implies no receipt; before, its retry could settle a message that its client was never
+  handed. A broker's redelivery that is answered from its record now counts as one
   too. A retry of a message already on record, outside its window by then, no longer counts as a new one. 0.1.1 is not
   affected. The stored form has two new optional fields, on ports with `redeliver` and past the bound below; an
   instance stored by a development version may have missed such a send, until its conversation ends. What the runtime
   keeps of a client is now bounded by the states of its contract and by 8,192 places in all, not by the sets of its
-  kinds of message (33,026 configurations and 4.7 MB with 8 kinds before); past that bound it waits for the settlements
-  it has, and tells later messages apart as before. The set of states a client may start from is computed within a
+  kinds of message (33,026 configurations and 4.7 MB with 8 kinds before); past that bound it infers
+  less from the messages it has, and tells later ones apart as before. The set of states a client may start from is
+  computed within a
   fixed number of steps, some 100 ms at most: a contract with 100 kinds of message took 8.7 s. `test/durable-l0.ts` no
   longer leaves out the queues whose only messages were rejected, and has generated contracts whose messages cross and
   `--mutations`; `test/honest-peers.ts` plays honest random clients, brokers included, against both runtimes.
@@ -41,9 +40,104 @@ breaking changes.
   longer a try: the message is sent again when the receiver asks, for as long as it is deferred, those behind it wait,
   and `close` ends the wait. `serveDurable` did not lose such a message, but ignored `Retry-After` from a `serveHttp`
   receiver and counted each new hand-off as a copy, which could report a breach of the `dup` budget; it no longer
-  does. Any other 5xx is as before. Two services whose messages crossed at the end of a conversation, and that use
-  its key again, can now wait for each other for ever, which no earlier version does; the conversation keeps its place in
-  the port's `max` (L0-F12, open, to be closed before 0.2).
+  does. Any other 5xx is as before. A receiver that
+  asked for no pause got the message again at once (142 times in 2 s): the pause is now 100 ms at least, in both
+  adapters.
+- **Two services could wait for each other for ever, and a service for its own settlements (L0-F9 to L0-F14 of
+  docs/design/durable-l0.md).** The runtime deferred a client's message while it could not tell which messages in flight
+  the client had taken. Two services whose messages crossed at the end of a conversation, and that used its key again,
+  could each defer the other's for ever; so could two at `max + 1` conversations; and a component that always had a
+  message in flight could delay an honest client without end. The message is now taken: what was in flight stays there
+  until it settles, and counts against `queue` only where the client cannot have taken it. An opening is deferred from
+  `max + 65` conversations on, not `max + 1`, and past `max` it is refused before that. A message is deferred only with
+  more than `queue + max(queue, 64)` in flight on its queue, and then the host gets a notice (`onNotice`, now an option
+  of the runtime and of `serveHttp` too). A client that passed a message over for its own contract timeout, its own
+  `max` or a date was taken to have received it, and the durable runtime did not hand it again; a client that gave up a
+  deferred message, and a broker that delivered again before an earlier reply had reached it, could have the same. No
+  verdict of `viz check` changes, and nothing on the wire but the words of the 503. A stored instance has a new optional
+  field, `sides`, the number of the rules by which it was written: what an older version stored of a client is corrected
+  as it is read, and needs nothing done before the upgrade. Where messages of the two ends of a contract may cross, or
+  come twice or out of order, with a `loss` budget, `dedup`, a contract timeout or `key exchange`, and at the server's
+  end of a request/response contract, a message to such a client waits for its own
+  settlement from then on, until the conversation ends (on a port without conversations, for good), where the client's
+  next message settled it before; nothing is lost for it. Let the queues drain before going back to an older version.
+  One wait is left, in a contract with two loops, after a contract timeout (L0-F15, open). And one loss: where
+  `serveHttp` gives a message up after its tries and goes on, on a port without a `loss` budget, and the old request
+  arrives after all, the other end can take it for a later one (L0-F19, open there).
+  `test/two-services.ts` plays two services against each other, in memory and over HTTP, and fails on a wait without
+  end; `test/honest-peers.ts` records that none of its messages waits.
+- **A message lost between two durable services, since another one of the same step was rejected (L0-F16 of
+  docs/design/durable-l0.md; an answer that changes).** The messages that one step puts on one queue are handed in one
+  request, a unit. When one of them was rejected, or refused past `max`, the receiver refused the whole unit, also the
+  messages that its state takes, and after three tries the sender settled them all as lost. That happens where messages
+  of the two services cross, in programs that `viz check` proves; the two could then go on in different places of the
+  contract, end in a false `queue_full`, or wait for each other for ever, with no contract timeout. The receiver now
+  takes a unit as `viz check` has it: each message as if it came alone, in one commit. The answer is 200, with the
+  outcome of each message, also when a message was rejected (before: 409 or 429, for a unit of one message too),
+  whoever sends the unit: **a client that sends units has to read the outcome of each message**, since a 200 no longer
+  says that all of them were taken. A client's request with one message, without the fencing headers, still gets its 409
+  or 429. The sender's `onNotice` tells of the messages that the receiver did not take, and why. A unit is still refused
+  whole when a message of it is deferred, or its step is refused for a violation, and the answer is then that message's
+  (503 or 500), also after one that was rejected. A
+  rejected unit that an earlier run had handed no longer holds its queue for ever, and what a unit's own messages leave
+  in flight never defers it. A transport of the host's own may give the ids that the receiver rejected
+  (`HandOff.rejected`). The receiver is what has to be upgraded, and first: one of an older version goes on refusing a
+  unit whole, and one that the sender handed before its own restart, its upgrade too, then stays in flight and holds its
+  queue until the receiver is upgraded or the operator settles it (`settleUnit`). The body of the answer to a message
+  rejected for a date or a timeline value outside its window has the cause in `error`, as for the other rejections, on
+  a host that gives neither `authenticate` nor `cors` too.
+  An older sender settles its units rightly, but its host has no notice of a message that was rejected. The stored form
+  is the same, but for a mark on such a notice while it is not told. `test/two-services.ts` plays every walk of the
+  durable runtime beside the same messages given one after the other.
+- **After a contract timeout whose handler uses the key again, the runtime went on with the old conversation of its
+  peer (L0-F17).** A proved program could be refused a step as `queue_full`, one that sends past `queue` could go
+  through, and after enough such timeouts in a row the peer's answer was deferred for ever. With `key exchange` the new
+  exchange had the id of the old one, whose late reply was taken for its own. The peer's side and the exchange now end
+  with the conversation; an instance that an older version stored after such a timeout is corrected as it is read (the
+  field `sides`, above). An exchange that an older version opened again keeps its id until it ends, and the late reply
+  of the first is taken for its own: so let the queues of a service whose handler does that, with `key exchange`, drain
+  before the upgrade. The late reply is discarded where the peer sends the id of the exchange back; a VIZ service does
+  not, and its reply is read in the exchange that is open.
+- **Two exchanges of a `key exchange` port could swap over `serveHttp`.** It sent each exchange on a queue of its own.
+  The first message of one could then reach the peer before the last of the exchange before it. A VIZ service rejects it
+  there, and two services that `viz check` proves waited for ever. The port is now one queue, as in the model and in
+  `serveDurable`. The cost: an exchange waits until every message of the ones before it is answered, or given up after
+  its tries.
+- **A reply that names a closed exchange is discarded also while no exchange is open.** It was rejected (409), or, where
+  the contract lets the peer open an exchange with that message, it opened one. It is now answered 200 with the outcome
+  `discarded`. A message with no exchange id, or with a key that the runtime did not give, is read as before.
+- **A message that a contract timeout discarded could make the runtime lose another one (L0-F17 and L0-F18).** Such a
+  message may reach the other end after newer ones, or never. The runtime took it to come first, in its order. Two
+  services that `viz check` proves could then stop for ever: a message was settled that the peer had not taken, and was
+  not handed over. It was so for a timeout at either end, where the key was opened again in the same step or in a later
+  one, and with `key exchange`. The places where a peer can be are now also computed by a second definition, written
+  apart from the runtime, and compared over every contract of a small size (`test/peer-worlds.ts`). Some receipts are no
+  longer inferred (about 2% of those of the test programs). Where the peer has a contract timeout, a message that comes
+  with more than `queue + max(queue, 64)` in flight may wait for their settlement where it did not before.
+- **A broker that delivered again after a contract timeout of the component could lose a message of it (L0-F20).** The
+  timeout dropped the mark of the message that the broker may repeat. If the handler opened the conversation again, the
+  redelivery then settled what the component had sent since. The rule now follows a definition of the broker: it
+  delivers again the message it sent last, or the one the component took last, at any time, until it takes an `Ack` of
+  it. The same loss came where a redelivery was discarded by a timeout of the broker, given up or overtaken, and arrived
+  after a later message. Both are played by `test/peer-worlds.ts`, which now has brokers, and ports with several budgets
+  at once. A log that is read again repeats older messages too: with more than one message of a key without its `Ack`,
+  such a port needs `dedup` (L0-F21, open; docs/spec.md).
+- **A late message of a conversation that a contract timeout closed could settle a new one, with a peer that starts
+  again.** A peer that is not a VIZ service may forget a conversation that ended and begin anew while the message that
+  the timeout discarded is still on its way. The runtime now expects that message in the new conversation too.
+- **A message that its sender gave up within a `loss` budget could make the runtime lose another one (L0-F19).** After
+  its tries `serveHttp` goes on with the next message, and the request that was given up may still arrive. The runtime
+  took it for sent in its order, and could settle a message that the other end never had. On a port with `loss` such a
+  message is now expected at any later time, or never. Fewer receipts are inferred there: a message that the component
+  sent more often stays in flight until the transport settles it. It takes no room from the component: with `loss`,
+  `queue_full` no longer comes only since the transport settles late. A stored instance with such a port is corrected as
+  it is read (the field `sides`, above). Without a `loss` budget a message must not be given up, and what happens when
+  one is, as `serveHttp` does, is open, with its solutions compared (docs/design/durable-l0.md).
+- **What the host is told.** A port on which the component itself opens conversations that do not settle, past
+  `max + 65`, gives the notice too, also when one step opens many: it says how many there are after the step. A promise
+  that `HandOff.ended` returns and that rejects goes to `onNotice`, as what it throws does; it could end the process.
+  docs/spec.md said that a runtime without `onNotice` writes notices to standard error: only `serveHttp` and
+  `serveDurable` do.
 - **`close` of `serveHttp` left the waits between tries.** A message waiting for its next try held the process for up to `retryDelay` and was
   told lost only then. The waits now end at `close`, and `onLost` is called for each such message before its promise resolves.
 - **`serveHttp` with a `retryDelay` or a `timeout` over 2^31 - 1 ms.** Node.js fires a timer that long after 1 ms, so every try of a message
@@ -255,7 +349,7 @@ breaking changes.
   client may send, the exact form of each value (dates included), the headers and the answers. The adapters' checks of a request's form and
   the description are read from one table, so a request has a right form when it is valid against the description and
   keeps its rules (`x-viz-rules`), and only then. `x-viz-numbers` says how numbers are read, and `x-viz-answers` what a client may
-  conclude from each answer. `--adapter` names the adapter described, and `--json` prints `{"result": "described", "code":
+  conclude from each answer (to a unit of messages, 200 with the outcome of each: L0-F16 above). `--adapter` names the adapter described, and `--json` prints `{"result": "described", "code":
   "gen.described", "adapter", "document"}`. A service that the adapter does not start is the error `gen.openapi_not_served`.
   In a service with reads or senders, or whose host gives `authenticate` or `cors`, a body that gives a key twice in one object, an instant of 2^53 or
   more in size, and a number of an `ordered` field that is not the one its double is written as (`9007199254740993`, which no double is, and also 2^60 = `1152921504606846976`, whose double is
@@ -272,7 +366,7 @@ breaking changes.
   while an earlier run with no stop record may hand the unit. When a commit throws (this one, or a step's that settles the unit), the
   attempt under way sends no more unless a read of the store shows that the commit was not applied. An attempt also ends
   with the quarantine of its instance. The adapter's pause between two tries, an hour when a receiver defers for as long, ends with the attempt
-  (`HandOff.ended`, for a transport of the host too), so `idle` does not wait for it. Nothing on the wire changes, nor the form of the store.
+  (`HandOff.ended`, for a transport of the host too: called once, after the entry that ended the attempt), so `idle` does not wait for it. Nothing on the wire changes, nor the form of the store.
 - **Reads and senders over HTTP: `serveDurable` (item 9 of 0.2, milestone M3; docs/spec.md, "Over HTTP"; docs/design/item9-proof.md,
   3.11 and 6.13).** The checks and the options `authenticate`, `cors` and `onRequestError` of `serveHttp`; `authenticate` is asked
   for a VIZ peer too, and is given the store its signature verified (`peer`). The ids of two callers are apart in the store. An
@@ -767,12 +861,11 @@ breaking changes.
     and `stopRecord(g)`.
   - *The durable mode of the HTTP adapter* (`serveDurable` in `http.ts`; docs/spec.md): the fencing headers,
     `Idempotency-Key` as the message id answered from the commit record (F4 fixed, Q8), units of several messages
-    in one POST, a VIZ sender's single-message hand-off received as a unit of one (whole or not at all), a unit
+    in one POST, a VIZ sender's single-message hand-off received as a unit of one, a unit
     taken only on a 2xx answer, 412 for a refused generation, R6's stop flag tested in the same turn as a request's
     bytes are handed to the socket, each try bounded by its timeout from its start, and a stopped run answering
     nothing. A timer's refusal, without the host's hook, goes to `onError`, as in the 0.1 adapter (its breaches go to
-    `onBreach` since M4b-2, above). An answer's body is drained, not kept. A committed
-    rejection answered from the response index is no taken unit. The 0.1 adapter shares its field and response
+    `onBreach` since M4b-2, above). An answer's body is drained, not kept. The 0.1 adapter shares its field and response
     helpers, and now tests a field's presence with an own-property test (a field named like a property of
     `Object.prototype` was taken as present).
   - *OL* (`operatorStop`, durable-op6.md 6.4, O5 (b)): the operator's command that writes the stop record of a run
@@ -886,10 +979,10 @@ breaking changes.
   answered `lost` settle it, or a unit a lower run may have handed: such a unit is reported `unknown` and handed again
   at the next wake), restarts by fencing first and checking
   every instance before acting on any, answers a retry from the response index with no commit, takes a unit receipt in
-  one commit or not at all (a unit with a member rejected or refused is refused whole, a unit of one message included;
-  a `receive` of a rejected message alone is committed and answered), answers `receive` and `receiveUnit` each in its
-  own shape, also across retries, commits what a refused step's monitors recorded (observation commits), stops a
-  fenced run as
+  one commit or not at all (a unit with a member deferred, or refused for a violation, is refused whole, a unit of one
+  message included; one that is rejected is committed with the others: see "Fixed"), answers `receive` and
+  `receiveUnit` each in its own shape, also across retries, commits what a refused step's monitors recorded
+  (observation commits), stops a fenced run as
   a crash, tests its stop flag at every effect, writes its stop record, leaves R6's tombstones and lifts them only on
   stop records listed before the read, and runs model time on a monotonic clock that does not go back across restarts
   (Q7). The payload's instance, a commit record's response and trace, and an outbox entry's message are kept as JSON
@@ -1548,10 +1641,8 @@ breaking changes.
   before the step and records nothing (409, kept for the `Idempotency-Key`); the durable runtime commits the
   rejection of a single delivery, as every `rejected` delivery, with its 409 in the response index, and answers a
   retry from it with the same rejection (item9-proof.md 3.1, `ref`, and check 8), that commit also recording any
-  breach the attempt found before the window check (a timeline that moved back beyond its budget, say); a unit with
-  a rejected member is refused whole: none of its input and none of its component changes are committed, but a
-  breach its attempt found is still recorded, by an observation commit with an id
-  from the occurrences, and what the attempt observed is kept (po11-proof.md section 9).
+  breach the attempt found before the window check (a timeline that moved back beyond its budget, say); a unit
+  with a rejected member is committed too, that member with its rejection.
 - **The runtime follows the model where the proof of L0 found it does not (findings L0-F1 to L0-F7 of
   docs/design/durable-l0.md).**
   - L0-F1: a message sent by the component counted toward `queue` until the transport's settlement was processed,

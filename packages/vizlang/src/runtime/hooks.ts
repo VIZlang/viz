@@ -27,3 +27,12 @@ export function optionsOver<T extends object, O extends object>(host: T, over: O
     has: (_o, k) => mine(k) || k in host,
   }) as Omit<T, keyof O> & O;
 }
+
+/** gives a notice to the host's `onNotice`: a notice only, so one that throws, or returns a promise that rejects, is
+ *  ignored (no rejection is left behind, which would end the process) */
+export function giveNotice(host: { onNotice?: (notice: string) => void }, text: string): void {
+  try {
+    const r: unknown = host.onNotice?.(text);
+    if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function") (r as PromiseLike<unknown>).then(undefined, () => {});
+  } catch { /* a notice only */ }
+}

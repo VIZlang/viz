@@ -1520,7 +1520,9 @@ receipt does (the hold is lifted by the stop records, O2 (b)). The unit's last a
 whether it is under way, was answered (`unknown`, `deferred`) or threw, since its transport may go on trying: it writes
 no further try of it (`HandOff.live` is false, for ever, whatever is settled after it), and its answer, if one comes, in
 the hand-off itself too, is one of an earlier attempt and changes nothing. A transport that pauses between its tries is told
-so (`HandOff.ended`), and does not wait for the rest of the pause, which a deferral may ask to be an hour. When the settlement's commit
+so (`HandOff.ended`), and does not wait for the rest of the pause, which a deferral may ask to be an hour, nor makes another request. It is told
+in a microtask, once the entry that ended the attempt has returned: a transport may wake the instance there, and within the entry that
+wake would find a publisher just freed, and hand the next unit before the publisher that goes on hands it too. When the settlement's commit
 throws, the run does not know whether the store has it: the attempt writes its next try only once a read of the store shows that it has not (durable-proof.md
 3.9), and then goes on as if the command had not been given. What the run keeps of a unit
 is kept by the keys of its entries, and what it keeps of an attempt by the attempt's own number, so nothing of a settled
@@ -1768,7 +1770,8 @@ or from the clock on a service with retention by age. A unit settled while its p
 that throws, applied or not, while the attempt waits for its socket, for its next try or for its answer: applied, no request after it and the answer changes nothing;
 not applied, the attempt goes on and its answer settles the unit, no copy counted; a store that cannot be read, the attempt over and the unit handed again,
 counted; and the next run in each case; the same of a step that settles the unit. The pause of a deferral, or before a next try, ended by the
-settlement, a quarantine or a stop. An attempt under way: no further try,
+settlement, a quarantine or a stop, with no connection opened after it. A transport told so that enters the runtime, or throws, by each thing that
+ends an attempt: told once, outside the entry, each unit handed once; an instance whose name begins with another's is not told. An attempt under way: no further try,
 its late answer of each kind changing nothing; one answered, held, or whose transport threw, live no more, also when a receipt had settled a part of the unit since its hand-off; an answer that comes while a command that is then refused runs, settling the unit; a check after the
 commit that cannot read; a unit the transport holds; a command given from the report of the finding, or from the
 hand-off itself. One finding per unit: six copies, five beyond the budget, each counted by a commit and one reported;

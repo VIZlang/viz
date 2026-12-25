@@ -140,7 +140,7 @@ export function documentOf(name: string, table: WireTable, adapter: AdapterName,
         return { type: "object", required: ["message", "id", ...(fields.length ? ["fields"] : [])], properties: { message: { const: msg }, id: { type: "string", pattern: "^[^\\n]" }, fields: fields.length ? body : { anyOf: [body, { type: "null" }] } } };
       };
       paths[`/v0/{entity}/${p.name}`] = { post: {
-        operationId: p.name, tags: [p.name], summary: `sends a unit of messages to ${p.name}, taken whole or not at all`,
+        operationId: p.name, tags: [p.name], summary: `sends a unit of messages to ${p.name}, in one step: each is taken or not as if it came alone, and deliveries says which`,
         parameters: [entity, ...conversation(p, "unit"), contract(p)],
         requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["messages"], properties: { messages: { type: "array", minItems: 1, items: { anyOf: [...p.messages].map(one) } } } } } } },
         responses: answers("unit"),
@@ -155,11 +155,12 @@ export function documentOf(name: string, table: WireTable, adapter: AdapterName,
       title: name,
       version: sha256(Object.fromEntries([...table.values()].map((p) => [p.name, p.hash]))),
       description: [
-        `The service ${name} over HTTP, as ${adapter} serves it${always ? "" : " for a host that gives authenticate or cors; for another host it runs the checks of 0.1, which take every request that this description takes, do not read Viz-Contract, and give answers with more members"}.`,
+        `The service ${name} over HTTP, as ${adapter} serves it${always ? "" : " for a host that gives authenticate or cors; for another host it runs the checks of 0.1, which take every request that this description takes, do not read Viz-Contract, and give answers with more members, such as the cause of a rejection in error"}.`,
         "A request is taken for its form when it is valid against this description and keeps the rules of x-viz-rules.",
         "Each number of a body is read as the IEEE 754 double nearest to it, as JSON.parse reads it, and the schemas are of that value (x-viz-numbers). A number of an ordered type is refused when it is not the number that its double is written as, the shortest decimal of that double: 9007199254740993, which no double is, and 1152921504606846976 (2^60) too, since its double is written 1152921504606847000. Such a value is sent as a string, which is always taken as it is; the service sends each whole number of 2^53 or more in size so.",
         "Who the sender of a request is, the host decides (401), and what that sender may do, the service (403).",
         "This is of requests that are HTTP/1.1. One that is not (a header or a chunk with a wrong form, a Content-Length that is not the body's), or whose path and headers are more than the HTTP server of Node takes (16 KiB together and 2,000 headers, unless the host sets others), is answered by that server, with a status such as 400, 408, 417 or 431, no Content-Type and no body (x-viz-http). A client concludes nothing from such an answer. A header given twice is read as one, with its values joined by a comma and a space.",
+        ...(asked.includes("unit") ? ["A unit of messages is answered 200 also when some of its messages, or all, were not taken: a client that sends units reads the outcome of each in deliveries. Only a message that is deferred (503) or whose step is refused (500) turns the whole unit away."] : []),
         "x-viz-answers says what a client may conclude from each answer, on the first attempt of a request and on a retry with the same id, while the service has that id on record.",
       ].join(" "),
     },

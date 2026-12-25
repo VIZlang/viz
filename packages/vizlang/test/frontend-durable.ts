@@ -51,6 +51,8 @@ service S { provides cli: Desk }`, "component C for S { var n: int[0..99] = 0  r
 const chat = (dedup: string) => gen(`type Id = opaque
 contract K { key c: Id  message Hi(n: int[0..9])  protocol { initial I  I ? Hi -> I }  read N: int[0..99] }
 service S { provides chat: K max 4 ${dedup} }`, "component X for S { var n: int[0..99] = 0  read N = n  on chat?Hi(k) { if n < 80 { n = n + k } } }");
+const ends = (read: string) => gen(`contract C { message Begin  message End  protocol { initial I  I ? Begin -> O  O ? End -> I }${read ? "  read N: int[0..1]" : ""} }\nservice S { provides cli: C }`, `component C for S { ${read} on cli?Begin { }  on cli?End { } }`);
+const strict = [await ends("read N = 0 "), await ends("")];
 const chats = [await chat(""), await chat("dedup")];
 const each = await gen(`type Id = opaque
 contract K { key c: Id  message Hi(n: int[0..9])  protocol { initial I  I ? Hi -> I }  read N: int[0..99] }
@@ -786,6 +788,19 @@ async function withdrawn(h: H) {
     const s = await served(h, g, { authenticate: who }, store);
     try { must(sumOf(s) === 16, `sixteen messages of four starts give ${sumOf(s)}`); } finally { await s.close(); }
   }
+  // a hand-off that was rejected is on record as one that was received (L0-F16): its store, which asks again after the host
+  // changed, gets the same outcome, and is not refused; the component's state would take the message by then
+  for (const g of strict) for (const first of [true, false]) {
+    const kept = new Counted(), host = (names: boolean) => (names ? { authenticate: who } : { unnamedCallers: true });
+    const all = (s: Served) => [["a hand-off", () => s.ask("POST", "/v0/e/cli/End", { "message-id": "h" }, "{}", SQ)], ["a unit", () => s.ask("POST", "/v0/e/cli", {}, json({ messages: [{ message: "End", id: "u" }, { message: "End", id: "v" }] }), SQ)]] as const;
+    await withServer(h, g, host(first), async (s) => {
+      for (const [what, ask] of all(s)) { const a = await ask(); must(a.status === 200 && !replayed(a) && a.text.includes("rejected"), `${what} that the state rejects is answered ${seen(a)}`); }
+      must((await s.ask("POST", "/v0/e/cli/Begin", { "message-id": "b" }, "{}", SQ)).status === 200, "Begin is refused");
+    }, kept);
+    await withServer(h, g, host(!first), async (s) => {
+      for (const [what, ask] of all(s)) { const a = await ask(); must(a.status === 200 && replayed(a) && a.text.includes("rejected") && !a.text.includes("received"), `${what} rejected when the host ${first ? "gave" : "did not give"} \`authenticate\`, asked again after that changed, is answered ${seen(a)}`); }
+    }, kept);
+  }
   // an id that is only among the ids seen, and one on a port that the component requires
   const far = new Counted();
   await withServer(h, open, { horizon: 1, authenticate: who }, async (s) => { for (const i of ["a", "b"]) must((await post(s, i, {}, 1, SQ)).status === 200, "a hand-off is refused"); must((await s.ask("POST", "/v0/e/bank/Ok", { ...A, "message-id": "k" }, put(1))).status === 200, "the backend's message is refused"); }, far);
@@ -995,6 +1010,7 @@ const MUTANTS: Mutant[] = [
   { gate: "withdrawn", name: "a program of 0.1 takes a client's id under a caller for a new one", file: HTTP, from: "...sender, ...beforeOf([{ msg, values, ...(id !== undefined ? { id } : {}) }], false),", to: "...sender," },
   { gate: "withdrawn", name: "a program of 0.1 takes a hand-off's id under a caller for a new one", file: HTTP, from: "...sender, ...beforeOf([{ msg, values, id }], false),", to: "...sender," },
   { gate: "withdrawn", name: "a program of 0.1 takes a unit's ids under a caller for new ones", file: HTTP, from: "...sender, ...beforeOf(msgs, false),", to: "...sender," },
+  { gate: "withdrawn", name: "a message that was rejected is not on record for the store that handed it", file: DUR, from: "if (!own || !a || !(inp.callers", to: "if (!own || !a || !taken(a) || !(inp.callers" },
   { gate: "withdrawn", name: "the first response is given to every store", file: DUR, from: "all.find((e) => of(e)?.input?.from === inp.from), r", to: "all.find((e) => of(e)?.input?.from !== undefined), r" },
   { gate: "withdrawn", name: "an id under a caller is looked for in the index alone", file: DUR, from: "if (inp?.before && !fromIndex && !found) {", to: "if (false as boolean && inp?.before) {" },
   { gate: "withdrawn", name: "another content of a hand-off is told as received", file: DUR, from: "kept !== was.content()) throw", to: "false as boolean) throw" },

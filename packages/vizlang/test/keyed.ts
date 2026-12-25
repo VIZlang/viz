@@ -259,8 +259,8 @@ console.log("[the runtime: openings at max + 1 entries (L0-F3), and the records 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-keyed-rt-"));
   const ev = (d: { events: { key?: unknown; dir: string; msg: string }[] }) => d.events.map((e) => `${e.key}${e.dir}${e.msg}`).join(" ");
   {
-    // max 1: #k1 closes with its Resp in flight (an entry still), #k2 is open: a third client's opening finds max + 1
-    // entries, which the model's peer cannot send; it is not taken, and nothing of it is recorded
+    // max 1: #k1 closes with its Resp in flight (an entry still), #k2 is open. A third client's opening finds max + 1
+    // entries, where the model's peer has taken the Resp and #k1 is forgotten (L0-F13): it is the model's refusal at once
     const g = await loadGenerated(load(`
 type K = opaque
 contract C {
@@ -277,12 +277,36 @@ service S { provides p: C max 1  dedup }
     rt.receive("e", "p", "Req", [true], { key: "#k1", id: "a" });
     rt.receive("e", "p", "Req", [false], { key: "#k2", id: "b" });
     const c = rt.receive("e", "p", "Req", [true], { key: "#k3", id: "c" });
-    line(c.outcome === "deferred" && c.events.length === 0 && c.sent.length === 0, `an opening at max + 1 entries is deferred, with no event (${c.outcome} [${ev(c)}])`);
-    for (const o of out.splice(0)) rt.settle("e", o.port, o.id);
+    line(c.outcome === "refused" && ev(c) === "#k3~Refused" && out.length === 1, `an opening at max + 1 entries, one closed with its reply in flight, is the model's refusal (${c.outcome} [${ev(c)}])`);
     const again = rt.receive("e", "p", "Req", [true], { key: "#k3", id: "c" });
-    line(again.outcome === "refused" && ev(again) === "#k3~Refused", `once #k1's Resp settled, the same opening with the same id is the model's refusal, not a copy (${again.outcome} [${ev(again)}])`);
+    line(again.outcome === "refused" && ev(again) === "#k3~Refused", `the same opening with the same id is refused again, not a copy (${again.outcome} [${ev(again)}])`);
     const reopen = rt.receive("e", "p", "Req", [true], { key: "#k1", id: "d" });
     line(reopen.outcome === "refused", `a new opening of the closed #k1 counts against max as any (${reopen.outcome})`);
+  }
+  {
+    // what a client that takes no reply can make the port hold is bounded: max + 1 entries and 64 more. Then an opening
+    // waits, with a notice that names no key, and is taken once a reply settles
+    const g = await loadGenerated(load(`
+type K = opaque
+contract C {
+  key k: K
+  message Req
+  message Resp
+  queue 1
+  protocol { initial I  I ? Req -> W  W ! Resp -> D }
+}
+service S { provides p: C max 1  dedup }
+`, "component X for S { on p[k]?Req { send p[k]!Resp } }"), dir, "ahead");
+    const out: string[] = [], told: string[] = [];
+    const rt = new Runtime(g, { output: (o) => { out.push(o.id); }, onNotice: (x) => { told.push(x); } });
+    const open = (n: number) => rt.receive("e", "p", "Req", [], { key: `#c${n}`, id: `c${n}` }).outcome;
+    const got = Array.from({ length: 66 }, (_x, n) => open(n));
+    const before = JSON.stringify(rt.snapshot("e")), held = [open(66), open(66), open(66)];
+    const same = JSON.stringify(rt.snapshot("e")) === before;
+    rt.settle("e", "p", out[0]);
+    const then = open(66);
+    line(got.every((x) => x === "received") && held.every((x) => x === "deferred") && same && then === "received", `with 66 conversations whose reply is in flight, one more opening is ${held.join(", ")}${same ? "" : ", CHANGED"}; once a reply settled, ${then}`);
+    line(told.length === 2 && told.every((x) => x.includes("port 'p'") && !x.includes("#c")), `a notice at the 1st and the 2nd, none at the 3rd, naming the port and no key: ${told.join(" | ")}`);
   }
   {
     // 70 conversations alive on a dedup port: the record of each client's last message stays (the model keeps it)

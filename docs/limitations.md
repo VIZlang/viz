@@ -61,7 +61,14 @@ suggests. The language reference is [spec.md](spec.md).
   step was refused (its `Message-Id` is not kept, docs/spec.md), then reaches the new conversation under that key,
   and is processed there if its protocol admits it. The check covers that delivery, since the environment may send
   that reply to the new conversation; what it cannot know is that the reply was meant for the old one. Where that
-  matters, use a fresh key for each conversation, or `key exchange`, whose exchange id the reply carries.
+  matters, use a key for one conversation only: a late message then opens a conversation of its own, or is rejected.
+  (The key must be new for both ends. A contract timeout at one end tells the other nothing, which goes on in the old
+  conversation.) `key exchange` helps with a peer that sends back the exchange id of each request in `Conversation-Key`:
+  the runtime discards a reply that names a closed exchange. It does not help between two VIZ services: a VIZ service
+  names no exchange in its replies, so a late one is read in the exchange that is open, or opens one where the contract
+  lets the peer open it. A field of the messages that says which request a reply is for lets the component see that it
+  is an old one, but the protocol has moved by it all the same: it helps only where the contract still lets the right
+  reply come after it.
 
 ## Cost of checking
 
@@ -147,42 +154,44 @@ suggests. The language reference is [spec.md](spec.md).
     original, or after a restart of the runtime (a durable runtime is planned after 0.1). A proof that relies on
     `dedup` holds in the runtime only for copies that avoid these three cases.
   - The runtime infers that a peer took a message still in flight when the peer's next message implies it (a lazy
-    receipt). On a port with a `loss` or `dup` budget, or whose queue to the component may be reordered, it infers
-    only what every explanation that counts the network's faults without their budget implies, so it may infer less
-    than the peer took and refuse as `queue_full` a step the checker takes: the transport should settle a message as
-    soon as the peer takes it there (docs/design/durable-l0.md, C4f).
-  - On the other ports, the runtime defers a peer's message (outcome `deferred`, reason `receipt`; HTTP 503 with
-    `Retry-After: 1`) while one explanation of what it saw needs a message still in flight taken before the peer
-    sent it and another does not: it can neither settle that message (the peer may not have taken it) nor take the
-    peer's message without it (docs/design/durable-l0.md, C4r). The sender must then send the same message, with the
-    same id, before any later one of that conversation, for as long as it is deferred: the adapters of VIZ do. A
-    client that gives it up and goes on has lost a message, so its port must declare `loss`; without it, a later
-    message of that client may settle one of the component's that the client did not take (L0-F11, open). The same holds
-    of a message given up for any other answer: `serveHttp` gives one up after `attempts` tries that failed (a 502, say). The
-    deferred message is taken at the latest once nothing beyond what it implies is in flight on its queue; and once
-    the transport has settled the messages the peer took before it sent it, if the peer kept the contract's `queue`;
-    sent early (before taking a message whose settlement came first) only messages without opaque or ordered values,
-    on a port without `dedup`; had no message with such a value rejected on a `provides` port, none with a timeline
-    value rejected for its window, and none in a unit of several messages that was turned away; did not have its
-    message on its way while more than 64 (`PEER_KEEP`) of the component's messages settled; did not open its
-    conversation with a message sent while an earlier one of the same key was ending, or after an opening that was
-    rejected or refused; is no broker whose redelivery crossed the component's answer; and what the runtime keeps of
-    it was not bounded (durable-l0.md, section 3, "The size of a side"). That bound is on the places that the peer
-    may be at: the states of its contract times the messages of the component that it may not have taken yet, in
-    flight or among the last 64 settled. Many rejected messages reach it, and so does an honest peer with none: one
-    of 2 states with `queue` 32, which took each message late, reached it after 90 messages of the component and 45
-    of its own. The runtime then no longer tells apart the messages it had up to there: it infers no receipt from
-    one of those alone, and waits for their settlements. Messages that the component sends later are told apart as
-    before, and once those up to there are settled nothing of this is left. No message is lost for it. A peer that
-    keeps these conditions is delayed at most until its acknowledgements arrive; a peer whose messages are never
-    settled waits, and so does one that acknowledges a message only once its own next message was accepted (C4w:
-    over HTTP, answer the POST, or answer it when the other request gets the 503). Otherwise a message can wait as
-    long as the component has, at every retry, a message in flight on that queue (durable-l0.md, L0-F9, open). Two
-    VIZ services whose messages crossed at the end of a conversation, and that use its key again, can each wait for
-    the other for ever (L0-F12, open): neither loses a message, but that conversation keeps its place in the
-    port's `max`, so with `max 1` no other key can open a conversation there, and with more each such key takes one. A message with a
-    value of type `time` or a timeline value is checked against its window at each attempt: one whose window passes
-    while it is deferred is then rejected (`late` or `window`), not taken.
+    receipt). On a port with a `dup` budget, or whose queue to the component may be reordered, it infers only what
+    every explanation that counts the network's faults without their budget implies, so it may infer less than the peer
+    took and refuse as `queue_full` a step the checker takes: the transport should settle a message as soon as the peer
+    takes it there (docs/design/durable-l0.md, C4f). With a `loss` budget it also infers less, since a message that was
+    given up may still arrive, but the room of the queue is that of the ports below.
+  - On the other ports, the runtime takes a peer's message although it cannot tell which messages in flight the peer
+    had taken before it sent it, and leaves those in flight until they settle. Past `queue + max(queue, 64)` messages
+    in flight on one queue it defers the peer's next message (outcome `deferred`, reason `receipt`; HTTP 503 with
+    `Retry-After: 1`), and tells the host through `onNotice` (docs/design/durable-l0.md, 6.7). The sender must then
+    send the same message, with the same id, before any later one of that conversation, for as long as it is deferred:
+    the adapters of VIZ do. A client that gives it up and goes on has lost a message, so its port must declare `loss`:
+    the runtime then counts on it that the message may still arrive, after later ones. Without the budget it does not,
+    and may take a message of the component for received that the client never took (durable-l0.md, L0-F19, open there
+    with its solutions). The same holds of a message given up for any other answer: `serveHttp` gives one up after
+    `attempts` tries that failed (a 502, say). The deferral ends as the messages in flight settle. A peer whose
+    messages are never settled waits, and so does one that acknowledges a message only once its own next message was
+    accepted (C4w: over HTTP, answer the POST, or answer it when the other request gets the 503).
+  - Two VIZ services on a contract with two loops can come to be in different ones, each keeping to its own model, with
+    more messages sent in both directions than the other end takes. One event is enough: a contract timeout at one end,
+    after which that end, or a late message of the other, opens the key again. Past the bound above each then waits for
+    the other for ever (durable-l0.md, L0-F15, open): no message is lost, but that conversation stops, and keeps its
+    place in the port's `max`. Each host is told through `onNotice`. That a component opens each key once does not
+    prevent it.
+  - An instance that a version before these rules stored is corrected as it is read (durable-l0.md, 6.7, "Stores and
+    versions"), but for one thing: an exchange that a contract timeout's handler opened again there has the id of the
+    one that closed, and until it ends the late reply of the first is taken for its own, which is then rejected. So a
+    service whose handler does that lets its queues drain before the upgrade. And where the store does not say where the
+    peer is (messages of the two ends may cross, or come twice or out of order, or be given up within a `loss` budget,
+    or the contract has a timeout or `key exchange`), the peer's messages settle nothing for it any more: each message
+    to it waits for its own settlement, until the conversation ends, or for good on a port without conversations. To go
+    back to such a version, let the queues drain first: it counts every message in flight against `queue`, and can
+    refuse a timer's step for it.
+  - What the runtime keeps of a peer is bounded: the states of its contract times the messages of the component that
+    it may not have taken yet, in flight or among the last 64 settled, 8,192 places in all. Past that the runtime no
+    longer tells apart the messages it had up to there: it infers no receipt from one of those alone, and they stay in
+    flight until they settle. No message is lost for it.
+  - A message with a value of type `time` or a timeline value is checked against its window at each attempt: one whose
+    window passes while it is deferred is then rejected (`late` or `window`), not taken.
   - The sender must give the original and every copy the same message id (`receive`'s `id` option, or the
     `Message-Id` header over HTTP) and the same conversation key, and each distinct message an id of its own. A
     new message whose id and conversation match a record is answered with the earlier replies, and its handler
@@ -196,11 +205,9 @@ suggests. The language reference is [spec.md](spec.md).
   - `redeliver` and `dead_letter` apply to a keyed `provides` port. The contracts of `std/broker.viz` are copied
     into a service file: VIZ 0.1 has no imports.
   - That a real broker behaves like its declared variant is an assumption, which no proof covers; the runtime has no
-    adapter to a real broker in 0.1. Before it delivers a message again, the broker must have taken the component's
-    replies in that conversation, the one to this very message included. A consumer that answers in the step that
-    takes the message is the usual case: if the broker's time ends before the Nack reached it and it delivers the
-    message again, that Nack is settled and the broker never gets it. Give the broker a time longer than a reply
-    needs to reach it, retries included (docs/design/durable-l0.md, L0-F10, open).
+    adapter to a real broker in 0.1. A broker may deliver a message again before the component's replies have reached
+    it: no reply is then taken for received, and each stays in flight until the transport settles it
+    (docs/design/durable-l0.md, L0-F10).
 - **The runtime (0.1).**
   - It keeps its instances, their state and their `dedup` records in memory: a restart loses them. A durable runtime
     is planned for 0.2: its runtime over a store is built (opt-in, `DurableRuntime`; docs/design/durable-proof.md,

@@ -296,9 +296,9 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
 `http-listen-throw-leaves-timers`, `http-pause-not-cut`) fail `http`.
 
 **The two cases where the commit records no step (M4b-2).**
-- *A unit refused whole* (3.7: a member does not take its message). Nothing of the unit is committed, but its attempt
-  observed the world: the clock, the host's tz data, the counters. Solution (i), one rule of what is kept, of occurrence
-  identity and of absorption:
+- *A unit refused whole* (3.7: a member is deferred, or its step is refused or throws). Nothing of the unit is
+  committed, but its attempt observed the world: the clock, the host's tz data, the counters. Solution (i), one rule
+  of what is kept, of occurrence identity and of absorption:
   - *What is kept.* The observation commit of a refused unit holds the instance before the unit with what the attempt
     observed (`Runtime.observed`): the ledgers of A3 and A5 (whether an episode is going on, and for which clocks), the
     counters' readings with the moves back they spent and the origin (A2), and the counts of the observations (below).

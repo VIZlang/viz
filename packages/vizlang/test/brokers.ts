@@ -304,11 +304,11 @@ console.log("[the runtime's outgoing ids after a restart]");
   line(!!before && !!after && before !== after, `the first outgoing id of a runtime and of the same runtime restarted differ: ${before}, ${after}`);
 }
 
-console.log("[the runtime: a redelivery before the Nack settles (L0-F1, a lazy receipt)]");
+console.log("[the runtime: a redelivery before the Nack settles (L0-F1, L0-F10)]");
 {
-  // the broker took the Nack and redelivers before the transport has settled the Nack: the redelivery implies that
-  // the broker took it (the model's redeliver waits for that), so the runtime settles the Nack first, and the step
-  // does not overflow the queue of 1
+  // the broker redelivers before the transport has settled the Nack. In the model it took the Nack first, so the queue
+  // of 1 has room for the next one; a real one may deliver again after a time of its own, so the redelivery does not say
+  // that the Nack reached it, and it stays in flight
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-lazy-"));
   const g = await loadGenerated(load(svc("redeliver on jobs", ""), comp("send jobs[m]!Nack")), dir, "lazy");
   const out: { port: string; id: string }[] = [];
@@ -317,10 +317,10 @@ console.log("[the runtime: a redelivery before the Nack settles (L0-F1, a lazy r
   const d2 = rt.receive("e", "jobs", "Job", ["#b"], { key: "#k", id: "j1" });
   const ev = (d: { events: { msg: string }[] }) => d.events.map((e) => e.msg).join();
   const flight = () => rt.snapshot("e").in_flight["jobs[#k]"] ?? [];
-  line(d1.outcome === "received" && d2.outcome === "received" && ev(d2) === "Job,Nack" && flight().join() === out[1]?.id,
-    `the redelivery is received (${d2.outcome} ${ev(d2)} ${d2.violation?.kind ?? ""}), and only its own Nack is in flight`);
+  line(d1.outcome === "received" && d2.outcome === "received" && ev(d2) === "Job,Nack" && out.length === 2 && flight().join() === `${out[0].id},${out[1].id}`,
+    `the redelivery is received (${d2.outcome} ${ev(d2)} ${d2.violation?.kind ?? ""}), and both Nacks are in flight`);
   rt.settle("e", "jobs", out[0].id);
-  line(flight().join() === out[1]?.id, "the transport's late settlement of the first Nack changes nothing");
+  line(flight().join() === out[1]?.id, "the settlement of the first Nack leaves the second one in flight");
   // a message that does not imply the receipt settles nothing: a new job on another key
   const d3 = rt.receive("e", "jobs", "Job", ["#c"], { key: "#q", id: "j2" });
   line(d3.outcome === "refused" && flight().join() === out[1]?.id, `an opening on another key implies nothing of #k (${d3.outcome})`);
@@ -409,8 +409,9 @@ service S { provides cli: Cli  requires be: Back }
 {
   // C4r (durable-l0.md 5.2, CX1): the same race with a C sent at P, on `queue 1` and `queue 2`. With `queue 1` the
   // peer that took A after sending M and N had two messages in flight; the explanation that took A first needs B taken
-  // before P. The runtime cannot tell: it defers P (nothing recorded, its id neither), and takes it once B settles.
-  // With `queue 2` the early sends fit, and P is received at once, B still in flight
+  // before P. The runtime cannot tell, and keeps B in flight; it takes P at once, and gives C the room of the run that
+  // took B (L0-F9). With `queue 2` the early sends fit too, so a run has not taken B. Where the component sends C twice,
+  // the two cases differ: that run has no room for the second C, and the refusal is the model's
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-c4r-"));
   const svc = (n: number, valued = false) => `
 ${valued ? "type V = opaque" : ""}
@@ -422,15 +423,15 @@ contract Back {
     initial I
     I ! M -> J  J ! N -> K  K ? A -> L  L ! P -> Q
     I ? A -> IA  IA ! M -> JA  JA ! N -> L2  L2 ? B -> L2B  L2B ! P -> Q
-    Q ? C -> Z
+    Q ? C -> Z  Z ? C -> Y
   }
 }
 service S { provides cli: Cli  requires be: Back }
 `;
-  const comp = (valued = false) => `component C for S { on cli?Go { send be!A }  on be?M${valued ? "(v)" : ""} { }
-    on be?N { send be!B }  on be?P { send be!C } }`;
-  const play = async (n: number, valued = false) => {
-    const g = await loadGenerated(load(svc(n, valued), comp(valued)), dir, `c4r${n}${valued ? "v" : ""}`);
+  const comp = (valued = false, twice = false) => `component C for S { on cli?Go { send be!A }  on be?M${valued ? "(v)" : ""} { }
+    on be?N { send be!B }  on be?P { send be!C${twice ? "  send be!C" : ""} } }`;
+  const play = async (n: number, valued = false, twice = false) => {
+    const g = await loadGenerated(load(svc(n, valued), comp(valued, twice)), dir, `c4r${n}${valued ? "v" : ""}${twice ? "t" : ""}`);
     const out: { port: string; id: string; msg: string }[] = [];
     const rt = new Runtime(g, { output: (o) => { out.push(o); } });
     rt.receive("e", "cli", "Go", [], { id: "g" });
@@ -442,18 +443,13 @@ service S { provides cli: Cli  requires be: Back }
   const flight = (rt: Runtime) => rt.snapshot("e").in_flight.be.length;
   {
     const { rt, out, ok } = await play(1);
-    const before = JSON.stringify(rt.snapshot("e"));
-    const p1 = rt.receive("e", "be", "P", [], { id: "p" });
-    const same = JSON.stringify(rt.snapshot("e")) === before;
+    const p1 = rt.receive("e", "be", "P", [], { id: "p" }), held = rt.snapshot("e").in_flight.be;
     const p1b = rt.receive("e", "be", "P", [], { id: "p" });
     rt.settle("e", "be", out[1].id);
-    const p2 = rt.receive("e", "be", "P", [], { id: "p" });
-    const why = `${p1.reason ?? "no reason"}${p1.violation ? ", " + p1.violation.kind : ""}`;
-    const evs = p2.events.map((e) => e.msg);
-    line(ok && p1.outcome === "deferred" && p1.reason === "receipt" && same && p1b.outcome === "deferred"
-      && p2.outcome === "received" && evs.join() === "P,C" && flight(rt) === 1,
-      `queue 1 (CX1): P before B settles ${p1.outcome} (${why})${same ? ", nothing changed" : ", CHANGED"}, `
-      + `again ${p1b.outcome}; after B's settlement ${p2.outcome} [${evs.join(" ")}]`);
+    const evs = p1.events.map((e) => e.msg);
+    line(ok && p1.outcome === "received" && evs.join() === "P,C" && held.join() === [out[1].id, out[2]?.id].join() && p1b.outcome === "discarded" && flight(rt) === 1,
+      `queue 1 (CX1): P before B settles ${p1.outcome}${p1.violation ? ` (${p1.violation.kind})` : ""} [${evs.join(" ")}], ${held.length} in flight, `
+      + `again ${p1b.outcome}; after B's settlement ${flight(rt)}`);
   }
   {
     const { rt, ok } = await play(2);
@@ -462,17 +458,17 @@ service S { provides cli: Cli  requires be: Back }
       `queue 2: P ${p.outcome} at once (the early sends fit); in flight ${flight(rt)} (B, C)`);
   }
   {
-    // an early send with an opaque value is not one the proof's run makes (lemma F): P waits for B even on queue 2
-    const { rt, out, ok } = await play(2, true);
-    const p1 = rt.receive("e", "be", "P", [], { id: "p" });
-    rt.settle("e", "be", out[1].id);
-    const p2 = rt.receive("e", "be", "P", [], { id: "p" });
-    line(ok && p1.outcome === "deferred" && p1.reason === "receipt" && p2.outcome === "received",
-      `queue 2, M with an opaque value: P before B settles ${p1.outcome}, after ${p2.outcome}`);
+    // an early send with an opaque value is not one the proof's run makes (lemma F): only the run that took B sends P,
+    // and it has room for two C more; where M has no value, the run that has not taken B has room for one
+    for (const [valued, wants] of [[true, "received"], [false, "violation queue_full"]] as const) {
+      const { rt, ok } = await play(2, valued, true);
+      const p = rt.receive("e", "be", "P", [], { id: "p" }), got = `${p.outcome} ${p.violation?.kind ?? ""}`.trim();
+      line(ok && got === wants, `queue 2, M with ${valued ? "an opaque" : "no"} value: P before B settles, answered with C twice: ${got}`);
+    }
   }
   // the other clauses of lemma F's early sends, each by the same race: a value of an ordered type, a port with
   // `dedup` (the client's last message would move early), a network the runtime does not see whole (a `loss` or a
-  // `dup` budget: no run is followed, nothing is deferred), and a message settled long before the race
+  // `dup` budget: no run is followed, and a message has the room it shows), and a message settled long before the race
   const race = async (name: string, s: string, c: string, o: { m?: Value[]; go?: number; port?: string } = {}) => {
     const g = await loadGenerated(load(s, c), dir, `c4r-${name}`);
     const out: { port: string; id: string; msg: string }[] = [];
@@ -485,8 +481,8 @@ service S { provides cli: Cli  requires be: Back }
     return { mn: got.slice(0, 2).every((d) => d.outcome === "received"), p1: `${got[2].outcome} ${got[2].reason ?? got[2].violation?.kind ?? ""}`.trim(), p2: p2.outcome, sent: out.map((x) => x.msg) };
   };
   {
-    const r = await race("ordered", svc(2, true).replace("type V = opaque", "type V = ordered"), comp(true), { m: [7] });
-    line(r.mn && r.p1 === "deferred receipt" && r.p2 === "received", `queue 2, M with a value of an ordered type: P before B settles ${r.p1}, after ${r.p2}`);
+    const r = await race("ordered", svc(2, true).replace("type V = opaque", "type V = ordered"), comp(true, true), { m: [7] });
+    line(r.mn && r.p1 === "received", `queue 2, M with a value of an ordered type: P before B settles, answered with C twice: ${r.p1}`);
     const plain = `
 contract Cli { message Go  protocol { initial I  I ? Go -> I } }
 contract Front {
@@ -496,28 +492,28 @@ contract Front {
     initial I
     I ? M -> J  J ? N -> K  K ! A -> L  L ? P -> Q
     I ! A -> IA  IA ? M -> JA  JA ? N -> L2  L2 ! B -> L2B  L2B ? P -> Q
-    Q ! C -> Z
+    Q ! C -> Z  Z ! C -> Y
   }
 }
 service S { provides cli: Cli  provides fr: Front }
-`, cf = "component C for S { on cli?Go { send fr!A }  on fr?M { }  on fr?N { send fr!B }  on fr?P { send fr!C } }";
+`, cf = "component C for S { on cli?Go { send fr!A }  on fr?M { }  on fr?N { send fr!B }  on fr?P { send fr!C  send fr!C } }";
     const without = await race("provided", plain, cf, { port: "fr" });
     const withDedup = await race("dedup", plain.replace("fr: Front", "fr: Front dedup"), cf, { port: "fr" });
-    line(without.mn && without.p1 === "received" && withDedup.mn && withDedup.p1 === "deferred receipt" && withDedup.p2 === "received",
-      `queue 2, the peer a client: P before B settles ${without.p1}; on a port with dedup ${withDedup.p1}, after ${withDedup.p2}`);
+    line(without.mn && without.p1 === "violation queue_full" && withDedup.mn && withDedup.p1 === "received",
+      `queue 2, the peer a client: P before B settles, answered with C twice: ${without.p1}; on a port with dedup ${withDedup.p1}`);
     const lossy = await Promise.all(["loss", "dup"].map((k) => race(k, svc(1).replace("requires be: Back }", `requires be: Back  faults { ${k} 1 on be } }`), comp())));
-    line(lossy.every((x) => x.mn && x.p1 === "violation queue_full" && x.p2 === "received"),
-      `queue 1, a loss or a dup budget on the port (the network not seen whole): P before B settles ${lossy.map((x) => x.p1).join(", ")}, after ${lossy.map((x) => x.p2).join(", ")}`);
+    line(lossy.every((x, k) => x.mn && x.p1 === (k ? "violation queue_full" : "received") && x.p2 === "received"),
+      `queue 1, a budget on the port, P before B settles and after: with loss ${lossy[0].p1}, ${lossy[0].p2}; with dup, whose copies the runtime does not see, ${lossy[1].p1}, ${lossy[1].p2}`);
   }
   {
     // X, then 65 T, then the race: X is settled longest, beyond the 64 settled messages a side keeps, and the
-    // followed configuration takes it there, so it is still where the peer is, and P is deferred
+    // followed configuration takes it there, so it is still where the peer is, and P is taken with the room of its run
     const s = svc(1).replace("message A  ", "message X  message T  message A  ").replace("initial I\n    I ! M -> J  ", "initial S0\n    S0 ? X -> S1  S1 ? T -> S1  S1 ! M -> J  ").replace("I ? A -> IA  ", "S1 ? A -> IA  ");
     const c = "component C for S { var n: int[0..70] = 0  on cli?Go { if n < 67 { n = n + 1 }  if n == 1 { send be!X } else { if n < 67 { send be!T } else { send be!A } } }"
       + "  on be?M { }  on be?N { send be!B }  on be?P { send be!C } }";
     const r = await race("long", s, c, { go: 67 });
-    line(r.mn && r.p1 === "deferred receipt" && r.p2 === "received" && r.sent.length >= 68,
-      `queue 1, after 66 messages settled before the race: P before B settles ${r.p1}, after ${r.p2}`);
+    line(r.mn && r.p1 === "received" && r.sent.length >= 69,
+      `queue 1, after 66 messages settled before the race: P before B settles ${r.p1}`);
   }
 }
 {

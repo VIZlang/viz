@@ -580,6 +580,8 @@ export class Semantics {
   /** F7: whether a property is `B only if C`; per such property, the values bound by each C of the current step */
   private readonly onlyIf: boolean;
   private seenC: Map<string, Value>[][] = [];
+  /** `step`'s `passed`, while it runs */
+  private passed: ((j: number, key: Value | null) => number) | undefined;
   /** F7: the pure externals; per pure external, the argument positions whose values leave the state (opaque, ordered) */
   readonly pure: Map<string, number[]>;
   /** how each port carries conversations */
@@ -1061,12 +1063,13 @@ export class Semantics {
 
   /** Applies `a` to `s`, which is not changed. `externals` are the results of the handler's external calls, in call
    *  order (only a `deliver` that runs a handler reads them). With `fork`, a `for each` choice beyond `a.watch` gives
-   *  need_watch (a search tries both); without, it is false. `follow` chooses
-   *  the orders in the place of `a.order`. Throws if `a` is not enabled in `s`. */
-  step(s: State, a: Action, externals: Answers = [], opts: { fork?: boolean; clock?: (n: State) => StepClock; everyOrder?: boolean; lines?: (n: State) => Record<string, LineSym>; follow?: Follow } = {}): StepResult {
+   *  need_watch (a search tries both); without, it is false. `follow` chooses the orders in the place of `a.order`.
+   *  `passed` (the runtime's alone): how many of the messages waiting on a queue from the component its peer has taken
+   *  already, which leaves their room to the handler's sends. Throws if `a` is not enabled in `s`. */
+  step(s: State, a: Action, externals: Answers = [], opts: { fork?: boolean; clock?: (n: State) => StepClock; everyOrder?: boolean; lines?: (n: State) => Record<string, LineSym>; follow?: Follow; passed?: (j: number, key: Value | null) => number } = {}): StepResult {
     // the context of an enclosing step, restored at the end: an answering function (PO9) may run another step on this
     // instance, as a runtime adapter that delivers to another entity does
-    const outer = { ck: this.ck, lsym: this.lsym, ord: this.ord, seenC: this.seenC };
+    const outer = { ck: this.ck, lsym: this.lsym, ord: this.ord, seenC: this.seenC, passed: this.passed };
     const watch = new Watch(a.watch ?? [], !!opts.fork);
     this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder, opts.follow);
     // F7: `only if` looks back within the step only
@@ -1074,6 +1077,7 @@ export class Semantics {
     const n = share(s, this.ownVars);
     this.ck = this.timed ? this.clockFor(n, opts.clock) : null;
     this.lsym = n.tl && opts.lines ? opts.lines(n) : null;
+    this.passed = opts.passed;
     try {
       let r: StepResult;
       // F5b: the end of a unit comes first: any other step happens before it (u < G); in the last unit, before the end
@@ -1121,6 +1125,7 @@ export class Semantics {
       this.lsym = outer.lsym;
       this.ord = outer.ord;
       this.seenC = outer.seenC;
+      this.passed = outer.passed;
     }
   }
 
@@ -1883,7 +1888,7 @@ export class Semantics {
     if (!tj) return { k: "send_outside_protocol", ev };
     if (isRR(pj) && pj.provided) { done.ev[j] = this.taken(pj, done.ev[j], done.mv[j], snd.msg); done.mv[j] = tj; return { k: "ok", ev }; }
     done.mv[j] = tj;
-    if (used(done.co[j]) >= pj.contract.queue) return { k: "queue_full", ev };
+    if (used(done.co[j]) - (this.passed?.(j, null) ?? 0) >= pj.contract.queue) return { k: "queue_full", ev };
     done.co[j].push({ m: snd.msg, a: zeroed(snd.args) });
     return { k: "ok", ev };
   }
@@ -1906,7 +1911,7 @@ export class Semantics {
     }
     if (isRR(pj) && pj.provided) { c.ev = this.taken(pj, c.ev, c.mv, snd.msg); c.mv = tj; return { k: "ok", ev }; }
     this.enter(c, j, tj);
-    if (used(c.co) >= pj.contract.queue) return { k: "queue_full", ev };
+    if (used(c.co) - (this.passed?.(j, key) ?? 0) >= pj.contract.queue) return { k: "queue_full", ev };
     c.co.push({ m: snd.msg, a: zeroed(snd.args) });
     return { k: "ok", ev };
   }
