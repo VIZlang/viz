@@ -1324,7 +1324,7 @@ breaking changes.
   result has the same one, with the same state count, counterexample and order of the search. A program with an
   `external pure`, with time or without, could end in the internal error "the counterexample cannot be replayed" (or "the
   replayed state … differs from the state found by the search") when the answers kept were the last place of two values, also
-  when two entries of a map or a set could not be told apart; it now has its counterexample. The discrete part of a state is now a record of the compact
+  when two entries of a map or a set could not be told apart, or by the clock of an instant or a timer alone; it now has its counterexample. The discrete part of a state is now a record of the compact
   store that the search without time has, with the zone beside it, instead of a text; and a step with time makes its options
   as one object, and asks for a choice without writing a stack trace. The self-check
   `VIZ_SELFCHECK_ENCODING=1` applies with time too. New test: `test/encode-timed.ts`.

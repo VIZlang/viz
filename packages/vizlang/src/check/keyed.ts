@@ -48,7 +48,7 @@ const ranksOf = (s: State, ow: number) => new Map(orderedIn(s.fg ? { ...s, fg: n
  *  by "unnamed"; ties keep their place. The order of a collection changes nothing that can happen next (a `for`
  *  whose body does not commute is explored in every order, an aggregate reads every entry), so a sorted state is
  *  equivalent; ties make the form partial, which costs states and never exactness. */
-export function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow = 0): { key: string; values: string[] } {
+export function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow = 0, order?: ListOrder): { key: string; values: string[] } {
   const vmap = new Map<string, string>();
   const imap = new Map<number, number>();
   // F6: ordered values renamed by their rank in the state, equal values sharing one, ow + 1 apart so that the
@@ -79,7 +79,7 @@ export function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow =
   const put = (k: string, y: unknown) => { if (k === "__proto__") Object.defineProperty(v, k, { value: y, writable: true, enumerable: true, configurable: true }); else v[k] = y; };
   for (const [k, x] of Object.entries(s.v)) {
     if (!colls.has(k)) { put(k, rv(x)); continue; }
-    put(k, sortEntries(x as unknown[], vmap, (y) => omap.get(y)).map((e) => JSON.parse(JSON.stringify(e), (_k, y) => rv(y))));
+    put(k, sortEntries(x as unknown[], vmap, (y) => omap.get(y), false, order && (order.entries[k] = [])).map((e) => JSON.parse(JSON.stringify(e), (_k, y) => rv(y))));
   }
   const out: State = {
     v,
@@ -109,7 +109,11 @@ export function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow =
   // F7: the memo of the pure externals, renamed with the rest of the state and sorted: the order of its entries changes
   // nothing that can happen. A value that only the memo still holds (its conversation closed in this step) gets its name
   // here, in the order of the entries before they are sorted (docs/design/item11-timed.md, 3.3)
-  if (s.px) out.px = s.px.map((m) => ({ n: m.n, a: m.a.map(rv) as Value[], r: m.r })).sort(byText);
+  if (s.px) {
+    const px = s.px.map((m, i) => ({ i, m: { n: m.n, a: m.a.map(rv) as Value[], r: m.r } })).sort((a, b) => byText(a.m, b.m));
+    out.px = px.map((x) => x.m);
+    if (order) order.memo = px.map((x) => x.i);
+  }
   // item 9, RR-K: the used keys, each elsewhere in the state (the memo included), so named already, and sorted: their order changes nothing
   if (s.uk) out.uk = s.uk.map((ks) => (ks.map(rv) as Value[]).sort());
   return { key: JSON.stringify(out), values: [...vmap.keys()] };
@@ -165,11 +169,12 @@ function opaqueNames1(n: number): string[] {
 /** The entries of a map or a set in the order of the canonical form: by their text with each opaque value replaced by
  *  its name so far (`vmap`), or "#?" when it has none yet, and each ordered value by its rank (`ord`); ties keep their
  *  place. Shared by `canonical` and `stateEncoder`. */
-function sortEntries(xs: unknown[], vmap: { get(x: string): string | undefined }, ord: (y: string) => string | undefined, plain = false): unknown[] {
-  if (xs.length < 2) return xs.slice(); // no order to find, so no text of the entry is needed
+function sortEntries(xs: unknown[], vmap: { get(x: string): string | undefined }, ord: (y: string) => string | undefined, plain = false, order?: number[]): unknown[] {
+  if (xs.length < 2) { if (order && xs.length) order.push(0); return xs.slice(); } // no order to find, so no text of the entry is needed
   const sortKey = plain ? (e: unknown) => entryText(e, vmap, ord) ?? "" : (e: unknown) => JSON.stringify(e, (_k, y) => (typeof y === "string" && y.startsWith("#") ? vmap.get(y) ?? "#?" : typeof y === "string" && y.startsWith("~") ? ord(y) : y));
   const items = xs.map((e, i) => ({ e, i, key: sortKey(e) }));
   items.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.i - b.i));
+  if (order) for (const it of items) order.push(it.i);
   return items.map((it) => it.e);
 }
 /** The text `sortKey` above writes with JSON.stringify and its replacer, for a value of a program of the language (a JSON
@@ -195,20 +200,9 @@ function entryText(x: unknown, vmap: { get(x: string): string | undefined }, ord
   }
   return `{${t}}`;
 }
-/** `s` with the entries of its maps and sets in the order of its canonical form, and its own names: a renaming of the
- *  stored state, entry for entry. (The names met first are those of the variables, in their order, as in `canonical`) */
-function inStoredOrder(s: State, colls: ReadonlySet<string>, ow: number): State {
-  const names = new Map<string, string>(), ranks = ranksOf(s, ow);
-  const name = (x: unknown): void => {
-    if (typeof x === "string") { if (x.startsWith("#") && !names.has(x)) names.set(x, `#${names.size + 1}`); } else if (x && typeof x === "object") for (const y of Object.values(x)) name(y);
-  };
-  const v = { ...s.v } as Record<string, unknown>;
-  for (const k of Object.keys(v)) {
-    if (colls.has(k)) v[k] = sortEntries(v[k] as unknown[], names, (y) => ranks.get(y));
-    name(v[k]);
-  }
-  return { ...s, v: v as State["v"] };
-}
+/** Filled by `canonical`: for each collection of the state, and for its memo, the places that the entries had in it, in
+ *  the order of the canonical form. */
+interface ListOrder { entries: Record<string, number[]>; memo: number[] }
 /** The order of the memo's entries (F7): by their text. Shared by `canonical` and `stateEncoder`. */
 const byText = (a: unknown, b: unknown) => { const x = JSON.stringify(a), y = JSON.stringify(b); return x < y ? -1 : x > y ? 1 : 0; };
 
@@ -1032,20 +1026,25 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   /** The replay follows the search by the pairs of 9.1 (item3-proof.md), and not by the stored forms alone */
   let paired = false;
   /** The replay keeps the memo of the pure externals in the order of the stored form, as the state that the search expands has
-   *  it (docs/design/item11-timed.md, 3.4). The names of the values that the memo alone holds follow that order */
+   *  it (docs/design/item11-timed.md, 3.4). The names of the values that the memo alone holds follow that order (`asStored`) */
   let memoAsStored = false;
-  const withMemo = (s: State): State => {
-    if (!memoAsStored || !s.px || s.px.length < 2) return s;
-    // (layer B: the names are those of the state of the orbit that is stored, whose conversations may stand in another order)
-    const names = new Map(canonical(stands(s), colls, owidth).values.map((v, i) => [v, opaqueName(i + 1)])), ranks = ranksOf(s, owidth);
-    const name = (v: Value): Value => (typeof v === "string" ? names.get(v) ?? ranks.get(v) ?? v : v);
-    return { ...s, px: s.px.map((m) => ({ m, as: { n: m.n, a: m.a.map(name), r: m.r } })).sort((a, b) => byText(a.as, b.as)).map((x) => x.m) };
+  /** The state that the search stored for the successor `n` of the step `x` (or for `n` with its zone `x.zone`): the one that
+   *  `add` and `internState` encode. It has the lists of `n`, each in the order of `n`, but for the conversations of layer B */
+  const formed = (n: State, x: Pick<Succ, "zone" | "atoms">): State => (timed ? formOf(n, x.zone!, x.atoms).state : stands(n));
+  /** `n`, a state of the replay, with its lists in the order of the record that the search made of it: the entries of the
+   *  collections, when `entries`, and those of the memo, when it is kept as stored. `form` is `formed` of `n`: the order is the one that
+   *  `canonical` finds on that state, whose clocks are numbered as the search numbered them, and it is found on no other: with
+   *  the run's own handles, or after a first sort, the texts of two entries may compare the other way */
+  const asStored = (n: State, form: State, entries: boolean): State => {
+    const order: ListOrder = { entries: {}, memo: [] }, v = { ...n.v } as Record<string, unknown>;
+    canonical(form, colls, owidth, order);
+    if (entries) for (const c of colls) v[c] = order.entries[c].map((i) => (v[c] as unknown[])[i]);
+    return { ...n, v: v as State["v"], ...(memoAsStored && n.px ? { px: order.memo.map((i) => n.px![i]) } : {}) };
   };
-  /** The state `s` of the replay to expand, and the values that the environment may choose in it, in the search's order */
-  const replayed = (s: State, top: number): { s: State; values: (t: RType) => Value[] } => {
-    const own = withMemo(s);
-    return { s: own, values: valuesOf(own, fresh(top), canonical(timed || host ? own : s, colls, owidth).values) };
-  };
+  /** The values that the environment may choose in the state `s` of the replay, in the search's order when no collection has
+   *  two entries (`raw`: `s` with its memo as the step left it, which names the values without time). With a collection or layer B any
+   *  order does, since the replay then takes the first successor that has the stored form, whatever its number */
+  const choicesIn = (s: State, top: number, raw = s): ((t: RType) => Value[]) => valuesOf(s, fresh(top), canonical(timed || host ? s : raw, colls, owidth).values);
   /** The maps, whose entries are pairs of a key and a record; an entry of a set is its key */
   const maps = new Set(impl.variables().filter((v) => v.type.k === "map").map((v) => v.name));
   /** The memo `px` with its entries in the order of `by`, which has the same calls; null when it does not */
@@ -1075,9 +1074,9 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
    *  keeps beside `cur` its `mate`, the same state with the entries in the search's order, whose successors are the search's */
   const follower = () => {
     let mate = init;
-    /** The next step starts from `y`, the state after the periods of a skip with its entries as the stored form has them */
-    const after = (y: State, z: Zone): void => { if (paired) mate = orderedAs(y, inStoredOrder(normalize(y, z, slots, K, true).state, colls, owidth))!; };
-    const follow = (cur: State, zone: Zone | null, id: number, values: (t: RType) => Value[], ids?: () => number): { got: Succ | null; fl: Failure | null; pair: { from: State; to: State } } => {
+    /** The next step starts from `y`, the state after the periods of a skip with its entries in the order of the firing's successor */
+    const after = (y: State, z: Zone): void => { if (paired) mate = asStored(y, formed(y, { zone: z }), true); };
+    const follow = (cur: State, zone: Zone | null, id: number, values: (t: RType) => Value[], ids?: () => number): { got: Succ | null; next: State; fl: Failure | null; pair: { from: State; to: State } } => {
       const want = howOf(id);
       const find = (s: State, is: (x: Succ) => boolean, others?: (f: Failure) => boolean) => {
         let k = 0, got: Succ | null = null;
@@ -1087,37 +1086,44 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         }, ids, lined ? () => got !== null : undefined, others); // (the pieces after the one taken are not made)
         return { got: got as Succ | null, fl };
       };
-      if (!paired) { const r = find(cur, (x) => reaches(x, id, cur), others()); return { ...r, pair: { from: cur, to: r.got?.n ?? cur } }; }
+      /** the state that the run goes on from: its entries stay as they came in */
+      const next = (x: Succ | null): State => (!x ? cur : memoAsStored ? asStored(x.n, formed(x.n, x), false) : x.n);
+      if (!paired) {
+        const r = find(cur, (x) => reaches(x, id, cur), others());
+        return { ...r, next: next(r.got), pair: { from: cur, to: r.got?.n ?? cur } };
+      }
       const was = pruneCuts;
       pruneCuts = true; // as the search listed them
-      const from = withMemo(mate), to = find(from, (x) => reaches(x, id, from)).got;
+      const from = mate, to = find(from, (x) => reaches(x, id, from)).got;
       pruneCuts = was;
-      if (!to) return { got: null, fl: null, pair: { from, to: from } };
+      if (!to) return { got: null, next: cur, fl: null, pair: { from, to: from } };
       let n: State | null = null;
       const r = find(cur, (x) => { const y = orderedAs(x.n, to.n); if (!y || !reaches({ ...x, n: y }, id, from)) return false; n = y; return true; }, others());
-      if (n && r.got) mate = orderedAs(n, inStoredOrder(timed ? normalize(n, r.got.zone!, slots, K, true, r.got.atoms).state : n, colls, owidth))!;
-      return { ...r, pair: { from, to: n ?? from } };
+      if (n && r.got) mate = asStored(n, formed(n, r.got), true);
+      return { ...r, next: next(r.got), pair: { from, to: n ?? from } };
     };
     return Object.assign(follow, { after });
   };
   /** The trace to state `id`, with real values: from the initial state, the successor that led to each state of the
    *  chain. A value the environment brings in is one the trace never used before. */
-  const replay = (id: number): { state: State; steps: Step[]; top: number } => {
+  const replay = (id: number): { state: State; steps: Step[]; values: (t: RType) => Value[] } => {
     const chain = chainTo(id);
     let cur = init;
     let top = 0;
     const saw = (s: State) => { for (const v of namesIn(s)) { const n = Number(v.slice(1)); if (Number.isInteger(n)) top = Math.max(top, n); } };
     saw(cur);
+    let raw = cur;
     const steps: Step[] = [view.step(cur, 0, "initial state")], follow = follower();
     for (let j = 1; j < chain.length; j++) {
-      const at = replayed(cur, top), { got, fl } = follow(at.s, null, chain[j], at.values);
+      const { got, next, fl } = follow(cur, null, chain[j], choicesIn(cur, top, raw));
       if (!got && fl) throw new ReplayMiss(`internal error: the counterexample cannot be replayed at step ${j}`);
       if (!got) throw new ReplayMiss(`internal error: the replayed state at step ${j} differs from the state found by the search`);
       steps.push(view.step(got.n, j, view.actionText(cur, got.a, got.r), got.a, view.eventNames(got.r), got.r.calls));
-      cur = got.n;
+      cur = next;
+      raw = got.n;
       saw(cur);
     }
-    return { state: cur, steps, top };
+    return { state: cur, steps, values: choicesIn(cur, top, raw) };
   };
   /** The replayed state has the stored form of the search's, but its collections may keep their entries in another
    *  order (the search sorts them), so that its steps, and their `for` orders, come in another sequence: the first
@@ -1211,7 +1217,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     if (j >= 0) throw new NotReproduced(`internal error: viz run gives the counterexample with other names at step ${j + 1}: ${numbered(steps[j + 1])}, not ${names[j]}`);
   };
   const violationPlain = (id: number, f: Failure, count: number): CheckResult => {
-    const { state: end, steps, top } = replay(id), { s: state, values } = replayed(end, top);
+    const { state, steps, values } = replay(id);
     const g = expand(state, null, values, () => {}, undefined, undefined, colls.size || orbit ? same(f) : undefined);
     if (!g || g.kind !== f.kind || g.property !== f.property) throw new ReplayMiss("internal error: the replay does not reproduce the violation");
     if (g.step) {
@@ -1229,16 +1235,18 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     let top = 0;
     const saw = (s: State) => { for (const v of namesIn(s)) { const n = Number(v.slice(1)); if (Number.isInteger(n)) top = Math.max(top, n); } };
     saw(cur);
+    let raw = cur;
     const path: { a: Action; ext: boolean[]; lp: PathStep; names: string }[] = [], follow = follower();
     for (let j = 1; j < chain.length; j++) {
-      const at = replayed(cur, top), { got } = follow(at.s, null, chain[j], at.values);
+      const { got, next } = follow(cur, null, chain[j], choicesIn(cur, top, raw));
       if (!got) throw new ReplayMiss(`internal error: the counterexample cannot be replayed at step ${j}`);
       path.push({ a: got.a, ext: got.ext, lp: got.lp!, names: namedIn(got.n, got.r) });
-      cur = got.n;
+      cur = next;
+      raw = got.n;
       saw(cur);
     }
     // only the violating step matters: one piece of each other successor is enough
-    const end = replayed(cur, top), g = expand(end.s, null, end.values, () => {}, undefined, () => true, colls.size || orbit ? same(f) : undefined);
+    const g = expand(cur, null, choicesIn(cur, top, raw), () => {}, undefined, () => true, colls.size || orbit ? same(f) : undefined);
     if (!g || g.kind !== f.kind || g.property !== f.property) throw new ReplayMiss("internal error: the replay does not reproduce the violation");
     if (g.step) path.push({ a: g.step.a, ext: g.step.ext, lp: { ops: g.step.lineOps ?? [] }, names: g.step.r.k === "violation" ? namedIn(g.step.r.state, g.step.r) : "" });
     const sol = solveLines(path.map((p) => p.lp), sem.lines.length);
@@ -1280,7 +1288,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
    *  external results and the watches are in the order of the calls, which is the same. `pair`: x0 and the state that `got`
    *  leads to, with their entries in the order that gives the stored form. */
   const carry = (x0: State, z0: Zone, got: Succ, pair: { from: State; to: State }, form: string) => {
-    /** the names of a state in the order of its stored form, and that form */
+    /** the names of a state in the order of its stored form, and that form (`pair.from` is sorted already; its clocks, numbered
+     *  again, keep their numbers, since a cycle has each clock in its canonical place: item11-timed.md, 3.4) */
     const textOf = (s: State, z: Zone) => {
       const c = canonical(normalize(s, z, slots, K, true).state, colls, owidth);
       return { form: c.key, values: c.values, ordered: orderedIn({ ...s, fg: null }) };
@@ -1315,7 +1324,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     };
     let mate: State | null = null, now = textOf(pair.to, got.zone!);
     return {
-      /** the last state, with the entries as in the stored form */
+      /** the last state, with the entries in the order of the successor whose form is the stored one */
       mate: (s: State): State => mate ?? s,
       next: (s: State, z: Zone, handles: () => number) => {
         const { values, ordered } = now;
@@ -1384,14 +1393,14 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     for (let j = 1; j < chain.length; j++) {
       const inv = sem.invariants(cur).map((x) => ({ h: x.h, b: x.b }));
       const skip = skips.get(chain[j]);
-      const { s: from, values } = replayed(cur, top), fromZone = zone;
-      const { got, fl, pair } = follow(from, zone, chain[j], values, ids);
+      const from = cur, fromZone = zone;
+      const { got, next: to, fl, pair } = follow(from, zone, chain[j], choicesIn(from, top), ids);
       if (!got) throw new ReplayMiss(`internal error: the counterexample cannot be replayed at step ${j}${fl ? ` (${fl.kind})` : ""}`);
       const c = normalize(got.n, got.zone!, slots, K, false, got.atoms);
       tsteps.push({ inv, ops: got.ops! });
       compact.push({ inv, ops: got.ops! });
       trace.push({ act: got.a, ext: got.ext, windows: windowsOf(got.ops!), names: namedIn(got.n, got.r) });
-      cur = c.state;
+      cur = to;
       zone = c.zone;
       saw(cur);
       if (!skip) continue;
@@ -1424,9 +1433,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       ] });
     }
     const inv = sem.invariants(cur).map((x) => ({ h: x.h, b: x.b }));
-    const { s: end, values: endValues } = replayed(cur, top);
-    cur = end;
-    const g = expand(cur, zone, endValues, () => {}, ids, undefined, colls.size || orbit ? same(f) : undefined);
+    const g = expand(cur, zone, choicesIn(cur, top), () => {}, ids, undefined, colls.size || orbit ? same(f) : undefined);
     if (!g || g.kind !== f.kind || g.property !== f.property) throw new ReplayMiss("internal error: the replay does not reproduce the violation");
     let last: { h: number; b: number; inv: { h: number; b: number }[] } | null = null;
     if (g.alarm) last = { ...g.alarm, inv };

@@ -137,27 +137,38 @@ service S { provides cli: C max 1  external pure aa(l: K): bool  external pure z
 };
 // a map or a set with two entries that nothing tells apart (`tied`), each of them in a call with one of two values that then
 // the memo alone holds: the run has the two entries in the order they came in, the search in the order of its stored form
-const tied = (calls: string, map: boolean, timed: boolean): Program => ({
+// (`field`: each entry of the map also has an instant, or a timer, that one step sets in both: only the numbers of their clocks
+// then tell the two texts apart, and the run numbers them in the order the step made them, the search in that of the entries)
+// (`ten`: eight variables have a clock too, so the clocks of the entries are 9 and 10, and the text of the second is the first of the two:
+// the stored form exchanges them, and would exchange them again if it were sorted a second time)
+const T8 = [1, 2, 3, 4, 5, 6, 7, 8].map((i) => `t${i}`);
+const FIELD = {
+  instant: { type: ", at: time", start: ", at: none", handler: "", vars: "", before: "", set: (e: string) => `q[${e}].at = now  ` },
+  timer: { type: ", x: timer", start: "", handler: "  on q[k].x { }\n", vars: "", before: "", set: (e: string) => `start q[${e}].x after 5ms  ` },
+  ten: { type: ", at: time", start: ", at: none", handler: "", vars: T8.map((t) => `  var ${t}: time\n`).join(""), before: T8.map((t) => `${t} = now  `).join(""), set: (e: string) => `q[${e}].at = now  ` },
+};
+const tied = (calls: string, map: boolean, timed: boolean, field?: { of: keyof typeof FIELD; first: "one" | "two" }): Program => tiedWith(calls, map, timed, field && FIELD[field.of], field?.first === "two" ? ["two", "one"] : ["one", "two"]);
+const tiedWith = (calls: string, map: boolean, timed: boolean, f: (typeof FIELD)[keyof typeof FIELD] | undefined, both: string[]): Program => ({
   service: `type K = opaque
 contract C { key k: K  message Put(a: K)  message Ok  message Go  message Use(l: K, m: K)  message Yes  message Late
   protocol { initial A  A ? Put -> B  B ! Late -> E  B ! Ok -> D  D ? Put -> F  F ! Late -> E  F ! Ok -> G  G ? Go -> H  H ! Ok -> U  U ? Use -> V  V ! Yes -> E } }
 service S { provides cli: C max 1  external pure ff(a: K, l: K): bool  property p: never cli!Late${timed ? "  time { timer lag 0ms }" : ""} }`,
   component: `component X for S {
-  var q: ${map ? "map K -> { c: int[0..1] }" : "set K"} max 2
+  var q: ${map ? `map K -> { c: int[0..1]${f?.type ?? ""} }` : "set K"} max 2
   var one: K
   var two: K
   var was: K
   var done: bool = false
   var ph: int[0..2] = 0
-${timed ? "  timer t  on t { }\n" : ""}  on cli[c]?Put(k) {
+${f?.vars ?? ""}${timed ? "  timer t  on t { }\n" : ""}${f?.handler ?? ""}  on cli[c]?Put(k) {
     if done and c == was { send cli[c]!Late }
     else {
-      if size(q) == 0 { ${map ? "q[k] = { c: 1 }" : "add k to q"}  one = k }
-      else { if size(q) == 1 and not (k in q) { ${map ? "q[k] = { c: 0 }" : "add k to q"}  two = k  ph = 1 } }
+      if size(q) == 0 { ${map ? `q[k] = { c: 1${f?.start ?? ""} }` : "add k to q"}  one = k }
+      else { if size(q) == 1 and not (k in q) { ${map ? `q[k] = { c: 0${f?.start ?? ""} }` : "add k to q"}  two = k  ph = 1 } }
       send cli[c]!Ok } }
-  on cli[c]?Go { if ph == 1 { ${map ? "q[two] = { c: 1 }  " : ""}ph = 2 }  send cli[c]!Ok }
+  on cli[c]?Go { if ph == 1 { ${map ? `q[two] = { c: 1${f?.start ?? ""} }  ` : ""}ph = 2 }  send cli[c]!Ok }
   on cli[c]?Use(l, m) {
-    if ph == 2 and l != c and m != c and l != m and not (l in q) and not (m in q) and not (c in q) { ${calls} }
+    if ph == 2 and l != c and m != c and l != m and not (l in q) and not (m in q) and not (c in q) { ${f ? calls.replace("done = true", `${f.before}${both.map(f.set).join("")}done = true`) : calls} }
     send cli[c]!Yes }
 }`,
 });
@@ -182,7 +193,7 @@ service S { provides c: C  provides g: G  time { timer lag 1ms }  property p: ne
 const DONE = "send web!Done", DONE_UNLESS_ZZ = "if zz(m) { send web!Bad } else { send web!Done }", DONE_UNLESS_AA = "if aa(m) { send web!Bad } else { send web!Done }";
 const DIRECTED: Record<string, Program> = {
   pieces: PIECES, ordered: ordered(true), "ordered, no time": ordered(false), memo: memo(DONE), "memo, a set": memo(DONE, true), "memo closed": MEMO_CLOSED,
-  tied: tied(ONE_FIRST, true, false), "tied, with time": tied(ONE_FIRST, true, true), "many zones": MANY_ZONES,
+  tied: tied(ONE_FIRST, true, false), "tied, with time": tied(ONE_FIRST, true, true), "tied, with an instant": tied(ONE_FIRST, true, true, { of: "instant", first: "one" }), "tied, with a timer": tied(ONE_FIRST, true, true, { of: "timer", first: "one" }), "tied, with ten clocks": tied(TWO_FIRST, true, true, { of: "ten", first: "two" }), "many zones": MANY_ZONES,
 };
 
 /** the counterexamples of the accelerated search itself, after a jump and after a tail */
@@ -235,6 +246,9 @@ if (!FIND) for (const [what, p, states, value] of [
   ["entries that tie", tied(ONE_FIRST, true, false), 8657, "#3"], ["entries that tie, the calls exchanged", tied(TWO_FIRST, true, false), 8657, "#3"],
   ["entries that tie, with time", tied(ONE_FIRST, true, true), 8657, "#3"], ["entries that tie, with time, the calls exchanged", tied(TWO_FIRST, true, true), 8657, "#3"],
   ["the entries of a set that tie, with time", tied(ONE_FIRST, false, true), 8657, "#2"],
+  // (the clocks of the two entries, made in the one order and in the other: one of each four ended in the internal error)
+  ...(["instant", "timer", "ten"] as const).flatMap((of) => (["one", "two"] as const).flatMap((first) => ([ONE_FIRST, TWO_FIRST].map((calls, i) =>
+    [`entries that tie, each with ${of === "timer" ? "a timer" : of === "ten" ? "an instant after eight others" : "an instant"}, '${first}' first${i ? ", the calls exchanged" : ""}`, tied(calls, true, true, { of, first }), { instant: 8688, timer: 9188, ten: 9948 }[of], "#3"] as const)))),
 ] as const) {
   let got = "";
   try { const r = sources.check(p.service, p.component, { maxStates: 20_000 }); got = r.result === "violation" ? `${r.states} states, ${r.steps.map((x) => x.act).filter((a) => a?.type === "env_send").pop()?.values}` : r.result; } catch (e) { got = (e as Error).message; }
@@ -296,9 +310,15 @@ const MUTATIONS: Seen[] = [
   // two values that the memo alone holds
   { name: "the values present are always in the order of their names", by: ["memo, a set", 1, 0], file: K, from: "host || (timed && n > 1", to: "host || (timed && n < 1" },
   { name: "a replay that takes another successor is not tried in the stored order", by: ["memo", 1, 0], file: K, from: "if (!(e instanceof ReplayMiss) || !sem.pure.size) throw e;", to: "throw e;" },
-  { name: "the replay keeps the memo in the order of its calls", by: ["memo closed", 1, OPTIONS.length], file: K, from: "if (!memoAsStored || !s.px || s.px.length < 2) return s;", to: "if (s) return s;" },
+  { name: "the replay keeps the memo in the order of its calls", by: ["memo closed", 1, OPTIONS.length], file: K, from: "...(memoAsStored && n.px ?", to: "...(!memoAsStored && n.px ?" },
   { name: "the replay by pairs keeps the memo in the order of the run's calls", by: ["tied", 1, OPTIONS.length], file: K, from: "    if (!memoAsStored) return { ...s, v", to: "    if (s) return { ...s, v" },
   { name: "the replay by pairs keeps the memo in the order of the run's calls, with time", by: ["tied, with time", 1, OPTIONS.length], file: K, from: "    if (!memoAsStored) return { ...s, v", to: "    if (s) return { ...s, v" },
+  // the order of two entries whose texts differ by the numbers of their clocks alone
+  ...["instant", "timer"].flatMap((of): Seen[] => { const by: Found = [`tied, with a${of === "timer" ? "" : "n"} ${of}`, 1, OPTIONS.length]; return [
+    { name: `the replay sorts the entries by the run's own clocks: ${of}`, by, file: K, from: "(timed ? formOf(n, x.zone!, x.atoms).state : stands(n));", to: "stands(n);" },
+    { name: `the replay sorts the memo by the names of the entries as the run has them: ${of}`, by, file: K, from: "    canonical(form, colls, owidth, order);", to: "    canonical(form, colls, owidth, order);\n    if (n.px) { const o: ListOrder = { entries: {}, memo: [] }; canonical(stands(n), colls, owidth, o); order.memo = o.memo; }" },
+  ]; }),
+  { name: "the replay sorts the entries a second time", by: ["tied, with ten clocks", 1, OPTIONS.length], file: K, from: "      const from = mate, to = find(", to: "      if (timed && memoAsStored) mate = asStored(mate, normalize(mate, zone!, slots, K, true).state, true);\n      const from = mate, to = find(" },
   // the look-up of a state by its record and zone
   { name: "a state already stored is looked for among all the zones of its record", by: ["many zones", 1, 0, "zones compared"], file: K, from: "let known = same.length > ZoneTable.FEW && exact.has(k.d, k.zone);", to: "let known = false;" },
   { name: "the table of zones loses its states when it grows", by: ["many zones", 1, 0, "zones compared"], file: D, from: "if (ids[i] !== 0) this.put(", to: "if (ids[i] < 0) this.put(" },

@@ -15793,8 +15793,10 @@ async function workerMain(): Promise<void> {
  *  place there ends with "heap out of memory". */
 const codeSpace = (): number => v8.getHeapSpaceStatistics().filter((x) => /^code_/.test(x.space_name)).reduce((a, x) => a + x.space_used_size, 0);
 /** a worker that holds more compiled code than this takes no other unit: a new one does */
-const CODE_MAX = Number(process.env.VIZ_DURABLE_CODE_MAX ?? 80 * 1024 * 1024);
-if (!(CODE_MAX >= 0)) throw new Error(`VIZ_DURABLE_CODE_MAX is a number of bytes, not ${process.env.VIZ_DURABLE_CODE_MAX}`);
+const CODE_MAX_SET = process.env.VIZ_DURABLE_CODE_MAX;
+// (Number("") and Number(" ") are 0, which means a new worker for each unit: an empty value is refused, and "0" is not)
+const CODE_MAX = CODE_MAX_SET === undefined ? 80 * 1024 * 1024 : CODE_MAX_SET.trim() === "" ? NaN : Number(CODE_MAX_SET);
+if (!(CODE_MAX >= 0)) throw new Error(`VIZ_DURABLE_CODE_MAX is a number of bytes, not ${JSON.stringify(CODE_MAX_SET)}`);
 
 /** the workers: a unit goes to a free worker, which takes first a waiting part of a pair it has already loaded (its
  *  traces and generated module are kept per process) among the next few */

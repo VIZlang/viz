@@ -589,14 +589,16 @@ r. At each step:
 1. it lists the successors of y as the search listed those of r, and takes y', the one the search took;
 2. it lists the successors of x, past every cut, and takes the first x' whose collections have the keys of those of y'
    and that has the stored form of the next state once its entries are put in the order of y';
-3. the next mate is x' with its entries in that order, and then sorted as the stored form sorts them.
+3. the next mate is x' with its entries in that order, and then in the order of the stored form: each entry goes to the place where
+   the form of that state, found once, puts it.
 
 **Lemma R.** (i) At every step y is r with its values renamed one to one, entry for entry, and x is y up to the order of the
 entries. (ii) y' and x' exist.
 
 *Proof.* (i) At the start the collections are empty, and x = y. After a step, the state of 3 before the sorting has the
-stored form of the next state r', and sorting it first changes no form, since ties keep their place; so its entries, sorted,
-are those of r' one by one, and the names of the form are the renaming. x' has the same entries, in another order. (ii) The step
+stored form of the next state r', and that form is found on this very state, its clocks numbered as the search numbers them; so its entries, each at the
+place that the form gives it, are those of r' one by one, and the names of the form are the renaming. (The form of the sorted
+state is not used: with time its clocks would be numbered again, and two entries that differ by their clocks alone could change places; item11-timed.md, 3.4.) x' has the same entries, in another order. (ii) The step
 function reads names by equality alone, so y, a renaming of r with the same order of entries, has the successors of r in
 their order, y' among them. x is y up to the order of the entries, which changes nothing that can happen: an aggregate
 reads every entry, a `for` whose body commutes gives the same state, and any other is listed in every order (9, step 2). So the
