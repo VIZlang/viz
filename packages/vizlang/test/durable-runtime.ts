@@ -471,7 +471,7 @@ const MUTATIONS: Mutation[] = [
   { name: "store-breach-report-cuts", what: "Q12: a report of a store breach that throws hides the breach (and cuts the restart)", file: DUR,
     edits: [["try { this.opts.onStoreBreach?.(x, result); } catch (e) { sb.hookError = e; sb.hookFailed = true; }", "this.opts.onStoreBreach?.(x, result);"]] },
   { name: "index-rejection-raises-fence", what: "R3: a retry answered from the index with a committed rejection raises the fence", file: DUR,
-    edits: [["inp.generation !== undefined && taken(answer)) {", "inp.generation !== undefined) {"]] },
+    edits: [["inp.generation !== undefined && taken(shaped)) {", "inp.generation !== undefined) {"]] },
   { name: "deferred-error-loses-breach", what: "PO11: without onBreach, a host error thrown in place of the answer drops the step's breach", file: DUR,
     edits: [["    if (done?.breach.length && !this.mem(done.x).reported.has(done.id)) {", "    if (false) {"]] },
   { name: "clock-notice-cuts", what: "Q7: a wall clock notice that throws cuts the step", file: "runtime/hooks.ts",
@@ -589,7 +589,7 @@ const MUTATIONS: Mutation[] = [
   { name: "redelivery-counted-as-copy", what: "Theorem 1', F9: a broker's redelivery on a port that may act on copies counted as a copy (spending a dup)", file: DUR,
     edits: [["      else if (!redelivers) {","      else {"]] },
   { name: "unit-copy-unseen", what: "Theorem 1': on a requires or dedup port, an id repeated within one unit not counted as a copy (no dup spent)", file: DUR,
-    edits: [["if (kept ? kept.has(id) : takes(ds[k])) seen.add(id); return; }", "return; }"]] },
+    edits: [["if (dedup ? takes(ds[k]) : inp.kept?.[k]) seen.add(id); return; }", "return; }"]] },
   { name: "dead-letter-redelivers", what: "Theorem 1', F9: a port with a dead letter but no redelivery taken for one whose broker redelivers (its copies spend no dup)", file: DUR,
     edits: [["Object.hasOwn(broker, inp.port) && !!broker[inp.port].redeliver;","Object.hasOwn(broker, inp.port);"]] },
   { name: "broker-ids-unkept", what: "Q10: a port whose broker redelivers keeps no ids in the monitors (a retry beyond the response horizon runs again)", file: DUR,
@@ -615,7 +615,7 @@ const MUTATIONS: Mutation[] = [
   { name: "copy-breach-not-answered", what: "Theorem 1': a copy's breach left out of its delivery's answer (and of the response recorded)", file: DUR,
     edits: [["        if (d) d.breach = [...(d.breach ?? []), t];\n",""]] },
   { name: "copy-monitor-rejected", what: "Theorem 1': a rejected delivery's id recorded by the copy monitors (its first receipt later taken for a copy out of place)", file: DUR,
-    edits: [["      const mon = inp && took ? this.takeCopies(","      const mon = inp ? this.takeCopies("]] },
+    edits: [["      const mon = inp && took ? this.takeCopies(","      const mon = inp ? this.takeCopies("], ["      if (!takes(ds[k])) return;\n      if (!seen.includes(id))", "      if (!seen.includes(id))"]] },
   { name: "copies-option-ignored", what: "Q16: an explicit copies option is ignored for the default", file: DUR,
     edits: [["(this.opts.copies ? this.opts.copies(u.queue) : !learned)","!learned"]] },
   { name: "count-not-committed", what: "Theorem 1': the count of a unit handed again is not committed (a later run counts from zero)", file: DUR,
@@ -665,19 +665,23 @@ const MUTATIONS: Mutation[] = [
   { name: "unit-stops-at-a-rejection", what: "L0-F16: what follows a rejected message of a unit has no outcome", file: DUR,
     edits: [["if (refused(d)) break;", "if (!takes(d)) break;"]] },
   { name: "unit-rejection-is-an-id-taken", what: "Theorem 1' on a unit: the id of a member rejected counts as one taken, of which a copy spends a dup", file: DUR,
-    edits: [["if (kept ? kept.has(id) : takes(ds[k])) seen.add(id);", "seen.add(id);"], ["      if (!takes(ds[k])) return;\n      if (!seen.includes(id))", "      if (!seen.includes(id))"]] },
+    edits: [["if (dedup ? takes(ds[k]) : inp.kept?.[k]) seen.add(id);", "seen.add(id);"], ["      if (!takes(ds[k])) return;\n      if (!seen.includes(id))", "      if (!seen.includes(id))"]] },
   { name: "unit-rejection-untold", what: "L0-F16: the host of the sender is not told of a message that its receiver rejected", file: DUR,
     edits: [["Array.isArray(turned) ? ids.filter((id) => turned.includes(id)) : [];", "[];"]] },
   { name: "unit-rejection-copied-unseen", what: "Theorem 1' on a unit: an id rejected on a requires port and then repeated in the unit spends no dup, though its copy is discarded", file: DUR,
-    edits: [["if (kept ? kept.has(id) : takes(ds[k])) seen.add(id);", "if (takes(ds[k])) seen.add(id);"]] },
+    edits: [["if (dedup ? takes(ds[k]) : inp.kept?.[k]) seen.add(id);", "if (takes(ds[k])) seen.add(id);"]] },
   { name: "unit-copy-is-any-message-taken", what: "Theorem 1' on a unit: on a requires port a reply of a closed exchange, repeated in the unit, spends a dup", file: DUR,
-    edits: [["if (kept ? kept.has(id) : takes(ds[k])) seen.add(id);", "if (kept || takes(ds[k])) seen.add(id);"]] },
+    edits: [["if (dedup ? takes(ds[k]) : inp.kept?.[k]) seen.add(id);", "if (!dedup || takes(ds[k])) seen.add(id);"]] },
   { name: "stale-with-none-open", what: "a reply that names a closed exchange, while none is open, is read as one that names none", file: "runtime/index.ts",
     edits: [["(open === null ? this.gave(entity, opts.key) : opts.key !== open)", "(open !== null && opts.key !== open)"]] },
   { name: "stale-any-key", what: "with no exchange open, a key that the runtime did not give is taken for a closed exchange", file: "runtime/index.ts",
     edits: [["(open === null ? this.gave(entity, opts.key) : opts.key !== open)", "(opts.key !== open)"]] },
   { name: "unit-deferred-by-its-own", what: "L0-F9 on a unit: the durable runtime does not say that a message is one of a unit, whose own messages then defer it at every try", file: DUR,
     edits: [["{ sender: o.sender } : {}), unit: true });", "{ sender: o.sender } : {}) });"]] },
+  { name: "index-fence-of-the-unit", what: "R3: a retry of the rejected message alone of a unit on record raises the fence, for a message of the unit that it does not ask for", file: DUR,
+    edits: [["inp.generation !== undefined && taken(shaped)) {", "inp.generation !== undefined && taken(answer)) {"]] },
+  { name: "unit-copy-by-the-ids-left", what: "Theorem 1': a copy within a unit is no copy when a later message moved its id out of the ids kept (Q10)", file: DUR,
+    edits: [["          kept.push(this.inner.seenNow(x, port, m.id));\n          if (refused(d)) break;\n        }\n", "          if (refused(d)) break;\n        }\n        for (const m of msgs) kept.push(this.inner.seenNow(x, port, m.id));\n"]] },
   { name: "unit-taken-by-its-first", what: "R3 and Theorem 1': a unit whose first message is rejected, and a later one taken, raises no fence of its sender and leaves no id", file: DUR,
     edits: [["a.outcome === \"taken\" && a.deliveries.some(takes)", "a.outcome === \"taken\" && takes(a.deliveries[0])"]] },
   { name: "timed-out-unit-holds-its-queue", what: "L0-F16, L0-F17: the next unit of a queue waits for the answer of one that a timeout discarded", file: DUR,
@@ -873,7 +877,7 @@ const MUTATIONS: Mutation[] = [
   { name: "g1x-copy-counted-not-named", what: "Theorem 1': a copy counted but left out of its count commit's record (not replayed in the model's run)", file: DUR,
     edits: [["trace: { copies: { port, ids }, ...", "trace: { copies: { port, ids: ids.slice(1) }, ..."]] },
   { name: "g1x-seen-copy-unspent", what: "Theorem 1': a copy the runtime answers or discards spends no dup (a budget breach not reported where the model refuses dup)", file: DUR,
-    edits: [["if ((kept ? ds[k].outcome === \"discarded\" : takes(ds[k])) && this.spend(mon, inp.port, 1))", "if (false && this.spend(mon, inp.port, 1))"]] },
+    edits: [["if ((dedup ? takes(ds[k]) : ds[k].outcome === \"discarded\") && this.spend(mon, inp.port, 1))", "if (false && this.spend(mon, inp.port, 1))"]] },
   // review of M4b-2: the retention's numbering, the queues' bound, the hold's listing, a rejected id on a dedup port,
   // an exchange port's record, the memory of occurrences reported
   { name: "ids-max-spread", what: "Q10: a new id numbered by a spread of every id seen as call arguments (a RangeError with many ids kept)", file: "runtime/index.ts",
@@ -3640,6 +3644,10 @@ async function gateUnit(mod: Mod, f: Fails): Promise<void> {
   try { up.dr.receiveUnit("v", "cli", unitOf([["Close", 1, "v3"]]), { from: "ZS", generation: 3, ack: () => {} }); } catch (e) { stale = e; }
   f.ok(say(later) === "taken: rejected+received" && up.dr.payload("v")?.fence.ZS === 4 && up.dr.payload("v")?.mon.seen.cli?.join() === "v2" && stale instanceof mod.D.StaleGeneration,
     `a unit whose first message is rejected and a later one taken raises the fence of its sender, and leaves the id taken (${say(later)}; ${JSON.stringify(up.dr.payload("v")?.fence)}; ${JSON.stringify(up.dr.payload("v")?.mon.seen)}; then generation 3: ${String(stale).slice(0, 80)})`);
+  // (of a unit on record, a retry asks for some of its messages: only one of those that was taken raises the fence)
+  const fenceV = () => up.dr.payload("v")?.fence.ZS, asks = (ms: [string, number, string][], generation: number) => { try { return `${say(up.dr.receiveUnit("v", "cli", unitOf(ms), { from: "ZS", generation, ack: () => {} }))}, fence ${fenceV()}`; } catch (e) { return (e as Error).name; } };
+  const partly = [asks([["Close", 1, "v1"]], 5), `${up.dr.receive("v", "cli", "Close", [1], { id: "v1", retry: true, from: "ZS", generation: 5, ack: () => {} }).outcome}, fence ${fenceV()}`, asks([["Close", 1, "v1"], ["Open", 1, "v2"]], 4), asks([["Open", 1, "v2"]], 5), asks([["Close", 1, "v1"], ["Open", 1, "v2"]], 6)];
+  f.ok(partly.join("; ") === "taken: rejected, fence 4; rejected, fence 4; taken: rejected+received, fence 4; taken: received, fence 5; taken: rejected+received, fence 6", `a retry of the rejected message alone of a unit raises no fence, and one of a message taken does (${partly.join("; ")})`);
   await unitCopies(mod, f);
     await staleWithNone(mod, f);
   const lone = up.dr.receive("u", "cli", "Open", [1], { id: "c1", ack: () => {} });
@@ -3722,17 +3730,17 @@ component Unit for Units {
  *  same messages one by one have one, on a port that the component requires; and a unit whose own replies are past the bound of
  *  the queue is taken (L0-F9: only what was there before it can defer it). */
 async function unitCopies(mod: Mod, f: Fails): Promise<void> {
-  const make = async (svc: string, comp: string, name: string) => {
-    const breaches: string[] = [], dr = new mod.D.DurableRuntime(await generatedFor(mod, load(svc, comp), name), { store: new mod.S.MemoryStore(), generation: 1, clock: () => 1000, transport: () => {}, onBreach: (_x, bs) => { breaches.push(...bs); }, onNotice: () => {}, onUnknown: () => {} });
+  const make = async (svc: string, comp: string, name: string, idHorizon?: number) => {
+    const breaches: string[] = [], dr = new mod.D.DurableRuntime(await generatedFor(mod, load(svc, comp), name), { store: new mod.S.MemoryStore(), generation: 1, ...(idHorizon ? { idHorizon } : {}), clock: () => 1000, transport: () => {}, onBreach: (_x, bs) => { breaches.push(...bs); }, onNotice: () => {}, onUnknown: () => {} });
     dr.start();
     return { dr, breaches };
   };
   const names = (ds: Delivery[]) => ds.map((d) => d.outcome).join("+"), copy = /a copy of '(\w)' on 'cli' beyond the port's dup budget/;
   type M = [string, string];
-  const both = async (svc: string, comp: string, name: string, ms: M[], key: (dr: DurT.DurableRuntime) => string | undefined = () => undefined, go?: string) => {
+  const both = async (svc: string, comp: string, name: string, ms: M[], key: (dr: DurT.DurableRuntime) => string | undefined = () => undefined, go?: string, idHorizon?: number) => {
     const got: string[] = [];
     for (const how of ["unit", "one"] as const) {
-      const { dr, breaches } = await make(svc, comp, name);
+      const { dr, breaches } = await make(svc, comp, name, idHorizon);
       if (go) for (const id of ["g1", "g2"]) dr.receive("e", "adm", go, [], { id, ack: () => {} });
       const k = key(dr), o = k === undefined ? {} : { key: k };
       const ds = how === "unit" ? dr.receiveUnit("e", "cli", ms.map(([msg, id]) => ({ msg, values: [], id })), { ...o, ack: () => {} }).deliveries : ms.map(([msg, id]) => dr.receive("e", "cli", msg, [], { ...o, id, ack: () => {} }));
@@ -3748,6 +3756,16 @@ async function unitCopies(mod: Mod, f: Fails): Promise<void> {
 contract Adm { message Go  queue 1  protocol { initial I  I ? Go -> I } }
 service S { requires cli: C  provides adm: Adm }`, "component X for S { on adm?Go { send cli!Ask }  on cli?Rep { }  on cli?Stop { } }", "unit-stale-twice", [["Rep", "r"], ["Rep", "r"]], () => "no exchange", "Go");
   f.ok(ex.every((x) => x === "discarded+discarded, no breach"), `a reply of a closed exchange, repeated, is no copy, in one unit as one by one (${ex.join("; ")})`);
+  // (Q10: an id that a later message of the unit moved out of the ids kept was a copy where it came twice before that: every
+  // sequence of at most four messages with three ids, with one or two ids kept)
+  const seqs = (n: number): string[] => (n ? seqs(n - 1).flatMap((x) => ["a", "b", "c"].map((id) => x + id)) : [""]), differs: string[] = [];
+  let gone = "";
+  for (const ids of [1, 2, 3, 4].flatMap(seqs)) for (const horizon of [1, 2]) {
+    const [unit, one] = await both("contract C { message A  queue 4  protocol { initial I  I ! A -> I } }\nservice S { requires cli: C }", "component X for S { on cli?A { } }", "unit-few-ids", [...ids].map((id): M => ["A", id]), undefined, undefined, horizon);
+    if (unit !== one) differs.push(`${ids}, ${horizon} kept: ${unit}; one by one ${one}`);
+    if (ids === "aab" && horizon === 1) gone = unit!;
+  }
+  f.ok(!differs.length && gone === "received+discarded+received, a breach", `with few ids kept, the copies of one unit are those of its messages one by one (${differs.length} differ: ${differs[0]}; of a, a, b: ${gone})`);
   const far = await make(`type K = opaque
 contract Back { key k: K  message H  message P  message R  message Late  queue 2
   protocol { initial I  I ! H -> T  T after 5ms ? Late -> E  I ! P -> U1  U1 ! P -> U2  U2 ? R -> U0  U0 ! P -> U1
@@ -13040,6 +13058,65 @@ async function owesEdges(mod: Mod, f: Fails, b: Backend, gen: Generated): Promis
     const e = tryIt(() => unit.done("taken", { store: "SV", generation: 2 }));
     f.ok(cut && /EIO of y/.test(says(e)) && r.armed.join() === "x.T,x.Gone", `[${b}] a settlement ended by an error of another instance's store arms what its own instance owes (${says(e)}; ${r.armed.join()})`);
   }
+  // rule O: a message whose commit is ended by another instance's error, let through by a callback, ends as one that any error of
+  // the host ends: an answer that came while it had the window is settled at its end
+  {
+    let on = false, cut = false;
+    const be = backendOf(mod, b);
+    send(make(be, 1), "Go", "s1");
+    const r: R = make(be, 2, { copies: () => false, outside: () => { if (on && !cut) { cut = true; r.handed.find((h) => h.queue.port === "log")!.done("taken", { store: "SV", generation: 2 }); once(r, "read", () => { throw new Error("EIO of y"); }); r.dr.wake("y"); } return true; } });
+    const before = openOf(r.st, "x");
+    on = true;
+    const e = tryIt(() => send(r, "Go", "s2"));
+    f.ok(cut && /EIO of y/.test(says(e)) && !r.dr.owing("x") && openOf(r.st, "x") === before - 1, `[${b}] a message ended by an error of another instance's store settles the answer that waited for its window (${says(e)}; owing ${r.dr.owing("x")}; ${openOf(r.st, "x")} units left of ${before})`);
+  }
+  // rule H: an answer for another queue that comes while a settlement has the window is settled at the end of that one
+  {
+    const r: R = make(backendOf(mod, b), 1);
+    send(r, "Go", "w1");
+    send(r, "Ask", "w2");
+    const units = r.handed.slice();
+    once(r, "commit", (real, a) => { units[1]!.done("taken", { store: "SV", generation: 2 }); return real(...a); });
+    units[0]!.done("taken", { store: "SV", generation: 2 });
+    f.ok(new Set(units.map((h) => h.queue.port)).size === 2 && openOf(r.st, "x") === 0, `[${b}] an answer for another queue that waits for a settlement's window is settled at its end (${units.map((h) => h.queue.port).join()}; ${openOf(r.st, "x")} units left)`);
+  }
+  // STEP line 11: a store that goes back while the step is acknowledged is found right after it, before the step arms a timer
+  {
+    const r: R = make(backendOf(mod, b), 1);
+    send(r, "Ask", "k1");
+    const old = r.st.read("x");
+    send(r, "Ask", "k2");
+    r.armed.length = 0;
+    const e = tryIt(() => r.dr.receive("x", "cli", "Go", [], { id: "k3", ack: () => { once(r, "read", (real, a) => ({ ...old, F: (real(...a) as StoreT.Snapshot).F })); } }));
+    f.ok(e instanceof mod.D.StoreBreach && r.dr.quarantined("x") && !r.armed.length, `[${b}] a store that goes back in the acknowledgement of a step: the breach, and no timer armed (${says(e)}; ${r.armed.join() || "none"} armed)`);
+  }
+  // rule O: a wake that reads an older state, one with no unit in it, finds the store's breach, though it has nothing to hand
+  {
+    const r: R = make(backendOf(mod, b), 1), old = r.st.read("x");
+    send(r, "Go", "p1");
+    once(r, "read", (real, a) => ({ ...old, F: (real(...a) as StoreT.Snapshot).F }));
+    const e = tryIt(() => r.dr.wake("x"));
+    f.ok(e instanceof mod.D.StoreBreach && r.dr.quarantined("x"), `[${b}] a wake whose read of the queues gives an older state finds the breach (${says(e)}; quarantined ${r.dr.quarantined("x")})`);
+  }
+  // rule H: a tick refused by an error of the host, then ended by a store breach that the answer which waited for it finds
+  {
+    let on = false;
+    const be = backendOf(mod, b), r1 = make(be, 1);
+    send(r1, "Go", "t1");
+    const old = r1.st.read("x");
+    send(r1, "Ask", "t2");
+    const r: R = make(be, 2, { copies: () => false, outside: () => {
+      if (!on) return true;
+      on = false;
+      r.handed.find((h) => h.queue.port === "log")!.done("taken", { store: "SV", generation: 2 });
+      once(r, "read", (real, a) => ({ ...old, F: (real(...a) as StoreT.Snapshot).F }));
+      throw new Error("the host's outside is down");
+    } });
+    on = true;
+    r.at.t = 1200; // (T is past its lag: the tick has it to commit)
+    const e = tryIt(() => r.dr.tick("x"));
+    f.ok(e instanceof mod.D.StoreBreach && r.dr.quarantined("x") && says((e as { hostError?: unknown }).hostError) === "the host's outside is down", `[${b}] a tick refused by the host's error, then ended by a store breach: the breach has that error with it (${says(e)}; ${says((e as { hostError?: unknown } | undefined)?.hostError)})`);
+  }
   // rule H: two answers that wait for the window of a step, the first's settlement cut by the store: the second is settled
   // all the same, at the end of that entry
   {
@@ -13746,8 +13823,30 @@ interface NestFrame {
 }
 let nestedReport = "";
 
+/** (b) by hand, across two runs of one process: the host throws at the second run, alone, an object that an entry of the first
+ *  gave another error to carry (as its `hostError`, or a StepError's as its `hookError`). The second run gives it without that */
+function nestedRuns(mod: Mod, f: Fails, b: Backend, gen: RtT.Generated): void {
+  for (const step of [false, true]) for (const at of ["the restart", "the first message"] as const) {
+    const be = backendOf(mod, b), again: Error & { hostError?: unknown; hookFailed?: boolean; hookError?: unknown } = step ? new mod.R.StepError([], new Error("the host's schedule is down")) : new Error("the host's schedule is down");
+    const carries = () => [again.hostError, again.hookFailed ? again.hookError : undefined].map((e) => (e === undefined ? "" : (e as Error).message)).join("");
+    let throws = true;
+    const run = (generation: number) => new mod.D.DurableRuntime(gen, { store: be.forRun(), generation, clock: () => 1000, schedule: () => { if (throws) throw again; }, unschedule: () => {}, onBreach: () => {}, onUnknown: () => {}, onNotice: () => {},
+      transport: (h) => { if (generation === 1 && h.queue.port === "log") throw new Error("the host's transport is down"); } });
+    const went = (go: () => void): unknown => { try { go(); } catch (e) { return e; } return undefined; };
+    const one = run(1);
+    one.start();
+    const first = went(() => { one.receive("x", "cli", "Go", [], { id: "g1", ack: () => {} }); }), had = carries();
+    throws = at === "the restart";
+    const two = run(2), start = went(() => { two.start(); });
+    throws = true;
+    const second = at === "the restart" ? start : went(() => { two.receive("y", "cli", "Go", [], { id: "g2", ack: () => {} }); }), has = carries();
+    f.ok(first === again && had === "the host's transport is down" && second === again && has === "", `[${b}] (b) ${step ? "a StepError" : "an error"} that the host throws in two runs, at ${at} of the second: it carries what the first run met with it (${had || "nothing"}), and at the second nothing (${second === again ? has || "nothing" : `another error: ${String(second)}`})`);
+  }
+}
+
 async function gateNested(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const gen = await generatedFor(mod, load(NEST_SVC, NEST_COMP), "nested");
+  nestedRuns(mod, f, b, gen);
   const SEEDS = (quick ? 1 : 10) * (b === "memory" ? 320 : 60), XS = ["x", "y", "z"];
   const tally = { entries: 0, errors: 0, deepest: 0, paused: 0, bySteps: 0, wakes: 0, quarantined: 0, stopped: 0 }, nestedAt = new Map<string, number>(), through = new Map<string, number>(), threw = new Map<string, number>();
   const bump = (m: Map<string, number>, k: string) => { m.set(k, (m.get(k) ?? 0) + 1); };
@@ -15995,7 +16094,7 @@ const OWN_GATE: Record<string, string[]> = {
     "operator-unit-unnamed",
     "operator-recorded-unnamed",
   ],
-  "unit": ["unit-refused-whole", "unit-stops-at-a-rejection", "unit-rejection-is-an-id-taken", "unit-rejection-copied-unseen", "unit-copy-is-any-message-taken", "stale-with-none-open", "stale-any-key", "unit-deferred-by-its-own", "unit-taken-by-its-first", "unit-rejection-untold", "timed-out-unit-holds-its-queue", "timed-out-unit-settles-the-next", "timed-out-side-holds-a-unit"],
+  "unit": ["index-fence-of-the-unit", "unit-copy-by-the-ids-left", "unit-refused-whole", "unit-stops-at-a-rejection", "unit-rejection-is-an-id-taken", "unit-rejection-copied-unseen", "unit-copy-is-any-message-taken", "stale-with-none-open", "stale-any-key", "unit-deferred-by-its-own", "unit-taken-by-its-first", "unit-rejection-untold", "timed-out-unit-holds-its-queue", "timed-out-unit-settles-the-next", "timed-out-side-holds-a-unit"],
   "settle": [
     "rejected-moves-nothing", "starts-at-initial", "a-unit-deferred-moves-nothing", "of-a-unit-the-first-moves",
     "count-handed-owed",
@@ -16046,14 +16145,14 @@ const OWN_GATE: Record<string, string[]> = {
   ],
   "nested": [
     "entry-errors-swallowed-given", "entry-breach-dropped", "breach-stops-run",
-    "error-of-another-cuts", "breach-of-another-cuts-step", "settlement-no-drain",
+    "breach-of-another-cuts-step",
     "entry-stale-of-another-run", "entry-through-itself-only", "entry-through-taken-off", "notice-first-error-only",
-    "externals-frozen-refused", "copies-entry-unseen", "pump-unchecked", "publish-unchecked",
-    "restart-breach-let-through", "tick-refusal-lost", "pause-rejected-step",
+    "externals-frozen-refused", "copies-entry-unseen", "publish-unchecked",
+    "restart-breach-let-through", "pause-rejected-step",
   ],
   "owes": [
     "owes-read-marks", "owes-read-clock", "owes-refused-sender", "owes-sender-allowed",
-    "steperror-ids-none",
+    "steperror-ids-none", "error-of-another-cuts", "settlement-no-drain", "pump-unchecked", "tick-refusal-lost", "no-post-ack-check",
     "tick-told-not-owed",
     "tick-clock-back-unmarked", "pause-unit-no-step", "pause-timer-no-step", "covered-any-mark",
     "frozen-error-replaced", "error-half-attached", "error-getter-thrown", "frozen-ids-assigned", "stop-arms-the-rest", "stop-reports-the-rest",

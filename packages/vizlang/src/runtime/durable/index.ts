@@ -326,8 +326,9 @@ const senderOf = (o: Sender): Sender => ({
   ...(o.from !== undefined ? { from: o.from } : {}), ...(o.generation !== undefined ? { generation: o.generation } : {}), ...(o.echo !== undefined ? { echo: o.echo } : {}),
 });
 const askedOf = (o: Asked): Asked => ({ ...(o.content ? { content: o.content } : {}), ...(o.callers ? { callers: true } : {}), ...(o.before ? { before: o.before } : {}) });
-/** the input of a step: its port, conversation and ids, its sender, and whether it may be a retry */
-type Inp = { port: string; conv: Json; key?: string; ids: string[]; msgs?: { msg: string; id: string }[]; retry: boolean } & Sender & Asked;
+/** the input of a step: its port, conversation and ids, its sender, and whether it may be a retry; `kept`: of a unit, whether
+ *  the port kept the id of each message, as its delivery left it */
+type Inp = { port: string; conv: Json; key?: string; ids: string[]; msgs?: { msg: string; id: string }[]; kept?: boolean[]; retry: boolean } & Sender & Asked;
 
 /** What the runtime tells a test about itself (`observe`). */
 export type RunEvent =
@@ -1601,7 +1602,8 @@ export class DurableRuntime {
     // L0-F16 (3.7): each member is taken, rejected or refused beyond `max` as a message that comes alone, and the next one
     // follows it, in one commit. Only a deferral, a violation or a throw stops the unit, of one message too: nothing of it is
     // committed. What a deferral counts is what was there before the unit (`unit`)
-    return yield* this.stepSteps(x, { port, conv: this.convOf(port, o.key), ...(o.key !== undefined ? { key: o.key } : {}), ids, msgs, ...senderOf(o), ...askedOf(o), retry: true },
+    const kept: boolean[] = [];
+    return yield* this.stepSteps(x, { port, conv: this.convOf(port, o.key), ...(o.key !== undefined ? { key: o.key } : {}), ids, msgs, kept, ...senderOf(o), ...askedOf(o), retry: true },
       () => {
         const ds: Delivery[] = [];
         for (const m of msgs) {
@@ -1610,6 +1612,7 @@ export class DurableRuntime {
           if (this.inner.recordDroppedNow(x, port, m.id, o.key)) throw new RecordGone(m.id);
           const d = this.inner.receive(x, port, m.msg, m.values, { id: m.id, ...(o.key !== undefined ? { key: o.key } : {}), ...(o.sender !== undefined ? { sender: o.sender } : {}), unit: true });
           ds.push(d);
+          kept.push(this.inner.seenNow(x, port, m.id));
           if (refused(d)) break;
         }
         return ds;
@@ -1703,8 +1706,8 @@ export class DurableRuntime {
           // took it), of a higher generation of its store than the fence holds, raises it, by an observation commit (no
           // state, no index entry changes) committed and checked before the answer, so that a later request of the
           // lower generation is refused. A retry of an input that was not taken (a committed rejection) raises nothing,
-          // as the live refusal does not
-          if (inp.from !== undefined && inp.generation !== undefined && taken(answer)) {
+          // as the live refusal does not: of a unit on record, only the messages that this retry asks for count
+          if (inp.from !== undefined && inp.generation !== undefined && taken(shaped)) {
             const had = own(P.fence, inp.from);
             if (had === undefined || inp.generation > had)
               yield* this.commitSteps(x, D, r6, P, P.inst, { step: "observation", breach: [], took: { store: inp.from, generation: inp.generation } });
@@ -1951,7 +1954,7 @@ export class DurableRuntime {
       // breach they find is the step's: in the commit, and in the answer before it is recorded, on the delivery of the
       // message whose copy it is (a single delivery's, or a unit's member's)
       const first: string[] = [];
-      const mon = inp && took ? this.takeCopies(D, P, inp, ds, inst, first, (k, t) => {
+      const mon = inp && took ? this.takeCopies(D, P, inp, ds, first, (k, t) => {
         breach.push(t);
         const d = unit ? ds[k] : last;
         if (d) d.breach = [...(d.breach ?? []), t];
@@ -2176,9 +2179,8 @@ export class DurableRuntime {
    * (the last `idHorizon` kept, Q10), the last id of the queue, the copies counted. `first` gets the ids taken for the
    * first time, where the commit record keeps them (a keyed port whose queues may be reordered; `firstTake`). `ds`: the
    * deliveries, one for each id: a message of a unit that its step did not take is no receipt, as one that came alone.
-   * `after`: the instance after the step.
    */
-  private takeCopies(D: Snapshot, P: Payload, inp: Inp, ds: Delivery[], after: InstanceData | null, first: string[], found: (k: number, text: string) => void): Monitors {
+  private takeCopies(D: Snapshot, P: Payload, inp: Inp, ds: Delivery[], first: string[], found: (k: number, text: string) => void): Monitors {
     const mon = json(P.mon);
     if (!inp.ids.length) return mon;
     // a broker's redelivery (F9) is no copy, on any port: the model's `redeliver` spends no `dup`. Only a port whose
@@ -2197,13 +2199,13 @@ export class DurableRuntime {
       // when its delivery made a record (`recordsTaken`): one the protocol rejected is seen with none, and its later
       // delivery is no copy (as on a provides port without `dedup`, where a committed rejection is no receipt). A
       // requires port keeps the id of a message that it rejected too, so a later copy is discarded as one, in the same
-      // unit as after it; it does not keep the id of a reply of an exchange that is closed
+      // unit as after it; it does not keep the id of a reply of an exchange that is closed. Whether it kept one is asked
+      // right after its message (`kept`): a later message of the unit may have moved it out of the ids kept (Q10)
       const dedup = this.inner.sem.ports[pi].dedup;
       const seen = dedup ? recordsTaken(P.inst, pi) : new Set((P.inst?.seen[pi] ?? []).map(([id]) => id));
-      const kept = dedup ? null : new Set((after?.seen[pi] ?? []).map(([id]) => id));
       inp.ids.forEach((id, k) => {
-        if (!seen.has(id)) { if (kept ? kept.has(id) : takes(ds[k])) seen.add(id); return; }
-        if ((kept ? ds[k].outcome === "discarded" : takes(ds[k])) && this.spend(mon, inp.port, 1))
+        if (!seen.has(id)) { if (dedup ? takes(ds[k]) : inp.kept?.[k]) seen.add(id); return; }
+        if ((dedup ? takes(ds[k]) : ds[k].outcome === "discarded") && this.spend(mon, inp.port, 1))
           found(k, `a copy of '${id}' on '${inp.port}' beyond the port's dup budget (Theorem 1': each copy spends one, also one the runtime answers or discards)`);
       });
       return mon;
