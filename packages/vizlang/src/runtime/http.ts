@@ -122,7 +122,7 @@ export interface HttpRuntime {
   url: string;
   /** resolves when every message sent so far has settled */
   idle(): Promise<void>;
-  /** resolves when the message `id` has settled (at once if it is not being sent), and every copy of it a `dedup`
+  /** resolves when the message `id` has settled (at once if the adapter does not hold it; one that waits behind another of its queue once the queue comes to it), and every copy of it a `dedup`
    *  replay sent with the same id (F1) */
   settled(id: string): Promise<void>;
   /** the operator's word on the message `id`, the one of its queue being sent, whose outcome the adapter cannot learn: its
