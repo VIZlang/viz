@@ -1353,7 +1353,8 @@ the transport and calls `settle`, its `arm` is the scheduler. Its role in L0:
   6.7; L0-F15 for the case left). A receiver that asks for no pause (`Retry-After: 0`) gets one of 100 ms all the same,
   in both adapters, so that a message is not sent again and again without a stop. `serveDurable` does the same towards
   a receiver that sends no fencing headers, inside the hand-off: the answer proves that the unit was not taken, so what
-  follows is no copy. A message a contract timeout discarded is not POSTed again; a try of it in flight goes on to its
+  follows is no copy. A message that a later one of the peer settled (the lazy receipt), once a try of it may have come,
+  and one that a contract timeout discarded are not POSTed again; a try of it in flight goes on to its
   end, and a new conversation with the same key waits for that: a delay of the network, which the model has. A
   settlement is processed only after the answer reaches this process, while the peer may already have acted; the lazy
   receipt (section 3) covers that window (L0-F1).
@@ -2370,6 +2371,19 @@ compared below is the one that was chosen and built, on every port, with a `loss
   answer 303 to a request that it took. If every try so far has such a proof, or never left (its connection was not
   made, as `fetch` reports it), nothing is on its way, and the message may be settled, as lost where it was not turned
   away by the protocol. Otherwise only the first kind of answer ends it.
+- *What the peer's next message says.* Every answer may be lost while the peer goes on: it takes a request Q, sends the
+  reply, and what the component sends next waits behind Q. The runtime has settled Q by then (the lazy receipt, section
+  3), and that is a proof for the sender too. A message is taken off the queue only when every explanation passed it
+  before the peer sent; the peer's real run is one of them (I6); and a run passes a message by taking it, by turning it
+  away, or by giving it up. The sender has not given Q up, so the peer took it or turned it away, and has its id on
+  record: each other try is a copy, as after a 2xx. This needs no more of the contract: with a `dup` or a `reorder`
+  budget, `order none` or `key exchange` the runtime infers less, never wrongly, and with `loss` the run that gives Q
+  up is not the real one. So the sender ends Q as taken, at once when a message waits behind it and else after the
+  pause it is in, and tells the host nothing. It rests on E1, and is not used against what the sender knows: a message
+  of which no try can have come (none was made, or each was answered as not taken) is sent on, whatever the peer's
+  message says. Nor is it used for a copy that a `dedup` replay sends, which no explanation holds. On a port with a
+  contract timeout a message that is no longer in flight may be one that the timeout discarded: then it is not sent
+  again either, by the point below.
 - *What is assumed* (of E2): that nothing on the way answers 2xx by itself, nor a 307, a 308 or a 4xx to a request it
   passed on; that the words of this wire (`rejected`, `refused`, `violation`, `deferred`, the codes) are the
   receiver's, whoever gives them; that the record of an id outlives the requests that carry it; that a peer whose URL

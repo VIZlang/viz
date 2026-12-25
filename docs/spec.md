@@ -864,7 +864,8 @@ service S {
   names it once when the run starts, the messages it had sent are still handed on, a retry of a request it took is
   answered, and any other request gets 503 with `Retry-After: 60`: it was not taken, and may be sent again. A sender of
   `serveDurable` keeps the message and sends it again after that time; one of `serveHttp` sends
-  it again after longer and longer waits, up to its `attempts` if the host set them. To go on
+  it again after longer and longer waits; if the host set `attempts`, they end the message as lost, but only when no
+  earlier try of it may still be taken. To go on
   with the instance, run the version that stored it on that store, and give the new version a store of its own.
 - The rules and their proof are in [docs/design/item4-proof.md](design/item4-proof.md).
 
@@ -1837,7 +1838,8 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   request after it; the refusal comes from a host callback that calls the runtime itself.)
 - Outgoing: each message the component sends is POSTed to the peer of its port with `Message-Id` and
   `Idempotency-Key` set to its id, and `Conversation-Key` on a keyed port. **The adapter goes on to the next message of a queue
-  only once no try of this one can still be taken** (docs/design/durable-l0.md, L0-F19); until then it sends the same
+  only once no try of this one can still be taken as a new message** (docs/design/durable-l0.md, L0-F19). That holds if its
+  receiver keeps the id on record until every earlier request with it has come or can come no more. Until then it sends the same
   message again, after `retryDelay` (200 ms), then after waits that double, up to 128 times that. What an answer proves:
   - *The message is settled*: a 2xx, whoever gives it; and an answer that the receiver gives from its record of the id
     (a 409 `rejected` or 429 `refused` with `Idempotent-Replayed: true`, or a 500 `runtime.recorded_not_run`).
@@ -1850,6 +1852,9 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
     taken yet, so from then on only an answer of the first kind ends the message, whatever refusals come. The host is told
     through `onNotice` at the first refusal that does not change, or after three tries, and again every 32 tries. Once it
     knows what became of the message, `settleMessage(id, "taken" | "lost", reason)` ends the tries, and the queue goes on; the adapter cannot check that word.
+    A later message of the peer can say it too: one that the peer sends only once it has taken this one (its answer in a
+    contract of a request and a reply, say). Then nothing more of this one is sent, the queue goes on, and the host is
+    told nothing, as after a 2xx.
 
   The words of an answer (`rejected`, `refused`, `violation`, `deferred`, the codes) are believed whoever gives them. `peers`
   is read at each try, so a peer may move; the new URL must be the same receiver's, with its record of ids, since a try sent to the
@@ -1877,8 +1882,8 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   `onLost` queued before `close`, an in-process delivery) leaves its timers to the host, and a message it sends is
   lost (settled, and passed to `onLost`). A message that waits for its next try when the adapter closes is not kept waiting:
   it is settled as lost and passed to `onLost`, once, and so is each one behind it on its queue. One whose try is in
-  flight goes on until its answer or its `timeout`. The promise of `close` resolves once all of them are settled and passed to `onLost`, so a host
-  may exit then; `why` says when a try of one may still be taken. (`serveDurable` ends its waits in the same way; it settles nothing at `close`, and the next run hands the units again.)
+  flight goes on until its answer or its `timeout`. The promise of `close` resolves once all of them are settled and `onLost` has been called for each lost one, so a host
+  may exit then. It does not wait for a promise that `onLost` returns: a host whose `onLost` has work to end waits for that itself; `why` says when a try of one may still be taken. (`serveDurable` ends its waits in the same way; it settles nothing at `close`, and the next run hands the units again.)
 
 In either mode, an adapter that cannot listen (its port taken, say) rejects, with nothing left running. Once it listens,
 an error of its server (the `server` it returns) is the host's: without an `error` listener, Node throws it, uncaught;
@@ -1895,7 +1900,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   start's look at the store and the fence, the look failed three times, or the store is one of the host's that can be read only once it is
   fenced and has no `look`. Then that run is over. What the instances have stored is not changed in any case: the messages that the service
   owes stay in the store, and a version that knows the names goes on from there. What was not taken is with its sender: a sender of `serveDurable`
-  keeps the message and hands it again; one of `serveHttp` sends it again until it is answered, for as long as its process runs; a client has no answer, and sends its request again with the same id.
+  keeps the message and hands it again; one of `serveHttp` sends it again until it is answered, for as long as its process runs (with `attempts` set, it gives the message up as lost after them if no try of it can have come: every connection refused, say); a client has no answer, and sends its request again with the same id.
 - `Idempotency-Key` is the message id (with `Message-Id`, both only if equal, else 400): a repeated request on a
   `provides` port whose step committed, also in an earlier run of the store, gets the step's response rebuilt from
   its commit record, with `Idempotent-Replayed: true`; nothing is run or committed. A retry whose commit left the

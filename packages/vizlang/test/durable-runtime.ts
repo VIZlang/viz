@@ -2127,6 +2127,10 @@ const MUTATIONS: Mutation[] = [
     edits: [["while (r && typeof r === \"object\" && r.bare", "while (false && r && typeof r === \"object\" && r.bare"]] },
   { name: "deferral-bare-on-bound-port", what: "11.2: a deferral without fencing headers believed on a port bound to a VIZ peer", file: HTTP,
     edits: [["r.bare && !bound && isDeferral(", "r.bare && isDeferral("]] },
+  { name: "http-close-never-ends", what: "serveHttp: the promise of a close never resolves when a message waited for its next try, though it is settled", file: HTTP,
+    edits: [["closed = true; pauses.cut(); for (const h of", "const held = pauses[\"held\"].size; closed = true; pauses.cut(); for (const h of"], ["setImmediate(r); }); } while (pending.size);", "setImmediate(r); }); } while (pending.size || held);"]] },
+  { name: "durable-close-never-ends", what: "serveDurable: the promise of a close never resolves when a message waited for its next try", file: HTTP,
+    edits: [["      quiesce();\n      if (o.stop !== false)", "      if (pauses[\"held\"].size) return;\n      quiesce();\n      if (o.stop !== false)"]] },
   { name: "http-close-leaves-deferral", what: "a close of serveHttp leaves a deferred message to wait as long as its receiver asked", file: HTTP,
     edits: [["closed = true; pauses.cut(); for", "closed = true; for"]] },
   { name: "peers-uncaught", what: "serveHttp reads `peers` outside a try when it sends", file: HTTP,
@@ -9212,7 +9216,7 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const got: string[] = [], lost: string[] = [], sink = http.createServer((q, r) => { got.push(String(q.headers["message-id"])); q.resume(); q.on("end", () => { r.writeHead(200, { "content-type": "application/json" }); r.end("{}"); }); });
     await new Promise<void>((r) => sink.listen(0, "127.0.0.1", r));
     const url = `http://127.0.0.1:${(sink.address() as { port: number }).port}`;
-    let n = 0;
+    let n = 0, ended = false;
     const at: number[] = [], ad: Record<string, unknown> = { retryDelay: PAUSE, attempts: 3, onLost: (_o: unknown, why: string) => { lost.push(why); } };
     Object.defineProperty(ad, "peers", { enumerable: true, get() { at.push(performance.now()); if (n++ < times) throw new Error("the peers are down"); return { out: url }; } });
     const s = how === "serveHttp" ? await mod.H.serveHttp(out, {}, ad as unknown as Parameters<typeof HttpT.serveHttp>[2])
@@ -9221,7 +9225,8 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
       // (in the durable adapter an error of the transport goes to the entry, rule H: its step is taken)
       for (const id of ["g1", "g2"]) try { s.runtime.receive("e", "cli", "Go", [], { id }); } catch (e) { if (how === "serveHttp" || says(e) !== "the peers are down") throw e; }
       await until(() => got.length + lost.length >= 2, 6000);
-    } finally { await Promise.race([s.close(), sleep(5000)]); sink.closeAllConnections(); sink.close(); }
+    } finally { ended = await Promise.race([s.close().then(() => true), sleep(5000).then(() => false)]); sink.closeAllConnections(); sink.close(); }
+    f.ok(ended, `[${b}] ${how}, peers that cannot be read: the close ends`);
     f.ok((times === 1 ? got.length === 2 && got[0]! < got[1]! && !lost.length : !got.length && lost.length === 2 && lost.every((x) => /cannot be read: the peers are down/.test(x)) && n === 6 && [1, 2, 4, 5].every((k) => at[k]! - at[k - 1]! >= PAUSE - 2)),
       `[${b}] ${how}, peers that cannot be read ${times === 1 ? "at the first try" : "at any"}: ${times === 1 ? "both messages arrive, in order" : "both messages lost, and said so"} (${got.join()} arrived; lost ${JSON.stringify(lost)}; ${n} readings, at ${at.map((x) => Math.round(x - at[0]!)).join()} ms)`);
   })());
@@ -9255,16 +9260,16 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
         if (what === "a close") await sleep(PAUSE);
       } finally {
         // (a close that waits for the hour is the failure, not the end of this test)
-        await Promise.race([s.close(), sleep(5000)]);
-        closed = await until(() => how === "serveDurable" || what !== "a close" || lost.length === 2, 2000);
+        closed = await Promise.race([s.close().then(() => true), sleep(5000).then(() => false)]);
         sink.closeAllConnections(); sink.close();
       }
       const [m1, m2] = [...new Set(got)], n1 = got.filter((x) => x === m1).length, saw = `${got.join()} arrived; lost ${JSON.stringify(lost)}; told ${JSON.stringify(told)}`;
+      f.ok(closed, `[${b}] ${how}, ${what}: the close ends`);
       if (what === "deferred") f.ok(got.length === 7 && n1 === 6 && got[6] === m2 && at[5]! - at[4]! >= PAUSE - 2 && !lost.length && !told.length
         && (how === "serveDurable" || (notes.length === 1 && /after 3 tries: HTTP 503, deferred/.test(notes[0]!))),
         `[${b}] ${how}, a message deferred five times: sent again when its receiver asks, then taken, then the next one, none lost and none counted as a copy, and the host of serveHttp told once (${saw}; ${JSON.stringify(notes)}; the last wait ${Math.round(at[5]! - at[4]!)} ms, ${PAUSE} asked)`);
       else if (what === "another 503") f.ok(got.length === 6 && n1 === 3 && lost.length === 2, `[${b}] ${how}, a 503 that is no deferral: a try, and the message is lost after three (${saw})`);
-      else if (what === "a close") f.ok(got.length === 1 && closed && lost.every((x) => /closed/.test(x)), `[${b}] ${how}, a close while a message waits for an hour: it ends the wait (${saw})`);
+      else if (what === "a close") f.ok(got.length === 1 && lost.length === (how === "serveHttp" ? 2 : 0) && lost.every((x) => /closed/.test(x)), `[${b}] ${how}, a close while a message waits for an hour: it ends the wait (${saw})`);
       else f.ok(got.length === 1 && told.length === 1 && /asserts nothing/.test(told[0]!), `[${b}] ${how}, a deferral without fencing headers on a port bound to a VIZ peer: no answer (${saw})`);
     })());
   }
@@ -16631,7 +16636,7 @@ const OWN_GATE: Record<string, string[]> = {
     "wake-rearmed-once", "wakes-pile-up", "wake-quarantined",
     "receiver-403-late", "dot-segment-sent", "fence-unsaid", "retry-after-leap-second", "owed-no-wake",
   ],
-  "timers": ["owed-zero-by-bits",
+  "timers": ["http-close-never-ends", "durable-close-never-ends", "owed-zero-by-bits",
     "timer-polled", "timer-high-polled", "timer-standing-polled", "timer-high-remembered", "timer-low-as-standing", "timer-account-anew", "timer-account-anew-durable", "timer-four-pauses",
     "timer-held-ten-times", "timer-clock-four-pauses", "timer-arming-in-step", "timer-arming-at-once", "timer-pause-no-longest",
     "timer-arming-after-close", "timer-callback-after-close", "timer-callback-after-close-durable",

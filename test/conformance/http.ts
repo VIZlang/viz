@@ -28,10 +28,11 @@ async function served(generated: Generated, service: RService): Promise<OverHttp
   // once the harness closes, every request is answered as taken at once (a message queued behind one it held)
   let closing = false;
   const peer = http.createServer((req, res) => {
-    if (closing) { req.resume(); req.on("end", () => res.writeHead(200).end()); return; }
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => chunks.push(c));
     req.on("end", () => {
+      // (one whose body ends after the harness closed: nothing would answer it any more)
+      if (closing) { res.writeHead(200).end(); return; }
       const [, , ent, port, msg] = (req.url ?? "").split("/").map(decodeURIComponent);
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, Value>;
       const fields = service.portByName.get(port)!.contract.messages.get(msg)!.fields;

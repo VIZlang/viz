@@ -169,7 +169,8 @@ suggests. The language reference is [spec.md](spec.md).
     and may take a message of the component for received that the client never took (durable-l0.md, L0-F19, with the
     solutions for such a client). The same holds of a message given up after a try with no answer: `serveHttp` and
     `serveDurable` send it until its receiver answers (spec.md, "Outgoing"), so a conversation waits while its peer is
-    down. A `serveHttp` whose process ends loses what it had not settled, and a try of it may still arrive. The
+    down. (With `attempts` set, `serveHttp` gives up as lost a message of which no try can have come, as when every
+    connection was refused.) A `serveHttp` whose process ends loses what it had not settled, and a try of it may still arrive. The
     deferral ends as the messages in flight settle. A peer whose messages are never settled waits, and so does one that
     acknowledges a message only once its own next message was accepted (C4w: over HTTP, answer the POST, or answer it
     when the other request gets the 503).

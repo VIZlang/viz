@@ -156,9 +156,10 @@ breaking changes.
   receiver's); a URL to which no request can be sent is told to `onLost` at once, by its cause. A message that its
   receiver defers on and on is told to `onNotice`. A peer outside VIZ answers 2xx to what it has, and drops a repeated
   `Message-Id`. New: `settleMessage(id, as, reason)`, by which the operator ends a wait. What a contract timeout
-  discarded is not sent again. `test/http-sender.ts`.
+  discarded is not sent again. Nor is a message whose every answer was lost, once a later message of the peer shows that
+  it was taken: the queue goes on at once. `test/http-sender.ts`.
 - **`close` of `serveHttp` could resolve before a message was told lost,** when it waited behind a request in flight.
-  It now resolves once every message is settled and `onLost` called, which takes `timeout` at most for a peer that does
+  It now resolves once every message is settled and `onLost` called (a promise that it returns is not waited for), which takes `timeout` at most for a peer that does
   not answer.
 - **What the host is told.** A port on which the component itself opens conversations that do not settle, past
   `max + 65`, gives the notice too, also when one step opens many: it says how many there are after the step. A promise
@@ -166,7 +167,7 @@ breaking changes.
   docs/spec.md said that a runtime without `onNotice` writes notices to standard error: only `serveHttp` and
   `serveDurable` do.
 - **`close` of `serveHttp` left the waits between tries.** A message waiting for its next try held the process for up to `retryDelay` and was
-  told lost only then. The waits now end at `close`, and `onLost` is called for each such message before its promise resolves.
+  told lost only then. The waits now end at `close`, and `onLost` is called for each such message before the promise of `close` resolves.
 - **`serveHttp` with a `retryDelay` or a `timeout` over 2^31 - 1 ms.** Node.js fires a timer that long after 1 ms, so every try of a message
   followed at once, and with such a `timeout` each try was given up before its answer, or never made, and the message lost. The first is now waited in
   parts, and the second cut to that longest wait, in `serveDurable` too. Tested by `test/frontend-http.ts`.
@@ -220,7 +221,8 @@ breaking changes.
   back. An instance of a program with a named zone now carries the hashes of the rules its clocks read, in the durable
   store and in `Runtime.exportInstance`. One of the same hashes goes on, whatever the release; one of others, or with
   none, is refused before any step with the new code `runtime.tz_stored_mismatch` (503 and `Retry-After` in the durable
-  HTTP adapter: a durable sender keeps the message, one of `serveHttp` makes its tries and then calls `onLost`), its
+  HTTP adapter: a durable sender keeps the message, one of `serveHttp` sends it on, and calls `onLost` after its `attempts`, if they are set and no
+  try may still be taken), its
   timers not armed, its sent messages still handed on, and the refusal changes nothing stored, so the version that
   stored it can go on with it. What a program with no named zone stores is the same, byte for byte. Statement and proof
   in 5.8 there; tested, with mutations, by `test/zones-runtime.ts`.

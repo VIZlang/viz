@@ -610,7 +610,7 @@ and would tell an episode that goes on once more; it loses none.)
   memory. A sender that restarts hands its messages in flight at its restart, so it may ask again before the delay is
   over, and is refused again.) A sender of `serveHttp` reads no `Retry-After` here: it sends the message again after
   longer and longer waits, and tells its host; if the host set `attempts`, it settles the message lost after them
-  (`onLost`). A client outside VIZ is asked to wait by the header, and nothing here rests on its doing so.
+  (`onLost`), but only when no earlier try of it may still be taken (durable-l0.md, L0-F19). A client outside VIZ is asked to wait by the header, and nothing here rests on its doing so.
 - *A timer or a timeout* that the host fires all the same, and *a tick*, are refused by the same error. The runtime
   arms nothing again after one: its timers are not a due of this run (rule O).
 - *A wake* and *a settlement* go on, by (ii). A message committed under the old rules reaches its receiver.
