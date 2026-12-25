@@ -50,7 +50,7 @@
 //   - nothing: another 3xx or 5xx, a time that ran out, a connection that broke, a 409 `unknown`. That try may still be taken, so
 //     from then on only the first kind of answer ends it. The host is told after three tries, or at the first refusal, and
 //     again at a slow pace, and may settle it (`settleMessage`) once it knows what became of it. A later message of the peer
-//     that it sends only after it took this one ends it too (`needless`).
+//     that it sends only after it took this one ends it too, and so does the host's own `runtime.settle` (`needless`).
 // The words of an answer are believed whoever gives them: whose they are nothing here can tell. The peer's URL is read at each
 // try: a new one must be the same receiver's, with its record of ids. One to which no request can be sent (no http or https
 // URL, a user or password in it, a port that `fetch` refuses) loses the message at once, unless a try may still be taken.
@@ -78,7 +78,7 @@ import { causeOf, errorsOf } from "./errors.js";
 import { frontendOf, refusePairs, type FrontendOptions, type Taken } from "./http-frontend.js";
 import { breachOf, giveNotice, heldBy, isA, optionsOver } from "./hooks.js";
 import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
-import { leftOf } from "./left.js";
+import { leftOf, offEarly } from "./left.js";
 import { MAX_INSTANCE_BYTES, instanceTooLong } from "./store/types.js";
 export { contractHash, type AuthRequest, type FrontendOptions } from "./http-frontend.js";
 
@@ -382,13 +382,14 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
    *  the messages waiting after it, in order */
   const queues = new Map<string, (() => void)[]>();
   /** the messages not yet settled, by id (a replay's copy: by its `ref`), those that wait behind another included. `left`: the runtime
-   *  told that it took this one off, for what the peer, a contract timeout or the host said of it, and the last state put in place since, if any, does
-   *  not have it in flight (./left.ts). `look`, once it is being sent: looks whether it needs no try more, and ends its wait, or its try, then */
-  type Flight = { readonly entity: string; readonly id: string; left: boolean; look?: () => void };
+   *  told that it took this one off (./left.ts): "settled", since the host said so itself; "shown", for what the peer or a contract timeout
+   *  did. It counts for nothing while `back`: the last state put in place has it in flight again. `look`, once it is being sent: looks
+   *  whether it needs no try more, and ends its wait, or its try, then */
+  type Flight = { readonly entity: string; readonly id: string; left?: "shown" | "settled"; back?: boolean; look?: () => void };
   const flights = new Map<string, Flight>();
-  /** those that the runtime took off, and that the last state put in place has in flight again, by entity (none: no entry) */
+  /** those that are `back`, by entity (none: no entry) */
   const again = new Map<string, Set<Flight>>();
-  const notAgain = (f: Flight) => { const those = again.get(f.entity); if (those?.delete(f) && !those.size) again.delete(f.entity); };
+  const notAgain = (f: Flight) => { f.back = false; const those = again.get(f.entity); if (those?.delete(f) && !those.size) again.delete(f.entity); };
   /** the ports with `key exchange`, whose messages carry an exchange's id and are one queue */
   const oneQueue = new Set<string>();
   /** the queue `q` is done with its message: the next one starts, or the queue is idle */
@@ -401,17 +402,20 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   const pauses = new Pauses(true);
   /** whether a contract timeout of the component may discard `o` */
   const lapses = (o: Outbound) => !!runtime.service.portByName.get(o.port)!.contract.timeouts?.size;
+  /** whether the host itself settled it, and no state put in place since has it in flight again */
+  const settledBy = (f: Flight) => f.left === "settled" && !f.back;
   /** whether `o` needs no try more, though no answer said so: the runtime took it off (`left`). That it is not in flight says
    *  less: the host may have taken its instance out, and nobody said what became of it, so it is sent on. On a port with a contract
-   *  timeout, that may have discarded it: by E2 it may then arrive at any time, or never. On another port only a later message
+   *  timeout, that may have discarded it: by E2 it may then arrive at any time, or never. On another port, but for the host, only a later message
    *  of the peer settles it (L0-F1), one that the peer sends only after it took this one: it has the id on
    *  record, so each other try is a copy (durable-l0.md, L0-F19). `open`: a try of it may be that one. If none may, the peer
-   *  broke its contract, and the message is sent on; so is a replay's copy, of which no message of the peer tells */
-  const needless = (o: Outbound, f: Flight, open: boolean) => f.left && (lapses(o) || (open && o.ref === undefined));
+   *  broke its contract, and the message is sent on; so is a replay's copy, of which no message of the peer tells. What the host
+   *  itself settled is sent no more, on any port, whatever became of its tries: it is the operator's word (`settleMessage`) */
+  const needless = (o: Outbound, f: Flight, open: boolean) => settledBy(f) || (f.left && !f.back && (lapses(o) || (open && o.ref === undefined)));
 
   /** sends `o`, settles it, and lets its queue `q` go on right after (so that, with no peer URL, the next message of it
-   *  starts inside the same call). `waited`: behind another message of its queue */
-  const send = async (o: Outbound, q: string, flight: Flight, waited = false) => {
+   *  starts inside the same call) */
+  const send = async (o: Outbound, q: string, flight: Flight) => {
     let why = `no try is made (attempts: ${attempts})`;
     const fields = runtime.service.portByName.get(o.port)!.contract.messages.get(o.msg)!.fields;
     const body = JSON.stringify(Object.fromEntries(fields.map((f, k) => [f.name, o.values[k]])));
@@ -425,14 +429,16 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       turn.ended?.();
       // a try with no answer yet can bring nothing more, since its peer has the message: it is ended, after `retryDelay`. (Not at once:
       // a peer may send its reply and then answer, and a cut then would cost the connection each time, and stop what the peer
-      // still does with the request.) One of a message that a contract timeout may have discarded goes on to its end
-      if (flying && !lapses(o)) cutting ??= setTimeout(() => turn.cut.abort(), Math.min(Math.max(1, retryDelay), MAX_WAIT)).unref();
+      // still does with the request.) One of a message that a contract timeout may have discarded goes on to its end. One of a message
+      // that the host settled is ended now, as by `settleMessage`
+      if (settledBy(flight)) turn.cut.abort();
+      else if (flying && !lapses(o)) cutting ??= setTimeout(() => turn.cut.abort(), Math.min(Math.max(1, retryDelay), MAX_WAIT)).unref();
     };
     // after close, no request is started (a first try or a retry): the message is lost, settled and reported
     while (open || failed < attempts) {
       if (wait !== undefined && !turn.word) await pauses.of(wait, turn);
       if (turn.word) break;
-      if ((waited || tries) && needless(o, flight, open)) { end = "gone"; break; }
+      if (needless(o, flight, open)) { end = "gone"; break; }
       wait = Math.max(1, retryDelay) * 2 ** Math.min(failed, LONGER);
       // `over`: no later try would do better, as far as this one tells
       let base: string | undefined, over = false, deferred = false;
@@ -457,8 +463,9 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
           });
         } catch (e) { over = true; why = (e as Error).message; }
       }
-      // (the host's code ran while `peers` was read: the operator's word may have come there)
+      // (the host's code ran while `peers` was read: the operator's word may have come there, or its `settle`)
       if (turn.word) break;
+      if (settledBy(flight)) { end = "gone"; break; }
       if (over && !open) break;
       if (closed) { why = `the HTTP adapter is closed${open ? " (a try of the message had no answer: it may have been taken, or be taken yet)" : ""}`; break; }
       if (turn.req) {
@@ -504,6 +511,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         notice(`message '${o.id}' (${o.msg} of '${o.entity}' to port '${o.port}') is not settled after ${tries} ${tries === 1 ? "try" : "tries"}: ${why}. ${open ? "A try of it may still be taken, so it" : "It"} is sent again ${deferred ? "when its receiver asks" : `after longer and longer waits, up to ${Math.max(1, retryDelay) * 2 ** LONGER} ms`}, and those behind it on its queue wait; once it is known what became of it, settleMessage ends this`);
       }
     }
+    // (the host settled it after an answer that ends it had come, and before this: it knows, and is told nothing)
+    if (end === "lost" && !turn.word && settledBy(flight)) end = "gone";
     turns.delete(o.id);
     flight.look = undefined;
     flights.delete(own);
@@ -617,7 +626,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       // queue, as in the durable runtime (`queueOf`): the peer may have one state for them all, and rejects the first
       // message of one that comes before the last of the one before it
       const q = JSON.stringify([o.entity, o.port, oneQueue.has(o.port) ? null : o.key ?? null]);
-      const waiting = queues.get(q), flight: Flight = { entity: o.entity, id: o.ref ?? o.id, left: false };
+      const waiting = queues.get(q), flight: Flight = { entity: o.entity, id: o.ref ?? o.id, left: offEarly.has(o) ? "settled" : undefined };
       flights.set(flight.id, flight);
       let run: Promise<void>;
       if (!waiting) {
@@ -627,7 +636,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         let start!: () => void;
         const turn = new Promise<void>((r) => { start = r; });
         waiting.push(start);
-        run = turn.then(() => send(o, q, flight, true));
+        run = turn.then(() => send(o, q, flight));
       }
       const sends = pending.get(o.id) ?? [];
       const p: Promise<void> = run.finally(() => {
@@ -639,25 +648,26 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     },
   });
   // a message taken off, whether another waits behind it or not, is looked at once the step that did it is over
-  const gone = (flight: Flight) => {
-    flight.left = true;
+  const lookAt = (flight: Flight) => {
     if (flight.look) queueMicrotask(() => { flight.look?.(); });
   };
   leftOf.set(given, {
-    off(entity, ids) {
+    off(entity, ids, settled) {
       for (const id of ids) {
         const flight = flights.get(id);
         if (flight?.entity !== entity) continue;
+        // (the last reason counts: one that a state put in place took back is over once the message is taken off again)
+        if (settled) flight.left = "settled"; else if (flight.back || !flight.left) flight.left = "shown";
         notAgain(flight);
-        gone(flight);
+        lookAt(flight);
       }
     },
     put(entity, ids) {
-      for (const flight of again.get(entity) ?? []) if (!ids.has(flight.id)) { notAgain(flight); gone(flight); }
+      for (const flight of again.get(entity) ?? []) if (!ids.has(flight.id)) { notAgain(flight); lookAt(flight); }
       for (const id of ids) {
         const flight = flights.get(id);
         if (flight?.entity !== entity || !flight.left) continue;
-        flight.left = false;
+        flight.back = true;
         const those = again.get(entity);
         if (those) those.add(flight); else again.set(entity, new Set([flight]));
       }

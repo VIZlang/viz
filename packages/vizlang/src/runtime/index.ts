@@ -58,7 +58,7 @@ import { type Exchanges, type ExchangesData, type Refusal, type Reply, type Sent
 import { Renderer } from "../run/render.js";
 import { mapZones, serviceFromData } from "../gen/model.js";
 import { ageOf, type AgeOf } from "./age.js";
-import { leftOf, type Left } from "./left.js";
+import { leftOf, offEarly, type Left } from "./left.js";
 import { giveNotice, heldBy, isA } from "./hooks.js";
 import { VERSION } from "../version.js";
 
@@ -1888,7 +1888,7 @@ export class Runtime {
     }
     this.openedPast(inst, r.state);
     inst.state = r.state;
-    if (gone.length) this.left?.off(entity, gone);
+    if (gone.length) this.left?.off(entity, gone, false);
     this.peerRedelivers(inst, came && r.outcome === "received" ? { qk: this.qkey(i, key), m: came, ...(m?.id !== undefined ? { id: m.id } : {}) } : null);
     inst.steps = (inst.steps ?? 0) + 1;
     if (att?.request && (r.outcome === "rejected" || r.outcome === "refused")) {
@@ -1912,7 +1912,11 @@ export class Runtime {
       d.reason = act.type === "deliver" && act.late ? "late" : act.type === "deliver" && win ? "window" : "protocol";
       if (d.reason === "protocol") d.state = before;
     }
-    for (const o of sent) this.opts.output?.(o);
+    for (const [x, o] of sent.entries()) {
+      // (the host may have settled it while an earlier one was handed over)
+      if (this.left && !inst.inflight.get(this.qkey(emitted[x].j, emitted[x].k))?.includes(o.ref ?? o.id)) offEarly.add(o);
+      this.opts.output?.(o);
+    }
     hold.p = null;
     return d;
   }
@@ -2776,7 +2780,7 @@ export class Runtime {
       for (const x of [k, ...earlier].sort((a, b) => b - a)) { q.splice(x, 1); gone.push(...ids.splice(x, 1)); }
       this.sem.tidy(s);
       inst.state = s;
-      this.left?.off(entity, gone);
+      this.left?.off(entity, gone, true);
       this.prune(inst, entity);
       this.peerRestarts(inst);
       return;
