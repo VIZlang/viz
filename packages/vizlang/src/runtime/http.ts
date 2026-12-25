@@ -370,7 +370,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   /** L0-F2: per queue (entity, port, conversation key on a keyed port) whose message is being sent, the starts of
    *  the messages waiting after it, in order */
   const queues = new Map<string, (() => void)[]>();
-  /** per queue, looks whether the message being sent needs no try more, and ends its wait then */
+  /** per queue, looks whether the message being sent needs no try more, and ends its wait, or its try, then */
   const looks = new Map<string, () => void>();
   /** the ports with `key exchange`, whose messages carry an exchange's id and are one queue */
   const oneQueue = new Set<string>();
@@ -382,13 +382,14 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   };
   let runtime: Runtime;
   const pauses = new Pauses(true);
+  /** whether a contract timeout of the component may discard `o` */
+  const lapses = (o: Outbound) => !!runtime.service.portByName.get(o.port)!.contract.timeouts?.size;
   /** whether `o` needs no try more, though no answer said so: the runtime has it no more in flight. On a port with a contract
    *  timeout, that may have discarded it: by E2 it may then arrive at any time, or never. On another port only a later message
    *  of the peer settles it (L0-F1), one that the peer sends only after it took this one, or turned it away: it has the id on
    *  record, so each other try is a copy (durable-l0.md, L0-F19). `open`: a try of it may be that one. If none may, the peer
    *  broke its contract, and the message is sent on; so is a replay's copy, of which no message of the peer tells */
-  const needless = (o: Outbound, open: boolean) => (!!runtime.service.portByName.get(o.port)!.contract.timeouts?.size || (open && o.ref === undefined))
-    && !Object.values(runtime.snapshot(o.entity).in_flight).some((ids) => ids.includes(o.id));
+  const needless = (o: Outbound, open: boolean) => (lapses(o) || (open && o.ref === undefined)) && !runtime.inFlight(o.entity, o.ref ?? o.id);
 
   /** sends `o`, settles it, and lets its queue `q` go on right after (so that, with no peer URL, the next message of it
    *  starts inside the same call). `waited`: behind another message of its queue */
@@ -398,10 +399,17 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     const fields = runtime.service.portByName.get(o.port)!.contract.messages.get(o.msg)!.fields;
     const body = JSON.stringify(Object.fromEntries(fields.map((f, k) => [f.name, o.values[k]])));
     // `open`: a try has no answer that proves it not taken, and may still be; `tries` so far, and `failed`, those that were not deferred
-    let end: "taken" | "lost" | "gone" = "lost", wait: number | undefined, open = false, tries = 0, failed = 0, told = 0, refused = false, unread = false;
+    let end: "taken" | "lost" | "gone" = "lost", wait: number | undefined, open = false, tries = 0, failed = 0, told = 0, refused = false, unread = false, flying = false, cutting: ReturnType<typeof setTimeout> | undefined;
     const turn = { cut: new AbortController() } as { word?: { as: "taken" | "lost"; why: string }; cut: AbortController; ended?: () => void };
     turns.set(o.id, turn);
-    looks.set(q, () => { if (needless(o, open)) turn.ended?.(); });
+    looks.set(q, () => {
+      if (!needless(o, open || flying)) return;
+      turn.ended?.();
+      // a try with no answer yet can bring nothing more, since its peer has the message: it is ended, after `retryDelay`. (Not at once:
+      // a peer may send its reply and then answer, and a cut then would cost the connection each time, and stop what the peer
+      // still does with the request.) One of a message that a contract timeout may have discarded goes on to its end
+      if (flying && !lapses(o)) cutting ??= setTimeout(() => turn.cut.abort(), Math.min(Math.max(1, retryDelay), MAX_WAIT)).unref();
+    });
     // after close, no request is started (a first try or a retry): the message is lost, settled and reported
     while (open || failed < attempts) {
       if (wait !== undefined && !turn.word) await pauses.of(wait, turn);
@@ -438,6 +446,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         const late = setTimeout(() => turn.cut.abort(new DOMException("the try had no answer in time", "TimeoutError")), Math.min(timeout, MAX_WAIT));
         late.unref();
         try {
+          flying = true;
           const res = await fetch(req), text = await res.text();
           // a message that its receiver defers is no try that failed: it is sent again, with its id, when the receiver asks,
           // for as long as it is deferred, and those behind it on its queue wait. Given up here, it would be a message that
@@ -461,7 +470,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
             why = failureOf(e);
           }
         } finally {
-          clearTimeout(late);
+          flying = false;
+          clearTimeout(late); clearTimeout(cutting); cutting = undefined;
         }
       }
       tries++;

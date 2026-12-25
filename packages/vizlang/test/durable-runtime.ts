@@ -8931,6 +8931,8 @@ async function fakeServer(): Promise<Fake> {
  *  goes uncaught, the timer is kept and fires once, a clock that never can be read is reported once in each pause, and
  *  `close` ends it. The cases run side by side (they wait) */
 async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
+  /** the longest wait (ms) for what must come: it says nothing of how soon, on a machine with other work */
+  const LONG = 30_000;
   const g = await generatedFor(mod, load("contract Front {\n  message Go\n  protocol { initial I  I ? Go -> I }\n}\nservice S {\n  provides cli: Front\n  time { timer lag 60000ms }\n}\n",
     "component C for S {\n  var n: int[0..9] = 0\n  timer T\n  on cli?Go { start T after 15ms }\n  on T { n = n + 1 }\n}\n"), "timers");
   const out = await generatedFor(mod, load("contract F {\n  message Go\n  protocol { initial I  I ? Go -> I }\n}\ncontract Out {\n  message O\n  queue 4\n  protocol { initial I  I ! O -> I }\n}\nservice S { provides cli: F  provides out: Out }\n",
@@ -9011,14 +9013,14 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     let took: unknown, n = -1, on = false, within = 0;
     const s = await made("serveHttp", false, () => { if (on) within++; }), waits: unknown[] = [], real = globalThis.setTimeout;
     // (the readings of the step: the instance's, the step's, the timer's; `go` makes one more, of its snapshot)
-    try { s.h.plan = ["ok", "ok", "throws", "ok"]; on = true; globalThis.setTimeout = ((f: () => void, ms?: number) => { waits.push(ms); return real(f, ms); }) as typeof setTimeout; try { took = s.go("g1"); } catch (e) { took = e; } finally { globalThis.setTimeout = real; } on = false; await until(() => s.h.told.length > 0 && s.n() > 0, 6000); await sleep(2 * PAUSE); n = s.n(); } finally { await s.close(); }
+    try { s.h.plan = ["ok", "ok", "throws", "ok"]; on = true; globalThis.setTimeout = ((f: () => void, ms?: number) => { waits.push(ms); return real(f, ms); }) as typeof setTimeout; try { took = s.go("g1"); } catch (e) { took = e; } finally { globalThis.setTimeout = real; } on = false; await until(() => s.h.told.length > 0 && s.n() > 0, LONG); await sleep(2 * PAUSE); n = s.n(); } finally { await s.close(); }
     f.ok(took === "received" && n === 1 && s.h.told.length === 1 && within === 0 && waits.join() === String(PAUSE), `[${b}] serveHttp, a clock down when a step arms its timer: the step is taken (${says(took)}), the error reported once (${JSON.stringify(s.h.told.map((x) => x.text))}), after the step (${within} within it), the clock to be read again after a pause (${waits.join()} ms, ${PAUSE} expected), the timer fired once (${n})`);
   })());
   // a clock down for ever: one report in a pause, and none after close, nor a reading
   for (const how of ["serveHttp", "serveDurable"] as const) cases.push((async () => {
     const s = await made(how, false), t = performance.now();
     s.go("g1"); s.h.plan = ["throws"];
-    await until(() => s.h.reads > 7, 6000);
+    await until(() => s.h.reads > 7, LONG);
     const most = Math.ceil((performance.now() - t) / PAUSE) + 1, told = s.h.told.length;
     await s.close();
     const reads = s.h.reads;
@@ -9038,7 +9040,7 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
   for (const how of ["serveHttp", "serveDurable"] as const) cases.push((async () => {
     const s = await made(how, false);
     let n = -1, took: unknown, t = 0, after = 0, lag = 0;
-    try { s.go("g0", ["ok"]); await until(() => s.n() > 0, 6000); t = performance.now(); lag = stood(); s.h.plan = ["ok", "back"]; try { took = s.go("g1", ["ok"]); } catch (e) { took = e; } await until(() => s.n() > 1, 6000); after = performance.now() - t; lag = stood() - lag; n = s.n(); } finally { await s.close(); }
+    try { s.go("g0", ["ok"]); await until(() => s.n() > 0, LONG); t = performance.now(); lag = stood(); s.h.plan = ["ok", "back"]; try { took = s.go("g1", ["ok"]); } catch (e) { took = e; } await until(() => s.n() > 1, LONG); after = performance.now() - t; lag = stood() - lag; n = s.n(); } finally { await s.close(); }
     f.ok(took === "received" && n === 2 && !s.h.told.length && after < 2.7 * PAUSE + lag, `[${b}] ${how}, one low reading of the clock when a step arms its timer: the timer fires a pause later (${n}, 2 expected; ~${Math.round(after)} ms, a pause is ${PAUSE}; ${says(took)}; ${JSON.stringify(s.h.told)})`);
   })());
   // a timer armed again before it fires fires once, at its new deadline; a long one is no work meanwhile
@@ -9046,7 +9048,7 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const s = await made(how, false, undefined, slow), l = await made(how, false, undefined, long);
     // (`before`: a machine that stood still for the timer's wait had it fire before the step that arms it again)
     let n = -1, reads = -1, before = 0;
-    try { l.go("g1"); reads = l.h.reads; s.go("g1"); await sleep(15); before = s.n(); s.go("g2"); await until(() => s.n() > before, 6000); await sleep(2 * PAUSE); n = s.n() - before; reads = l.h.reads - reads; } finally { await s.close(); await l.close(); }
+    try { l.go("g1"); reads = l.h.reads; s.go("g1"); await sleep(15); before = s.n(); s.go("g2"); await until(() => s.n() > before, LONG); await sleep(2 * PAUSE); n = s.n() - before; reads = l.h.reads - reads; } finally { await s.close(); await l.close(); }
     f.ok(n === 1 && reads <= 8, `[${b}] ${how}, a timer armed again before it fires: it fires once (${n}); one 25 days ahead: ${reads} readings of the clock meanwhile, 8 at most`);
   })());
   // the readings of a timer far ahead, whose clock is right, or high once, and those of a clock that stands just before the deadline:
@@ -9103,7 +9105,7 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const s = await made(how, false, undefined, g, {}, undefined, 20);
     let n = -1, late = -1, lag = 0, low = 0;
     try {
-      s.go("g0", ["ok"]); await until(() => s.n() > 0, 6000);
+      s.go("g0", ["ok"]); await until(() => s.n() > 0, LONG);
       s.h.plan = ["ok", "back"]; s.rt.receive("e", "cli", "Go", [], { id: "g1" }); low = performance.now(); await sleep(400);
       const t = performance.now();
       low = t - low;
@@ -9123,7 +9125,7 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     let on = false, left = 0, closing: Promise<void> | undefined;
     const s: Awaited<ReturnType<typeof made>> = await made(how, false, undefined, g, {}, () => { if (!on || --left) return; on = false; closing = s.close(); throw new Error("closed and down"); });
     if (where === "the arming") { on = true; left = 3; s.rt.receive("e", "cli", "Go", [], { id: "g1" }); } else { s.rt.receive("e", "cli", "Go", [], { id: "g1" }); on = true; left = where === "the firing" ? 2 : 1; }
-    await until(() => closing !== undefined, 6000); await closing; await sleep(PAUSE);
+    await until(() => closing !== undefined, LONG); await closing; await sleep(PAUSE);
     f.ok(closing !== undefined && !s.h.told.length, `[${b}] ${how}, a clock whose reading closes the adapter and throws, at ${where}: ${s.h.told.length} reports after the close`);
   })());
   // (another error of that entry is reported all the same, as what it is: here the host's onBreach throws after the reading, at the
@@ -9132,14 +9134,14 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     let hv = 5, on = false, left = 0, closing: Promise<void> | undefined, breaches = 0;
     const s: Awaited<ReturnType<typeof made>> = await made("serveDurable", false, undefined, rearmed, { counters: { H: () => hv }, onBreach: () => { breaches++; throw "boom"; } }, () => { if (!on || --left) return; on = false; closing = s.close(); throw new Error("closed and down"); });
     s.rt.receive("e", "cli", "Go", [], { id: "g1" }); hv = 3; on = true; left = 3;
-    await until(() => closing !== undefined, 6000); await closing; await sleep(PAUSE);
+    await until(() => closing !== undefined, LONG); await closing; await sleep(PAUSE);
     f.ok(breaches === 1 && s.h.told.map((x) => x.text).join() === "a callback of the host threw boom", `[${b}] serveDurable, a firing whose arming of the timer closes the adapter and throws, and whose onBreach throws then: the second is reported, as a callback's (${breaches} breaches; ${JSON.stringify(s.h.told.map((x) => x.text))})`);
   })());
   // a contract timeout, whose clock cannot be read, or is low, in the callback or at the firing
   for (const how of ["serveHttp", "serveDurable"] as const) for (const [plan, reports] of [[["throws", "ok"], 1], [["ok", "throws", "ok"], 1], [["ok", "early", "ok"], 1], [["back", "ok"], 0]] as [Read[], number][]) cases.push((async () => {
     const s = await made(how, false, undefined, reply, { onBreach: () => {} });
     let n = -1;
-    try { s.go("g1", plan); await until(() => s.h.plan.length === 1 && s.n() > 0, 6000); n = s.n(); } finally { await s.close(); }
+    try { s.go("g1", plan); await until(() => s.h.plan.length === 1 && s.n() > 0, LONG); n = s.n(); } finally { await s.close(); }
     // (the durable adapter reads its clock at the wakes of the request in flight too)
     f.ok(n === 1 && (how === "serveDurable" || s.h.told.length === reports) && s.h.told.every((x) => x.of === "e.Late"), `[${b}] ${how}, a contract timeout, the readings ${plan.join()}: it is delivered once (${n}), ${reports} reports (${JSON.stringify(s.h.told)})`);
   })());
@@ -9148,7 +9150,7 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     let hv = 5;
     const breaches: string[] = [], s = await made(how, false, undefined, counted, { counters: { H: () => hv }, onBreach: (_e: string, x: string[]) => { breaches.push(...x); } });
     let n = -1;
-    try { s.go("g1", ["ok", "throws", "ok"]); hv = 3; await until(() => s.h.plan.length === 1 && s.n() > 0, 6000); n = s.n(); } finally { await s.close(); }
+    try { s.go("g1", ["ok", "throws", "ok"]); hv = 3; await until(() => s.h.plan.length === 1 && s.n() > 0, LONG); n = s.n(); } finally { await s.close(); }
     f.ok(n === 1 && breaches.length === 1 && s.h.told.length >= 1 && s.h.told.every((x) => /clock is down/.test(x.text)), `[${b}] ${how}, a timeline moved back and a clock that throws at a firing: the timer fires once (${n}), the breach told once (${breaches.length}; ${JSON.stringify(s.h.told)})`);
   })());
   // the same, the host having taken an entry on the instance from onBreach before the firing's error is thrown
@@ -9156,7 +9158,7 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     let hv = 5, inner = 0;
     const s: Awaited<ReturnType<typeof made>> = await made(how, false, undefined, counted, { counters: { H: () => hv }, onBreach: () => { if (!inner++) s.rt.tick("e"); } });
     let n = -1;
-    try { s.go("g1", ["ok", "throws", "ok"]); hv = 3; await until(() => s.h.plan.length === 1 && s.n() > 0, 6000); n = s.n(); } finally { await s.close(); }
+    try { s.go("g1", ["ok", "throws", "ok"]); hv = 3; await until(() => s.h.plan.length === 1 && s.n() > 0, LONG); n = s.n(); } finally { await s.close(); }
     f.ok(n === 1 && inner === 1 && s.h.told.length >= 1 && s.h.told.every((x) => /clock is down/.test(x.text)), `[${b}] ${how}, a clock that throws at a firing that found a breach, whose onBreach takes an entry on the instance: the timer fires once (${n}; ${inner} breaches; ${JSON.stringify(s.h.told)})`);
   })());
   // an error that is not of the clock of this step ends it once: that of an entry on another instance, let through by
@@ -9169,29 +9171,29 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
       s.h.plan = [what === "throws" ? "throws" : "back"];
       try { s.rt.receive("other", "cli", "Go", [], { id: `o${calls}` }); } finally { s.h.plan = ["ok"]; }
     } });
-    try { s.rt.receive("other", "cli", "Go", [], { id: "o0" }); s.go("g1"); await until(() => calls > 0, 6000); await sleep(4 * PAUSE); } finally { await s.close(); }
+    try { s.rt.receive("other", "cli", "Go", [], { id: "o0" }); s.go("g1"); await until(() => calls > 0, LONG); await sleep(4 * PAUSE); } finally { await s.close(); }
     f.ok(calls === 1 && s.h.told.some((x) => x.of === "e.T"), `[${b}] ${how}, a refused firing whose onViolation takes an entry on another instance, whose clock ${what}: the firing is made once (${calls} times; ${JSON.stringify(s.h.told)})`);
   })());
   for (const how of ["serveHttp"] as const) cases.push((async () => {
     let tries = 0, reads = 0, armed = false;
     const told: string[] = [], { rt, close } = await madeAs(mod, how, asks, { clock: () => { if (armed && ++reads === 2) throw "down"; return Date.now(); }, externals: { ok: () => { tries++; throw "down"; } } }, { peers: {}, retryDelay: PAUSE, onError: (e: Error) => { told.push(says(e)); } });
-    try { rt.receive("e", "cli", "Go", [], { id: "g1" }); armed = true; await until(() => tries > 0, 6000); await sleep(4 * PAUSE); } finally { await close(); }
+    try { rt.receive("e", "cli", "Go", [], { id: "g1" }); armed = true; await until(() => tries > 0, LONG); await sleep(4 * PAUSE); } finally { await close(); }
     f.ok(tries === 1 && told.length === 2, `[${b}] ${how}, a clock that throws a value once, then a step that throws the same: the step is made once (${tries}; ${JSON.stringify(told)})`);
   })());
   // a firing the model cannot take for another reason than its instant (it arms a timer past the exact integers of the clock) is lost
   // to its step, as before: tried again, it would be refused for ever
   for (const how of ["serveHttp", "serveDurable"] as const) cases.push((async () => {
     const s = await made(how, false, undefined, ahead, { clock: () => Number.MAX_SAFE_INTEGER - 1e9 + Math.floor(performance.now()) });
-    try { s.go("g1"); await until(() => s.h.told.length > 0, 6000); await sleep(4 * PAUSE); } finally { await s.close(); }
+    try { s.go("g1"); await until(() => s.h.told.length > 0, LONG); await sleep(4 * PAUSE); } finally { await s.close(); }
     f.ok(s.h.told.length === 1 && /not one the model can take/.test(s.h.told[0]!.text), `[${b}] ${how}, a firing whose handler arms a timer past the exact integers: reported once (${JSON.stringify(s.h.told)})`);
   })());
   // a clock whose reading closes the adapter, in a timer's callback or as a step arms: no step after, nor a reading
   for (const how of ["serveHttp", "serveDurable"] as const) for (const where of ["the callback", "the arming"] as const) cases.push((async () => {
     let on = false, left = 0, closing: Promise<void> | undefined, reads = 0;
     const s: Awaited<ReturnType<typeof made>> = await made(how, false, undefined, g, {}, () => { if (!on || --left) return; on = false; closing = s.close(); queueMicrotask(() => { reads = s.h.reads; }); });
-    s.go("g0"); await until(() => s.n() > 0, 6000);
+    s.go("g0"); await until(() => s.n() > 0, LONG);
     if (where === "the arming") { on = true; left = 2; try { s.go("g1"); } catch { /* (the durable run has stopped) */ } } else { s.go("g1"); on = true; left = 1; }
-    await until(() => closing !== undefined, 6000); await closing; await sleep(2 * PAUSE);
+    await until(() => closing !== undefined, LONG); await closing; await sleep(2 * PAUSE);
     const more = s.h.reads - reads;
     let n = 1;
     try { n = s.n(); } catch { /* (the same) */ }
@@ -9202,13 +9204,13 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     // (another deadline, and nothing between the two steps)
     const s = await made("serveHttp", false, undefined, slow), busy = () => { for (const t = performance.now(); performance.now() - t < 3;); };
     let n = -1;
-    try { s.go("g0", ["ok", "throws"]); busy(); s.go("g1", ["ok"]); busy(); s.go("g2"); await until(() => s.h.told.length > 0 && s.n() > 0, 6000); await sleep(2 * PAUSE); n = s.n(); } finally { await s.close(); }
+    try { s.go("g0", ["ok", "throws"]); busy(); s.go("g1", ["ok"]); busy(); s.go("g2"); await until(() => s.h.told.length > 0 && s.n() > 0, LONG); await sleep(2 * PAUSE); n = s.n(); } finally { await s.close(); }
     f.ok(n === 1 && s.h.told.length === 1, `[${b}] serveHttp, a clock down as one step arms a timer that the next arms again: reported once (${JSON.stringify(s.h.told)}), and the timer fires once (${n})`);
   })());
   // no try at all: the message is lost, and says why
   cases.push((async () => {
     const lost: string[] = [], s = await mod.H.serveHttp(out, {}, { peers: {}, attempts: 0, onLost: (_o, why) => { lost.push(why); } });
-    try { s.runtime.receive("e", "cli", "Go", [], { id: "g1" }); await until(() => lost.length > 0, 6000); } finally { await s.close(); }
+    try { s.runtime.receive("e", "cli", "Go", [], { id: "g1" }); await until(() => lost.length > 0, LONG); } finally { await s.close(); }
     f.ok(lost.length === 1 && /attempts: 0/.test(lost[0]!), `[${b}] serveHttp, attempts 0: the message is lost, and says why (${JSON.stringify(lost)})`);
   })());
   // `peers` that cannot be read: a try that failed, tried again; the message lost after the tries; the queue goes on
@@ -9224,8 +9226,8 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     try {
       // (in the durable adapter an error of the transport goes to the entry, rule H: its step is taken)
       for (const id of ["g1", "g2"]) try { s.runtime.receive("e", "cli", "Go", [], { id }); } catch (e) { if (how === "serveHttp" || says(e) !== "the peers are down") throw e; }
-      await until(() => got.length + lost.length >= 2, 6000);
-    } finally { ended = await Promise.race([s.close().then(() => true), sleep(5000).then(() => false)]); sink.closeAllConnections(); sink.close(); }
+      await until(() => got.length + lost.length >= 2, LONG);
+    } finally { ended = await Promise.race([s.close().then(() => true), sleep(LONG).then(() => false)]); sink.closeAllConnections(); sink.close(); }
     f.ok(ended, `[${b}] ${how}, peers that cannot be read: the close ends`);
     f.ok((times === 1 ? got.length === 2 && got[0]! < got[1]! && !lost.length : !got.length && lost.length === 2 && lost.every((x) => /cannot be read: the peers are down/.test(x)) && n === 6 && [1, 2, 4, 5].every((k) => at[k]! - at[k - 1]! >= PAUSE - 2)),
       `[${b}] ${how}, peers that cannot be read ${times === 1 ? "at the first try" : "at any"}: ${times === 1 ? "both messages arrive, in order" : "both messages lost, and said so"} (${got.join()} arrived; lost ${JSON.stringify(lost)}; ${n} readings, at ${at.map((x) => Math.round(x - at[0]!)).join()} ms)`);
@@ -9255,12 +9257,12 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
       let closed = false;
       try {
         for (const id of ["g1", "g2"]) s.runtime.receive("e", "cli", "Go", [], { id, ack: () => {} } as { id: string });
-        await until(() => (what === "deferred" ? got.length >= 7 : what === "another 503" ? lost.length >= 2 : what === "a close" ? got.length >= 1 : told.length > 0), 6000);
+        await until(() => (what === "deferred" ? got.length >= 7 : what === "another 503" ? lost.length >= 2 : what === "a close" ? got.length >= 1 : told.length > 0), LONG);
         // (the answer to the first POST, before the close)
         if (what === "a close") await sleep(PAUSE);
       } finally {
         // (a close that waits for the hour is the failure, not the end of this test)
-        closed = await Promise.race([s.close().then(() => true), sleep(5000).then(() => false)]);
+        closed = await Promise.race([s.close().then(() => true), sleep(LONG).then(() => false)]);
         sink.closeAllConnections(); sink.close();
       }
       const [m1, m2] = [...new Set(got)], n1 = got.filter((x) => x === m1).length, saw = `${got.join()} arrived; lost ${JSON.stringify(lost)}; told ${JSON.stringify(told)}`;

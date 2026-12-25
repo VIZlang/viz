@@ -1119,7 +1119,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     };
   };
   /** For the self-check: whether `s`, a state of the replay, has its lists in the places of the record of state `id`: the
-   *  entries of the collections (of the run's own state only when there is none), and the memo when it is kept as stored. The two are then one, up to a
+   *  entries of the collections and the memo when it is kept as stored. (The run's own state is looked at only when the program has no
+   *  collection: with one and no pair, neither its entries nor its memo is.) The two are then one, up to a
    *  one-to-one renaming of the values, the message ids and the clocks. The conversations are left aside, since layer B orders them */
   const inPlaces = (s: State, id: number): boolean => {
     const r = stored(timed ? disc[id] : id), there = new Map<unknown, unknown>(), back = new Map<unknown, unknown>();

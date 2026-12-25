@@ -243,7 +243,7 @@ The other ways to a counterexample have no assignment of their own:
 
 The first replay does not sort the memo, and claims the invariant of the entries of the mate only. With `VIZ_SELFCHECK_ENCODING=1`, `stand` compares the
 state that it gives with the decoded record, list by list and place by place, up to a one-to-one renaming of the values and the clocks
-(`inPlaces`), and the check stops if they differ. So a new way to a state that forgot the order ends in an error in the tests, also when the counterexample comes out right.
+(`inPlaces`), and the check stops if they differ. With a map or a set and no pair it looks at neither the entries nor the memo. So a new way to a state that forgot the order ends in an error in the tests, also when the counterexample comes out right.
 
 What the proof uses of the parts of a state that can hold a clock: a timer of an entry is a field that `handlesOf` meets with the instants of
 that entry, in the order of the entries; a date is an index in its field, with no clock, and the clocks of the date clock itself come after the lists; the

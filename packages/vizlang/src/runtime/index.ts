@@ -2773,6 +2773,12 @@ export class Runtime {
     }
   }
 
+  /** Whether a message sent is still in flight: `id` as `settle` takes it, so a replay's copy is told from the reply whose id
+   *  it has (`snapshot` gives the ids on the wire) */
+  inFlight(entity: string, id: string): boolean {
+    return [...(this.instances.get(entity)?.inflight.values() ?? [])].some((ids) => ids.includes(id));
+  }
+
   /** F1: the ids the replies of the `dedup` record of message `dedId` on port `i`, in the conversation of key `k`,
    *  were sent with, which its replay's `fresh` copies keep */
   private replyIds(inst: Instance, i: number, k: Value | null, dedId: number | undefined, fresh: number): string[] {
