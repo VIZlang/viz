@@ -222,6 +222,7 @@
 // mainParallel). --jobs must be a whole number of 1 or more.
 import fs from "node:fs";
 import os from "node:os";
+import v8 from "node:v8";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkArgs, partOf, passed } from "./durable-args.js";
@@ -15779,9 +15780,16 @@ async function workerMain(): Promise<void> {
   process.on("message", (m: { id: number; unit: Unit } | null) => {
     if (m === null) return leave();
     runUnit(m.unit).then((r) => r, (e: unknown) => ({ kind: "error", text: String((e as Error)?.stack ?? e) }) as Result)
-      .then((r) => process.send!({ id: m.id, r }));
+      .then((r) => process.send!({ id: m.id, r, code: codeSpace() }));
   });
 }
+
+/** The bytes of compiled code that this process holds. Each mutation imports a copy of the sources, which Node never lets go,
+ *  so a worker grows with each unit, and V8 has a room for code of its own, smaller than the heap's limit: a process that finds no
+ *  place there ends with "heap out of memory". */
+const codeSpace = (): number => v8.getHeapSpaceStatistics().filter((x) => /^code_/.test(x.space_name)).reduce((a, x) => a + x.space_used_size, 0);
+/** a worker that holds more compiled code than this takes no other unit: a new one does */
+const CODE_MAX = Number(process.env.VIZ_DURABLE_CODE_MAX ?? 80 * 1024 * 1024);
 
 /** the workers: a unit goes to a free worker, which takes first a waiting part of a pair it has already loaded (its
  *  traces and generated module are kept per process) among the next few */
@@ -15800,15 +15808,22 @@ class Pool {
   private spawn() {
     const c = fork(fileURLToPath(import.meta.url), process.argv.slice(2), { env: { ...process.env, [WORKER]: "1" } });
     const w: Pool["workers"][number] = { c, keys: new Set() };
-    c.on("message", (m: { id: number; r: Result }) => {
+    c.on("message", (m: { id: number; r: Result; code: number }) => {
       const job = w.job!;
       w.job = undefined;
+      if (process.env.VIZ_DURABLE_CODE_SHOW) console.error(`code ${c.pid} ${job.unit.kind} ${(m.code / 1048576).toFixed(1)} MiB`);
+      if (m.code > CODE_MAX) { this.workers = this.workers.filter((x) => x !== w); if (c.connected) c.disconnect(); }
       job.done(m.r);
       this.pump();
     });
     c.on("exit", (code, signal) => {
       this.workers = this.workers.filter((x) => x !== w);
-      if (w.job) { w.job.done({ kind: "error", text: `a worker stopped (${signal ?? `exit code ${code}`}) while it ran ${JSON.stringify(w.job.unit)}` }); w.job = undefined; }
+      if (w.job) {
+        const text = `a worker stopped (${signal ?? `exit code ${code}`}) while it ran ${JSON.stringify(w.job.unit)}`;
+        console.error(`durable-runtime: ${text}`); // at once: its turn to be printed may be hours away
+        w.job.done({ kind: "error", text });
+        w.job = undefined;
+      }
       this.pump();
     });
     this.workers.push(w);
