@@ -135,9 +135,54 @@ service S { provides cli: C max 1  external pure aa(l: K): bool  external pure z
   }
 }`,
 };
+// a map or a set with two entries that nothing tells apart (`tied`), each of them in a call with one of two values that then
+// the memo alone holds: the run has the two entries in the order they came in, the search in the order of its stored form
+const tied = (calls: string, map: boolean, timed: boolean): Program => ({
+  service: `type K = opaque
+contract C { key k: K  message Put(a: K)  message Ok  message Go  message Use(l: K, m: K)  message Yes  message Late
+  protocol { initial A  A ? Put -> B  B ! Late -> E  B ! Ok -> D  D ? Put -> F  F ! Late -> E  F ! Ok -> G  G ? Go -> H  H ! Ok -> U  U ? Use -> V  V ! Yes -> E } }
+service S { provides cli: C max 1  external pure ff(a: K, l: K): bool  property p: never cli!Late${timed ? "  time { timer lag 0ms }" : ""} }`,
+  component: `component X for S {
+  var q: ${map ? "map K -> { c: int[0..1] }" : "set K"} max 2
+  var one: K
+  var two: K
+  var was: K
+  var done: bool = false
+  var ph: int[0..2] = 0
+${timed ? "  timer t  on t { }\n" : ""}  on cli[c]?Put(k) {
+    if done and c == was { send cli[c]!Late }
+    else {
+      if size(q) == 0 { ${map ? "q[k] = { c: 1 }" : "add k to q"}  one = k }
+      else { if size(q) == 1 and not (k in q) { ${map ? "q[k] = { c: 0 }" : "add k to q"}  two = k  ph = 1 } }
+      send cli[c]!Ok } }
+  on cli[c]?Go { if ph == 1 { ${map ? "q[two] = { c: 1 }  " : ""}ph = 2 }  send cli[c]!Ok }
+  on cli[c]?Use(l, m) {
+    if ph == 2 and l != c and m != c and l != m and not (l in q) and not (m in q) and not (c in q) { ${calls} }
+    send cli[c]!Yes }
+}`,
+});
+const ONE_FIRST = "if ff(one, l) { if ff(two, m) { done = true  was = c } }", TWO_FIRST = "if ff(two, m) { if ff(one, l) { done = true  was = c } }";
+// two timers whose periods drift apart: one discrete part has hundreds of zones, and most successors are states already stored
+const MANY_ZONES: Program = {
+  service: `contract G { message Go  protocol { initial A  A ? Go -> E } }
+contract C { message M0  message M1  message M2  message Bad  queue 1  protocol { initial A  A ? M0 -> A  A ? M1 -> A  A ? M2 -> A  A ! Bad -> A } }
+service S { provides c: C  provides g: G  time { timer lag 1ms }  property p: never c!Bad }`,
+  component: `component X for S {
+  timer a
+  timer b
+  var on1: bool = false
+  on g?Go { if not on1 { on1 = true  start a after 300ms  start b after 10ms } }
+  on a { start a after 300ms }
+  on b { start b after 10ms }
+  on c?M0 { on1 = on1 }
+  on c?M1 { on1 = on1 }
+  on c?M2 { on1 = on1 }
+}`,
+};
 const DONE = "send web!Done", DONE_UNLESS_ZZ = "if zz(m) { send web!Bad } else { send web!Done }", DONE_UNLESS_AA = "if aa(m) { send web!Bad } else { send web!Done }";
 const DIRECTED: Record<string, Program> = {
   pieces: PIECES, ordered: ordered(true), "ordered, no time": ordered(false), memo: memo(DONE), "memo, a set": memo(DONE, true), "memo closed": MEMO_CLOSED,
+  tied: tied(ONE_FIRST, true, false), "tied, with time": tied(ONE_FIRST, true, true), "many zones": MANY_ZONES,
 };
 
 /** the counterexamples of the accelerated search itself, after a jump and after a tail */
@@ -186,23 +231,33 @@ if (!FIND) {
 if (!FIND) for (const [what, p, states, value] of [
   ["a program that ended in an internal error", memo(DONE), 1528, "#1"], ["without time", MEMO_CLOSED, 11630, "#1,#1"],
   ["with a set", memo(DONE, true), 1528, "#1"], ["with a set, by zz", memo(DONE_UNLESS_ZZ, true), 1528, "#1"], ["with a set, by aa", memo(DONE_UNLESS_AA, true), 1530, "#2"],
+  // (entries that tie: the first and the third ended in the internal error; the others gave this)
+  ["entries that tie", tied(ONE_FIRST, true, false), 8657, "#3"], ["entries that tie, the calls exchanged", tied(TWO_FIRST, true, false), 8657, "#3"],
+  ["entries that tie, with time", tied(ONE_FIRST, true, true), 8657, "#3"], ["entries that tie, with time, the calls exchanged", tied(TWO_FIRST, true, true), 8657, "#3"],
+  ["the entries of a set that tie, with time", tied(ONE_FIRST, false, true), 8657, "#2"],
 ] as const) {
   let got = "";
   try { const r = sources.check(p.service, p.component, { maxStates: 20_000 }); got = r.result === "violation" ? `${r.states} states, ${r.steps.map((x) => x.act).filter((a) => a?.type === "env_send").pop()?.values}` : r.result; } catch (e) { got = (e as Error).message; }
   line(got === `${states} states, ${value}`, `two values in the memo alone, ${what}: ${got}`);
 }
 
+// what the search with time costs: the zones it compares, for a program with many of them for one discrete part (1,132 states
+// and 3,549 successors). A successor that is a state already stored is found by its record and its zone, not by a scan
+const zonesOf = (c: Checker): string => { const stats: NonNullable<CheckOptions["stats"]> = {}, r = c.check(MANY_ZONES.service, MANY_ZONES.component, { stats }); return r.result === "proved" && r.states === 1132 && stats.compared! > 0 && stats.compared! <= 100_000 ? "" : `${r.result}, ${stats.compared} zones compared`; };
+line(zonesOf(sources) === "", `the zones compared for many of one discrete part: ${zonesOf(sources)}`);
+
 // what a step throws to ask for a choice
 line(sources.signals() === "", `what asks for a choice is an Error with its message and no stack trace: ${sources.signals()}`);
 
 /** how a mutation is seen: the program as it is, or as a host's own component, or with every hash the same; or by what asks for
  *  a choice, with no program */
-type Way = "check" | "host" | "constant hash" | "signals";
+type Way = "check" | "host" | "constant hash" | "signals" | "zones compared";
 /** (`options`: a place in OPTIONS, or one past its end for the default options with a larger budget) */
 type Found = [generator: string, seed: number, options: number, way?: Way];
 /** what is wrong with a checker on one program: the self-check stops it, or its result is not the one of the sources */
 const wrong = (c: Checker, [name, seed, option, way = "check"]: Found): string => {
   if (way === "signals") return c.signals();
+  if (way === "zones compared") return zonesOf(c);
   const p = all[name](seed), hash = way === "constant hash", how = way === "host" ? way : "check";
   const own = option < OPTIONS.length ? OPTIONS[option][1] : { maxStates: 20_000 }, opts = hash ? { ...own, maxStates: FEW } : own;
   const got = outcome(c, p, opts, true, hash, how);
@@ -211,7 +266,7 @@ const wrong = (c: Checker, [name, seed, option, way = "check"]: Found): string =
 };
 /** the generators of the mutations: also one without time, whose maps and sets have more entries */
 const all: typeof generators = { ...generators, collections: generateCollections, ...Object.fromEntries(Object.entries(DIRECTED).map(([name, p]) => [name, () => p])) };
-const K = "check/keyed.ts" as const;
+const K = "check/keyed.ts" as const, D = "check/dbm.ts" as const;
 type Seen = Mutation & { by: Found };
 const MUTATIONS: Seen[] = [
   // the encoder leaves out a part of time, or orders it otherwise
@@ -242,6 +297,13 @@ const MUTATIONS: Seen[] = [
   { name: "the values present are always in the order of their names", by: ["memo, a set", 1, 0], file: K, from: "host || (timed && n > 1", to: "host || (timed && n < 1" },
   { name: "a replay that takes another successor is not tried in the stored order", by: ["memo", 1, 0], file: K, from: "if (!(e instanceof ReplayMiss) || !sem.pure.size) throw e;", to: "throw e;" },
   { name: "the replay keeps the memo in the order of its calls", by: ["memo closed", 1, OPTIONS.length], file: K, from: "if (!memoAsStored || !s.px || s.px.length < 2) return s;", to: "if (s) return s;" },
+  { name: "the replay by pairs keeps the memo in the order of the run's calls", by: ["tied", 1, OPTIONS.length], file: K, from: "    if (!memoAsStored) return { ...s, v", to: "    if (s) return { ...s, v" },
+  { name: "the replay by pairs keeps the memo in the order of the run's calls, with time", by: ["tied, with time", 1, OPTIONS.length], file: K, from: "    if (!memoAsStored) return { ...s, v", to: "    if (s) return { ...s, v" },
+  // the look-up of a state by its record and zone
+  { name: "a state already stored is looked for among all the zones of its record", by: ["many zones", 1, 0, "zones compared"], file: K, from: "let known = same.length > ZoneTable.FEW && exact.has(k.d, k.zone);", to: "let known = false;" },
+  { name: "the table of zones loses its states when it grows", by: ["many zones", 1, 0, "zones compared"], file: D, from: "if (ids[i] !== 0) this.put(", to: "if (ids[i] < 0) this.put(" },
+  { name: "the table of zones finds a state by its hash alone", by: ["many zones", 1, 0, "constant hash"], file: D, from: "      if (k >= 0) return true;", to: "      return true;" },
+  { name: "the table of zones does not compare the record", by: ["many zones", 1, 0, "constant hash"], file: D, from: "this.disc[id] === d && o.length", to: "o.length" },
   // a host's own component with time
   { name: "a host's state is any state in the replay", by: ["memo", 1, 0, "host"], file: K, from: "    const same = store.equals(r);", to: "    const same = host && timed ? true : store.equals(r);", also: [["if (selfCheck && same !== ((host", "if (selfCheck && !(host && timed) && same !== ((host"]] },
   { name: "a host's component is accelerated where its discrete part changes", by: ["periodic", 4, 3, "host"], file: K, from: "if (!c || disc[id] !== k.d) return [k];", to: "if (!c || (!host && disc[id] !== k.d)) return [k];" },

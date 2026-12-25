@@ -25,9 +25,9 @@ import { RService, RType, Value, typeName } from "../lang/typecheck.js";
 import { Clocks, datesOf, format, startBefore } from "../lang/dates.js";
 import { gaps, ordOut, orderedIn } from "../lang/ordered.js";
 import { Renderer } from "../run/render.js";
-import { Action, Conv, Ded, MAX_EXTERNAL_CALLS, Msg, Semantics, State, StepResult, entryTimersOf, opaqueIn, readLimitText, termText } from "../run/step.js";
+import { Action, Conv, Ded, MAX_EXTERNAL_CALLS, Memo, Msg, Semantics, State, StepResult, entryTimersOf, opaqueIn, readLimitText, termText } from "../run/step.js";
 import { run as runTrace } from "../run/run.js";
-import { Zone, le } from "./dbm.js";
+import { Zone, ZoneTable, le } from "./dbm.js";
 import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, handlesOf, normalize, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
 import { Acceleration, CheckOptions, CheckResult, DEFAULT_MAX_STATES, Step, cutResult } from "./explore.js";
 import { ComponentImpl, isOwnComponent } from "./impl.js";
@@ -867,6 +867,11 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
    *  inside a stored zone of the same discrete state adds nothing, since every successor of it is inside a
    *  successor of the stored one */
   const byRecord: number[][] = [];
+  /** and the states of a record that has more than a few, found by their record and zone: a successor is most often a state
+   *  already stored, and the scan for a zone around it is for the others */
+  const exact = new ZoneTable(disc, zones, encodingHooks.constantHash);
+  /** the zones that the scan compared (for the test of what it costs) */
+  let scanned = 0;
   /** for the self-check, what the text keys kept: the keys of the states, and the states of each discrete text */
   const selfStates = new Set<string>(), selfDiscrete = new Map<string, number[]>();
   /** With time: adds a successor unless its zone is inside a stored zone of its discrete part (so also when the state
@@ -875,8 +880,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const same = (byRecord[k.d] ??= []), id = disc.length;
     // (tests: offered for each successor that is not the same state as one stored)
     if (opts.discrete && !same.some((i) => zones[i].encode() === k.zone.encode())) opts.discrete.add(host ? store.decode(k.d) as string : JSON.stringify(store.decode(k.d)));
-    let known = false;
-    for (let i = 0; i < same.length && !known; i++) known = k.zone.within(zones[same[i]]);
+    let known = same.length > ZoneTable.FEW && exact.has(k.d, k.zone);
+    for (let i = 0; i < same.length && !known; i++) { scanned++; known = k.zone.within(zones[same[i]]); }
     if (selfCheck) {
       const text = selfKeys[k.d], key = `${text}|${k.zone.encode()}`, ids = selfDiscrete.get(text) ?? [];
       // what the text keys decided: a state with this key, or a zone around it among those with its discrete text
@@ -890,6 +895,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     zones.push(k.zone);
     parent.push(from);
     how.push(h);
+    if (same.length > ZoneTable.FEW) for (const i of same.length === ZoneTable.FEW + 1 ? same : [id]) exact.add(i);
   };
   let transitions = 0;
 
@@ -983,7 +989,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     for (const x of lists) x.length = 0;
     for (const x of maps) x.clear();
     store.release();
-    if (opts.stats) opts.stats.kept = lists.reduce((a, x) => a + x.length, 0) + maps.reduce((a, x) => a + x.size, 0) + store.held();
+    exact.release();
+    if (opts.stats) opts.stats.kept = lists.reduce((a, x) => a + x.length, 0) + maps.reduce((a, x) => a + x.size, 0) + store.held() + exact.held();
     const r: CheckResult = exploreKeyed(service, impl, { ...opts, accelerate: false, brokers: undefined, stats: undefined });
     const plain = opts.timing ? { ...r, ...ms() } : r;
     if (plain.result !== "inconclusive") return plain;
@@ -1041,7 +1048,14 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   };
   /** The maps, whose entries are pairs of a key and a record; an entry of a set is its key */
   const maps = new Set(impl.variables().filter((v) => v.type.k === "map").map((v) => v.name));
-  /** `s` with the entries of each collection in the order that `by` has their keys; null when their keys differ */
+  /** The memo `px` with its entries in the order of `by`, which has the same calls; null when it does not */
+  const memoAs = (px: State["px"], by: State["px"]): State["px"] | null => {
+    if (!px || !by) return px === by || !px?.length && !by?.length ? px : null;
+    const key = (m: Memo) => JSON.stringify([m.n, m.a]), of = new Map(px.map((m) => [key(m), m]));
+    return px.length === by.length && by.every((m) => of.has(key(m))) ? by.map((m) => of.get(key(m))!) : null;
+  };
+  /** `s` with the entries of each collection in the order that `by` has their keys, and those of the memo when it is kept as
+   *  the stored form has it (its values take their names from that order); null when their keys differ */
   const orderedAs = (s: State, by: State): State | null => {
     const v = { ...s.v } as Record<string, unknown>;
     for (const c of colls) {
@@ -1050,7 +1064,9 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       if (xs.length !== ys.length || !ys.every((e) => of.has(key(e)))) return null;
       v[c] = ys.map((e) => of.get(key(e)));
     }
-    return { ...s, v: v as State["v"] };
+    if (!memoAsStored) return { ...s, v: v as State["v"] };
+    const px = memoAs(s.px, by.px);
+    return px === null ? null : { ...s, v: v as State["v"], ...(px ? { px } : {}) };
   };
   /** The replay's way from one state of the chain to the next: given the state `cur` of the run and its zone, its successor
    *  with the stored form of state `id`: the one of the same number, or with collections (whose entries the stored state has
@@ -1589,7 +1605,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       if (count() > maxStates) over = true;
     }, undefined, () => over);
     firstCut = keepCut ?? cutHere;
-    if (opts.stats) { opts.stats.jumps = jumps; opts.stats.tails = tails; opts.stats.stepped = stepped; }
+    if (opts.stats) { opts.stats.jumps = jumps; opts.stats.tails = tails; opts.stats.stepped = stepped; if (timed) opts.stats.compared = scanned + exact.compared; }
     if (f) return jumps || tails ? plainViolation(id, f, before) : violation(id, f, before);
     if (over) return stopped(budgetResult());
     return null;
