@@ -479,10 +479,10 @@ async function storedOverHttp(serve: typeof serveDurable): Promise<string | null
     if (gone.status !== 500 || gone.body.code !== "runtime.recorded_not_run") return `a message whose record left the horizon, over HTTP: ${JSON.stringify(gone)}`;
     const again = await post("g1", "Go", { d: "2027-03-28T04:00" });
     if (again.status !== 200) return `a retry of a message taken before, over HTTP: ${JSON.stringify(again)}`;
-    // a sender of serveHttp makes its tries, then tells its host that the message is lost, as after any 5xx
-    const lost: string[] = [], http = await serveHttp(gSender, {}, { peers: { cli: srv.url }, retryDelay: 1, onLost: (m, why) => { lost.push(`${m.msg}: ${why}`); } });
+    // a sender of serveHttp knows that the message was not taken: it makes its `attempts`, then tells its host that it is lost
+    const lost: string[] = [], http = await serveHttp(gSender, {}, { peers: { cli: srv.url }, attempts: 3, retryDelay: 1, onLost: (m, why) => { lost.push(`${m.msg}: ${why}`); } });
     try { http.runtime.receive("e", "in", "Do", []); for (let k = 0; k < 100 && !lost.length; k++) await new Promise((r) => setTimeout(r, 10)); } finally { await http.close(); }
-    if (lost.join() !== "Ping: HTTP 503") return `a message of a serveHttp sender: ${lost.join() || "not lost"}`;
+    if (lost.join() !== "Ping: HTTP 503 runtime.tz_stored_mismatch") return `a message of a serveHttp sender: ${lost.join() || "not lost"}`;
     await new Promise((r) => setTimeout(r, 50));
     return errors.length ? `the adapter fires a timer of other rules: ${errors.join("; ")}` : null; // (its deadline is past at this clock)
   } finally { await srv.close(); }

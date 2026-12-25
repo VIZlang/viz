@@ -71,8 +71,9 @@ of section 3 were run against that code.
 ### 2.1 The table
 
 "Model" is the step function (`Semantics.step`, what `viz check` and `viz run` explore). "Runtime" is `Runtime.receive`
-and `serveHttp`. "Sender" is what a VIZ sender's `serveHttp` does with the answer (`send`: a status below 500 settles
-the message; a 5xx or a network error is retried, `attempts` times, then the message is lost and passed to `onLost`).
+and `serveHttp`. "Sender" is what a VIZ sender's `serveHttp` did with the answer when this was written (`send`: a status below 500
+settled the message; a 5xx or a network error was retried, `attempts` times, then the message was lost and passed to
+`onLost`). What it does since is in durable-l0.md, L0-F19.
 
 | # | Cause | Model | Runtime and HTTP | Sender | Position | Copies, redelivery |
 |---|---|---|---|---|---|---|

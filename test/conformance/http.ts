@@ -1,8 +1,9 @@
 // The conformance harness over HTTP: the runtime behind its HTTP adapter (packages/vizlang/src/runtime/http.ts), and
 // a peer server that plays every peer. Every message crosses a socket: the harness POSTs the messages it delivers,
 // and the runtime POSTs the messages it sends to the peer server, which holds each request until the trace says the
-// peer takes the message (200) or the network loses it (503, with one try, so the runtime gives it up). The adapter
-// POSTs the messages of one queue one at a time (L0-F2): the next one arrives once the peer answered the previous.
+// peer takes the message (200) or the network loses it (404: it was not taken, and no later try would be, so the runtime
+// settles it as lost). The adapter POSTs the messages of one queue one at a time (L0-F2): the next one arrives once the
+// peer answered the previous.
 import http from "node:http";
 import { RService, Value } from "../../packages/vizlang/src/lang/typecheck.js";
 import { Generated, Outbound } from "../../packages/vizlang/src/runtime/index.js";
@@ -24,10 +25,10 @@ async function served(generated: Generated, service: RService): Promise<OverHttp
   // ---- the peer server: every request is a message the runtime sent
   const arrived = new Map<string, { o: Outbound; res: http.ServerResponse }>();
   let wake: (() => void) | null = null;
-  // once the harness closes, every request is answered as lost at once (a message queued behind one it held)
+  // once the harness closes, every request is answered as taken at once (a message queued behind one it held)
   let closing = false;
   const peer = http.createServer((req, res) => {
-    if (closing) { req.resume(); req.on("end", () => res.writeHead(503).end()); return; }
+    if (closing) { req.resume(); req.on("end", () => res.writeHead(200).end()); return; }
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => chunks.push(c));
     req.on("end", () => {
@@ -52,7 +53,8 @@ async function served(generated: Generated, service: RService): Promise<OverHttp
   const vt = new VirtualTime();
   const rt = await serveHttp(w.generated, { externals: ext.externals, ...MODEL_OPTIONS, ...vt.options, counters: vt.counters(generated) }, {
     peers: Object.fromEntries(service.ports.map((p) => [p.name, peerUrl])),
-    attempts: 1,
+    // (a request is held for as long as the trace says nothing of it: a try that ended without an answer would be sent on)
+    timeout: 3_600_000,
   });
   // every message the runtime hands to its adapter, by id: a message queued behind one the peer holds has not reached
   // the peer yet (L0-F2), and the harness reads it here
@@ -105,7 +107,12 @@ async function served(generated: Generated, service: RService): Promise<OverHttp
     async settle(port, id, how) {
       // a message queued behind another of its queue arrives once that one was answered (L0-F2)
       const deadline = Date.now() + 10_000;
-      while (!arrived.has(id) && Date.now() <= deadline) await new Promise<void>((r) => { wake = r; setTimeout(r, 50); });
+      while (!arrived.has(id) && Date.now() <= deadline) {
+        // (one before it that a contract timeout discarded: the trace says no more of it, so its request is answered here)
+        const flying = Object.values(rt.runtime.snapshot(entity).in_flight).flat();
+        for (const [i, b] of arrived) if (b.o.port === port && b.o.entity === entity && !flying.includes(i)) { arrived.delete(i); handed.delete(i); b.res.writeHead(200).end(); }
+        await new Promise<void>((r) => { wake = r; setTimeout(r, 50); });
+      }
       const a = arrived.get(id);
       if (!a) throw new Error(`the message ${id} on '${port}' never reached the peer`);
       // what the peer parsed off the wire is what the runtime handed to its adapter (and `drain` gave the comparison
@@ -117,7 +124,7 @@ async function served(generated: Generated, service: RService): Promise<OverHttp
       if (wire(a.o) !== wire(h)) throw new Error(`the message ${id} on '${port}' reached the peer as ${wire(a.o)}, not as handed to the adapter ${wire(h)}`);
       handed.delete(id);
       arrived.delete(id);
-      a.res.writeHead(how === "taken" ? 200 : 503).end();
+      a.res.writeHead(how === "taken" ? 200 : 404).end();
       await rt.settled(id);
     },
     async snapshot() { return rt.runtime.snapshot(entity); },
@@ -138,7 +145,7 @@ async function served(generated: Generated, service: RService): Promise<OverHttp
     session,
     async close() {
       closing = true;
-      for (const a of arrived.values()) a.res.writeHead(503).end();
+      for (const a of arrived.values()) a.res.writeHead(200).end();
       arrived.clear();
       await rt.idle();
       await rt.close();
