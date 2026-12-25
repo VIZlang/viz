@@ -1411,13 +1411,13 @@ breaking changes.
   (PO17, decision Q2): it is one of the orders `viz check` explores; `viz run`'s `order` is the model's, not the
   generated code's (docs/spec.md, "Generating code and running it"; docs/limitations.md).
 
-- The 0.1 search with time is about twice as fast, with less memory (docs/design/item11-timed.md): 3,186 ms instead of 6,923
-  on `test/conformance/cases/frontend-keyed` (15,221 states), 1.2 to 3.6 times faster on the other programs measured, more
-  where there are more states; the memory of a search of 89,265 states is 191 MB instead of 545. A program that had a
+- The 0.1 search with time is about twice as fast, with less memory (docs/design/item11-timed.md): 2,010 ms instead of 4,351
+  on `test/conformance/cases/frontend-keyed` (15,221 states), 1.2 to 3.5 times faster on the other programs with time measured,
+  among them some with thousands of zones for one discrete part; the memory of a search of 89,265 states is 190 MB instead of 545. A program that had a
   result has the same one, with the same state count, counterexample and order of the search. A program with an
   `external pure`, with time or without, could end in the internal error "the counterexample cannot be replayed" (or "the
-  replayed state … differs from the state found by the search") when the answers kept were the last place of two values; it
-  now has its counterexample. The discrete part of a state is now a record of the compact
+  replayed state … differs from the state found by the search") when the answers kept were the last place of two values, also
+  when two entries of a map or a set could not be told apart, or by the clock of an instant or a timer alone; it now has its counterexample. The discrete part of a state is now a record of the compact
   store that the search without time has, with the zone beside it, instead of a text; and a step with time makes its options
   as one object, and asks for a choice without writing a stack trace. The self-check
   `VIZ_SELFCHECK_ENCODING=1` applies with time too. New test: `test/encode-timed.ts`.
