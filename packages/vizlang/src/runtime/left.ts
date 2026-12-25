@@ -4,11 +4,11 @@
 
 /** Both hear of the messages of one entity: a state that the host gives another entity too has the same ids, and what comes of them
  *  there says nothing of the first. `off` hears the ids (a replay's copy: its `ref`) of messages that are in flight no more for a reason that says so: the peer's next
- *  message showed them taken, a contract timeout closed their conversation, or `settle` was called. It is called once the state of the
+ *  message showed them taken, a contract timeout closed their conversation, or `settle` was called (`settled`: what the host says itself). It is called once the state of the
  *  step is kept, while the step may still go on: what it reads of the runtime, it reads later. An instance that the host takes out or
  *  replaces (`importInstance`) says nothing of its messages, and is no such reason. `put` hears what a state that the host puts in
  *  place has in flight: what `off` told of those holds no more, until a state without them is put in place */
-export type Left = { off: (entity: string, ids: readonly string[]) => void; put: (entity: string, ids: ReadonlySet<string>) => void };
+export type Left = { off: (entity: string, ids: readonly string[], settled: boolean) => void; put: (entity: string, ids: ReadonlySet<string>) => void };
 
 /** the messages that `settle` took off before they were handed to the adapter: while a step hands over its messages, one after the other,
  *  the host's code may run (it gives the URL of a peer), and `off` then speaks of one that the adapter does not know yet. Nothing else

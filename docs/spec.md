@@ -1855,6 +1855,11 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
     A later message of the peer can say it too: one that the peer sends only once it has taken this one (its answer in a
     contract of a request and a reply, say). Then nothing more of this one is sent, the queue goes on, and the host is
     told nothing, as after a 2xx.
+    So can the host, with `runtime.settle(entity, port, id, "taken" | "lost")`, a replay's copy by its `ref`: no try more is made, on any port, and one that waits
+    for its answer is ended, as by `settleMessage`. It differs in three things: it takes a message that waits behind another too;
+    neither `onLost` nor `onNotice` is called, since the host knows already; and it changes nothing while the instance is taken out.
+    `"taken"` covers the messages before it on a queue kept in order too, which the peer took first; `"lost"` says nothing of them, and they are sent on.
+    A try that already went out may still be taken after either call, also after `"lost"`, and after the messages behind it.
 
   A host that takes an instance out (`runtime.importInstance` of `null`), or puts another state in its place, says nothing of
   what the peer has: what the instance had sent is sent on, by the rules above, and `idle` waits for it. If the peer is down and the

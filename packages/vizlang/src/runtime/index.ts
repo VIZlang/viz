@@ -1888,7 +1888,7 @@ export class Runtime {
     }
     this.openedPast(inst, r.state);
     inst.state = r.state;
-    if (gone.length) this.left?.off(entity, gone);
+    if (gone.length) this.left?.off(entity, gone, false);
     this.peerRedelivers(inst, came && r.outcome === "received" ? { qk: this.qkey(i, key), m: came, ...(m?.id !== undefined ? { id: m.id } : {}) } : null);
     inst.steps = (inst.steps ?? 0) + 1;
     if (att?.request && (r.outcome === "rejected" || r.outcome === "refused")) {
@@ -2780,7 +2780,7 @@ export class Runtime {
       for (const x of [k, ...earlier].sort((a, b) => b - a)) { q.splice(x, 1); gone.push(...ids.splice(x, 1)); }
       this.sem.tidy(s);
       inst.state = s;
-      this.left?.off(entity, gone);
+      this.left?.off(entity, gone, true);
       this.prune(inst, entity);
       this.peerRestarts(inst);
       return;
