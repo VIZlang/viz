@@ -78,7 +78,7 @@ import { causeOf, errorsOf } from "./errors.js";
 import { frontendOf, refusePairs, type FrontendOptions, type Taken } from "./http-frontend.js";
 import { breachOf, giveNotice, heldBy, isA, optionsOver } from "./hooks.js";
 import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
-import { leftOf } from "./left.js";
+import { leftOf, offEarly } from "./left.js";
 import { MAX_INSTANCE_BYTES, instanceTooLong } from "./store/types.js";
 export { contractHash, type AuthRequest, type FrontendOptions } from "./http-frontend.js";
 
@@ -410,8 +410,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   const needless = (o: Outbound, f: Flight, open: boolean) => f.left && (lapses(o) || (open && o.ref === undefined));
 
   /** sends `o`, settles it, and lets its queue `q` go on right after (so that, with no peer URL, the next message of it
-   *  starts inside the same call). `waited`: behind another message of its queue */
-  const send = async (o: Outbound, q: string, flight: Flight, waited = false) => {
+   *  starts inside the same call) */
+  const send = async (o: Outbound, q: string, flight: Flight) => {
     let why = `no try is made (attempts: ${attempts})`;
     const fields = runtime.service.portByName.get(o.port)!.contract.messages.get(o.msg)!.fields;
     const body = JSON.stringify(Object.fromEntries(fields.map((f, k) => [f.name, o.values[k]])));
@@ -432,7 +432,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     while (open || failed < attempts) {
       if (wait !== undefined && !turn.word) await pauses.of(wait, turn);
       if (turn.word) break;
-      if ((waited || tries) && needless(o, flight, open)) { end = "gone"; break; }
+      if (needless(o, flight, open)) { end = "gone"; break; }
       wait = Math.max(1, retryDelay) * 2 ** Math.min(failed, LONGER);
       // `over`: no later try would do better, as far as this one tells
       let base: string | undefined, over = false, deferred = false;
@@ -617,7 +617,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       // queue, as in the durable runtime (`queueOf`): the peer may have one state for them all, and rejects the first
       // message of one that comes before the last of the one before it
       const q = JSON.stringify([o.entity, o.port, oneQueue.has(o.port) ? null : o.key ?? null]);
-      const waiting = queues.get(q), flight: Flight = { entity: o.entity, id: o.ref ?? o.id, left: false };
+      const waiting = queues.get(q), flight: Flight = { entity: o.entity, id: o.ref ?? o.id, left: offEarly.has(o) };
       flights.set(flight.id, flight);
       let run: Promise<void>;
       if (!waiting) {
@@ -627,7 +627,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         let start!: () => void;
         const turn = new Promise<void>((r) => { start = r; });
         waiting.push(start);
-        run = turn.then(() => send(o, q, flight, true));
+        run = turn.then(() => send(o, q, flight));
       }
       const sends = pending.get(o.id) ?? [];
       const p: Promise<void> = run.finally(() => {

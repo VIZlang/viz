@@ -10,5 +10,10 @@
  *  place has in flight: what `off` told of those holds no more, until a state without them is put in place */
 export type Left = { off: (entity: string, ids: readonly string[]) => void; put: (entity: string, ids: ReadonlySet<string>) => void };
 
+/** the messages that `settle` took off before they were handed to the adapter: while a step hands over its messages, one after the other,
+ *  the host's code may run (it gives the URL of a peer), and `off` then speaks of one that the adapter does not know yet. Nothing else
+ *  can take one off there: the runtime refuses a step and an import of that instance until the last is handed over */
+export const offEarly = new WeakSet<object>();
+
 /** the listener of a runtime, keyed by the options object it is made with */
 export const leftOf = new WeakMap<object, Left>();

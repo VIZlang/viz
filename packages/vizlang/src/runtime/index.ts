@@ -58,7 +58,7 @@ import { type Exchanges, type ExchangesData, type Refusal, type Reply, type Sent
 import { Renderer } from "../run/render.js";
 import { mapZones, serviceFromData } from "../gen/model.js";
 import { ageOf, type AgeOf } from "./age.js";
-import { leftOf, type Left } from "./left.js";
+import { leftOf, offEarly, type Left } from "./left.js";
 import { giveNotice, heldBy, isA } from "./hooks.js";
 import { VERSION } from "../version.js";
 
@@ -1912,7 +1912,11 @@ export class Runtime {
       d.reason = act.type === "deliver" && act.late ? "late" : act.type === "deliver" && win ? "window" : "protocol";
       if (d.reason === "protocol") d.state = before;
     }
-    for (const o of sent) this.opts.output?.(o);
+    for (const [x, o] of sent.entries()) {
+      // (the host may have settled it while an earlier one was handed over)
+      if (this.left && !inst.inflight.get(this.qkey(emitted[x].j, emitted[x].k))?.includes(o.ref ?? o.id)) offEarly.add(o);
+      this.opts.output?.(o);
+    }
     hold.p = null;
     return d;
   }
