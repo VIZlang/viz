@@ -5,6 +5,7 @@
 //   npx tsx test/http-sender.ts [gate]
 import fs from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -23,7 +24,9 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-http-sender-"));
 const json = (x: unknown) => JSON.stringify(x);
 const must = (ok: boolean, what: string) => { if (!ok) throw new Error(what); };
 const sleep = (ms: number) => new Promise<void>((r) => { setTimeout(r, ms); });
-const until = async (done: () => boolean, ms = 4000) => { for (const t = performance.now(); !done();) { if (performance.now() - t > ms) return false; await sleep(2); } return true; };
+/** the longest that a gate waits for what should come: less with a mutation, which is there to miss it */
+let patience = 8000;
+const until = async (done: () => boolean, ms = 4000) => { for (const t = performance.now(); !done();) { if (performance.now() - t > Math.min(ms, patience)) return false; await sleep(2); } return true; };
 type H = typeof HttpT;
 type Opts = Partial<HttpT.HttpOptions>;
 
@@ -50,9 +53,9 @@ async function peer(script: Record<string, Act[]> = {}, port = 0) {
   return { got, at, script, port: at1, url: `http://127.0.0.1:${at1}`, close: () => new Promise<void>((ok) => { s.closeAllConnections(); s.close(() => { ok(); }); }) };
 }
 /** `pair` before a peer with `script` for A; what the peer got of A and B, in letters, what was lost and what was told */
-async function sends(h: H, a: Act[], opts: Opts, f: (x: { s: HttpT.HttpRuntime; p: Awaited<ReturnType<typeof peer>>; lost: string[]; told: string[]; ab: () => string }) => Promise<void>, peers?: Record<string, string>) {
+async function sends(h: H, a: Act[], opts: Opts, f: (x: { s: HttpT.HttpRuntime; p: Awaited<ReturnType<typeof peer>>; lost: string[]; told: string[]; ab: () => string }) => Promise<void>, peers?: Record<string, string>, onTold?: (t: string, s: HttpT.HttpRuntime) => void) {
   const p = await peer({ A: [...a] }), lost: string[] = [], told: string[] = [];
-  const s = await h.serveHttp(pair, { onNotice: (t) => { told.push(t); } }, { peers: peers ?? { out: p.url, by: p.url }, retryDelay: 1, onLost: (o, why) => { lost.push(`${o.msg}: ${why}`); }, ...opts });
+  const s: HttpT.HttpRuntime = await h.serveHttp(pair, { onNotice: (t) => { told.push(t); onTold?.(t, s); } }, { peers: peers ?? { out: p.url, by: p.url }, retryDelay: 1, onLost: (o, why) => { lost.push(`${o.msg}: ${why}`); }, ...opts });
   try { s.runtime.receive("e", "cli", "Go", []); await f({ s, p, lost, told, ab: () => p.got.filter((m) => m !== "Z").join("") }); } finally { await s.close(); await p.close(); }
 }
 
@@ -83,6 +86,8 @@ async function answers(h: H) {
     ["attempts, one with no answer", [say(429), say(502), say(429), say(409, KEY), say(200)], "AAAAAB", undefined, { attempts: 2 }],
     ["attempts, a step that threw", [say(500, { outcome: "error" }), say(429), say(429), say(200)], "AAAAB", undefined, { attempts: 2 }],
     ["a redirect", [say(307, {}, to)], "AB", /^A: HTTP 307$/],
+    ["a permanent redirect", [say(308, {}, to)], "AB", /^A: HTTP 308$/],
+    ...[300, 301, 302, 303, 304].map((n): [string, Act[], string] => [`a ${n}, which a receiver that took it may give, then a 403`, [say(n, {}, to), say(403), say(200)], "AAAB"]),
     ["a redirect after a try with no answer", [drop, say(302, {}, to), say(200)], "AAAB"],
   ];
   try {
@@ -219,6 +224,11 @@ async function pace(h: H) {
     must(await until(() => x.ab().endsWith("B")), `the peer got ${x.ab()}`);
     must(x.told.length === 2 && /after 2 tries: HTTP 403\. A try of it may still be taken/.test(x.told[0]) && /after 3 tries/.test(x.told[1]), `a refusal after a try with no answer: the host is told ${json(x.told)}`);
   });
+  // one that is deferred on and on is told too, and is not given up
+  await sends(h, Array<Act>(4).fill(say(503, { outcome: "deferred", retry_in: 1 })), { attempts: 1 }, async (x) => {
+    must(await until(() => x.ab().endsWith("B")) && x.ab() === "AAAAAB" && !x.lost.length, `a message deferred four times: the peer got ${x.ab()}; lost ${json(x.lost)}`);
+    must(x.told.length === 1 && /after 3 tries: HTTP 503, deferred\. It is sent again when its receiver asks/.test(x.told[0]), `a message deferred four times: the host is told ${json(x.told)}`);
+  });
 }
 
 /** The close, while a try is in flight and another message waits behind it: it resolves once both are settled and told, whatever
@@ -236,7 +246,7 @@ async function closing(h: H) {
   }
 }
 
-/** The operator's word ends the tries, in a wait and in a try that hangs */
+/** The operator's word ends the tries, in a wait, in a try that hangs, and in the notice itself, before the next wait */
 async function operator(h: H) {
   for (const [as, a] of [["taken", say(502)], ["lost", say(502)], ["taken", hang], ["lost", hang]] as const) await sends(h, [a], { retryDelay: 3_600_000 }, async (x) => {
     must(await until(() => x.p.got.includes("A")), "no try is made");
@@ -250,10 +260,18 @@ async function operator(h: H) {
     must(await until(() => x.ab() === "AB"), `the peer got ${x.ab()}`);
     must((as === "taken" ? !x.lost.length : json(x.lost) === '["A: settled by the operator: seen in its log"]') && x.told.some((t) => /settled as '(taken|lost)' by the operator: seen in its log/.test(t)), `lost ${json(x.lost)}, told ${json(x.told)}`);
   });
+  let asked = 0, took = 0;
+  await sends(h, [drop, say(403)], { retryDelay: 400 }, async (x) => {
+    must(await until(() => took > 0) && took < 300 && await until(() => x.ab() === "AAB"), `settleMessage in the notice: settled after ${took} ms; the peer got ${x.ab()}`);
+  }, undefined, (t, s) => {
+    const id = /^message '([^']+)' .* is not settled/.exec(t)?.[1];
+    if (id && !asked) { asked = performance.now(); void s.settleMessage(id, "taken", "seen in its log").then(() => { took = performance.now() - asked; }); }
+  });
 }
 
-/** A peer that is down: nothing left, so `attempts` may end it; without them, the message comes once the peer is up. A request
- *  that cannot be built is lost at once */
+/** A peer that is down, or that makes no connection: nothing left, so `attempts` may end it; without them, the message comes once
+ *  the peer is up, here or at a new URL. A URL to which nothing can be sent, and a request that cannot be built, lose the
+ *  message at once, by the cause; but one with a try that may come waits for a better URL */
 async function down(h: H) {
   const gone = await peer();
   await gone.close();
@@ -266,7 +284,38 @@ async function down(h: H) {
     const up = await peer({}, gone.port);
     try { must(await until(() => up.got.length === 3) && up.got.filter((m) => m !== "Z").join("") === "AB" && !x.lost.length, `once the peer is up it gets ${up.got.join("")}`); } finally { await up.close(); }
   }, peers);
-  await sends(h, [], {}, async (x) => { must(await until(() => x.lost.length === 3), `a URL that is none: lost ${json(x.lost)}`); }, { out: "nowhere", by: "nowhere" });
+  const moves: Record<string, string> = { ...peers };
+  await sends(h, [], {}, async (x) => {
+    must(await until(() => x.told.length > 0), "a peer that is down is not told");
+    moves.out = moves.by = x.p.url;
+    must(await until(() => x.p.got.length === 3) && x.ab() === "AB" && !x.lost.length, `a peer that moved gets ${x.p.got.join("")}; lost ${json(x.lost)}`);
+  }, moves);
+  // no TLS, in three ways: the request never left
+  for (const act of [(c) => { c.end("HTTP/1.1 400 x\r\n\r\n"); }, (c) => { c.destroy(); }, (c) => { c.resetAndDestroy(); }] as ((c: net.Socket) => void)[]) {
+    const plain = net.createServer((c) => { c.on("error", () => {}); c.once("data", () => { act(c); }); });
+    await new Promise<void>((ok) => { plain.listen(0, "127.0.0.1", ok); });
+    const url = `https://127.0.0.1:${(plain.address() as net.AddressInfo).port}`;
+    try { await sends(h, [], { attempts: 2 }, async (x) => { must(await until(() => x.lost.length === 3), `https to a plain port, with attempts: lost ${json(x.lost)}, told ${json(x.told)}`); }, { out: url, by: url }); } finally { plain.close(); }
+  }
+  for (const [url, cause] of [["nowhere", /it is no URL$/], ["localhost:9", /does not begin with http/], ["ftp://127.0.0.1/", /does not begin with http/], ["http://me:secret@127.0.0.1:9", /a user or a password$/], ["http://127.0.0.1:6000", /no such port$/]] as const) {
+    await sends(h, [], {}, async (x) => {
+      must(await until(() => x.lost.length === 3) && x.lost.every((w) => cause.test(w) && !w.includes("secret")) && !x.told.length, `the URL ${url}: lost ${json(x.lost)}, told ${json(x.told)}`);
+    }, { out: url, by: url });
+    const next: Record<string, string> = {};
+    const p = await peer({ A: [(_q, r) => { next.out = url; r.writeHead(502).end(); }] });
+    next.out = next.by = p.url;
+    try {
+      await sends(h, [], {}, async (x) => {
+        must(await until(() => x.told.length > 0) && cause.test(x.told[0].split(". A try")[0]) && !x.lost.length, `a try that may come, then the URL ${url}: lost ${json(x.lost)}, told ${json(x.told)}`);
+        delete next.out;
+        await sleep(20);
+        next.out = p.url;
+        must(await until(() => p.got.filter((m) => m !== "Z").join("") === "AAB") && !x.lost.length, `a better URL after ${url}: the peer got ${p.got.join("")}; lost ${json(x.lost)}`);
+      }, next);
+    } finally { await p.close(); }
+  }
+  const lost: string[] = [], s = await h.serveHttp(many, { onNotice: () => {} }, { peers: { cli: gone.url }, onLost: (_o, why) => { lost.push(why); } });
+  try { s.runtime.receive("e", "adm", "Do", ["#\u4e00"], {}); must(await until(() => lost.length === 1), "a key that no header can carry: the message is not lost"); } finally { await s.close(); }
 }
 
 const TIMED = `type K = opaque
@@ -311,7 +360,7 @@ const SAYS: Record<string, string> = {
   pace: "waits that double to 128 times the first and hold no process; the host is told after three tries, again after 32, and of a refusal at once; the queue's bound; the close",
   closing: "the close resolves once the message in flight and those behind it are settled, and told where they are lost",
   operator: "settleMessage ends a wait and a try, as taken and as lost, with a reason, for the message being sent alone",
-  down: "a peer that is down: the message waits for it, or is given up after `attempts`; a URL that is none",
+  down: "a peer that is down, moves, or has no TLS: the message waits for it, or is given up after `attempts`; URLs that cannot be used",
   timeouts: "what a contract timeout discarded is not sent again, and leaves nothing behind",
 };
 for (const [name, f] of Object.entries(GATES)) {
@@ -343,9 +392,9 @@ const MUTANTS = [
   M("pace", "the waits do not grow", "* 2 ** Math.min(failed, LONGER);", "* 1;"),
   M("pace", "the waits grow with no bound", "* 2 ** Math.min(failed, LONGER);", "* 2 ** failed;"),
   M("pace", "a wait keeps the process alive", "if (this.free) p.h.unref();", ""),
-  M("pace", "the host is told of nothing", "failed === TELL_AFTER || (told", "false || (told"),
-  M("pace", "the host is told once", "(told && failed - told >= TELL_EVERY)", "false"),
-  M("pace", "a refusal is told late", "(over && !refused) || failed", "failed"),
+  M("pace", "the host is told of nothing", "tries === TELL_AFTER || (told", "false || (told"),
+  M("pace", "the host is told once", "(told && tries - told >= TELL_EVERY)", "false"),
+  M("pace", "a refusal is told late", "(over && !refused) || tries", "tries"),
   M("pace", "a refusal is told at each try", "        refused ||= over;\n", ""),
   M("pace", "a close does not say that a try may be taken", "${open ? \" (a try", "${!open ? \" (a try"),
   M("closing", "the close waits for no try", "do { await idle(); await new Promise((r) => { setImmediate(r); }); } while (pending.size);", "await new Promise((r) => { setImmediate(r); });"),
@@ -355,12 +404,22 @@ const MUTANTS = [
   M("operator", "a message that waits is settled as the first", "if (!turn || turn.word) throw", "if (false) throw"),
   M("down", "a peer that is down may have taken the message", "if (!neverLeft(e)) open = true;", "open = true;"),
   M("down", "a message is given up after three tries by itself", "opts.attempts ?? Infinity", "opts.attempts ?? 3"),
-  M("down", "a request that cannot be built is tried for ever", "catch (e) { why = (e as Error).message; break; }", "catch (e) { why = (e as Error).message; continue; }"),
+  M("answers", "every redirect says that the request was not taken", "  if (status < 400 && status !== 307 && status !== 308) return \"nothing\";\n", ""),
+  M("answers", "no redirect says that the request was not taken", "status < 400 && status !== 307 && status !== 308", "status < 400"),
+  M("pace", "a deferral is not told", "|| tries === TELL_AFTER ||", "|| failed === TELL_AFTER ||"),
+  M("operator", "the operator's word in the notice waits out the pause", "wait !== undefined && !turn.word", "wait !== undefined"),
+  M("down", "a request that cannot be built is tried for ever", "catch (e) { over = true; why = (e as Error).message; }", "catch (e) { why = (e as Error).message; }"),
+  M("down", "the peer's URL is read once", "try { base = peerUrl(opts.peers, o.port); }", "try { base = (turn as { url?: string }).url ??= peerUrl(opts.peers, o.port); }"),
+  M("down", "a URL that cannot be used is not told by its cause", "base === undefined ? undefined : unfitUrl(base)", "undefined as string | undefined"),
+  M("down", "a port that fetch refuses may have taken the message", "if (badPort(e)) {", "if (false) {"),
+  M("down", "a URL that cannot be used loses a message with a try that may come", "if (over && !open) break;", "if (over) break;"),
+  M("down", "a connection with no TLS may have taken the message", "typeof error === \"object\") unmade", "typeof error === \"object\" && \"syscall\" in error) unmade"),
   M("timeouts", "the pause after a try outlives the message", "if (discarded(o)) { wait = undefined; continue; }", ""),
   M("timeouts", "what a timeout discarded is sent on", "{ end = \"gone\"; break; }", "{ }"),
 ];
 if (!only) {
   console.log("[the mutations: each must fail its gate]");
+  patience = 1500;
   // (a mutant is a copy of the adapter alone, on the runtime of the sources: nothing else of it is changed, and it loads at once)
   const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/runtime"), was = fs.readFileSync(path.join(dir, "http.ts"), "utf8").replace(/\r\n/g, "\n");
   for (const [i, { gate, name, from, to }] of MUTANTS.entries()) {

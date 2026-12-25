@@ -2040,9 +2040,9 @@ const MUTATIONS: Mutation[] = [
   { name: "timer-firing-at-once", what: "a firing that the clock cut is tried again with no pause", file: HTTP,
     edits: [["(runtime.cutByClock(t.entity, e) ? later : report)(e)", "(runtime.cutByClock(t.entity, e) ? (x: unknown) => { hold(t, 0, a); reportOf(opts, t, x); } : report)(e)"]] },
   { name: "peers-no-pause", what: "a message whose peers cannot be read is tried again with no pause", file: HTTP,
-    edits: [["      if (wait !== undefined) await pauses.of(wait, turn);\n", "      if (wait !== undefined && base) await pauses.of(wait, turn);\n"]] },
+    edits: [["      if (wait !== undefined && !turn.word) await pauses.of(wait, turn);\n", "      if (wait !== undefined && !turn.word && !unread) await pauses.of(wait, turn);\n"]] },
   { name: "peers-two-tries", what: "a message whose peers cannot be read is lost before its last try", file: HTTP,
-    edits: [["      failed++;\n", "      failed++;\n      if (!base && failed >= 2) break;\n"]] },
+    edits: [["      if (!deferred) failed++;\n", "      failed++;\n      if (!base && failed >= 2) break;\n"]] },
   { name: "peers-many-tries", what: "a message whose peers cannot be read is tried more than `attempts` times", file: HTTP,
     edits: [["while (open || failed < attempts) {", "while (open || failed < 2 * attempts) {"], ["(!open && failed >= attempts)", "(!open && failed >= 2 * attempts)"]] },
   { name: "timer-close-dispatch", what: "a timer's callback of serveHttp whose clock read closes the adapter still takes the step", file: HTTP,
@@ -2060,7 +2060,7 @@ const MUTATIONS: Mutation[] = [
   { name: "no-try-no-reason", what: "a message lost with no try made says nothing of why", file: HTTP,
     edits: [["why = `no try is made (attempts: ${attempts})`;", "why = \"\";"]] },
   { name: "deferral-is-a-try", what: "serveHttp gives up a message that its receiver defers after `attempts` tries, and sends the next one", file: HTTP,
-    edits: [["?? undefined, retryDelay); continue; }", "?? undefined, retryDelay); failed++; continue; }"]] },
+    edits: [["?? undefined, retryDelay); deferred = true;", "?? undefined, retryDelay);"]] },
   { name: "deferral-wait-unread", what: "serveHttp sends a deferred message again after `retryDelay`, whatever its receiver asks", file: HTTP,
     edits: [["wait = waitAsked(text, res.headers.get(\"retry-after\") ?? undefined, retryDelay);", "wait = retryDelay;"]] },
   { name: "deferral-any-503", what: "every 503 with an outcome is a deferral (a message that its receiver refuses is sent for ever)", file: HTTP,
@@ -2074,7 +2074,7 @@ const MUTATIONS: Mutation[] = [
   { name: "peers-uncaught", what: "serveHttp reads `peers` outside a try when it sends", file: HTTP,
     edits: [["catch (e) { unread = true; why = `the peer URL", "catch (e) { if (e) throw e; unread = true; why = `the peer URL"]] },
   { name: "peers-lost-at-once", what: "a message of serveHttp whose peers cannot be read at the first try is lost", file: HTTP,
-    edits: [["if (!base && !unread) {", "if (!base) {"]] },
+    edits: [["if (!unread) { over = true;", "if (true) { over = true;"]] },
   { name: "clock-getter-unmarked", what: "rule O: a clock of the durable runtime that cannot be read (a getter that throws) is no error of the clock, and leaves nothing owed", file: DUR,
     edits: [["try { const clock = this.opts.clock; if (clock)", "const clock = this.opts.clock;\n    try { if (clock)"]] },
   { name: "error-read-again", what: "rule H: an error that several lists hold is read again for each of them", file: ERRORS,
@@ -8840,8 +8840,8 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
       });
       await new Promise<void>((r) => sink.listen(0, "127.0.0.1", r));
       const ad = { attempts: 3, retryDelay: what === "another 503" ? 5 : 20_000, onLost: (_o: unknown, why: string) => { lost.push(why); }, peers: { out: `http://127.0.0.1:${(sink.address() as { port: number }).port}` } };
-      const pair = () => crypto.generateKeyPairSync("ed25519"), peerAuth = what === "a bound port" ? { key: pair().privateKey, peers: { SB: pair().publicKey }, ports: { out: "SB" } } : "none" as const;
-      const s = how === "serveHttp" ? await mod.H.serveHttp(out, {}, ad)
+      const notes: string[] = [], pair = () => crypto.generateKeyPairSync("ed25519"), peerAuth = what === "a bound port" ? { key: pair().privateKey, peers: { SB: pair().publicKey }, ports: { out: "SB" } } : "none" as const;
+      const s = how === "serveHttp" ? await mod.H.serveHttp(out, { onNotice: (x) => { notes.push(x); } }, ad)
         : await mod.H.serveDurable(out, { ...ad, store: backendOf(mod, b).forRun(), generation: 1, peerAuth, onNotice: (x) => { if (!x.startsWith("peerAuth")) told.push(x); }, onBreach: (_x, xs) => { told.push(...xs); } });
       let closed = false;
       try {
@@ -8856,8 +8856,9 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
         sink.closeAllConnections(); sink.close();
       }
       const [m1, m2] = [...new Set(got)], n1 = got.filter((x) => x === m1).length, saw = `${got.join()} arrived; lost ${JSON.stringify(lost)}; told ${JSON.stringify(told)}`;
-      if (what === "deferred") f.ok(got.length === 7 && n1 === 6 && got[6] === m2 && at[5]! - at[4]! >= PAUSE - 2 && !lost.length && !told.length,
-        `[${b}] ${how}, a message deferred five times: sent again when its receiver asks, then taken, then the next one, none lost and none counted as a copy (${saw}; the last wait ${Math.round(at[5]! - at[4]!)} ms, ${PAUSE} asked)`);
+      if (what === "deferred") f.ok(got.length === 7 && n1 === 6 && got[6] === m2 && at[5]! - at[4]! >= PAUSE - 2 && !lost.length && !told.length
+        && (how === "serveDurable" || (notes.length === 1 && /after 3 tries: HTTP 503, deferred/.test(notes[0]!))),
+        `[${b}] ${how}, a message deferred five times: sent again when its receiver asks, then taken, then the next one, none lost and none counted as a copy, and the host of serveHttp told once (${saw}; ${JSON.stringify(notes)}; the last wait ${Math.round(at[5]! - at[4]!)} ms, ${PAUSE} asked)`);
       else if (what === "another 503") f.ok(got.length === 6 && n1 === 3 && lost.length === 2, `[${b}] ${how}, a 503 that is no deferral: a try, and the message is lost after three (${saw})`);
       else if (what === "a close") f.ok(got.length === 1 && closed && lost.every((x) => /closed/.test(x)), `[${b}] ${how}, a close while a message waits for an hour: it ends the wait (${saw})`);
       else f.ok(got.length === 1 && told.length === 1 && /asserts nothing/.test(told[0]!), `[${b}] ${how}, a deferral without fencing headers on a port bound to a VIZ peer: no answer (${saw})`);

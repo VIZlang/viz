@@ -2360,18 +2360,26 @@ server on either adapter. On a port with the budget a side that an older version
 widened (section 6.7, "Where the peer is known again"; `olderLoss` of test/durable-runtime.ts). (a) of the solutions
 compared below is the one that was chosen and built, on every port, with a `loss` budget too:
 
-- *What ends a message.* A 2xx, or an answer of its receiver from the record of its id (`Idempotent-Replayed: true` with
-  a rejection or a refusal, or `runtime.recorded_not_run`): a later copy gets the same answer, or none is run. A VIZ
-  receiver gives it at the next try at the latest: today's answers already say whose they are, and no field was added.
-  Any other 3xx or 4xx, a `violation` and a 503 `refused` prove that this one try is not taken, whoever gives them. If
-  every try so far has one, or never left, nothing is on its way, and the message may be settled, as lost where it was
-  not turned away by the protocol. Otherwise only the first kind of answer ends it.
-- *What is assumed* (of E2): that nothing on the way answers 2xx by itself, nor 4xx to a request it passed on, and that
-  the record of an id outlives the requests that carry it.
+- *What ends a message.* A 2xx, or an answer of its receiver from the record of its id (`Idempotent-Replayed: true`
+  with a rejection or a refusal, or `runtime.recorded_not_run`): a later copy gets the same answer, or none is run. A
+  VIZ receiver that took, rejected or refused an earlier try gives it at the next one, unless it turns that one away
+  before it reads its record (a 401, a 413 or a contract mismatch, say); one that no try had reached takes, rejects or
+  refuses the next, and gives its record at the one after. While it turns each away before that, the message waits for
+  it, or for the operator. Today's answers already say whose they are, and no field was added. A 307, a 308, any other
+  4xx, a `violation` and a 503 `refused` prove that this one try is not taken. Another 3xx does not: a receiver may
+  answer 303 to a request that it took. If every try so far has such a proof, or never left (its connection was not
+  made, as `fetch` reports it), nothing is on its way, and the message may be settled, as lost where it was not turned
+  away by the protocol. Otherwise only the first kind of answer ends it.
+- *What is assumed* (of E2): that nothing on the way answers 2xx by itself, nor a 307, a 308 or a 4xx to a request it
+  passed on; that the words of this wire (`rejected`, `refused`, `violation`, `deferred`, the codes) are the
+  receiver's, whoever gives them; that the record of an id outlives the requests that carry it; and that a peer whose
+  URL the host changes is the same receiver, with that record: `peers` is read at each try, and an earlier one may
+  still be taken at the old address.
 - *What it costs.* The queue waits while the peer is down; the waits double up to 128 times `retryDelay`; the host is
-  told, and may settle the message (`settleMessage`), as `settleUnit` does for `serveDurable`. `attempts` ends a message
-  only when nothing of it is on its way. A `loss` budget gives the sender nothing here: with it a message could be given
-  up at the cost of itself and of the receipts of the port, and only the operator may decide that.
+  told, and may settle the message (`settleMessage`), as `settleUnit` does for `serveDurable`. `attempts` ends a
+  message only when nothing of it is on its way. A deferral, which has no bound, is told to the host at the same pace.
+  A `loss` budget gives the sender nothing here: with it a message could be given up at the cost of itself and of the
+  receipts of the port, and only the operator may decide that.
 - *What a contract timeout discarded* is not sent again, since E2 lets it arrive at any time or never: a peer that is
   down for many conversations leaves nothing behind.
 - *What is left.* A sender outside VIZ, or an older one, that gives a message up on a port without a budget: (b) and (c)
@@ -2381,17 +2389,17 @@ The checks: test/http-sender.ts, with a mutation for each point. The solutions, 
 
 - (a) *The sender does not go on* past a message while one of its tries may still arrive. What may it rely on? On an
   answer of the receiver to a try with that id (it was taken, refused, or answered from its record: a later copy then
-  gets the same answer, on a port that keeps ids); or on a failure before any byte of the request left (no address, a
-  connection refused). A time that ran out, a connection that broke, and a 502 or 504 of something in between prove
-  nothing, and a longest time that a request can be on its way is an assumption and no proof. So the sender tries until
-  it is answered, as `serveDurable` does. Nor is every answer the receiver's. `serveHttp` settled a message as taken on
-  any answer below 500, whoever sent it: a 429 of something in between, to the second try, settled the message while the
+  gets the same answer, on a port that keeps ids); or on a failure before any byte of the request left (no connection
+  was made). A time that ran out, a connection that broke, and a 502 or 504 of something in between prove nothing, and
+  a longest time that a request can be on its way is an assumption and no proof. So the sender tries until it is
+  answered, as `serveDurable` does. Nor is every answer the receiver's. `serveHttp` settled a message as taken on any
+  answer below 500, whoever sent it: a 429 of something in between, to the second try, settled the message while the
   first try was still on its way, and what followed was as above, with no message given up and no notice. So (a) has to
   take as proof only the answer that the receiver recorded for that id. A 401, 403, 413 or 429 is no such record, also
   when the receiver itself sends it: an old try may be taken after it. *Guarantees:* E2 holds of the adapter, so
   everything proved here holds with no budget. It is the only one of these that gives that. *Costs:* while the receiver
-  is down the queue of that conversation waits, without an end, where it went on with a message missing. *Others:*
-  it needs nothing of an older peer or of a client that is not VIZ, and does not help against one that gives up.
+  is down the queue of that conversation waits, without an end, where it went on with a message missing. *Others:* it
+  needs nothing of an older peer or of a client that is not VIZ, and does not help against one that gives up.
 - (b) *The receiver refuses what is older than a message it took* from the same sender in the same conversation. A
   message carries its number in its queue and the sender's run, or the id of the one before it, and the receiver keeps
   the last one. *Guarantees:* no message is taken after a later one, so also what a contract timeout discarded shows

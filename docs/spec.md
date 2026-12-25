@@ -1841,29 +1841,32 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   message again, after `retryDelay` (200 ms), then after waits that double, up to 128 times that. What an answer proves:
   - *The message is settled*: a 2xx, whoever gives it; and an answer that the receiver gives from its record of the id
     (a 409 `rejected` or 429 `refused` with `Idempotent-Replayed: true`, or a 500 `runtime.recorded_not_run`).
-  - *This try was not taken*: any other 4xx, a 3xx (a redirect is not followed), a 500 `violation` and a 503 `refused`. When
-    every try so far was answered so, or never left (no address was found, or no connection made), nothing of the
-    message is on its way. Then a 409 `rejected` or a 429 `refused` of the receiver's protocol settles it, and any other 3xx or
+  - *This try was not taken*: any other 4xx, a 307 and a 308 (they ask for the request elsewhere, and are not followed), a 500 `violation` and a 503 `refused`. When
+    every try so far was answered so, or never left (no connection was made: no address found, none that answers, or no TLS), nothing of the
+    message is on its way. Then a 409 `rejected` or a 429 `refused` of the receiver's protocol settles it, and a 307, a 308 or any other
     4xx, a 401, 403, 404, 413 or 409 `runtime.instance_key_taken` say, settles it as lost, and `onLost` is called at once.
     A 408, 425, plain 429, `violation` or 503 `refused` may change, so the message is sent again.
-  - *Nothing*: any other 5xx, a time that ran out (`timeout`), a connection that broke, a 409 `unknown`. That try may be
+  - *Nothing*: any other 3xx (a receiver may answer 303, 301 or 302 to a request that it took) or 5xx, a time that ran out (`timeout`, also while it connects), a connection that broke, a 409 `unknown`. That try may be
     taken yet, so from then on only an answer of the first kind ends the message, whatever refusals come. The host is told
     through `onNotice` at the first refusal that does not change, or after three tries, and again every 32 tries. Once it
-    knows what became of the message, `settleMessage(id, "taken" | "lost", reason)` ends the tries, and the queue goes on; the
-    adapter cannot check that word.
+    knows what became of the message, `settleMessage(id, "taken" | "lost", reason)` ends the tries, and the queue goes on; the adapter cannot check that word.
+
+  The words of an answer (`rejected`, `refused`, `violation`, `deferred`, the codes) are believed whoever gives them. `peers`
+  is read at each try, so a peer may move; the new URL must be the same receiver's, with its record of ids, since a try sent to the
+  old one may still be taken there. If it is another receiver, settle the message first. A URL to which no
+  request can be sent (no http or https URL, a user or password in it, a port that `fetch` refuses) loses the message at once, and
+  `onLost` is told the cause; so does none at all. After a try that may still be taken, the message waits for a better URL instead, and the host is told.
 
   `attempts` (none by default) gives a message up after so many tries, as lost, only when none of them can still be taken; one
   that can is sent on. This is so on a port with a `loss` budget too. A 503 whose
-  body has `"outcome": "deferred"` is no try: the message is sent again when the receiver asks (the body's
-  `retry_in`, in ms, else `Retry-After`, 100 ms at least for either; else `retryDelay`), for as long as it is deferred,
-  and those behind it on its queue wait (docs/design/durable-l0.md, 6.6). A message that a contract timeout of the
+  body has `"outcome": "deferred"` does not count in `attempts`: the message is sent again when the receiver asks (the body's
+  `retry_in`, in ms, else `Retry-After`, 100 ms at least for either; else `retryDelay`), for as long as it is deferred, and those behind it on its queue wait (docs/design/durable-l0.md, 6.6); the host is told after three, and again every 32. A message that a contract timeout of the
   component discarded is not sent again: by the contract it may arrive at any time, or never. While a peer is
   down a queue so holds what the contract's `queue` allows, a step that would send past it is refused
   (`queue_full`), and the other queues go on. What waits is in memory: it is lost with the process, and a try of it may
   still arrive (`serveDurable` keeps it).
   **A receiver outside VIZ** answers 2xx once it has the message, also when it refuses it for a reason of its own, and drops
-  a later request with the same `Message-Id`; it answers 4xx only when it did not take the request and nothing will, and 5xx when it
-  does not know. What stands in between (a proxy, a gateway) does not answer 2xx by itself, nor 4xx to a request it passed on. One queue
+  a later request with the same `Message-Id`; it answers 4xx only when it did not take the request and nothing will, and 5xx when it does not know. It does not redirect a request that it took (such an answer proves nothing, and the message is sent on). What stands in between (a proxy, a gateway) does not answer 2xx by itself, nor 4xx to a request it passed on. One queue
   (an entity's port, and on a keyed port one conversation; a `key exchange` port is one queue) is sent one message at a time, in order: a message
   is POSTed once the one before it on its queue is settled, whatever its retries. `peers` that cannot be read (a getter
   that throws) is a try that failed. A message on a port

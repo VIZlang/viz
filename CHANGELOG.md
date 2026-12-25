@@ -139,9 +139,12 @@ breaking changes.
   try was answered as not taken, or never left; without it, a peer that is down makes its conversation wait, `idle()`
   waits with it, and `onNotice` is told after three tries, where `onLost` was called. A 401, 403, 404 or another 4xx
   that is no answer of the protocol, which was passed over in silence, is now a loss told to `onLost`, at once if no
-  earlier try can still be taken; so is a redirect, which is no longer followed. A peer outside VIZ answers 2xx to what
-  it has, and drops a repeated `Message-Id`. New: `settleMessage(id, as, reason)`, by which the operator ends a wait.
-  What a contract timeout discarded is not sent again. `test/http-sender.ts`.
+  earlier try can still be taken; so is a 307 or a 308. No redirect is followed any more, and another 3xx proves
+  nothing: the message is sent on. `peers` is read at each try, so a peer may move (the new URL must be the same
+  receiver's); a URL to which no request can be sent is told to `onLost` at once, by its cause. A message that its
+  receiver defers on and on is told to `onNotice`. A peer outside VIZ answers 2xx to what it has, and drops a repeated
+  `Message-Id`. New: `settleMessage(id, as, reason)`, by which the operator ends a wait. What a contract timeout
+  discarded is not sent again. `test/http-sender.ts`.
 - **`close` of `serveHttp` could resolve before a message was told lost,** when it waited behind a request in flight.
   It now resolves once every message is settled and `onLost` called, which takes `timeout` at most for a peer that does
   not answer.

@@ -643,16 +643,16 @@ async function waits(h: H) {
   globalThis.setTimeout = ((f: () => void, ms?: number, ...a: unknown[]) => { const t = real(f, ms, ...a) as unknown as NodeJS.Timeout; if (ms! > 1e6) long.push(t); return t; }) as typeof setTimeout;
   try {
     for (const ms of [2 ** 31, 2 ** 32, 1e12]) for (const [what, options, status] of [["retryDelay", { retryDelay: ms }, 500], ["timeout", { timeout: ms, attempts: 1 }, 200]] as const) {
-      let n = 0;
+      let n = 0, cut = 0;
       const lost: string[] = [];
-      const peer = nodeHttp.createServer((q, r) => { n++; q.resume(); real(() => { r.writeHead(status); r.end("{}"); }, 30); });
+      const peer = nodeHttp.createServer((q, r) => { n++; r.on("close", () => { if (!r.writableFinished) cut++; }); q.resume(); real(() => { r.writeHead(status); r.end("{}"); }, 30); });
       await new Promise<void>((r) => peer.listen(0, "127.0.0.1", r));
       try {
         await withServer(h, { peers: { bank: `http://127.0.0.1:${(peer.address() as net.AddressInfo).port}` }, ...options, onLost: (_o: unknown, why: string) => { lost.push(why); } } as never, async (s) => {
           await s.ask("POST", "/v0/e/cli/End", { authorization: "A" }, "{}");
           for (let i = 0; i < 100 && !n && !lost.length; i++) await new Promise((r) => real(r, 5));
           await new Promise((r) => real(r, 80));
-          must(n === 1 && !lost.length, `a ${what} of ${ms} ms: ${n} requests in 80 ms, 1 expected, and lost ${json(lost)}`);
+          must(n === 1 && !cut && !lost.length, `a ${what} of ${ms} ms: ${n} requests in 80 ms, ${cut} of them cut, 1 expected, and lost ${json(lost)}`);
         }, open);
       } finally { peer.closeAllConnections(); peer.close(); }
     }
