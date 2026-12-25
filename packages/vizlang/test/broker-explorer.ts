@@ -12,6 +12,7 @@
 // the nodes of two graphs is a functional bisimulation that preserves them (G3). In milestone M1 both sides are `R`.
 import { canonical, describeProperty } from "../src/check/keyed.js";
 import { DslComponent } from "../src/check/impl.js";
+import { arranger } from "../src/check/broker-orbit.js";
 import { brokerPorts } from "../src/check/brokers.js";
 import type { OracleResult } from "../src/check/oracle.js";
 import { gaps, orderedIn } from "../src/lang/ordered.js";
@@ -30,11 +31,12 @@ export class Explorer {
   private readonly width: number;
   private readonly ow: number;
   /** the ports, by index, whose conversations B leaves unordered and whose replies C takes at once */
-  private readonly nb: number[];
+  readonly nb: number[];
   private readonly nc: number[];
-  constructor(readonly p: Program) {
+  /** `Sem`: the step function of a mutated copy, for the gates' mutations */
+  constructor(readonly p: Program, Sem: typeof Semantics = Semantics) {
     const impl = new DslComponent(p.component, p.service), per = p.component.per;
-    this.sem = new Semantics(p.service, impl, per ? { per: per.type } : {});
+    this.sem = new Sem(p.service, impl, per ? { per: per.type } : {});
     if (this.sem.timed || this.sem.lines.length) throw new Error(`${p.name}: the explorer takes programs without time and timelines`);
     if (!p.service.ports.some((x) => x.contract.key)) throw new Error(`${p.name}: no keyed port`);
     this.colls = new Set(impl.variables().filter((v) => v.type.k === "map" || v.type.k === "set").map((v) => v.name));
@@ -53,7 +55,8 @@ export class Explorer {
   get hasC(): boolean { return this.nc.length > 0; }
 
   /** κ: the canonical key. */
-  key(s: State): string { return canonical(s, this.colls, this.ow).key; }
+  key(s: State): string { return this.form(s).key; }
+  form(s: State): { key: string; values: string[] } { return canonical(s, this.colls, this.ow); }
   /** The number of opaque values of a state. */
   values(s: State): number { return canonical(s, this.colls, this.ow).values.length; }
   initial(): State {
@@ -114,6 +117,10 @@ export class Explorer {
     }
     return s;
   }
+  /** ρ of section 3.2: the key of the state that layer B stores. `make`: another arranger, for the gates' mutations. */
+  rho(s: State, make: typeof arranger = arranger): string { return this.key(make(this.nb, (t) => this.form(t))(s)); }
+  /** Lemma B1 on a state (G4): every run of every action, and what `checkState` observes. */
+  equivariant(s: State): string | null { return arranger(this.nb, (t) => this.form(t)).selfCheck(s, (t) => [...listOf(this, t, (u) => this.rho(u)).map((o) => `${o.obs}>${o.to}`), this.observe(t)]); }
   /** The least κ over the orders of the conversations of the ports under NB: one key per orbit (section 1.3). */
   orbit(s: State): string {
     let best: string | null = null;
@@ -182,9 +189,12 @@ export interface Graph { keys: string[]; nodes: Node[] }
 
 const goalsOf = (x: Explorer, s: State) => JSON.stringify(s.goal.map((g, i) => g >= x.p.service.goals[i].seq.length ? "done" : g));
 
+/** The successor list of a state, each target in the form given: κ for `G_R`, ρ for `G_N` with layer B (3.5). */
+export const listOf = (x: Explorer, s: State, form: (s: State) => string): { obs: string; to: string | null }[] =>
+  x.successors(s).map(({ out }) => (out.k === "edge" ? { obs: "", to: form(out.to) } : { obs: out.k === "cut" ? "cut" : out.what, to: null }));
+
 /** Builds a graph in full; null past `max` nodes. `list`: the successor list of a node, by default the explorer's. */
-export function graph(x: Explorer, max: number, list: (key: string, s: State) => { obs: string; to: string | null }[] = (_k, s) =>
-  x.successors(s).map(({ out }) => (out.k === "edge" ? { obs: "", to: x.key(out.to) } : { obs: out.k === "cut" ? "cut" : out.what, to: null }))): Graph | null {
+export function graph(x: Explorer, max: number, list: (key: string, s: State) => { obs: string; to: string | null }[] = (_k, s) => listOf(x, s, (t) => x.key(t))): Graph | null {
   const ids = new Map<string, number>(), keys: string[] = [], nodes: Node[] = [];
   const id = (k: string) => { let i = ids.get(k); if (i === undefined) { i = keys.length; ids.set(k, i); keys.push(k); } return i; };
   id(x.key(x.initial()));
