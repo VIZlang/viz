@@ -3,6 +3,7 @@
 // the pace, the reports and the operator's word; a peer that is down; what a contract timeout discarded; the close. Each point
 // has a mutation that fails its gate.
 //   npx tsx test/http-sender.ts [gate]
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -246,7 +247,8 @@ async function closing(h: H) {
   }
 }
 
-/** The operator's word ends the tries, in a wait, in a try that hangs, and in the notice itself, before the next wait */
+/** The operator's word ends the tries, in a wait, in a try that hangs, in the notice itself, before the next wait, and while
+ *  `peers` is read, before the request */
 async function operator(h: H) {
   for (const [as, a] of [["taken", say(502)], ["lost", say(502)], ["taken", hang], ["lost", hang]] as const) await sends(h, [a], { retryDelay: 3_600_000 }, async (x) => {
     must(await until(() => x.p.got.includes("A")), "no try is made");
@@ -267,6 +269,38 @@ async function operator(h: H) {
     const id = /^message '([^']+)' .* is not settled/.exec(t)?.[1];
     if (id && !asked) { asked = performance.now(); void s.settleMessage(id, "taken", "seen in its log").then(() => { took = performance.now() - asked; }); }
   });
+  for (const as of ["taken", "lost"] as const) {
+    const p = await peer({ A: [say(502)] });
+    let s: HttpT.HttpRuntime | undefined, said = false, ended = false;
+    const peers = { by: p.url, get out() {
+      if (s && !said) { said = true; void s.settleMessage(s.runtime.snapshot("e").in_flight.out[0], as, "seen in its log").then(() => { ended = true; }); }
+      return p.url;
+    } };
+    try {
+      await sends(h, [], { retryDelay: 50 }, async (x) => {
+        s = x.s;
+        const got = () => p.got.filter((m) => m !== "Z").join("");
+        must(await until(() => ended && got().endsWith("B")) && got() === "AB" && x.lost.length === (as === "lost" ? 1 : 0), `settleMessage as ${as} while peers is read: the peer got ${got()}; lost ${json(x.lost)}`);
+      }, peers);
+    } finally { await p.close(); }
+  }
+}
+
+/** `serveHttp` knows that a request never left by a channel of Node's own fetch: a Node whose fetch does not tell each connection
+ *  that failed there, with the error it throws, fails here by name */
+async function channel() {
+  const told = new Set<unknown>(), hear = (m: unknown) => { told.add((m as { error?: unknown }).error); };
+  subscribe("undici:client:connectError", hear);
+  const plain = net.createServer((c) => { c.on("error", () => {}); c.once("data", () => { c.destroy(); }); });
+  await new Promise<void>((ok) => { plain.listen(0, "127.0.0.1", ok); });
+  const gone = await peer();
+  await gone.close();
+  try {
+    for (const [what, url] of [["to a port where nothing listens", gone.url], ["with no TLS", `https://127.0.0.1:${(plain.address() as net.AddressInfo).port}`], ["to a name with two addresses where nothing listens", gone.url.replace("127.0.0.1", "localhost")]]) {
+      const e = await fetch(url, { method: "POST", body: "{}", signal: AbortSignal.timeout(20_000) }).then(() => undefined, (x: Error) => x);
+      must(e?.cause !== undefined && told.has(e.cause), `the fetch of Node ${process.version} (undici ${process.versions.undici}) does not tell a connection ${what} on the channel undici:client:connectError (${String(e?.cause ?? e)}): serveHttp takes each such try for one that may have left, and \`attempts\` ends no message of a peer that is down`);
+    }
+  } finally { unsubscribe("undici:client:connectError", hear); plain.close(); }
 }
 
 /** A peer that is down, or that makes no connection: nothing left, so `attempts` may end it; without them, the message comes once
@@ -352,14 +386,15 @@ async function discards(h: H, retryDelay: number, rounds: number, act: Act) {
   } finally { await s.close(); await p.close(); }
 }
 
-const GATES: Record<string, (h: H) => Promise<void>> = { answers, late, records, pace, closing, operator, down, timeouts };
+const GATES: Record<string, (h: H) => Promise<void>> = { channel, answers, late, records, pace, closing, operator, down, timeouts };
 const SAYS: Record<string, string> = {
+  channel: "Node's own fetch tells each connection that was never made on the channel that serveHttp reads",
   answers: "each answer, after a try with no answer and without one: the next message goes only once no try of this one can be taken",
   late: "a request held on its way comes before the next message or not at all, with a loss budget and without, over both receivers",
   records: "a VIZ receiver says from its record what it did with a message whose answer was lost, taken, rejected or refused, at both ends",
   pace: "waits that double to 128 times the first and hold no process; the host is told after three tries, again after 32, and of a refusal at once; the queue's bound; the close",
   closing: "the close resolves once the message in flight and those behind it are settled, and told where they are lost",
-  operator: "settleMessage ends a wait and a try, as taken and as lost, with a reason, for the message being sent alone",
+  operator: "settleMessage ends a wait and a try, and is heard while `peers` is read, as taken and as lost, with a reason, for the message being sent alone",
   down: "a peer that is down, moves, or has no TLS: the message waits for it, or is given up after `attempts`; URLs that cannot be used",
   timeouts: "what a contract timeout discarded is not sent again, and leaves nothing behind",
 };
@@ -400,12 +435,13 @@ const MUTANTS = [
   M("closing", "the close waits for no try", "do { await idle(); await new Promise((r) => { setImmediate(r); }); } while (pending.size);", "await new Promise((r) => { setImmediate(r); });"),
   M("operator", "the operator's word does not end a wait", "      turn.ended?.();\n", ""),
   M("operator", "the operator's word does not end a try", "      turn.cut.abort();\n", ""),
+  M("operator", "the operator's word while peers is read is not heard", "      if (turn.word) break;\n      if (over && !open) break;\n", "      if (over && !open) break;\n"),
   M("operator", "a message settled as taken is lost", "({ as: end, why } = turn.word)", "({ why } = turn.word)"),
   M("operator", "a message that waits is settled as the first", "if (!turn || turn.word) throw", "if (false) throw"),
   M("down", "a peer that is down may have taken the message", "if (!neverLeft(e)) open = true;", "open = true;"),
   M("down", "a message is given up after three tries by itself", "opts.attempts ?? Infinity", "opts.attempts ?? 3"),
-  M("answers", "every redirect says that the request was not taken", "  if (status < 400 && status !== 307 && status !== 308) return \"nothing\";\n", ""),
-  M("answers", "no redirect says that the request was not taken", "status < 400 && status !== 307 && status !== 308", "status < 400"),
+  M("answers", "every redirect says that the request was not taken", "  if (vagueRedirect(status)) return \"nothing\";\n", ""),
+  M("answers", "no redirect says that the request was not taken", "status < 400 && status !== 307 && status !== 308;", "status < 400;"),
   M("pace", "a deferral is not told", "|| tries === TELL_AFTER ||", "|| failed === TELL_AFTER ||"),
   M("operator", "the operator's word in the notice waits out the pause", "wait !== undefined && !turn.word", "wait !== undefined"),
   M("down", "a request that cannot be built is tried for ever", "catch (e) { over = true; why = (e as Error).message; }", "catch (e) { why = (e as Error).message; }"),

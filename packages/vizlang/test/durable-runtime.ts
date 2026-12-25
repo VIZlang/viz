@@ -540,6 +540,10 @@ const MUTATIONS: Mutation[] = [
     edits: [["          this.takes++; // the take point: the input was committed before (`takesBegun`)\n",""]] },
   { name: "http-5xx-refusal", what: "D-FT-1: a 5xx of a receiver outside VIZ taken for proof the unit was not taken (settled lost)", file: HTTP,
     edits: [["        if (r.status >= 500 && !r.from) { done(\"unknown\"); return; }\n",""]] },
+  { name: "http-redirect-refusal", what: "D-FT-1: any redirect of a receiver outside VIZ taken for proof the unit was not taken (settled lost)", file: HTTP,
+    edits: [["        if (vagueRedirect(r.status) && !r.from) {\n", "        if (false) {\n"]] },
+  { name: "http-redirect-silent", what: "11.5: a unit answered with a redirect that says nothing handed again without a stop, the operator told nothing", file: HTTP,
+    edits: [["          lasting.set(h, { why: `it was answered ${r.status}", "          void ({ why: `it was answered ${r.status}"]] },
   { name: "http-steperror-one-report", what: "rule of one report: a timer's step that threw after a breach goes to onError whole, its breach with it (reported twice)", file: HTTP,
     edits: [["errorsOf(e).forEach((x, k) => { if (!late(x)) report(", "[isA(e, StepError) ? e.cause : e].forEach((x, k) => { report("]] },
   { name: "http-retry-copies", what: "Q16: the transport tries a unit again after a try with no answer, handing a copy the publisher did not count", file: HTTP,
@@ -8012,13 +8016,31 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
     // R3: an input not taken raises no fence, answered live or from the index (a unit, or a delivery)
     U.runtime.receive("w2", "cli", "Close", [1], { id: "j2", retry: true, from: "SR", generation: 3, ack: () => {} });
     f.ok(U.runtime.payload("w2")?.fence.SQ === undefined && U.runtime.payload("w2")?.fence.SR === undefined, `[${b}] a retry answered from the index with a committed rejection leaves the fence unchanged (${JSON.stringify(U.runtime.payload("w2")?.fence)})`);
-    // the sender: a unit of one message is taken only on a 2xx answer (a redirect, not followed, takes nothing)
-    prox.mode = { status: 302 };
+    // the sender: a unit of one message is taken only on a 2xx answer (a 307 asks for it elsewhere, is not followed, and takes nothing)
+    prox.mode = { status: 307, headers: { location: `${prox.url}/else` } };
     const U2 = await serve(unitsGen, { store: backendOf(mod, b).forRun(), generation: 1, peers: { constructor: prox.url }, clock: () => 1000, attempts: 2, retryDelay: 10 });
     const n1 = prox.reqs.length;
     await post(U2.url, "/v0/u/constructor/Ping", {}, { "message-id": "k2" });
     await U2.idle();
-    f.ok(prox.reqs.length === n1 + 2, `[${b}] a unit of one message answered 302 is not taken: tried again (${prox.reqs.length - n1} tries)`);
+    f.ok(prox.reqs.length === n1 + 2, `[${b}] a unit of one message answered 307 is not taken: tried again (${prox.reqs.length - n1} tries)`);
+    // a receiver that took the unit may answer it with another redirect: its outcome is not known, it is not settled lost, and the
+    // operator is told how to end it
+    for (const status of [300, 301, 302, 303]) {
+      prox.mode = { status, headers: { location: `${prox.url}/else` } };
+      const store = backendOf(mod, b), told: string[] = [], n3 = prox.reqs.length;
+      let unknown = 0;
+      const U5 = await serve(unitsGen, { store: store.forRun(), generation: 1, peers: { constructor: prox.url }, clock: () => 1000, attempts: 2, retryDelay: 5, onNotice: (t) => { told.push(t); }, onUnknown: () => { unknown++; }, onBreach: () => {} });
+      await post(U5.url, "/v0/u/constructor/Ping", {}, { "message-id": "k5" });
+      await until(() => told.some((t) => t.includes("settleUnit")) || told.some((t) => t.includes("settled lost")), 3000);
+      const unit = /the unit is (\S+) \(/.exec(told.join())?.[1], open = openOf(store.now(), "u"), sent = prox.reqs.slice(n3);
+      f.ok(open === 1 && unknown >= 2 && unit !== undefined && told.some((t) => t.includes(`answered ${status}, a redirect`)) && sent.length === unknown && sent.every((q) => q.path.endsWith("/Pong")),
+        `[${b}] a unit that its receiver took and answered ${status}: in flight, its outcome not known, not followed, and told (${open} in flight; ${unknown} unknown of ${sent.map((q) => q.path).join()}; ${JSON.stringify(told)})`);
+      if (unit !== undefined) U5.runtime.settleUnit("u", { unit, as: "taken", reason: "seen in its log", log: () => {} });
+      const n5 = prox.reqs.length;
+      await new Promise((r) => setTimeout(r, 60));
+      f.ok(openOf(store.now(), "u") === 0 && prox.reqs.length === n5, `[${b}] settleUnit ends the wait of a unit answered ${status} (${openOf(store.now(), "u")} in flight, ${prox.reqs.length - n5} tries after)`);
+      await U5.close({ stop: false });
+    }
     // a try is bounded by \`timeout\` from its start, whatever its socket does: a peer that answers its headers and then
     // trickles a byte every 20 ms, never ending, keeps the socket busy (a socket's idle timeout never fires)
     const trickle = http.createServer((req, res) => {
@@ -16042,6 +16064,7 @@ const gateOf = (n: string) => GATES.find(([m]) => m === n)![1];
 type MutantResult = { n: string; fails: string[] } | null;
 /** the mutations a gate was written for, by the gate: each must fail that one */
 const OWN_GATE: Record<string, string[]> = {
+  "http": ["http-redirect-refusal", "http-redirect-silent"],
   "f3": [
     "class-externals-lost", "unknown-hook-by-name", "unknown-hook-alias-of-alias",
     "hook-late-detached", "hook-clock-detached", "hook-counter-detached", "hook-external-detached", "hook-fresh-detached",

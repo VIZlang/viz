@@ -2372,9 +2372,16 @@ compared below is the one that was chosen and built, on every port, with a `loss
   away by the protocol. Otherwise only the first kind of answer ends it.
 - *What is assumed* (of E2): that nothing on the way answers 2xx by itself, nor a 307, a 308 or a 4xx to a request it
   passed on; that the words of this wire (`rejected`, `refused`, `violation`, `deferred`, the codes) are the
-  receiver's, whoever gives them; that the record of an id outlives the requests that carry it; and that a peer whose
-  URL the host changes is the same receiver, with that record: `peers` is read at each try, and an earlier one may
-  still be taken at the old address.
+  receiver's, whoever gives them; that the record of an id outlives the requests that carry it; that a peer whose URL
+  the host changes is the same receiver, with that record: `peers` is read at each try, and an earlier one may still be
+  taken at the old address; and that one call of `fetch` sends the request at most once, as Node's own does with a
+  POST. A host that puts a `fetch` or a dispatcher that tries again in its place breaks this: the last answer, or a
+  connection that was not made, then says nothing of the requests before it.
+- *Where "never left" comes from.* Node's `fetch` tells each connection that it could not make on a diagnostics channel
+  (`undici:client:connectError`), with the error that it then throws. A Node that does not tell it there is safe, but
+  slower to give up: such a try counts as one that may be taken, so `attempts` ends no message of a peer that is down,
+  and the message waits for the peer or the operator. test/http-sender.ts checks the channel first, and fails by name
+  on such a Node.
 - *What it costs.* The queue waits while the peer is down; the waits double up to 128 times `retryDelay`; the host is
   told, and may settle the message (`settleMessage`), as `settleUnit` does for `serveDurable`. `attempts` ends a
   message only when nothing of it is on its way. A deferral, which has no bound, is told to the host at the same pace.

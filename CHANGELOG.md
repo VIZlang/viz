@@ -140,7 +140,8 @@ breaking changes.
   waits with it, and `onNotice` is told after three tries, where `onLost` was called. A 401, 403, 404 or another 4xx
   that is no answer of the protocol, which was passed over in silence, is now a loss told to `onLost`, at once if no
   earlier try can still be taken; so is a 307 or a 308. No redirect is followed any more, and another 3xx proves
-  nothing: the message is sent on. `peers` is read at each try, so a peer may move (the new URL must be the same
+  nothing: the message is sent on. So a peer behind a plain 301 from http to https, which was followed before, now holds
+  its conversation, with a notice: give `peers` its https URL. `peers` is read at each try, so a peer may move (the new URL must be the same
   receiver's); a URL to which no request can be sent is told to `onLost` at once, by its cause. A message that its
   receiver defers on and on is told to `onNotice`. A peer outside VIZ answers 2xx to what it has, and drops a repeated
   `Message-Id`. New: `settleMessage(id, as, reason)`, by which the operator ends a wait. What a contract timeout
@@ -928,8 +929,9 @@ breaking changes.
     nothing); a request body over 1 MiB (`MAX_BODY`) is answered 413 and not buffered, by both adapters; past an
     input's take point (`takesBegun`: its commit begun, or the input found in the response index) a durable receiver
     answers only with the step's own answer, and closes the connection on any other failure, and the sender counts
-    only an answer that proves the unit not taken as a refusal (a 3xx or 4xx, or any answer of a durable receiver; a
-    5xx without fencing headers is no answer), D-FT-1 (since M4b-2, the first try with no such answer ends the
+    only an answer that proves the unit not taken as a refusal (a 307, a 308 or a 4xx, or any answer of a durable
+    receiver; a 5xx or another 3xx without fencing headers is no answer, since a receiver may answer 303 to a unit that
+    it took, and the operator is told of the unit), D-FT-1 (since M4b-2, the first try with no such answer ends the
     hand-off `unknown`, above); a repeated request is
     answered from the index only on a `provides` port; a stopped run closes the connections it would answer; a
     held unit that a lazy receipt settles keeps its hold, and so its entry is kept (no lift of R4 reaches a settled

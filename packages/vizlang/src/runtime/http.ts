@@ -286,6 +286,10 @@ function isDeferral(status: number, body: string | undefined): boolean {
   try { return (JSON.parse(body) as { outcome?: unknown }).outcome === "deferred"; } catch { return false; }
 }
 
+/** whether a status is a redirect that does not say whether the receiver took the request: a 307 and a 308 ask for the same one
+ *  elsewhere; a 303, 301 or 302 may be how it answers one that it took */
+const vagueRedirect = (status: number): boolean => status >= 300 && status < 400 && status !== 307 && status !== 308;
+
 /** What an answer to a try of `serveHttp` proves of its message (see the header). `every`: no try of it can be taken any more;
  *  `turned`: this try is not taken, by the receiver's protocol; `never`: nor would a later one be; `later`: a later one may be;
  *  `nothing`: this try may still be taken. Whose answer it is, the words of its body say */
@@ -299,12 +303,14 @@ function answerOf(status: number, body: string, replayed: boolean): "every" | "t
   // (one with a code is not the protocol's word on the message: it names a contract of another version, say, or a name whose key
   // is another instance's, which made no instance: nothing took it, item9-proof.md 3.12)
   if (code === undefined && (status === 409 && outcome === "rejected" || status === 429 && outcome === "refused")) return "turned";
-  // (a 307 and a 308 ask for the same request elsewhere. A 303, 301 or 302 may be how a receiver answers one that it took)
-  if (status < 400 && status !== 307 && status !== 308) return "nothing";
+  if (vagueRedirect(status)) return "nothing";
   return status === 408 || status === 425 || status === 429 ? "later" : "never";
 }
 
-/** the errors of connections that were never made: `fetch` tells each on this channel, before a request is written to one */
+/** the errors of connections that were never made: `fetch` tells each on this channel, before a request is written to one. The
+ *  channel is of the undici inside Node. If a Node does not tell them there, a
+ *  try that made no connection counts as one that may be taken: no message is lost by it, but `attempts` ends none of a peer
+ *  that is down, which wait for it or for the operator. test/http-sender.ts fails on such a Node */
 const unmade = new WeakSet<object>();
 subscribe("undici:client:connectError", (m) => { const { error } = m as { error?: unknown }; if (error !== null && typeof error === "object") unmade.add(error); });
 
@@ -415,6 +421,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
           });
         } catch (e) { over = true; why = (e as Error).message; }
       }
+      // (the host's code ran while `peers` was read: the operator's word may have come there)
+      if (turn.word) break;
       if (over && !open) break;
       if (closed) { why = `the HTTP adapter is closed${open ? " (a try of the message had no answer: it may have been taken, or be taken yet)" : ""}`; break; }
       if (req) {
@@ -834,12 +842,12 @@ export function scheduledName(t: Scheduled): string {
 //     synchronous turn as the request's bytes are handed to the socket, the run's stop flag is tested (R6); `timeout`
 //     bounds each try from its start, the connection included. A unit, of one message too, is taken on a 2xx answer
 //     only (a 412 of a VIZ receiver: fenced; without its fencing headers, outside "none", a refusal; any other answer,
-//     a redirect included, which is not followed, takes nothing); a 503 or a 403 `runtime.peer_unauthenticated` of a
+//     a redirect included, which is not followed, does not take it); a 503 or a 403 `runtime.peer_unauthenticated` of a
 //     VIZ receiver defers it, outside the tries (below), and so does a 503 `deferred` without fencing headers on a port
 //     not bound to a VIZ peer, inside the hand-off; it is answered
 //     `lost` when every try had an answer that says it was not taken, `unknown` at the first try that failed with no
-//     such answer (a network error, a timeout, a 5xx of a receiver outside VIZ, a 500 `runtime.recorded_not_run` of a
-//     VIZ receiver, an answer that vouches for nothing, below): its outcome is then not known, it
+//     such answer (a network error, a timeout, a 5xx of a receiver outside VIZ, or a 3xx of it
+//     but a 307 or 308, a 500 `runtime.recorded_not_run` of a VIZ receiver, an answer that vouches for nothing, below): its outcome is then not known, it
 //     stays in flight, and the adapter wakes its publisher after `retryDelay` to hand it again. While its receiver goes
 //     on refusing a unit no refusal settles (an earlier attempt may have reached it, durable-proof.md 3.5, Lemma U), each
 //     wait is twice the one before, up to 1,024 times `retryDelay`; one answered `runtime.recorded_not_run` is not
@@ -1425,7 +1433,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
           return;
         }
         // a unit, of one message too, is taken in one commit or not at all: only a 2xx answer takes it, and says of each
-        // message what became of it (a refusal, or a redirect, which is not followed, takes nothing; the unit is handed
+        // message what became of it (a refusal, or a 307 or 308, which is not followed, takes nothing; the unit is handed
         // again, then lost). A 412 stops the run
         // only from a VIZ receiver (Lemma AP (b): with keys, a verified answer); without fencing headers, outside
         // "none", it is a receiver outside VIZ's refusal
@@ -1437,10 +1445,16 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         const r0 = how && rounds.get(queueOf(h));
         if (r0 && r0.unit === h.unit) { forgotten.set(h, r0); rounds.delete(queueOf(h)); }
         if (how) { done(how, r.from, undefined, !r.from); return; }
-        // D-FT-1: only an answer that proves the unit not taken is a refusal: a 3xx or 4xx, or any other answer of a durable
+        // D-FT-1: only an answer that proves the unit not taken is a refusal: a 307, 308 or 4xx, or any other answer of a durable
         // receiver (its fencing headers: it never refuses past its take point, it closes the connection instead); a
         // 5xx of a receiver outside VIZ may come after it took the unit, so it counts as no answer (outcome unknown)
         if (r.status >= 500 && !r.from) { done("unknown"); return; }
+        // (nor does another redirect say so. No later one would: each wait is twice the one before, and the operator is told)
+        if (vagueRedirect(r.status) && !r.from) {
+          lasting.set(h, { why: `it was answered ${r.status}, a redirect (not followed), which does not say whether its receiver took it` });
+          done("unknown");
+          return;
+        }
         if (r.from) seen.push(r.from);
         lastBare = !r.from;
         const code = codeOf(r);

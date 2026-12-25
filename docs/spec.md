@@ -1842,7 +1842,7 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   - *The message is settled*: a 2xx, whoever gives it; and an answer that the receiver gives from its record of the id
     (a 409 `rejected` or 429 `refused` with `Idempotent-Replayed: true`, or a 500 `runtime.recorded_not_run`).
   - *This try was not taken*: any other 4xx, a 307 and a 308 (they ask for the request elsewhere, and are not followed), a 500 `violation` and a 503 `refused`. When
-    every try so far was answered so, or never left (no connection was made: no address found, none that answers, or no TLS), nothing of the
+    every try so far was answered so, or never left (no connection was made: no address found, none that answers, or no TLS, as Node's own `fetch` reports it; where it does not, the try counts as one that may be taken), nothing of the
     message is on its way. Then a 409 `rejected` or a 429 `refused` of the receiver's protocol settles it, and a 307, a 308 or any other
     4xx, a 401, 403, 404, 413 or 409 `runtime.instance_key_taken` say, settles it as lost, and `onLost` is called at once.
     A 408, 425, plain 429, `violation` or 503 `refused` may change, so the message is sent again.
@@ -1866,7 +1866,7 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   (`queue_full`), and the other queues go on. What waits is in memory: it is lost with the process, and a try of it may
   still arrive (`serveDurable` keeps it).
   **A receiver outside VIZ** answers 2xx once it has the message, also when it refuses it for a reason of its own, and drops
-  a later request with the same `Message-Id`; it answers 4xx only when it did not take the request and nothing will, and 5xx when it does not know. It does not redirect a request that it took (such an answer proves nothing, and the message is sent on). What stands in between (a proxy, a gateway) does not answer 2xx by itself, nor 4xx to a request it passed on. One queue
+  a later request with the same `Message-Id`; it answers 4xx only when it did not take the request and nothing will, and 5xx when it does not know. It does not answer a request that it took with a redirect: a 307 or a 308 is believed to say that it was not taken, and another 3xx proves nothing, so the message is sent on. What stands in between (a proxy, a gateway) does not answer 2xx by itself, nor a 307, a 308 or a 4xx to a request it passed on. One call of `fetch` sends the request at most once: a host that replaces Node's `fetch`, or its dispatcher, by one that tries again breaks this. One queue
   (an entity's port, and on a keyed port one conversation; a `key exchange` port is one queue) is sent one message at a time, in order: a message
   is POSTed once the one before it on its queue is settled, whatever its retries. `peers` that cannot be read (a getter
   that throws) is a try that failed. A message on a port
@@ -1929,8 +1929,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   message it was. In each case what the attempt observed of the clock, the host's
   tz data and the counters may be committed. A peer outside VIZ that gets
   units must do the same: take them in one commit, turn a message away for itself alone, and answer 2xx; one that
-  refuses a unit whole for one of its messages loses the others. A unit is taken only on a 2xx answer (a redirect is
-  not followed, and takes nothing); it is tried up to 3 times, each try bounded by the timeout from its start, the
+  refuses a unit whole for one of its messages loses the others. A unit is taken only on a 2xx answer (a redirect is not followed); it is tried up to 3 times, each try bounded by the timeout from its start, the
   connection included; a unit whose tries all had an answer that does not take it is lost, and `onNotice` says so, with the last answer (once in a run; a run that
   starts while that settlement is still the instance's last commit says it again) (but for the answers of a
   VIZ receiver that keep it in flight, below, and but for a unit that an attempt with no known outcome, or an earlier
@@ -1951,9 +1950,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   once when that happens, so that it can end a pause: on its own, after the entry that ended the attempt, so it may call
   `wake` there; an error it throws goes to `onNotice`.) The adapter never tries a unit again after a try with no answer
   itself, since the receiver may have taken it: a unit handed again is a copy, which the runtime counts first (below).
-  An answer counts as one that does not take the unit only when it proves it: a 3xx or 4xx, or any answer of a durable
-  receiver (with its fencing headers) but the 500 `runtime.recorded_not_run`; a 5xx of a receiver outside VIZ may come
-  after it took the unit, and counts as no answer, as does that 500 (reported through `onNotice`; its unit is not handed
+  An answer counts as one that does not take the unit only when it proves it: a 307, a 308 or a 4xx, or any answer of a durable receiver (with its fencing headers) but the 500 `runtime.recorded_not_run`; a 5xx of a receiver outside VIZ, or another 3xx (a 303, say), may come after it took the unit, and counts as no answer (after such a 3xx the waits double, and `onNotice` names the unit for `settleUnit`), as does that 500 (reported through `onNotice`; its unit is not handed
   again in that run, and its queue waits). A unit that an earlier attempt may have handed is never settled lost: while
   its receiver goes on refusing it, it is handed again after `retryDelay`, then after waits that double up to 1,024
   times that, reported once per unit in a run. The operator ends such a wait, when what the receiver did is known, with
