@@ -1906,6 +1906,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   horizon (for as long as the id is kept, below): **a client that wants to try again what got a 409 or a 429 sends a new
   request, with a new id**. The same id in the same conversation asks only what became of the first one, whatever
   message it comes with (where the adapter keeps a hash of each request, as in "Over HTTP", another content is refused).
+  On a port that takes no `Conversation-Key`, one with `key exchange` too, an id counts for the whole port.
 - Every request and every response carries `Viz-Store` (the store's id) and `Viz-Generation` (the generation of the
   run that sends or answers; with `peerAuth` keys, below, the answers written before the body is read, as 404, 405 and 413, carry
   neither); a request from a durable runtime also carries `Viz-Fence` and `Viz-Fence-Store`, the
