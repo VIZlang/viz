@@ -1413,8 +1413,8 @@ breaking changes.
   | a message with a field of type `time`, or a contract in which the broker may send while the last answers are on their way | any result | may be `inconclusive` | the search may not end (docs/limitations.md) |
 
   A program whose states ran out may now have a result, and one with many jobs that wait for an answer may run out. Of 46 broker
-  programs of the examples, tests and benchmarks 30 have the same result, and of 420 random ones that both take 287 (section 5 of
-  the document has the tables). A program without `redeliver` or `dead_letter` has the same output, byte for byte. A
+  programs of the examples, tests and benchmarks 30 have the same result (29 in the native mode), and of 420 random ones that
+  both take 287 (284 in the native mode; section 5 of the document has the tables of both). A program without `redeliver` or `dead_letter` has the same output, byte for byte. A
   counterexample on a broker port can be longer than the shortest one. New tests: `test/f9-prime.ts`, `test/broker-ledger.ts`.
 
   **The generated code does not have the broker's part yet** (section 9 of the document), and 0.2 is not released without it.
