@@ -968,7 +968,7 @@ const MUTANTS: Mutant[] = [
   { gate: "upgraded", name: "the first response is given to whoever asks", file: DUR, from: "inp.from === undefined ? undefined : all.find((e) => of(e)?.input?.from === inp.from), r", to: "all[0] as IndexEntry | undefined, r" },
   { gate: "upgraded", name: "the first response is given to every store", file: DUR, from: "all.find((e) => of(e)?.input?.from === inp.from), r", to: "all.find((e) => of(e)?.input?.from !== undefined), r" },
   { gate: "upgraded", name: "a unit's own store is refused", file: DUR, from: "    if (!own || !a ||", to: "    if (true as boolean || !own || !a ||" },
-  { gate: "upgraded", name: "a pair's text that is only seen runs", file: DUR, from: "else if (!ag && inp.ids.some((id) => this.seenOn(P, inp.port, id)) && (", to: "else if (!ag && !inp.callers && inp.ids.some((id) => this.seenOn(P, inp.port, id)) && (" },
+  { gate: "upgraded", name: "a pair's text that is only seen runs", file: DUR, from: "else if (!ag && inp.ids.some((_id, k) => this.seenOn(P, inp, k)) && (", to: "else if (!ag && !inp.callers && inp.ids.some((_id, k) => this.seenOn(P, inp, k)) && (" },
   { gate: "upgraded", name: "a pair's text that is only seen is called a retry", file: DUR, from: "\"horizon\", inp.callers\n", to: "\"horizon\", false\n" },
   { gate: "upgraded", name: "an id that is a pair's text is the pair's", file: DUR, from: "    if (had && inp.callers && !had.content) throw", to: "    if (false as boolean) throw" },
   { gate: "versions", name: "a retry without authenticate is refused", file: HTTP, from: "...(named && bare.length ? { callers: true } : {})", to: "...(bare.length ? { callers: true } : {})" },

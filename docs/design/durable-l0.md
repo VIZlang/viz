@@ -2481,17 +2481,30 @@ durable-proof.md 4.7, by which a VIZ receiver runs no copy of a unit that it ans
    *Cost:* no write for a rejection, which has a commit of its own; one for a retry of it, once for each later
    generation of the store.
 2. *The answer (ii).* The receiver keeps the id of each message that it answered and did not take, on every port, with
-   what it answered: rejected or refused past `max`, the reason, and the state that the message met. When every id of a
-   request is on that list, and no entry of the index has one of them, the request gets that answer again, as one that
-   the index answers does: no step, `Idempotent-Replayed: true`, no breach, and the fence of its sender raised first by
-   an observation commit where it is lower. The breaches that the first step found are not said again.
-   - *It is the truth, and the sender may settle by it.* An id is on the list by its last message on the port, and none
-     that was taken is: a message taken takes its id off the list, a copy of one taken does not get on it where the port
-     tells copies apart, and where it does not the ids taken are asked too. A sender in VIZ gives each message an id of
-     its own, and its requests are answered from what is on record before anything is run. So no attempt of such a unit
-     was taken, and none that comes later is run: the answer it gets is the one that it lost (Lemma U of
-     durable-proof.md: a unit handed by an earlier run too). The fence is raised in a commit before the answer, so G5
-     (a) has its premise.
+   its conversation, what it answered (rejected or refused past `max`), the reason, and the state that the message met.
+   When every message of a request is on that list, and no entry of the index answers it, the request gets that answer
+   again, as one that the index answers does: no step, `Idempotent-Replayed: true`, no breach, and the fence of its
+   sender raised first by an observation commit where it is lower. The breaches that the first step found are not said
+   again.
+   - *It is the truth, and the sender may settle by it.* A message is on the list by the last one with its id in its
+     conversation, and one that was taken is not while its id is kept: a message taken takes its id off the list, and a
+     copy of one taken, which only a request that is no retry can have rejected (a host's own call, or a client's on a
+     port that the component requires), does not get on it. (Once the
+     id of the one taken has left the ids kept, its copy is a new message, and is on the list if it is rejected.) A
+     sender in VIZ gives each message an id of its own, and its requests are answered from what is on record before
+     anything is run. So no attempt of such a unit was taken, and none that comes later is run: the answer it gets is
+     the one that it lost (Lemma U of durable-proof.md: a unit handed by an earlier run too). The fence is raised in a
+     commit before the answer, so G5 (a) has its premise.
+   - *The same id for another message.* A client may give one id in two conversations: docs/spec.md takes an id with its
+     conversation. The list does so too: what was turned away in one says nothing of a message in another, which is run
+     (or is Q10's finding where its id is among the ids taken, or among those that the 0.1 instance keeps, which have no
+     conversation: as before). Within a conversation, an adapter that gives a hash of each message's content
+     (item9-proof.md 3.11) has it on the list too, and a request with the id and another content, or in another
+     conversation, is refused (`IdReuse`), as while the first is in the index. Without one, the content is not compared,
+     here or in the index: the id asks what became of the first message. What stands for the conversation, and for the
+     content, is 128 bits of their SHA-256: the key may be personal data, and is not kept for this. If two requests with
+     one id had one hash, the second would get the answer of the first and would not be run. By chance that is once in
+     2^128 for a pair, and a client that looks for a pair can only do it to its own ids.
    - *What is not answered so* is Q10's finding, as for a message that was taken, and is not run: a unit of which one
      message is on the list and another was taken, or is not on record. A sender in VIZ hands a unit again as it was, or
      what a lazy receipt left of it, and all of it was answered in one commit; so of a unit none of whose messages was
@@ -2501,20 +2514,22 @@ durable-proof.md 4.7, by which a VIZ receiver runs no copy of a unit that it ans
    - *They are no copies.* The list is apart from the ids taken, so Theorem 1' counts nothing for them, in a unit too:
      what was not taken has no copy (durable-proof.md 4.7). An id whose message is taken after all (a host's own call
      that is no retry) leaves the list.
-   - *The callers' ids* (item9-proof.md 3.11) are marked, and an id is answered so only to a caller where a caller's own
-     it is, and only to a request with none where it is nobody's.
+   - *The callers' ids* (item9-proof.md 3.11) come with the hash of the content, which holds the caller. A caller is not
+     answered from what has no such hash, nor a request without one from what has it: that is Q10's finding.
    - *The bound* is `idHorizon`, for each port of each instance, as for the ids taken: the oldest leave first. On a port
      with retention by age there is no count: an id leaves with its commit's entry, as those taken do (durable-proof.md
      3.2). Past the bound a copy is a new message, as one of a message taken is.
    - *The stored form* has one more optional member (`turned`, in the monitors), absent where nothing was turned away,
-     so such an instance is stored as before. An instance stored without it is served as before: a late copy of a
-     message that was turned away before then is run, if its answer has left the index, or is Q10's finding where the
-     0.1 instance has its id. No released version has the durable runtime without it, so nothing names it as needed
-     (item9-proof.md 3.14). A development version from before it keeps the member as it finds it, adds nothing to it and
-     does not read it. So where the two write in turn, a copy is answered if this version runs then, and it was this
-     version that turned the message away; and on a port with retention by age, an id whose entry the older one dropped
-     is taken for one that a run without the option left, so it holds a place of the port for one more expiry (a new
-     message may be deferred for as long, and none is lost).
+     so such an instance is stored as before. The payload is written whole at each commit, so a message is one text
+     there, as an id taken is: a digit for the reason, the hash where there is something to tell, the state, the id. A
+     commit with a full list costs about what one with a full list of ids taken does. An instance stored without it is
+     served as before: a late copy of a message that was turned away before then is run, if its answer has left the
+     index, or is Q10's finding where the 0.1 instance has its id. No released version has the durable runtime without
+     it, so nothing names it as needed (item9-proof.md 3.14). A development version from before it keeps the member as
+     it finds it, adds nothing to it and does not read it. So where the two write in turn, a copy is answered if this
+     version runs then, and it was this version that turned the message away; and on a port with retention by age, an id
+     whose entry the older one dropped is taken for one that a run without the option left, so it holds a place of the
+     port for one more expiry (a new message may be deferred for as long, and none is lost).
    - *Who has the list.* It is of the instance, by its name in the store. A conversation opened again under the same key
      begins with ids of its own, and a late message of the one before has the answer it had.
    - *An honest client* that sends a rejected request again on purpose, with the same id, has the first answer while its

@@ -1877,10 +1877,11 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   its commit record, with `Idempotent-Replayed: true`; nothing is run or committed. A retry whose commit left the
   response horizon gets a 500, and is not run; so does any other request with an id the instance has recorded and no
   record that answers it (below, Q10's bounds). The 500's `code` is `runtime.recorded_not_run`: it does not say that the
-  request was not taken. A request that was rejected (409), or refused past `max` (429), is on record too: its id gets
-  the same answer, whatever the state is by then, also once its commit has left the response horizon (for as long as the
-  id is kept, below): **a client that wants to try again what got a 409 or a 429 sends a new request, with a new id**.
-  The same id asks only what became of the first one.
+  request was not taken. A request that was rejected (409), or refused past `max` (429), is on record too: its id, in
+  the same conversation, gets the same answer, whatever the state is by then, also once its commit has left the response
+  horizon (for as long as the id is kept, below): **a client that wants to try again what got a 409 or a 429 sends a new
+  request, with a new id**. The same id in the same conversation asks only what became of the first one, whatever
+  message it comes with (where the adapter keeps a hash of each request, as in "Over HTTP", another content is refused).
 - Every request and every response carries `Viz-Store` (the store's id) and `Viz-Generation` (the generation of the
   run that sends or answers; with `peerAuth` keys, below, the answers written before the body is read, as 404, 405 and 413, carry
   neither); a request from a durable runtime also carries `Viz-Fence` and `Viz-Fence-Store`, the

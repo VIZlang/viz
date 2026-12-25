@@ -264,10 +264,10 @@ rebuild it (lemma L2):
   horizon, default 4,096, and its `dedup` records beyond the model's up to the record horizon, default 64, remembering
   a dropped record while its id is kept, Q10; an id is the `lastId` of one queue at most, the queue that took it first,
   so the queues kept are at most the ids kept). The ids of the messages that a commit answered and did not take
-  (rejected, or past `max`) are kept beside them, on every port, each with what was answered (why, and the state that a
-  message outside the protocol met), in a list of their own of the same bound per port of an instance, `turned` of the
-  monitors, an optional member: they are no copy's (4.7), and a late copy of one has its answer (3.7, L0-F22 of
-  durable-l0.md). **On a port with retention by age** (the option
+  (rejected, or past `max`) are kept beside them, on every port, each with a hash of its conversation and what was
+  answered (why, and the state that a message outside the protocol met), in a list of their own of the same bound per
+  port of an instance, `turned` of the monitors, an optional member: they are no copy's (4.7), and a late copy of one
+  has its answer (3.7, L0-F22 of durable-l0.md). **On a port with retention by age** (the option
   `aged`, allowed on a provides port with or without `dedup`, Q10 amended; built with M4c), each id is kept with the
   instant `τ` of the commit that recorded it and that commit's **expiry instant** `ξ = τ + E_c + σ̂_c`, and, on a
   `dedup` port, each `dedup` record with the `τ` and `ξ` of the commit that made it; nothing is dropped by count. `E_c`

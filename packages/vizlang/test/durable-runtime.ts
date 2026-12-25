@@ -332,7 +332,7 @@ const MUTATIONS: Mutation[] = [
   { name: "replay-ref-no-run", what: "F1: a copy's ref without its runtime's run: copies made by two runtimes over one instance share it", file: "runtime/index.ts",
     edits: [["o.ref = `${given}~r${this.run}.${++this.seq}`;", "o.ref = `${given}~r000000000000.${++this.seq}`;"]] },
   { name: "unit-no-horizon", what: "Q10 not applied to a unit: a unit whose ids left the response horizon is run again", file: DUR,
-    edits: [["else if (!ag && inp.ids.some((id) => this.seenOn(P, inp.port, id))", "else if (!ag && !unit && inp.ids.some((id) => this.seenOn(P, inp.port, id))"]] },
+    edits: [["else if (!ag && inp.ids.some((_id, k) => this.seenOn(P, inp, k))", "else if (!ag && !unit && inp.ids.some((_id, k) => this.seenOn(P, inp, k))"]] },
   { name: "unit-of-one-a-delivery", what: "a unit of one message an ordinary delivery: committed and answered as one", file: DUR,
     edits: [["ackOf(o), true);", "ackOf(o), msgs.length > 1);"]] },
   { name: "evicted-ignored", what: "Q10 judged by the index's length under this run's horizon only: a larger horizon after a restart runs an evicted retry again", file: DUR,
@@ -523,11 +523,11 @@ const MUTATIONS: Mutation[] = [
   { name: "rejected-delivery-echoes", what: "R4: the echo of a rejected delivery lifts holds", file: DUR,
     edits: [["...(took && inp && inp.from !== undefined && inp.echo", "...(inp && inp.from !== undefined && inp.echo"]] },
   { name: "turned-unkept", what: "Q10, L0-F22: the ids of the messages turned away are not kept", file: DUR,
-    edits: [["const mons = inp ? this.turnedAway(P, mon, inp, ds) : mon;", "const mons = mon;"]] },
+    edits: [["const mons = inp ? this.turnedAway(P, mon, inp, ds, seen) : mon;", "const mons = mon;"]] },
   { name: "turned-with-a-taken-one", what: "Q10, L0-F22: the ids of the messages turned away are kept only of a unit that took none", file: DUR,
     edits: [["const mons = inp ? this", "const mons = inp && !took ? this"]] },
   { name: "turned-unread", what: "Q10, L0-F22: a unit with a message turned away and one not on record is run", file: DUR,
-    edits: [[" || turnedIds(P.mon, port).includes(id);", ";"]] },
+    edits: [[" || turnedOn(P.mon, inp.port).some((t) => this.isAway(t, inp, k) !== \"no\");", ";"]] },
   { name: "turned-unanswered", what: "L0-F22: a late copy of a message turned away is a finding, not answered (its sender's queue waits)", file: DUR,
     edits: [["const away = hit ? null : this.turnedBefore(P, inp);", "const away = null as Delivery[] | null;"]] },
   { name: "turned-answered-unfenced", what: "R3, G5 (a), L0-F22: the answer to a late copy of a message turned away raises no fence of its sender", file: DUR,
@@ -537,29 +537,41 @@ const MUTATIONS: Mutation[] = [
   { name: "turned-answered-without-cause", what: "L0-F22: the answer to a late copy does not say why the message was not taken", file: DUR,
     edits: [["...(why === \"rejected\" ? {} : { reason: why }), ", ""]] },
   { name: "turned-answered-without-state", what: "L0-F22: the answer to a late copy does not have the state that the message met", file: DUR,
-    edits: [["...(typeof state === \"string\" ? { state } : {}) });", "});"]] },
+    edits: [["...(state !== undefined ? { state } : {}) });", "});"]] },
   { name: "turned-refused-as-rejected", what: "L0-F22: a late copy of an opening past max is told that the message was rejected", file: DUR,
-    edits: [["d.outcome === \"refused\" ? \"refused\" : (d.reason", "(d.reason"]] },
+    edits: [["d.outcome === \"refused\" ? \"refused\" : d.reason", "d.reason"]] },
   { name: "turned-answered-though-taken", what: "L0-F22: a message on record as taken is said to have been rejected, on a port that acts on copies", file: DUR,
-    edits: [[" || (own(P.mon.seen, inp.port) ?? []).includes(id)) return null;", ") return null;"]] },
+    edits: [["(acts ? seen[k] ?? (own(P.mon.seen, inp.port) ?? []).includes(id) : ", "(acts ? false : "]] },
   { name: "turned-a-copy-of-a-taken-one", what: "L0-F22: a message on record as taken is said to have been rejected, on a port that keeps the ids it saw", file: DUR,
-    edits: [["if (!takes(d) && !copy) all.set(", "if (!takes(d)) all.set("]] },
+    edits: [[" : inp.had?.[k] ?? this.hadBefore(P, pi, id));", " : false);"]] },
+  { name: "turned-taken-before-the-unit", what: "L0-F22: whether a message of a unit is a copy of one taken is asked of the ids before the unit, not before the message", file: DUR,
+    edits: [["(acts ? seen[k] ?? (own", "(acts ? (own"]] },
+  { name: "turned-of-any-conversation", what: "L0-F22: a message with the id of one turned away in another conversation gets that one's answer, and is not run", file: DUR,
+    edits: [["return of !== requestTag(inp.conv) ? \"no\" : inp", "return inp"]] },
+  { name: "turned-seen-in-any-conversation", what: "Q10, L0-F22: a message with the id of one turned away in another conversation is a finding, and is not run", file: DUR,
+    edits: [["turnedOn(P.mon, inp.port).some((t) => this.isAway(t, inp, k) !== \"no\");", "turnedOn(P.mon, inp.port).some((t) => awayId(t) === id);"]] },
+  { name: "turned-one-for-each-id", what: "L0-F22: of the messages turned away with one id, only that of the last conversation is kept", file: DUR,
+    edits: [["if (had) all = all.filter((t) => this.isAway(t, inp, k) === \"no\");", "all = all.filter((t) => awayId(t) !== id);"]] },
+  { name: "turned-of-any-content", what: "item 9, L0-F22: a request with the id of one turned away and another content is not refused once the commit of that one has left the index", file: DUR,
+    edits: [["if (of.startsWith(\"q\") && of !==", "if (false && of !=="]] },
+  { name: "turned-without-content", what: "item 9, L0-F22: the hash of a request's content is not kept with its message turned away", file: DUR,
+    edits: [["of: requestTag(inp.conv, inp.content?.[k])", "of: requestTag(inp.conv)"]] },
   { name: "turned-of-any-caller", what: "item 9, L0-F22: a caller has the answer to an id recorded for nobody, and the reverse", file: DUR,
-    edits: [["!!t[3] !== !!inp.callers || ", ""]] },
+    edits: [["\"no\" : inp.callers ? \"untold\" : \"yes\";", "\"no\" : \"yes\";"]] },
   { name: "turned-unbounded", what: "Q10: the ids of the messages turned away kept without bound", file: DUR,
-    edits: [["if (all.size <= keep) break; all.delete(first);", "if (first) break;"]] },
+    edits: [["all = [...all, text].slice(-keep);", "all = [...all, text];"]] },
   { name: "turned-acting-ports-only", what: "Q10, L0-F22: the ids of the messages turned away are kept only on a provides port without `dedup` (a value outside its window is seen on none)", file: DUR,
     edits: [["const mons = inp ? this", "const mons = inp && this.actsOnCopies(inp.port) ? this"]] },
   { name: "turned-counts-as-taken", what: "Theorem 1', L0-F22: a message that comes again after it was turned away is counted as a copy", file: DUR,
-    edits: [["const seen = [...(own(mon.seen, inp.port) ?? [])];", "const seen = [...turnedIds(mon, inp.port), ...(own(mon.seen, inp.port) ?? [])];"]] },
+    edits: [["const seen = [...(own(mon.seen, inp.port) ?? [])];", "const seen = [...turnedOn(mon, inp.port).map(awayId), ...(own(mon.seen, inp.port) ?? [])];"]] },
   { name: "turned-after-taken", what: "Q10: an id stays among those turned away once its message was taken", file: DUR,
-    edits: [["      all.delete(id);\n", "      if (!takes(d)) all.delete(id);\n"]] },
+    edits: [["if (had) all = all.filter(", "if (had && !takes(d)) all = all.filter("]] },
   { name: "turned-outlives-its-age", what: "L9a: on a port with retention by age, the ids of the messages turned away stay after their commit's entry", file: DUR,
-    edits: [["if (away.some(([id]) => goneIds.has(id))) mon =", "if (false) mon ="]] },
+    edits: [["if (away.some((t) => goneIds.has(awayId(t)))) mon =", "if (false) mon ="]] },
   { name: "turned-cut-by-count", what: "L9a: on a port with retention by age, the ids of the messages turned away leave by count", file: DUR,
-    edits: [["    const keep = this.agedPorts.has(inp.port) ? Infinity : this.opts.idHorizon ?? 4096;\n    // (a Map", "    const keep = this.opts.idHorizon ?? 4096;\n    // (a Map"]] },
+    edits: [["    const keep = this.agedPorts.has(inp.port) ? Infinity : this.opts.idHorizon ?? 4096;\n    inp.ids.forEach((id, k) => {\n      const d", "    const keep = this.opts.idHorizon ?? 4096;\n    inp.ids.forEach((id, k) => {\n      const d"]] },
   { name: "turned-unstamped", what: "L9a: the ids turned away that a run without the option left are not stamped, and stay for ever", file: DUR,
-    edits: [["...(own(mon.seen, port) ?? []), ...turnedIds(mon, port)]);", "...(own(mon.seen, port) ?? [])]);"]] },
+    edits: [["...(own(mon.seen, port) ?? []), ...turnedOn(mon, port).map(awayId)]);", "...(own(mon.seen, port) ?? [])]);"]] },
   { name: "stale-fenced-stops", what: "R3: a fenced answer of a stale run of the receiver stops the run", file: DUR,
     edits: [["if (had !== undefined && from.generation < had) {", "if (had !== undefined && from.generation < had && false) {"]] },
   { name: "http-no-peer-after-close", what: "rule S: a hand-off with no peer URL settled lost after the shutdown", file: HTTP,
@@ -663,7 +675,7 @@ const MUTATIONS: Mutation[] = [
   { name: "count-after-handoff", what: "Theorem 1': a unit handed again is handed before its count is committed (a crash between hands a copy uncounted)", file: DUR,
     edits: [["      if (count) {\n        const had = p.counted,","      yield \"pi1\";\n      if (count) {\n        const had = p.counted,"],["      yield \"pi1\";\n      // (OU: with `steps`","      // (OU: with `steps`"]] },
   { name: "seen-monitor-ignored", what: "Q10: a retry on a provides port without dedup whose commit left the horizon is run again (the monitors' ids not read)", file: DUR,
-    edits: [[" || (own(P.mon.seen, port) ?? []).includes(id) ||"," ||"]] },
+    edits: [[" || (own(P.mon.seen, inp.port) ?? []).includes(id) || turnedOn"," || turnedOn"]] },
   { name: "record-drop-unchecked", what: "Q10: a copy whose dedup record left the retention runs its handler", file: DUR,
     edits: [["        if (gone.length) found =","        if (false) found ="]] },
   { name: "records-unbounded", what: "Q10: the dedup records kept beyond the model's are not bounded by the retention", file: "runtime/index.ts",
@@ -4565,7 +4577,7 @@ async function lateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
     return { give, start, breaches, said, P: () => dr.payload("x")!, v: () => be.now().read("x").state?.v, dr: () => dr };
   };
   const sortedKeys = (d: Delivery) => Object.fromEntries(Object.entries(d).sort(([x], [y]) => (x < y ? -1 : 1)));
-  const turned = (P: DurT.Payload) => (P.mon.turned?.cli ?? []).map((t) => t.join(" ")).join();
+  const turned = (P: DurT.Payload) => (P.mon.turned?.cli ?? []).join();
   for (const how of ["alone", "in a unit"] as const) for (const restart of [false, true]) {
     const r = receiver(units), what = `[${b}] a message rejected ${how}${restart ? ", its receiver started again" : ""}`;
     // (run 2 of SA hands it, and is answered; then a client's message takes the only place of the index, and the state is one that
@@ -4610,19 +4622,41 @@ async function lateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
   // an id taken that a call with no retry has rejected afterwards: on record as both, so nothing is said of it
   const twice = receiver(units);
   const twiceSaid = [twice.give([["Open", [1], "o"]]), twice.give([["Open", [1], "o"]], undefined, false), twice.give([["Close", [1], "x"]]), twice.give([["Open", [1], "o"]])].join("; ");
-  f.ok(twiceSaid === "received; rejected; received; StepError" && turned(twice.P()) === "o protocol Busy", `[${b}] a message taken, whose copy was rejected later, is not said to have been rejected (${twiceSaid}; ${turned(twice.P())})`);
+  f.ok(twiceSaid === "received; rejected; received; StepError" && turned(twice.P()) === "", `[${b}] a message taken, whose copy was rejected later, is not said to have been rejected (${twiceSaid}; ${turned(twice.P())})`);
+  // the same id in two conversations is of two messages (a client may give one so): each is run, and each has its own answer, while
+  // the first commit is in the index and after, alone and in a unit; what was turned away in one, and taken in the other, too
+  const free = await generatedFor(mod, load("type K = opaque\ncontract C { key k: K  message A  message B  queue 2  protocol { initial I  I ? A -> O  O ? B -> E } }\nservice S { provides cli: C max 3 }", "component X for S { on cli[k]?A { }  on cli[k]?B { } }"), "late-two");
+  for (const unit of [undefined, 2]) for (const evicted of [false, true]) for (const second of ["A", "B"]) {
+    const r = receiver(free), out = second === "A" ? "received" : "rejected", said = [r.give([["B", [], "1", "#a"]], unit)];
+    if (evicted) said.push(r.give([["A", [], "z", "#z"]], unit));
+    if (evicted) r.start();
+    said.push(r.give([[second, [], "1", "#b"]], unit), String(r.said.replayed), r.give([["B", [], "y", "#z"]], unit));
+    said.push(r.give([["B", [], "1", "#a"]], unit), String(r.said.replayed));
+    if (second === "B") said.push(r.give([["B", [], "1", "#b"]], unit), String(r.said.replayed));
+    const want = ["rejected", ...(evicted ? ["received"] : []), out, "false", evicted ? "received" : "rejected", "rejected", "true", ...(second === "B" ? ["rejected", "true"] : [])];
+    f.ok(said.join() === want.join() && !r.breaches.length && !(r.P().mon.turned?.cli ?? []).some((t) => t.includes("#")),
+      `[${b}] an id of a message turned away in one conversation, given to one in another (${unit ? "a unit" : "a client's"}${evicted ? ", the first commit gone from the index" : ""}): it is run, ${out}, and the first has its answer (${said.join()}; ${turned(r.P())}; ${r.breaches.join("; ") || "no breach"})`);
+  }
+  // the same id with another content, where the adapter says the content (item9-proof.md 3.11): refused, in the index and after
+  for (const unit of [undefined, 2]) for (const key of ["#a", "#b"]) {
+    const r = receiver(free), of = (h: string) => ({ content: [h] });
+    const said = [r.give([["B", [], "1", "#a"]], unit, true, of("h1")), r.give([["A", [], "1", key]], unit, true, of("h2")), r.give([["A", [], "z", "#z"]], unit, true, of("h3")), r.give([["A", [], "1", key]], unit, true, of("h2")),
+      r.give([["B", [], "1", "#a"]], unit, true, of("h1")), String(r.said.replayed), ...(key === "#b" ? [r.give([["B", [], "1", key]], unit, true, of("h1"))] : [])];
+    f.ok(said.join() === ["rejected", "IdReuse", "received", "IdReuse", "rejected", "true", ...(key === "#b" ? ["IdReuse"] : [])].join() && !r.breaches.length,
+      `[${b}] an id of a message turned away, given to one of another content${key === "#b" ? ", in another conversation" : ""} (${unit ? "a unit" : "a client's"}): refused, in the index and after, and the first has its answer (${said.join()}; ${r.breaches.join("; ") || "no breach"})`);
+  }
   // the ids of callers are apart from those of nobody (item9-proof.md 3.11): neither has the other's answer
   const whose = receiver(units), callers = { callers: true };
-  const whoseSaid = [whose.give([["Close", [1], "n"]]), whose.give([["Close", [1], "c"]], undefined, true, { ...callers, content: ["h"] }), whose.give([["Open", [1], "o"]], undefined, true, { ...callers, content: ["h"] }), turned(whose.P()),
+  const whoseSaid = [whose.give([["Close", [1], "n"]]), whose.give([["Close", [1], "c"]], undefined, true, { ...callers, content: ["h"] }), whose.give([["Open", [1], "o"]], undefined, true, { ...callers, content: ["h"] }), turned(whose.P()).replace(/q[\w-]{22}/, "q"),
     whose.give([["Close", [1], "n"]]), whose.give([["Close", [1], "c"]], undefined, true, { ...callers, content: ["h"] }), whose.give([["Close", [1], "n"]], undefined, true, { ...callers, content: ["h"] }), whose.give([["Close", [1], "c"]])].join("; ");
-  f.ok(whoseSaid === "rejected; rejected; received; n protocol Idle,c protocol Idle 1; rejected; rejected; StepError; StepError", `[${b}] an id is answered so only to those it was recorded for: a caller, or nobody told apart (${whoseSaid})`);
+  f.ok(whoseSaid === "rejected; rejected; received; 1:Idle n,1q:Idle c; rejected; rejected; StepError; StepError", `[${b}] an id is answered so only to those it was recorded for: a caller, or nobody told apart (${whoseSaid})`);
   // the messages turned away: the last `idHorizon` of them, per port and instance, each once; none is a copy of Theorem 1'
   const few = receiver(units, { idHorizon: 2 });
   for (const id of ["c1", "c2", "c3", "c2"]) few.dr().receive("x", "cli", "Close", [1], { id, ack: () => {} });
   few.dr().receive("y", "cli", "Close", [1], { id: "c9", ack: () => {} });
   const kept = turned(few.P());
   const again = few.dr().receive("x", "cli", "Open", [1], { id: "c2", ack: () => {} }).outcome;
-  f.ok(kept === "c3 protocol Idle,c2 protocol Idle" && again === "received" && turned(few.P()) === "c3 protocol Idle" && JSON.stringify(few.P().mon.seen) === '{"cli":["c2"]}' && !few.breaches.length,
+  f.ok(kept === "1:Idle c3,1:Idle c2" && again === "received" && turned(few.P()) === "1:Idle c3" && JSON.stringify(few.P().mon.seen) === '{"cli":["c2"]}' && !few.breaches.length,
     `[${b}] of the ids turned away the last ones are kept, as many as of those taken, and one whose message is taken after all is no copy and leaves them (${kept}; ${again}; ${JSON.stringify(few.P().mon)}; ${few.breaches.join("; ")})`);
   few.dr().receive("z", "cli", "Open", [1], { id: "o", ack: () => {} });
   f.ok(few.dr().payload("z")!.mon.turned === undefined, `[${b}] an instance that turned nothing away stores no such member`);
@@ -4684,13 +4718,13 @@ service S { requires cli: C  provides adm: Adm }`;
     const said = [w.give([["A", [1], "a"]])];
     line = 5;
     const copy = w.dr().receiveUnit("x", "cli", [...(twice ? [{ msg: "B", values: [], id: "z" }] : []), { msg: "A", values: [1], id: "a2" }], { ack: () => {} }).deliveries.map((d) => d.outcome).join("+");
-    said.push(copy, w.give([["A", [1], "a"]], undefined, false), String(turned(w.P()).split(",").some((t) => t.startsWith("a "))), w.give([["B", [], "b"]]), w.give([["A", [1], "a"]]));
+    said.push(copy, w.give([["A", [1], "a"]], undefined, false), String(turned(w.P()).split(",").some((t) => t.endsWith(" a"))), w.give([["B", [], "b"]]), w.give([["A", [1], "a"]]));
     f.ok(said.join("; ") === `received; ${twice ? "received+" : ""}rejected; rejected; false; ${twice ? "rejected" : "received"}; StepError`, `[${b}] on a port ${what}, a message taken whose copy came outside its window is not said to have been rejected (${said.join("; ")}; ${JSON.stringify(w.P().mon)})`);
   }
   const mx = receiver(await generatedFor(mod, load(keyed, "component X for S { on cli[k]?A { }  on cli[k]?B { } }"), "late-max"));
   // (what no commit answered leaves nothing: a client's message that a step refuses is asked again as new)
   const mxSaid = [mx.give([["A", [], "a1", "#a"]]), mx.give([["A", [], "a2", "#b"]]), mx.give([["B", [], "b1", "#a"]]), mx.give([["A", [], "a2", "#b"]]), mx.give([["A", [], "a3", "#b"]])].join("; ");
-  f.ok(mxSaid === "received; refused; received; refused; received" && turned(mx.P()) === "a2 refused", `[${b}] a client's own opening past max has its answer too, with room by then, and one with an id of its own is taken (${mxSaid}; ${turned(mx.P())})`);
+  f.ok(mxSaid === "received; refused; received; refused; received" && /^0k[\w-]{22} a2$/.test(turned(mx.P())), `[${b}] a client's own opening past max has its answer too, with room by then, and one with an id of its own is taken (${mxSaid}; ${turned(mx.P())})`);
   // a step refused for a violation, or deferred, answers nothing that stays: its id is not on record
   const vi = receiver(await generatedFor(mod, load(`contract C { message A  message B  queue 2  protocol { initial I  I ? A -> I  I ? B -> I } }\nservice S { provides cli: C }`, "component X for S { var n: int[0..1] = 0  on cli?A { n = n + 1 }  on cli?B { n = 0 } }"), "late-violation"));
   const viSaid = [vi.give([["A", [], "a1"]], 2), vi.give([["A", [], "a2"]]), vi.give([["B", [], "b"]], 2), vi.give([["A", [], "a2"]])].join("; ");
@@ -15661,7 +15695,7 @@ function agedView(P: DurT.Payload, port: string, pi: number, kind: string, dedup
   const st = Object.hasOwn(P.aged, port) ? P.aged[port] : undefined;
   const r = st?.mark ?? -Infinity;
   const es = Object.hasOwn(P.index, port) ? P.index[port] : [];
-  const seenList = [...(P.inst?.seen[pi] ?? []).map(([i]) => i), ...((Object.hasOwn(P.mon.seen, port) ? P.mon.seen[port] : [])), ...((P.mon.turned && Object.hasOwn(P.mon.turned, port) ? P.mon.turned[port].map(([i]) => i) : []))];
+  const seenList = [...(P.inst?.seen[pi] ?? []).map(([i]) => i), ...((Object.hasOwn(P.mon.seen, port) ? P.mon.seen[port] : [])), ...((P.mon.turned && Object.hasOwn(P.mon.turned, port) ? P.mon.turned[port].map((t: string) => t.slice(t.indexOf(" ") + 1)) : []))];
   const seen = new Set(seenList);
   const live = es.filter((e) => e.x === undefined || !(r > e.x));
   const pre = st?.pre && !(r > st.pre.x) ? st.pre.ids : [];
@@ -15791,7 +15825,7 @@ async function gateRetention(mod: Mod, f: Fails, b: Backend): Promise<void> {
   // are stamped, and leave as one commit
   {
     now = 0;
-    const be = backendOf(mod, b), r = mk(front, be, 1, A(3), { idHorizon: 1, horizon: 1 }), away = (q: Run) => q.dr.payload("x")?.mon.turned?.cli?.map(([id]) => id).join();
+    const be = backendOf(mod, b), r = mk(front, be, 1, A(3), { idHorizon: 1, horizon: 1 }), away = (q: Run) => q.dr.payload("x")?.mon.turned?.cli?.map((t) => t.slice(t.indexOf(" ") + 1)).join();
     one(r, "x", "cli", "Stop", [], "s1");
     now = 1000;
     one(r, "x", "cli", "Stop", [], "s2");
@@ -16472,9 +16506,10 @@ const OWN_GATE: Record<string, string[]> = {
     "index-rejection-raises-no-fence", "rejection-raises-no-fence", "rejected-delivery-echoes", "turned-unkept", "turned-with-a-taken-one", "turned-unread", "turned-unbounded",
     "turned-acting-ports-only", "turned-counts-as-taken", "turned-after-taken", "turned-unanswered", "turned-answered-unfenced", "turned-answered-as-new", "turned-answered-without-cause",
     "turned-answered-without-state", "turned-refused-as-rejected", "turned-answered-though-taken", "turned-a-copy-of-a-taken-one", "turned-of-any-caller",
+    "turned-of-any-conversation", "turned-seen-in-any-conversation", "turned-one-for-each-id", "turned-of-any-content", "turned-without-content",
   ],
   "retention": ["turned-outlives-its-age", "turned-cut-by-count", "turned-unstamped"],
-  "unit": ["unit-copy-by-the-ids-left", "unit-refused-whole", "unit-stops-at-a-rejection", "unit-rejection-is-an-id-taken", "unit-rejection-copied-unseen", "unit-copy-is-any-message-taken", "stale-with-none-open", "stale-any-key", "unit-deferred-by-its-own", "unit-taken-by-its-first", "unit-rejection-untold", "timed-out-unit-holds-its-queue", "timed-out-unit-settles-the-next", "timed-out-side-holds-a-unit"],
+  "unit": ["turned-taken-before-the-unit", "unit-copy-by-the-ids-left", "unit-refused-whole", "unit-stops-at-a-rejection", "unit-rejection-is-an-id-taken", "unit-rejection-copied-unseen", "unit-copy-is-any-message-taken", "stale-with-none-open", "stale-any-key", "unit-deferred-by-its-own", "unit-taken-by-its-first", "unit-rejection-untold", "timed-out-unit-holds-its-queue", "timed-out-unit-settles-the-next", "timed-out-side-holds-a-unit"],
   "settle": [
     "rejected-moves-nothing", "starts-at-initial", "a-unit-deferred-moves-nothing", "of-a-unit-the-first-moves",
     "count-handed-owed",
