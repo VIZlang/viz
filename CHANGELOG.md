@@ -64,7 +64,17 @@ breaking changes.
   peer (L0-F17).** A proved program could be refused a step as `queue_full`, one that sends past `queue` could go
   through, and after enough such timeouts in a row the peer's answer was deferred for ever. With `key exchange` the
   new exchange had the id of the old one, whose late reply was taken for its own. The peer's side and the exchange now
-  end with the conversation; an instance stored with such a side is corrected as it is read.
+  end with the conversation; an instance stored with such a side is corrected as it is read. The late reply is
+  discarded where the peer sends the id of the exchange back; a VIZ service does not, and its reply is read in the
+  exchange that is open.
+- **A message that a contract timeout discarded could make the runtime lose another one (L0-F17 and L0-F18).** Such a
+  message may reach the other end after newer ones, or never. The runtime took it to come first, in its order. Two
+  services that `viz check` proves could then stop for ever: a message was settled that the peer had not taken, and was
+  not handed over. It was so for a timeout at either end, where the key was opened again in the same step or in a later
+  one, and with `key exchange`. The places where a peer can be are now also computed by a second definition, written
+  apart from the runtime, and compared over every contract of a small size (`test/peer-worlds.ts`). Some receipts are no
+  longer inferred (about 2% of those of the test programs). Where the peer has a contract timeout, a message that comes
+  with more than `queue + max(queue, 64)` in flight may wait for their settlement where it did not before.
 - **What the host is told.** A port on which the component itself opens conversations that do not settle, past `max +
   65`, gives the notice too. A promise that `HandOff.ended` returns and that rejects goes to `onNotice`, as what it
   throws does; it could end the process. docs/spec.md said that a runtime without `onNotice` writes notices to

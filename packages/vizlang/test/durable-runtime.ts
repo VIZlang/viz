@@ -673,7 +673,7 @@ const MUTATIONS: Mutation[] = [
   { name: "starts-at-initial", what: "L0-F8: a conversation opened by a message that crossed the end of the last one takes its client to be at the initial state (its next message settles one it never took)", file: "runtime/index.ts",
     edits: [["cfg: this.peerStarts(i),", "cfg: [{ e: this.sem.ports[i].contract.initial, p: [], f: [], u: [] }],"]] },
   { name: "start-without-units", what: "L0-F8 on a unit receipt: the start of a conversation does not count a message turned away with its unit that the component would have taken alone (a later message then settles one the client never took)", file: "runtime/index.ts",
-    edits: [["if (units || !mine.has(dm)", "if (!mine.has(dm)"]] },
+    edits: [["if (units || other || !mine.has(dm)", "if (other || !mine.has(dm)"]] },
   { name: "unit-found-uncounted", what: "PO11 (i): a refused unit that finds an occurrence and leaves the ledgers as they were commits no count (an episode begun and ended in it)", file: "runtime/index.ts",
     edits: [["late.join() === b.late.join() && !found.some((o) => o !== null && /^A[235]\\|/.test(o))) return before;", "late.join() === b.late.join()) return before;"]] },
   { name: "unit-end-uncommitted", what: "PO11 (i): a refused unit that finds no breach commits nothing (the end of an episode, or a counter's reading, is lost)", file: DUR,

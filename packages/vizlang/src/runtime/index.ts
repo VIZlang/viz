@@ -621,7 +621,7 @@ const confJoin = (cs: PeerConf[], ordered: boolean): PeerConf[] => {
   const by = new Map<string, PeerConf>();
   for (const c of cs) {
     const k = placeKey(c, ordered), was = by.get(k);
-    by.set(k, was ? { ...c, f: joined(was.f, c.f) } : c);
+    by.set(k, was ? { ...c, f: joined(was.f, c.f), u: joined(was.u, c.u) } : c);
   }
   return [...by.values()];
 };
@@ -1199,7 +1199,9 @@ export class Runtime {
     this.observeLines(inst, reading, fresh);
     const key: Value | undefined = kind === "keyed" ? opts.key : kind === "inst" ? inst.state.ik : null;
     if (kind === "exchange" && !p.provided && opts.key !== undefined && inst.exch[i] !== null && opts.key !== inst.exch[i]) {
-      return { outcome: "discarded", events: [], sent: [] }; // a reply of an exchange that is closed
+      // a reply of an exchange that is closed. (Its peer may keep one state for all its exchanges, and has moved by it)
+      this.turnAway(inst, i, key, [{ msg, copy: false }]);
+      return { outcome: "discarded", events: [], sent: [] };
     }
     // with time: the instants of the message, checked against their windows after arrival (now)
     const fields = p.contract.messages.get(msg)!.fields;
@@ -1987,9 +1989,9 @@ export class Runtime {
   }
   private peerStart(i: number): PeerConf[] {
     const p = this.sem.ports[i], ct = p.contract, kind = this.sem.kind[i];
-    // without conversations a side is never dropped; the exchange a component opens has an id of its own, by which the
-    // replies of an earlier one are told apart; on a request port no reply is ever in flight (RR-S)
-    if (kind === "plain" || (kind === "exchange" && !p.provided) || isRR(p)) return [{ e: ct.initial, p: [], f: [], u: [] }];
+    // without conversations a side is never dropped; on a request port no reply is ever in flight (RR-S). (With `key
+    // exchange` the peer need not tell one exchange from another: a VIZ service reads its messages in the state it is in)
+    if (kind === "plain" || isRR(p)) return [{ e: ct.initial, p: [], f: [], u: [] }];
     for (const keep of PEER_START_KEEP) {
       const got = this.peerPoints(i, keep);
       if (got) return got;
@@ -1999,7 +2001,7 @@ export class Runtime {
   /** The widest start: the peer in any state, and any message of the component may still reach it at any time. */
   private peerAnywhere(i: number): PeerConf[] {
     const ct = this.sem.ports[i].contract;
-    return [...ct.trans.keys()].map((e) => ({ e, p: [], f: [...ct.messages.keys()].sort(), u: this.inOrder(i) ? [] : [U_ANY] }));
+    return [...ct.trans.keys()].map((e) => ({ e, p: [], f: [...ct.messages.keys()].sort(), u: this.inOrder(i) && !this.peerDrops(i).size ? [] : [U_ANY] }));
   }
   /** L0-F17, of an instance that a version before wrote: a side that went on past a contract timeout of the component has
    *  messages in its log that are no longer in flight and that nothing will settle. They go; the peer may be anywhere, and
@@ -2027,31 +2029,33 @@ export class Runtime {
     const p = this.sem.ports[i], ct = p.contract, S = Semantics.peerSendDir(p), T = Semantics.peerRecvDir(p), CLOSED = "\u0003";
     const ordered = this.inOrder(i), loss = this.hasFault(i, "loss"), dup = this.hasFault(i, "dup");
     // a copy that the runtime cannot tell from a message; a broker's redelivery, which may cross the component's answer
-    const units = this.takesUnits(), copies = p.provided && (!!p.dedup || dup), again = this.redelivers(i), letter = this.brokerOf(i)?.deadLetter !== undefined;
-    interface Node { m: string; e: string; y: string[]; f: string[]; u: string[] }
+    const drops = this.peerDrops(i), units = this.takesUnits(), other = this.sem.kind[i] === "exchange" && !p.provided, copies = p.provided && (!!p.dedup || dup), again = this.redelivers(i), letter = this.brokerOf(i)?.deadLetter !== undefined;
+    interface Node { m: string; e: string; h: boolean; y: string[]; f: string[]; g: string[]; u: string[] }
     const nodes = new Map<string, Node>(), todo = new Set<string>();
     let work = 0;
     const add = (n: Node) => {
-      const k = [n.m, n.e, ...n.y].join("\u0001"), was = nodes.get(k);
-      work += (was ? 1 : 40) + n.y.length + n.f.length + n.u.length;
-      const now = was ? { ...was, f: joined(was.f, n.f), u: joined(was.u, n.u) } : n;
-      if (was && now.f === was.f && now.u === was.u) return;
+      const k = [n.m, n.e, n.h ? "h" : "", ...n.y].join("\u0001"), was = nodes.get(k);
+      work += (was ? 1 : 40) + n.y.length + n.f.length + n.g.length + n.u.length;
+      const now = was ? { ...was, f: joined(was.f, n.f), g: joined(was.g, n.g), u: joined(was.u, n.u) } : n;
+      if (was && now.f === was.f && now.g === was.g && now.u === was.u) return;
       nodes.set(k, now);
       todo.add(k);
     };
-    add({ m: CLOSED, e: ct.initial, y: [], f: [], u: [] });
+    add({ m: CLOSED, e: ct.initial, h: false, y: [], f: [], g: [], u: [] });
     // (in the order they came, each once for all that was joined into it meanwhile)
     for (const next of todo) {
       if (work > PEER_START_WORK) return null;
       todo.delete(next);
-      const n = nodes.get(next)!, { e, y, f, u } = n, at = n.m === CLOSED ? ct.initial : n.m, mine = ct.trans.get(at)!;
+      const n = nodes.get(next)!, { e, y, f, g, u } = n, at = n.m === CLOSED ? ct.initial : n.m, mine = ct.trans.get(at)!;
       const side = (dm: string) => { const t = mine.get(dm)!; return isFinal(ct, t) ? CLOSED : t; };
       for (const dm of mine.keys()) {
         // (the dead letter: a broker's Nack may end the conversation wherever it leads)
         if (dm[0] === T) for (const m of new Set([side(dm), ...(letter && dm.slice(1) === "Nack" ? [CLOSED] : [])])) add({ ...n, m, ...(y.length < keep && !f.length ? { y: [...y, dm.slice(1)] } : { f: joined(f, [dm.slice(1)]) }) });
-        else if (copies || (again && !ct.trans.get(e)!.has(dm)) || (!ordered && u.includes(dm.slice(1)))) add({ ...n, m: side(dm) });
+        else if (copies || (again && !ct.trans.get(e)!.has(dm)) || u.includes(dm.slice(1))) add({ ...n, m: side(dm) });
       }
-      if (this.peerEnds(i, e)) add({ ...n, e: ct.initial });
+      if (this.peerEnds(i, e)) add({ ...n, e: ct.initial, h: false });
+      // what a timeout of the component discarded: any of it, at any time, or never
+      for (const z of g) add({ ...n, e: this.peerTakes(i, e, z) });
       if (y.length) for (const to of [this.peerTakes(i, e, y[0]), ...(loss || this.peerTurns(i, e, y[0]) ? [e] : [])]) {
         if (!f.length) add({ ...n, e: to, y: y.slice(1) });
         // the first of the later ones is one of their kinds, and the last of them or not
@@ -2064,23 +2068,24 @@ export class Runtime {
       for (const dm of ct.trans.get(e)!.keys()) {
         const to = this.peerMove(i, e, dm[0], dm.slice(1))!, msg = dm.slice(1);
         if (dm[0] === T) { if (dup) add({ ...n, e: to }); continue; }
+        if (drops.has(to)) add({ ...n, e: to, h: true, u: joined(u, [msg]) });
         if (mine.has(dm)) add({ ...n, m: side(dm), e: to });
         // not taken: outside the component's state, its instant or date outside its window, past `max`, lost, or in a
         // unit of which another message is not taken
-        if (units || !mine.has(dm) || loss || n.m === CLOSED || ct.messages.get(msg)!.fields.some((x) => x.type.k === "time" || x.type.k === "date" || x.type.k === "timeline")) add({ ...n, e: to });
+        if (units || other || !mine.has(dm) || loss || n.m === CLOSED || ct.messages.get(msg)!.fields.some((x) => x.type.k === "time" || x.type.k === "date" || x.type.k === "timeline")) add({ ...n, e: to });
         if (!ordered) add({ ...n, e: to, u: joined(u, [msg]) });
       }
-      if (ct.timeouts?.get(at)?.length) add({ ...n, m: CLOSED });
+      if (ct.timeouts?.get(at)?.some((x) => x.dm[0] === S)) add({ ...n, m: CLOSED, y: [], f: [], g: joined(g, joined([...new Set(y)].sort(), f)) });
     }
     // a point is where the peer sends next: one that has messages to take and can send nothing goes on to the next node.
     // Where only a message of the peer, no copy, opens a conversation, that send is one the component takes there
-    const opens = ct.trans.get(ct.initial)!, any = !ordered || copies || again || [...opens.keys()].some((dm) => dm[0] === T);
+    const opens = ct.trans.get(ct.initial)!, any = !ordered || copies || again || drops.size > 0 || [...opens.keys()].some((dm) => dm[0] === T);
     const goes = (n: Node) => [...ct.trans.get(n.e)!.keys()].some((dm) => dm[0] === S && (any || opens.has(dm)));
     const by = new Map<string, PeerConf>();
     for (const n of nodes.values()) {
-      if (n.m !== CLOSED || (ordered && (n.y.length || !any) && !goes(n))) continue;
+      if (n.m !== CLOSED || n.h || (ordered && (n.y.length || !any) && !goes(n))) continue;
       const was = by.get(n.e) ?? { e: n.e, p: [], f: [], u: [] };
-      by.set(n.e, { ...was, f: joined(was.f, joined([...new Set(n.y)].sort(), n.f)), u: joined(was.u, n.u) });
+      by.set(n.e, { ...was, f: joined(was.f, joined(n.g, joined([...new Set(n.y)].sort(), n.f))), u: joined(was.u, n.u) });
     }
     return [...by.values()];
   }
@@ -2129,6 +2134,17 @@ export class Runtime {
   private peerEnds(i: number, e: string): boolean {
     const p = this.sem.ports[i], dir = Semantics.peerRecvDir(p);
     return !!p.contract.timeouts?.get(e)?.some((x) => x.dm[0] === dir);
+  }
+  /** L0-F18: the states of the peer of port `i` from which it can come to one with a contract timeout of its own. What it
+   *  sent before it went there may be discarded by that timeout, and then comes after newer messages, or never. (None out
+   *  of order: every message may come so there, and `u` has it already) */
+  private peerDrops(i: number): Set<string> {
+    const ct = this.sem.ports[i].contract, to = new Set(this.inOrder(i) ? [...ct.timeouts?.keys() ?? []].filter((e) => this.peerEnds(i, e)) : []);
+    for (let n = 0; to.size > n;) {
+      n = to.size;
+      for (const [e, on] of ct.trans) if ([...on.keys()].some((dm) => to.has(this.peerMove(i, e, dm[0], dm.slice(1))!))) to.add(e);
+    }
+    return to;
   }
   /** L0-F14: whether the peer, in state `e`, may turn away message `m` of the component, which settles it all the same,
    *  though its state takes it: `m` would open a conversation, and the peer is at its own `max`; a date of `m` is outside
@@ -2189,14 +2205,16 @@ export class Runtime {
     const port = this.sem.ports[i], ct = port.contract;
     const ordered = this.inOrder(i), sends = this.hasFault(i, "loss") || !ordered, dup = this.hasFault(i, "dup");
     const sendDir = Semantics.peerSendDir(port), takeDir = Semantics.peerRecvDir(port);
-    const seen = new Map<string, PeerConf>(), todo: string[] = [];
+    // (`h`: the peer has sent what its own contract timeout, still to come, discards)
+    type Hidden = PeerConf & { h?: true };
+    const drops = run ? new Set<string>() : this.peerDrops(i), seen = new Map<string, Hidden>(), todo: string[] = [];
     let wide = false;
     // (the `f` of one state and one place in the log are joined, as in `confJoin`)
-    const add = (c: PeerConf) => {
+    const add = (c: Hidden) => {
       if (wide && c.u.length && c.u[0] !== U_ANY) c = { ...c, u: [U_ANY] };
-      const k = placeKey(c, ordered), was = seen.get(k), f = was ? joined(was.f, c.f) : c.f;
-      if (was && f === was.f) return;
-      seen.set(k, { ...c, f });
+      const k = (c.h ? "\u0004" : "") + placeKey(c, ordered), was = seen.get(k), f = was ? joined(was.f, c.f) : c.f, u = was ? joined(was.u, c.u) : c.u;
+      if (was && f === was.f && u === was.u) return;
+      seen.set(k, { ...c, f, u });
       todo.push(k);
     };
     const place = new Map(log.map((x, k) => [x.n, k]));
@@ -2218,14 +2236,15 @@ export class Runtime {
         add({ ...c, e: this.peerTakes(i, c.e, x.m), p });
         if (x.skip || (!run && this.peerTurns(i, c.e, x.m))) add({ ...c, p });
       }
-      if (!run && this.peerEnds(i, c.e)) add({ ...c, e: ct.initial });
+      if (!run && this.peerEnds(i, c.e)) add({ e: ct.initial, p: c.p, f: c.f, u: c.u });
       for (const [dm] of ct.trans.get(c.e) ?? []) {
         const d = dm[0], m = dm.slice(1);
+        if (d === sendDir && drops.has(this.peerMove(i, c.e, d, m)!)) add({ ...c, e: this.peerMove(i, c.e, d, m)!, u: joined(c.u, [m]), h: true });
         if (d === sendDir && sends) add({ ...c, e: this.peerMove(i, c.e, d, m)!, u: ordered || mayHaveSent(c, m) ? c.u : [...c.u, m].sort() });
         if (d === takeDir && (dup || mayTake(c, m))) add({ ...c, e: this.peerMove(i, c.e, d, m)! });
       }
     }
-    return [...seen.values()];
+    return drops.size ? [...seen.values()].filter((c) => !c.h) : [...seen.values()];
   }
   /** L0-F1: the side with configurations `cfg`, normalized: one of each; a message of the log that every
    *  configuration passed is behind every explanation's point, and goes; beyond `PEER_KEEP` settled messages (or
@@ -2269,7 +2288,7 @@ export class Runtime {
       const x = its[c.p.length];
       if (x) next.set(`${this.peerTakes(i, c.e, x.m)}\u0001${c.p.length + 1}`, c);
     }
-    const left = one.filter((c) => { const to = next.get(placeKey(c, ordered)); return !to || !c.f.every((m) => mayTake(to, m)); });
+    const left = one.filter((c) => { const to = next.get(placeKey(c, ordered)); return !to || !c.f.every((m) => mayTake(to, m)) || !c.u.every((m) => mayHaveSent(to, m)); });
     return { log, n: side.n, cfg: left, ...(fs ? { fol: confJoin(fs, ordered) } : {}), ...(rd ? { rd } : {}), ...(w !== undefined ? { w } : {}) };
   }
   /** L0-G: the model forgets a conversation once the component's side is closed (`o = 0`) and nothing of it is in
