@@ -61,6 +61,7 @@
 import { performance } from "node:perf_hooks";
 import { ClockWentBack, InstanceKeyTaken, Runtime, RuntimeError, StepError, checkModuleVersion, clocksOff, describeThrown, pairText, recordDropped, recordElsewhere, roomFor, recordTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
 import { ageOf, type AgeOf } from "../age.js";
+import { copyOf } from "../copy.js";
 import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds, same } from "../errors.js";
 import { refuseClauses } from "../frontend.js";
 import { breachOf, giveNotice, heldBy, isA, optionsOver } from "../hooks.js";
@@ -352,8 +353,9 @@ const senderOf = (o: Sender): Sender => ({
 });
 const askedOf = (o: Asked): Asked => ({ ...(o.content ? { content: o.content } : {}), ...(o.callers ? { callers: true } : {}), ...(o.before ? { before: o.before } : {}) });
 /** the input of a step: its port, conversation and ids, its sender, and whether it may be a retry; `had`: of a unit, whether
- *  each message was one taken before, as the messages of the unit before it left the instance (`Runtime.takenNow`) */
-type Inp = { port: string; conv: Json; key?: string; ids: string[]; msgs?: { msg: string; id: string }[]; had?: boolean[]; retry: boolean } & Sender & Asked;
+ *  each message was one taken before, as the messages of the unit before it left the instance (`Runtime.takenNow`), and `done`,
+ *  what became of each until now */
+type Inp = { port: string; conv: Json; key?: string; ids: string[]; msgs?: { msg: string; id: string }[]; had?: boolean[]; done?: Delivery[]; retry: boolean } & Sender & Asked;
 
 /** What the runtime tells a test about itself (`observe`). */
 export type RunEvent =
@@ -647,8 +649,9 @@ interface Committed { c: CommitId; id: string; breach: string[]; occ?: string[];
 
 /** What the 0.1 runtime gave during an entry, per entity: its messages, timers and breaches, with the identity of each
  *  breach's occurrence (PO11), and where each list of breaches it reported begins in `breach` (`at`, by the list
- *  itself: an attempt that throws reports the very list its StepError holds) */
-interface Capture { out: Outbound[]; sched: { t: Scheduled; un: boolean }[]; breach: string[]; occ: (string | null)[]; at: Map<readonly string[], number> }
+ *  itself: an attempt that throws reports the very list its StepError holds); and `copy`, what a refusal
+ *  says of the input's message (`refusedCopy`) */
+interface Capture { copy?: () => string | undefined; out: Outbound[]; sched: { t: Scheduled; un: boolean }[]; breach: string[]; occ: (string | null)[]; at: Map<readonly string[], number> }
 
 /** item 9 (item9-proof.md 3.13): whether the stored instance has an id on record under its caller */
 const marked = (D: Snapshot): boolean => (D.state?.payload as StoredPayload | undefined)?.callers === true;
@@ -863,9 +866,10 @@ export class DurableRuntime {
     const ctx = this.ageCtx.get(e);
     return ctx ? this.expired(ctx.P, port, ctx.at.get(port)!).map((g) => g.ids) : [];
   };
-  /** a 0.1 runtime over `opts`, with retention by age's rule registered for it */
+  /** a 0.1 runtime over `opts`, with retention by age's rule, and what a refusal says of its message, registered for it */
   private runtimeOf(opts: RuntimeOptions): Runtime {
     ageOf.set(opts, this.ageRule);
+    copyOf.set(opts, (x) => this.cap.get(x)?.copy?.());
     return new Runtime(this.generated, opts);
   }
 
@@ -1635,10 +1639,9 @@ export class DurableRuntime {
     // L0-F16 (3.7): each member is taken, rejected or refused beyond `max` as a message that comes alone, and the next one
     // follows it, in one commit. Only a deferral, a violation or a throw stops the unit, of one message too: nothing of it is
     // committed. What a deferral counts is what was there before the unit (`unit`)
-    const had: boolean[] = [];
-    return yield* this.stepSteps(x, { port, conv: this.convOf(port, o.key), ...(o.key !== undefined ? { key: o.key } : {}), ids, msgs, had, ...senderOf(o), ...askedOf(o), retry: true },
+    const had: boolean[] = [], ds: Delivery[] = [];
+    return yield* this.stepSteps(x, { port, conv: this.convOf(port, o.key), ...(o.key !== undefined ? { key: o.key } : {}), ids, msgs, had, done: ds, ...senderOf(o), ...askedOf(o), retry: true },
       () => {
-        const ds: Delivery[] = [];
         for (const m of msgs) {
           // Q10 within the unit: the check before any step reads the instance before the unit; an earlier member may
           // have dropped this one's record since (an id repeated in the unit): not run, the unit refused whole
@@ -1942,6 +1945,7 @@ export class DurableRuntime {
     if (!P.inst) this.sureKeys(x);
     this.inner.importInstance(x, P.inst);
     let ds: Delivery[] = [];
+    if (inp) cap.copy = () => this.refusedCopy(D, P, inp);
     try { ds = run(); } catch (e) {
       thrown = e;
       this.wentBack(x, e);
@@ -2287,8 +2291,7 @@ export class DurableRuntime {
     // a broker's redelivery (F9) is no copy, on any port: the model's `redeliver` spends no `dup`. Only a port whose
     // broker redelivers (`redeliver`; a `dead_letter` alone redelivers nothing) has redeliveries; its ids are kept all
     // the same (Q10's retry beyond the horizon reads them)
-    const broker = this.inner.service.broker;
-    const redelivers = !!broker && Object.hasOwn(broker, inp.port) && !!broker[inp.port].redeliver;
+    const redelivers = this.redelivers(inp);
     if (!this.actsOnCopies(inp.port)) {
       if (redelivers) return mon;
       // a copy the runtime can tell on another port (a `dedup` port, which answers it from its record; a requires port,
@@ -2363,6 +2366,22 @@ export class DurableRuntime {
       if (t?.first?.includes(id)) return canonical(es[i].conv);
     }
     return undefined;
+  }
+  /** the id of the message of `inp` whose step is refused now, when it is a copy (its id taken before, or earlier in its unit) and no
+   *  `dup` of its port is left, the unit's earlier copies counted: the violation says it (`Violation.copy`). Nothing is counted or
+   *  committed for it, since its delivery changes nothing (Lemma N of 4.7) */
+  private refusedCopy(D: Snapshot, P: Payload, inp: Inp): string | undefined {
+    const ds = inp.done ?? [], k = ds.length, id = inp.ids[k];
+    if (id === undefined || this.redelivers(inp)) return undefined;
+    const mon = this.takeCopies(D, P, { ...inp, ids: inp.ids.slice(0, k) }, ds, [], [], () => {});
+    const pi = this.inner.sem.ports.findIndex((p) => p.name === inp.port);
+    const had = this.actsOnCopies(inp.port) ? (own(mon.seen, inp.port) ?? []).includes(id) : inp.had?.[k] ?? this.hadBefore(P, pi, id);
+    return had && this.spend(mon, inp.port, 1) ? id : undefined;
+  }
+  /** whether the broker of the port of `inp` redelivers (F9; a `dead_letter` alone redelivers nothing): a message that comes again is no copy */
+  private redelivers(inp: Inp): boolean {
+    const broker = this.inner.service.broker;
+    return !!broker && Object.hasOwn(broker, inp.port) && !!broker[inp.port].redeliver;
   }
   /** spends `n` copies of port `port`'s `dup` budgets in `mon` (each the first budget of its kind that covers the port
    *  and is not spent, as the model's rules 7 and 8 do); returns the number of copies that found none */

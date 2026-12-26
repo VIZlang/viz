@@ -1651,7 +1651,12 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   copy, and is discarded (rule 3).
 - **Monitors.** Every property is checked at every event. A step that breaks a property, sends outside the
   protocol, overflows a queue or hits a runtime error is refused as a whole: the instance keeps its state,
-  nothing is sent, and the violation is returned (and passed to `onViolation`).
+  nothing is sent, and the violation is returned (and passed to `onViolation`). In the durable mode the violation has `copy`, the id of
+  the step's message, when a message with that id was taken before (or came earlier in the same unit) and no `dup` of the port is left: the model has no such copy, so
+  the place to look is the message's sender, and not the component. It is no breach, and nothing is committed or counted for it (Theorem 1',
+  Lemma N). With a `dup` left it is not there: `viz check` tries that copy too. The in-memory runtime never gives it, since it keeps no
+  ids on a `provides` port without `dedup` and counts no copies on any: there a violation of a component that is proved, on a port whose
+  client may repeat a request, may also come from a copy, and `dedup` on the port, or `dup N` for `viz check` to try the copies, is what to do about it.
 - **In flight.** A message the component sent stays in flight until the transport calls `settle(entity, port, id, how)`
   (`how` is `"taken"`, the default, when the peer took it, `"lost"` when it was lost; `id` is the message's `ref` when
   it has one: a `dedup` replay's copy carries the id of the reply it repeats, and `ref` is its own); the contract's
@@ -1828,7 +1833,7 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   message again,
   with the same `Message-Id`, after that time, and nothing later of that conversation before it is taken. A client that
   gives it up and goes on has lost a message, and its port must declare `loss`), 500
-  (`violation`: the step was refused; the sender gets the violation's `kind`, `property` and `code`, and its
+  (`violation`: the step was refused; the sender gets the violation's `kind`, `property` and `code`, and in the durable mode `copy`, see "Monitors"; its
   message and values, which can come from the component's state, go to `onViolation` only), 400 (a message the port does not have, a missing or extra field, a
   value outside its type, a keyed port without `Conversation-Key`), 413 (a body over the option `maxBody`, any safe
   integer of at least 1 byte, by default 1 MiB, `MAX_BODY`, another value refused when the adapter starts; in either mode: not buffered past the cap, the rest of it read and dropped, and the connection closed after the answer), 404 and 405. A request the runtime refuses
@@ -2070,7 +2075,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   is no longer known) or when no
   `dup` budget of its port is left (each copy spends one; so does a copy the runtime answers from a `dedup` record
   or discards on a requires port, its id taken before or earlier in the same unit, but not a broker's redelivery on a port whose broker redelivers, nor a copy whose delivery changes
-  nothing: rejected, or refused for a violation). Such a breach is in the copy's delivery (`breach`), as any other of
+  nothing: rejected, or refused for a violation, which then has `copy` when no `dup` is left, see "Monitors"). Such a breach is in the copy's delivery (`breach`), as any other of
   its step; a message the protocol rejected was not taken, so it is no copy when it comes again (on a `dedup` port
   too). Only a message taken for the first time becomes the last of its queue; a copy does not, so a message is the last
   of one queue at most, and the queues kept are at most the ids kept. A unit handed again (after a restart, or after an

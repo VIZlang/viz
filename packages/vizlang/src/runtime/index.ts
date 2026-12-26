@@ -58,6 +58,7 @@ import { type Exchanges, type ExchangesData, type Refusal, type Reply, type Sent
 import { Renderer } from "../run/render.js";
 import { mapZones, serviceFromData } from "../gen/model.js";
 import { ageOf, type AgeOf } from "./age.js";
+import { copyOf } from "./copy.js";
 import { leftOf, offEarly, type Left } from "./left.js";
 import { giveNotice, heldBy, isA } from "./hooks.js";
 import { VERSION } from "../version.js";
@@ -298,8 +299,10 @@ export interface Outbound {
 }
 
 /** `code` and `values` (item 10): for a runtime_error, its code and the values of its message; `where` (PO17): for a
- *  runtime_error, where in the component it happened ("line N"), when known, as viz check and viz run report it */
-export interface Violation { kind: string; property?: string; message?: string; where?: string; code?: RuntimeCode; values?: Record<string, unknown> }
+ *  runtime_error, where in the component it happened ("line N"), when known, as viz check and viz run report it; `copy`: the id of
+ *  the step's message, when the durable runtime knows that a message with it was taken before and no `dup` of the port is left: the
+ *  model has no such copy, so the violation may come from its sender, and not from the component */
+export interface Violation { kind: string; property?: string; message?: string; where?: string; code?: RuntimeCode; values?: Record<string, unknown>; copy?: string }
 
 /** What happened to one incoming message. */
 export interface Delivery {
@@ -1244,7 +1247,7 @@ export class Runtime {
     if (out) {
       const d: Delivery = { outcome: "violation", events: [{ port, dir: "?", msg, values: [...values, ...(p.from ? [opts.sender!] : [])] as Value[], ...(kind === "keyed" ? { key: key! } : {}) }], sent: [], violation: out };
       hold.p = null;
-      this.opts.onViolation?.(entity, out, d);
+      this.tellRefused(entity, out, d);
       return d;
     }
     // item 9, RR-K: an opening with a used key, which no peer of the model sends
@@ -1336,6 +1339,13 @@ export class Runtime {
       if (!att.committed) forget();
       throw e;
     }
+  }
+
+  /** tells of a refused step of `entity` (`d`, for `v`), whose violation says first whether its message is a copy beyond the `dup` budget */
+  private tellRefused(entity: string, v: Violation, d: Delivery): void {
+    const copy = copyOf.get(this.opts)?.(entity);
+    if (copy !== undefined) v.copy = copy;
+    this.opts.onViolation?.(entity, v, d);
   }
 
   /** F5b: why a step at `now` is refused, when it is outside the ranges of the date clocks; else null. */
@@ -1712,7 +1722,7 @@ export class Runtime {
       const d: Delivery = withBreach({ outcome: "violation", events: m ? [{ port: m.port, dir: "?", msg: m.msg, values: m.values, ...(m.key !== undefined ? { key: m.key } : {}) }] : [], sent: [], violation: v });
       att?.refused();
       hold.p = null;
-      this.opts.onViolation?.(entity, v, d);
+      this.tellRefused(entity, v, d);
       return d;
     }
     this.passTime(inst, s, now, fresh);
@@ -1792,7 +1802,7 @@ export class Runtime {
       const d: Delivery = withBreach({ outcome: "violation", events: m ? [{ port: m.port, dir: "?", msg: m.msg, values: m.values, ...(m.key !== undefined ? { key: m.key } : {}) }] : [], sent: [], violation: v });
       att?.refused();
       hold.p = null;
-      this.opts.onViolation?.(entity, v, d);
+      this.tellRefused(entity, v, d);
       return d;
     }
     if (r.k === "need_watch") throw new Error("internal error: a choice of a 'for each' monitor in the runtime");
@@ -1810,7 +1820,7 @@ export class Runtime {
       const d: Delivery = withBreach({ outcome: "violation", events: this.absEvents(inst, r.events), sent: [], violation: v });
       att?.refused();
       hold.p = null;
-      this.opts.onViolation?.(entity, v, d);
+      this.tellRefused(entity, v, d);
       return d;
     }
     if (r.k !== "ok") throw new Error(`internal error: the step gave ${r.k}`);
