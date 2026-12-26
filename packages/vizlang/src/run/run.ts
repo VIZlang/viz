@@ -539,7 +539,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
         const drawn = below(choices.length);
         let a = choices[drawn];
         // F6b: a message with timeline values takes each in its window, drawn at random
-        if (a.type === "deliver" && s.tl && sem.kind[portOf(a.port)[1]] === "plain") {
+        if (a.type === "deliver" && !a.late && s.tl && sem.kind[portOf(a.port)[1]] === "plain") {
           const [p, i] = portOf(a.port);
           const head = s.ci[i][a.index ?? 0];
           const ws = head ? p.contract.messages.get(head.m)!.fields.flatMap((f) => (f.type.k === "timeline" ? [within(f.type.name, f.type.win!)] : [])) : [];

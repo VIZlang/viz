@@ -2289,7 +2289,7 @@ export class DurableRuntime {
     const mon = json(P.mon);
     if (!inp.ids.length) return mon;
     // a broker's redelivery (F9) is no copy, on any port: the model's `redeliver` spends no `dup`. Only a port whose
-    // broker redelivers (`redeliver`; a `dead_letter` alone redelivers nothing) has redeliveries; its ids are kept all
+    // broker redelivers (`redeliver`; `dead_letter` needs it) has redeliveries; its ids are kept all
     // the same (Q10's retry beyond the horizon reads them)
     const redelivers = this.redelivers(inp);
     if (!this.actsOnCopies(inp.port)) {
@@ -2378,7 +2378,7 @@ export class DurableRuntime {
     const had = (own(mon.seen, inp.port) ?? []).includes(id);
     return had && this.spend(mon, inp.port, 1) ? id : undefined;
   }
-  /** whether the broker of the port of `inp` redelivers (F9; a `dead_letter` alone redelivers nothing): a message that comes again is no copy */
+  /** whether the broker of the port of `inp` redelivers (F9; `dead_letter` needs `redeliver`): a message that comes again is no copy */
   private redelivers(inp: Inp): boolean {
     const broker = this.inner.service.broker;
     return !!broker && Object.hasOwn(broker, inp.port) && !!broker[inp.port].redeliver;

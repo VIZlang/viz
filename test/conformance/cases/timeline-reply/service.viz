@@ -1,0 +1,31 @@
+// A reply with a height in a window (F6b). The height may move while the reply is on its way, and the reply is then
+// rejected: the peer says End after it, so the client is answered with the height or without it.
+type Height = timeline back 1 max 1
+contract Cli {
+  message Go
+  message Done
+  message Unknown
+  protocol {
+    initial Idle
+    Idle ? Go -> Wait
+    Wait ! Done -> Idle
+    Wait ! Unknown -> Idle
+  }
+}
+contract Chain {
+  message Ask
+  message Tip(at: Height[-1..0])
+  message End
+  protocol {
+    initial Idle
+    Idle ? Ask -> Busy
+    Busy ! Tip -> Told
+    Busy ! End -> Idle
+    Told ! End -> Idle
+  }
+}
+service Heights {
+  provides cli: Cli
+  requires chain: Chain
+  property answered: after cli?Go respond cli!Done or cli!Unknown
+}

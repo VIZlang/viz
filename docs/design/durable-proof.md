@@ -1648,7 +1648,7 @@ the delivery of the message whose copy it is (a single delivery's, a unit's memb
 recorded, so the answer, its acknowledgement and a retry's answer carry it. The count is made by an observation commit
 before the hand-off, whose commit record names the copies it counted; a copy the runtime tells on a `dedup` port (answered from its record) or a requires port
 (discarded) spends a `dup` too, since the model's copy that reached it did (a broker's redelivery, F9, spends none, on
-any port whose broker redelivers, one that may act on copies included; a `dead_letter` alone redelivers nothing, and
+any port whose broker redelivers, one that may act on copies included; `dead_letter` needs `redeliver`, and
 the ids of such a port are kept as on any other, for Q10).
 G1' replays the construction: for each run of G1, `ρ'` is the trace with each counted copy as `dup` right after the
 step that appended its message and its delivery as `env_receive` once it is first in its queue, run in `viz run`

@@ -569,7 +569,7 @@ const MUTATIONS: Mutation[] = [
     edits: [["\"no\" : inp.callers ? \"untold\" : \"yes\";", "\"no\" : \"yes\";"]] },
   { name: "turned-unbounded", what: "Q10: the ids of the messages turned away kept without bound", file: DUR,
     edits: [["all = [...all, text].slice(-keep);", "all = [...all, text];"]] },
-  { name: "turned-acting-ports-only", what: "Q10, L0-F22: the ids of the messages turned away are kept only on a provides port without `dedup` (a value outside its window is seen on none)", file: DUR,
+  { name: "turned-acting-ports-only", what: "Q10, L0-F22: the ids of the messages turned away are kept only on a provides port without `dedup`", file: DUR,
     edits: [["const mons = inp ? this", "const mons = inp && this.actsOnCopies(inp.port) ? this"]] },
   { name: "turned-counts-as-taken", what: "Theorem 1', L0-F22: a message that comes again after it was turned away is counted as a copy", file: DUR,
     edits: [["const seen = [...(own(mon.seen, inp.port) ?? [])];", "const seen = [...turnedOn(mon, inp.port).map(awayId), ...(own(mon.seen, inp.port) ?? [])];"]] },
@@ -655,8 +655,6 @@ const MUTATIONS: Mutation[] = [
     edits: [["      else if (!redelivers) {","      else {"]] },
   { name: "unit-copy-unseen", what: "Theorem 1': on a requires or dedup port, an id repeated within one unit not counted as a copy (no dup spent)", file: DUR,
     edits: [["const had = inp.had?.[k] ?? before(id);", "const had = before(id);"]] },
-  { name: "dead-letter-redelivers", what: "Theorem 1', F9: a port with a dead letter but no redelivery taken for one whose broker redelivers (its copies spend no dup)", file: DUR,
-    edits: [["Object.hasOwn(broker, inp.port) && !!broker[inp.port].redeliver;","Object.hasOwn(broker, inp.port);"]] },
   { name: "broker-ids-unkept", what: "Q10: a port whose broker redelivers keeps no ids in the monitors (a retry beyond the response horizon runs again)", file: DUR,
     edits: [["    if (!this.actsOnCopies(inp.port)) {\n      if (redelivers) return mon;","    if (redelivers) return mon;\n    if (!this.actsOnCopies(inp.port)) {"]] },
   { name: "known-not-kept", what: "PO11 (i): the occurrences recorded not kept past their report (a later run's tick reports one again)", file: DUR,
@@ -2670,8 +2668,7 @@ function allPairs(): Named[] {
 }
 /** Traces that go on past what the explorer's do, which are the shortest to each target. Each shows a fault whose difference comes only
  *  later: a crossing message rejected, then one that would say that the message in flight was taken (`crossed`); a conversation opened
- *  before the last one ended (`reopened`); a copy that `order none` allows, after a later message (`order-none`); a copy on a port with a
- *  dead letter and no redelivery (`dead-letter`); a reply given again by a copy, taken after the first (`replay-taken`).
+ *  before the last one ended (`reopened`); a copy that `order none` allows, after a later message (`order-none`); a reply given again by a copy, taken after the first (`replay-taken`).
  *  Of the faults of Theorem 1' and L0-F8 that g1 does not see, `again-whole-unit` and `unknown-first-entry` need a unit answered in part
  *  and then handed again, or lost, which this transport does not do (it answers a unit once, whole); `copy-origin-by-index` needs one id
  *  in two conversations, and no copy of the model changes its own; `rejected-id-copy-dedup` counts a copy that ρ' has as a `dup` as
@@ -2698,12 +2695,6 @@ service S { provides cli: Api  faults { dup 2 on cli } }`, `component C for S {
   on cli?A { if again { send cli!Ok } else { again = true } }
   on cli?B { send cli!Ok }
 }`, [send("cli", "A"), resend("cli"), deliver("cli"), send("cli", "B"), deliver("cli", undefined, undefined, 1), deliver("cli"), take("cli")]),
-    long("dead-letter", `type K = opaque
-contract Jobs { key m: K  message Job  message Ack  message Nack  queue 1  protocol { initial R  R ? Job -> W  W ! Ack -> D  W ! Nack -> R } }
-service S { provides jobs: Jobs max 1  external ok(m: K): bool  faults { dup 1 on jobs, dead_letter 2 on jobs } }`, `component C for S {
-  on jobs[m]?Job { if ok(m) { send jobs[m]!Ack } else { send jobs[m]!Nack } }
-}`, [send("jobs", "Job", "#1"), deliver("jobs", "#1", [false]), take("jobs", "#1"), resend("jobs", "#1"), deliver("jobs", "#1", [true]), take("jobs", "#1")]),
-    // a unit handed again whose copy the port's timeout discards, a `dup` budget on a port with timeouts
     long("copy-timed-out", fs.readFileSync(path.join(ROOT, "examples/charge-timeout/service.viz"), "utf8").replace("loss 1 on bank", "dup 1 on bank"), fs.readFileSync(path.join(ROOT, "examples/charge-timeout/component.viz"), "utf8"),
       [send("cli", "Charge"), deliver("cli"), act({ type: "advance", ms: 5000 }), act({ type: "timeout", port: "bank", msg: "Unknown" }), take("cli")]),
     // a message whose first delivery was rejected, or refused past `max`, and whose copy is taken: its receipt, which spends no `dup`
@@ -3455,8 +3446,8 @@ service S { provides cli: Cli  requires log: Log }`, "component C for S { var x:
   const sB = st({ type: "env_send", port: "cli", msg: "B", values: ["#1"] }), sA = st({ type: "env_send", port: "cli", msg: "A", values: [] });
   const fresh = mod.X.faultFree(named, [sB, sA, st({ type: "deliver", port: "cli", index: 1 }), st({ type: "deliver", port: "cli" })]);
   f.ok(fresh === null, `a name that \`new\` gives while a message in flight holds another: the run without faults takes the same name (${fresh})`);
-  const dead = pairs().find((n) => n.name === "dead-letter")!, full = load("contract Cli { message A  queue 2  protocol { initial I  I ? A -> I } }\ncontract Log { message E  queue 1  protocol { initial I  I ? E -> I } }\nservice S { provides cli: Cli  requires log: Log }", "component C for S { on cli?A { send log!E } }");
-  const dA = st({ type: "deliver", port: "cli" }), none2 = [mod.X.faultFree(dead.pair, dead.own![0]!.steps), mod.X.faultFree(full, [sA, dA, sA, dA])];
+  const broker = pairs().find((n) => n.name === "examples/queue-worker/component.viz")!, full = load("contract Cli { message A  queue 2  protocol { initial I  I ? A -> I } }\ncontract Log { message E  queue 1  protocol { initial I  I ? E -> I } }\nservice S { provides cli: Cli  requires log: Log }", "component C for S { on cli?A { send log!E } }");
+  const dA = st({ type: "deliver", port: "cli" }), none2 = [mod.X.faultFree(broker.pair, [st({ type: "env_send", port: "jobs", key: "#1", msg: "Job", values: ["#1"] })]), mod.X.faultFree(full, [sA, dA, sA, dA])];
   f.ok(none2[0] === "a port with a broker" && /^step 4 .*queue_full/.test(none2[1] ?? ""), `Lemma S is not applied to a port with a broker, nor to a step refused for queue_full: ${none2.join("; ")}`);
   // two runs that stop alike have not made the step: an external result that is missing, at the end of the trace
   const [bare, whole] = [[], [true, true]].map((externals) => mod.X.faultFree(ext.pair, [req, { ...st({ type: "deliver", port: "cli" }), externals }]));
@@ -4986,15 +4977,16 @@ service S { requires cli: C  provides adm: Adm }`;
     f.ok(said.join("; ") === "rejected; received; received; rejected; true" && JSON.stringify(x.P().inst) === at && !x.breaches.length,
       `[${b}] a reply that an exchange rejected, sent back ${next ? "while the next one is open" : "once it is closed"}, has its answer (${said.join("; ")}; ${x.breaches.join("; ") || "no breach"})`);
   }
-  // a copy of a message taken, outside its window by then, on a port that keeps the id: nothing says that it was not taken
+  // a copy of a message taken, outside its window by then, on a port that keeps the id: nothing says that it was not taken (a port that the
+  // component requires discards every copy; with dedup the window is asked before the record)
   for (const [what, svc] of [["with dedup", window], ["that the component requires", window.replace("I ? A", "I ! A").replace("O ? B", "O ! B").replace("provides cli: C dedup", "requires cli: C")]] as const) for (const twice of [false, true]) {
     const w = receiver(await generatedFor(mod, load(svc, "component X for S { on cli?A(s) { }  on cli?B { } }"), `late-window-${what.split(" ")[0]}`), { counters: { H: () => line } });
     line = 0;
-    const said = [w.give([["A", [1], "a"]])];
+    const out = what === "with dedup" ? "rejected" : "discarded", said = [w.give([["A", [1], "a"]])];
     line = 5;
     const copy = w.dr().receiveUnit("x", "cli", [...(twice ? [{ msg: "B", values: [], id: "z" }] : []), { msg: "A", values: [1], id: "a2" }], { ack: () => {} }).deliveries.map((d) => d.outcome).join("+");
     said.push(copy, w.give([["A", [1], "a"]], undefined, false), String(turned(w.P()).split(",").some((t) => t.endsWith(" a"))), w.give([["B", [], "b"]]), w.give([["A", [1], "a"]]));
-    f.ok(said.join("; ") === `received; ${twice ? "received+" : ""}rejected; rejected; false; ${twice ? "rejected" : "received"}; StepError`, `[${b}] on a port ${what}, a message taken whose copy came outside its window is not said to have been rejected (${said.join("; ")}; ${JSON.stringify(w.P().mon)})`);
+    f.ok(said.join("; ") === `received; ${twice ? "received+" : ""}rejected; ${out}; false; ${twice ? "rejected" : "received"}; StepError`, `[${b}] on a port ${what}, a message taken whose copy came outside its window is not said to have been rejected (${said.join("; ")}; ${JSON.stringify(w.P().mon)})`);
   }
   const mx = receiver(await generatedFor(mod, load(keyed, "component X for S { on cli[k]?A { }  on cli[k]?B { } }"), "late-max"));
   // (what no commit answered leaves nothing: a client's message that a step refuses is asked again as new)
@@ -17310,12 +17302,6 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
       "copy-out-of-place-unchecked",
       "copy-breach-not-answered",
     ],
-    "a port with a dead letter and no redelivery: two copies, one dup, the second beyond it": [
-      "copy-budget-unspent",
-      "dead-letter-redelivers",
-      "g1x-spend-past-budget",
-      "g1x-beyond-early",
-    ],
     "the ids seen on a port are bounded by the id horizon (Q10), and a queue's last id goes with them": ["seen-unbounded"],
     "a keyed port's queue whose last id left the ids seen goes with it (Q10: the queues kept are bounded by the ids)": ["last-unbounded"],
     "a unit handed again is counted against its port's budget by a commit before its hand-off": [
@@ -17348,6 +17334,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "the finding is reported once within the run, and every attempt throws it with the same id": ["finding-reported-twice"],
     "a finding reported and dropped from the payload is not committed again by a later attempt, which throws it with its id": ["finding-committed-again"],
     "a copy that is not the queue's last message is a copy out of place, and beyond the budget": ["g1x-count-other-port"],
+    "a copy of the queue's last message runs the handler and spends the port's dup, with no breach": ["copy-budget-unspent"],
     "on a dedup port, a copy of a message taken is replayed and spends the port's dup": ["g1x-seen-copy-unspent"],
     "a new id among 300000 ids seen gets the next number, with no error": ["ids-max-spread"],
     "the monitors survive a restart: the budget spent stays spent, and the queue's last id stays known": [
@@ -18439,7 +18426,6 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "crossed \"long\": step 8: in flight the runtime holds ": ["rejected-moves-nothing"],
     "reopened \"long\": step 11: in flight the runtime holds ": ["starts-at-initial"],
     "order-none \"long\": a breach other than of a dup budget on a trace, which is a run of the model: ": ["copy-order-ignored"],
-    "dead-letter \"long\" crashed at …: viz run refuses a copy of ρ' for want of budget": ["dead-letter-redelivers"],
     "cases/keyed-max \"…\": a breach other than of a dup budget on a trace, which is a run of the model: ": ["copy-in-place-reported"],
     "dedup-reply \"…\" crashed at …: the unit … handed again on '…' with no count of its … copies by the commit before it": ["count-not-committed"],
     "dedup-reply \"…\" crashed at …: viz run refuses a copy of ρ' for want of budget": ["g1x-spend-past-budget"],
@@ -18620,7 +18606,6 @@ const G1_AT: Record<string, { pair: string; trace: string }> = {
   "rejected-moves-nothing": { pair: "crossed", trace: "long" },
   "starts-at-initial": { pair: "reopened", trace: "long" },
   "copy-order-ignored": { pair: "order-none", trace: "long" },
-  "dead-letter-redelivers": { pair: "dead-letter", trace: "long" },
   "copy-in-place-reported": { pair: "cases/keyed-max", trace: "deliver cli Open (copy): received" },
   "count-not-committed": { pair: "dedup-reply", trace: "deliver cli Req: received" },
   "g1x-spend-past-budget": { pair: "dedup-reply", trace: "deliver cli Req (copy): replayed" },

@@ -213,7 +213,7 @@ suggests. The language reference is [spec.md](spec.md).
   - The contract takes one message of a conversation at a time (`type.broker_second_message`). A partitioned log that is read again from
     its last committed offset, across keys, is not in the model (docs/spec.md, "Brokers"; planned for 0.4).
   - The search may reach the limit of states, whatever it is, for a message with an instant or a value of a timeline on a port
-    with `redeliver`, and for a contract in which the broker may send a message while the last answers of a conversation are on
+    with `redeliver` when it has to search a second time (docs/spec.md, "Brokers"), and for a contract in which the broker may send a message while the last answers of a conversation are on
     their way (docs/design/f9-redelivery-proof.md, J2 and J3, with their solutions). The same holds for jobs with the keys of other jobs in
     their bodies, when only a job that the broker does not send would reach a goal or break a property (J6 there).
   - The broker's adapter has three duties, which `viz check` lists with `proved` (docs/spec.md, "Brokers").

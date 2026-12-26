@@ -1,7 +1,7 @@
 # F9': the ledger of a broker
 
 The proof note of the semantics of every broker port (docs/spec.md, "Brokers"; docs/design/item3-proof.md: decision Q8 (b), items OI-1
-and OI-8). F9 is the semantics of 0.1. **Status: the rules of the checker and of `viz run`, approved by the owner on 2026-12-25** with the
+and OI-8). F9 is the semantics of 0.1. **Status: the rules of the checker and of `viz run`, approved by the owner on 2026-12-25, and the corrections after it on 2026-12-26,** with the
 results that they change (section 5). **The runtime does not follow them yet** (section 9), and 0.2 is not released without it.
 
 What was wrong in F9, and in the first form of F9', is one thing: what the broker knows was computed from what the component did.
@@ -129,6 +129,8 @@ part of any port. The bodies of other waiting messages, the memo of a pure exter
 dead letters of a port are **seen** when a property or a goal has `p~DeadLetter` without a key. A name is **in the state** when anything has
 it: also the body of a waiting message that is kept, and the memo.
 
+- **R0.** A field of type `time` or of a timeline of a waiting message has no value: the delivery chooses it. The rules below hold for a
+  message with such fields as for any other: in R3 the field is part of the kind with its one value, "none", and in R4 it comes back so.
 - **R1.** A waiting message with a named key is kept as it is. There is no bound. So is every message of a port whose contract lets the component send in
   the initial state (Lemma X).
 - **R2.** Its key is not named and the dead letters of its port are not seen: the message goes from the state whole. It comes back in one
@@ -152,6 +154,14 @@ it: also the body of a waiting message that is kept, and the memo.
 Why R2 has the numbers from 2 on: a message that is refused once more and dies unseen leaves its key free for another message with
 *another body*, which the component can tell. With number 1 alone the broker would still keep the old one.
 
+**Lemma I (no instant waits).** In every state that `E` reaches, a field of type `time` or of a timeline is "none" in each message in
+flight, in each message that a broker keeps, in each last message kept for a copy, and in each answer of a `dedup` record; and a
+waiting conversation holds no clock. *Proof.* By induction on the run. `env_send` offers "none" alone, and redeliveries, copies and
+`resend` copy the message as it is. A delivery makes the values in an array of its own, for the event and the handler. A variable, an
+entry or a timer that keeps one is the component's. No answer has such a field (`type.send_instant`,
+`type.timeline_on_sent_field`). The clock of a contract's timeout goes when the component leaves the conversation. ∎ So a message
+with an instant differs from another in its delivery alone, which has more branches.
+
 **Lemma S (`A` misses nothing).** Let `E` reach `s`. Then `A` reaches a `t` that is `s` but for waiting messages forgotten under
 R2 or R3 and for names; and the monitors and goals of `t` are those of `s`, and its budgets are those of `s` or more. *Proof.* By
 Lemma U, take a run of `E` in which no name serves two types. Then by induction on it, by the cases of a step of `E`.
@@ -173,6 +183,11 @@ Lemma U, take a run of `E` in which no name serves two types. Then by induction 
   Several alike: from the third on both answers to "is there another" are offered.
 - *A give-up of a forgotten message.* R3: as before, with the same event. R2: no monitor and no goal moves, since the key is not
   watched and nobody says the event without a key; `t` has not the message, so `t` stays.
+- *With time or a timeline* the clocks of `s` and `t` are the same ones (Lemma I), and the zone of `t` contains that of `s`: no guard
+  reads a clock of a waiting message, a delivery chooses in the same window from the same reading, and a late one has no event and
+  leaves a waiting message, which `t` forgets again. The constants of the extrapolation come from the program, so it keeps
+  "contains". No property binds such a field (`type.bind_instant`, `type.bind_timeline`).
+  A return of a message forgotten whole (`redeliver` or `resend` by R2) has "none" in such a field, as the message had: that is the one value that R2 has to offer.
 - *A redelivery that the `dedup` record answers.* R3: the record comes back with the message. R2: no handler runs and there is no
   event, so `t` stays; after the replies the message waits again, is given up, or is acknowledged, and `t` has each. What `E` has on its way of it are copies, or their replies,
   on a `dedup` port: no queue counts them, and one before a new message of the key only delays that one in `E`.
@@ -251,8 +266,8 @@ conversations and the queues hold. A kept message does not make another one name
 be kept with its own body, and so on without a bound. `wk` has the key and no body, and names nothing, so it does not go on either. Every key in it is a name that the rest
 of the state has, so on each port it is at most as long as the names of that rest, which are finitely many. Kinds are finitely many, each at most three times. Counts are at most `N`. So `A` has finitely
 many states whenever the port is one that forgets (R1), the other conversations are bounded (Lemma C), the kept fields have finitely many values, and the program
-without the broker has finitely many. ∎ Not when a field is an instant or a value of a timeline (J2), nor when a message may cross
-the last answers (J3), which is so wherever the component may send first and end the conversation alone.
+without the broker has finitely many. ∎ An instant or a value of a timeline adds one value to a kind (R0), and its
+clocks are of what does not wait. Not when a message may cross the last answers (J3), which is so wherever the component may send first and end the conversation alone.
 
 **Lemma Q (the quiet state).** `A` drops a due message whole when nobody sees its end (R2), so `A` can be quiet where `E` still
 has the give-up to come. Let `s` be the state of `E` at the end of a run, and `t` that of `A`. Let `s'` be `s` after the give-up
@@ -293,7 +308,8 @@ its `max + 1`, where the runtime itself puts off an opening.
 component is out of `c`, nothing is on its way to it and one answer `x` is on its way, the search takes "the broker takes `x`"
 alone; with a `loss` left and `x` not stale, that and "`x` is lost", those two alone. *Proof.* By steps 1 to 3 of Lemma C whatever
 happens to `x` may happen now, and these are all that can. A run in which `x` stays for ever is a prefix of one in which it is
-taken. Each such step leaves one answer less on its way, so no cycle has them alone. ∎ Without the loss it would be unsound. When
+taken. Each such step leaves one answer less on its way, so no cycle has them alone. With a timeline it holds too: such a step
+reads no counter and no value of the timeline and changes none, so it may come before a move or after it. ∎ Without the loss it would be unsound. When
 several conversations are so, the search offers this for each of them: a choice by their order would tell apart two states that
 layer B holds for one.
 
@@ -302,8 +318,8 @@ than a shortest one has them, and one that a second search finds is the first of
 
 ## 5. The results that change
 
-The owner approved a table of results on 2026-12-25. Four corrections after it turn more results: they are in the part "After the approval", and wait for the
-owner. Compared with 0.2 before the ledger, which has the rules of 0.1. Programs without a broker port do not change, by a byte, but for correction 4.
+The owner approved a table of results on 2026-12-25. Four corrections after it turn more results: they are in the part "After the approval", and the owner
+approved them on 2026-12-26. Compared with 0.2 before the ledger, which has the rules of 0.1. Programs without a broker port do not change, by a byte, but for correction 4.
 
 **A type error now.** `dead_letter` without `redeliver` (`type.dead_letter_needs_redeliver`). A contract that takes a second
 message before the answer to the first (`type.broker_second_message`, section 1.2).
@@ -402,11 +418,13 @@ That the broker keeps to its declaration is the assumption of docs/spec.md's tab
   be `inconclusive`. Solutions: (a) a limit of the waiting messages that raises itself, with the result `inconclusive` past it;
   (b) a faster canonical form for many alike. Recommended: (b), then (a).
 - **J2, a message with an instant or a value of a timeline** (a field of type `time` or of a `timeline`), or with a key that is
-  not opaque, is kept whole. A delivery outside its window is rejected and gets no answer, so on a port with `redeliver` such a
-  message waits without end, and new ones join it: the search spends its states, also for a worker that always sends `Ack`, which
-  0.1 proved. Solutions: (a) forget whole a waiting message whose instant is past for good, when its dead letter is not seen: no
-  later delivery can be accepted; (b) keep the difference to the clock as part of the kind. Recommended: (a). It is a new rule of
-  what the search forgets, so it needs its own proof.
+  not opaque: closed by R0 for the instant and the value, and there is no such key (`type.key_not_opaque`). One case is left: a
+  second search forgets nothing, so where late messages wait without end it ends at the limit of states, for example for a goal
+  with time that is reached only through a return. Solutions: (a) try the trace of such a goal with `viz run`, as that of a violation;
+  (b) let the second search keep at most W waiting messages, W = 1, 2 and so on. Recommended: (a), then (b).
+  The search may also have more states than one that keeps such messages: up to about three times as many on random programs that
+  both decide. So at a tight limit a result may become `limit.state_budget`: at a limit of 200 states, 11 of 2,003 random programs lost
+  their result and 327 got one.
 - **J3, answers that a message of the broker may cross** (Lemma C's hypothesis). There is no bound of the conversations, and the
   search may not end. 0.1 cut such runs without a word. Solutions: (a) treat a conversation whose component's part is over, with
   an answer on its way, as a kind, as R3 does the waiting ones; (b) stop at the bound and say so, with a code of its own.
@@ -468,7 +486,7 @@ where the second search does not end, which is so when jobs can be refused witho
   with each counterexample replayed by `viz run` as the user has it; the number of states told; the output with workers; random
   programs against the search that forgets nothing, takes nothing first and has no bound (where the two give two violations of one program, the counterexample that only the other gives must be a run of this search too, event by event); how many dead letters can follow a bell,
   with the bound of Lemma C and with none; walks of the search in which nothing returns, each step made by `viz run` too (Lemma X), on programs whose
-  messages have keys in their bodies; runs of `viz run`, each step made by the search too, with every return that fits (Lemma S), on the same programs and those of the broker's generators; and 66 mutations of the rules R1 to R7 and of Lemmas C, N, Q, R, T and X.
+  messages have keys in their bodies, and on programs whose messages have an instant or a value of a timeline (R0), with late deliveries; runs of `viz run`, each step made by the search too, with every return that fits (Lemma S), on the same programs and those of the broker's generators; and 69 mutations of the rules R0 to R7 and of Lemmas C, N, Q, R, T and X.
 - `test/brokers.ts` has the types, the properties and the counterexamples of a broker port, against the reference search.
   `test/brokers-native.ts` and `test/brokers-orbit.ts` have the native mode.
 
@@ -484,8 +502,8 @@ the list of names are written again from that run.
 ## 9. The runtime
 
 **Status: designed, not written (second version).** The results marked "shown" are from programs run on a trial copy of the
-tree, or from the checker. No code of it is on the branch. The points of 9.11 are the owner's; where the text below follows one of
-them, it says so, and the code of that part waits for the answer.
+tree, or from the checker. No code of it is on the branch. The owner approved the six recommendations of 9.11 on 2026-12-26; where the text below
+follows one of them, it says so.
 
 The first version had four faults in its rules, all shown by a run: a late `Nack` was counted against a later delivery; the adapter could
 not tell which message an answer was for; an `Ack` that was only *sent* was read as taken; and a count without its broker's
@@ -869,7 +887,7 @@ the trials (seed 549): the `Ack` that L3 shows as taken was made stale, and not 
 
 ### 9.11 For the owner
 
-Each point changes one of the duties that the owner approved, adds one, or changes a result that a user sees.
+Each point changes one of the duties that the owner approved, adds one, or changes a result that a user sees. **All six recommendations: approved by the owner on 2026-12-26.**
 
 1. **The broker's count, and sends that never arrive.** A broker counts a send even when the worker was down and never saw the message, so it
    can give a message up sooner than the program thinks. *Recommended:* with `dead_letter` the adapter must pass on the broker's count, a proof lists

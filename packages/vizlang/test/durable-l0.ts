@@ -502,7 +502,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
           const fields = ports[i].contract.messages.get(f.m)!.fields;
           let t = 0, l = 0;
           const values = fields.map((x, j) => {
-            if (x.type.k === "timeline") return (counter.get(x.type.name) ?? 0) + (act.lines?.[l++] ?? x.type.win!.lo);
+            if (x.type.k === "timeline") return (counter.get(x.type.name) ?? 0) + (act.late ? x.type.win!.lo - 1 : act.lines?.[l++] ?? x.type.win!.lo);
             if (x.type.k !== "time") return f.a[j];
             const off = act.late ? x.type.hi! + 1 : act.times?.[t] ?? x.type.lo!;
             t++;
@@ -1742,10 +1742,10 @@ service S { provides p: C  external pure ok(v: V): bool }
         + `protocol ${modelM.mv}: G = {A}), N ${dn.outcome} (runtime: ${heldN} in flight, protocol ${protoN}; `
         + `model ${rn.outcome}, protocol ${m.s.mv[1]})` });
   }
-  // L0-F8: a rejected message of an honest peer, where the model has no run, and the bound of the peer's side
+  // L0-F8: a rejected message of an honest peer, of which the runtime follows no run, and the bound of the peer's side
   const line = await rejectedLine(tmp, Runtime), flood = await rejectedEarly(tmp, Runtime) ?? await redelivery(tmp, Runtime) ?? await rejectedFlood(tmp, Runtime, 64) ?? await rejectedFlood(tmp, Runtime, 24);
   const retry = await rejectedRetry(tmp, Runtime), large = await rejectedLarge(tmp, Runtime);
-  out.push({ id: "L0-F8 (a retry of a message on record)", fixed: !retry, saw: retry ?? "T again, outside its window, is no send: N is taken at once" });
+  out.push({ id: "L0-F8 (a retry of a message on record)", fixed: !retry, saw: retry ?? "T again, outside its window, is a copy and no send: N is taken at once" });
   out.push({ id: "L0-F8 (the size of a side)", fixed: !large, saw: large ?? "with 40 states and 256 messages in flight, at most 8,192 places and 40,000 characters more, whatever is rejected" });
   const heals = await largeHeals(tmp, Runtime), refused = await refusedOpening(tmp, Runtime), firsts = await firstConversation(tmp, Runtime) ?? await startWork(tmp, Runtime);
   out.push({ id: "L0-F8 (a large side heals)", fixed: !heals, saw: heals ?? "with 91 messages in flight, and after them, a request sent on the last answer does not wait for its settlement" });
@@ -1820,7 +1820,7 @@ async function playPair(e: Source, pair: Pair, tmp: string, R: typeof Runtime) {
   return { t, stats, bad, first };
 }
 
-/** L0-F8 where the model has no run: a timeline value outside its window when it arrives. Its peer may have sent it before
+/** L0-F8 for a timeline value outside its window when it arrives. Its peer may have sent it before
  *  the counter moved on, and goes on from there: Again implies no receipt of Expired. */
 async function rejectedLine(tmp: string, R: typeof Runtime): Promise<string | null> {
   const pair = load(`type H = timeline\n${crossed({ ask: "message Ask(h: H[0..1])" })}`, CROSSED_COMP.replace("cli?Ask", "cli?Ask(h)"));
@@ -1831,7 +1831,7 @@ async function rejectedLine(tmp: string, R: typeof Runtime): Promise<string | nu
   h = 9;
   got.push(say("cli", "Ask", "k", [5]), say("cli", "Again", "g"));
   const held = rt.snapshot("e").in_flight.cli ?? [];
-  // (the runtime follows no run that sends Ask, which the model does not have: Again is taken as the run that took Expired
+  // (the runtime follows no run that sends Ask, though the model has one, where Ask arrives late: Again is taken as the run that took Expired
   // sends it, and Expired is not settled, since the client may have sent it after Ask)
   return got.join() === "received,received,rejected,received" && held.length === 1 ? null : `${got.join()}, ${held.length} in flight`;
 }
@@ -2444,7 +2444,7 @@ service S { provides cli: Cli  provides adm: Adm }`, `component C for S {
   return c === "received" && held.includes(sent[1].id) ? null : `C is ${c}, and More ${held.includes(sent[1].id) ? "stays in flight" : "is settled, which the client never took"}`;
 }
 
-/** L0-F8: a retry of a message on record is no send of its peer, also once its timeline value left the window: N, which
+/** L0-F8: a retry of a message on record is no send of its peer, also once its timeline value left the window (rule 3): N, which
  *  the peer sends after it took A, is taken at once. */
 async function rejectedRetry(tmp: string, R: typeof Runtime): Promise<string | null> {
   const pair = load(`
@@ -2462,7 +2462,7 @@ service S { requires be: Back  provides adm: Admin }`, "component C for S { on a
   const got = [say("be", "T", "t", [5]), say("adm", "Go", "g")];
   h = 9;
   got.push(say("be", "T", "t", [5]), say("be", "N", "n"));
-  if (got.join() !== "received,received,rejected,received") return `T, Go, T again, N: ${got.join()}`;
+  if (got.join() !== "received,received,discarded,received") return `T, Go, T again, N: ${got.join()}`;
   // in a unit deferred too, a message whose id the port has seen is no send
   const un = new R(await loadGenerated(load(`
 contract Admin { message Go  protocol { initial I  I ? Go -> I } }
@@ -3159,7 +3159,7 @@ const MUTATIONS: { name: string; from: string; to: string; file?: string; also?:
   { name: "a point with messages to take is left out", from: "(ordered && (n.y.length || !any) && !goes(n))", to: "(ordered && (n.y.length || !goes(n)))" },
   { name: "equal places with other kinds to take are kept apart", from: "const k = placeKey(c, ordered), was = by.get(k);", to: "const k = `${placeKey(c, ordered)} ${c.f}`, was = by.get(k);" },
   { name: "a message rejected for its instant moves nothing", from: "const got = head && !att?.request ?", to: "const got = head && !act.late && !win && !att?.request ?" },
-  { name: "a message with a timeline value outside its window moves nothing", from: "this.turnAway(inst, i, key, [{ msg, copy }]);", to: "" },
+  { name: "a message with a timeline value outside its window moves nothing", from: "const got = head && !att?.request ?", to: "const got = head && !att?.window && !att?.request ?" },
   { name: "a stored side of a port with a loss budget goes on (L0-F19)", from: "if (d.sides !== SIDES)", to: "if (d.sides !== SIDES && !this.hasFault(0, \"loss\"))", first: comesLate },
   { name: "with a loss budget no run is followed (L0-F19)", from: "private follows(i: number): boolean { return this.inOrder(i) && !this.hasFault(i, \"dup\"); }", to: "private follows(i: number): boolean { return this.exact(i); }", first: comesLate },
   { name: "a message given up comes any number of times (L0-F19)", from: "const once = (m: string) => `\\u0005${m}`;", to: "const once = (m: string) => m;", first: comesLate },

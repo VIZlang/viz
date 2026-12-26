@@ -136,7 +136,7 @@ export type Action = (
 ) & {
   key?: Value; watch?: boolean[]; order?: number[];
   /** with time, on a deliver of a message with instants: the offset of each after arrival, in ms (default: the
-   *  start of its window); `late`: an instant is outside its window, and the runtime rejects the message */
+   *  start of its window); `late`: an instant, or a timeline value (F6b), is outside its window, and the runtime rejects the message */
   times?: number[]; late?: true;
   /** F6b, on a deliver of a message with timeline values: the offset of each from now(H), in its window (default: the
    *  start of the window) */
@@ -1032,10 +1032,11 @@ export class Semantics {
   }
 
   /** A delivery of `m` (the action `a`), and with time, when `m` carries instants, the same message arriving with an
-   *  instant outside its window (`late`). */
+   *  instant outside its window (`late`). A timeline value may be outside at any delivery too (f6b-proof.md, "A rejected
+   *  message"): the counter moved while the message was on its way, or the sender read another node. */
   private delivers(i: number, m: Msg, a: Action, out: Action[]) {
     out.push(a);
-    if (this.timed && !(m.d && !this.ports[i].provided) && this.ports[i].contract.messages.get(m.m)!.fields.some((f) => f.type.k === "time")) out.push({ ...a, late: true } as Action);
+    if (!(m.d && !this.ports[i].provided) && this.ports[i].contract.messages.get(m.m)!.fields.some((f) => (f.type.k === "time" && this.timed) || f.type.k === "timeline")) out.push({ ...a, late: true } as Action);
   }
 
   /** The out-of-order takes of a queue pair: each message but the first, to the peer and to the component. A message
@@ -1236,7 +1237,7 @@ export class Semantics {
       const kept: Conv[] = [], kinds: Conv[] = [], count = new Map<string, number>();
       for (const c of cs!) {
         const fields = awaits(c) ? p.contract.messages.get(c.rd!.m)!.fields : [];
-        if (!awaits(c) || (c.k !== null && (named.has(c.k as string) || fields.some((f) => f.type.k === "time" || f.type.k === "timeline")))) { kept.push(c); continue; }
+        if (!awaits(c) || (c.k !== null && named.has(c.k as string))) { kept.push(c); continue; }
         const rec = s.dd?.find((r) => r.p === i && r.k === c.k && r.id === c.rd!.id);
         if (c.k !== null) {
           any = true;
@@ -1274,7 +1275,6 @@ export class Semantics {
     for (const dm of p.contract.trans.get(p.contract.initial)!.keys()) {
       if (dm[0] !== Semantics.peerSendDir(p)) continue;
       const fields = p.contract.messages.get(dm.slice(1))!.fields;
-      if (fields.some((f) => f.type.k === "time" || f.type.k === "timeline")) continue;
       const bodies = product(this.offered(p, `?${dm.slice(1)}`, fields, values));
       for (const key of this.unwatched(s, i, values)) for (const vs of bodies) for (const way of ways) out.push({ ...way, port: p.name, key, from: -1, msg: dm.slice(1), values: vs });
     }
@@ -1816,6 +1816,9 @@ export class Semantics {
       return { k: "ok", state: n, events: [], outcome: "discarded" };
     }
     const bk = conv && this.brokerOf(p.name);
+    const fields = p.contract.messages.get(m.m)!.fields, lineFields = fields.some((f) => f.type.k === "timeline");
+    // F6b: the runtime checks a timeline value before it looks for a record; the record of a request (item 9) comes first
+    if (a.late && lineFields && !isRR(p)) return { k: "ok", state: n, events: [], outcome: "rejected" };
     if (p.dedup && head.id !== undefined) {
       const rec = n.dd!.find((r) => r.p === i && r.k === (conv ? conv.k : null) && r.id === head.id);
       if (rec) {
@@ -1837,10 +1840,9 @@ export class Semantics {
       n.dd!.push({ p: i, k: conv ? conv.k : null, id: head.id!, r: [] });
     };
     // with time: the runtime checks each instant against its window after arrival, and rejects the message otherwise
-    const fields = p.contract.messages.get(m.m)!.fields;
     const timeFields = this.timed && fields.some((f) => f.type.k === "time");
     if (a.late) {
-      if (!timeFields) throw new Error(`deliver ${p.name} late: ${m.m} has no instant`);
+      if (!timeFields && !lineFields) throw new Error(`deliver ${p.name} late: ${m.m} has no instant and no timeline value`);
       refused();
       return { k: "ok", state: n, events: [], outcome: "rejected" };
     }

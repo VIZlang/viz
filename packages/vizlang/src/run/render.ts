@@ -62,6 +62,11 @@ export class Renderer {
     return f.length ? `${m.m}(${f.map((x, i) => `${x.name}=${show(i)}`).join(", ")})` : m.m;
   }
 
+  /** What is outside its window in a delivery of `m` that is `late`: timelines and time are never in one program (F6b) */
+  private outside(port: RPort, m: Msg): string {
+    return port.contract.messages.get(m.m)!.fields.some((f) => f.type.k === "timeline") ? "a timeline value is outside its window at arrival" : "an instant is outside its window after arrival";
+  }
+
   /** The port, with the conversation's key on a keyed port. */
   label(i: number, k: Value | undefined): string {
     const name = this.sem.ports[i].name;
@@ -220,14 +225,14 @@ export class Renderer {
         const m = (c ? c.ci : s.ci[i])[a.index ?? 0];
         const late = this.order(i, a.index);
         if (outcome === "discarded") return `runtime discards the copy of ${lab}?${this.showMsg(p, m)}${late}`;
-        if (a.late) return `runtime rejects ${lab}?${this.showMsg(p, m)}: an instant is outside its window after arrival (explicit error to the sender)${late}`;
+        if (a.late) return `runtime rejects ${lab}?${this.showMsg(p, m)}: ${this.outside(p, m)} (explicit error to the sender)${late}`;
         const win = outcome === "rejected" ? this.sem.outOfWindow(s, i, m) : null;
         if (win) return `runtime rejects ${lab}?${this.showMsg(p, m)}: ${win} (explicit error to the sender)${late}`;
         if (outcome === "rejected") return `runtime rejects ${lab}?${this.showMsg(p, m)}: outside the protocol in state '${c ? c.mv : s.mv[i]}' (explicit error to the sender)${late}`;
         if (outcome === "refused") return `runtime refuses ${lab}?${this.showMsg(p, m)}: '${p.name}' has ${this.sem.max(i)} conversation(s) open, its max (explicit refusal to the sender)${late}`;
         if (outcome === "replayed" && isRR(p)) return `runtime answers the copy of ${lab}?${this.showMsg(p, m)} from its record, and does not run it again: the reply, once there is one, or the same refusal (dedup)${late}`;
         if (outcome === "replayed") return `runtime answers the copy of ${lab}?${this.showMsg(p, m)} with the replies it recorded for that message (dedup)${late}`;
-        if (a.late) return `runtime rejects ${lab}?${this.showMsg(p, m)}: an instant is outside its window after arrival (explicit error to the sender)${late}`;
+        if (a.late) return `runtime rejects ${lab}?${this.showMsg(p, m)}: ${this.outside(p, m)} (explicit error to the sender)${late}`;
         // with instants, the event carries the ones chosen at arrival
         const recv = r.k === "ok" || r.k === "violation" ? r.events.find((e) => e.dir === "?") : undefined;
         return `delivers ${lab}?${this.showMsg(p, recv ? { m: m.m, a: recv.values } : m)} to the component${late}`;

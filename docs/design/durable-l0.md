@@ -232,7 +232,7 @@ that changes nothing). The cases of each entry, by the code that decides them:
 | T1 | `receive`: unknown port or message, a value outside its type, no key on a keyed port | `message`, `receiveIn` | nothing | BadMessage (thrown) |
 | T2 | `receive`: a reply of a closed exchange (`opts.key` is not `exch[i]`; with no exchange open, `opts.key` has the form of an id that the runtime gave) | `receiveIn` | the counters' reading | discarded |
 | T3 | `receive`: the clock outside the date clocks' ranges | `outsideDates`, `receiveIn`, `apply` | the ledger `outside` | refused, a breach of A3 |
-| T4 | `receive`: a timeline value outside its window | `receiveIn` | the counters' reading; `cfg` (L0-F8) | rejected, no event |
+| T4 | `receive`, on a port with request clauses: a timeline value outside its window (on any other port it is a case of T5, the model's `late`) | `receiveIn` | the counters' reading; the refusal's record | rejected, no event |
 | T4' | `receive`: an opening on a keyed port that the component provides, with `max + 1 + 64` conversation entries (`cap`; section 6.7, rule 4) | `receiveIn` | the counters' reading | deferred (L0-F3, L0-F13) |
 | T4'' | `receive`: on a port that keeps `fol` (section 3, step 4), more than `queue + max(queue, 64)` messages in flight on the queue (section 6.7, rule 3) | `apply`, `peerFull` | the counters' reading; `cfg` (L0-F11) | deferred, reason `receipt` |
 | T5 | `receive`: the step function's `deliver` | `receiveIn`, then `apply` (`lazyReceipt`) | see T9 to T12 | |
@@ -380,8 +380,8 @@ whose id the port has seen (a `requires` port, or one with `dedup`): its first a
 rejection does not, also when its timeline value has left the window since. On a port with `redeliver` a message whose
 id was seen may be the broker's redelivery, which moves the broker as a send does, if its state sends it: there the
 function adds the moved configurations for it too, also when the record answers it (`dedup` with `redeliver`), and
-those before stay for a copy or a broker that did not move. On a `provides` port without `dedup` no id is kept, and a
-message rejected for its window keeps none anywhere, so there a retry cannot be told from another send: it adds the
+those before stay for a copy or a broker that did not move. On a `provides` port without `dedup` no id is kept,
+so there a retry cannot be told from another send: it adds the
 configurations of a second send. That is safe: at most it implies fewer receipts. It may also keep a message in flight
 that the peer took, so that a later step of the component is refused with `queue_full`: that is the step of the model's
 run with two sends, so it is within L0, and a program that `viz check` proves has no such run. On a request port nothing
@@ -395,10 +395,9 @@ take a message that a peer may have sent. Each path ends in `peerNotTaken`, or h
 
 | Path | What the side does |
 |---|---|
-| `receive`: the gate, `late`, a date outside its window | `peerNotTaken`, rejected: `cfg` and `fol` |
+| `receive`: the gate, `late`, a date or a timeline value outside its window | `peerNotTaken`, rejected: `cfg` and `fol` |
 | `receive`: an opening past `max` (`refused`) | `peerNotTaken`, refused: `cfg`, and `fol` by the moved ones alone. Where no side is kept, the start counts it, below |
 | `receive`: a redelivery that a `dedup` record answers (`replayed`), on a port with `redeliver` | `peerNotTaken`: `cfg` alone |
-| `receive`: a timeline value outside its window (T4) | `turnAway`, which writes what `peerNotTaken` gives: `cfg` alone |
 | `receiveUnit`: a member rejected, or an opening past `max` | that of the same message alone, above: the unit goes on (L0-F16) |
 | `receive` and `receiveUnit`: deferred past the bound of the queue (T4'') | `turnAway`, for each message of the unit (`turnedAway`): `cfg` alone. By E2 the message comes again; if its sender gives it up, `cfg` has its send (L0-F11) |
 | `receive` and `receiveUnit`: deferred for the entries (T4') or for retention by age, a violation, a throw, more ids than the capacity | nothing is written: by E2 the message is still at its sender, which sends it again before any later one of the conversation. For the explanations its send is the one that arrives then |
@@ -1213,7 +1212,7 @@ next transition `t`:
   once no conversation of the port has `o = 1`; a reply with another exchange id is a reply to an earlier exchange).
   With no exchange open, a reply that names one that the runtime gave is discarded too: that exchange is closed, and
   in the model its key opens no other. A key that the runtime did not give is read as none.
-  T4: a message the model's peer cannot send (its window is relative to the reading: E1); reported, as every
+  T4, a request: `ρ` leaves the message out. It is reported, as every
   rejection, with no event (before the fix of L0-F6 it had a receive event). Its real peer may have sent it all the
   same: `cfg` counts it (section 3, "The message that is not taken"), which `α` does not hold.
 - **T4'.** An opening on a keyed port that the component provides, whose conversation entries, as `α` counts them (`o =
@@ -1236,7 +1235,7 @@ next transition `t`:
   `dedup` port the message's `d` is 1 exactly when its id is in `seen` (I4: a message of that id was taken in a
   committed step), and on a `dedup` port its `id` is the number; on a `provides` port without `dedup` neither is set.
   For time fields the action carries their offsets (`times`, or `late` when one is outside its window), for timeline
-  fields their offsets (`lines`); the step function computes the same instants and values from them
+  fields their offsets (`lines`, or `late` as well); the step function computes the same instants and values from them
   (`ConcreteClock.window`, `deliver`). `apply` then runs `passTime` (`now`, `dk`) and `Semantics.step(s, deliver)`.
   - **The message is an original** (`d` absent). `ρ` takes the lazy receipts `lazyReceipt` settled (section 3: the
     peer took them in every explanation; on a queue kept in order they are the first originals of the queue from the
@@ -1940,7 +1939,7 @@ then never smaller than the model's: C2 is no longer needed for L0.
 
 **What.** `receiveIn` rejects a message whose timeline value is outside its window before the step, with `events:
 [{dir: "?", ...}]` and `reason: "window"`. The model has no such delivery (the window is the environment's choice,
-`Disabled`), and its rejections (rule 4, a late instant, a date outside its window) have no events. In `ρ` the message
+`Disabled`: so it was when this was found), and its rejections (rule 4, a late instant, a date outside its window) have no events. In `ρ` the message
 is not sent (T4), so L0 holds; the report differs, and a consumer of `Delivery.events` can take the event for a
 received message. The same holds of the refusal outside the date ranges (T3), which reports a `?` event.
 
@@ -1949,6 +1948,8 @@ events [?Offer]`; `Beat` in `Idle` gives `rejected (protocol) events []`.
 
 **Fix (proposed).** Report these with `events: []` like every other rejection, or document the difference in
 `Delivery`. No proof depends on it.
+
+Since then the model has such a delivery (`late: true`, f6b-proof.md, "A rejected message"), also with no event.
 
 **Fixed** (the first). The rejection of a timeline value outside its window has `events: []`. The refusal outside the
 date ranges (T3) still reports its `?` event: it is a violation report (a breach of A3), not a rejection, and its
@@ -2641,6 +2642,32 @@ requests, restarts and lost acknowledgements; and over HTTP a unit whose one ans
 that leave by age; in gate `unit` every sequence of at most four messages as one unit and one by one, the list stored
 among what is compared. A mutation for each rule.
 
+### L0-F23. A reply that was turned away does not get its answer again (open)
+
+**What.** The receiver keeps what became of a message that it turned away, on every port (L0-F22, rule 2). A request that is marked
+as a retry gets that answer again: a unit, and over HTTP a request with an id on a `provides` port. On a port that the component
+requires the adapter marks none (Q8: a copy of a reply is discarded by the step). So a sender that
+lost the 409 of its reply, for an instant or a timeline value outside its window or for the protocol, and sends it again alone with
+the same id, gets 200
+`discarded`, with the breach "a copy ... beyond the port's dup budget" where the port declares no `dup`. It is not told that
+the reply was rejected.
+
+**Consequence.** No step differs from the model's, and nothing is taken that should not be. The sender can take the 200 for
+"it was taken before", and the host is told of a breach for an honest retry.
+
+**Solution (not built).** A request on such a port whose ids are all on the list of rule 2 gets the answer of the list, before the
+step: 409 `rejected` with its reason and `Idempotent-Replayed: true`. It must ask that list alone. To mark the request as a retry
+is not enough: a copy of a reply that was *taken* would then be answered from the response index too, and Theorem 1' counts it as a
+copy.
+
+**What it costs.**
+- `serveDurable`: a condition where `turnedBefore` is asked, one look at a list of at most `idHorizon` ids for each reply with an
+  id, no change of the stored form (the list is there), and no write but the one that raises a fence.
+- durable-proof.md 4.7: that such a request is no copy and spends no `dup`, as said there for a `provides` port. The expectations of gate
+  `r3` for `requires` ports change, with a mutation for "the list alone".
+- `serveHttp` and the runtime in memory have no such list: there it is a new record with a bound for each port, and a new stand
+  beside the ids that the instance keeps. Without it the two adapters answer that retry differently.
+
 ### L0-F15. Two loops of a contract, once the two ends part: both directions of one key grow, and then wait (open)
 
 **What.** The two services on a contract can come to be in different places of it, and each goes on in its own model
@@ -3103,7 +3130,7 @@ from `cfg`: that `fol` reaches it does not count. With `--late-settle`, `α` is 
 with `G` not empty. The clause that some followed configuration holds every message in flight is gone, as rule 1 needs
 none; that the mirror is followed is checked.
 
-`--findings` has the checks for which the model has no run: a timeline value outside its window, also when the message
+`--findings` has the checks that the walks do not make: a timeline value outside its window, also when the message
 was deferred; a retry on record, alone and in a unit deferred; the bounds of lemma F on a rejected message sent early
 (`queue`, and an opaque value); a broker's redelivery before and after the answer, also once the instance was stored and
 read again; the closed conversation played to its end, in memory and over HTTP, where the client's 503 is a 200 once

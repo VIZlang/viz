@@ -13,6 +13,26 @@ breaking changes.
 - **A violation on a program with a broker could end as `inconclusive`** when a job with a date or an `ordered` value came back from
   the broker, in a program with time or a timeline. The counterexample gave that value in the search's own form, so `viz run`
   did not find the violation, and a second search began.
+- **`viz check` of a job with an instant or a timeline value on a port with `redeliver`** ends. Before, it ended in
+  `limit.state_budget` whatever the limit, also for a worker that always says `Ack`: any number of jobs that came late wait at the
+  broker, and the search kept each. It forgets them now as it forgets the others, since a waiting message has no instant of its own
+  (R0 of docs/design/f9-redelivery-proof.md). The number of states of such a program can differ.
+- **`viz check` could prove a program whose reply the runtime rejects for its timeline value.** The runtime checks a value of a
+  field `H[A..B]` when the message arrives, and rejects it when the counter has moved out of its window since it was sent. The
+  model had no such delivery. It has one now for every message with a timeline value, as it has for an instant
+  (`"late": true` in a trace). A program that needs a reply with a timeline value to arrive is no longer proved: the peer
+  has no more to say after a rejected reply, so the check gives an `obligation` or a `deadlock`. Let the peer
+  send a message without the value after the reply, and answer on that one (docs/spec.md, "Timelines").
+  A program can also fail with `queue_full` now: a client that goes on after its rejected message, with an answer still on its way
+  to it, can make the component send one more than the queue holds. A larger `queue` is enough if the client can go on a bounded
+  number of times; else let it wait for the answer. The check looks at more states, so one near its limit of states can end
+  `inconclusive`, and a program that failed before can show another violation first.
+  The runtime now treats such a rejection as it treats one for an instant: it keeps the id of the message where it keeps ids, so on a
+  `requires` port a retry with the same id is `discarded`. Before, the retry was `rejected` or, with its value in the window again, taken.
+  Over `serveDurable` that is a 200 in place of a 409, with the breach "a copy ... beyond the port's dup budget" where the port declares
+  no `dup`: a sender that wants the message taken sends it with a new id. Only senders outside VIZ are concerned: a component cannot send a
+  timeline value in 0.1.
+  The runtime holds no message past the queue any more after such a rejection: the step that would send it is refused with `queue_full`.
 - **A request to a name longer than 256 bytes over `serveDurable`** is answered 400. Before, the connection was closed without an answer, though nothing had been taken.
 - **The runtime could lose a message to a client that keeps its contract (L0-F8 of docs/design/durable-l0.md).** When
   the client's message crossed one of the component's and was rejected, the runtime took it for never sent. The

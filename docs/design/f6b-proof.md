@@ -33,6 +33,7 @@ The transitions are:
   - set `e = now(H) + n` or `e = now(H) − n`, where n is an integer literal or an int value of q;
   - copy `e = f`;
   - receive a field `H[A..B]`, which takes any integer in [h + A, h + B];
+  - reject a message that has such a field, for a value outside [h + A, h + B] (see "A rejected message");
   - set `e = none`;
   - comparisons `now(H) + a ~ e + b` and `e + a ~ f + b`, where ~ is one of `< <= > >= == !=` and a, b are
     offsets as above.
@@ -266,6 +267,30 @@ That includes a monitor state, that is, a property violation.
 - **It ends.** Zones are finite for each discrete state (Lemma 4).
 
 Inclusion subsumption (D3) is sound on top: a zone inside a stored one adds no behavior. ∎
+
+## A rejected message
+
+A message with a field `H[A..B]` may arrive with a value outside [h + A, h + B]. The runtime then takes the message from
+its queue and does nothing else: no handler runs, and no timeline value changes. The transition is
+(q, h, v) → (q′, h, v), where q′ is q without the message (on a request port, with the record of the refusal).
+
+*When it is enabled.* Always, when such a message is at the head of its queue. The semantics has no value for a message
+on its way, since the value is chosen at arrival; a rejection chooses an integer outside [h + A, h + B], and there is one for
+every h, A and B. So the condition reads neither h nor v. This allows more than one counter that every party reads
+allows: there a value leaves its window only after a move. A sender may read another node, so the semantics asks for no move
+and spends no move back.
+
+*The lemmas.*
+- **Lemma 1.** The step is the same from (q, h + t, v + t), so it is a step on (q, x) that leaves x as it is. It is no reset, so
+  X, W and S are as before, and the invariant y_e ≥ r·R holds after it since y and r do not change.
+- **Lemma 2.** With a ≈ b, both sides have the step, reach the same q′, and keep a and b; r does not change, so the cap does
+  not. The atoms of G\* are the same.
+- **Lemmas 3 and 4.** The zone does not change. There is no new constraint, constant or reset, so K, R_w, D, M and C(r) are
+  as before.
+
+The theorem holds as stated, with this transition among the program steps. The discrete states may be more: q′ may be a state that no
+other step reaches. They are finite if the program's are; on a port of a broker a rejected message waits to be sent again, and
+[f9-redelivery-proof.md](f9-redelivery-proof.md) keeps the waiting ones finite.
 
 ## A correction to AT16: verdicts under scaling
 

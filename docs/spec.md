@@ -246,9 +246,9 @@ writes the adapter between the broker and the component. `viz check` lists them 
 **The search.** Any number of refused messages may wait at the broker, so the search forgets what nothing else in the state can
 tell of a waiting message, and a proof still holds for all of them ([f9-redelivery-proof.md](design/f9-redelivery-proof.md)). When
 what it forgot led to a violation that no run has, it searches again and forgets nothing; `states` is then the number of both
-searches. Two kinds of program may reach the limit of states instead of a result, whatever the limit (J2 and J3 of the note): a
-message with an instant or a value of a timeline on a port with `redeliver`, and a contract in which the broker may send a message
-while the last answers of a conversation are on their way.
+searches. Two kinds of program may reach the limit of states instead of a result, whatever the limit (J2 and J3 of the note): one
+that needs the second search and whose message on a port with `redeliver` has an instant or a value of a timeline, and a contract
+in which the broker may send a message while the last answers of a conversation are on their way.
 
 **In the runtime** the broker's part is not all there yet (section 9 of the same note). What a proof says holds: the runtime takes
 only steps that the checker has. But an instance can keep a conversation for each key that it has seen on a port with `redeliver`,
@@ -988,7 +988,22 @@ on cli?Beat { if expiry != none and now(Height) >= expiry - delta { send up!Clos
   hold one. Values of two timelines, or of a timeline and `time` or a date, are never compared.
 - **In traces.** `{"type": "move", "line": "Height", "delta": 5}` moves the counter (negative: back). A delivery
   gives each timeline value of the message its offset in its window: `"lines": [40]` (default: the start of the
-  window). The counter starts at 0 in `viz run`; verdicts do not depend on where it starts.
+  window), or has `"late": true`: a value is outside its window and the runtime rejects the message. The counter starts at 0 in `viz run`; verdicts do not depend on where it starts.
+- **A value outside its window.** The window is checked when the message arrives. The counter may have moved while the
+  message was on its way: forward, so that the value is below the window, or back, so that it is above; and a sender that
+  reads another node may be ahead of this one or behind it. So each delivery of a message with a timeline value may also
+  find a value outside its window, whatever the window is and without a move of the counter: the message is rejected
+  (outcome `rejected`, reason `window`), no handler runs, and a reply that it carried is gone. A component
+  that must go on without the value needs a message that has none: the peer sends `End` after the reply, say, and the
+  component goes on when `End` arrives (a deadline is no way out, since a program with a timeline has no `time`). On a
+  port with `redeliver` a job may be outside its window each time and end in `~DeadLetter`. A copy that a `dedup`
+  record would answer is rejected too; one that a request port's record answers is replayed. A copy of a reply is discarded,
+  also when the reply was rejected: its retry with the same `Message-Id` over `serveDurable` is 200 with outcome `discarded`, and, where
+  the port declares no `dup`, with the breach "a copy ... beyond the port's dup budget". To have it taken, send it with a new
+  id. The same holds of an instant. (In 0.1 such a sender is outside VIZ: a component can send neither value.)
+  A client may also go on after its message was rejected while an answer is on its way to it, so the component may send one
+  message more: `queue_full`, if the queue has no place for it. Give the port a larger `queue`, or, if the client can go on so
+  without end, let the contract make it wait for the answer.
 - **In `viz check`.** Each timeline has its own zone over whole numbers, with every bound non-strict, as proved exact
   in docs/design/f6b-proof.md. A move forward is by any whole amount and a move back by 1 to R, within the budget of
   N. A counterexample gives each move its amount and each window field its offset, solved from the comparisons along
@@ -1613,7 +1628,7 @@ the clock, so the same input gives the same output, byte for byte.
 | `{"type": "timeout", "port", "msg"}` | a contract timeout fires, once due, and delivers `msg` |
 
 With time, a `deliver` of a message with instants may have `times`, the offset of each instant after arrival in
-ms (default: the start of its window), or `late: true`: an instant is outside its window and the runtime rejects
+ms (default: the start of its window), or `late: true` (also for a timeline value, see "Timelines"): an instant is outside its window and the runtime rejects
 the message (a copy that a `dedup` record answers is replayed instead). `viz run` keeps a virtual clock that only `advance` moves; its ticks are as fine as the decimals of
 the trace. The option `scale` of the API sets them, a power of 10 per ms. With one below 1 a tick is 10 ms or more, and the
 run is refused (`trace.invalid`) when a duration of the program (the lag, a window, a timeout, the bound of a property, a

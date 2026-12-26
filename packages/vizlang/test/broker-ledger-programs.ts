@@ -150,6 +150,20 @@ const written: LedgerProgram[] = ([
   ["an ordered value", bodies("ordered"), again],
 ] as const).map(([name, svc, comp]) => ({ name: `a message that comes back has ${name}`, svc, comp, want: ["property"] }));
 
+// an instant or a value of a timeline has no value while its message waits (R0): any number of such messages wait, and the search ends
+const TL = "type H = timeline\n", WHEN = "t: time[0s .. 5s]", AT = "t: H[0..5]", HEAD = "on jobs[m]?Job(t)", timed = (job: string, vars = "") => component(vars, job, "", HEAD);
+const waits: LedgerProgram[] = ([
+  ["an instant, always Ack", KEYS + deliver({ body: WHEN }) + service(RD, "property p: never jobs!Nack", { time: LAG }), timed(ACK), "proved"],
+  ["an instant, always Nack, given up unseen", KEYS + deliver({ body: WHEN }) + service(DL(2), "property p: never jobs!Ack", { time: LAG }), timed(NACK), "proved"],
+  ["an instant, late at its one delivery", KEYS + deliver({ body: WHEN }) + service(DL(1), "property p: never jobs~DeadLetter", { time: LAG }), timed(ACK), "property"],
+  ["an instant, the dead letter seen", KEYS + deliver({ body: WHEN }) + service(DL(1), "property p: after jobs!Nack never jobs~DeadLetter", { time: LAG }), timed(ACK), "proved"],
+  ["a timeline value, always Ack", TL + KEYS + deliver({ body: AT }) + service(RD, "property p: never jobs!Nack"), timed(ACK), "proved"],
+  ["a timeline value, outside its window at its one delivery", TL + KEYS + deliver({ body: AT }) + service(DL(1), "property p: never jobs~DeadLetter"), timed(ACK), "property"],
+  ["a timeline value, always Nack", TL + KEYS + deliver({ body: AT }) + service(DL(2), "property p: never jobs!Ack"), timed(NACK), "proved"],
+  ["a timeline value and a body, read after the message was forgotten", TL + KEYS + deliver({ body: `b: bool, ${AT}` }) + BELL + service(DL(2), "property p: never bell!Gone", { ports: RING }),
+    component("var g: int[0..3] = 0  var s: set K max 1", `if g == 0 { g = 1  ${NACK} } else if g == 1 and b { g = 2  add m to s  ${NACK} } else if g == 2 { if m in s and not b { send bell!Gone }  g = 3  ${ACK} } else { g = 3  ${ACK} }`, "", "on jobs[m]?Job(b, t)"), "property"],
+] as const).map(([name, svc, comp, want]) => ({ name: `R0: ${name}`, svc, comp, want: [want] }));
+
 const DEAD_EACH = "property p: for each k:";
 const respond: LedgerProgram[] = [
   { name: "an answer owed after the dead letter", svc: plain + service(DL(1), `${DEAD_EACH} after jobs[k]~DeadLetter respond jobs[k]!Ack`), comp: ALWAYS, want: ["obligation"] },
@@ -198,4 +212,4 @@ ${service(RD, REACH, { ports: "provides more: More" })}`, comp: component("var s
   { name: "a key and a body with one name", svc: `${KEYS}type Body = opaque\n${deliver({ body: "b: Body" })}${service(DL(3), "property a: at_most 2 jobs?Job")}`, comp: component("var last: K", `last = m  ${NACK}`, "", "on jobs[m]?Job(b)"), want: ["property"] },
 ];
 
-export const ledgerPrograms: LedgerProgram[] = [...forgets, ...keyAlone, ...crossing, ...bound, ...ends, ...written, ...respond];
+export const ledgerPrograms: LedgerProgram[] = [...forgets, ...keyAlone, ...crossing, ...bound, ...ends, ...written, ...waits, ...respond];

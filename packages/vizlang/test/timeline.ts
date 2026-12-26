@@ -8,6 +8,7 @@ import path from "node:path";
 import { check, generate, runComponent } from "../src/check/oracle.js";
 import { BadMessage, Runtime } from "../src/runtime/index.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
+import { eachMutant, type Mutation } from "./mutant.js";
 
 let failures = 0, passes = 0;
 const line = (ok: boolean, what: string) => {
@@ -145,6 +146,79 @@ console.log("[time and a timeline]");
 {
   const c = check(svc().replace("service S {", "service S {\n  time { timer lag 1ms }"), htlc());
   line(c.result === "error" && /a timeline and time or a date clock in one program/.test(errs(c)), `viz check refuses a timeline with time: ${errs(c)}`);
+}
+
+console.log("[a value outside its window (f6b-proof.md, 'A rejected message')]");
+{
+  const TYPES = "type H = timeline\ntype K = opaque\n", CLI = "contract Cli { message Go  message Done  protocol { initial I  I ? Go -> W  W ! Done -> I } }\n";
+  const asks = (more = "", proto = "W ! Resp -> I", prop = "property p: after cli?Go respond cli!Done") => `${TYPES}${CLI}contract Peer { message Req  message Resp(h: H[0..5])  ${more}  protocol { initial I  I ? Req -> W  ${proto} } }\nservice S { provides cli: Cli  requires q: Peer  ${prop} }`;
+  const ASKS = "component C for S { on cli?Go { send q!Req } on q?Resp(h) { send cli!Done } }", ENDS = "component C for S { on cli?Go { send q!Req } on q?Resp(h) { } on q?End { send cli!Done } }";
+  const END = asks("message End", "W ! Resp -> V  V ! End -> I  W ! End -> I");
+  const JOBS = (rule: string) => `${TYPES}contract Deliver { key id: K  message Job(h: H[0..5])  message Ack  message Nack  protocol { initial I  I ? Job -> W  W ! Ack -> E  W ! Nack -> E } }\nservice S { provides jobs: Deliver max 1  faults { redeliver on jobs, dead_letter 2 on jobs }  ${rule} }`;
+  const ACKS = "component C for S { on jobs[m]?Job(h) { send jobs[m]!Ack } }";
+  const DEDUP = `${TYPES}contract Cli { message Go(h: H[0..5])  message Done  protocol { initial I  I ? Go -> W  W ! Done -> I } }\nservice S { provides cli: Cli dedup  faults { dup 1 on cli } }`;
+  // the client may go on after M while E is on its way to it: when M is rejected, its next X makes the component send a second E
+  const GOES_ON = (n: number, next: string) => `${TYPES}contract C { message M(h: H[0..2])  message X  message E  queue ${n}  protocol { initial I  I ? X -> Q  Q ! E -> I  Q ? M -> ${next}  I ? M -> P } }\nservice S { provides cli: C }`, ANSWERS = "component C for S { on cli?M(h) { }  on cli?X { send cli!E } }";
+  // each: the program, and the result, with the last step of a counterexample
+  const programs: Record<string, [string, string, string]> = {
+    "a reply outside its window is the last of its peer": [asks(), ASKS, "obligation late"],
+    "the same, and nothing is owed": [asks("", undefined, ""), ASKS, "deadlock late"],
+    "the peer says End after the reply": [END, ENDS, "proved"],
+    "a job outside its window at each delivery is given up": [JOBS("property p: never jobs~DeadLetter"), ACKS, "property"],
+    "a client that goes on after a rejected message, with an answer on its way": [GOES_ON(1, "I"), ANSWERS, "queue_full"],
+    "the same with a larger queue, when the client may go on once": [GOES_ON(2, "R  R ? X -> T  T ! E -> P  R ! E -> P"), ANSWERS, "proved"],
+    "the same with a larger queue, when it may go on again and again": [GOES_ON(4, "I"), ANSWERS, "queue_full"],
+    "a worker that always says Ack never says Nack": [JOBS("property p: never jobs!Nack"), ACKS, "proved"],
+  };
+  const verdict = (f: typeof check, name: string): string => {
+    const [s, c] = programs[name]!, r = f(s, c, { maxStates: 5000 });
+    return r.result === "violation" ? `${r.kind}${/outside its window/.test(r.steps.at(-1)!.action) ? " late" : ""}` : r.result === "error" ? errs(r) : r.result;
+  };
+  const go = { type: "env_send", port: "cli", msg: "Go", values: [] }, late = (port: string) => ({ type: "deliver", port, late: true });
+  const runs: Record<string, (f: typeof runComponent) => string | null> = {
+    "viz run rejects a reply whose value is outside its window, and says so": (f) => {
+      const r = f(asks("", undefined, ""), ASKS, { trace: [go, { type: "deliver", port: "cli" }, { type: "env_receive", port: "q" }, { type: "env_send", port: "q", msg: "Resp", values: [null] }, late("q")].map((act) => ({ act })) } as never) as unknown as Run;
+      const last = r.steps?.at(-1)?.action ?? "";
+      return /^runtime rejects q\?Resp\(.*\): a timeline value is outside its window at arrival/.test(last) ? null : `${r.result} ${r.message ?? ""} ${last}`;
+    },
+    "a copy outside its window is rejected before its record is looked up": (f) => {
+      const r = f(DEDUP, "component C for S { on cli?Go(h) { send cli!Done } }", { trace: [{ ...go, values: [null] }, { type: "dup", port: "cli", queue: "to_component", index: 0 }, { type: "deliver", port: "cli" }, late("cli")].map((act) => ({ act })) } as never) as unknown as Run & { steps?: { state?: unknown }[] };
+      const last = JSON.stringify(r.steps?.at(-1) ?? {});
+      return /runtime rejects/.test(last) && (last.match(/Done/g) ?? []).length <= 1 ? null : `${r.result} ${r.message ?? ""} ${last.slice(0, 300)}`;
+    },
+    "a message without an instant or a timeline value is not late": (f) => {
+      const r = f(asks(), ASKS, { trace: [go, late("cli")].map((act) => ({ act })) } as never) as unknown as Run;
+      return r.result === "error" ? null : r.result;
+    },
+  };
+  // the runtime holds no more than the queue of the contract, also after a rejected message
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-window-")), held = "the runtime holds no message past the queue after a rejected one";
+  const goesOn = await loadGenerated(load(GOES_ON(1, "I"), ANSWERS), dir, "goes-on");
+  const inRuntime = (R: typeof Runtime): string | null => {
+    let h = 0;
+    const rt = new R(goesOn, { counters: { H: () => h }, output: () => {} }), one = rt.receive("e", "cli", "X", [], { id: "1" }).outcome;
+    h = 9;
+    const two = rt.receive("e", "cli", "M", [0], { id: "2" }), three = rt.receive("e", "cli", "X", [], { id: "3" }), n = rt.snapshot("e").in_flight.cli?.length;
+    const got = `${one}; ${two.outcome} ${two.reason}; ${three.outcome} ${three.violation?.kind}; ${n} in flight`;
+    return got === "received; rejected window; violation queue_full; 1 in flight" ? null : got;
+  };
+  { const bad = inRuntime(Runtime); line(bad === null, `${held}${bad ? `: ${bad}` : ""}`); }
+  for (const [name, [, , want]] of Object.entries(programs)) { const got = verdict(check, name); line(got === want, `${name}: ${got}`); }
+  for (const [name, f] of Object.entries(runs)) { const bad = f(runComponent); line(bad === null, `${name}${bad ? `: ${bad}` : ""}`); }
+  const S = "run/step.ts" as const;
+  const M: (Mutation & { by: string })[] = [
+    { name: "a timeline value is never outside its window", file: S, from: ' || f.type.k === "timeline")) out.push({ ...a, late: true }', to: ")) out.push({ ...a, late: true }", by: "a reply outside its window is the last of its peer" },
+    { name: "a copy outside its window is answered from its record", file: S, from: "if (a.late && lineFields && !isRR(p)) return", to: "if (false) return", by: "a copy outside its window is rejected before its record is looked up" },
+    { name: "no message is rejected for its window: the queue", file: S, from: ' || f.type.k === "timeline")) out.push({ ...a, late: true }', to: ")) out.push({ ...a, late: true }", by: "a client that goes on after a rejected message, with an answer on its way" },
+    { name: "the runtime rejects before the step", file: "runtime/index.ts", from: "          outside = true;\n          break;\n", to: "          this.turnAway(inst, i, key, [{ msg, copy: false }]);\n          return { outcome: \"rejected\", reason: \"window\", events: [], sent: [] };\n", by: held },
+    { name: "the text of an instant for a timeline value", file: "run/render.ts", from: '"a timeline value is outside its window at arrival"', to: '"an instant is outside its window after arrival"', by: "viz run rejects a reply whose value is outside its window, and says so" },
+  ];
+  await eachMutant(M, async (m, mutated, loadFile) => {
+    const by = (m as (typeof M)[number]).by, r = (await loadFile("check/oracle.ts")) as { runComponent: typeof runComponent };
+    const bad = by === held ? inRuntime(((await loadFile("runtime/index.ts")) as { Runtime: typeof Runtime }).Runtime) : programs[by] ? (verdict(mutated, by) === programs[by][2] ? null : verdict(mutated, by)) : runs[by]!(r.runComponent);
+    line(bad !== null, `mutation, ${m.name}: ${bad === null ? "NOT FOUND" : `fails '${by}'`}`);
+  }, true);
+  fs.rmSync(dir, { recursive: true, force: true });
 }
 
 console.log("[the runtime: the counter adapter and the generated code (12c)]");

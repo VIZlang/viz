@@ -731,7 +731,7 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
         let t = 0, l = 0;
         const values = fields.map((x, j) => {
           // a timeline value arrives as the counter plus the offset the trace chose (F6b)
-          if (x.type.k === "timeline") return (counter.get(x.type.name) ?? 0) + (act.lines?.[l++] ?? x.type.win!.lo);
+          if (x.type.k === "timeline") return (counter.get(x.type.name) ?? 0) + (act.late ? x.type.win!.lo - 1 : act.lines?.[l++] ?? x.type.win!.lo);
           if (x.type.k !== "time") return f.a[j];
           const off = act.late ? x.type.hi! + 1 : act.times?.[t] ?? x.type.lo!;
           t++;

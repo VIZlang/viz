@@ -1277,28 +1277,27 @@ export class Runtime {
       times = ok ? { times: offs } : { late: true };
     }
     // F6b: each timeline value of the message as its offset from the step's reading, checked against its window
-    let lines: { lines?: number[] } = {};
+    let lines: { lines?: number[] } = {}, outside = false;
     if (reading && fields.some((f) => f.type.k === "timeline")) {
       const offs: number[] = [];
       for (let k = 0; k < fields.length; k++) {
         const t = fields[k].type;
         if (t.k !== "timeline") continue;
         const o = BigInt(vals[k] as number) - BigInt(reading[this.sem.lines.findIndex((l) => l.name === t.name)]);
-        // L0-F6: no event, as every rejection (the message is not taken: in the model its peer could not send it)
+        // L0-F6: no event, as every rejection (the message is not taken)
         if (!t.win || o < BigInt(t.win.lo) || o > BigInt(t.win.hi)) {
           // item 9: a refusal like the gate's: the id is seen, and its record answers a retry
-          if (rr) this.refuseEarly(entity, inst, i, opts.id!, rk, h, { outcome: "rejected", reason: "window" }, fresh);
-          else {
-            // L0-F8: its peer may have sent it before the counter moved on; kept as the counters' reading is
-            // (a copy of a message whose id the port has seen is no send: its first arrival moved the side)
-            const copy = opts.id !== undefined && (!p.provided || !!p.dedup) && inst.seen[i].has(opts.id);
-            this.turnAway(inst, i, key, [{ msg, copy }]);
+          if (rr) {
+            this.refuseEarly(entity, inst, i, opts.id!, rk, h, { outcome: "rejected", reason: "window" }, fresh);
+            return { outcome: "rejected", reason: "window", events: [], sent: [] };
           }
-          return { outcome: "rejected", reason: "window", events: [], sent: [] };
+          // the model's `late` (f6b-proof.md, "A rejected message"): the step rejects it, as it does for an instant
+          outside = true;
+          break;
         }
         offs.push(Number(o));
       }
-      lines = { lines: offs };
+      if (outside) times = { late: true }; else lines = { lines: offs };
     }
     // -0 is 0 in the message, as in every message a step makes (`zeroed`): the message is shared by later states
     const m: Msg = { m: msg, a: fields.map((f, k) => (f.type.k === "time" || f.type.k === "timeline" ? null : vals[k] === 0 ? 0 : vals[k])) };
@@ -1322,7 +1321,7 @@ export class Runtime {
       if (recorded !== undefined) inst.seen[i].delete(recorded);
       recorded = undefined;
     };
-    const att = { committed: false, refused: forget, ...(rr ? { request: { id: opts.id!, h, k: rk } } : {}) };
+    const att = { committed: false, refused: forget, window: outside, ...(rr ? { request: { id: opts.id!, h, k: rk } } : {}) };
     // the message arrives: in its conversation's queue, which it opens if there is none
     const s: State = JSON.parse(JSON.stringify(inst.state));
     if (kind === "plain") s.ci[i].push(m);
@@ -1700,7 +1699,7 @@ export class Runtime {
   }
 
   /** Runs one step on the instance: the message `m` (for its violation report) or a timer or timeout. */
-  private apply(entity: string, inst: Instance, s: State, act: Action, now: number, m: { port: string; msg: string; values: Value[]; key?: Value; id?: string } | null, before: string | undefined, fresh: string[], hold: Hold, att?: { committed: boolean; refused: () => void; request?: { id: string; h: string; k: Value | null } }): Delivery {
+  private apply(entity: string, inst: Instance, s: State, act: Action, now: number, m: { port: string; msg: string; values: Value[]; key?: Value; id?: string } | null, before: string | undefined, fresh: string[], hold: Hold, att?: { committed: boolean; refused: () => void; window: boolean; request?: { id: string; h: string; k: Value | null } }): Delivery {
     const withBreach = (d0: Delivery): Delivery => {
       // the events' dates as the wire writes them (F5b)
       const d = { ...d0, events: d0.events.map((ev) => {
@@ -1916,7 +1915,7 @@ export class Runtime {
     const mine = att?.request && answered.find((x) => x.port === act.port && x.request === att.request!.id);
     const d: Delivery = withBreach({ outcome, events: this.absEvents(inst, r.events), sent, ...(mine ? { reply: structuredClone(mine.reply) } : {}), ...(answered.length ? { replies: answered } : {}) });
     if (r.outcome === "rejected") {
-      d.reason = act.type === "deliver" && act.late ? "late" : act.type === "deliver" && win ? "window" : "protocol";
+      d.reason = act.type === "deliver" && act.late ? (att?.window ? "window" : "late") : act.type === "deliver" && win ? "window" : "protocol";
       if (d.reason === "protocol") d.state = before;
     }
     for (const [x, o] of sent.entries()) {
