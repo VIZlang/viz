@@ -134,7 +134,8 @@ it: also the body of a waiting message that is kept, and the memo.
 - **R2.** Its key is not named and the dead letters of its port are not seen: the message goes from the state whole. It comes back in one
   of the ways in which the broker or the client send it in `E`, each the step of `E` on the message as it waited. *Again* (`redeliver`): with any number of sends from 2 to `N`,
   that one counted; without `dead_letter` it is a new send (`env_send`). *Late* (`resend`), with a `dup` left, which it spends: a copy from the client, which needs no place; the message has any number of sends from 1 to `N`, or
-  had its last `Nack` taken. The peer's side is where the message left it, or back at the start.
+  had its last `Nack` taken. The peer's side is where the message left it, or back at the start. With the contract `Deliver` each
+  number has one of the two: the start after the last `Nack`, else where the message left it (Lemma S says why that is enough).
 - **R3.** Its key is not named and the dead letters are seen: what stays is its **kind**: the state of the protocol, the message's
   name, the fields that are neither opaque nor ordered, `nk`, whether a last message is kept for a copy, and the replies of its
   `dedup` record. Of the messages of one kind at most three stay; the third says "three or more".
@@ -165,7 +166,9 @@ Lemma U, take a run of `E` in which no name serves two types. Then by induction 
   other conversation on the port. Else the new key is offered, and names do not count (symmetry of opaque values). The fields: R4
   offers any, or the kind has them. The count: the kind has it (R3), or every number is offered (R2). What `E` knows of a waiting message besides is where the peer's
   side is. Under R2 a redelivery leads it to one state from wherever it is, so it was in that state, when the answer was lost, or before it; and before it is the start, since the component is out of the
-  conversation (rule 3) and the peer has taken its answers. R2 offers both. So `A` has the step of `E` itself, with the same guards and the same `dup`: a late copy asks
+  conversation (rule 3) and the peer has taken its answers. R2 offers both. With the contract `Deliver` it offers one for each number. After the last `Nack` the side is at the start and nowhere else.
+  Before it, the two sides cannot be told apart: the broker holds the message of the key, so the peer sends nothing else in the conversation from either; an `Ack` ends it from both, and a `Nack` leads both to the start.
+  Taking an answer has no event. So `A` has, up to that side, the step of `E` itself, with the same guards and the same `dup`: a late copy asks
   for no place of `max` in either. (That matters: with `max 1` a late copy of a refused job may come while another job is on its way, and be handled first.)
   Several alike: from the third on both answers to "is there another" are offered.
 - *A give-up of a forgotten message.* R3: as before, with the same event. R2: no monitor and no goal moves, since the key is not
@@ -463,9 +466,9 @@ where the second search does not end, which is so when jobs can be refused witho
   states that each calls a deadlock: the model has its own statement of what is still to come.
 - `test/broker-ledger.ts` also has: a program for each case of sections 3 and 4 (`test/broker-ledger-programs.ts`), in both modes,
   with each counterexample replayed by `viz run` as the user has it; the number of states told; the output with workers; random
-  programs against the search that forgets nothing, takes nothing first and has no bound; how many dead letters can follow a bell,
+  programs against the search that forgets nothing, takes nothing first and has no bound (where the two give two violations of one program, the counterexample that only the other gives must be a run of this search too, event by event); how many dead letters can follow a bell,
   with the bound of Lemma C and with none; walks of the search in which nothing returns, each step made by `viz run` too (Lemma X), on programs whose
-  messages have keys in their bodies; runs of `viz run`, each step made by the search too, with every return that fits (Lemma S), on the same programs and those of the broker's generators; and 65 mutations of the rules R1 to R7 and of Lemmas C, N, Q, R, T and X.
+  messages have keys in their bodies; runs of `viz run`, each step made by the search too, with every return that fits (Lemma S), on the same programs and those of the broker's generators; and 66 mutations of the rules R1 to R7 and of Lemmas C, N, Q, R, T and X.
 - `test/brokers.ts` has the types, the properties and the counterexamples of a broker port, against the reference search.
   `test/brokers-native.ts` and `test/brokers-orbit.ts` have the native mode.
 

@@ -257,6 +257,67 @@ function follow(Sem: typeof Semantics, p: { name: string; svc: string; comp: str
   }
   return null;
 }
+/** A counterexample of property `property` that another search gave, in the search `Sem`: a run of it with the same events that ends in the same violation. Its steps may have another order where they
+ *  have no event (Lemmas C and T: the search takes an answer where it is given, so the steps cannot be compared one by one as in `follow`). Every run with those events is looked at. Null, or what the search has not. */
+function retrace(Sem: typeof Semantics, p: { name: string; svc: string; comp: string }, given: Extract<OracleResult, { result: "violation" }>): string | null {
+  const { service, component: c } = load(p.name, p.svc, p.comp), impl = new DslComponent(c, service), a = new Sem(service, impl, { brokerSearch: true }), e = new Semantics(service, impl, {});
+  if (a.timed || a.lines.length) return "a run with time is not followed here";
+  const seen = (r: StepResult): string[] => ("events" in r ? r.events : []).filter((x) => x.msg !== "DeadLetter" || p.svc.includes(`${x.port}~DeadLetter`)).map((x) => JSON.stringify(x));
+  const ends = (r: StepResult): boolean => r.k === "violation" && r.kind === "property" && r.property === given.property;
+  const names = new Map<string, Set<string>>(), want: string[] = [], use = (x: RType, v: Value) => { if (x.k === "opaque" || x.k === "ordered") { const n = x.k === "opaque" ? x.name : "ordered"; names.set(n, (names.get(n) ?? new Set()).add(v as string)); } };
+  const t0 = e.initial(), s0 = a.initial();
+  if (t0.k !== "ok" || s0.k !== "ok") return "no first state";
+  let t = t0.state, over = false;
+  for (const x of given.steps.slice(1)) {
+    const act = x.act as Action, port = service.ports.find((y) => y.name === act.port);
+    if (act.type === "env_send" && port) { if (act.key !== undefined && port.contract.key) use(port.contract.key.type, act.key); port.contract.messages.get(act.msg)!.fields.forEach((f, k) => use(f.type, act.values[k])); }
+    const r = e.step(t, act, ((x.externals ?? []) as { result: boolean; memo?: boolean }[]).filter((y) => !y.memo).map((y) => y.result));
+    want.push(...seen(r));
+    if (r.k === "ok") t = r.state; else { over = ends(r); break; }
+  }
+  if (!over) return "viz run does not have the counterexample";
+  const values = (x: RType): Value[] => (x.k === "opaque" ? [...(names.get(x.name) ?? [])] : x.k === "ordered" ? [...(names.get("ordered") ?? [])] : x.k === "enum" ? x.values : x.k === "bool" ? [false, true] : x.k === "int" ? Array.from({ length: x.hi - x.lo + 1 }, (_x, k) => x.lo + k) : [null]);
+  const at: State[][] = [[s0.state]], met = new Set<string>();
+  let top = 0;
+  for (;;) { // (the run that has the most of the events first)
+    let i = at.length - 1;
+    while (i >= 0 && !at[i]?.length) i--;
+    if (i < 0) return `the search has no run with the events ${want.slice(0, top + 1).join(" ")}`;
+    if (met.size > 50_000) return "50,000 states, and no such run";
+    top = Math.max(top, i);
+    const s = at[i].pop()!;
+    for (const x of a.enabled(s, values)) {
+      const todo: [boolean[], boolean[], number[]][] = [[[], [], []]];
+      for (let g = todo.pop(); g; g = todo.pop()) {
+        const [ext, watch, order] = g, r = a.step(s, { ...x, watch, order }, ext, { fork: true });
+        if (r.k === "need_external") todo.push([[...ext, false], watch, order], [[...ext, true], watch, order]);
+        else if (r.k === "need_watch") todo.push([ext, [...watch, false], order], [ext, [...watch, true], order]);
+        else if (r.k === "need_order") todo.push(...Array.from({ length: r.n }, (_x, k): [boolean[], boolean[], number[]] => [ext, watch, [...order, k]]));
+        else {
+          const evs = seen(r), n = i + evs.length;
+          if (evs.some((v, k) => want[i + k] !== v)) continue;
+          if (ends(r) && n === want.length) return null;
+          if (r.k !== "ok") continue;
+          const id = `${n} ${JSON.stringify(r.state)}`;
+          if (!met.has(id)) { met.add(id); (at[n] ??= []).push(r.state); }
+        }
+      }
+    }
+  }
+}
+const PROPERTY = / property p: [^\n]*(?= \}\s*$)/;
+/** The search `run` of `p` and the one with the hooks `hooks`: what both say, or how they differ. A program may have two violations, and each search gives the one with the fewest steps in it; with the
+ *  bound the property may need more. Then, without the property, both must have the other violation; and where it is this search that does not give the property, it must have the counterexample of the other. */
+function twice(run: Check, Sem: typeof Semantics, p: { name: string; svc: string; comp: string }, hooks: Partial<typeof searchHooks>, max: number, brokers?: "native"): { k: string; a: string; wrong: string | null } {
+  const of = (c: Check, svc = p.svc) => c(svc, p.comp, { maxStates: max, brokers }) as OracleResult, whole = (svc?: string) => hooked(hooks, () => of(check, svc));
+  const ra = of(run), rb = whole(), a = kind(ra), b = kind(rb);
+  if (a === b) return { k: a, a, wrong: null };
+  if (b === "limit") return { k: `${a} (the other: no result)`, a, wrong: null };
+  if (a === "limit") return { k: "no result (the other has one)", a, wrong: null };
+  const other = a === "property" ? b : a, plain = p.svc.replace(PROPERTY, ""), pair = [a, b].includes("property") && ["deadlock", "queue_full"].includes(other) && plain !== p.svc && kind(of(run, plain)) === other && kind(whole(plain)) === other;
+  const lacks = pair && a !== "property" && rb.result === "violation" ? retrace(Sem, p, rb) : null;
+  return pair && !lacks ? { k: "two violations", a, wrong: null } : { k: "different", a, wrong: `${a}, and ${b}${lacks ? `; ${lacks}` : ""}` };
+}
 /** The component speaks first, to #1, which the body of #3 names while the broker keeps a job of it, and ends that conversation; then another job of #1 comes, which the
  *  broker does not send. (That contract has no bound of the conversations, so no search of it ends: the steps are given.) */
 const SPOKEN = ["env_send jobs #1 #2", "deliver jobs #1", "env_receive jobs #1", "env_send jobs #3 #1", "deliver jobs #3", "env_receive jobs #3", "redeliver jobs #3", "deliver jobs #3", "env_receive jobs #3",
@@ -354,16 +415,12 @@ if (!args.find) {
   }
   console.log("[the search, and one that forgets nothing, takes nothing first and has no bound]");
   // (the search that forgets nothing often has no end: then a proof is compared with the states it had, and a violation there is the failure)
-  // (a program with two violations: each search gives the one with the fewest steps in it, and without the bound the property may need fewer. Then, without the property, both must have the other violation)
-  const PROPERTY = / property p: [^\n]*(?= \}\s*$)/;
   const both = (ps: LedgerProgram[], what: string, hooks: Partial<typeof searchHooks>, least: number, max: number): void => timed(what, () => {
     const met = new Map<string, number>(), wrong: string[] = [];
     for (const [i, p] of ps.entries()) {
-      const f = (svc = p.svc) => kind(check(svc, p.comp, { maxStates: max, brokers: MODES[i % 2] }) as OracleResult), a = f(), b = hooked(hooks, () => f()), plain = p.svc.replace(PROPERTY, ""), other = [a, b].find((x) => x !== "property")!;
-      const two = a !== b && [a, b].includes("property") && ["deadlock", "queue_full"].includes(other) && plain !== p.svc && f(plain) === other && hooked(hooks, () => f(plain)) === other;
-      const k = two ? "two violations" : a === b ? a : b === "limit" ? `${a} (the other: no result)` : a === "limit" ? "no result (the other has one)" : "different";
+      const { k, a, wrong: w } = twice(check, Semantics, p, hooks, max, MODES[i % 2]);
       met.set(k, (met.get(k) ?? 0) + 1);
-      if (k === "different" || a.startsWith("error")) wrong.push(`${p.name}: ${a}, and ${b}`);
+      if (w || a.startsWith("error")) wrong.push(`${p.name}: ${w ?? a}`);
     }
     const ended = [...met].filter(([k]) => !/^(limit|no result|different|two violations)/.test(k)).reduce((n, [, x]) => n + x, 0);
     line(!wrong.length && ended >= least, `${ps.length} ${what}: ${[...met].map(([k, n]) => `${k} ${n}`).join(", ")}${wrong.length ? `; ${wrong[0]}` : ""}`);
@@ -376,11 +433,12 @@ if (!args.find) {
 // ------------------------------------------------------------------ mutations
 {
   const S = "run/step.ts" as const, K = "check/keyed.ts" as const;
-  type Gate = "walk" | "follow" | "coming" | "programs" | "bound" | "told" | "parallel" | "model" | "texts";
+  type Gate = "walk" | "follow" | "coming" | "programs" | "bound" | "told" | "parallel" | "model" | "texts" | "twice";
   const M: (Mutation & { gate?: Gate; by: string | number })[] = [
     { name: "rule 1: a key in the state is forgotten too", file: S, from: "(named.has(c.k as string) || fields.some", to: "(fields.some", by: "dedup: each refusal once" },
     { name: "rule 2: always forgotten whole (dead letters seen)", file: S, from: "if (!this.deadSeen(p.name) && (next", to: "if ((next", by: "2 jobs refused, at most 1 dead letters" },
     { name: "rule 2: comes back only with the first delivery", file: S, from: "to(n ?? 0).slice(1)", to: "to(n ?? 0).slice(9)", by: "a new body after a dead letter that nobody saw" },
+    { name: "the same, by the search that forgets nothing", file: S, from: "to(n ?? 0).slice(1)", to: "to(n ?? 0).slice(9)", gate: "twice", by: "the same, and a queue that is full after more steps" },
     { name: "rule 3: no 'more than many'", file: S, from: "of n > searchHooks.many ? [false, true] : [false]", to: "of [false]", by: "four messages alike wait at once" },
     { name: "rule 3: the count of deliveries is not kept", file: S, from: "d: Conv = c.k === null ? c : { ...c, k: null,", to: "d: Conv = c.k === null ? c : { ...c, k: null, nk: c.nk && 1,", by: "the count of the waiting messages, one refusal more" },
     { name: "rule 3: the bool fields are not kept", file: S, from: "named1(fields[k].type) ? null : v", to: "named1(fields[k].type) ? null : fields[k].type.k === \"bool\" ? true : v", by: "a bool comes back as it was, refused twice" },
@@ -452,6 +510,7 @@ if (!args.find) {
     if (gate === "model") return model(by as number, Sem, hooks);
     if (gate === "bound") { const b = belled(by as number), f = () => kind(run(b.svc, b.comp, { maxStates: 2_500 }) as OracleResult), w = hooked({ room: Infinity }, () => kind(check(b.svc, b.comp, { maxStates: 2_500 }) as OracleResult)), a = f(); return a === w || [a, w].includes("limit") ? null : `${a}, and ${w} with no bound`; }
     if (!p) throw new Error(`no program named ${by}`);
+    if (gate === "twice") return twice(run, Sem!, p, WHOLE, 2_500).wrong;
     return gate === "programs" ? programs(run, p) : gate === "told" ? told(run, p) : gate === "texts" ? texts(p, Show) : parallel(run, p, stats);
   };
   console.log("[mutations; each must fail on the program that it names]");

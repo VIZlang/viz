@@ -42,9 +42,13 @@ const nameLater = (go: string) => component("var g: int[0..4] = 0  var h: set K 
 const OWN = "for x in h { remove x from h  add x to s }"; // (the key that the port named is not used)
 const ALIEN = "goal p: reach bell!Gone, jobs~DeadLetter";
 
+const newBody = (more = "", ports = "", vars = "", other = ""): Pick<LedgerProgram, "svc" | "comp"> => ({ svc: KEYS + deliver({ body: "b: bool" }) + BELL + more + service(DL(2), "property p: never bell!Gone", { ports: RING + ports }),
+  comp: component(`var g: int[0..3] = 0  var s: set K max 1${vars}`, `if g == 0 { g = 1  ${NACK} } else if g == 1 and b { g = 2  add m to s  ${NACK} } else if g == 2 { if m in s and not b { send bell!Gone }  g = 3  ${ACK} } else { g = 3  ${ACK} }`, other, "on jobs[m]?Job(b)") });
 const forgets: LedgerProgram[] = [
-  { name: "a new body after a dead letter that nobody saw", svc: KEYS + deliver({ body: "b: bool" }) + BELL + service(DL(2), "property p: never bell!Gone", { ports: RING }),
-    comp: component("var g: int[0..3] = 0  var s: set K max 1", `if g == 0 { g = 1  ${NACK} } else if g == 1 and b { g = 2  add m to s  ${NACK} } else if g == 2 { if m in s and not b { send bell!Gone }  g = 3  ${ACK} } else { g = 3  ${ACK} }`, "", "on jobs[m]?Job(b)"), want: ["property"] },
+  { name: "a new body after a dead letter that nobody saw", ...newBody(), want: ["property"] },
+  // (a search that misses the first violation goes on to the second)
+  { name: "the same, and a queue that is full after more steps", want: ["property"], ...newBody("contract Adm { message Go  queue 1  protocol { initial I  I ? Go -> I } }\ncontract Ring { message R  queue 1  protocol { initial I  I ! R -> I } }\n",
+    " provides adm: Adm provides ring: Ring", "  var w: int[0..4] = 0", "on adm?Go { if w < 4 { w = w + 1 } else { send ring!R  send ring!R } }") },
   { name: "the key named after it was forgotten", svc: named + service(DL(2), "property p: after bell!Gone never jobs~DeadLetter", namedPorts), comp: nameLater("add k to s  for x in h { remove x from h }"), want: ["property"], second: true },
   { name: "a goal that only a wrong name reaches", svc: named + service(DL(2), ALIEN, namedPorts), comp: nameLater(OWN), want: ["unreachable_goal"], second: true },
   { name: "the same with time", svc: named + service(DL(2), ALIEN, { ...namedPorts, time: "time { timer lag 1ms }" }), comp: nameLater(OWN), want: ["unreachable_goal"], second: true },
