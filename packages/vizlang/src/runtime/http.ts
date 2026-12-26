@@ -18,7 +18,8 @@
 // "state"}: the message is outside the component's protocol in its state; 429 {"outcome": "refused"}: an opening
 // beyond the port's `max`; 500 {"outcome": "violation", "violation"}: the step broke a property or hit a runtime
 // error and was refused, nothing changed; 400 for a message the port does not have, a value outside its type or a
-// keyed port without Conversation-Key; 404 and 405 for other paths and methods.
+// keyed port without Conversation-Key; 413 for a body over `maxBody` (1 MiB unless set), which is not kept in memory
+// or delivered; 404 and 405 for other paths and methods.
 //
 // Outgoing. Each message the component sends is POSTed to the peer of its port, `peers[port]`, with Message-Id and
 // Idempotency-Key set to the message's id, so that the peer can drop the copies that retries make, and
@@ -42,6 +43,9 @@ export interface HttpOptions {
   retryDelay?: number;
   /** ms before a try is given up (default 10,000) */
   timeout?: number;
+  /** the largest request body taken, in bytes (default `MAX_BODY`, 1 MiB): a larger one is answered 413 and not
+   *  buffered */
+  maxBody?: number;
   /** a message sent that was lost after every try */
   onLost?: (m: Outbound, why: string) => void;
   /** an error of a timer or timeout that the adapter fired (default: written to stderr); the process goes on */
@@ -62,8 +66,36 @@ export interface HttpRuntime {
 
 const PATH = /^\/v0\/([^/]+)\/([^/]+)\/([^/]+)$/;
 
+/** the largest request body the adapter takes by default, in bytes (1 MiB; the option `maxBody` sets another): a
+ *  larger one is answered 413 and not buffered */
+export const MAX_BODY = 1 << 20;
+
+/** the cap of the adapter's request bodies: its option `maxBody`, a positive whole number of bytes, or `MAX_BODY` */
+function bodyCap(maxBody: number | undefined): number {
+  if (maxBody === undefined) return MAX_BODY;
+  if (!Number.isSafeInteger(maxBody) || maxBody < 1) throw new Error(`maxBody is a positive whole number of bytes, not ${String(maxBody)}`);
+  return maxBody;
+}
+
+/**
+ * The body of a request: `body` with its bytes once it has ended, or `tooLarge` as soon as the bytes received pass
+ * `cap`. Past the cap nothing more is kept: what still comes is read and dropped, and `body` is never called.
+ */
+function readBody(req: http.IncomingMessage, cap: number, tooLarge: () => void, body: (raw: Buffer) => void): void {
+  const chunks: Buffer[] = [];
+  let size = 0, over = false;
+  const refuse = () => { over = true; chunks.length = 0; tooLarge(); };
+  req.on("data", (c: Buffer) => {
+    if (over) return;
+    size += c.length;
+    if (size > cap) { refuse(); return; }
+    chunks.push(c);
+  });
+  req.on("end", () => { if (!over) body(Buffer.concat(chunks)); });
+}
+
 export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "output">, opts: HttpOptions): Promise<HttpRuntime> {
-  const attempts = opts.attempts ?? 3, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000;
+  const attempts = opts.attempts ?? 3, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000, maxBody = bodyCap(opts.maxBody);
   const pending = new Map<string, Promise<void>>();
   let runtime: Runtime;
 
@@ -144,9 +176,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     const m = PATH.exec((req.url ?? "").split("?")[0]);
     if (!m) { reply(404, { error: "not found: POST /v0/{entity}/{port}/{message}" }); return; }
     if (req.method !== "POST") { reply(405, { error: "only POST" }, { allow: "POST" }); return; }
-    const chunks: Buffer[] = [];
-    req.on("data", (c: Buffer) => chunks.push(c));
-    req.on("end", () => {
+    readBody(req, maxBody, () => { reply(413, { error: `the body is larger than ${maxBody} bytes` }, { connection: "close" }); }, (raw) => {
       let entity: string, port: string, msg: string;
       try { [entity, port, msg] = [m[1], m[2], m[3]].map(decodeURIComponent); } catch { reply(400, { error: "bad path" }); return; }
       const p = runtime.service.portByName.get(port);
@@ -161,7 +191,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       }
       let values: Value[];
       try {
-        const text = Buffer.concat(chunks).toString("utf8");
+        const text = raw.toString("utf8");
         const body = (text.trim() ? JSON.parse(text) : {}) as unknown;
         if (!body || typeof body !== "object" || Array.isArray(body)) throw new BadMessage("the body must be a JSON object, one key per field");
         const def = p.contract.messages.get(msg);

@@ -8,6 +8,25 @@ breaking changes.
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-26
+
+**Security: update if you use `serveHttp`.** One request could stop the server of 0.1.1, or keep it from answering anybody.
+No verdict of `viz check` changes.
+
+### Fixed
+
+- **`serveHttp` took a request body of any size.** It kept the whole body in memory and then parsed it, before it
+  looked at the message, so anybody who could reach the server could end the process or block it with one large
+  request: 60 MB ended a process with a heap of 512 MB, and 480 MB kept one with Node's default heap from answering for
+  more than two minutes. A body over 1 MiB (`MAX_BODY`) is now answered 413 as soon as that much has come: it is not kept
+  or delivered, and the connection is closed (a client that is still sending may see that before the 413). If you cannot update, put a proxy with a limit on the body in front of the
+  server. Tested by `test/http-body.ts`, with five mutations.
+
+### Added
+
+- The option `maxBody` of `serveHttp`: the largest request body, in bytes. **A host whose clients send bodies over
+  1 MiB must set it**, or they are now answered 413.
+
 ## [0.1.1] - 2026-12-23
 
 **Three false proofs of 0.1.0 are fixed: check again, with this version, what 0.1.0 proved** of a program that uses
