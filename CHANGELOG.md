@@ -25,12 +25,16 @@ breaking changes.
   a request has no `Idempotency-Key`, once the message was taken (200): the second gets that response, with
   `Idempotent-Replayed: true`. After a 409, 429, 500 or 503 under `Message-Id` alone it is delivered again, since the message may only
   have come early; under an `Idempotency-Key` a 409 and a 429 are still the answer to every retry. The last 1,024 responses under a `Message-Id` are
-  kept for each port of an instance (for each sender too, with `authenticate`), and an empty `Message-Id` is none. **A request with both headers and two values is answered 400**, as over `serveDurable`; before, it was
+  kept for each port of an instance (for each sender too, with `authenticate`), and an empty `Message-Id` is none, over `serveDurable` too: two requests with an empty one both run, where the second was taken for a retry of the first. **A request with both headers and two values is answered 400**, as over `serveDurable`; before, it was
   taken under the first and the second was not compared. `viz openapi` lists the rule `one-id` for `serveHttp` too.
 - **Another request under a name already used was lost with a 200 over `serveHttp`.** A second message, or another content, with the
   `Idempotency-Key` of a request answered before got the response of the first, and was not delivered. **It is answered 409 with the
   code `runtime.id_reuse`** now, under either header, as it was with `authenticate`, with `cors` and in a program with reads or senders. A client that used one key for two
-  requests gives each its own.
+  requests gives each its own. A retry whose values are written in another form (`12.5`, then `"12.50"`; a date with and without its time of 00:00) is the same request, over `serveHttp` and `serveDurable`:
+  with `authenticate`, `cors`, reads or senders it was answered 409.
+- **An error inside an adapter while it handles a request no longer ends the process.** `serveHttp` and `serveDurable` catch what no check caught, answer 500 (or close the connection, where `serveDurable`
+  may have taken the message), and tell `onRequestError`, by default standard error; so that option is now called for every program, not only one with reads, senders, `authenticate` or `cors`.
+  A value nested thousands of levels deep is answered 400 with the field's name; before, 500 or 400 with "Maximum call stack size exceeded".
 - **A request to a name longer than 256 bytes over `serveDurable`** is answered 400. Before, the connection was closed without an answer, though nothing had been taken.
 - **The runtime could lose a message to a client that keeps its contract (L0-F8 of docs/design/durable-l0.md).** When
   the client's message crossed one of the component's and was rejected, the runtime took it for never sent. The

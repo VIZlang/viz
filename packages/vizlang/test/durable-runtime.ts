@@ -10712,7 +10712,7 @@ service C { requires cli: Cli max 1  provides adm: Adm  time { timer lag 60s } }
       got.push(`${r.status} ${(JSON.parse(r.body.toString()) as { outcome: string }).outcome}`);
     }
     const inst = s.runtime.payload("e")!.inst!;
-    f.ok(fired === "received" && log === "Open,Open" && !("sides" in stored) && got.join() === "200 received,200 received" && inst.sides === 2 && (s.runtime.snapshot("e").in_flight["cli[#a]"] ?? []).length === 3,
+    f.ok(fired === "received" && log === "Open,Open" && !("sides" in stored) && got.join() === "200 received,200 received" && inst.sides === 3 && (s.runtime.snapshot("e").in_flight["cli[#a]"] ?? []).length === 3,
       `[${b}] the answer of a peer whose side an older version stored past a timeout is received over HTTP, nothing of the component is taken for received, and the sides are marked (stored ${log}; ${got.join()}; mark ${inst.sides}; ${JSON.stringify(s.runtime.snapshot("e").in_flight)})`);
   } finally { await s.close(); await hang.close(); }
 }

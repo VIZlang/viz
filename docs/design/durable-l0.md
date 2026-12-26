@@ -1275,7 +1275,7 @@ of the model.
   64 records of a `dedup` port, or past the last 1,024 responses that `serveHttp` keeps for each port of an instance (and, with
   `authenticate`, each sender), a copy or a late retry is a new message to the runtime. That breaks E4 on every port, in
   order or not. (With none of `authenticate`, `cors`, a read or a sender, the 1,024 are those under a `Message-Id` alone, and every response under an
-  `Idempotency-Key` is kept.)
+  `Idempotency-Key` is kept: OI-31 of item9-proof.md is open.)
 - *`M` comes and is not taken* (rejected, refused past `max`, late, outside its window). Nothing is written on a queue
   out of order (`peerNotTaken`), so the count is one too many, which is allowed. If the same message comes again and is
   taken then, it is taken once.
@@ -1353,7 +1353,7 @@ implies are right for the same reason: with `f_c(m) = 0` the peer passed every o
   configuration passed. That is the program with two messages in a step of L0-F23. A unit that arrives is a sequence of
   steps, each with the side after the one before;
 - *a restart:* `cfg` and what is in flight are stored in the transaction of the step. A hand-off made again is a copy,
-  which (0) covers. A side stored by another version is widened as it is read (`SIDES`, now 2, since the form of `f` and
+  which (0) covers. A side stored by another version is widened as it is read (`SIDES`, now 3, since the form of `f` and
   `u` is another): every kind is ∞, and `g` is 0 until its conversation ends, and for good on a port without
   conversations. Section 6.7 says why such a side is not made new;
 - *timers and timeouts:* the side that is kept is used as it is. The messages of a conversation that a timeout of the
@@ -1901,9 +1901,11 @@ U+0005 is one message, and as many times as it is there is how many there are at
   and those of a message that a timeout of the component discarded in an earlier conversation and that was still on its
   way when the side was made (L0-F17). And the side may have gone on past a contract timeout of the component (rule 6).
   It does not show the first, nor the second where the timeout discarded nothing. So an instance that has a side also
-  has `sides`, the number of the rules that made its sides: 1 for the rules of this section up to L0-F22, and 2 since L0-F23,
-  which writes a name more than once and keeps no log out of order (another correction of the same release that needs a
-  new number has this one too). Neither is in a release so far. A version that corrects
+  has `sides`, the number of the rules that made its sides: 1 for the rules of this section up to L0-F22, 2 for the first
+  form of L0-F23, which wrote a name once for each message and kept no log out of order, and 3 since the form with a count
+  (6.4b). Under one number for both, n entries of a kind would be read as one, and a message that the peer still has to
+  take would be settled (`storedCounts`). None is in a release so far, and another correction of the same release that
+  comes after a store was written with 3 takes the next one. A version that corrects
   the rules of the sides after that takes the next number. The number alone says it: that the side of a port with a `loss` budget has no `fol`, or that a
   name has no U+0005, tells nothing once versions wrote the store in turn.
   *An instance is read with sides of these rules, always* (`stored`, by which every instance is made from data: at the

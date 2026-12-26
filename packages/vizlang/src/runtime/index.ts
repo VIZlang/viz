@@ -788,7 +788,7 @@ export interface InstanceData {
 /** The number of the rules that make the peer's sides (durable-l0.md 6.7, "Stores and versions"). A version that corrects
  *  them takes the next number: a side stored under another one may lack a place where the peer can be, and is widened as
  *  it is read (`peerWiden`). */
-const SIDES = 2;
+const SIDES = 3;
 
 /** The rules of a named zone that a clock of the module reads, as an instance carries them (item4-proof.md 5.8): the
  *  hash is what is compared; the clock's type, the zone and the release say which rules they are */
@@ -1008,6 +1008,14 @@ export class Runtime {
     // A message sent has none: a field of it may be named `from`
     const fields = p.from && p.contract.msgDir.get(msg) === "?" ? m.fields.slice(0, -1) : m.fields;
     return this.wireValues(msg, fields, values);
+  }
+  /** Item 9 (item9-proof.md 3.11, 8): the text of what the message asks, which two requests share when the component is given the same message:
+   *  its values as the wire writes them, each in one form, whichever the client wrote (12.5, "12.5" and "12.50" are one ordered value). `by`: its
+   *  sender, if the host is asked. One that is no message of the port is refused as `receive` refuses it, before any text is made of it: what
+   *  a client sent may be nested deeper than JSON.stringify goes */
+  asksOf(port: string, msg: string, values: Value[], by: Value[] | null): string {
+    const its = this.message(port, msg, values);
+    return JSON.stringify([by, msg, datesOf(this.sem.ports[this.port(port)].contract.messages.get(msg)!.fields, its, "out")]);
   }
   /** the values of `what` (a message, or a read's parameters) from their wire form, each checked against its field */
   private wireValues(what: string, fields: { name: string; type: LangType }[], values: unknown[]): Value[] {

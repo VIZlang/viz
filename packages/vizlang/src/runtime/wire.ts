@@ -46,7 +46,7 @@ export class Malformed extends Error {}
 
 /** Why `v`, a value of the JSON body (or of the query), is no value of the type; null when it is one */
 export function refusalOf(t: WireType, v: unknown, name: string): string | null {
-  const what = `field '${name}'`, it = () => `it is ${JSON.stringify(v)}`;
+  const what = `field '${name}'`, it = () => `it is ${shownValue(v)}`;
   switch (t.k) {
     case "bool": return typeof v === "boolean" ? null : `${what} should be bool, ${it()}`;
     case "int":

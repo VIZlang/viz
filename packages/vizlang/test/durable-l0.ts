@@ -1776,7 +1776,7 @@ service S { provides p: C  external pure ok(v: V): bool }
   const given = await givenUp(tmp, Runtime);
   const room = await roomLeft(tmp, Runtime) ?? await roomLater(tmp, Runtime) ?? await nestedRoom(tmp, Runtime), entries = await entriesHeld(tmp, Runtime);
   out.push({ id: "L0-F9 (the room of the queue)", fixed: !room, saw: room ?? "past what the followed run that passed the fewest has taken, a send is queue_full, by a timer too; a timeout's own queue starts empty" });
-  const shown = await roomShown(tmp, Runtime) ?? await roomStarts(tmp, Runtime) ?? await roomWork(tmp, Runtime) ?? await roomOfTwo(tmp, Runtime) ?? await sentAgain(tmp) ?? await sentEarly(tmp);
+  const shown = await roomShown(tmp, Runtime) ?? await roomStarts(tmp, Runtime) ?? await roomWork(tmp, Runtime) ?? await roomOfTwo(tmp, Runtime) ?? await sentAgain(tmp) ?? await sentEarly(tmp) ?? await sameRequest(tmp);
   out.push({ id: "L0-F23 (the room of a queue out of order)", fixed: !shown, saw: shown ?? "a message that the peer sends only after it took what was sent shows its room, with no settlement; one that may have crossed it shows none, and the send is queue_full" });
   out.push({ id: "L0-F13 (the bound of the conversations held)", fixed: !entries, saw: entries ?? "at the provides end alone, for an opening alone: 200 are taken at the requires end, and a message that opens nothing is rejected; the host is told of those the component opens too" });
   out.push({ id: "L0-F11 (a client that gives a deferred message up)", fixed: !given, saw: given ?? "its next message implies no receipt that it does not owe, and the retries write once" });
@@ -2016,7 +2016,7 @@ service S { requires cli: Cli max 1  provides adm: Adm }`, `component C for S { 
   for (const o of [...h.sent]) h.rt.settle("e", "cli", o.id);
   if (h.say("cli", "M") !== "received") return "M is not taken";
   const now = h.rt.exportInstance("e")!, its = (d: Stored) => d.peer.find(([, x]) => x.log.length)!, [qk, side] = its(now), V = h.sent.at(-1)!.id;
-  if (now.sides !== 2) return `the mark of an instance with a side is ${now.sides}, and the rules of the sides are number 2`;
+  if (now.sides !== 3) return `the mark of an instance with a side is ${now.sides}, and the rules of the sides are number 3`;
   const cfg = side.cfg.filter((c) => c.e === "RM");
   if (!cfg.length || cfg.length === side.cfg.length) return `the peer is at ${side.cfg.map((c) => c.e).join()}, which a version before rule 5 has too`;
   const old = olderWriter(now, now.peer.map(([k, x]) => [k, k === qk ? { ...x, cfg } : x]));
@@ -2037,7 +2037,23 @@ service S { requires cli: Cli max 1  provides adm: Adm }`, `component C for S { 
   // no side, no mark: what is stored of a program without conversations and queues is as it was
   h.rt.importInstance("e", { ...now, peer: [], sides: undefined });
   if ("sides" in h.rt.exportInstance("e")!) return "an instance with no side has a mark";
-  return await storedPlain(tmp, R) ?? await storedCrossed(tmp, R) ?? (bound ? null : await storedRounds(tmp, R));
+  return await storedCounts(tmp, R) ?? await storedPlain(tmp, R) ?? await storedCrossed(tmp, R) ?? (bound ? null : await storedRounds(tmp, R));
+}
+/** The rules number 2 wrote n messages of a kind as n entries, which these would read as one: the peer, which can send N after the first of
+ *  two A, would have taken both. */
+async function storedCounts(tmp: string, R: typeof Runtime): Promise<string | null> {
+  const rt = new R(await loadGenerated(load(`contract Cli { message M  message N  message A  order none  queue 2  protocol { initial I  I ? M -> P  P ! A -> Q  Q ! A -> S  Q ? N -> T  S ? N -> T  T ? N -> T } }
+service S { provides cli: Cli }`, "component C for S { on cli?M { send cli!A  send cli!A }  on cli?N { } }"), tmp, "stored-counts"), { output: () => {} });
+  if (rt.receive("e", "cli", "M", [], { id: "m" }).outcome !== "received") return "M is not taken";
+  const now = rt.exportInstance("e")!, two = "\u00052\u0005A", apart = (l: string[]) => l.flatMap((x) => (x === two ? ["\u0005A", "\u0005A"] : [x]));
+  if (!now.peer.some(([, x]) => x.cfg.some((c) => c.f.includes(two)))) return "no configuration has two A to take";
+  const before = now.peer.map(([k, x]) => [k, { ...x, cfg: x.cfg.map((c) => ({ ...c, f: apart(c.f), u: apart(c.u) })) }] as (typeof now.peer)[number]);
+  for (const [what, d, want] of [["these rules", now, 2], ["the rules number 2", { ...now, peer: before, sides: 2 }, 2], ["the rules number 2, read as these", { ...now, peer: before }, 0]] as [string, Stored, number][]) {
+    rt.importInstance("e", d);
+    const got = rt.receive("e", "cli", "N", [], { id: "n" }).outcome, left = rt.snapshot("e").in_flight.cli?.length ?? 0;
+    if (got !== "received" || left !== want) return `two A in flight, and a side of ${what}: N is ${got}, and ${left} stay in flight, not ${want}`;
+  }
+  return null;
 }
 /** The same out of order, with nothing in flight as the side is read: the peer sent A and then B, and B came first. The component's
  *  state does not say that A is still on its way, so A, once it comes, is no word that the peer took the X sent meanwhile. */
@@ -3154,6 +3170,57 @@ service V { provides cli: Q${sender ? " from K" : ""} max 3  provides adm: Adm${
   } finally { client.closeAllConnections(); client.close(); }
 }
 
+/** L0-F23 over HTTP, item9-proof.md 3.11, 8: a request sent again with its value in another form of the wire is the same request, in each adapter, for each
+ *  type, also once the clock and the counter have moved out of the value's window; one with another value is not, where the adapter compares
+ *  (`serveDurable` with neither reads, senders, `authenticate` nor `cors` keeps no content). An empty name is none. */
+async function sameRequest(tmp: string, H?: typeof import("../src/runtime/http.js")): Promise<string | null> {
+  const { serveHttp, serveDurable } = H ?? await import("../src/runtime/http.js"), { MemoryStore } = await import("../src/runtime/store/memory.js"), t0 = Date.UTC(2027, 0, 2);
+  // (the forms of one value, another value, and a text that is none, but is how the component has the first)
+  const types: [what: string, decl: string, type: string, forms: string[], other: string, none?: string][] = [
+    ["int", "", "int[-9..9]", ["1", "1.0", "10e-1"], "2"], ["int zero", "", "int[-9..9]", ["0", "-0", "-0.0"], "1"], ["bool", "", "bool", ["true", " true "], "false"],
+    ["enum", "type E = enum { Red, Blue }", "E", ['"Red"', '"\\u0052ed"'], '"Blue"'], ["opaque", "type K = opaque", "K", ['"#\u00e9"', '"#\\u00e9"'], '"#e\u0301"'],
+    ["ordered", "type O = ordered", "O", ["12.5", '"12.5"', '"12.50"', "1.25e1"], "12.25", '"~12.5"'], ["ordered, large", "type O = ordered", "O", ['"9007199254740993"', '"9007199254740993.0"'], '"9007199254740992"'],
+    ["date", "type D = date 1d in @2027-01-01 .. @2027-01-04 zone +00:00", "D", ['"2027-01-02"', '"2027-01-02T00:00"', '"@2027-01-02T00:00:00.000"'], '"2027-01-03"', "1"],
+    ["date with an offset", "type D = date 1h in @2027-01-01T00:00 .. @2027-01-04T00:00 zone -03:00", "D", ['"2027-01-02T09:00"', '"2027-01-02T09:00:00"', '"2027-01-02T09:00:00.0"'], '"2027-01-02T10:00"', "33"],
+    ["date of a named zone", "type D = date 1h in @2027-10-30T00:00 .. @2027-11-01T23:00 zone Europe/Paris", "D", ['"2027-10-31T02:00"', '"2027-10-31T02:00:00"'], '"2027-10-31T03:00"', "26"],
+    ["instant", "", "time[0ms..10ms]", [`${t0}`, `${t0}.0`, `${t0 / 1e5}e5`], `${t0 + 1}`], ["timeline", "type L = timeline", "L[0..1]", ["5", "5.0", "50e-1"], "4"]];
+  for (const [n, [what, decl, type, forms, other, none]] of types.entries()) {
+    const g = await loadGenerated(load(`${decl}
+contract C { message M(v: ${type})  protocol { initial I  I ? M -> I } }
+service S { ${decl.includes("Europe") ? "tz 2026f  " : ""}provides cli: C${type.startsWith("time") ? "  time { timer lag 1ms }" : ""} }`, "component X for S { on cli?M(v) { } }"), tmp, `same-${n}`);
+    for (const [mode, durable, compares, o] of [["serveHttp", false, true, {}], ["serveHttp with `cors`", false, true, { cors: { origins: ["http://localhost:5173"] } }], ["serveDurable", true, false, {}], ["serveDurable with `cors`", true, true, { cors: { origins: ["http://localhost:5173"] } }]] as const) {
+      const at = { now: t0, line: 5 }, host = { onNotice: () => {}, onBreach: () => {}, onRequestError: () => {}, clock: () => at.now, counters: { L: () => at.line } };
+      const h = !durable ? await serveHttp(g, host as never, { peers: {}, ...o } as never) : await serveDurable(g, { store: new MemoryStore(), generation: 1, peerAuth: "none", peers: {}, ...host, ...o } as never);
+      const send = async (path: string, body: string, headers: Record<string, string>) => {
+        const r = await fetch(`${h.url}/v0/e/${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body }), { code } = await r.json() as { code?: string };
+        return `${r.status}${code ? ` ${code}` : ""}${r.headers.get("idempotent-replayed") ? " replayed" : ""}`;
+      };
+      const unit = (v: string, id: string) => send("cli", `{"messages":[{"message":"M","id":"${id}","fields":{"v":${v}}}]}`, {});
+      try {
+        for (const name of ["message-id", "idempotency-key"]) {
+          Object.assign(at, { now: t0, line: 5 });
+          const one = (v: string) => send("cli/M", `{"v":${v}}`, { [name]: name }), got = [await one(forms[0])];
+          Object.assign(at, { now: t0 + 60_000, line: 50 });
+          for (const v of forms) got.push(await one(v));
+          if (compares) got.push(await one(other));
+          const want = ["200", ...forms.map(() => "200 replayed"), ...(compares ? ["409 runtime.id_reuse"] : [])];
+          if (got.join() !== want.join()) return `${mode}, ${what}, named by ${name}: ${[forms[0], ...forms, ...(compares ? [other] : [])].join(" ")} are ${got.join()}, and not ${want.join()}`;
+          const bad = none !== undefined && compares ? await one(none) : "400";
+          if (!bad.startsWith("4")) return `${mode}, ${what}, named by ${name}: ${none} after ${forms[0]} is ${bad}`;
+        }
+        if (durable && compares) {
+          Object.assign(at, { now: t0, line: 5 });
+          const got = [await unit(forms[0], "u"), await unit(forms.at(-1)!, "u"), await unit(other, "u")].join();
+          if (got !== "200,200 replayed,409 runtime.id_reuse") return `${mode}, ${what}, a unit: ${forms[0]}, ${forms.at(-1)} and ${other} are ${got}`;
+        }
+        const empty = [await send("cli/M", `{"v":${forms[0]}}`, { "message-id": "" }), await send("cli/M", `{"v":${forms[0]}}`, { "message-id": "" })].join();
+        if (!n && empty !== "200,200") return `${mode}, two requests with an empty Message-Id: ${empty}`;
+      } finally { await h.close(); }
+    }
+  }
+  return null;
+}
+
 /** L0-F23 over HTTP: a request that was only early, before the message that it follows or past `max`, and is sent again. Under a `Message-Id`
  *  alone it is delivered again, and taken; under an `Idempotency-Key` it has the first answer. That it was rejected once gives no room: X
  *  stays in flight. A name that has another content is refused, and the last 1,024 answers under a `Message-Id` are kept. */
@@ -3247,6 +3314,13 @@ const MUTATIONS: { name: string; from: string; to: string; file?: string; also?:
     ["the answers under a Message-Id are kept without end", "if (!free && of.size > KEPT)", "if (of.size < 0)"],
     ["one answer less is kept", "const KEPT = 1024;", "const KEPT = 1023;"],
   ] as const).map(([name, from, to]) => ({ name: `${name} (L0-F23)`, file: "runtime/http-frontend.ts", from, to, over: sentEarly })),
+  { name: "a value in another form is another content (L0-F23)", from: "datesOf(this.sem.ports[this.port(port)].contract.messages.get(msg)!.fields, its, \"out\")]);", to: "values]);", over: sameRequest },
+  { name: "what is no message has the content of one (L0-F23)", from: "    const its = this.message(port, msg, values);", to: "    let its = values;\n    try { its = this.message(port, msg, values); } catch { /* as it came */ }", over: sameRequest },
+  { name: "every value is one content (L0-F23)", file: "runtime/http-frontend.ts", from: "rt.asksOf(port, m.msg, m.values, by)", to: "m.msg", over: sameRequest },
+  { name: "the durable adapter's hash is of the values as they were written (L0-F23)", file: "runtime/http.ts", from: "contentOf(runtime.inner, port, by ?? null, m)", to: "JSON.stringify([by ?? null, m.msg, m.values])", over: sameRequest },
+  { name: "the durable adapter reads an empty Message-Id by itself (L0-F23)", file: "runtime/http.ts", from: "id = n.id ?? n.idem;", to: "id = req.headers[\"message-id\"] as string ?? n.idem;", over: sameRequest },
+  { name: "an empty Message-Id is a name (L0-F23)", file: "runtime/http-frontend.ts", from: "const named = id || undefined;", to: "const named = id;", over: sameRequest },
+  { name: "the counts of the rules before are read as these (L0-F23)", from: "const SIDES = 3;", to: "const SIDES = 2;", first: storedCounts },
   { name: "the answers under a Message-Id are kept without end, but with `authenticate`, `cors`, a read or a sender (L0-F23)", file: "runtime/http-frontend.ts", from: "const free = keys && idem !== undefined,", to: "const free = keys,", over: sentEarly },
   { name: "a retry by Message-Id alone is a message of its own (L0-F23)", file: "runtime/http-frontend.ts", from: "retry: idem ?? (once ? named : undefined) }", to: "retry: idem }", over: sentAgain },
   { name: "a retry by Message-Id alone is a message of its own, with `authenticate`, `cors`, a read or a sender (L0-F23)", file: "runtime/http-frontend.ts", from: "!wire && runtime.comesOnce(port)", to: "false", over: sentAgain },

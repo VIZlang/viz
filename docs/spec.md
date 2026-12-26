@@ -1197,7 +1197,7 @@ this section says; every other program as "Generating code and running it" does.
   answer in 10 s) gives it a 503, so that it keeps its unit; a client gets a 500.
 - **A fencing header with an `Origin`** is 403 `runtime.peer_unauthenticated`, for every program and under `"none"` too: no VIZ
   peer is a page. A VIZ sender keeps the unit.
-- **Ids.** `Message-Id` and `Idempotency-Key` are one id, on record in the store, and each caller's ids are its own when the host gives `authenticate`: no
+- **Ids.** `Message-Id` and `Idempotency-Key` are one id (an empty `Message-Id` is none), on record in the store, and each caller's ids are its own when the host gives `authenticate`: no
   text given as an id names another's, and the id of a message of a unit that begins with a line feed is refused (400). A
   retry is answered from the record, as in the adapter's section. An id used again for another message or content, or in another conversation, is 409
   `runtime.id_reuse`, and nothing runs, on a port that the component requires too, and for a unit with one such id; it is compared while the first one's record is kept (`horizon`).
@@ -1823,7 +1823,7 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
 that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Requests, reads and senders"):
 - Incoming, on a `provides` port, `Idempotency-Key`: a second request with the same key for the same entity
   and port (on a port that needs `Conversation-Key`, below, for the same conversation) is not delivered again; the first response is replayed, with `Idempotent-Replayed: true`.
-  Another message or another content under that key is 409 `runtime.id_reuse`, and is not delivered. `Message-Id`, where a request has that alone (an empty one is none), does the same on
+  Another message or another content under that key is 409 `runtime.id_reuse`, and is not delivered; a value written in another form (`12.5`, `"12.5"` and `"12.50"`, or `"2027-01-02"` and `"2027-01-02T00:00"`) is the same content. A request that is no message of the port is 400, under a key already used too. `Message-Id`, where a request has that alone (an empty one is none), does the same on
   a port with neither `dedup`, nor a `dup` budget, nor a broker, but only once the message was taken (200): one that was rejected or refused may only have come
   early, and is delivered again when it is sent again. Of these responses the last 1,024 are kept for each port of an instance. On a port with one of the three, a
   second request with the id is answered as "Keys" and the budget say. A request with both headers must have them equal, else 400. On a
@@ -1847,7 +1847,8 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   (`violation`: the step was refused; the sender gets the violation's `kind`, `property` and `code`, and in the durable mode `copy`, see "Monitors"; its
   message and values, which can come from the component's state, go to `onViolation` only), 400 (a message the port does not have, a missing or extra field, a
   value outside its type, a keyed port without `Conversation-Key`), 413 (a body over the option `maxBody`, any safe
-  integer of at least 1 byte, by default 1 MiB, `MAX_BODY`, another value refused when the adapter starts; in either mode: not buffered past the cap, the rest of it read and dropped, and the connection closed after the answer), 404 and 405. A request the runtime refuses
+  integer of at least 1 byte, by default 1 MiB, `MAX_BODY`, another value refused when the adapter starts; in either mode: not buffered past the cap, the rest of it read and dropped, and the connection closed after the answer), 404 and 405. An error inside the adapter ends no process, in either mode: the request is answered 500, or
+  its connection is closed where nothing true can be answered, and the host is told (`onRequestError`, by default standard error). A request the runtime refuses
   because a step of its entity is going on (`runtime.reentrant_delivery`) gets the 500 of a step that threw
   (`"outcome": "error"`): nothing changed and its `Message-Id` and `Idempotency-Key` are not recorded, so the
   sender's retry is delivered. (Requests never nest: a step runs synchronously, and the server takes the next
