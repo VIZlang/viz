@@ -664,7 +664,7 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
 
 | Id | Assumption | Side | How it is reported or checked |
 |---|---|---|---|
-| E-1 | The BDD package (`check/bdd.ts`) computes the Boolean functions it claims (apply, quantification, the canonical form) | proven by its construction where its header argues it, and tested (G1, G2) | a disagreement with E2 is a test failure |
+| E-1 | The BDD package (`check/bdd.ts`) computes the Boolean functions it claims (apply, quantification, the canonical form) | proven by its construction where its header argues it (the cache of its operations forgets, and a hit compares the whole key; so forgetting makes no node and changes no number), and tested (G1, G2, `test/bdd.ts`) | a disagreement with E2, with truth tables or with the implementation that forgot nothing is a test failure |
 | E-2 | `lang/dates.ts` is the reference for the calendar | the shared implementation, as for every engine and the runtime | — |
 | E-3 | The JavaScript engine (PO17's A1) | assumed, named, unchanged | — |
 
