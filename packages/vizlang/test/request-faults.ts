@@ -24,7 +24,7 @@ const FIELDS: [string, string][] = [["n", "int"], ["k", "opaque"], ["o", "ordere
 const GOOD: Record<string, string> = { n: "1", k: "\"#a\"", o: "1.5", b: "true", d: "\"2027-01-02\"", t: "5" };
 const body = (v: Record<string, string>) => `{${Object.entries({ ...GOOD, ...v }).map(([k, x]) => `${JSON.stringify(k)}:${x}`).join()}}`;
 /** whole bodies */
-const BODIES: [string, string | Buffer][] = [["nested lists alone", deep(10_000, "[", "0", "]")], ["an open list", "[".repeat(100_000)], ["__proto__ alone", "{\"__proto__\":{\"n\":1}}"], ["__proto__ beside", body({}).replace("{", "{\"__proto__\":{\"n\":1},")], ["constructor beside", body({ constructor: "1" })],
+const BODIES: [string, string | Buffer][] = [["nested lists alone", deep(10_000, "[", "0", "]")], ["an open list", "[".repeat(100_000)], ["__proto__ alone", "{\"__proto__\":{\"n\":1}}"], ["__proto__ beside", `{"__proto__":{"n":1},${body({}).slice(1)}`], ["constructor beside", body({ constructor: "1" })],
   ["null", "null"], ["bytes that are no text", Buffer.from([0x7b, 0xff, 0xfe, 0xc0, 0x7d])], ["a mark in front", Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(body({}))])], ["nothing", ""], ["a field too many", body({ zz: deep(10_000, "[", "0", "]") })], ["a long name of a field", body({ ["z".repeat(1_000_000)]: "0" })]];
 
 const TYPES = "type K = opaque\ntype O = ordered\ntype L = timeline\ntype D = date 1d in @2027-01-01 .. @2027-01-04 zone +00:00\n";
