@@ -1652,8 +1652,10 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
 - **Monitors.** Every property is checked at every event. A step that breaks a property, sends outside the
   protocol, overflows a queue or hits a runtime error is refused as a whole: the instance keeps its state,
   nothing is sent, and the violation is returned (and passed to `onViolation`). In the durable mode the violation has `copy`, the id of
-  the step's message, when a message with that id was taken before (or came earlier in the same unit) and no `dup` of the port is left: the model has no such copy, so
-  the place to look is the message's sender, and not the component. It is no breach, and nothing is committed or counted for it (Theorem 1',
+  the step's message, when a message with that id was taken before (or came earlier in the same unit) and no `dup` of the port is left: the model has no such copy.
+  For a component that `viz check` proves, the place to look is then the message's sender; for another the violation may be its own, which a new message would meet too, so
+  run `viz check` first. A refusal with another cause than the message or the component's step has no `copy`: the clock outside the ranges of the date clocks,
+  or an external whose adapter is missing, fails or gives no right answer. `copy` is no breach, and nothing is committed or counted for it (Theorem 1',
   Lemma N). With a `dup` left it is not there: `viz check` tries that copy too. The in-memory runtime never gives it, since it keeps no
   ids on a `provides` port without `dedup` and counts no copies on any: there a violation of a component that is proved, on a port whose
   client may repeat a request, may also come from a copy, and `dedup` on the port, or `dup N` for `viz check` to try the copies, is what to do about it.

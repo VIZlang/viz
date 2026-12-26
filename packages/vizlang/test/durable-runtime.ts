@@ -16736,9 +16736,9 @@ const OWN_GATE: Record<string, string[]> = {
 async function gateRefusedCopy(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const svc = (queue: number, more = "") => `contract Q { message M message P order none queue ${queue} protocol { initial I I ? M -> W W ! P -> I } }\nservice S { provides cli: Q ${more} }`;
   const comp = "component C for S { on cli?M { send cli!P } }";
-  const make = async (name: string, s: string, c = comp, clock = () => 1000) => {
+  const make = async (name: string, s: string, c = comp, clock = () => 1000, externals: Record<string, (...a: never[]) => boolean> = {}) => {
     const told: string[] = [], breaches: string[] = [], be = backendOf(mod, b);
-    const dr = new mod.D.DurableRuntime(await generatedFor(mod, load(s, c), name), { store: be.forRun(), generation: 1, clock, transport: () => {}, copies: () => false,
+    const dr = new mod.D.DurableRuntime(await generatedFor(mod, load(s, c), name), { store: be.forRun(), generation: 1, clock, externals, transport: () => {}, copies: () => false,
       onViolation: (_x, v) => { told.push(`${v.kind}/${v.copy}`); }, onBreach: (_x, br) => { breaches.push(...br); } });
     dr.start();
     return { dr, told, breaches, v: () => be.now().read("e").state?.v };
@@ -16766,18 +16766,25 @@ async function gateRefusedCopy(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const u = dr.receiveUnit("e", "cli", ["u", "u", "u"].map((id) => ({ msg: "M", values: [], id })), {});
     f.ok(u.outcome === "refused" && said(u.turned) === "violation/queue_full/u" && told.join() === "queue_full/u", `[${b}] a unit whose third message is a copy beyond the dup budget: ${u.outcome}, ${said(u.turned)}; ${told.join()}`);
   }
-  // on a port that the component requires, whatever the violation: a copy that comes outside the ranges of the date clocks
+  // a step refused for the host's clock, outside the ranges of the date clocks: a copy is not the cause
   {
     let now = Date.UTC(2027, 0, 2);
     const { dr, told } = await make("refused-copy-dated", `type Day = date 1d in @2027-01-01 .. @2027-01-04 zone +00:00
 contract G { message Go protocol { initial I I ? Go -> I } }
-contract R { message Ask message A order none queue 2 protocol { initial I I ? Ask -> W W ! A -> I } }
-service S { provides cli: G  requires r: R }`, "component C for S { var d: Day\n on cli?Go { send r!Ask } on r?A { d = now(Day) } }", () => now);
-    dr.receive("e", "cli", "Go", [], { id: "g" });
-    const first = said(dr.receive("e", "r", "A", [], { id: "a" }));
+service S { provides cli: G }`, "component C for S { var d: Day\n on cli?Go { d = now(Day) } }", () => now);
+    const first = said(dr.receive("e", "cli", "Go", [], { id: "a" }));
     now = Date.UTC(2027, 5, 1);
-    const copy = said(dr.receive("e", "r", "A", [], { id: "a" })), other = said(dr.receive("e", "r", "A", [], { id: "c" }));
-    f.ok(first === "received/undefined/undefined" && copy === "violation/outside_date_range/a" && other === "violation/outside_date_range/undefined", `[${b}] a copy on a requires port, outside the date ranges: ${first}, ${copy}, ${other}; ${told.join()}`);
+    const copy = said(dr.receive("e", "cli", "Go", [], { id: "a" })), other = said(dr.receive("e", "cli", "Go", [], { id: "c" }));
+    f.ok(first === "received/undefined/undefined" && copy === "violation/outside_date_range/undefined" && other === "violation/outside_date_range/undefined", `[${b}] a copy that comes outside the date ranges: ${first}, ${copy}, ${other}; ${told.join()}`);
+  }
+  // nor of one refused for what an external's adapter did
+  {
+    let down = false;
+    const { dr } = await make("refused-copy-external", "contract Q { message M protocol { initial I I ? M -> I } }\nservice S { provides cli: Q  external ready(): bool }", "component C for S { on cli?M { if ready() { } } }", undefined, { ready: () => (down ? ("down" as unknown as boolean) : true) });
+    const first = said(dr.receive("e", "cli", "M", [], { id: "m" }));
+    down = true;
+    const copy = said(dr.receive("e", "cli", "M", [], { id: "m" }));
+    f.ok(first === "received/undefined/undefined" && copy === "violation/runtime_error/undefined", `[${b}] a copy whose step an external's adapter ends: ${first}, ${copy}`);
   }
   // a response that the same step finds late is told with nothing of it; and a host without `onViolation` has it in the answer
   {
@@ -16799,25 +16806,38 @@ service S { provides cli: Q  provides adm: A  property answered: after adm?Ask r
   }
   // over HTTP a repeated request has its answer again; one with the same id in another conversation is a copy, and runs
   {
-    const g = await generatedFor(mod, load("type K = opaque\ncontract Q { key k: K message M protocol { initial I I ? M -> D } }\nservice S { provides cli: Q max 3 }",
-      "component C for S { var n: int[0..1] = 0\n on cli[k]?M { n = n + 1 } }"), "refused-copy-keyed");
-    const s = await mod.H.serveDurable(g, { store: backendOf(mod, b).forRun(), generation: 1, peers: {}, peerAuth: "none", clock: () => 1000, onNotice: () => {}, onBreach: () => {}, onViolation: () => {} });
+    const keyed = ["type K = opaque\ncontract Q { key k: K message M message P order none queue 1 protocol { initial I I ? M -> W W ! P -> I } }\nservice S { provides cli: Q max 3 }", "component C for S { on cli[k]?M { send cli[k]!P } }"] as const;
+    const { result } = (await import("../src/check/oracle.js")).check(...keyed), g = await generatedFor(mod, load(...keyed), "refused-copy-keyed");
+    f.ok(result === "ok" || result === "proved", `[${b}] the checker does not prove the keyed component: ${result}`);
+    // (the client takes each P, and never answers: it stays in flight)
+    const client = http.createServer(() => {});
+    await new Promise<void>((ok) => { client.listen(0, "127.0.0.1", ok); });
+    const s = await mod.H.serveDurable(g, { store: backendOf(mod, b).forRun(), generation: 1, peers: { cli: `http://127.0.0.1:${(client.address() as { port: number }).port}` }, peerAuth: "none", timeout: 3_600_000, clock: () => 1000, onNotice: () => {}, onBreach: () => {}, onViolation: () => {} });
     try {
       const ask = async (key: string, id: string) => { const r = await post(s.url, "/v0/e/cli/M", {}, { "message-id": id, "conversation-key": key }); return { status: r.status, v: JSON.stringify(((await r.json()) as Delivery).violation) }; };
-      const [one, again, copy, other] = [await ask("#1", "m"), await ask("#1", "m"), await ask("#2", "m"), await ask("#2", "o")];
-      f.ok(one.status === 200 && again.status === 200 && copy.status === 500 && other.status === 500 && copy.v === other.v?.replace(/}$/, ',"copy":"m"}'),
-        `[${b}] over HTTP: ${[one, again, copy, other].map((x) => `${x.status} ${x.v}`).join("; ")}`);
-    } finally { await s.close(); }
+      const [one, again, next, copy, other] = [await ask("#1", "m"), await ask("#1", "m"), await ask("#2", "n"), await ask("#2", "m"), await ask("#2", "o")];
+      f.ok(one.status === 200 && again.status === 200 && next.status === 200 && copy.status === 500 && other.status === 500 && copy.v === other.v?.replace(/}$/, ',"copy":"m"}'),
+        `[${b}] over HTTP: ${[one, again, next, copy, other].map((x) => `${x.status} ${x.v}`).join("; ")}`);
+    } finally {
+      const end = s.close();
+      client.closeAllConnections();
+      await end;
+      client.close();
+    }
   }
 }
 GATES.push(["refused-copy", async (m, f) => { for (const b of ["memory", "engine"] as const) await gateRefusedCopy(m, f, b); }]);
 MUTATIONS.push(
   { name: "refused-copy-untold", what: "a refused step does not say that its message is a copy beyond the dup budget", file: "runtime/index.ts",
-    edits: [["    if (copy !== undefined) v.copy = copy;\n", ""]] },
+    edits: [["      if (copy !== undefined) v.copy = copy;\n", ""]] },
+  { name: "refused-copy-dates", what: "a refusal outside the ranges of the date clocks says that its message is a copy beyond the dup budget", file: "runtime/index.ts",
+    edits: [["this.opts.onViolation?.(entity, out, d);", "out.copy = copyOf.get(this.opts)?.(entity);\n      this.opts.onViolation?.(entity, out, d);"]] },
+  { name: "refused-copy-external", what: "a refusal for what an external's adapter did says that its message is a copy beyond the dup budget", file: "runtime/index.ts",
+    edits: [["...errorCode(codedOf(e.cause)) };", "...errorCode(codedOf(e.cause)), copy: copyOf.get(this.opts)?.(entity) };"]] },
   { name: "refused-copy-late", what: "a response found late by a step says that it is of a copy beyond the dup budget", file: "runtime/index.ts",
     edits: [["message: `no response within ${x.b} ms` };", "message: `no response within ${x.b} ms`, copy: copyOf.get(this.opts)?.(this.entityOf(inst)) };"]] },
   { name: "refused-copy-unhooked", what: "a refused step says that its message is a copy only to a host with onViolation", file: "runtime/index.ts",
-    edits: [["    if (copy !== undefined) v.copy = copy;\n", "    if (copy !== undefined && this.opts.onViolation) v.copy = copy;\n"]] },
+    edits: [["      if (copy !== undefined) v.copy = copy;\n", "      if (copy !== undefined && this.opts.onViolation) v.copy = copy;\n"]] },
   { name: "refused-copy-any", what: "a refused step says of any message that it is a copy beyond the dup budget", file: DUR,
     edits: [["return had && this.spend(mon, inp.port, 1) ? id : undefined;", "return this.spend(mon, inp.port, 1) ? id : undefined;"]] },
   { name: "refused-copy-dup-left", what: "a refused step says that its message is a copy though a dup of the port is left", file: DUR,

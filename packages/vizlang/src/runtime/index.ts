@@ -301,7 +301,8 @@ export interface Outbound {
 /** `code` and `values` (item 10): for a runtime_error, its code and the values of its message; `where` (PO17): for a
  *  runtime_error, where in the component it happened ("line N"), when known, as viz check and viz run report it; `copy`: the id of
  *  the step's message, when the durable runtime knows that a message with it was taken before and no `dup` of the port is left: the
- *  model has no such copy, so the violation may come from its sender, and not from the component */
+ *  model has no such copy, so the violation of a component that `viz check` proves comes from its sender. Not for a refusal whose cause
+ *  is the host's clock or an external's adapter */
 export interface Violation { kind: string; property?: string; message?: string; where?: string; code?: RuntimeCode; values?: Record<string, unknown>; copy?: string }
 
 /** What happened to one incoming message. */
@@ -1247,7 +1248,7 @@ export class Runtime {
     if (out) {
       const d: Delivery = { outcome: "violation", events: [{ port, dir: "?", msg, values: [...values, ...(p.from ? [opts.sender!] : [])] as Value[], ...(kind === "keyed" ? { key: key! } : {}) }], sent: [], violation: out };
       hold.p = null;
-      this.tellRefused(entity, out, d);
+      this.opts.onViolation?.(entity, out, d);
       return d;
     }
     // item 9, RR-K: an opening with a used key, which no peer of the model sends
@@ -1339,13 +1340,6 @@ export class Runtime {
       if (!att.committed) forget();
       throw e;
     }
-  }
-
-  /** tells of a refused step of `entity` (`d`, for `v`), whose violation says first whether its message is a copy beyond the `dup` budget */
-  private tellRefused(entity: string, v: Violation, d: Delivery): void {
-    const copy = copyOf.get(this.opts)?.(entity);
-    if (copy !== undefined) v.copy = copy;
-    this.opts.onViolation?.(entity, v, d);
   }
 
   /** F5b: why a step at `now` is refused, when it is outside the ranges of the date clocks; else null. */
@@ -1722,7 +1716,7 @@ export class Runtime {
       const d: Delivery = withBreach({ outcome: "violation", events: m ? [{ port: m.port, dir: "?", msg: m.msg, values: m.values, ...(m.key !== undefined ? { key: m.key } : {}) }] : [], sent: [], violation: v });
       att?.refused();
       hold.p = null;
-      this.tellRefused(entity, v, d);
+      this.opts.onViolation?.(entity, v, d);
       return d;
     }
     this.passTime(inst, s, now, fresh);
@@ -1802,7 +1796,7 @@ export class Runtime {
       const d: Delivery = withBreach({ outcome: "violation", events: m ? [{ port: m.port, dir: "?", msg: m.msg, values: m.values, ...(m.key !== undefined ? { key: m.key } : {}) }] : [], sent: [], violation: v });
       att?.refused();
       hold.p = null;
-      this.tellRefused(entity, v, d);
+      this.opts.onViolation?.(entity, v, d);
       return d;
     }
     if (r.k === "need_watch") throw new Error("internal error: a choice of a 'for each' monitor in the runtime");
@@ -1817,10 +1811,13 @@ export class Runtime {
     }
     if (r.k === "violation") {
       const v: Violation = { kind: r.kind, ...(r.property !== undefined ? { property: r.property } : {}), ...(r.message !== undefined ? { message: r.message } : {}), ...(r.where !== undefined ? { where: r.where } : {}), ...errorCode(r) };
+      // (only here: a refusal for the clock, or for what an external's adapter did, has another cause, whatever the message is)
+      const copy = copyOf.get(this.opts)?.(entity);
+      if (copy !== undefined) v.copy = copy;
       const d: Delivery = withBreach({ outcome: "violation", events: this.absEvents(inst, r.events), sent: [], violation: v });
       att?.refused();
       hold.p = null;
-      this.tellRefused(entity, v, d);
+      this.opts.onViolation?.(entity, v, d);
       return d;
     }
     if (r.k !== "ok") throw new Error(`internal error: the step gave ${r.k}`);

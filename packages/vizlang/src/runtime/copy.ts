@@ -4,5 +4,5 @@
 /** the id of the message of the step that `entity` refuses now, when it is a copy and no `dup` of its port is left */
 export type CopyOf = (entity: string) => string | undefined;
 
-/** what a 0.1 runtime asks at each step it refuses, keyed by the options object it is made with */
+/** what a 0.1 runtime asks at each step it refuses for a violation of the step itself, keyed by the options object it is made with */
 export const copyOf = new WeakMap<object, CopyOf>();

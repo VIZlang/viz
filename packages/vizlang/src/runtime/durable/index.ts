@@ -2368,14 +2368,14 @@ export class DurableRuntime {
     return undefined;
   }
   /** the id of the message of `inp` whose step is refused now, when it is a copy (its id taken before, or earlier in its unit) and no
-   *  `dup` of its port is left, the unit's earlier copies counted: the violation says it (`Violation.copy`). Nothing is counted or
+   *  `dup` of its port is left, the unit's earlier copies counted: the violation says it (`Violation.copy`). Only on a port
+   *  that acts on copies: another discards one, or replays its answer, and no step of the component runs. Nothing is counted or
    *  committed for it, since its delivery changes nothing (Lemma N of 4.7) */
   private refusedCopy(D: Snapshot, P: Payload, inp: Inp): string | undefined {
     const ds = inp.done ?? [], k = ds.length, id = inp.ids[k];
-    if (id === undefined || this.redelivers(inp)) return undefined;
+    if (id === undefined || !this.actsOnCopies(inp.port) || this.redelivers(inp)) return undefined;
     const mon = this.takeCopies(D, P, { ...inp, ids: inp.ids.slice(0, k) }, ds, [], [], () => {});
-    const pi = this.inner.sem.ports.findIndex((p) => p.name === inp.port);
-    const had = this.actsOnCopies(inp.port) ? (own(mon.seen, inp.port) ?? []).includes(id) : inp.had?.[k] ?? this.hadBefore(P, pi, id);
+    const had = (own(mon.seen, inp.port) ?? []).includes(id);
     return had && this.spend(mon, inp.port, 1) ? id : undefined;
   }
   /** whether the broker of the port of `inp` redelivers (F9; a `dead_letter` alone redelivers nothing): a message that comes again is no copy */
