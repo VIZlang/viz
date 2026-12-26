@@ -15814,8 +15814,9 @@ async function gateErrors(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const h1: HttpT.HttpRuntime = await mod.H.serveHttp(nest, { ...mute, onBreach: () => {}, onViolation: () => {} }, { peers: {}, attempts: 1 }), h2: HttpT.DurableHttp = await mod.H.serveDurable(nest, { ...quiet, ...mute, store: backendOf(mod, b).forRun(), generation: 1, peers: {}, attempts: 1, retryDelay: 60_000, peerAuth: "none" });
       for (const [what, h] of [["serveHttp", h1], ["serveDurable", h2]] as const) {
         lines.length = 0;
-        const s = await fetch(`${h.url}/v0/x/cli/Nop`, { method: "POST", body: "{}", headers: { "message-id": "n1" }, signal: AbortSignal.timeout(2000) }).then((a) => a.status, says);
-        f.ok(s === 500 && !lines.some((l) => l.startsWith("uncaught")), `[${b}] ${what}: a step that throws an error whose message getter throws is answered 500 (${s}; ${lines.join("; ").slice(0, 200)})`);
+        const s = await fetch(`${h.url}/v0/x/cli/Nop`, { method: "POST", body: "{}", headers: { "message-id": "n1" }, signal: AbortSignal.timeout(2000) }).then(async (a) => `${a.status} ${await a.text()}`, says);
+        // (not by the boundary of the request, which answers what nothing else did)
+        f.ok(/^500 /.test(s) && !/the request failed/.test(s) && !lines.some((l) => l.startsWith("uncaught")), `[${b}] ${what}: a step that throws an error whose message getter throws is answered 500 (${s}; ${lines.join("; ").slice(0, 200)})`);
         await h.close();
       }
       // (and every other that cannot be read, at a request and at a timer of either adapter: answered 500, and reported)
@@ -15829,7 +15830,8 @@ async function gateErrors(mod: Mod, f: Fails, b: Backend): Promise<void> {
         const post = (m: string) => fetch(`${h.url}/v0/x/cli/${m}`, { method: "POST", body: "{}", headers: { "message-id": m }, signal: AbortSignal.timeout(5000) }).then(async (a) => `${a.status} ${await a.text()}`, says);
         const s = await post("Ask"), g = await post("Go"), at = await until(() => told.length > 0);
         // (the step's own error, the first told of a timer, is the step's, whether it can be read or not)
-        f.ok(/^500 /.test(s) && !/threw undefined/.test(s) && /^2/.test(g) && at && !/^a callback of the host threw/.test(mod.R.describeThrown(told[0])) && !lines.some((l) => l.startsWith("uncaught")), `[${b}] ${how}: a step that throws ${what}: answered 500 at a request, reported at a timer (${s.slice(0, 150)}; ${g.slice(0, 60)}; ${told.length} reports; ${lines.slice(0, 3).join("; ").slice(0, 200)})`);
+        // (and by what answers a step that threw, not by the boundary of the request, which answers what nothing else did)
+        f.ok(/^500 /.test(s) && !/threw undefined|the request failed/.test(s) && /^2/.test(g) && at && !/^a callback of the host threw/.test(mod.R.describeThrown(told[0])) && !lines.some((l) => l.startsWith("uncaught")), `[${b}] ${how}: a step that throws ${what}: answered 500 at a request, reported at a timer (${s.slice(0, 150)}; ${g.slice(0, 60)}; ${told.length} reports; ${lines.slice(0, 3).join("; ").slice(0, 200)})`);
         await h.close();
       }
     } finally { console.error = real; process.off("uncaughtException", uncaught); await d2.close(); }
