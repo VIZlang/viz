@@ -10,6 +10,9 @@ breaking changes.
 
 ### Fixed
 
+- **A violation on a program with a broker could end as `inconclusive`** when a job with a date or an `ordered` value came back from
+  the broker, in a program with time or a timeline. The counterexample gave that value in the search's own form, so `viz run`
+  did not find the violation, and a second search began.
 - **A request to a name longer than 256 bytes over `serveDurable`** is answered 400. Before, the connection was closed without an answer, though nothing had been taken.
 - **The runtime could lose a message to a client that keeps its contract (L0-F8 of docs/design/durable-l0.md).** When
   the client's message crossed one of the component's and was rejected, the runtime took it for never sent. The

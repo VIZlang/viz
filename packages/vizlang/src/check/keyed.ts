@@ -1279,6 +1279,13 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     unsures++;
     return budgetResult(); // (nobody reads it: `stepSerial` goes on, or `again` searches)
   };
+  /** The action with its dates and ordered values as `viz run` reads them (F5b, F6): those of a new message, of a read, and of a
+   *  message of a broker that comes back with the values that the search gave it (`comesBack`) */
+  const written = (a: Action): Action => {
+    const fs = a.type === "read" ? sem.readSent(service.portByName.get(a.port)!, a.read)
+      : a.type === "env_send" || comesBack(a) ? service.portByName.get(a.port)!.contract.messages.get(a.msg!)!.fields : [];
+    return fs.some((f) => f.type.k === "date" || f.type.k === "ordered") ? { ...a, values: datesOf(fs, (a as { values: Value[] }).values, "out") as Value[] } as Action : a;
+  };
   /** whether the search forgets a value that `viz run` keeps: a used key, or an answer of a pure external */
   const forgets = sem.pure.size > 0 || ports.some((p) => p.contract.key?.fresh) || !!service.broker;
   /** The numbered names of a step, in its order. The steps of a counterexample with time are `viz run`'s, and the text of
@@ -1329,11 +1336,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         const li = sem.lines.findIndex((l) => l.name === (act as { line: string }).line);
         act = { ...act, delta: sol[j].delta[li]! };
       } else if (act.type === "deliver" && sol[j].lines.length) act = { ...act, lines: sol[j].lines } as Action;
-      else if (act.type === "env_send") {
-        // a date or an ordered value as viz run reads it (F5b, F6)
-        const fs = service.portByName.get(act.port)!.contract.messages.get(act.msg)!.fields;
-        if (fs.some((x) => x.type.k === "date" || x.type.k === "ordered")) act = { ...act, values: datesOf(fs, act.values, "out") as Value[] };
-      } else if (act.type === "read") act = { ...act, values: datesOf(sem.readSent(service.portByName.get(act.port)!, act.read), act.values, "out") as Value[] };
+      else act = written(act);
       return { act, externals: p.ext.map((result) => ({ result })) };
     });
     if (acts.some((x) => comesBack(x.act))) return real({ ...f }, acts, {}, (steps, named) => ({ result: "violation", kind: g.kind, detail: named(g.detail), ...(g.property !== undefined ? { property: g.property } : {}), steps, states: count, ...ms(), ...stepCode(g) }));
@@ -1546,13 +1549,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       const d = T[j + 1] - T[j];
       if (d > 0) names.push(null), acts.push({ act: { type: "advance", ms: ms2(d) } });
       if (x.act.type === "tick") return;
-      // a date in a message as viz run reads it (F5b)
-      if (x.act.type === "env_send") {
-        const fs = service.portByName.get(x.act.port)!.contract.messages.get(x.act.msg)!.fields;
-        // and an ordered value (F6)
-        const vals = datesOf(fs, x.act.values, "out") as Value[];
-        if (fs.some((f) => f.type.k === "date" || f.type.k === "ordered")) x = { ...x, act: { ...x.act, values: vals } };
-      } else if (x.act.type === "read") x = { ...x, act: { ...x.act, values: datesOf(sem.readSent(service.portByName.get(x.act.port)!, x.act.read), x.act.values, "out") as Value[] } };
+      x = { ...x, act: written(x.act) };
       const act: Action = x.windows.length ? { ...x.act, times: x.windows.map((h) => ms2(sol.clock.get(h)! - T[j + 1])) } as Action : x.act;
       names.push(x.names);
       acts.push({ act, externals: x.ext.map((result) => ({ result })) });

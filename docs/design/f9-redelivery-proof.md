@@ -353,7 +353,7 @@ dead letter that only the broker sees (F9'-6, A6).
 - `test/broker-ledger.ts` also has: a program for each case of sections 3 and 4 (`test/broker-ledger-programs.ts`), in both modes,
   with each counterexample replayed by `viz run` as the user has it; the number of states told; the output with workers; random
   programs against the search that forgets nothing, takes nothing first and has no bound; how many dead letters can follow a bell,
-  with the bound of Lemma C and with none; and 41 mutations of the rules R1 to R5 and of Lemmas C, N, Q, R and T.
+  with the bound of Lemma C and with none; and 45 mutations of the rules R1 to R5 and of Lemmas C, N, Q, R and T.
 - `test/brokers.ts` has the types, the properties and the counterexamples of a broker port, against the reference search.
   `test/brokers-native.ts` and `test/brokers-orbit.ts` have the native mode.
 

@@ -126,6 +126,17 @@ const ends: LedgerProgram[] = ([
   ["with a timeline, after a message of another port came back", line(twoPorts(2, RET)), lined(back())],
 ] as const).map(([name, svc, comp]) => ({ name: `the ends of unseen messages: ${name}`, svc, comp, want: ["obligation"] }));
 
+// a message that comes back has a date or an ordered value, which the counterexample writes as `viz run` reads it: the body of the program
+// "a new body after a dead letter that nobody saw", in each of the builders that write one
+const again = component("var g: int[0..3] = 0  var s: set K max 1", `if g == 0 { g = 1  ${NACK} } else if g == 1 and b { g = 2  add m to s  ${NACK} } else if g == 2 { if m in s and not b { send bell!Gone }  g = 3  ${ACK} } else { g = 3  ${ACK} }`, "", "on jobs[m]?Job(b, d)");
+const bodies = (d: string, o: { ports?: string; time?: string } = {}, more = "") => `${KEYS}${more}${deliver({ body: `b: bool, d: ${d}` })}${BELL}${service(DL(2), "property p: never bell!Gone", { ...o, ports: `${RING} ${o.ports ?? ""}` })}`;
+const written: LedgerProgram[] = ([
+  ["a date", bodies("Day[0..1]", {}, "type Day = date 1d in @2027-01-01 .. @2027-01-04 zone +00:00\n"), again],
+  ["an ordered value, with time", bodies("ordered", { ports: "provides clk: Clk", time: LAG }, CLOCK), again.replace(/\}$/, `${tick} }`)],
+  ["an ordered value, with a timeline", line(bodies("ordered")), lined(again)],
+  ["an ordered value", bodies("ordered"), again],
+] as const).map(([name, svc, comp]) => ({ name: `a message that comes back has ${name}`, svc, comp, want: ["property"] }));
+
 const DEAD_EACH = "property p: for each k:";
 const respond: LedgerProgram[] = [
   { name: "an answer owed after the dead letter", svc: plain + service(DL(1), `${DEAD_EACH} after jobs[k]~DeadLetter respond jobs[k]!Ack`), comp: ALWAYS, want: ["obligation"] },
@@ -137,4 +148,4 @@ const respond: LedgerProgram[] = [
   { name: "the same of a worker that never says Nack", svc: plain + CLOCK + service(DL(1), "property p: after jobs!Nack respond jobs~DeadLetter within 5s", { ports: "provides clk: Clk", time: LAG }), comp: component("", ACK, tick), want: ["proved"] },
 ];
 
-export const ledgerPrograms: LedgerProgram[] = [...forgets, ...crossing, ...bound, ...ends, ...respond];
+export const ledgerPrograms: LedgerProgram[] = [...forgets, ...crossing, ...bound, ...ends, ...written, ...respond];

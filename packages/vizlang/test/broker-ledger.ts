@@ -208,6 +208,7 @@ if (!args.find) {
     { name: "no ends after a return", file: K, from: "{ ...how, maxStates, ends: atRest(f) }, (x)", to: "{ ...how, maxStates }, (x)", by: "the ends of unseen messages: after a message of another port came back" },
     { name: "no ends with time", file: K, from: "{ trace: acts, maxStates, ...how, ends: atRest(f) }", to: "{ trace: acts, maxStates, ...how }", by: "the ends of unseen messages: with time" },
     { name: "no ends with a timeline", file: K, from: "{ trace: acts, maxStates, ends: atRest(f) }", to: "{ trace: acts, maxStates }", by: "the ends of unseen messages: with a timeline" },
+    { name: "a date of a message that comes back is written as the search has it", file: K, from: "a.type === \"env_send\" || comesBack(a) ?", to: "a.type === \"env_send\" ?", by: "a message that comes back has a date" },
     { name: "the ends are given to viz run and not shown", file: K, from: "return { ...r, steps: ran.steps };", to: "return r;", by: "the ends of unseen messages: one message" },
     { name: "the bound: one less", file: S, from: "this.max(i) + (isDeliver(p) ? 0 : 1)", to: "this.max(i) + (isDeliver(p) ? 0 : 1) - 1", gate: "bound", by: 33 },
     { name: "parallel: a violation of a worker is not looked at again", file: K, from: "redo: store.inlined !== inl || (!!f && !!service.broker),", to: "redo: store.inlined !== inl,", gate: "parallel", workers: true, by: "a violation that only a wrong name gives: the second search proves" },
