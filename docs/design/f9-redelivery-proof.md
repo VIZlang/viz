@@ -912,6 +912,20 @@ A VIZ peer that stands for the broker may sign its requests (`Viz-Store` and the
 same names (9.2), and a report as a report. Two faults were found here by `test/openapi.ts` and `test/f9-runtime.ts` before the release: such a report ran as a delivery, so the job
 ran again, and such a delivery came without its count. On a port with `dead_letter` a unit (`POST /v0/{entity}/{port}`) is 404 over HTTP, since its messages have no place for the count.
 
+**One name for two messages, and the two answers to it.** A client that gives one name to two requests breaks E3, and gets 409 `runtime.id_reuse`: nothing runs, and it can
+name the second one otherwise. A broker cannot: it would send the second job again until `dead_letter`, or drop it at the 409, and the job is lost. So on a broker's port a message whose id the ledger has for another message goes
+to the step, before the 409 is looked for (`sentAgain`, in both adapters and in the durable runtime), and it runs with the breach `message_id_reused` (9.6). A port has one of the two at a time:
+
+| the second of two different requests | a port with no broker | a broker's port, `serveHttp` | a broker's port, `serveDurable` |
+|---|---|---|---|
+| named by `Message-Id`, or by both headers | 409 `runtime.id_reuse` | it runs, with `message_id_reused` | it runs, with `message_id_reused` |
+| named by `Idempotency-Key` alone | 409 `runtime.id_reuse` | 409 `runtime.id_reuse`: the key is no id of a message there, so the ledger has none | the key is the message's id (Q8): it runs, with `message_id_reused` |
+
+(On a port with `dedup` or a `dup` budget, `serveHttp` has no 409 for a `Message-Id` alone: its record, or the budget, answers it. Of an id that the ledger has forgotten, past its 256, the kept answers and
+the response index still say 409.) The ledger compares a hash of the queue, the name and the fields, without the sender, of which a caller's ids are its own already, and without an instant or a timeline value, which the state keeps relative
+to its clock. The adapters compare `Runtime.asksOf`, the sender, the name and the fields. Both read the values as `Runtime.message` gives them, so a value in another form (`12.5`, `"12.50"`) is the same message to both. `test/f9-runtime.ts`
+(`oneName`) has each cell of the last two columns, with `authenticate` and without, and a mutation for each guard.
+
 **The messages that are taken off early.** L5 is in `settleIn`, before the adapter is told that the message is off. So an `Ack` that the
 host settles by `runtime.settle`, also inside `output` before it is handed over, ends the message in the ledger and is sent no more. The
 host has then said that the broker has it. L6 takes nothing off: a stale answer is still sent.
@@ -933,7 +947,8 @@ host has then said that the broker has it. L6 takes nothing off: a stale answer 
     `before_upgrade`, and a breach with the report's fields, so that a dead letter which was not told is seen by the host.
 
   A new instance has no mark. The host's word that the reports from before are through, which would take it away, has no call yet (R6 in 9.12).
-- **The sides** change (9.4), so `SIDES` takes the next number, and `peerWiden` widens a stored one, as it did at the last change.
+- **The sides** change (9.4), so `SIDES` takes the next number, and `peerWiden` widens a stored one, as it did at the last change. An instance of a program
+  with no broker's port is read as before: its sides of the number before are of the same rules.
 - **A durable file** needs no new format: the fields are in the instance's data. A run writes them at the first commit of the instance. An older version
   would pass over the ledger, and then drop it at its next commit. So a payload with a ledger names it in `needs`, as `inst.broker` (item9-proof.md 3.14), and a version that
   does not know the name refuses the store at its start with `runtime.stored_needs`. Shown once with the runtime of the commit before this one; `test/durable-runtime.ts` has a mutation that leaves
@@ -1077,7 +1092,9 @@ not is seen by the breach of L3's last row, or when the old message comes again.
   every broker of 9.7 has; (b) an id required with `redeliver` alone too. Recommended: (a), with (b) for 1.0.
 - **R11, the rule of the stale answer has no test that needs it.** 9.4 keeps two places for the broker from the moment an answer is stale. Without that rule every world of `peer-worlds.ts`, every check of `durable-l0.ts` and every script and
   walk of `f9-runtime.ts` still passes, and no answer or queue changed in random histories on random contracts. The rule only adds places, so it is on the safe side: the runtime concludes less with it, never more. Two ways to close this:
-  a contract that fails without the rule, or a proof that "at the start" and the marks of L5 and L6 already give each place that it adds, and then the rule goes. The second one is recommended.
+  a contract that fails without the rule, or a proof that "at the start" and the marks of L5 and L6 already give each place that it adds, and then the rule goes. The second one is recommended. The same is open of one more line, on a queue out of order: there a side has no log
+  (L0-F23 of durable-l0.md), and the place "at the start" takes from the others what the broker may still have to take. With an empty list there nothing was found to change: each kind that the broker may send again stays in `u`
+  out of order, so a place of the start stays, with all that was sent. That is a sketch, and wants the same lemma.
 - **R7, a unit over HTTP on a port with `dead_letter`** is 404. Solutions: (a) each message of a unit gets the members `delivery` and `enqueued`, which the durable runtime takes already in process;
   (b) one request for each delivery, as now. Recommended: (a), when a broker's adapter that hands over groups is written.
 

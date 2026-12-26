@@ -603,6 +603,15 @@ const scripts: Script[] = [
     is(say(await h.send("j2")), "received", "j2");
     is(h.data().inflight.map(([, x]) => x.length), [2], "both are on their way");
   } })),
+  ...([false, true] as const).map((loose): Script => ({ name: `9.4: the message after a dead letter shows no receipt of the last Nack${loose ? ", on queues with no order" : ""}`, p: { faults: N1, ...(loose ? { loose: true as const } : {}) }, async run(h, is) {
+    if (!h.data) return;
+    next = "nack";
+    await h.send("j1", { n: 1 });
+    is(say(await h.report("j1")), "dead_letter", "the broker gave up, and the Nack is on its way");
+    next = "later";
+    is(say(await h.send("j2", { n: 1 })), "received", "j2");
+    is(h.data().inflight.map(([, x]) => x.length), [1], "the Nack is on its way still");
+  } })),
   { name: "row 4: a report of a message whose Ack was sent, after the next one: no event, and the host is told", p: { faults: `${N2}, loss 1 on jobs` }, async run(h, is) {
     next = "ack";
     await h.send("j1", { n: 1, b: "#b1" }); await h.settle("unknown");
@@ -1114,6 +1123,44 @@ async function durableAlone(U: Under): Promise<string | null> {
   }
   return null;
 }
+
+// ---- one name for two requests (9.8), on the four ways to a broker's port over HTTP
+
+/** a request of a broker's port whose name came before: `J`, its Message-Id; `K`, its Idempotency-Key; both. The values are 12.5, the same in another form, and 13 */
+const NAMES: [names: "J" | "K" | "JK", value: string, http: string, durable: string][] = [
+  ["J", "12.5", "200", "200"], ["J", "\"12.50\"", "200 replayed", "200 replayed"], ["J", "13", "200 message_id_reused", "200 message_id_reused"],
+  ["K", "12.5", "200", "200"], ["K", "\"12.50\"", "200 replayed", "200 replayed"], ["K", "13", "409 runtime.id_reuse", "200 message_id_reused"],
+  ["JK", "12.5", "200", "200"], ["JK", "\"12.50\"", "200 replayed", "200 replayed"], ["JK", "13", "200 message_id_reused", "200 message_id_reused"],
+];
+/** what is wrong with the answers, or null */
+async function oneName(U: Under): Promise<string | null> {
+  if (!made.has("names")) made.set("names", await loadGenerated(load(`type K = opaque
+type P = ordered
+contract Deliver { key m: K  message Job(p: P)  message Ack  message Nack  queue 9  protocol { initial R  R ? Job -> W  W ! Ack -> D  W ! Nack -> R } }
+service S { provides jobs: Deliver max 1  faults { redeliver on jobs } }`, "component C for S { on jobs[m]?Job(p) { send jobs[m]!Nack } }"), tmp, "names"));
+  // (the broker never says that it has a Nack)
+  const broker = http.createServer(() => {});
+  await new Promise<void>((r) => broker.listen(0, "127.0.0.1", r));
+  const at = `http://127.0.0.1:${(broker.address() as AddressInfo).port}`;
+  const gen = made.get("names") as never;
+  try {
+    for (const kind of ["serveHttp", "serveDurable"] as const) for (const asks of [false, true]) {
+      const told: string[] = [], hooks = { onBreach: (_e: string, b: string[]) => { told.push(...b); }, onNotice: () => {}, ...(asks ? { authenticate: () => "broker" } : {}), peers: { jobs: at } };
+      const s = (kind === "serveHttp" ? await U.serveHttp(gen, hooks as never, hooks as never) : await U.serveDurable(gen, { ...hooks, store: new U.MemoryStore(), generation: 1, peerAuth: "none" } as never)) as { url: string; close(o?: { stop?: boolean }): Promise<void> };
+      try {
+        for (const [names, value, ofHttp, ofDurable] of NAMES) {
+          told.length = 0;
+          const r = await fetch(`${s.url}/v0/${names}/jobs/Job`, { method: "POST", headers: { "content-type": "application/json", "conversation-key": "#k", ...(names.includes("J") ? { "message-id": "n", "delivery-count": "1" } : {}), ...(names.includes("K") ? { "idempotency-key": "n" } : {}) }, body: `{"p":${value}}` });
+          const { code } = await r.json() as { code?: string }, reused = told.some((x) => x.startsWith("message_id_reused")), want = kind === "serveHttp" ? ofHttp : ofDurable;
+          const got = [r.status, code, r.headers.get("idempotent-replayed") && "replayed", reused && "message_id_reused"].filter(Boolean).join(" ");
+          made0.checks++;
+          if (got !== want) return `${kind}${asks ? " with authenticate" : ""}, a job named by ${[...names].map((x) => (x === "J" ? "Message-Id" : "Idempotency-Key")).join(" and ")} with the value ${value}: ${got}, and not ${want}`;
+        }
+      } finally { broker.closeAllConnections(); await s.close({ stop: true }); }
+    }
+    return null;
+  } finally { broker.closeAllConnections(); broker.close(); }
+}
 const made0 = { checks: 0 };
 
 // ---- the mutations
@@ -1183,6 +1230,13 @@ const MUTATIONS: Mutation[] = [
   m("9.9: the index is read for another conversation", " && canonical(e.conv) === canonical(this.convOf(port, o.key)))", ")", DU),
   m("what a dead letter broke is told once at most", "...brokenIn(c, o.broke ?? [])];", "];", DU),
   m("9.7: an answer that is sent again to a broker is counted as a copy", "      if (again && !this.opts.copies && this.fromBroker(u.queue.port)) asked = false;\n", "", DU),
+  m("9.8: one name for two jobs: the record of the first answers, over serveHttp", "if (was && !(broker && mid !== undefined &&", "if (was && !(broker && mid === \"\" &&", "runtime/http.ts"),
+  m("9.8: one name for two jobs: the record of the first answers, with authenticate", "if (was && !(send && named !== undefined &&", "if (was && !(send && named === \"\" &&", "runtime/http-frontend.ts"),
+  m("9.8: one name for two jobs: the response index refuses the second", "      if (!again) { if (inp?.content)", "      if (inp) { if (inp.content)", DU),
+  m("9.8: a report is answered from the record of the delivery, over serveHttp", "kept(JSON.stringify([entity, port]), report ? {} : names,", "kept(JSON.stringify([entity, port]), names,", "runtime/http.ts"),
+  m("9.8: a report is answered from the record of the delivery, with authenticate", "ended ? {} : { idem, retry }", "{ idem, retry }", "runtime/http-frontend.ts"),
+  m("9.8: the answer of a delivery that made no step is kept, over serveHttp", "if (!(broker && noStep(d))) keep(", "keep(", "runtime/http.ts"),
+  m("9.8: the answer of a delivery that made no step is kept, with authenticate", "if (!(send && noStep(d))) keep(", "keep(", "runtime/http-frontend.ts"),
   m("9.9: a unit is refused by the runtime", "      if (unit && runtime.inner.service.broker", "      if (!unit && runtime.inner.service.broker", "runtime/http.ts"),
 ];
 
@@ -1208,6 +1262,9 @@ try {
     const alone = ONLY && !"durable alone".includes(ONLY) ? null : await durableAlone(OURS);
     if (alone) failures++;
     if (alone !== null || !ONLY || "durable alone".includes(ONLY)) console.log(`  ${alone ? "FAIL" : "ok  "} the durable runtime alone: a stop at each point, and a store from before the ledger${alone ? `\n       ${alone}` : ""}`);
+    const names = ONLY && !"one name for two requests".includes(ONLY) ? null : await oneName(OURS);
+    if (names) failures++;
+    if (names !== null || !ONLY || "one name for two requests".includes(ONLY)) console.log(`  ${names ? "FAIL" : "ok  "} one name for two requests, over HTTP${names ? `\n       ${names}` : ""}`);
   } else {
     // (a script that fails without a mutation would say that each one is found)
     for (const x of scripts) for (const host of HOSTS) { const [w] = await play(OURS, x, host); if (w) throw new Error(`without a mutation, ${x.name}, ${host}: ${w}`); }
@@ -1217,13 +1274,14 @@ try {
       let why = "";
       // (every script in process first: that finds most of them, and takes no network)
       for (const hosts of [HOSTS.slice(0, 2), HOSTS.slice(2)]) for (const x of scripts) for (const host of hosts) if (!why) { const [w] = await play(U, x, host); if (w) why = `${host}, ${x.name}: ${w}`; }
+      why ||= (await oneName(U)) ?? "";
       why ||= (await durableAlone(U)) ?? "";
       for (const c of WALKS) for (let k = 1; !why && k <= RUNS; k++) why = (await walk(U, c, k)) ?? "";
       if (!why) failures++;
       console.log(`  ${why ? "ok  " : "FAIL"} mutation "${m.name}": ${why.slice(0, 260) || "every script passes"}`);
     }, true, false);
   }
-  if (!list.length && ONLY !== "durable alone" && !WALKS.some((x) => `walk: ${x.name}`.includes(ONLY))) { failures++; console.log(`  FAIL no script is named ${ONLY}`); }
+  if (!list.length && !["durable alone", "one name for two requests"].includes(ONLY) && !WALKS.some((x) => `walk: ${x.name}`.includes(ONLY))) { failures++; console.log(`  FAIL no script is named ${ONLY}`); }
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 console.log(failures ? `\n${failures} FAILED` : MUTATE ? `\n${MUTATIONS.filter((m) => !ONLY || m.name.includes(ONLY)).length} mutations each fail a script` : `\nthe runtime answers its broker by section 9: ${list.length} scripts, ${made0.checks} checks`);
 process.exit(failures ? 1 : 0);
