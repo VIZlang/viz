@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { partsOf, SPLIT, uncovered, wrongIn } from "../../../scripts/ci-parts.js";
+import { BESIDE, LONG, partsOf, SPLIT, uncovered, wrongIn } from "../../../scripts/ci-parts.js";
 import { commandsOf, testCommands } from "../../../scripts/test-commands.js";
 import { partOf, passed } from "./durable-args.js";
 
@@ -56,8 +56,13 @@ for (const [name, from, to, want] of defects) {
 const more = [...all, ...commandsOf("tsx test/new.ts --x 1", root, root)];
 line(wrongIn(yml, more, partsOf(more)).length === 0 && wrongIn(yml, more, parts).join().includes("'.: test/new.ts --x 1' is run 0 times"), "a new test is in a part at once, and is found when it is in none");
 line(uncovered([...all, all[0]!], names, partsOf([...all, all[0]!])).join().includes("is there 2 times") && uncovered(all.slice(1), names, parts).join().includes("is no test of the scripts"), "a test that is there twice, and one that no script has, are found");
-line(uncovered(all, names, partsOf(all, [{ ...SPLIT[0]!, parts: 5 }])).join().includes("part 5/5, is run 0 times") && uncovered(all, names, partsOf(all, [{ ...SPLIT[0]!, test: "test/gone.ts" }])).join().includes("has no test"), "a split into more parts than the workflow has, and a split of a test that is gone, are found");
+line(uncovered(all, names, partsOf(all, [{ ...SPLIT[0]!, parts: 5 }])).join().includes("part 5/5, is run 0 times") && uncovered(all, names, partsOf(all, [{ ...SPLIT[0]!, test: "test/gone.ts" }], LONG, {})).join().includes("has no test")
+  && wrongIn(yml, all, parts, LONG, BESIDE, [{ ...SPLIT[0]!, test: "test/gone.ts" }]).join() === "the list of the split tests has 'test/gone.ts', which is no test of the scripts", "a split into more parts than the workflow has, and a split of a test that is gone, are found");
 line(wrongIn(yml, all, parts, ["test/gone.ts"]).join() === "the list of the long tests has 'test/gone.ts', which is no test of the scripts", "a long test that is gone is found");
+line(wrongIn(yml, all, parts, LONG, { ...BESIDE, "durable-runtime-1": ["test/gone.ts"] }).join() === "the list of the 'durable-runtime-1' tests has 'test/gone.ts', which is no test of the scripts", "a test that is gone, in the list of those beside a part, is found");
+const moved = (to: string, t = "test/sat.ts"): string => uncovered(all, names, partsOf(all, SPLIT, LONG, { ...BESIDE, [to]: [...(BESIDE[to] ?? []), t] })).join("; ");
+line(moved("durable-runtime-3") === "" && moved("durable-runtime-9").includes("'packages/vizlang: test/sat.ts' is run 0 times") && moved("durable-runtime-3", "test/parallel.ts").includes("'packages/vizlang: test/parallel.ts' is run 2 times")
+  && moved("durable-runtime-3", LONG[0]).includes("is run 2 times"), "a test moved beside a part is run once; one beside a part that does not exist, beside two, or beside one and among the long, is found");
 
 // the parts of a suite's mutations
 const seven = [1, 2, 3, 4, 5, 6, 7], split = (n: number): number[][] => Array.from({ length: n }, (_, i) => partOf(seven, `${i + 1}/${n}`).list);
