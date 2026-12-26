@@ -154,11 +154,15 @@ suggests. The language reference is [spec.md](spec.md).
     original, or after a restart of the runtime (a durable runtime is planned after 0.1). A proof that relies on
     `dedup` holds in the runtime only for copies that avoid these three cases.
   - The runtime infers that a peer took a message still in flight when the peer's next message implies it (a lazy
-    receipt). On a port with a `dup` budget, or whose queue to the component may be reordered, it infers only what
-    every explanation that counts the network's faults without their budget implies, so it may infer less than the peer
-    took and refuse as `queue_full` a step the checker takes: the transport should settle a message as soon as the peer
-    takes it there (docs/design/durable-l0.md, C4f). With a `loss` budget it also infers less, since a message that was
-    given up may still arrive, but the room of the queue is that of the ports below.
+    receipt), and a step has the room of what every explanation has taken. With a `loss` budget it infers fewer receipts, since a
+    message that was given up may still arrive, but the room of the queue is that of the ports below. Open: on a port with
+    a `dup` budget, or whose queue to the component may be reordered, the explanations count the network's faults
+    without their budget, and more messages of the peer on their way than its `queue` allows. So while messages are not settled a step that
+    the checker takes can still be refused as `queue_full`: with a `dup` budget wherever the room needs a message that is not settled, and out of
+    order where the peer could have sent more than `queue` messages at once, or where messages of an earlier conversation of the key could still be on
+    their way by the contract (docs/design/durable-l0.md, lemma G, has the measure, and the design that would close it). The
+    step changes nothing, and once they settled the queue no longer stands in the way of the peer's message, sent again: the
+    protocol and the windows of time and timeline values are checked anew.
   - On the other ports, the runtime takes a peer's message although it cannot tell which messages in flight the peer
     had taken before it sent it, and leaves those in flight until they settle. Past `queue + max(queue, 64)` messages
     in flight on one queue it defers the peer's next message (outcome `deferred`, reason `receipt`; HTTP 503 with

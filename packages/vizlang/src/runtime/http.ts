@@ -9,7 +9,12 @@
 //                    component handle its request twice.
 //   Message-Id       on a requires port: the id of the reply; a second message with an id already received is a
 //                    network copy, and is discarded (docs/spec.md, rule 3). On a provides port with `dedup`: a
-//                    second message with an id already handled is answered with the replies recorded for it.
+//                    second message with an id already handled is answered with the replies recorded for it. On one with
+//                    neither `dedup` nor a `dup` budget nor a broker, it does what Idempotency-Key does, if that is absent, for a
+//                    message that was taken (200): one answered 409 or 429 is delivered again when it is sent again. The last
+//                    1,024 of these responses are kept for each port of an instance. An empty one is none.
+//                    (With both, they are equal: 400 otherwise.)
+//   One name for two requests, of another message or content: the second gets 409 `runtime.id_reuse`, and is not delivered.
 //   Conversation-Key on a keyed port: the key of the message's conversation (required, but not on a port keyed by the
 //   instance, whose conversation is the entity's). On a requires port with
 //                    `key exchange`: the exchange id the runtime gave the request; a reply with another one than
@@ -69,13 +74,13 @@
 // The durable mode (`serveDurable`, below) serves the same wire with the durable runtime; its differences are listed
 // where it is defined.
 import { subscribe } from "node:diagnostics_channel";
-import { KeyObject, createHash, createPrivateKey, createPublicKey, randomBytes, sign as edSign, verify as edVerify } from "node:crypto";
+import { KeyObject, createPrivateKey, createPublicKey, randomBytes, sign as edSign, verify as edVerify } from "node:crypto";
 import http from "node:http";
 import https from "node:https";
 import { Value } from "../lang/typecheck.js";
 import { DurableRuntime, IdReuse, OverCapacity, Quarantined, ReceivedBefore, RunStopped, StaleGeneration, StoreBreach, internalOf, type DurableOptions, type Answer, type Asked, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
 import { causeOf, errorsOf } from "./errors.js";
-import { frontendOf, refusePairs, type FrontendOptions, type Taken } from "./http-frontend.js";
+import { boundary, contentOf, frontendOf, keptAnswers, namesOf, refusePairs, type FrontendOptions, type Safe, type Taken } from "./http-frontend.js";
 import { breachOf, giveNotice, heldBy, isA, optionsOver } from "./hooks.js";
 import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
 import { leftOf, offEarly } from "./left.js";
@@ -212,17 +217,17 @@ function bodyCap(maxBody: number | undefined): number {
  * the bytes received pass `cap`. Past the cap nothing more is kept: the rest of the body
  * is drained (read and dropped), so that the answer reaches the sender, and `body` is never called.
  */
-function readBody(req: http.IncomingMessage, cap: number, tooLarge: () => void, body: (raw: Buffer) => void): void {
+function readBody(req: http.IncomingMessage, cap: number, safe: Safe, tooLarge: () => void, body: (raw: Buffer) => void): void {
   const chunks: Buffer[] = [];
   let size = 0, over = false;
   const refuse = () => { over = true; chunks.length = 0; tooLarge(); };
-  req.on("data", (c: Buffer) => {
+  req.on("data", safe((c: Buffer) => {
     if (over) return;
     size += c.length;
     if (size > cap) { refuse(); return; }
     chunks.push(c);
-  });
-  req.on("end", () => { if (!over) body(Buffer.concat(chunks)); });
+  }));
+  req.on("end", safe(() => { if (!over) body(Buffer.concat(chunks)); }));
 }
 
 /** the longest wait of setTimeout, which fires at once when given more: the wait for a timer's deadline is taken in parts, and
@@ -677,11 +682,15 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
 
   for (const p of runtime.service.ports) if (p.contract.exchange) oneQueue.add(p.name);
   const front = frontendOf(runtime.service, opts, () => ({ runtime, closed: () => closed, maxBody, readBody, statusOf, keyTaken: (e, x) => (keyTaken(e, runtime, x) ? KEY_TAKEN_ANSWER : undefined), violation: peerViolation, told: (x) => told.has(x), refused: (v) => new RefusedStep(v) }), "serveHttp");
-  /** responses kept for Idempotency-Key, per entity, port and key, and, on a keyed port, conversation */
-  const replies = new Map<string, { status: number; body: string }>();
+  /** the responses kept for the names of requests, per entity and port */
+  const kept = keptAnswers(true);
 
   const server = http.createServer((req, res) => {
-    if (front) { front(req, res); return; }
+    const safe = boundary(req, res, opts, (status, body) => { if (!res.headersSent) res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body)); });
+    safe(() => { serve(req, res, safe); })();
+  });
+  const serve = (req: http.IncomingMessage, res: http.ServerResponse, safe: Safe): void => {
+    if (front) { front(req, res, safe); return; }
     const reply = (status: number, body: unknown, headers: Record<string, string> = {}) => {
       const text = typeof body === "string" ? body : JSON.stringify(body);
       res.writeHead(status, { "content-type": "application/json", ...headers });
@@ -691,32 +700,30 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     const m = PATH.exec((req.url ?? "").split("?")[0]);
     if (!m) { reply(404, { error: "not found: POST /v0/{entity}/{port}/{message}" }); return; }
     if (req.method !== "POST") { reply(405, { error: "only POST" }, { allow: "POST" }); return; }
-    readBody(req, maxBody, () => { reply(413, { error: `the body is larger than ${maxBody} bytes` }, { connection: "close" }); }, (raw) => {
+    readBody(req, maxBody, safe, () => { reply(413, { error: `the body is larger than ${maxBody} bytes` }, { connection: "close" }); }, (raw) => {
       let entity: string, port: string, msg: string;
       try { [entity, port, msg] = [m[1], m[2], m[3]].map(decodeURIComponent); } catch { reply(400, { error: "bad path" }); return; }
       const p = runtime.service.portByName.get(port);
       if (!p) { reply(400, { error: `no port '${port}'` }); return; }
       const ckey = req.headers["conversation-key"];
-      const key = p.provided ? req.headers["idempotency-key"] : undefined;
-      // (a port whose conversation is not the caller's to name reads no Conversation-Key: it does not make a retry another request)
-      const slot = typeof key === "string" ? JSON.stringify([entity, port, key, runtime.needsKey(port) && typeof ckey === "string" ? ckey : null]) : null;
-      if (slot && replies.has(slot)) {
-        const r = replies.get(slot)!;
-        reply(r.status, r.body, { "idempotent-replayed": "true" });
-        return;
-      }
-      let values: Value[];
+      let names: ReturnType<typeof namesOf>;
+      try { names = namesOf(req.headers, p.provided, runtime.comesOnce(port)); } catch (e) { reply(400, { error: describeThrown(e) }); return; }
+      const { id: mid } = names;
+      let values: Value[], content = "";
       try {
         const text = raw.toString("utf8");
         values = fieldsOf(p, port, msg, (text.trim() ? JSON.parse(text) : {}) as unknown);
+        if (names.retry !== undefined) content = contentOf(runtime, port, null, { msg, values });
       } catch (e) {
         reply(400, { error: e instanceof SyntaxError ? `the body is not JSON: ${e.message}` : (e as Error).message });
         return;
       }
+      // (a port whose conversation is not the caller's to name reads no Conversation-Key: it does not make a retry another request)
+      const { was, keep } = kept(JSON.stringify([entity, port]), names, runtime.needsKey(port) && typeof ckey === "string" ? ckey : null, content);
+      if (was) { reply(was.status, was.body, was.headers); return; }
       let d: Delivery;
       try {
-        const id = req.headers["message-id"];
-        d = runtime.receive(entity, port, msg, values, { ...(typeof id === "string" ? { id } : {}), ...(typeof ckey === "string" ? { key: ckey } : {}) });
+        d = runtime.receive(entity, port, msg, values, { ...(mid !== undefined ? { id: mid } : {}), ...(typeof ckey === "string" ? { key: ckey } : {}) });
       } catch (e) {
         // PO11: a step that threw after it found breaches comes as a StepError; the response is its cause's, with
         // the same `breach` field as a delivery's
@@ -730,12 +737,9 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       const status = statusOf(d);
       const body = deliveryBody(d, port, msg);
       const text = reply(status, body, d.outcome === "deferred" ? { "retry-after": "1" } : {});
-      // only a step the runtime took is kept for the key. A refused step (a violation, runtime.reentrant_delivery
-      // included) and a deferred opening changed nothing and recorded nothing, not even the message's id: like a
-      // thrown step, they are not kept, and the sender's retry is delivered again
-      if (slot && d.outcome !== "violation" && d.outcome !== "deferred") replies.set(slot, { status, body: text });
+      keep(d, status, text);
     });
-  });
+  };
 
   // a server that cannot listen (its port taken, say) is refused, with nothing left: it holds no socket, and no timer is armed
   // before it listens. Its later errors are the host's, on `server`, and are not caught here
@@ -1124,17 +1128,15 @@ export function answerString(status: number, h: HeaderOf, mq: Buffer, body: Buff
   return Buffer.concat([Buffer.from(`${head}\n`, "latin1"), mq, Buffer.from(`\n${body.length}\n`, "latin1"), body]);
 }
 
-/** the hash of what a message asks (item9-proof.md 3.11, 8): its sender, when the host is asked, its message and its fields */
-const contentOf = (by: Value[] | undefined | null, m: { msg: string; values: Value[] }): string => createHash("sha256").update(JSON.stringify([by ?? null, m.msg, m.values])).digest("base64");
 /** what an id on record is to a request of `msgs` (item9-proof.md 3.11, 7): for a request whose ids name its caller, one that is its id as it
  *  came; for one whose ids do not (`named` false), one that names any caller and has that id. The text of such an id is a line feed and the JSON
  *  text of a list whose last member is the id: its last `,"` (but for one that ends the id) opens that member, since a quote within a text has a `\` before it */
-function beforeOf(msgs: { msg: string; values: Value[]; id?: string }[], named: boolean): Asked {
+function beforeOf(rt: Runtime, port: string, msgs: { msg: string; values: Value[]; id?: string }[], named: boolean): Asked {
   const at = new Map(msgs.flatMap((m, k) => (m.id === undefined ? [] : [[named ? m.id : JSON.stringify(m.id), k] as const])));
   if (!at.size) return {};
   return { before: (text) => {
     const k = named ? at.get(text) : text.startsWith("\n") ? at.get(text.slice(text.lastIndexOf(",\"", text.length - 4) + 1, -1)) : undefined;
-    return k === undefined ? undefined : { k, content: () => contentOf(named ? null : (JSON.parse(text) as Value[]).slice(0, -1), msgs[k]) };
+    return k === undefined ? undefined : { k, content: () => contentOf(rt, port, named ? null : (JSON.parse(text) as Value[]).slice(0, -1), msgs[k]) };
   } };
 }
 
@@ -1345,7 +1347,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       res.on("error", () => end(null));
       res.on("aborted", () => end(null));
       res.on("close", () => { if (!res.complete) end(null); });
-      res.on("end", () => {
+      // (nothing of what a peer answers ends the process: an answer that cannot be read is none)
+      res.on("end", () => { try { ended(); } catch { end(null); } });
+      const ended = () => {
         const status = res.statusCode ?? 0, body = size <= answerCap ? Buffer.concat(chunks) : null;
         const s = senderHeaders(res.headers);
         const from = typeof s === "object" && s.from !== undefined && s.generation !== undefined ? { store: s.from, generation: s.generation, verified: auth.mode === "keys" } : undefined;
@@ -1366,7 +1370,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
           return;
         }
         end({ status, body, bare, from, ...retryAfter });
-      });
+      };
     });
     // R6, Fact S: the stop flag is tested in the same synchronous turn as the request's bytes go to the socket (no byte
     // is written before `end`: the headers go with the body)
@@ -1769,7 +1773,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     const { entity, port, msgs, by, sender: { from } } = t, bare = msgs.flatMap((m) => (m.id === undefined ? [] : [m.id]));
     const ids = by ? bare.map((id) => `\n${JSON.stringify([...by, id])}`) : bare, named = by !== undefined;
     const asks = { ...t.sender, ...(t.key !== undefined ? { key: t.key } : {}), ...(t.from ? { sender: by![0] } : {}),
-      ...(bare.length ? { content: msgs.map((m) => contentOf(by, m)) } : {}), ...(named && bare.length ? { callers: true } : {}), ...beforeOf(msgs, named) };
+      ...(bare.length ? { content: msgs.map((m) => contentOf(runtime.inner, port, by ?? null, m)) } : {}), ...(named && bare.length ? { callers: true } : {}), ...beforeOf(runtime.inner, port, msgs, named) };
     const headers = (d: Delivery | undefined, replayed: boolean | undefined) => ({ ...(d ? retryAfterOf(d) : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) });
     if (t.unit || (from !== undefined && bare.length)) {
       runtime.receiveUnit(entity, port, msgs.map((m, k) => ({ msg: m.msg, values: m.values, id: ids[k] })), { ...asks, ack: (a, replayed) => {
@@ -1814,6 +1818,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       res.writeHead(status, hs);
       res.end(text);
     };
+    const safe = boundary(req, res, opts, (status, body) => { reply(status, body); });
+    safe(() => { serve(safe); })();
+    function serve(safe: Safe): void {
     /** 11.2, 11.6 steps 4 and 5: the sender's fencing headers, their form, and who sent them; undefined when that was answered */
     const peerOf = (mq: Buffer) => {
       const sender = senderHeaders(req.headers);
@@ -1844,7 +1851,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     };
     if (front) {
       let version = 0;
-      front(req, res, {
+      front(req, res, safe, {
         reply: (status, body, headers) => { reply(status, body, headers); },
         fenced: FENCING.some((n) => req.headers[n] !== undefined),
         peer: (raw) => {
@@ -1867,7 +1874,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     const single = PATH.exec(path), unit = single ? null : UNIT_PATH.exec(path);
     if (!single && !unit) { reply(404, { error: "not found: POST /v0/{entity}/{port}/{message}, or a unit: POST /v0/{entity}/{port}" }); return; }
     if (req.method !== "POST") { reply(405, { error: "only POST" }, { allow: "POST" }); return; }
-    readBody(req, maxBody, () => reply(413, { error: `the body is larger than ${maxBody} bytes` }, { connection: "close" }), (raw) => {
+    readBody(req, maxBody, safe, () => reply(413, { error: `the body is larger than ${maxBody} bytes` }, { connection: "close" }), (raw) => {
       if (dropped()) { req.socket.destroy(); return; }
       mq = requestString(req.method ?? "", req.url ?? "", headerOf(req.headers), raw);
       begun = runtime.takesBegun; // (from here to the entry, nothing runs another entry: one synchronous turn)
@@ -1917,16 +1924,16 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       if (single) {
         let values: Value[];
         try { values = fieldsOf(p, port, msg, body); } catch (e) { reply(400, { error: (e as Error).message }); return; }
-        const mid = req.headers["message-id"], ikey = p.provided ? req.headers["idempotency-key"] : undefined;
-        if (typeof mid === "string" && typeof ikey === "string" && mid !== ikey) { reply(400, { error: "Message-Id and Idempotency-Key differ: in durable mode the key is the message id (Q8)" }); return; }
-        const id = typeof mid === "string" ? mid : typeof ikey === "string" ? ikey : undefined;
+        let id: string | undefined;
+        // (Q8: in durable mode the key is the message id)
+        try { const n = namesOf(req.headers, p.provided, false); id = n.id ?? n.idem; } catch (e) { reply(400, { error: describeThrown(e) }); return; }
         // a hand-off of a VIZ sender (its fencing headers, and an id) is a unit of one message: taken, or refused
         // whole, as on the unit path: a message that the step rejects is taken from the network, and its answer is a 200
         // that says so (L0-F16: 409 or 429 would have the sender hand it again); its shape is a single message's
         if (sender.from !== undefined && id) {
           try {
             runtime.receiveUnit(entity, port, [{ msg, values, id }], {
-              ...key, ...sender, ...beforeOf([{ msg, values, id }], false),
+              ...key, ...sender, ...beforeOf(runtime.inner, port, [{ msg, values, id }], false),
               ack: (a: UnitAnswer, replayed) => {
                 const d = a.deliveries[0];
                 if (!d) { reply(500, { outcome: "error", error: "the unit was not answered" }); return; }
@@ -1940,7 +1947,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         }
         try {
           runtime.receive(entity, port, msg, values, {
-            ...(id !== undefined ? { id } : {}), ...key, ...sender, ...beforeOf([{ msg, values, ...(id !== undefined ? { id } : {}) }], false),
+            ...(id !== undefined ? { id } : {}), ...key, ...sender, ...beforeOf(runtime.inner, port, [{ msg, values, ...(id !== undefined ? { id } : {}) }], false),
             // Q8: on a provides port a request with an id may repeat one whose step committed; on a requires port a copy
             // of a reply is discarded by the step (rule 3), as in 0.1
             retry: id !== undefined && p.provided,
@@ -1966,7 +1973,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       } catch (e) { reply(400, { error: (e as Error).message }); return; }
       try {
         runtime.receiveUnit(entity, port, msgs, {
-          ...key, ...sender, ...beforeOf(msgs, false),
+          ...key, ...sender, ...beforeOf(runtime.inner, port, msgs, false),
           ack: (a: UnitAnswer, replayed) => {
             // a deferred unit has its deferral's Retry-After, as a single message has (11.5); one deferred by retention by
             // age, its retry_in in the body too, where a VIZ sender reads it
@@ -1979,6 +1986,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       } catch (e) { fail(e); }
       if (!answered) reply(500, { outcome: "error", error: "the unit was not answered" });
     });
+    }
   });
 
   // a server that cannot listen (its port taken, or refused at once): the run ends as at a crash (no stop record), with nothing armed

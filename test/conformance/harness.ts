@@ -372,7 +372,8 @@ export interface Transport {
   deliver(port: string, msg: string, values: Value[], id: string, externals: boolean[], key?: Value, sender?: Value): Promise<Did>;
   /** item 9: the value of a read, as the runtime gives it */
   read?(port: string, read: string, args: unknown[], sender?: Value): Promise<Value>;
-  /** the peer took the message, or the network lost it: either way the runtime settles it */
+  /** the peer took the message, or the network lost it: either way the runtime settles it. `id`: what the runtime settles it
+   *  by, its `ref` where it has one (F1: a reply given again has the id of the first) */
   settle(port: string, id: string, how: "taken" | "lost"): Promise<void>;
   /** the runtime's state for the comparison */
   snapshot(): Promise<{ variables: unknown; protocol: unknown; in_flight: Record<string, string[]>; now?: number; timers?: Record<string, number> }>;
@@ -543,7 +544,8 @@ export function inProcess(generated: Generated, service: RService, entity: strin
   };
 }
 
-interface Flying { m: string; a: Value[]; id: string; d?: 1; key?: Value }
+/** `ref`: what the transport settles a message from the component by, where its id is another's too (F1) */
+interface Flying { m: string; a: Value[]; id: string; ref?: string; d?: 1; key?: Value }
 
 /** A message as viz run shows it in `in_flight` (an instant in flight has no value yet: it is chosen at arrival). */
 const show = (port: RService["ports"][number], f: Flying) => {
@@ -675,7 +677,7 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
       if (sem.kind[i] === "exchange" && !ports[i].provided) exch[i] = o.key;
       // a date comes off the wire as the model's unit index (F5b)
       const a = datesOf(ports[i].contract.messages.get(o.msg)!.fields, o.values, "in") as Value[];
-      q(fromComp, slot(i, o.key)).push({ m: o.msg, a, id: o.id, ...(o.key !== undefined ? { key: o.key } : {}) });
+      q(fromComp, slot(i, o.key)).push({ m: o.msg, a, id: o.id, ...(o.ref !== undefined ? { ref: o.ref } : {}), ...(o.key !== undefined ? { key: o.key } : {}) });
     }
   };
   // with time: the runtime's instants, from the start of the trace, as viz run shows them
@@ -750,13 +752,13 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
       case "env_receive": {
         const f = q(fromComp, sl).splice(act.index ?? 0, 1)[0];
         if (!f) return `step ${k + 1} (${JSON.stringify(act)}): nothing from the component on that slot; held: ${JSON.stringify([...fromComp])}`;
-        if (!f.d) await net.settle(act.port, f.id, "taken");
+        if (!f.d) await net.settle(act.port, f.ref ?? f.id, "taken");
         break;
       }
       case "lose": {
         const qu = act.queue === "to_component" ? q(toComp, sl) : q(fromComp, sl);
         const [f] = qu.splice(act.index, 1);
-        if (act.queue === "from_component" && !f.d) await net.settle(act.port, f.id, "lost");
+        if (act.queue === "from_component" && !f.d) await net.settle(act.port, f.ref ?? f.id, "lost");
         break;
       }
       case "dup": {
@@ -1057,6 +1059,32 @@ export function replayEnd(ir: Exclude<RunResult, { result: "error" }>, n: number
 const writtenOf = (pair: Pair, a: Action): Action => (a.type === "env_send"
   ? { ...a, values: datesOf(pair.service.portByName.get(a.port)!.contract.messages.get(a.msg)!.fields, a.values, "out") as Value[] }
   : a);
+
+/**
+ * Whether the model refuses for `queue_full` the last of the first `n` steps of a trace, where the receipts at the steps `left`
+ * did not happen by then (the peer takes those messages later): a run of the model of its own, in which the messages stay in
+ * their queues, so that the indices of the later actions on them count these too. `appended`: the messages that each step sent.
+ * False too where the peer cannot do the rest of the trace without them: the refusal is then of a step that the model takes.
+ */
+export function refusedLater(pair: Pair, trace: Trace, n: number, left: ReadonlySet<number>, appended: CopyPlan["appended"]): boolean {
+  const sem = semantics(pair), at = (port: string, key: Value | undefined) => { const i = pair.service.ports.findIndex((p) => p.name === port); return sem.kind[i] === "keyed" ? `${i}|${JSON.stringify(key)}` : `${i}|`; };
+  // the queues from the component, each message with whether the trace's peer took it (`gone`)
+  const lists = new Map<string, { gone?: true }[]>(), out: TraceStep[] = [];
+  for (let k = 0; k < n; k++) {
+    const { act, externals } = trace.steps[k], sl = act.port === undefined ? "" : at(act.port, act.key), l = lists.get(sl) ?? [];
+    const from = act.type === "env_receive" || ((act.type === "lose" || act.type === "dup") && act.queue === "from_component");
+    const e = from ? l.filter((x) => !x.gone)[act.index ?? 0] : undefined, x = e ? l.indexOf(e) : -1;
+    if (left.has(k)) { if (!e) return false; e.gone = true; continue; }
+    if (from && act.type === "dup") l.push({});
+    else if (from) l.splice(x, 1);
+    if (act.type === "timeout") lists.delete(sl);
+    const { index: _, ...rest } = act as Action & { index?: number };
+    out.push({ act: from && (x > 0 || act.type !== "env_receive") ? { ...rest, index: x } as Action : act, externals });
+    for (const m of appended[k] ?? []) { const q = at(m.port, m.key); lists.set(q, [...(lists.get(q) ?? []), {}]); }
+  }
+  const ir = run(pair.service, new DslComponent(pair.component, pair.service), { trace: out.map((s) => ({ act: writtenOf(pair, s.act), externals: s.externals.map((result) => ({ result })) })) });
+  return ir.result === "violation" && ir.kind === "queue_full" && ir.steps.length - 1 === out.length;
+}
 
 function extendedOnce(pair: Pair, trace: Trace, plan: CopyPlan, lost: boolean): Extended {
   const ports = pair.service.ports;

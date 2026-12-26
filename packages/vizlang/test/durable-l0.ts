@@ -1776,6 +1776,8 @@ service S { provides p: C  external pure ok(v: V): bool }
   const given = await givenUp(tmp, Runtime);
   const room = await roomLeft(tmp, Runtime) ?? await roomLater(tmp, Runtime) ?? await nestedRoom(tmp, Runtime), entries = await entriesHeld(tmp, Runtime);
   out.push({ id: "L0-F9 (the room of the queue)", fixed: !room, saw: room ?? "past what the followed run that passed the fewest has taken, a send is queue_full, by a timer too; a timeout's own queue starts empty" });
+  const shown = await roomShown(tmp, Runtime) ?? await roomStarts(tmp, Runtime) ?? await roomWork(tmp, Runtime) ?? await roomOfTwo(tmp, Runtime) ?? await sentAgain(tmp) ?? await sentEarly(tmp) ?? await sameRequest(tmp);
+  out.push({ id: "L0-F23 (the room of a queue out of order)", fixed: !shown, saw: shown ?? "a message that the peer sends only after it took what was sent shows its room, with no settlement; one that may have crossed it shows none, and the send is queue_full" });
   out.push({ id: "L0-F13 (the bound of the conversations held)", fixed: !entries, saw: entries ?? "at the provides end alone, for an opening alone: 200 are taken at the requires end, and a message that opens nothing is rejected; the host is told of those the component opens too" });
   out.push({ id: "L0-F11 (a client that gives a deferred message up)", fixed: !given, saw: given ?? "its next message implies no receipt that it does not owe, and the retries write once" });
   out.push({ id: "L0-F8 (a timeline value outside its window)", fixed: !line, saw: line ?? "Again is taken with Expired in flight, and does not settle it" });
@@ -2014,7 +2016,7 @@ service S { requires cli: Cli max 1  provides adm: Adm }`, `component C for S { 
   for (const o of [...h.sent]) h.rt.settle("e", "cli", o.id);
   if (h.say("cli", "M") !== "received") return "M is not taken";
   const now = h.rt.exportInstance("e")!, its = (d: Stored) => d.peer.find(([, x]) => x.log.length)!, [qk, side] = its(now), V = h.sent.at(-1)!.id;
-  if (now.sides !== 1) return `the mark of an instance with a side is ${now.sides}, and the rules of the sides are number 1`;
+  if (now.sides !== 3) return `the mark of an instance with a side is ${now.sides}, and the rules of the sides are number 3`;
   const cfg = side.cfg.filter((c) => c.e === "RM");
   if (!cfg.length || cfg.length === side.cfg.length) return `the peer is at ${side.cfg.map((c) => c.e).join()}, which a version before rule 5 has too`;
   const old = olderWriter(now, now.peer.map(([k, x]) => [k, k === qk ? { ...x, cfg } : x]));
@@ -2035,7 +2037,37 @@ service S { requires cli: Cli max 1  provides adm: Adm }`, `component C for S { 
   // no side, no mark: what is stored of a program without conversations and queues is as it was
   h.rt.importInstance("e", { ...now, peer: [], sides: undefined });
   if ("sides" in h.rt.exportInstance("e")!) return "an instance with no side has a mark";
-  return await storedPlain(tmp, R) ?? (bound ? null : await storedRounds(tmp, R));
+  return await storedCounts(tmp, R) ?? await storedPlain(tmp, R) ?? await storedCrossed(tmp, R) ?? (bound ? null : await storedRounds(tmp, R));
+}
+/** The rules number 2 wrote n messages of a kind as n entries, which these would read as one: the peer, which can send N after the first of
+ *  two A, would have taken both. */
+async function storedCounts(tmp: string, R: typeof Runtime): Promise<string | null> {
+  const rt = new R(await loadGenerated(load(`contract Cli { message M  message N  message A  order none  queue 2  protocol { initial I  I ? M -> P  P ! A -> Q  Q ! A -> S  Q ? N -> T  S ? N -> T  T ? N -> T } }
+service S { provides cli: Cli }`, "component C for S { on cli?M { send cli!A  send cli!A }  on cli?N { } }"), tmp, "stored-counts"), { output: () => {} });
+  if (rt.receive("e", "cli", "M", [], { id: "m" }).outcome !== "received") return "M is not taken";
+  const now = rt.exportInstance("e")!, two = "\u00052\u0005A", apart = (l: string[]) => l.flatMap((x) => (x === two ? ["\u0005A", "\u0005A"] : [x]));
+  if (!now.peer.some(([, x]) => x.cfg.some((c) => c.f.includes(two)))) return "no configuration has two A to take";
+  const before = now.peer.map(([k, x]) => [k, { ...x, cfg: x.cfg.map((c) => ({ ...c, f: apart(c.f), u: apart(c.u) })) }] as (typeof now.peer)[number]);
+  for (const [what, d, want] of [["these rules", now, 2], ["the rules number 2", { ...now, peer: before, sides: 2 }, 2], ["the rules number 2, read as these", { ...now, peer: before }, 0]] as [string, Stored, number][]) {
+    rt.importInstance("e", d);
+    const got = rt.receive("e", "cli", "N", [], { id: "n" }).outcome, left = rt.snapshot("e").in_flight.cli?.length ?? 0;
+    if (got !== "received" || left !== want) return `two A in flight, and a side of ${what}: N is ${got}, and ${left} stay in flight, not ${want}`;
+  }
+  return null;
+}
+/** The same out of order, with nothing in flight as the side is read: the peer sent A and then B, and B came first. The component's
+ *  state does not say that A is still on its way, so A, once it comes, is no word that the peer took the X sent meanwhile. */
+async function storedCrossed(tmp: string, R: typeof Runtime): Promise<string | null> {
+  for (const [k, [none, fault]] of [["order none", ""], ["", "faults { reorder 1 on cli }"]].entries()) {
+    const rt = new R(await loadGenerated(load(`contract Adm { message Go  queue 1  protocol { initial I  I ? Go -> I } }
+contract Cli { message A  message B  message X  ${none}  queue 2  protocol { initial I  I ? A -> S  I ? B -> T  S ? B -> T  T ! X -> I } }
+service S { provides cli: Cli  provides adm: Adm  ${fault} }`, "component C for S { on cli?A { }  on cli?B { }  on adm?Go { send cli!X } }"), tmp, `stored-crossed-${k}`), { output: () => {} });
+    const say = (port: string, m: string) => rt.receive("e", port, m, [], { id: m }).outcome, b = say("cli", "B"), d = rt.exportInstance("e")!;
+    rt.importInstance("e", olderWriter(d, d.peer));
+    const got = [b, say("adm", "Go"), say("cli", "A")].join(), left = rt.snapshot("e").in_flight.cli?.length ?? 0;
+    if (got !== "received,received,received" || left !== 1) return `an older side out of order (${none || fault}): B, Go and the A sent before B are ${got}, with ${left} messages in flight, and the X of Go is not taken`;
+  }
+  return null;
 }
 /** The same on a port without conversations: the followed run of a widened side is where the component is, so an answer of the
  *  peer that comes before the settlement of what it took leaves room for the component's own. */
@@ -2242,8 +2274,9 @@ async function timedOut(tmp: string, R: typeof Runtime): Promise<string | null> 
   for (const [kind, fault] of [["keyed", ""], ["provided", ""], ["instance", ""], ["exchange", ""], ["keyed", "loss"], ["keyed", "dup"], ["keyed", "reorder"], ["provided", "loss"], ["provided", "dup"]] as const) {
     const h = await host("retry", kind, fault);
     for (let k = 0; k < 70; k++) { const d = h.time(); if (d !== "received") return `${h.name}: timeout ${k + 1} is ${d}`; }
-    const { log } = sideOf(h)[1], got = h.say("cli", "Rep", "r");
-    if (log.length !== 1 || got !== "received") return `${h.name}: after 70 timeouts the side has ${log.length} messages, and the answer is ${got}`;
+    // (out of order the messages that the peer may not have are those of their kind that `f` counts, and the log is empty)
+    const { log, cfg } = sideOf(h)[1], kind1 = h.sent.at(-1)!.msg, owed = fault === "reorder" ? log.length + Math.max(...cfg.map((c) => c.f.filter((m) => m.replace("\u0005", "") === kind1).length)) : log.length, got = h.say("cli", "Rep", "r");
+    if (owed !== 1 || got !== "received") return `${h.name}: after 70 timeouts the side has ${owed} messages, and the answer is ${got}`;
   }
   // (`first`: the peer took the first Open and its settlement came, so the timeout discards nothing, and the side does not show it)
   for (const kind of ["keyed", "provided", "instance", "exchange"] as const) for (const [what, times, takes, first] of [["room", 1, 0, 0], ["retry", 70, 0, 0], ["retry", 1, 1, 0], ["room", 1, 0, 1]] as const) {
@@ -2370,6 +2403,105 @@ service S { ${side} cli: Cli max 1  time { timer lag 1ms } }`, `component C for 
     if (got !== want) return `the ${what} with 5 messages in flight that the peer took is ${got}, and not ${want}`;
   }
   return null;
+}
+
+/** L0-F23: the room of a queue that is not in order, with no settlement heard: a message that the peer can send only after it took what
+ *  the component sent shows that room, and one that it may have sent before shows none. (`t`: the timer fires.) `narrow`: with a bound at
+ *  its smallest, the refusals alone */
+async function roomShown(tmp: string, R: typeof Runtime, narrow = false): Promise<string | null> {
+  const cases = [
+    ["ping-pong", 1, "I ? M -> W  W ! A -> I", "on cli?M { send cli!A }", "M M M M M M", ""],
+    ["two messages in a step", 2, "I ? M -> I  I ! A -> P  P ! A -> P  P ? X -> I", "on cli?M { send cli!A  send cli!A }  on cli?X { send cli!A }", "M X X X X", ""],
+    ...[9, 16].map((n) => [`${n} messages in a step`, n, `I ? M -> P0  ${Array.from({ length: n }, (_x, j) => `P${j} ! A -> ${j === n - 1 ? "I" : `P${j + 1}`}`).join("  ")}`, `on cli?M { ${"send cli!A  ".repeat(n)} }`, "M M M", ""] as const),
+    ["a timer", 1, "I ? M -> S  S ! A -> J  J ? M -> K  K ! B -> E", "on cli?M { if n == 0 { n = 1  send cli!A } else { start t after 5ms } }  on t { send cli!B }", "M M t", ""],
+    ["a message that the peer took and that settles as lost, and one like it on its way", 2, "I ? M -> P  P ! A -> Q  Q ! A -> R  Q ? N -> S  R ? N -> S  S ? X -> T  T ! B -> U  U ! B -> E", "on cli?M { send cli!A  send cli!A }  on cli?N { }  on cli?X { send cli!B  send cli!B }", "M N lost X", "X"],
+    ["a message that needs no answer", 1, "I ? M -> I  I ! A -> I", "on cli?M { send cli!A }", "M M", "M"],
+    ["one of two messages in a step", 2, "I ? M -> I  I ! A -> P  P ! A -> P  P ? X -> I", "on cli?M { send cli!A  send cli!A }  on cli?X { send cli!A  send cli!A }", "M X", "X"],
+    ["one of two kinds, in the step that settles it", 2, "I ? M -> P  P ! A -> Q  Q ! B -> R  R ? N -> S  Q ? N -> F  F ! B -> S  S ! X -> G  G ! X -> T", "on cli?M { send cli!A  send cli!B }  on cli?N { send cli!X  send cli!X }", "M N", "N"],
+    ["a timer, and a message that may have crossed", 1, "I ? M -> S  S ! A -> J  J ? M -> K  S ? M -> T  T ! A -> K  K ! B -> E", "on cli?M { if n == 0 { n = 1  send cli!A } else { start t after 5ms } }  on t { send cli!B }", "M M t", "t"],
+  ] as const;
+  for (const side of ["provides", "requires"] as const) for (const [k, how] of [["order none", ""], ["", "faults { reorder 1 on cli }"], ["order none", "faults { loss 1 on cli }"]].entries()) for (const [c, [name, queue, protocol, on, steps, refused]] of cases.entries()) {
+    if (narrow && !refused) continue;
+    const its = side === "provides" ? protocol : protocol.replace(/[?!]/g, (d) => (d === "?" ? "!" : "?")), msgs = ["M", "N", "X", "A", "B"].filter((m) => new RegExp(` ${m} `).test(protocol));
+    const due: Scheduled[] = [], sent: Outbound[] = [], now = { t: 1000 };
+    const rt = new R(await loadGenerated(load(`contract Cli { ${msgs.map((m) => `message ${m}`).join("  ")}  ${how[0]}  queue ${queue}  protocol { initial I  ${its} } }
+service S { ${side} cli: Cli  ${how[1]}  ${/ t /.test(on) ? "time { timer lag 1ms }" : ""} }`, `component C for S { var n: int[0..1] = 0  ${/ t /.test(on) ? "timer t  " : ""}${on} }`), tmp, `shown-${side}-${k}-${c}`), { output: (o) => { sent.push(o); }, clock: () => now.t, schedule: (x) => { due.push(x); } });
+    const got = steps.split(" ").map((m, j) => {
+      let d: Delivery | undefined | null;
+      if (m === "lost") { rt.settle("e", "cli", sent[0].id, "lost"); return "received"; }
+      if (m === "t") { const x = due.at(-1)!; if (!("timer" in x)) return "no timer"; now.t = x.at; d = rt.fire("e", x.timer, x.generation, x.key); } else d = rt.receive("e", "cli", m, [], { id: `i${j}` });
+      return `${d?.outcome}${d?.violation ? ` ${d.violation.kind}` : ""}`;
+    });
+    const want = steps.split(" ").map((_m, j, all) => (refused && j === all.length - 1 ? "violation queue_full" : "received"));
+    if (got.join() !== want.join()) return `${name}, ${side}, ${how.filter(Boolean).join(", ")}: ${steps} are ${got.join()}, and not ${want.join()}`;
+  }
+  return null;
+}
+
+/** L0-F23 at the start of a keyed conversation, whose peer may have sent a Q of the one before that came late: the Q that shows that A was
+ *  taken has its room, also where the peer may end the conversation in between, and with a kind that it may send at any time. A Q that the
+ *  peer may have sent without A shows none. */
+async function roomStarts(tmp: string, R: typeof Runtime): Promise<string | null> {
+  for (const [c, [what, more, protocol, want]] of ([["the peer may end it", "", "I ? Q -> W  W ! A -> T  T ? Q -> W  T ? E -> Z", ""], ["the peer never ends it", "", "I ? Q -> W  W ! A -> T  T ? Q -> W", ""], ["each has one answer", "", "I ? Q -> W  W ! A -> Z", ""],
+    ["the peer may send N at any time", "message N", "I ? Q -> W  W ! A -> T  T ? N -> T  T ? Q -> W  T ? E -> Z", ""], ["the peer may ask twice", "", "I ? Q -> W  W ? Q -> W  W ! A -> T  T ? Q -> W  T ? E -> Z", "queue_full"]] as const).entries())
+    for (const [k, how] of [["order none", ""], ["", "faults { reorder 1 on p }"]].entries()) {
+      const rt = new R(await loadGenerated(load(`type K = opaque
+contract C { key k: K  message Q  message A  ${protocol.includes("? E") ? "message E" : ""}  ${more}  ${how[0]}  queue 1  protocol { initial I  ${protocol} } }
+service S { provides p: C max 2  ${how[1]} }`, `component X for S { on p[k]?Q { send p[k]!A }${protocol.includes("? E") ? "  on p[k]?E { }" : ""}${more ? "  on p[k]?N { }" : ""} }`), tmp, `starts-${c}-${k}`), { output: () => {} });
+      const got = Array.from({ length: 6 }, (_x, j) => { const d = rt.receive("e", "p", "Q", [], { id: `q${j}`, key: "#a" }); return d.violation?.kind ?? d.outcome; });
+      if (got[0] !== "received" || got.slice(1).some((x) => x !== (want || "received"))) return `a keyed conversation, ${how.filter(Boolean).join()}, ${what}: six Q with no settlement are ${got.join()}`;
+    }
+  return null;
+}
+
+/** L0-F23, the work of a delivery out of order, by count: how often the rules look up a state of the contract. A larger `queue` makes no more of it, and a
+ *  side has one entry for each kind at most. (`queue` messages with no settlement, and after each hundred two of the peer.) */
+async function roomWork(tmp: string, R: typeof Runtime): Promise<string | null> {
+  const shapes = [["I ? M -> I  I ? N -> J  J ? M -> I  J ? N -> J  I ! A -> I  I ! B -> J  J ! A -> J  J ! B -> I", ["M", "N"], ["A", "B"]],
+    ["I ? M -> W  W ! A -> T  T ? M -> W  T ? N -> E", ["M", "N"], ["A"]], ["I ? M -> J  J ? M -> I  I ! A -> I  I ! B -> I  J ! A -> I  J ! B -> I", ["M"], ["A", "B"]], ["I ? M -> W  W ? N -> W  W ! A -> W  W ! B -> W  W ? M -> V  V ? N -> W", ["M", "N"], ["A", "B"]]] as const;
+  for (const [s, [protocol, its, mine]] of shapes.entries()) for (const keyed of [false, true]) {
+    const most: [first: number, later: number][] = [];
+    for (const queue of [100, 1000]) {
+      const at = keyed ? "[k]" : "", go = keyed ? "(k: K)" : "";
+      const g = await loadGenerated(load(`type K = opaque
+contract C { ${keyed ? "key k: K  " : ""}${[...its, ...mine].map((m) => `message ${m}`).join("  ")}  order none  queue ${queue}  protocol { initial I  ${protocol} } }
+contract T { ${mine.map((m) => `message T${m}${go}`).join("  ")}  protocol { initial I  ${mine.map((m) => `I ? T${m} -> I`).join("  ")} } }
+service S { provides p: C${keyed ? " max 3" : ""}  provides t: T }`, `component X for S { ${its.map((m) => `on p${at}?${m} { }`).join("  ")}  ${mine.map((m) => `on t?T${m}${keyed ? "(k)" : ""} { send p${at}!${m} }`).join("  ")} }`), tmp, `work-${s}-${keyed}-${queue}`);
+      const rt = new R(g, { output: () => {} }), ct = rt.service.portByName.get("p")!.contract, get = ct.trans.get.bind(ct.trans);
+      let looks = 0, worst = 0, id = 0;
+      ct.trans.get = (e) => { looks++; return get(e); };
+      const say = (port: string, m: string): string => {
+        looks = 0;
+        const d = rt.receive("e", port, m, port === "t" && keyed ? ["#a"] : [], { id: `i${id++}`, ...(port === "p" && keyed ? { key: "#a" } : {}) });
+        worst = Math.max(worst, looks);
+        return d.outcome;
+      };
+      say("p", "M"); // (the first makes the start, once for each port)
+      const first = worst;
+      worst = 0;
+      for (let j = 0; j < queue; j++) { say("t", `T${mine[j % mine.length]}`); if (j % 100 === 99) for (const m of its) say("p", m); }
+      const long = Math.max(...rt.exportInstance("e")!.peer.flatMap(([, x]) => x.cfg.flatMap((c) => [c.f.length, c.u.length])));
+      if (long > its.length + mine.length) return `${protocol}${keyed ? ", keyed" : ""}, queue ${queue}: a list of a side has ${long} entries, for ${its.length + mine.length} kinds`;
+      most.push([first, worst]);
+    }
+    const [[a, b], [c, d]] = most;
+    if (c > 2 * a || d > 2 * b || d > 1_000) return `${protocol}${keyed ? ", keyed" : ""}: the first delivery and the costliest later one look a state up ${a} and ${b} times with a queue of 100, and ${c} and ${d} times with one of 1,000`;
+    if (process.env.L0_WIDE) console.log(`    work ${s} ${keyed}: ${most.join(" ")}`);
+  }
+  return null;
+}
+
+/** L0-F23 where a step sends on two ports out of order: each queue has the room of its own peer. The client's M shows that it took
+ *  the A before; the A that goes to the other peer with it waits for that peer's word, or for its settlement. */
+async function roomOfTwo(tmp: string, R: typeof Runtime): Promise<string | null> {
+  const rt = new R(await loadGenerated(load(`contract Cli { message M  message A  order none  queue 1  protocol { initial I  I ? M -> W  W ! A -> I } }
+contract Back { message B  message P  order none  queue 1  protocol { initial I  I ? B -> W  W ? B -> W  W ! P -> I } }
+service S { provides cli: Cli  requires be: Back }`, "component C for S { on cli?M { send cli!A  send be!B }  on be?P { } }"), tmp, "room-two"), { output: () => {} });
+  let n = 0;
+  const say = (port: string, m: string) => { const d = rt.receive("e", port, m, [], { id: `i${n++}` }); return `${d.outcome}${d.violation ? ` ${d.violation.kind}` : ""}`; };
+  const got = [say("cli", "M"), say("cli", "M"), say("be", "P"), say("cli", "M"), say("cli", "M")].join();
+  const want = "received,violation queue_full,received,received,violation queue_full";
+  return got === want ? null : `a step that sends on two ports out of order: M, M, the other peer's P, M and M are ${got}, and not ${want}`;
 }
 
 /** Rule 4: the bound on the conversations held is at the `provides` end alone, and holds back openings alone. A message
@@ -3007,6 +3139,131 @@ async function closedOverHttp(tmp: string): Promise<string | null> {
   } catch (e) { return `threw ${(e as Error).message}`; } finally { release(); await h.close(); client.close(); }
 }
 
+/** L0-F23 over HTTP: a client whose answer was lost sends the same request again, named by either header or by both. It is no
+ *  second M, which the client would send only after it took X: X stays in flight, and Y has no room. */
+async function sentAgain(tmp: string, H?: typeof import("../src/runtime/http.js")): Promise<string | null> {
+  const { serveHttp, serveDurable } = H ?? await import("../src/runtime/http.js"), { MemoryStore } = await import("../src/runtime/store/memory.js"), http = await import("node:http");
+  // (a program with a read or a sender has an adapter of its own, and so has a host with `authenticate` or `cors`)
+  const make = (read: boolean, sender: boolean) => loadGenerated(load(`type K = opaque
+contract Q { key k: K  message A  message M  message X  message Y  order none  queue 1  protocol { initial S0  S0 ? A -> S1  S1 ? M -> T1  T1 ! X -> T2  T2 ? M -> T3  T3 ! Y -> E }${read ? "  read N: int[0..1]" : ""} }
+contract Adm { message TX(k: K)  message TY(k: K)  queue 9  protocol { initial I  I ? TX -> I  I ? TY -> I } }
+service V { provides cli: Q${sender ? " from K" : ""} max 3  provides adm: Adm${sender ? `  allow { cli?A by any  cli?M by any${read ? "  cli@N by any" : ""} }` : ""} }`, `component C for V { ${read ? "read N = 0  " : ""}on cli[k]?A { }  on cli[k]?M { }  on adm?TX(k) { send cli[k]!X }  on adm?TY(k) { send cli[k]!Y } }`), tmp, `sent-again-${read}-${sender}`);
+  const plain = await make(false, false), read = await make(true, false), sender = await make(false, true), authenticate = () => "#s";
+  const client = http.createServer((q) => { q.resume(); }); // (X is on its way: it is not answered)
+  await new Promise<void>((ok) => client.listen(0, "127.0.0.1", ok));
+  const peers = { cli: `http://127.0.0.1:${(client.address() as { port: number }).port}` };
+  try {
+    for (const [what, durable, g, o] of [["serveHttp", false, plain, {}], ["serveHttp with `authenticate`", false, plain, { authenticate }], ["serveHttp with `cors`", false, plain, { cors: { origins: ["http://localhost:5173"] as string[] } }],
+      ["serveHttp of a program with a read", false, read, {}], ["serveHttp of a program with a sender", false, sender, { authenticate }], ["serveDurable", true, plain, {}], ["serveDurable with `authenticate`", true, plain, { authenticate }]] as const) for (const names of [["message-id"], ["idempotency-key"], ["message-id", "idempotency-key"]]) {
+      const h = !durable ? await serveHttp(g, { onNotice: () => {} }, { peers, onLost: () => {}, ...o } as never) : await serveDurable(g, { store: new MemoryStore(), generation: 1, peerAuth: "none", peers, onNotice: () => {}, onBreach: () => {}, ...o } as never);
+      const post = async (at: string, id: string, body: object, headers = Object.fromEntries(names.map((n) => [n, id]))) => {
+        const r = await fetch(`${h.url}/v0/e/${at}`, { method: "POST", headers: { "content-type": "application/json", ...(at.startsWith("cli") ? { "conversation-key": "#a" } : {}), ...headers }, body: JSON.stringify(body) });
+        await r.text();
+        return `${r.status}${r.headers.get("idempotent-replayed") ? " replayed" : ""}`;
+      };
+      try {
+        const got = [await post("cli/A", "a", {}), await post("cli/M", "m", {}), await post("adm/TX", "t", { k: "#a" }), await post("cli/M", "m", {}), await post("adm/TY", "u", { k: "#a" }), await post("cli/M", "n", {}, { "message-id": "n", "idempotency-key": "o" })].join();
+        if (got !== "200,200,200,200 replayed,500,400") return `${what}, a request named by ${names.join(" and ")} and sent again: A, M, TX, M again, TY, and one with two names: ${got}`;
+      } finally { client.closeAllConnections(); await h.close(); }
+    }
+    return null;
+  } finally { client.closeAllConnections(); client.close(); }
+}
+
+/** L0-F23 over HTTP, item9-proof.md 3.11, 8: a request sent again with its value in another form of the wire is the same request, in each adapter, for each
+ *  type, also once the clock and the counter have moved out of the value's window; one with another value is not, where the adapter compares
+ *  (`serveDurable` with neither reads, senders, `authenticate` nor `cors` keeps no content). An empty name is none. */
+async function sameRequest(tmp: string, H?: typeof import("../src/runtime/http.js")): Promise<string | null> {
+  const { serveHttp, serveDurable } = H ?? await import("../src/runtime/http.js"), { MemoryStore } = await import("../src/runtime/store/memory.js"), t0 = Date.UTC(2027, 0, 2);
+  // (the forms of one value, another value, and a text that is none, but is how the component has the first)
+  const types: [what: string, decl: string, type: string, forms: string[], other: string, none?: string][] = [
+    ["int", "", "int[-9..9]", ["1", "1.0", "10e-1"], "2"], ["int zero", "", "int[-9..9]", ["0", "-0", "-0.0"], "1"], ["bool", "", "bool", ["true", " true "], "false"],
+    ["enum", "type E = enum { Red, Blue }", "E", ['"Red"', '"\\u0052ed"'], '"Blue"'], ["opaque", "type K = opaque", "K", ['"#\u00e9"', '"#\\u00e9"'], '"#e\u0301"'],
+    ["ordered", "type O = ordered", "O", ["12.5", '"12.5"', '"12.50"', "1.25e1"], "12.25", '"~12.5"'], ["ordered, large", "type O = ordered", "O", ['"9007199254740993"', '"9007199254740993.0"'], '"9007199254740992"'],
+    ["date", "type D = date 1d in @2027-01-01 .. @2027-01-04 zone +00:00", "D", ['"2027-01-02"', '"2027-01-02T00:00"', '"@2027-01-02T00:00:00.000"'], '"2027-01-03"', "1"],
+    ["date with an offset", "type D = date 1h in @2027-01-01T00:00 .. @2027-01-04T00:00 zone -03:00", "D", ['"2027-01-02T09:00"', '"2027-01-02T09:00:00"', '"2027-01-02T09:00:00.0"'], '"2027-01-02T10:00"', "33"],
+    ["date of a named zone", "type D = date 1h in @2027-10-30T00:00 .. @2027-11-01T23:00 zone Europe/Paris", "D", ['"2027-10-31T02:00"', '"2027-10-31T02:00:00"'], '"2027-10-31T03:00"', "26"],
+    ["instant", "", "time[0ms..10ms]", [`${t0}`, `${t0}.0`, `${t0 / 1e5}e5`], `${t0 + 1}`], ["timeline", "type L = timeline", "L[0..1]", ["5", "5.0", "50e-1"], "4"]];
+  for (const [n, [what, decl, type, forms, other, none]] of types.entries()) {
+    const g = await loadGenerated(load(`${decl}
+contract C { message M(v: ${type})  protocol { initial I  I ? M -> I } }
+service S { ${decl.includes("Europe") ? "tz 2026f  " : ""}provides cli: C${type.startsWith("time") ? "  time { timer lag 1ms }" : ""} }`, "component X for S { on cli?M(v) { } }"), tmp, `same-${n}`);
+    for (const [mode, durable, compares, o] of [["serveHttp", false, true, {}], ["serveHttp with `cors`", false, true, { cors: { origins: ["http://localhost:5173"] } }], ["serveDurable", true, false, {}], ["serveDurable with `cors`", true, true, { cors: { origins: ["http://localhost:5173"] } }]] as const) {
+      const at = { now: t0, line: 5 }, host = { onNotice: () => {}, onBreach: () => {}, onRequestError: () => {}, clock: () => at.now, counters: { L: () => at.line } };
+      const h = !durable ? await serveHttp(g, host as never, { peers: {}, ...o } as never) : await serveDurable(g, { store: new MemoryStore(), generation: 1, peerAuth: "none", peers: {}, ...host, ...o } as never);
+      const send = async (path: string, body: string, headers: Record<string, string>) => {
+        const r = await fetch(`${h.url}/v0/e/${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body }), { code } = await r.json() as { code?: string };
+        return `${r.status}${code ? ` ${code}` : ""}${r.headers.get("idempotent-replayed") ? " replayed" : ""}`;
+      };
+      const unit = (v: string, id: string) => send("cli", `{"messages":[{"message":"M","id":"${id}","fields":{"v":${v}}}]}`, {});
+      try {
+        for (const name of ["message-id", "idempotency-key"]) {
+          Object.assign(at, { now: t0, line: 5 });
+          const one = (v: string) => send("cli/M", `{"v":${v}}`, { [name]: name }), got = [await one(forms[0])];
+          Object.assign(at, { now: t0 + 60_000, line: 50 });
+          for (const v of forms) got.push(await one(v));
+          if (compares) got.push(await one(other));
+          const want = ["200", ...forms.map(() => "200 replayed"), ...(compares ? ["409 runtime.id_reuse"] : [])];
+          if (got.join() !== want.join()) return `${mode}, ${what}, named by ${name}: ${[forms[0], ...forms, ...(compares ? [other] : [])].join(" ")} are ${got.join()}, and not ${want.join()}`;
+          const bad = none !== undefined && compares ? await one(none) : "400";
+          if (!bad.startsWith("4")) return `${mode}, ${what}, named by ${name}: ${none} after ${forms[0]} is ${bad}`;
+        }
+        if (durable && compares) {
+          Object.assign(at, { now: t0, line: 5 });
+          const got = [await unit(forms[0], "u"), await unit(forms.at(-1)!, "u"), await unit(other, "u")].join();
+          if (got !== "200,200 replayed,409 runtime.id_reuse") return `${mode}, ${what}, a unit: ${forms[0]}, ${forms.at(-1)} and ${other} are ${got}`;
+        }
+        const empty = [await send("cli/M", `{"v":${forms[0]}}`, { "message-id": "" }), await send("cli/M", `{"v":${forms[0]}}`, { "message-id": "" })].join();
+        if (!n && empty !== "200,200") return `${mode}, two requests with an empty Message-Id: ${empty}`;
+      } finally { await h.close(); }
+    }
+  }
+  return null;
+}
+
+/** L0-F23 over HTTP: a request that was only early, before the message that it follows or past `max`, and is sent again. Under a `Message-Id`
+ *  alone it is delivered again, and taken; under an `Idempotency-Key` it has the first answer. That it was rejected once gives no room: X
+ *  stays in flight. A name that has another content is refused, and the last 1,024 answers under a `Message-Id` are kept. */
+async function sentEarly(tmp: string, H?: typeof import("../src/runtime/http.js")): Promise<string | null> {
+  const { serveHttp } = H ?? await import("../src/runtime/http.js"), http = await import("node:http");
+  const make = (read: boolean) => loadGenerated(load(`type K = opaque
+contract Q { key k: K  message A  message M  message X  message Y  message Z  order none  queue 1  protocol { initial S0  S0 ? A -> S1  S1 ? M -> T1  S1 ? Z -> E  T1 ! X -> T2  T2 ? M -> T3  T3 ! Y -> E }${read ? "  read N: int[0..1]" : ""} }
+contract Adm { message TX(k: K)  message TY(k: K)  message Note(n: int[0..1])  queue 9  protocol { initial I  I ? TX -> I  I ? TY -> I  I ? Note -> I } }
+service V { provides cli: Q max 2  provides adm: Adm }`, `component C for V { ${read ? "read N = 0  " : ""}on cli[k]?A { }  on cli[k]?M { }  on cli[k]?Z { }  on adm?TX(k) { send cli[k]!X }  on adm?TY(k) { send cli[k]!Y }  on adm?Note(n) { } }`), tmp, `sent-early-${read}`);
+  const client = http.createServer((q) => { q.resume(); });
+  await new Promise<void>((ok) => client.listen(0, "127.0.0.1", ok));
+  const peers = { cli: `http://127.0.0.1:${(client.address() as { port: number }).port}` };
+  try {
+    for (const [what, read, o] of [["serveHttp", false, {}], ["serveHttp with `authenticate`", false, { authenticate: () => "#s" }], ["serveHttp of a program with a read", true, {}]] as const) for (const names of [["message-id"], ["idempotency-key"], ["message-id", "idempotency-key"]]) {
+      const h = await serveHttp(await make(read), { onNotice: () => {} }, { peers, onLost: () => {}, ...o } as never), alone = !names.includes("idempotency-key");
+      const post = async (at: string, id: string, body: object = {}, key = "#a") => {
+        const r = await fetch(`${h.url}/v0/e/${at}`, { method: "POST", headers: { "content-type": "application/json", ...(at.startsWith("cli") ? { "conversation-key": key } : {}), ...Object.fromEntries(names.map((n) => [n, id])) }, body: JSON.stringify(body) });
+        const { code } = await r.json() as { code?: string };
+        return `${r.status}${code ? ` ${code}` : ""}${r.headers.get("idempotent-replayed") ? " replayed" : ""}`;
+      };
+      const all = async (...xs: [string, string, object?, string?][]) => { const l: string[] = []; for (const x of xs) l.push(await post(...x)); return l.join(); };
+      const is = (saw: string, want: string, how: string) => (saw === want ? null : `${what}, requests named by ${names.join(" and ")}, ${how}: ${saw}, and not ${want}`);
+      try {
+        const bad = is(await all(["cli/M", "m"], ["cli/A", "a"], ["cli/M", "m"], ...(alone ? [["adm/TX", "t", { k: "#a" }], ["cli/M", "m"], ["adm/TY", "y", { k: "#a" }]] as [string, string, object?][] : [])),
+          alone ? "409,200,200,200,200 replayed,500" : "409,200,409 replayed", "M, A, M again, and then TX, M again, TY")
+          ?? is(await all(["cli/A", "b", {}, "#b"], ["cli/A", "c", {}, "#c"], ["cli/Z", "z", {}, "#b"], ["cli/A", "c", {}, "#c"], ["cli/A", "c", {}, "#c"]),
+            alone ? "200,429,200,200,200 replayed" : "200,429,200,429 replayed,429 replayed", "A past `max`, and again once there is room")
+          ?? is(await all(["adm/Note", "n", { n: 0 }], ["adm/Note", "n", { n: 1 }], ["adm/TX", "n", { k: "#a" }], ["adm/Note", "n", { n: 0 }], ["adm/Note", "n", {}]),
+            "200,409 runtime.id_reuse,409 runtime.id_reuse,200 replayed,400", "a name with another content, with another message, with its own, and with a field that is not there")
+          ?? (alone ? is(await all(["cli/A", "", {}, "#c"], ["adm/Note", "", { n: 0 }], ["adm/Note", "", { n: 1 }], ["adm/Note", "", { n: 1 }]), "409,200,200,200", "with an empty name") : null);
+        if (bad) return bad;
+        if (alone) {
+          await post("adm/Note", "first", { n: 0 });
+          for (let j = 0; j < 1023; j += 31) await Promise.all(Array.from({ length: 31 }, (_x, i) => post("adm/Note", `k${j + i}`, { n: 0 })));
+          const last = is(await all(["adm/Note", "first", { n: 0 }], ["adm/Note", "n", { n: 0 }]), "200 replayed,200", "the first of the 1,024 last ones, and the one before it");
+          if (last) return last;
+        }
+      } finally { client.closeAllConnections(); await h.close(); }
+    }
+    return null;
+  } finally { client.closeAllConnections(); client.close(); }
+}
+
 /** The mutations of L0-F8's rule: each must fail one of its checks. */
 const BOUNDED = { from: "const PEER_PLACES_MAX = 8_192;", to: "const PEER_PLACES_MAX = 1;" };
 const START_ONE = { from: "const PEER_START_KEEP = [8, 4, 2, 1];", to: "const PEER_START_KEEP = [1];" };
@@ -3027,7 +3284,7 @@ const pairsOf = (of: string): Check => async (tmp, R) => {
 };
 /** the ports whose stored side is never exact again (durable-l0.md 6.7) */
 const NOT_MET = 'if (!this.inOrder(i) || this.hasFault(i, "dup") || this.hasFault(i, "loss") || this.brokerOf(i) || (p.provided && p.dedup) || ct.timeouts?.size || ct.exchange) return null;';
-const MUTATIONS: { name: string; from: string; to: string; file?: string; also?: { from: string; to: string }; first?: Check }[] = [
+const MUTATIONS: { name: string; from: string; to: string; file?: string; also?: { from: string; to: string }; first?: Check; over?: typeof sentAgain }[] = [
   { name: "the side of a conversation that a timeout closed goes on (L0-F17)", from: "      inst.peer.delete(qk);\n      if (this", to: "      if (this", first: pairsOf("inline/reopened-retry") },
   { name: "a timeout ends the side once the handler sent (L0-F17)", from: "      inst.peer.delete(qk);\n      if (this", to: "      queueMicrotask(() => inst.peer.delete(qk));\n      if (this", first: pairsOf("inline/reopened-retry") },
   { name: "a timeout keeps the side of a keyed port that is provided (L0-F17)", from: "      inst.peer.delete(qk);\n      if (this", to: "      if (!(this.sem.kind[i] === \"keyed\" && this.sem.ports[i].provided)) inst.peer.delete(qk);\n      if (this", first: timedOut },
@@ -3035,6 +3292,39 @@ const MUTATIONS: { name: string; from: string; to: string; file?: string; also?:
   { name: "a stored side past a timeout has the mirror of another conversation, with an instance per key (L0-F17)", from: "as Value : kind === \"inst\" ? inst.state.ik : null)", to: "as Value : null)", first: timedOut },
   { name: "the notice of the conversations comes twice", from: "held.some((c) => !was.has(c.k))) this.entriesNotice(i, held.length);", to: "held.some((c) => !was.has(c.k))) for (const _twice of [1, 2]) this.entriesNotice(i, held.length);", first: entriesHeld },
   { name: "the exchange that a timeout's handler opens has the id of the one that closed (L0-F17)", from: "      if (this.sem.kind[i] === \"exchange\") inst.exch[i] = null;\n", to: "", first: timedOut },
+  ...([
+    ["a queue out of order has the room that it shows, and no more", "const cs = side?.fol ?? side?.cfg;", "const cs = side?.fol;"],
+    ["out of order there is the room of the explanation that passed the most", "passed = Math.min(...cs.map((c) => [...held]", "passed = Math.max(...cs.map((c) => [...held]"],
+    ["a message of the peer that came may still come again", "joined(u, [m]) : this.peerMore(i, most);", "joined(u, [m]) : this.inOrder(i) ? more : (u, m) => joined(u, [m]);"],
+    ["what was sent may be taken any number of times", ": free ? { ...c, f: this.peerMore(i)(c.f, x.m) } : c));", ": free ? { ...c, f: joined(c.f, [x.m]) } : c));"],
+    ["what was sent is counted once", ": free ? { ...c, f: this.peerMore(i)(c.f, x.m) } : c));", ": free ? { ...c, f: joined(c.f, [once(x.m)]) } : c));"],
+    ["what the peer took, it may take again", "f: dup ? c.f : less(c.f, m)", "f: c.f"],
+    ["a message that settled as lost is one less for the peer to take", "was.cfg.map(without(some)), fol", "was.cfg.map((c) => (how === \"lost\" && !this.inOrder(j) ? { ...c, f: less(c.f, q[k].m) } : without(some)(c))), fol"],
+    ["what a step settles gives its room twice", "if (!q[x].d && !cut.has(id)) held", "if (!q[x].d) held"],
+    ["one configuration is enough for a receipt out of order", "!after.some((c) => has(c.f, co[x].m))", "!after.every((c) => has(c.f, co[x].m))"],
+  ] as const).map(([name, from, to]) => ({ name: `${name} (L0-F23)`, from, to, first: (tmp: string, R: typeof Runtime): Promise<string | null> => roomShown(tmp, R) })),
+  { name: "the points of a start at one state are one, out of order (L0-F23)", from: "return ordered || got.length > PEER_CONF_MAX ?", to: "return ordered || got.length ?", first: roomStarts },
+  { name: "what the peer may send again and again is counted one by one (L0-F23)", from: "c = { ...c, u: joined(c.u, this.peerPumps(", to: "c = { ...c, u: joined(c.u, [] ?? this.peerPumps(", first: roomWork },
+  { name: "a start counts up to `queue` (L0-F23)", from: "const PEER_START_COUNT = 32;", to: "const PEER_START_COUNT = Infinity;", first: roomWork },
+  { name: "a list has an entry for each message (L0-F23)", from: "[...l.filter((x) => nameOf(x) !== m), ...(n", to: "[...l, ...(n", first: roomWork },
+  ...([
+    ["a message that came early is rejected for good under its Message-Id", "(idem === undefined && status !== 200)", "false"],
+    ["another content under a name has the first answer", "was && was.h !== h ?", "was && !h ?"],
+    ["an empty Message-Id is a name", "const named = id || undefined;", "const named = id;"],
+    ["the answers under a Message-Id are kept without end", "if (!free && of.size > KEPT)", "if (of.size < 0)"],
+    ["one answer less is kept", "const KEPT = 1024;", "const KEPT = 1023;"],
+  ] as const).map(([name, from, to]) => ({ name: `${name} (L0-F23)`, file: "runtime/http-frontend.ts", from, to, over: sentEarly })),
+  { name: "a value in another form is another content (L0-F23)", from: "datesOf(this.sem.ports[this.port(port)].contract.messages.get(msg)!.fields, its, \"out\")]);", to: "values]);", over: sameRequest },
+  { name: "what is no message has the content of one (L0-F23)", from: "    const its = this.message(port, msg, values);", to: "    let its = values;\n    try { its = this.message(port, msg, values); } catch { /* as it came */ }", over: sameRequest },
+  { name: "every value is one content (L0-F23)", file: "runtime/http-frontend.ts", from: "rt.asksOf(port, m.msg, m.values, by)", to: "m.msg", over: sameRequest },
+  { name: "the durable adapter's hash is of the values as they were written (L0-F23)", file: "runtime/http.ts", from: "contentOf(runtime.inner, port, by ?? null, m)", to: "JSON.stringify([by ?? null, m.msg, m.values])", over: sameRequest },
+  { name: "the durable adapter reads an empty Message-Id by itself (L0-F23)", file: "runtime/http.ts", from: "id = n.id ?? n.idem;", to: "id = req.headers[\"message-id\"] as string ?? n.idem;", over: sameRequest },
+  { name: "an empty Message-Id is a name (L0-F23)", file: "runtime/http-frontend.ts", from: "const named = id || undefined;", to: "const named = id;", over: sameRequest },
+  { name: "the counts of the rules before are read as these (L0-F23)", from: "const SIDES = 3;", to: "const SIDES = 2;", first: storedCounts },
+  { name: "the answers under a Message-Id are kept without end, but with `authenticate`, `cors`, a read or a sender (L0-F23)", file: "runtime/http-frontend.ts", from: "const free = keys && idem !== undefined,", to: "const free = keys,", over: sentEarly },
+  { name: "a retry by Message-Id alone is a message of its own (L0-F23)", file: "runtime/http-frontend.ts", from: "retry: idem ?? (once ? named : undefined) }", to: "retry: idem }", over: sentAgain },
+  { name: "a retry by Message-Id alone is a message of its own, with `authenticate`, `cors`, a read or a sender (L0-F23)", file: "runtime/http-frontend.ts", from: "!wire && runtime.comesOnce(port)", to: "false", over: sentAgain },
+  { name: "Message-Id and Idempotency-Key may differ (L0-F23)", file: "runtime/http-frontend.ts", from: "idem !== undefined && id !== idem) throw", to: "idem !== undefined && !id) throw", over: sentAgain },
   { name: "the mark of the sides is not read (L0-F14, L0-F17)", from: "    if (d.sides !== SIDES) this.peerWiden(inst);\n", to: "", first: timedOut },
   { name: "the mark of the sides is not written", from: "...(i.peer.size ? { sides: SIDES } : {}),", to: "", first: storedSides },
   { name: "the mark of the sides is read as a yes or no", from: "if (d.sides !== SIDES)", to: "if (!d.sides)", first: storedSides },
@@ -3054,8 +3344,8 @@ const MUTATIONS: { name: string; from: string; to: string; file?: string; also?:
     .map(([what, cond]) => ({ name: `a stored side is exact again with ${what}`, from: NOT_MET, to: NOT_MET.replace(cond === "ct.exchange" ? ` || ${cond}` : `${cond} || `, ""), first: storedWidest })),
   { name: "a stored side is exact again with a contract timeout of the peer (L0-F18)", from: NOT_MET, to: NOT_MET.replace("ct.timeouts?.size", "[...ct.timeouts?.values() ?? []].some((xs) => xs.some((x) => x.dm[0] === Semantics.peerSendDir(p)))"), first: storedWidest },
   { name: "the followed run of a widened side without conversations is at the start", from: "const at = kind === \"plain\" ? inst.state.mv[i] : c?.mv", to: "const at = c?.mv", first: storedSides },
-  { name: "a stored side past a timeout has its peer at the start alone (L0-F17)", from: "log, cfg: this.peerAnywhere(i),", to: "log, cfg: [{ e: this.sem.ports[i].contract.initial, p: [], f: [], u: [] }],", first: timedOut },
-  { name: "a stored side past a timeout has its peer where the component is (L0-F17)", from: "log, cfg: this.peerAnywhere(i),", to: "log, cfg: [{ e: at, p: log.map((x) => x.n), f: [], u: [] }],", first: timedOut },
+  { name: "a stored side past a timeout has its peer at the start alone (L0-F17)", from: "log: this.inOrder(i) ? log : [], cfg: this.peerAnywhere(i),", to: "log, cfg: [{ e: this.sem.ports[i].contract.initial, p: [], f: [], u: [] }],", first: timedOut },
+  { name: "a stored side past a timeout has its peer where the component is (L0-F17)", from: "log: this.inOrder(i) ? log : [], cfg: this.peerAnywhere(i),", to: "log, cfg: [{ e: at, p: log.map((x) => x.n), f: [], u: [] }],", first: timedOut },
   { name: "what the message settles counts for the bound", from: "x.id !== undefined && !taken.includes(x) && (inst", to: "x.id !== undefined && (inst", first: pastBound },
   { name: "the bound is the queue and 64", from: "held.length <= queue + Math.max(queue, PEER_AHEAD)", to: "held.length <= queue + PEER_AHEAD", first: (tmp, R) => farAhead(tmp, R, 100) },
   { name: "an opening past max is refused past the bound", from: "    if (run === \"refused\" && this.peerFull(inst, i, was, [])) return \"defer\";\n", to: "", first: pastBound },
@@ -3096,8 +3386,8 @@ const MUTATIONS: { name: string; from: string; to: string; file?: string; also?:
   { name: "the dead letter does not close", from: "...(letter && dm.slice(1) === \"Nack\" ? [CLOSED] : [])", to: "" },
   { name: "no redelivery comes after the component went on", from: "(again && !ct.trans.get(e)!.has(dm))", to: "(again && !y.length && !f.length && !ct.trans.get(e)!.has(dm))" },
   { name: "no redelivery opens a conversation", from: "any = !ordered || copies || again ||", to: "any = !ordered || copies ||" },
-  { name: "a redelivery passed all that was sent", from: "else if (owed) after.push(c);", to: "else if (owed && its.every((x) => hasPassed(c, x.n, ordered))) after.push(c);" },
-  { name: "a redelivery passed what was sent before its message was taken (L0-F10)", from: "else if (owed) after.push(c);", to: "else if (owed && (!was.rd || its.every((x) => x.n > was.rd!.n || hasPassed(c, x.n, ordered)))) after.push(c);" },
+  { name: "a redelivery passed all that was sent", from: "else if (owed) after.push(c);", to: "else if (owed && its.every((x) => hasPassed(c, x.n))) after.push(c);" },
+  { name: "a redelivery passed what was sent before its message was taken (L0-F10)", from: "else if (owed) after.push(c);", to: "else if (owed && (!was.rd || its.every((x) => x.n > was.rd!.n || hasPassed(c, x.n)))) after.push(c);" },
   { name: "a redelivery without an id is another message", from: "mark.id === undefined || id === undefined ? mark.m === head.m : mark.id === id", to: "mark.id !== undefined && mark.id === id" },
   { name: "past the work the set is what was found", from: "if (work > PEER_START_WORK) return null;", to: "if (work > PEER_START_WORK) break;" },
   { name: "a start is bounded by its nodes, not by its work", from: "if (work > PEER_START_WORK) return null;", to: "if (nodes.size > 4_000) return null;" },
@@ -3123,9 +3413,9 @@ const MUTATIONS: { name: string; from: string; to: string; file?: string; also?:
   { name: "a followed run ends by a timeout of the peer (L0-F14)", from: "if (!run && this.peerEnds(i, c.e))", to: "if (this.peerEnds(i, c.e))" },
   { name: "no timeout of the peer in the start (L0-F14)", from: "if (this.peerEnds(i, e)) add({ ...n, e: ct.initial, h: false });", to: "" },
   { name: "nothing is turned away in the start (L0-F14)", from: "...(this.peerTurns(i, e, y[0]) ? [[e, n.g] as const] : []), ", to: "" },
-  { name: "the component has the room of the run that passed the most", from: "return Math.min(...side.fol.map((c) => held", to: "return Math.max(...side.fol.map((c) => held" },
+  { name: "the component has the room of the run that passed the most", from: "passed = Math.min(...cs.map((c) => held", to: "passed = Math.max(...cs.map((c) => held" },
   { name: "the room is the one before the message", from: "side = mine ? now.side : inst.peer.get(qk);", to: "side = inst.peer.get(qk);" },
-  { name: "no message in flight leaves its room", from: "if (!side?.fol?.length) return 0;", to: "if (!side || side.log) return 0;" },
+  { name: "no message in flight leaves its room", from: "if (!side || !cs?.length) return 0;", to: "if (!side || !cs?.length || side.log) return 0;" },
   { name: "a timer has the room of all that is in flight", from: "(act.type === \"timeout\" && this.qkey(j, k!)", to: "(act.type === \"timer\" || act.type === \"timeout\" && this.qkey(j, k!)" },
   { name: "a timeout has the room of the messages it drops", from: "act.type === \"timeout\" && this.qkey(j, k!) === this.qkey(i, key) ? 0 : this.peerPassed(", to: "this.peerPassed(" },
   { name: "the requires end holds an opening back too (L0-F13)", from: "if (p.provided && this.opensPast(inst, i)) return", to: "if (this.opensPast(inst, i)) return" },
@@ -3153,7 +3443,7 @@ async function mutations(tmp: string): Promise<number> {
   const small = pairs().filter((e) => (e.name.startsWith("inline/rejected") || e.name.startsWith("inline/closed") || e.name.startsWith("inline/reopened") || e.name.startsWith("inline/broker")) && e.name !== "inline/rejected-dup")
     .sort((a, b) => Number(SLOW.includes(a.name)) - Number(SLOW.includes(b.name)));
   let bad = 0;
-  type Change = { name: string; from?: string; to?: string; file?: string; also?: { from: string; to: string }; first?: Check };
+  type Change = { name: string; from?: string; to?: string; file?: string; also?: { from: string; to: string }; first?: Check; over?: typeof sentAgain };
   const all: Change[] = [{ name: "" }, ...VARIANTS.filter((m) => !filter || m.name.includes(filter)), ...MUTATIONS.filter((m) => !filter || m.name.includes(filter))];
   for (const [n, mu] of all.entries()) {
     const t0 = performance.now();
@@ -3169,7 +3459,7 @@ async function mutations(tmp: string): Promise<number> {
     narrow = mu.also === BOUNDED;
     const R = ((await import(pathToFileURL(main).href)) as { Runtime: typeof Runtime }).Runtime;
     // (the quick checks first; with a bound at its smallest a peer may wait, so what asks for no wait is not asked)
-    let why = await mu.first?.(tmp, R) ?? await rejectedLine(tmp, R) ?? await rejectedEarly(tmp, R) ?? await redelivery(tmp, R) ?? await rejectedRetry(tmp, R) ?? await rejectedFlood(tmp, R, 64) ?? await rejectedFlood(tmp, R, 24) ?? await rejectedLarge(tmp, R) ?? await refusedOpening(tmp, R) ?? (mu.also || !mu.from && mu.name ? null : await largeHeals(tmp, R) ?? await firstConversation(tmp, R) ?? await startWork(tmp, R)) ?? await subsets(tmp, R) ?? await closedToTheEnd(tmp, R) ?? await turnedByPeer(tmp, R, !!mu.also) ?? await unitsOwn(tmp, R) ?? await farAhead(tmp, R) ?? await farAhead(tmp, R, 100) ?? (mu.also ? null : await pastBound(tmp, R)) ?? await timedOut(tmp, R) ?? await storedSides(tmp, R, !!mu.also) ?? await nestedRoom(tmp, R) ?? await comesLate(tmp, R, !mu.also && (!!mu.from || !mu.name)) ?? await givenUp(tmp, R) ?? await roomLeft(tmp, R, !!mu.also) ?? (mu.also ? null : await roomLater(tmp, R)) ?? await entriesHeld(tmp, R) ?? "";
+    let why = await mu.over?.(tmp, (await import(pathToFileURL(path.join(dir, "runtime", "http.ts")).href)) as never) ?? await mu.first?.(tmp, R) ?? await roomShown(tmp, R, !!mu.also) ?? await rejectedLine(tmp, R) ?? await rejectedEarly(tmp, R) ?? await redelivery(tmp, R) ?? await rejectedRetry(tmp, R) ?? await rejectedFlood(tmp, R, 64) ?? await rejectedFlood(tmp, R, 24) ?? await rejectedLarge(tmp, R) ?? await refusedOpening(tmp, R) ?? (mu.also || !mu.from && mu.name ? null : await largeHeals(tmp, R) ?? await firstConversation(tmp, R) ?? await startWork(tmp, R)) ?? await subsets(tmp, R) ?? await closedToTheEnd(tmp, R) ?? await turnedByPeer(tmp, R, !!mu.also) ?? await unitsOwn(tmp, R) ?? await farAhead(tmp, R) ?? await farAhead(tmp, R, 100) ?? (mu.also ? null : await pastBound(tmp, R)) ?? await timedOut(tmp, R) ?? await storedSides(tmp, R, !!mu.also) ?? await nestedRoom(tmp, R) ?? await comesLate(tmp, R, !mu.also && (!!mu.from || !mu.name)) ?? await givenUp(tmp, R) ?? await roomLeft(tmp, R, !!mu.also) ?? (mu.also ? null : await roomLater(tmp, R)) ?? await entriesHeld(tmp, R) ?? "";
     if (!why) for (const e of small) { const r = await playPair(e, load(e.svc, e.comp), tmp, R); if (r?.bad) { why = `${e.name}: ${r.first}`; break; } }
     why ||= await startWalks(tmp, R) ?? (mu.from === undefined ? await storedWidest(tmp, R) ?? await storedPoints(tmp, R) : null) ?? "";
     const fails = mu.from !== undefined;

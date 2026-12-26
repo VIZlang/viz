@@ -13,7 +13,7 @@
 //   - the runtime takes what its contract has it take: nothing waits, and nothing is a violation;
 //   - a message that comes in a unit does what it does alone.
 //   tsx test/peer-worlds.ts               (the contracts of the size that `npm test` plays)
-//   tsx test/peer-worlds.ts --wide        (larger ones)
+//   tsx test/peer-worlds.ts --wide        (larger ones; `--wide 1/5` a fifth of them, `--wide 1/5 18` from the 18th row on: the rows out of order)
 //   tsx test/peer-worlds.ts --mutations   (the runtime with each defect: each must fail)
 import fs from "node:fs";
 import os from "node:os";
@@ -50,7 +50,7 @@ interface Place { e: number; un: number[] }
  *  again; `still`: and its state did not send it, so nothing moved */
 interface In { m: number; old: boolean; at: Place[]; x: number; id: string; re?: true; still?: true }
 /** one of its messages that may still come: discarded, given up, or the network's copy of one that came */
-type Stray = Pick<In, "m" | "id" | "re" | "x">
+type Stray = Pick<In, "m" | "id" | "re" | "x"> & { old?: boolean };
 type Due = Stray & { last: boolean };
 /** `m`: the component's state (-1: no conversation); `base`: the places since the last message that came; `lost`: what an
  *  older send than that left on the way; `sent`: the kinds of the component's messages by number; the budgets */
@@ -72,8 +72,8 @@ export interface Real { rt: Runtime; clock: { now: number } }
 const KEY = "#a", QK = `0|"#a"`;
 const S = (e: number) => `S${e}`;
 const named = (c: Small, p: Port, m: number) => (m >= c.mine ? `A${m - c.mine}` : p.broker && m === 0 ? "Ack" : p.broker?.deadLetter !== undefined && m === 1 ? "Nack" : `X${m}`);
-/** whether the list `all` of a configuration has the messages `ms`: a name is any number of them, and one after \u0005 one */
-export const holds = (all: string[], ms: string[]) => all[0] === "\u0002" || ms.every((m, k) => all.includes(m) || (all.includes(`\u0005${m}`) && ms.indexOf(m) === k));
+/** whether the list `all` of a configuration has the messages `ms`: a name is any number of them, and one after \u0005 one, or as many as the number before it says */
+export const holds = (all: string[], ms: string[]) => all[0] === "\u0002" || ms.every((m) => all.includes(m) || Number(/^\u0005(?:(\d+)\u0005)?(.*)$/.exec(all.find((x) => x[0] === "\u0005" && x.endsWith(`\u0005${m}`)) ?? "")?.slice(1).map((x, k) => (k ? 0 : x ?? 1))[0] ?? 0) >= ms.filter((x) => x === m).length);
 /** the runtime's private functions over a contract that is not compiled: they read the port and nothing else */
 export function innerOf(R: typeof Runtime, c: Small, p: Port): Inner {
   const names = (m: number) => named(c, p, m), comp = p.provided ? "!" : "?", peer = p.provided ? "?" : "!";
@@ -87,7 +87,7 @@ export function innerOf(R: typeof Runtime, c: Small, p: Port): Inner {
   Object.assign(rt, {
     sem: { ports: [{ name: "cli", provided: p.provided, contract, max: 1, ...(p.dedup ? { dedup: true } : {}) }], kind: [p.kind], faults: (p.faults ?? []).map((kind) => ({ kind, n: 1, ports: [0] })),
       max: () => 1, cap: () => 2, convIndex: (s: Inst["state"], i: number) => (s.cv[i].length ? 0 : -1) },
-    starts: [], opts: {}, noted: new Map(), ageFn: () => null,
+    starts: [], pumps: new Map(), opts: {}, noted: new Map(), ageFn: () => null,
   });
   Object.defineProperty(rt, "service", { value: p.broker ? { broker: { cli: p.broker } } : {} });
   return rt as unknown as Inner;
@@ -97,7 +97,11 @@ const LIMITS: World["left"] = [4, 3, 2, 2, 1];
 
 /** Visits every state of the world of `c` on port `p`; what is wrong, or null. `left`: how many messages the component and
  *  the peer send, the timeouts of each, and the faults */
-export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, count = { worlds: 0, checks: 0 }, real?: Real): string | null {
+export interface Count { worlds: number; checks: number; left?: number; full?: number; tight?: number; fits?: number; early?: number; how?: string }
+/** `walks`: not every world, but those of so many walks from the start, each step one of the possible ones by chance */
+export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, count: Count = { worlds: 0, checks: 0 }, real?: Real, walks?: { n: number; next: (n: number) => number }): string | null {
+  // (the runtime follows runs there, whose room is that of a run of the model: durable-l0.md, 6.7, rule 2)
+  const follows = !p.faults?.some((f) => f !== "loss");
   const rt = innerOf(R, c, p), dead = c.to.map((_x, s) => final(c, s)), can = (f: "loss" | "dup" | "reorder") => !!p.faults?.includes(f), ordered = !can("reorder");
   const name = (m: number) => named(c, p, m);
   const next = (s: number, m: number) => { const t = c.to[s][m]; return t < 0 ? undefined : t && dead[t] && p.kind !== "plain" ? 0 : t; };
@@ -113,7 +117,7 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
   /** the same worlds with other numbers are one */
   const text = (w: World) => {
     const ids = new Map<string, number>(), same = (id: string) => { if (!p.broker && !p.dedup) return 0; if (!ids.has(id)) ids.set(id, ids.size); return ids.get(id)!; };
-    const strays = (l: Stray[]) => l.map((i) => `${i.m}${i.re ? "r" : ""}${same(i.id)}`).sort();
+    const strays = (l: Stray[]) => l.map((i) => `${i.m}${i.re ? "r" : ""}${i.old === false ? "a" : ""}${same(i.id)}`).sort();
     const at = new Map<number, number>(), num = (n: number) => { if (!at.has(n)) at.set(n, at.size); return `${at.get(n)}:${w.sent[n]}`; };
     const places = (ps: Place[]) => ps.map((q) => `${q.e}(${q.un.map(num)})`).join();
     return `${w.d ? stored(w, num, same) : ""}${w.m}|${w.took === undefined || !p.broker ? "" : same(w.took)}|${w.due.map((i) => `${strays([i])}${i.last ? "l" : ""}`)}|${w.d && p.dedup ? w.d.inst?.seen[0].map(([id]) => same(id)) : ""}|${w.up.map(num)}|${w.gone.filter((n) => w.base.some((q) => q.un.includes(n)) || w.in.some((i) => i.at.some((q) => q.un.includes(n)))).map(num)}|${strays(w.copies)}|${w.out.map((o) => `${num(o.n)}${o.old ? "-" : ""}${p.echo ? w.x - o.x : ""}${o.of === undefined ? "" : `a${same(o.of)}`}`)}|${places(w.base)}|${w.in.map((i) => `${i.m}${i.old ? "-" : ""}${i.re ? "r" : ""}${i.still ? "s" : ""}${same(i.id)}${p.echo ? (i.x ? w.x - i.x : "none") : ""}[${places(i.at)}]`)}|${strays(w.lost)}|${w.left}|${p.echo ? `${w.m !== -1 && w.own}${w.read.map((x) => w.x - x)}` : ""}`;
@@ -190,10 +194,17 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
   };
   const day = p.dated ? ["2027-01-03"] : [];
   if (real) start.d = { inst: null, now: p.dated ? Date.UTC(2027, 0, 3) : 1000 };
-  while (todo.length) {
-    const { w, how } = todo.pop()!, k = text(w);
-    if (seen.has(k)) continue;
-    seen.add(k);
+  for (let n = walks?.n ?? 0; todo.length;) {
+    const { w, how } = walks ? todo[walks.next(todo.length)] : todo.pop()!;
+    if (walks) {
+      todo.length = 0;
+      // (the next walk starts where this one can go no further)
+      if (how === null && n-- === 0) break;
+    } else {
+      const k = text(w);
+      if (seen.has(k)) continue;
+      seen.add(k);
+    }
     count.worlds++;
     if (w.d) { const x = wrong(w); if (x) return says(w, steps(how), x); }
     const go = (what: string, x: Partial<World>) => { todo.push({ w: { ...w, ...x }, how: [how, what] }); };
@@ -219,6 +230,11 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
       if (w.d) {
         let id = "";
         const { d, got } = on(w, (r) => { const a = r.receive("e", "adm", `T${name(m)}`, [...(p.kind === "keyed" ? [KEY] : []), ...day], { id: `t${n}` }); id = a.sent[0]?.id ?? ""; return a; });
+        // the messages that the peer has not passed: with `queue` of them there is no room, whatever has settled
+        const held = w.out.filter((o) => !o.old && now.un.includes(o.n)).length, room = c.queue === undefined || held < c.queue;
+        if (c.queue !== undefined && !room && got === "received") { count.early = (count.early ?? 0) + 1; if (!follows) return says(w, [...steps(how), `the component sends ${name(m)}`], `it is taken with ${held} messages that the peer has not taken, and the queue is ${c.queue}`); }
+        if (c.queue !== undefined && got === "violation queue_full") { if (room) { count.tight = (count.tight ?? 0) + 1; count.how ??= `${shape(c)}: ${[...steps(how), `!${name(m)}`].join(", ")}`; } else count.full = (count.full ?? 0) + 1; continue; }
+        if (c.queue !== undefined && room) count.fits = (count.fits ?? 0) + 1;
         if (got !== "received") return says(w, [...steps(how), `the component sends ${name(m)}`], `it is ${got}`);
         // (its number in the world is its id from now on)
         to.d = numbered(d, id, n, to.x);
@@ -236,8 +252,9 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
       const x: World = { ...w, ...(w.d ? fired(w) : {}), m: -1, took: undefined, up: [], out: w.out.map((o) => ({ ...o, old: true })), left: spend(2) };
       todo.push({ w: c.opens ? sends(x, 0) : x, how: [how, c.opens ? `the component's timeout, whose handler opens with ${name(0)}` : "the component's timeout"] });
     }
-    // the model's peer starts again once the conversation is over and nothing is in its queues; what was discarded is in none
-    if (w.m === -1 && now.e && !w.out.some((o) => !o.old) && !w.in.some((i) => !i.old)) go("the peer starts again", moved({ e: 0, un: now.un }));
+    // the model's peer starts again once the conversation is over and nothing is in its queues, a message that a newer one overtook
+    // included; what was discarded is in none
+    if (w.m === -1 && now.e && !w.out.some((o) => !o.old) && ![...w.in, ...w.lost].some((i) => i.old === false)) go("the peer starts again", moved({ e: 0, un: now.un }));
     // the transport tells that one was taken
     const settled = (id: string, how: "taken" | "lost"): Data => on(w, (r) => { r.settle("e", "cli", id, how); return { outcome: "" }; }).d;
     if (w.d) for (const id of flight(w.d)) {
@@ -320,6 +337,7 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
       // (of two copies that are alike the one that comes first is the message)
       if (w.in.some((y) => y.id === i.id) || w.lost.some((y) => y.id === i.id)) continue;
       const d = comes(i, { copies: w.copies.filter((_y, z) => z !== j) }, stale(i)); if (d) return d; }
+    if (walks && !todo.length) todo.push({ w: start, how: null });
   }
   return null;
 }
@@ -355,6 +373,23 @@ export function* contracts(states: number, mine: number, its: number, most: numb
     to[Math.floor(k / kinds)][k % kinds] = -1;
   }
   yield* fill(0, 0);
+}
+
+/** a number below `n`, by chance: the same ones for the same `seed` */
+export function chance(seed: number): (n: number) => number {
+  let a = Math.imul(seed, 0x9e3779b1) >>> 0;
+  return (n) => { a = (a + 0x6d2b79f5) >>> 0; let t = Math.imul(a ^ (a >>> 15), a | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) % n; };
+}
+/** a contract larger than those of `contracts`, by chance: up to five states, up to three messages of each end, a queue of up to
+ *  three; with `timeouts` most have one, at the component, at the peer or at both */
+export function random(next: (n: number) => number, timeouts = false): Small {
+  const states = 2 + next(4), mine = 1 + next(3), its = 1 + next(3), dense = 2 + next(3);
+  const to = Array.from({ length: states }, () => Array.from({ length: mine + its }, () => (next(dense) ? -1 : next(states))));
+  // (each state leads on: to the next one, or back to the first; but of half of them the last one ends the conversation)
+  for (const [e, row] of to.entries()) if (row.every((t) => t < 0)) row[next(row.length)] = (e + 1) % states;
+  if (next(2)) to[states - 1].fill(-1);
+  const live = to.flatMap((row, e) => (e && row.some((t) => t >= 0) ? [e] : [])), at = () => (timeouts && live.length && next(2) ? live[next(live.length)] : -1);
+  return { states, mine, its, to, ends: at(), late: at(), queue: 1 + next(3) };
 }
 
 /** `c` on port `p` as a program, whose component sends what `adm` tells it */
@@ -405,6 +440,16 @@ const OTHERS = PORTS.filter((p) => !PLAYED.includes(p)), REAL = OTHERS.filter((p
 const BOTH = REAL.filter((p) => p.faults && (p.faults.length > 1 || p.dedup || p.broker || p.kind !== "keyed"));
 /** ports whose one conversation never ends: nothing came before a side there */
 const PLAIN: Port[] = [{ name: "plain", kind: "plain", provided: true }, { name: "plain, loss", kind: "plain", provided: true, faults: ["loss"] }, { name: "plain, required", kind: "plain", provided: false }];
+/** the ports whose queues are out of order, or have copies, where the room is what every configuration shows (L0-F23): each kind,
+ *  with a `queue` that is soon full, and the runtime takes a step of the component only where the peer passed enough */
+const ROOM: Port[] = [
+  { name: "plain, reorder", kind: "plain", provided: true, faults: ["reorder"] }, { name: "plain, reorder, required", kind: "plain", provided: false, faults: ["reorder"] },
+  { name: "plain, reorder, dedup", kind: "plain", provided: true, faults: ["reorder"], dedup: true }, { name: "plain, loss, reorder", kind: "plain", provided: true, faults: ["loss", "reorder"] },
+  { name: "reorder, required", kind: "keyed", provided: false, faults: ["reorder"] }, { name: "reorder, dedup", kind: "keyed", provided: true, faults: ["reorder"], dedup: true },
+  { name: "plain, dup", kind: "plain", provided: true, faults: ["dup"] }, { name: "plain, dup, required", kind: "plain", provided: false, faults: ["dup"] },
+  ...PORTS.filter((p) => ["reorder", "dup", "loss, reorder", "broker, reorder", "broker, dup"].includes(p.name)),
+];
+export const EVERY = [...new Set([...PORTS, ...PLAIN, ...ROOM])];
 /** Contracts in which one thing decides, by the name of what it shows, each with the steps it needs (`left`). One is
  *  played on the port it names (`on`), or on every one, and a mutation of the runtime on the contract it names */
 const WRITTEN: Record<string, { c: Small; left: World["left"]; on?: string }> = {
@@ -453,13 +498,35 @@ const [NEVER, LATER, OPENED, OPENS, NAMED, GOES_ON, ONE_STATE, ONE_PLACE, REOPEN
 const writtenOn = (p: Port) => Object.values(WRITTEN).filter((x) => x.on === undefined || x.on === p.name);
 
 type Edit = { from: string; to: string };
-const ONCE_MORE: Edit = { from: "      if (n.m === CLOSED && !n.h && !y.length && !f.length) add({ ...n, e: ct.initial });\n", to: "" };
+const ONCE_MORE: Edit = { from: "      if (n.m === CLOSED && !n.h && !y.length && !f.length) add({ ...n, e: ct.initial, ...(queued ? { u: [] } : {}) });\n", to: "" };
 const START: Edit = { from: "const PEER_START_WORK = 120_000;", to: "const PEER_START_WORK = 1;" };
 /** `real`: found with the runtime itself, not by the start alone */
 /** a receipt of all that is in flight, whatever the places of the peer, on the ports `where` says */
 const settles = (what: string, port: string, where: string) => ({ name: `every message in flight is taken for received, ${what}`, on: AHEAD, port, real: true as const,
-  edits: [{ from: "x.id !== undefined && after.every((c) => hasPassed(c, x.n, ordered)))", to: `x.id !== undefined && (${where} || after.every((c) => hasPassed(c, x.n, ordered))))` }] });
-export const MUTATIONS: { name: string; on: string; port?: string; edits: Edit[]; real?: true }[] = [
+  edits: [{ from: "x.id !== undefined && after.every((c) => hasPassed(c, x.n)))", to: `x.id !== undefined && (${where} || after.every((c) => hasPassed(c, x.n))))` },
+    { from: "!after.some((c) => has(c.f, co[x].m))", to: `(${where} || !after.some((c) => has(c.f, co[x].m)))` }] });
+/** `walk`: found by the walks through the contract that `random` makes of this seed, on `port` */
+export const MUTATIONS: { name: string; on: string; port?: string; edits: Edit[]; real?: true; walk?: number }[] = [
+  ...([
+    ["out of order there is the room of the explanation that passed the most", 10, "plain, reorder", { from: "passed = Math.min(...cs.map((c) => [...held]", to: "passed = Math.max(...cs.map((c) => [...held]" }],
+    ["a count stops at the bound", 2, "plain, reorder", { from: "n < most ? n + 1 : Infinity", to: "Math.min(n + 1, most)" }],
+    ["the take of one is the take of all of its kind", 10, "plain, reorder", { from: "setTo(l, m, n - 1)", to: "setTo(l, m, 0)" }],
+    ["a list holds another of a larger count", 4, "plain, reorder", { from: " >= countIn(x)); };", to: " > 0); };" }],
+    ["a configuration stands for one with more on its way to the component", 10, "plain, reorder", { from: "if (j !== k && covers(o.f, f) && covers(o.u, u)) return;", to: "if (j !== k && covers(o.f, f)) return;" }],
+    ["a configuration stands for one with more to take", 27, "plain, reorder", { from: "if (j !== k && covers(o.f, f) && covers(o.u, u)) return;", to: "if (j !== k && covers(o.u, u)) return;" }],
+    ["a new configuration puts out one with more on its way to the component", 4015, "plain, reorder", { from: "if (j !== k && covers(f, o.f) && covers(u, o.u))", to: "if (j !== k && covers(f, o.f))" }],
+    ["a new configuration puts out one with more to take", 4, "plain, reorder", { from: "if (j !== k && covers(f, o.f) && covers(u, o.u))", to: "if (j !== k && covers(u, o.u))" }],
+    ["a peer that starts again has nothing on its way, within a `loss` budget", 13, "loss, reorder", { from: "const queued = !loss && ", to: "const queued = " }],
+    ["what was sent is counted once", 2, "plain, reorder", { from: ": free ? { ...c, f: this.peerMore(i)(c.f, x.m) } : c));", to: ": free ? { ...c, f: joined(c.f, [once(x.m)]) } : c));" }],
+    ["what was sent is not to come", 2, "plain, reorder", { from: ": free ? { ...c, f: this.peerMore(i)(c.f, x.m) } : c));", to: ": c));" }],
+    ["one configuration is enough for a receipt out of order", 10, "plain, reorder", { from: "!after.some((c) => has(c.f, co[x].m))", to: "!after.every((c) => has(c.f, co[x].m))" }],
+    ["any number of a kind is taken for none", 10, "plain, reorder", { from: "Math.max(0, all - times(c.f, m))", to: "(c.f.includes(m) ? all : Math.max(0, all - times(c.f, m)))" }],
+    ["what settled as lost within a `loss` budget is not to come", 2, "plain, loss, reorder", { from: "was.cfg.map(without(some)), fol", to: "was.cfg.map((c) => (how === \"lost\" ? { ...c, f: less(c.f, q[k].m) } : c)), fol" }],
+    // (a bound that is soon passed, so that the widening is reached)
+    ["widened, what is on its way to the peer is forgotten", 2, "plain, reorder", { from: "const PEER_CONF_MAX = 256;", to: "const PEER_CONF_MAX = 1;" }, { from: "wide > 1 ? all : joined([], c.f.map(nameOf))", to: "[]" }],
+    ["widened to each kind, what is on its way to the component is forgotten", 133, "plain, reorder", { from: "const PEER_CONF_MAX = 256;", to: "const PEER_CONF_MAX = 3;" }, { from: "wide > 1 ? [U_ANY] : joined([], c.u.map(nameOf))", to: "wide > 1 ? [U_ANY] : []" }],
+    ["widened to every kind, what is on its way to the component is forgotten", 2, "plain, reorder", { from: "const PEER_CONF_MAX = 256;", to: "const PEER_CONF_MAX = 2;" }, { from: "wide > 1 ? [U_ANY] : joined([], c.u.map(nameOf))", to: "wide > 1 ? [] : joined([], c.u.map(nameOf))" }],
+  ] as [string, number, string, ...Edit[]][]).map(([name, walk, port, ...edits]) => ({ name: `${name} (L0-F23)`, on: "", walk, port, edits, real: true as const })),
   { name: "what a timeout discarded comes before the next message", on: NEVER, edits: [{ from: "add({ ...n, m: CLOSED, y: [], f: [], g: joined(y.reduce(more, g), f) });", to: "add({ ...n, m: CLOSED });" }] },
   { name: "what a timeout discarded never comes", on: LATER, edits: [{ from: "      for (const z of g) add({ ...n, e: this.peerTakes(i, e, nameOf(z)), g: less(g, nameOf(z)) });\n", to: "" }] },
   { name: "what a timeout discarded is not to come any more once a side is made", on: NEVER, edits: [{ from: "joined(n.y.reduce(more, n.g), n.f)", to: "joined(n.y.reduce(more, [] as string[]), n.f)" }] },
@@ -483,7 +550,7 @@ export const MUTATIONS: { name: string; on: string; port?: string; edits: Edit[]
   settles("`reorder`", "reorder", "!ordered"), settles("a broker", "broker", "again"), settles("dates", "dates", "p.contract.messages.get(head.m)!.fields.length > 0"),
   // (the peer that starts again and is told all that a timeout discarded comes to the same places, so that rule goes with it)
   { name: "a side made after a timeout takes no redelivery", on: AFTER, real: true, edits: [ONCE_MORE, { from: "again && (!mark || (mark.id", to: "again && !!mark && ((mark.id" }] },
-  { name: "a redelivery tells that the broker passed what was sent", on: CROSSES, real: true, edits: [{ from: "else if (owed) after.push(c);", to: "else if (owed && its.every((x) => hasPassed(c, x.n, ordered))) after.push(c);" }] },
+  { name: "a redelivery tells that the broker passed what was sent", on: CROSSES, real: true, edits: [{ from: "else if (owed) after.push(c);", to: "else if (owed && its.every((x) => hasPassed(c, x.n))) after.push(c);" }] },
   { name: "what a broker delivered again never comes after a later message", on: AGAIN, real: true, edits: [{ from: "strays = again && (", to: "strays = !gone && (" }, { from: "this.peerDrops(i).size) ? cs.map(", to: "this.peerDrops(i).size) && !cs ? cs.map(" }] },
   { name: "of a broker the message taken last alone comes again, on a port with `dedup`", on: READ_AGAIN, real: true, edits: [{ from: "|| (p.dedup && head.d === 1)) after.push(...was.cfg);", to: ") after.push(...was.cfg);" }] },
   { name: "what the component's transport gave up never comes", on: GIVEN_UP, real: true, edits: [{ from: "add({ ...c, p, f: more(c.f, x.m) });", to: "add({ ...c, p });" }] },
@@ -493,7 +560,7 @@ export const MUTATIONS: { name: string; on: string; port?: string; edits: Edit[]
 ];
 
 /** `written`: the contracts above too; `own`: of them, those that name the port */
-interface Row { ports: Port[]; size: [number, number, number, number]; timeouts?: "each" | "component" | "none"; step: number; left: World["left"]; real?: true; written?: true; own?: true }
+interface Row { ports: Port[]; size: [number, number, number, number]; timeouts?: "each" | "component" | "none"; step: number; left: World["left"]; real?: true; written?: true; own?: true; queue?: number }
 /** what `npm test` plays: every contract of two states with one message each way (with a budget, `dedup` or a broker, one in `step`), and one in `step` of the larger ones */
 const ROWS: Row[] = [
   { ports: PLAYED, size: [2, 1, 1, 4], step: 1, left: [2, 2, 1, 1, 0], written: true },
@@ -505,7 +572,11 @@ const ROWS: Row[] = [
   { ports: BOTH, size: [2, 1, 1, 4], step: 59, left: [1, 2, 0, 0, 1], real: true, own: true },
   { ports: LETTERS, size: [2, 2, 1, 4], step: 601, left: [2, 2, 1, 0, 1], real: true },
   { ports: PLAIN, size: [2, 1, 1, 4], timeouts: "none", step: 11, left: [2, 2, 0, 0, 1], real: true },
+  { ports: ROOM, size: [2, 1, 1, 4], timeouts: "none", step: 3, left: [2, 3, 0, 0, 1], real: true, queue: 1 },
+  { ports: ROOM, size: [3, 1, 1, 5], timeouts: "component", step: 997, left: [2, 3, 1, 0, 1], real: true, queue: 1 },
 ];
+/** the walks through larger contracts out of order: how many through each, and the steps of one */
+const WALKS = 30, FAR: World["left"] = [9, 9, 0, 0, 1], TIMED: World["left"] = [9, 9, 2, 2, 1];
 /** the enumeration behind section 3: hours on one core */
 const WIDE: Row[] = [
   { ports: PORTS, size: [3, 1, 1, 6], step: 1, left: [3, 2, 1, 1, 1] },
@@ -525,6 +596,10 @@ const WIDE: Row[] = [
   { ports: BROKERS, size: [3, 2, 1, 5], step: 401, left: [2, 3, 1, 1, 1], real: true },
   { ports: BROKERS.filter((p) => !LETTERS.includes(p)), size: [3, 1, 2, 5], step: 401, left: [2, 3, 1, 1, 1], real: true },
   { ports: PLAIN, size: [3, 1, 2, 5], timeouts: "none", step: 17, left: [2, 3, 0, 0, 1], real: true },
+  { ports: ROOM, size: [2, 1, 1, 4], step: 1, left: [3, 4, 1, 1, 1], real: true, queue: 1 },
+  { ports: ROOM, size: [3, 1, 1, 6], step: 41, left: [4, 3, 1, 1, 1], real: true, queue: 2 },
+  { ports: ROOM, size: [2, 2, 1, 6], step: 41, left: [4, 3, 1, 1, 1], real: true, queue: 2 },
+  { ports: ROOM, size: [2, 1, 2, 6], step: 41, left: [3, 4, 1, 1, 1], real: true, queue: 1 },
 ];
 
 export async function codeOf(tmp: string, n: string, edits: Edit[]): Promise<typeof Runtime> {
@@ -542,7 +617,7 @@ let made = 0;
 const programs = new Map<string, unknown>();
 /** `c` on `p` with the runtime `R` itself; null too where the checker refuses the contract, which `count` has. Any other error,
  *  one of the generated module too, is thrown */
-export async function playReal(tmp: string, R: typeof Runtime, c: Small, p: Port, left: World["left"], count: { worlds: number; checks: number; left?: number }): Promise<string | null> {
+export async function playReal(tmp: string, R: typeof Runtime, c: Small, p: Port, left: World["left"], count: Count, walks?: { n: number; next: (n: number) => number }): Promise<string | null> {
   const [svc, comp] = sources(c, p), k = `${svc}\n${comp}`;
   if (!programs.has(k)) {
     let pair: ReturnType<typeof load> | null = null;
@@ -552,7 +627,7 @@ export async function playReal(tmp: string, R: typeof Runtime, c: Small, p: Port
   const gen = programs.get(k), clock = { now: 0 };
   if (!gen) return null;
   const rt = new R(gen as never, { output: () => {}, clock: () => clock.now, schedule: () => {}, instanceKey: () => KEY } as never);
-  return explore(R, c, p, left, count, { rt, clock });
+  return explore(R, c, p, left, count, { rt, clock }, walks);
 }
 /** What `playReal` leaves out: a contract that the checker refuses, and nothing else; a program whose module cannot be made or
  *  loaded (its directory is a file) ends the run. Null, or what is wrong */
@@ -566,8 +641,8 @@ async function leftOut(tmp: string): Promise<string | null> {
 }
 
 async function main(argv: string[]): Promise<number> {
-  const mode = argv[0] ?? "", part = argv[1]?.split("/").map(Number);
-  if (!["", "--wide", "--mutations"].includes(mode) || argv.length > (mode === "--wide" ? 2 : mode ? 1 : 0) || (part && !(part.length === 2 && part[0] >= 1 && part[0] <= part[1]))) { console.error("usage: tsx test/peer-worlds.ts [--wide [PART/PARTS] | --mutations]"); return 2; }
+  const mode = argv[0] ?? "", part = argv[1]?.split("/").map(Number), from = argv[2] === undefined ? 1 : Number(argv[2]);
+  if (!["", "--wide", "--mutations"].includes(mode) || argv.length > (mode === "--wide" ? 3 : mode ? 1 : 0) || !(from >= 1 && from <= WIDE.length && Number.isInteger(from)) || (part && !(part.length === 2 && part[0] >= 1 && part[0] <= part[1]))) { console.error("usage: tsx test/peer-worlds.ts [--wide [PART/PARTS [ROW]] | --mutations]"); return 2; }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-worlds-"));
   let bad = 0;
   try {
@@ -575,8 +650,8 @@ async function main(argv: string[]): Promise<number> {
       for (const [n, mu] of MUTATIONS.entries()) {
         const t0 = performance.now(), R = await codeOf(tmp, `mutant-${n}`, mu.edits), count = { worlds: 0, checks: 0 };
         let why: string | null = null;
-        const { c, left, on } = WRITTEN[mu.on], port = mu.port ?? on;
-        for (const p of port ? PORTS.filter((x) => x.name === port) : mu.real ? PLAYED : PORTS) why ??= mu.real ? await playReal(tmp, R, c, p, left, count) : explore(R, c, p, left, count);
+        const { c, left, on } = mu.walk ? { c: random(chance(mu.walk)), left: FAR, on: undefined } : WRITTEN[mu.on], port = mu.port ?? on;
+        for (const p of port ? EVERY.filter((x) => x.name === port) : mu.real ? PLAYED : PORTS) why ??= mu.real ? await playReal(tmp, R, c, p, left, count, mu.walk ? { n: WALKS, next: chance(mu.walk + 7) } : undefined) : explore(R, c, p, left, count);
         if (!why) bad++;
         console.log(`  ${why ? "ok  " : "FAIL"} mutation '${mu.name}': ${why?.slice(0, 400) ?? "every world passes"} (~${Math.round((performance.now() - t0) / 1000)} s)`);
       }
@@ -589,15 +664,16 @@ async function main(argv: string[]): Promise<number> {
       ["no settled message kept", await codeOf(tmp, "kept", [{ from: "const PEER_KEEP = 64;", to: "const PEER_KEEP = 0;" }])]];
     const left = await leftOut(tmp);
     if (left) { bad++; console.log(`  FAIL what is left out: ${left}`); }
-    const total = { worlds: 0, checks: 0, contracts: 0 };
+    const total = { worlds: 0, checks: 0, contracts: 0, fits: 0, full: 0 };
     let turn = 0;
-    for (const row of mode ? WIDE : ROWS) for (const p of row.ports) {
-      const t0 = performance.now(), count = { worlds: 0, checks: 0, left: 0 };
+    for (const row of mode ? WIDE.slice(from - 1) : ROWS) for (const p of row.ports) {
+      const t0 = performance.now(), count: Count & { left: number } = { worlds: 0, checks: 0, left: 0 };
       let k = 0, n = 0, first: string | null = null;
       // (the runtime with a bound at its smallest: on one kind of port each, and over the rules, on the ports beyond the plain ones, one contract of three)
       const at = row.ports.indexOf(p), known = row.written ? writtenOn(p) : row.own ? writtenOn(p).filter((x) => x.on) : [];
       for (const [j, { c, left }] of known.entries()) for (const [name, R] of row.real ? [codes[0], ...codes.slice(1).filter((_x, k) => k === at)] : codes.slice(0, row.ports === PLAYED || j % 3 === at % 3 ? 2 : 1)) { n++; const d = row.real ? await playReal(tmp, R, c, p, left, count) : explore(R, c, p, left, count); if (d) { bad++; first ??= `${name && `${name}: `}${d}`; } }
-      for (const one of contracts(...row.size, row.timeouts)) {
+      for (const one of contracts(...row.size, p.kind === "plain" ? "none" : row.timeouts)) {
+        if (row.queue !== undefined) one.queue = row.queue;
         if (k++ % row.step || (part && turn++ % part[1] !== part[0] - 1)) continue;
         // (the component's messages have other names, which say the same, but to a broker: `Ack` and another)
         // (over the rules alone a timeout and an opening are two steps with nothing between them, so `opens` adds none)
@@ -607,11 +683,28 @@ async function main(argv: string[]): Promise<number> {
           if (d) { bad++; first ??= d; }
         }
       }
-      total.worlds += count.worlds; total.checks += count.checks; total.contracts += n;
+      total.fits += count.fits ?? 0; total.full += count.full ?? 0; total.worlds += count.worlds; total.checks += count.checks; total.contracts += n;
       if (first || mode || process.env.WORLDS_DEBUG) console.log(`  ${first ? "FAIL" : "ok  "} ${p.name}, ${row.size.slice(0, 3).join(" ")}${row.real ? ", the runtime itself" : ""}: ${n} contracts, ${count.left} left out, ${count.worlds} worlds, ${count.checks} sides compared (~${Math.round((performance.now() - t0) / 1000)} s)${first ? `\n       ${first}` : ""}`);
       if (count.left > n / 2) { bad++; console.log(`  FAIL ${p.name}: ${count.left} of ${n} contracts make no program`); }
     }
-    console.log(`${bad ? `\n${bad} FAILED` : "\nevery peer is where the runtime holds that it may be"}: ${total.contracts} contracts, ${total.worlds} worlds, ${total.checks} sides compared`);
+    // the contracts by chance, on the ports out of order: `npm test` plays a few on each, and other ones on each
+    for (const [j, p] of ROOM.filter((x) => x.faults!.includes("reorder")).entries()) {
+      const t0 = performance.now(), count: Count = { worlds: 0, checks: 0 }, many = mode ? 400 : 3;
+      let first: string | null = null, played = 0;
+      // (a contract may make no program: `npm test` plays the next one in its place; `--wide` has the same seeds in any part of it)
+      for (let k = 1; mode ? k <= many : played < many && k <= 100 * many; k++) {
+        const seed = k + j * 100_000, before = count.worlds;
+        if (part && turn++ % part[1] !== part[0] - 1) continue;
+        const timed = p.kind !== "plain" && seed % 2 === 0, d = await playReal(tmp, Runtime, random(chance(seed), timed), p, timed ? TIMED : FAR, count, { n: WALKS, next: chance(seed + 7) });
+        if (!d && count.worlds === before) continue;
+        total.contracts++; played++;
+        if (d) { bad++; first ??= `seed ${seed}: ${d}`; }
+      }
+      total.fits += count.fits ?? 0; total.full += count.full ?? 0; total.worlds += count.worlds; total.checks += count.checks;
+      if (played < (part ? 1 : mode ? many / 20 : many)) { bad++; first ??= `only ${played} contracts of ${many} make a program`; }
+      if (first || mode || process.env.WORLDS_DEBUG) console.log(`  ${first ? "FAIL" : "ok  "} ${p.name}, by chance: ${played} contracts, ${count.left ?? 0} left out, ${count.worlds} worlds (~${Math.round((performance.now() - t0) / 1000)} s)${first ? `\n       ${first}` : ""}`);
+    }
+    console.log(`${bad ? `\n${bad} FAILED` : "\nevery peer is where the runtime holds that it may be"}: ${total.contracts} contracts, ${total.worlds} worlds, ${total.checks} sides compared; with a small queue, ${total.fits} times the peer had room for a message of the component, and ${total.full} times none, and it was refused`);
     return bad ? 1 : 0;
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }

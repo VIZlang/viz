@@ -144,7 +144,9 @@ faults { loss any on be, dup 1 on cli, reorder 2 } // 0.1
 - **Reordering changes no verdict.** A message that the protocol gate accepts out of order makes a sequence that
   the peer, which follows the same contract, could also have sent in order; one the gate rejects changes nothing
   (the sender gets an error). So `reorder` and `order none` give the same verdict as the queue in order. They are
-  there for the runtime and for time (F5), where the order of arrival will matter.
+  there for time (F5), where the order of arrival will matter, and for the runtime, which must then not conclude from a
+  message that the peer took what was sent before another one: it counts, of each kind, how many the peer may still have to
+  take ("In flight", under "The runtime").
 - A lost request or reply on a `requires` port leaves the component waiting: `after A respond B` fails with
   `obligation`. Time (`after` transitions, F5) is the way to answer anyway.
 
@@ -1174,7 +1176,7 @@ this section says; every other program as "Generating code and running it" does.
 - **A retry** with the same `Idempotency-Key` gets the first response, as in the adapter's section, but only for the same
   sender, the one that `authenticate` gave, on a port with `from` or without: another's request with that key is a request of
   its own, and no `Message-Id` is taken for a copy of another sender's. The key of another request, of another message or content, is 409 `runtime.id_reuse`. The
-  adapter keeps the last 1,024 responses of each sender on each instance's port. The runtime's memory of a `Message-Id` is not
+  adapter keeps the last 1,024 responses of each sender on each instance's port. (`Message-Id` alone does this for a message that was taken, on the ports that the adapter's section names.) The runtime's memory of a `Message-Id` is not
   kept by sender: it has a number of ids and `dedup` records for the port, which the messages of every caller fill, so a retry
   by `Message-Id` alone that comes after many others' messages may run again. A client that may retry late sends `Idempotency-Key`. Without `authenticate` nothing tells one
   caller from another: they share the keys, the ids and the 1,024 responses of the port, so one may get, or push out,
@@ -1195,7 +1197,7 @@ this section says; every other program as "Generating code and running it" does.
   answer in 10 s) gives it a 503, so that it keeps its unit; a client gets a 500.
 - **A fencing header with an `Origin`** is 403 `runtime.peer_unauthenticated`, for every program and under `"none"` too: no VIZ
   peer is a page. A VIZ sender keeps the unit.
-- **Ids.** `Message-Id` and `Idempotency-Key` are one id, on record in the store, and each caller's ids are its own when the host gives `authenticate`: no
+- **Ids.** `Message-Id` and `Idempotency-Key` are one id (an empty `Message-Id` is none), on record in the store, and each caller's ids are its own when the host gives `authenticate`: no
   text given as an id names another's, and the id of a message of a unit that begins with a line feed is refused (400). A
   retry is answered from the record, as in the adapter's section. An id used again for another message or content, or in another conversation, is 409
   `runtime.id_reuse`, and nothing runs, on a port that the component requires too, and for a unit with one such id; it is compared while the first one's record is kept (`horizon`).
@@ -1674,11 +1676,14 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   contract, and what a peer that keeps it may do and the contract does not show, such as its own contract timeout or
   its own `max`. With a `loss` budget the explanations include a message that its sender gave up and that arrives
   later, or never. On a port with a `dup` budget, or whose queue to the component may be reordered, they include the
-  network's faults it cannot see (C4f): settle a message as soon as the peer takes it there. On the other ports, a
-  peer's message that some explanation could send only after taking a message still in flight, while another
+  network's faults it cannot see (C4f). On every port, a peer's message that some explanation could send only after taking a message still in flight, while another
   explanation sent it without, is taken, and settles nothing that the explanations do not agree on. What stays in
   flight then does not count against the component where the peer may have taken it: `queue` is compared with what is
-  in flight less what the explanation that took the fewest has taken. So more than `queue` messages can wait for their
+  in flight less what the explanation that took the fewest has taken, also where the queue is out of order (there, a peer that
+  acts only after it took the component's messages needs none of them settled first). With a `dup` budget a copy may stand for any message, so what is
+  in flight counts until it settles. On a port with a `dup` budget, or out of order, the explanations are more than the runs that `viz check` tries, so a
+  step that it takes may there still be refused as `queue_full` while messages are not settled (docs/design/durable-l0.md, lemma G, says when, and is open): nothing
+  is changed by it, and once they settled the queue no longer stands in the way of the peer's message, sent again: the other checks, of the protocol and of the windows of time and timeline values, are made anew. On the other ports more than `queue` messages can wait for their
   settlement, up to a bound: with more than `queue + max(queue, 64)` in flight on the queue, the peer's message is not
   taken (outcome `deferred` with `reason` `"receipt"`, no event, its id not recorded; the sender delivers it again
   later) until some have settled (docs/design/durable-l0.md, C4r, 6.7 and lemma F; docs/limitations.md). Its step is
@@ -1817,7 +1822,11 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
 `POST {base}/v0/{entity}/{port}/{Msg}` whose body has one key per field (what a program with reads or senders, or a host
 that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Requests, reads and senders"):
 - Incoming, on a `provides` port, `Idempotency-Key`: a second request with the same key for the same entity
-  and port (on a port that needs `Conversation-Key`, below, for the same conversation) is not delivered again; the first response is replayed, with `Idempotent-Replayed: true`. On a
+  and port (on a port that needs `Conversation-Key`, below, for the same conversation) is not delivered again; the first response is replayed, with `Idempotent-Replayed: true`.
+  Another message or another content under that key is 409 `runtime.id_reuse`, and is not delivered; a value written in another form (`12.5`, `"12.5"` and `"12.50"`, or `"2027-01-02"` and `"2027-01-02T00:00"`) is the same content. A request that is no message of the port is 400, under a key already used too. `Message-Id`, where a request has that alone (an empty one is none), does the same on
+  a port with neither `dedup`, nor a `dup` budget, nor a broker, but only once the message was taken (200): one that was rejected or refused may only have come
+  early, and is delivered again when it is sent again. Of these responses the last 1,024 are kept for each port of an instance. On a port with one of the three, a
+  second request with the id is answered as "Keys" and the budget say. A request with both headers must have them equal, else 400. On a
   `requires` port, `Message-Id`: a message with an id already received is a copy, and is discarded. The id of a
   message whose step is refused (500) or throws before it commits is not kept, so a retry with the same id is
   delivered again (a delivery to the same entity during the step is refused, see "Routing", so the id is still
@@ -1838,7 +1847,8 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   (`violation`: the step was refused; the sender gets the violation's `kind`, `property` and `code`, and in the durable mode `copy`, see "Monitors"; its
   message and values, which can come from the component's state, go to `onViolation` only), 400 (a message the port does not have, a missing or extra field, a
   value outside its type, a keyed port without `Conversation-Key`), 413 (a body over the option `maxBody`, any safe
-  integer of at least 1 byte, by default 1 MiB, `MAX_BODY`, another value refused when the adapter starts; in either mode: not buffered past the cap, the rest of it read and dropped, and the connection closed after the answer), 404 and 405. A request the runtime refuses
+  integer of at least 1 byte, by default 1 MiB, `MAX_BODY`, another value refused when the adapter starts; in either mode: not buffered past the cap, the rest of it read and dropped, and the connection closed after the answer), 404 and 405. An error inside the adapter ends no process, in either mode: the request is answered 500, or
+  its connection is closed where nothing true can be answered, and the host is told (`onRequestError`, by default standard error). A request the runtime refuses
   because a step of its entity is going on (`runtime.reentrant_delivery`) gets the 500 of a step that threw
   (`"outcome": "error"`): nothing changed and its `Message-Id` and `Idempotency-Key` are not recorded, so the
   sender's retry is delivered. (Requests never nest: a step runs synchronously, and the server takes the next

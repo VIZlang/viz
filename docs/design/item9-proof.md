@@ -935,7 +935,7 @@ the owner's standing approval; all are for the owner's veto.
    So over any sequence of starts with and without `authenticate`, with a crash anywhere between, what was taken under an id is not run a second time for the same request (Lemma S, its converse). (Rejected: to run it, a second run after an upgrade, against E3; and to answer with the first
    response, which may be another's.)
 8. *An id used again for another request.* The commit's record gets one optional field, `input.content`: for each id, a hash of its
-   sender (when the host is asked), its message and its content. A request with an id on record on its port for another hash, or in another conversation, is 409 `runtime.id_reuse`, and does
+   sender (when the host is asked), its message and its content, each value in the one form in which the runtime writes it on the wire (`Runtime.asksOf`; 6.8.1, 8). A request with an id on record on its port for another hash, or in another conversation, is 409 `runtime.id_reuse`, and does
    not run: on a port that the component provides and on one that it requires (where a copy is the step's to discard, and an id used again would be discarded as one, and told as a message that came), and in a unit whose other
    ids are new. It is looked for first, in every record of the port that the response index names, so it is no finding and no breach: a caller's mistake is told to the caller. (An id whose record left the index has no hash to compare: a request with it is a copy to the step on a
    port that the component requires, and Q10's finding elsewhere.) A record without the field is read as today, and nothing is compared. *With `authenticate`*, a record that has the pair of point 6 and no such field was not
@@ -1519,7 +1519,7 @@ refusal text by refusal text. What the document left open was decided so, by the
    `false`, an ordered value is a string of δ; each parameter once and no other. OpenAPI's reading of a query value by its type is looser
    (`+1`, `1.0`), so the rule `query` states the form.
 7. *The rules* are `target` (9), `path-encoding`, for `serveDurable` `entity-size` (OI-30), `body-size`, `body-json` (UTF-8, no byte order mark, whatever the `Content-Type`; a body
-   with nothing but white space is `{}`), `unique-keys`, `query`, `read-body`, `exact-numbers` when a message has an `ordered` field, and for `serveDurable` `one-id`, `unit-ids` and `fencing-headers`; `dates`
+   with nothing but white space is `{}`), `unique-keys`, `query`, `read-body`, `exact-numbers` when a message has an `ordered` field, `one-id` when the component provides a port, and for `serveDurable` `unit-ids` and `fencing-headers`; `dates`
    when it is needed. Each has the requests it is of, the part it reads, its data, and the status of its refusal, which the gate checks too.
 8. *An `ordered` integer of 2^53 or more* (OI-29 (c)). The rule that 6.8 had first refused each one written as a number, and it lost messages
    between two VIZ services: `ordOut` wrote some as numbers (`9007199254740994`, `1e21`), both adapters send a component's messages with it, and the sender
@@ -1527,9 +1527,12 @@ refusal text by refusal text. What the document left open was decided so, by the
    form is the wire's. Every receiver takes the string and has the same value in its state: both adapters, with the checks of 3.4 and with the handler of 0.1, and the
    published 0.1.1 (its `ordOf` is the same; run by hand over HTTP, both ways). And a number is refused only when it is rounded, so what a sender
    of 0.1.1 writes, or a unit that an earlier version left in a store, is taken as its value. The table reads the tokens in the pass that looks for a key given twice; a schema
-   with the rule has `x-viz-exact`. The two forms of a value are two contents for `runtime.id_reuse` (3.11, 8), as `12.5` and `"12.5"` are: a client repeats a request as it sent it.
-   A durable sender that sent such a value as a number before this version, and writes the same message again from its record after it, sends the string: a receiver that keeps the
-   content of the id answers 409. No published version has a durable runtime, so no store of one is concerned; this was read in the code, not run.
+   with the rule has `x-viz-exact`. The forms of one value are one content for `runtime.id_reuse` (3.11, 8), in each adapter: `12.5`, `"12.5"` and `"12.50"`, or a date with and without its time of 00:00.
+   (Until review 216 of L0-F23 the adapters compared the values as they were written, and answered such a retry 409, though check 8 of a port with request clauses took it for the same request.) An instant and a timeline value are absolute, and are
+   compared as numbers: a retry with the same one is the same request, also once the clock or the counter has left its window, since the response is looked for before the window is checked.
+   A durable sender that sent such a value as a number before this version, and writes the same message again from its record after it, sends the string: the same content too. But
+   a store has hashes of the content as it was written: where a client wrote a value in another form than the runtime's own, and a commit of 0.2 before this one took the request, its retry after the upgrade
+   is answered 409, and nothing runs. No published version has a durable runtime, so no store of one is concerned; this was read in the code, not run.
 9. *What Node's HTTP parser answers.* PO15 is of requests that are HTTP/1.1: the parser stands before the adapter, and answers a request that is not by itself (400), or one that is
    larger than it takes (431: 16 KiB of path and headers), whose `Expect` it does not know (417), or that does not end in time (408), with no body and no `Content-Type`. The description says so (`info.description`, `x-viz-http`). Its
    class is `unknown`: where bytes that are not HTTP follow a whole request, the adapter may have taken that request, and the client sees the parser's 400 in place of its answer. The versions of the parser are not alike
@@ -2611,6 +2614,16 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   passed it, and closed the connection without an answer, which a client reads as an outcome it does not know. Solutions: (a) check 1 refuses
   it (400), and the description has a rule with the largest size; (b) the error gets a 400 of its own where the runtime throws it. **Built**: (a) for the checks of 3.4 (rule `entity-size`), and the
   handler of 0.1 refuses it with 400 before it enters the runtime. `serveHttp` keeps no store and has no such limit.
+- **OI-31, the responses that `serveHttp` keeps under `Idempotency-Key` have no bound. Open, for the owner's decision; no code yet.** Of a program without reads and senders, whose
+  host gives neither `authenticate` nor `cors`, every one is kept until the process ends: about 470 bytes each on Node 20 with a short answer (200,000 keys on one port: 91 MB; under `Message-Id` alone, where 1,024 are kept: 0.5 MB).
+  A service that gets 100 requests in a second keeps about 4 GB after a day. Everywhere else the last 1,024 of a port of an instance are kept. Solutions: (a) the last 1,024 of each port of an instance here too, in the
+  one `keptAnswers`, whose parameter `keys` goes; (b) a time, for example 24 hours: a client can reckon with it, but the memory still grows with the traffic, and without a second bound on the number it is not
+  bounded; (c) a number that the host sets, with 1,024 as its default: (a) and an option more, which can come later without a change to (a).
+  *What it does to spec.md.* "The HTTP adapter" says that a second request with the same key is not delivered again, with no end. With (a) it would say: while its response is among the last 1,024 of that port of the instance.
+  A retry that comes after 1,024 other requests with a name to the same port of the same instance would be delivered again, and may run twice, with no sign of it to the client. That breaks E3 for that client, and is the promise
+  that is given up; the section "Over HTTP" states the same bound already for a program with reads or senders, and the ids of a port with `dedup` have one of 64 records. An entity is one instance, so
+  the traffic of others does not count. A client that has to retry later than that needs `serveDurable`, whose record is kept by `horizon`, and which answers a retry past it 500 `runtime.recorded_not_run`,
+  not run. **Recommended: (a)**, in a change of its own with an entry in the changelog under "Changed", before 1.0: memory without a bound ends in the loss of the process, and with it of every response kept, while one rule for every path is simpler to state and to test.
 
 ## 14. Decisions for the owner
 

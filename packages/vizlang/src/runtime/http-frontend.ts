@@ -9,7 +9,7 @@ import { frontendPort, type RPort, type RService, type RType, type Value } from 
 import { causeOf, errorsOf } from "./errors.js";
 import { pairsReplies } from "./frontend.js";
 import { breachOf, isA } from "./hooks.js";
-import { RuntimeError, StepError, describeThrown, type Delivery, type Runtime, type Violation } from "./index.js";
+import { BadMessage, RuntimeError, StepError, describeThrown, type Delivery, type Runtime, type Violation } from "./index.js";
 import type { ReceiveOptions } from "./durable/index.js";
 import { sha256 } from "./store/canonical.js";
 import { MAX_INSTANCE_BYTES, instanceTooLong } from "./store/types.js";
@@ -49,7 +49,7 @@ export interface Adapter {
   runtime: Runtime;
   closed: () => boolean;
   maxBody: number;
-  readBody: (req: http.IncomingMessage, cap: number, tooLarge: () => void, body: (raw: Buffer) => void) => void;
+  readBody: (req: http.IncomingMessage, cap: number, safe: Safe, tooLarge: () => void, body: (raw: Buffer) => void) => void;
   statusOf: (d: Delivery) => number;
   /** the body of the 409 to an entry on the name `entity` that was refused for its key (3.12); undefined: another error */
   keyTaken: (e: unknown, entity: string) => Record<string, unknown> | undefined;
@@ -95,8 +95,54 @@ export interface Wire {
 }
 
 const AUTH_WAIT = 10_000;
-/** the responses kept for `Idempotency-Key`, for each sender on each instance's port (for all, when the host is not asked who sends) */
+/** the responses kept for a name of a request, for each sender on each instance's port (for all, when the host is not asked who sends) */
 const KEPT = 1024;
+/** The names of a request of one message, in every adapter: `id`, its Message-Id; `idem`, its Idempotency-Key, which a `provides` port
+ *  (`provided`) reads; and `retry`, the name under which the adapters in memory keep the response for the same request sent again.
+ *  That is the Idempotency-Key, and where a request has none, the Message-Id, on a port whose contract has no second message
+ *  (`Runtime.comesOnce`): a client that names its message so sends it again after a lost answer too, and as a new message it would say
+ *  that the client went on (L0-F23). Elsewhere the runtime or the component takes it for the copy that it is. Two headers that
+ *  differ are refused, an empty one too */
+export function namesOf(headers: http.IncomingHttpHeaders, provided: boolean, once: boolean): { id?: string; idem?: string; retry?: string } {
+  const of = (h: string) => { const v = headers[h]; return typeof v === "string" ? v : undefined; };
+  const id = of("message-id"), idem = provided ? of("idempotency-key") : undefined;
+  if (id !== undefined && idem !== undefined && id !== idem) throw new Malformed("Message-Id and Idempotency-Key differ: the key is the message id");
+  // (an empty Message-Id names nothing)
+  const named = id || undefined;
+  return { id: named, idem, retry: idem ?? (once ? named : undefined) };
+}
+/** The hash of what a message asks (item9-proof.md 3.11, 8), in every adapter: its sender, when the host is asked, its message and its values
+ *  (`Runtime.asksOf`) */
+export const contentOf = (rt: Runtime, port: string, by: Value[] | null, m: { msg: string; values: Value[] }): string => createHash("sha256").update(rt.asksOf(port, m.msg, m.values, by)).digest("base64");
+/** The responses that the adapters in memory keep for the names of requests (`namesOf`), of each `place`: an instance's port, and the
+ *  sender where the host is asked for it. A name is of one request in one conversation (`conv`): `was` is the response kept for it, or the
+ *  409 of a name that another message or other content has (`h`: the hash of this one's, `contentOf`). Under a Message-Id alone only a 200 is kept: a message that was rejected or
+ *  refused may only have come early, so it is delivered again when it is sent again. The last `KEPT` of a place stay, but with `keys`
+ *  every one under an Idempotency-Key */
+export function keptAnswers(keys: boolean) {
+  type Kept = { h: string; status: number; body: string };
+  const last = new Map<string, Map<string, Kept>>(), all = new Map<string, Map<string, Kept>>();
+  const hash = (x: unknown) => createHash("sha256").update(JSON.stringify(x)).digest("base64");
+  return (place: string, names: { idem?: string; retry?: string }, conv: string | null, h: string) => {
+    const { idem, retry } = names, slot = retry === undefined ? null : hash([retry, conv]);
+    const was = slot === null ? undefined : all.get(place)?.get(slot) ?? last.get(place)?.get(slot);
+    return {
+      was: was && was.h !== h ? { status: 409, body: JSON.stringify({ outcome: "rejected", code: "runtime.id_reuse", error: `${idem === undefined ? "Message-Id" : "Idempotency-Key"} names another request` }), headers: {} as Record<string, string> }
+        : was && { status: was.status, body: was.body, headers: { "idempotent-replayed": "true" } as Record<string, string> },
+      // only a step the runtime took is kept for a key. A refused step (a violation, runtime.reentrant_delivery included) and a deferred opening
+      // changed nothing and recorded nothing, not even the message's id: like a thrown step, they are not kept, and the
+      // sender's retry is delivered again
+      keep(d: Delivery, status: number, body: string) {
+        if (slot === null || d.outcome === "violation" || d.outcome === "deferred" || (idem === undefined && status !== 200)) return;
+        const free = keys && idem !== undefined, to = free ? all : last;
+        let of = to.get(place);
+        if (!of) to.set(place, of = new Map());
+        of.set(slot, { h, status, body });
+        if (!free && of.size > KEPT) of.delete(of.keys().next().value!);
+      },
+    };
+  };
+}
 const REQUEST_HEADERS = "Content-Type, Idempotency-Key, Message-Id, Conversation-Key, Viz-Contract, Authorization";
 const ANSWER_HEADERS = "Viz-Store, Viz-Generation, Idempotent-Replayed, Retry-After";
 
@@ -139,9 +185,38 @@ function originsOf(cors: FrontendOptions["cors"]): Set<string> {
 
 const clip = (s: string) => (s.length > 300 ? `${s.slice(0, 300)}…` : s);
 
+/** gives the host what the caller is not told of a request to `path`; a report never throws, and leaves no rejection behind */
+function reportTo(opts: FrontendOptions, e: unknown, path: string, where: { method: string; entity: string; port: string; event: string }): void {
+  const say = (x: unknown): string => { try { return clip(String(describeThrown(x))); } catch { return "a value whose description throws"; } };
+  const name = `viz runtime: ${where.method} ${clip(JSON.stringify(path))}`;
+  try {
+    const tell = opts.onRequestError;
+    if (!tell) { console.error(`${name}: ${say(e)}`); return; }
+    const r: unknown = tell.call(opts, e, where);
+    if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function") (r as PromiseLike<unknown>).then(undefined, (x: unknown) => { console.error(`${name}: onRequestError rejected with ${say(x)} on: ${say(e)}`); });
+  } catch (x) { console.error(`${name}: onRequestError threw ${say(x)} on: ${say(e)}`); }
+}
+/** Runs what a request's listener does, and lets nothing thrown leave it, which would end the process */
+export type Safe = <A extends unknown[]>(f: (...a: A) => void) => (...a: A) => void;
+/** The one boundary of a request in every adapter: what no `try` further in caught is told to the host (`onRequestError`), and the request
+ *  is answered 500 by `answer`, or 400 when the runtime calls it a bad message. With no answer given so, its connection is closed: the client then does not
+ *  know what became of the request, which is so */
+export function boundary(req: http.IncomingMessage, res: http.ServerResponse, opts: FrontendOptions, answer: (status: number, body: Record<string, unknown>) => void): Safe {
+  return (f) => (...a) => {
+    try { f(...a); } catch (e) {
+      const bad = isA(e, BadMessage);
+      try { answer(bad ? 400 : 500, bad ? { error: clip(describeThrown(e)) } : { outcome: "error", error: "the request failed" }); } catch { /* closed below */ }
+      if (!res.writableEnded) req.socket.destroy();
+      if (bad) return;
+      const path = (req.url ?? "").split("?")[0], [entity = "", port = "", event = ""] = path.split("/").slice(2).map((x) => { try { return decodeURIComponent(x); } catch { return x; } });
+      reportTo(opts, e, path, { method: req.method ?? "", entity, port, event });
+    }
+  };
+}
+
 /** The handler of `who`, an adapter, for such a program; null for any other, whose requests are answered as before. `serveDurable` gives
- *  each request its `Wire`. */
-export function frontendOf(service: RService, opts: FrontendOptions, adapter: () => Adapter, who: "serveHttp" | "serveDurable"): ((req: http.IncomingMessage, res: http.ServerResponse, wire?: Wire) => void) | null {
+ *  each request its `Wire`. `safe`: the request's boundary, which the caller has around this handler too */
+export function frontendOf(service: RService, opts: FrontendOptions, adapter: () => Adapter, who: "serveHttp" | "serveDurable"): ((req: http.IncomingMessage, res: http.ServerResponse, safe: Safe, wire?: Wire) => void) | null {
   if (opts.authenticate !== undefined && typeof opts.authenticate !== "function") throw new Error("authenticate is a function of the request that gives its sender, or null");
   if (!frontendPort(service) && !opts.authenticate && !opts.cors) return null;
   const origins = originsOf(opts.cors), maxAge = opts.cors?.maxAge;
@@ -153,9 +228,9 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
   const table = tableOf(service.ports, adapter().runtime.generated.component.per !== undefined, contractHash);
   /** this run: what the versions of its instances are counted in */
   const store = randomUUID();
-  const kept = new Map<string, Map<string, { h: string; status: number; body: string }>>();
+  const kept = keptAnswers(false);
 
-  return (req, res, wire) => {
+  return (req, res, safe, wire) => {
     const { runtime, closed, maxBody, readBody, statusOf, keyTaken, violation, told, refused } = adapter();
     const answer = (status: number, body: Record<string, unknown> | string, headers: Record<string, string> = {}): string => {
       if (wire) { wire.reply(status, body as Record<string, unknown>, headers); return ""; }
@@ -194,17 +269,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
     }
 
     const where = { method, entity, port, event };
-    /** gives the host what the caller is not told; a report never throws, and leaves no rejection behind */
-    const report = (e: unknown) => {
-      const say = (x: unknown): string => { try { return clip(String(describeThrown(x))); } catch { return "a value whose description throws"; } };
-      const name = `viz runtime: ${method} ${clip(JSON.stringify(path))}`;
-      try {
-        const tell = opts.onRequestError;
-        if (!tell) { console.error(`${name}: ${say(e)}`); return; }
-        const r: unknown = tell.call(opts, e, where);
-        if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function") (r as PromiseLike<unknown>).then(undefined, (x: unknown) => { console.error(`${name}: onRequestError rejected with ${say(x)} on: ${say(e)}`); });
-      } catch (x) { console.error(`${name}: onRequestError threw ${say(x)} on: ${say(e)}`); }
-    };
+    const report = (e: unknown) => { reportTo(opts, e, path, where); };
     const failed = (e: unknown, error: string, [status, headers]: [number, Record<string, string>] = [500, {}]) => { report(e); answer(status, { outcome: "error", error }, headers); };
     /** what the runtime threw: its breaches, unless `onBreach` had them, and each error that came with them (rule H);
      *  `cause`, whether the step's own error is one more than its breaches */
@@ -226,7 +291,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
       return true;
     };
 
-    readBody(req, read ? 0 : maxBody, () => {
+    readBody(req, read ? 0 : maxBody, safe, () => {
       if (read) answer(400, { error: "a read has no body" }, { connection: "close" });
       else answer(413, { error: `the body is larger than ${maxBody} bytes` }, { connection: "close" });
     }, (raw) => {
@@ -236,9 +301,10 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
       if (wire && !peer) return;
       const fenced = peer?.sender.from !== undefined;
       // check 3: the shape of the request, by the contract alone
-      let values: Value[] = [], msgs: Taken["msgs"] = [];
+      let values: Value[] = [], msgs: Taken["msgs"] = [], content = "";
       const header = (h: string) => (typeof req.headers[h] === "string" ? req.headers[h] as string : undefined);
-      const key = header("conversation-key"), id = header("message-id"), idem = p.provided ? header("idempotency-key") : undefined;
+      const key = header("conversation-key");
+      let id: string | undefined, idem: string | undefined, retry: string | undefined;
       try {
         if (read) values = argumentsOf(event, read.params, q < 0 ? "" : url.slice(q + 1));
         else {
@@ -246,13 +312,14 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
           if (u) msgs = unitOf(its, body);
           else {
             values = valuesOf(event, its.messages.get(event)!, body.value, body.rounded.own);
-            if (wire && id !== undefined && idem !== undefined && id !== idem) throw new Malformed("Message-Id and Idempotency-Key differ: in durable mode the key is the message id");
+            ({ id, idem, retry } = namesOf(req.headers, p.provided, !wire && runtime.comesOnce(port)));
             msgs = [{ msg: event, values, ...(id ?? idem) !== undefined ? { id: id ?? idem } : {} }];
           }
           if (msgs.some((x) => x.id?.startsWith("\n"))) throw new Malformed("a message's id does not begin with a line feed");
           if (its.conversation === "message" && (key === undefined || !key.startsWith("#"))) throw new Malformed(`port '${port}' is keyed: the message needs its conversation's key in Conversation-Key, an opaque value such as "#a1"`);
+          if (!wire && retry !== undefined) content = contentOf(runtime, port, null, { msg: event, values });
         }
-      } catch (e) { answer(400, { error: clip((e as Error).message) }); return; }
+      } catch (e) { if (!isA(e, Malformed) && !isA(e, BadMessage)) throw e; answer(400, { error: clip(e.message) }); return; }
       // check 4: the contract the client was made for
       const contract = header("viz-contract");
       if (contract !== undefined && contract !== its.hash) { answer(409, { outcome: "rejected", code: "runtime.contract_mismatch", error: `the client was made for another version of the contract of '${port}'` }); return; }
@@ -301,14 +368,8 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
         }
         // the response kept for the same request of the same sender: what `authenticate` gave, on a port without `from` too
         const by = asks ? [sender] : [];
-        const mine = JSON.stringify([entity, port, ...by]), slot = idem === undefined ? null : createHash("sha256").update(JSON.stringify([idem, runtime.needsKey(port) ? key : null])).digest("base64");
-        const h = slot === null ? "" : createHash("sha256").update(JSON.stringify([event, values])).digest("base64");
-        const was = slot === null ? undefined : kept.get(mine)?.get(slot);
-        if (was) {
-          if (was.h !== h) answer(409, { outcome: "rejected", code: "runtime.id_reuse", error: "Idempotency-Key names another request" });
-          else answer(was.status, was.body, { "idempotent-replayed": "true" });
-          return;
-        }
+        const { was, keep } = kept(JSON.stringify([entity, port, ...by]), { idem, retry }, runtime.needsKey(port) ? key ?? null : null, content);
+        if (was) { answer(was.status, was.body, was.headers); return; }
         let d: Delivery;
         try {
           d = runtime.receive(entity, port, event, values, { ...who, ...(id !== undefined ? { id: asks ? JSON.stringify([...by, id]) : id } : {}), ...(key !== undefined ? { key } : {}) });
@@ -319,12 +380,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
         told2(d);
         const status = statusOf(d);
         const text = answer(status, bodyOf(d), d.outcome === "deferred" ? { "retry-after": "1" } : {});
-        if (slot !== null && d.outcome !== "violation" && d.outcome !== "deferred") {
-          let of = kept.get(mine);
-          if (!of) kept.set(mine, of = new Map());
-          of.set(slot, { h, status, body: text });
-          if (of.size > KEPT) of.delete(of.keys().next().value!);
-        }
+        keep(d, status, text);
       };
       // check 5: who sends; nothing of the runtime is entered while the host is asked, or once the adapter is closed
       if (!asks) { run(undefined); return; }
@@ -341,7 +397,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
       if (asked === null || typeof asked !== "object") { still(() => { known(asked as Value | undefined); }); return; }
       let timer: ReturnType<typeof setTimeout>;
       const late = new Promise<never>((_r, no) => { timer = setTimeout(() => no(new Error(`authenticate gave no answer in ${AUTH_WAIT} ms`)), AUTH_WAIT); });
-      Promise.race([asked, late]).finally(() => clearTimeout(timer)).then((s) => { still(() => { known(s); }); }, (e: unknown) => { still(() => { unknown(e); }); }).catch(unknown);
+      Promise.race([asked, late]).finally(() => clearTimeout(timer)).then((s) => { still(() => { known(s); }); }, (e: unknown) => { still(() => { unknown(e); }); }).catch(safe(unknown));
     });
   };
 }
