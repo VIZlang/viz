@@ -383,6 +383,63 @@ export function replayed(Sem: typeof Semantics): string | null {
   return last === "replayed, Ack" ? null : `a late copy of an answered job: '${last}', not 'replayed, Ack'`;
 }
 
+/** Of `n` jobs alike that wait without their keys, the search lets `n` come back, and then none waits (rule 3: it counts `many`, and "more than that"), for each `n` up to 5 */
+export function alike(Sem: typeof Semantics): string | null {
+  const p = ledgerPrograms.find((x) => x.name === "2 jobs refused, at most 1 dead letters")!, svc = p.svc.replace("at_most 1", "at_most 9"), { service } = load(p.name, svc, p.comp);
+  const { component: c } = load("a worker that refuses each job", svc, "component C for W { on jobs[m]?Job { send jobs[m]!Nack } }"), sem = new Sem(service, new DslComponent(c, service), { brokerSearch: true }), s0 = sem.initial();
+  if (s0.k !== "ok") return "no first state";
+  const waits = (s: State) => s.cv![0].filter((x) => x.k === null).length, went = (s: State, x: Action): State[] => { const r = sem.step(s, x, []); return r.k === "ok" ? [r.state] : []; };
+  let all = [s0.state];
+  for (let n = 1; n <= 5; n++) {
+    const at = { port: "jobs", key: `#${n}` };
+    for (const x of [{ type: "env_send", ...at, msg: "Job", values: [] }, { type: "deliver", ...at }, { type: "env_receive", ...at }] as Action[]) all = all.flatMap((s) => went(s, x));
+    let set = all;
+    for (let j = 1; j <= n; j++) {
+      const met = new Map<string, State>(), key = `#${n + j}`;
+      // (one comes back, and goes on its way: with its last Nack taken it is another kind, so it is taken out here)
+      for (const s of set) for (const x of sem.enabled(s, () => [key])) if (x.type === "redeliver" && x.key === key) for (const y of went(s, x)) { const z = { ...y, cv: y.cv!.map((cs) => cs.filter((v) => v.k !== key)) }; met.set(JSON.stringify(z), z); }
+      set = [...met.values()];
+      if (!set.length) return `${n} jobs alike wait, and ${j} of them do not come back`;
+    }
+    if (!set.some((s) => !waits(s))) return `${n} jobs alike wait, ${n} came back, and there is always one more`;
+  }
+  return null;
+}
+/** Programs for `letters` with two properties that a dead letter breaks, one of each kind whose monitor is not a number: with a clock, with 'only if', and with an amount that has a bound */
+export const LETTERS: { name: string; svc: string; comp: string }[] = ([
+  ["a time", "property a: after jobs~DeadLetter for 2s: never jobs~DeadLetter  property b: at_most 1 jobs~DeadLetter", "provides clk: Clk", "time { timer lag 50ms }", "on clk?Tick(t) { }"],
+  ["'only if'", "property a: jobs~DeadLetter only if jobs!Nack  property b: at_most 1 jobs~DeadLetter", "", "", ""],
+  ["an amount", "property a: always count(jobs~DeadLetter) bound 1 <= 9  property b: at_most 1 jobs~DeadLetter", "", "", ""],
+] as const).map(([what, rule, ports, time, rest]) => ({ name: `two properties: ${what}`, svc: `type K = opaque\n${deliver()}${time ? CLOCK : ""}${service("redeliver on jobs, dead_letter 1 on jobs", rule, { ports, time, max: 2 })}`, comp: component("", "send jobs[m]!Nack", rest) }));
+/** The runtime's `letter` against the step in which the search has the broker give up: the same event, and the same state after it (but for the `dup` that the search pays where something is on its way: a letter is a fact). Where a property fails, it is the first
+ *  that `letter` names, whose monitor stays, and the monitors of those not named are the step's; and a message that the state does not have moves the monitors alike. `n` counts the letters, and those that broke a property. */
+export function letters(Sem: typeof Semantics, p: { name: string; svc: string; comp: string }, n = { all: 0, broke: 0 }, length = 300): string | null {
+  const { service, component: c } = load(p.name, p.svc, p.comp), sem = new Sem(service, new DslComponent(c, service), {}), s0 = sem.initial(), { rnd } = random(length);
+  if (c.per || s0.k !== "ok") return null;
+  let s = s0.state;
+  for (let k = 0; k < length; k++) {
+    const all = sem.enabled(s, (x) => (x.k === "opaque" ? ["#1", "#2"] : x.k === "enum" ? x.values : x.k === "bool" ? [false, true] : x.k === "int" ? [x.lo, x.hi] : [null])), ends = all.filter((x) => x.type === "redeliver");
+    if (!all.length) { s = s0.state; continue; }
+    const act = placed(service, s, (ends.length && rnd(2) ? ends : all)[rnd(ends.length && rnd(1) ? ends.length : 1e6) % (ends.length || all.length)] ?? all[rnd(all.length)], rnd), ext = Array.from({ length: 8 }, () => rnd(2) === 0), watch = Array.from({ length: 8 }, () => rnd(2) === 0);
+    const i = service.ports.findIndex((x) => x.name === act.port), was = s.cv?.[i]?.find((x) => x.k === act.key || service.ports[i].name !== act.port), before = JSON.stringify(s), r = sem.step(s, { ...act, watch }, ext, { fork: true });
+    const dead = "events" in r ? r.events.find((x) => x.msg === "DeadLetter") : undefined;
+    if (dead && was?.rd && (r.k === "ok" || r.k === "violation")) {
+      const l = sem.letter(s, i, was.k), m = sem.letter({ ...s, cv: s.cv!.map((cs, j) => (j === i ? cs.filter((x) => x !== was) : cs)) }, i, was.k, was.rd.a), wrong = (why: string) => `${p.name}, step ${k}: ${why}, in ${before}`;
+      n.all++;
+      if (JSON.stringify(s) !== before) return wrong("the state given is changed");
+      if (JSON.stringify(l.event) !== JSON.stringify(dead) || JSON.stringify(m.event) !== JSON.stringify(dead)) return wrong(`the event ${JSON.stringify(l.event)}, not ${JSON.stringify(dead)}`);
+      if (JSON.stringify([m.violated, m.state.mon, m.state.goal, m.state.tc]) !== JSON.stringify([l.violated, l.state.mon, l.state.goal, l.state.tc])) return wrong("a message that is not in the state moves the monitors in another way");
+      if (r.k === "ok" ? l.violated.length || l.note !== undefined || JSON.stringify(l.state) !== JSON.stringify({ ...r.state, fb: s.fb }) : r.kind !== "property" || l.violated[0] !== r.property || l.note !== r.message) return wrong(`violated ${JSON.stringify(l.violated)}, note ${l.note}, and the step has ${r.k === "ok" ? "the state" : r.message} ${JSON.stringify(r.state)}, not ${JSON.stringify(l.state)}`);
+      if (r.k === "violation") {
+        n.broke++;
+        for (const [j, q] of service.properties.entries()) if (JSON.stringify(l.state.mon[j]) !== JSON.stringify((l.violated.includes(q.name) ? s : r.state).mon[j]) || JSON.stringify(l.state.tc?.[j]) !== JSON.stringify((l.violated.includes(q.name) ? s : r.state).tc?.[j])) return wrong(`the monitor of ${q.name}`);
+      }
+    }
+    s = r.k === "ok" ? r.state : s0.state;
+  }
+  return null;
+}
+
 // ------------------------------------------------------------------ the bound
 /** How many dead letters can come after a bell that the component rings once, when it has `given` jobs: at most `most`? */
 export function belled(n: number): LedgerProgram & { more: string } {

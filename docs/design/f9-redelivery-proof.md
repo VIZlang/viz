@@ -309,7 +309,11 @@ component is out of `c`, nothing is on its way to it and one answer `x` is on it
 alone; with a `loss` left and `x` not stale, that and "`x` is lost", those two alone. *Proof.* By steps 1 to 3 of Lemma C whatever
 happens to `x` may happen now, and these are all that can. A run in which `x` stays for ever is a prefix of one in which it is
 taken. Each such step leaves one answer less on its way, so no cycle has them alone. With a timeline it holds too: such a step
-reads no counter and no value of the timeline and changes none, so it may come before a move or after it. ∎ Without the loss it would be unsound. When
+reads no counter and no value of the timeline and changes none, so it may come before a move or after it. "In order" is that the
+contract does not say `order none`; a `reorder` budget may be left, and changes nothing. A `reorder` takes a message past an older one of its queue, and
+`x` is alone in its queue, with nothing on its way to the component. Another answer `y` of `c` could pass `x` only if the component is given a message of `c` before `x` is taken or lost. If `x` is not stale there is none: the peer
+waits for it, and with no `dup` left the broker sends nothing again while `x` is on its way (rule 2). If `x` is stale, the peer may send a new message, and `y` may answer it; but the broker ignores `x`
+wherever it takes it, so with `x` taken first the run has the same events, and the `reorder` that `y` would cost is left. ∎ Without the loss it would be unsound. When
 several conversations are so, the search offers this for each of them: a choice by their order would tell apart two states that
 layer B holds for one.
 
@@ -445,6 +449,17 @@ That the broker keeps to its declaration is the assumption of docs/spec.md's tab
   monitors and goals at that place. So no wrong `proved` is known of it; that the runs go on alike from there is not measured, and is what is to be proved. Solutions: (a) Lemma S by order, as Lemma C does, on the
   three kinds: the message that has the place can go on its way after the copy, since its sending has no event. Then the rule before, with its states, is right; (b) offer the copy as its own step only while the port has no
   place, which still needs a proof for the other two kinds. Recommended: (a). It has to say what the queue counts, what of a message that was given up is still on its way, and what the `dedup` record answers.
+- **J8, sixteen changes of `src/run/step.ts` that no gate sees** (section 8; `BROKER_ACCEPTED` in `test/differential/sweep-accepted.ts` has their names, as "not held"). Each takes an action from the search, so if the
+  action is needed a proof could miss a run; if it is not, the code can be simpler. No wrong result is known of any. For each family, what settles it:
+  - *Where the answers cross, no bound* (9: `answersCross`, and its use in `room`). A proof: J3 (a), after which the bound is another one and this test goes. A program: a contract in which a message of the
+    broker crosses the last answers, with more conversations at one time than `max`, the `dup` budget and one, and a rule that needs them all. 616 random programs whose component speaks first and six written for it have none.
+  - *A late copy of a message forgotten whole* (5: the conditions of `resend` in `backs`). A proof: Lemma S by order, J7 (a): the same events come from a new message, or from one sent again. Then these steps can go,
+    and the search has fewer states. A program: a run of `viz run` that ends on such a copy and that `follow` does not find; none in 800 random programs with a `dup`.
+  - *Lemma T not with time* (1: `this.timed` in `settleFirst`). A proof: taking an answer reads and starts no clock, and no state is quiet, or late for a `respond … within`, only because the answer is still on its way.
+    Then the condition goes. A program: with time, a violation that is reached only while an answer waits.
+  - *A name that only places of another type have* (1: `wk` in `unwatched`). A proof: Lemma U for a return, that such a key and a new one give the same runs up to the names. A program: two opaque types, and a rule that
+    compares a returned key with a name of the other type; the types refuse to compare them, so a proof is the more likely.
+  Recommended: J7 (a) first, since it settles five and makes the search smaller; then the two of one change; the first with J3.
 - **F9'-5, a redelivery over HTTP that has the id of a request on record.** The adapters tell a client's retry by its
   `Idempotency-Key` (in durable mode, by its `Message-Id` too), and answer it from what they answered first. A redelivery has both
   ids of the message, so it is answered from the record after a `Nack` that the broker took: the handler does not run, no reply is
@@ -487,7 +502,9 @@ where the second search does not end, which is so when jobs can be refused witho
   messages have keys in their bodies, and on programs whose messages have an instant or a value of a timeline (R0), with late deliveries; runs of `viz run`, each step made by the search too, with every return that fits (Lemma S), on the same programs and those of the broker's generators; the same with `viz run` as it is,
   which has none of the search's shortcuts: each of its steps, and each place where it rests, is matched by the search, by steps that take or lose an answer in between, so that a step which Lemmas C, S or T
   leave out by mistake is missed there (a run whose answers on their way give too many states is left, and the test counts those); one state in which `viz run` must have the actions that Lemma T leaves out; the second model again,
-  on setups with more keys, bodies that name keys, `order none`, `reorder` and copies; and 69 mutations of the rules R0 to R7 and of Lemmas C, N, Q, R, T and X.
+  on setups with more keys, bodies that name keys, `order none`, `reorder` and copies; of the messages alike that wait, as many come back as there are, and no more (R3); each dead letter as the runtime takes it (`letter`) against the
+  step of the search; and 69 mutations of the rules R0 to R7 and of Lemmas C, N, Q, R, T and X. By default it runs every case that was the first to catch a mutant in the sweep below; `--long` has more random programs of the
+  same kinds, and the few checks that take seconds and catch none alone.
 - `test/brokers.ts` has the types, the properties and the counterexamples of a broker port, against the reference search.
   `test/brokers-native.ts` and `test/brokers-orbit.ts` have the native mode.
 

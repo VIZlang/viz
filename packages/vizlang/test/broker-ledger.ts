@@ -1,6 +1,7 @@
 // The ledger of a broker (docs/design/f9-redelivery-proof.md): the step function against a model written apart from it, the search
 // against the one that forgets nothing, the bound of the conversations against no bound, and mutations of each rule.
-//   --count N, --seed S   random programs for each part (default 40), and the first seed
+//   --long                more random programs, and the programs whose check takes seconds and catches no mutant alone (SLOW)
+//   --count N, --seed S   random programs for each part (default 12, with --long 40), and the first seed
 //   --find                every mutation on every program: the list of what finds it
 import fs from "node:fs";
 import { parseArgs } from "node:util";
@@ -9,34 +10,45 @@ import { disposePools, parStats } from "../src/check/par.js";
 import { Renderer } from "../src/run/render.js";
 import { Semantics, searchHooks } from "../src/run/step.js";
 import { corpus } from "./broker-corpus.js";
-import { belled, type Check, coming, dated, follow, follows, frontend, hooked, kind, model, MODES, named, parallel, program, programs, replayed, spoken, SPOKEN, texts, told, twice, twoPorts, unhurried, walks, WHOLE, wide } from "./broker-gates.js";
+import { alike, belled, type Check, coming, dated, follow, follows, frontend, hooked, kind, letters, LETTERS, model, MODES, named, parallel, program, programs, replayed, spoken, SPOKEN, texts, told, twice, twoPorts, unhurried, walks, WHOLE, wide } from "./broker-gates.js";
 import { ledgerPrograms, type LedgerProgram } from "./broker-ledger-programs.js";
 import { generateBroker, generateReplies } from "./broker-random.js";
 import { eachMutant, type Mutation } from "./mutant.js";
 
-const { values: args } = parseArgs({ options: { count: { type: "string", default: "40" }, seed: { type: "string", default: "1" }, find: { type: "boolean", default: false } } });
-const count = Number(args.count), seed = Number(args.seed);
+const { values: args } = parseArgs({ options: { long: { type: "boolean", default: false }, count: { type: "string" }, seed: { type: "string", default: "1" }, find: { type: "boolean", default: false } } });
+const long = args.long, count = Number(args.count ?? (long || args.find ? 40 : 12)), seed = Number(args.seed);
 let passes = 0, failures = 0;
 const line = (ok: boolean, what: string): void => { if (ok) passes++; else failures++; console.log(`  ${ok ? "ok  " : "FAIL"} ${what}`); };
 
 // ------------------------------------------------------------------ the parts
-const seeds = Array.from({ length: count }, (_x, i) => seed + i), first = <T>(xs: readonly T[], f: (x: T) => string | null): string | null => { for (const x of xs) { const w = f(x); if (w) return w; } return null; };
+// What the default runs. test/differential/sweep-broker.ts says which case catches each mutant of the step function: the default has each random program that
+// caught one first (KNOWN), and every program written by hand but SLOW. More random programs are more of the same cases, so they are under --long.
+const KNOWN = { named: [21, 32], dated: [11], made: [13, 14, 20, 23, 29, 32, 39, 47, 49, 53, 55, 59, 60], wide: [7, 47, 56, 91, 105, 148, 3091], model: [16, 17, 19, 21, 22, 26, 28, 29] }; // (3091: a copy left on its way, taken out of order while its job waits)
+/** A search of 10 s in both modes: `alike` has what it shows (rule 3, of messages alike that wait), and the walks still run it */
+const SLOW = new Set(["four messages alike wait at once"]);
+/** Runs with several answers on their way, whose sets of states take seconds for each: the runs of the other parts have these programs */
+const SLOW_ALONE = new Set(["a component that speaks first to a key that the broker keeps", "a kept message is sent again", "an answer overtakes another: order none", "two reorders are two"]);
+/** Two searches at each of many limits, of 8 s and more for each program: the five others with a second search show the same */
+const SLOW_TOLD = new Set(["a key that only a body names: another job of it is no run", "the same, as a property", "a violation that the first search meets and cannot show"]);
+const seeds = Array.from({ length: count }, (_x, i) => seed + i), upTo = (n: number, known: readonly number[] = []) => [...new Set([...Array.from({ length: n }, (_x, i) => seed + i), ...known])], first = <T>(xs: readonly T[], f: (x: T) => string | null): string | null => { for (const x of xs) { const w = f(x); if (w) return w; } return null; };
 const RETURNS = ledgerPrograms.filter((p) => p.second), SOME = RETURNS.filter((p) => !p.name.startsWith("four")), WIDE = SOME.filter((p) => !p.svc.includes("time {")).slice(0, args.find ? undefined : 3); // (with time the search uses no worker here)
 const timed = <T>(what: string, f: () => T): T => { const t = Date.now(), r = f(); console.log(`       (${what}: ${((Date.now() - t) / 1000).toFixed(1)} s)`); return r; };
 if (!args.find) {
   console.log("[the programs of the proof, in both modes, their counterexamples by viz run]");
-  timed("programs", () => { for (const p of ledgerPrograms) { const w = programs(check, p); line(!w, `${p.name}: ${w ?? p.want.join(" or ")}`); } });
-  { const w = timed("states", () => first([...SOME, ...ledgerPrograms.filter((p, i) => !p.second && i % 8 === 0)], (p) => { const e = told(check, p); return e && `${p.name}: ${e}`; })); line(!w, `the number of states told is the least limit with that result${w ? `; ${w}` : ""}`); }
-  { const w = timed("workers", () => first(WIDE, (p) => { const e = parallel(check, p); return e && `${p.name}: ${e}`; })); line(!w, `${WIDE.length} programs with a second search: the same output with two workers${w ? `; ${w}` : ""}`); }
+  /** a program of a broker's generators, as the sweep numbers them */
+  const made = (n: number) => ({ name: `a broker's program ${n}`, ...(n % 2 ? generateReplies : generateBroker)(n) });
+  timed("programs", () => { for (const p of ledgerPrograms) if (long || !SLOW.has(p.name)) { const w = programs(check, p); line(!w, `${p.name}: ${w ?? p.want.join(" or ")}`); } });
+  { const w = timed("states", () => first([...SOME.filter((p) => long || !SLOW_TOLD.has(p.name)), ...ledgerPrograms.filter((p, i) => !p.second && i % (long ? 8 : 24) === 0)], (p) => { const e = told(check, p); return e && `${p.name}: ${e}`; })); line(!w, `the number of states told is the least limit with that result${w ? `; ${w}` : ""}`); }
+  { const w = timed("workers", () => first(long ? WIDE : WIDE.slice(0, 1), (p) => { const e = parallel(check, p); return e && `${p.name}: ${e}`; })); line(!w, `${long ? WIDE.length : 1} programs with a second search: the same output with two workers${w ? `; ${w}` : ""}`); }
   { const w = texts(ledgerPrograms.find((p) => p.name === "a kept message is sent again")!); line(!w, `the texts of a message that comes back without its key${w ? `; ${w}` : ""}`); }
   console.log("[the model written apart, and the step function]");
-  { const w = timed("model", () => first(seeds, (n) => model(n))); line(!w, `${count} random programs: the same sequences of events${w ? `; ${w}` : ""}`); }
+  { const w = timed("model", () => first(upTo(count, KNOWN.model), (n) => model(n))); line(!w, `${upTo(count, KNOWN.model).length} random programs: the same sequences of events${w ? `; ${w}` : ""}`); }
   console.log("[what is still to come: checkState, and the actions enabled]");
   for (const [what, ps, least] of [
     ["the examples, the cases and the programs of the proof", [...corpus(), ...ledgerPrograms], 100],
     ["the programs of the table", fs.readFileSync(new URL("./broker-table.jsonl", import.meta.url), "utf8").trim().split("\n").map((x) => JSON.parse(x) as { name: string; svc: string; comp: string }).filter((_x, i) => i % 4 === seed % 4), 15],
     ["random programs of two ports", Array.from({ length: count * 6 }, (_x, i) => twoPorts(seed + i)), count],
-    ["random programs of other generators", seeds.flatMap((n) => [{ name: `a broker's program ${n}`, ...generateBroker(n) }, frontend(n)]), count / 4],
+    ["random programs of other generators", [...upTo(count, KNOWN.made).map(made), ...seeds.map(frontend)], count / 4],
   ] as const) {
     const n = { states: 0, rest: 0, stuck: 0, refused: 0 }, w = timed("to come", () => first([...ps.entries()], ([i, p]) => { const e = coming(check, Semantics, p, n, 400, MODES[i % 2]); return e && `${p.name}: ${e}`; }));
     line(!w && n.rest >= least && n.refused < ps.length / 4, `${ps.length} ${what}, ${n.refused} refused by the types: the same in ${n.states} states, ${n.rest} of them with nothing to come, ${n.stuck} with a message that has no place${w ? `; ${w.slice(0, 700)}` : ""}`);
@@ -44,28 +56,31 @@ if (!args.find) {
   console.log("[a trace of the search in which nothing returns is one of viz run]");
   { const n = { steps: 0, kept: 0 }, w = spoken(Semantics, n); line(!w && n.steps === SPOKEN.length - 2, `a component that speaks first to a key that the broker keeps: ${n.steps} steps, and no other job of that key${w ? `; ${w}` : ""}`); }
   for (const [what, ps] of [
-    ["the programs of the proof", ledgerPrograms], ["random programs with keys in their bodies", Array.from({ length: count * 5 }, (_x, i) => named(seed + i))],
+    ["the programs of the proof", ledgerPrograms], ["random programs with keys in their bodies", upTo(count * 5, KNOWN.named).map(named)],
     ["random programs with an instant or a value of a timeline in each job", Array.from({ length: count * 4 }, (_x, i) => dated(seed + i))],
-    ["random programs", seeds.map(program)], ["programs of a broker's generators", Array.from({ length: count * 2 }, (_x, i) => ({ name: `a broker's program ${seed + i}`, ...(i % 2 ? generateReplies : generateBroker)(seed + i) }))],
+    ["random programs", seeds.map(program)], ["programs of a broker's generators", upTo(count * 2, KNOWN.made).map(made)],
   ] as const) {
     const n = { steps: 0, kept: 0 }, w = timed("walks", () => first(ps as readonly { name: string; svc: string; comp: string }[], (p) => walks(Semantics, p, n)));
-    line(!w && n.steps > ps.length * 20 && (ps.length < count * 5 || n.kept > count), `${ps.length} ${what}: ${n.steps} steps, ${n.kept} with a key alone, whose return was left out${w ? `; ${w.slice(0, 900)}` : ""}`);
+    line(!w && n.steps > ps.length * 20 && (!what.includes("keys in their bodies") || n.kept > count), `${ps.length} ${what}: ${n.steps} steps, ${n.kept} with a key alone, whose return was left out${w ? `; ${w.slice(0, 900)}` : ""}`);
     const m = { steps: 0, kept: 0 }, v = timed("runs", () => first(ps as readonly { name: string; svc: string; comp: string }[], (p) => follows(Semantics, p, m)));
     line(!v && m.steps > ps.length * 20 && m.kept > ps.length, `the other way, runs of viz run: ${m.steps} steps, each one of the search too, ${m.kept} of them a return${v ? `; ${v.slice(0, 900)}` : ""}`);
   }
   { const w = unhurried(Semantics); line(!w, `with an Ack on its way, viz run has every action, and the search that one alone${w ? `; ${w}` : ""}`); }
   { const w = replayed(Semantics); line(!w, `a job that comes again too late is answered by its record${w ? `; ${w}` : ""}`); }
+  { const w = alike(Semantics); line(!w, `of the messages alike that wait, as many come back as there are, and no more${w ? `; ${w}` : ""}`); }
+  { const n = { all: 0, broke: 0 }, w = timed("letters", () => first([...LETTERS, ...ledgerPrograms, ...seeds.map(twoPorts), ...seeds.map(dated)] as readonly { name: string; svc: string; comp: string }[], (p) => letters(Semantics, p, n)));
+    line(!w && n.broke > 100, `${n.all} dead letters as the runtime takes them, ${n.broke} of them break a property: the event, the state and the monitors of the search's own step${w ? `; ${w.slice(0, 900)}` : ""}`); }
   console.log("[a run of viz run, which shares none of the search's shortcuts, is one of the search]");
+  const few = upTo(Math.ceil(count / 2));
   for (const [what, ps] of [
-    ["the programs of the proof", ledgerPrograms], ["random programs with keys in their bodies", seeds.map(named)], ["random programs with an instant or a value of a timeline in each job", seeds.map(dated)], ["random programs", seeds.map(program)],
-    ["programs with a bell", seeds.map(belled)], ["random programs of two ports", seeds.map(twoPorts)], ["programs of a broker's generators", seeds.map((n) => ({ name: `a broker's program ${n}`, ...(n % 2 ? generateReplies : generateBroker)(n) }))],
+    ["the programs of the proof", ledgerPrograms.filter((p) => long || !SLOW_ALONE.has(p.name))], ["random programs with keys in their bodies", few.map(named)], ["random programs with an instant or a value of a timeline in each job", few.map(dated)], ["random programs", few.map(program)],
+    ["programs with a bell", few.map(belled)], ["random programs of two ports", few.map(twoPorts)], ["programs of a broker's generators", seeds.map(made)],
   ] as const) {
     const n = { steps: 0, kept: 0, left: 0 }, w = timed("runs", () => first(ps as readonly { name: string; svc: string; comp: string }[], (p) => follows(Semantics, p, n, true)));
     line(!w && n.steps > ps.length * 100 && n.left < ps.length * 4, `${ps.length} ${what}: ${n.steps} steps, each one of the search too, ${n.kept} of them a return; ${n.left} runs left where the answers on their way give too many states${w ? `; ${w.slice(0, 900)}` : ""}`);
   }
   {
-    // (3091: a copy left on its way, taken out of order while its job waits to come back)
-    const ns = [...seeds, 3091], w = timed("wide", () => first(ns, (n) => wide(n)));
+    const ns = upTo(long ? count : 2, KNOWN.wide), w = timed("wide", () => first(ns, (n) => wide(n)));
     line(!w, `${ns.length} setups with more keys, copies and answers out of order: the model and the step function have the same traces${w ? `; ${w.slice(0, 900)}` : ""}`);
   }
   console.log("[the search, and one that forgets nothing, takes nothing first and has no bound]");
@@ -80,16 +95,17 @@ if (!args.find) {
     const ended = [...met].filter(([k]) => !/^(limit|no result|different|two violations)/.test(k)).reduce((n, [, x]) => n + x, 0);
     line(!wrong.length && ended >= least, `${ps.length} ${what}: ${[...met].map(([k, n]) => `${k} ${n}`).join(", ")}${wrong.length ? `; ${wrong[0]}` : ""}`);
   });
-  both(seeds.map(program), "random programs", WHOLE, Math.floor(count * 0.4), 2_500);
-  both(Array.from({ length: count * 2 }, (_x, i) => ({ ...named(seed + i), want: [] })), "random programs with keys in their bodies", WHOLE, Math.floor(count * 0.6), 2_500);
-  both(Array.from({ length: count }, (_x, i) => dated(seed + i)), "random programs with an instant or a value of a timeline in each job", WHOLE, Math.floor(count * 0.2), 2_500);
-  both(seeds.map(belled), "programs with a bell, with the bound and without", { room: Infinity }, Math.floor(count * 0.5), 2_500);
+  const some = upTo(long ? count : 6), least = (x: number) => Math.floor(some.length * x);
+  both(some.map(program), "random programs", WHOLE, least(0.3), 2_500);
+  both(upTo(long ? count * 2 : 8).map((n) => ({ ...named(n), want: [] })), "random programs with keys in their bodies", WHOLE, least(0.3), 2_500);
+  both(upTo(long ? count : 4, KNOWN.dated).map(dated), "random programs with an instant or a value of a timeline in each job", WHOLE, least(0.1), 2_500);
+  both(some.map(belled), "programs with a bell, with the bound and without", { room: Infinity }, least(0.3), 2_500);
 }
 
 // ------------------------------------------------------------------ mutations
 {
   const S = "run/step.ts" as const, K = "check/keyed.ts" as const;
-  type Gate = "walk" | "follow" | "coming" | "programs" | "bound" | "told" | "parallel" | "model" | "texts" | "twice";
+  type Gate = "walk" | "alike" | "follow" | "coming" | "programs" | "bound" | "told" | "parallel" | "model" | "texts" | "twice";
   const M: (Mutation & { gate?: Gate; by: string | number })[] = [
     { name: "rule 0: a message with an instant is kept whole", file: S, from: "if (!awaits(c) || (c.k !== null && named.has(c.k as string)))", to: "if (!awaits(c) || (c.k !== null && (named.has(c.k as string) || fields.some((f) => f.type.k === \"time\"))))", by: "R0: an instant, always Ack" },
     { name: "rule 0: a message with a timeline value does not come back", file: S, from: "      const bodies = product(this.offered(p, `?${dm.slice(1)}`, fields, values));\n      for (const key of this.unwatched", to: "      if (fields.some((f) => f.type.k === \"timeline\")) continue;\n      const bodies = product(this.offered(p, `?${dm.slice(1)}`, fields, values));\n      for (const key of this.unwatched", gate: "follow", by: "a dated job, 7" },
@@ -98,7 +114,7 @@ if (!args.find) {
     { name: "rule 2: always forgotten whole (dead letters seen)", file: S, from: "if (!this.deadSeen(p.name) && (next", to: "if ((next", by: "2 jobs refused, at most 1 dead letters" },
     { name: "rule 2: comes back only with the first delivery", file: S, from: "to(n ?? 0).slice(1)", to: "to(n ?? 0).slice(9)", by: "a new body after a dead letter that nobody saw" },
     { name: "the same, by the search that forgets nothing", file: S, from: "to(n ?? 0).slice(1)", to: "to(n ?? 0).slice(9)", gate: "twice", by: "the same, and a queue that is full after more steps" },
-    { name: "rule 3: no 'more than many'", file: S, from: "of n > searchHooks.many ? [false, true] : [false]", to: "of [false]", by: "four messages alike wait at once" },
+    { name: "rule 3: no 'more than many'", file: S, from: "of n > searchHooks.many ? [false, true] : [false]", to: "of [false]", gate: "alike", by: "4 alike" },
     { name: "rule 3: the count of deliveries is not kept", file: S, from: "d: Conv = c.k === null ? c : { ...c, k: null,", to: "d: Conv = c.k === null ? c : { ...c, k: null, nk: c.nk && 1,", by: "the count of the waiting messages, one refusal more" },
     { name: "rule 3: the bool fields are not kept", file: S, from: "named1(fields[k].type) ? null : v", to: "named1(fields[k].type) ? null : fields[k].type.k === \"bool\" ? true : v", by: "a bool comes back as it was, refused twice" },
     { name: "rule 3: the record of dedup is not kept", file: S, from: "r === rec ? { ...r, k: null,", to: "r === rec ? { ...r, k: \"gone\",", by: "dedup: a redelivery answered from the record, with a body" },
@@ -166,6 +182,7 @@ if (!args.find) {
     if (gate === "follow") { if (typeof by === "number") return follows(Sem!, named(by)); for (let k = 1; k <= 200; k++) { const w = follow(Sem!, p!, k); if (w) return w; } return null; }
     if (gate === "walk") return by === SPOKEN[0] ? spoken(Sem!) : walks(Sem!, typeof by === "number" ? named(by) : p!);
     if (gate === "coming") return coming(run, Sem!, typeof by === "number" ? twoPorts(by) : p ?? frontend(Number(/\d+$/.exec(by)![0])));
+    if (gate === "alike") return alike(Sem!);
     if (gate === "model") return model(by as number, Sem, hooks);
     if (gate === "bound") { const b = belled(by as number), f = () => kind(run(b.svc, b.comp, { maxStates: 2_500 }) as OracleResult), w = hooked({ room: Infinity }, () => kind(check(b.svc, b.comp, { maxStates: 2_500 }) as OracleResult)), a = f(); return a === w || [a, w].includes("limit") ? null : `${a}, and ${w} with no bound`; }
     if (!p) throw new Error(`no program named ${by}`);

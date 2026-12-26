@@ -2176,8 +2176,8 @@ proof that it changes nothing for any program the rules read, or with what is no
 when a mutant of that list is caught, or no program reaches it; when one with a proof has another search on some program
 (where the proof is that only names differ, the two are compared with their identities and opaque values numbered as
 they come); when no random program has a fault on the way to a backend; when no mutant is run; and when the numbers of
-the next sentence are not its own. As of this version it makes 4040 mutants, and 1890 are in a place that a program
-reaches: all are caught but 86 that have a proof and 134 that are not held. (52 of these are in the rules of a broker, which no program
+the next sentence are not its own. As of this version it makes 4066 mutants, and 1891 are in a place that a program
+reaches: all are caught but 85 that have a proof and 134 that are not held. (50 of these are in the rules of a broker, which no program
 of it has: `sweep-broker.ts` runs them, docs/design/f9-redelivery-proof.md, section 8.) The others are in a place that no program of
 it reaches (`--unreached` lists them): forms that the rules do not read or no program has (OI-16), tests of an action
 that no search asks for, what an earlier check stops first, and conditions that have one value in all of these programs.

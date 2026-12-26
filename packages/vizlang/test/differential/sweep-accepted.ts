@@ -97,7 +97,6 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     names: [
       "constructor: pr.p.k === \"only_if\" -> true",
       "step: this.onlyIf -> true",
-      "observe: return; -> gone",
     ],
   },
   {
@@ -117,10 +116,10 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
   {
     proof: "a property that watches no key has null for it, and no event has the key null",
     names: [
-      "observe: !!pr.forEach && (m as Value[])[0] === 1 -> true",
-      "observe: (m as Value[])[0] === 1 -> true",
-      "observe: m[0] === 1 -> true",
-      "observe: watching -> true",
+      "observeOne: !!pr.forEach && (m as Value[])[0] === 1 -> true",
+      "observeOne: (m as Value[])[0] === 1 -> true",
+      "observeOne: m[0] === 1 -> true",
+      "observeOne: watching -> true",
     ],
   },
   {
@@ -329,6 +328,7 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     names: [
       "step: this.ck = outer.ck; -> gone",
       "step: this.seenC = outer.seenC; -> gone",
+      "step: this.passed = outer.passed; -> gone",
     ],
   },
   {
@@ -420,8 +420,6 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
       "forgetsAt: !!bk -> true",
       "forgetsAt: !bk -> false",
       "room: this.kind[i] !== \"keyed\" -> false",
-      "step: this.passed = opts.passed; -> gone",
-      "step: this.passed = outer.passed; -> gone",
       "step: this.service.broker -> true",
       "stepConv: !awaits(c) -> false",
       "stepConv: c.rd -> true",
@@ -431,6 +429,12 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
       "tidy: c.k === r.k -> true",
       "tidy: delete x.gu; -> gone",
       "tidy: x.o === 1 -> true (2)",
+    ],
+  },
+  {
+    open: "only the runtime gives `passed`: test/peer-worlds.ts catches it (\"keyed, required, 2 1 1, the runtime itself\")",
+    names: [
+      "step: this.passed = opts.passed; -> gone",
     ],
   },
 ];
@@ -484,10 +488,25 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[] }[] =
     ],
   },
   {
-    class: "no effect", why: "not held here: only the runtime gives `passed`, and no gate of the sweep has a runtime",
+    class: "no effect", why: "only the runtime gives `passed`: test/peer-worlds.ts catches it (\"keyed, required, 2 1 1, the runtime itself\")",
     names: [
       "step: this.passed = opts.passed; -> gone",
+    ],
+  },
+  {
+    class: "no effect", why: "what is put back is read by a step that another one runs inside, and here none does: no gate has a host whose answer takes a step, and the runtime takes none in `letter`",
+    names: [
       "step: this.passed = outer.passed; -> gone",
+      "letter: this.ck = outer.ck; -> gone",
+      "letter: this.seenC = outer.seenC; -> gone",
+    ],
+  },
+  {
+    class: "no effect", why: "more is made than is read: only 'only if' reads the scratch, only a service with time reads the clock, and no property has the name undefined",
+    names: [
+      "letter: this.onlyIf -> true",
+      "letter: this.timed -> true",
+      "letter: violated.length -> true",
     ],
   },
   {
@@ -587,13 +606,6 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[] }[] =
       "enabled: s.tl!.r[i] > 0 -> 0 is 1",
       "enabled: d >= 1 && d <= l.R -> false",
       "enabled: d <= l.R -> <",
-    ],
-  },
-  {
-    class: "loss", why: "the moves of a timeline, which are no rule of a broker: test/timeline.ts catches it (\"viz run --seed moves the counter\")",
-    names: [
-      "enabled: s.tl -> false",
-      "enabled: this.lines.forEach((l, i) => { for (const d of this.opts.moves?.forward ?? [1]) out.pus... -> gone",
     ],
   },
   {
