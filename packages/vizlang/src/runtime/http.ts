@@ -9,7 +9,9 @@
 //                    component handle its request twice.
 //   Message-Id       on a requires port: the id of the reply; a second message with an id already received is a
 //                    network copy, and is discarded (docs/spec.md, rule 3). On a provides port with `dedup`: a
-//                    second message with an id already handled is answered with the replies recorded for it.
+//                    second message with an id already handled is answered with the replies recorded for it. On one with
+//                    neither `dedup` nor a `dup` budget nor a broker, it does what Idempotency-Key does, if that is absent.
+//                    (With both, they are equal: 400 otherwise.)
 //   Conversation-Key on a keyed port: the key of the message's conversation (required, but not on a port keyed by the
 //   instance, whose conversation is the entity's). On a requires port with
 //                    `key exchange`: the exchange id the runtime gave the request; a reply with another one than
@@ -75,7 +77,7 @@ import https from "node:https";
 import { Value } from "../lang/typecheck.js";
 import { DurableRuntime, IdReuse, OverCapacity, Quarantined, ReceivedBefore, RunStopped, StaleGeneration, StoreBreach, internalOf, type DurableOptions, type Answer, type Asked, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
 import { causeOf, errorsOf } from "./errors.js";
-import { frontendOf, refusePairs, type FrontendOptions, type Taken } from "./http-frontend.js";
+import { frontendOf, namesOf, refusePairs, type FrontendOptions, type Taken } from "./http-frontend.js";
 import { breachOf, giveNotice, heldBy, isA, optionsOver } from "./hooks.js";
 import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
 import { leftOf, offEarly } from "./left.js";
@@ -697,9 +699,11 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       const p = runtime.service.portByName.get(port);
       if (!p) { reply(400, { error: `no port '${port}'` }); return; }
       const ckey = req.headers["conversation-key"];
-      const key = p.provided ? req.headers["idempotency-key"] : undefined;
+      let names: ReturnType<typeof namesOf>;
+      try { names = namesOf(req.headers, p.provided, runtime.comesOnce(port)); } catch (e) { reply(400, { error: describeThrown(e) }); return; }
+      const { id: mid, retry: key } = names;
       // (a port whose conversation is not the caller's to name reads no Conversation-Key: it does not make a retry another request)
-      const slot = typeof key === "string" ? JSON.stringify([entity, port, key, runtime.needsKey(port) && typeof ckey === "string" ? ckey : null]) : null;
+      const slot = key !== undefined ? JSON.stringify([entity, port, key, runtime.needsKey(port) && typeof ckey === "string" ? ckey : null]) : null;
       if (slot && replies.has(slot)) {
         const r = replies.get(slot)!;
         reply(r.status, r.body, { "idempotent-replayed": "true" });
@@ -715,8 +719,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       }
       let d: Delivery;
       try {
-        const id = req.headers["message-id"];
-        d = runtime.receive(entity, port, msg, values, { ...(typeof id === "string" ? { id } : {}), ...(typeof ckey === "string" ? { key: ckey } : {}) });
+        d = runtime.receive(entity, port, msg, values, { ...(mid !== undefined ? { id: mid } : {}), ...(typeof ckey === "string" ? { key: ckey } : {}) });
       } catch (e) {
         // PO11: a step that threw after it found breaches comes as a StepError; the response is its cause's, with
         // the same `breach` field as a delivery's
@@ -1917,9 +1920,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       if (single) {
         let values: Value[];
         try { values = fieldsOf(p, port, msg, body); } catch (e) { reply(400, { error: (e as Error).message }); return; }
-        const mid = req.headers["message-id"], ikey = p.provided ? req.headers["idempotency-key"] : undefined;
-        if (typeof mid === "string" && typeof ikey === "string" && mid !== ikey) { reply(400, { error: "Message-Id and Idempotency-Key differ: in durable mode the key is the message id (Q8)" }); return; }
-        const id = typeof mid === "string" ? mid : typeof ikey === "string" ? ikey : undefined;
+        let id: string | undefined;
+        // (Q8: in durable mode the key is the message id)
+        try { const n = namesOf(req.headers, p.provided, false); id = n.id ?? n.idem; } catch (e) { reply(400, { error: describeThrown(e) }); return; }
         // a hand-off of a VIZ sender (its fencing headers, and an id) is a unit of one message: taken, or refused
         // whole, as on the unit path: a message that the step rejects is taken from the network, and its answer is a 200
         // that says so (L0-F16: 409 or 429 would have the sender hand it again); its shape is a single message's

@@ -1519,7 +1519,7 @@ refusal text by refusal text. What the document left open was decided so, by the
    `false`, an ordered value is a string of δ; each parameter once and no other. OpenAPI's reading of a query value by its type is looser
    (`+1`, `1.0`), so the rule `query` states the form.
 7. *The rules* are `target` (9), `path-encoding`, for `serveDurable` `entity-size` (OI-30), `body-size`, `body-json` (UTF-8, no byte order mark, whatever the `Content-Type`; a body
-   with nothing but white space is `{}`), `unique-keys`, `query`, `read-body`, `exact-numbers` when a message has an `ordered` field, and for `serveDurable` `one-id`, `unit-ids` and `fencing-headers`; `dates`
+   with nothing but white space is `{}`), `unique-keys`, `query`, `read-body`, `exact-numbers` when a message has an `ordered` field, `one-id` when the component provides a port, and for `serveDurable` `unit-ids` and `fencing-headers`; `dates`
    when it is needed. Each has the requests it is of, the part it reads, its data, and the status of its refusal, which the gate checks too.
 8. *An `ordered` integer of 2^53 or more* (OI-29 (c)). The rule that 6.8 had first refused each one written as a number, and it lost messages
    between two VIZ services: `ordOut` wrote some as numbers (`9007199254740994`, `1e21`), both adapters send a component's messages with it, and the sender

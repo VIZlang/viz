@@ -728,7 +728,7 @@ function raws(none: string, hash: string, adapter: Adapter): Raw[] {
     row("either", [400, 401], "a space before the colon", h("Viz-Contract : x")), row("either", [400, 401], "a space in the name of a header", h("Viz Contract: x")), row("node", [400], "a header without a colon", h("Viz-Contract")),
     // (joined by a comma: the hash twice is no hash, and the same id twice is another id)
     row("adapter", [401], "a header twice", h(`Message-Id: a${crlf}Message-Id: a`)), row("adapter", [409], "Viz-Contract twice", h(`Viz-Contract: ${hash}${crlf}Viz-Contract: ${hash}`)),
-    row("adapter", [adapter === "serveHttp" ? 401 : 400], "an id twice, and once in the other header", h(`Message-Id: a${crlf}Message-Id: a${crlf}Idempotency-Key: a`)), row("adapter", [401], "the two ids joined alike", h(`Message-Id: a${crlf}Message-Id: a${crlf}Idempotency-Key: a, a`)),
+    row("adapter", [400], "an id twice, and once in the other header", h(`Message-Id: a${crlf}Message-Id: a${crlf}Idempotency-Key: a`)), row("adapter", [401], "the two ids joined alike", h(`Message-Id: a${crlf}Message-Id: a${crlf}Idempotency-Key: a, a`)),
     row("node", [400], "no Host", rawOf(none).replace(HOSTED, "")), row("adapter", [401], "Host twice", h("Host: other")),
     // the length of the body
     row("adapter", [401], "no body and no length", rawOf(none, "", "")), row("node", [400], "a body and no length", rawOf(none, ""), { runs: true }), row("node", [400], "a length below the body's", rawOf(none, sized("")), { runs: true }),
@@ -1151,7 +1151,7 @@ const MUTANTS: (Mutation & { by: How | null })[] = [
   { by: "adapter", name: "a client of another contract is let in", file: F, from: "contract !== undefined && contract !== its.hash", to: "false" },
   { by: "adapter", name: "the key of a conversation is not asked", file: F, from: 'its.conversation === "message" && (key', to: "false && (key" },
   { by: "adapter", name: "an id that begins with a line feed", file: F, from: 'if (msgs.some((x) => x.id?.startsWith("\\n"))) throw', to: "if (false) throw" },
-  { by: "adapter", name: "two ids of one request", file: F, from: "if (wire && id !== undefined && idem !== undefined && id !== idem) throw", to: "if (false) throw" },
+  { by: "adapter", name: "two ids of one request", file: F, from: "if (id !== undefined && idem !== undefined && id !== idem) throw", to: "if (false) throw" },
 ];
 /** what a mutant gets wrong, by the gate that must see it */
 const wrong: Record<How, (load: (file: string) => Promise<unknown>) => Promise<string | null>> = {

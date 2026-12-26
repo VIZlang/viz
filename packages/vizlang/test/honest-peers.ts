@@ -39,8 +39,8 @@ const SEEDS = 546, WALKS = 12, STEPS = 34, LONG = 4, DAY = 86_400_000;
  *  lets it (rule 3). A rule that made one wait more would show here alone. */
 const DEFERRED = 0;
 /** the messages that a later one of their peer settled, all in all: fewer is a receipt that is no longer inferred, more is
- *  one that needs a proof */
-const SETTLED_BY_SEND = 207;
+ *  one that needs a proof. (Four are of a port with a `reorder` budget: durable-l0.md, 6.4b) */
+const SETTLED_BY_SEND = 211;
 const FORMS = ["", "late", "line", "date", "timeout", "dedup", "dup", "loss", "reorder", "redeliver", "dead_letter", "redeliver_dedup", "redeliver_loss"] as const;
 const KINDS = ["plain", "keyed", "instance"] as const;
 type Form = (typeof FORMS)[number];
@@ -196,7 +196,7 @@ async function codeOf(tmp: string, edits: Edit[]): Promise<Code> {
 }
 /** the bounds on what the runtime keeps of a peer, at their smallest, and one just above */
 const TIGHT: Edit[][] = [
-  [{ from: "const PEER_KEEP = 64;", to: "const PEER_KEEP = 0;" }, { from: "const PEER_KEEP_ANY = 8;", to: "const PEER_KEEP_ANY = 1;" }],
+  [{ from: "const PEER_KEEP = 64;", to: "const PEER_KEEP = 0;" }],
   [{ from: "const PEER_PLACES_MAX = 8_192;", to: "const PEER_PLACES_MAX = 1;" }],
   // (a side of two messages is bounded, and one message sent after it is told apart)
   [{ from: "const PEER_PLACES_MAX = 8_192;", to: "const PEER_PLACES_MAX = 2;" }],
@@ -555,7 +555,7 @@ const MUTATIONS: { name: string; edits: Edit[]; tight?: 0 | 1 | 2; at?: number }
   { name: "a timeout's handler has less room than a new conversation (rule 2)", edits: [{ from: "=== this.qkey(i, key) ? 0 : this.peerPassed(", to: "=== this.qkey(i, key) ? -(inst.inflight.get(this.qkey(i, key))?.length ?? 0) : this.peerPassed(" }], at: 13 },
   { name: "what a timeout discarded comes before the next message (L0-F17)", edits: [{ from: "add({ ...n, m: CLOSED, y: [], f: [], g: joined(y.reduce(more, g), f) });", to: "add({ ...n, m: CLOSED });" }], at: 13 },
   { name: "past the bound on a side, one state is kept", edits: [{ from: "cfg = cfg.map((c) => ({ ...c, p: [], f: joined(", to: "cfg = cfg.slice(0, 1).map((c) => ({ ...c, p: [], f: joined(" }], tight: 1 },
-  { name: "a message dropped past PEER_KEEP is forgotten", edits: [{ from: ": free ? { ...c, f: more(c.f, x.m) } : c));", to: ": c));" }], tight: 0 },
+  { name: "a message dropped past PEER_KEEP is forgotten", edits: [{ from: ": free ? { ...c, f: this.peerMore(i)(c.f, x.m) } : c));", to: ": c));" }], tight: 0 },
   { name: "no date is outside its window", edits: [{ from: "|| x.type.k === \"date\" ||", to: "||" }], at: 0 },
   { name: "no contract timeout ends a conversation in the start", edits: [{ from: "if (ct.timeouts?.get(at)?.some((x) => x.dm[0] === S)) add(", to: "if (!at) add(" }], at: 1 },
   { name: "a redelivery without an id is another message", edits: [{ from: "mark.id === undefined || id === undefined ? mark.m === head.m : mark.id === id", to: "mark.id !== undefined && mark.id === id" }], at: 2 },
@@ -566,7 +566,7 @@ const MUTATIONS: { name: string; edits: Edit[]; tight?: 0 | 1 | 2; at?: number }
   { name: "an opening refused past max moves the configurations before it, and keeps none", edits: [{ from: "cfg = [...was.cfg, ...moved];", to: "cfg = conv?.o === 0 && moved.length ? moved : [...was.cfg, ...moved];" }], at: 6 },
   { name: "a redelivery that a record answers moves nothing", edits: [{ from: "(copy && !this.redelivers(i))", to: "copy" }], at: 7 },
   { name: "the followed runs start again before they take the last message (W3)", edits: [{ from: "this.peerRestart(i, side, this.peerClosure(i, side.log, side.fol!, true), closed)", to: "this.peerClosure(i, side.log, this.peerRestart(i, side, side.fol!, closed), true)" }], at: 11 },
-  { name: "a redelivery tells that the broker took what was sent before (L0-F10)", edits: [{ from: "else if (owed) after.push(c);", to: "else if (owed && (!was.rd || its.every((x) => x.n > was.rd!.n || hasPassed(c, x.n, ordered)))) after.push(c);" }], at: 2 },
+  { name: "a redelivery tells that the broker took what was sent before (L0-F10)", edits: [{ from: "else if (owed) after.push(c);", to: "else if (owed && (!was.rd || its.every((x) => x.n > was.rd!.n || hasPassed(c, x.n)))) after.push(c);" }], at: 2 },
 ];
 
 const t0 = performance.now();

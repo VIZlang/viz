@@ -937,7 +937,7 @@ const MUTANTS: Mutant[] = [
     [", ...(P.callers || o.callers ? { callers: true } : {})", ""], ["      if (marked(D)) byCaller.push(x);\n", ""], ["if (marked(D)) named.push(x);", ""]] },
   { gate: "none", name: "none", file: F, from: "const AUTH_WAIT = 10_000;", to: "const AUTH_WAIT = 10_000; // the control" },
   { gate: "order", name: "the signature is looked at after the body", file: F, from: "      const peer = wire?.peer(raw);\n      if (wire && !peer) return;\n", to: "      if (wire) { try { JSON.parse(raw.toString() || \"{}\"); } catch { answer(400, {}); return; } }\n      const peer = wire?.peer(raw);\n      if (wire && !peer) return;\n" },
-  { gate: "order", name: "two ids of one request are taken", file: F, from: "if (wire && id !== undefined && idem !== undefined && id !== idem) throw", to: "if (false) throw" },
+  { gate: "order", name: "two ids of one request are taken", file: F, from: "if (id !== undefined && idem !== undefined && id !== idem) throw", to: "if (false) throw" },
   { gate: "order", name: "a unit's equal ids are taken", file: W, from: "if (new Set(msgs.map((m) => m.id)).size !== msgs.length) throw", to: "if (false) throw" },
   { gate: "order", name: "allow is asked for a unit's first message alone", file: F, from: "new Set(msgs.map((x) => x.msg))", to: "[msgs[0].msg]" },
   { gate: "order", name: "a unit's form is not checked before who sends it", file: W, from: "const values = checked(fields, fields.map((f) => o[f.name]));", to: "const values = fields.map((f) => o[f.name]) as Value[];", also: [["if (new Set(msgs.map((m) => m.id)).size !== msgs.length) throw", "if (false) throw"]] },

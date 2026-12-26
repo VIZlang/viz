@@ -71,7 +71,8 @@ design's "How 0.2 is built", point 4). Section 10 lists what does not close.
   the closure c2 and lemma F, with a bounded check (G7, section 9) and seven findings, L0-F1 to L0-F7 (section 10.2),
   all fixed in the runtime with the owner's approval. The fixes removed the conditions C1 to C5 of the first statement;
   one residue of C4 is left on the ports whose network faults the runtime cannot see (C4f: `loss` or `dup` budgets, a
-  reordered queue to the component), which on those ports also covers the races lemma F handles on the others. Section
+  reordered queue to the component): there a step may be refused with `queue_full` that the model takes. No committed step
+  needs it (lemma G of durable-l0.md, since L0-F23). Section
   4.5 states L0 as proved there, and section 4.4's `α` and EA1 of 4.2 follow
   its proof.
 - **Findings on the current runtime** that the proof depends on (section 10.2): a `dedup` replay re-sent the
@@ -1219,9 +1220,9 @@ crash. That is the whole reason a crash is a delay.
   runtime checked its values for range before the translation η of lemma R and the model after it (L0-F7). What is
   left is **C4f**, C4's residue: on a port with a `loss` or `dup` budget, or a queue to the component that may be
   reordered, the runtime infers only the receipts every explanation of what it saw implies, counting the network's
-  unseen faults without their budget, and C4f asks that an explanation that implies fewer receipts than the peer's
-  real run be within the port's budgets (durable-l0.md, 5.2); on those ports it also covers the races that lemma F
-  handles on the others. The statement: for every finite execution of the runtime there is a run `ρ` of `M(P)`,
+  unseen faults without their budget, and a step has the room of the explanation that passed the fewest messages. C4f asks,
+  of a step refused with `queue_full`, that one such explanation be a run of the model; every committed step is the
+  model's without it (durable-l0.md, 5.2 and lemma G). The statement: for every finite execution of the runtime there is a run `ρ` of `M(P)`,
   chosen with hindsight for that whole execution, such that, up to the first breach of a monitored assumption and
   the first violation reported, after every transition of the runtime, `α` is the component part of `ρ`'s state at
   that point (up to the renamings of lemma R, and up to `G`, the messages the runtime holds that `ρ`'s peer took); every
@@ -1687,6 +1688,14 @@ where `σ` was tried, with what differs in it. A replay counts only when it reac
 `viz run` stopping it before (a violation, or an external result missing) is a refusal too, except a violation at
 the last action of `ρ'` that is the trace's own last step and the violation the trace ends in, the same kind,
 property and message (`replayEnd`); otherwise the copies after the stop would go unchecked.
+
+*Part of a unit taken.* The transport settles a unit whole (EA5), and a trace of `viz run` may have the peer take the first
+message of a unit and act before it takes the rest. The runtime still holds the whole unit then, and may refuse a later
+step with `queue_full` where the trace has room. That is the run of the model in which the peer takes the first message
+later (4.4 places the receipt at the settlement), if there is one. So G1 asks the model: the trace up to that step, without the
+receipts of the units that are taken in part, must be a run that `viz run` refuses at the same step with `queue_full`
+(`refusedLater`), and only then is the run counted as not comparable. Where the peer cannot do the rest of the trace
+without them, the runtime refuses a step that the model takes, and the run fails.
 
 ### 4.8 What the theorems do not say
 
@@ -2412,7 +2421,7 @@ M4c needs M4b-2, and item 9's M3 needs M4c.
   and its review a seventh, L0-F7 (10.2). The owner approved their fixes (L0-F1 to L0-F6 on 2026-12-15, L0-F7 on
   2026-12-16), and they are made: each removed the condition that named its finding (C1 to C5). Theorems 1 and 1' hold
   with C4f, the residue of C4 on the ports whose network faults the runtime
-  cannot see, which is named (the design's point 4).
+  cannot see, which is named (the design's point 4), and is about steps refused with `queue_full` alone.
 - **OP-1, copies out of place (Theorem 1' only).** A commit that puts two or more messages on one queue, handed one by
   one, then a crash after the peer took some of them: the copies reach the peer where no run of the model puts them
   (L5). The same happens when the unit is handed at once but the receiver takes its messages in separate steps and

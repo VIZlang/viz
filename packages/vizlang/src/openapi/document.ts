@@ -59,8 +59,8 @@ export function rulesOf(table: WireTable, adapter: AdapterName): Obj[] {
       { name: "query", of: ["read"], part: "query", answer: 400, integers: QUERY_INTEGER, text: "The query gives each parameter once and no other, percent-encoded in UTF-8; an integer has the form of the expression integers, and a boolean is true or false." },
       { name: "read-body", of: ["read"], part: "body", answer: 400, text: "A read has no body." },
     ] : []),
+    ...(provided.length ? [{ name: "one-id", of: ["message"], part: "headers", answer: 400, ports: provided, equal: ["Message-Id", "Idempotency-Key"], text: "On a port that the component provides, the two headers are equal when both are given." }] : []),
     ...(adapter === "serveDurable" ? [
-      ...(provided.length ? [{ name: "one-id", of: ["message"], part: "headers", answer: 400, ports: provided, equal: ["Message-Id", "Idempotency-Key"], text: "On a port that the component provides, the two headers are equal when both are given." }] : []),
       { name: "unit-ids", of: ["unit"], part: "body", answer: 400, text: "The messages of a unit have different ids." },
       { name: "fencing-headers", of: all, part: "headers", answer: 400, together: [["Viz-Store", "Viz-Generation"], ["Viz-Fence", "Viz-Fence-Store"]], needs: [["Viz-Fence", "Viz-Store"], ["Viz-Signature", "Viz-Store"]],
         positive_integers: ["Viz-Generation", "Viz-Fence"], not_empty: ["Viz-Store", "Viz-Fence-Store"], text: "Only a VIZ peer sends these headers: those of a pair in together are both there or neither, the first of a pair in needs comes with the second, and a positive integer is a decimal below 2^53." },

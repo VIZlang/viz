@@ -405,7 +405,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-no-idempotency", what: "Q8 off: a repeated request on a provides port is run again, not answered from the commit record", file: HTTP,
     edits: [["retry: id !== undefined && p.provided,", "retry: false,"]] },
   { name: "http-key-not-id", what: "Q8: Idempotency-Key not taken as the message id", file: HTTP,
-    edits: [["const id = typeof mid === \"string\" ? mid : typeof ikey === \"string\" ? ikey : undefined;", "const id = typeof mid === \"string\" ? mid : undefined;"]] },
+    edits: [["id = n.id ?? n.idem;", "id = n.id;"]] },
   { name: "http-answer-no-viz", what: "an answer without Viz-Store and Viz-Generation", file: HTTP,
     edits: [["const hs: Record<string, string> = { \"content-type\": \"application/json\", ...(keyed && !mq ? {} : vizHeaders()), ...headers };", "const hs: Record<string, string> = { \"content-type\": \"application/json\", ...headers };"]] },
   { name: "http-sender-no-echo", what: "a hand-off sent without Viz-Fence", file: HTTP,
@@ -1079,6 +1079,14 @@ const MUTATIONS: Mutation[] = [
     edits: [["(e) => e.injected && (plan.at?.get(e.id) ?? Infinity) > k)", "(e) => e.injected && plan.at === undefined)"]] },
   { name: "g1x-unknown-id-taken", what: "G1' passes over a counted id that is of no message the runtime appended", file: HARNESS,
     edits: [["  if (odd !== undefined) return {", "  if (odd === \"\") return {"]] },
+  { name: "g1-half-any", what: "G1: a step refused for queue_full with part of a unit taken is passed over, whatever the model does", file: HARNESS,
+    edits: [["return ir.result === \"violation\" && ir.kind === \"queue_full\" && ir.steps.length - 1 === out.length;", "return true;"]] },
+  { name: "g1-half-none", what: "G1: a step refused for queue_full with part of a unit taken fails, though the model refuses it too", file: HARNESS,
+    edits: [["    if (left.has(k)) { if (!e) return false; e.gone = true; continue; }\n", ""]] },
+  { name: "g1-half-index", what: "G1: the run with a receipt left out keeps the trace's index in a queue that is longer", file: HARNESS,
+    edits: [["{ ...rest, index: x } as Action : act, externals });\n    for", "act : act, externals });\n    for"]] },
+  { name: "g1-settles-by-id", what: "G1: a reply given again is settled by the id that it shares with the first", file: HARNESS,
+    edits: [["net.settle(act.port, f.ref ?? f.id, \"taken\")", "net.settle(act.port, f.id, \"taken\")"]] },
   { name: "g1x-names-its-own", what: "Lemma S: `new` gives in the run without faults the name that is free there, not the trace's", file: HARNESS,
     edits: [["names.shift() ?? own(...x)", "own(...x)"]] },
   { name: "g1x-outcomes-unread", what: "Lemma S: a step refused for queue_full, which its hypothesis excludes, let through, and the outcomes of the run without faults not compared with the trace's", file: HARNESS,
@@ -2698,6 +2706,11 @@ service S { provides cli: Api  faults { dup 2 on cli } }`, `component C for S {
   on cli?A { if again { send cli!Ok } else { again = true } }
   on cli?B { send cli!Ok }
 }`, [send("cli", "A"), resend("cli"), deliver("cli"), send("cli", "B"), deliver("cli", undefined, undefined, 1), deliver("cli"), take("cli")]),
+    // the room of a queue out of order: the peer takes one message of a unit of two, and its next one shows that it did (L0-F23)
+    long("out-of-order", `contract Api { message M  message N  message A  order none  queue 2
+  protocol { initial I  I ? M -> P  P ! A -> Q  Q ! A -> R  Q ? N -> T  R ? N -> S  T ! A -> S  S ! A -> E } }
+service S { provides cli: Api }`, "component C for S { on cli?M { send cli!A  send cli!A }  on cli?N { send cli!A } }",
+      [send("cli", "M"), deliver("cli"), take("cli"), send("cli", "N"), deliver("cli"), take("cli"), take("cli")]),
     long("dead-letter", `type K = opaque
 contract Jobs { key m: K  message Job  message Ack  message Nack  queue 1  protocol { initial R  R ? Job -> W  W ! Ack -> D  W ! Nack -> R } }
 service S { provides jobs: Jobs max 1  external ok(m: K): bool  faults { dup 1 on jobs, dead_letter 2 on jobs } }`, `component C for S {
@@ -2754,8 +2767,10 @@ const ALLOWED: Record<string, DurT.Point[]> = { commit: ["chi3"], ack: ["chi5"],
 
 class Crash extends Error { constructor() { super("crash"); } }
 /** a run G1 counts as not comparable step by step, rather than failing (a choice where the design is silent): a unit
- *  settled part taken and part lost, settled out of order, or lost while a later run holds it, and a copy answered
- *  from the response index after a crash */
+ *  settled part taken and part lost, settled out of order, or lost while a later run holds it, a copy answered
+ *  from the response index after a crash, and a step refused for `queue_full` with part of a unit taken, where the model
+ *  refuses it too if the peer takes that part later (`refusedLater`): the transport settles a unit whole, so that is the run
+ *  of the model that the runtime has (4.4). Where the model does not refuse it, the run fails */
 class Inapplicable extends Error {}
 
 /** External predicates that answer from a list, as the harness's `scriptedExternals`, with the memo of the pure ones
@@ -2852,7 +2867,7 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
   let g = 0;
   let dr!: DurT.DurableRuntime;
   let handoffs: DurT.HandOff[] = [];
-  const pending: { key: RecordKey; port: string; id: string; how: "taken" | "lost" }[] = [];
+  const pending: { key: RecordKey; port: string; id: string; how: "taken" | "lost"; step: number }[] = [];
   const drained = new Set<RecordKey>(), handed = new Set<RecordKey>();
   let callsOut: ExtCall[] = [];
   // the order of a run's events: after a commit or an effect on x, the next event on x is a check
@@ -3058,14 +3073,13 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
       const uns = [...D.records.entries()].flatMap(([k, r]) => (r.kind === "outbox" && live.get(k)?.kind === "outbox" && (live.get(k) as { status: string }).status === "unsettled" ? [[k, r] as const] : []))
         .sort(([, a], [, b]) => a.v - b.v || a.j - b.j);
       const free = uns.filter(([k]) => !pending.some((p) => p.key === k));
-      // (a reply given again by a copy has the id of the first, and is the one taken once the first is settled)
-      const same = free.filter(([, r]) => { const o = mod.D.messageOf(r); return o.port === port && o.id === id; });
-      const cand = same.find(([, r]) => mod.D.messageOf(r).ref === undefined) ?? same[0];
+      // (a reply given again by a copy has the id of the first, and a `ref` of its own)
+      const cand = free.find(([, r]) => { const o = mod.D.messageOf(r); return o.port === port && (o.ref ?? o.id) === id; });
       if (!cand) return; // settled already: the step took it (a lazy receipt), as the 0.1 runtime's settle changes nothing
       const q = mod.S.canonical(cand[1].queue as unknown as StoreT.Json);
       const head = free.find(([, r]) => mod.S.canonical(r.queue as unknown as StoreT.Json) === q);
       if (head![0] !== cand[0]) throw new Inapplicable("a message settled before an earlier one of its queue (the sequential publisher hands the head first)");
-      pending.push({ key: cand[0], port, id, how });
+      pending.push({ key: cand[0], port, id, how, step: curStep });
       try { answer(); } catch (e) { if (!(e instanceof Crash)) throw e; boot(); }
       prune();
     },
@@ -3122,7 +3136,9 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
       if (opCommits.length) log.retry.push(`the retry of '${c.id}' committed`);
     }
   };
-  return { net, log, finish, plan, over: () => ({ sure: own.sure.over, most: own.most.over }) };
+  /** the steps of the trace at which the peer took a message of a unit that it has not taken whole */
+  const halves = () => new Set(pending.filter((p) => p.how === "taken" && handoffs.some((h) => h.keys.includes(p.key) && h.keys.some((k) => !pending.some((q) => q.key === k)))).map((p) => p.step));
+  return { net, log, finish, plan, halves, over: () => ({ sure: own.sure.over, most: own.most.over }) };
 }
 
 /** one run of a trace on the durable runtime: the first difference with viz run (null: none), or `inapplicable` */
@@ -3132,6 +3148,8 @@ async function runTrace(mod: Mod, generated: Generated, pair: Pair, trace: Trace
   try {
     diff = await compare(pair, trace, d.net);
     if (!diff) d.finish();
+    const full = /^step (\d+) .*the runtime (?:reports )?queue_full(?:,|$)/.exec(diff ?? ""), taken = d.halves();
+    if (full && taken.size && mod.X.refusedLater(pair, trace, Number(full[1]), taken, d.plan.appended)) return { diff: null, inapplicable: "a step refused for queue_full with part of a unit taken, as the model refuses it where the peer takes that part later", log: d.log };
   } catch (e) {
     if (e instanceof Inapplicable) return { diff: null, inapplicable: e.message, log: d.log };
     diff = `throws: ${(e as Error).stack?.split("\n").slice(0, 3).join(" | ")}`;
@@ -3348,7 +3366,48 @@ component C for S {
 /** G1''s own checks, on crafted inputs (they are the test's, which no mutation of src/ reaches; they run the
  *  harness of `mod`, so a mutation of the harness does): the copies to the component never delivered left out of ρ'
  *  as the model flags them, a replay taken only when it reaches the end of ρ', and the verdict on an extended run */
+async function gateHalves(mod: Mod, f: Fails): Promise<void> {
+  const st = (type: string, msg?: string, o: Record<string, unknown> = {}) => ({ act: { type, port: "cli", ...(msg ? { msg, values: [] } : {}), ...o } as unknown as Trace["steps"][number]["act"], externals: [] });
+  const svc = (states: string, faults = "") => `contract Q {\n  message M\n  message X\n  message E\n  message F\n  queue 2\n  protocol { ${states} }\n}\nservice S { provides cli: Q ${faults} }`;
+  const comp = "component C for S {\n  on cli?M { send cli!E  send cli!F }\n  on cli?X { send cli!E }\n}";
+  // M is answered by E and F, one unit; the peer takes E and sends X, whose E finds the queue of 2 full while the unit is not settled
+  const steps = [st("env_send", "M"), st("deliver"), st("env_receive"), st("env_send", "X"), st("deliver")];
+  const free = "initial I  I ? M -> I  I ? X -> I  I ! E -> I  I ! F -> I";
+  // (here X tells that the peer took E: a peer that has not cannot send it, so the model has no such run)
+  const told = "initial I  I ? M -> P  P ! E -> Q  Q ! F -> R  Q ? X -> T  R ? X -> U  T ! F -> U  U ! E -> V  V ? X -> V  V ! F -> V  V ! E -> V";
+  const half = /part of a unit taken/;
+  for (const [what, service, trace, want] of [
+    ["the peer may take E after it sends X: the model refuses the step in that run", svc(free), steps, "half"],
+    ["the same, with a copy of F that the network made meanwhile", svc(free, "faults { dup 1 on cli }"), [...steps.slice(0, 3), st("dup", undefined, { queue: "from_component", index: 0 }), ...steps.slice(3)], "half"],
+    ["X tells that the peer took E, and the runtime does not infer it with a `dup` budget: no run of the model is refused", svc(told, "faults { dup 1 on cli }"), steps, "fails"],
+    ["X tells that the peer took E, on a queue in order: the runtime takes the step", svc(told), steps, "agrees"],
+  ] as const) {
+    const pair = load(service, comp), gen = await generatedFor(mod, pair, `half-${pair.serviceSrc.length}`);
+    const x = await runTrace(mod, gen, pair, { target: "t", steps: [...trace] }, [], "h1");
+    const got = x.inapplicable !== undefined ? (half.test(x.inapplicable) ? "half" : x.inapplicable) : x.diff === null ? "agrees" : /the runtime reports queue_full/.test(x.diff) ? "fails" : x.diff;
+    f.ok(got === want, `a step refused for queue_full with half of a unit taken: ${what} (${got})`);
+  }
+  // out of order a later receipt names its message by its place: the peer takes E, and then G behind F, which lets it send X. Where E is
+  // not taken yet, G is one place further, and X's two answers find E and F in the queue of 3
+  {
+    const pair = load("contract Q {\n  message M\n  message N\n  message X\n  message E\n  message F\n  message G\n  order none\n  queue 3\n  protocol { initial I  I ? M -> I  I ? N -> I  I ! E -> I  I ! F -> I  I ! G -> J  J ? X -> J  J ! E -> J  J ! F -> J }\n}\nservice S { provides cli: Q }",
+      "component C for S {\n  on cli?M { send cli!E  send cli!F }\n  on cli?N { send cli!G }\n  on cli?X { send cli!E  send cli!E }\n}");
+    const all = [st("env_send", "M"), st("deliver"), st("env_send", "N"), st("deliver"), st("env_receive"), st("env_receive", undefined, { index: 1 }), st("env_send", "X"), st("deliver")];
+    const to = (n: number) => Array.from({ length: n }, () => ({ port: "cli" })), sent = [[], to(2), [], to(1), [], [], [], []] as unknown as CopyPlan["appended"];
+    // (asked of the function itself: the durable runtime hands the first message of a queue first, so no trace played here has such a receipt)
+    const got = [new Set([4]), new Set<number>()].map((left) => mod.X.refusedLater(pair, { target: "t", steps: all }, all.length, left, sent));
+    f.ok(got.join() === "true,false", `a step refused for queue_full with half of a unit taken: a later receipt, out of order, is of the message that the trace names (${got.join()})`);
+  }
+  // a reply given again while the first is in flight: two messages of one id, each settled as itself, in both runtimes
+  const pair = load("contract Q {\n  message M\n  message E\n  queue 2\n  protocol { initial I  I ? M -> P  P ! E -> I }\n}\nservice S { provides cli: Q dedup  faults { dup 1 on cli } }", "component C for S { on cli?M { send cli!E } }");
+  const twice: Trace = { target: "t", steps: [st("env_send", "M"), st("dup", undefined, { queue: "to_component", index: 0 }), st("deliver"), st("deliver"), st("env_receive"), st("env_receive")] };
+  const gen = await generatedFor(mod, pair, "half-twice");
+  const d = [await runTrace(mod, gen, pair, twice, [], "h2").then((x) => x.diff ?? x.inapplicable ?? null), await mod.X.compare(pair, twice, mod.X.inProcess(gen, pair.service, "h3", mod.R.Runtime))];
+  f.ok(d.every((x) => x === null), `a reply and the same given again, both in flight: the harness settles each by what tells it from the other (${JSON.stringify(d)})`);
+}
+
 async function gateG1x(mod: Mod, f: Fails): Promise<void> {
+  await gateHalves(mod, f);
   // runs that G1' checks nothing on are a failure of the gate: a trace with no crash (no unit is handed again), and one whose
   // copies all find no budget (viz run takes none); the same runs with copies that it takes are none
   for (const [what, pair, trace, crashes, want] of [
@@ -8608,6 +8667,9 @@ const endsWithin = async (p: Promise<unknown>, ms: number): Promise<boolean> => 
   let h: NodeJS.Timeout | undefined;
   try { return await Promise.race([p.then(() => true), new Promise<boolean>((r) => { h = setTimeout(r, ms, false); })]); } finally { clearTimeout(h); }
 };
+/** Whether a hand-off of `s` is in the pause before its next try: its sender has read the answer to the one before, and has set what ends the
+ *  pause (`HandOff.ended`, set for that time alone). That its peer has the request says less: the answer may be on its way */
+const inPause = (s: HttpT.DurableHttp): boolean => [...(s.runtime as unknown as { pubs: Map<string, { h?: DurT.HandOff }> }).pubs.values()].some((p) => p.h?.ended !== undefined);
 /** Tells the time for which the event loop has stood still so far (a busy machine, or cases that start together), which the times that a
  *  test measures leave out: what a tick each 10 ms is late (a tick is 16 ms on some machines) */
 const stillMeter = () => {
@@ -8690,7 +8752,7 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
     prox.mode = { status: 409, headers: { "viz-store": "SR", "viz-generation": "1" } };
     const n0 = prox.reqs.length;
     A = await serve(impl, optsA(3, { retryDelay: 300, attempts: 3 }));
-    const first = await until(() => prox.reqs.length > n0);
+    const first = await until(() => inPause(A)); // (before it has the 409, the stop would be seen at the answer, and not by the next try)
     A.runtime.stop();
     await new Promise((r) => setTimeout(r, 800));
     await A.idle();
@@ -8788,11 +8850,10 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const U4 = await serve(unitsGen, { store: backendOf(mod, b).forRun(), generation: 1, peers: { constructor: prox.url }, clock: () => 1000, attempts: 3, retryDelay: 5000 });
     const n4 = prox.reqs.length;
     await post(U4.url, "/v0/u/constructor/Ping", {}, { "message-id": "k4" });
-    await until(() => prox.reqs.length > n4);
-    await new Promise((r) => setTimeout(r, 50));
+    const paused4 = await until(() => inPause(U4));
     await U4.close({ stop: false });
     const ended = await endsWithin(U4.idle(), 1000);
-    f.ok(ended && prox.reqs.length - n4 === 1, `[${b}] a close during the 5 s pause between tries cuts it short: the hand-off ends at once, sending nothing more (${ended}, ${prox.reqs.length - n4} tries)`);
+    f.ok(paused4 && ended && prox.reqs.length - n4 === 1, `[${b}] a close during the 5 s pause between tries cuts it short: the hand-off ends at once, sending nothing more (${paused4}, ${ended}, ${prox.reqs.length - n4} tries)`);
     // a timer's step with no caller: its breach, without onBreach, goes to onError; an onError that rejects leaves no
     // unhandled rejection
     const lateGen = await generatedFor(mod, load(LATE_SVC, LATE_COMP), "late");
@@ -10651,7 +10712,7 @@ service C { requires cli: Cli max 1  provides adm: Adm  time { timer lag 60s } }
       got.push(`${r.status} ${(JSON.parse(r.body.toString()) as { outcome: string }).outcome}`);
     }
     const inst = s.runtime.payload("e")!.inst!;
-    f.ok(fired === "received" && log === "Open,Open" && !("sides" in stored) && got.join() === "200 received,200 received" && inst.sides === 1 && (s.runtime.snapshot("e").in_flight["cli[#a]"] ?? []).length === 3,
+    f.ok(fired === "received" && log === "Open,Open" && !("sides" in stored) && got.join() === "200 received,200 received" && inst.sides === 2 && (s.runtime.snapshot("e").in_flight["cli[#a]"] ?? []).length === 3,
       `[${b}] the answer of a peer whose side an older version stored past a timeout is received over HTTP, nothing of the component is taken for received, and the sides are marked (stored ${log}; ${got.join()}; mark ${inst.sides}; ${JSON.stringify(s.runtime.snapshot("e").in_flight)})`);
   } finally { await s.close(); await hang.close(); }
 }
@@ -10820,7 +10881,7 @@ async function gatePeerHandoffs(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const ok4 = await until(() => open(beT, "Tl") === 0 && reqsOf("Tl").length > 0, 1000);
     fake.by.set("Tp", (_q, res) => { bare(res, 409); });
     await go(T, "Tp");
-    await until(() => reqsOf("Tp").length >= 1);
+    await until(() => inPause(T) || reqsOf("Tp").length > 1);
     await new Promise((r) => setTimeout(r, 100));
     f.ok(ok4 && reqsOf("Tl").length === 1 && reqsOf("Tp").length === 1 && open(beT, "Tp") === 2,
       `[${b}] a timeout and a retryDelay of 2^32 ms, over the longest timer: a try answered after 60 ms is taken, and the try after a refusal does not follow at once (${ok4}; ${reqsOf("Tl").length} and ${reqsOf("Tp").length} requests, 1 and 1 expected; open ${open(beT, "Tp")})`);
@@ -11128,8 +11189,7 @@ async function gatePeerWaits(mod: Mod, f: Fails, b: Backend): Promise<void> {
       fake.by.set("N", (_q, res) => { answer(res, 500, { code: "runtime.recorded_not_run", error: "x" }); });
       const s = await run(impl, beS);
       await go(s, "N");
-      await until(() => reqsOf("N").length >= 1);
-      await wait(20);
+      await until(() => notedOf("N", /recorded_not_run/) >= 1); // (told in the turn in which the unit is held)
       s.runtime.wake("N");
       await wait(230);
       f.ok(reqsOf("N").length === 1 && open(beS, "N") === 2 && notedOf("N", /recorded_not_run/) === 1, `[${b}] a 500 runtime.recorded_not_run under peerAuth "none": unknown, held and told once (${reqsOf("N").length} requests; open ${open(beS, "N")}; ${notedOf("N", /recorded_not_run/)} notices)`);
@@ -13092,7 +13152,7 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
     try {
       const s = await mod.H.serveDurable(tight, { store: one.forRun(), generation: 1, peers: { log: fake.url, be: fake.url, cli: fake.url }, peerAuth: "none", onNotice: () => {}, onBreach: (_x, br) => { told.push(...br); }, clock: () => 1000, retryDelay: 60, attempts: 3 });
       s.runtime.receive("x", "cli", "Go", [1], { id: "a1", ack: () => {} });
-      if (at !== "its socket") { await until(() => fake.reqs.length === 1); if (at === "its next try") await new Promise((q) => { setTimeout(q, 15); }); }
+      if (at !== "its socket") await until(() => (at === "its next try" ? inPause(s) : fake.reqs.length === 1));
       const D = be.now().read("x"), key = D.state!.man.live.find((q) => q.kind === "outbox")!.key, unit = nameIn(be.now(), D.records.get(key) as StoreT.OutboxEntry), n = fake.reqs.length;
       t.bad = how;
       const e = tryIt(() => s.runtime.settleUnit("x", cmd(undefined, "lost", { unit })));
@@ -13117,14 +13177,13 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
     try {
       const s = await mod.H.serveDurable(tight, { store: be.forRun(), generation: 1, peers: { log: fake.url, be: fake.url, cli: fake.url }, peerAuth: "none", onNotice: () => {}, onBreach: () => {}, clock: () => 1000, retryDelay: 3_600_000 });
       s.runtime.receive("x", "cli", "Go", [1], { id: "a1", ack: () => {} });
-      await until(() => fake.reqs.length === 1);
-      if (!held) await new Promise((q) => { setTimeout(q, 30); });
+      const there = await until(() => (what.endsWith("answer") ? fake.reqs.length === 1 : inPause(s)));
       const D = be.now().read("x"), unit = nameIn(be.now(), D.records.get(D.state!.man.live.find((q) => q.kind === "outbox")!.key) as StoreT.OutboxEntry);
       if (what.endsWith("stopped")) s.runtime.stop(); else s.runtime.settleUnit("x", cmd(undefined, "lost", { unit }));
       held?.();
       const idle = await endsWithin(s.idle(), 500);
       await s.close({ stop: false });
-      f.ok(idle && fake.reqs.length === 1, `[${b}] serveDurable, a unit ${answer}, ${what}: the adapter is idle at once, and sends it no more (idle ${idle}; ${fake.reqs.length} requests)`);
+      f.ok(there && idle && fake.reqs.length === 1, `[${b}] serveDurable, a unit ${answer}, ${what}: the adapter is idle at once, and sends it no more (${there}, idle ${idle}; ${fake.reqs.length} requests)`);
     } finally { await fake.close(); }
   }
   // the end of an attempt is told to its transport on its own, in no entry: what it enters or throws there cuts, nests in and
@@ -13203,14 +13262,13 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
     try {
       const s = await mod.H.serveDurable(tight, { store: be.forRun(), generation: 1, peers: { log: url, be: url, cli: url }, peerAuth: "none", onNotice: () => {}, onBreach: () => {}, clock: () => 1000, retryDelay: 3_600_000 });
       s.runtime.receive("x", "cli", "Go", [1], { id: "a1", ack: () => {} });
-      await until(() => reqs === 1);
-      await new Promise((q) => { setTimeout(q, 30); });
+      const there = await until(() => inPause(s));
       const D = be.now().read("x"), unit = nameIn(be.now(), D.records.get(D.state!.man.live.find((q) => q.kind === "outbox")!.key) as StoreT.OutboxEntry);
       s.runtime.settleUnit("x", cmd(undefined, "lost", { unit }));
       await new Promise((q) => { setTimeout(q, 60); });
       const n = joined;
       await s.close({ stop: false });
-      f.ok(reqs === 1 && n === 1, `[${b}] serveDurable, a unit answered ${status} and settled by the operator in the pause after: no connection is opened for it again (${n} connections, ${reqs} requests)`);
+      f.ok(there && reqs === 1 && n === 1, `[${b}] serveDurable, a unit answered ${status} and settled by the operator in the pause after: no connection is opened for it again (${there}, ${n} connections, ${reqs} requests)`);
     } finally { srv.closeAllConnections(); srv.close(); }
   }
   // a command before the restart, or after the stop: refused, nothing logged, the instance not quarantined
@@ -18401,6 +18459,10 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
       "g1x-late-copy-taken",
       "g1x-unknown-id-taken",
     ],
+    "a step refused for queue_full with half of a unit taken: X tells that the peer took E, and the runtime does not infer it": ["g1-half-any"],
+    "a step refused for queue_full with half of a unit taken: the peer may take E after it sends X": ["g1-half-none"],
+    "a step refused for queue_full with half of a unit taken: a later receipt, out of order, is of the message that the trace names": ["g1-half-index"],
+    "a reply and the same given again, both in flight: the harness settles each": ["g1-settles-by-id"],
     "a name that `new` gives while a message in flight holds another: the run without faults takes the same name": ["g1x-names-its-own"],
     "Lemma S is not applied to a port with a broker, nor to a step refused for queue_full: ": ["g1x-outcomes-unread"],
     "a last step that both runs leave undone, for want of an external result: no run without faults is taken for it; with the results, one is: ": ["g1x-undone-taken"],
@@ -18477,7 +18539,8 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
 /** `Violation.copy`: a refused step says when its message is a copy and no `dup` of the port is left, to its caller, to `onViolation` and
  *  over HTTP; it is no breach, and commits nothing (Lemma N of durable-proof.md 4.7). On the store `b` */
 async function gateRefusedCopy(mod: Mod, f: Fails, b: Backend): Promise<void> {
-  const svc = (queue: number, more = "") => `contract Q { message M message P order none queue ${queue} protocol { initial I I ? M -> W W ! P -> I } }\nservice S { provides cli: Q ${more} }`;
+  // (the client may send M again before it takes P, so a second M does not show that P was taken: its step finds the queue full)
+  const svc = (queue: number, more = "", order = "order none", moves = "I ? M -> I I ! P -> I") => `contract Q { message M message P ${order} queue ${queue} protocol { initial I ${moves} } }\nservice S { provides cli: Q ${more} }`;
   const comp = "component C for S { on cli?M { send cli!P } }";
   const make = async (name: string, s: string, c = comp, clock = () => 1000, externals: Record<string, () => boolean> = {}) => {
     const told: string[] = [], breaches: string[] = [], be = backendOf(mod, b);
@@ -18487,7 +18550,7 @@ async function gateRefusedCopy(mod: Mod, f: Fails, b: Backend): Promise<void> {
     return { dr, told, breaches, v: () => be.now().read("e").state?.v };
   };
   const said = (d: Delivery | undefined) => `${d?.outcome}/${d?.violation?.kind}/${d?.violation?.copy}`;
-  // the component is proved, and the client sends M twice with one id: the second finds the first one's reply in flight
+  // the client sends M twice with one id: the second finds the first one's reply in flight
   {
     const { dr, told, breaches, v } = await make("refused-copy", svc(1));
     const first = said(dr.receive("e", "cli", "M", [], { id: "m" })), at = v(), copies = [1, 2].map(() => said(dr.receive("e", "cli", "M", [], { id: "m" })));
@@ -18495,6 +18558,14 @@ async function gateRefusedCopy(mod: Mod, f: Fails, b: Backend): Promise<void> {
       `[${b}] a copy whose step is refused, with no dup: ${first}, then ${copies.join()}; onViolation has ${told.join()}; breaches ${JSON.stringify(breaches)}; commits ${at} and ${v()}`);
     const other = said(dr.receive("e", "cli", "M", [], { id: "n" }));
     f.ok(other === "violation/queue_full/undefined", `[${b}] a message with an id of its own, refused: ${other}`);
+  }
+  // where the client takes P before it sends M again, a second M is one that it sent after it: a copy with no dup left is outside the
+  // assumptions (E4 of durable-l0.md), so its step is taken, and told as a breach, on a queue in order and out of order (L0-F23)
+  for (const order of ["", "order none"]) {
+    const { dr, told, breaches } = await make(`refused-copy-turns-${order ? "none" : "order"}`, svc(1, "", order, "I ? M -> W W ! P -> I"));
+    const got = ["m", "m", "n"].map((id) => said(dr.receive("e", "cli", "M", [], { id })));
+    f.ok(got.every((x) => x === "received/undefined/undefined") && !told.length && breaches.length === 1 && breaches[0].startsWith("a copy of 'm' on 'cli' beyond the port's dup budget"),
+      `[${b}] a copy with no dup, ${order || "in order"}, where the client takes turns: ${got.join()}; onViolation has ${told.join()}; breaches ${JSON.stringify(breaches)}`);
   }
   // with a dup left, the model has the copy: the violation is the component's own
   {
@@ -18532,7 +18603,7 @@ service S { provides cli: G }`, "component C for S { var d: Day\n on cli?Go { d 
   // a response that the same step finds late is told with nothing of it; and a host without `onViolation` has it in the answer
   {
     let now = 1000;
-    const late = `contract Q { message M message P order none queue 1 protocol { initial I I ? M -> W W ! P -> I } }
+    const late = `contract Q { message M message P order none queue 1 protocol { initial I I ? M -> I I ! P -> I } }
 contract A { message Ask message Ans protocol { initial I I ? Ask -> W W ! Ans -> I } }
 service S { provides cli: Q  provides adm: A  property answered: after adm?Ask respond adm!Ans within 100ms  time { timer lag 10ms } }`, on = "component C for S { on cli?M { send cli!P } on adm?Ask { } }";
     const { dr, told } = await make("refused-copy-late", late, on, () => now);
@@ -18547,9 +18618,10 @@ service S { provides cli: Q  provides adm: A  property answered: after adm?Ask r
     const answer = said(alone.receive("e", "cli", "M", [], { id: "m" }));
     f.ok(answer === "violation/queue_full/m", `[${b}] a copy whose step is refused, for a host without onViolation: ${answer}`);
   }
-  // over HTTP a repeated request has its answer again; one with the same id in another conversation is a copy, and runs
+  // over HTTP a repeated request has its answer again; one with the same id in another conversation is a copy, and runs. The component
+  // is proved; the first copy spends the dup, and the second finds the queue of its conversation full
   {
-    const keyed = ["type K = opaque\ncontract Q { key k: K message M message P order none queue 1 protocol { initial I I ? M -> W W ! P -> I } }\nservice S { provides cli: Q max 3 }", "component C for S { on cli[k]?M { send cli[k]!P } }"] as const;
+    const keyed = ["type K = opaque\ncontract Q { key k: K message M message P order none queue 2 protocol { initial I I ? M -> W W ! P -> I } }\nservice S { provides cli: Q max 3  faults { dup 1 on cli } }", "component C for S { on cli[k]?M { send cli[k]!P } }"] as const;
     const { result } = (await import("../src/check/oracle.js")).check(...keyed), g = await generatedFor(mod, load(...keyed), "refused-copy-keyed");
     f.ok(result === "proved", `[${b}] the checker does not prove the keyed component: ${result}`);
     // (the client takes each P, and never answers: it stays in flight)
@@ -18558,9 +18630,9 @@ service S { provides cli: Q  provides adm: A  property answered: after adm?Ask r
     const s = await mod.H.serveDurable(g, { store: backendOf(mod, b).forRun(), generation: 1, peers: { cli: `http://127.0.0.1:${(client.address() as { port: number }).port}` }, peerAuth: "none", timeout: 3_600_000, clock: () => 1000, onNotice: () => {}, onBreach: () => {}, onViolation: () => {} });
     try {
       const ask = async (key: string, id: string) => { const r = await post(s.url, "/v0/e/cli/M", {}, { "message-id": id, "conversation-key": key }); return { status: r.status, v: ((await r.json()) as Delivery).violation }; };
-      const [one, again, next, copy, other] = [await ask("#1", "m"), await ask("#1", "m"), await ask("#2", "n"), await ask("#2", "m"), await ask("#2", "o")];
-      f.ok(one.status === 200 && again.status === 200 && next.status === 200 && copy.status === 500 && other.status === 500 && other.v?.kind === "queue_full" && copy.v?.copy === "m" && !("copy" in other.v) && JSON.stringify(copy.v) === JSON.stringify({ ...other.v, copy: "m" }),
-        `[${b}] over HTTP: ${[one, again, next, copy, other].map((x) => `${x.status} ${JSON.stringify(x.v)}`).join("; ")}`);
+      const [one, again, next, third, spent, copy, other] = [await ask("#1", "m"), await ask("#1", "m"), await ask("#2", "n"), await ask("#3", "k"), await ask("#2", "k"), await ask("#2", "m"), await ask("#2", "o")];
+      f.ok([one, again, next, third, spent].every((x) => x.status === 200) && copy.status === 500 && other.status === 500 && other.v?.kind === "queue_full" && copy.v?.copy === "m" && !("copy" in other.v) && JSON.stringify(copy.v) === JSON.stringify({ ...other.v, copy: "m" }),
+        `[${b}] over HTTP: ${[one, again, next, third, spent, copy, other].map((x) => `${x.status} ${JSON.stringify(x.v)}`).join("; ")}`);
     } finally {
       const end = s.close();
       client.closeAllConnections();

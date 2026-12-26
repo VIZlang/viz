@@ -97,6 +97,18 @@ export interface Wire {
 const AUTH_WAIT = 10_000;
 /** the responses kept for `Idempotency-Key`, for each sender on each instance's port (for all, when the host is not asked who sends) */
 const KEPT = 1024;
+/** The names of a request of one message, in every adapter: `id`, its Message-Id; `idem`, its Idempotency-Key, which a `provides` port
+ *  (`provided`) reads; and `retry`, the name under which the adapters in memory keep the response for the same request sent again.
+ *  That is the Idempotency-Key, and where a request has none, the Message-Id, on a port whose contract has no second message
+ *  (`Runtime.comesOnce`): a client that names its message so sends it again after a lost answer too, and as a new message it would say
+ *  that the client went on (L0-F23). Elsewhere the runtime or the component takes it for the copy that it is. Two names that differ
+ *  are refused */
+export function namesOf(headers: http.IncomingHttpHeaders, provided: boolean, once: boolean): { id?: string; idem?: string; retry?: string } {
+  const of = (h: string) => { const v = headers[h]; return typeof v === "string" ? v : undefined; };
+  const id = of("message-id"), idem = provided ? of("idempotency-key") : undefined;
+  if (id !== undefined && idem !== undefined && id !== idem) throw new Malformed("Message-Id and Idempotency-Key differ: the key is the message id");
+  return { id, idem, retry: idem ?? (once ? id : undefined) };
+}
 const REQUEST_HEADERS = "Content-Type, Idempotency-Key, Message-Id, Conversation-Key, Viz-Contract, Authorization";
 const ANSWER_HEADERS = "Viz-Store, Viz-Generation, Idempotent-Replayed, Retry-After";
 
@@ -238,7 +250,8 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
       // check 3: the shape of the request, by the contract alone
       let values: Value[] = [], msgs: Taken["msgs"] = [];
       const header = (h: string) => (typeof req.headers[h] === "string" ? req.headers[h] as string : undefined);
-      const key = header("conversation-key"), id = header("message-id"), idem = p.provided ? header("idempotency-key") : undefined;
+      const key = header("conversation-key");
+      let id: string | undefined, idem: string | undefined, retry: string | undefined;
       try {
         if (read) values = argumentsOf(event, read.params, q < 0 ? "" : url.slice(q + 1));
         else {
@@ -246,7 +259,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
           if (u) msgs = unitOf(its, body);
           else {
             values = valuesOf(event, its.messages.get(event)!, body.value, body.rounded.own);
-            if (wire && id !== undefined && idem !== undefined && id !== idem) throw new Malformed("Message-Id and Idempotency-Key differ: in durable mode the key is the message id");
+            ({ id, idem, retry } = namesOf(req.headers, p.provided, !wire && runtime.comesOnce(port)));
             msgs = [{ msg: event, values, ...(id ?? idem) !== undefined ? { id: id ?? idem } : {} }];
           }
           if (msgs.some((x) => x.id?.startsWith("\n"))) throw new Malformed("a message's id does not begin with a line feed");
@@ -301,11 +314,11 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
         }
         // the response kept for the same request of the same sender: what `authenticate` gave, on a port without `from` too
         const by = asks ? [sender] : [];
-        const mine = JSON.stringify([entity, port, ...by]), slot = idem === undefined ? null : createHash("sha256").update(JSON.stringify([idem, runtime.needsKey(port) ? key : null])).digest("base64");
+        const mine = JSON.stringify([entity, port, ...by]), slot = retry === undefined ? null : createHash("sha256").update(JSON.stringify([retry, runtime.needsKey(port) ? key : null])).digest("base64");
         const h = slot === null ? "" : createHash("sha256").update(JSON.stringify([event, values])).digest("base64");
         const was = slot === null ? undefined : kept.get(mine)?.get(slot);
         if (was) {
-          if (was.h !== h) answer(409, { outcome: "rejected", code: "runtime.id_reuse", error: "Idempotency-Key names another request" });
+          if (was.h !== h) answer(409, { outcome: "rejected", code: "runtime.id_reuse", error: `${idem === undefined ? "Message-Id" : "Idempotency-Key"} names another request` });
           else answer(was.status, was.body, { "idempotent-replayed": "true" });
           return;
         }

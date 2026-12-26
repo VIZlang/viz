@@ -144,7 +144,9 @@ faults { loss any on be, dup 1 on cli, reorder 2 } // 0.1
 - **Reordering changes no verdict.** A message that the protocol gate accepts out of order makes a sequence that
   the peer, which follows the same contract, could also have sent in order; one the gate rejects changes nothing
   (the sender gets an error). So `reorder` and `order none` give the same verdict as the queue in order. They are
-  there for the runtime and for time (F5), where the order of arrival will matter.
+  there for time (F5), where the order of arrival will matter, and for the runtime, which must then not conclude from a
+  message that the peer took what was sent before another one: it counts, of each kind, how many the peer may still have to
+  take ("In flight", under "The runtime").
 - A lost request or reply on a `requires` port leaves the component waiting: `after A respond B` fails with
   `obligation`. Time (`after` transitions, F5) is the way to answer anyway.
 
@@ -1674,11 +1676,14 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   contract, and what a peer that keeps it may do and the contract does not show, such as its own contract timeout or
   its own `max`. With a `loss` budget the explanations include a message that its sender gave up and that arrives
   later, or never. On a port with a `dup` budget, or whose queue to the component may be reordered, they include the
-  network's faults it cannot see (C4f): settle a message as soon as the peer takes it there. On the other ports, a
-  peer's message that some explanation could send only after taking a message still in flight, while another
+  network's faults it cannot see (C4f). On every port, a peer's message that some explanation could send only after taking a message still in flight, while another
   explanation sent it without, is taken, and settles nothing that the explanations do not agree on. What stays in
   flight then does not count against the component where the peer may have taken it: `queue` is compared with what is
-  in flight less what the explanation that took the fewest has taken. So more than `queue` messages can wait for their
+  in flight less what the explanation that took the fewest has taken, also where the queue is out of order (there, a peer that
+  acts only after it took the component's messages needs none of them settled first). With a `dup` budget a copy may stand for any message, so what is
+  in flight counts until it settles. On a port with a `dup` budget, or out of order, the explanations are more than the runs that `viz check` tries, so a
+  step that it takes may there still be refused as `queue_full` while messages are not settled (docs/design/durable-l0.md, lemma G, says when, and is open): nothing
+  is changed by it, and the peer's message is taken when it is sent again after they settled. On the other ports more than `queue` messages can wait for their
   settlement, up to a bound: with more than `queue + max(queue, 64)` in flight on the queue, the peer's message is not
   taken (outcome `deferred` with `reason` `"receipt"`, no event, its id not recorded; the sender delivers it again
   later) until some have settled (docs/design/durable-l0.md, C4r, 6.7 and lemma F; docs/limitations.md). Its step is
@@ -1816,7 +1821,9 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
 The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in both directions, as one
 `POST {base}/v0/{entity}/{port}/{Msg}` whose body has one key per field (what a program with reads or senders, or a host
 that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Requests, reads and senders"):
-- Incoming, on a `provides` port, `Idempotency-Key`: a second request with the same key for the same entity
+- Incoming, on a `provides` port, `Idempotency-Key`, or `Message-Id` where a request has that alone (on a port with neither
+  `dedup`, nor a `dup` budget, nor a broker: there a second request with the id is answered as "Keys" and the budget say; a request with
+  both must have them equal, else 400): a second request with the same key for the same entity
   and port (on a port that needs `Conversation-Key`, below, for the same conversation) is not delivered again; the first response is replayed, with `Idempotent-Replayed: true`. On a
   `requires` port, `Message-Id`: a message with an id already received is a copy, and is discarded. The id of a
   message whose step is refused (500) or throws before it commits is not kept, so a retry with the same id is

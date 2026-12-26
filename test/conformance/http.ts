@@ -105,7 +105,9 @@ async function served(generated: Generated, service: RService): Promise<OverHttp
       // G6: the peer sees the code of a runtime_error only (its message and values can hold the state)
       return { outcome: body.outcome, events: (body.events ?? []).map(eventName), ...(v ? { violation: `${v.kind}${v.property ? " " + v.property : ""}`, ...(v.kind === "runtime_error" ? { detail: { code: v.code } } : {}) } : {}) };
     },
-    async settle(port, id, how) {
+    async settle(port, by, how) {
+      // (the wire has the message's id: a reply given again is settled by its `ref`, which the peer does not see)
+      const id = [...handed.values()].find((o) => o.port === port && o.ref === by)?.id ?? by;
       // a message queued behind another of its queue arrives once that one was answered (L0-F2)
       const deadline = Date.now() + 10_000;
       while (!arrived.has(id) && Date.now() <= deadline) {

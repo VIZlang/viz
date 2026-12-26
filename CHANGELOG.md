@@ -10,6 +10,21 @@ breaking changes.
 
 ### Fixed
 
+- **A step of a proved program was refused with `queue_full` on a port out of order (L0-F23 of docs/design/durable-l0.md).** On a
+  port with `order none` or a `reorder` budget, each message that the component had sent counted against `queue` until it was
+  settled, also when the peer's next message could be sent only after it. Two services that take turns could so stop at the
+  second round when the answers of their POSTs came late, over `serveHttp` and `serveDurable`. The runtime now counts, of
+  each kind of message, how many the peer may still have to take, and a step has the room of the rest. No step is taken for which the peer
+  has no room: a message that the peer has not shown to have taken counts as before. Fewer messages wait for their
+  settlement too. A step that `viz check` takes can still be refused there while messages are not settled, in fewer cases
+  (docs/limitations.md). The stored form of what an instance knows of its peers has a new number: an instance that a version before stored
+  is read, and until its conversation ends (on a port without conversations, for good) it knows only that its peer may be anywhere,
+  unless its state says where, and its messages count until they are settled. No released version stores an instance. No verdict of `viz check` changes.
+- **A request sent again with `Message-Id` alone over `serveHttp` was taken twice.** On a `provides` port with neither
+  `dedup`, nor a `dup` budget, nor a broker, only `Idempotency-Key` made a second request a retry. `Message-Id` does so now where
+  a request has no `Idempotency-Key`, as over `serveDurable`: the second gets the first response, with
+  `Idempotent-Replayed: true`. **A request with both headers and two values is answered 400**, as over `serveDurable`; before, it was
+  taken under the first and the second was not compared. `viz openapi` lists the rule `one-id` for `serveHttp` too.
 - **A request to a name longer than 256 bytes over `serveDurable`** is answered 400. Before, the connection was closed without an answer, though nothing had been taken.
 - **The runtime could lose a message to a client that keeps its contract (L0-F8 of docs/design/durable-l0.md).** When
   the client's message crossed one of the component's and was rejected, the runtime took it for never sent. The
