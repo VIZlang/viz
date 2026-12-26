@@ -8101,7 +8101,7 @@ service S { provides cli: F faults { ${faults} } }`;
   for (const [name, order, faults, want] of [
     ["none", "order none", "dup 1 on cli", ",,,budget"], ["reorder", "", "dup 1 on cli, reorder 1 on cli", ",,,budget"], ["kept", "", "dup 1 on cli", ",,place,place+budget"],
   ] as const) {
-    const g = await generatedFor(mod, load(F(order, faults), FC), `order-${name}`);
+    const g = await generatedFor(mod, load(F(order, faults), FC), `settle-order-${name}`);
     const { per } = takes1(g, [["m1"], ["m2"], ["m1"], ["m1"]]);
     f.ok(per.join() === want, `[${b}] order ${name}: m1, m2, and two copies of m1 under dup 1: the breaches ${JSON.stringify(per)}, not ${want}`);
   }
@@ -18402,7 +18402,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
 async function gateRefusedCopy(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const svc = (queue: number, more = "") => `contract Q { message M message P order none queue ${queue} protocol { initial I I ? M -> W W ! P -> I } }\nservice S { provides cli: Q ${more} }`;
   const comp = "component C for S { on cli?M { send cli!P } }";
-  const make = async (name: string, s: string, c = comp, clock = () => 1000, externals: Record<string, (...a: never[]) => boolean> = {}) => {
+  const make = async (name: string, s: string, c = comp, clock = () => 1000, externals: Record<string, () => boolean> = {}) => {
     const told: string[] = [], breaches: string[] = [], be = backendOf(mod, b);
     const dr = new mod.D.DurableRuntime(await generatedFor(mod, load(s, c), name), { store: be.forRun(), generation: 1, clock, externals, transport: () => {}, copies: () => false,
       onViolation: (_x, v) => { told.push(`${v.kind}/${v.copy}`); }, onBreach: (_x, br) => { breaches.push(...br); } });
@@ -18474,7 +18474,7 @@ service S { provides cli: Q  provides adm: A  property answered: after adm?Ask r
   {
     const keyed = ["type K = opaque\ncontract Q { key k: K message M message P order none queue 1 protocol { initial I I ? M -> W W ! P -> I } }\nservice S { provides cli: Q max 3 }", "component C for S { on cli[k]?M { send cli[k]!P } }"] as const;
     const { result } = (await import("../src/check/oracle.js")).check(...keyed), g = await generatedFor(mod, load(...keyed), "refused-copy-keyed");
-    f.ok(result === "ok" || result === "proved", `[${b}] the checker does not prove the keyed component: ${result}`);
+    f.ok(result === "proved", `[${b}] the checker does not prove the keyed component: ${result}`);
     // (the client takes each P, and never answers: it stays in flight)
     const client = http.createServer(() => {});
     await new Promise<void>((ok) => { client.listen(0, "127.0.0.1", ok); });
@@ -18513,7 +18513,17 @@ MUTATIONS.push(
   { name: "refused-copy-http-untold", what: "the 500 of a refused step does not say that its message is a copy beyond the dup budget", file: "runtime/http.ts",
     edits: [[", ...(d.violation.copy !== undefined ? { copy: d.violation.copy } : {}) }", " }"]] },
 );
-OWN_GATE["refused-copy"] = MUTATIONS.map((m) => m.name).filter((n) => n.startsWith("refused-copy-"));
+OWN_GATE["refused-copy"] = {
+  "a copy whose step is refused, with no dup: ": ["refused-copy-untold"],
+  "a message with an id of its own, refused: ": ["refused-copy-any"],
+  "a copy whose step is refused, with a dup left: ": ["refused-copy-dup-left"],
+  "a unit whose third message is a copy beyond the dup budget: ": ["refused-copy-unit-uncounted"],
+  "a copy that comes outside the date ranges: ": ["refused-copy-dates"],
+  "a copy whose step an external's adapter ends: ": ["refused-copy-external"],
+  "a copy whose step finds a late response: ": ["refused-copy-late"],
+  "a copy whose step is refused, for a host without onViolation: ": ["refused-copy-unhooked"],
+  "over HTTP: ": ["refused-copy-http-untold"],
+};
 {
   const lost = Object.entries(OWN_GATE).flatMap(([g, checks]) => (GATES.some(([m]) => m === g) ? Object.values(checks).flat().filter((x) => !MUTATIONS.some((m) => m.name === x)) : [g]));
   const twice = MUTATIONS.filter((m, k) => MUTATIONS.findIndex((n) => n.name === m.name) !== k).map((m) => m.name);
