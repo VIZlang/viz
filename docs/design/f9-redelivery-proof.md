@@ -486,7 +486,10 @@ where the second search does not end, which is so when jobs can be refused witho
   with each counterexample replayed by `viz run` as the user has it; the number of states told; the output with workers; random
   programs against the search that forgets nothing, takes nothing first and has no bound (where the two give two violations of one program, the counterexample that only the other gives must be a run of this search too, event by event); how many dead letters can follow a bell,
   with the bound of Lemma C and with none; walks of the search in which nothing returns, each step made by `viz run` too (Lemma X), on programs whose
-  messages have keys in their bodies, and on programs whose messages have an instant or a value of a timeline (R0), with late deliveries; runs of `viz run`, each step made by the search too, with every return that fits (Lemma S), on the same programs and those of the broker's generators; and 69 mutations of the rules R0 to R7 and of Lemmas C, N, Q, R, T and X.
+  messages have keys in their bodies, and on programs whose messages have an instant or a value of a timeline (R0), with late deliveries; runs of `viz run`, each step made by the search too, with every return that fits (Lemma S), on the same programs and those of the broker's generators; the same with `viz run` as it is,
+  which has none of the search's shortcuts: each of its steps, and each place where it rests, is matched by the search, by steps that take or lose an answer in between, so that a step which Lemmas C, S or T
+  leave out by mistake is missed there (a run whose answers on their way give too many states is left, and the test counts those); one state in which `viz run` must have the actions that Lemma T leaves out; the second model again,
+  on setups with more keys, bodies that name keys, `order none`, `reorder` and copies; and 69 mutations of the rules R0 to R7 and of Lemmas C, N, Q, R, T and X.
 - `test/brokers.ts` has the types, the properties and the counterexamples of a broker port, against the reference search.
   `test/brokers-native.ts` and `test/brokers-orbit.ts` have the native mode.
 
@@ -494,10 +497,15 @@ Random programs do not tell the bound of Lemma C from one less by themselves; th
 effect that a program can show, and is not in the list: that the dead letter of a due message costs a `dup` when something stale
 is on its way (that message may always come first).
 
-**To run whole before the pull request**, by hand and on a machine that is free for it: `test/differential/sweep-rules.ts`. docs/design/item9-proof.md, 11.1, says that it
-writes 3,253 mutants of `src/run/step.ts`. It makes 3,927 with the broker's rules, and three that it names were not run: `enabledConv: this.brokerOf(port)?.redeliver -> true`,
-`brokerReply: !bk -> false`, and `enabledConv: this.unordered(s, i, c.ci, c.co, this.keyProp(i, c.k), out); -> gone`. The code of R6 and R7 adds more. Then the numbers of 11.1 and
-the list of names are written again from that run.
+**To run whole before the pull request**, by hand and on a machine that is free for them: `test/differential/sweep-rules.ts` and `test/differential/sweep-broker.ts`. Both write the same mutants of
+`src/run/step.ts` (docs/design/item9-proof.md, 11.1). The programs of the first have no broker. The second runs the gates of `test/broker-ledger.ts` on each mutant that a broker's program reaches and the first
+does not hold. One that no gate stops is compared with the source on each call that the gates make, and gets a class: *no effect*; *cost* (only more actions: the search is larger); *loss*
+(an action is missing, so a proof could miss a run); *other*. `BROKER_ACCEPTED` in `test/differential/sweep-accepted.ts` has the reason of each, and says of some that nothing holds them.
+
+```
+npx tsx packages/vizlang/test/differential/sweep-broker.ts --part 1/2
+npx tsx packages/vizlang/test/differential/sweep-broker.ts --part 2/2
+```
 
 ## 9. The runtime
 

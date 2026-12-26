@@ -9,7 +9,7 @@ import { disposePools, parStats } from "../src/check/par.js";
 import { Renderer } from "../src/run/render.js";
 import { Semantics, searchHooks } from "../src/run/step.js";
 import { corpus } from "./broker-corpus.js";
-import { belled, type Check, coming, dated, follow, follows, frontend, hooked, kind, model, MODES, named, parallel, program, programs, spoken, SPOKEN, texts, told, twice, twoPorts, walks, WHOLE } from "./broker-gates.js";
+import { belled, type Check, coming, dated, follow, follows, frontend, hooked, kind, model, MODES, named, parallel, program, programs, replayed, spoken, SPOKEN, texts, told, twice, twoPorts, unhurried, walks, WHOLE, wide } from "./broker-gates.js";
 import { ledgerPrograms, type LedgerProgram } from "./broker-ledger-programs.js";
 import { generateBroker, generateReplies } from "./broker-random.js";
 import { eachMutant, type Mutation } from "./mutant.js";
@@ -52,6 +52,21 @@ if (!args.find) {
     line(!w && n.steps > ps.length * 20 && (ps.length < count * 5 || n.kept > count), `${ps.length} ${what}: ${n.steps} steps, ${n.kept} with a key alone, whose return was left out${w ? `; ${w.slice(0, 900)}` : ""}`);
     const m = { steps: 0, kept: 0 }, v = timed("runs", () => first(ps as readonly { name: string; svc: string; comp: string }[], (p) => follows(Semantics, p, m)));
     line(!v && m.steps > ps.length * 20 && m.kept > ps.length, `the other way, runs of viz run: ${m.steps} steps, each one of the search too, ${m.kept} of them a return${v ? `; ${v.slice(0, 900)}` : ""}`);
+  }
+  { const w = unhurried(Semantics); line(!w, `with an Ack on its way, viz run has every action, and the search that one alone${w ? `; ${w}` : ""}`); }
+  { const w = replayed(Semantics); line(!w, `a job that comes again too late is answered by its record${w ? `; ${w}` : ""}`); }
+  console.log("[a run of viz run, which shares none of the search's shortcuts, is one of the search]");
+  for (const [what, ps] of [
+    ["the programs of the proof", ledgerPrograms], ["random programs with keys in their bodies", seeds.map(named)], ["random programs with an instant or a value of a timeline in each job", seeds.map(dated)], ["random programs", seeds.map(program)],
+    ["programs with a bell", seeds.map(belled)], ["random programs of two ports", seeds.map(twoPorts)], ["programs of a broker's generators", seeds.map((n) => ({ name: `a broker's program ${n}`, ...(n % 2 ? generateReplies : generateBroker)(n) }))],
+  ] as const) {
+    const n = { steps: 0, kept: 0, left: 0 }, w = timed("runs", () => first(ps as readonly { name: string; svc: string; comp: string }[], (p) => follows(Semantics, p, n, true)));
+    line(!w && n.steps > ps.length * 100 && n.left < ps.length * 4, `${ps.length} ${what}: ${n.steps} steps, each one of the search too, ${n.kept} of them a return; ${n.left} runs left where the answers on their way give too many states${w ? `; ${w.slice(0, 900)}` : ""}`);
+  }
+  {
+    // (3091: a copy left on its way, taken out of order while its job waits to come back)
+    const ns = [...seeds, 3091], w = timed("wide", () => first(ns, (n) => wide(n)));
+    line(!w, `${ns.length} setups with more keys, copies and answers out of order: the model and the step function have the same traces${w ? `; ${w.slice(0, 900)}` : ""}`);
   }
   console.log("[the search, and one that forgets nothing, takes nothing first and has no bound]");
   // (the search that forgets nothing often has no end: then a proof is compared with the states it had, and a violation there is the failure)

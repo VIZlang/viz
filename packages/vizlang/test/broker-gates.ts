@@ -200,10 +200,14 @@ export function walk(Sem: typeof Semantics, p: { name: string; svc: string; comp
 }
 /** The other way (Lemma S): a run of `viz run` (`E`, with the search's bound of the conversations), and all the states of the search that go with it. For each step of
  *  `E` the search has one with the same events and the same state of the component; the end of a message that nobody sees is no step there. Null, or the step
- *  that the search has not. Each name is of one type (Lemma U). */
-export function follow(Sem: typeof Semantics, p: { name: string; svc: string; comp: string }, seed0: number, n = { steps: 0, kept: 0 }, length = 30): string | null {
+ *  that the search has not. Each name is of one type (Lemma U).
+ *  `alone`: `E` is `viz run` as the user has it, which shares none of the search's shortcuts: no bound of the conversations, and no answer taken first. The answers stay
+ *  on their way longer there, and the search may take or lose one at any place between two other steps (Lemmas C and T: neither has an event); and at rest in `E` the search is at rest.
+ *  A run where the search has more than SETTLED states is left there: `n.left` counts them. */
+export const SETTLED = 600;
+export function follow(Sem: typeof Semantics, p: { name: string; svc: string; comp: string }, seed0: number, n: { steps: number; kept: number; left?: number } = { steps: 0, kept: 0 }, length = 30, alone = false): string | null {
   const { service, component: c } = load(p.name, p.svc, p.comp), { rnd } = random(seed0), impl = new DslComponent(c, service);
-  const a = new Sem(service, impl, { brokerSearch: true }), e = new Sem(service, impl, { brokerSearch: true, keepWaiting: true });
+  const a = new Sem(service, impl, { brokerSearch: true }), e = new Sem(service, impl, alone ? {} : { brokerSearch: true, keepWaiting: true });
   if (c.per || /ordered/.test(p.svc)) return null;
   const s0 = a.initial(), t0 = e.initial();
   if (s0.k !== "ok" || t0.k !== "ok") return null;
@@ -211,13 +215,26 @@ export function follow(Sem: typeof Semantics, p: { name: string; svc: string; co
   const type = new Map<string, string>(), says = new Map<string, boolean>(), said: string[] = [], name = (x: RType) => (x as { name: string }).name;
   const told = (r: StepResult): string => JSON.stringify([r.k, "events" in r ? r.events.filter((x) => x.msg !== "DeadLetter" || p.svc.includes(`${x.port}~DeadLetter`)) : 0]);
   const own = (s: State) => JSON.stringify([s.v, s.mon, s.goal]);
+  const settles = (x: Action): boolean => (x.type === "env_receive" || (x.type === "lose" && x.queue === "from_component")) && !!service.broker?.[x.port];
+  /** the states and those after the broker took, or lost, some of the answers on their way in them */
+  const settled = (from: State[]): State[] => {
+    const all = new Map(from.map((s) => [JSON.stringify(s), s])), todo = [...all.values()];
+    for (let s = todo.pop(); s && all.size <= SETTLED; s = todo.pop()) for (const x of a.enabled(s, () => [])) {
+      if (!settles(x)) continue;
+      const r = a.step(s, { ...x, watch: [], order: [] } as Action, []);
+      if (r.k !== "ok" || r.events.length) throw new Error(`${p.name}: an answer taken with ${r.k}`);
+      const id = JSON.stringify(r.state);
+      if (!all.has(id)) { all.set(id, r.state); todo.push(r.state); }
+    }
+    return [...all.values()];
+  };
   for (let k = 0; k < length; k++) {
     const has = [...new Set(JSON.stringify(t).match(/#\d+/g) ?? [])], fresh = new Map<string, string>();
     const only = (names: readonly string[]) => (x: RType): Value[] => (x.k !== "opaque" ? (x.k === "enum" ? x.values : x.k === "bool" ? [false, true] : x.k === "int" ? [x.lo, x.hi] : [null]) : names.filter((v) => type.get(v) === name(x)));
     const values = (x: RType): Value[] => { if (x.k === "opaque" && !fresh.has(name(x))) { const v = `#${++top}`; fresh.set(name(x), v); type.set(v, name(x)); } return only([...has, ...fresh.values()])(x); };
     const all = e.enabled(t, values), takes = all.filter((x) => x.type === "env_receive"), own1 = all.filter((x) => x.type === "env_send" && has.includes(x.key as string)), rest = all.filter((x) => x.type !== "env_send");
     // (an answer is taken first, as the search does it: Lemma T)
-    const from = takes.length ? takes : rest.length && rnd(5) < 3 ? rest : own1.length && rnd(2) ? own1 : all;
+    const others = all.filter((x) => !settles(x)), from = alone ? (others.length && (takes.length ? rnd(8) : 1) ? (rest.some((x) => !settles(x)) && rnd(5) < 3 ? rest.filter((x) => !settles(x)) : own1.length && rnd(2) ? own1 : others) : all) : takes.length ? takes : rest.length && rnd(5) < 3 ? rest : own1.length && rnd(2) ? own1 : all;
     if (!from.length) break;
     const act = placed(service, t, from[rnd(from.length)], rnd), j = service.ports.findIndex((x) => x.name === act.port), was = t.cv?.[j]?.find((x) => x.k === act.key), picks = new Map<string, boolean>();
     const run = (sem: Semantics, s: State, x: Action): StepResult => { // the choices of a `for each` are those of the run
@@ -239,14 +256,19 @@ export function follow(Sem: typeof Semantics, p: { name: string; svc: string; co
       return m ? { ...rest, m: [m.m, m.a] } : { ...rest, index };
     };
     let ended = false;
+    if (alone) {
+      set = settled(set);
+      if (set.length > SETTLED) { n.left = (n.left ?? 0) + 1; return null; }
+    }
     for (const s of set) {
+      if (alone && settles(act)) { next.set(JSON.stringify(s), s); continue; }
       const back = (act.type === "redeliver" || act.type === "resend") && !s.cv?.[j].some((x) => x.k === act.key);
       // (a step with a message that the search forgot, which nobody sees, may be none of it: also a redelivery that the `dedup` record answers,
       // and the copy of it that is still on its way before a new message of the key)
       if (act.type !== "env_send" && act.key !== undefined && (replay || !s.cv?.[j].some((x) => x.k === act.key)) && r.k === "ok" && told(r) === told({ k: "ok", state: s, events: [] }) && own(r.state) === own(s)) next.set(JSON.stringify(s), s);
       for (const x of a.enabled(s, only(names))) {
         if (x.port !== act.port || x.key !== act.key) continue;
-        if (back) { if (!(x.type === "env_send" || comesBack(x)) || JSON.stringify((x as { values?: Value[] }).values) !== JSON.stringify(was!.rd!.a)) continue; } else if (JSON.stringify(place(s, x)) !== JSON.stringify(place(t, act))) continue;
+        if (back) { if (!was?.rd || !(x.type === "env_send" || comesBack(x)) || JSON.stringify((x as { values?: Value[] }).values) !== JSON.stringify(was.rd.a)) continue; } else if (JSON.stringify(place(s, x)) !== JSON.stringify(place(t, act))) continue;
         const { lines, times } = act as { lines?: number[]; times?: number[] }, q = run(a, s, { ...x, ...(lines && { lines }), ...(times && { times }) } as Action);
         if (told(q) !== told(r)) continue;
         if (q.k !== "ok" || r.k !== "ok") { ended = true; continue; }
@@ -258,7 +280,11 @@ export function follow(Sem: typeof Semantics, p: { name: string; svc: string; co
     if (!next.size) return `${p.name}, run ${seed0}: the search has no such step, with ${told(r)}: ${said.join(" ")}`;
     n.steps++;
     if (r.k !== "ok") break;
-    set = [...next.values()].slice(0, 200); t = r.state;
+    set = alone ? [...next.values()] : [...next.values()].slice(0, 200); t = r.state;
+    if (alone) {
+      const rests = e.checkState(t)?.kind;
+      if (rests && !settled(set).some((s) => a.checkState(s)?.kind === rests)) return `${p.name}, run ${seed0}: a ${rests} that the search has not: ${said.join(" ")}`;
+    }
   }
   return null;
 }
@@ -329,8 +355,33 @@ export const SPOKEN = ["env_send jobs #1 #2", "deliver jobs #1", "env_receive jo
   "env_send more", "deliver more", "env_receive jobs #1", "env_receive jobs #1", "env_send jobs #1 #4", "deliver jobs #1"];
 export const spoken = (Sem: typeof Semantics, n?: { steps: number; kept: number }): string | null => walk(Sem, ledgerPrograms.find((x) => x.name === "a component that speaks first to a key that the broker keeps")!, 0, n, SPOKEN.length, SPOKEN);
 export const WALKS = 12;
-export const follows = (Sem: typeof Semantics, p: { name: string; svc: string; comp: string }, n?: { steps: number; kept: number }): string | null => { for (let k = 1; k <= WALKS; k++) { const w = follow(Sem, p, k, n); if (w) return w; } return null; };
+export const follows = (Sem: typeof Semantics, p: { name: string; svc: string; comp: string }, n?: { steps: number; kept: number; left?: number }, alone = false): string | null => { for (let k = 1; k <= WALKS; k++) { const w = follow(Sem, p, k, n, 30, alone); if (w) return w; } return null; };
 export const walks = (Sem: typeof Semantics, p: { name: string; svc: string; comp: string }, n?: { steps: number; kept: number }, times = WALKS): string | null => { for (let k = 1; k <= times; k++) { const w = walk(Sem, p, k, n); if (w) return w; } return null; };
+
+/** With an `Ack` on its way, the search takes it first and alone (Lemma T); `viz run` has every other action too, the next job of another key among them */
+export function unhurried(Sem: typeof Semantics): string | null {
+  const p = ledgerPrograms.find((x) => x.name === "one lost Ack, at most one dead letter")!, { service, component: c } = load(p.name, p.svc, p.comp), impl = new DslComponent(c, service);
+  const list = (o: { brokerSearch?: boolean }): string => {
+    const sem = new Sem(service, impl, o), s0 = sem.initial();
+    if (s0.k !== "ok") return "no first state";
+    let s = s0.state;
+    for (const x of [{ type: "env_send", port: "jobs", key: "#1", msg: "Job", values: [] }, { type: "deliver", port: "jobs", key: "#1" }] as Action[]) { const r = sem.step(s, x, []); if (r.k !== "ok") return `${step(x)} gives ${r.k}`; s = r.state; }
+    return sem.enabled(s, () => ["#1", "#2"]).map(step).join(", ");
+  };
+  const want = ["env_send jobs #2, env_receive jobs #1, lose jobs #1", "env_receive jobs #1, lose jobs #1"], got = [list({}), list({ brokerSearch: true })];
+  return got.every((x, k) => x === want[k]) ? null : `viz run and the search list '${got.join("' and '")}', not '${want.join("' and '")}'`;
+}
+
+/** A job that comes again after its window, and has a record, is answered by the record (rule 3 before the check of an instant): no property tells that
+ *  from a rejection, since the first delivery may be rejected too */
+export function replayed(Sem: typeof Semantics): string | null {
+  const p = ledgerPrograms.find((x) => x.name === "an answered job with an instant, whose Ack is lost")!, { service, component: c } = load(p.name, p.svc, p.comp), sem = new Sem(service, new DslComponent(c, service), {}), s0 = sem.initial();
+  if (s0.k !== "ok") return "no first state";
+  let s = s0.state, last = "";
+  const at = { port: "jobs", key: "#1" };
+  for (const x of [{ type: "env_send", ...at, msg: "Job", values: [null] }, { type: "deliver", ...at }, { type: "lose", ...at, queue: "from_component", index: 0 }, { type: "redeliver", ...at }, { type: "deliver", ...at, late: true }] as Action[]) { const r = sem.step(s, x, []); if (r.k !== "ok") return `${step(x)} gives ${r.k}`; s = r.state; last = `${r.outcome}, ${s.cv![0][0]?.co.map((m) => m.m).join(" ")}`; }
+  return last === "replayed, Ack" ? null : `a late copy of an answered job: '${last}', not 'replayed, Ack'`;
+}
 
 // ------------------------------------------------------------------ the bound
 /** How many dead letters can come after a bell that the component rings once, when it has `given` jobs: at most `most`? */
@@ -383,4 +434,17 @@ export function model(n: number, Sem: typeof Semantics = Semantics, hooks = sear
   const { p, contract } = setup(n), s = source(p), was = hooks.forget;
   hooks.forget = false; // (a message that comes back has another name)
   try { const d = compare(new Broker(p), new Steps(p, new Explorer(load("a setup", s.svc, s.comp), Sem)), 8, 150, 4_000); return d === null || d === "a limit" ? null : `${contract}, ${n}: '${d.trace}' of the ${d.only === "first" ? "model" : "step function"} only`; } finally { hooks.forget = was; }
+}
+/** The same with setups of four kinds that `setup` seldom gives: more keys than places, messages out of order in a queue, a copy out of order that leaves a queue of one place free, and a `reorder` with a copy left. Rest is no
+ *  event here: the search takes an answer first (Lemma T), so it is at rest, and says a deadlock, where in `viz run` that answer is still on its way (`follow` compares the rest). */
+export function wide(n: number, Sem: typeof Semantics = Semantics, hooks = searchHooks): string | null {
+  const { p: q, contract } = setup(n + 10_000), { rnd } = random(n + 77), kind = n % 4;
+  const p: Setup = kind === 0 ? { ...q, keys: 2 + rnd(2), max: 1, bodies: 1, dup: rnd(2), loss: rnd(2), orderNone: false, queue: 1, dedup: false } : kind === 3 ? { ...q, limit: 1 + rnd(2), orderNone: false, reorder: 1, dup: 1, loss: 0, queue: 2, keys: 1, bodies: 1, dedup: false } : { ...q, orderNone: true, bodies: 2, keys: 1, loss: 0, ...(kind === 1 ? { queue: 2, dup: rnd(2), dedup: rnd(4) === 0 } : { queue: 1, dup: 1, dedup: true }) };
+  const s = source(p), was = hooks.forget;
+  hooks.forget = false;
+  try {
+    const a = new Broker(p), b = new Steps(p, new Explorer(load("a setup", s.svc, s.comp), Sem)), quiet = <S>(xs: { to: S | null; events: string[] }[]) => xs.map((x) => ({ to: x.to, events: x.events.filter((e) => e !== "deadlock") }));
+    const d = compare({ initial: () => a.initial(), key: (x) => a.key(x), steps: (x) => quiet(a.steps(x)) }, { initial: () => b.initial(), key: (x) => b.key(x), steps: (x) => quiet(b.steps(x)) }, 9, 250, 8_000);
+    return d === null || d === "a limit" ? null : `${contract}, wide ${n}: '${d.trace}' of the ${d.only === "first" ? "model" : "step function"} only`;
+  } finally { hooks.forget = was; }
 }

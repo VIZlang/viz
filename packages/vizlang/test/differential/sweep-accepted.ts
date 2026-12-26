@@ -262,15 +262,12 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
   {
     open: "no program has an external or a broker",
     names: [
-      "enabledConv: this.brokerOf(port)?.redeliver -> true",
-      "deliver: conv -> true (8)",
       "handle: idx = 0 -> 0 is 1",
       "handle: cut = false -> false is true",
       "handle: e instanceof NeedChoice -> true",
       "handle: nextCall = 0 -> 0 is 1",
       "handle: nextCall < calls.length -> <=",
       "handle: nextCall < calls.length -> true",
-      "brokerReply: !bk -> false",
       "freshId: add(c.rd ?? null); -> gone",
     ],
   },
@@ -308,7 +305,6 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
       "take: m.d -> false",
       "take: o >= 0 -> 0 is 1",
       "enabled: this.unordered(s, i, s.ci[i], s.co[i], {}, out); -> gone",
-      "enabledConv: this.unordered(s, i, c.ci, c.co, this.keyProp(i, c.k), out); -> gone",
       "original: m.id === undefined -> true",
     ],
   },
@@ -375,9 +371,244 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
       "constructor: this.ownVars = isOwnComponent(impl as ComponentImpl); -> gone",
     ],
   },
+  {
+    open: "no program here has a broker: the gates of sweep-broker.ts catch it",
+    names: [
+      "awaits: c.o === 0 -> 0 is 1",
+      "awaits: c.o === 0 -> true",
+      "constructor: this.varTypes = new Map((decl?.vars ?? []).map((v) => [v.name, v.type])); -> gone",
+      "deliver: a.late -> true",
+      "deliver: f.type.k === \"timeline\" -> true",
+      "deliver: lineFields -> true",
+      "enabledConv: this.backs(s, i, open.length, values, out); -> gone",
+      "enabledConv: this.noPlace(s, i, c) -> true",
+      "enabledConv: this.unordered(s, i, this.noPlace(s, i, c) ? [] : c.ci, c.co, this.keyProp(i, c.k), out); -> gone",
+      "noPlace: c.o === 0 -> 0 is 1",
+      "noPlace: c.o === 0 -> true",
+      "sendConv: this.brokerOf(pj.name) && settles(snd.msg) -> true",
+      "sendConv: this.brokerOf(pj.name) -> true (2)",
+      "settleFirst: !this.opts.brokerSearch -> false",
+      "settleFirst: !this.opts.brokerSearch || !searchHooks.first -> false",
+      "settleFirst: !this.opts.brokerSearch || !searchHooks.first || this.timed -> false",
+      "settleFirst: !this.opts.brokerSearch || !searchHooks.first || this.timed || !this.service.broker -> false",
+      "step: r.k === \"ok\" -> true (2)",
+      "stepConv: (a.type === \"redeliver\" || a.type === \"resend\") -> true",
+      "stepConv: a.type === \"resend\" -> false",
+      "stepConv: c.rd && this.brokerOf(p.name) -> true",
+      "tidy: x.mv === c.initial -> true",
+      "tidy: x.o === 1 && x.mv === c.initial -> true",
+      "tidy: x.o === 1 -> 1 is 0 (2)",
+      "tidy: x.o === 1 -> 1 is 2 (2)",
+    ],
+  },
+  {
+    open: "no program here has a broker, and the gates of sweep-broker.ts do not catch it: BROKER_ACCEPTED has the reason",
+    names: [
+      "awaits: !!c.rd -> true",
+      "awaits: !c.rd -> false",
+      "deliver: bk -> true",
+      "deliver: conv && this.brokerOf(p.name) -> true",
+      "deliver: conv -> true (3)",
+      "deliver: conv -> true (9)",
+      "deliver: this.brokerOf(p.name) -> true",
+      "due: n !== undefined && !!c.rd -> true",
+      "due: n !== undefined -> true",
+      "enabledConv: cs.some(awaits) -> true",
+      "enabledConv: this.brokerOf(port) -> true",
+      "ends: !!c.rd -> true",
+      "ends: !c.rd -> false",
+      "forgetsAt: !!bk -> true",
+      "forgetsAt: !bk -> false",
+      "room: this.kind[i] !== \"keyed\" -> false",
+      "step: this.passed = opts.passed; -> gone",
+      "step: this.passed = outer.passed; -> gone",
+      "step: this.service.broker -> true",
+      "stepConv: !awaits(c) -> false",
+      "stepConv: c.rd -> true",
+      "tidy: !!bk -> true",
+      "tidy: !bk -> false",
+      "tidy: bk -> true",
+      "tidy: c.k === r.k -> true",
+      "tidy: delete x.gu; -> gone",
+      "tidy: x.o === 1 -> true (2)",
+    ],
+  },
 ];
 
 /** The class of a mutant that the gates of sweep-broker.ts do not stop (there) */
 export type Class = "no effect" | "cost" | "loss" | "other";
 /** The mutants of src/run/step.ts that no gate of sweep-broker.ts stops, each with its class and its reason */
-export const BROKER_ACCEPTED: { class: Class; why: string; names: string[] }[] = [];
+export const BROKER_ACCEPTED: { class: Class; why: string; names: string[] }[] = [
+  {
+    class: "no effect", why: "`awaits`, `due` and `ends` ask of a conversation out of the component whether the broker keeps a message of it: one with nothing on its way, and no such message, is not in a state (tidy), and only a kept message has a count `nk`, where `dead_letter N` has N from 1",
+    names: [
+      "awaits: !!c.rd -> true",
+      "awaits: !c.rd -> false",
+      "due: n !== undefined && !!c.rd -> true",
+      "due: n !== undefined -> true",
+      "ends: !!c.rd -> true",
+      "ends: !c.rd -> false",
+    ],
+  },
+  {
+    class: "no effect", why: "only a port with a broker keeps a message (`rd`), and only a keyed port or one of instances, whose messages have a conversation, has a broker",
+    names: [
+      "deliver: conv && this.brokerOf(p.name) -> true",
+      "deliver: conv -> true (3)",
+      "deliver: this.brokerOf(p.name) -> true",
+      "deliver: conv -> true (9)",
+      "deliver: bk -> true",
+      "enabledConv: this.brokerOf(port) -> true",
+      "tidy: !!bk -> true",
+      "tidy: !bk -> false",
+    ],
+  },
+  {
+    class: "no effect", why: "an answer to a message that the broker no longer keeps has the mark `g` (`gone`), and the line before has returned for it",
+    names: [
+      "stepConv: c.rd -> true",
+    ],
+  },
+  {
+    class: "no effect", why: "a shorter way to the same: without a waiting conversation the filter keeps them all, without a broker `kinds` forgets nothing, and a conversation that the component is out of has nothing left to end",
+    names: [
+      "enabledConv: cs.some(awaits) -> true",
+      "step: this.service.broker -> true",
+      "tidy: x.o === 1 -> true (2)",
+    ],
+  },
+  {
+    class: "no effect", why: "an identity is used once in a state (freshId), so a record with it is of that conversation",
+    names: [
+      "tidy: c.k === r.k -> true",
+    ],
+  },
+  {
+    class: "no effect", why: "not held here: only the runtime gives `passed`, and no gate of the sweep has a runtime",
+    names: [
+      "step: this.passed = opts.passed; -> gone",
+      "step: this.passed = outer.passed; -> gone",
+    ],
+  },
+  {
+    class: "no effect", why: "not held here: an `env_send` beyond the bound is an error of who asks for it, since no search offers it",
+    names: [
+      "stepConv: !awaits(c) -> false",
+    ],
+  },
+  {
+    class: "other", why: "the mark `gu` is read only while the component is in the conversation, and each way in writes it again (`deliver`, `sendConv`): only the form of the state is another",
+    names: [
+      "tidy: delete x.gu; -> gone",
+    ],
+  },
+  {
+    class: "other", why: "with no `dup` left nothing sends `last` again, on any port: only the form of the state is another",
+    names: [
+      "tidy: bk -> true",
+    ],
+  },
+  {
+    class: "cost", why: "a port of instances has one conversation for each: the bound of Lemma C, which is not less than one, is another number of the same",
+    names: [
+      "room: this.kind[i] !== \"keyed\" -> false",
+    ],
+  },
+  {
+    class: "cost", why: "more returns, of messages that a port with no broker forgot: none is forgotten there, and a counterexample with one is not a run of `viz run`, which the search looks at (`retrace`)",
+    names: [
+      "forgetsAt: !!bk -> true",
+      "forgetsAt: !bk -> false",
+    ],
+  },
+  {
+    class: "loss", why: "the same step under another number: `from` is only asked whether it is there, and whether it is below 0",
+    names: [
+      "enabledConv: -1 -> 1 is 2",
+      "backs: -1 -> 1 is 2",
+    ],
+  },
+  {
+    class: "loss", why: "the hook is of the tests, and is always on in the product: with it on this is the same, and with it off the search that takes nothing first is compared with itself",
+    names: [
+      "settleFirst: !searchHooks.first -> false",
+    ],
+  },
+  {
+    class: "loss", why: "one answer alone is on its way when it is taken first, with nothing on the way to the component: there is no other to change places with, so Lemma T holds with `order none` too",
+    names: [
+      "settleFirst: p.contract.orderNone -> false",
+    ],
+  },
+  {
+    class: "loss", why: "not held: the guard of Lemma T for a service with time. No program here has another result, or lacks a run, without it, and there is no proof that it is not needed",
+    names: [
+      "settleFirst: this.timed -> false",
+    ],
+  },
+  {
+    class: "loss", why: "not held: J3 has no proof that a bound is enough where a message of the broker may cross the last answers (docs/design/f9-redelivery-proof.md), so the search has none there. No program here needs that: not the 616 random ones of contracts in which the component speaks first, nor six written to reach it",
+    names: [
+      "room: answersCross(p) -> false",
+      "answersCross: -1 -> 1 is 0",
+      "answersCross: dm[0] !== send && (t === initial || ends.has(t) || !trans.get(t)!.size) -> false",
+      "answersCross: dm[0] -> 0 is 1 (2)",
+      "answersCross: dm[0] === send -> false",
+      "answersCross: ends.add(st); -> gone",
+      "answersCross: ends.has(t) -> false",
+      "answersCross: n < ends.size -> false",
+      "answersCross: t === initial || ends.has(t) -> false",
+    ],
+  },
+  {
+    class: "loss", why: "not held: a late copy of a message forgotten whole. No run of 800 random programs with a `dup` lacks one: a new message, or one sent again, is seen to do the same. That it always is has no proof",
+    names: [
+      "backs: !isDeliver(p) -> false",
+      "backs: (x as { nk: number }).nk <= n -> <",
+      "backs: n !== undefined -> true",
+      "backs: n === undefined -> false",
+      "backs: start: true -> true is false",
+    ],
+  },
+  {
+    class: "loss", why: "not held: a name that only places of another type have is not given to a key that returns (Lemma U gives it a new one). No run of the programs here lacks it",
+    names: [
+      "unwatched: !s.wk?.[i].includes(v) -> false",
+    ],
+  },
+  {
+    class: "loss", why: "the moves of a timeline, which are no rule of a broker: test/timeline-zones.ts catches it (\"back 6 max 1 catches the program that assumes growth\", and the same with 1)",
+    names: [
+      "enabled: out.push({ type: \"move\", line: l.name, delta: d }); -> gone",
+      "enabled: s.tl!.r[i] > 0 -> false",
+      "enabled: d >= 1 -> 1 is 2",
+      "enabled: d >= 1 -> >",
+      "enabled: out.push({ type: \"move\", line: l.name, delta: -d }); -> gone",
+      "enabled: s.tl!.r[i] > 0 -> 0 is 1",
+      "enabled: d >= 1 && d <= l.R -> false",
+      "enabled: d <= l.R -> <",
+    ],
+  },
+  {
+    class: "loss", why: "the moves of a timeline, which are no rule of a broker: test/timeline.ts catches it (\"viz run --seed moves the counter\")",
+    names: [
+      "enabled: s.tl -> false",
+      "enabled: this.lines.forEach((l, i) => { for (const d of this.opts.moves?.forward ?? [1]) out.pus... -> gone",
+    ],
+  },
+  {
+    class: "loss", why: "the days of a zone, which are no rule of a broker: test/date-clock.ts catches it (\"the formula with end - begin and end - now(Day) swapped is caught\")",
+    names: [
+      "enabled: this.dclocks.forEach((c, i) => { if (s.dk!.t[i] < this.clocks!.last[i]) out.push({ type... -> gone",
+      "enabled: s.dk!.t[i] < this.clocks!.last[i] -> false",
+      "enabled: out.push({ type: \"tick\", date: c.name }); -> gone",
+    ],
+  },
+  {
+    class: "loss", why: "the search takes a move forward by any amount, whatever the number says: only what `viz run --seed` lists is another",
+    names: [
+      "enabled: [1] -> 1 is 2",
+      "enabled: [1] -> 1 is 0",
+    ],
+  },
+];

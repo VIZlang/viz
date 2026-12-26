@@ -4,7 +4,7 @@
 
 /** `want`: the results that are right, of either mode; "limit": the states run out. `second`: whether the search may run a second time, which
  *  forgets nothing (the first one found what no run gives). */
-export interface LedgerProgram { name: string; svc: string; comp: string; want: ("proved" | "property" | "obligation" | "deadlock" | "unreachable_goal" | "limit")[]; second?: true }
+export interface LedgerProgram { name: string; svc: string; comp: string; want: ("proved" | "property" | "obligation" | "deadlock" | "unreachable_goal" | "queue_full" | "limit")[]; second?: true }
 
 export const TYPES = "type K = opaque\ntype Body = opaque\n";
 const KEYS = "type K = opaque\n";
@@ -222,4 +222,34 @@ const orders: LedgerProgram[] = [
   { name: "two reorders are two", ...overtaking(", reorder 2 on jobs", "at_most 1"), want: ["property"] },
 ];
 
-export const ledgerPrograms: LedgerProgram[] = [...forgets, ...keyAlone, ...crossing, ...bound, ...ends, ...written, ...waits, ...respond, ...orders];
+// the queue of k1 is full of what is left of its first answers, while k2 has the only place: the one conversation more of Lemma C. The broker takes the first Nack and
+// gives the job up, so the second Nack is of no message, and stays on its way until k1 is answered again. Without `+ 1` each search says "proved"
+const stale = (says: string, last: string) => `if n == 0 { n = 1  first = m  ${says} } else if n == 1 and m != first { n = 2  ${last} } else if n == 2 and m == first { n = 3  ${says} } else { ${last} }`;
+const SECOND = "Second ! Nack -> Ready", STALE = "var n: int[0..3] = 0  var first: K", TWICE = `${NACK}  ${NACK}`;
+const leftovers: LedgerProgram[] = ([
+  ["two refusals", { nack: "Second", more: SECOND }, component(STALE, stale(TWICE, ACK))],
+  // (contracts with more than those of Deliver: other answers, another first message, more after the Ack)
+  ["and a note before them", { queue: 2, messages: "message Note", more: `Working ! Note -> Noted  Noted ! Nack -> Second  ${SECOND}` }, component(STALE, stale(`send jobs[m]!Note  ${TWICE}`, ACK))],
+  ["the answer to another message", { messages: "message Alt", more: `Ready ? Alt -> Other  Other ! Ack -> Done  Other ! Nack -> Second  ${SECOND}` }, component(STALE, ACK, `on jobs[m]?Alt { ${stale(TWICE, ACK)} }`)],
+] as const).map(([name, contract, comp]) => ({ name: `a queue full of what is left: ${name}`, svc: KEYS + deliver(contract) + service(DL(1), ""), comp, want: ["queue_full"] }));
+leftovers.push({ name: "a queue full of what is left: a new job after the Ack", svc: KEYS + deliver({ ack: "After", more: "After ! Nack -> Done  After ? Job -> Working" }) + service(DL(1), ""), comp: component("", `${ACK}  ${NACK}`), want: ["queue_full"] });
+
+// what a run of `viz run` tells and no result here does: a key that another event of a rule has named without `for each`, and a job whose copy is left when it is given up
+const GO = "contract Adm { message Go(k: K)  queue 1  protocol { initial I  I ? Go -> I } }\n";
+const told: LedgerProgram[] = [
+  { name: "a body that names the key of a later job, in a rule without for each", svc: KEYS + deliver({ body: "b: K" }) + GO + service(`${DL(2)}, dup 1 on jobs`, "property p: jobs?Job(b) precedes each adm?Go(b)", { ports: "provides adm: Adm" }), comp: component("", NACK, "on adm?Go(k) { }", "on jobs[m]?Job(b)"), want: ["property"] },
+  { name: "a copy of a job that is given up, whose key comes back", svc: KEYS + deliver() + GO + service(`${DL(2)}, dup 1 on jobs`, "property p: for each k: after jobs[k]~DeadLetter never jobs[k]!Ack", { ports: "provides adm: Adm" }), comp: component("var b: bool = false", `if b { ${ACK} } else { b = true  ${NACK} }`, "on adm?Go(k) { }"), want: ["property"] },
+];
+
+// the rules of a broker hold for its ports only: `work` has the messages of `Deliver`, and no broker
+const beside = (work: string, faults: string, rule: string, rest: string, job = ACK): Omit<LedgerProgram, "name" | "want"> =>
+  ({ svc: KEYS + deliver() + `contract Work { key w: K  message Job  message Ack  message Nack${/More/.test(work) ? "  message More" : ""}  queue 1  protocol { initial Ready  Ready ? Job -> Working  ${work} } }\n` + service(`${DL(1)}${faults}`, rule, { ports: "provides work: Work max 1" }), comp: component("", job, rest) });
+const others: LedgerProgram[] = [
+  { name: "an answer after the Ack finds no place", svc: KEYS + deliver({ ack: "After", messages: "message Note", more: "After ! Note -> Done" }) + service(DL(1), ""), comp: component("", `${ACK}  send jobs[m]!Note`), want: ["queue_full"] },
+  { name: "no broker: the last answer needs a place too", ...beside("Working ! Nack -> Late  Late ! Ack -> Done", "", "", "on work[m]?Job { send work[m]!Nack  send work[m]!Ack }"), want: ["queue_full"] },
+  { name: "no broker: what comes after an Ack is of the same conversation", ...beside("Working ! Ack -> After  After ? More -> Late  Late ! Nack -> Ready", "", "property p: for each k: at_most 1 work[k]!Nack", "on work[m]?Job { send work[m]!Ack }  on work[m]?More { send work[m]!Nack }"), want: ["property"] },
+  { name: "no broker: a dup copies a message that was sent", ...beside("Working ! Ack -> Done  Working ! Nack -> Ready", ", dup 1 on work", "property p: for each k: work[k]?Job precedes each work[k]!Ack", "on work[m]?Job { send work[m]!Ack }"), want: ["queue_full"] },
+  { name: "an answered job with an instant, whose Ack is lost", svc: KEYS + CLOCK + deliver({ body: "at: time[0s .. 5s]" }) + service(`${DL(2)}, loss 1 on jobs`, "property p: for each k: after jobs[k]!Ack never jobs[k]~DeadLetter", { ports: "provides clk: Clk", time: LAG, dedup: true }), comp: component("", ACK, tick, "on jobs[m]?Job(at)"), want: ["property"] },
+];
+
+export const ledgerPrograms: LedgerProgram[] = [...forgets, ...keyAlone, ...crossing, ...bound, ...ends, ...written, ...waits, ...respond, ...orders, ...leftovers, ...told, ...others];

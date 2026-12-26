@@ -11,8 +11,9 @@
 // so the mutants of them that only these programs reach are counted and not run.
 //
 // The gates, each on its own programs: the wanted results, and each counterexample by `viz run` (`programs`); each step of the search is one of
-// `viz run` (`walks`), and each of `viz run` one of the search (`follows`); the search that forgets nothing (`whole`), and with no bound
-// (`bound`); the model written apart (`model`); what is still to come (`coming`); layer B on whole graphs (`orbit`);
+// `viz run` (`walks`), and each of `viz run` one of the search (`follows`), and each
+// of `viz run` with none of the search's shortcuts (`alone`); the search that forgets nothing (`whole`), and with no bound
+// (`bound`); the model written apart (`model`, `wide`); what is still to come (`coming`); layer B on whole graphs (`orbit`);
 // and the messages of a queue that may be taken out of order (`queues`, of test/share.ts).
 //
 // A mutant that is in a place that the programs of sweep-rules.ts reach, and that is not in the list of that sweep, is held there and not run here.
@@ -64,8 +65,10 @@ try {
     ...ledgerPrograms.map((p) => ({ gate: "programs", name: p.name, f: () => G.programs(check, p) })),
     { gate: "queues", name: "random queues", f: () => textsOfQueues(3_000).firstWrong || null },
     ...upTo(count, (n) => ({ gate: "model", name: `setup ${n}`, f: () => G.model(n) })),
-    { gate: "walks", name: "spoken", f: () => G.spoken(Semantics) },
+    ...[...upTo(5 * count, (n) => n), 3091].map((n) => ({ gate: "wide", name: `setup ${n}`, f: () => G.wide(n) })),
+    { gate: "walks", name: "spoken", f: () => G.spoken(Semantics) }, { gate: "walks", name: "unhurried", f: () => G.unhurried(Semantics) }, { gate: "walks", name: "replayed", f: () => G.replayed(Semantics) },
     ...steps.flatMap((p) => [{ gate: "walks", name: p.name, f: () => G.walks(Semantics, p) }, { gate: "follows", name: p.name, f: () => G.follows(Semantics, p) }]),
+    ...[...steps, ...seeds(2 * count, G.belled), ...seeds(2 * count, G.twoPorts)].map((p) => ({ gate: "alone", name: p.name, f: () => G.follows(Semantics, p, undefined, true) })),
     ...[...corpus().filter((p) => p.service.broker), ...ledgerPrograms, ...seeds(2 * count, G.twoPorts), ...generated].map((p, i) => ({ gate: "coming", name: p.name, f: () => G.coming(check, Semantics, p, undefined, 400, G.MODES[i % 2]) })),
     ...[...seeds(count, G.program), ...seeds(count, G.named), ...seeds(count, G.dated)].map((p, i) => ({ gate: "whole", name: p.name, f: () => G.twice(check, Semantics, p, G.WHOLE, 1_000, G.MODES[i % 2]).wrong })),
     ...seeds(count, G.belled).map((p, i) => ({ gate: "bound", name: p.name, f: () => G.twice(check, Semantics, p, { room: Infinity }, 1_000, G.MODES[i % 2]).wrong })),
@@ -78,6 +81,7 @@ try {
   for (const p of [...frontends.PROGRAMS, ...upTo(95, frontends.generateFrontend)]) for (const o of [{ maxStates: 1_000 }, { maxStates: 10_000, narrow: { width: 12, depth: 8 }, target: { kind: "none" as const } }]) referenceTimed(p.service, p.component, o);
   const held = run.hit.slice(), listed = new Set(ACCEPTED.flatMap((x) => x.names));
   const reach = cases.map((c) => {
+    if (gates && !gates.includes(c.gate)) return { hit: run.hit.slice().fill(0), n: 0, ms: 0 };
     run.hit.fill(0); run.n = 0; run.most = Infinity;
     const t = performance.now(), wrong = c.f();
     if (wrong) throw new Error(`${c.gate}, ${c.name}: the source fails: ${wrong}`);
