@@ -19,7 +19,7 @@ import { parStats } from "../src/check/par.js";
 import type { SearchInfo } from "../src/check/brokers.js";
 import type { Conv, Msg, State } from "../src/run/step.js";
 import { type Program, brokerPrograms, corpus, handler, load, sub, worker } from "./broker-corpus.js";
-import { Explorer, compare, graph, listOf } from "./broker-explorer.js";
+import { Explorer, onGraph } from "./broker-explorer.js";
 import { generateBroker } from "./broker-random.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 
@@ -90,32 +90,6 @@ const features = (gs: readonly { has: string[] }[], want: readonly string[], lea
 };
 
 // ------------------------------------------------------------------ G3, G4, G5 on the graphs
-/** Other orders of the conversations of the ports `on`, one port at a time: reversed, and turned by one. */
-const turned = (s: State, on: readonly number[]): State[] => s.cv!.flatMap((cs, i) => (cs.length < 2 || !on.includes(i) ? [] : [[...cs].reverse(), [...cs.slice(1), cs[0]]].map((row) => ({ ...s, cv: s.cv!.map((y, j) => (j === i ? row : y)) }))));
-/** `s` with other names: the opaque values in reverse, and the ordered ones moved up by 1 to 9, which keeps their order and not
- *  that of their texts ("~10" is before "~8"). */
-const renamed = (s: State): State[] => {
-  const t = JSON.stringify(s), top = Math.max(0, ...[...t.matchAll(/#(\d+)/g)].map((m) => Number(m[1])));
-  const back = t.replace(/#(\d+)/g, (_m, x: string) => `#${top + 1 - Number(x)}`);
-  return [back, ...(new Set(t.match(/~\d+/g)).size > 1 ? Array.from({ length: 9 }, (_x, k) => t.replace(/~(\d+)/g, (_m, x: string) => `~${Number(x) + k + 1}`)) : [])].map((x) => JSON.parse(x) as State);
-};
-/** What is wrong with layer B on the graph of `p`, or null; the graph's size and the native one's. `make`: the arranger. */
-function onGraph(p: Program, max: number, make = arranger): { nodes: number; native: number; bad: string | null } | null {
-  const x = new Explorer(p), a = graph(x, max);
-  if (!a) return null;
-  const rho = (s: State) => x.rho(s, make), at = (k: string) => JSON.parse(k) as State;
-  const b = graph(x, max, (_k, s) => listOf(x, s, rho));
-  const all = { nodes: a.keys.length, native: b?.keys.length ?? 0 };
-  if (!b) return { ...all, bad: "the native graph is the larger" };
-  let bad = compare(a, b, (k) => rho(at(k)));
-  if (!bad && b.keys.length !== new Set(a.keys.map((k) => x.orbit(at(k)))).size) bad = `${b.keys.length} nodes, not one for each orbit`;
-  for (const k of a.keys) {
-    if (bad) break;
-    const s = at(k), e = x.equivariant(s), own = rho(s), t = [...turned(s, x.nb), ...renamed(s)].find((u) => rho(u) !== own);
-    bad = e ? `Lemma B1 at ${k}: ${e}` : t ? `Lemma B2: another representative for ${JSON.stringify(t)}, of the orbit of ${k}` : null;
-  }
-  return { ...all, bad };
-}
 console.log(`[G3, G4 and G5 on whole graphs up to ${opt.nodes} nodes]`);
 if (!find) {
   const whole = new Set<Program>();

@@ -212,4 +212,14 @@ ${service(RD, REACH, { ports: "provides more: More" })}`, comp: component("var s
   { name: "a key and a body with one name", svc: `${KEYS}type Body = opaque\n${deliver({ body: "b: Body" })}${service(DL(3), "property a: at_most 2 jobs?Job")}`, comp: component("var last: K", `last = m  ${NACK}`, "", "on jobs[m]?Job(b)"), want: ["property"] },
 ];
 
-export const ledgerPrograms: LedgerProgram[] = [...forgets, ...keyAlone, ...crossing, ...bound, ...ends, ...written, ...waits, ...respond];
+// the component says Ack, then Nack: the broker takes the Nack first, and gives the job up, only where an answer may overtake another
+const overtaking = (faults: string, most: string, none = false): Pick<LedgerProgram, "svc" | "comp"> => ({ svc: KEYS + deliver({ ack: "After", more: "After ! Nack -> Done", queue: 2, none }) + service(`${DL(1)}${faults}`, `property p: ${most} jobs~DeadLetter`), comp: component("", `${ACK}  ${NACK}`) });
+const orders: LedgerProgram[] = [
+  { name: "an answer after another, in order", ...overtaking("", "never"), want: ["proved"] },
+  { name: "an answer overtakes another: reorder", ...overtaking(", reorder 1 on jobs", "never"), want: ["property"] },
+  { name: "an answer overtakes another: order none", ...overtaking("", "never", true), want: ["property"] },
+  { name: "one reorder is one overtaking", ...overtaking(", reorder 1 on jobs", "at_most 1"), want: ["proved"] },
+  { name: "two reorders are two", ...overtaking(", reorder 2 on jobs", "at_most 1"), want: ["property"] },
+];
+
+export const ledgerPrograms: LedgerProgram[] = [...forgets, ...keyAlone, ...crossing, ...bound, ...ends, ...written, ...waits, ...respond, ...orders];

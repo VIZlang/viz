@@ -376,3 +376,8 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     ],
   },
 ];
+
+/** The class of a mutant that the gates of sweep-broker.ts do not stop (there) */
+export type Class = "no effect" | "cost" | "loss" | "other";
+/** The mutants of src/run/step.ts that no gate of sweep-broker.ts stops, each with its class and its reason */
+export const BROKER_ACCEPTED: { class: Class; why: string; names: string[] }[] = [];
