@@ -1,5 +1,5 @@
-// Item 11, second part (docs/design/item11-encoding.md, section 5): the search without time keeps its states as byte
-// codes (src/check/encode.ts). Here every program of the corpus that the 0.1 search checks (examples/,
+// Item 11, second part (docs/design/item11-encoding.md, section 5): the search keeps its states as byte
+// codes (src/check/encode.ts; with time, their discrete parts, docs/design/item11-timed.md). Here every program of the corpus that the 0.1 search checks (examples/,
 // test/conformance/cases/, test/exactness/) runs with the self-check on (VIZ_SELFCHECK_ENCODING=1: the search also
 // keeps the canonical keys and stops at the first decision where the two differ: membership, id, decoded text,
 // count of values, the expanded record of each new state against the code of its key (docs/design/item11-sharing.md),

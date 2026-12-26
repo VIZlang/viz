@@ -3,9 +3,10 @@ import { codedOf, errorCode, type LimitCode, type RuntimeCode, type WarningCode 
 import { RPort, RService, RType, Value, answeredName, newForms, typeName } from "../lang/typecheck.js";
 import { exploreKeyed } from "./keyed.js";
 import { exploreBdd } from "./e4.js";
+import { OrbitBound } from "./broker-orbit.js";
 import { type BrokersMode, type SearchInfo, searchInfo } from "./brokers.js";
 import { Domains, Fresh, TraceFresh, searchFresh } from "./domains.js";
-import { ComponentImpl, NeedChoice, RuntimeErr, Send, Vars, isOwnComponent } from "./impl.js";
+import { ComponentImpl, NeedChoice, RuntimeErr, Send, Vars } from "./impl.js";
 import { Codec, GState, MonitorLayout, Msg, cloneState } from "./state.js";
 import { StateStore, Writer } from "./store.js";
 import { MAX_EXTERNAL_CALLS, type Action } from "../run/step.js";
@@ -67,10 +68,15 @@ export function faultBudgets(service: RService): FaultBudget[] {
   });
 }
 
-/** Item 7: what `accelerate` did, on a result that is not a counterexample, when the search met a periodic timer:
- *  `jumps`, the chains of whole periods it skipped; `stepped`, the firings of such a timer it explored one at a time, as
- *  without the option, because something else could happen in the period; `note` says so when there are any. */
-export interface Acceleration { jumps: number; stepped: number; note?: string }
+/** Item 7: what `accelerate` did, when the search met a periodic timer:
+ *  `jumps`, the chains of whole periods it skipped, in which nothing else could happen; `tails`, the firings, with
+ *  something else possible in the period, whose later periods it took as one zone from the ceil(P / lag)-th on; `stepped`,
+ *  such firings explored one at a time as without the option, since the lag is 0, another deadline comes before enough
+ *  later periods, or those start after every duration of the program; `note` says so, and why, when there are any of
+ *  these. On a counterexample only when it is the accelerated search's own, since the search without the option stopped at
+ *  a limit: `counterexample` and `note` say so. When this search stopped at a limit, the result is that of the search
+ *  without the option, and this key is there only if that one stopped too: `note` says so. */
+export interface Acceleration { jumps: number; tails: number; stepped: number; counterexample?: "accelerated"; note?: string }
 
 /** `ms` (the time the check took) is only present when the `timing` option is set: without it, the result is the
  *  same, byte for byte, on every run and every machine. */
@@ -87,7 +93,7 @@ export type CheckResult =
       /** for a runtime_error (item 10): its code, and the values of its message */
       code?: RuntimeCode;
       values?: Record<string, unknown>;
-      /** with `accelerate`, for an unreachable_goal only: a counterexample is the one of the search without it */
+      /** with `accelerate`, for an unreachable_goal, and for a counterexample that is the accelerated search's own */
       acceleration?: Acceleration;
     }
   | { result: "inconclusive"; reason: string; states: number; max_states: number; ms?: number; cut?: string; code?: LimitCode; acceleration?: Acceleration };
@@ -123,13 +129,13 @@ export interface CheckOptions {
   /** add `ms`, the time the check took, to the result */
   timing?: boolean;
   /** filled with internal statistics of the search (for measurements; not part of the result) */
-  stats?: { states?: number; storeBytes?: number; payloadBytes?: number; jumps?: number; stepped?: number };
+  stats?: { states?: number; storeBytes?: number; payloadBytes?: number; jumps?: number; tails?: number; stepped?: number; periods?: number; /** item 7: its own counterexample was built by the pairs of Lemma R */ pairs?: boolean; /** item 7: the accelerated search stopped at a limit, and the one without acceleration ran */ again?: boolean; /** and what its tables still held then */ kept?: number; /** item 11, with time: the zones compared to find whether a successor is new */ compared?: number };
   /** E4 (step 15): "bdd" checks with the BDD engine, for wide integer ranges (a subset of the language; see e4.ts) */
   engine?: "bdd";
   /** item 3 (docs/design/item3-proof.md): how the search treats brokers. Given, the result has `search`: the mode and,
-   *  for "native", each broker port with the layers performed and the conditions it fails. Milestone M1 has no layer:
-   *  both modes run the reference search, and `search` is their only difference. Default: the reference, without
-   *  `search`. */
+   *  for "native", each broker port with the layers performed and the conditions it fails. With layer B
+   *  (milestone M2) the native search stores one state for all the orders of a broker port's conversations: the same
+   *  result, fewer states, and maybe another violation of the same program. Default: the reference, without `search`. */
   brokers?: BrokersMode;
   /** for tests of E4: its limit of BDD nodes (default 4,000,000) */
   e4MaxNodes?: number;
@@ -143,11 +149,15 @@ export interface CheckOptions {
   /** for tests of collections (F3): explore every order of every `for`, also of a body that commutes (keyed search
    *  only) */
   everyOrder?: boolean;
-  /** item 7 (docs/design/item7-proof.md, Theorem B): skip whole periods of a periodic timer in which nothing else can
-   *  happen. Off by default. The result is the same whenever both searches conclude; the counts differ. A counterexample
-   *  is the one of the search without it, which runs again when a violation is found after a skip. It applies to
-   *  programs with time. */
+  /** item 7 (docs/design/item7-proof.md): skip whole periods of a periodic timer in which nothing else can happen (Theorem
+   *  B), and with a timer lag take its periods, from one on, as one zone (Theorem A), if no other deadline comes first.
+   *  Off by default. The result is the same whenever both searches conclude; the counts differ. A counterexample is the
+   *  one of the search without it, which runs again when a violation is found after either, or when the search stops at a
+   *  limit after either (a result is never lost to the option). It applies to programs with time. */
   accelerate?: boolean;
+  /** for tests of item 7, with `accelerate`: the counterexample is the accelerated search's own, as when the search
+   *  without it stops at a limit first */
+  ownTrace?: boolean;
   /** PO16: the search without time on this many worker threads besides the caller's (docs/design/item11-parallel.md).
    *  Off by default; it needs `sources`, and is off with time, with a host's own component and with the tests' hooks
    *  of the encoding. The result is the serial one, byte for byte. The caller's thread waits for the workers
@@ -175,14 +185,24 @@ export function explore(service: RService, impl: ComponentImpl, opts: CheckOptio
   if (impl.declaration().lines?.length && (service.time || impl.declaration().clocks?.length)) {
     throw new LangError("type", "viz check: a timeline and time or a date clock in one program are not in 0.1 yet; check them in separate programs", { line: 1, col: 1 }, "component", { code: "type.timeline_with_time" });
   }
-  const r = opts.engine === "bdd" ? exploreBdd(service, impl, opts) : search(service, impl, opts);
+  const t0 = opts.timing && opts.brokers !== undefined ? Date.now() : 0;
+  let gaveUp: string | null = null, r: CheckResult;
+  try { r = opts.engine === "bdd" ? exploreBdd(service, impl, opts) : search(service, impl, opts); } catch (e) {
+    // item 3, layer B: a state passed the bound of its representative, so the reference searches, from the start
+    if (!(e instanceof OrbitBound)) throw e;
+    gaveUp = e.message;
+    opts.discrete?.clear();
+    r = search(service, impl, { ...opts, brokers: undefined });
+    // (the check took both searches)
+    if (r.ms !== undefined) r.ms = Date.now() - t0;
+  }
   // a proof holds for the fault budgets declared: the result says which (an additive key)
   const budgets = faultBudgets(service);
   const out: CheckResult & Warned & Searched = r.result === "proved" ? { ...r, ...(budgets.length ? { faults: budgets } : {}), ...(service.tz ? { tz: service.tz } : {}), ...frontendFacts(service) } : r;
   const warnings = durableWarnings(service);
   // item 10: the code of each warning, in the same order (`warnings` stays a list of texts)
   if (warnings.length) { out.warnings = warnings.map((w) => w.text); out.warning_codes = warnings.map(({ code, values }) => ({ code, values })); }
-  if (opts.brokers !== undefined) out.search = searchInfo(opts.brokers, service, isOwnComponent(impl) ? impl.declaration() : null);
+  if (opts.brokers !== undefined) out.search = searchInfo(opts.brokers, service, impl, opts, gaveUp);
   return out;
 }
 

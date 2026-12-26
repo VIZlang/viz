@@ -5,7 +5,7 @@ export const LIMIT = {
   "limit.state_budget": { rule: "spec.md#search", summary: "The search found more states than its budget (--max-states)." },
   "limit.external_calls": { rule: "spec.md#actions", summary: "A handler run needs more than 12 external results: the search cuts it (D6)." },
   "limit.trace_rebuild": { rule: "spec.md#checker-output", summary: "A violation was found, and rebuilding its trace past a cut needs more runs than the state budget." },
-  "limit.accelerated_trace": { rule: "spec.md#what-the-checker-explores-with-time", summary: "With --accelerate, a violation was found, and the search without acceleration, which gives its counterexample, reached a limit first." },
+  "limit.accelerated_trace": { rule: "spec.md#what-the-checker-explores-with-time", summary: "With --accelerate, a violation was found; the search without acceleration, which gives its counterexample, reached a limit first, and the accelerated search's own skips too many periods to be written out." },
   "limit.e4_resources": { rule: "spec.md#engine-e4-wide-integer-ranges-01", summary: "Engine E4's integer sets grew beyond its bounds (BDD nodes, depth)." },
   "limit.e4_calendar_calls": { rule: "spec.md#engine-e4-wide-integer-ranges-01", summary: "The tables of the calendar functions that engine E4 needs take more calls of the calendar than the state budget: the interval of the dates, times that of the months of an add_months." },
   "limit.ordered_combinations": { rule: "spec.md#ordered-values-01", summary: "The orders of a message's ordered fields against the values present are more than the state budget." },
@@ -32,12 +32,12 @@ export const STOP = {
 
 /** A trace `viz run` cannot follow. */
 export const TRACE = {
-  "trace.invalid": { rule: "spec.md#running-a-component", summary: "A step of the trace cannot happen (an action not enabled, a value outside its type, more results than calls)." },
+  "trace.invalid": { rule: "spec.md#running-a-component", summary: "A step of the trace cannot happen (an action not enabled, a value outside its type, more results than calls), or the scale given for the run is not a power of 10, or has no whole number of ticks for a duration of the program." },
   "trace.start": { rule: "spec.md#the-clock-of-dates", summary: "The start of the run is not an instant the clock can take." },
   "trace.decimals": { rule: "spec.md#time-01", summary: "An instant of the trace has more decimals of ms than are exact, or each step that a seeded run could draw, with the values drawn for it, would pass the exact integers." },
 } as const satisfies Record<string, CodeInfo>;
 
-/** The command line: a usage error, a file, `viz gen`. */
+/** The command line: a usage error, a file, `viz gen`, `viz openapi`. */
 export const CLI = {
   "usage.unknown_option": { rule: "spec.md#checker-output", summary: "An option the command does not take.", values: ["option"] },
   "usage.bad_value": { rule: "spec.md#checker-output", summary: "An option given a value it does not take." },
@@ -48,5 +48,7 @@ export const CLI = {
   "gen.generated": { rule: "spec.md#generating-code-and-running-it", summary: "viz gen generated the module." },
   "gen.validation_failed": { rule: "spec.md#generating-code-and-running-it", summary: "viz gen refused to write a module its validator rejects (PO17): a bug of viz gen, not of the component." },
   "gen.named_zones": { rule: "spec.md#named-zones", summary: "Retired: before the generated code computed the clock of a named zone, viz gen refused a program whose date types name one.", values: ["zone"] },
-  "gen.frontend_forms": { rule: "spec.md#requests-reads-and-senders-01", summary: "viz gen refused a program with request clauses, reads or senders: the runtime does not run their rules yet, so no code is generated without them.", values: ["port"] },
+  "gen.frontend_forms": { rule: "spec.md#requests-reads-and-senders-01", summary: "viz gen refused a component that requires a contract with request clauses or reads: the runtime does not run a component as their client yet, so no code is generated without them.", values: ["port"] },
+  "gen.described": { rule: "spec.md#describing-the-service-openapi", summary: "viz openapi described the service." },
+  "gen.openapi_not_served": { rule: "spec.md#describing-the-service-openapi", summary: "viz openapi refused a service that the adapter does not start, because of a port: it would describe requests that nobody answers.", values: ["port", "adapter"] },
 } as const satisfies Record<string, CodeInfo>;

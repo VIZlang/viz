@@ -13,6 +13,16 @@ function parse(s: string): Dec {
   const [i, f = ""] = t.split(".");
   return { n: BigInt(i + f), scale: f.length };
 }
+/** The value of a decimal's text ("~" in front or not) in canonical form: its digits, less the zeros at the end of the
+ *  fraction. Its time is linear in the text, which may be a message's. */
+function canonical(s: string): string {
+  const t = s.startsWith("~") ? s.slice(1) : s, dot = t.indexOf("."), neg = t.startsWith("-");
+  const whole = t.slice(neg ? 1 : 0, dot < 0 ? undefined : dot);
+  let end = dot < 0 ? 0 : t.length;
+  while (end > dot + 1 && t[end - 1] === "0") end--;
+  const digits = dot >= 0 && end > dot + 1 ? `${whole}${t.slice(dot, end)}` : whole;
+  return `~${neg && digits !== "0" ? "-" : ""}${digits}`;
+}
 function text(d: Dec): string {
   let { n, scale } = d;
   while (scale > 0 && n % 10n === 0n) { n /= 10n; scale--; }
@@ -31,7 +41,7 @@ function align(a: Dec, b: Dec): [bigint, bigint, number] {
 
 /** Whether `v` is an ordered value inside the checker or the runtime: "~" and a canonical decimal. */
 export function isOrdered(v: unknown): v is string {
-  return typeof v === "string" && v.startsWith("~") && DECIMAL.test(v.slice(1)) && text(parse(v)) === v;
+  return typeof v === "string" && v.startsWith("~") && DECIMAL.test(v.slice(1)) && canonical(v) === v;
 }
 
 /** The ordered value of a trace or wire value (a finite JSON number, or a string of a decimal number), or null. */
@@ -49,26 +59,37 @@ export function ordOf(v: unknown): string | null {
     return text(parse(s === "-0" ? "0" : s));
   }
   if (typeof v !== "string" || !DECIMAL.test(v.replace(/^-0(\.0+)?$/, "0"))) return null;
-  return text(parse(v));
+  return canonical(v);
 }
 
-/** An ordered value as a trace or the wire writes it: a number when it reads back exactly, else a string. */
+/** An ordered value as a trace or the wire writes it: a number when it reads back exactly, else a string; and a string for an
+ *  integer of 2^53 or more in size, which another reader of JSON may take for another integer (item9-proof.md 6.8.1, OI-29) */
 export function ordOut(v: string): number | string {
   const s = v.slice(1);
   const x = Number(s);
-  return Number.isFinite(x) && ordOf(x) === v ? x : s;
+  return Number.isFinite(x) && !(Number.isInteger(x) && Math.abs(x) >= 2 ** 53) && ordOf(x) === v ? x : s;
 }
 
 /** The order of two ordered values: negative, 0 or positive. */
 export function compare(a: string, b: string): number {
-  const [x, y] = align(parse(a), parse(b));
-  return x < y ? -1 : x > y ? 1 : 0;
+  const [x, y] = [canonical(a).slice(1), canonical(b).slice(1)], neg = x.startsWith("-");
+  if (neg !== y.startsWith("-")) return neg ? -1 : 1;
+  // by the length of the whole part, then digit by digit (of two fractions, one that begins the other is the smaller)
+  const whole = (s: string) => { const dot = s.indexOf("."); return dot < 0 ? s.length : dot; };
+  const less = whole(x) !== whole(y) ? whole(x) < whole(y) : x < y;
+  return x === y ? 0 : less !== neg ? -1 : 1;
 }
 
 /** `w` distinct values in each gap of the sorted values `present`, in order: below all, between each two neighbours,
  *  above all. With nothing present, `w` values. Together with `present` they give every order pattern that `w` new
- *  values can take against the present ones. */
-export function gaps(present: string[], w: number): string[][] {
+ *  values can take against the present ones. None is in `avoid` (without the `~`), if there is a name to avoid: a gap
+ *  has values without end, and the pattern is the same. */
+export function gaps(present: string[], w: number, avoid: readonly string[] = []): string[][] {
+  if (avoid.length) {
+    const taken = new Set(avoid.map((v) => `~${v}`)), plain = gaps(present, w);
+    if (!plain.flat().some((v) => taken.has(v))) return plain;
+    return gaps(present, w + avoid.length).map((g) => g.filter((v) => !taken.has(v)).slice(0, w));
+  }
   if (!present.length) return [Array.from({ length: w }, (_x, j) => `~${j}`)];
   const out: string[][] = [];
   const ds = present.map(parse);

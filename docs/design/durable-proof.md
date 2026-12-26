@@ -6,7 +6,7 @@ reduction theorem (PO1) and the monitor theorem (PO2), designs VIZ's own storage
 plans how item 2 (fault injection PO3, trace checking PO4, measurement) attaches to it. **Status: reviewed; the
 owner took every recommendation of section 11 (2026-12-15) and confirmed the four amended after review. OP-0 is
 closed: L0 is proved in durable-l0.md under its environment E1 to E5 and the residue C4f; the two points the review of
-pull request #67 found (C4r and L0-G, each with a counterexample, its section 5.2) are closed by the deferral c2 the
+pull request #67 found (C4r and L0-G, each with a counterexample, its section 5.2) are closed by the closure c2 the
 owner chose (no new assumption on the environment) and by its lemma F; with findings L0-F1 to L0-F7, all fixed
 in the runtime with the owner's approval (L0-F1 to L0-F6 on 2026-12-15, L0-F7, which came from the review of
 durable-l0.md, on 2026-12-16); the fixes removed the conditions C1 to C5 the proof first had, but for one residue of C4
@@ -60,18 +60,19 @@ design's "How 0.2 is built", point 4). Section 10 lists what does not close.
   spent on any crash, at any number of crashes.
 - **PO1 in F10's own form** (Theorem 1', section 4.7: crash copies spent as `dup` on outputs, when a receiver may act
   on a copy) closes only if each commit hands the messages it puts on one queue to the transport as one unit, or puts
-  at most one there, and each receiver that acts on copies takes a unit whole or not at all (EA5). Otherwise a crash
-  can deliver a copy at a place in its queue where the model's rule 7 cannot put it (OP-1). Closure: a batch
+  at most one there, and each receiver that acts on copies takes a unit in one commit or not at all (EA5). Otherwise a
+  crash can deliver a copy at a place in its queue where the model's rule 7 cannot put it (OP-1). Closure: a batch
   hand-off (decision Q1), and a unit receipt in one commit on VIZ receivers (section 3.7); EA5 is named for peers
   outside VIZ.
 - **Closed (with C4f): L0, the thin runtime of 0.1 refines the model** without crashes (routing, the protocol gate,
   copies, `dedup`, the parts of the state that belong to the environment). PO17 proves the step; 0.1 tested the rest
   with the conformance suite and did not prove it. durable-l0.md proves it (Theorem L0, milestone M2) in an environment
   that satisfies E1 to E5, the two points of the review of pull request #67 (C4r and L0-G, its section 5.2) closed by
-  the deferral c2 and lemma F, with a bounded check (G7, section 9) and seven findings, L0-F1 to L0-F7 (section 10.2),
+  the closure c2 and lemma F, with a bounded check (G7, section 9) and seven findings, L0-F1 to L0-F7 (section 10.2),
   all fixed in the runtime with the owner's approval. The fixes removed the conditions C1 to C5 of the first statement;
   one residue of C4 is left on the ports whose network faults the runtime cannot see (C4f: `loss` or `dup` budgets, a
-  reordered queue to the component), which on those ports also covers the races lemma F handles on the others. Section
+  reordered queue to the component): there a step may be refused with `queue_full` that the model takes. No committed step
+  needs it (lemma G of durable-l0.md, since L0-F23). Section
   4.5 states L0 as proved there, and section 4.4's `α` and EA1 of 4.2 follow
   its proof.
 - **Findings on the current runtime** that the proof depends on (section 10.2): a `dedup` replay re-sent the
@@ -129,9 +130,12 @@ The rows item 1 adds to the assumption ledger (the design's "The closed loop"):
 | the receivers refuse a stale generation | proven for VIZ receivers (R3); EF named for peers outside VIZ; against a sender that forges the fencing headers, proven with `peerAuth` keys given PK and EU (built, M4c) | durable-op6.md 2.3, 2.6; 11 (Lemmas AP and AR); with `peerAuth: "none"` a forged raise or echo is not refused (item9-proof.md OI-13) |
 | PK, the private key of a store is known only to that store's runs, and `peerAuth.peers` binds each store id to that store's public key | assumed, named | durable-op6.md 11.3; a leaked key exposes only its own store's fencing headers |
 | EU, Ed25519 signatures cannot be forged (the signed strings carry the bodies and the request themselves, so no hash function is assumed) | assumed, named | `node:crypto`; durable-op6.md 11.3 |
-| PD, on a port not bound to a VIZ peer (none configured in `peerAuth.ports`, none learned yet, or the port declared `"outside"`), an answer at the port's peer URL is the receiver's that the operator chose there | assumed, named | durable-op6.md 11.3: the URL is the operator's, and `https:` keeps a party on the path from answering in its place; not needed on a bound port, where an answer that does not verify, one without fencing headers included, settles nothing (Lemma AP (c)) |
+| NT, two tries of one run draw different values of `Viz-Try` | assumed, named | 128 random bits from `node:crypto`, as NU; durable-op6.md 11.3 |
+| NR, the bytes of a request that a VIZ receiver refused have no other arrival at a VIZ receiver: nobody sends them again | assumed, named | durable-op6.md 11.3: `https:` between the peers gives it, and a proxy between them that sends a request again on its own breaks it; used only for a `lost` on a verified refusal (its Lemma AT) |
+| PD, on a port not bound to a VIZ peer (none configured in `peerAuth.ports`, none learned with keys, or the port declared `"outside"`), an answer at the port's peer URL is the receiver's that the operator chose there | assumed, named | durable-op6.md 11.3: the URL is the operator's, and `https:` keeps a party on the path from answering in its place; not needed on a bound port, where an answer that does not verify, one without fencing headers included, settles nothing (Lemma AP (c)) |
 | W-ext, an HTTP response to a client outside VIZ sent by a fenced run after its last check (and W-peer, a hand-off to a peer outside VIZ without EF) | proven with R6 (decision O5); named, not covered by P4, without it | durable-op6.md 6: a tombstone outlives the record, a breach names it (Lemma T), and only the stop records of the runs that may still act on it lift it |
 | OL, an operator writes a run's stop record only after its process has ended | assumed, named | durable-op6.md 6.4 (O5 (b)), the same assertion as O2 (b) for holds; the command is logged, counted, and listed in every breach report (`operatorStop`, built with M4b-1); O2 (b)'s lift of holds by it, and by a run's own stop record, built with M4b-2 |
+| OU, an operator settles a unit `taken` only when its receiver took it, and `lost` only when no receiver took it and none will | assumed, named | durable-op6.md 11.5, the assertion of `DurableRuntime.settleUnit` for one unit that no answer settles (Lemma U); the command needs a reason, is logged before its commit, held in the trace of that commit, and counted (`monitors().operatorUnits`); it is refused for a unit not at the head of its queue, and as `lost` while an earlier run without a stop record may hand the unit (O3); gate `operator` |
 | FS1, FS2, the local file system's operations are linearizable and an unlinked open file has no links; FS3, `fsync` of a file and of its directory make its content and entry durable (the fence's, as SA3 for commits) | assumed, named | with EO (durable-op6.md 4.6); FS2 observed on Windows in M5, where a name deleted while open stays listed until it is closed (section 6.7) |
 | SA3, the store returns the records it accepted (also across a crash) | assumed, named | for VIZ's engine: `fsync` honored and the disk returns what it wrote; the engine's crash refinement gated in 0.2 (section 6.7), proved in 0.4 (N4) |
 | SA4, a read of one instance is a snapshot | assumed, named | proved for VIZ's engine by its single writer (section 6.4); a repeatable-read transaction for PostgreSQL |
@@ -139,7 +143,7 @@ The rows item 1 adds to the assumption ledger (the design's "The closed loop"):
 | EA2, the network delivers each queue in order, within the declared losses | assumed, named | unchanged from 0.1 ("the network beyond the declared faults"); sequence numbers later (0.4, N6) |
 | EA3, a sender does not send the next message of a queue before the previous one is acknowledged, unless the contract is `order none` or has a `reorder` budget | assumed, named | new in item 1 (section 4.2); a sequence number per queue would make it monitored (0.4, N6) |
 | EA4, a peer ignores a message whose id it has already taken | assumed, named for peers outside VIZ; proven for VIZ peers in durable mode | Theorem 1 rests on it; without it, Theorem 1' |
-| EA5, a receiver that acts on copies takes a unit of several messages whole or not at all | assumed, named for peers outside VIZ; proven for VIZ receivers | Theorem 1' only; VIZ receivers take a unit in one commit (section 3.7) |
+| EA5, a receiver that acts on copies takes a unit of several messages in one commit, a message that its contract rejects turned away for itself alone, or not at all | assumed, named for peers outside VIZ; proven for VIZ receivers | Theorem 1' only; VIZ receivers take a unit in one commit (section 3.7) |
 | EA6, on a port whose `dup` budget is also a port's where the runtime hands copies, the network does not duplicate the component's messages: the runtime is the only source of their copies | assumed, named; by construction for the HTTP adapter | Theorem 1' only (section 4.2); the host's with any other transport |
 | the fault budgets, for copies that receivers act on | monitored | Theorem 1' only: copies counted, conservatively (section 4.7) |
 | the `dedup`, seen-id and response retention covers every copy and every retry | monitored within the horizon, assumed beyond it; on a port with retention by age (Q10 amended, built with M4c), proven for every arrival up to its commit's expiry instant `ξ`, the commit's instant plus the `E` of the run that made it and `σ` (L9a; on a `dedup` port the `dedup` records too; `σ` the largest skew any run used on the port; `ξ` stored with the entries, so no later run's `E` moves it, and a new id deferred after a restart that raised `E` until no id an earlier run dropped can pass the check), and a full port (counting the entries not past their stored `ξ`) defers a new id instead of dropping an entry, while a unit none of whose ids is recorded, with more ids than the capacity, is refused (422, 3.7) at a reading past the drop bound, never deferred, and a recorded unit is answered from its record whatever the capacity | a copy whose id was seen but has no record, and a retry whose response left the horizon, are breaches (Q10, section 3.4); on an aged port both are the monitor of L9a, and an arrival after `E + σ` is refused by item 9's expiry check (item9-proof.md OI-11); until that check is built the option is internal, set by the gate alone and by no host (3.2), and item 9's M3 turns it on only together with the check, so the case of such an arrival run as new arises in the gate only, never in a deployment |
@@ -162,7 +166,8 @@ are this document's.
   commit id of the commit that wrote it; `payload`, the persisted instance (section 3.2); `man`, the manifest (2.2).
 - **The commit record** `C(x, v, c)`: the design's inbox record, written by every commit, also one without an input
   (a timer, a settlement). Fields: the kind of step; the input's id, when there is one (a message id, or a timer's
-  name and generation; the ids of a unit's messages, for a unit receipt, 3.7); the response given to the input (its
+  name and generation; the ids of a unit's messages, for a unit receipt, 3.7), with, when an adapter gives them, a hash of what each
+  asked (`content`, item9-proof.md 3.11: an optional field, absent from a record of a version before it); the response given to the input (its
   outcome, events and the ids it sent), so that an acknowledgement can be given again, which is why a commit record
   with an input is kept through a response horizon (3.4); the step's trace entry, one per delivery of a unit (for
   PO4, section 8); `hprev`, the SHA-256 of the state record it replaced; `hstate`, the SHA-256 of the state record it
@@ -201,6 +206,7 @@ versions. Every record carries its version and commit id in its key, as the desi
 | `read(x)` | returns the state record of `x` (or none) and every commit record and outbox entry of `x` the store holds, as one snapshot |
 | `fence(h)` | durable-op6.md 3.1: at once, if `h` is above the store's generation `F`, `F := h` (`ok`), otherwise `fenced`; `read(x)` returns `F` in its snapshot |
 | `commit(x, expect, T)` | with fencing, `commit(x, expect, g, T)`: applied only if `g = F` at its linearization point; `fenced` when `g < F` there (nothing changes), or when it applied and a fence came before its answer. So `fenced` leaves the outcome unknown to the run: applied if and only if linearized before the fence; the run stops as at a crash at χ2 (3.8; durable-op6.md 3.1). `T` = a state record `S'`, a commit record `C'`, outbox entries `O'1..O'n`, and a set `K` of keys of records of `x` to delete. If the version of `x` is `expect` (0: `x` has no state record), then at once: the register takes `S'`, `C'` and the `O'j` are inserted, the keys of `K` are deleted, and the result is `ok`. Otherwise nothing changes and the result is `conflict` |
+| `look()` | optional, for a store whose `list` and `read` need this run's fence: the two on the store as it is before it, changing nothing (durable-op6.md 4.7). It may be behind a run that serves, so only a refusal rests on it |
 | `list()` | the ids of every instance of which the store holds any record: a state record, a commit record or an outbox entry |
 | `outbox(x)` | a projection of `read(x)`: the outbox entries and their status in `S(x).man.live` |
 | `due(x)` | a projection of `read(x)`: the timers and contract timeouts armed in the payload, with their deadlines and generations (section 3.7) |
@@ -258,29 +264,39 @@ rebuild it (lemma L2):
   with `lastId` and the copies counted, so that the 0.1 step is unchanged; each port keeps its last ids up to the id
   horizon, default 4,096, and its `dedup` records beyond the model's up to the record horizon, default 64, remembering
   a dropped record while its id is kept, Q10; an id is the `lastId` of one queue at most, the queue that took it first,
-  so the queues kept are at most the ids kept). **On a port with retention by age** (the option `aged`, allowed on a
-  provides port with or without `dedup`, Q10 amended; built with M4c), each id is kept with the instant `τ` of
-  the commit that recorded it and that commit's **expiry instant** `ξ = τ + E_c + σ̂_c`, and, on a `dedup` port, each
-  `dedup` record with the `τ` and `ξ` of the commit that made it; nothing is dropped by count. `E_c` is the expiry of
-  the run that made the commit, and `σ̂_c` the port's `σ̂` at that commit: `σ̂` is the largest skew any run has used on
-  the port, kept in the payload and never lowered, raised to the run's `σ` by its first commit on the port if that is
-  larger, so `σ̂_c` is at least the `σ` that let the `t0` of the commit's ids through (a run with a smaller `σ` thus
-  never shortens what an earlier run kept, and its own commits are kept at least as long as its `σ` needs). Each
-  commit's `ξ` is fixed when it commits and stored with its entries; no later run recomputes it. What one commit added
-  (its ids, its entry in the response index below, and on a `dedup` port the records it made) leaves together, at the
-  first reading past its `ξ` at which the model keeps none of those records (L0-F4: a record the model keeps stays, as
-  now, and with it its id and its commit's entry). Here and below, on an aged port, `E` written alone is the expiry of
-  the run that reads (the admission's `B + E`, 3.7, and item 9's check). The payload also keeps, per aged port, its
-  **drop bound** `B`: the largest `τ + σ̂_c` over the commits whose entries the port has dropped by age (each commit's
-  own `σ̂_c`, stored with its entries: the bound on the `t0` of its ids), which a run with a larger `E` than the one
-  that made a dropped commit reads at admission (3.7, L9a). The two roles stay apart: `ξ` says when a commit's entries
-  stop counting and may leave, `B` covers the ids already gone against a later, larger `E`. The id horizon, the record
-  horizon and `R` are then one capacity, which bounds the port's ids, its index (in ids) and, on a `dedup` port, its
-  records, counting only the entries whose stored `ξ` the reading has not passed (the model's records included while
+  so the queues kept are at most the ids kept). The ids of the messages that a commit answered and did not take
+  (rejected, or past `max`) are kept beside them, on every port, each with a hash of its conversation and what was
+  answered (why, and the state that a message outside the protocol met), in a list of their own of the same bound per
+  port of an instance, `turned` of the monitors, an optional member: they are no copy's (4.7), and a late copy of one
+  has its answer (3.7, L0-F22 of durable-l0.md). **On a port with retention by age** (the option
+  `aged`, allowed on a provides port with or without `dedup`, Q10 amended; built with M4c), each id is kept with the
+  instant `τ` of the commit that recorded it and that commit's **expiry instant** `ξ = τ + E_c + σ̂_c`, and, on a
+  `dedup` port, each `dedup` record with the `τ` and `ξ` of the commit that made it; nothing is dropped by count. `E_c`
+  is the expiry of the run that made the commit, and `σ̂_c` the port's `σ̂` at that commit: `σ̂` is the largest skew any
+  run has used on the port, kept in the payload and never lowered, raised to the run's `σ` by its first commit on the
+  port if that is larger, so `σ̂_c` is at least the `σ` that let the `t0` of the commit's ids through (a run with a
+  smaller `σ` thus never shortens what an earlier run kept, and its own commits are kept at least as long as its `σ`
+  needs). Each commit's `ξ` is fixed when it commits and stored with its entries; no later run recomputes it. What one
+  commit added (its ids, its entry in the response index below, and on a `dedup` port the records it made) leaves
+  together, at the first reading past its `ξ` at which the model keeps none of those records (L0-F4: a record the model
+  keeps stays, as now, and with it its id and its commit's entry). Here and below, on an aged port, `E` written alone is
+  the expiry of the run that reads (the admission's `B + E`, 3.7, and item 9's check). The payload also keeps, per aged
+  port, its **drop bound** `B`: the largest `τ + σ̂_c` over the commits whose entries the port has dropped by age (each
+  commit's own `σ̂_c`, stored with its entries: the bound on the `t0` of its ids), which a run with a larger `E` than
+  the one that made a dropped commit reads at admission (3.7, L9a). The two roles stay apart: `ξ` says when a commit's
+  entries stop counting and may leave, `B` covers the ids already gone against a later, larger `E`. The id horizon, the
+  record horizon and `R` are then one capacity, which bounds the port's ids, its index (in ids) and, on a `dedup` port,
+  its records, counting only the entries whose stored `ξ` the reading has not passed (the model's records included while
   it has not, so that each id takes one slot in each); an entry past its `ξ` that the model keeps (with its id and its
   commit's entry) stays but is outside the count, since the take that replaces the model's record is what lets it
   leave, and is bounded by the model's own state (on a plain port the client's last message, one commit; per
-  conversation its `last` and `rd`, two commits). Since `ξ` is stored and the readings never go back, an entry once
+  conversation its `last` and `rd`, two commits). Ids and index are each counted, since either may be the fuller. Under
+  the option they are equal: an id on record is answered or refused, so one entry has it, a commit adds each id of its
+  entry to `seen` or `turned`, and they leave together. But a run without the option drops by count, with a horizon for
+  each: it may leave more ids in the index (an id horizon of 1 and `R` = 3: two commits have their entries, and one id
+  is left; so too a rejection of a store written before `turned`, whose id is in its entry alone), or fewer (`R` the
+  shorter). The records are at most the ids, a record being found by its id: they are counted as a check of that.
+  Since `ξ` is stored and the readings never go back, an entry once
   past its `ξ` never counts again, whatever `E` a later run has: a restart that raises `E` returns no entry to the count
   (the run: capacity 1, `E` = 60 s, `σ` = 5 s; conversation 1's record committed at 0, `ξ` = 65 s, kept by the model in
   its `last`; at 66 s it is outside the count and conversation 2's record is committed, `ξ` = 131 s; a restart at
@@ -315,6 +331,9 @@ rebuild it (lemma L2):
 - `exch`: the exchange id of each `key exchange` port;
 - `gen`: the generation of each timer and timeout (`due` is rebuilt from `state` and `gen` by `reschedule`);
 - `inflight`: per queue, the outbox keys of the unsettled messages, in queue order;
+- `rules`, of a program with a clock in a named zone only: the hash of the rules that each such clock reads, with its
+  type, zone and release (item4-proof.md 5.8). The instance keeps the list of the module that took its last step, and a
+  run whose module has another list takes no step on it (3.7);
 - the ledgers of PO11 (`lagged`, `outside`, `tz`, `late`, `read`), and the breaches found by the step and not yet reported
   (section 10.2, F3);
 - `lastId`: per provides queue, the id of the client's last message (for rule 8, section 4.7): the last one taken there
@@ -338,7 +357,13 @@ rebuild it (lemma L2):
   is answered only after an observation commit stores it, 3.7), so that the reading never goes back, also across a
   restart and once every entry has expired; within a run, the runtime also keeps in memory the newest reading it has
   taken on the port (at a commit, a deferral, or an expiry check that passes), its **floor** with the mark; and beside
-  the mark `σ̂` and the drop bound `B` (above), which survive a restart and a change of `E` or `σ` in the same way.
+  the mark `σ̂` and the drop bound `B` (above), which survive a restart and a change of `E` or `σ` in the same way;
+- `lost`, optional: the units settled `lost` that the host was not told of yet (item9-proof.md 3.12); `callers`, optional: that an id was
+  recorded under its caller (3.13 there); and `needs`, optional, which this version reads and never writes: the names of what a reader must know
+  (3.14 there).
+
+The names of these members in the store are the keys of `MEMBERS` (`runtime/durable/index.ts`), which the type of the stored payload keeps
+complete. A later version gives a new member a name that is not among them, with no dot in it, and not `outbox` or `commit` (item9-proof.md 3.14, 1).
 
 The executor also keeps, in memory only, per instance, `acked(x)`: the keys of the commit records whose input it
 acknowledged (first or again) since its last commit on `x`. It is lost at a crash; the restart stands in for it (3.4).
@@ -392,7 +417,21 @@ CHECK(x, D)                                  passes iff K0 to K5 hold
 
 A breach names: the records missing (in `live`, not in `D`), the records extra (in `D`, not in `live`), and the
 effects (section 5.5). After a store breach the instance is quarantined: the runtime takes no further action on it
-(decision Q12), and the breach goes through `onBreach`.
+(decision Q12), and the breach goes through `onStoreBreach`. That holds of an entry already going on, too, when a callback
+of the host in it (a `log`, a clock, a counter) took another entry that found the breach: right before its commit, right before each
+effect (an answer, a hand-off) and at its end an entry looks for the quarantine, as for the stop flag, and ends with that same
+breach, which is not reported again. No entry must commit there. Whatever it is (a step, an observation, a finding, a count of
+copies, a settlement), nothing that needs the commit
+has gone out: the acknowledgement, the hand-off and the reports come after it (3.3, 3.5). So the run that does not commit
+is, for every lemma, the run that crashed right before the commit; and one that did would write over what the breach
+names, on a read whose check a later one has contradicted. No entry answers there either, one that commits nothing included (a retry
+the index answers, a deferral, a refusal). What it has sent before the breach was found, on a read whose check passed, stands: the
+run is, for every lemma, the one that crashed right after the last effect sent, and what it did not send is what a crash there
+keeps back. An answer not given leaves its sender to ask again, and it is refused as of a quarantined instance; the breaches a commit
+recorded and nobody was told stay in the payload (F3); a refusal is told to nobody, `onViolation` included. An answer sent before the
+breach is found (an acknowledgement whose check then fails, or a step whose timers are being armed) is not taken back: the entry's error
+says that the instance is quarantined, not that the step was not taken. A hand-off under way when the breach is found writes no further
+try (`HandOff.live` is false): what its earlier tries did stands, and its unit is in the breach's report as one that may have been handed.
 
 **The deletion rule.** A commit deletes only keys of the live set of the state record it read after a passing check
 (line 6), and of those only the ones the live set **releases**:
@@ -455,7 +494,10 @@ unsettled, its outcome unknown, and is handed again. A `lost` answer says only t
 line 7 settles `u` lost (rule 6) only when no other attempt may have reached the receiver: not after an attempt
 answered `unknown`, not for a unit an earlier run may have handed (the head unit of its queue at this run's restart),
 not for a held unit (R4, O3), and not before the run's first commit on `x` after a takeover (the state record read is
-of a lower generation). Otherwise `u` stays unsettled, its outcome unknown, and is handed again. An `unknown` answer
+of a lower generation). Once that settlement is committed, `onNotice` tells the host of the unit lost, and why (the last
+answer with its code, or that nothing was sent). The payload that the settlement commits says it, in an optional list (`lost`: the commit, the
+messages, their port and the transport's words), and each later commit keeps what it says until the host has been told, as it keeps the breaches not
+reported (F3): so no error, no other commit and no end of a run loses the notice (Lemma N, below; item9-proof.md 3.12, 2). Otherwise `u` stays unsettled, its outcome unknown, and is handed again. An `unknown` answer
 need not be committed: the next run takes the head unit of each queue at its restart as one whose outcome is unknown,
 in memory, before any callback of the host (`Mem.unknown`; Lemma U, below). R4's hold does not carry this: the stop
 records of the earlier runs lift it (O2 (b)), at the first commit after a clean stop. When the settlement commit does
@@ -476,9 +518,9 @@ handed again at the answer's `Retry-After` (a deferral; the body's `retry_in` wh
 403, reported through `onNotice`); it is never settled `lost`
 (decided 2026-12-21, durable-op6.md 11.5; built with M4c: the transport's answer `deferred`, on which the publisher holds
 the unit until the adapter releases it at that instant, `onDeferred`, and nothing is committed). The 503s a durable
-receiver gives today are those of `serveDurable` for a deferred delivery (an opening beyond the port's `max + 1`
-entries, a message that waits for a receipt, C4r) and, since M4c, the deferral of a new id on a port with retention by
-age (3.7, reason `retention`, with `retry_in`).
+receiver gives today are those of `serveDurable` for a deferred delivery (an opening beyond the port's
+`max + 1 + 64` entries, a message on whose queue too many are in flight, C4r: durable-l0.md 6.7) and, since M4c, the
+deferral of a new id on a port with retention by age (3.7, reason `retention`, with `retry_in`).
 
 **Lemma U (a loss is a loss).** Line 7 settles `u` lost only when no attempt of any of the entries it settles reached
 the receiver, given that the transport answers `lost` only for an attempt that was never written or whose every try an
@@ -505,9 +547,41 @@ a refusal that never ends too (the 422 of 3.7, or the 500 `runtime.recorded_not_
 have handed): waiting is chosen over losing, since the refusal proves nothing of the earlier attempt's receiver. The
 adapter bounds what the wait costs and tells the operator once per unit (durable-op6.md 11.5): a unit answered
 `runtime.recorded_not_run` is not handed again in the run; one refused is handed again after waits that double up to
-1,024 times `retryDelay`, each hand-off counted where 4.7 counts it. That the queue then moves only by an act of the
-operator is an open item (durable-op6.md, PA-3). Gate `settle`, with a mutation for each case, and gate `peer-waits`
+1,024 times `retryDelay`, each hand-off counted where 4.7 counts it. The queue then moves by an act of the operator
+(durable-op6.md 11.5, `settleUnit`; what would move it with none is an open item, PA-3).
+
+*The operator's settlement.* It settles the unit `taken` or `lost` in the place of line 7, on OU instead of on an
+answer. The lemma holds of it by OU: "no receiver took it and none will" is its conclusion, for every attempt, of this
+run or an earlier one, answered or not, the one under way included; and what the runtime can check of that it does
+check, that no earlier run without a stop record may still hand the unit. Everything else that the proofs ask of a
+settlement holds of it as of an answer's: it is one commit after a read and a check, of the head unit whole (Q9: nothing
+of its queue was handed after it, so the order of the queue is kept), and it takes the model's rule 2 or 6 for its
+messages; it raises no fence and learns no peer (R3 and Q16 rest on answers), and a hold stays with its record until
+R4's or O2 (b)'s lift, as with a lazy receipt (D2 keeps the record). The attempt it ends, the last one of the unit, answered or not, changes nothing
+after it: its token is no longer the publisher's, as that of an attempt whose unit a step settled, and no later attempt
+has it. No attempt of this run comes between the operator's word and the commit: the publisher's token is compared with
+the one of before the log line right before the store's commit, after the last callback of the host. The
+mark of line 4 of RESTART is of the entries of the unit, not of its queue, and goes when they are settled, whoever
+settled them: the next unit, which no earlier run handed (Q9), is neither unknown nor a copy.
+
+Gate `settle`, with a mutation for each case, and gate `peer-waits`
 over HTTP.
+
+**Lemma N (a unit settled lost is told).** Let `c` be a commit on `x`, applied by the store, that settles a unit `lost`. (a) Until some run has told
+the host of it, every payload of `x` at or after `c` has it in `lost`. (b) A run whose check reads such a payload, and that goes on to the end of the
+entry, or of the restart, that made the check, has told the host of it by then; so has the run whose commit `c` was answered `ok`, once it goes on so far. (c) No run tells it twice.
+*Proof.* (a) By induction on the commits of `x` from `c` on. `c` writes it. A later commit is computed from the payload of the last one (its version is
+compared, SA1), and keeps every unit of `lost` but those that its own run has told. (b) The check puts in the run's memory what the payload's `lost` has and
+this run has not told, and so does `c`'s answer `ok` with what `c` wrote. When the check passes, the entry pays what `x` is owed (rule O, 3.9), and so does the restart for every
+instance, or it is the check after a settlement: each tells everything in that memory, at its end. When what makes the run check, or what it does before the payment, throws, `x` is marked, and the next entry pays. When the check finds a store
+breach, the run acts on `x` no more, and tells it there, after `onStoreBreach`. (c) A unit is taken off the memory, and noted as told, before the host is called,
+and the note is dropped only when a commit has dropped the unit from the payload. ∎
+
+It rests on no order: what the host does from a notice, or from `schedule`, may commit on any instance, and the marks of the others stay in their payloads. A run that starts while the last commit of `x` is one from
+before the telling tells it again, as it does a breach (F3), and an instance quarantined at each restart tells at each. **What cannot be told**: the store loses or alters the
+state record of `x`, so that no payload at or after `c` can be read, and the run that settled the unit ended before the telling, or its commit's answer was lost. Then
+nothing says that the unit was lost: this is a store breach (SA1, SA3), reported as one, and what the store lost is not known to anybody. Gate `losses` of `test/instance-key.ts`: one or two of the faults that a run may meet at
+a commit, over two instances, with a host that enters from the notice; with `--all`, every one and every two of them at every commit.
 
 ### 3.6 Restart
 
@@ -516,7 +590,8 @@ RESTART
   1  take a generation h (section 7); fence(h) before any read (R5); open the engine (recovery, section 6.5, up to
      the seals of durable-op6.md 4.4)
   2  X := list()
-  3  for each x in X: CHECK(x, read(x)) (no expectation: K0 is skipped); a breach quarantines x and is reported
+  3  for each x in X: CHECK(x, read(x)) (no expectation: K0 is skipped); a breach quarantines x and is reported. A payload
+     that needs what this version does not know ends the start, before step 1 when it is there then (item9-proof.md 3.14)
   4  for each healthy x: rebuild the Instance from the payload; mark the head unit of each queue "may have been
      handed", its outcome unknown (Lemma U), on every instance, before anything below calls the host (from here on an
      entry is taken); report a wall clock behind the largest instant the store holds (Q7); re-arm every timer and
@@ -538,6 +613,9 @@ error of the store or of the clock is thrown at the end, and that instance stays
 entries all the same: the HTTP adapter reports the error, serves, and wakes the instance after `retryDelay`. An error
 of the host in step 4 is thrown in its place when there are both, and the adapter then does not start.
 
+An instance stored under other rules of a named zone (3.7) is checked, its breaches reported and its units handed, but
+no timer or timeout of it is armed, and a notice names it, once in the run.
+
 **The wall clock (Q7).** Without a clock of the host, a step back of the wall clock is a notice, one for each. It is
 found at a reading, against the monotonic clock: the wall clock reads less than at the last reading, or it advanced
 since by less than the monotonic clock did, by more than 50 ms plus an eighth of the time passed. The tolerance is what
@@ -552,24 +630,40 @@ whatever the wall clock does. Gate `clock`, with a mutation for each part of the
 
 ### 3.7 The other entries
 
+- **An instance stored under other rules of a named zone** (item4-proof.md 5.8, Theorem 3): a message, a unit, a timer,
+  a timeout and a tick are refused before any step (`runtime.tz_stored_mismatch`; over HTTP 503 with `Retry-After: 60`,
+  which a durable VIZ sender takes as a deferral, durable-op6.md 11.5; what another sender does with a 503 is its own
+  rule, item4-proof.md 5.8), after what is answered without a step: a stale run's request, a retry in the response
+  index, a finding. A wake, a settlement and every commit that takes no step go on, and keep the rules the instance has.
 - **`settle`** (0.1: the transport calls it) becomes line 6 of PUBLISH and its commit (line 7).
 - **`tick`** lets time pass and reports. It changes the state (`now`, the date units) but no model action depends on
   that change being kept: the next step passes time again (`passTime`). It commits only when a ledger of PO11
-  changed (an observation commit).
+  changed (an observation commit); that of A5 is compared by clock, also when it was stored by names. At a reading
+  inside the ranges of the date clocks and below the instance's instant it is refused as a step is, but before anything
+  is observed (a step has observed the host's tz data, A5, by then, and an observation commit keeps what it found), and
+  leaves the instance owing (rule O, 3.9): a tick that passed time backwards would let a step be taken before one
+  already taken, and `now(D)` go back. Outside the ranges, before them included, it passes no time: the instant stays,
+  so no later step is let through, and what it commits is that the clock was seen there (A3), as a step refused there
+  does.
 - **An observation commit** keeps what a monitor recorded in an attempt that commits no step: the counters' readings
   of a timeline (`observeLines` keeps them at once, even for a refused step), the ledgers. It has no input and no
   outbox entries (decision Q17). For a unit refused whole it is the instance before the unit (the entity's initial one,
   of the instant the attempt made it, when there was none) with what the attempt observed of the clock, the host's tz
   data and the counters: `outside`, `tz`, the readings and the moves back they spent, and the counts of the
-  observations; and nothing its members did (po11-proof.md, section 9). Of the two ledgers that follow deadlines of the
-  state, `lagged` is not kept from the attempt: the payload knows its occurrences by identity until they are absorbed. Of
-  `late` it keeps the entries of the responses that the instance before the unit owes (po11-proof.md, section 9, "The
-  responses reported late").
+  observations; and nothing its members did (po11-proof.md, section 9). One thing is added when the unit was deferred
+  past the bound of its queue: the peer's side of that queue after the unit, since the peer sent the messages and moved
+  by them though the component took none (durable-l0.md, section 3, "A unit turned away"). Of the two ledgers that
+  follow deadlines of the state, `lagged` is not kept from the attempt: the payload knows its occurrences by identity
+  until they are absorbed. Of `late` it keeps the entries of the responses that the instance before the unit owes
+  (po11-proof.md, section 9, "The responses reported late").
 - **A retry of an acknowledged input** (the HTTP adapter, Q8: a request whose `Idempotency-Key`, the message id, is in
   an entry of the response index of its port, with its conversation). Inside the exclusive window: read, check, answer
   with the response of the commit record the index names, add that record to `acked(x)`, check (the answer is an
   effect: 5.4). No step runs and nothing is committed. A retry of any input of a committed unit finds the unit's
   entry, which holds all its ids, and gets the unit's recorded response, for every unit size and every `R`. A request
+  whose commit left the horizon `R`, and each of whose messages was answered and not taken, gets that answer too, from
+  the list `turned` (3.2; L0-F22 of durable-l0.md): the check, the answer as an effect that acknowledges no record, and
+  the check after it. Any other request
   whose id (or any of a unit's ids) is in `seen` but no longer in the index (its commit left the horizon `R`) is not
   run either: it is reported as a breach of the retention (Q10) and answered with an error that says so (over HTTP a 500
   with the code `runtime.recorded_not_run`, which does not say that the request was not taken: a VIZ sender takes it as
@@ -646,15 +740,18 @@ whatever the wall clock does. Gate `clock`, with a mutation for each part of the
   publisher's unit, 3.5) is taken as one STEP: the deliveries run in order inside one exclusive window, each through
   `Semantics.step` as line 4 runs one, and one commit holds the state after the last, one commit record (each
   delivery's input id, trace entry and outcome, and the unit's response), and the outbox entries of all of them, in
-  order. The answer follows that commit and its check. If any delivery of the unit does not take its message (a
-  violation, a deferral, a rejection, a refusal beyond `max`) or throws, nothing of the unit is committed (what its
+  order. The answer follows that commit and its check. A delivery that is rejected, or refused beyond `max`, is one of
+  these steps, as the model takes the message, and the next one follows it (durable-l0.md, L0-F16): the answer is a
+  success, and says so of that message, and it is no receipt for the monitors of 4.7. If a delivery of the unit is
+  deferred, or its step is refused for a violation or throws, nothing of the unit is committed (what its
   attempt observed is, by an observation commit) and the
-  request is not answered with success: the unit is taken whole or not at all. A
+  request is not answered with success. A deferral counts what was there before the unit, never what its own messages
+  leave (durable-l0.md, 6.7). A
   unit whose ids are partly in the response index (some seen, some not) is not one the sending publisher makes: it is
   reported as a breach, not run. A unit of one message is a unit: taken whole in its commit (a unit's commit record),
-  or refused whole if its delivery does not take its message, as a unit of several messages is (a `receive` of a
-  rejected message alone is committed and answered, as any delivery). A `receive` retry of a message refused as a unit
-  finds nothing committed, and runs as a first delivery.
+  or refused whole if its delivery is deferred or refused for a violation, as a unit of several messages is. A `receive`
+  retry of a message refused as a unit finds nothing committed, and runs as a first delivery; one of a message rejected
+  in a unit gets that rejection.
 - **Timers.** `reschedule` arms each timer of the committed state with a new generation; the generations are in the
   payload, so a firing scheduled before a crash that arrives after the restart (an external scheduler) is stale and
   discarded, as in 0.1 (`fire`, `timerGen`).
@@ -700,8 +797,10 @@ PAY(x)                                       before the publishers of any entry 
   2  D := read(x); CHECK(x, D) or stop       a read that throws leaves the mark
   3  mark x `units`
   4  arm each timer and timeout of due(x) with its generation; once the host has taken a step from line 4 itself (a late
-     timer fired at once), read and check again, and leave out those no longer due at that generation
-  5  report each breach the payload holds as pending and this run has not reported (F3)
+     timer fired at once), read and check again, and leave out those no longer due at that generation (none on an
+     instance stored under other rules of a named zone, 3.7: no firing could be taken, so they are no due of this run)
+  5  report each breach the payload holds as pending and this run has not reported (F3); then tell of each unit settled
+     `lost` that it holds and this run has not told (Lemma N, 3.5)
 then, but for the exception below
   6  PUBLISH every queue of x (3.5)
   7  if x is still marked `units`, and nothing marked it again since line 5: drop the mark; run the settlements that
@@ -718,16 +817,19 @@ own queue only, since line 6 goes on with the others: a queue of k units has at 
 of line 6 and one for each settlement, not one more for each queue before it. Line 6 takes the queues from a read of `x`
 that has passed its check, as each publisher does its unit; and once the host has taken an entry from a `copies`, a
 publisher whose queue that entry has handed a unit of is done, and one that finds a commit made meanwhile reads again,
-with the answer the host gave ((4) below). A host may as well take a step from the
-call that arms or disarms a timer, in line 4 and in line 12 of STEP: that step has armed its own, so the rest of the
-list is compared with a checked read, a timer no longer due at its generation is not armed, and one that is due again is
-not disarmed. An answer that waited for the window of a settlement is taken at its end, as at the end of any entry on
-the instance, whatever the settlement's outcome and whatever a callback throws; but an entry that the store or the clock
-cuts takes none, a settlement or a step, and the answer waits for the next entry on the instance, at the latest the wake
-the host is asked for. An entry the host takes from a callback of lines 4 and 5 finds `units`,
-and does not drop it: the payment is not done. The mark is made where the store and the clock are called, and where a
-publisher ends, not in each entry, so an entry added later is covered; and it is in memory only, since a crash ends in a
-restart, which marks every instance `all` and pays.
+with the answer the host gave ((4) below). `binds` (durable-op6.md 11.2) is asked at the same place, once in a turn:
+what the host is asked for a hand-off is asked before the publisher is reserved, so one that throws leaves it free, and
+`x` owed. A host may as well take a step from the call that arms or disarms a timer, in line 4 and in line 12 of STEP:
+that step has armed its own, so the rest of the list is compared with a checked read, a timer no longer due at its
+generation is not armed, and one that is due again is not disarmed. An answer that waited for the window of a settlement
+is taken at its end, as at the end of any entry on the instance, whatever the settlement's outcome and whatever a
+callback throws; but an entry that the store cuts takes none, a settlement, a step or a tick, and the answer waits for
+the next entry on the instance, at the latest the wake the host is asked for (an error the store throws cuts the entry
+also when the clock threw the same object, or the same value, before it). One that the clock alone cuts takes them at
+its end, and such a settlement, which commits, pays. An entry the host takes from a callback of lines 4 and 5 finds
+`units`, and does not drop it: the payment is not done. The mark is made where the store and the clock are called, and
+where a publisher ends, not in each entry, so an entry added later is covered; and it is in memory only, since a crash
+ends in a restart, which marks every instance `all` and pays.
 
 *Which entries pay.* Every entry that has read and checked `x`, whatever its end: a step taken; one refused, or refused
 by an error (a violation whose report throws, a message its port does not have); a request answered from the index, one
@@ -740,21 +842,28 @@ does one that was itself cut by the store or by the clock, and a firing whose st
 `all`: the mark stays, and the wake the host was asked for (`onOwed`), or an entry before it, pays.
 
 *How often.* Under errors that persist, an instance is tried again at most once per `retryDelay` for each cause of a
-retry, whatever callback, operation of the store or clock goes on failing. A mark is one cause: the adapter keeps one
-wake for it per instance, `retryDelay` after the mark. A unit whose outcome is unknown is the other, one for each queue:
-the adapter keeps one wake for it, which the last attempt moves to `retryDelay` (or its wait of durable-op6.md 11.5)
-after itself, and until then holds the unit, so that no other wake, the mark's or another queue's, hands it sooner. Only
-a step taken does, once (not an attempt made since its publishers began), as its own work, and only in the pause of a
-unit whose outcome is unknown: one its receiver refused, or deferred, waits its time out, for a step too (11.5). (*A
-step taken* is a commit that takes an input or a firing: a message received, or discarded or replayed as a copy by the
-step, a unit taken whole, a timer or a timeout fired. A step refused, a request the protocol rejects or one beyond
-`max`, whose rejection is committed all the same, a stale firing, a tick, a retry answered from the index and a
-settlement are none.) What a wake arms goes off at most once for it, since no timer's own entry arms it again while the
-error lasts: not one cut by the store or the clock, nor one whose step is refused, by an answer or by any error, as said
-above. (Its end would arm the timer, due already; it would go off at once, be refused again, and find the mark an error
-had made again, a `copies` that throws at every hand-off, say: without end, and without a pause.) Nothing is lost: the
-mark stays until an entry pays. A request, and a firing whose step is taken, are the instance's work and no retry: they
-pay, and a timer due goes off once for each.
+retry, whatever callback, operation of the store or clock goes on failing. The causes need not fall together, so the
+bound is for each: two wakes of one cause are a `retryDelay` apart or more, and an instance with q queues has at most
+(q + 1)(⌊w⌋ + 1) wakes in any window of w `retryDelay`s, however long, one term for the mark and one for each queue. One
+wait is not the sender's to choose: a receiver that defers a unit names the instant of the next attempt, and
+durable-op6.md 11.5 hands it then, not after `retryDelay`, so that a unit due soon is not kept longer than its receiver
+asks. The bound holds while each deferral asks for a `retryDelay` or more; a queue whose deferrals ask for less has, in
+a window of length W, at most ⌊W / d⌋ + 1 wakes in place of its term, d the shortest time from one of its attempts to
+the wake after it: the wait asked for, 100 ms at least, and the request that brought it. A mark is one cause: the
+adapter keeps one wake for it per instance, `retryDelay` after the mark. A unit whose
+outcome is unknown is the other, one for each queue: the adapter keeps one wake for it, which the last attempt moves to
+`retryDelay` (or its wait of durable-op6.md 11.5) after itself, and until then holds the unit, so that no other wake,
+the mark's or another queue's, hands it sooner. Only a step taken does, once (not an attempt made since its publishers
+began), as its own work, and only in the pause of a unit whose outcome is unknown: one its receiver refused, or
+deferred, waits its time out, for a step too (11.5). (*A step taken* is a commit that takes an input or a firing: a
+message received, or discarded or replayed as a copy by the step, a unit with one such, a timer or a timeout fired. A
+step refused, a message the protocol rejects or one beyond `max`, whose rejection is committed all the same, a stale
+firing, a tick, a retry answered from the index and a settlement are none.) What a wake arms goes off at most once for
+it, since no timer's own entry arms it again while the error lasts: not one cut by the store or the clock, nor one
+whose step is refused, by an answer or by any error, as said above. (Its end would arm the timer, due already; it
+would go off at once, be refused again, and find the mark an error had made again, a `copies` that throws at every
+hand-off, say: without end, and without a pause.) Nothing is lost: the mark stays until an entry pays. A request, and
+a firing whose step is taken, are the instance's work and no retry: they pay, and a timer due goes off once for each.
 
 *Where an error goes.* One of the store or of the clock is thrown by the entry it cut, and `x` is marked. One of the
 host's callbacks in lines 4 to 6 is an error of the host (rule H): it cuts nothing else, a timer or a breach it refused
@@ -766,17 +875,65 @@ the `hostError` of any other (several as one `SeveralErrors`, in both), or a not
 object, it is frozen, or a setter of it throws: the error thrown is still the first), with all
 that came with each. An error object thrown again, by this run or a later one of the process, keeps nothing an earlier
 entry gave it, if it can be taken off. (One that an entry within this one threw, and this one then meets, keeps what it
-was given there, whether the callback let it through or threw it anew: the two look the same.) What came with an error
-is found by a walk over what each holds, of any length, a circle too. It ends after 100,000 errors, for a getter of the
-host may make a new cause at each reading; what lies further stays in the error itself, where the host has it. The
-restart, which goes on after a store breach on one instance, throws an error met before the breach there. An error of an
-entry the host took from a callback, let through, brings what that entry met with it, through any number of entries
-(also one an external throws and the step makes a violation of: in a notice). (Two callbacks are outside it, by design:
-an `onOwed` and an `onNotice` that throw are ignored, being no part of the work.) A store breach found on `x`
-quarantines it, and nothing more is given (Q12); one of another instance, thrown through a callback, is an error of the
-host here. The HTTP adapter writes to standard error, or gives `onError` for a timer, each error no answer carries to
+was given there, whether the callback let it through or threw it anew: the two look the same. So also when the entry
+within was one of another runtime of the process, and when a third has thrown the same object since and taken it off.)
+The restart, which goes on after a store breach on one instance, throws an error met before the breach there. An error
+of an entry the host took from a callback, let through, brings what that entry met with it, through any number of
+entries (also one an external throws and the step makes a violation of: in a notice). (Two callbacks are outside it, by
+design: an `onOwed` and an `onNotice` that throw are ignored, being no part of the work.) A store breach found on `x`
+quarantines it, and nothing more is given (Q12), committed or answered: an entry going on there ends with it (3.4), whatever else it
+was to return or throw (an error it met goes with the breach), but for the run's own stop, and it is reported once; one of another instance,
+thrown through a callback, is an error of the
+host here. The restart goes on past a breach that an entry of one of its callbacks found; what `onStoreBreach` threw there is that
+entry's error, and the restart gives it only if the callback lets it through. The HTTP adapter writes to standard error, or gives `onError` for a timer, each error no answer carries to
 the operator: one of the store or of the clock at any entry, any error past the take point (the client sees a cut
-connection), a store breach whose report to the host threw, and every error that came with another.
+connection), a store breach that the host has no `onStoreBreach` for (one the restart finds too, though the restart goes
+on: written as it is found, and not again when the callback whose entry found it lets it through) or whose report to it threw, and every error that came with another. An error's own cause
+is no error that came with it: it stays in the error, which `onError` is given whole.
+
+**Rule H (what is read of an error).** *The host may throw any value, one that cannot be read too (a getter that throws,
+a revoked proxy), and one that makes others each time it is read. At its end an entry reads the error it throws and
+those it met, once, into a record of its own: of each error its cause, what came with it, and, of a `SeveralErrors`, its
+members; then the same of each value found so. Every later step, the giving, the notice, what is kept for the entry a
+callback lets the error into, and what `serveDurable` reports, goes over the record (an answer names the error thrown,
+read for itself under the same guard). The reading takes at most N = 100,000 values out of the errors, those near first,
+and of those as near the ones in a field before the members of a list, and a record it cut says so wherever it is told.
+The step's own error of each StepError the entry met is taken whatever the count. What cannot be read counts as absent,
+and an error whose cause or list cannot be read, or whose cause is past the bound, is told as an error itself. Two
+values are one when a set would keep one of them (NaN is itself, and -0 is 0), and nothing read of one value is written
+in the record of another. What is written is bounded too: the texts of one notice, or of one report of the adapter, take
+M = 10,000,000 units together (characters, and the values and fields read to write an object out) and 100 characters
+more for each error. An error given by the host's own hand with a `hostError` keeps it: what the runtime adds is taken
+off when the host throws the same object again, and what the host had put is back.*
+
+*The work.* Let r be the errors the entry begins with (the one it throws, those it met, and those that came with one a
+callback let through, each given there by the runtime) and n ≤ N + r the values it takes, the causes free of the count
+being r at most (those of the errors it begins with, not of what these hold). It asks each of at most r + n
+errors for a constant number of fields, once, and takes n members and causes in all: c (r + n) operations, whatever
+holds what, and however often the host's objects would answer otherwise. *Proof.* A value enters the queue of the
+reading when it enters the record, and only if it is not there: so it leaves the queue once, and that is where it is
+read, the only place that asks an error of the host for what it holds (the step looks at a StepError it gets for its own
+breaches, ids and flag, a constant more, and one that an external throws as a `RuntimeError` is read once there, for its
+notice). Each value taken, one known already too, is one
+of the N, or one of the r, so a circle, a list shared by many, a list without end and a getter that makes another each
+time all end. The steps after go over the record, whose size is at most r + n errors and n places, each once. *The
+writing.* A value that is no error is written as JSON, field by field, and the writing stops at 10,000 units for one
+value (the value is then given by its first fields, however many it has, as is a list that JSON cannot write by the
+members before the one it cannot), at 100 once a tenth of M is spent, and before the value is opened
+once M is spent; a message is cut at a tenth of what is left of M, or at 100 characters if that is more. A message that
+is itself an error is given by that one's, and one that is an object with a function of its own for its text by that
+text (the function is the host's, asked once for each error, and its work is not counted here; those that every object,
+list and error has are not asked, since they open all it holds). Each value visited, and each field or member an object
+lists, one that is not enumerable too, is counted before the next is read. So one notice reads and writes at
+most M units, 100 for each error more, and past M the one object that spent the last of it: whatever the errors hold in
+common, which a text that opens each place would write as many times as there are ways to it. Each error has its text
+all the same (a notice gives two equal texts once). *Nothing is lost by the bound.* It leaves out nothing the entry
+itself met, since these are read whatever the count; what it does not read stays in the error of the host that holds it;
+and a value near is taken before one further, so an error without end hides none beside it, and a long list none of what
+the errors beside it came with. *Nothing is given twice.* The outer entry is told what the runtime gave an error, not
+what the host's error held by itself, and gives it again only when the record does not have it, taken off since: so
+neither a cause past the bound nor one made anew at a reading is given as another error. (Where the reading was cut, one
+the runtime had given may be given again: twice, not lost.)
 
 The host has one duty: each time it is told, it wakes the instance once, later (once no entry on the instance is going
 on: a wake inside another's window finds the instance held), whatever other entry it expects, since that one may not pay
@@ -806,32 +963,68 @@ unsettled unit), and the next run's restart, which marks every instance `all`, g
 made on the mark `all` only, which an error or a restart makes and line 3 changes before the host is called: there are
 at most as many payments as errors, and one more; and while errors go on, they come at the pace above. Nor can a
 callback that takes an entry at every call, and commits one, keep an entry going. Each loop in which an entry calls the
-host goes through a list read once, and an entry taken meanwhile only shortens it: the timers of line 4 or of line 12 of
-STEP (each re-reading leaves out one more), the breaches of line 5, the queues of line 6, the answers that waited. Each
-hand-off is followed by at most one report of its outcome, or by a settlement and one more turn of the publisher, for
-another unit: one settled does not come back. The one loop that has no list is a publisher's re-reading after `copies`.
-It asks the host once in a turn. If the entry taken there has handed a unit of the queue, the turn ends: that attempt is
-in flight, or settled (and its settlement has handed the next), or its outcome is unknown and the host was told, or an
-error cut it and marked `x`; a second hand-off here would be a copy no wake asked for. If it has made a commit alone,
-the publisher reads and checks `x` again and uses the answer it has, which is about the receiver of the queue, all that
-`copies` is given, and so holds for whatever unit is now at its head. No callback runs between that second reading and
-the reservation of the attempt, so nothing can have moved, and there is no third: the count, if any, is committed on the
+host, but two, goes through a list read once, and an entry taken meanwhile only shortens it: the timers of line 4 or of
+line 12 of STEP (each re-reading leaves out one more), the breaches of line 5, the queues of line 6. The first of the
+two is the queue of the answers that waited, which may grow while the entry empties it. It is bounded by the attempts,
+not by the answers: an attempt has one token, which admits one settlement, and an answer that finds the token used, or
+replaced by a later attempt's, changes nothing and calls no one, however often it is given. So the entry settles at most
+the attempts in flight as it began and those made since, and each of these is a hand-off, counted next. Each hand-off is
+followed by at most one report of its outcome, or by a settlement and one more turn of the publisher, for another unit:
+one settled does not come back. The other loop with no list is a publisher's re-reading after `copies`. It asks the host
+once in a turn. If the entry taken there has handed a unit of the queue, the turn ends: that attempt is in flight, or
+settled (and its settlement has handed the next), or its outcome is unknown and the host was told, or an error cut it
+and marked `x`; a second hand-off here would be a copy no wake asked for. If it has made a commit alone, the publisher
+reads and checks `x` again and uses the answer it has, which is about the receiver of the queue, all that `copies` is
+given, and so holds for whatever unit is now at its head. No callback runs between that second reading and the
+reservation of the attempt, so nothing can have moved, and there is no third: the count, if any, is committed on the
 state just read, no unit is handed twice, and none is left but where a publisher always leaves one (in flight, held, to
 the step whose window is open, or marked by an error). So the calls an entry makes are bounded by what it finds, and by
 what the entries the host takes add to it: a host that adds a unit at each hand-off, to a transport that takes it at
 once, gives itself work without end, and each turn does some of it; and one that takes entries from the callbacks of
 those entries, without end, is a recursion of its own. Over HTTP the callbacks are these, and the adapter's own come
-from timers, at the pace above. (5) *Not marked:* a step the runtime refuses for what it is, and not for the clock's
-reading, or whose handler or external throws. That timer fired and its step was refused: the host has its answer, and
-the timer fired again would be refused again, without end. (A payment made for another error arms it once more, since
-the state holds it as due; its step is refused once more.)
+from timers, at the pace above; there too a host that takes a step at each `onUnknown` gives itself work without end,
+since a step taken hands a unit in its pause. (5) *A timer whose callback finds its deadline to come* is held, not
+owed: it is armed, and nothing failed. How late it can be: let the timer be armed at s, let the clock read right from c
+on, let D be its deadline, all by the process's own monotonic clock, and p the pause. A reading at m that finds l > 0 ms
+left puts the deadline at m + l. The adapter keeps u, the least of the deadlines so put that are still to come, and e,
+the last u that came with the clock not yet at the deadline (s, before any). It waits until the least of u, m + l and
+2m - e, but p at least, and never past m + l (in parts, past the limit of `setTimeout`); and when the readings from one
+at z to this one have all found the clock where the one before had, until 2m - z at the least, even past m + l, since a
+clock that stands is no clock to wait by. *Lateness.* Say the reading at m is the last before c. If it is right, the
+wait ends by m + l = D, or it stood (at most 1 ms of a right clock reads the same). If it is wrong, let f be the first
+of the wrong readings made since the last right one, or since s. When a right one was made after e, D is among the
+deadlines u is the least of, or has come, and then e would be D or later: so u ≤ D, and the wait ends by max(m + p, D).
+When none was, every reading since e was wrong, and the wait that held the timer at e ended by e or by a pause after it,
+unless the clock stood, and then the readings were wrong before e: so f ≤ e + p, and the wait ends by 2m - e ≤ 2c - f +
+p. The wait of a clock that stood ends by 2m - z ≤ 2c - f, or within a pause of it. From the end of that wait on every
+reading is right, so m + l = D and no later wait ends after D: the firing comes by max(D, c + p, c + (c - f) + p), a
+pause after the clock reads right or, when several readings in a row were wrong, after as long again as they were, and a
+pause. *Readings.* Between two changes of e each wait of p or more doubles the time since e, or ends at u, which then
+becomes e: so for each deadline that comes with the clock not there, that is, for each reading that was high, and for
+the arming, the readings are at most log2 of the wait over p, and one more for each part. Waits shorter than p are asked
+for only by a reading less than p before the deadline; while the clock stands there they double too, so they are at most
+one for each time that the clock moves, and log2 of the time it stands. The firing itself reads the clock again: a
+reading then below D, or below the instance's last instant, is the clock's error, and x is owed. (6) *Not marked:* a
+step the runtime refuses for what it is, and not for the clock's reading, or whose handler or external throws. That
+timer fired and its step was refused: the host has its answer, and the timer fired again would be refused again, without
+end. (A payment made for another error arms it once more, since the state holds it as due; its step is refused once
+more.)
 
 *What the rule does not cover: a commit that is applied and then throws.* The run does not know that it was written, so
 its expectation is the commit before, and the next read finds a state K0 refuses: the instance is quarantined, reported
 as a store breach, and nothing is given from it in this run (Q12). The next run's restart, which has no expectation,
 checks that state and gives everything. Nothing is lost, and nothing is acknowledged or handed from a commit the run
-could not vouch for. The engine of section 6 does not do this within a run: after an operation that fails it refuses
-every later one, until it is opened again; so only another `Store` can.
+could not vouch for. The engine of section 6 can apply a commit so too (its bytes written, their sync failed), but no read of this run
+finds it: after an operation that fails the engine refuses every later one, until it is opened again.
+
+An attempt under way does write in the meantime, on its transport's own time, and the commit may be the one that settled its unit: by
+the operator's command, by a reply, by a timeout. So from a commit that threw until a check passes, `HandOff.live`, which a transport
+asks in the same turn as each try, reads the store. The commit the run expects is still the last one: the commit that threw was not
+applied, whole or in part (SA1, as at a crash inside it, χ2), and will not be later: the call is synchronous, and has ended. The unit is in
+flight as before, and the attempt goes on, no copy made. (A store that applied it later still would break K0 at the next check.) Another commit is the last one, or the store cannot be read: the attempt is over for good, and no byte of
+it is written after a settlement the store may have. Its unit, when a later entry can read the store and finds it unsettled, is handed again as one whose
+outcome is unknown, its copies counted (4.7). An answer already on its way needs no such rule: its settlement reads and checks the store first
+(line 7), so it settles a unit still in flight, and finds the breach of K0 where the commit was applied.
 
 Gate `owes` plays each kind of entry of the runtime with a store, then a clock, that throws once at each operation the
 entry makes. After the next entry, one of each kind that pays, and before any other, it reads the store itself and
@@ -839,19 +1032,24 @@ compares: no timer due that the host does not hold, no pending breach not report
 `owing` never false before that; then, the host having gone on, the timers, reports, hand-offs (each unit once, those
 after it marked `again`) and state are those of the run without the error. It takes the list of the entries from the
 runtime itself, so that a new one must be added to it. Gate `peer-waits` does it over HTTP, and gate `owes-rate` plays
-what fails for ever: every callback a retry calls, the clock and every operation of the store, at every kind of entry.
-Gate `edges` plays (4) with a `copies`, then every callback of the host, that takes an entry at every call, over the
-runtime and over HTTP, and counts the calls; and, one at a time, what an entry taken from a callback changes under the
-one going on (its instance quarantined, a timer started again, a commit for another queue), and errors with 20,000
-causes or a circle of them. Gate `nested` holds the rules of this section as they are stated, not on listed cases: in
-seeded random runs of three instances, each callback of the host takes entries on any of them, up to three deep, and
-lets their errors through or not, while the store, the clock and the callbacks throw at random. By its own account of
-what happened it asks: once the wakes the host was told to make have run, and no other entry, nothing is owed and every
-unit is settled or in flight; each entry gives every error it met, with what came with it, a store breach it found among
-them, and none it did not meet, nor one that only an entry its callback dealt with has met, some of them frozen, or no
-object; no instance is quarantined unless the test took its store back, and no run stops but by a callback; a run a
-callback stops gives no timer and no unit after it, and the next run gives them; and a unit in its pause is handed by a
-step taken alone, once for each.
+what fails for ever: every callback a retry calls, the clock and every operation of the store, at every kind of entry;
+and, over forty `retryDelay`s, with each wait lengthened at random, so that the wakes of the causes do not fall
+together. Gate `edges` plays (4) with a `copies`, then every callback of the host, that takes an entry at every call,
+over the runtime and over HTTP, and counts the calls (all but `onError`, which an adapter calls from a timer once the
+firing is over, outside every entry), and with answers given again at every read; and, one at a time, what an entry
+taken from a callback changes under the one going on (its instance quarantined, a timer started again, a commit for
+another queue). Gate `errors` plays rule H on errors with as many causes as a reading takes, and one more, a circle of
+them, or what cannot be read, and counts what is asked of an error that holds a hundred thousand others; gate
+`error-bounds` counts what is written of plain objects that hold one another, and asks that neither bound hide an error.
+Gate `nested` holds the rules of this section as they are stated, not on listed cases: in seeded random runs of
+three instances, each callback of the host takes entries on any of them, up to three deep, and lets their errors through
+or not, while the store, the clock and the callbacks throw at random. By its own account of what happened it asks: once
+the wakes the host was told to make have run, and no other entry, nothing is owed and every unit is settled or in
+flight; each entry gives every error it met, with what came with it, a store breach it found among them, and none it did
+not meet, nor one that only an entry its callback dealt with has met, some of them frozen, or no object; no instance is
+quarantined unless the test took its store back, and no run stops but by a callback; a run a callback stops gives no
+timer and no unit after it, and the next run gives them; and a unit in its pause is handed by a step taken alone, once
+for each.
 
 ## 4. PO1: the reduction theorem
 
@@ -888,9 +1086,10 @@ The runtime runs with real peers and a real network. The theorems hold for every
   peer's protocol state, given the messages the peer has taken (E1 of durable-l0.md). The first draft had "nothing: a
   peer that sends outside its protocol is rejected (rule 4)", which is not what the runtime does: its gate reads the
   component's side of the protocol (`mv`), not the peer's (`ev`). With the late sends and lazy receipts of 4.4, a
-  message the gate accepts is one the peer's protocol allows after taking the component's messages before it (the two
-  sides of a contract move together once both queues are drained), so the theorems need EA1. A peer that does not
-  follow its contract is then either rejected (no action of the model, a stutter: case 5 of 4.6) or taken as one that
+  message the gate accepts is one that a peer which took the component's messages before it, and had none rejected, may
+  send, so the theorems need EA1. A peer that keeps its contract may be rejected too, when its message crosses one of
+  the component's, and has then moved where the component has not (durable-l0.md, L0-F8). A peer that does not
+  follow its contract is either rejected (case 5 of 4.6) or taken as one that
   took what it had not (a premature lazy receipt, harmless as in L0-F3).
 - **EA2, the network** (0.1's "network beyond the declared faults"): each queue is delivered in the order it was
   sent, unless the contract is `order none` or has a `reorder` budget; losses stay within the `loss` budgets.
@@ -906,9 +1105,15 @@ The runtime runs with real peers and a real network. The theorems hold for every
   `Idempotency-Key` from its cache (`http.ts`, `replies`; in durable mode, `serveDurable`, from the commit record:
   F4, fixed with M4b-1). For a peer outside VIZ it is
   named. Without it, Theorem 1' applies.
-- **EA5, whole-unit receipt** (Theorem 1' only). A receiver that acts on copies and is handed a unit of several
-  messages of one queue (decision Q1) takes all of them or none: a crash of the receiver never leaves some of a
-  unit taken and the rest not. A VIZ receiver does, by the unit receipt in one commit (3.7). For a peer outside VIZ it
+- **EA5, whole-unit receipt.** A receiver that acts on copies and is handed a unit of several
+  messages of one queue (decision Q1) takes them in one commit, in order, or none: a crash of the receiver never leaves
+  some of a unit taken and the rest not. Each message has the outcome that its contract gives it in the state it meets,
+  as if it came alone: one that is rejected, or an opening refused beyond `max`, is turned away for itself and not for
+  the others. The receiver answers 2xx when it has made that commit, also when it turned messages away, and says which
+  in `deliveries`; any other answer says that it took none of the unit. Theorem 1' needs the one commit. The rest is
+  E2 of durable-l0.md for a unit, so every theorem needs it: a peer that refuses a unit whole for one of its messages
+  loses the others, which its state takes, and the sender's host has a notice of the unit settled `lost`
+  (durable-l0.md, L0-F16). A VIZ receiver does all of it, by the unit receipt (3.7). For a peer outside VIZ it
   is named. The sender's unit hand-off alone does not give it: one request and one answer for the unit do not stop a
   receiver that takes the messages in separate steps from taking `e1`, crashing before `e2`, and taking `e1` again
   when the unit is retried.
@@ -1015,9 +1220,9 @@ crash. That is the whole reason a crash is a delay.
   runtime checked its values for range before the translation η of lemma R and the model after it (L0-F7). What is
   left is **C4f**, C4's residue: on a port with a `loss` or `dup` budget, or a queue to the component that may be
   reordered, the runtime infers only the receipts every explanation of what it saw implies, counting the network's
-  unseen faults without their budget, and C4f asks that an explanation that implies fewer receipts than the peer's
-  real run be within the port's budgets (durable-l0.md, 5.2); on those ports it also covers the races that lemma F
-  handles on the others. The statement: for every finite execution of the runtime there is a run `ρ` of `M(P)`,
+  unseen faults without their budget, and a step has the room of the explanation that passed the fewest messages. C4f asks,
+  of a step refused with `queue_full`, that one such explanation be a run of the model; every committed step is the
+  model's without it (durable-l0.md, 5.2 and lemma G). The statement: for every finite execution of the runtime there is a run `ρ` of `M(P)`,
   chosen with hindsight for that whole execution, such that, up to the first breach of a monitored assumption and
   the first violation reported, after every transition of the runtime, `α` is the component part of `ρ`'s state at
   that point (up to the renamings of lemma R, and up to `G`, the messages the runtime holds that `ρ`'s peer took); every
@@ -1068,7 +1273,8 @@ crash. That is the whole reason a crash is a delay.
 - **L5 (where a copy goes, for Theorem 1').** Let a commit append the unit `u = e1..em` to queue `q`, and let the
   publisher be sequential (3.5). If `u` is handed again after a restart, it is handed after `u`'s first hand-off and
   before any later unit of `q`. In the model, `dup(e1) ... dup(em)` taken right after the step that appended `u`
-  places the copies after `em` and before any later unit, the same place, provided the peer took `u` as a whole. If
+  places the copies after `em` and before any later unit, the same place, provided the peer took `u` in one commit (a
+  copy of a message that the peer rejected there is answered as rejected, and moves nothing). If
   the peer took only `e1..ei` (`i < m`) before the unit was handed again, the copies of `e1..ei` reach the peer
   before `e(i+1)`, and no run of the model places them there: rule 7 appends a copy at the end of the queue, after
   `em`. That happens in two ways: the publisher hands `e1..em` one by one and the sender crashes after the peer took
@@ -1243,10 +1449,10 @@ For each transition `t` of `E`, with `K` before and `K'` after:
    deadline plus its lag is a breach of A1, which ends the prefix, L6), and its observation is the model step's. Its
    outbox entries are the messages the model appends (L3). Extend `ρ` with the lazy receipts and the late send the
    step needs (case 3), `advance` and the step.
-5. **A commit of an invisible step**: a discard, a rejection, a replay. A rejected original is no action of `ρ`: the
-   message is not sent in `ρ` (late send), and the step is a stutter, not rule 4, which would need the message's
-   `env_send`, not enabled for a message outside the peer's protocol. For a copy (discarded, replayed), L4. In both,
-   `α(K')` is `α(K)` but for `now`, and `ρ` takes only the `advance` to the step's `now`.
+5. **A commit of an invisible step**: a discard, a rejection, a replay. A rejected original is
+   its `env_send` and the `deliver` that rule 4 rejects, or no action, as the run that lemma F of durable-l0.md chooses
+   has it (its peer may keep its contract: L0-F8); the commit stores the peer's side with both. For a copy (discarded,
+   replayed), L4. In both, `α(K')` is `α(K)` but for `now`, and `ρ` takes only the `advance` to the step's `now`.
 6. **A hand-off.** A first hand-off changes nothing of `α` (the unit is in its queue since its commit). A hand-off of
    a copy (after a restart, or the transport's own retry) changes nothing of `α` by L4 (b) and (c).
 7. **A settlement commit.** For each message of the unit in `G`, `ρ` took its `env_receive` or `lose` already (a
@@ -1330,27 +1536,31 @@ model action:
   durable-op6.md; with `peerAuth` keys, M4c, only headers whose signature verified count, durable-op6.md 11, so that no
   party without the peer's key can make a receiver outside VIZ look like one); a receiver not heard from yet is
   counted, and one that takes a unit without fencing headers is forgotten as a VIZ peer, so it is counted again (under
-  `"none"`, as built; with `peerAuth` keys an answer without fencing headers on a port whose VIZ peer is learned, or
-  configured in `peerAuth.ports`, takes nothing: it is no answer, `unknown`, and the peer stays learned, durable-op6.md
-  11.2). The one rule of the default: a unit handed again goes uncounted
-  only when every earlier attempt of it was handed by this run and answered with the fencing headers of one VIZ store,
-  the port's learned peer or, where none is learned yet, any one (the publisher's `heard`), since only then is every
-  receiver the unit reached known to be a VIZ peer, which acts on no copy (a peer is learned by a unit it takes; one
-  that has only deferred the port's first unit, or answered it 403, has answered with its headers all the same). A unit
-  a lazy receipt settled in part is the same unit: what is left of it was in each of its attempts, so it is handed
-  again, counted under the same rule. An attempt with no such answer (an answer lost: `unknown` without the headers, a
-  transport that threw; an attempt of an earlier run, which this run never heard) may have reached a receiver outside
-  VIZ that took the unit and has replaced the peer, its answer never seen, so the peer stays learned and each later
-  hand-off of the unit is counted. An explicit `copies` option overrides the default. A copy beyond
-  the budget is a breach of the monitored fault budgets (the design's ledger). N7 in 0.4 (copy insensitivity) is
-  the way to remove the budget.
+  `"none"`, as built; with `peerAuth` keys an answer without fencing headers on a port whose VIZ peer is learned with
+  keys, or configured in `peerAuth.ports`, takes nothing: it is no answer, `unknown`, and the peer stays learned,
+  durable-op6.md 11.2). The one rule of the default: a unit handed again goes uncounted only when every earlier attempt
+  of it was handed by this run and answered with the fencing headers of one VIZ store, the port's learned peer or, where
+  none is learned yet, any one (the publisher's `heard`), since only then is every receiver the unit reached known to be
+  a VIZ peer, which acts on no copy (a peer is learned by a unit it takes; one that has only deferred the port's first
+  unit, or answered it 403, has answered with its headers all the same). A unit a lazy receipt settled in part is the
+  same unit: what is left of it was in each of its attempts, so it is handed again, counted under the same rule. An
+  attempt with no such answer (an answer lost: `unknown` without the headers, a transport that threw; an attempt of an
+  earlier run, which this run never heard) may have reached a receiver outside VIZ that took the unit and has replaced
+  the peer, its answer never seen, so the peer stays learned and each later hand-off of the unit is counted. An explicit
+  `copies` option overrides the default. A copy beyond the budget is a breach of the monitored fault budgets (the
+  design's ledger); the copies of one unit handed again beyond it are one finding, with one id, reported once in a run
+  (durable-op6.md 11.5): the breach is that the unit was handed beyond the budget, each later count adds to it, and is
+  committed before its hand-off like the first. N7 in 0.4 (copy insensitivity) is the way to remove the budget.
 - **Why a VIZ peer needs no count.** Only the durable mode answers with fencing headers, and it takes a hand-off
-  of a VIZ sender as a unit that may be a retry (3.7): a copy of a unit it took is answered from its response index,
-  with no step and no commit (gate `unit`); a copy whose commit left the response horizon is a finding, not run
-  (Q10, PO11 (ii)); a copy of a unit it did not take is, for it, the unit's first receipt. So the peer acts on no
-  copy: EA4 holds for it, and by case 6 of 4.6 the sender's run without the copy (no `dup` in `ρ`) is a run of the
-  model, the peer's answer to the copy being the one it gave. The copy, if any, is the receiver's to account for, in
-  its own model, by its own monitors. A port has one receiver in the model; the store id that answered names it.
+  of a VIZ sender as a unit that may be a retry (3.7): a copy of a unit it answered is answered from its response index,
+  with no step (gate `unit`; a commit only where it raises the fence, R3); a copy whose commit left the response horizon
+  is a finding, not run (Q10, PO11 (ii)), or, when none of the unit was taken (each message rejected, or refused past
+  `max`), has its answer again, kept as long as the id of one taken (`turned`, 3.2; L0-F22 of durable-l0.md; gate `r3`),
+  or it is fenced, when an earlier run of the sender handed it (R3); a copy of a unit it did not answer is, for it, the
+  unit's first receipt. So the peer acts on no copy: EA4 holds for it, and by case 6 of 4.6 the sender's run without the
+  copy (no `dup` in `ρ`) is a run of the model, the peer's answer to the copy being the one it gave. The copy, if any,
+  is the receiver's to account for, in its own model, by its own monitors. A port has one receiver in the model; the
+  store id that answered names it.
 
 **Lemma N (a copy whose delivery changes nothing; the owner's decision).** Let `ρ` be a run of the model in which a
 copy `c` to the component, made by a `dup` (rule 7) or a `resend` (rule 8) at step `j`, is delivered at step `k` and
@@ -1369,11 +1579,60 @@ not count against `queue`), and no step acts on it (a `dup` needs an original; a
 be its fate, and `k` is). So without `j` and `k`, every other step finds the same component state, the same queues
 less `c` (each index on that queue past `c` one less), the same outputs, and budgets spent less by one `dup` and
 perhaps one `reorder`: every step stays enabled, with the same outcome. The answer the adapter sends for the
-rejection or the refusal (an error to the sender) is no model action, and the sender's protocol does not move on it
+rejection or the refusal is no model action, and the sender's protocol does not move on it
 (rule 4 moves no state). ∎
 
 The runtime spends no `dup` for such a copy (round 1's rule: a committed rejection is no receipt, and a refused step
-commits no input), and the run it reports is `ρ` without `j` and `k`, which Lemma N shows is a run of the model.
+commits no input), and the run it reports is `ρ` without `j` and `k`, which Lemma N shows is a run of the model. A
+message whose earlier deliveries were all rejected, or refused past `max`, has had no receipt: the first of its copies
+that is taken is its receipt, and spends no `dup`, though the trace that the network made spent one on that copy.
+
+**Lemma S (the run without faults).** Let `ρ` be a run of the model on a service with no `broker`, in which no step is
+refused for `queue_full`. Let `σ` be made from `ρ` so: every send and receipt of a peer, loss and copy is left out, and
+so is every delivery that is rejected, replayed or discarded; each message that the component takes, or refuses past
+`max`, is sent by its peer right before its delivery; each output is received by its peer at once; `new` gives the name
+that it gave in `ρ`; every other step (a timer, a timeout, time, a clock) stays as it is, with the same external results.
+Then `σ` is a run of the model with no fault. Its kept steps have the same events and outcomes as in `ρ`, and after each
+one the component's part of the state is the same: its variables, its place in the protocol of each port and of each
+conversation that it takes part in, its timers and clocks, and its instants. The `dedup` records are no part of it, nor
+are the memo of the pure externals and the used keys, from which an entry leaves when its value is nowhere else in the
+state, queues included.
+*Proof.* By induction on the kept steps, with this invariant: the component's part is the same in `ρ` and `σ`; every
+queue of `σ` is empty; and in each conversation of `σ` the peer's state is the component's.
+- *A step left out* changes no component's part. A send, a receipt, a loss and a copy act on a queue, the peer's state and
+  a budget (rules 1, 2, 6 to 8); a rejection and a discard return before the handler (rules 3 and 4); a replay sends the
+  replies recorded, and runs nothing.
+- *A message taken or refused past `max`.* The component's protocol takes it in the state `mv`. In `σ` the peer is in that
+  state and the queue is empty, so its send is enabled, and the delivery that follows finds the same component's part. If
+  it opens a conversation, there is room for the send: `σ` holds only conversations that the component takes part in,
+  at most `max`, and the model lets the peers open one more; one refused is removed. With `key fresh` no used key is sent
+  again: such a port has request clauses, one request open at a time, and its conversation closes only by its answer, so
+  what is still in flight at the close is a copy, which its record answers, and `σ` has left it out.
+- *The step itself* reads the component's part, the message, the instant and the external results, all as in `ρ`, and the
+  room in the queues that it sends to. Those are empty in `σ`, so a send that had room in `ρ` has it in `σ`; a step that
+  `ρ` refuses for any other cause is refused for it in `σ`.
+- *The names.* The name that `new` gave in `ρ`, or that a peer brought in, is in no part of `ρ`'s state, so in no part of
+  the component's in `σ`. One place in `σ` may still hold it: the last message of a client (kept for rule 8 alone), where in
+  `ρ` a later message, left out of `σ`, has replaced it, with the `dedup` record, the memo entry or the used key that
+  lives as long as it. No step of `σ` reads that message, since `σ` has no `resend`. There `σ` gives the value another name
+  from there on. An opaque value is only compared for equality, so any name that `σ` does not hold serves. An `ordered`
+  value takes a new value in the same place of the order among those that the component's part holds: the values are the
+  decimals, so there is one, not held by `σ`, below them all, between any two and above them all, and the client of the
+  model may pick a new one in each gap (`gaps`, lang/ordered.ts). So the names of `σ` keep the equalities and the order of
+  those of `ρ`, step by step, and a program that only compares them does the same: no outcome changes, and no event but
+  for the name. `σ` is a run of the model up to that renaming, under which a property has the same truth, since no
+  monitor holds the old value.
+- *An output.* The peer is in the state that the component sent from, so its protocol takes the message: it receives it,
+  and the queue is empty again. A timer and a timeout depend on the component's part only; a timeout empties a queue that
+  in `σ` is empty.
+No kept step spends a fault. ∎
+
+What `σ` carries over: a property on events and instants, `for each` included, since the same events have the same truth
+of it over the run (the monitor of the model picks its value at a peer's send, which `σ` has at another place). What it does
+not: `respond` without `within`, and deadlock, which are judged on the queues and the peers' states. The two exclusions are
+needed: a broker sees its redelivery and its dead letters, and a queue may be full by a `dup` alone (`cases/keyed-exchange`).
+The lemma speaks of the component's side. It gives no one run with both the copies that a receiver acted on and what
+that peer sent after them.
 
 The proof is the proof of 4.6 with case 6 replaced: a copy's hand-off is the `dup` already in `ρ`, and its delivery to
 the peer is `env_receive`; a copy to the component whose delivery changes nothing is left out of `ρ`, with the step
@@ -1394,8 +1653,25 @@ any port whose broker redelivers, one that may act on copies included; a `dead_l
 the ids of such a port are kept as on any other, for Q10).
 G1' replays the construction: for each run of G1, `ρ'` is the trace with each counted copy as `dup` right after the
 step that appended its message and its delivery as `env_receive` once it is first in its queue, run in `viz run`
-(`extendedRun` in test/conformance/harness.ts). `viz run` refusing a copy for want of budget must coincide with a
-budget breach the runtime reported, and a budget breach with such a refusal. The copies to the component the trace's
+(`extendedRun` in test/conformance/harness.ts). What it promises: every event and state of the component is that of a run
+of the model without faults, and each message handed again is a true copy of one of the first unit of its queue not yet
+settled, counted before it is handed and reported when it is beyond the `dup` budget. Three parts show it, none on the runtime's word alone.
+*Each copy, in every run:* the unit handed, the first time too, is the first of its queue that the store holds unsettled,
+as the harness reads it from the store's own list, so the copies are where L5 puts them; its messages are those that the
+store holds under its keys; the count's commit right before a unit handed again is of its port, and names exactly their
+ids; and no run makes two counts with no hand-off between them.
+*The budget, in every run:* the harness counts for itself, against the service's budgets, the copies that the transport
+got and those that a count named (a crash may cut the hand-off of these), each with the input copies that the step took
+again. The second number is beyond a budget exactly when the runtime reported a breach, and the first only then.
+*The run:* `viz run` takes `ρ'` to its end, and then no breach was reported, or refuses a copy for want of budget, and
+then one was. Only where the peer's side of `ρ'` cannot be replayed is `σ` of Lemma S, run beside the trace
+(`faultFree`), taken in place of `ρ'`: at a `dup` or a `resend` without budget, where the trace's own copy spent what the
+runtime rightly did not (Lemma N, or a copy that a timeout discarded); at a peer's send that is not enabled, since a copy
+moved that peer; and at an index of the trace that has no place in `ρ'`. No other refusal is excused. On a service with
+a broker, on any port, Lemma S is not shown, and such a run is not comparable: the gate counts it as such, and its copies
+and its budget are checked as in every run. A counted copy may
+end with the queue that a timeout empties, if it was counted before the timeout's commit; one counted after it is a
+failure, and so is a count that names no message the runtime appended. The copies to the component the trace's
 network made and never delivered (lost, discarded by a timeout, or in flight at the end) are left out of `ρ'`: the
 runtime never sees them, and the component's run is the same without them. So is an original the network lost whose
 copy was delivered, with the `dup` and the `lose`, where the trace without them is a run of the model: the runtime
@@ -1403,13 +1679,23 @@ saw one message, and the run it saw spent neither fault (the copy held no place 
 does until the delivery, so the trace without them is tried, and kept only when `viz run` takes it or refuses it for
 want of budget). So is a copy whose delivery changes nothing, with the `dup` or `resend` that made it (Lemma N): its
 delivery rejected, as `viz run` runs the trace, or the trace's last step refused for a violation. A refusal beyond
-`max` is not one (its event `~Refused` is observed by the properties). A run whose network duplicates a message
+`max` is not one (its event `~Refused` is observed by the properties). Without the copies left out, two messages of a queue
+may have the same text where `ρ` told them apart: `ρ'` delivers the first of them, the one that the model lists, and the
+state is the same. A run whose network duplicates a message
 of the component (a `dup` on a queue from the component) on a port whose budget the runtime's copies spend is outside
-EA6, and is excused only then: a refusal in a run without such a copy (for want of budget, of another step, or a
-copy a timeout discarded) fails G1', with what `viz run` said. A replay counts only when it reaches the end of `ρ'`:
+EA6, and is excused only then: any other refusal in a run without such a copy fails G1', with what `viz run` said, and
+where `σ` was tried, with what differs in it. A replay counts only when it reaches the end of `ρ'`:
 `viz run` stopping it before (a violation, or an external result missing) is a refusal too, except a violation at
 the last action of `ρ'` that is the trace's own last step and the violation the trace ends in, the same kind,
 property and message (`replayEnd`); otherwise the copies after the stop would go unchecked.
+
+*Part of a unit taken.* The transport settles a unit whole (EA5), and a trace of `viz run` may have the peer take the first
+message of a unit and act before it takes the rest. The runtime still holds the whole unit then, and may refuse a later
+step with `queue_full` where the trace has room. That is the run of the model in which the peer takes the first message
+later (4.4 places the receipt at the settlement), if there is one. So G1 asks the model: the trace up to that step, without the
+receipts of the units that are taken in part, must be a run that `viz run` refuses at the same step with `queue_full`
+(`refusedLater`), and only then is the run counted as not comparable. Where the peer cannot do the rest of the trace
+without them, the runtime refuses a step that the model takes, and the run fails.
 
 ### 4.8 What the theorems do not say
 
@@ -2091,22 +2377,28 @@ amplification. Reported, not promised (the design's step 9).
 | `retention` | retention by age (Q10 amended, L9a), in `test/durable-runtime.ts`, on the reference store and on the engine: a port with the option `aged`, its retries within `E + σ` of their commit answered from the response index (a single message and a unit), never run again and never reported; a full port (in `seen`, in the index, in the `dedup` records, and in all of them) deferring a new id, 503 `deferred` with `Retry-After` and `retry_in` from the earliest stored `ξ` of the counted entries, nothing committed and the id not recorded (its retry a first delivery at this receiver, not a copy); new ids taken once entries have expired, at the first reading past their stored `ξ` and not at it; the payload bounded by the capacity at every commit; the instants, the mark and the deferrals the same across a restart (a crash at every crash point of a step that drops expired entries); a host clock (`clock`) stepping back: reported through `onNotice`, no entry kept for a shorter time, none dropped early, and after a deferral at a reading of 100 (nothing committed) a host clock back at 50 read as 100 by the next admission of the run (the floor in memory); a unit of `k` messages taking `k` slots in each store; a unit of 2 messages on a port of capacity 1: 422 `runtime.unit_over_capacity`, nothing committed or recorded, reported through `onNotice`, and at the VIZ sender settled as a refusal (`lost` after its tries, against the loss budget), the next unit of its queue then handed and taken (no stall); a unit of 2 messages committed on a port of capacity 2, its answer lost (the sender's attempt `unknown`), a restart with capacity 1: the retry answered from the unit's record (no 422, nothing run, the sender settles it `taken` and its queue goes on), the two counted ids kept until their `ξ` and a new id deferred meanwhile, then taken; a unit of 3 messages two of whose ids are in the index: reported as a breach, not run, never 422; a unit of 2 messages committed under capacity 2 and `E` = 10 s and dropped past its `ξ`, then a restart with capacity 1 and `E` = 60 s: its retry within `B + E` deferred, not refused; on a `dedup` port with the option, a copy within `E + σ` answered from its record as the model answers it, a record the model keeps staying past `τ + E + σ` with its id and its commit's entry, the records beyond the model's leaving with their ids and entries at the first reading past it and never by count (`recordHorizon` not applied), and no Q10 `record` or horizon finding from the port's own commits; on `DEDUP_SVC`'s plain `dedup` port with capacity 1, repeated request and reply exchanges: the second request deferred while the first commit is within `E + σ`, taken at the first reading past it although the model still keeps the first record in `last`, the first commit's id, entry and record leaving at that take, and so on for every later request (no stall); a restart that raises `E` (60 s to 600 s): a retry of an id the earlier run dropped, and a new id, both deferred until the first reading past the drop bound `B` plus the new `E`, nothing committed, then the new id taken; on a keyed `dedup` port of capacity 1 (`E` = 60 s, `σ` = 5 s), conversation 1's request committed at 0 (`ξ` = 65 s) and kept by the model, conversation 2's taken at 66 s (`ξ` = 131 s), a restart at 100 s with `E` = 600 s: after every commit at most one counted id (conversation 1's entry outside the count), a new id of conversation 3 deferred until 131 s and taken at the first reading past it; a restart that lowers `σ`: no entry dropped before its commit's instant plus `E` and the larger `σ`; a restart that raises `σ` alone (5 s to 50 s, `E` unchanged): no new id deferred by `B` (`B` from each dropped commit's own `σ̂_c`); `σ̂` and `B` the same across a restart and a takeover; what a run without the option left (an entry with no `ξ`, ids seen with no entry) stamped by an observation commit at the first request that meets it, so a new id it defers, retried alone, is taken at the first reading past the fixed `ξ`; a hand-off answered from `onNotice` while a unit over the capacity holds the window settled once the window is released, the 422's `OverCapacity` still thrown; requests with no id committed with no entry of the index; `expiry + skew` beyond 2^48 ms refused when the runtime is made, and a reading whose `ξ` is not a safe integer refused before the step (no handler run), nothing committed, while a retry the response index answers at such a reading is answered (nothing run or committed) and the reading raises the floor; the option set through the internal entry only, `serveDurable` refusing it and the public option types without it; the option refused on a `requires` port, an unknown port, without `E` or `σ`, and with a capacity that is not a whole number of at least 1; the ports without the option judged as before (`idHorizon`, `R`, `evicted`), the existing gates of Q10 unchanged | L9a, Q10 amended |
 | `settle` | the publisher and the copy monitors past one hand-off and one run, in `test/durable-runtime.ts`, on the reference store and on the engine: Lemma U (a unit handed by a run that stopped cleanly, its hold lifted, then answered `lost`; a step taken from a report of the restart; a held unit behind the head one); a unit a lazy receipt settled in part, or the host settled from the report of its count; a store that throws once at the count, at a settlement or at the check after a hand-off; copies under `order none` and `reorder`; `lastId` after a copy out of place; a unit deferred before the port learned its peer; a count committed whose check cannot read, not counted again; an entry from a report of the restart's checks (a read that throws, a store breach), refused; an error of the store on one instance at the restart, which cuts no other; a mutation for each | Lemma U, 3.6, 4.7 |
 | `owes` | what a run owes after an error, in `test/durable-runtime.ts`, on the reference store and on the engine: every kind of entry (a message, a retry from the index, a finding, a deferral, a violation, a unit, a unit refused whole, a timer, a timeout, a tick, a wake, a count beyond the budget, each answer of a settlement, the restart), the store throwing once at each of its operations and the clock at each of its readings, then one next entry of each kind that pays: judged at its end, before any other, by the test's own reading of the store, it has armed, reported and handed all that is owed; then the same timers, breaches, hand-offs (none in flight handed again, each marked `again` or not) and state as in the run without the error; the entries are listed from the runtime's code. A payment from a state a later run fenced, or an older one, gives nothing; an error of the host in a payment reaches it whatever the entry throws; a restart whose store goes back on one instance recovers the others; an entry that meets several errors gives each; a publisher cut by a callback of the host leaves its unit owed; an entry that makes no operation and reads no clock fails the gate; a 412 whose stop record cannot be written is told; a clock whose reading is refused; what `onOwed` is told. A mutation for each place that marks or pays | rule O (3.9), rule H, Q12, F3, Q7 |
-| `owes-rate` | how often an instance is tried again, in `test/durable-runtime.ts`, over HTTP, on the reference store and on the engine: each callback of the host a retry calls, the clock (it throws, or goes back) and each operation of the store failing for ever, crossed with a request, ten of them, a firing whose step is taken, one whose step is refused, a wake, a settlement and the restart, each seen to be made; the instance has two queues, whose peers take nothing meanwhile. Over five `retryDelay`s each wake has a cause of its own a `retryDelay` before it (a mark, or the last attempt of a queue), no unit is handed again sooner but by a step taken, the firings are no more than the payments, and the calls are bounded; a cell in which what fails is never called says why, and once the failure ends all that is owed is given, by the committed state. A mutation for each pause removed, and for each halved | rule O (3.9) |
-| `edges` | 3.9 (4) in `test/durable-runtime.ts`, on the reference store and on the engine: callbacks that take an entry at every call, over the runtime and over HTTP, their calls counted; and single cases of rules O and H and of 11.5: a quarantine, a stop, a commit or a timer's restart from within a callback, a timeout and a replayed copy that hand a paused unit, errors with 20,000 causes, in a circle, or without end; a mutation for each | rules O and H, 11.5, Q12 |
-| `nested` | the rules of 3.9 on random runs, in `test/durable-runtime.ts`, on the reference store and on the engine: three instances after a restart, entries of every kind (a request, a unit, a retry, a refusal, a rejection, one beyond `max`, a firing, a tick, a wake asked for, an answer), taken by the host and, up to three deep, by each of its callbacks (the clock and the externals included), which let the errors of these through or not; the store, the clock and the callbacks throwing at random, at times one error object again and again, or what can hold no other error, and a store that goes back. (a) Nothing owed once the wakes asked for have run, no instance quarantined whose store did not go back, no run stopped but by a callback; (b) every error met given by the entry that met it, with all that came with it, a store breach too, and none else; (c) no unit handed while in flight, nor in its pause but by a step taken. Every callback is seen to take entries, to let an error through and to throw, on each store; a mutation for each rule | rules O and H, 11.5 |
+| `owes-rate` | how often an instance is tried again, in `test/durable-runtime.ts`, over HTTP, on the reference store and on the engine: each callback of the host a retry calls, the clock (it throws, or goes back) and each operation of the store failing for ever, crossed with a request, ten of them, a firing whose step is taken, one whose step is refused, a wake, a settlement and the restart, each seen to be made; the instance has two queues, whose peers take nothing meanwhile. Over five `retryDelay`s each wake has a cause of its own a `retryDelay` before it (a mark, or the last attempt of a queue), no unit is handed again sooner but by a step taken, the firings are no more than the payments, and the calls are bounded, for each round of an entry or a wake, by what one round makes; the units' outcomes unknown, alone and with each kind of error that marks, also over forty `retryDelay`s with each wait lengthened by up to half at random, so that no two causes keep falling together: a wake for each unknown hand-off fails there every time; a cell in which what fails is never called says why, and once the failure ends all that is owed is given, by the committed state. A mutation for each pause removed, and for each halved | rule O (3.9) |
+| `edges` | 3.9 (4) in `test/durable-runtime.ts`, on the reference store and on the engine: every callback but `onError`, taking an entry at every call, over the runtime and over HTTP, their calls counted; a `binds` that throws, at a hand-off or at a settlement, or that takes an entry; one error thrown by the clock and then by the store; answers given again at every read; and single cases of rules O and H and of 11.5: a quarantine, a stop, a commit or a timer's restart from within a callback, a timeout and a replayed copy that hand a paused unit; a mutation for each | rules O and H, 11.5, Q12 |
+| `errors` | 3.9, in `test/durable-runtime.ts`, on the reference store and on the engine, over the runtime and over HTTP: errors with 100,000 causes and one fewer, in a circle, or without end, errors that cannot be read (getters that throw, a revoked proxy), also at a request and a timer of either adapter, the readings of an error that holds 100,000 others, counted, and an error let through by an entry of another runtime; a mutation for each | rule H |
+| `error-bounds` | the two bounds of rule H (3.9), in `test/durable-runtime.ts`, on the reference store: what is read and written of plain objects in chains, shared, wide or beside long messages, counted; a step's own error, or what came with an error, beside a list that takes the whole bound or an error without end; lists that hold only themselves, are empty or stop half way; the text of wide objects, of lists JSON cannot write and of messages that are objects; the reports of one timer's step; an error thrown again with a `hostError` of its own; a NaN, a -0 and a function thrown; a mutation for each | rule H |
+| `nested` | the rules of 3.9 on random runs, in `test/durable-runtime.ts`, on the reference store and on the engine: three instances after a restart, entries of every kind (a request, a unit, a retry, a refusal, a rejection, one beyond `max`, a firing, a tick, a wake asked for, an answer), taken by the host and, up to three deep, by each of its callbacks (the clock and the externals included), which let the errors of these through or not; the store, the clock and the callbacks throwing at random, at times one error object again and again, or what can hold no other error, and a store that goes back. (a) Nothing owed once the wakes asked for have run, no instance quarantined whose store did not go back, no run stopped but by a callback, nothing given of an instance once it is quarantined; (b) every error met given by the entry that met it, with all that came with it, and none else, and a store breach by every entry going on on its instance; (c) no unit handed while in flight, nor in its pause but by a step taken. Every callback is seen to take entries, to let an error through and to throw, on each store. By hand, so that no draw decides it: an error object that the host throws in two runs of one process, which gives at the second nothing that it met at the first. A mutation for each rule, here or in `owes` | rules O and H, 11.5 |
 | `refused` | what the other gates do not ask of the runtime, in `test/durable-runtime.ts`: a refused or deferred step is not recorded and its retry runs; a stale firing commits nothing; an answer of an earlier hand-off, or a second one, settles nothing; an entry inside another entry's window on its instance is refused; a store that misbehaves (a commit answered `ok` and not made, a store that goes back) at each point where an effect follows: nothing acknowledged or handed after the check that finds it; a mutation for each | 3.3, 3.5, 5.4 |
-| `peer-auth` | authenticated peers, durable-op6.md 11.7 | OI-13 (a), Lemmas AP and AR |
+| `timers` | what both HTTP adapters read of the host outside a step, in `test/durable-runtime.ts`, on the reference store and on the engine: a clock that throws (a getter too), gives no whole ms, goes back, is low once, twice or for a while, or closes the adapter, in the callback of a timer or of a contract timeout, at the firing, when a timer is armed, or for ever, the lateness of the timer and the number of its readings bounded, also after a high reading and on a clock that stands before the deadline (rule O (5)), an error of another instance's entry that a hook lets through, and `peers` that cannot be read: nothing uncaught, the timer kept and fired once, reports a pause apart, none after `close`; an error of the clock at a request, written but for one of a reading to arm a timer once the adapter is closed, and the same at a wake and a settlement, also of a clock that throws one object at every reading, in either order of the two; and a port already taken refused with nothing left running, and a later error of the server not swallowed | rule O at the adapters |
+| `peer-auth` | authenticated peers, durable-op6.md 11.7 | OI-13 (a), Lemmas AP, AR and AT |
 | `peer-handoffs` | the hand-offs of authenticated peers at the edges of what HTTP and a host carry, durable-op6.md 11.7 | 11.2, 11.5, D-FT-1 |
 | `peer-waits` | the units that wait, over HTTP, durable-op6.md 11.7 | Lemma U, 11.2, 11.5 |
+| `stop` | nothing committed, answered or handed after the stop record, whichever call of the host stops the run; nor on an instance one of them had quarantined, whose entry ends with that breach, durable-op6.md 11.7 | R6, Fact S (durable-op6.md 6.3), Q12 |
+| `stderr` | neither the key of a conversation nor a field of a message on standard error, nor a control character of a client's, for a host with no hook, durable-op6.md 11.7 | durable-op6.md 11.2, 11.5 |
+| `operator` | the units no answer settles, on the runtime and over HTTP, durable-op6.md 11.7: the operator's settlement of one, and the copies of one beyond the `dup` budget as one finding | OU, Lemma U, 4.7, PO11 (ii) |
 
 | | Milestone | Size |
 |---|---|---|
 | M1 | This document reviewed; decisions Q1 to Q20 taken; OP-1 settled | — (done: accepted by the owner, 2026-12-17) |
 | M2 | L0 proved (written, with G7: durable-l0.md); F1's fix (a replay keeps the replies' ids), which this row listed as done but which landed only with M4a, for the 0.1 runtime and the durable one alike; the fixes of L0-F1 to L0-F7, which remove C1 to C5 (C4f named); C4r and L0-G closed by the deferral c2 and lemma F (durable-l0.md 5.2, 6.4a) | the lemma document and its check (written); a small change in `apply` (F1's, made with M4a); the fixes of L0-F1 to L0-F7 in the runtime and the HTTP adapter, and c2 (done) |
 | M3 | The store interface, the reference model, CHECK, the fault-injecting store; D1 in the deletion rule; `test:durable-p5` (the bounded check of P5); fencing at the interface (`fence`, the generation in `commit`, K6, D2's holds) and `test:durable-op6`; G2. **Built:** `packages/vizlang/src/runtime/store/`; G2 on a small runtime written in the test (its converse across 8.1's runs is M4a's, in `test:durable-runtime`), and the mutations of G6 that M3's code carries (D1 removed, the version check, R1, R2's K6, R4's holds, the deletion rule without the `acknowledged` mark or the response horizon), in `packages/vizlang/test/durable-store.ts` (`npm run test:durable-store --workspace vizlang`; `npm test` runs it reduced), which also checks the code against the models of `test:durable-p5` and `test:durable-op6` | about 600 lines and tests (done) |
-| M4 | The durable runtime on the reference store: payload, STEP, PUBLISH, RESTART, observation commits, the response index and the `acknowledged` marks, the unit receipt, the monitors of 4.7 and Q10, PO11 restated (F3), the HTTP adapter's durable mode (F4, Q8), its fencing headers and the receivers' rule (durable-op6.md R3); G1, G6. **M4a built:** `packages/vizlang/src/runtime/durable/` (`DurableRuntime`, opt-in; of the 0.1 runtime it changes only F1, below, and adds `exportInstance` and `importInstance`), on the store of M3: the payload (3.2: the 0.1 instance, the response index and the count of entries it has dropped, the breaches not yet reported), STEP with the checks after the commit and after the acknowledgement, the sequential publisher with Q1's units and Q3's `unknown` (kept in flight, never settled `lost`, nor by a later attempt answered `lost`, nor after a takeover: 3.5), RESTART (R5, every instance checked before any is acted on, the reports of F3, the timers re-armed), observation commits, the retry answered from the response index (in the shape of the entry asked: a delivery, or a unit), the unit receipt in one commit (refused whole if a member does not take its message, a unit of one message included); fencing in the runtime (the generation on every commit, K6 and a commit answered `fenced` stop the run as a crash, R6's stop flag tested at every effect, its stop record, its tombstones and its listing of the stop records before the read); Q7's monotonic clock; and F1's fix, in the runtime itself, so for the 0.1 runtime and the durable one alike (`Instance.replies`, by the record's port, conversation key and id: a replay keeps the replies' ids, and each copy is settled by an identity of its own, `Outbound.ref`; the M2 row had listed it as done before it was). Where the design is silent, M4a chooses, each choice stated at the code that makes it and listed in the CHANGELOG. Its gates are in `packages/vizlang/test/durable-runtime.ts` (`npm run test:durable-runtime --workspace vizlang`; `npm test` runs it reduced): G1 on every conformance trace of every example and conformance case, compared with `viz run` after every step (a crash at every crash point reached; a second crash at each of the next three points, on every trace of a pair with at most 250 traces and on an even sample of 250 of the others; the runs a crash takes outside a step-by-step comparison, a copy answered from the response index after a crash being the model's run without the copy, are counted), G2's converse on those runs, the order of checks and effects, PUBLISH (with wakes nested at π1 and π3), the unit receipt and the answers' shapes, RESTART (no wake before it; a loss after the takeover; a unit answered `unknown` to a run that crashed, at every crash point of its script, and `lost` to the next run, at the takeover or after its first commit), R2, R5, R6, Q7, an acknowledgement that throws, and F1 on small components (the 0.1 runtime's included), and the mutations of G6 that M4a's code carries (no post-ack check; replay with new ids; the restart acting before checking every instance; the publisher not sequential; units split; a unit receipt in one commit per message; R5 removed; R2's stop removed in the runtime; R6's mark, flag, stop record and listing, each removed or moved; a wake before the restart; a unit with a rejected member committed; a unit of one message an ordinary delivery; an answer in the index's shape; the index read through the prototype; a retry that leaves waiting settlements waiting; an acknowledgement's error that cuts the work after the commit; the publisher's attempt reserved after π1, or freed by another attempt's settlement; a loss settled after `unknown`, or after a takeover, or on a held unit; a copy settled by its shared id; reply ids kept without the conversation; a copy's ref without its runtime's run; Q10 not applied to a unit; Q10 judged by the index's length under the current horizon only; the waiting settlements taken off all at once; the memory of `unknown` answers never pruned; a loss reported inside the window), each of which fails a gate. **M4b-1 built:** the receivers' rule R3 in the runtime (the payload's `fence`, per sending store, raised by the step that takes a message and by the settlement that takes an answer; a message of a lower generation refused with `StaleGeneration` before the response index is read, so a stale retry too; an answer of a lower generation no answer, the unit `unknown`; a hand-off answered `fenced` stops the run, 2.4), each hand-off carrying the store's id, the handing run's generation and the echo of the receiving store's generation (R4's lift by the echo, for an echo of this store only); the store's id at the store interface (`id`, the same for every run on a store); the HTTP adapter's durable mode (`serveDurable` in `http.ts`: the fencing headers `Viz-Store`, `Viz-Generation`, `Viz-Fence` and `Viz-Fence-Store`, 412 for a refused generation, `Idempotency-Key` as the message id answered from the commit record (F4, Q8), units of several messages in one POST and a VIZ sender's single-message hand-off received as a unit of one, a unit taken only on a 2xx answer, the stop flag tested in the same turn as each request's bytes are handed to the socket, each try bounded by its timeout from its start, a stopped run answering nothing, a timer's breach or refusal reported to `onError` without the host's hook); OL (`operatorStop`: a reason required, the command logged before the record is written, each record read once and marked as the operator's, the lifts on it counted, every operator record listed in a breach report); PO11 restated (po11-proof.md section 9); and the gates on the storage engine as well as on the reference store (R3, OL and the HTTP adapter on both, and G1 on the engine for five pairs, a crash at every crash point reached and a second at the next ones). Its gates: `r3`, `ol`, `f3`, `http` and `g1-engine` in `test/durable-runtime.ts`, and 92 more mutations of G6, each failing a gate (F3's report at the restart, its id, its end at the next commit, a `schedule` or an `onBreach` that throws (at a step, and at the restart, whose recovery goes on, a transport that throws included, and throws the first error at its end), a run without `onBreach` (its restart, its steps, a host error, a transport's included, thrown in place of the answer without its breaches), a first tick outside the date ranges, a store breach's report or a wall clock notice that throws; R3's refusal, fence, `__proto__`-safe fence, refusal of a retry, a retry answered from the index at a higher generation, an indexed rejection that raises the fence, stale answer, `fenced` answer, a `lost` answer's generation not taken or its store named the receiver, echo ignored or of any store or not sent; the hand-off's generation; OL's log, its order, its mark, its listing, its count, a rewrite, no reason, a record that cannot be read (marked known, aborting, not read again, its earlier lifts not counted); the adapter's Q8, `Idempotency-Key` as id, answer headers, `Viz-Fence`, 412, a lost unit's answering run, stop flag, answers after the stop, peer URL through the prototype, timers left by a failed restart or a failed listen, a unit of one received or taken as a 0.1 delivery, a try bounded only once connected, a pause not cut by a close, `onError`'s rejection, a timer's breach or refusal dropped, a timer step's error reported as one, a host clock that closes the adapter (a step dispatched, a timer armed after the close) or that throws in a timer's callback (not reported), a transport that throws leaving the publisher busy, a `lost` answer whose earlier tries' stale answers are forgotten (by the sender, or by the runtime), a request that cannot be built left `unknown`, an answer after the close settled, a `listen` that throws at once leaving timers armed; rule H of po11-proof.md section 9 (one queue's transport error cutting the others, a waiting settlement's cutting the ones after it, a StepError without its commit's id, a peer's stop or store breach taken for the run's own, an `onUnknown` error replacing the transport's) and rule S (a try in flight left by the shutdown, a hand-off with no peer URL settled after it); a refused step's StepError or the adapter's timer breach report (of a step that threw, or that returned) without the commit's id, or no commit id kept for a returned answer; a rejected delivery that fences or lifts holds; a stale `fenced` answer that stops the run; a request body buffered whatever its size; a step's own StepError dropping its onBreach error; D-FT-1's take point (a failure past it answered as a refusal, a step's commit or an indexed retry not counted past it, a 5xx of a receiver outside VIZ taken for a refusal), an indexed rejection answered as a taken unit; the engine's store id per run). **M4b-2 built:** the monitors of 4.7 in the payload (`mon`: on each provides port without `dedup`, the ids taken and each queue's `lastId`; the copies counted against each `dup` budget): an input copy runs the handler and is a breach when its id is not its queue's last (a copy out of place) or when no budget of its port is left, and a copy the runtime answers from a `dedup` record or discards on a requires port spends a `dup` too (a broker's redelivery none, on any port whose broker redelivers, `redeliver`; a copy whose delivery changes nothing none, Lemma N, the owner's decision); one rule of occurrence identity and absorption (po11-proof.md section 9): A2 and A3 each count their own observations in the instance and A1 places an occurrence by the deadline's arming and its generation, both kept only when the instance is committed, an occurrence identified by that place, and kept in the payload (`known`) until the committed instance has passed it (`Runtime.absorbed`), a tick committing when it would drop one; a unit handed again to a receiver that may act on copies (`copies`; by default every receiver but a learned VIZ peer, Q16, the owner's choice, and that peer too for a unit an earlier attempt of which it did not answer with its fencing headers in this run) is counted by an observation commit before it is handed (PUBLISH line 3), a copy beyond the budget a breach that commit records, and the HTTP adapter's transport no longer tries a unit again after a try with no answer, which would be a copy uncounted (the unit is `unknown`, and the publisher hands it again, counted, after `retryDelay`); Q10's bounds (`idHorizon`, at least 1, default 4,096 ids per port, the oldest dropped first but never the id of a record kept; `recordHorizon`, default 64 `dedup` records beyond the model's per port) and its breach for a copy whose record was dropped while its id is kept, and a retry beyond the response horizon on a provides port without `dedup` (its ids are the monitors'); G1's runs for Theorem 1' (G1'), on both stores: in every run of `g1` and `g1-engine` the receivers act on copies, each unit handed again must be counted, by the commit just before its hand-off, one `dup` of its port per copy or a breach for those beyond the budget, no budget spent past its size, and the extended run `ρ'` (4.7, as built) is run in `viz run`, its refusal for want of budget coinciding with a budget breach reported and the converse (quick: 371 copies replayed on the reference store, 48 on the engine, where `g1-engine` gains order-lease, a pair with a `dup` budget; the gate fails if none is); O2 (b) (`stopLifts` in `store/rule.ts`): a hold none of whose lower runs may still act (the stop record of each, its own after its last effect, Fact S, or the operator's, OL, found by the listing before the read) is lifted, also on an entry a lazy receipt settled, and released by a later commit, the hold judged being the one the commit keeps (raised by its own R4, `heldAfterR4`), the lifts on an operator's record counted; PO11 met in the two cases M4b-1 left open (po11-proof.md section 9): a breach of a unit refused whole identified by its occurrences in the monitors' ledgers (its id the same at every retry, recorded and reported once), and a finding before any step committed with a deterministic id; the HTTP adapter's durable mode reporting each breach through `onBreach`, its own writing to stderr with the id when the host gives none, never to `onError` as well; `maxBody` on both adapters. Its gates: `identity` (the rule explored: seeded random sequences of entries on a service with date clocks, a timeline and a lag, the clock moving on between a unit's members or not, against an oracle that numbers A2's and A3's observations and follows A1's armings itself: every occurrence reported, under one id across every report and retry, and none kept past its absorption), `copies` (both stores; an id repeated within a unit on a requires port counted as a copy; the queues' last ids of a keyed port bounded; Q16's default: a learned VIZ peer not counted, an explicit option still counting it, a receiver outside VIZ that takes a unit forgetting it, one whose answer was lost leaving every later hand-off of the unit counted, as a unit an earlier run handed), `f3` (a refused step's `StepError` with its observation commit's id; `commitOf`) and `http` extended (its servers' breaches dropped where a test does not check the default hook, so that no gate is failed by another test's report), `ol` with the holds (a hold run 3's R4 raises over a run 2 that has not stopped kept), the store's `ref` with O2 (b) judged on the hold R4 raises in the same commit (mutation `o2b-read-hold`), G1' in `g1` and `g1-engine` and its own checks on crafted runs in `g1x` (the reduction of `ρ'`, a replay taken only when it reaches the end of `ρ'`, and the verdict, which no mutation of src/ reaches, and one mutation of the harness does: `g1x-replay-short`, a replay that `viz run` stops early taken as complete), and 79 more mutations of G6, each failing a gate (a copy's breach left out of its answer; an id repeated within a unit uncounted; A2's observations numbered on another monitor's count, or taken from A3's while it has none; an A1 identity by its observation's number, absorbed by a commit whose lag monitor did not run, or kept after its deadline was armed again; a rejected delivery's id monitored; `idHorizon` 0 taken; an `onOccurrences` that throws skipping the report or replacing the `StepError`; A3 episodes numbered by the observations outside only; A2 moves identified by their readings only; a refused unit's retry without its id; Q16's default counting a learned VIZ peer, skipping an unheard receiver, ignoring the explicit option, keeping a VIZ peer a receiver outside VIZ replaced, or skipping a unit by the port's peer alone, after an answer without fencing headers, or after a restart; an input copy unmonitored, out of place unchecked, spending nothing; the monitors not stored; `seen` or the queues' last ids unbounded; a unit handed again uncounted, counted by default for no receiver, counted with no commit, or handed before its count; the transport trying a unit again itself; the monitors' ids not read for Q10; a dropped record unchecked, unbounded or unremembered; a finding's id per run, uncommitted, or reported twice; a refused unit's breach identified by its commit, recorded again, or its occurrence's identity unstable; no lift of a hold by the stop records, a lift while a lower run may act, its count lost; `maxBody` ignored; G1''s replay: a copy spending past its budget, reported beyond it early, spending another port's budget, left out of its count's record, or a copy the runtime answers or discards spending nothing; and, from the review of M4b-2, a new id numbered by a spread of every id kept, a prune reading the ids seen of another port for a dropped record, one id kept as the last of many queues, a hold's listing not repeated while it waits on a stop record, a rejected id on a `dedup` port taken for a copy, an exchange port's dropped record looked up by the host's key, the run's memory of reported occurrences never pruned, a copy in another conversation than its original run as a new record, a unit member whose record an earlier member of the same unit dropped run, the breaches its earlier members found then not reported or reported after the finding, a retry's `StepError` holding an occurrence recorded before and a new one without an id or with the earlier record's, a `StepError`'s `ids` out of line with its breaches, left undefined, matched to the records by text, or missing for a finding or for a host error after a commit), and 4 of M4b-1's retargeted where the rule of one report changed what they break (`http-timer-breach-dropped`, `http-timer-breach-no-id`, `http-timer-delivery-no-id`, `http-steperror-one-report`). **Owner decisions on M4b-1:** the echo's own header `Viz-Fence-Store` is approved (durable-op6.md 2.2); a held outbox entry that a lazy receipt settles keeps its hold until the stop records lift it (O2 (b), built in M4b-2). **Owner decisions on M4b-2:** PO11's solutions (i) and (ii) (po11-proof.md section 9), and option (a), the adapter's own `onBreach` when the host gives none (a cap on the pending breaches rejected); a copy
+| M4 | The durable runtime on the reference store: payload, STEP, PUBLISH, RESTART, observation commits, the response index and the `acknowledged` marks, the unit receipt, the monitors of 4.7 and Q10, PO11 restated (F3), the HTTP adapter's durable mode (F4, Q8), its fencing headers and the receivers' rule (durable-op6.md R3); G1, G6. **M4a built:** `packages/vizlang/src/runtime/durable/` (`DurableRuntime`, opt-in; of the 0.1 runtime it changes only F1, below, and adds `exportInstance` and `importInstance`), on the store of M3: the payload (3.2: the 0.1 instance, the response index and the count of entries it has dropped, the breaches not yet reported), STEP with the checks after the commit and after the acknowledgement, the sequential publisher with Q1's units and Q3's `unknown` (kept in flight, never settled `lost`, nor by a later attempt answered `lost`, nor after a takeover: 3.5), RESTART (R5, every instance checked before any is acted on, the reports of F3, the timers re-armed), observation commits, the retry answered from the response index (in the shape of the entry asked: a delivery, or a unit), the unit receipt in one commit (refused whole if a member is deferred or its step refused for a violation, a unit of one message included; at first also if a member was rejected: durable-l0.md, L0-F16); fencing in the runtime (the generation on every commit, K6 and a commit answered `fenced` stop the run as a crash, R6's stop flag tested at every effect, its stop record, its tombstones and its listing of the stop records before the read); Q7's monotonic clock; and F1's fix, in the runtime itself, so for the 0.1 runtime and the durable one alike (`Instance.replies`, by the record's port, conversation key and id: a replay keeps the replies' ids, and each copy is settled by an identity of its own, `Outbound.ref`; the M2 row had listed it as done before it was). Where the design is silent, M4a chooses, each choice stated at the code that makes it and listed in the CHANGELOG. Its gates are in `packages/vizlang/test/durable-runtime.ts` (`npm run test:durable-runtime --workspace vizlang`; `npm test` runs it reduced): G1 on every conformance trace of every example and conformance case, compared with `viz run` after every step (a crash at every crash point reached; a second crash at each of the next three points, on every trace of a pair with at most 250 traces and on an even sample of 250 of the others; the runs a crash takes outside a step-by-step comparison, a copy answered from the response index after a crash being the model's run without the copy, are counted), G2's converse on those runs, the order of checks and effects, PUBLISH (with wakes nested at π1 and π3), the unit receipt and the answers' shapes, RESTART (no wake before it; a loss after the takeover; a unit answered `unknown` to a run that crashed, at every crash point of its script, and `lost` to the next run, at the takeover or after its first commit), R2, R5, R6, Q7, an acknowledgement that throws, and F1 on small components (the 0.1 runtime's included), and the mutations of G6 that M4a's code carries (no post-ack check; replay with new ids; the restart acting before checking every instance; the publisher not sequential; units split; a unit receipt in one commit per message; R5 removed; R2's stop removed in the runtime; R6's mark, flag, stop record and listing, each removed or moved; a wake before the restart; a unit with a member refused for a violation committed; a unit of one message an ordinary delivery; an answer in the index's shape; the index read through the prototype; a retry that leaves waiting settlements waiting; an acknowledgement's error that cuts the work after the commit; the publisher's attempt reserved after π1, or freed by another attempt's settlement; a loss settled after `unknown`, or after a takeover, or on a held unit; a copy settled by its shared id; reply ids kept without the conversation; a copy's ref without its runtime's run; Q10 not applied to a unit; Q10 judged by the index's length under the current horizon only; the waiting settlements taken off all at once; the memory of `unknown` answers never pruned; a loss reported inside the window), each of which fails a gate. **M4b-1 built:** the receivers' rule R3 in the runtime (the payload's `fence`, per sending store, raised by the step that takes a message and by the settlement that takes an answer; a message of a lower generation refused with `StaleGeneration` before the response index is read, so a stale retry too; an answer of a lower generation no answer, the unit `unknown`; a hand-off answered `fenced` stops the run, 2.4), each hand-off carrying the store's id, the handing run's generation and the echo of the receiving store's generation (R4's lift by the echo, for an echo of this store only); the store's id at the store interface (`id`, the same for every run on a store); the HTTP adapter's durable mode (`serveDurable` in `http.ts`: the fencing headers `Viz-Store`, `Viz-Generation`, `Viz-Fence` and `Viz-Fence-Store`, 412 for a refused generation, `Idempotency-Key` as the message id answered from the commit record (F4, Q8), units of several messages in one POST and a VIZ sender's single-message hand-off received as a unit of one, a unit taken only on a 2xx answer, the stop flag tested in the same turn as each request's bytes are handed to the socket, each try bounded by its timeout from its start, a stopped run answering nothing, a timer's breach or refusal reported to `onError` without the host's hook); OL (`operatorStop`: a reason required, the command logged before the record is written, each record read once and marked as the operator's, the lifts on it counted, every operator record listed in a breach report); PO11 restated (po11-proof.md section 9); and the gates on the storage engine as well as on the reference store (R3, OL and the HTTP adapter on both, and G1 on the engine for five pairs, a crash at every crash point reached and a second at the next ones). Its gates: `r3`, `ol`, `f3`, `http` and `g1-engine` in `test/durable-runtime.ts`, and 92 more mutations of G6, each failing a gate (F3's report at the restart, its id, its end at the next commit, a `schedule` or an `onBreach` that throws (at a step, and at the restart, whose recovery goes on, a transport that throws included, and throws the first error at its end), a run without `onBreach` (its restart, its steps, a host error, a transport's included, thrown in place of the answer without its breaches), a first tick outside the date ranges, a store breach's report or a wall clock notice that throws; R3's refusal, fence, `__proto__`-safe fence, refusal of a retry, a retry answered from the index at a higher generation, an indexed rejection that raises the fence, stale answer, `fenced` answer, a `lost` answer's generation not taken or its store named the receiver, echo ignored or of any store or not sent; the hand-off's generation; OL's log, its order, its mark, its listing, its count, a rewrite, no reason, a record that cannot be read (marked known, aborting, not read again, its earlier lifts not counted); the adapter's Q8, `Idempotency-Key` as id, answer headers, `Viz-Fence`, 412, a lost unit's answering run, stop flag, answers after the stop, peer URL through the prototype, timers left by a failed restart or a failed listen, a unit of one received or taken as a 0.1 delivery, a try bounded only once connected, a pause not cut by a close, `onError`'s rejection, a timer's breach or refusal dropped, a timer step's error reported as one, a host clock that closes the adapter (a step dispatched, a timer armed after the close) or that throws in a timer's callback (not reported), a transport that throws leaving the publisher busy, a `lost` answer whose earlier tries' stale answers are forgotten (by the sender, or by the runtime), a request that cannot be built left `unknown`, an answer after the close settled, a `listen` that throws at once leaving timers armed; rule H of po11-proof.md section 9 (one queue's transport error cutting the others, a waiting settlement's cutting the ones after it, a StepError without its commit's id, a peer's stop or store breach taken for the run's own, an `onUnknown` error replacing the transport's) and rule S (a try in flight left by the shutdown, a hand-off with no peer URL settled after it); a refused step's StepError or the adapter's timer breach report (of a step that threw, or that returned) without the commit's id, or no commit id kept for a returned answer; a rejected delivery that fences or lifts holds; a stale `fenced` answer that stops the run; a request body buffered whatever its size; a step's own StepError dropping its onBreach error; D-FT-1's take point (a failure past it answered as a refusal, a step's commit or an indexed retry not counted past it, a 5xx of a receiver outside VIZ taken for a refusal), an indexed rejection answered as a taken unit; the engine's store id per run). **M4b-2 built:** the monitors of 4.7 in the payload (`mon`: on each provides port without `dedup`, the ids taken and each queue's `lastId`; the copies counted against each `dup` budget): an input copy runs the handler and is a breach when its id is not its queue's last (a copy out of place) or when no budget of its port is left, and a copy the runtime answers from a `dedup` record or discards on a requires port spends a `dup` too (a broker's redelivery none, on any port whose broker redelivers, `redeliver`; a copy whose delivery changes nothing none, Lemma N, the owner's decision); one rule of occurrence identity and absorption (po11-proof.md section 9): A2 and A3 each count their own observations in the instance and A1 places an occurrence by the deadline's arming and its generation, both kept only when the instance is committed, an occurrence identified by that place, and kept in the payload (`known`) until the committed instance has passed it (`Runtime.absorbed`), a tick committing when it would drop one; a unit handed again to a receiver that may act on copies (`copies`; by default every receiver but a learned VIZ peer, Q16, the owner's choice, and that peer too for a unit an earlier attempt of which it did not answer with its fencing headers in this run) is counted by an observation commit before it is handed (PUBLISH line 3), a copy beyond the budget a breach that commit records, and the HTTP adapter's transport no longer tries a unit again after a try with no answer, which would be a copy uncounted (the unit is `unknown`, and the publisher hands it again, counted, after `retryDelay`); Q10's bounds (`idHorizon`, at least 1, default 4,096 ids per port, the oldest dropped first but never the id of a record kept; `recordHorizon`, default 64 `dedup` records beyond the model's per port) and its breach for a copy whose record was dropped while its id is kept, and a retry beyond the response horizon on a provides port without `dedup` (its ids are the monitors'); G1's runs for Theorem 1' (G1'), on both stores: in every run of `g1` and `g1-engine` the receivers act on copies, each unit handed again must be counted, by the commit just before its hand-off, one `dup` of its port per copy or a breach for those beyond the budget, no budget spent past its size, and the extended run `ρ'` (4.7, as built) is run in `viz run`, its refusal for want of budget coinciding with a budget breach reported and the converse (quick: 371 copies replayed on the reference store, 48 on the engine, where `g1-engine` gains order-lease, a pair with a `dup` budget; the gate fails if none is); O2 (b) (`stopLifts` in `store/rule.ts`): a hold none of whose lower runs may still act (the stop record of each, its own after its last effect, Fact S, or the operator's, OL, found by the listing before the read) is lifted, also on an entry a lazy receipt settled, and released by a later commit, the hold judged being the one the commit keeps (raised by its own R4, `heldAfterR4`), the lifts on an operator's record counted; PO11 met in the two cases M4b-1 left open (po11-proof.md section 9): a breach of a unit refused whole identified by its occurrences in the monitors' ledgers (its id the same at every retry, recorded and reported once), and a finding before any step committed with a deterministic id; the HTTP adapter's durable mode reporting each breach through `onBreach`, its own writing to stderr with the id when the host gives none, never to `onError` as well; `maxBody` on both adapters. Its gates: `identity` (the rule explored: seeded random sequences of entries on a service with date clocks, a timeline and a lag, the clock moving on between a unit's members or not, against an oracle that numbers A2's and A3's observations and follows A1's armings itself: every occurrence reported, under one id across every report and retry, and none kept past its absorption), `copies` (both stores; an id repeated within a unit on a requires port counted as a copy; the queues' last ids of a keyed port bounded; Q16's default: a learned VIZ peer not counted, an explicit option still counting it, a receiver outside VIZ that takes a unit forgetting it, one whose answer was lost leaving every later hand-off of the unit counted, as a unit an earlier run handed), `f3` (a refused step's `StepError` with its observation commit's id; `commitOf`) and `http` extended (its servers' breaches dropped where a test does not check the default hook, so that no gate is failed by another test's report), `ol` with the holds (a hold run 3's R4 raises over a run 2 that has not stopped kept), the store's `ref` with O2 (b) judged on the hold R4 raises in the same commit (mutation `o2b-read-hold`), G1' in `g1` and `g1-engine` and its own checks on crafted runs in `g1x` (the reduction of `ρ'`, a replay taken only when it reaches the end of `ρ'`, and the verdict, which no mutation of src/ reaches, and one mutation of the harness does: `g1x-replay-short`, a replay that `viz run` stops early taken as complete), and 79 more mutations of G6, each failing a gate (a copy's breach left out of its answer; an id repeated within a unit uncounted; A2's observations numbered on another monitor's count, or taken from A3's while it has none; an A1 identity by its observation's number, absorbed by a commit whose lag monitor did not run, or kept after its deadline was armed again; a rejected delivery's id monitored; `idHorizon` 0 taken; an `onOccurrences` that throws skipping the report or replacing the `StepError`; A3 episodes numbered by the observations outside only; A2 moves identified by their readings only; a refused unit's retry without its id; Q16's default counting a learned VIZ peer, skipping an unheard receiver, ignoring the explicit option, keeping a VIZ peer a receiver outside VIZ replaced, or skipping a unit by the port's peer alone, after an answer without fencing headers, or after a restart; an input copy unmonitored, out of place unchecked, spending nothing; the monitors not stored; `seen` or the queues' last ids unbounded; a unit handed again uncounted, counted by default for no receiver, counted with no commit, or handed before its count; the transport trying a unit again itself; the monitors' ids not read for Q10; a dropped record unchecked, unbounded or unremembered; a finding's id per run, uncommitted, or reported twice; a refused unit's breach identified by its commit, recorded again, or its occurrence's identity unstable; no lift of a hold by the stop records, a lift while a lower run may act, its count lost; `maxBody` ignored; G1''s replay: a copy spending past its budget, reported beyond it early, spending another port's budget, left out of its count's record, or a copy the runtime answers or discards spending nothing; and, from the review of M4b-2, a new id numbered by a spread of every id kept, a prune reading the ids seen of another port for a dropped record, one id kept as the last of many queues, a hold's listing not repeated while it waits on a stop record, a rejected id on a `dedup` port taken for a copy, an exchange port's dropped record looked up by the host's key, the run's memory of reported occurrences never pruned, a copy in another conversation than its original run as a new record, a unit member whose record an earlier member of the same unit dropped run, the breaches its earlier members found then not reported or reported after the finding, a retry's `StepError` holding an occurrence recorded before and a new one without an id or with the earlier record's, a `StepError`'s `ids` out of line with its breaches, left undefined, matched to the records by text, or missing for a finding or for a host error after a commit), and 4 of M4b-1's retargeted where the rule of one report changed what they break (`http-timer-breach-dropped`, `http-timer-breach-no-id`, `http-timer-delivery-no-id`, `http-steperror-one-report`). **Owner decisions on M4b-1:** the echo's own header `Viz-Fence-Store` is approved (durable-op6.md 2.2); a held outbox entry that a lazy receipt settles keeps its hold until the stop records lift it (O2 (b), built in M4b-2). **Owner decisions on M4b-2:** PO11's solutions (i) and (ii) (po11-proof.md section 9), and option (a), the adapter's own `onBreach` when the host gives none (a cap on the pending breaches rejected); a copy
 to the component whose delivery changes nothing (rejected, or refused for a violation) spends no `dup`, and G1' replays
-the run without it and the step that made it (Lemma N, 4.7). EA6 named (the owner's decision): on a port whose `dup` budget the runtime's copies spend, the network does not duplicate the component's messages, by construction for the HTTP adapter (one request per try on one connection, nothing below the runtime sending again; a proxy that replays requests breaks it), the host's with any other transport; G1' leaves out of `ρ'` the copies to the component the network made and never delivered, excuses a run whose network duplicated a message of the component on such a port (outside EA6; 40 of the quick `g1`'s crashed runs, on order-lease, whose one `dup` budget covers every port) and fails any other refusal, of any kind (the verdict and the reduction checked on crafted runs by the gate `g1x`) | the largest part: about 1,500 lines and tests (M4a: about 985 lines, and 1,270 of tests; M4b-1: about 540 more lines of code, and 390 of tests; M4b-2: about 310 more lines of code, and 390 of tests) |
+the run without it and the step that made it (Lemma N, 4.7). EA6 named (the owner's decision): on a port whose `dup` budget the runtime's copies spend, the network does not duplicate the component's messages, by construction for the HTTP adapter (one request per try on one connection, nothing below the runtime sending again; a proxy that replays requests breaks it), the host's with any other transport; G1' leaves out of `ρ'` the copies to the component the network made and never delivered, excuses a run whose network duplicated a message of the component on such a port (outside EA6; 40 of the quick `g1`'s crashed runs, on order-lease, whose one `dup` budget covers every port) and fails any other refusal, of any kind, but where the peer's side alone cannot be replayed and the run without faults takes the place of `ρ'` (Lemma S, 4.7) (the verdict and the reduction checked on crafted runs by the gate `g1x`) | the largest part: about 1,500 lines and tests (M4a: about 985 lines, and 1,270 of tests; M4b-1: about 540 more lines of code, and 390 of tests; M4b-2: about 310 more lines of code, and 390 of tests) |
 | M4c | The follow-ups of M4b-2 the owner decided (2026-12-21) on item9-proof.md's OI-12 and OI-13, before item 9's M3. **Retention by age** (OI-12 (b), Q10 amended, L9a): the option `aged`, internal until item 9's M3 (3.2: taken by the `DurableRuntime` constructor beside `DurableOptions`, absent from `DurableOptions` and `DurableHttpOptions`, refused by `serveDurable`, driven by the gate alone) (per port: `expiry` `E` and `skew` `σ`, required, no defaults, and `capacity`, by default the id horizon, for `seen`, the response index and the `dedup` records alike; allowed on `dedup` ports, refused on `requires` ports), each id of `seen`, each entry of the index and each `dedup` record with its commit's instant `τ` and expiry instant `ξ = τ + E_c + σ̂_c`, fixed at the commit (on a `dedup` port the 0.1 runtime's `prune` and `pruneRecords` by age), the port's mark, its `σ̂` and its drop bound `B` (the largest `τ + σ̂_c` of the commits dropped), the reading `max(runtime.now(), floor)` (the floor: the mark and, within the run, every reading taken on the port) with a step back reported through `onNotice`, the drop by expiry only (strictly past the stored `ξ`, what one commit added leaving together, once the model keeps none of its records), the deferral of a new id on a full port (the entries not past their stored `ξ` counted) or at a reading at most `B + E` before any step, and the refusal (422 `runtime.unit_over_capacity`) of a unit with more ids than the capacity, none of them recorded, after the response index is read and past `B + E` (3.7), `evicted` never counted on such a port, and Q10's breach on it for an id in `seen` with no entry; item 9's M3 turns the option on for every rr port. **Authenticated peers** (OI-13 (a), durable-op6.md section 11): `peerAuth`, `Viz-Signature` on hand-offs and answers, the receiver's check before anything of the instance is read (403 `runtime.peer_unauthenticated`), fencing headers refused by default and `"none"` as the opt-out with a notice (a breaking change), the answers sent before the body is read (404, 405, 413) carrying no fencing header and no signature, the sender's verification of answers, and, on a port bound to a VIZ peer (configured in `peerAuth.ports`, or learned from a verified answer), every answer that does not verify, one without fencing headers included, taken as no answer (`unknown`); and the senders' rule for a 503 `deferred` and a 403 `runtime.peer_unauthenticated` of a VIZ receiver: the unit kept in flight, never settled `lost`, handed again at `Retry-After` (durable-op6.md 11.5). Gates `retention` and `peer-auth`, and the mutations of G6 they carry: an aged port dropping by count; `≥` in place of `>` in the expiry test; `σ` left out of it; a deferral that records the id or commits; a deferral while the port is not full; the capacity applied to `seen` only, or to the index only; a unit counted as one id; the expiry computed from the reading at which the entry is read in place of its stored instant; the count or the drop computed from the reading run's `E` in place of the stored `ξ` (after the restart that raises `E`, conversation 1's entry counts again: two counted ids against a capacity of 1, and conversation 3's new id deferred past 131 s); `B` taken with the `σ̂` at the drop in place of the commit's `σ̂_c` (a raise of `σ` alone defers new ids); a unit with more ids than the capacity deferred in place of refused (its queue stalls); the capacity checked before the response index is read (the retry of the unit committed under capacity 2, after the restart with capacity 1, answered 422 and settled `lost` by the sender although taken); the capacity checked before the deferral at `B + E` (the retry of the dropped unit, after the restart that lowered the capacity and raised `E`, answered 422); a reading that commits nothing not raising the floor of the run; a host clock that goes back honored; `evicted` counted on an aged port; a `dedup` record dropped by count on an aged port; `aged` reachable from the public options before item 9's M3 (a type test that `DurableHttpOptions` has no `aged`, and a test that `serveDurable` refuses it); a record dropped before `τ + E + σ`, or while the model keeps it; a record left behind by its id or its id by it; the capacity not applied to the records; a record the model keeps past its expiry counted against the capacity (the capacity-1 `dedup` port stalls); the drop bound `B` not kept in the payload or not read at admission (after a raise of `E`, a dropped id run as new); `σ̂` replaced by the run's `σ` in the age rule (an entry dropped early after `σ` is lowered); and those of durable-op6.md 11.7. **Authenticated peers built** (durable-op6.md section 11): `peerAuth` in `serveDurable` (`packages/vizlang/src/runtime/http.ts`; `{ key, peers, ports? }`, an Ed25519 key pair per store from `node:crypto`, no dependency, keys checked at the start, or `"none"`), the strings m(q) and a(q, r) of 11.2 (`requestString`, `answerString`), the receiver's check at step 5 of 11.6 (403 `runtime.peer_unauthenticated`, a code of the registry; a `Viz-Signature` with no fencing header 400), every answer written after the body is read signed with keys and the 404, 405 and 413 written before it carrying no fencing header and no signature, the sender signing each hand-off and verifying each answer, the bound ports (named in `ports`, or learned from a verified answer and kept in the payload's `peers`, unless declared `"outside"`) on which an answer that does not verify, one without fencing headers included, is `unknown`, and the rule of 11.5 (the transport's answer `deferred`: the unit in flight, outside `attempts`, held by its publisher until the adapter releases it at the body's `retry_in`, else `Retry-After`, for a 503, after `retryDelay` for a 403, which is reported; it enters `heard` as any answer with the peer's verified headers does, so the next hand-off goes uncounted only under 4.7's one rule); the store's id and public key, or the opt-out, in a notice at the start; the default refusing fencing headers (a breaking change). Its gate `peer-auth` (both stores) and 25 mutations of G6, each failing it: the verification skipped; the body, its length prefix, the generation, the echo or the `Conversation-Key` left out of m(q); the request's string left out of a(q, r); any trusted key accepted for any store id; the check made after the instance is read, or after the body is parsed; the opt-out on by default; a `Viz-Signature` alone taken; the notice of `"none"`, or of the key, left out; the sender not signing; the answer's signature not verified; an answer without fencing headers on a bound port taken as one of a receiver outside VIZ; `ports` not read; the early answers signed over the request line and headers (the replayed 413 settles `lost` a unit the receiver would take); a 412 without fencing headers stopping the run; a deferral, or a 403 `runtime.peer_unauthenticated`, settled `lost`; a deferral handed again after `retryDelay`, or at a step's wake; a verified deferral that resets the publisher's `heard`. The gate cases and mutations of 11.7 on the capacity of an aged port (422 `runtime.unit_over_capacity`) are built with retention by age, in its gate `retention`. **Retention by age built** (`packages/vizlang/src/runtime/durable/index.ts`, `runtime/index.ts`, `runtime/http.ts`): the internal options type `InternalOptions` with `aged` (`AgedPort`: `expiry`, `skew`, `capacity`), the third argument of the `DurableRuntime` constructor, and `internalOf` (a `WeakMap` from an options object of `serveDurable` to them, the gate's only way to the option over HTTP); `τ`, `ξ` and `σ̂_c` stored once per commit, in its entry of the response index, the commit's ids and, on a `dedup` port, its records reached through that entry (the 0.1 instance's ids and records by their numbers), and the ids seen with no entry (kept by a run without the option) stamped by the first commit under it as one commit, at that commit's reading, as are the entries such a run wrote with no `ξ` (a request with ids that finds any of them makes that commit first, an observation commit, before its admission); an input with no id adding no entry to an aged port's index; `expiry + skew` at most `AGED_MAX` (2^48 ms), and a reading whose `ξ` is not a safe integer refused before the step and any commit, after the response index is read (a RangeError); the payload's `aged` per port (`mark`, `sh` for `σ̂`, `B`, and `pre` for those ids); the 0.1 runtime's `prune` and `pruneRecords` dropping an aged port's ids and records only by the groups the durable runtime names (through `ageOf` in `runtime/age.ts`, which no export path reaches; the public `RuntimeOptions.retention` has no `age` and refuses that key: each group what one commit past its stored `ξ` added, left whole, and only when the model keeps none of its records); every commit on the instance taking one reading per aged port in its exclusive window; an input with ids on an aged port always looked up in the response index first, whatever its `retry` flag; the deferral answered `deferred`, reason `retention`, with `retryIn` (over HTTP 503 with `retry_in` in ms and `Retry-After` in whole seconds, rounded down); the refusal `OverCapacity` (422 `runtime.unit_over_capacity`, a code of the registry), reported through `onNotice`, thrown once the settlements that waited for its window have run. Its gate `retention` (both stores) and 39 mutations of G6, each failing it: the ids, the records, or the index (cut at `R`, counted in `evicted`) of an aged port dropped by count; `≥` in place of `>` in the expiry test; `σ` left out of `ξ`; the run's `σ` in place of `σ̂` in `ξ`; a deferral that commits and records the id; a deferral while the port has room; the capacity applied to `seen` only, or to the index only; a unit counted as one id; the expiry computed from the reading; the count, or the drop, from the reading run's `E`; `B` with the `σ̂` at the drop; `B` not kept, or not read at admission; a unit over the capacity deferred; the capacity checked before the response index, or before the deferral at `B + E`; a reading that commits nothing not raising the floor; a host clock that goes back honored; a record dropped while the model keeps it; a record left behind by its id, or an id by its record; a record the model keeps counted past its expiry; `aged` a field of `DurableOptions` (the type test); `serveDurable` not refusing `aged`; `age` reachable from the public 0.1 options (the key taken and used, or the field of `RuntimeOptions.retention`: the type test); the 422 answered as another refusal; a retention deferral's `Retry-After` not from its instant; and, from the review of PR #88, what a run without the option left not stamped before the admission; a unit over the capacity thrown with the settlements that waited for its window left waiting; an input with no id given an entry of an aged port's index; `ξ` not checked as a safe integer before the step; `ξ` checked before the response index is read (a retry it answers refused); `ξ` not checked before the step while still checked at the commit (the handler runs first); `expiry + skew` beyond `AGED_MAX` taken. The mutation "the capacity not applied to the records" is not run: as built it is equivalent, since each `dedup` record of an aged port is of a distinct id of its `seen` (by its number; a copy in another conversation is reported by Q10, not run, 3.7), so the records of the counted commits never take more slots than their ids, and the capacity on the ids bounds them (`occupancy` in `runtime/durable/index.ts`). Left to item 9's M3: the expiry check (OI-11 (b)) and the observation commit that stores the reading of a refusal by it as the mark, the option turned on for every rr port (and so out of the internal entry), and the cases of G9-2 on it | about 550 lines and tests for authenticated peers, about 1,100 for retention by age (both built) |
 | M5 | The engine: framing, commit path, recovery, compaction, lock, with the fencing layout of durable-op6.md section 4; the written argument of EO completed; G3, G4, G5, G8. **Built:** `packages/vizlang/src/runtime/store/engine/` (the engine on a small file-system interface, the real one and an emulated one in the tests; the lock by generation; frames); the argument of EO written case by case (6.7), with the owner's decisions of 2026-12-17 ((a), then also (b)): no frame header crosses a sector, so no crash stops recovery, and EO admits only the quarantine of the instance of a torn last `COMMIT` frame of an unacknowledged commit; `packages/vizlang/test/durable-engine.ts` (`npm run test:durable-engine --workspace vizlang`; `npm test` runs it reduced) holds G3, G4 and G8 on the emulated file system and G3 also on the real one, and the mutations of G6 that M5's code carries (no version check, no directory `fsync` after a new segment, the lock taken over by rename, the writer's check of its next segment removed, R1 in the commit and in recovery, R2's read of the fence, R5), with forty beyond G6 (among them a header that may cross a sector boundary, which fails G4 by a stop, and a new segment linked with no directory `fsync` before it, which fails G8), each failing a gate; G5 and G8 on real processes run with `--real` (killed writers, racing lockers, a takeover that fences a live writer), on Windows in M5, not in CI | about 900 lines and tests (built) |
 | M6 | Item 2's proof document (PO3, PO4, the log export), then its code; measurement | separate |
@@ -2129,7 +2421,7 @@ M4c needs M4b-2, and item 9's M3 needs M4c.
   and its review a seventh, L0-F7 (10.2). The owner approved their fixes (L0-F1 to L0-F6 on 2026-12-15, L0-F7 on
   2026-12-16), and they are made: each removed the condition that named its finding (C1 to C5). Theorems 1 and 1' hold
   with C4f, the residue of C4 on the ports whose network faults the runtime
-  cannot see, which is named (the design's point 4).
+  cannot see, which is named (the design's point 4), and is about steps refused with `queue_full` alone.
 - **OP-1, copies out of place (Theorem 1' only).** A commit that puts two or more messages on one queue, handed one by
   one, then a crash after the peer took some of them: the copies reach the peer where no run of the model puts them
   (L5). The same happens when the unit is handed at once but the receiver takes its messages in separate steps and
@@ -2232,11 +2524,33 @@ M4c needs M4b-2, and item 9's M3 needs M4c.
   the refused unit's commit also keeps the entries of the attempt's `late` whose response the instance before the unit
   still owes, the same trigger at the same instant, so that an entry of a trigger inside the unit is dropped with it; the
   statement to prove is that of A1's ledger; (b) an identity for these reports, known in the payload until absorbed, as
-  A1's; (c) state that `onViolation` reports a late response once per attempt that finds it. Adopted: (a).
+  A1's; (c) state that `onViolation` reports a late response once per attempt that finds it. Adopted: (a). An entry is
+  written only by a run that has `onViolation`: one written without a report would be committed by a refused unit too,
+  and silence the next run that has the hook.
 - **OP-11, the ledger of the responses reported late grew with each of them.** Closed by solution (a), in the 0.1 runtime
   and the durable one; the rule, what bounds it and the proof are in po11-proof.md, section 9 ("The responses reported
   late"), and the gate is `f3`. Nothing dropped an entry of `late`, in memory or in the payload. Solutions: (a) a step
   taken and a tick drop the entries of what the instance no longer owes; (b) one entry per property, the last. Adopted: (a).
+- **OP-12, a store continued by another program.** Theorem 1 is about the runs of one program. Nothing in the store says
+  which program made an instance: a module with other variables, protocols or ranges, started on it, takes its state as
+  its own. Item 4 closes the part of the rules of named zones (item4-proof.md 5.8), which change with no edit of the
+  program but its release. Solutions: (a) the instance records a hash of the program (the module's data and its
+  handlers, without the release), and a run of another one refuses it, as with other rules; (b) with (a), a migration
+  written in the program, from the old state to the new one, with the obligation that the state it gives is one the new
+  model reaches; (c) an operator's command that accepts the state as it is, recorded as a breach. Proposed: (a) before
+  the durable runtime is exported, then (b). A run that continues the store of another program must not use `peerWiden`
+  as it is for the sides of its peers: that first looks for an exact side (`peerMet`), by pairs of states that are of
+  one contract at both ends, where only the widest side is right (durable-l0.md, section 3, "A contract that changed").
+- **OP-13, an entity's name is written whole.** The name of an instance is in every line the adapters write of it, in the
+  ids of the messages it sends (`<entity>:<run>:<n>`) and in the URLs; for a `per k` component it is the key without its
+  `#`. docs/spec.md ("Routing") says that it is an address and must not be personal data, which nothing checks. Solution:
+  (a) the texts and the ids have a pseudonym of the name, a hash with the store's id as in a unit's name (durable-op6.md
+  11.5), and a command of the operator gives the entity of a pseudonym, from the names the store lists, since
+  `settleUnit`, `wake` and a request take the entity. It is not done with the other texts because it changes ids that
+  peers see and keep: the message id is what a receiver knows a copy by, so a message sent under the old form and handed
+  again under the new one would be taken as another. So (a) needs the ids already stored kept as they are, and the new
+  form given only to messages sent after it. The name stays in the URL of a hand-off in any case: it is the address the
+  receiver routes by.
 
 ### 10.2 Findings on the current runtime
 
@@ -2283,7 +2597,8 @@ check of its fix). The owner approved the fixes (L0-F1 to L0-F6 on 2026-12-15, L
   conversation only while the port has fewer than `max + 1` entries, counting closed conversations with something in
   flight; real clients are independent, and the runtime takes the opening and refuses it (`p~Refused`) in a state
   from which the model cannot send it. Condition C3 until fixed; fix: the runtime does not take an opening while the
-  port has `max + 1` entries (answered as not taken, a delay in the model).
+  port has `max + 1` entries (answered as not taken, a delay in the model). That bound made two services wait for each
+  other (L0-F13), and is now `max + 1 + 64`, on a port the component provides alone (durable-l0.md 6.7, rule 4).
 - **L0-F4. At most 64 `dedup` records per port** (known, docs/limitations.md). With more than 64 conversations alive,
   a copy of an old conversation's last message runs its handler again where the model replays it. The review found
   that two conversations are enough: one message on `#a`, then 64 on `#b`, and `#a`'s record falls out while the
@@ -2304,6 +2619,15 @@ check of its fix). The owner approved the fixes (L0-F1 to L0-F6 on 2026-12-15, L
   first reading and translates at the boundary (a reading and a value on the wire on the way in, the events and the
   snapshot on the way out), so the step function's checks are the model's; a reading the model's counter cannot
   reach, or a value the world could not read as an exact absolute number, is a step the runtime refuses.
+- **L0-F8. A rejected message of an honest peer did not move its side** (found by a conformance case). A client's
+  message that crosses one of the component's is rejected, and the client has moved by its send. The runtime counted
+  no send, so a later message could settle one the client never took: this runtime did not hand it again. The same came
+  with no rejection, when a client's message was on its way while its conversation closed: the next conversation of the
+  key began from the initial state. Fixed: the peer's side counts the send and its absence, and a side that is not kept
+  starts from every point its peer may be at (durable-l0.md, section 3).
+- **L0-F16. A unit was refused whole for one message rejected in it**, and its sender settled the others `lost`, though
+  the receiver's state takes them. Fixed: the messages of a unit are taken one after the other in one commit, each with
+  its own outcome (3.7; durable-l0.md, section 7, with L0-F9 to L0-F17, which are about the 0.1 runtime too).
 
 ## 11. Decisions for the owner
 
@@ -2449,7 +2773,7 @@ before the refusal (3.7).
 - **Q1. OP-1: copies of several messages of one commit on one queue.** (a) A unit hand-off per commit and queue;
   (b) a static restriction with a warning; (c) a semantics in which copies may arrive late. **Recommended: (a)**: it
   changes the transport only, not the language, and closes L5. It matters only for Theorem 1'. *Amended:* (a) also
-  needs the receiver to take a unit whole (EA5): VIZ receivers take it in one commit (3.7), and EA5 is named for
+  needs the receiver to take a unit in one commit (EA5): VIZ receivers take it in one commit (3.7), and EA5 is named for
   peers outside VIZ. A unit hand-off with a receipt in separate steps does not close L5.
 - **Q2. The form of PO1.** Adopt Theorem 1 (copies absorbed, crashes are delays, no budget) as PO1's main statement
   for the durable profile, with EA4 named, and Theorem 1' for the rest. **Recommended: yes.** It is stronger than F10's
@@ -2485,19 +2809,22 @@ before the refusal (3.7).
   breach instead of running its handler (0.1 runs it). **Recommended: yes**: the change of behavior turns an unseen
   divergence from the model into a reported one. *Amended:* a third horizon, the last `R` commits that took inputs on
   a port (default 64; a unit counts once, all conversations together), keeps the commit records that answer retries
-  (3.2, 3.4). *Amended for ports with retention by age (the owner's decision on item9-proof.md's OI-12 (b),
-  2026-12-21; built with M4c):* on a port that opts in (`aged`, per port, internal until item 9's M3 and then
-  set with its expiry check, 3.2; allowed on `dedup` ports and refused on `requires` ports, with `E` and `σ` required
-  and no defaults), an entry of `seen`, of the response index and, on a `dedup` port, each `dedup` record is kept
-  until the reading is past its commit's instant plus `E + σ` (the `E` of the run that made the commit and `σ̂`, stored
-  with the entry as its expiry instant `ξ`, section 11 (5); item 9's OI-11 shows that this retention from the
-  commit suffices; a record the model keeps stays, and what one commit added leaves together), never dropped by count,
-  and `evicted` is never counted there; the counts (the id horizon, the record horizon and `R`) become one capacity
-  (by default the id horizon, for `seen`, the index and the records alike, a unit taking one slot per id), and a new
-  id that finds any of them full once the expired entries are set aside is deferred: 503 `deferred` with `Retry-After`
-  from the oldest entry's expiry, nothing committed, the id not recorded (3.7). The clock is `runtime.now()`, taken
-  with the newest instant stored as its floor, a step back reported through `onNotice`. L9 becomes a theorem on such
-  ports (L9a). Item 9's M3 turns the option on for every rr port.
+  (3.2, 3.4). *Amended (L0-F22 of durable-l0.md):* the ids seen include those of the messages that a commit answered and
+  did not take, in a list of their own with the same bound, which leaves by age where the port's ids do, each with what
+  was answered; so a copy of one, its commit gone from the index, is not run either, and has that answer, with no
+  breach: what became of it is known. A unit only in part of such messages is a finding. *Amended for ports with
+  retention by age (the owner's decision on item9-proof.md's OI-12 (b), 2026-12-21; built with M4c):* on a port that
+  opts in (`aged`, per port, internal until item 9's M3 and then set with its expiry check, 3.2; allowed on `dedup`
+  ports and refused on `requires` ports, with `E` and `σ` required and no defaults), an entry of `seen`, of the response
+  index and, on a `dedup` port, each `dedup` record is kept until the reading is past its commit's instant plus `E + σ`
+  (the `E` of the run that made the commit and `σ̂`, stored with the entry as its expiry instant `ξ`, section 11 (5);
+  item 9's OI-11 shows that this retention from the commit suffices; a record the model keeps stays, and what one commit
+  added leaves together), never dropped by count, and `evicted` is never counted there; the counts (the id horizon, the
+  record horizon and `R`) become one capacity (by default the id horizon, for `seen`, the index and the records alike, a
+  unit taking one slot per id), and a new id that finds any of them full once the expired entries are set aside is
+  deferred: 503 `deferred` with `Retry-After` from the oldest entry's expiry, nothing committed, the id not recorded
+  (3.7). The clock is `runtime.now()`, taken with the newest instant stored as its floor, a step back reported through
+  `onNotice`. L9 becomes a theorem on such ports (L9a). Item 9's M3 turns the option on for every rr port.
 - **Q11. PO11 across a crash** (OP-3): exactly once within a run, at least once across a crash, stable ids.
   **Recommended: yes**, with po11-proof.md amended (done with M4b-1, its section 9).
 - **Q12. After a store breach.** (a) Quarantine the instance: no further step or send until an operator acts; (b) go on

@@ -6,7 +6,7 @@
 // properties) are handles of clocks of its zone (src/check/dbm.ts). A guard that the zone does not decide is a
 // choice: the search tries each side that the zone allows, and each piece is a separate successor.
 import { MapValue, RComponent, RService, RType } from "../lang/typecheck.js";
-import { Expr, Property } from "../lang/ast.js";
+import { Expr } from "../lang/ast.js";
 import { longestUnit } from "../lang/dates.js";
 import { TimeRef } from "./impl.js";
 import { Disabled, NeedTest, Semantics, State, StepClock } from "../run/step.js";
@@ -89,33 +89,44 @@ export class ZoneClock implements StepClock {
   }
 }
 
-/** The constants of time of a program, for the extrapolation: `shift`, the largest offset of an instant in the
- *  future, and `M`, the largest constant of a guard, a bound or a reset once every clock is shifted by it. */
-export function timeConstants(service: RService, component: RComponent): { shift: number; M: number; K: number[] } {
-  let big = service.time?.lag ?? 0;
-  const see = (ms: number) => { if (Math.abs(ms) > big) big = Math.abs(ms); };
+/** Every duration of a program, in ms, with what it is: the lag, the windows of instants, the values of duration types, the
+ *  timeouts, the bounds of properties (of the request clauses too) and the durations its handlers write. The units of its
+ *  dates are not among them (`longestUnit`, `Clocks.between`) */
+export function eachDuration(service: RService, component: RComponent, see: (ms: number, what: string) => void): void {
+  if (service.time) see(service.time.lag, "the lag of its timers");
   // the durations a map's fields hold (F3) count as those of a variable
-  const type = (t: RType): void => { if (t.k === "time" && t.hi !== undefined) see(t.hi); if (t.k === "duration") t.values.forEach(see); if (t.k === "map") t.fields.forEach((f) => type(f.type)); };
-  for (const p of service.ports) {
-    for (const m of p.contract.messages.values()) m.fields.forEach((f) => type(f.type));
-    for (const list of p.contract.timeouts?.values() ?? []) list.forEach((x) => see(x.d));
-  }
-  const prop = (p: Property) => {
-    if ((p.k === "respond" || p.k === "precedes" || p.k === "at_most") && p.within !== undefined) see(p.within);
-    if ((p.k === "never" || p.k === "at_most") && p.scope?.k === "for") see(p.scope.d);
+  const type = (t: RType, of: string): void => {
+    if (t.k === "time" && t.hi !== undefined) { see(t.lo!, `the window of ${of}`); see(t.hi, `the window of ${of}`); }
+    if (t.k === "duration") t.values.forEach((v) => see(v, `a value of ${t.name}`));
+    if (t.k === "map") t.fields.forEach((f) => type(f.type, f.name));
   };
-  service.properties.forEach((pr) => prop(pr.p));
-  component.vars.forEach((v) => type(v.type));
-  // F5b: the longest unit of each date clock is its ticker's largest reset (G, or with a named zone the greatest length,
-  // item4-proof.md 5.2 (3))
-  for (const c of component.clocks ?? []) see(longestUnit(c));
+  for (const p of service.ports) {
+    for (const m of p.contract.messages.values()) m.fields.forEach((f) => type(f.type, `${p.name}.${m.name}.${f.name}`));
+    for (const list of p.contract.timeouts?.values() ?? []) list.forEach((x) => see(x.d, `a timeout of ${p.name}`));
+  }
+  for (const { name, p } of service.properties) {
+    if ((p.k === "respond" || p.k === "precedes" || p.k === "at_most") && p.within !== undefined) see(p.within, `the bound of ${name}`);
+    if ((p.k === "never" || p.k === "at_most") && p.scope?.k === "for") see(p.scope.d, `the bound of ${name}`);
+  }
+  component.vars.forEach((v) => type(v.type, v.name));
   const walk = (x: unknown) => {
     if (!x || typeof x !== "object") return;
     const o = x as Record<string, unknown>;
-    if (o.k === "dur" && typeof o.v === "number") see(o.v);
+    if (o.k === "dur" && typeof o.v === "number") see(o.v, "a duration of a handler");
     for (const y of Object.values(o)) walk(y);
   };
   for (const h of component.handlers.values()) walk(h.body);
+}
+
+/** The constants of time of a program, for the extrapolation: `shift`, the largest offset of an instant in the
+ *  future, and `M`, the largest constant of a guard, a bound or a reset once every clock is shifted by it. */
+export function timeConstants(service: RService, component: RComponent): { shift: number; M: number; K: number[] } {
+  let big = 0;
+  const see = (ms: number) => { if (Math.abs(ms) > big) big = Math.abs(ms); };
+  eachDuration(service, component, see);
+  // F5b: the longest unit of each date clock is its ticker's largest reset (G, or with a named zone the greatest length,
+  // item4-proof.md 5.2 (3))
+  for (const c of component.clocks ?? []) see(longestUnit(c));
   const lag = service.time?.lag ?? 0;
   const K = diagonalConstants(service, component);
   // a guard compares two offsets, each at most `big`, and a timeout's bound adds the lag. With comparisons of two
@@ -304,78 +315,172 @@ export function solveTrace(steps: TraceStep[], last: { h: number; b: number; inv
   return null;
 }
 
+/** The least solution of the trace's bounds, each of the form w >= u - c: every instant at the longest path to it from
+ *  T_0 = 0, and none before 0. Bounds of differences have one least solution, which gives every instant its earliest value
+ *  at once, so it is also the earliest in order. `raised` finds it, or `eliminated` where that would take long
+ *  (item7-proof.md, section 8, "The order of the bounds"). */
 function trySolve(steps: TraceStep[], last: { h: number; b: number; inv: { h: number; b: number }[] } | null, scale: number):
   { at: number[]; clock: Map<number, number> } | null {
   // variables: 0 = T_0, then T_j and the clocks in the order they appear
-  const vars: string[] = ["T0"];
-  const idx = new Map<string, number>([["T0", 0]]);
-  const v = (name: string) => { if (!idx.has(name)) { idx.set(name, vars.length); vars.push(name); } return idx.get(name)!; };
-  const cons: [number, number, number][] = [];
-  // every value is a whole tick: a strict bound "< c" is "<= c - 1 tick", so the closed system has whole bounds
-  // and the earliest value of each instant leaves room for the ones after it
-  const S = (b: number) => (b === INF ? INF : le(bc(b) * scale - (bns(b) ? 0 : 1)));
-  /** u - w <= bound, with the constant in ms */
-  const add = (u: number, w: number, bound: number) => cons.push([u, w, S(bound)]);
-  const order: number[] = [];
-  const stepAt = (j: number, inv: { h: number; b: number }[], ops: ClockOp[]) => {
-    const T = v(`T${j}`);
-    order.push(T);
-    if (j > 0) add(v(`T${j - 1}`), T, le(0));
-    for (const x of inv) add(T, v(`c${x.h}`), le(x.b));
-    for (const o of ops) {
-      if (o.k === "make") {
-        const c = v(`c${o.h}`);
-        add(c, T, le(o.hi));
-        add(T, c, le(-o.lo));
-        if (o.lo !== o.hi) order.push(c);
-      } else {
-        // x_h = T - t_h; x_0 = 0
-        const X = (h: number) => (h === 0 ? null : v(`c${h}`));
-        const a = X(o.a), b = X(o.b);
-        if (a !== null && b !== null) add(b, a, o.bound); // (T - ta) - (T - tb) = tb - ta
-        else if (a !== null) add(T, a, o.bound); // T - ta
-        else if (b !== null) add(b, T, o.bound); // tb - T
-      }
-    }
+  let n = 1;
+  const clocks = new Map<number, number>(), made = new Set<number>();
+  const c = (h: number) => { let i = clocks.get(h); if (i === undefined) clocks.set(h, i = n++); return i; };
+  const from0: number[] = [], to: number[] = [], less: number[] = [];
+  let contradiction = false;
+  /** u - w <= bound, with the constant in ms, as w >= u - c in whole ticks: a strict bound "< c" is "<= c - 1 tick", so
+   *  the earliest value of each instant leaves room for the ones after it */
+  const add = (u: number, w: number, bound: number) => {
+    if (bound === INF) return;
+    const k = bc(bound) * scale - (bns(bound) ? 0 : 1);
+    if (u !== w) { from0.push(u); to.push(w); less.push(k); } else if (k < 0) contradiction = true;
   };
-  steps.forEach((st, j) => stepAt(j + 1, st.inv, st.ops));
+  /** the instants to choose, in order: T_1 … T_k and the clocks made in a window */
+  const order: number[] = [], at: number[] = [];
+  let before = 0;
+  /** where the bounds of each step end */
+  const ends: number[] = [];
+  const instant = (): number => { const T = n++; order.push(T); at.push(T); add(before, T, le(0)); before = T; return T; };
+  for (const st of steps) {
+    const T = instant();
+    for (const x of st.inv) add(T, c(x.h), le(x.b));
+    for (const o of st.ops) {
+      if (o.k === "make") {
+        const x = c(o.h);
+        made.add(x);
+        add(x, T, le(o.hi));
+        add(T, x, le(-o.lo));
+        if (o.lo !== o.hi) order.push(x);
+      } else if (o.a !== 0 && o.b !== 0) add(c(o.b), c(o.a), o.bound); // x_h = T - t_h: (T - ta) - (T - tb) = tb - ta
+      else if (o.a !== 0) add(T, c(o.a), o.bound); // T - ta
+      else if (o.b !== 0) add(c(o.b), T, o.bound); // tb - T
+    }
+    ends.push(to.length);
+  }
   if (last) {
-    const j = steps.length + 1;
-    const T = v(`T${j}`);
-    order.push(T);
-    add(v(`T${j - 1}`), T, le(0));
-    for (const x of last.inv) add(T, v(`c${x.h}`), le(x.b));
-    add(v(`c${last.h}`), T, lt(-last.b));
+    const T = instant();
+    for (const x of last.inv) add(T, c(x.h), le(x.b));
+    add(c(last.h), T, lt(-last.b));
+    ends.push(to.length);
   }
-  const z = new Zone(new Array(vars.length * vars.length).fill(INF), vars.map((_x, i) => i));
-  for (let i = 0; i < vars.length; i++) z.m[i * vars.length + i] = 1;
-  for (const [u, w, b] of cons) z.m[u * vars.length + w] = Math.min(z.m[u * vars.length + w], b);
-  z.close();
-  if (z.empty()) return null;
-  const value = new Map<number, number>([[0, 0]]);
-  for (const x of order) {
-    if (value.has(x)) continue;
-    // x - T0 <= hi; T0 - x <= -lo
-    const up = z.at(x, 0), down = z.at(0, x);
-    // the earliest value (all bounds are whole ticks and non-strict)
-    let g = down === INF ? 0 : -bc(down);
-    if (g < 0) g = 0;
-    if (up !== INF && (g > bc(up) || (g === bc(up) && !bns(up)))) return null;
-    z.constrain(x, 0, le(g)).constrain(0, x, le(-g));
-    if (z.empty()) return null;
-    value.set(x, g);
+  if (contradiction) return null;
+  for (const x of clocks.values()) if (!made.has(x)) return null;
+  const bounds: Bounds = { n, order, from: from0, to, less, ends };
+  let value = raised(bounds);
+  if (value === "long") value = eliminated(bounds);
+  if (!value) return null;
+  // a value of 0 that no bound asks for is a choice, made in order: an instant that has to wait for a later choice was
+  // chosen too early, and there is no solution at this scale
+  const out: number[][] = Array.from({ length: n }, () => []);
+  for (let e = 0; e < to.length; e++) if (value[to[e]] === value[from0[e]] - less[e]) out[from0[e]].push(to[e]);
+  const chosen = new Array<number>(n).fill(-1);
+  [0, ...order].forEach((s, rank) => {
+    if (value[s] !== 0 || chosen[s] >= 0) return;
+    chosen[s] = rank;
+    for (const todo = [s]; todo.length;) for (const w of out[todo.pop()!]) if (chosen[w] < 0) { chosen[w] = rank; todo.push(w); }
+  });
+  if (order.some((x, i) => chosen[x] > i + 1)) return null;
+  return { at: at.map((x) => value[x]), clock: new Map([...clocks].map(([h, x]) => [h, value[x]])) };
+}
+
+/** The bounds of a trace: value[to] >= value[from] - less, in the order of the steps (`ends`: where those of each
+ *  step end). Value 0 is T_0 = 0, and those of `order` are at least 0. */
+interface Bounds { n: number; order: number[]; from: number[]; to: number[]; less: number[]; ends: number[] }
+/** `raised` stops when it has looked at this many times the bounds and the values */
+const WORK = 16;
+
+/** The least solution, null when there is none, or "long" past `WORK`. The bounds of one step are taken at a time,
+ *  and every value settled before the next step, so a bound that goes back raises the instants near it and not all of
+ *  them again. There is no solution when a value depends on itself (a cycle of `from`) or T_0 would have to rise. */
+function raised({ n, order, from: from0, to, less, ends }: Bounds): number[] | null | "long" {
+  const edges = to.length, most = WORK * (edges + n);
+  const value = new Array<number>(n).fill(-INF), from = new Array<number>(n).fill(0);
+  value[0] = 0;
+  for (const x of order) value[x] = 0;
+  // the bounds taken so far, by the variable that each starts from, and the variables whose value rose
+  const next = new Array<number>(edges).fill(-1), first = new Array<number>(n).fill(-1), waits = new Array<boolean>(n).fill(false);
+  /** the rises since `from` was last looked at, and the bounds looked at */
+  let rises = 0, work = 0;
+  for (let e = 0, step = 0; step < ends.length; step++) {
+    const todo: number[] = [];
+    /** false when T_0 would have to rise */
+    const relax = (i: number): boolean => {
+      work++;
+      const w = to[i], v = value[from0[i]] - less[i];
+      if (v <= value[w]) return true;
+      if (w === 0) return false;
+      value[w] = v;
+      from[w] = from0[i];
+      rises++;
+      if (!waits[w]) { waits[w] = true; todo.push(w); }
+      return true;
+    };
+    for (; e < ends[step]; e++) {
+      next[e] = first[from0[e]];
+      first[from0[e]] = e;
+      if (!relax(e)) return null;
+    }
+    for (let k = 0; k < todo.length; k++) {
+      waits[todo[k]] = false;
+      for (let i = first[todo[k]]; i >= 0; i = next[i]) if (!relax(i)) return null;
+      if (rises >= n) { if (cyclic(from)) return null; rises = 0; }
+      if (work > most) return "long";
+    }
   }
-  // the clocks made at an exact offset follow from their step's instant
-  for (let i = 0; i < vars.length; i++) {
-    if (value.has(i)) continue;
-    const up = z.at(i, 0), down = z.at(0, i);
-    if (up === INF || down === INF || bc(up) !== -bc(down)) return null;
-    value.set(i, bc(up));
+  return value;
+}
+
+/** The least solution, or null when there is none. The values are eliminated one by one, each once the steps no
+ *  longer name it: its bounds become bounds between the values beside it. Then they are read back, the last one
+ *  first. Only the clocks that later steps still name are beside a value, so the cost grows with the steps, whatever
+ *  the shape of the paths, and with the square of the clocks alive at once. There is no solution when a value has to
+ *  be above itself. */
+function eliminated({ n, order, from, to, less }: Bounds): number[] | null {
+  const edges = to.length;
+  // the bounds between the values not eliminated: into each (u: the largest d of w >= u + d), and out of each
+  const into = Array.from({ length: n }, () => new Map<number, number>());
+  const out = Array.from({ length: n }, () => new Set<number>());
+  /** adds the bound w >= u + d; false when w would have to be above itself */
+  const bind = (u: number, w: number, d: number): boolean => {
+    if (u === w) return d <= 0;
+    const was = into[w].get(u);
+    if (was === undefined) out[u].add(w);
+    if (was === undefined || was < d) into[w].set(u, d);
+    return true;
+  };
+  for (const x of order) bind(0, x, 0);
+  /** the last bound that names each value: it is eliminated then, T_0 never */
+  const last = new Array<number>(n).fill(-1), gone: number[] = [];
+  for (let e = 0; e < edges; e++) last[from[e]] = last[to[e]] = e;
+  for (let e = 0; e < edges; e++) {
+    if (!bind(from[e], to[e], -less[e])) return null;
+    for (const x of [from[e], to[e]]) {
+      if (x === 0 || last[x] !== e) continue;
+      gone.push(x);
+      for (const w of out[x]) {
+        const d = into[w].get(x)!;
+        into[w].delete(x);
+        for (const [u, c] of into[x]) if (!bind(u, w, c + d)) return null;
+      }
+      for (const u of into[x].keys()) out[u].delete(x);
+    }
   }
-  const at = order.filter((x) => vars[x].startsWith("T")).map((x) => value.get(x)!);
-  const clock = new Map<number, number>();
-  vars.forEach((name, i) => { if (name.startsWith("c")) clock.set(Number(name.slice(1)), value.get(i)!); });
-  return { at, clock };
+  const value = new Array<number>(n).fill(-INF);
+  value[0] = 0;
+  for (const x of gone.reverse()) for (const [u, d] of into[x]) value[x] = Math.max(value[x], value[u] + d);
+  return value;
+}
+
+/** Whether following `from` from some variable comes back to it (0 is the end of every path). */
+function cyclic(from: number[]): boolean {
+  const seen = new Array<number>(from.length).fill(0);
+  seen[0] = -1;
+  for (let i = 1; i < from.length; i++) {
+    let x = i;
+    while (seen[x] === 0) { seen[x] = i; x = from[x]; }
+    if (seen[x] === i) return true;
+    for (x = i; seen[x] === i; x = from[x]) seen[x] = -1;
+  }
+  return false;
 }
 
 export { Disabled };

@@ -1,26 +1,38 @@
 // The conformance harness over HTTP: the runtime behind its HTTP adapter (packages/vizlang/src/runtime/http.ts), and
 // a peer server that plays every peer. Every message crosses a socket: the harness POSTs the messages it delivers,
 // and the runtime POSTs the messages it sends to the peer server, which holds each request until the trace says the
-// peer takes the message (200) or the network loses it (503, with one try, so the runtime gives it up). The adapter
-// POSTs the messages of one queue one at a time (L0-F2): the next one arrives once the peer answered the previous.
+// peer takes the message (200) or the network loses it (404: it was not taken, and no later try would be, so the runtime
+// settles it as lost). The adapter POSTs the messages of one queue one at a time (L0-F2): the next one arrives once the
+// peer answered the previous.
 import http from "node:http";
 import { RService, Value } from "../../packages/vizlang/src/lang/typecheck.js";
 import { Generated, Outbound } from "../../packages/vizlang/src/runtime/index.js";
 import { serveHttp } from "../../packages/vizlang/src/runtime/http.js";
 import { MODEL_OPTIONS, Transport, VirtualTime, dateBase, eventName, observed, scriptedExternals, watchSends } from "./harness.js";
 
-/** One runtime and one peer server for a pair; `session(entity)` gives the transport of one trace, on its own entity. */
-export async function overHttp(generated: Generated, service: RService): Promise<{ session(entity: string): Transport; close(): Promise<void> }> {
+/** What the traces of a pair run over; `session(entity)` gives the transport of one trace, on its own entity. */
+export interface OverHttp { session(entity: string): Transport | Promise<Transport>; close(): Promise<void> }
+
+/** One runtime and one peer server for a pair. The instance of a `per` component has the model's key in each trace
+ *  (MODEL_OPTIONS), and two instances of a runtime never have one key: there each trace has a runtime and a peer of its own. */
+export async function overHttp(generated: Generated, service: RService): Promise<OverHttp> {
+  if (!generated.component.per) return served(generated, service);
+  let last: OverHttp | undefined;
+  const close = async () => { const s = last; last = undefined; await s?.close(); };
+  return { async session(entity) { await close(); last = await served(generated, service); return last.session(entity); }, close };
+}
+async function served(generated: Generated, service: RService): Promise<OverHttp> {
   // ---- the peer server: every request is a message the runtime sent
   const arrived = new Map<string, { o: Outbound; res: http.ServerResponse }>();
   let wake: (() => void) | null = null;
-  // once the harness closes, every request is answered as lost at once (a message queued behind one it held)
+  // once the harness closes, every request is answered as taken at once (a message queued behind one it held)
   let closing = false;
   const peer = http.createServer((req, res) => {
-    if (closing) { req.resume(); req.on("end", () => res.writeHead(503).end()); return; }
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => chunks.push(c));
     req.on("end", () => {
+      // (one whose body ends after the harness closed: nothing would answer it any more)
+      if (closing) { res.writeHead(200).end(); return; }
       const [, , ent, port, msg] = (req.url ?? "").split("/").map(decodeURIComponent);
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, Value>;
       const fields = service.portByName.get(port)!.contract.messages.get(msg)!.fields;
@@ -42,7 +54,8 @@ export async function overHttp(generated: Generated, service: RService): Promise
   const vt = new VirtualTime();
   const rt = await serveHttp(w.generated, { externals: ext.externals, ...MODEL_OPTIONS, ...vt.options, counters: vt.counters(generated) }, {
     peers: Object.fromEntries(service.ports.map((p) => [p.name, peerUrl])),
-    attempts: 1,
+    // (a request is held for as long as the trace says nothing of it: a try that ended without an answer would be sent on)
+    timeout: 3_600_000,
   });
   // every message the runtime hands to its adapter, by id: a message queued behind one the peer holds has not reached
   // the peer yet (L0-F2), and the harness reads it here
@@ -53,7 +66,7 @@ export async function overHttp(generated: Generated, service: RService): Promise
 
   const session = (entity: string): Transport => {
   let sent: string[] = [];
-  // each trace starts at the clock's present instant (the runtime is shared by the traces of a pair); with date
+  // each trace starts at the clock's present instant (the runtime is shared by the traces of a pair without `per`); with date
   // clocks (F5b), at the first instant of their ranges, as viz run: each trace has its own entity, whose clock is new
   if (generated.component.clocks?.length) vt.now = dateBase(generated.component.clocks);
   const start = vt.now;
@@ -92,10 +105,17 @@ export async function overHttp(generated: Generated, service: RService): Promise
       // G6: the peer sees the code of a runtime_error only (its message and values can hold the state)
       return { outcome: body.outcome, events: (body.events ?? []).map(eventName), ...(v ? { violation: `${v.kind}${v.property ? " " + v.property : ""}`, ...(v.kind === "runtime_error" ? { detail: { code: v.code } } : {}) } : {}) };
     },
-    async settle(port, id, how) {
+    async settle(port, by, how) {
+      // (the wire has the message's id: a reply given again is settled by its `ref`, which the peer does not see)
+      const id = [...handed.values()].find((o) => o.port === port && o.ref === by)?.id ?? by;
       // a message queued behind another of its queue arrives once that one was answered (L0-F2)
       const deadline = Date.now() + 10_000;
-      while (!arrived.has(id) && Date.now() <= deadline) await new Promise<void>((r) => { wake = r; setTimeout(r, 50); });
+      while (!arrived.has(id) && Date.now() <= deadline) {
+        // (one before it that a contract timeout discarded: the trace says no more of it, so its request is answered here)
+        const flying = Object.values(rt.runtime.snapshot(entity).in_flight).flat();
+        for (const [i, b] of arrived) if (b.o.port === port && b.o.entity === entity && !flying.includes(i)) { arrived.delete(i); handed.delete(i); b.res.writeHead(200).end(); }
+        await new Promise<void>((r) => { wake = r; setTimeout(r, 50); });
+      }
       const a = arrived.get(id);
       if (!a) throw new Error(`the message ${id} on '${port}' never reached the peer`);
       // what the peer parsed off the wire is what the runtime handed to its adapter (and `drain` gave the comparison
@@ -107,7 +127,7 @@ export async function overHttp(generated: Generated, service: RService): Promise
       if (wire(a.o) !== wire(h)) throw new Error(`the message ${id} on '${port}' reached the peer as ${wire(a.o)}, not as handed to the adapter ${wire(h)}`);
       handed.delete(id);
       arrived.delete(id);
-      a.res.writeHead(how === "taken" ? 200 : 503).end();
+      a.res.writeHead(how === "taken" ? 200 : 404).end();
       await rt.settled(id);
     },
     async snapshot() { return rt.runtime.snapshot(entity); },
@@ -128,7 +148,7 @@ export async function overHttp(generated: Generated, service: RService): Promise
     session,
     async close() {
       closing = true;
-      for (const a of arrived.values()) a.res.writeHead(503).end();
+      for (const a of arrived.values()) a.res.writeHead(200).end();
       arrived.clear();
       await rt.idle();
       await rt.close();

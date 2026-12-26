@@ -19,6 +19,7 @@ import { RComponent, RService, RType, Value, buildModel } from "../../src/lang/t
 import { Chooser, DslComponent, RunContext, Send, TimeRef, TimerOp, Vars } from "../../src/check/impl.js";
 import { Action, NeedTest, Semantics, State, StepClock, StepResult, entryTimersOf } from "../../src/run/step.js";
 import { handlesOf, renameHandles, timeConstants, timeSlots } from "../../src/check/timed.js";
+import type { Beside } from "./beside.js";
 import { RefResult, RefUnit, canon, gcd, gridOf, keyedPool, refUnits, timeLiterals } from "./reference.js";
 
 /** A clock's region: integer part `I` and fractional class `c` (0: a whole number; 1, 2, …: increasing fractional
@@ -196,17 +197,21 @@ class RegionClock implements StepClock {
 
 /** One run of the component's interpreter in a step: of a handler (its port or timer, and its message) or of a read, with
  *  what it was given, and what it returned (nothing: an error of the program, or a choice not made yet). `fresh`: it made a
- *  new value */
-export interface Ran { what: "run" | "read"; name: string; msg: string; vars: Vars; args: Value[]; key?: Value; inst?: Value; out?: { vars: Vars; sends: Send[]; timers?: TimerOp[] }; value?: Value; failed: boolean; fresh?: true }
+ *  new value, and `error` is what it threw */
+export interface Ran { what: "run" | "read"; name: string; msg: string; vars: Vars; args: Value[]; key?: Value; inst?: Value; out?: { vars: Vars; sends: Send[]; timers?: TimerOp[] }; value?: Value; failed: boolean; error?: unknown; fresh?: true }
 /** a copy of what the interpreter was given or gave, which no later write of the step function changes */
 const asWas = <T>(x: T): T => (x === null || typeof x !== "object" ? x : Array.isArray(x) ? x.map(asWas) as T : Object.fromEntries(Object.entries(x).map(([k, y]) => [k, asWas(y)])) as T);
-/** The interpreter, which keeps its runs in `ran` */
+/** The interpreter, which keeps its runs in `ran`, and with `beside` compares each with the generated module's */
 export const recorded = (Own: typeof DslComponent) => class extends Own {
   ran: Ran[] = [];
+  beside?: Beside;
   override run(vars: Vars, port: string, msg: string, args: Value[], choose: Chooser, ctx: RunContext = {}) {
     const x: Ran = { what: "run", name: port, msg, vars: asWas(vars), args: [...args], key: ctx.key, inst: ctx.inst, failed: true };
     this.ran.push(x);
-    const out = super.run(vars, port, msg, args, choose, ctx.fresh ? { ...ctx, fresh: (t) => { x.fresh = true; return ctx.fresh!(t); } } : ctx);
+    const given = ctx.fresh ? { ...ctx, fresh: (t: string) => { x.fresh = true; return ctx.fresh!(t); } } : ctx;
+    const own = (ch: Chooser, cx: RunContext) => super.run(vars, port, msg, args, ch, cx);
+    let out: ReturnType<typeof own>;
+    try { out = this.beside ? this.beside.run(own, vars, port, msg, args, choose, given) : own(choose, given); } catch (e) { x.error = e; throw e; }
     x.out = asWas(out);
     x.failed = false;
     return out;
@@ -214,7 +219,8 @@ export const recorded = (Own: typeof DslComponent) => class extends Own {
   override read(vars: Vars, name: string, args: Value[], inst?: Value): Value {
     const x: Ran = { what: "read", name, msg: "", vars: asWas(vars), args: [...args], inst, failed: true };
     this.ran.push(x);
-    const value = super.read(vars, name, args, inst);
+    const own = () => super.read(vars, name, args, inst);
+    const value = this.beside ? this.beside.read(own, vars, name, args, inst) : own();
     x.value = asWas(value);
     x.failed = false;
     return value;
@@ -245,8 +251,10 @@ export interface Taken { within: Within; fresh: (handle: number, after?: number)
 
 /** With `target`, only that violation counts: a state or step with another one is a dead end, and the search goes on
  *  until it finds the target or ends. With `narrow`, the search is no reference: it keeps at most `width` states of each
- *  level, down to `depth`, and gives `inspect` the steps of a graph too large to search. */
-export function referenceTimed(serviceSrc: string, componentSrc: string, opts: { maxStates?: number; target?: { kind: string; property?: string }; discrete?: Set<string>; inspect?: Inspect; narrow?: { width: number; depth: number } } = {}): RefResult {
+ *  level, down to `depth`, and gives `inspect` the steps of a graph too large to search. With `module`, the module of the
+ *  program runs beside the interpreter (beside.ts), and a difference ends the search with an error; it is given the
+ *  comparison, whose `differs` the caller reads at the end. */
+export function referenceTimed(serviceSrc: string, componentSrc: string, opts: { maxStates?: number; target?: { kind: string; property?: string }; discrete?: Set<string>; inspect?: Inspect; narrow?: { width: number; depth: number }; module?: (service: RService, component: RComponent) => Beside } = {}): RefResult {
   const maxStates = opts.maxStates ?? 200_000;
   let service: RService, component: RComponent, impl: InstanceType<typeof Recorded>, sem: Semantics, vars: { name: string; type: RType }[], K: { shift: number; M: number; K: number[] };
   // the clocks of dates: the units that have instants, of each clock, and its name; q ms are one unit of the clocks
@@ -256,6 +264,7 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
     service = model.service;
     const c = component = model.component!;
     sem = new Semantics(service, (impl = new Recorded(c, service)), { ...(c.per ? { per: c.per.type } : {}), timers: c.timers, entryTimers: entryTimersOf(c.vars) });
+    impl.beside = opts.module?.(service, c);
     vars = c.vars;
     K = timeConstants(service, c);
     if (c.clocks?.length) {
@@ -404,6 +413,7 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
           if (r.k === "need_test") { stack.push({ ext, watch, tests: [...tests, true], order }, { ext, watch, tests: [...tests, false], order }); continue; }
           if (r.k === "need_order") { for (let i = r.n - 1; i >= 0; i--) stack.push({ ext, watch, tests, order: [...order, i] }); continue; }
           const then = clk as RegionClock | null;
+          obeyed(impl.beside?.differs);
           obeyed(rules?.stepped(s, a, r, { within: (h, ms, strict) => holds(reg, h, strict ? "<" : "<=", ms), fresh: (h, after = 0) => holds(then?.reg ?? reg, h, "==", -after), ran: impl.ran, watch, windows: then?.windows ?? [] }));
           if (r.k === "disabled") continue;
           if (r.k === "violation") { fail(r.kind, r.property); if (opts.target) continue; break outer; }

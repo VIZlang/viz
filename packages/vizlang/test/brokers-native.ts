@@ -1,8 +1,9 @@
-// Item 3 (docs/design/item3-proof.md), milestone M1: the mode `--brokers`, the conditions NB and NC, the explorer that
-// measures the layers, and the graph comparison of G3.
+// Item 3 (docs/design/item3-proof.md): the mode `--brokers`, the conditions NB and NC, the explorer that measures the
+// layers, and the graph comparison of G3 (milestone M1). Layer B itself (M2) is tested by test/brokers-orbit.ts.
 //   G0      a program for each way to fail a condition of section 2.2 and one that meets it: the result names the condition,
-//           and the port is searched by `R`; a mutation for each test of src/check/brokers.ts fails a case
-//   modes   every program of the corpus gives the same result in both modes and without the option, `search` apart
+//           and what the port is searched by; a mutation for each test of src/check/brokers.ts fails a case
+//   modes   every program of the corpus gives the same result, `search` apart, in the reference mode and without the option,
+//           and in the native mode when no port has a layer
 //   table   the counts of section 1.3, by the explorer (its small rows here, every row by test/broker-measure.ts)
 //   G3      `R` against itself: the explorer's graph is compared with the one the checker's own successor lists give;
 //           graphs changed in one place are refused
@@ -12,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type * as Brokers from "../src/check/brokers.js";
-import type { CheckOptions } from "../src/check/explore.js";
+import { type CheckOptions, type CheckResult, explore } from "../src/check/explore.js";
 import { DslComponent } from "../src/check/impl.js";
 import { exploreKeyed } from "../src/check/keyed.js";
 import { check } from "../src/check/oracle.js";
@@ -21,6 +22,8 @@ import { renderText } from "../src/text.js";
 import type { State } from "../src/run/step.js";
 import { STD, brokerPrograms, corpus, handler, load, sub, worker, type Program } from "./broker-corpus.js";
 import { Explorer, compare, graph, measure, verdictOf, type Graph } from "./broker-explorer.js";
+import { eachMutant } from "./mutant.js";
+import { checkNames } from "./names.js";
 
 const args = process.argv.slice(2);
 for (const a of args) if (a !== "--all") throw new Error(`brokers-native: unknown option '${a}'`);
@@ -81,11 +84,14 @@ const cases: Case[] = [
 ];
 
 console.log("[G0: the conditions NB and NC]");
-const said = (B: typeof Brokers, p: Program) => JSON.stringify(B.brokerPorts(p.service, p.component));
+const said = (B: typeof Brokers, p: Program, opts: { accelerate?: boolean } = {}) => JSON.stringify(B.brokerPorts(p.service, p.component, opts));
 const real = await import("../src/check/brokers.js");
 const programs: { c: Case; p: Program }[] = [];
 const SMALL: CheckOptions = { maxStates: 2_000 };
 const without = (r: object) => { const { search: _s, ...rest } = r as { search?: unknown }; return JSON.stringify(rest); };
+/** Whether two results have one verdict, each by a search that ended. (That a violation is one of the program, and at one level, is
+ *  tested by test/brokers-orbit.ts.) */
+const sameResult = (a: CheckResult, b: CheckResult): boolean => verdictOf(a) !== null && verdictOf(a) === verdictOf(b) && (a.result !== "proved" || a.states > 1);
 for (const c of cases) {
   let p: Program;
   try { p = load(c.name, c.svc, c.comp); } catch (e) { line(false, `${c.name}: ${(e as Error).message}`); continue; }
@@ -95,15 +101,28 @@ for (const c of cases) {
   const got = [...new Set((port?.failed ?? []).map((f) => f.condition))];
   const not = c.fails.includes("NB") ? "" : c.fails.length ? "B" : "B,C";
   const ok = native.search?.brokers === "native" && native.search.ports?.length === 1 && port!.port === "jobs" && got.join() === c.fails.join() && port!.failed.every((f) => f.reason.length > 0) &&
-    port!.searched_by === "reference" && port!.layers.length === 0 && port!.not_built.join() === not && without(native) === JSON.stringify(check(c.svc, c.comp, SMALL));
+    sameResult(...(["native", undefined] as const).map((brokers) => check(c.svc, c.comp, { maxStates: 40_000, brokers }) as CheckResult) as [CheckResult, CheckResult]) && port!.searched_by === (not ? "native" : "reference") && port!.layers.join() === (not ? "B" : "") && port!.not_built.join() === (not === "B,C" ? "C" : "") && (not !== "" || without(native) === JSON.stringify(check(c.svc, c.comp, SMALL)));
   line(ok, `${c.name}: ${port ? port.failed.map((f) => `${f.condition}, ${f.reason}`).join("; ") || "meets NB and NC" : "no port"}`);
 }
 {
   const p = load("", worker(R), ACK);
   const foreign = real.brokerPorts(p.service, null)[0];
-  line(foreign.failed.map((f) => f.condition).join() === "c3", `a component not written in the language: ${foreign.failed.map((f) => f.reason).join()}`);
+  line(foreign.failed.map((f) => f.condition).join() === "NB,c3" && !foreign.layers.length, `a component not written in the language: ${foreign.failed.map((f) => f.reason).join()}`);
+  // a host's component in a search: `run` is its own, so nothing of it is read, and the search is the reference's
+  const hosted = (search: typeof explore, D: typeof DslComponent): string | null => {
+    const impl = () => { class Host extends D { } return new Host(p.component, p.service); };
+    const own = search(p.service, new D(p.component, p.service), { ...SMALL, brokers: "native" }) as { search?: Brokers.SearchInfo }, native = search(p.service, impl(), { ...SMALL, brokers: "native" }) as { search?: Brokers.SearchInfo }, port = native.search!.ports![0];
+    if (own.search!.ports![0].layers.join() !== "B") return "the language's own component has no layer";
+    return port.layers.length || port.failed[0].condition !== "NB" || without(native) !== JSON.stringify(search(p.service, impl(), SMALL)) ? `the search of a host's component: ${JSON.stringify(port)}` : null;
+  };
+  const h = hosted(explore, DslComponent);
+  line(h === null, `a search of a component not written in the language is the reference's${h ? `; ${h}` : ""}`);
+  await eachMutant([{ name: "a host's component read as the language's own", file: "check/brokers.ts", from: "(isOwnComponent(impl) ? impl.declaration() : null)", to: "(isOwnComponent(impl) || impl ? impl.declaration() : null)" }], async (m, _run, loadFile) => {
+    const w = hosted(((await loadFile("check/explore.ts")) as { explore: typeof explore }).explore, ((await loadFile("check/impl.ts")) as { DslComponent: typeof DslComponent }).DslComponent);
+    line(w !== null, `${m.name}: ${w ? `fails: ${w.slice(0, 120)}` : "NOT FOUND"}`);
+  }, true);
   const text = renderText(check(worker(`${R}, loss 1 on jobs`), ACK, { brokers: "native" }) as unknown as Record<string, unknown>);
-  line(/brokers: native\n {4}jobs: searched by the reference search; .*layers B\n {6}c2 fails: /.test(text), `the text output: ${text.split("\n").filter((l) => /brokers|jobs:|c2/.test(l)).map((l) => l.trim()).join(" / ")}`);
+  line(/brokers: native\n {4}jobs: searched by the native search; layers B\n {6}c2 fails: /.test(text), `the text output: ${text.split("\n").filter((l) => /brokers|jobs:|c2/.test(l)).map((l) => l.trim()).join(" / ")}`);
 }
 
 console.log("[G0: mutations of src/check/brokers.ts]");
@@ -111,43 +130,53 @@ console.log("[G0: mutations of src/check/brokers.ts]");
   const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/check/brokers.ts");
   const src = fs.readFileSync(file, "utf8");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-brokers-"));
+  /** the program that must show a mutation: another one that does does not count */
+  const by = (name: string): Program => { const x = programs.find(({ c }) => c.name === name); if (!x) throw new Error(`no program is named '${name}'`); return x.p; };
+  const HOST: Program = { ...by("the std contract, a reply in its handler"), component: null as never }, TIMED = by("c4: a timer");
+  const DROPPED: Record<string, string> = { "NB timeout": "NB: a timeout in the contract", "NB instant": "NB: an instant in a message", "c1 deliver": "c1: another state name", "c2 budget": "c2: loss on the port",
+    "c2 order": "c2: order none", "c3 replies": "c3: a reply from another port's handler", "c4 time": "c4: a timer", "c5 pure": "c5: a pure external over the body" };
   // each condition's test dropped (NB's timeout is mutation 10 of section 14, c3 is 5, c5 is 14), then the parts of each
   for (const t of real.CONDITIONS) {
     const rest = real.CONDITIONS.filter((x) => x !== t);
-    const hit = programs.find(({ p }) => JSON.stringify(real.brokerPorts(p.service, p.component, rest)) !== said(real, p));
-    line(hit !== undefined, `${t.condition} (${t.name}) not tested: ${hit ? `fails '${hit.c.name}'` : "no case fails"}`);
+    // (the last two are on no program of its own: a component not written in the language, and --accelerate)
+    const [name, p, opts] = t.name === "host" ? ["a component not written in the language", HOST, {}] as const : t.name === "accelerate" ? ["c4: a timer, with --accelerate", TIMED, { accelerate: true }] as const
+      : [DROPPED[`${t.condition} ${t.name}`], by(DROPPED[`${t.condition} ${t.name}`]), {}] as const;
+    const hit = JSON.stringify(real.brokerPorts(p.service, p.component, opts, rest)) !== said(real, p, opts);
+    line(hit, `${t.condition} (${t.name}) not tested: ${hit ? "fails" : "does not fail"} '${name}'`);
   }
-  const MUTATIONS: [string, string, string][] = [
-    ["c1: the states' names not read", "if (!Object.hasOwn(want, st)) return `it has the state '${st}'`;", "if (!Object.hasOwn(want, st)) return null;"],
-    ["c1: a transition's target not read", "if (want[st][dm] !== to)", "if (want[st][dm] === undefined)"],
-    ["c1: a transition too many", "if (want[st][dm] !== to)", "if (want[st][dm] !== undefined && want[st][dm] !== to)"],
-    ["c1: a second message of the broker not read", "if (jobs.length !== 1)", "if (jobs.length < 1)"],
-    ["c1: Nack not asked for", "for (const m of [\"Ack\", \"Nack\"])", "for (const m of [\"Ack\"])"],
-    ["c1: the replies' fields not read", "if (x.fields.length)", "if (x.fields.length > 9)"],
-    ["c2: loss only", "x.n !== 0 && x.ports", "x.n !== 0 && x.kind === \"loss\" && x.ports"],
-    ["c2: a budget of 0 counted", "x.n !== 0 && x.ports", "x.ports"],
-    ["c2: a budget of another port counted", "x.n !== 0 && x.ports.includes(p.name)", "x.n !== 0"],
-    ["c3: the handler's port not read", "if (h.timer || h.port !== p)", "if (h.timer)"],
-    ["c3: the key not read", "s.key.k === \"id\" && s.key.name === h.key", "s.key.k === \"id\""],
-    ["c3: nested statements not read", "for (const [k, y] of Object.entries(x)) if (k !== \"loc\") walk(y);", ""],
-    ["c4: the service's time not read", "if (service.time) return", "if (service.time && !service.time) return"],
-    ["c4: the date clocks not read", "if (component?.clocks?.length)", "if (component?.clocks?.length === 99)"],
-    ["c4: the timelines not read", "if (component?.lines?.length)", "if (component?.lines?.length === 99)"],
-    ["c5: the ordered arguments not read", "t.k === \"opaque\" || t.k === \"ordered\"", "t.k === \"opaque\""],
-    ["NB not needed by B", "failed.some((f) => f.condition === \"NB\") ? []", "failed.some((f) => f.condition === \"NB\") ? [\"B\"]"],
-    ["a layer claimed that the search does not perform", "BUILT_LAYERS: readonly BrokerLayer[] = []", "BUILT_LAYERS: readonly BrokerLayer[] = [\"B\"]"],
+  const MUTATIONS: [name: string, from: string, to: string, by: string][] = [
+    ["c1: the states' names not read", "if (!Object.hasOwn(want, st)) return `it has the state '${st}'`;", "if (!Object.hasOwn(want, st)) return null;", "c1: a state more"],
+    ["c1: a transition's target not read", "if (want[st][dm] !== to)", "if (want[st][dm] === undefined)", "c1: another state name"],
+    ["c1: a transition too many", "if (want[st][dm] !== to)", "if (want[st][dm] !== undefined && want[st][dm] !== to)", "c1: a second Nack"],
+    ["c1: a second message of the broker not read", "if (jobs.length !== 1)", "if (jobs.length < 1)", "c1: a second message of the broker"],
+    ["c1: Nack not asked for", "for (const m of [\"Ack\", \"Nack\"])", "for (const m of [\"Ack\"])", "c1: no Nack"],
+    ["c1: the replies' fields not read", "if (x.fields.length)", "if (x.fields.length > 9)", "c1: Ack carries a value"],
+    ["c2: loss only", "x.n !== 0 && x.ports", "x.n !== 0 && x.kind === \"loss\" && x.ports", "c2: dup on every port"],
+    ["c2: a budget of 0 counted", "x.n !== 0 && x.ports", "x.ports", "c2 met: loss 0 on the port, loss 1 on another"],
+    ["c2: a budget of another port counted", "x.n !== 0 && x.ports.includes(p.name)", "x.n !== 0", "c2 met: loss 0 on the port, loss 1 on another"],
+    ["c3: the handler's port not read", "if (h.timer || h.port !== p)", "if (h.timer)", "c3: a reply from another port's handler"],
+    ["c3: the key not read", "s.key.k === \"id\" && s.key.name === h.key", "s.key.k === \"id\"", "c3: a reply in another conversation"],
+    ["c3: nested statements not read", "for (const [k, y] of Object.entries(x)) if (k !== \"loc\") walk(y);", "", "c3: a reply under a loop and an if, to an entry's key"],
+    ["c4: the service's time not read", "if (service.time) return", "if (service.time && !service.time) return", "c4: a timer"],
+    ["c4: the date clocks not read", "if (component?.clocks?.length)", "if (component?.clocks?.length === 99)", "c4: a date clock"],
+    ["c4: the timelines not read", "if (component?.lines?.length)", "if (component?.lines?.length === 99)", "c4: a timeline of the component"],
+    ["c5: the ordered arguments not read", "t.k === \"opaque\" || t.k === \"ordered\"", "t.k === \"opaque\"", "c5: a pure external over an ordered value"],
+    ["NB not needed by B", "failed.some((f) => f.condition === \"NB\") ? []", "failed.some((f) => f.condition === \"NB\") ? [\"B\"]", "NB: a timeout in the contract"],
+    ["a layer claimed that the search does not perform", "BUILT_LAYERS: readonly BrokerLayer[] = [\"B\"]", "BUILT_LAYERS: readonly BrokerLayer[] = [\"B\", \"C\"]", "the std contract, a reply in its handler"],
   ];
-  for (const [n, [name, from, to]] of MUTATIONS.entries()) {
+  for (const [n, [name, from, to, shown]] of MUTATIONS.entries()) {
     if (src.split(from).length !== 2) { line(false, `${name}: the text to replace occurs ${src.split(from).length - 1} times`); continue; }
-    const f = path.join(tmp, `m${n}.ts`);
-    fs.writeFileSync(f, src.replace(from, () => to));
-    let caught: string | null = null;
+    const f = path.join(tmp, `m${n}.ts`), text = src.replace(from, () => to);
+    checkNames(name, "brokers.ts", src, text);
+    // (the modules beside it are those of the source)
+    fs.writeFileSync(f, text.replace(/from "\.\/([\w-]+)\.js"/g, (_m, x: string) => `from "${pathToFileURL(path.join(path.dirname(file), `${x}.ts`)).href}"`));
+    let caught = false;
     try {
       const M = await import(pathToFileURL(f).href) as typeof Brokers;
-      const hit = programs.find(({ p }) => said(M, p) !== said(real, p));
-      caught = hit ? hit.c.name : null;
+      const p = by(shown), had = said(real, p);
+      caught = said(M, p) !== had;
     } catch (e) { line(false, `${name}: the mutant does not run (${(e as Error).message})`); continue; }
-    line(caught !== null, `${name}: ${caught === null ? "no case fails" : `fails '${caught}'`}`);
+    line(caught, `${name}: ${caught ? "fails" : "does not fail"} '${shown}'`);
   }
   fs.rmSync(tmp, { recursive: true, force: true });
 }
@@ -157,18 +186,20 @@ console.log("[both modes over the corpus]");
 const others = brokerPrograms();
 {
   const all = [...corpus(), ...others];
-  let same = 0, ports = 0;
+  let same = 0, ports = 0, layered = 0;
   for (const p of all) {
     const opts: CheckOptions = { maxStates: 2_000 };
     const base = JSON.stringify(check(p.svc, p.comp, opts));
     const native = check(p.svc, p.comp, { ...opts, brokers: "native" }) as { search?: Brokers.SearchInfo };
     const reference = check(p.svc, p.comp, { ...opts, brokers: "reference" }) as { search?: Brokers.SearchInfo };
     const n = p.service.ports.filter((x) => p.service.broker?.[x.name]).length;
-    const ok = !base.includes('"search"') && without(native) === base && without(reference) === base && JSON.stringify(reference.search) === '{"brokers":"reference"}' &&
-      native.search?.brokers === "native" && native.search.ports!.length === n && native.search.ports!.every((x) => x.searched_by === "reference" && !x.layers.length);
+    const b = native.search!.ports!.some((x) => x.layers.length);
+    if (b) layered++;
+    const ok = !base.includes('"search"') && (b || without(native) === base) && without(reference) === base && JSON.stringify(reference.search) === '{"brokers":"reference"}' &&
+      native.search?.brokers === "native" && native.search.ports!.length === n && native.search.ports!.every((x) => x.searched_by === (x.layers.length ? "native" : "reference"));
     if (ok) { same++; ports += n; } else line(false, `${p.name}: the modes differ`);
   }
-  line(same === all.length && ports > 30, `${same} of ${all.length} programs (${ports} broker ports): one result in both modes and without the option, 'search' apart`);
+  line(same === all.length && ports > 30, `${same} of ${all.length} programs (${ports} broker ports): one result in the reference mode and without the option, 'search' apart, and in the native mode for all but the ${layered} with layer B`);
   const p = others[0];
   line(JSON.stringify(check(p.svc, p.comp, { brokers: "native", workers: 2 })) === JSON.stringify(check(p.svc, p.comp, { brokers: "native" })), "the same with two workers");
 }

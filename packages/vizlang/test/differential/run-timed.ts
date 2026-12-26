@@ -22,23 +22,25 @@
 // fails when no program reaches one of the cells of its table (each rule, and each form of property that reads a sender,
 // by each kind of port: docs/design/item9-proof.md, 11.1).
 // With --periodic, the programs have a timer that re-arms itself (generate-periodic.ts), and the checker is compared with
-// itself, with and without `accelerate` (item 7, gate G1 of docs/design/item7-proof.md; differential/periodic.ts).
+// itself, with and without `accelerate` (item 7, gate G1 of docs/design/item7-proof.md; differential/periodic.ts),
+// and one program in four with small budgets too (its Proposition D).
 //
 //   tsx packages/vizlang/test/differential/run-timed.ts [--count N] [--from SEED] [--entries | --periodic | --frontend | --zones] [--verbose]
 import { check } from "../../src/check/oracle.js";
 import { generateTimed } from "./generate-timed.js";
 import { generateEntryTime } from "./generate-entry-time.js";
-import { generatePeriodic } from "./generate-periodic.js";
+import { BESIDE as BESIDES, generateInTurn, generatePeriodic } from "./generate-periodic.js";
 import { PROGRAMS, generateFrontend } from "./generate-frontend.js";
 import { generateZones } from "./generate-zones.js";
 import { compareZones } from "./zones.js";
-import { comparePeriodic } from "./periodic.js";
+import { compareBudgets, comparePeriodic } from "./periodic.js";
 import { handlesOf, renameHandles } from "../../src/check/timed.js";
 import type { State } from "../../src/run/step.js";
 import type { Value } from "../../src/lang/typecheck.js";
+import { Beside } from "./beside.js";
 import { type Inspect, referenceTimed } from "./regions.js";
 import { canon } from "./reference.js";
-import { BACKEND_CELLS, BACKEND_RANDOM, CELLS, comparable, rulesOf } from "./frontend-rules.js";
+import { BACKEND_CELLS, BACKEND_RANDOM, CELLS, COPY_CELLS, comparable, rulesOf } from "./frontend-rules.js";
 import { parse } from "../../src/lang/parser.js";
 import { buildModel } from "../../src/lang/typecheck.js";
 import { endOfSeeds, shardOf } from "./shard.js";
@@ -67,6 +69,10 @@ const BUDGET = frontend ? 12_000 : 100_000;
 /** the port of a program of generate-frontend.ts */
 const kindOf = (g: { service: string; component: string }) => (/ max \d/.test(g.service) ? "keyed" : / per id/.test(g.component) ? "per" : "plain");
 
+/** the forms of generate-periodic.ts that came after the proof of Theorem A */
+const FORMS: [string, RegExp][] = [["a period in a variable", /start hb after per /], ["a period in an entry of a map", /start hb after m\[0\]\.per /], ["a request clause", / request Req /]];
+const SAVED = "a small budget that stops the accelerated search alone: the other's result";
+const TURN = "two skips, one after the other, whose counterexample is built by the pairs";
 const tally = new Map<string, number>();
 const bump = (k: string) => tally.set(k, (tally.get(k) ?? 0) + 1);
 let disagreements = 0;
@@ -75,6 +81,18 @@ const reached: Set<string>[] = [];
 const t0 = Date.now();
 // a search throws once for each choice of a step, and only the messages of its errors are read: no stacks
 if (frontend) Error.stackTraceLimit = 0;
+/** The reference; with --frontend, the module that `viz gen` writes runs beside the interpreter on every run of a handler
+ *  and every read of the search (beside.ts), and a difference is a disagreement */
+let besides = 0;
+const reference = (service: string, component: string, opts: NonNullable<Parameters<typeof referenceTimed>[2]>) => {
+  if (!frontend) return referenceTimed(service, component, opts);
+  let module: Beside | undefined;
+  const r = referenceTimed(service, component, { ...opts, module: (s, c) => (module = new Beside(s, c)) });
+  if (module?.differs) throw new Error(module.differs);
+  besides += module?.runs ?? 0;
+  return r;
+};
+const BESIDE = "the module agrees with the interpreter on every run";
 const HAND = "agree: written by hand", ALONE = "written by hand: the verdict of the checker alone";
 const byHand = new Set<string>();
 if (frontend && sh.first) for (const p of PROGRAMS) {
@@ -84,12 +102,12 @@ if (frontend && sh.first) for (const p of PROGRAMS) {
   const said = (r: { result: string; kind?: string; property?: string }) => (r.result === "violation" ? `${r.kind}${r.property ? `/${r.property}` : ""}` : r.result);
   let why = "";
   try {
-    const main = check(p.service, p.component, { maxStates: BUDGET }), ref = referenceTimed(p.service, p.component, { maxStates: p.states ?? 1_000, inspect });
-    if (ref.result !== "proved") referenceTimed(p.service, p.component, { maxStates: 1_000, inspect, narrow: { width: 12, depth: 8 }, target: { kind: "none" } });
+    const main = check(p.service, p.component, { maxStates: BUDGET }), ref = reference(p.service, p.component, { maxStates: p.states ?? 1_000, inspect });
+    if (ref.result !== "proved") reference(p.service, p.component, { maxStates: 1_000, inspect, narrow: { width: 12, depth: 8 }, target: { kind: "none" } });
     let theirs = ref.result === "violation" ? said({ result: "violation", ...ref.failures![0] }) : ref.result;
     // the reference may meet another violation first, as below: it looks for that of the checker alone
     if (ref.result === "violation" && theirs !== p.verdict && main.result === "violation") {
-      const alone = referenceTimed(p.service, p.component, { maxStates: p.states ?? 1_000, inspect, target: { kind: main.kind!, ...(main.property !== undefined ? { property: main.property } : {}) } });
+      const alone = reference(p.service, p.component, { maxStates: p.states ?? 1_000, inspect, target: { kind: main.kind!, ...(main.property !== undefined ? { property: main.property } : {}) } });
       if (alone.result === "violation") theirs = said(main);
     }
     if (said(main) !== p.verdict || theirs !== (p.alone ? "inconclusive" : p.verdict)) why = `the checker says ${said(main)}, the reference ${theirs}, and it is ${p.verdict}${p.alone ? ", which the reference does not reach" : ""}`;
@@ -99,19 +117,56 @@ if (frontend && sh.first) for (const p of PROGRAMS) {
   console.log(`DISAGREE '${p.what}': ${why}`);
 }
 for (const seed of sh.seeds) {
-  const g = periodic ? generatePeriodic(seed) : entries ? generateEntryTime(seed) : frontend ? generateFrontend(seed) : zones ? generateZones(seed) : generateTimed(seed);
+  const g = periodic ? generatePeriodic(seed, true) : entries ? generateEntryTime(seed) : frontend ? generateFrontend(seed) : zones ? generateZones(seed) : generateTimed(seed);
   const fail = (why: string) => {
     disagreements++;
     console.log(`DISAGREE seed ${seed}: ${why}`);
     if (verbose) console.log(`--- service\n${g.service}--- component\n${g.component}`);
   };
   if (periodic) {
+    // and one seed in four with what a period can do beside its timer: the next one is then the same only up to names and
+    // the order of the entries, and the expansion of a counterexample has to write it anew (section 8)
+    if (seed % 4 === 0) {
+      const b = generatePeriodic(seed, true, true);
+      if (b.beside.length) {
+        const r = comparePeriodic(check, b.service, b.component, 2_000);
+        if (r.why) {
+          fail(`with ${b.beside.join(", ")}: ${r.why}`);
+          if (verbose) console.log(`--- service\n${b.service}--- component\n${b.component}`);
+        } else if (r.verdict === null) bump("beside the timer: skipped, checker budget exhausted");
+        else for (const what of b.beside) {
+          bump(`beside the timer, ${what}: compared`);
+          if (r.periods) bump(`beside the timer, ${what}: its own counterexample has periods skipped`);
+        }
+      }
+    }
+    // and one in eight with two timers whose periods are skipped one after the other, over entries of equal text
+    if (seed % 8 === 1) {
+      const t = generateInTurn(seed), r = comparePeriodic(check, t.service, t.component, 2_000);
+      if (r.why || r.verdict !== "property") {
+        fail(`with two timers in turn: ${r.why ?? r.verdict}`);
+        if (verbose) console.log(`--- service\n${t.service}--- component\n${t.component}`);
+      } else {
+        bump("two timers in turn: compared");
+        if (r.pairs && r.jumps > 1) bump(TURN);
+      }
+    }
     const r = comparePeriodic(check, g.service, g.component, BUDGET);
     if (r.why) { fail(r.why); continue; }
     if (r.verdict === null) { bump("skipped: checker budget exhausted"); continue; }
     bump(`agree: ${r.verdict === "proved" || r.verdict === "inconclusive" ? r.verdict : `violation/${r.verdict}`}`);
     if (r.jumps) bump(`periods skipped: ${r.verdict === "proved" ? "proved" : "violation"}`);
+    if (r.tails) bump(`later periods as one zone: ${r.verdict === "proved" ? "proved" : "violation"}`);
+    if (r.periods) bump("its own counterexample has periods skipped");
     if (r.stepped) bump("periods explored one at a time");
+    // one program in four also with small budgets (Proposition D, section 8 of the document)
+    if (seed % 4 === 0) {
+      const b = compareBudgets(check, g.service, g.component);
+      if (b.why) { fail(b.why); continue; }
+      if (b.saved) bump(SAVED);
+      if (b.both) bump("a small budget that stops both searches");
+    }
+    if (r.jumps || r.tails) for (const [what, has] of FORMS) if (has.test(g.service + g.component)) bump(`accelerated, with ${what}`);
     continue;
   }
   if (zones) {
@@ -126,16 +181,18 @@ for (const seed of sh.seeds) {
   if (main.result === "error") { fail(`does not typecheck: ${JSON.stringify(main.errors)}`); continue; }
   const theirs = new Set<string>(), over = main.result === "inconclusive";
   let ref: ReturnType<typeof referenceTimed>;
+  const before = besides;
   const cells = new Set<string>();
   reached.push(cells);
   const inspect: Inspect = (service, first, domain, component, impl) => rulesOf(g.service, service, first, domain, component, impl, cells);
   try {
-    ref = over ? { result: "inconclusive", states: 0 } : referenceTimed(g.service, g.component, { maxStates: BUDGET, discrete: theirs, ...(frontend ? { inspect } : {}) });
+    ref = over ? { result: "inconclusive", states: 0 } : reference(g.service, g.component, { maxStates: BUDGET, discrete: theirs, ...(frontend ? { inspect } : {}) });
     // a program too large to search, or whose first violation comes at once, is held to the rules alone past that point,
     // on part of each level
     const large = ref.result === "inconclusive", soon = ref.result === "violation" && ref.states < 50;
-    if (frontend && (large || soon)) referenceTimed(g.service, g.component, { maxStates: 10 * BUDGET, inspect, narrow: large ? { width: 40, depth: 14 } : { width: 12, depth: 8 }, target: { kind: "none" } });
+    if (frontend && (large || soon)) reference(g.service, g.component, { maxStates: 10 * BUDGET, inspect, narrow: large ? { width: 40, depth: 14 } : { width: 12, depth: 8 }, target: { kind: "none" } });
   } catch (e) { fail((e as Error).message); continue; }
+  if (besides > before) bump(BESIDE);
   if (main.result === "inconclusive") { bump("skipped: checker budget exhausted"); continue; }
   if (ref.result === "inconclusive") { bump("skipped: reference budget exhausted"); continue; }
   if (ref.result === "error") { fail(`the reference fails: ${ref.message}`); continue; }
@@ -169,7 +226,7 @@ for (const seed of sh.seeds) {
       // (and what it visits past the first search's violations is held to the rules too)
       let r2: ReturnType<typeof referenceTimed>;
       try {
-        r2 = referenceTimed(g.service, g.component, { maxStates: BUDGET, target: { kind: main.kind, ...(main.property !== undefined ? { property: main.property } : {}) }, ...(frontend ? { inspect } : {}) });
+        r2 = reference(g.service, g.component, { maxStates: BUDGET, target: { kind: main.kind, ...(main.property !== undefined ? { property: main.property } : {}) }, ...(frontend ? { inspect } : {}) });
       } catch (e) { fail((e as Error).message); continue; }
       ok = r2.result === "violation";
       if (ok) bump("agree: the checker's violation, looked for alone");
@@ -180,7 +237,7 @@ for (const seed of sh.seeds) {
   bump(`agree: ${main.result === "proved" ? "proved" : `violation/${main.kind}`}`);
 }
 for (const cells of reached) for (const c of cells) bump(`rule ${c}`);
-for (const c of byHand) if (BACKEND_CELLS.includes(c)) bump(`by hand: ${c}`);
+for (const c of byHand) if (BACKEND_CELLS.includes(c) || COPY_CELLS.includes(c)) bump(`by hand: ${c}`);
 ({ disagreements } = endOfSeeds(sh, { disagreements, tally }));
 console.log(`timed differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) if (verbose || !/^(rule|by hand:) /.test(k)) console.log(`  ${k}: ${v}`);
@@ -196,6 +253,9 @@ if (frontend) {
   const missed = BACKEND_CELLS.filter((c) => !tally.get(`by hand: ${c}`));
   if (missed.length) { console.log(`timed differential test FAILED: no program has these faults on a backend's port: ${missed.join("; ")}`); process.exit(1); }
   console.log(`  the programs written by hand reach the ${BACKEND_CELLS.length} cells of the faults on a backend's port`);
+  const uncopied = COPY_CELLS.filter((c) => !tally.get(`by hand: ${c}`));
+  if (uncopied.length) { console.log(`timed differential test FAILED: no program written by hand reaches: ${uncopied.join("; ")}`); process.exit(1); }
+  if ((tally.get(BESIDE) ?? 0) !== count) { console.log(`timed differential test FAILED: the module ran beside the interpreter in ${tally.get(BESIDE) ?? 0} of ${count} programs`); process.exit(1); }
   // each rule on each kind of port, and each form of property that reads a sender (the table of G9-1): a rule no program
   // needs is not held. The table takes 150 programs: a run of fewer does not hold it, and says so
   const least = Math.floor(count / 150), unmet = BACKEND_RANDOM.filter((c) => !tally.get(`rule ${c}`));
@@ -217,9 +277,19 @@ if (zones) {
   if (empty < count / 20 || longer < count / 10) { console.log(`timed differential test FAILED: too few programs compared where a unit is empty (${empty}) or longer than G (${longer})`); process.exit(1); }
 }
 if (periodic) {
-  // the gate is about programs where periods are skipped: enough of them, with each kind of verdict
-  const skips = (k: string) => tally.get(`periods skipped: ${k}`) ?? 0;
-  if (skips("proved") < count / 20 || skips("violation") < count / 50) { console.log(`timed differential test FAILED: too few programs where periods are skipped (${skips("proved")} proofs, ${skips("violation")} violations)`); process.exit(1); }
+  // the gate is about programs where periods are skipped, or taken as one zone: enough of each, with each kind of verdict and
+  // with each form. The least counts are a part of what 3,000 programs have: a run of fewer does not hold them, and says so
+  const short: string[] = [], n = (k: string) => tally.get(k) ?? 0;
+  const least = (what: string, has: number, part: number) => { if (has < Math.floor(count / part)) short.push(`${what}: ${has}, and not ${Math.floor(count / part)}`); };
+  for (const what of ["periods skipped", "later periods as one zone"]) { least(`${what}, proofs`, n(`${what}: proved`), 20); least(`${what}, violations`, n(`${what}: violation`), 50); }
+  least("a budget that stops the accelerated search alone", n(SAVED), 500);
+  least("counterexamples of the accelerated search with periods skipped", n("its own counterexample has periods skipped"), 50);
+  for (const [what] of FORMS) least(`accelerated, with ${what}`, n(`accelerated, with ${what}`), 50);
+  // (the rarest of these forms has some 7 in 3,000)
+  for (const what of BESIDES) least(`counterexamples with periods skipped and ${what} beside the timer`, n(`beside the timer, ${what}: its own counterexample has periods skipped`), 3000);
+  least(TURN, n(TURN), 50);
+  if (short.length && count >= 3000) { console.log(`timed differential test FAILED: too few programs: ${short.join("; ")}`); process.exit(1); }
+  if (count < 3000) console.log(`  the least counts of programs are NOT held by a run of fewer than 3,000: this one is short of ${short.length ? short.join("; ") : "none"}`);
   console.log("timed differential test PASSED: the checker with and without acceleration agree on every program");
   process.exit(0);
 }

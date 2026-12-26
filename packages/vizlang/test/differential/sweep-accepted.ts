@@ -19,6 +19,24 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     ],
   },
   {
+    proof: "a used key opens nothing, so a conversation of it is over, and is kept only while one of its messages is in flight (tidy): the next line then says the same",
+    names: [
+      "checkState: !this.usedKey(s, i, c.k) -> true",
+    ],
+  },
+  {
+    proof: "only a provides port has used keys (RR6), and a keyed one is of a component without instances: no state of it has the key of an instance, and no used key is undefined",
+    names: [
+      "checkState: this.kind[i] === \"inst\" -> true",
+    ],
+  },
+  {
+    proof: "a number or a boolean has no values of its own (Object.values gives none), and null does not get here",
+    names: [
+      "textsIn: typeof x === \"object\" -> true",
+    ],
+  },
+  {
     proof: "an identity is used once in a state (freshId), so a record with it is of that port and conversation; and a message without one finds no record",
     names: [
       "deliver: p.dedup && head.id !== undefined -> true",
@@ -37,9 +55,8 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
   {
     proof: "this checks an action that a caller made up (viz run, the runtime). The search asks only for actions that are listed, and the rules hold the list",
     names: [
-      "allowed: a.ev === ev -> false",
-      "step: a.type === \"env_send\" -> true",
-      "stepConv: a.type === \"env_send\" -> true",
+      "allowed: !p.from -> true",
+      "stepConv: a.type === \"env_send\" -> true (2)",
     ],
   },
   {
@@ -154,6 +171,12 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     ],
   },
   {
+    proof: "an answer is added only by a pure external, and a program with one has a memo in every state",
+    names: [
+      "handle: done.px -> true",
+    ],
+  },
+  {
     proof: "a message without an instant keeps its values, one by one",
     names: [
       "deliver: this.timed && fields.some((f) => f.type.k === \"time\") -> true",
@@ -247,11 +270,18 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     ],
   },
   {
+    open: "no program has a memo of 64 answers, from which on what it holds is read from an index",
+    names: [
+      "pastOf: this.opts.keepMemo -> true",
+    ],
+  },
+  {
     open: "no program has a collection, or a loop whose order is chosen",
     names: [
       "Order: this.list.length > 0 || this.fork -> false",
+      "Order: this.list.length > 0 || this.fork || !!this.follow -> false",
       "entryTimersOf: v.type.k === \"map\" -> true",
-      "step: this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder); -> gone",
+      "step: this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder, opts.follow); -> gone",
       "step: !opts.fork -> true (2)",
       "step: !opts.everyOrder -> true",
       "step: !!opts.fork -> false (2)",
@@ -275,15 +305,6 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
       "enabled: this.unordered(s, i, s.ci[i], s.co[i], {}, out); -> gone",
       "enabledConv: this.unordered(s, i, c.ci, c.co, this.keyProp(i, c.k), out); -> gone",
       "original: m.id === undefined -> true",
-    ],
-  },
-  {
-    open: "no program has an instant in a backend's message",
-    names: [
-      "delivers: this.timed && !(m.d && !this.ports[i].provided) -> true",
-      "delivers: (m.d && !this.ports[i].provided) -> false",
-      "delivers: !(m.d && !this.ports[i].provided) -> true",
-      "delivers: m.d -> true",
     ],
   },
   {
@@ -323,13 +344,9 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
       "step: r.kind === \"property\" -> true",
       "step: r.k === \"violation\" -> true",
       "step: note -> true",
-      "handle: e instanceof RuntimeErr && e.where -> false",
       "amountText: a.x !== undefined -> true",
       "amountText: a.bound !== undefined -> false",
       "amountText: a.x !== undefined -> false",
-      "readError: t.k === \"date\" -> true",
-      "readError: args.length -> false",
-      "readError: args.length -> true",
     ],
   },
   {

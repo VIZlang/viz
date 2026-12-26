@@ -62,7 +62,7 @@ function genOf(D: Snapshot, k: RecordKey): number {
 /** R6, and O2 (b) for holds: the generations below `upTo` that may still act on key `k` of the read: those from the
  *  generation of the commit that wrote it up to `upTo - 1` that fenced the store and whose stop record the listing
  *  made before the read did not find (a run's own stop record, R6, or an operator's, OL) */
-function mayAct(s: StepSpec, k: RecordKey, upTo: number): number[] {
+export function mayAct(s: Pick<StepSpec, "read" | "r6">, k: RecordKey, upTo: number): number[] {
   const r6 = s.r6!, lo = genOf(s.read, k);
   return r6.fenced.filter((h) => h >= lo && h < upTo && !r6.stopped.has(h));
 }

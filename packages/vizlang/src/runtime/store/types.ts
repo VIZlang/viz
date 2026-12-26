@@ -15,13 +15,15 @@ export const newNonce = (): string => crypto.randomBytes(16).toString("hex");
 /** The largest instance id, in bytes of UTF-8, so that a frame's header with its hash stays within one 512-byte sector
  *  (6.3: 11 + 256 + 32 bytes). */
 export const MAX_INSTANCE_BYTES = 256;
+/** whether a string with no lone surrogate is too long for an instance id; the adapter refuses a request to such a name */
+export const instanceTooLong = (x: string): boolean => Buffer.byteLength(x, "utf8") > MAX_INSTANCE_BYTES;
 /** Throws unless `x` is an instance id every store carries exactly: a string with no lone surrogate (its UTF-8 bytes,
  *  which a frame's header holds, then give it back unchanged) of at most MAX_INSTANCE_BYTES bytes. A commit checks it
  *  before anything changes, in the reference model and in the engine alike. */
 export function checkInstance(x: string): void {
   if (typeof x !== "string") throw new TypeError(`an instance id must be a string, not ${typeof x}`);
   if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(x)) throw new Error(`the instance id ${JSON.stringify(x)} holds a lone surrogate: UTF-8 cannot carry it`);
-  if (Buffer.byteLength(x, "utf8") > MAX_INSTANCE_BYTES) throw new Error(`an instance id longer than ${MAX_INSTANCE_BYTES} bytes of UTF-8`);
+  if (instanceTooLong(x)) throw new Error(`an instance id longer than ${MAX_INSTANCE_BYTES} bytes of UTF-8`);
 }
 
 /** The key of a commit record `C(x, v, c)` or of an outbox entry `O(x, v, c, j)`, within its instance. Each carries
@@ -43,8 +45,9 @@ export function parseKey(k: RecordKey): ParsedKey {
 export interface Queue { port: string; conv?: Json }
 
 /** The input of a commit record: its id (one, or the ids of a unit, 3.7), its port, and, when the request carried
- *  one, the sending store's id (`Viz-Store`, durable-op6.md 2.2). */
-export interface Input { ids: string[]; port: string; from?: string }
+ *  one, the sending store's id (`Viz-Store`, durable-op6.md 2.2). `content`: a hash of what each id asked for, when an
+ *  adapter gives it (item9-proof.md 3.11); a record of an earlier version has none, and such a version reads one that does. */
+export interface Input { ids: string[]; port: string; from?: string; content?: string[] }
 
 /** `C(x, v, c)` (2.1; `gen` and the input's `from` by durable-op6.md 2.2) */
 export interface CommitRecord {
@@ -95,10 +98,17 @@ export interface Snapshot { F: number; state: StateRecord | null; records: Map<R
 export type CommitResult = "ok" | "conflict" | "fenced";
 export type FenceResult = "ok" | "fenced";
 
+/** What a look reads: the instances and their records, as they were at one moment */
+export type Look = Pick<Store, "list" | "read">;
+
 /** The operations of 2.3 (with durable-op6.md 3.1). Synchronous (decision Q13). */
 export interface Store {
   /** at once: if `h > F`, `F := h` and `ok`; otherwise `fenced` */
   fence(h: number): FenceResult;
+  /** optional: the store as it is, before this run's fence; it changes nothing. For a store whose `list` and `read` need the
+   *  fence (VIZ's engine, durable-op6.md 4.7); of another, a look before the fence uses those two. A run that serves the
+   *  store may be ahead of what it answers, so only a refusal may rest on it */
+  look?(): Look;
   /** the state record of `x` (or none), every commit record and outbox entry of `x`, and `F`, as one snapshot */
   read(x: string): Snapshot;
   /** at one instant: if `g < F`, nothing changes and the answer is `fenced`; if the version of `x` is `expect` (0: no

@@ -112,10 +112,11 @@ hashing, not for a permission that can be revoked during a run.
 - The state keeps the result of each pure call, by external and arguments (the memo). A later call with the same
   arguments is answered from it: the call takes no result from a trace and makes no choice, and a trace's
   `externals` lists it with `"memo": true`.
-- In `viz check`, an entry leaves the memo when an opaque or ordered argument of it is nowhere else in the state: the
-  checker's environment sends values of the state or new ones, so such a value never comes back and the entry would
-  never be read again. Entries whose arguments are enums, bools and integers stay; there are finitely many. `viz
-  run` keeps every entry, since a trace or a seeded run may send a value again after it left.
+- In `viz check`, an entry leaves the memo when an opaque or ordered argument of it, other than `none`, is nowhere
+  else in the state: the checker's environment sends values of the state or new ones, so such a value never comes back
+  and the entry would never be read again. `none` does come back, so it drops no entry. Entries whose arguments are
+  enums, bools and integers stay; there are finitely many. `viz run` keeps every entry, since a trace or a seeded run
+  may send a value again after it left.
 - A program with a pure external is checked by the 0.1 search (see "What the checker explores with keys"): it renames
   opaque values with the rest of the state, memo included, and no integers, so equal arguments stay equal and
   different ones stay different.
@@ -143,7 +144,9 @@ faults { loss any on be, dup 1 on cli, reorder 2 } // 0.1
 - **Reordering changes no verdict.** A message that the protocol gate accepts out of order makes a sequence that
   the peer, which follows the same contract, could also have sent in order; one the gate rejects changes nothing
   (the sender gets an error). So `reorder` and `order none` give the same verdict as the queue in order. They are
-  there for the runtime and for time (F5), where the order of arrival will matter.
+  there for time (F5), where the order of arrival will matter, and for the runtime, which must then not conclude from a
+  message that the peer took what was sent before another one: it counts, of each kind, how many the peer may still have to
+  take ("In flight", under "The runtime").
 - A lost request or reply on a `requires` port leaves the component waiting: `after A respond B` fails with
   `obligation`. Time (`after` transitions, F5) is the way to answer anyway.
 
@@ -187,16 +190,23 @@ service Worker {
 |---|---|
 | queue with at-least-once delivery and no order (SQS standard) | `order none` in the contract, `redeliver`, `dup N` |
 | FIFO queue with deduplication (SQS FIFO) | `order fifo` per message group (the key), `redeliver` |
-| partitioned log (Kafka) | `order fifo` per partition key, `redeliver` (reprocessing from the last committed offset) |
+| partitioned log (Kafka) | `order fifo` per partition key, `redeliver` (reprocessing from the last committed offset), with `dedup` on the port if a key can have more than one message without its `Ack` |
 
 That the real broker behaves like its row is an assumption, which no proof covers.
 
 `viz check --brokers native` asks for the native search of brokers (0.2, [item3-proof.md](design/item3-proof.md)): two
-reductions of the search, each allowed on a port only under conditions the checker tests before it searches. This
-version tests the conditions and reports them (`search`, see "Checker output"), and has neither reduction: every port is
-searched by the semantics above (`"searched_by": "reference"`), with the same verdict, counts and counterexample.
+reductions of the search, each allowed on a port only under conditions the checker tests before it searches, and reported
+in `search` (see "Checker output"). This version has the first, B; a port that fails NB is searched by the semantics
+above (`"searched_by": "reference"`). With B the search stores one state for all the orders of the port's conversations:
+the result is the same, with fewer states and transitions. Of several violations that can be met first at the same depth, each mode reports
+the one its order meets first, so the violation, and the length of its counterexample by one step, may differ. Every
+counterexample is a run of the semantics above, which `viz run` replays.
 - **NB**, for the reduction B (the conversations of the port without their order): the contract has no timeout, and no
-  message of it carries an instant or a timeline value.
+  message of it carries an instant or a timeline value; the component is written in the language; and a program with
+  time (timers, timeouts, instants or date clocks) is not searched with `--accelerate`.
+- **bound**, which no program can be tested for before its search: a state whose conversations hold each other's keys, or
+  share their values in cycles, may have too many orders to compare (more than 120). The search then starts again without
+  the reduction, and says so in `failed`; the result is the reference's.
 - **NB and c1 to c5**, for the reduction C (the broker takes a reply in the step that sends it):
   - c1: the contract is `Deliver`, up to its name, the name of its key, the name and fields of `Job`, the names of the
     types, and `queue`;
@@ -357,12 +367,18 @@ service Orders {
     `too_many_conversations`.
 - **`key exchange`**: one conversation at a time, whose key is not visible (`risk!Ask`, `on risk?Yes`). It
   closes when its component state is final. On a `requires` port the runtime gives each exchange an id; a
-  reply with the id of a closed exchange is stale and is discarded.
+  reply with the id of a closed exchange is stale and is discarded, also while no exchange is open. A reply with no id,
+  as a VIZ service sends it, is read in the exchange that is open. The messages of all its exchanges are one queue: the
+  first of an exchange is sent once the last of the one before it is settled.
 - **`per k: K`** after `component C for S` makes one instance of the component per value of `K`, created
   on its first message. Every `provides` port must be keyed by `K`; on those ports the instance key is
   implicit (`on cli?Open`, `send cli!Done`) and readable as `k`. Properties are per instance. The checker
   checks one instance, whose key is `#1`; instances share nothing, so one instance's verdict is every
-  instance's (see "Cutoff" below).
+  instance's (see "Cutoff" below). A value of `K` is the name of an instance: it must not be personal data ("Routing", in
+  "Generating code and running it").
+- **`key fresh k: K`** (0.2), in a contract with request clauses, says that a key is used by one conversation only: once a
+  conversation closed, no other opens with its key ("Requests, reads and senders"). `fresh` is a word of the language only
+  there, before a name: `key fresh: K` is a key named `fresh`.
 - **`new`** is a value of an opaque type never seen before: `lease = new`. Comparing with `new` is an error
   (it is always different); assign it first. In the checker, `new` is the smallest `#n` that appears
   nowhere in the state (variables, monitors, keys, messages in flight, records). The runtime uses
@@ -408,6 +424,10 @@ breadth-first search (`src/check/keyed.ts`):
   chosen forever still give a finite search. Integers are not renamed: every value of the range is sent.
 - Each keyed port has at most `max + 1` conversations in the state at once: the open ones and one opening
   that may be refused. A `key exchange` port and a port keyed by the instance key have one.
+- With `key fresh`, the state also has the used keys, each while its value is somewhere else in the state (a variable, a
+  monitor, a message, another conversation, an answer of a pure external that is remembered). The peer opens none of
+  them. A used key that is nowhere else is forgotten: nothing of the program could tell it from a new value, so the
+  search stays finite and its verdict is the one with every key remembered (docs/design/item9-proof.md, 6.12).
 - A `for each k:` monitor decides to watch a key when a new value of the key's type enters the state (a
   peer's key or field, or `new`); the checker tries both choices. One watched key stands for all of them.
 - `act` gains `key` on a keyed port (`{"type": "env_send", "port": "cli", "key": "#1", "msg": "Open",
@@ -620,20 +640,42 @@ component C for S {
 - A counterexample has concrete instants: the checker solves the trace's constraints for the earliest instants,
   in exact decimals of ms (at most 6 digits), and `viz run` replays it. Each step shows `now`, and `timers`, the
   armed timers and their deadlines; instants show as `"@5000ms"` from the start of the run.
-- Cost: a timer re-armed periodically inside a long deadline costs about deadline / period zones, unless
-  `--accelerate` skips the periods.
+- Cost: a timer re-armed periodically inside a long deadline costs about deadline / period zones (a 5 s poll inside 24
+  h: 17,284 states). With `--accelerate`, a constant while nothing else can happen (6 states); and with a client that
+  may send at any time and a timer lag L, at most ⌈P / L⌉ + 1 zones for each zone in which the timer's cycle is entered
+  (a 1 s heartbeat with a lag of 50 ms: 116 states, for a minute or a month; 301 without the option for the minute). Not
+  with a second periodic timer that comes soon after, nor with a lag of 0 while something else can happen: there the
+  cost still grows with the deadline. The next entry has the details.
 - **Acceleration** (0.2). `viz check --accelerate` (`accelerate: true` in the library, off by default) skips whole
   periods of a timer that re-arms itself for the same duration and changes nothing else, while nothing else can happen
   (no message, fault, other timer or timeout, and no bound of a timed property): a 5 s poll inside a deadline has the
-  same number of states whatever the deadline. The result is the same whenever both searches conclude; `states` and
-  `transitions` differ. A violation found after a skip is reported by the search without acceleration, which then
-  runs: it is that search's, counterexample included, byte for byte. If that search reaches a limit first (the state
-  budget), the result is `inconclusive` with the code `limit.accelerated_trace`, and its reason names the violation
-  found. When the search met such a timer, a result other than a counterexample has `acceleration`: `jumps`, the chains
-  of periods skipped; `stepped`, the firings explored one at a time because something else could happen in the period,
-  which are not accelerated yet (a client that may send at any time, for example); and a `note` that says so when there
-  are any. The option changes nothing on a program without time or without such a timer. The definitions and the proof
-  are in docs/design/item7-proof.md.
+  same number of states whatever the deadline. When something else can happen in the period (a client that may send at
+  any time) and the timer lag L is not 0, the periods P are explored one at a time up to the ⌈P / L⌉-th after the
+  firing, and all the later ones together, as one zone: a 1 s heartbeat with a lag of 50 ms has the same number of
+  states inside a minute or a month. The later ones are taken together only when no other deadline comes before there
+  are more than four of them, and only when they start within the durations of the program (after those, the periods are
+  one zone without it). A second periodic timer is such a deadline: two heartbeats of 1 s with a lag of 300 ms cost the
+  same with and without the option, and the cost grows with the deadline (391 states inside 10 s, 3,631 inside 80 s; an
+  open item, O6 of the document below). The result is the same whenever both searches conclude; `states` and
+  `transitions` differ. A verdict that the search without acceleration reaches within the state budget is never lost:
+  when the accelerated search stops at a limit after skipping periods or taking them together, the search without
+  acceleration runs with the same budget. Its verdict is then the output, byte for byte, without the key `acceleration`;
+  if it stops too, the output is its own (`reason`, `code`, counts), and `acceleration` has a `note` that says that the
+  accelerated search stopped first, and why. So a check that ends `inconclusive` may take the time of two. A violation
+  found after either is reported by the search without acceleration, which then runs: it is that search's,
+  counterexample included, byte for byte. If that search reaches a limit first (the state budget), the counterexample is
+  the accelerated search's own, with every period as its own steps, which `viz run` replays as any other; it may be
+  longer than the shortest one, or of another violation of the program, and it is marked: `acceleration` has
+  `counterexample: "accelerated"`, and its `note` says why the other search stopped. One with more than 100,000 skipped
+  periods, or whose skipped periods take more than 100,000,000 characters of steps, is not given: the result is then
+  `inconclusive` with the code `limit.accelerated_trace`, and its reason names the violation found. When the search met
+  such a timer, a result other than a counterexample has `acceleration` too: `jumps`, the chains of periods skipped;
+  `tails`, the firings whose later periods were taken as one zone; `stepped`, the firings explored one at a time because
+  something else could happen in the period and the lag is 0 or another deadline comes too soon, or the later periods
+  would start after every duration of the program, which are not accelerated yet; and a `note` that says so, and why,
+  when there are any. The option changes nothing on a program without time, without such a timer, or with a clock of
+  dates (`now(D)`, a timer at a date, a window of a date field). The definitions and the proof are in
+  docs/design/item7-proof.md.
 - **Two stored instants compared** (D2). Every constant of such a comparison, positive and negative, is a constant
   of G*. Each successor zone is split, before the extrapolation, on the difference of each pair of instants held in
   variables: below each constant, equal to it, or between two; each piece is a successor, and after the
@@ -747,8 +789,7 @@ on cli?Cancel { if now(Day) < end { send cli!Refund(round_div(price * (end - now
 
 ### Named zones
 
-**In 0.2.** `--engine bdd` takes the values of these types and refuses a program that reads their clock, as with any
-date type (`type.outside_e4`).
+**In 0.2.** `--engine bdd` takes these types, their values and their clock, as any date type.
 
 ```
 type Hour = date 1h in @2027-03-01T00:00 .. @2027-03-31T23:00 zone Europe/Paris
@@ -805,17 +846,29 @@ service S {
   by VIZ's own CI, not by `viz check`.
 - **In the runtime.** A generated module records each zone's name, the release and a hash of the rules its dates read.
   `new Runtime` computes them from its own data and throws `runtime.tz_mismatch` on any difference (`values`: `zone`, and
-  the release or the hash of the `module` and of the `runtime`, `none` when the runtime's release has no such zone): check the program and generate the module again. The
-  clock never reads the host's tz data. It is only compared: when the host gives a zone of the component's clocks another
-  offset at the instant of a step, or does not know the zone, the breach `tz_rules_differ` is reported (see "Breaches"),
-  and the step follows the program's release all the same. Such a breach says that the pinned rules, or the host's, may be
-  out of date.
+  the release or the hash of the `module` and of the `runtime`: the two releases when they differ, whether or not the
+  runtime has the zone; else the two hashes, with `none` for the runtime's when that release has no such zone): check
+  the program and generate the module again. The clock never reads the host's tz data. It is only compared: when the
+  host gives a zone of the component's clocks another offset at the instant of a step, or does not know the zone, the
+  breach `tz_rules_differ` is reported (see "Breaches"), and the step follows the program's release all the same. Such a
+  breach says that the pinned rules, or the host's, may be out of date.
 - **A new release of the database** comes with a new version of VIZ, which then refuses `tz 2026f`. Write the release that
   the message names, run `viz check` again, since the verdict can change, and generate the module again: the runtime
   refuses one of another version of VIZ (`runtime.module_version`) and one of other rules (`runtime.tz_mismatch`). When
   the `sha256` that the new module records for a date type is the one the old module had, the rules that type reads did not
-  change, and each of its units begins at the same instant. A timer at a date that is already armed keeps its instant: an
-  instance stored under one release and continued under another is open item O5 of docs/design/item4-proof.md.
+  change, and each of its units begins at the same instant.
+- **A stored instance across a new release.** An instance carries the hashes of the rules its clocks read. When the new
+  module has the same ones, the instance goes on, and the new proof covers it, with the steps taken before. When they
+  differ, the new version takes no step on it (`runtime.tz_stored_mismatch`; `values`: `entity`, `zone`, and the hashes
+  `stored` and of the `module`, `none` where there is none): its dates and its timers were made under the old rules, so
+  the new proof does not cover its state. One stored without the hashes, by a program with a named zone, is refused too.
+  The refusal changes nothing stored. In the durable runtime the timers of such an instance are not armed, `onNotice`
+  names it once when the run starts, the messages it had sent are still handed on, a retry of a request it took is
+  answered, and any other request gets 503 with `Retry-After: 60`: it was not taken, and may be sent again. A sender of
+  `serveDurable` keeps the message and sends it again after that time; one of `serveHttp` sends
+  it again after longer and longer waits; if the host set `attempts`, they end the message as lost, but only when no
+  earlier try of it may still be taken. To go on
+  with the instance, run the version that stored it on that store, and give the new version a store of its own.
 - The rules and their proof are in [docs/design/item4-proof.md](design/item4-proof.md).
 
 ## Ordered values (0.1)
@@ -836,8 +889,11 @@ on cli?Report(at) { if last == none or last < at { last = at  send cli!Accepted 
   value equal to a present one, or one in any gap between them (below all, between two neighbours, above all), as
   many new values per message as it has ordered fields. The verdict holds for every infinite total order.
 - **In traces and on the wire.** A value is a number, or a string of a decimal number when no JSON number holds it
-  exactly (`"18446744073709551617"`); the order is the numbers', compared exactly (a JSON number is read as the
-  number it writes, so `0.1` is below `"0.10000000000000001"`). `viz run` and the runtime read either; the runtime
+  exactly (`"0.10000000000000001"`), and for every whole number of 2^53 or more in size (`"18446744073709551617"`), which another
+  reader of JSON may round; the order is the numbers', compared exactly (a JSON number is read as the
+  number it writes, so `0.1` is below `"0.10000000000000001"`). A number is taken only when it is the one that its double is written as,
+  the double's shortest decimal: `9007199254740993`, which no double is, and 2^60 = `1152921504606846976` too, whose double is written `1152921504606847000`, would be another value in the state,
+  and a request that "Over HTTP" checks is refused for it (400). A string is always taken as it is, so a client sends such a value as one. `viz run` and the runtime read either; the runtime
   sends a value back as it would write it in a trace. Any other value is a bad message (HTTP 400).
 - **In the generated code.** A value is a string (`string | null` in the handler's types); comparisons go through
   `ordLess` from the runtime, shared with the interpreter, so the order and the error on none are the same.
@@ -889,9 +945,11 @@ The forms a frontend's port needs: a contract says which reply answers which req
 client may read of the component's state, and a service says who may send and read. The design and its proofs are in
 docs/design/item9-proof.md. `examples/cart` uses all of them.
 
-`viz check` and `viz run` take these programs. The runtime does not run their rules yet, so a program with a port that
-has a request clause, a read or a sender is refused by `viz gen` (`gen.frontend_forms`) and by `new Runtime`,
-`serveHttp` and the durable runtime (`runtime.frontend_forms`); it never runs without them.
+`viz check`, `viz run`, `viz gen` and `new Runtime`, in process, take these programs (see "In the runtime" below), and
+`serveHttp` those without request clauses ("Over HTTP"): a reply's record must outlive the process, and it keeps nothing
+on disk (`runtime.rr_needs_durable`). `DurableRuntime` and `serveDurable` take those without request clauses too ("In the durable runtime",
+"Over HTTP"). They do not keep a reply's record yet and refuse request clauses (`runtime.frontend_forms`); a component that is the client of a contract with request clauses or reads (a
+`requires` port) is refused by `viz gen` (`gen.frontend_forms`) and `new Runtime` too. None runs without the rules.
 
 ### Request clauses
 
@@ -930,6 +988,13 @@ no property is generated.
 `serve within S`, the most real time the server takes to answer a request; the checker keeps it with the port and
 proves nothing of it. `serve within` on another port, and `redeliver` or `dead_letter` on this one, are
 `type.rr_port_side`.
+
+**Fresh keys.** With `key fresh k: K` in place of `key k: K`, the client opens each conversation with a key that no closed
+conversation of the port had. The checker's client never does otherwise, so a component may rely on it: `at_most 1
+cli[k]?Pay` for each `k` holds without a variable that remembers the keys. In a `per` component the instance has one
+conversation on the port in its life. An opening that was lost, or refused, does not use its key. The runtime
+refuses an opening with a used key while it remembers it ("In the runtime"). `key fresh` in a contract without request clauses is
+`type.key_fresh`; a `requires` port of such a contract is `type.rr_port_side`.
 
 **Semantics.** On a `provides` port with a request/response contract:
 
@@ -1005,6 +1070,176 @@ or `any`, the only form for an opaque `T` (`type.sender_value`).
 - The sender type has no value named `any`, and no message the component receives there and no read has a field named `from`.
 - In a trace the sender is the last value of the message or the read, shown as `from=…`.
 
+### In the runtime
+
+```ts
+const d = rt.receive("cart-7", "cli", "Add", ["#milk", 2], { id: "r1", key: "#tab", sender: "Customer" });
+d.reply;                                                     // { message: "Added", id, fields: { total: 2 } }, or absent while it waits
+rt.read("cart-7", "cli", "Line", ["#milk"], { sender: "Customer" });
+```
+
+- **A request has an id**, the same on every retry; one without it is malformed (`BadMessage`). The first arrival runs a
+  step. A later one runs nothing, whatever the clock reads: `outcome` is `replayed` with the same `reply`; `pending`
+  while the request has none; or the refusal it got, with `replayed: true`. The runtime remembers a request as long as its
+  id: with `retention`, by its count, and never drops one that waits.
+- **A reply is given, not sent.** `Delivery.reply` is the reply to the request just received; `Delivery.replies` has
+  every reply the step sent, each with its `port`, `key` and `request` (the id), also from `fire`, `timeout` and a
+  backend's message. They are not in `sent`, not handed to `output`, and need no `settle`.
+- **A client that leaves its contract** is refused, changes nothing, and is reported as the breach `client_deviation`, once
+  per request id for each of its kinds: a request the protocol does not take in its state, the name of a reply included
+  (`rejected`, `reason: "protocol"`; one with an instant, a date or a timeline value outside its window is `late` or
+  `window` whatever the state is, and is not reported), and an id used again with another content, conversation or
+  sender (`rejected`, `code: "runtime.id_reuse"`; never the other request's reply).
+- **A used key**, under `key fresh`: a request that opens a conversation with the key of one that closed is refused
+  (`rejected`, `code: "runtime.key_reuse"`), changes nothing else, and is reported as `client_deviation`, once per
+  request id. The key is remembered while a request taken in its conversation is on record, or the instance's state
+  holds it: without `retention`, for ever; with it, as long as its requests' ids. A key that is not remembered is taken
+  as a new one, with no report. The proof assumes that no client does this: the checker's never opens a used key. A
+  property that compares the two conversations of the key, such as `at_most 1` for each key, may be false of such a run.
+  The generated client draws a new key for each conversation; where other clients call, leave `retention` out. With
+  `retention`, a retry that comes after its request's id was dropped is a new request, so a late retry of an opening
+  that was taken may be refused, and reported, as a used key: a client must not ask again past the retention.
+- **The end of the range of dates.** A request whose `within` does not end before the range does is refused as a violation of kind
+  `outside_date_range`, and reported once per stretch, by port and message; it is not remembered.
+- **The sender** is given by the host, which authenticated it, to `receive` and `read` on a port with `from`. It is
+  checked before anything of the instance is read. One that `allow` does not list for the message, as nobody is for the name
+  of a reply, is a `RuntimeError` of code `runtime.sender_refused`, and leaves nothing, its id included; one that is no
+  value of the type, or none, is the breach `sender_form`, and the call throws.
+- **A read** gives the value on the state between steps (the initial state for an entity that has received nothing). It
+  changes nothing, and calls nothing of the host but `instanceKey`, for the key of a `per` component's entity that has
+  received nothing, and `onOccurrences` and `onBreach`, for a sender that is no value of its type. One made by a host
+  callback during a step of the same entity is refused (`runtime.reentrant_delivery`); `onViolation` of a refused step
+  and `onBreach` may read.
+
+### In the durable runtime
+
+```ts
+const { value, version } = dr.read("cart-7", "cli", "Total", [], { sender: "Customer" });
+```
+
+`DurableRuntime` runs reads and senders as above, with these differences. The sender is checked before the store is read, also
+for each message of `receiveUnit`, before any of them runs; one that is no value of the type is reported to `onBreach` with no id
+and is in no commit. A read gives the value on the state of the last commit and its `version`, the number of commits of the
+instance over every run (0: none). It writes nothing, and is refused when another run has taken the store over (this one then stops),
+when the store does not hold what was committed (the instance is quarantined), and when the instance was stored under other
+rules of a time zone (`runtime.tz_stored_mismatch`).
+
+### Over HTTP
+
+```ts
+const shop = await serveHttp(generated, { externals }, {
+  peers: { bank: "http://bank.internal" },
+  authenticate: async (r) => (r.port === "bank" ? secretOf(r) : roleOf(r.headers.authorization, r.entity)),   // a sender, or null
+  cors: { origins: ["https://shop.example"] },
+});
+```
+
+`serveHttp` answers a program that has a read or a sender, and any program whose host gives `authenticate` or `cors`, as
+this section says; every other program as "Generating code and running it" does.
+
+- **A read** is `GET {base}/v0/{entity}/{port}/{Read}`, each parameter once in the query, in the wire form of a message's
+  field (`?item=%23milk`), and no body. The answer is 200 `{"read", "value", "version"}`: `version` is the number of steps
+  that the instance committed in this run of the adapter, which the header `Viz-Store` names, so two answers with one
+  version saw one state.
+- **The order of the checks.** A request gets the answer of the first check it fails: the path and the method (404, also for
+  a message that the component sends; 405; and 400 for a target with a character that is not visible ASCII, which is percent-encoded, and in `serveDurable`
+  for a name of an instance over 256 bytes of UTF-8); a page's `Origin` (403, `runtime.origin_refused`); its size and its shape (413,
+  400; the body is UTF-8 and JSON, no object of it gives a key twice, and each
+  number of an `ordered` field is the one that its double is written as: `9007199254740993` and 2^60 are sent as strings); `Viz-Contract` (409, `runtime.contract_mismatch`); `authenticate` (401, `runtime.unauthenticated`); `allow` (403,
+  `runtime.sender_refused`). Only then is anything of the instance, or of an earlier request, read. None of these
+  leaves anything.
+- **`authenticate(request)`** gives the request's sender (`"Customer"`, or an opaque value, `"#ana"`), or a promise of it, and
+  `null` to refuse it. It is given the method, the
+  path, the headers, the body's bytes, and the entity, port and message or read: the place to say who may use which
+  instance. It is asked for every request, also on a port without `from` (a backend's, say): without it, any client that
+  reaches the server may answer in a backend's place. There, what it gives is a string, a number or a boolean, which the
+  component does not see: it tells one caller from another. **The same caller must get the same value each time** (its name,
+  not a time or a token that is renewed): its retries are known by it. A value outside the port's sender type, or none, is
+  the breach `sender_form`; that, a value of another kind on a port without `from`, a throw, and no answer in 10 s are a
+  500, and the request is not run. A service with `from` does not start without it.
+- **`cors`**: the pages that may call, each origin as a browser writes it; none without the option. What is refused is a
+  request that has an `Origin` not on the list: a browser sends one with every `POST`, that of a page of the server's own origin
+  included, and with each request whose answer a script of another origin could read. It sends none with a `GET` from a page of the server's own origin,
+  nor with one whose answer no script can read (an image's address, say): such a read is answered as any client's, so what
+  keeps a read from those who may not have it is `authenticate` and `allow`, not `cors`. A preflight is answered with no other
+  check. Every answer that the adapter gives to a page on the list has the CORS headers, whatever its status, and never allows
+  credentials: a cookie is not sent. No answer of the adapter may be kept by a cache. A request that Node.js refuses before the
+  adapter has it (400, 408, or 431 for a request line and headers over 16 KiB, a read's parameters included) has neither: to a
+  page it is a network error.
+- **`Viz-Contract`**, when a client sends it, is the hash of the contract it was made for (`contractHash(port)`, of
+  `vizlang/runtime/http`), over what a client relies on: not the names of types, nor the senders.
+- **An answer to a message** has `outcome`, and `reason`, `code` or the violation's kind, property and code when there are, and
+  nothing else: not the step's events, its messages' ids, the protocol's state, a breach or a host's error, which may be of
+  other callers. The statuses are those of the adapter's section. What the caller is not told goes to
+  `onRequestError(e, request)`, by default standard error: an error of `authenticate`, of a step or of a hook the step called,
+  and a breach or a refused step that no `onBreach` or `onViolation` was told of.
+- **A retry** with the same `Idempotency-Key` gets the first response, as in the adapter's section, but only for the same
+  sender, the one that `authenticate` gave, on a port with `from` or without: another's request with that key is a request of
+  its own, and no `Message-Id` is taken for a copy of another sender's. The key of another request, of another message or content, is 409 `runtime.id_reuse`. The
+  adapter keeps the last 1,024 responses of each sender on each instance's port. (`Message-Id` alone does this for a message that was taken, on the ports that the adapter's section names.) The runtime's memory of a `Message-Id` is not
+  kept by sender: it has a number of ids and `dedup` records for the port, which the messages of every caller fill, so a retry
+  by `Message-Id` alone that comes after many others' messages may run again. A client that may retry late sends `Idempotency-Key`. Without `authenticate` nothing tells one
+  caller from another: they share the keys, the ids and the 1,024 responses of the port, so one may get, or push out,
+  another's. Give `authenticate` where callers do not trust each other.
+- **`Conversation-Key`** is needed on a keyed port, but not on one keyed by the instance (a `provides` port of a `per`
+  component), whose conversation is the entity's. One given there, with a message or a read, must be the instance's own key: another is 400, after
+  `allow`, and nothing is run or told.
+
+**`serveDurable`** answers the same programs in the same way (docs/design/item9-proof.md, 3.11), but for this:
+
+- **A read** is of the last committed state, and its `version` the instance's count of commits over every run of the store
+  ("In the durable runtime"). Nothing is read from the store before `allow`, and a request refused before it writes nothing.
+- **A unit** (`POST {base}/v0/{entity}/{port}`) is asked for once, with `event` empty and its messages in the body; `allow` is asked
+  for each of its messages before any of them runs.
+- **A VIZ peer** is asked for too: with `peerAuth` keys, `request.peer` is the store that its signature verified, and
+  `request.headers` has only those that the signature covers (the string signed has `Viz-Contract` and `Authorization` when the
+  request does). Under `"none"` nothing is verified, and `peer` is absent. A host that could not say who a peer is (a throw, no
+  answer in 10 s) gives it a 503, so that it keeps its unit; a client gets a 500.
+- **A fencing header with an `Origin`** is 403 `runtime.peer_unauthenticated`, for every program and under `"none"` too: no VIZ
+  peer is a page. A VIZ sender keeps the unit.
+- **Ids.** `Message-Id` and `Idempotency-Key` are one id (an empty `Message-Id` is none), on record in the store, and each caller's ids are its own when the host gives `authenticate`: no
+  text given as an id names another's, and the id of a message of a unit that begins with a line feed is refused (400). A
+  retry is answered from the record, as in the adapter's section. An id used again for another message or content, or in another conversation, is 409
+  `runtime.id_reuse`, and nothing runs, on a port that the component requires too, and for a unit with one such id; it is compared while the first one's record is kept (`horizon`).
+- **When a host starts to give `authenticate`**, the ids already on record are of nobody known. A request with one of them does not
+  run, and is answered 409 `runtime.received_before`, with nothing of what became of the first: who asks may be another
+  caller. The client then does not know the outcome of its request: it finds out by a read, or asks its user, and does not send the
+  request with a new id before that, which may do it twice. A unit of a VIZ peer whose store the record names is answered
+  as a retry.
+- **When a host stops giving `authenticate`**, the start fails with `runtime.callers_unnamed`, before anything is run: the ids on record are by caller, and
+  no client could be told any more what became of a request taken before. The store, and a run that serves it, stay as they were, unless the start could not see this before its fence: a commit marked the first such instance
+  between its look at the store and the fence, the look failed three times, or the store is one of the host's that can be read only once it is
+  fenced and has no `look`. Then that run is over. `unnamedCallers: true` goes on all the same, with a notice at each such start: a request with an id that is
+  on record under any caller does not run, and is answered 409 `runtime.received_before`, but to the VIZ peer whose store the record names, which is answered as a retry; the first one refused in a run is told by `onNotice`. When the host gives `authenticate` again,
+  each caller's ids are its own as before, and those received meanwhile are of nobody known. That a caller keeps its name, across starts too, is the
+  host's to see to: under another name its retries are another caller's.
+- **Answers written before the body is read** (404, 405, 413, a preflight, `runtime.origin_refused`) have no fencing header with
+  `peerAuth` keys. A run that a later one fenced answers nothing, and closes the connection.
+
+How many requests a caller may make is the host's to limit. Each costs its own size, and a message that is taken one step.
+
+### Describing the service (OpenAPI)
+
+`viz openapi [--adapter serveHttp | serveDurable] [--out FILE] [--json | --text] <service> <component>` prints the OpenAPI 3.1
+description of the service over HTTP, as JSON, or writes it to `FILE`: a path for each message that the component receives and
+for each read, with the exact form of each value (JSON Schema 2020-12), the headers, and the answers. With `--json` it prints `{"result": "described", "code": "gen.described",
+"adapter", "document"}`, the description as a string (or `"file"` in place of `"document"` with `--out`). The same sources give the same description, byte for byte.
+
+- **What it says is what the adapter does.** The adapter's checks of a request's form and the description are read from one table. A request has a
+  right form when it is valid against the description and keeps each rule of `x-viz-rules`, and only then; what remains is who sends it (401), what that
+  sender may do (403), and the state of the instance.
+- **`x-viz-rules`** has, as data, what OpenAPI has no words for: the largest body, the encoding, a key given twice, the form of a query, which headers go together. Each rule has the status
+  of its refusal. **`x-viz-numbers`** says how a number is read (as `JSON.parse` does): a number of an `ordered` type that is not the one its double is written as is refused, and is sent as a string.
+  **`x-viz-http`** has the statuses that Node's HTTP server gives by itself, with no body, to what is not HTTP/1.1 or has more than 16 KiB of path and headers: a client concludes nothing from them.
+  **`x-viz-answers`** has a row for each answer, with what a client may conclude from it on a first attempt and on a retry: `definite`, `transient` (ask again with the same id) or `unknown`.
+  A unit of messages is answered 200 also when some of them, or all, were not taken: a client that sends units reads the outcome of each in `deliveries`.
+- **The adapter.** `serveDurable` takes units of messages and gives answers that `serveHttp` does not, so the description is of one of them (`x-viz-adapter`): the one named, else `serveDurable` for a
+  service declared `durable` and `serveHttp` for any other. It is of the checks of this section. A program without reads and senders whose host gives neither `authenticate` nor `cors` is
+  served as "Generating code and running it" says: every request described here is taken there too, but `Viz-Contract` is not read, and the answers have more members, such as the cause of a
+  rejection in `error`.
+- **A service that the adapter does not start** is an error, `gen.openapi_not_served` (exit code 2): one with a port with request clauses, or whose component is the
+  client of a contract with request clauses or reads.
+
 ## Semantics (what the checker explores)
 
 The checker explores a state graph. This section gives the state and one rule per action: every successor of a
@@ -1020,6 +1255,7 @@ implements them with one case per rule, and the reference explorer is breadth-fi
 - For each port, two FIFO queues of messages in flight: **to the component** and **from the component**. A
   message made by a fault is marked as a **copy**. Copies do not count toward the `queue` limit.
 - For each `provides` port, the last message its client sent (for the resend fault).
+- For each port with `key fresh`, the keys of its closed conversations that are somewhere else in the state.
 - The fault budgets left: one per fault of `faults { … }` (see "Faults"); an `any` budget is never spent.
 - One monitor per property and one position per goal.
 
@@ -1159,7 +1395,8 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
   and each check that an external's argument is an exact integer is tried both ways, each under its condition. The
   verdict is the default engine's. The differential test compares
   both on random programs (`test/differential/run-e4.ts`, with `--opaque` on programs with opaque values, with `--dates`
-  on programs with dates, and with `--edge` on ranges at 2^53 - 1 and -(2^53 - 1)).
+  on programs with dates, with `--clock` on programs that read their clock, and with `--edge` on ranges at 2^53 - 1 and
+  -(2^53 - 1)).
 - **Opaque values.** They are not in the sets: a skeleton (a state without its integers) keeps them, renamed as in the
   default search ("Values"), so two states that differ only by a renaming have one skeleton. A peer's message takes, in
   each opaque field, a value present in the state, a new one that an earlier field of the message took, or one more new
@@ -1170,8 +1407,16 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
   integers. A calendar function is a table, made with the calendar itself and checked at every date of the interval its
   argument can take (for `add_months`, for every number of months of its interval too); its errors are the default
   engine's, a date beyond the calendar included. The calls that a check's tables take are counted before they are made:
-  beyond `--max-states`, the search stops as `inconclusive` (`limit.e4_calendar_calls`). The dates of a named zone are
-  values like the others. The proof is in [design/item5-proof.md](design/item5-proof.md) (PO8).
+  beyond `--max-states`, the search stops as `inconclusive` (`limit.e4_calendar_calls`). Tables that only runs after a
+  cut read (rule 5.3), which the search does not list, are not in that count; their calls are bounded by as many again.
+  A program with a clock of dates can take two searches, each with these two bounds: a check makes at most 4 times
+  `--max-states` calls. The dates of a named zone are values like the others. The proof is in
+  [design/item5-proof.md](design/item5-proof.md) (PO8).
+- **The clock of dates**, in a program without `time`. The boundaries of all the clocks are one list, and a state holds
+  the number of those passed: one more integer of the sets. A run starts at any instant ("The clock of dates"), and
+  `now(D)` and the windows are read from that number. The list is bounded as the default search bounds the starts of a
+  run (`limit.date_stretches`). A proof has the same `range`, and a counterexample the `start` that the default search
+  writes.
 - **Counterexamples.** A failure is found at the first breadth-first level where it is possible. Its witness picks
   values in the failing set and a predecessor at each level before. `viz run` replays it, so the counterexample has
   the usual format, with concrete values, such as `Set(n=500000001)`. At one level, E4 reports a check on a state
@@ -1179,8 +1424,8 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
 - **Output.** The result has `"engine": "bdd"`; `states` counts skeletons.
 - **Subset.** The forms of 0.x: integers, enums, bools and opaque values, `+` and `-`, plain ports, faults, externals
   that are not `pure`, dates and values of `duration` types, and properties that bind no integer and no date field (they
-  may bind opaque ones). A program that reads the clock of dates (`now(D)`, or a window `D[a..b]` of a received field)
-  is refused, and so is any other program, with an error that says why; it is checked without `--engine`.
+  may bind opaque ones). `now(D)` and the windows of received fields are taken in a program without `time`. Any other
+  program is refused, with an error that says why; it is checked without `--engine`.
 - **Cost.** Sets that relate many integers can grow large. The search stops as `inconclusive`, with `"engine":
   "bdd"`, beyond 4,000,000 BDD nodes (checked as each node is made), beyond 64 integer places in a state, or beyond
   `--max-states` skeletons (the same default as the other engines).
@@ -1224,10 +1469,11 @@ byte, on every run and every machine; `--timing` adds `ms`, the time the check t
 - With `--brokers native` or `--brokers reference` (0.2), every result except an error has `search`: `{"brokers"}`, the
   mode, and for `native` also `ports`, one entry for each port with `redeliver` or `dead_letter`, in the order of the
   service: `{"port", "searched_by", "layers", "not_built", "failed"}`. `searched_by` is `reference` while `layers`, the
-  reductions the search made on the port, is empty, as it always is in this version; `not_built` lists the reductions
-  (`B`, `C`) whose conditions hold and that this version does not have; `failed` lists each condition that fails,
-  `{"condition", "reason"}`, with `condition` one of `NB` and `c1` to `c5` (see "Brokers"). Without the option the
-  search is the reference one and there is no `search`; nothing else of the output depends on the option.
+  reductions the search made on the port, is empty, and `native` otherwise; `not_built` lists the reductions whose
+  conditions hold and that this version does not have (`C`); `failed` lists each condition that fails,
+  `{"condition", "reason"}`, with `condition` one of `NB`, `bound` and `c1` to `c5` (see "Brokers"). Without the option the
+  search is the reference one and there is no `search`. With `reference`, or when no port has a reduction, the rest of the
+  output is the same as without the option.
 - `{"result": "error", "errors": [{"phase", "message", "line", "column", "file", "code", "rule"}]}`: syntax errors have
   `phase` `syntax`, type errors `type`; `file` is `service` or `component` when known. Lines and columns count from
   1, columns in UTF-16 code units.
@@ -1248,7 +1494,7 @@ code units at that place with `text`. A runtime error has `code` and `values` af
 
 A usage error prints `{"result": "usage_error", "message", "code"}` on stdout, and a file that cannot be read or
 written `{"result": "file_error", "message", "file", "code"}`; both keep their text on stderr and exit with 2.
-`--help` and `--version` print text. `--text` (on `viz check`, `viz run` and `viz gen`) prints the same result as
+`--help` and `--version` print text. `--text` (on `viz check`, `viz run`, `viz gen` and `viz openapi`) prints the same result as
 text for people, with the same exit code; the JSON stays the default.
 
 ## Running a component
@@ -1305,7 +1551,10 @@ the clock, so the same input gives the same output, byte for byte.
 With time, a `deliver` of a message with instants may have `times`, the offset of each instant after arrival in
 ms (default: the start of its window), or `late: true`: an instant is outside its window and the runtime rejects
 the message (a copy that a `dedup` record answers is replayed instead). `viz run` keeps a virtual clock that only `advance` moves; its ticks are as fine as the decimals of
-the trace.
+the trace. The option `scale` of the API sets them, a power of 10 per ms. With one below 1 a tick is 10 ms or more, and the
+run is refused (`trace.invalid`) when a duration of the program (the lag, a window, a timeout, the bound of a property, a
+value of a duration type or a duration in a handler) or the end of a unit of its dates is no whole number of ticks: a timer
+of 4 ms would fire with one of 1 ms. An `advance` or an offset of the trace that is none is refused at its step.
 
 On a keyed port every `act` but `read` has `key`, the conversation's key, and a step may have `watch` (see "Keys,
 conversations and instances").
@@ -1323,8 +1572,8 @@ per external predicate, the service as data (ports, protocol tables, properties)
 variables with their initial values and one function per `on`. Each function does what the checker's
 interpreter does for that handler: the same order of evaluation, the same bound checks, the same runtime
 errors. The module imports only the runtime, `vizlang/runtime` (or MODULE), and is the same, byte for byte,
-for the same sources and the same version of vizlang. A program with request clauses, reads or senders is refused (see
-"Requests, reads and senders").
+for the same sources and the same version of vizlang. A component that is the client of a contract with request clauses
+or reads (on a `requires` port) is refused (see "Requests, reads and senders").
 
 - **The version** (0.2, PO17). The module exports `version`, the version of vizlang that generated it (also in
   `generated.version` and in its first line). The runtime takes only a module of its own version: `new Runtime`
@@ -1351,7 +1600,7 @@ for the same sources and the same version of vizlang. A program with request cla
   backed by a lemma of docs/design/po17-lemmas.md), and that the module's data (the service, the variables, the
   initial values, the timers, clocks and timelines) are the component's. A module that fails is not written and not
   printed: `viz gen` prints `{"result": "refused", "code": "gen.validation_failed", "message", "findings"}`, each
-  finding with `rule` (`R1` to `R68`, with a suffix for the form, such as `R9.plain`; `subset` for text outside the
+  finding with `rule` (`R1` to `R69`, with a suffix for the form, such as `R9.plain`; `subset` for text outside the
   parser's subset), `handler` (the handler's key, or null for the module's data), `line` (the line in the component,
   or null) and `message`, and exits with code 4. A refusal is a bug of `viz gen`, never of the component.
 
@@ -1368,9 +1617,21 @@ const rt = new Runtime(generated, {
 const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.events, d.sent
 ```
 
+- **Hooks.** Each function of the options is called as a method of the object the host gave (an external, of
+  `externals`; a counter, of `counters`), by the runtime and by the HTTP adapters, so it may read `this`. The object may
+  have it in any way: as its own field, as a method of its class, inherited, or through a getter. It is read each time
+  it is to be called, so one that the host takes away is called no more, and one it puts in place is called from then on
+  (`fresh` alone is read once, when the runtime is made). What a hook was told does not go where it would go without the
+  hook (`onError`, standard error); what it was not told does, or to the next hook (a breach the durable runtime found
+  with no `onBreach` is in the call's own result, and goes to an `onBreach` after the next restart).
 - **Routing.** One instance per entity identifier, created on its first message; one message at a time
-  per instance. The entity is the runtime's routing key; there are no ids in the model. A call that runs a step
-  or changes an instance's state (`receive`, `fire`, `timeout`, `tick`, `settle`), made by a host callback while
+  per instance. The entity is the runtime's routing key; there are no ids in the model. **An entity's name is an address: it
+  goes to the logs (every report of the adapters names it), into the ids of the messages the instance sends, which its
+  peers see, and into URLs. It must not be personal data**, nor must the key of a `per k` component, which is the name with
+  `#` in front: use an identifier made for the purpose, a random one (a UUID) that the host, or a table of its own, maps to
+  the person or the account; not an e-mail address, a document's number or a phone number, nor a hash of one, which can be
+  guessed. The personal data itself, where the component needs it, is in the fields of the messages. A call that runs a step
+  or changes an instance's state (`receive`, `fire`, `timeout`, `tick`, `settle`), or a `read`, made by a host callback while
   another call on the same entity is going on, is refused: it throws a `RuntimeError` of code
   `runtime.reentrant_delivery` (`values`: `entity`, `entry`) before it reads or records anything, so the
   instance, the ids it has seen and its timers are unchanged; had it committed, the going-on step would then have
@@ -1378,7 +1639,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   instance's state is final (the step committed and its timers were passed to `schedule` and `unschedule`, or it
   was refused, or the call threw), every such call is refused, from an external's adapter, `fresh`, `clock`,
   `counters`, `schedule`, `unschedule` or `onViolation` for a late response; while a committed step hands its
-  messages to `output`, `receive`, `fire` and `timeout` are still refused (their messages would reach the
+  messages to `output`, `read`, `receive`, `fire` and `timeout` are still refused (the messages of the last three would reach the
   transport before the rest of the step's, out of the queue's order), and `settle` and `tick` are taken. After
   that, `onViolation` for a refused step and `onBreach` may deliver to the entity, unless the call itself is
   nested in one of these windows (a `tick` taken from `output`: its `onBreach` is still within the hand-off). A stale `fire` or `timeout` (of a
@@ -1392,42 +1653,58 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   copy, and is discarded (rule 3).
 - **Monitors.** Every property is checked at every event. A step that breaks a property, sends outside the
   protocol, overflows a queue or hits a runtime error is refused as a whole: the instance keeps its state,
-  nothing is sent, and the violation is returned (and passed to `onViolation`).
-- **In flight.** A message the component sent stays in flight until the transport calls `settle(entity, port,
-  id, how)` (`how` is `"taken"`, the default, when the peer took it, `"lost"` when it was lost; `id` is the
-  message's `ref` when it has one: a `dedup` replay's copy carries the id of the reply it repeats, and `ref` is its
-  own); the contract's
-  `queue` bounds the messages in flight on a port. The runtime follows each peer's protocol state from what it
-  sees (the messages it takes, and the settlements): a message from a peer that the peer could send only after
-  taking earlier messages still in flight settles them before its step (a lazy receipt), as the semantics frees a
-  queue's place when the peer takes the message, so a peer that answers before its acknowledgement arrives is
-  not refused as `queue_full`. A later `settle` of such a message changes nothing. On a queue the network keeps in
-  order (no `order none`, no `reorder` budget), a message settled as taken settles every earlier one of its queue
-  first: the peer took them before it. The runtime settles only what every explanation of what it saw implies: a
-  settlement says that the peer took a message, not when relative to the peer's messages still on their way, so it
-  keeps, per queue, what the component sent and the points every explanation may have reached
-  (docs/design/durable-l0.md, I6). On a port with a `loss` or `dup` budget, or whose queue to the component may be
-  reordered, the explanations include the network's faults it cannot see (C4f): settle a message as soon as the
-  peer takes it there. On the other ports, a peer's message that some explanation could send only after taking a
-  message still in flight, while another explanation sent it without, is not taken until settlements tell them
-  apart (outcome `deferred` with `reason` `"receipt"`, no event, nothing recorded, its id included; the sender
-  delivers it again later): the runtime neither settles what the peer may not have taken nor takes the message as
-  the semantics' peer could not send it. Such a message is taken once no message beyond those it implies is in flight
-  on its queue. If the peer kept the contract's `queue` and sent early (before taking a message whose settlement came
-  first) only messages without opaque or ordered values, on a port without `dedup`, and its message was not on its way while
-  more than 64 of the component's messages settled, it is taken at the latest once
-  the transport settles the messages the peer took before it sent it; otherwise it may wait for settlements that
-  peer never causes, such as that of a message it will not take (docs/design/durable-l0.md, C4r and lemma F;
-  docs/limitations.md). "Taken" means its step is then made as any delivery's: a message with a value of type `time`
-  or a timeline value is checked against its window at each attempt, and one whose window has passed by then is
-  rejected (`late` or `window`).
+  nothing is sent, and the violation is returned (and passed to `onViolation`). In the durable mode the violation has `copy`, the id of
+  the step's message, when a message with that id was taken before (or came earlier in the same unit) and no `dup` of the port is left: the model has no such copy.
+  For a component that `viz check` proves, the place to look is then the message's sender; for another the violation may be its own, which a new message would meet too, so
+  run `viz check` first. A refusal with another cause than the message or the component's step has no `copy`: the clock outside the ranges of the date clocks,
+  or an external whose adapter is missing, fails or gives no right answer. `copy` is no breach, and nothing is committed or counted for it (Theorem 1',
+  Lemma N). With a `dup` left it is not there: `viz check` tries that copy too. The in-memory runtime never gives it, since it keeps no
+  ids on a `provides` port without `dedup` and counts no copies on any: there a violation of a component that is proved, on a port whose
+  client may repeat a request, may also come from a copy, and `dedup` on the port, or `dup N` for `viz check` to try the copies, is what to do about it.
+- **In flight.** A message the component sent stays in flight until the transport calls `settle(entity, port, id, how)`
+  (`how` is `"taken"`, the default, when the peer took it, `"lost"` when it was lost; `id` is the message's `ref` when
+  it has one: a `dedup` replay's copy carries the id of the reply it repeats, and `ref` is its own); the contract's
+  `queue` bounds the messages in flight on a port. The runtime follows each peer's protocol state from what it sees
+  (the messages it takes, and the settlements): a message from a peer that the peer could send only after taking
+  earlier messages still in flight settles them before its step (a lazy receipt), as the semantics frees a queue's
+  place when the peer takes the message, so a peer that answers before its acknowledgement arrives is not refused as
+  `queue_full`. A later `settle` of such a message changes nothing. On a queue the network keeps in order (no `order
+  none`, no `reorder` budget), a message settled as taken settles every earlier one of its queue first: the peer took
+  them before it. The runtime settles only what every explanation of what it saw implies: a settlement says that the
+  peer took a message, not when relative to the peer's messages still on their way, so it keeps, per queue, what the
+  component sent and the points every explanation may have reached (docs/design/durable-l0.md, I6): the ways of the
+  contract, and what a peer that keeps it may do and the contract does not show, such as its own contract timeout or
+  its own `max`. With a `loss` budget the explanations include a message that its sender gave up and that arrives
+  later, or never. On a port with a `dup` budget, or whose queue to the component may be reordered, they include the
+  network's faults it cannot see (C4f). On every port, a peer's message that some explanation could send only after taking a message still in flight, while another
+  explanation sent it without, is taken, and settles nothing that the explanations do not agree on. What stays in
+  flight then does not count against the component where the peer may have taken it: `queue` is compared with what is
+  in flight less what the explanation that took the fewest has taken, also where the queue is out of order (there, a peer that
+  acts only after it took the component's messages needs none of them settled first). With a `dup` budget a copy may stand for any message, so what is
+  in flight counts until it settles. On a port with a `dup` budget, or out of order, the explanations are more than the runs that `viz check` tries, so a
+  step that it takes may there still be refused as `queue_full` while messages are not settled (docs/design/durable-l0.md, lemma G, says when, and is open): nothing
+  is changed by it, and once they settled the queue no longer stands in the way of the peer's message, sent again: the other checks, of the protocol and of the windows of time and timeline values, are made anew. On the other ports more than `queue` messages can wait for their
+  settlement, up to a bound: with more than `queue + max(queue, 64)` in flight on the queue, the peer's message is not
+  taken (outcome `deferred` with `reason` `"receipt"`, no event, its id not recorded; the sender delivers it again
+  later) until some have settled (docs/design/durable-l0.md, C4r, 6.7 and lemma F; docs/limitations.md). Its step is
+  then made as any delivery's: a message with a value of type `time` or a timeline value is checked against its window
+  at each attempt, and one whose window has passed by then is rejected (`late` or `window`).
 - **Keys.** On a keyed port, `receive(entity, port, msg, values, { key })` names the conversation, and each
   outbound message has `key`. A `per` component's instance key is the entity with `#` in front
-  (`instanceKey` changes it). The runtime keeps a conversation per key, counts them against `max` and
+  (`instanceKey` changes it). **Two instances never have one key**: an entry (a message, a read, a tick) for an entity
+  that has no instance, and whose key is another entity's instance's (`a` and `#a`, or two names for which `instanceKey`
+  gives one key), throws a `RuntimeError` of code `runtime.instance_key_taken`, over HTTP 409 with
+  `"outcome": "rejected"` and that code. Nothing is run, made or recorded, and the key stays with the name whose instance was
+  made first, across restarts, until the host removes it (`importInstance` of `null`, in process). `instanceKey` is asked once for each request to a name with no instance.
+  Two instances with one key that the store holds already go on, and the host is told of them at the restart (`onNotice`; in process, standard error); a third name is refused. The runtime keeps a conversation per key, counts them against `max` and
   refuses an opening beyond it (outcome `refused`). An opening that finds `max + 1` conversations on the port
-  (open ones, and closed ones with a message of the component still in flight) is one the semantics' peer cannot
-  send yet: it is not taken (outcome `deferred`, no event, nothing recorded, its id included), and the sender
-  retries it later. It answers copies on a `dedup` port from its record
+  (open ones, and closed ones with a message of the component still in flight) is taken or refused as `max` says: the
+  closed ones do not count. One that finds `max + 65` on a port the component provides is not taken (outcome `deferred`,
+  no event, nothing recorded, its id included), and the sender
+  retries it later (docs/design/durable-l0.md, 6.7). The host is told of such a port, of a `requires` port with as many,
+  and of a queue past its bound ("In flight"), through `onNotice`: the port and a count,
+  never a key. (With no `onNotice`, `serveHttp` and `serveDurable` write it to standard error; a `Runtime` or a
+  `DurableRuntime` that the host makes itself tells no one.) It answers copies on a `dedup` port from its record
   (outcome `replayed`), and discards stale replies of a `key exchange`. `new` is `#` and a random UUID
   (`fresh` changes it). `for each` properties are not monitored by the runtime in 0.1; `viz check` checks
   them.
@@ -1438,51 +1715,84 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   re-armed since) is discarded. A deadline (of a timer or a timeout) passed beyond the lag is an assumption
   breach, never a verdict, reported once per arming (see "Breaches"). An instant in a message is a whole ms of the
   runtime's clock, checked against its window at arrival (outcome `rejected` outside it). `tick(entity)` lets time
-  pass and returns the timed responses owed beyond their bound, and the breaches it found in its own `breach`.
-  `unschedule` tells the host that a scheduled entry is no longer armed. A message rejected for an instant outside
-  its window has `reason: "late"` (else `"protocol"`, with `state`). The HTTP adapter fires timers with
-  `setTimeout` (in steps, past the 24.8-day limit of `setTimeout`) unless `schedule` is given, keeps one handle per
-  timer, reports a timer's error to `onError`, and puts `breach` in its responses.
+  pass and returns the timed responses owed beyond their bound, and the breaches it found in its own `breach`. A clock
+  that reads less than the instance's last instant is refused, by a tick with nothing changed; by a step too, but the
+  step has looked at the host's tz data first ("Named zones"): what it found is kept and reported, and nothing else
+  changes. Outside the ranges of the date clocks, before them included, the reading is not compared with that instant:
+  the tick returns the breach `outside_date_range`, and a step is refused with it. `unschedule` tells the host that a
+  scheduled entry is no longer armed. A message rejected for an instant outside its window has `reason: "late"` (else
+  `"protocol"`, with `state`). The HTTP adapter fires timers with `setTimeout` (in steps, past the 24.8-day limit of
+  `setTimeout`) unless `schedule` is given, keeps one handle per timer, reports a timer's error to `onError`, and puts
+  `breach` in its responses. A clock that cannot be read for a timer (it throws, gives no whole ms, or, as the
+  timer fires, went back below the instance's last instant or below the timer's deadline) is such an error: the timer is
+  kept, not fired, and tried again after a pause of `retryDelay` (200 ms by default, at least 1 ms), until the clock can
+  be read or the adapter closes, so it is fired once, and reported at most once in each pause. One that cannot be read
+  when a step arms a timer cuts nothing of the step: it is reported after the step, once for each timer whose
+  reading fails, whatever happens to the timer meanwhile, and not after `close`. (One
+  of the step's own reading refuses the step, and is reported after a `close` too, also by a clock that throws one
+  object at every reading; but one of a timer's own step is not, once the adapter is closed: its reading may be what
+  closed it.) Whether an error is the clock's, the
+  entry that read it says: one that a hook of the host lets through from an entry on another instance is the hook's, and
+  the step it ends is not made again.
+
+  A timer's callback that finds the deadline still to come is no error, and nothing is reported. It may be right (a
+  `setTimeout` that ends a ms early, a part of a wait beyond its limit) or the clock may be low, once or for a while,
+  and the reading does not say which. So no reading alone decides a long wait. The next one comes after what is left by
+  this reading, or sooner: at the first instant still to come at which an earlier reading put the deadline, or when the
+  timer has been held twice as long as now, whichever is first, but no sooner than one pause. When such an instant comes
+  and the clock is not yet at the deadline, that reading was high or this one is low: the time held is counted again
+  from there. From the instant at which the clock reads right and goes on so, a timer is then fired no later than its
+  deadline or one pause after that instant, whichever is later; when several readings in a row had been wrong by then,
+  no later than after as long again as they were, and a pause (and as late as `setTimeout` itself is). One low reading
+  so costs a pause, and a clock wrong for an hour that hour at most. A timer far ahead has its clock read a number of
+  times that grows as the logarithm of its wait, not as the wait, and as many again after each reading that is high. A
+  clock that stands still just before the deadline is read at waits that double too; one that moves there is read at
+  most once each time it moves. The adapter of the durable runtime does the same.
 - **Breaches** (0.2, PO11; the proof is docs/design/po11-proof.md). A breach is a monitored assumption found false:
   a deadline passed beyond the lag, a timeline moved back beyond its budget, the clock outside the ranges of the
-  date clocks, a host whose tz data differs from the program's release ("Named zones"), or a pure external answering two
+  date clocks, a host whose tz data differs from the program's release ("Named zones"), a client that leaves its contract or
+  a sender that is no value of its type ("In the runtime", under "Requests, reads and senders"), or a pure external answering two
   ways under `checkPure`. Each is reported exactly once, whatever
   found it (`receive`, `fire`, `timeout`, `tick`): a deadline once per arming, a timeline once per reading that
-  moved it back, the date ranges once per stretch outside them, a zone once per stretch in which the host differs, and a pure external once per pair of calls that
-  disagree. The report goes to `onBreach(entity, breach, delivery?)` when it is set, and in every case in the
+  moved it back, the date ranges once per stretch outside them, a date clock in a named zone once per stretch in which
+  the host differs (one report names the zone of all that start together), and a pure external once per pair of calls
+  that disagree. The report goes to `onBreach(entity, breach, delivery?)` when it is set, and in every case in the
   call's own result: `Delivery.breach`, `tick`'s `breach`, or, when the call throws after it found breaches, a
-  `StepError` with the list (`breach`) and the value the step threw (`cause`); with no breach, a thrown value
-  leaves unchanged. A step refused for the date ranges or for purity is still refused (a violation). The HTTP
-  adapter puts the list in its response (`breach`), also with the status of a step that threw; for a timer or a
-  timeout it fires itself, the breaches go to `onBreach`, or else to `onError` (a `StepError` with no `cause`), or
-  else to standard error (in the durable mode, always to `onBreach`: see below), and a timer's error goes to `onError` or standard error in every case. A step of
-  such a timer or timeout that is refused (a violation, nothing changed) goes to the runtime's `onViolation`, or
-  else to `onError` (a `RefusedStep`, with the violation) or standard error. The message of a `RefusedStep`, the
-  one standard error gets, has the violation's kind, property and code only, as a peer's 500; the violation's own
-  message is in its `violation`. An `onError` that throws, or returns a promise that rejects, is not called again
-  for that report: the adapter writes both to standard error, and the process goes on.
-  In the durable mode (`DurableRuntime`, `serveDurable`) every breach is recorded by a commit, and each report
-  through `onBreach` carries its id, `onBreach`'s fourth argument: a breach committed and not reported before a
-  crash is reported again after it with the same id (at least once across a crash, exactly once within a run,
-  docs/design/po11-proof.md section 9), so a host can drop repeats by the id. The id is the key of the commit that
-  recorded the breach; for an occurrence a unit refused whole found, it is derived from the occurrence's identity, and
-  what the unit's attempt observed of the clock, the host's tz data and the counters is kept, though nothing the unit
-  did is: a retry of the unit, and any step or tick after it, reports nothing again, and the next episode is reported
-  under its own id (a pure external that answers two ways is the exception: each attempt asks it again, so each mismatch
-  is a new occurrence, with an id of its own); for what the runtime
-  finds about a request before any step (a retry beyond the response horizon, a unit partly taken before, a copy
-  whose `dedup` record left the retention, also one a unit's earlier member dropped: the unit is then refused
-  whole), from the instance, the port, the conversation, the sorted message ids
-  and the kind of finding, so every request and every run that finds it has the same one; such a request is not
-  run, and throws a `StepError` with the finding and its id. The other carriers have no id: `Delivery.breach`,
-  `tick`'s `breach` and the `breach` of an HTTP response carry the list only; in process, `commitOf(answer)` gives
-  the id of the commit that recorded a returned answer, and a `StepError` has `ids`, the id each of its breaches
-  was recorded under, index for index with `breach` (each found by its occurrence, not its text, which two occurrences
-  may share; every one defined: the runtime throws a `StepError` only once
-  each of its breaches is recorded; undefined is the 0.1 runtime's, which records nothing), and `id`, the id of its attempt's own commit when that commit recorded any of them, else the one its
-  first breach was recorded under, when every one was recorded. `serveDurable` gives the runtime
-  an `onBreach` of its own when the host gives none, which writes each breach to standard error with its id; so
-  every breach is reported and marked reported, and none also goes to `onError`.
+  `StepError` with the list (`breach`) and the value the step threw (`cause`); with no breach, a thrown value leaves
+  unchanged. A step refused for the date ranges or for purity is still refused (a violation). The HTTP adapter puts the
+  list in its response (`breach`), also with the status of a step that threw; for a timer or a timeout it fires itself,
+  the breaches go to `onBreach`, or else to `onError` (a `StepError` with no `cause`), or else to standard error (in the
+  durable mode, always to `onBreach`: see below), and a timer's error goes to `onError` or standard error in every case.
+  A step of such a timer or timeout that is refused (a violation, nothing changed) goes to the runtime's `onViolation`,
+  or else to `onError` (a `RefusedStep`, with the violation) or standard error. The message of a `RefusedStep`, the one
+  standard error gets, has the violation's kind, property and code only, as a peer's 500; the violation's own message is
+  in its `violation`. An `onError` that throws (or cannot be read), or returns a promise that rejects, is not called
+  again for that report: the adapter writes both to standard error, and the process goes on. In the durable mode
+  (`DurableRuntime`, `serveDurable`) every breach is recorded by a commit, and each report through `onBreach` carries
+  its id, `onBreach`'s fourth argument: a breach committed and not reported before a crash is reported again after it
+  with the same id (at least once across a crash, exactly once within a run, docs/design/po11-proof.md section 9), so a
+  host can drop repeats by the id. The id is the key of the commit that recorded the breach; for an occurrence a unit
+  refused whole found, it is derived from the occurrence's identity, and what the unit's attempt observed of the clock,
+  the host's tz data and the counters is kept, though nothing the unit did is: a retry of the unit, and any step or tick
+  after it, reports nothing again, and the next episode is reported under its own id (a pure external that answers two
+  ways is the exception: each attempt asks it again, so each mismatch is a new occurrence, with an id of its own); for
+  what the runtime finds about a request before any step (a retry beyond the response horizon, a unit partly taken
+  before, a copy whose `dedup` record left the retention, also one a unit's earlier member dropped: the unit is then
+  refused whole), from the instance, the port, the conversation, the sorted message ids and the kind of finding, so
+  every request and every run that finds it has the same one; such a request is not run, and throws a `StepError` with
+  the finding and its id. The other carriers have no id: `Delivery.breach`, `tick`'s `breach` and the `breach` of an
+  HTTP response carry the list only; in process, `commitOf(answer)` gives the id of the commit that recorded a returned
+  answer, and a `StepError` has `ids`, the id each of its breaches was recorded under, index for index with `breach`
+  (each found by its occurrence, not its text, which two occurrences may share; every one defined: the runtime throws a
+  `StepError` only once each of its breaches is recorded; undefined is the 0.1 runtime's, which records nothing), and
+  `id`, the id of its attempt's own commit when that commit recorded any of them, else the one its first breach was
+  recorded under, when every one was recorded. `serveDurable` gives the runtime an `onBreach` of its own when the host
+  gives none, which writes each breach to standard error with its id; so every breach is reported and marked reported,
+  and none also goes to `onError`. On standard error, in both modes, a breach that names the timer of a map's entry has the
+  entry's key left out (`timer 'm[...].t'`), since a key may be personal data; `onBreach`, `onError` and the answer give it
+  whole. A line there that would have a control character, an instance's name or a message's id that a client chose, say, is
+  written as the text of a JSON string (`\u001b`, `\\` for a backslash and `\"` for a double quote) and says so at its end; the hooks have the text as
+  it is.
 - **Timelines** (0.1, F6b). The runtime reads each timeline's counter from `counters` (by the type's name, a
   function returning a whole number below 2^53) once at the start of each step: that reading is now(H) for the
   whole step, and an instance starts at its first reading. A move back by more than R, more than N times, or at all
@@ -1498,7 +1808,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   numbers, exactly.
 - **Pure externals** (0.1, F7). An instance keeps the result of each call to a pure external, as the memo of the
   semantics, and answers a later call with the same arguments from it, without calling the adapter. An entry leaves
-  when its opaque or ordered argument is no longer in the instance's state, which holds, as the semantics' does,
+  when an opaque or ordered argument of it, other than `none`, is no longer in the instance's state, which holds, as the semantics' does,
   the last message the runtime took from each client (a message on its way to the runtime is not in it), so the
   runtime asks the adapter again only where the semantics would; a pure adapter must answer alike. With `checkPure: true`
   the runtime calls a pure external twice with the same arguments and refuses the step as a `runtime_error` when
@@ -1509,9 +1819,14 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   not check them. `viz check` does.
 
 The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in both directions, as one
-`POST {base}/v0/{entity}/{port}/{Msg}` whose body has one key per field:
+`POST {base}/v0/{entity}/{port}/{Msg}` whose body has one key per field (what a program with reads or senders, or a host
+that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Requests, reads and senders"):
 - Incoming, on a `provides` port, `Idempotency-Key`: a second request with the same key for the same entity
-  and port is not delivered again; the first response is replayed, with `Idempotent-Replayed: true`. On a
+  and port (on a port that needs `Conversation-Key`, below, for the same conversation) is not delivered again; the first response is replayed, with `Idempotent-Replayed: true`.
+  Another message or another content under that key is 409 `runtime.id_reuse`, and is not delivered; a value written in another form (`12.5`, `"12.5"` and `"12.50"`, or `"2027-01-02"` and `"2027-01-02T00:00"`) is the same content. A request that is no message of the port is 400, under a key already used too. `Message-Id`, where a request has that alone (an empty one is none), does the same on
+  a port with neither `dedup`, nor a `dup` budget, nor a broker, but only once the message was taken (200): one that was rejected or refused may only have come
+  early, and is delivered again when it is sent again. Of these responses the last 1,024 are kept for each port of an instance. On a port with one of the three, a
+  second request with the id is answered as "Keys" and the budget say. A request with both headers must have them equal, else 400. On a
   `requires` port, `Message-Id`: a message with an id already received is a copy, and is discarded. The id of a
   message whose step is refused (500) or throws before it commits is not kept, so a retry with the same id is
   delivered again (a delivery to the same entity during the step is refused, see "Routing", so the id is still
@@ -1519,60 +1834,163 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
   `Idempotency-Key` of a `provides` port keeps only the response of a step the runtime took (200, 409, 429): the
   500 of a refused step, of any code, and the 503 of a deferred message are not kept, as the 500 of a step that
   threw is not, so a retry with the same key is delivered again.
-- On a keyed port, `Conversation-Key`: the conversation's key (required). On a `requires` port with
+- On a keyed port, `Conversation-Key`: the conversation's key (required, but on a port keyed by the instance, a `provides` port
+  of a `per` component, which needs none and reads none). On a `requires` port with
   `key exchange`, it carries the exchange id the runtime sent.
 - Responses: 200 (`received`, `discarded` or `replayed`, with the `events` and the ids `sent`), 409
   (`rejected`, with the protocol `state`), 429 (`refused`: an opening beyond the port's `max`), 503 with
-  `Retry-After: 1` (`deferred`: an opening that finds `max + 1` conversations on the port, or, with `"reason":
-  "receipt"`, a message that waits for the settlement of messages in flight; not taken, retry it), 500
-  (`violation`: the step was refused; the sender gets the violation's `kind`, `property` and `code`, and its
+  `Retry-After: 1` (`deferred`: an opening that finds `max + 65` conversations on the port, or, with `"reason":
+  "receipt"`, a message on whose queue too many messages of the component are not settled; not taken: send the same
+  message again,
+  with the same `Message-Id`, after that time, and nothing later of that conversation before it is taken. A client that
+  gives it up and goes on has lost a message, and its port must declare `loss`), 500
+  (`violation`: the step was refused; the sender gets the violation's `kind`, `property` and `code`, and in the durable mode `copy`, see "Monitors"; its
   message and values, which can come from the component's state, go to `onViolation` only), 400 (a message the port does not have, a missing or extra field, a
   value outside its type, a keyed port without `Conversation-Key`), 413 (a body over the option `maxBody`, any safe
-  integer of at least 1 byte, by default 1 MiB, `MAX_BODY`, another value refused when the adapter starts; in either mode: not buffered past the cap, the rest of it read and dropped, and the connection closed after the answer), 404 and 405. A request the runtime refuses
+  integer of at least 1 byte, by default 1 MiB, `MAX_BODY`, another value refused when the adapter starts; in either mode: not buffered past the cap, the rest of it read and dropped, and the connection closed after the answer), 404 and 405. An error inside the adapter ends no process, in either mode: the request is answered 500, or
+  its connection is closed where nothing true can be answered, and the host is told (`onRequestError`, by default standard error). A request the runtime refuses
   because a step of its entity is going on (`runtime.reentrant_delivery`) gets the 500 of a step that threw
   (`"outcome": "error"`): nothing changed and its `Message-Id` and `Idempotency-Key` are not recorded, so the
   sender's retry is delivered. (Requests never nest: a step runs synchronously, and the server takes the next
   request after it; the refusal comes from a host callback that calls the runtime itself.)
 - Outgoing: each message the component sends is POSTed to the peer of its port with `Message-Id` and
-  `Idempotency-Key` set to its id, and `Conversation-Key` on a keyed port. A 2xx or 4xx answer settles it; a network error, a timeout or a 5xx is
-  retried (3 tries by default), and then the message is lost: settled as lost, and passed to `onLost`. One queue
-  (an entity's port, and on a keyed or `key exchange` port one conversation) is sent one message at a time, in order: a message
-  is POSTed once the one before it on its queue is settled, whatever its retries. A message on a port
+  `Idempotency-Key` set to its id, and `Conversation-Key` on a keyed port. **The adapter goes on to the next message of a queue
+  only once no try of this one can still be taken as a new message** (docs/design/durable-l0.md, L0-F19). That holds if its
+  receiver keeps the id on record until every earlier request with it has come or can come no more. Until then it sends the same
+  message again, after `retryDelay` (200 ms), then after waits that double, up to 128 times that. What an answer proves:
+  - *The message is settled*: a 2xx, whoever gives it; and an answer that the receiver gives from its record of the id
+    (a 409 `rejected` or 429 `refused` with `Idempotent-Replayed: true`, or a 500 `runtime.recorded_not_run`).
+  - *This try was not taken*: any other 4xx, a 307 and a 308 (they ask for the request elsewhere, and are not followed), a 500 `violation` and a 503 `refused`. When
+    every try so far was answered so, or never left (no connection was made: no address found, none that answers, or no TLS, as Node's own `fetch` reports it; where it does not, the try counts as one that may be taken), nothing of the
+    message is on its way. Then a 409 `rejected` or a 429 `refused` of the receiver's protocol settles it, and a 307, a 308 or any other
+    4xx, a 401, 403, 404, 413 or 409 `runtime.instance_key_taken` say, settles it as lost, and `onLost` is called at once.
+    A 408, 425, plain 429, `violation` or 503 `refused` may change, so the message is sent again.
+  - *Nothing*: any other 3xx (a receiver may answer 303, 301 or 302 to a request that it took) or 5xx, a time that ran out (`timeout`, also while it connects), a connection that broke, a 409 `unknown`. That try may be
+    taken yet, so from then on only an answer of the first kind ends the message, whatever refusals come. The host is told
+    through `onNotice` at the first refusal that does not change, or after three tries, and again every 32 tries. Once it
+    knows what became of the message, `settleMessage(id, "taken" | "lost", reason)` ends the tries, and the queue goes on; the adapter cannot check that word.
+    A later message of the peer can say it too: one that the peer sends only once it has taken this one (its answer in a
+    contract of a request and a reply, say). Then nothing more of this one is sent, the queue goes on, and the host is
+    told nothing, as after a 2xx.
+    So can the host, with `runtime.settle(entity, port, id, "taken" | "lost")`, a replay's copy by its `ref`: no try more is made, on any port, and one that waits
+    for its answer is ended, as by `settleMessage`. It differs in three things: it takes a message that waits behind another too;
+    neither `onLost` nor `onNotice` is called, since the host knows already; and it changes nothing while the instance is taken out.
+    `"taken"` covers the messages before it on a queue kept in order too, but no copy of a replay, and said of such a copy it covers that copy alone: the peer took them first, or, with a `loss` budget, one of them may have been
+    lost. They are sent no more either, also one that was never sent, and nobody is told of them. `"lost"` says nothing of them, and they are sent on.
+    A try that already went out may still be taken after either call, also after `"lost"`, and after the messages behind it. With no `loss` budget that can cost
+    one of those: the peer rejects it, since the one before it has not come, and then takes the late one. A rejection settles a message, so it is
+    lost, and nobody is told. So a host does better to wait until no try can still come.
+
+  A host that takes an instance out (`runtime.importInstance` of `null`), or puts another state in its place, says nothing of
+  what the peer has: what the instance had sent is sent on, by the rules above, and `idle` waits for it. If the peer is down and the
+  instance does not come back, that ends when the message is lost by those rules (after `attempts`, or for a URL that cannot be
+  used, when no try can still be taken), or by `settleMessage` or `close`. A message that a contract timeout had discarded, and whose send has
+  not ended, is sent on too while the state put in place last has it in flight, and no more once a state without it is put in place.
+  **A state is right to put back only if nothing came to the instance since it was exported.** Else the peers know of steps
+  that the state does not have: a question asked again with another content, say, may take the answer to the first one for its own. So:
+  - *Before*: the host waits for `idle`, and for its own late work for the instance (`idle` does not wait for a promise that `onLost`
+    returns). Then it exports the state and takes the instance out in one turn, with no `await` between the two.
+  - *While it is out*: no message comes to it, over HTTP or from the host, and none of its timers and contract timeouts comes due. Nor does anything come
+    to another name with its instance key, which is free meanwhile: two instances with one key would go on after the return.
+    The adapter holds nothing back: a message that comes all the same is taken by a new instance, which the state put back replaces,
+    and a timer that comes due does not fire later. A host that cannot rule these out leaves the instance in place.
+  - *After*: that same state is put back. If a message of it was answered or lost since the export (the host did not wait for
+    `idle`), the state still has it in flight, and it is not sent again: the host calls `runtime.settle` for it, as taken
+    or as lost (a later message of the peer may show that it was taken, but not that it was lost). So it is with one that a contract
+    timeout had discarded, if its send ended before a state from before that timeout is put in place. Before the state is in place,
+    that call changes nothing.
+
+  All this is for a state put back under its own name in the same adapter. Under another name, in another adapter or in a later process, nothing
+  that the state holds goes on by itself: a message it has in flight is not sent, and a timer or a contract timeout it has armed does
+  not fire (a timer that a later step starts again, for another instant, does). `serveDurable` does both after a restart.
+
+  The words of an answer (`rejected`, `refused`, `violation`, `deferred`, the codes) are believed whoever gives them. `peers`
+  is read at each try, so a peer may move; the new URL must be the same receiver's, with its record of ids, since a try sent to the
+  old one may still be taken there. If it is another receiver, settle the message first. A URL to which no
+  request can be sent (no http or https URL, a user or password in it, a port that `fetch` refuses) loses the message at once, and
+  `onLost` is told the cause; so does none at all. After a try that may still be taken, the message waits for a better URL instead, and the host is told.
+
+  `attempts` (none by default) gives a message up after so many tries, as lost, only when none of them can still be taken; one
+  that can is sent on. This is so on a port with a `loss` budget too. A 503 whose
+  body has `"outcome": "deferred"` does not count in `attempts`: the message is sent again when the receiver asks (the body's
+  `retry_in`, in ms, else `Retry-After`, 100 ms at least for either; else `retryDelay`), for as long as it is deferred, and those behind it on its queue wait (docs/design/durable-l0.md, 6.6); the host is told after three, and again every 32. A message that a contract timeout of the
+  component discarded is not sent again: by the contract it may arrive at any time, or never. While a peer is
+  down a queue so holds what the contract's `queue` allows, a step that would send past it is refused
+  (`queue_full`), and the other queues go on. What waits is in memory: it is lost with the process, and a try of it may
+  still arrive (`serveDurable` keeps it).
+  **A receiver outside VIZ** answers 2xx once it has the message, also when it refuses it for a reason of its own, and drops
+  a later request with the same `Message-Id`; it answers 4xx only when it did not take the request and nothing will, and 5xx when it does not know. It does not answer a request that it took with a redirect: a 307 or a 308 is believed to say that it was not taken, and another 3xx proves nothing, so the message is sent on. What stands in between (a proxy, a gateway) does not answer 2xx by itself, nor a 307, a 308 or a 4xx to a request it passed on. One call of `fetch` sends the request at most once: a host that replaces Node's `fetch`, or its dispatcher, by one that tries again breaks this. One queue
+  (an entity's port, and on a keyed port one conversation; a `key exchange` port is one queue) is sent one message at a time, in order: a message
+  is POSTed once the one before it on its queue is settled, whatever its retries. `peers` that cannot be read (a getter
+  that throws) is a try that failed. A message on a port
   with no peer URL is settled at once, before the call that sent it returns. `onLost` is called in a microtask after
   that call, so it may deliver a fallback to the same entity; the fallback is checked against the instance as it is
   then (a delivery the host made in between may have moved it on). Neither `idle` nor `settled` waits for `onLost`,
   and its error is written to stderr. After `close`, no timer is armed and no request is started: a step run then (an
   `onLost` queued before `close`, an in-process delivery) leaves its timers to the host, and a message it sends is
-  lost (settled, and passed to `onLost`).
+  lost (settled, and passed to `onLost`). A message that waits for its next try when the adapter closes is not kept waiting:
+  it is settled as lost and passed to `onLost`, once, and so is each one behind it on its queue. One whose try is in
+  flight goes on until its answer or its `timeout`. The promise of `close` resolves once all of them are settled and `onLost` has been called for each lost one, so a host
+  may exit then. It does not wait for a promise that `onLost` returns: a host whose `onLost` has work to end waits for that itself; `why` says when a try of one may still be taken. (`serveDurable` ends its waits in the same way; it settles nothing at `close`, and the next run hands the units again.)
+
+In either mode, an adapter that cannot listen (its port taken, say) rejects, with nothing left running. Once it listens,
+an error of its server (the `server` it returns) is the host's: without an `error` listener, Node throws it, uncaught;
+with one, the adapter serves on.
 
 The durable mode of the adapter (`serveDurable`, item 1 of 0.2, opt-in; docs/design/durable-proof.md F4 and Q8, and
 docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable runtime, over a store. What differs:
 - The response is written after the step's commit and its check; a run that has stopped (fenced by a newer run, or
   closed) answers nothing, and closes the connection.
+- **A store that a later version wrote.** When what is stored of an instance needs something that this version does not know, the
+  start fails with `runtime.stored_needs` (`values`: `entity`, and `needs`, the names it does not know, or null when they
+  cannot be read), before anything is run. A name is a member of the stored payload, or the path of another field (`outbox.fence`). The store
+  stays as it was, and a run that serves it goes on, unless the start could not see this before its fence: it was written between the
+  start's look at the store and the fence, the look failed three times, or the store is one of the host's that can be read only once it is
+  fenced and has no `look`. Then that run is over. What the instances have stored is not changed in any case: the messages that the service
+  owes stay in the store, and a version that knows the names goes on from there. What was not taken is with its sender: a sender of `serveDurable`
+  keeps the message and hands it again; one of `serveHttp` sends it again until it is answered, for as long as its process runs (with `attempts` set, it gives the message up as lost after them if no try of it can have come: every connection refused, say); a client has no answer, and sends its request again with the same id.
 - `Idempotency-Key` is the message id (with `Message-Id`, both only if equal, else 400): a repeated request on a
   `provides` port whose step committed, also in an earlier run of the store, gets the step's response rebuilt from
   its commit record, with `Idempotent-Replayed: true`; nothing is run or committed. A retry whose commit left the
   response horizon gets a 500, and is not run; so does any other request with an id the instance has recorded and no
   record that answers it (below, Q10's bounds). The 500's `code` is `runtime.recorded_not_run`: it does not say that the
-  request was not taken.
+  request was not taken. A request that was rejected (409), or refused past `max` (429), is on record too: its id, in
+  the same conversation, gets the same answer, whatever the state is by then, also once its commit has left the response
+  horizon (for as long as the id is kept, below): **a client that wants to try again what was rejected, or refused past
+  `max`, sends a new request, with a new id**. (Not after a 409 `runtime.received_before`, which does not say what became of
+  the first: see `authenticate`, above.) The same id in the same conversation asks only what became of the first one, whatever
+  message it comes with (where the adapter keeps a hash of each request, as in "Over HTTP", another content is refused).
+  On a port that takes no `Conversation-Key`, a `provides` port with `key exchange` among them, an id counts for the whole port.
 - Every request and every response carries `Viz-Store` (the store's id) and `Viz-Generation` (the generation of the
-  run that sends or answers; with `peerAuth` keys, below, the 404, 405 and 413 written before the body is read carry
+  run that sends or answers; with `peerAuth` keys, below, the answers written before the body is read, as 404, 405 and 413, carry
   neither); a request from a durable runtime also carries `Viz-Fence` and `Viz-Fence-Store`, the
   generation of the receiving store its instance has taken and that store's id. The headers of a pair go together,
   and a generation is a positive integer, else 400. A request of a store at a generation below the one the instance
   has taken of that store gets 412 (`"outcome": "fenced"`), and changes nothing; a sender that gets 412 stops its run,
   unless the answering run is itself at a generation below the one the sender has taken of the receiver (a stale
-  answer: the unit's outcome is unknown). Only a request the step takes (or discards or replays as a copy) raises
-  the receiver's fence and lets its `Viz-Fence` lift holds; one it rejects, committed as in 0.1, does neither.
+  answer: the unit's outcome is unknown). A request that a commit answers raises the receiver's fence, one
+  that is rejected too, or a unit of which no message is taken. Only one that the step takes (or discards or replays as
+  a copy) lets its `Viz-Fence` lift holds.
 - The messages a step sends on one queue are handed as one unit. A unit of one message is POSTed as above, and a
-  durable receiver takes such a request, when it carries the fencing headers and an id, as a unit of one: whole or
-  not at all (a message its step rejects, refuses or defers is not taken and changes nothing of the component, and gets that
-  step's status; what the attempt observed of the clock, the host's tz data and the counters may be committed). A unit
-  of several is one `POST {base}/v0/{entity}/{port}` with body `{"messages": [{"message", "id", "fields"}, ...]}`,
-  taken whole in one step (200, `"outcome": "taken"`, with each message's delivery) or not at all (`"outcome":
-  "refused"`, with the status of the first message not taken, and its `Retry-After` when that is a 503). A unit is taken only on a 2xx answer (a redirect is
-  not followed, and takes nothing); it is tried up to 3 times, each try bounded by the timeout from its start, the
-  connection included; a unit whose tries all had an answer that does not take it is lost (but for the answers of a
+  durable receiver takes such a request, when it carries the fencing headers and an id, as a unit of one. A unit
+  of several is one `POST {base}/v0/{entity}/{port}` with body `{"messages": [{"message", "id", "fields"}, ...]}`. Its
+  messages are taken in order and in one commit, each as if it came alone: one that is rejected, or an opening past
+  `max`, is turned away for itself, and the next one follows it. The answer is 200, `"outcome": "taken"`, with the
+  delivery of each message in `deliveries` (of a unit of one, the delivery itself), also when none of them was
+  received. That is the answer to a unit whoever sends it, since a part of it may have been taken: **a client that sends
+  units reads the outcome of each message**, and concludes nothing more from the 200. Its request with one message, with no
+  fencing headers, gets a 409 or a 429 for a message that is not taken. The sender settles
+  the unit, and `onNotice` tells its host of the messages that the receiver turned away. *A unit is refused whole*,
+  and nothing of the component changes, when a message of it is deferred (503 with `Retry-After`) or its step is
+  refused for a violation (500): `"outcome": "refused"`, with the deliveries up to that message, which is the last and
+  gives the status, also when one before it was rejected. So it is when the step of a message throws, but then the unit
+  has no such answer: 500 with `"outcome": "error"`, the `error`, and no `deliveries`, so the answer does not say which
+  message it was. In each case what the attempt observed of the clock, the host's
+  tz data and the counters may be committed. A peer outside VIZ that gets
+  units must do the same: take them in one commit, turn a message away for itself alone, and answer 2xx; one that
+  refuses a unit whole for one of its messages loses the others. A unit is taken only on a 2xx answer (a redirect is not followed); it is tried up to 3 times, each try bounded by the timeout from its start, the
+  connection included; a unit whose tries all had an answer that does not take it is lost, and `onNotice` says so, with the last answer (once in a run; a run that
+  starts while that settlement is still the instance's last commit says it again) (but for the answers of a
   VIZ receiver that keep it in flight, below, and but for a unit that an attempt with no known outcome, or an earlier
   run of the service, also one that stopped cleanly, may have handed: it stays in flight, and is handed again until it
   is taken), and at the first try
@@ -1586,46 +2004,63 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   meanwhile is armed again by that wake, not at once. (A host with its own transport is told by `onOwed`, and calls
   `wake` once, later, each time. For the pause after an unknown outcome it calls the hand-off's `hold(true)` in
   `onUnknown`, which keeps the unit from every hand-off but a step's until the function it returns is called, and then
-  `wake`: without it, every wake hands the unit again.) The adapter never tries a unit again after a try with no answer
+  `wake`: without it, every wake hands the unit again. If it tries a unit again itself, it asks the hand-off's `live()` right
+  before each try, and gives up without an answer when that is false. A function it sets as the hand-off's `ended` is called
+  once when that happens, so that it can end a pause: on its own, after the entry that ended the attempt, so it may call
+  `wake` there; an error it throws goes to `onNotice`.) The adapter never tries a unit again after a try with no answer
   itself, since the receiver may have taken it: a unit handed again is a copy, which the runtime counts first (below).
-  An answer counts as one that does not take the unit only when it proves it: a 3xx or 4xx, or any answer of a durable
-  receiver (with its fencing headers) but the 500 `runtime.recorded_not_run`; a 5xx of a receiver outside VIZ may come
-  after it took the unit, and counts as no answer, as does that 500 (reported through `onNotice`; its unit is not handed
+  An answer counts as one that does not take the unit only when it proves it: a 307, a 308 or a 4xx, or any answer of a durable receiver (with its fencing headers) but the 500 `runtime.recorded_not_run`; a 5xx of a receiver outside VIZ, or another 3xx (a 303, say), may come after it took the unit, and counts as no answer (after such a 3xx the waits double, and `onNotice` names the unit for `settleUnit`), as does that 500 (reported through `onNotice`; its unit is not handed
   again in that run, and its queue waits). A unit that an earlier attempt may have handed is never settled lost: while
   its receiver goes on refusing it, it is handed again after `retryDelay`, then after waits that double up to 1,024
-  times that, reported once per unit in a run. A durable receiver never refuses an input past its take point (the commit
-  of the input begun, or the input found in its response index): there only the step's own answer is written, and any
-  other failure (a check after the commit, say) closes the connection, so that its sender sees no answer.
+  times that, reported once per unit in a run. The operator ends such a wait, when what the receiver did is known, with
+  `settleUnit(entity, { unit, as, reason, log })` of the durable runtime (`server.runtime`): it settles the unit at the
+  head of the queue, by its name (the adapter's notice gives it, with the ids of the unit's messages; it is
+  `HandOff.unit`, the same whatever a reply has settled of the unit, and gives of its conversation a hash, not the key),
+  as `"taken"` or as `"lost"`. The runtime cannot check that word (a false one loses a message, or repeats it): it logs it with its reason,
+  counts it (`monitors().operatorUnits`), and refuses `"lost"` while an earlier run with no stop record may still hand
+  the unit (`operatorStop`, once that process has ended). It ends the attempt under way: no request of the unit is sent after it, and a
+  wait between two tries ends at once. If the store throws at the commit of the command, whether the unit is settled is not
+  known: its next request is sent only if a read of the store shows that it is not. A durable receiver never refuses an input past its take point
+  (the commit of the input begun, or the input found in its response index): there only the step's own answer is
+  written, and any other failure (a check after the commit, say) closes the connection, so that its sender sees no
+  answer.
 - Authenticated peers (docs/design/durable-op6.md section 11). The fencing headers are taken only from a VIZ peer
   that signs its request. The option `peerAuth: { key, peers, ports? }` gives this store's Ed25519 private key, each
   peer store's public key by its store id (`Viz-Store`), and optionally, per port, the store its peer URL reaches (the
   port is then bound to it) or `"outside"` (never bound). These three are plain objects; another field, a `Map` or a
   private key given for a peer is refused with a `TypeError`. A port bound only by what it learned takes the verified
-  answer of any store of `peers`: with more than one, name each port's store in `ports`. A request with a fencing header passes only if its
+  answer of any store of `peers`: with more than one, name each port's store in `ports`. A request with a fencing header passes only if it has no `Origin` and its
   `Viz-Signature` (64 bytes in base64) verifies with the key bound to its `Viz-Store` over the request's string
-  (`requestString`: the method, the path as sent, the four fencing headers, `Message-Id`, `Idempotency-Key`,
-  `Conversation-Key` and the body's bytes, length-prefixed); else it gets 403 (`"outcome": "refused"`, `"code":
-  "runtime.peer_unauthenticated"`), checked before the body is parsed and before anything of the instance is read,
-  and nothing is recorded; the receiver reports it through `onNotice`, once in a run per store and cause (for stores not in
-  `peers`, a bounded number of times). A `Viz-Signature` without fencing headers gets 400. With keys every answer written once the
-  body is read is signed over the answer's string (`answerString`: its status, `Viz-Store`, `Viz-Generation`,
-  `Retry-After`, `Idempotent-Replayed`, the request's string and the body). The sender signs its hand-offs and
-  verifies each answer that carries fencing headers; one that does not verify, or, on a port bound to a VIZ peer
-  (named in `ports`, or learned from a verified answer), any answer not verified, one without fencing headers
-  included, is no answer: the unit's outcome is unknown, it is handed again (counted as a copy), and the adapter
+  (`requestString`: the method, the path as sent, the four fencing headers, `Viz-Try`, `Message-Id`, `Idempotency-Key`,
+  `Conversation-Key`, `Viz-Contract` and `Authorization` when the request has them, and the body's bytes, length-prefixed; `Viz-Try`, 32 lowercase hex digits, holds 128
+  random bits that the sender draws for each try, so that a signed answer is of one try only); else it gets 403
+  (`"outcome": "refused"`, `"code": "runtime.peer_unauthenticated"`), checked before the body is parsed and before
+  anything of the instance is read, and nothing is recorded; the receiver reports it through `onNotice`, once in a run
+  per store and cause (for stores not in `peers`, a bounded number of times). A `Viz-Signature` without fencing headers
+  gets 400. With keys every answer written once the body is read is signed over the answer's string (`answerString`: its
+  status, `Viz-Store`, `Viz-Generation`, `Retry-After`, `Idempotent-Replayed`, the request's string and the body). The
+  sender signs its hand-offs and verifies each answer that carries fencing headers (use `https:` between the peers: on
+  plain `http:` a party on the path can send a refused request again, and give the sender the refusal of a unit that was
+  then taken); one that does not verify, or, on a port bound to a VIZ peer (named in `ports`, or learned from a verified
+  answer; not one learned under `"none"`, which the store tells apart), any answer not verified, one without fencing
+  headers included, is no answer: the unit's outcome is unknown, it is handed again (counted as a copy), and the adapter
   reports it through `onNotice`. A 503 or a 403 `runtime.peer_unauthenticated` of a VIZ receiver (verified; under
   `"none"`, with its fencing headers) keeps the unit in flight, outside the tries, never lost: it is handed again at
   the body's `retry_in` (ms) or `Retry-After` (a 503; whole seconds or an HTTP date, in any other form `retryDelay`), or
-  after `retryDelay` (a 403, reported). A hand-off whose header values HTTP does not carry as they are is never written,
-  and its unit is lost after its tries, with a notice that names the cause: a `Conversation-Key`, or the id of a unit of
+  after `retryDelay` (a 403, reported). A 503 whose body has `"outcome": "deferred"`, of a receiver that sends no
+  fencing headers (`serveHttp`), on a port not bound to a VIZ peer, keeps it too: it is tried again at the same instant,
+  outside the tries, and is no copy, since the answer says that the unit was not taken. A hand-off whose header values
+  HTTP does not carry as they are is never written, and its unit is lost after its tries, with a notice that names the
+  cause and the unit's messages (never the value of a `Conversation-Key`, which may be personal data): a
+  `Conversation-Key`, or the id of a unit of
   one message (which holds the sending instance's name), with a space or tab at an end, a control character or a
-  character beyond Latin-1 (U+00FF). **Without `peerAuth`
-  every request with a fencing header gets 403, and the sender takes no answer with fencing headers**: two durable
-  services that exchange hand-offs configure keys, or `peerAuth: "none"`, which takes the fencing headers from anyone
-  (a forged one can raise a fence or lift a hold) and says so in a notice at the start; it is set on both sides or on
-  neither (a sender with keys, or without `peerAuth`, takes no unsigned answer). A fence taken under `"none"` stays in the
-  store after a switch to keys, a forged one too: the real peer's hand-offs then get 412 and its run stops, until it is
-  started with a generation above that fence, which the 412 names. With keys, the store's id and
+  character beyond Latin-1 (U+00FF). **Without `peerAuth` every request with a fencing header gets 403, and the sender
+  takes no answer with fencing headers**: two durable services that exchange hand-offs configure keys, or `peerAuth:
+  "none"`, which takes the fencing headers from anyone (a forged one can raise a fence or lift a hold, and each store
+  id that a client makes up leaves a number in the instance for good) and says so in a notice at the start; it is set on
+  both sides or on neither (a sender with keys, or without `peerAuth`, takes no unsigned answer). A fence taken under
+  `"none"` stays in the store after a switch to keys, a forged one too: the real peer's hand-offs then get 412 and its
+  run stops, until it is started with a generation above that fence, which the 412 names. With keys, the store's id and
   public key are written in a notice at the start (`onNotice`, or standard error without it), for the peers'
   configuration.
 - Retention by age (docs/design/durable-proof.md 3.2, 3.7, L9a) is built in the durable runtime as an internal option
@@ -1638,6 +2073,9 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   with `Retry-After` in whole seconds, rounded down. A unit with more ids than the port's capacity, none of them
   recorded, gets 422 (`"outcome": "refused"`, `"code": "runtime.unit_over_capacity"`), which a VIZ sender takes as
   a refusal, but only once the reading is past `B + E`: until then it is deferred (503) as above.
+- An instance stored under other rules of a named zone ("Named zones"): a request that no record answers gets 503 with
+  `Retry-After: 60` (`"outcome": "refused"`, `"code": "runtime.tz_stored_mismatch"`), nothing committed or recorded. A
+  VIZ sender takes it as a deferral.
 - A timer's step has no caller: its breaches go to `onBreach` (the host's, or the adapter's own, see "Breaches"),
   never to `onError` as well; without `onViolation`, its refusal goes to `onError` (or standard error), as with
   `serveHttp`.
@@ -1649,12 +2087,13 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   is no longer known) or when no
   `dup` budget of its port is left (each copy spends one; so does a copy the runtime answers from a `dedup` record
   or discards on a requires port, its id taken before or earlier in the same unit, but not a broker's redelivery on a port whose broker redelivers, nor a copy whose delivery changes
-  nothing: rejected, or refused for a violation). Such a breach is in the copy's delivery (`breach`), as any other of
+  nothing: rejected, or refused for a violation, which then has `copy` when no `dup` is left, see "Monitors"). Such a breach is in the copy's delivery (`breach`), as any other of
   its step; a message the protocol rejected was not taken, so it is no copy when it comes again (on a `dedup` port
   too). Only a message taken for the first time becomes the last of its queue; a copy does not, so a message is the last
   of one queue at most, and the queues kept are at most the ids kept. A unit handed again (after a restart, or after an
   attempt whose outcome is not known) to a receiver that may act on copies is counted, one `dup` of its port per
-  message, by a commit before it is handed; a copy beyond the budget is a breach. Which receivers may act on copies
+  message, by a commit before it is handed; a copy beyond the budget is a breach, and the copies of one unit beyond it
+  are one, with one id (`f-…`), reported once in a run. Which receivers may act on copies
   is the option `copies`; by default (decision Q16) every receiver but a VIZ peer, one that has answered a hand-off on
   the port with its fencing headers: a VIZ peer answers a copy of a unit it took from its response index and acts on
   none. A receiver not heard from yet is counted, and one that takes a unit without fencing headers is no longer
@@ -1673,7 +2112,10 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   value of either outside its range (a fraction, a negative number, one beyond 2^53 - 1) is refused when the runtime
   is made; a copy whose record was dropped while its id is kept is a breach, and is
   not run; so is, on a keyed `dedup` port, a copy of an id taken in another conversation that finds no record in its
-  own (the 0.1 runtime runs it as a new record); beyond the ids kept, a copy cannot be told.
+  own (the 0.1 runtime runs it as a new record). The ids of messages that were rejected, or refused past `max`,
+  are kept too, up to `idHorizon` of them, each with its answer: a copy of one whose commit has left the response
+  horizon gets that answer and is not run, and none is a copy that spends a `dup`. (A unit with such a message and one
+  that was taken, or whose id is not kept, is a breach, and is not run.) Beyond the ids kept, a copy cannot be told.
 
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against
 `viz run`, in process and over HTTP, on traces that cover every protocol transition and every handler

@@ -10,7 +10,7 @@
 // The operators: a statement is left out (`gone`); a condition, or a part of one, is always or never so (`true`,
 // `false`); a comparison takes or loses its equal case; + and - are exchanged; a number is one more or one less; a result,
 // an outcome, a kind of violation or a direction is another one of its kind; a result has a field less, or one of another
-// kind of result; an action that is not possible is a step. A
+// kind of result; its events are gone, an event has a field that no event has; an error has another code, place, read or arguments; an action that is not possible is a step. A
 // place no program reaches is counted, and its mutants are not run ("not reached": also a condition that has one value in
 // every program, so that its mutant is the source); nor are those of COPIES, the functions that copy a
 // state or freeze it, which test/share.ts and test/clone.ts compare with a plain copy (the rules hold only that no step
@@ -51,7 +51,7 @@ const OTHER: Record<string, string> = {
   runtime_error: "missing_handler", missing_handler: "runtime_error", property: "runtime_error", obligation: "deadlock", deadlock: "obligation",
   send_outside_protocol: "queue_full", queue_full: "too_many_conversations", too_many_conversations: "send_outside_protocol", ok: "disabled", violation: "ok", "!": "?", "?": "!", "~": "!", "@": "?",
 };
-const COPIES = new Set(["copyJson", "zeroed", "queue", "queues", "conv", "share", "prims", "monitors", "shareHooks", "deepFreeze", "freezeLeaves"]);
+const COPIES = new Set(["copyJson", "zeroed", "queue", "queues", "keysAre", "conv", "convAny", "share", "shareAny", "sameCopy", "prims", "monitors", "shareHooks", "deepFreeze", "freezeLeaves"]);
 const WORDS = new Set(["k", "kind", "outcome", "dir"]);
 /** The text of the step function with every mutant in it: `vizMutant(i)` is so when the mutant i is the one that runs;
  *  `vizTest(i, j, x)` is x, or true for the mutant i, or false for j; `vizSwap(i, x, y)` is x, or y for the mutant i */
@@ -129,6 +129,14 @@ function schemata(text: string): string {
         const has = (f: string) => node.properties.find((x) => x.name?.getText(file) === f), word = (f: string) => { const x = has(f); return x && ts.isPropertyAssignment(x) && ts.isStringLiteral(x.initializer) ? x.initializer.text : ""; };
         const bad = word("k") === "violation" || (where.startsWith("check") && !!has("kind")), good = word("k") === "ok" && !!has("events");
         const changes = (bad || good ? Object.entries(bad ? { property: '"p"', attempted: '{ port: "", dir: "!", msg: "", values: [] }', message: "", calls: "" } : { outcome: '"received"', calls: "" }) : []).flatMap(([f, value]) => (has(f) ? [`if (${mutant(node, `no ${f}`)}) delete o.${f};`] : value ? [`if (${mutant(node, `with ${f}`)}) o.${f} = ${value};`] : []));
+        // ... also those that come with another object (an error's), and the events: each when the result has it
+        if ((bad || good) && has("events") && !/^events: \[\]$/.test(has("events")!.getText(file))) changes.push(`if (o.events.length && ${mutant(node, "events is []")}) o.events = [];`);
+        if (bad && node.properties.some((x) => ts.isSpreadAssignment(x))) for (const f of ["where", "code", "values", ...(/readError/.test(node.getText(file)) ? ["read", "args"] : [])]) if (!has(f)) {
+          changes.push(`if (o.${f} !== undefined && ${mutant(node, `no ${f}`)}) delete o.${f};`);
+          if (f !== "values") changes.push(`if (o.${f} !== undefined && ${mutant(node, `another ${f}`)}) o.${f} = ${f === "args" ? "[...o.args, 0]" : f === "code" ? '"stop.no_action"' : '"x"'};`);
+        }
+        // an event with a field that no event has
+        if (["port", "dir", "msg", "values"].every(has)) changes.push(`if (${mutant(node, "with late")}) o.late = 1;`);
         if (changes.length) return `((o) => { ${changes.join(" ")} return o; })(${inner(node)})`;
       }
       return inner(node);

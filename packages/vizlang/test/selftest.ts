@@ -4,6 +4,7 @@
 // self-test (language part only).
 import { check, type OracleResult } from "../src/check/oracle.js";
 import { eachMutant } from "./mutant.js";
+import { checkNames } from "./names.js";
 
 type R = ReturnType<typeof check>;
 let failures = 0, passes = 0;
@@ -522,6 +523,15 @@ console.log("[line endings]");
   for (const [what, svc, comp] of pairs)
     line(JSON.stringify(check(crlf(svc), crlf(comp))) === JSON.stringify(check(svc, comp)),
       `CRLF and LF give the same result, byte for byte: ${what}`);
+}
+
+// a mutation that names what its file does not have is refused: its gate would fail by a ReferenceError
+{
+  const was = "import { a } from \"./a.js\";\nexport function f(b: number): { c: number } { const c = a(b); return { c }; }\n";
+  const refused = (from: string, to: string): string => { try { checkNames("m", "f.ts", was, was.replace(from, () => to)); return ""; } catch (e) { return (e as Error).message; } };
+  const took = [["a(b)", "Math.max(b, a(1))"], ["a(b)", "[b].map((d) => d + 1)[0]!"], ["return { c }", "return { c: c as unknown as number }"]].map(([x, y]) => refused(x, y)).filter((x) => x);
+  line(!took.length && [["a(b)", "a(gone)"], ["return { c }", "return { c, gone }"], ["import { a }", "import { gone as x }"], ["const c = a(b); return { c }", "{ const gone = 1; } return { c: gone }"]].every(([x, y]) => refused(x, y).includes(x === "import { a }" ? "'a'" : "'gone'")),
+    `a mutation with a name that is not there is refused, and no other${took.length ? `: ${took[0]}` : ""}`);
 }
 
 console.log(failures ? `\n${failures} FAILED, ${passes} passed` : `\nall ${passes} checks passed`);

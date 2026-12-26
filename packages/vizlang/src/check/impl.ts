@@ -1,7 +1,7 @@
 import { Expr, Stmt } from "../lang/ast.js";
 import type { RuntimeCode } from "../codes/index.js";
 import { DateSpec, InModule, addMonths, dayStart, format, inCalendar, monthStart, weekday } from "../lang/dates.js";
-import { compare as ordCompare, isOrdered } from "../lang/ordered.js";
+import { compare as ordCompare, isOrdered, shownValue } from "../lang/ordered.js";
 import { MapValue, RComponent, RService, RType, SetValue, Value, typeName } from "../lang/typecheck.js";
 
 /** A message a handler sent. `key`: the conversation's key, on a keyed port written `port[key]!Msg`. */
@@ -13,8 +13,8 @@ export interface RunContext {
   /** the unit of the step's instant of each date type with a clock (F5b), by type */
   today?: Record<string, number>;
   /** the order of a `for` whose body does not commute (F3): of the `n` entries (n >= 2) not visited yet, in the
-   *  collection's order, the index of the next one. Without it, the collection's order */
-  pick?: (n: number) => number;
+   *  collection's order, the index of the next one; `left`, their keys. Without it, the collection's order */
+  pick?: (n: number, left: readonly Value[]) => number;
   /** ask `pick` also for a body that commutes (the reference explorer explores every order) */
   everyOrder?: boolean;
   /** the counter of each timeline (F6b), by type: `now` in a TimeRef is now(H), and offsets are integers */
@@ -41,8 +41,12 @@ export class RuntimeErr extends Error {
   /** the code, for a consumer of the runtime (`RuntimeError.code`) */
   get code(): RuntimeCode | undefined { return this.coded?.code; }
 }
+/** What a step throws to ask its caller for one more choice, once for each choice of a search. It is an Error to
+ *  `instanceof`, as it was, but it does not run Error's constructor, which writes a stack trace that nothing reads. */
+export class Asked { constructor(readonly message: string) {} }
+Object.setPrototypeOf(Asked.prototype, Error.prototype);
 /** Thrown by `choose` when the handler asks for an external result not yet decided. */
-export class NeedChoice extends Error { constructor() { super("need-choice"); } }
+export class NeedChoice extends Asked { constructor() { super("need-choice"); } }
 
 /** The result of a call to an external predicate; `at`: the number of sends of the handler before the call (F7: where
  *  its outcome event falls among the sends). */
@@ -63,6 +67,16 @@ export interface ComponentImpl {
   read?(vars: Vars, name: string, args: Value[], inst?: Value): Value;
 }
 
+/** The value `v` of a read (item 9), checked against its type; shared with the generated code */
+export function checkRead(t: RType | InModule<RType>, v: unknown, what: string, where: string): Value {
+  try {
+    const x = checkValue(t, v, what, "returned");
+    return x === 0 ? 0 : x;
+  } catch (e) { if (e instanceof RuntimeErr) e.where ??= where; throw e; }
+}
+
+/** a value as an error's text says it, whatever it is: one of a request may be nested deeper than JSON.stringify goes */
+const said = (v: unknown): string => (v === undefined ? "undefined" : shownValue(v));
 /** The kind checks below (a bool, an integer, an enum value, …) are guards without a code (item 10): the interpreter
  *  and the generated code only make values of the declared kind, and the runtime refuses a message with a bad value
  *  before it runs a handler (test/codes-coverage.ts, UNREACHABLE). The range, none and opaque checks have codes. `use`:
@@ -71,41 +85,41 @@ export interface ComponentImpl {
 export function checkValue(t: RType | InModule<RType>, v: unknown, what: string, use = "sent"): Value {
   switch (t.k) {
     case "bool":
-      if (typeof v !== "boolean") throw new RuntimeErr(`${what} should be bool, it is ${JSON.stringify(v)}`);
+      if (typeof v !== "boolean") throw new RuntimeErr(`${what} should be bool, it is ${said(v)}`);
       return v;
     case "int":
       // an exact integer beyond 2^53 (F4) is outside every range
       if (typeof v === "bigint") throw new RuntimeErr(`${what} = ${v} is outside ${typeName(t)}`, undefined, { code: "runtime.out_of_range" });
-      if (typeof v !== "number" || !Number.isInteger(v)) throw new RuntimeErr(`${what} should be an integer, it is ${JSON.stringify(v)}`);
+      if (typeof v !== "number" || !Number.isInteger(v)) throw new RuntimeErr(`${what} should be an integer, it is ${said(v)}`);
       if (v < t.lo || v > t.hi) throw new RuntimeErr(`${what} = ${v} is outside ${typeName(t)}`, undefined, { code: "runtime.out_of_range" });
       return v;
     case "enum":
-      if (typeof v !== "string" || !t.values.includes(v)) throw new RuntimeErr(`${what} should be one of ${t.values.join(", ")}, it is ${JSON.stringify(v)}`);
+      if (typeof v !== "string" || !t.values.includes(v)) throw new RuntimeErr(`${what} should be one of ${t.values.join(", ")}, it is ${said(v)}`);
       return v;
     case "opaque":
       if (v === null || v === undefined) throw new RuntimeErr(`${what} is none (an opaque without a value) and cannot be ${use}`, undefined, { code: "runtime.none_sent" });
-      if (typeof v !== "string" || !v.startsWith("#")) throw new RuntimeErr(`${what} should be an opaque value received in a message, it is ${JSON.stringify(v)}`, undefined, { code: "runtime.not_opaque" });
+      if (typeof v !== "string" || !v.startsWith("#")) throw new RuntimeErr(`${what} should be an opaque value received in a message, it is ${said(v)}`, undefined, { code: "runtime.not_opaque" });
       return v;
     case "ordered":
       // F6: "~" and a canonical decimal (ordered.ts); none is stored, not sent
       if (v === null || v === undefined) throw new RuntimeErr(`${what} is none (an ordered value without a value) and cannot be ${use}`, undefined, { code: "runtime.none_sent" });
-      if (!isOrdered(v)) throw new RuntimeErr(`${what} should be a value of ${typeName(t)}, it is ${JSON.stringify(v)}`);
+      if (!isOrdered(v)) throw new RuntimeErr(`${what} should be a value of ${typeName(t)}, it is ${said(v)}`);
       return v;
     case "time":
-      if (v !== null && typeof v !== "number") throw new RuntimeErr(`${what} should be an instant, it is ${JSON.stringify(v)}`);
+      if (v !== null && typeof v !== "number") throw new RuntimeErr(`${what} should be an instant, it is ${said(v)}`);
       return v;
     case "timeline":
       // F6b: an integer on the counter (a handle in the checker), or none
-      if (v !== null && !Number.isSafeInteger(v)) throw new RuntimeErr(`${what} should be a value of timeline ${t.name}, an integer, it is ${JSON.stringify(v)}`);
+      if (v !== null && !Number.isSafeInteger(v)) throw new RuntimeErr(`${what} should be a value of timeline ${t.name}, an integer, it is ${said(v)}`);
       return v as number | null;
     case "duration":
-      if (typeof v !== "number" || !t.values.includes(v)) throw new RuntimeErr(`${what} should be one of the durations of ${t.name}, it is ${JSON.stringify(v)}`);
+      if (typeof v !== "number" || !t.values.includes(v)) throw new RuntimeErr(`${what} should be one of the durations of ${t.name}, it is ${said(v)}`);
       return v;
     case "date":
       // a unit index (F5b); none is stored, not sent
       if (v === null || v === undefined) throw new RuntimeErr(`${what} is none (a date without a value) and cannot be ${use}`, undefined, { code: "runtime.none_sent" });
       if (typeof v === "bigint") throw new RuntimeErr(`${what} is a date ${v} units from the first, outside ${typeName(t)} (@${format(0, t)} .. @${format(t.n - 1, t)})`, undefined, { code: "runtime.date_out_of_range" });
-      if (typeof v !== "number" || !Number.isInteger(v)) throw new RuntimeErr(`${what} should be a date, it is ${JSON.stringify(v)}`);
+      if (typeof v !== "number" || !Number.isInteger(v)) throw new RuntimeErr(`${what} should be a date, it is ${said(v)}`);
       if (v < 0 || v >= t.n) throw new RuntimeErr(`${what} = @${format(v, t)} is outside ${typeName(t)} (@${format(0, t)} .. @${format(t.n - 1, t)})`, undefined, { code: "runtime.date_out_of_range" });
       return v;
     case "map": case "set": throw new Error(`internal error: ${what} is a collection`);
@@ -323,7 +337,7 @@ export function collKeys(c: MapValue | SetValue | CollRun, map: boolean): Value[
 // ---------------------------------------------------------------- DSL interpreter
 
 /** The components the interpreter constructed itself, as `new DslComponent(…)` (not a subclass): their states hold JSON
- *  values only, so the search without time may encode them in one walk (keyed.ts, item 11). */
+ *  values only, so the search may encode them in one walk (keyed.ts, item 11). */
 const ownComponents = new WeakSet<object>();
 /** Whether `impl` is a component the interpreter constructed, its `init` and `run` its own: a WeakSet lookup, which no
  *  Proxy can intercept, then own properties of that very object. */
@@ -382,10 +396,7 @@ export class DslComponent implements ComponentImpl {
     this.ctx = {};
     this.paramType = new Map(r.params.map((p) => [p.name, p.type]));
     const v = this.eval(r.e, vars, env, () => { throw new Error(`internal error: the read '${name}' calls an external`); });
-    try {
-      const x = checkValue(r.type, v, `the read '${name}'`, "returned");
-      return x === 0 ? 0 : x;
-    } catch (e) { if (e instanceof RuntimeErr) e.where ??= `line ${r.line}`; throw e; }
+    return checkRead(r.type, v, `the read '${name}'`, `line ${r.line}`);
   }
 
   private get clock(): HandlerClock {
@@ -547,7 +558,7 @@ export class DslComponent implements ComponentImpl {
         }
       } else {
         while (left.length) {
-          const i = left.length > 1 ? this.ctx.pick(left.length) : 0;
+          const i = left.length > 1 ? this.ctx.pick(left.length, left) : 0;
           const [k] = left.splice(i, 1);
           env.set(s.x, k);
           this.exec(s.body, st, env, sends, choose);

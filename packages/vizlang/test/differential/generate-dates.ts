@@ -17,6 +17,12 @@ export interface GeneratedDates { seed: number; service: string; component: stri
   opaque: boolean;
   /** its first property is `never cli!Err` */
   trap: boolean;
+  /** with the focus store, send or argument, the component with another date stored or sent, or another integer passed:
+   *  the verdict depends on the operation when it is not that of these. A stored date is read back, so it is also
+   *  replaced by the first unit and by the last one, which an engine that ignores it could store; none of them for a
+   *  `none` stored or sent, whose verdict depends on no date. A date sent is in no verdict but by its range: no property
+   *  binds one (open item O8) */
+  others?: { name: string; component: string }[];
   /** a copied message on the requires port: gate G3 is not compared (open item O7) */
   copies: boolean }
 
@@ -126,13 +132,36 @@ export function generateDates(seed: number): GeneratedDates {
     ...props.map((p, i) => `  property p${i}: ${p}`), "  goal g: reach cli!Ok", ...(copies ? ["  faults { dup 1 }"] : []), "}", "",
   ].join("\n");
   const answer = backend ? "send be!Ask(d)" : ok;
-  const component = [
+  const before = `${second ? "if o == none { o = @2027-06-01 } else { if o < @2027-06-02 { o = o + 1 } }  " : ""}${wide ? "w = n - 50  " : ""}`;
+  const whole = `if ${cond} { ${stores.join("  ")}  send cli!Err } else { ${stores.join("  ")}  ${answer} }`;
+  /** the handler of the focuses whose operation is not in a condition, with its expression and with another one */
+  const [body, changed] = ((): [string, [string, string][] | null] => {
+    const x = pick(["d + n", "d - n", "d + 1", "d - 1", `d + ${dur(g)}`, `d - ${dur(g)}`]), none = chance(0.15), inside = `${x} <= ${unit(n - 1)} and ${x} >= ${unit(0)}`, guarded = chance(0.6);
+    if (focus === "store") {
+      // the value stored is read back, by a calendar function too where the units divide a day
+      const test = none ? pick(["a == none", "a != none"]) : g <= DAY && chance(0.3) ? `weekday(a) ${pick(["==", "!="])} ${int(0, 6)}` : `a ${cmp()} ${pick(["d", unit(int(0, n - 1))])}`;
+      const f = (y: string) => { const s = `a = ${y}  if ${test} { send cli!Err } else { ${answer} }`; return guarded && !none ? `if ${inside} { ${s} } else { ${answer} }` : s; };
+      return [f(none ? "none" : x), none ? [] : [["the date received", f("d")], ["the first unit", f(unit(0))], ["the last unit", f(unit(n - 1))]]];
+    }
+    if (focus === "send") {
+      const rest = okFields.slice(1).map(arg), one = (y: string) => `send cli!Ok(${[y, ...rest].join(", ")})`;
+      const other = (y: string): [string, string][] => [["another date", y]];
+      return guarded && !none ? [`if ${inside} { ${one(x)} } else { ${one("d")} }`, other(`if ${inside} { ${one(`${x} + ${n}`)} } else { ${one("d")} }`)] : [one(none ? "a" : x), none ? [] : other(one("d"))];
+    }
+    if (focus === "argument") {
+      // the greatest argument is 2^53 - 1 or one more, or the least one its negative or one less
+      const over = int(0, 1), up = chance(0.5), f = (o: number) => `if chk(d ${up ? `+ ${Number.MAX_SAFE_INTEGER - (n - 1) - hi + o} + n` : `- ${Number.MAX_SAFE_INTEGER - hi + o} - n`}) { b = d }  ${answer}`;
+      return [f(over), [["an integer one unit away", f(1 - over)]]];
+    }
+    return [whole, null];
+  })();
+  const componentOf = (handler: string) => [
     "component Impl for S {",
     "  var a: Day", "  var b: Day", `  var m: N = ${hi}`, `  var kept: G = ${dur(g * gs[gs.length - 1])}`,
     ...(second ? ["  var o: Other"] : []), ...(wide ? ["  var w: W = 0"] : []), ...(opaque ? ["  var u: T"] : []),
-    `  on cli?Req(${params.map((p) => p[0]).join(", ")}) { ${second ? "if o == none { o = @2027-06-01 } else { if o < @2027-06-02 { o = o + 1 } }  " : ""}${wide ? "w = n - 50  " : ""}if ${cond} { ${stores.join("  ")}  send cli!Err } else { ${stores.join("  ")}  ${answer} } }`,
+    `  on cli?Req(${params.map((p) => p[0]).join(", ")}) { ${before}${handler} }`,
     ...(backend ? [`  on be?Yes(d) { send cli!Ok(${okFields.map((t) => (t === "Day" ? "d" : t === "N" ? "m" : "kept")).join(", ")}) }`] : []),
     "}", "",
   ].join("\n");
-  return { seed, service, component, focus, named, opaque, trap, copies };
+  return { seed, service, component: componentOf(body), focus, named, opaque, trap, copies, ...(changed !== null ? { others: changed.map(([name, y]) => ({ name, component: componentOf(y) })) } : {}) };
 }

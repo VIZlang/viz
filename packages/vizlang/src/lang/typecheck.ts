@@ -36,6 +36,17 @@ export type SetValue = Value[];
 /** A contract timeout `S after D ! M -> F` (F5), by its state S: `dm` is the direction and message, as in `trans` */
 export interface RTimeout { d: number; dm: string; to: string }
 
+/** The broker's freedoms on a port (F9). `acked` and `counts` are F9' (docs/design/f9-redelivery-proof.md), which awaits the
+ *  owner's review: no program sets them (only `withF9Prime` of test/f9-prime.ts), and without them the semantics is F9's. */
+export interface BrokerFreedoms {
+  redeliver?: true;
+  deadLetter?: number;
+  /** a message may come again until the broker takes its Ack, and not only until the component sends it (OI-1) */
+  acked?: "taken";
+  /** `dead_letter N` counts the deliveries of a message, and not the Nacks its handlers sent (OI-8 (b)) */
+  counts?: "deliveries";
+}
+
 export interface RMessage { name: string; fields: { name: string; type: RType }[] }
 export interface RContract {
   name: string;
@@ -47,8 +58,9 @@ export interface RContract {
   trans: Map<string, Map<string, string>>;
   /** messages the provider receives and promises to process once: a network copy is discarded */
   idempotent: Set<string>;
-  /** `key k: K`: the protocol runs once per key value, a conversation per key */
-  key?: { name: string; type: RType };
+  /** `key k: K`: the protocol runs once per key value, a conversation per key. `fresh` (item 9, RR-K): the key of a
+   *  conversation that closed opens no other */
+  key?: { name: string; type: RType; fresh?: true };
   /** `key exchange`: a hidden key, fresh at each opening; one conversation at a time */
   exchange?: boolean;
   /** `order none`: any message in flight may arrive next */
@@ -91,8 +103,10 @@ export const isRR = (p: RPort): boolean => !!p.contract.requests;
 export function readFields(p: RPort, r: RRead): { name: string; type: RType }[] {
   return [...r.params, { name: "value", type: r.type }, ...(p.from ? [{ name: SENDER, type: p.from.type }] : [])];
 }
-/** The first port with a form of item 9 (request clauses, reads, senders), or null. Until the runtime enforces their
- *  rules, `viz gen` and the runtime refuse such a program rather than run it without them. */
+/** The first port with a form of item 9 (request clauses, reads, senders), or null. The runtime runs
+ *  their rules on the ports a component provides; until item 9's M3, `viz gen` and the runtime refuse a component that is
+ *  the client of one, and the durable runtime refuses them all, rather than run without the rules (`serveHttp` refuses
+ *  request clauses alone: runtime/http-frontend.ts). */
 export const frontendPort = (s: { ports: RPort[] }): RPort | null => s.ports.find((p) => p.contract.requests || p.contract.reads || p.from) ?? null;
 export interface RService {
   name: string;
@@ -113,7 +127,7 @@ export interface RService {
   /** `time { timer lag L }` (F5), in ms; present when the service or its component uses time */
   time?: { lag: number };
   /** the broker's freedoms (F9), by port: `redeliver` and the `dead_letter` count; present when one is declared */
-  broker?: Record<string, { redeliver?: true; deadLetter?: number }>;
+  broker?: Record<string, BrokerFreedoms>;
   /** `durable` (F10): the profile is checked by a warning */
   durable?: true;
 }
@@ -501,6 +515,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     // item 9, RR5: an rr contract on a provides port is `dedup` whether or not it says so
     const rr = !!c.requests;
     if (p.serve !== undefined && !(rr && p.provided)) err("type.rr_port_side", `'serve within' is the time the server takes to answer a request, on a 'provides' port whose contract has request clauses; ${p.provided ? `contract '${c.name}' has none` : `'${p.name}' is a 'requires' port`}`, p.loc, undefined, { values: { port: p.name, contract: c.name } });
+    if (c.key?.fresh && !p.provided) err("type.rr_port_side", `contract '${c.name}' has 'key fresh', which binds the client of a 'provides' port; on '${p.name}', a 'requires' port, the component is the client: use a contract with 'key ${c.key.name}'`, p.loc, undefined, { values: { port: p.name, contract: c.name } });
     const bk = rr && p.provided ? s.broker?.find((b) => b.on.some((o) => o.name === p.name)) : undefined;
     if (bk) err("type.rr_port_side", `'${bk.kind} on ${p.name}': the peer of a request/response port waits for the reply to its request, and a broker does not; contract '${c.name}' has request clauses`, bk.loc, undefined, { values: { port: p.name, contract: c.name } });
     const from = p.from ? senderOf(p, c) : undefined;
@@ -1255,7 +1270,9 @@ function buildContract(
     if (t.k === "date" && t.win) err("type.key_window", `a key is not a message field: its type takes no window`, d.key.loc);
     if (t.k !== "opaque") err("type.key_not_opaque", `the key of contract '${d.name}' must be an opaque type; ${typeName(t)} is not`, d.key.loc, { values: { contract: d.name, type: typeName(t) } });
     if (messages.get(d.key.name)) err("type.key_named_as_message", `the key '${d.key.name}' has the name of a message of '${d.name}'`, d.key.loc, { values: { name: d.key.name } });
-    key = { name: d.key.name, type: t };
+    // item 9, RR6: only a request has a record, which tells a copy of an opening from an opening with a used key
+    if (d.key.fresh && !requests) err("type.key_fresh", `'key fresh' in contract '${d.name}', which has no request clauses: a late copy of a conversation's first message could not be told from a key used again; give each request a clause ('request Req -> … within … else …'), or write 'key ${d.key.name}'`, d.key.loc, { values: { contract: d.name } });
+    key = { name: d.key.name, type: t, ...(d.key.fresh ? { fresh: true } : {}) };
   }
   return {
     name: d.name, messages, msgDir, queue: d.queue, initial: d.initial, trans, idempotent,

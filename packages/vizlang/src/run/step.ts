@@ -12,8 +12,8 @@
 // States are plain JSON data, so a caller can clone, compare and print them.
 import { codedOf, errorCode, type RuntimeCode } from "../codes/index.js";
 import { Dir, EvDir, EventRef, EventSet, Property, Term, amountsOf, eventText, propEvents } from "../lang/ast.js";
-import { MapValue, RFault, RPort, RReadDef, RService, RType, Value, isFinal, isRR, isTimed, readFields, typeName } from "../lang/typecheck.js";
-import { ComponentImpl, HandlerClock, Int, NeedChoice, RuntimeErr, Send, TimeRef, TimerOp, Vars, iadd, imul, isub, isOwnComponent } from "../check/impl.js";
+import { BrokerFreedoms, MapValue, RFault, RPort, RReadDef, RService, RType, Value, isFinal, isRR, isTimed, readFields, typeName } from "../lang/typecheck.js";
+import { Asked, ComponentImpl, HandlerClock, Int, NeedChoice, RuntimeErr, Send, TimeRef, TimerOp, Vars, iadd, imul, isub, isOwnComponent } from "../check/impl.js";
 import { Clocks, type RunStart, format, unitStart } from "../lang/dates.js";
 import { compare, gaps, orderedIn } from "../lang/ordered.js";
 
@@ -30,9 +30,10 @@ export interface Conv {
   k: Value; o: 0 | 1; mv: string; ev: string; ci: Msg[]; co: Msg[]; last: Msg | null;
   /** the instant the component's side entered `mv`, while `mv` has a timeout toward the component (F5) */
   te?: number | null;
-  /** F9, on a port with a broker's freedom: the last message delivered to the component, until it sends Ack */
+  /** F9, on a port with a broker's freedom: the last message delivered to the component, until it sends Ack. F9': until the
+   *  broker takes the Ack, and `d` marks that the component has sent it */
   rd?: Msg;
-  /** F9, with `dead_letter`: the Nacks the component sent for the message */
+  /** F9, with `dead_letter`: the Nacks the component sent for the message (F9': its deliveries, at most N) */
   nk?: number;
 }
 
@@ -67,6 +68,13 @@ export interface State {
   ik?: Value;
   /** the records of the `dedup` ports (present only when a port has `dedup`) */
   dd?: Ded[];
+  /** item 9, RR-K: by port, the keys of the conversations that closed, on a port whose contract has `key fresh` (present
+   *  only when there is one); a key leaves when its value is nowhere else in the state (item9-proof.md, 6.12) */
+  uk?: Value[][];
+  /** the opaque and ordered values forgotten with a used key or a memo entry, the ordered ones without their `~` (present
+   *  only with `noteForgotten`, once there is one): no part of what the state is, so `canonical` leaves it out, and no new
+   *  value takes a name in it */
+  fg?: string[];
   /** the results of the pure externals (F7) seen so far (present only when an external is pure); an entry leaves when
    *  an opaque or ordered argument of it is nowhere else in the state */
   px?: Memo[];
@@ -205,6 +213,11 @@ export interface SemanticsOptions {
   /** F7: keep every memo entry of the pure externals: `viz run`, whose traces and seeded runs may send a value again
    *  after it left the state, and the reference explorer */
   keepMemo?: boolean;
+  /** item 9, RR-K: keep every used key: `viz run`, whose traces name the keys */
+  keepUsed?: boolean;
+  /** item 9, Lemma K: note in the state (`fg`) each value that it forgets with a used key or a memo entry: the replay of
+   *  a counterexample, whose `new` must take the names that `viz run`, which forgets nothing, will give */
+  noteForgotten?: boolean;
   /** where `new` takes its values (the runtime: values that never repeat). Default: the smallest `#n` not present in
    *  the state, nor made before in the same step. `n` counts the `new`s of the step, from 0. */
   fresh?: (type: string, n: number) => Value;
@@ -247,33 +260,51 @@ export interface LineSym extends HandlerClock {
   back(R: number): void;
 }
 /** Thrown by a symbolic clock that needs one more choice. */
-export class NeedTest extends Error { constructor() { super("need-test"); } }
+export class NeedTest extends Asked { constructor() { super("need-test"); } }
 /** Thrown by a clock when the action is not enabled at this instant. */
 export class Disabled extends Error {}
 
 /** `ms` in ticks, `scale` per ms, or null when it is between two. A number of ms stands for the decimal it is written as,
  *  the shortest that reads back as it: with a power of 10 ticks per ms, its digits are shifted, which is exact at any
- *  size. Otherwise, or when it has more decimals than the scale, the product is taken as whole up to the error of binary
- *  floating point (0.07 * 100 = 7.000000000000001). */
+ *  size, and a whole number of ms is a whole number of ticks or it is not. Otherwise the product is taken as whole up to the
+ *  error of binary floating point, 2^-50 of its size and a millionth of a tick at most: 0.1 + 0.2 ms, which is written
+ *  0.30000000000000004, is 3 ticks of a tenth. */
 export function ticksOf(ms: number, scale: number): number | null {
-  const k = Math.round(Math.log10(scale)), m = 10 ** k === scale ? /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]\d+))?$/.exec(String(ms)) : null;
+  const k = Math.round(Math.log10(scale)), ten = Number(`1e${k}`) === scale, m = ten ? /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]\d+))?$/.exec(String(ms)) : null;
+  if (ms === 0) return 0;
   if (m) {
-    const zeros = k - (m[3]?.length ?? 0) + Number(m[4] ?? 0);
-    if (zeros >= 0) return Number(`${m[1]}${m[2]}${m[3] ?? ""}e${zeros}`);
+    const digits = m[2] + (m[3] ?? ""), zeros = k - (m[3]?.length ?? 0) + Number(m[4] ?? 0);
+    if (zeros >= 0) return Number(`${m[1]}${digits}e${zeros}`);
+    if (digits.endsWith("0".repeat(-zeros))) return Number(m[1] + digits.slice(0, zeros));
+    if (k < 0 && Number.isInteger(ms)) return null;
   }
   const ticks = Math.round(ms * scale);
-  return Math.abs(ms * scale - ticks) > 1e-6 ? null : ticks;
+  return Math.abs(ms * scale - ticks) > Math.min(1e-6, Math.abs(ticks) * 2 ** -50) ? null : ticks;
 }
+/** `ticks` in ms: the inverse, with a power of 10 ticks per ms. (3 / 0.1 is 29.999999999999996) */
+export const ticksInMs = (ticks: number, scale: number): number => (scale < 1 ? Number(`${ticks}e${-Math.round(Math.log10(scale))}`) : ticks / scale);
+/** a duration of the program in ticks. It is a whole number of them (`run` refuses another scale), which the product with
+ *  a scale below 1 may miss by the error of floating point (300000 * 0.00001 = 3.0000000000000004) */
+export const whole = (ms: number, scale: number): number => Math.round(ms * scale);
+/** the ticks to the end of a unit, `ms` away. The ends inside the range of a run are ticks (`run` refuses another scale), and
+ *  one after it may be between two: it comes at the later one, so that it is never the end of the range */
+const toUnitEnd = (ms: number, scale: number): number => (scale < 1 ? ticksOf(ms, scale) ?? Math.ceil(ms * scale) : whole(ms, scale));
 /** whether a refusal says that a number would leave the exact integers: of the clock, or of a timeline's counter */
 export const inexact = (why: string): boolean => /2\^53|beyond the exact integers/.test(why);
 
 /** The concrete clock: instants are whole ticks (`scale` per ms), `now` is the state's. */
 export class ConcreteClock implements StepClock {
   constructor(private s: State, private scale: number) {}
-  private at(r: TimeRef) { return (r.base === "now" ? this.s.now! : r.base) + r.off * this.scale; }
-  // the language's offsets are whole ms, so this is whole ticks; rounded all the same, as `window` does
-  make(off: number) { return exact(this.s.now! + Math.round(off * this.scale)); }
-  test(a: TimeRef, op: string, b: TimeRef) { return cmp(this.at(a), op, this.at(b)); }
+  private at(r: TimeRef) { return r.base === "now" ? this.s.now! : r.base; }
+  make(off: number) { return exact(this.s.now! + whole(off, this.scale)); }
+  /** a + d against b + e as a - b against e - d. An instant is an exact integer, so where either side is one the other is
+   *  exact too, or rounded to 2^53 or more, which keeps the order; the sums themselves may both round to one number
+   *  (item4-proof.md 5.7, Lemma 9) */
+  test(a: TimeRef, op: string, b: TimeRef) {
+    const x = this.at(a), y = this.at(b), off = whole(b.off - a.off, this.scale);
+    if (Number.isSafeInteger(x - y) || Number.isSafeInteger(off)) return cmp(x - y, op, off);
+    return cmp(Number(BigInt(x) - BigInt(y) - BigInt(b.off - a.off) * BigInt(this.scale)), op, 0);
+  }
   require(a: TimeRef, op: string, b: TimeRef) { return this.test(a, op, b); }
   window(lo: number, hi: number, given: number | undefined) {
     const o = given ?? lo;
@@ -403,9 +434,29 @@ export const newTexts = (qu: Msg[], f: (index: number) => void): void => {
 const queue = (q: Msg[]): Msg[] => { const n = q.length, a = new Array<Msg>(n); for (let i = 0; i < n; i++) a[i] = q[i]; return a; };
 /** The queues of every port, each in a new array (`queue`). */
 const queues = (qs: Msg[][]): Msg[][] => { const n = qs.length, a = new Array<Msg[]>(n); for (let i = 0; i < n; i++) a[i] = queue(qs[i]); return a; };
-/** A conversation with new queues; its messages (`last`, `rd` and those of the queues) shared. Its keys in their order,
- *  an undefined one left out, as copyJson does. */
+/** the keys of a plain conversation, and of a plain state (the last one where a port is keyed), in the order of the literals below */
+const PLAIN_CONV = ["k", "o", "mv", "ev", "ci", "co", "last"], PLAIN_STATE = ["v", "mv", "ev", "ci", "co", "last", "fb", "mon", "goal", "cv"];
+/** whether the keys of `x` are the first `n` of `want`, in that order and no other: a checker may give a state a key of its own
+ *  (`pos` of e4.ts), and a stored state has the order of its text */
+const keysAre = (x: object, want: readonly string[], n: number): boolean => {
+  const ks = Object.keys(x);
+  if (ks.length !== n) return false;
+  for (let i = 0; i < n; i++) if (ks[i] !== want[i]) return false;
+  return true;
+};
+/** A conversation with new queues; its messages (`last`, `rd` and those of the queues) shared. Its keys in their
+ *  order. An undefined one is left out by the copy key by key, as copyJson does; the literals do not look for one, since no
+ *  state that the code builds has a key with that value (an optional part is absent, not undefined), and the self-check
+ *  stops at one. */
 const conv = (c: Conv): Conv => {
+  // the plain conversation as one literal, all its keys written in the source: an engine gives it one fixed shape
+  // without having to learn it (`shareAny` and `convAny` copy key by key, and the self-check compares the two)
+  if (!keysAre(c, PLAIN_CONV, 7)) return convAny(c);
+  const o: Conv = { k: c.k, o: c.o, mv: c.mv, ev: c.ev, ci: queue(c.ci), co: queue(c.co), last: c.last };
+  if (shareHooks.freeze) sameCopy("conversations", o, convAny(c));
+  return o;
+};
+const convAny = (c: Conv): Conv => {
   const o: Record<string, unknown> = {};
   for (const k of Object.keys(c)) {
     const y = (c as unknown as Record<string, unknown>)[k];
@@ -418,11 +469,29 @@ const conv = (c: Conv): Conv => {
  *  place is new: the state object, `mv`, `ev`, `fb`, `goal`, `mon` (and its arrays), the queues (`ci`, `co`, each
  *  conversation's), `last`, `cv` and its conversations, `dd`, and the parts of time (`tm`, `tc`, `dk`, `tl`, `px`,
  *  copied whole). Shared with `s`, never written in place by any code (the invariant this rests on): the messages
- *  (Msg objects and their `a`), the records of `dd`, and with `ownVars` the variables object `v` and all it holds
- *  (the interpreter works on its own copy: `{ ...vars }` and collToRun; the step only replaces `v`). The keys keep the
- *  order of `s`, an undefined one left out, as copyJson does. */
+ *  (Msg objects and their `a`), the records of `dd`, a long memo `px` or list `fg`, and with `ownVars` the variables
+ *  object `v` and all it holds (the interpreter works on its own copy: `{ ...vars }` and collToRun; the step only replaces
+ *  `v`). The keys keep the order of `s` (an undefined one: see `conv`). */
 const share = (s: State, ownVars: boolean): State => {
   if (shareHooks.freeze) freezeLeaves(s, ownVars);
+  // a state with none of the optional parts but `cv`, as one literal (see `conv`)
+  if (keysAre(s, PLAIN_STATE, s.cv === undefined ? 9 : 10)) {
+    const v = (ownVars ? s.v : copyJson(s.v)) as State["v"], mv = prims(s.mv) as string[], ev = prims(s.ev) as string[], ci = queues(s.ci), co = queues(s.co);
+    const last = queue(s.last as Msg[]), fb = prims(s.fb) as number[], mon = monitors(s.mon), goal = prims(s.goal) as number[];
+    const o: State = s.cv === undefined ? { v, mv, ev, ci, co, last, fb, mon, goal } : { v, mv, ev, ci, co, last, fb, mon, goal, cv: s.cv.map((cs) => cs.map(conv)) };
+    if (shareHooks.freeze) sameCopy("states", o, shareAny(s, ownVars, convAny));
+    return o;
+  }
+  return shareAny(s, ownVars);
+};
+/** For tests (`shareHooks.freeze`): the copy made by literals is the one made key by key, the order of the keys included,
+ *  and none with the value undefined (which the text would not show). */
+const sameCopy = (what: "states" | "conversations", a: object, b: object): void => {
+  shareHooks.compared[what]++;
+  if (JSON.stringify(a) !== JSON.stringify(b) || Object.keys(a).length !== Object.keys(b).length) throw new Error("internal error: the copy of a state by its literal is not the copy key by key");
+};
+/** `share` for any state: key by key, in their order, each conversation by `one` (the self-check: also key by key). */
+const shareAny = (s: State, ownVars: boolean, one = conv): State => {
   const o: Record<string, unknown> = {};
   // each known key read and assigned by its name, not by `s[k]` and `o[k]` (item 11: the same properties, made
   // faster); a key whose value is undefined is left out
@@ -437,8 +506,9 @@ const share = (s: State, ownVars: boolean): State => {
       case "ci": if (s.ci !== undefined) o.ci = queues(s.ci); break;
       case "co": if (s.co !== undefined) o.co = queues(s.co); break;
       case "last": if (s.last !== undefined) o.last = queue(s.last as Msg[]); break;
-      case "cv": if (s.cv !== undefined) o.cv = s.cv.map((cs) => cs.map(conv)); break;
+      case "cv": if (s.cv !== undefined) o.cv = s.cv.map((cs) => cs.map(one)); break;
       case "dd": if (s.dd !== undefined) o.dd = queue(s.dd as unknown as Msg[]); break;
+      case "px": case "fg": if (s[k] !== undefined) o[k] = s[k]!.length < Past.LONG ? copyJson(s[k]) : s[k]; break; // (a step makes another list)
       default: { const y = (s as unknown as Record<string, unknown>)[k]; if (y !== undefined) o[k] = copyJson(y); }
     }
   }
@@ -460,7 +530,7 @@ const monitors = (ms: (number | Value[])[]): (number | Value[])[] => {
 };
 /** For tests (`freeze`, on with VIZ_SELFCHECK_SHARE=1): the parts a step shares with its input are frozen before the
  *  step, so that a write into one throws (modules are strict) instead of changing another state. */
-export const shareHooks = { freeze: typeof process !== "undefined" && process.env?.VIZ_SELFCHECK_SHARE === "1" };
+export const shareHooks = { compared: { states: 0, conversations: 0 }, copy: share, freeze: typeof process !== "undefined" && process.env?.VIZ_SELFCHECK_SHARE === "1" };
 const deepFreeze = (x: unknown): void => {
   if (x === null || typeof x !== "object" || Object.isFrozen(x)) return;
   Object.freeze(x);
@@ -472,6 +542,7 @@ const freezeLeaves = (s: State, ownVars: boolean): void => {
   s.ci.forEach(msgs); s.co.forEach(msgs); msgs(s.last);
   s.cv?.forEach((cs) => cs.forEach((c) => { msgs(c.ci); msgs(c.co); deepFreeze(c.last); deepFreeze(c.rd); }));
   s.dd?.forEach(deepFreeze);
+  for (const x of [s.px, s.fg]) if (x && x.length >= Past.LONG) deepFreeze(x);
 };
 const used = (q: Msg[]) => q.filter((m) => !m.d).length;
 // item 9: an event written `from Customer` matches only that sender, the event's last value
@@ -492,8 +563,15 @@ export function opaqueIn(x: unknown, out: Set<string> = new Set()): Set<string> 
   return out;
 }
 
-class NeedWatch extends Error { constructor(public property: string, public value: Value) { super("need-watch"); } }
-class NeedOrder extends Error { constructor(public n: number) { super("need-order"); } }
+/** Every text in a part of a state. */
+function textsIn(x: unknown, out: Set<string> = new Set()): Set<string> {
+  if (typeof x === "string") out.add(x);
+  else if (x && typeof x === "object") for (const y of Object.values(x)) textsIn(y, out);
+  return out;
+}
+
+export class NeedWatch extends Asked { constructor(public property: string, public value: Value) { super("need-watch"); } }
+export class NeedOrder extends Asked { constructor(public n: number) { super("need-order"); } }
 
 export class Semantics {
   readonly ports: RPort[];
@@ -502,6 +580,8 @@ export class Semantics {
   /** F7: whether a property is `B only if C`; per such property, the values bound by each C of the current step */
   private readonly onlyIf: boolean;
   private seenC: Map<string, Value>[][] = [];
+  /** `step`'s `passed`, while it runs */
+  private passed: ((j: number, key: Value | null) => number) | undefined;
   /** F7: the pure externals; per pure external, the argument positions whose values leave the state (opaque, ordered) */
   readonly pure: Map<string, number[]>;
   /** how each port carries conversations */
@@ -774,6 +854,7 @@ export class Semantics {
     if (this.keyed) state.cv = ports.map(() => []);
     if (this.opts.per) state.ik = opts.key ?? "#1";
     if (this.dedup) state.dd = [];
+    if (ports.some((p) => p.contract.key?.fresh)) state.uk = ports.map(() => []);
     if (this.pure.size) state.px = [];
     if (this.lines.length) state.tl = { h: this.lines.map(() => 0), r: this.lines.map((l) => l.N) };
     if (this.timed) {
@@ -796,7 +877,7 @@ export class Semantics {
         // (an end is whole ms: the ticks from the start's whole ms to it, less the start's decimals, are exact below 2^53,
         // item4-proof.md 5.7. The ticks of either from the start of the range may be past it)
         const part = Math.round(Number(`0.${dec}`) * scale);
-        state.dk.h = end.map((e) => (e - ms) * scale - part);
+        state.dk.h = end.map((e) => toUnitEnd(e - ms, scale) - part);
       }
     }
     return { k: "ok", state };
@@ -812,6 +893,11 @@ export class Semantics {
     const cs = s.cv![i];
     if (this.kind[i] === "exchange") return cs.length ? 0 : -1;
     return cs.findIndex((c) => c.k === key);
+  }
+
+  /** Item 9, RR-K: the key `k` of port `i` was used by a conversation that closed, so it opens no other. */
+  usedKey(s: State, i: number, k: Value | undefined): boolean {
+    return !!s.uk && s.uk[i].includes(k!);
   }
 
   /** Every action enabled in `s`, in the fixed order of docs/spec.md "Search": ports in declaration order, rules in
@@ -906,8 +992,11 @@ export class Semantics {
   }
   /** Item 9, SN2: `ev` of port `p` with these values comes from a sender `allow` lists. */
   allowed(p: RPort, ev: string, values: Value[]): boolean {
-    const by = p.from?.allow.find((a) => a.ev === ev)?.by;
-    return !by || by === "any" || by.includes(values[values.length - 1] as string);
+    if (!p.from) return true;
+    // allow lists every message and read the component receives (typecheck.ts); what it does not list, a reply that a peer
+    // names all the same, nobody may send
+    const by = p.from.allow.find((a) => a.ev === ev)?.by;
+    return !!by && (by === "any" || by.includes(values[values.length - 1] as string));
   }
 
   /** A delivery of `m` (the action `a`), and with time, when `m` carries instants, the same message arriving with an
@@ -941,10 +1030,12 @@ export class Semantics {
         for (const vs of product(this.offered(p, dm, fields, values))) out.push({ type: "env_send", port, ...key, msg, values: vs });
       }
     };
-    for (const c of cs) if (used(c.ci) < p.contract.queue) sends(c.ev, this.keyProp(i, c.k));
-    if (cs.length < this.cap(i)) {
-      const keys = kind === "exchange" ? [null] : kind === "inst" ? [s.ik!] : values(p.contract.key!.type).filter((v) => v !== null && !cs.some((c) => c.k === v));
-      for (const k of keys) sends(p.contract.initial, this.keyProp(i, k));
+    // F9': a conversation kept for a redelivery alone takes no room, and its key may open another
+    const open = cs.some(awaits) ? cs.filter((c) => !awaits(c)) : cs;
+    for (const c of open) if (used(c.ci) < p.contract.queue && !this.usedKey(s, i, c.k)) sends(c.ev, this.keyProp(i, c.k));
+    if (open.length < this.cap(i)) {
+      const keys = kind === "exchange" ? [null] : kind === "inst" ? [s.ik!] : values(p.contract.key!.type).filter((v) => v !== null && !open.some((c) => c.k === v));
+      for (const k of keys) if (!this.usedKey(s, i, k)) sends(p.contract.initial, this.keyProp(i, k));
     }
     for (const c of cs) if (c.co.length) out.push({ type: "env_receive", port, ...this.keyProp(i, c.k) });
     for (const c of cs) if (c.ci.length) this.delivers(i, c.ci[0], { type: "deliver", port, ...this.keyProp(i, c.k) }, out);
@@ -966,24 +1057,27 @@ export class Semantics {
     // a message again once, as a redelivery or as a new send, not both) and once it has taken the component's
     // replies (it redelivers what it has not seen acknowledged); so the search stays finite
     if (this.brokerOf(port)?.redeliver) {
-      for (const c of cs) if (c.rd && !c.ci.length && !c.co.length) out.push({ type: "redeliver", port, ...this.keyProp(i, c.k) });
+      for (const c of cs) if (c.rd && !c.ci.length && !c.co.length && (awaits(c) || !this.spent(port, c))) out.push({ type: "redeliver", port, ...this.keyProp(i, c.k) });
     }
   }
 
   /** Applies `a` to `s`, which is not changed. `externals` are the results of the handler's external calls, in call
    *  order (only a `deliver` that runs a handler reads them). With `fork`, a `for each` choice beyond `a.watch` gives
-   *  need_watch (a search tries both); without, it is false. Throws if `a` is not enabled in `s`. */
-  step(s: State, a: Action, externals: Answers = [], opts: { fork?: boolean; clock?: (n: State) => StepClock; everyOrder?: boolean; lines?: (n: State) => Record<string, LineSym> } = {}): StepResult {
+   *  need_watch (a search tries both); without, it is false. `follow` chooses the orders in the place of `a.order`.
+   *  `passed` (the runtime's alone): how many of the messages waiting on a queue from the component its peer has taken
+   *  already, which leaves their room to the handler's sends. Throws if `a` is not enabled in `s`. */
+  step(s: State, a: Action, externals: Answers = [], opts: { fork?: boolean; clock?: (n: State) => StepClock; everyOrder?: boolean; lines?: (n: State) => Record<string, LineSym>; follow?: Follow; passed?: (j: number, key: Value | null) => number } = {}): StepResult {
     // the context of an enclosing step, restored at the end: an answering function (PO9) may run another step on this
     // instance, as a runtime adapter that delivers to another entity does
-    const outer = { ck: this.ck, lsym: this.lsym, ord: this.ord, seenC: this.seenC };
+    const outer = { ck: this.ck, lsym: this.lsym, ord: this.ord, seenC: this.seenC, passed: this.passed };
     const watch = new Watch(a.watch ?? [], !!opts.fork);
-    this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder);
+    this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder, opts.follow);
     // F7: `only if` looks back within the step only
     if (this.onlyIf) this.seenC = this.service.properties.map(() => []);
     const n = share(s, this.ownVars);
     this.ck = this.timed ? this.clockFor(n, opts.clock) : null;
     this.lsym = n.tl && opts.lines ? opts.lines(n) : null;
+    this.passed = opts.passed;
     try {
       let r: StepResult;
       // F5b: the end of a unit comes first: any other step happens before it (u < G); in the last unit, before the end
@@ -1012,6 +1106,7 @@ export class Semantics {
         else if (a.type === "timeout") r = this.timeout(n, i, a, externals, watch);
         else r = this.kind[i] === "plain" ? this.stepPlain(n, s, i, a, externals, watch) : this.stepConv(n, s, i, a, externals, watch);
       }
+      if (r.k === "ok" && a.type !== "env_send" && this.service.broker) this.keepRoom(r.state, a);
       if (r.k === "ok") this.tidy(r.state);
       // an amount of an `always` beyond its bound (F4): the message says which
       if (r.k === "violation" && r.kind === "property" && r.message === undefined) {
@@ -1030,6 +1125,7 @@ export class Semantics {
       this.lsym = outer.lsym;
       this.ord = outer.ord;
       this.seenC = outer.seenC;
+      this.passed = outer.passed;
     }
   }
 
@@ -1190,12 +1286,12 @@ export class Semantics {
       const dk = n.dk;
       // no boundary step is taken at the end of the first range that ends, nor passed at once (item4-proof.md O4): every
       // clock still shows there the unit that ends, as in the checker, whether a timer waits for the next one or not
-      const over = Math.min(...dk.h.map((h, i) => h! + cl.toEnd(i, dk.t[i]) * scale)), till = Math.min(target, over - 1);
+      const over = Math.min(...dk.h.map((h, i) => h! + whole(cl.toEnd(i, dk.t[i]), scale))), till = Math.min(target, over - 1);
       this.dclocks.forEach((_c, i) => {
         const h = dk.h[i]!;
         if (h > till) return;
-        const to = cl.pass(i, dk.t[i], Math.floor((till - h) / scale), dk.ta.flatMap((x) => (x !== null && x.c === i ? [x.d] : [])));
-        if (to) { dk.t[i] = to.unit; dk.h[i] = h + to.ms * scale; }
+        const to = cl.pass(i, dk.t[i], Math.floor(ticksInMs(till - h, scale)), dk.ta.flatMap((x) => (x !== null && x.c === i ? [x.d] : [])));
+        if (to) { dk.t[i] = to.unit; dk.h[i] = h + toUnitEnd(to.ms, scale); }
       });
     }
     while (n.dk && n.dk.t[0] >= 0) {
@@ -1211,15 +1307,15 @@ export class Semantics {
       }
       n.now = at;
       const to = cl.next(due[0], dk.t[due[0]]);
-      this.boundary(n, due[0], to.unit, at + to.ms * scale, at);
+      this.boundary(n, due[0], to.unit, at + toUnitEnd(to.ms, scale), at);
     }
     n.now = target;
     if (!Number.isSafeInteger(n.now!)) throw new Error(`advance ${ms} ms: the clock would pass 2^53 ticks, beyond which a small step is lost; use fewer decimals of ms or a shorter run`);
     for (const x of this.invariants(n)) {
-      if (n.now! - x.h > x.b * scale) throw new Error(`advance ${ms} ms: time cannot pass beyond the deadline of ${x.what} plus the lag; it must fire first`);
+      if (n.now! - x.h > whole(x.b, scale)) throw new Error(`advance ${ms} ms: time cannot pass beyond the deadline of ${x.what} plus the lag; it must fire first`);
     }
     for (const x of this.alarms(n)) {
-      if (n.now! - x.h > x.b * scale) return { k: "violation", kind: "property", property: x.property, state: n, events: [] };
+      if (n.now! - x.h > whole(x.b, scale)) return { k: "violation", kind: "property", property: x.property, state: n, events: [] };
     }
     return { k: "ok", state: n, events: [] };
   }
@@ -1405,8 +1501,10 @@ export class Semantics {
     if (kind === "inst" && a.key !== undefined && a.key !== n.ik) throw new Error(`${a.type} ${a.port}: the key of this instance is ${JSON.stringify(n.ik)}`);
     const cs = n.cv![i];
     let ci = this.convIndex(n, i, key);
+    if (a.type === "env_send" && this.usedKey(n, i, key)) throw new Error(`env_send ${a.port}: a conversation of the key ${JSON.stringify(key)} closed, and 'key fresh' opens no other with it`);
+    if (a.type === "env_send" && ci >= 0 && awaits(cs[ci])) { cs.splice(ci, 1); ci = -1; } // (F9')
     if (a.type === "env_send" && ci < 0) { // a new conversation
-      if (cs.length >= this.cap(i)) throw new Error(`env_send ${a.port}: no room for another conversation`);
+      if (cs.filter((c) => !awaits(c)).length >= this.cap(i)) throw new Error(`env_send ${a.port}: no room for another conversation`);
       cs.push({ k: key!, o: 0, mv: p.contract.initial, ev: p.contract.initial, ci: [], co: [], last: null });
       ci = cs.length - 1;
     }
@@ -1428,6 +1526,7 @@ export class Semantics {
       case "env_receive": { // rule 2
         if (!c.co.length) throw new Error(`env_receive ${a.port}: the queue from the component is empty`);
         const m = this.take(n, i, c.co, a.index, "env_receive");
+        if (m.m === "Ack" && c.rd?.d) { delete c.rd; delete c.nk; } // F9': the broker has seen the Ack
         if (m.d && !p.provided && p.contract.idempotent.has(m.m)) return { k: "ok", state: n, events: [], outcome: "discarded" };
         const to = p.contract.trans.get(c.ev)!.get(Semantics.peerRecvDir(p) + m.m);
         if (!to) return { k: "ok", state: n, events: [], outcome: "ignored" };
@@ -1462,7 +1561,12 @@ export class Semantics {
         return { k: "ok", state: n, events: [] };
       }
       case "redeliver": { // F9: a copy of the unacknowledged message; outside the protocol, it is rejected (rule 4)
-        if (!this.brokerOf(p.name)?.redeliver || !c.rd || c.ci.length || c.co.length) throw new Error(`redeliver ${a.port} is not enabled`);
+        if (!this.brokerOf(p.name)?.redeliver || !c.rd || c.ci.length || c.co.length || (this.spent(p.name, c) && !awaits(c))) throw new Error(`redeliver ${a.port} is not enabled`);
+        if (this.spent(p.name, c)) { // F9': the N deliveries are used, and the Ack of none was seen
+          const dead = this.giveUp(n, i, c, this.keyProp(i, c.k));
+          const vd = this.observe(n, dead);
+          return vd ? { k: "violation", kind: "property", property: vd, state: n, events: [dead] } : { k: "ok", state: n, events: [dead] };
+        }
         c.ci.push(copyOf(c.rd));
         // the broker sent it again: its side of the protocol moves as for a send, if it can (after a Nack it is back
         // where the message may be sent), so that it does not also send the message anew
@@ -1488,6 +1592,8 @@ export class Semantics {
     if (head.d && !p.provided) { // rule 3
       return { k: "ok", state: n, events: [], outcome: "discarded" };
     }
+    const bk = conv && this.brokerOf(p.name);
+    if (bk && bk.counts && bk.deadLetter !== undefined) conv.nk = !m.d && (!conv.rd || conv.rd.d) ? 1 : Math.min(bk.deadLetter, (conv.nk ?? 0) + 1); // F9'
     if (p.dedup && head.id !== undefined) {
       const rec = n.dd!.find((r) => r.p === i && r.k === (conv ? conv.k : null) && r.id === head.id);
       if (rec) {
@@ -1495,6 +1601,11 @@ export class Semantics {
         // returned to its state when the request was refused (RR-R)
         if (isRR(p)) return { k: "ok", state: n, events: [], outcome: "replayed" };
         (conv ? conv.co : n.co[i]).push(...rec.r.map(copyOf));
+        if (conv && this.spent(p.name, conv) && rec.r.some((x) => x.m === "Nack")) { // F9': a replayed Nack is one more
+          const dead = this.giveUp(n, i, conv, key);
+          const vd = this.observe(n, dead);
+          return vd ? { k: "violation", kind: "property", property: vd, state: n, events: [dead] } : { k: "ok", state: n, events: [dead], outcome: "replayed" };
+        }
         return { k: "ok", state: n, events: [], outcome: "replayed" };
       }
     }
@@ -1579,24 +1690,27 @@ export class Semantics {
     const calls: Call[] = [];
     // F7: where each call falls among the sends (the number of sends before it)
     const callAt: number[] = [];
-    // F7: the memo of the pure externals, with the results this handler adds
-    const memo: Memo[] = n.px ? [...n.px] : [];
-    // PO9, Q2: an index of the memo by external and arguments, made at the first pure call; the list keeps its order
+    // F7: the memo of the pure externals, and the results this handler adds
+    const memo: readonly Memo[] = n.px ?? [], added: Memo[] = [];
+    // PO9, Q2: an index of the memo by external and arguments, made at the first pure call; the list keeps its order. A run
+    // that keeps the whole memo has the index of a long one from step to step
+    const past = this.pastOf(n);
     let index: Map<string, boolean> | null = null;
-    const memoKey = (name: string, args: readonly Value[]) => `${name}\u0000${JSON.stringify(args)}`;
     const remember = (name: string, args: Value[], r: boolean) => {
-      memo.push({ n: name, a: [...args], r });
+      added.push({ n: name, a: [...args], r });
       index!.set(memoKey(name, args), r);
     };
     let need = null as { name: string; args: Value[] } | null;
     let cut = false;
     let out: { vars: Vars; sends: Send[]; timers?: TimerOp[] };
+    const ord = this.ord;
     // the values `new` made, and the `for each` monitors that start watching one of them
     const made = new Set<string>();
     const watched: { i: number; v: Value }[] = [];
     const fresh = (type: string): Value => {
       const v = this.opts.fresh ? this.opts.fresh(type, made.size) : this.freshValue(n, made);
       made.add(String(v));
+      ord?.follow?.made(v);
       this.service.properties.forEach((pr, j) => {
         if (!pr.forEach || pr.forEach.type.k !== "opaque" || pr.forEach.type.name !== type) return;
         if ((n.mon[j] as Value[])[0] === 1 || watched.some((w) => w.i === j)) return;
@@ -1605,15 +1719,14 @@ export class Semantics {
       return v;
     };
     try {
-      const ord = this.ord;
-      const ctx = { ...(what.key !== undefined ? { key: what.key } : {}), ...(n.ik !== undefined ? { inst: n.ik } : {}), fresh, ...(this.ck ? { clock: this.ck } : {}), ...(ord && ord.chooses ? { pick: (k: number) => ord.next(k), everyOrder: ord.every } : {}), ...(n.dk ? { today: Object.fromEntries(this.dclocks.map((c, i) => [c.name, n.dk!.t[i]])) } : {}), ...(n.tl ? { lines: this.lineClocks(n) } : {}) };
+      const ctx = { ...(what.key !== undefined ? { key: what.key } : {}), ...(n.ik !== undefined ? { inst: n.ik } : {}), fresh, ...(this.ck ? { clock: this.ck } : {}), ...(ord && ord.chooses ? { pick: (k: number, left: readonly Value[]) => ord.next(k, left), everyOrder: ord.every } : {}), ...(n.dk ? { today: Object.fromEntries(this.dclocks.map((c, i) => [c.name, n.dk!.t[i]])) } : {}), ...(n.tl ? { lines: this.lineClocks(n) } : {}) };
       out = this.impl.run(n.v, timer ? what.timer : what.port, timer ? "" : what.msg, timer ? [] : what.args, (name, args, at) => {
         const pure = this.pure.has(name);
         if (pure && !index) {
           index = new Map();
-          for (const m of memo) { const k = memoKey(m.n, m.a); if (!index.has(k)) index.set(k, m.r); }
+          if (!past) for (const m of memo) { const k = memoKey(m.n, m.a); if (!index.has(k)) index.set(k, m.r); }
         }
-        const hit = pure ? index!.get(memoKey(name, args)) : undefined;
+        const called = pure ? memoKey(name, args) : "", hit = pure ? index!.get(called) ?? past?.index.get(called) : undefined;
         if (hit !== undefined) { calls.push({ name, args: [...args], result: hit, memo: true }); callAt.push(at ?? 0); return hit; }
         if (typeof externals === "function") {
           // `viz run` and the runtime: the call is answered where it is made, with no bound (PO9, Q2)
@@ -1647,7 +1760,7 @@ export class Semantics {
     // returns the result of `handle` as it is)
     const done = n;
     done.v = out.vars;
-    if (done.px) done.px = memo;
+    if (done.px && added.length) done.px = this.opts.keepMemo ? Past.extend(memo, added) : memo.concat(added);
     for (const w of watched) { const mon = done.mon[w.i] as Value[]; mon[0] = 1; mon[1] = w.v; }
     // the timer statements, in order: a deadline already past fires at once, within the lag
     for (const op of out.timers ?? []) {
@@ -1714,11 +1827,21 @@ export class Semantics {
     // the event of an instance-keyed port carries no key: its conversation is the instance's
     const c = done.cv![j][this.convIndex(done, j, this.kind[j] === "inst" ? done.ik! : ev.key!)];
     if (!c) return null;
-    if (ev.msg === "Ack") { delete c.rd; delete c.nk; return null; }
+    if (ev.msg === "Ack") {
+      // (F9': an Ack that nothing can lose is taken, so the broker need not keep the message)
+      if (bk.acked && c.rd && this.budget(done, "loss", j) >= 0) c.rd = copyOf(c.rd); else delete c.rd;
+      if (!bk.counts || !c.rd) delete c.nk;
+      return null;
+    }
     if (bk.deadLetter === undefined) return null;
-    c.nk = (c.nk ?? 0) + 1;
-    if (c.nk < bk.deadLetter) return null;
-    const dead: Event = { port: ev.port, dir: "~", msg: "DeadLetter", values: c.rd ? [...c.rd.a] : [], ...(ev.key !== undefined ? { key: ev.key } : {}) };
+    if (!bk.counts) c.nk = (c.nk ?? 0) + 1;
+    if ((c.nk ?? 0) < bk.deadLetter) return null;
+    return this.giveUp(done, j, c, ev.key !== undefined ? { key: ev.key } : {});
+  }
+
+  /** F9: the broker gives up on the message of conversation `c` of port `j`: the event, which the caller observes. */
+  private giveUp(done: State, j: number, c: Conv, key: { key?: Value }): Event {
+    const dead: Event = { port: this.ports[j].name, dir: "~", msg: "DeadLetter", values: c.rd ? [...c.rd.a] : [], ...key };
     const ct = this.ports[j].contract;
     c.o = 0; c.mv = ct.initial;
     delete c.rd; delete c.nk; delete c.te;
@@ -1727,9 +1850,23 @@ export class Semantics {
   }
 
   /** F9: the broker's freedoms on a port, by its own name only (never an inherited property) */
-  private brokerOf(port: string): { redeliver?: true; deadLetter?: number } | undefined {
+  private brokerOf(port: string): BrokerFreedoms | undefined {
     const b = this.service.broker;
     return b && Object.hasOwn(b, port) ? b[port] : undefined;
+  }
+
+  /** F9': the message of `c` had the N deliveries of `dead_letter N` */
+  private spent(port: string, c: Conv): boolean {
+    const b = this.brokerOf(port);
+    return !!b?.counts && b.deadLetter !== undefined && (c.nk ?? 0) >= b.deadLetter;
+  }
+  /** F9': at most `cap` conversations of a port are kept for a redelivery alone; one more is forgotten, as F9 forgets each
+   *  (with `loss any` there would be no end of them). It is the one of the step's key: no order is read. */
+  private keepRoom(s: State, a: Action): void {
+    if (!("port" in a) || a.port === undefined || !this.brokerOf(a.port)?.acked) return;
+    const i = this.ports.findIndex((p) => p.name === a.port), cs = s.cv![i];
+    const c = cs[this.convIndex(s, i, this.kind[i] === "inst" ? s.ik! : (a as { key?: Value }).key)];
+    if (c && awaits(c) && cs.filter(awaits).length > this.cap(i)) delete c.rd;
   }
 
   /** Item 9, RR-S: the peer of request/response port `pj`, in state `ev`, takes the component's reply `msg` in the step
@@ -1751,7 +1888,7 @@ export class Semantics {
     if (!tj) return { k: "send_outside_protocol", ev };
     if (isRR(pj) && pj.provided) { done.ev[j] = this.taken(pj, done.ev[j], done.mv[j], snd.msg); done.mv[j] = tj; return { k: "ok", ev }; }
     done.mv[j] = tj;
-    if (used(done.co[j]) >= pj.contract.queue) return { k: "queue_full", ev };
+    if (used(done.co[j]) - (this.passed?.(j, null) ?? 0) >= pj.contract.queue) return { k: "queue_full", ev };
     done.co[j].push({ m: snd.msg, a: zeroed(snd.args) });
     return { k: "ok", ev };
   }
@@ -1764,6 +1901,7 @@ export class Semantics {
     const ev: Event = { port: snd.port, dir: "!", msg: snd.msg, values: zeroed(snd.args), ...this.keyProp(j, key) };
     const cs = done.cv![j];
     let c: Conv | undefined = cs[this.convIndex(done, j, key)];
+    if (c && awaits(c)) { cs.splice(cs.indexOf(c), 1); c = undefined; } // (F9')
     const tj = pj.contract.trans.get(c ? c.mv : pj.contract.initial)!.get(Semantics.peerRecvDir(pj) + snd.msg);
     if (!tj) return { k: "send_outside_protocol", ev };
     if (!c || c.o === 0) {
@@ -1773,7 +1911,7 @@ export class Semantics {
     }
     if (isRR(pj) && pj.provided) { c.ev = this.taken(pj, c.ev, c.mv, snd.msg); c.mv = tj; return { k: "ok", ev }; }
     this.enter(c, j, tj);
-    if (used(c.co) >= pj.contract.queue) return { k: "queue_full", ev };
+    if (used(c.co) - (this.passed?.(j, key) ?? 0) >= pj.contract.queue) return { k: "queue_full", ev };
     c.co.push({ m: snd.msg, a: zeroed(snd.args) });
     return { k: "ok", ev };
   }
@@ -1784,7 +1922,7 @@ export class Semantics {
    *  conversation of that key: a late copy of an opening opens a new one, unless a `dedup` record answers it. The
    *  entry goes once the component is out of it and nothing is in flight (an opening that was lost or refused
    *  leaves nothing either). A record of a `dedup` port goes once no copy of its message can arrive, even after its
-   *  conversation closed. */
+   *  conversation closed. With `key fresh`, the key of a conversation that closes is a used one (item 9, RR-K). */
   tidy(s: State): void {
     if (s.px?.length && !this.opts.keepMemo) this.forget(s);
     if (s.cv) {
@@ -1795,11 +1933,12 @@ export class Semantics {
           if (x.o === 1 && final(c, x.mv)) {
             x.o = 0;
             x.mv = c.initial;
+            if (c.key?.fresh) s.uk![i].push(x.k);
             delete x.te;
           }
           if (x.ev !== c.initial && final(c, x.ev)) x.ev = c.initial;
         }
-        s.cv![i] = cs.filter((x) => x.o === 1 || x.ci.length || x.co.length);
+        s.cv![i] = cs.filter((x) => x.o === 1 || x.ci.length || x.co.length || x.rd?.d); // (F9': rd.d)
       });
     }
     if (s.dd && !this.opts.keepRecords) {
@@ -1810,6 +1949,21 @@ export class Semantics {
         return !!c && (c.ci.some((m) => m.id === r.id) || c.last?.id === r.id || c.rd?.id === r.id);
       });
     }
+    // item 9: a used key whose value nothing else holds is forgotten (item9-proof.md, Lemma K)
+    if (s.uk && !this.opts.keepUsed) {
+      const present = textsIn({ ...s, uk: null, fg: null });
+      if (this.opts.noteForgotten) this.note(s, s.uk.flat().filter((k) => !present.has(k as string)));
+      s.uk = s.uk.map((ks) => ks.filter((k) => present.has(k as string)));
+    }
+  }
+
+  /** What a long memo holds, in a run that keeps it whole; null when the memo is to be read */
+  private pastOf(s: State): Past | null { return this.opts.keepMemo && s.px && s.px.length >= Past.LONG ? Past.at(s.px) : null; }
+  /** Notes in `s` the opaque and ordered values among `vs` as forgotten (`noteForgotten`). */
+  private note(s: State, vs: Value[]): void {
+    const own = [...opaqueIn(vs), ...orderedIn(vs).map((v) => v.slice(1))];
+    const long = s.fg && s.fg.length >= Past.LONG ? Past.at(s.fg).names : null;
+    if (own.length) s.fg = long ? Past.extend(s.fg!, [...new Set(own)].filter((v) => !long.has(v))) : [...new Set([...(s.fg ?? []), ...own])];
   }
 
   /** The smallest message id not used in `s`. */
@@ -1828,8 +1982,9 @@ export class Semantics {
 
   /** The smallest `#n` that is not in `s` and not in `made`. */
   freshValue(s: State, made: Set<string> = new Set()): Value {
-    const taken = opaqueIn(s);
-    for (let k = 1; ; k++) if (!taken.has(`#${k}`) && !made.has(`#${k}`)) return `#${k}`;
+    const past = this.pastOf(s), noted = s.fg && s.fg.length >= Past.LONG ? Past.at(s.fg) : null;
+    const taken = opaqueIn(past || noted ? { ...s, ...(past ? { px: null } : {}), ...(noted ? { fg: null } : {}) } : s);
+    for (let k = Math.max(past?.low ?? 1, noted?.low ?? 1); ; k++) if (!taken.has(`#${k}`) && !made.has(`#${k}`) && !past?.names.has(`#${k}`) && !noted?.names.has(`#${k}`)) return `#${k}`;
   }
 
   /** The `for each` choices of a peer's message: each value of a watched key's type that the message brings into the
@@ -1866,8 +2021,9 @@ export class Semantics {
     const peerSends = (p: RPort, st: string) => [...p.contract.trans.get(st)!.keys()].some((dm) => dm[0] === Semantics.peerSendDir(p));
     this.ports.forEach((p, i) => {
       if (this.kind[i] !== "plain") {
-        const cs = s.cv![i];
-        const can = (cs.length < this.cap(i) && peerSends(p, p.contract.initial)) || cs.some((c) => used(c.ci) < p.contract.queue && peerSends(p, c.ev));
+        const all = s.cv![i], cs = all.some(awaits) ? all.filter((c) => !awaits(c)) : all;
+        // (a new key is never a used one; the key of an instance may be)
+        const can = (cs.length < this.cap(i) && peerSends(p, p.contract.initial) && !(this.kind[i] === "inst" && this.usedKey(s, i, s.ik))) || cs.some((c) => used(c.ci) < p.contract.queue && peerSends(p, c.ev) && !this.usedKey(s, i, c.k));
         if (can) { free = true; if (!p.provided) quiet = true; }
         if (cs.some((c) => c.ci.length || c.co.length)) free = quiet = true;
         return;
@@ -1928,18 +2084,14 @@ export class Semantics {
 
   /** F7: drops each memo entry with an opaque or ordered argument that is nowhere else in the state. Such a value
    *  never comes back (the environment sends values of the state or new ones), so the entry would never be read. An
-   *  entry with only enum, bool and int arguments stays. */
+   *  entry with only enum, bool and int arguments stays, and `none` drops none: a variable that is not set gives it again. */
   private forget(s: State): void {
     const px = s.px!;
     delete s.px;
-    const present = new Set<string>();
-    const walk = (x: unknown): void => {
-      if (typeof x === "string") present.add(x);
-      else if (Array.isArray(x)) x.forEach(walk);
-      else if (x && typeof x === "object") Object.values(x).forEach(walk);
-    };
-    walk(s);
-    s.px = px.filter((m) => this.pure.get(m.n)!.every((k) => present.has(m.a[k] as string)));
+    // (a used key is no place of its value: it is forgotten itself when no other holds it)
+    const present = textsIn({ ...s, uk: null, fg: null });
+    s.px = px.filter((m) => this.pure.get(m.n)!.every((k) => m.a[k] === null || present.has(m.a[k] as string)));
+    if (this.opts.noteForgotten) this.note(s, px.filter((m) => !s.px!.includes(m)).flatMap((m) => m.a));
   }
 
   /** `B only if C` (F7) on one event: a B fails unless a C of the same step came before it with the same values for
@@ -2117,6 +2269,46 @@ function judge(p: Property, mon: number | Value[], hitF: (set: EventSet) => Even
   return { mon: m, bad };
 }
 
+/** What a long list of a run holds: the memo that keeps every answer (`keepMemo`), or the values noted (`noteForgotten`).
+ *  Both only grow, one step after the other. `index`: the answer of each call; `names`: the values noted, or the opaque
+ *  ones of the arguments, with every `#k` for k below `low` among them. It passes from a list to the one that extends it, so a step does
+ *  not read again what all the steps before added; a list that has none is read whole. (The lists themselves are data, as all
+ *  of a state) */
+class Past {
+  readonly index = new Map<string, boolean>();
+  readonly names = new Set<string>();
+  low = 1;
+  private static readonly of = new WeakMap<readonly (Memo | string)[], Past>();
+  /** a list shorter than this is read whole */
+  static readonly LONG = 64;
+  static at(list: readonly (Memo | string)[]): Past {
+    let p = Past.of.get(list);
+    if (!p) Past.of.set(list, (p = new Past().add(list)));
+    return p;
+  }
+  /** `list` with `more` after it */
+  static extend<T extends Memo | string>(list: readonly T[], more: readonly T[]): T[] {
+    const next = list.concat(more);
+    if (list.length >= Past.LONG) {
+      const p = Past.at(list);
+      Past.of.delete(list);
+      Past.of.set(next, p.add(more));
+    }
+    return next;
+  }
+  private add(list: readonly (Memo | string)[]): this {
+    for (const x of list) {
+      if (typeof x === "string") { this.names.add(x); continue; }
+      const k = memoKey(x.n, x.a);
+      if (!this.index.has(k)) this.index.set(k, x.r);
+      opaqueIn(x.a, this.names);
+    }
+    while (this.names.has(`#${this.low}`)) this.low++;
+    return this;
+  }
+}
+const memoKey = (name: string, args: readonly Value[]) => `${name}\u0000${JSON.stringify(args)}`;
+
 /** The `for each` choices of one step: read in order from the action's list; past its end, false, or with `fork`
  *  a NeedWatch for the caller to try both. */
 class Watch {
@@ -2130,16 +2322,21 @@ class Watch {
   }
 }
 
+/** What a step asks and tells while it runs again as another state's step did (item 7, item7-proof.md, section 8): the
+ *  index of the next entry of a `for` among the keys of those left, and each value that `new` made. */
+export interface Follow { order(left: readonly Value[]): number; made(v: Value): void }
+
 /** The `for` order choices of one step (F3): read in order from the action's list; past its end, 0 (the collection's
  *  order), or with `fork` a NeedOrder for the caller to try each. */
 class Order {
   private k = 0;
-  /** `every`: every order, also of a body that commutes (the reference explorer) */
-  constructor(private list: readonly number[], private fork: boolean, readonly every = false) {}
+  /** `every`: every order, also of a body that commutes (the reference explorer); `follow`: it chooses, and not the list */
+  constructor(private list: readonly number[], private fork: boolean, readonly every = false, readonly follow?: Follow) {}
   /** PO9, Q2: whether there is an order to follow (a list) or to choose (a search); without, every loop takes the
    *  collection's order, which the run walks forward */
-  get chooses(): boolean { return this.list.length > 0 || this.fork; }
-  next(n: number): number {
+  get chooses(): boolean { return this.list.length > 0 || this.fork || !!this.follow; }
+  next(n: number, left: readonly Value[]): number {
+    if (this.follow) return this.follow.order(left);
     if (this.k < this.list.length) {
       const i = this.list[this.k++];
       // an action of the input (viz run): it is not enabled, as any other action that cannot happen
@@ -2168,6 +2365,9 @@ function orphan(qu: Msg[], m: Msg, provided: boolean) {
 }
 
 /** A copy of message `m` made by the network: it keeps the message's identity. */
+/** F9': a conversation kept only because the broker may deliver its message again: the component sent the Ack, the broker did
+ *  not take it, and nothing is in flight. F9 has none (`tidy` removes them). */
+const awaits = (c: Conv): boolean => c.o === 0 && !!c.rd?.d && !c.ci.length && !c.co.length;
 const copyOf = (m: Msg): Msg => (m.id === undefined ? { m: m.m, a: [...m.a], d: 1 } : { m: m.m, a: [...m.a], d: 1, id: m.id });
 
 /** Item 9: a read without a value: its name, the arguments, and the error, as a runtime_error of a step has it. */

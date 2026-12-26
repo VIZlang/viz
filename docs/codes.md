@@ -185,6 +185,7 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.instant_form` | An instant stored that is not 'now', 'now ± D' or a copy. |  | [time-01](spec.md#time-01) |
 | `type.instant_offset` | '+' or '-' after an instant without a duration. | `op` | [time-01](spec.md#time-01) |
 | `type.instant_one_offset` | Two durations added to one instant. |  | [time-01](spec.md#time-01) |
+| `type.key_fresh` | 'key fresh' in a contract without request clauses (RR6). | `contract` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `type.key_hidden` | A key written on a port whose contract hides it ('key exchange'). | `port`, `contract` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
 | `type.key_named_as_message` | A contract key with the name of a message of the contract. | `name` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
 | `type.key_needs_for_each` | An event written port[k] in a property without 'for each k:'. | `port`, `key` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
@@ -232,7 +233,7 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.reserved_type_name` | A type named 'ordered' or 'timeline', which are types of their own. | `type` | [types-only-three-forms-of-data](spec.md#types-only-three-forms-of-data) |
 | `type.round_div_mode` | 'round_div' whose third argument is not a rounding mode. |  | [arithmetic-01](spec.md#arithmetic-01) |
 | `type.rr_alternation` | In a contract with request clauses, a request that does not lead to a state owing its reply, a reply that does not lead back to a state waiting for a request, or a pending state whose sends are not the replies of its one request (RR3). | `state`, `message` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
-| `type.rr_port_side` | A clause or a broker's freedom that the port cannot take: 'serve within' only on a 'provides' port with request clauses, 'redeliver' and 'dead_letter' only on a port without them (RR5). | `port`, `contract` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `type.rr_port_side` | A clause or a broker's freedom that the port cannot take: 'serve within' only on a 'provides' port with request clauses, 'redeliver' and 'dead_letter' only on a port without them (RR5), and 'key fresh' only on a 'provides' port (RR6). | `port`, `contract` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `type.rr_request_clause` | A request clause that does not pair a request with its replies: every message received is the request of one clause, every message sent is a reply of a clause, and the reply after 'else' is not among the others (RR1). | `message`, `rule` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `type.rr_state_mixed` | In a contract with request clauses, a state that both receives and sends, or an initial state that sends (RR2). | `state` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `type.rr_timeout_or_idempotent` | A contract with request clauses that has a timeout ('after') or 'idempotent' (RR4). | `contract` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
@@ -294,14 +295,19 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.adapter_not_boolean` | An external predicate's implementation returned something other than a boolean. | `external` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.beyond_exact` | An argument of a function beyond the exact integers. |  | [arithmetic-01](spec.md#arithmetic-01) |
 | `runtime.calendar_out_of_range` | A calendar function (add_months, month_start, day_start, weekday) of an intermediate date beyond the dates the calendar covers. |  | [dates-01](spec.md#dates-01) |
+| `runtime.callers_unnamed` | serveDurable was started without 'authenticate' on a store whose ids are on record by caller, so a retry of a request taken before would be refused and its caller not told what became of it. Nothing is run; 'unnamedCallers: true' goes on all the same. | `entity`, `instances` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `runtime.capacity_exceeded` | An insertion into a full map or set. | `collection`, `max` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
+| `runtime.contract_mismatch` | A request whose Viz-Contract is not the hash of the port's contract: its client was made for another version; refused with 409, nothing read or recorded. |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `runtime.date_none` | An operation on a date that is none. |  | [dates-01](spec.md#dates-01) |
 | `runtime.date_out_of_range` | A date outside the range of its type. |  | [dates-01](spec.md#dates-01) |
 | `runtime.division_by_zero` | A division or a remainder by zero. |  | [arithmetic-01](spec.md#arithmetic-01) |
-| `runtime.frontend_forms` | The runtime was given a program with request clauses, reads or senders, whose rules it does not run yet. | `port` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `runtime.frontend_forms` | The runtime was given a component that requires a contract with request clauses or reads, or the durable runtime a program with request clauses, whose rules they do not run yet. | `port` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `runtime.id_reuse` | A request whose id was another request's: another content, conversation or sender. It is not run (the 'code' of a rejected Delivery). |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `runtime.impure_answer` | A pure external answered two ways for the same arguments (checkPure). | `external` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
+| `runtime.instance_key_taken` | An entry on a name of an entity that has no instance, whose instance key is another instance's: two instances never have one key. Nothing is run, made or recorded; refused with 409 over HTTP. | `entity`, `key` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.instant_none` | An instant that is none, where an instant is needed. |  | [time-01](spec.md#time-01) |
 | `runtime.key_none` | The key of a map or the element of a set is none. | `collection` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
+| `runtime.key_reuse` | A request that opens a conversation, under 'key fresh', with the key of a conversation that closed. It is not run (the 'code' of a rejected Delivery). |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `runtime.missing_entry` | A field of a map entry read or changed for a key the map has no entry for. | `collection`, `key` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
 | `runtime.module_version` | The runtime was given a module that another version of vizlang generated (or one without its version). | `module`, `runtime` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.months_out_of_range` | add_months gives a date beyond the years 0001 to 9999. |  | [dates-01](spec.md#dates-01) |
@@ -310,12 +316,19 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.none_sent` | A value that is none (an opaque, ordered or date value without a value) sent in a message, or returned by a read. |  | [values](spec.md#values) |
 | `runtime.not_opaque` | A value that should be an opaque value received in a message is not. |  | [values](spec.md#values) |
 | `runtime.ordered_none` | An operation on an ordered value that is none. |  | [ordered-values-01](spec.md#ordered-values-01) |
+| `runtime.origin_refused` | A request from a page whose origin is not one of the option cors.origins; refused with 403, nothing read or recorded. |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `runtime.out_of_range` | An integer assigned, stored or sent outside the range of its type. |  | [values](spec.md#values) |
-| `runtime.peer_unauthenticated` | A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with neither peerAuth keys nor peerAuth "none"; refused with 403, nothing read or recorded. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
+| `runtime.peer_unauthenticated` | A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with neither peerAuth keys nor peerAuth "none", or that has an Origin, which no VIZ peer sends; refused with 403, nothing read or recorded. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
+| `runtime.received_before` | A request to serveDurable with an id on record from a time when its host gave 'authenticate' and now does not, or the reverse, so nobody knows whether the same caller sent it; answered with 409. It is not run, and what became of the first one is not told. |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `runtime.recorded_not_run` | A request to the durable HTTP adapter with an id the instance has recorded and no record to answer it from (its commit left the response horizon, its dedup record was dropped or is in another conversation, or only a part of its unit was taken before); reported as a breach, not run, and answered with 500, which does not say that the request was not taken. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.reentrant_delivery` | A delivery (or another entry that runs a step or changes the state) to an instance while a step of that instance is going on, from a host callback; refused, nothing changes. | `entity`, `entry` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
+| `runtime.rr_needs_durable` | serveHttp was given a program with request clauses: it keeps its records in memory, and a reply's must outlive the process. | `port` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `runtime.sender_refused` | A message or a read from a sender that 'allow' does not list for it. | `port`, `event` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `runtime.stored_needs` | The durable runtime was started on a store that a later version of VIZ wrote: the payload of an instance names, in its 'needs', members that this version does not know ('needs' of the values; null when it is no list of names). Nothing is run, and what is stored is kept as it is. | `entity`, `needs` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.timeline_none` | A timeline value that is none, compared. |  | [timelines-01](spec.md#timelines-01) |
 | `runtime.tz_mismatch` | The runtime was given a module generated under other rules of a time zone than the ones it has: another release of the tz database, or another hash of the zone's rules. | `zone`, `module`, `runtime` | [named-zones](spec.md#named-zones) |
+| `runtime.tz_stored_mismatch` | An instance was stored under other rules of a time zone than the module's: no step is taken on it, and what is stored is kept as it is. The version that stored it can go on with it. | `entity`, `zone`, `stored`, `module` | [named-zones](spec.md#named-zones) |
+| `runtime.unauthenticated` | A request whose sender the host's authenticate refused; refused with 401, nothing read or recorded. |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `runtime.unit_over_capacity` | A unit of messages to the durable HTTP adapter, none of whose ids the instance has recorded, with more ids than the capacity of a port with retention by age: it can never be taken, so it is refused with 422, nothing committed or recorded. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 
 ## Limits
@@ -324,7 +337,7 @@ In `"result": "inconclusive"`: a bound of the search, never a verdict.
 
 | code | meaning | values | rule |
 |---|---|---|---|
-| `limit.accelerated_trace` | With --accelerate, a violation was found, and the search without acceleration, which gives its counterexample, reached a limit first. |  | [what-the-checker-explores-with-time](spec.md#what-the-checker-explores-with-time) |
+| `limit.accelerated_trace` | With --accelerate, a violation was found; the search without acceleration, which gives its counterexample, reached a limit first, and the accelerated search's own skips too many periods to be written out. |  | [what-the-checker-explores-with-time](spec.md#what-the-checker-explores-with-time) |
 | `limit.date_stretches` | The stretches a run with dates may start in are more than the state budget. |  | [the-clock-of-dates](spec.md#the-clock-of-dates) |
 | `limit.date_units` | The units a message's date fields may take are more than the state budget. |  | [dates-01](spec.md#dates-01) |
 | `limit.e4_calendar_calls` | The tables of the calendar functions that engine E4 needs take more calls of the calendar than the state budget: the interval of the dates, times that of the months of an add_months. |  | [engine-e4-wide-integer-ranges-01](spec.md#engine-e4-wide-integer-ranges-01) |
@@ -364,7 +377,7 @@ In `"result": "error"` of viz run: a trace it cannot follow.
 | code | meaning | values | rule |
 |---|---|---|---|
 | `trace.decimals` | An instant of the trace has more decimals of ms than are exact, or each step that a seeded run could draw, with the values drawn for it, would pass the exact integers. |  | [time-01](spec.md#time-01) |
-| `trace.invalid` | A step of the trace cannot happen (an action not enabled, a value outside its type, more results than calls). |  | [running-a-component](spec.md#running-a-component) |
+| `trace.invalid` | A step of the trace cannot happen (an action not enabled, a value outside its type, more results than calls), or the scale given for the run is not a power of 10, or has no whole number of ticks for a duration of the program. |  | [running-a-component](spec.md#running-a-component) |
 | `trace.start` | The start of the run is not an instant the clock can take. |  | [the-clock-of-dates](spec.md#the-clock-of-dates) |
 
 ## Usage errors
@@ -389,11 +402,13 @@ In `"result": "file_error"`.
 
 ## Generated code
 
-In `"result": "generated"` of viz gen --json, and `"result": "refused"` of viz gen.
+In `"result": "generated"` of viz gen --json, `"result": "refused"` of viz gen, `"result": "described"` of viz openapi --json, and `"result": "error"` of viz openapi for a service that the adapter does not start.
 
 | code | meaning | values | rule |
 |---|---|---|---|
-| `gen.frontend_forms` | viz gen refused a program with request clauses, reads or senders: the runtime does not run their rules yet, so no code is generated without them. | `port` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `gen.described` | viz openapi described the service. |  | [describing-the-service-openapi](spec.md#describing-the-service-openapi) |
+| `gen.frontend_forms` | viz gen refused a component that requires a contract with request clauses or reads: the runtime does not run a component as their client yet, so no code is generated without them. | `port` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `gen.generated` | viz gen generated the module. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `gen.named_zones` | Retired: before the generated code computed the clock of a named zone, viz gen refused a program whose date types name one. | `zone` | [named-zones](spec.md#named-zones) |
+| `gen.openapi_not_served` | viz openapi refused a service that the adapter does not start, because of a port: it would describe requests that nobody answers. | `port`, `adapter` | [describing-the-service-openapi](spec.md#describing-the-service-openapi) |
 | `gen.validation_failed` | viz gen refused to write a module its validator rejects (PO17): a bug of viz gen, not of the component. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |

@@ -173,7 +173,8 @@ without asking the acquirer.
   byte for byte, except where an expansion is at the edge of the main thread's stack
   ([docs/limitations.md](docs/limitations.md)).
 - **Periodic timers:** `viz check --accelerate` skips the periods of a poll or a heartbeat in which nothing else can
-  happen, with the same result.
+  happen, and with a timer lag explores the later ones together when no other deadline comes first, with the same
+  result.
 
 The [language reference](docs/spec.md) defines each of them, and [docs/limitations.md](docs/limitations.md) lists
 what 0.1 does not cover.
@@ -206,8 +207,8 @@ node packages/vizlang/dist/cli.js check examples/payment/service.viz examples/pa
 
 `viz check` prints one JSON object. The exit code is 0 for `proved`, 1 for a violation, 2 for an error (a syntax
 or type error, an unreadable file, a usage error), 3 when the state budget runs out (`inconclusive`) and 4 for an
-internal error of the checker. `viz run` replays a counterexample step by step, and `viz gen` writes a component as
-TypeScript for the runtime.
+internal error of the checker. `viz run` replays a counterexample step by step, `viz gen` writes a component as
+TypeScript for the runtime, and `viz openapi` prints the OpenAPI description of its service over HTTP.
 
 ## Documentation
 

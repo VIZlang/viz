@@ -33,6 +33,7 @@ runtime.ordered_none
 runtime.out_of_range
 runtime.timeline_none
 runtime.tz_mismatch
+runtime.tz_stored_mismatch
 stop.end_of_trace
 stop.external_needed
 stop.no_action
@@ -317,3 +318,17 @@ type.date_range_empty
 type.tz_release
 type.unknown_zone
 type.zone_needs_tz
+runtime.sender_refused
+runtime.id_reuse
+type.key_fresh
+runtime.key_reuse
+runtime.rr_needs_durable
+runtime.origin_refused
+runtime.contract_mismatch
+runtime.unauthenticated
+runtime.instance_key_taken
+runtime.received_before
+runtime.callers_unnamed
+runtime.stored_needs
+gen.described
+gen.openapi_not_served

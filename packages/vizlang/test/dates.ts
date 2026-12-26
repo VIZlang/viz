@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { RuntimeErr, calendar } from "../src/check/impl.js";
 import { check, runComponent } from "../src/check/oracle.js";
 import { addMonths, dayStart, datesOf, format, monthStart, parseLocal, parseUnit, weekday } from "../src/lang/dates.js";
+import { checkNames } from "./names.js";
 
 type R = ReturnType<typeof check>;
 let failures = 0, passes = 0;
@@ -112,34 +113,35 @@ console.log("[the calendar's domain]");
   const bad = gate(calendar);
   line(!bad, `inside the domain an integer (or months_out_of_range), outside runtime.calendar_out_of_range (${cases} calls over ${specs.length} date types)${bad ? ": " + bad : ""}`);
 
-  // the mutations: each a copy of the calendar and of check/impl.ts with one change; the gate refuses every one
+  // the mutations: each a copy of the calendar and of check/impl.ts with one change; the gate refuses every one, by the
+  // call that it names and what that call gives
   const src = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-dates-"));
   fs.writeFileSync(path.join(tmp, "package.json"), '{"type":"module"}\n');
   const GUARD = "if (!inCalendar(d, spec)) throw";
-  const muts: [string, "check/impl.ts" | "lang/dates.ts", string, string][] = [
-    ["no check", "check/impl.ts", GUARD, "if (false) throw"],
-    ["day_start not checked", "check/impl.ts", GUARD, 'if (name !== "day_start" && !inCalendar(d, spec)) throw'],
-    ["weekday not checked", "check/impl.ts", GUARD, 'if (name !== "weekday" && !inCalendar(d, spec)) throw'],
-    ["month_start not checked", "check/impl.ts", GUARD, 'if (name !== "month_start" && !inCalendar(d, spec)) throw'],
-    ["add_months not checked", "check/impl.ts", GUARD, 'if (name !== "add_months" && !inCalendar(d, spec)) throw'],
-    ["another code", "check/impl.ts", "runtime.calendar_out_of_range", "runtime.months_out_of_range"],
-    ["no line", "check/impl.ts", "beyond the dates the calendar covers`, where,", "beyond the dates the calendar covers`, undefined,"],
-    ["one instant more at the end", "lang/dates.ts", "t < DATE_MAX;", "t <= DATE_MAX;"],
-    ["no end", "lang/dates.ts", " && t < DATE_MAX;", ";"],
-    ["the first month kept", "lang/dates.ts", "t >= -DATE_MAX + 31 * DAY", "t >= -DATE_MAX"],
-    ["no start", "lang/dates.ts", "t >= -DATE_MAX + 31 * DAY && ", ""],
-    ["a day less at the start", "lang/dates.ts", "+ 31 * DAY", "+ 32 * DAY"],
-    ["a bigint not refused", "lang/dates.ts", 'if (typeof i === "bigint") return false;', "i = i as number;"],
+  const muts: [string, "check/impl.ts" | "lang/dates.ts", string, string, string][] = [
+    ["no check", "check/impl.ts", GUARD, "if (false) throw", "month_start(-100020789, 0) on days: value"],
+    ["day_start not checked", "check/impl.ts", GUARD, 'if (name !== "day_start" && !inCalendar(d, spec)) throw', "day_start(-100020789, 0) on days: value"],
+    ["weekday not checked", "check/impl.ts", GUARD, 'if (name !== "weekday" && !inCalendar(d, spec)) throw', "weekday(-100020789, 0) on days: value"],
+    ["month_start not checked", "check/impl.ts", GUARD, 'if (name !== "month_start" && !inCalendar(d, spec)) throw', "month_start(-100020789, 0) on days: value"],
+    ["add_months not checked", "check/impl.ts", GUARD, 'if (name !== "add_months" && !inCalendar(d, spec)) throw', "add_months(-100020789, -3240000) on days: runtime.months_out_of_range at line 7"],
+    ["another code", "check/impl.ts", "runtime.calendar_out_of_range", "runtime.months_out_of_range", "month_start(-100020789, 0) on days: runtime.months_out_of_range at line 7"],
+    ["no line", "check/impl.ts", "beyond the dates the calendar covers`, where,", "beyond the dates the calendar covers`, undefined,", "month_start(-100020789, 0) on days: runtime.calendar_out_of_range at undefined"],
+    ["one instant more at the end", "lang/dates.ts", "t < DATE_MAX;", "t <= DATE_MAX;", "month_start(99979181, 0) on days: value"],
+    ["no end", "lang/dates.ts", " && t < DATE_MAX;", ";", "month_start(99979181, 0) on days: value"],
+    ["the first month kept", "lang/dates.ts", "t >= -DATE_MAX + 31 * DAY", "t >= -DATE_MAX", "month_start(-100020789, 0) on days: value"],
+    ["no start", "lang/dates.ts", "t >= -DATE_MAX + 31 * DAY && ", "", "month_start(-100020789, 0) on days: value"],
+    ["a day less at the start", "lang/dates.ts", "+ 31 * DAY", "+ 32 * DAY", "month_start(-100020788, 0) on days: runtime.calendar_out_of_range at line 7"],
+    ["a bigint not refused", "lang/dates.ts", 'if (typeof i === "bigint") return false;', "i = i as number;", "month_start(-9007199254740992, 0) on days: TypeError: Cannot mix BigInt and other types, use explicit conversions"],
   ];
   const at = (rel: string) => pathToFileURL(path.join(src, rel)).href;
-  for (const [k, [name, file, from, to]] of muts.entries()) {
+  for (const [k, [name, file, from, to, by]] of muts.entries()) {
     const dir = path.join(tmp, `m${k}`);
     fs.mkdirSync(dir);
     let applied = 0;
     for (const f of ["check/impl.ts", "lang/dates.ts"]) {
       let text = fs.readFileSync(path.join(src, f), "utf8");
-      if (f === file) { applied = text.split(from).length - 1; text = text.replace(from, () => to); }
+      if (f === file) { const was = text; applied = was.split(from).length - 1; text = was.replace(from, () => to); checkNames(name, f, was, text); }
       // the copy reads the mutated calendar, and every other module (RuntimeErr's own is the copy's) from the sources
       text = text.replace(/from "(\.[^"]*)"/g, (_m, rel: string) =>
         `from ${JSON.stringify(rel === "../lang/dates.js" ? "./dates.ts" : at(path.posix.join(path.posix.dirname(f), rel)))}`);
@@ -148,7 +150,7 @@ console.log("[the calendar's domain]");
     const mod = (await import(pathToFileURL(path.join(dir, "impl.ts")).href)) as { calendar: Calendar; RuntimeErr: typeof RuntimeErr };
     const cal: Calendar = (...a) => { try { return mod.calendar(...a); } catch (e) { throw e instanceof mod.RuntimeErr ? new RuntimeErr(e.message, e.where, { code: e.code! }) : e; } };
     const found = gate(cal);
-    line(applied === 1 && !!found, `mutation "${name}" refused: ${applied === 1 ? found || "NOT caught" : `the text occurs ${applied} times`}`);
+    line(applied === 1 && found.startsWith(`${by}, want `), `mutation "${name}" refused: ${applied === 1 ? found.startsWith(`${by}, want `) ? found : found ? `by another call, ${found}, and not by ${by}` : "NOT caught" : `the text occurs ${applied} times`}`);
   }
   fs.rmSync(tmp, { recursive: true, force: true });
 }

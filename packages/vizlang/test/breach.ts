@@ -439,6 +439,21 @@ for (const [ok, what] of firings(Runtime)) line(ok, what);
   }, true);
 }
 
+console.log("[a tick at a clock that went back]");
+{
+  // refused as a step is, with nothing changed: a step before one already taken is refused after it too, and now(D) never goes back
+  const g = await gen("type D = date 1d in @2027-01-01 .. @2027-01-05 zone +00:00\ncontract C {\n  message Ping\n  protocol { initial I  I ? Ping -> I }\n}\nservice S {\n  provides cli: C\n}\n", "component X for S {\n  var d: D\n  on cli?Ping { d = now(D) }\n}\n", "tick-back");
+  const h = harness(g), T0 = Date.parse("2027-01-02T00:00:00.000Z"), said = (f: () => unknown) => { const e = thrown(f); return e === undefined ? "taken" : describe(e); };
+  h.now = T0; h.rt.receive("e", "cli", "Ping", []);
+  const was = JSON.stringify(h.rt.exportInstance("e"));
+  h.now = T0 - 1000;
+  const t = said(() => h.rt.tick("e")), same = JSON.stringify(h.rt.exportInstance("e")) === was;
+  h.now = T0 - 500;
+  const s = said(() => h.rt.receive("e", "cli", "Ping", [])), d = h.rt.snapshot("e").variables.d;
+  h.now = T0;
+  line(/clock went back/.test(t) && same && /clock went back/.test(s) && d === 1 && said(() => h.rt.tick("e")) === "taken", `refused, the instance as it was, and so is a step before the last one (${t}; ${same}; ${s}; ${String(d)})`);
+}
+
 console.log("[the HTTP adapter]");
 for (const [by, g] of [["timer", gTimerFirst], ["timeout", gTimeoutFirst]] as const) {
   for (const [what, rx, w] of fails) {

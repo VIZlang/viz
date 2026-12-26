@@ -7,10 +7,10 @@ import path from "node:path";
 import { check, runComponent } from "../src/check/oracle.js";
 import { BadMessage, Runtime } from "../src/runtime/index.js";
 import { RType, Value } from "../src/lang/typecheck.js";
-import { compare, gaps, ordOf, ordOut, orderedIn } from "../src/lang/ordered.js";
+import { compare, gaps, isOrdered, ordOf, ordOut, orderedIn } from "../src/lang/ordered.js";
 import { State } from "../src/run/step.js";
 import { load, loadGenerated, semantics } from "../../../test/conformance/harness.js";
-import { eachMutant } from "./mutant.js";
+import { type Mutation, eachMutant } from "./mutant.js";
 
 let failures = 0, passes = 0;
 const line = (ok: boolean, what: string) => {
@@ -89,6 +89,8 @@ console.log("[the decimals]");
   line(g.length === 3 && g.flat().every((v, i, all) => i === 0 || compare(all[i - 1], v) < 0) && compare(g[1][0], "~0") > 0 && compare(g[1][2], "~1") < 0,
     `w values in each gap, in order: ${JSON.stringify(g)}`);
   line(ordOut("~3") === 3 && ordOut("~18446744073709551617") === "18446744073709551617", "a trace writes a number, or a string when no number holds it exactly");
+  line(ordOut("~9007199254740991") === 2 ** 53 - 1 && [["~9007199254740992", "9007199254740992"], ["~-9007199254740992", "-9007199254740992"], ["~1000000000000000000000", "1000000000000000000000"]].every(([v, out]) => ordOut(v!) === out && ordOf(out) === v),
+    "an integer of 2^53 or more in size is written as a string, and read back as the same value");
 }
 
 const report = (extra = "") => `
@@ -255,6 +257,31 @@ service S { provides p: C  ${types.includes("duration") ? "time { timer lag 1ms 
   for (const k of cases) { const bad = wrong(check, k); line(!bad.length, `${k[0]} and ${k[1]}${k[2] ? ` (${k[2]})` : ""}: ${k[3] ? "one type" : "two types, refused"}${bad.length ? `; not in ${bad.join(" | ")}` : ""}`); }
   const two = check(bound("ordered", "ordered", props[0]), impl);
   line(errs(two).includes("each type written in place is its own"), `the message says what to do: ${errs(two)}`);
+  // the text of a decimal and the order of two, by their digits, against whole numbers
+  type Ordered = Pick<typeof import("../src/lang/ordered.js"), "ordOf" | "compare" | "isOrdered">;
+  const digits = (o: Ordered): string | null => {
+    let x = 7;
+    const r = (n: number) => (x = (x * 48271) % 2147483647) % n, some = (n: number) => Array.from({ length: r(n) }, () => "0019"[r(4)]).join("");
+    const dec = () => { const f = some(5); return `${r(2) ? "-" : ""}${some(4).replace(/^0+/, "") || "0"}${f ? `.${f}` : ""}`; };
+    const whole = (s: string) => { const [i, f = ""] = s.split("."); return BigInt(i + f.padEnd(8, "0")); };
+    for (let k = 0; k < 20_000; k++) {
+      const a = dec(), b = dec(), p = o.ordOf(a), q = o.ordOf(b);
+      if (p === null || q === null || whole(p.slice(1)) !== whole(a) || !/^~(0|-?(0\.[0-9]*[1-9]|[1-9][0-9]*(\.[0-9]*[1-9])?))$/.test(p) || !o.isOrdered(p) || o.isOrdered(`~${a}`) !== (p === `~${a}`)) return `${a} is read as ${p}`;
+      const [m, n] = [whole(a), whole(b)];
+      if (Math.sign(o.compare(p, q)) !== (m < n ? -1 : m > n ? 1 : 0)) return `${a} and ${b} are ordered ${o.compare(p, q)}`;
+    }
+    return null;
+  };
+  const read = digits({ ordOf, compare, isOrdered });
+  line(read === null, `20,000 pairs of decimals are read and ordered as whole numbers are${read ? `: ${read}` : ""}`);
+  const O = "lang/ordered.ts" as const;
+  await eachMutant([
+    { name: "zeros at the end stay", file: O, from: "while (end > dot + 1 && t[end - 1] === \"0\") end--;", to: "" },
+    { name: "a negative zero", file: O, from: "neg && digits !== \"0\"", to: "neg" },
+    { name: "negatives in the order of their sizes", file: O, from: "less !== neg ? -1 : 1", to: "less ? -1 : 1" },
+    { name: "whole parts compared as texts", file: O, from: "whole(x) !== whole(y) ? whole(x) < whole(y) : x < y", to: "x < y" },
+    { name: "the sign is not compared first", file: O, from: "if (neg !== y.startsWith(\"-\")) return neg ? -1 : 1;", to: "" },
+  ] satisfies Mutation[], async (m, _check, loadFile) => { const bad = digits(await loadFile(O) as Ordered); line(bad !== null, `mutation "${m.name}": ${bad ?? "passes"}`); }, false, false);
   // the field of one message, met on two ports of one contract, is one type
   const ports = check(`contract C { message A(x: ordered)  queue 1  protocol { initial I  I ? A -> W } }
 service S { provides p: C  requires r: C  property q: p?A(x) precedes each r!A(x) }`, "component X for S { on p?A(x) { send r!A(x) } }");

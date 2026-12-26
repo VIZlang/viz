@@ -175,14 +175,17 @@ The loop is the same with four replacements:
 4. The replay of a counterexample compares the encoding of each replayed state with the stored record, in place of
    comparing key texts.
 
-`canonical` stays for what still needs the text: the time path (3.5), the `discrete` key that `opts.discrete`
-receives, and the replay's `saw`, which needs the original values in order (`values`), not the key.
+`canonical` stays for a host's component (3.7), for the parallel search's check that a worker has the same first state, for
+the self-check, and for the replay, which needs the original values in order (`values`), not the key. (When this was
+written it also gave the time path its keys and `opts.discrete` its texts. Since then the time path has records of its own,
+docs/design/item11-timed.md, and `opts.discrete` gets the text of the decoded record.)
 
 ### 3.5 What stays as it is, for now
 
 With time (`timed`), states keep their text keys and bodies. The same encoder applies to the discrete part and the
 zone's own encoding is already compact, so the timed path is the next step, with its own measurement; it is not in
-this change. Timelines (F6b) go through the path without time and are covered: their zones are data in `tl`.
+this change. (Since then: `docs/design/item11-timed.md`, which stores the discrete part of a state with time as this note
+stores a state.) Timelines (F6b) go through the path without time and are covered: their zones are data in `tl`.
 
 ### 3.6 A key `__proto__`
 
@@ -212,8 +215,8 @@ key text `K(s)` itself, as one string record: two states are one exactly when th
 text keys, and each `toJSON` is called once, by that text, with its key. The state to expand is that text read back,
 and the values present come from `canonical` of it, as before, instead of the stored count. Its states are the same
 states, in the same order, as with the text keys; `test/encode.ts` runs twelve such components under the self-check,
-which reuses the text the record was made from. The search with time inspects nothing of the component: it keeps its
-text keys for every component.
+which reuses the text the record was made from. So is it with
+time (`docs/design/item11-timed.md`), and nothing of a host's component is inspected.
 
 ## 4. PO18: the argument
 
@@ -324,13 +327,19 @@ exactly as `index` does on the keys.
 
 Claim: for a state `s` the search stores (a successor of a step), with `c = J(s)` (the state the loop decodes) and
 `n` the count `encode(s)` returns (4.3: the number of opaque values `canonical` names in `s`),
-`canonical(c).values` is `#1, …, #n`. Two facts about such states, both kept by the step function:
+`canonical(c).values` holds `#1, …, #n`, each once; and in this order when the memo `px` alone holds at most one value of `s`.
+(The first version of this lemma claimed the order without that condition, from a fact (P2) that is false. What the order
+decides is below.) One fact about such states, kept by the step function:
 
 - (P1) every opaque value (a string starting with `#`) and every ordered value (starting with `~`) of `s` is at a
   place where `canonical` calls `rv`: a variable, an entry of a map or a set, an argument of a message, a key, a
   monitor, the memo. The other places hold protocol states, message names, numbers and the clocks' handles.
-- (P2) every opaque value of the memo `px` is also elsewhere in `s` (`forget` in `step.ts` drops an entry once an
-  argument is nowhere else; by (P1) the other place is an `rv` place before `px`, the last key).
+
+Not a fact: (P2), that every opaque value of the memo is also elsewhere in `s`. `forget` (`step.ts`) drops an entry once an
+argument is nowhere else, but `tidy` calls it before it closes conversations: an entry whose value the key or the last message
+of a conversation still held stays for one state more, in which only the memo holds the value. (`forget` cannot come after
+without a change of results: the entry would go one step earlier, two states would be one, and state counts would change;
+a random program with time, `forgotten 77`, goes from 1,196 states to 1,175.)
 
 Proof. Let `a_1, …, a_m` be the values `canonical(s)` passes to `rv`, in order, and `b_i = rv(a_i)` the values it
 writes in their places. The renaming gives the names in the order of first occurrence: the `j`-th distinct string
@@ -350,8 +359,10 @@ starting with `#` among the `a_i` is named `#j`.
      in `s`'s order; `sortEntries` on `c` sorts by the same keys with ties in `c`'s order, which keeps it. So `c`'s
      run renames the entries in the same order, each in the order of its text: `b`'s in the order of `a`'s.
    - **the memo.** `canonical(s)` calls `rv` on the arguments before sorting, `canonical(c)` on the sorted entries:
-     another order. By (P2) every opaque argument is named before `px` (the last key) in both runs, so these calls
-     name nothing and only return the names given; the order does not matter.
+     another order. A value that is elsewhere in `s` is named before `px` in both runs, so its calls only return the name
+     given. Say `m` values are in the memo alone: they are the last named in both runs, `#n-m+1 … #n`. With `m` at most 1
+     the order does not matter. With `m` of 2 or more the two runs may meet them in another order: step 2 then holds for
+     the set of these names, and not for each of them.
    - **`v.__proto__`** (a host-built state only, section 3.6): an own key in `s`, kept as data in `c`, so the same
      place in the order of the keys of `v`, renamed like any variable.
 2. **`c`'s run names each `#j` `#j`.** In the sequence `b`, the first occurrence of `#j` is at the first occurrence
@@ -365,12 +376,19 @@ starting with `#` among the `a_i` is named `#j`.
    `~r(ow+1)`. So `rv` in `c`'s run returns every ordered value as it is, and nothing in `c`'s run depends on the
    ranks of `s`.
 
-Hence `canonical(c).values`, the strings named in order, is `#1, …, #n`. In particular `n` depends on `K(s)` only:
+Hence `canonical(c).values`, the strings named in order, is `#1, …, #n` when the memo alone holds at most one value, and else
+the same names with the last `m` in some order. In particular `n` depends on `K(s)` only:
 two states with one key give the same `n`, so the `n` stored with the first is right for both.
 
-(P1) and (P2) are facts about the step function, not checked by the type of `State`; the self-check (section 5)
-compares `canonical(c).values` with `#1 … #n` at every expanded state of the corpus, and the property test at every
-state it draws, including states with an own key `__proto__` (section 3.6).
+**What the order decides.** The search without time takes `#1, …, #n` for the choices of a message, so in a state with two
+values in the memo alone it lists the successors in another order than `canonical(c).values` would give. The successors are the
+same ones, so the states and the verdict are, and the order is fixed; the replay takes the values of its own state in the order
+of `canonical`, whose k-th is the one named `#k` in `c`, so the k-th successor is the same in both. The names of the next
+state are another matter: section 3.4 of docs/design/item11-timed.md.
+
+(P1) is a fact about the step function, not checked by the type of `State`; the self-check (section 5)
+compares `canonical(c).values` with `#1 … #n`, as sets, at every expanded state of the corpus, and the property test in this
+order at every state it draws, including states with an own key `__proto__` (section 3.6).
 
 ### 4.6 The search visits the same states in the same order
 
@@ -378,7 +396,9 @@ The loop is the same program with the four replacements of 3.4. (1) gives the sa
 each successor gets a new id exactly when it does today, and ids are given in the same order. (2) gives a value
 `≡ JSON.parse(states[id])` (4.1 to 4.3: `D(E(s)) ≡ J(s)`), as fresh, unshared objects as `JSON.parse` makes, with
 the same prototype and keys in the same order; `expand` reads its state only through its value, so it yields the
-same successors in the same order. (3) gives the same `present` (4.5), so the same choices. (4) gives the same
+same successors in the same order. (3) gives the same `present` (4.5), so the same choices (where the memo alone holds two
+values or more, the same choices in another order, and then the ids of the states, and with them the first violation found, may
+be others than before this change; the states reached and the verdict are the same). (4) gives the same
 answers as comparing keys (4.4). By induction on the ids: the same states, with the same ids, parents and successor
 numbers, the same state counts, the same first violation, and the same replay. The result is the same, byte for
 byte.
@@ -387,7 +407,7 @@ byte.
 
 4.1, 4.2 and 4.4 are general and short. 4.3 and 4.5 depend on the code of `canonical`, of the encoder and of the
 step function; their proofs above are by inspection, and are the obligations a reviewer should read closely. 4.5
-rests on two facts about the step function, (P1) and (P2), which the self-check tests at every expanded state of
+rests on one fact about the step function, (P1), which the self-check tests at every expanded state of
 the corpus. The hash function, the table's growth policy and the chunk size affect only time and memory.
 
 ## 5. How it is checked

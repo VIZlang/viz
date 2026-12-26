@@ -313,6 +313,27 @@ export class Clocks {
   }
   /** the ms from the end of unit `t` of clock `i` to the end of its range */
   toEnd(i: number, t: number): number { return absEnd(this.cs[i]) - unitStart(t + 1, this.cs[i]); }
+  /** The first end of a unit in the span that is no multiple of `tick` ms after `from`, with its clock: null when each is
+   *  one. The ends are not listed: between two transitions of a zone (all of them with a fixed offset) they are G apart,
+   *  after those that a jump of the wall clock reaches at once, so the first of each and the one after it tell of all */
+  between(tick: number): { name: string; ms: number } | null {
+    for (const c of this.cs) {
+      const past = (t: number) => least(c.n + 1, (j) => unitStart(j, c) > t), last = past(this.from + this.span);
+      for (let i = past(this.from), end = last; i < last; i = end) {
+        let s = i;
+        if (c.zone) {
+          const { u, o, p } = c.zone.table, k = least(p.length, (j) => p[j] > localOf(i, c));
+          end = Math.min(last, Math.ceil((p[k] - c.a) / c.g));
+          if (k > 0) s = Math.max(i, Math.ceil((u[k - 1] + o[k] - c.a) / c.g));
+        }
+        for (const j of [i, s, s + 1]) {
+          const ms = unitStart(Math.min(j, end - 1), c) - this.from;
+          if (ms % tick !== 0) return { name: c.name, ms };
+        }
+      }
+    }
+    return null;
+  }
   /** what clock `i` passes at once when `ms` whole ms pass after the end of its unit `t` (5.2 (4)): up to the unit of
    *  that instant, the last one that is not empty, or the one before the boundary that reaches a date of `dates`,
    *  whichever is first; and how much later that unit ends. Null when no boundary is passed. */
@@ -376,7 +397,7 @@ export class Clocks {
 /** A date from a trace or the wire: "2026-01-05" (optionally after '@'), a unit inside the range and on a boundary;
  *  else a message why not. */
 export function parseUnit(v: unknown, spec: DateSpec, what: string): number | string {
-  if (typeof v !== "string") return `${what} is a date, written as a string such as "${format(0, spec)}"; it is ${JSON.stringify(v)}`;
+  if (typeof v !== "string") return `${what} is a date, written as a string such as "${format(0, spec)}"; it is ${shownValue(v)}`;
   const t = parseLocal(v.startsWith("@") ? v.slice(1) : v);
   if (typeof t === "string") return `${what}: ${t}`;
   if (!onBoundary(t, spec)) return `${what} = ${v} is not on a unit boundary of the type`;

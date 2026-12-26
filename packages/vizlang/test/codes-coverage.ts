@@ -9,9 +9,11 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CODES, type CodeInfo } from "../src/codes/index.js";
 import { check, generate, runComponent } from "../src/check/oracle.js";
+import { describe } from "../src/openapi/index.js";
 import type { CheckOptions } from "../src/check/explore.js";
 import type { RunOptions } from "../src/run/run.js";
 import { Runtime, RuntimeError, type RuntimeOptions } from "../src/runtime/index.js";
+import { serveHttp } from "../src/runtime/http.js";
 import { serviceToData } from "../src/gen/model.js";
 import { tzRelease } from "../src/lang/zones.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
@@ -151,6 +153,7 @@ const err = (code: string, s: string, c: string = comp()) => { E.push([code, s, 
   err("type.rr_alternation", rr(REQ, "    I ? Ping -> W\n    W ! Pong -> W\n    W ! Busy -> I"));
   err("type.rr_timeout_or_idempotent", rr(`${REQ}\n  idempotent Ping`));
   err("type.rr_port_side", svc("", "", echo(), "  provides cli: Echo serve within 1s"));
+  err("type.key_fresh", svc("", "type Id = opaque", echo({ extra: "  key fresh k: Id" }), "  provides cli: Echo max 1"));
   err("type.read_impure", svc(TIME, "", echo({ extra: "  read N: bool" })), comp(`read N = t < now\n  ${HANDLER}`, "  var t: time"));
   err("type.read_type", ...rd("  read N: bool", "read N = 1"));
   err("type.read_definition", ...rd("  read N: bool", ""));
@@ -158,9 +161,11 @@ const err = (code: string, s: string, c: string = comp()) => { E.push([code, s, 
   err("type.sender_type", sd("from int[0..1]", "cli?Ping by any"));
   err("type.sender_unlisted", sd("from R", ""));
   err("type.sender_value", sd("from Id", "cli?Ping by A"));
-  // viz check takes the program and viz gen refuses it, until the runtime runs its rules
-  const g = generate(...rd("  read N: bool", "read N = true"));
-  expect("gen.frontend_forms", "viz gen of a program with a read", g.result === "error" ? g.errors[0] : { code: g.result });
+  // the component is the client of the contract: viz check takes it and viz gen refuses it, until the runtime runs it
+  const g = generate(svc("", "", echo({ extra: "  read N: bool" }), "  requires cli: Echo"), comp("on cli?Pong(n) { }"));
+  const o = describe(svc("", "", echo({ extra: "  read N: bool" }), "  requires cli: Echo"), comp("on cli?Pong(n) { }"));
+  expect("gen.openapi_not_served", "viz openapi of a component that requires a contract with a read", o.result === "error" ? o.errors[0] : { code: o.result });
+  expect("gen.frontend_forms", "viz gen of a component that requires a contract with a read", g.result === "error" ? g.errors[0] : { code: g.result });
 }
 
 // ---- syntax
@@ -548,14 +553,78 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     expect("runtime.module_version", "new Runtime of a module of another version", made({ ...g, version: "0.0.1" }));
     expect("runtime.module_version", "new Runtime of a module without a version", made({ service: g.service, component: g.component }));
   }
-  // item 9, until its runtime milestone: a program with request clauses, reads or senders is refused when the
-  // runtime is made (viz gen refuses it too, so its service is put in another module's place)
+  // item 9: a component that is the client of a contract with these forms is refused when the runtime is made, until M3
+  // (viz gen refuses it too, so its service is put in another module's place)
   {
     const g = await loadGenerated(load(svc(), comp()), dir, `case${++k}`);
-    const service = serviceToData(load(svc("", "", echo({ extra: "  read N: bool" })), comp("read N = true\n  on cli?Ping(n) { send cli!Pong(n) }")).service);
+    const service = serviceToData(load(svc("", "", echo({ extra: "  read N: bool" }), "  requires cli: Echo"), comp("on cli?Pong(n) { }")).service);
     let got: unknown;
     try { new Runtime({ ...g, service } as typeof g); } catch (e) { got = e; }
-    expect("runtime.frontend_forms", "new Runtime of a program with a read", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    expect("runtime.frontend_forms", "new Runtime of a component that requires a contract with a read", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+  }
+  // item 9: a sender that allow does not list, and an id that is another request's
+  {
+    const clause = echo({ extra: "  message Busy\n  request Ping -> Pong within 1s else Busy", proto: "    I ? Ping -> W\n    W ! Pong -> I\n    W ! Busy -> I" });
+    const g = await loadGenerated(load(svc("  time { timer lag 0ms }\n  allow { cli?Ping by A }", "type R = enum { A, B }", clause, "  provides cli: Echo from R"), comp()), dir, `case${++k}`);
+    const rt = new Runtime(g, { onBreach: () => {} });
+    let got: unknown;
+    try { rt.receive("e", "cli", "Ping", [1], { id: "r", sender: "B" }); } catch (e) { got = e; }
+    expect("runtime.sender_refused", "a request by a sender that allow does not list", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    rt.receive("e", "cli", "Ping", [1], { id: "r", sender: "A" });
+    const one = await loadGenerated(load("type Id = opaque\ncontract K { key c: Id  message Hi  protocol { initial I  I ? Hi -> I } }\nservice S { provides cli: K }", "component X for S per id: Id { on cli?Hi { } }"), dir, `case${++k}`), two = new Runtime(one, {});
+    two.receive("a", "cli", "Hi", []);
+    try { got = two.receive("#a", "cli", "Hi", []); } catch (e) { got = e; }
+    expect("runtime.instance_key_taken", "a second name of an instance's key", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    expect("runtime.id_reuse", "a request with the id of another", { code: String(rt.receive("e", "cli", "Ping", [2], { id: "r", sender: "A" }).code) });
+  }
+  // and serveHttp: a program with request clauses at the start, and its answers before the instance
+  {
+    const clause = echo({ extra: "  message Busy\n  request Ping -> Pong within 1s else Busy", proto: "    I ? Ping -> W\n    W ! Pong -> I\n    W ! Busy -> I" });
+    const rr = await loadGenerated(load(svc("  time { timer lag 0ms }", "", clause), comp()), dir, `case${++k}`);
+    let got: unknown;
+    try { await (await serveHttp(rr, {}, { peers: {} })).close(); } catch (e) { got = e; }
+    expect("runtime.rr_needs_durable", "serveHttp of a program with request clauses", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    const g = await loadGenerated(load(svc("  allow { cli?Ping by A }", "type R = enum { A, B }", echo(), "  provides cli: Echo from R"), comp()), dir, `case${++k}`);
+    const s = await serveHttp(g, {}, { peers: {}, authenticate: () => null });
+    try {
+      for (const [code, headers] of [["runtime.origin_refused", { origin: "https://a.example" }], ["runtime.contract_mismatch", { "viz-contract": "0" }], ["runtime.unauthenticated", {}]] as const) {
+        const res = await fetch(`${s.url}/v0/e/cli/Ping`, { method: "POST", headers, body: JSON.stringify({ n: 1 }) });
+        expect(code, `an answer ${res.status} of serveHttp`, { code: String((await res.json() as { code?: string }).code) });
+      }
+    } finally { await s.close(); }
+  }
+  // and serveDurable: an id on record from before the host gave `authenticate`
+  {
+    const { serveDurable } = await import("../src/runtime/http.js");
+    const { MemoryStore } = await import("../src/runtime/store/index.js");
+    const g = await loadGenerated(load(svc(), comp(h("x = n"), "  var x: int[0..3]")), dir, `case${++k}`), store = new MemoryStore();
+    for (const generation of [1, 2]) {
+      const s = await serveDurable(g, { store, generation, peers: {}, onBreach: () => {}, onNotice: () => {}, ...(generation === 2 ? { authenticate: () => "a" } : {}) });
+      try {
+        const r = await fetch(`${s.url}/v0/e/cli/Ping`, { method: "POST", body: JSON.stringify({ n: 1 }), headers: { "message-id": "m" } });
+        const b = await r.json() as { code?: unknown };
+        if (generation === 2) expect("runtime.received_before", `a retry of a request from before the host gave authenticate (${r.status})`, { code: String(b.code) });
+        // (one that is taken: its id is the first on record by its caller)
+        if (generation === 2 && (await fetch(`${s.url}/v0/e/cli/Ping`, { method: "POST", body: JSON.stringify({ n: 1 }), headers: { "message-id": "m2" } })).status !== 200) throw new Error("a request under its caller is refused");
+      } finally { await s.close({ stop: false } as never); }
+    }
+    // the ids are now by caller: a start without `authenticate` is refused
+    let got: unknown;
+    try { await (await serveDurable(g, { store, generation: 4, peers: {}, onBreach: () => {}, onNotice: () => {} })).close(); } catch (e) { got = e; }
+    expect("runtime.callers_unnamed", "a start that does not name its callers", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    // a payload that a later version wrote, with a member that this one does not know
+    const S = structuredClone(store.read("e").state!);
+    store.write("e", { ...S, payload: { ...(S.payload as object), needs: ["limits"] } });
+    try { await (await serveDurable(g, { store, generation: 5, peers: {}, onBreach: () => {}, onNotice: () => {}, authenticate: () => "a" })).close(); got = null; } catch (e) { got = e; }
+    expect("runtime.stored_needs", "a start on what a later version wrote", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+  }
+  // and, under 'key fresh', an opening with a used key
+  {
+    const clause = echo({ extra: "  key fresh k: Id\n  message Busy\n  request Ping -> Pong within 1s else Busy", proto: "    I ? Ping -> W\n    W ! Pong -> E\n    W ! Busy -> E" });
+    const g = await loadGenerated(load(svc("  time { timer lag 0ms }", "type Id = opaque", clause, "  provides cli: Echo max 1"), comp(HANDLER.replaceAll("cli", "cli[c]"))), dir, `case${++k}`);
+    const rt = new Runtime(g, { onBreach: () => {} });
+    rt.receive("e", "cli", "Ping", [1], { id: "r", key: "#a" });
+    expect("runtime.key_reuse", "an opening with a used key", { code: String(rt.receive("e", "cli", "Ping", [1], { id: "s", key: "#a" }).code) });
   }
   // item 4: a module generated under other rules of a zone is refused when the runtime is made
   {
@@ -564,6 +633,16 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     let got: unknown;
     try { new Runtime({ ...g, component: { ...g.component, clocks } }); } catch (e) { got = e; }
     expect("runtime.tz_mismatch", "new Runtime of a module with another hash of a zone's rules", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+  }
+  // and an instance stored under other rules, when it is given to the runtime
+  {
+    const g = await loadGenerated(load(svc(TZ, PARIS), comp(h("d = now(Day)"), "  var d: Day")), dir, `case${++k}`);
+    const a = new Runtime(g);
+    a.tick("e");
+    const d = a.exportInstance("e")!;
+    let got: unknown;
+    try { new Runtime(g).importInstance("e", { ...d, rules: d.rules!.map((r) => ({ ...r, sha256: "0" })) }); } catch (e) { got = e; }
+    expect("runtime.tz_stored_mismatch", "importInstance of an instance stored under other rules", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
   }
   // one message at a time per instance: an adapter that delivers to the entity whose step runs is refused; an
   // adapter that lets the error out refuses its own step with the same code
@@ -699,7 +778,8 @@ component K for S {
 }
 `, { maxStates: 100 });
 }
-// item 7: the accelerated search finds a violation after 40 periods; the search that gives its trace has 20 states
+// item 7: the accelerated search finds a violation after 200,000 periods, more than its counterexample may have; the
+// search without acceleration has 20 states
 limit("limit.accelerated_trace", `
 contract C {
   message Open
@@ -716,8 +796,8 @@ service S {
 component K for S {
   timer poll
   timer end
-  on cli?Open { start poll after 5s  start end after 200s }
-  on poll { start poll after 5s }
+  on cli?Open { start poll after 1ms  start end after 200s }
+  on poll { start poll after 1ms }
   on end { cancel poll  send cli!Done }
 }
 `, { accelerate: true, maxStates: 20 });
@@ -887,6 +967,7 @@ console.log("[the command line: usage, file and gen]");
   viaCli("file.unreadable", "file_error", ["check", path.join(tmp, "missing.viz"), c]);
   viaCli("file.unwritable", "file_error", ["gen", s, c, "--json", "--out", path.join(tmp, "no-such-dir", "out.ts")]);
   viaCli("gen.generated", "generated", ["gen", s, c, "--json"]);
+  viaCli("gen.described", "described", ["openapi", s, c, "--json"]);
   // PO17 (G5): viz gen refuses a module its validator rejects; a bug of viz gen, so the case loads a mutated generator
   // in its place (a copy of the sources with it, test/po17-mutants.ts), as test/po17-validate.ts does
   {
