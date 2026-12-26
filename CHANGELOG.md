@@ -1410,9 +1410,10 @@ breaking changes.
   | `never p~DeadLetter`, and a worker that answers in a later step, or not at all | proved | violation | the broker does not wait for ever. Answer in the step that takes the message, or leave the property out |
   | `p?Job(b) precedes each p~DeadLetter(b)`, with no key | proved | may be a violation | another job with the same `b` comes in between. Say it by the key: `for each k: p[k]?Job(b) precedes each p[k]~DeadLetter(b)` |
   | `Ack` and then `Nack` for one delivery, or two `Nack`s; a property about `p~DeadLetter` | violation | proved, or a violation some steps later | they are one answer, the first that the broker takes |
-  | `never p~Refused` | violation | proved | the broker sends only where the port has a place |
+  | `never p~Refused` | violation | proved, or a failure that comes later in the program, such as a `queue_full` | the broker sends only where the port has a place |
   | `for each k: p[k]?Job(b) precedes each p[k]~DeadLetter(b)`, and a worker that answers in a later step | proved | violation | the broker gives a job up, and sends the next of its key while the component still works |
-  | a component that never answers, with `dead_letter 1` | deadlock, or an obligation not met | proved, or a violation some steps later | the broker still has the job to give up |
+  | a component that never answers, with `dead_letter 1` | deadlock, or an obligation not met | proved, or a violation some steps later | the broker still has the job to give up, and then sends the next. To have the warning back, ask for the answer: `for each k: after p[k]?Job respond p[k]!Ack or p[k]!Nack` (in a component `per` key, without the `for each`) |
+  | a component of all the keys that keeps a job without an answer, with `redeliver` alone or with a delivery left | proved, or `inconclusive` | deadlock | its places of `max` stay taken, and the broker sends only where there is one. Answer each job |
   | a `goal` that only a lost `Ack` reaches | `unreachable_goal` | proved | the `Ack` can be lost |
   | a `queue_full` that came from a redelivery past the `Ack` | violation | another result | the broker is done with the message |
   | a property that a dead letter broke, in a program that also answers outside the protocol | violation | `send_outside_protocol`, some steps later | that dead letter is gone, and the other fault shows |
@@ -1421,7 +1422,9 @@ breaking changes.
 
   A program whose states ran out may now have a result, and one with many jobs that wait for an answer may run out. Of 46 broker
   programs of the examples, tests and benchmarks 30 have the same result (29 in the native mode), and of 420 random ones that
-  both take 282 (283 in the native mode; section 5 of the document has the tables of both). A program without `redeliver` or `dead_letter` has the same output, byte for byte. A
+  both take 267 (the same number in the native mode; section 5 of the document has the tables of both). A program without `redeliver` or `dead_letter` has the same output, byte for byte, but for one kind: a contract with
+  `read`, in a program without `time`, where a read broke a property in a state that is already a deadlock, or in which a `respond` is owed. `viz check` now
+  names the deadlock or the obligation, one step earlier, as `viz run` did. Correct that one, and the property is looked at again. A
   counterexample on a broker port can be longer than the shortest one. New tests: `test/f9-prime.ts`, `test/broker-ledger.ts`.
 
   **The generated code does not have the broker's part yet** (section 9 of the document), and 0.2 is not released without it.

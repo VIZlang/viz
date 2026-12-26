@@ -197,7 +197,10 @@ answers that it takes. It is done with a message when it takes its `Ack`, or giv
     respond p[k]~DeadLetter` holds with `dead_letter 1`. Nothing says how soon, so with `within D` it is refused, whatever D is.
   - A worker that answers in a later step cannot have `never p~DeadLetter` proved, even if it always sends `Ack`: the broker's time may end first.
   - The end of the N-th delivery is still to come while the broker waits for its answer, so such a state is no deadlock, and no obligation is
-    looked at there. With a delivery left the broker may send again and need not: a component that never answers is then a deadlock.
+    looked at there. With a delivery left the broker may send again and need not: a component that never answers, and has no place for
+    another message, is then a deadlock.
+  - So with `dead_letter 1` a component that never answers is no deadlock: each message is given up, and the next one comes. If each message is to have
+    an answer, say so: `for each k: after p[k]?Job respond p[k]!Ack or p[k]!Nack` (in a component `per` key, without the `for each`).
   - The component is told nothing. If it is still in the conversation, it stays there, and its next answer is too late. The key is free, so
     the next message of it may come before that answer.
   - Relate a dead letter to its message by the key. `for each k: p[k]?Job(b) precedes each p[k]~DeadLetter(b)` is proved for a
@@ -1388,11 +1391,12 @@ property that fails is a violation of kind `property` at that event, and the ste
 These apply to every reachable state, after its successors are computed.
 
 - **Reads.** A read of the component that has no value in the state, for some argument: `runtime_error`. In a program with
-  reads this comes before the state's actions.
+  reads, and in one with `time`, all these checks come before the state's actions, as in `viz run`.
 - **Obligation.** If no action other than a fault or a client's new message (rule 1 on a `provides` port) is
   possible, and an `after A respond B` has seen an A without its B: `obligation`.
 - **Deadlock.** If no action other than a fault is possible, and on some `provides` port the component's protocol
-  state has outgoing transitions and all of them are sends (`!`): `deadlock`.
+  state has outgoing transitions and all of them are sends (`!`): `deadlock`. On a port with `redeliver` a new message is possible only
+  where the port has a place, and the end of a message that had its last delivery is possible ("Brokers").
 - **Goals.** After the whole graph is explored, each `goal` must have reached the end of its sequence in some
   reachable state. Otherwise: `unreachable_goal`.
 

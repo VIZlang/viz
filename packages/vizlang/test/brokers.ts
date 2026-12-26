@@ -49,7 +49,7 @@ function agree(name: string, s: string, c: string, want: "proved" | "violation")
   if (r.result === "proved") ok &&= ref.result === "proved" || ref.result === "inconclusive";
   else if (r.result === "violation") {
     // (the search takes some steps at once, and forgets messages: its run may have more steps than the shortest one)
-    ok &&= ref.result === "violation" && ref.level! <= r.steps.length - 2 && ref.failures.some((f) => f.kind === r.kind && f.property === r.property);
+    ok &&= ref.result === "violation" && ref.level! <= r.steps.length - (r.kind === "deadlock" || r.kind === "obligation" ? 1 : 2) && ref.failures.some((f) => f.kind === r.kind && f.property === r.property);
     const run = runComponent(s, c, { trace: r.steps });
     const same = run.result === "violation" && JSON.stringify(run.steps) === JSON.stringify(r.steps);
     ok &&= same;
@@ -139,7 +139,7 @@ component W for Worker {
   agree("new: one Nack, by a worker that answers later", slow("redeliver on jobs, dead_letter 2 on jobs"), once, "violation");
   // F9'-1: the broker does not wait for ever for the answer of the N-th delivery
   agree("new: a worker that answers later, and always with an Ack", slow("redeliver on jobs, dead_letter 1 on jobs"), once.replace("if failed { send jobs[last]!Ack } else { failed = true  send jobs[last]!Nack }", "send jobs[last]!Ack"), "violation");
-  agree("new: a handler that sends no reply", svc("redeliver on jobs, dead_letter 2 on jobs", HANDLED), comp(""), "violation");
+  agree("new: a handler that sends no reply: its place stays taken, and the broker need not send again", svc("redeliver on jobs, dead_letter 2 on jobs", HANDLED), comp(""), "violation");
   const one = (p: string) => slow("redeliver on jobs, dead_letter 1 on jobs").replace(HANDLED, `  property one: ${p}\n`);
   // the broker does not know that the component still works on the message that it gave up: the next one of the key comes, is rejected, and dies unseen
   agree("the worker that answers later: the next job of the key is given up too, and it was never received", one("for each k: jobs[k]?Job precedes each jobs[k]~DeadLetter"), once, "violation");

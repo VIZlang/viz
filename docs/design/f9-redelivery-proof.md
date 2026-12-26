@@ -106,10 +106,14 @@ first (Lemma T).
 letter, as for any message that the broker keeps. ∎
 
 **What is still to come.** A state is not quiet, and is no deadlock (`checkState`), while the end of a message is to come: it is due, or it had its
-`N` sends, nothing of it is on its way and the port has a place for it (rule 7). The broker's time for the answer ends, as a message in flight
+`N` sends and nothing of it is on its way (rule 7; it needs no place). The broker's time for the answer ends, as a message in flight
 arrives. With a send left there is no such end: the broker may send again, and need not. This is also what makes the search and `viz run` agree: the give-up is the one
 fault with an event, and the search looks at the steps out of a state before the checks on it, while `viz run` checks each state on arrival. A state from
-which the give-up breaks a property was a deadlock for `viz run`.
+which the give-up breaks a property was a deadlock for `viz run`. A client's read has an event too, and is nothing that is to come: with reads the search checks
+a state on arrival as well.
+
+A new message is to come only where rule 3 lets the broker send it. So a component that keeps a job without an answer, and has no other place, is in a deadlock while the
+broker has a delivery left, whether it is one for all the keys or one `per` key.
 
 ## 3. What the search forgets
 
@@ -178,9 +182,8 @@ the last answers (J3).
 **Lemma Q (the quiet state).** `A` drops a due message whole when nobody sees its end (R2), so `A` can be quiet where `E` still
 has the give-up to come. Let `s` be the state of `E` at the end of a run, and `t` that of `A`. Let `s'` be `s` after the give-up
 of every message that `A` dropped and whose end is still to come. Then `s'` is reached by steps of `E`; no property, goal, variable or budget differs between
-`s` and `s'`; and `s'` is quiet if and only if `t` is. *Proof.* The give-up of a due message asks for nothing on its way, no place
-and no `dup`; that of one with no answer to its last delivery asks for a place, and a waiting message takes none, so the end of one takes no place from another.
-One that has no place in `s` has none in `s'`, and is not to come in either. No give-up reads another port or a clock. So the give-up of one leaves the others possible, and
+`s` and `s'`; and `s'` is quiet if and only if `t` is. *Proof.* The give-up of a due message, and of one that waits after its last delivery, asks for no place
+and no `dup`, and nothing of that message is on its way or matters. It reads no other conversation, no other port and no clock. So the give-up of one leaves the others possible, and
 they can all happen at the instant of the last step. Its event is one that no monitor and no goal reads (R2). What `s'` has less
 than `s` is those messages alone. ∎ So `viz check` adds these steps to the counterexample of an obligation, and the user's own
 `viz run` of the steps shown gives the violation. (Calling such a state quiet would make the result of `viz run` depend on the
@@ -224,8 +227,8 @@ than a shortest one has them, and one that a second search finds is the first of
 
 ## 5. The results that change
 
-The owner approved a table of results on 2026-12-25. Two corrections after it turn more results: they are in the part "After the approval", and wait for the
-owner. Compared with 0.2 before the ledger, which has the rules of 0.1. Programs without a broker port do not change, by a byte.
+The owner approved a table of results on 2026-12-25. Four corrections after it turn more results: they are in the part "After the approval", and wait for the
+owner. Compared with 0.2 before the ledger, which has the rules of 0.1. Programs without a broker port do not change, by a byte, but for correction 4.
 
 **A type error now.** `dead_letter` without `redeliver` (`type.dead_letter_needs_redeliver`). A contract that takes a second
 message before the answer to the first (`type.broker_second_message`, section 1.2).
@@ -238,11 +241,11 @@ message before the answer to the first (`type.broker_second_message`, section 1.
 | one `Nack` ever, on a `dedup` port | proved | violation, 7 steps | the redelivery is answered with the `Nack` on record |
 | a contract that ends with the `Nack` (`Working ! Nack -> Done`) | proved | violation, 7 steps | the broker sends the message again |
 | an `Ack` in a later step | proved | violation, 3 steps | the broker's time ends first |
-| no answer | proved | violation, 5 steps | the same |
+| no answer, `dead_letter 2` | proved | deadlock, 2 steps | the place stays taken, and the broker need not send again |
 | `Ack` and then `Nack`, no fault; also a property about the fields, or after the `Ack` | violation | proved | the broker takes the `Ack` first |
 | the same, with a `loss` | violation, 2 steps | violation, 3 steps | the `Ack` has to be lost |
 | two `Nack`s of one delivery | violation, 2 steps | violation, 8 steps | they are the answer to one delivery |
-| the same where the contract rejects the copy | violation, 2 steps | violation, 7 steps | the same |
+| the same where the contract rejects the copy | violation, 2 steps | deadlock, 4 steps | the component keeps the place |
 | one `Ack` or two `Nack`s; after an `Ack` no dead letter | violation, 5 steps | violation, 11 steps | the same |
 | a `goal` that only lost `Ack`s reach | `unreachable_goal` | proved | they are lost |
 | a second `Ack` outside the protocol, with `loss 1` | `send_outside_protocol` | violation, 3 steps | both are true; the other shows when the first is corrected |
@@ -260,20 +263,23 @@ Three more follow from the place that is free at the `Nack`:
 | | 46 broker programs of the examples, the tests and the benchmarks | 457 random programs |
 |---|---|---|
 | refused by the types | 0 | 37 |
-| the same result | 30 (29) | 282 (283) |
-| proved, and a violation of the property now | 7 | 11 |
-| proved, and `inconclusive` now | 0 | 18 (14) |
-| a violation, and proved now (a `queue_full`, or a property) | 1 | 10 (13) |
-| a violation, and another one now | 3 | 27 |
+| the same result | 30 (29) | 267 |
+| proved, and a violation now | 7 | 22 |
+| proved, and `inconclusive` now | 0 | 17 (14) |
+| a violation, and proved now (a `queue_full`, or a property) | 1 | 8 (11) |
+| a violation, and another one now | 3 | 31 |
 | a violation, and `inconclusive` now | 1 | 34 (29) |
-| `inconclusive`, and a result now | 4 (5) | 37 (42) |
+| `inconclusive`, and a result now | 4 (5) | 39 (44) |
 | `unreachable_goal`, and proved now | 0 | 1 |
+| `unreachable_goal`, and a violation now | 0 | 1 |
 
 A program is `inconclusive` more often on random programs because many of them leave jobs unanswered, or have a contract where the answers cross.
 `test/broker-table.ts` prints this table; its programs are in `test/broker-table.jsonl`.
 
 **After the approval.** (1) The broker sends the next message of a key that it gave up on, also while the component still works on it. (2) The end of a message
-with no answer to its last delivery is still to come, so its state is no deadlock and not at rest. Each kind that turns, against the approved results:
+with no answer to its last delivery is still to come, so its state is no deadlock and not at rest.
+(3) A new message is to come only where the port has a place. (4) With reads, a state is checked before the reads in it, as `viz run` does.
+Each kind that turns, against the approved results:
 
 | Program (`dead_letter 1`, unless it says another) | Approved | Now | By |
 |---|---|---|---|
@@ -282,8 +288,15 @@ with no answer to its last delivery is still to come, so its state is no deadloc
 | the same; `after jobs?Job respond jobs~DeadLetter` | obligation, 2 steps | proved | 2 |
 | the same; `after jobs?Job respond jobs!Ack` | obligation, 2 steps | obligation, 3 steps | 2 |
 | the same; `never jobs~DeadLetter` | internal error (deadlock, with time) | violation, 3 steps | 2 |
+| a component of all the keys that never answers, `max 1`; `redeliver` alone, or `dead_letter 2` | proved | deadlock, 2 steps | 3 |
+| the same with `dead_letter 2`; `never jobs~DeadLetter` | violation, 5 steps | deadlock, 2 steps | 3 |
+| the same; `for each k: after jobs[k]?Job respond jobs[k]!Ack or jobs[k]!Nack` | obligation, 2 steps | deadlock, 2 steps (both hold) | 3 |
+| no broker, a `read N`, a component that never answers; `after cli?Go never cli@N` | violation of the property, 3 steps | deadlock, 2 steps | 4 |
+| the same, with `after cli?Go respond cli!Ack` too | violation of the property, 3 steps | obligation, 2 steps | 4 |
+| the last two with a broker port | internal error | deadlock or obligation, 2 steps | 4 |
 
-With `dead_letter 2` such a component is a deadlock as before. Of the 46 programs none turns. Of the 457 more run out of their 4,000 states, since the search has more to look at.
+With `dead_letter 2` a component per key that never answers is a deadlock as before. Of the 46 programs none turns. Of the 457, 27 turn (26 in the
+native mode): 16 of them, in either mode, are a deadlock now, by (3), and more run out of their 4,000 states, since the search has more to look at.
 
 ## 6. What the proof assumes of the adapter
 
@@ -314,11 +327,6 @@ That the broker keeps to its declaration is the assumption of docs/spec.md's tab
   Recommended: (a). The native mode pays more for it than the reference: each state has more conversations (6 after 2,600 states of
   `generateReplies(410016)`, 8 after 9,600, 11 after 36,000), and it looks for the least of their orders in each. That program takes 0.6 s in the reference and
   11 s in the native mode for 8,000 states. With (a) the number of conversations has a bound, and so has that cost.
-- **J5, a read in a state that is a deadlock or an obligation.** With `read N` on a contract and a component that never answers, `viz check` can end at the event of a
-  read with a violated property, where `viz run` of the same steps stops one step earlier, with the deadlock or the obligation. Both are failures of the program; what differs is which one is
-  named. The cause is that of `viz check`'s order (section 2): it looks at the steps out of a state before the checks on it. It is older than the ledger and
-  needs no broker. Solutions: (a) check a state before its steps are looked at, which changes which failure some programs name; (b) count a read that has an event as
-  something to come. Recommended: (a), with its own comparison of results.
 - **J4, layer C of item 3** (docs/design/item3-proof.md, section 7) was proved for the rules of F9 and is not built. Its proof has
   to be made again on the ledger before it is.
 - **F9'-5, a redelivery over HTTP that has the id of a request on record.** The adapters tell a client's retry by its
@@ -349,7 +357,8 @@ dead letter that only the broker sees (F9'-6, A6).
 - `test/f9-prime.ts`: a run for each rule of section 1, step by step; the table of section 5; and 17 mutations of the rules in
   `src/run/step.ts`, each of which fails a run that it names.
 - `test/broker-model.ts` is a second model of the broker, written apart: it gives each message a number, and an answer has the
-  number of its message. `test/broker-ledger.ts` compares the sequences of events of both on random programs of six contracts.
+  number of its message. `test/broker-ledger.ts` compares the sequences of events of both on random programs of six contracts, and the
+  states that each calls a deadlock: the model has its own statement of what is still to come.
 - `test/broker-ledger.ts` also has: a program for each case of sections 3 and 4 (`test/broker-ledger-programs.ts`), in both modes,
   with each counterexample replayed by `viz run` as the user has it; the number of states told; the output with workers; random
   programs against the search that forgets nothing, takes nothing first and has no bound; how many dead letters can follow a bell,
@@ -729,6 +738,7 @@ conversations, violated reports or `~places`).
 | `durable-l0.ts`: queue-worker (two), the case `broker` | L1, L2, L5, L6 | green | green |
 | `durable-l0.ts`: `broker-crossing`, `broker-crossing-on` | L4, and the stale answer that moves the broker or not | green | green |
 | `durable-l0.ts`: `broker-dead-letter`, and its 4 mutations | L5, L6, the place at the start. Its script has to change: it sends the next `Job` with no dead letter before it | green; mutations not run | the same |
+| `durable-l0.ts --mutations window` and `--mutations late`: exit 1, since the code without a mutation fails on `inline/broker-dead-letter` | L5, L6 (step 2) | not run | not run |
 | `peer-worlds.ts`: the four kinds of broker | the end of the component's part in `peerPoints` | green, 2,137 contracts | green |
 | `peer-worlds.ts --mutations`: 3 not shown | the same; if not, a contract for each | not run | not run |
 | `conformance.ts --http`: 6; `conformance/adapter.ts`: 1 | L6 and its call in the harness; the test's queue is named `jobs` | green | green |

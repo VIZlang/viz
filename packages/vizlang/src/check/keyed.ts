@@ -645,10 +645,10 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         }
       }
     } else if (sem.reads.size) {
-      // item 9: a state whose reads have no value ends the run on arrival, as in `viz run`, so that no read action
-      // fails
-      const c = sem.checkState(s);
-      if (c?.kind === "runtime_error") return stateFailure(s);
+      // item 9: with reads a state is checked on arrival too, as in `viz run`: a read is an action with an event, so it could
+      // break a property where the run has already ended (and a read that has no value would fail)
+      const c = stateFailure(s);
+      if (c) return c;
     }
     for (const a of sem.enabled(s, values)) {
       const stack: { ext: boolean[]; watch: boolean[]; tests: boolean[]; order: number[] }[] = [{ ext: [], watch: [], tests: [], order: [] }];

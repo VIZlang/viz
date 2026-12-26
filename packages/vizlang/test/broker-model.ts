@@ -71,7 +71,18 @@ export class Broker implements Model<World> {
     if (c.open && (this.final(c.at) || c.at === "Ready")) { c.open = false; c.at = "Ready"; }
     return { to: s, events };
   }
-  steps(was: World): Step<World>[] {
+  /** Whether the component owes an answer, and nothing but a fault can happen: a client may send at any time where the component has a place, with a key
+   *  that is new; the broker need not send again; the end of the last delivery comes. */
+  private stuck(s: World): boolean {
+    const { p } = this, owes = (at: string) => { const x = p.contract.filter((t) => t[0] === at); return x.length > 0 && x.every((t) => t[1] === "!"); };
+    if (!s.keys.some((c) => c.open && owes(c.at))) return false;
+    if (p.go || s.bells || s.keys.some((c) => c.jobs.length || c.replies.length)) return false; // (`Go` may be sent, or is on its way)
+    if (s.keys.some((c) => c.kept && (c.kept.over || (p.limit !== undefined && c.kept.sent >= p.limit)))) return false;
+    if (s.keys.some((c) => c.open && !c.kept && this.move(c.side, "?", "Job"))) return false;
+    return s.keys.filter((c) => c.open).length >= p.max;
+  }
+  steps(was: World): Step<World>[] { return this.moves(was).map((x) => (x.to && this.stuck(x.to) ? { to: x.to, events: [...x.events, "deadlock"] } : x)); }
+  private moves(was: World): Step<World>[] {
     const { p } = this, out: Step<World>[] = [], copy = () => structuredClone(was), add = (to: World, ...events: string[]) => out.push({ to, events });
     /** the broker is done with the message of `c` */
     const done = (c: Key) => { c.kept = null; c.side = "Ready"; if (c.open && c.at === "Ready") c.open = false; };
@@ -154,7 +165,9 @@ export class Steps implements Model<State> {
       const r = sem.step(s, { ...a, watch: [], order: [] }, [], {});
       if (r.k !== "ok" && r.k !== "violation") throw new Error(`a step that gives ${r.k}`);
       const events = r.events.map(name);
-      return r.k === "ok" && !sem.checkState(r.state) ? { to: r.state, events } : { to: null, events: [...events, "full"] };
+      if (r.k === "violation") return { to: null, events: [...events, "full"] };
+      const c = sem.checkState(r.state); // (a deadlock is an event, and the run goes on: a fault may follow)
+      return { to: r.state, events: c ? [...events, c.kind] : events };
     });
   }
 }

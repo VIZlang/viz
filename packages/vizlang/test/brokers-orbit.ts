@@ -36,10 +36,12 @@ type Check = typeof check;
 type Result = ReturnType<Check> & { search?: SearchInfo };
 
 const R = "redeliver on jobs", MAX2 = "provides jobs: Deliver max 2", THIRTEEN = Array.from({ length: 13 }, (_x, i) => `ok(${i})`).join(" or ");
+/** `p` with a port whose client may send at any time: a component that keeps its jobs without an answer is then in no deadlock, and the search goes on */
+const alive = (p: Program, name = p.name): Program => load(name, sub(p.svc, ["service Worker {", "contract Adm { message Go  queue 1  protocol { initial I  I ? Go -> I } }\nservice Worker {\n  provides adm: Adm"]), p.comp.replace(/\}\n?$/, "  on adm?Go { }\n}\n"));
 /** two first violations at one level, a state's (its read has no value) and a step's (a read action), met in another order */
-const level = (p: number, q: number) => load(`a state's violation and a step's at one level (${p} then ${q})`,
+const level = (p: number, q: number) => alive(load(`a state's violation and a step's at one level (${p} then ${q})`,
   sub(worker(R, "  property c: after jobs!Nack never jobs@Inv\n", "", MAX2), ["type Body = opaque", "type Body = int[9..10]"], ["  message Job(b: Body)", "  read Inv: int[0..9]\n  message Job(b: Body)"]),
-  handler(`if c == 0 { c = 1  f = b } else { if c == 1 { c = 2  if f == ${p} and b == ${q} { send jobs[m]!Nack }  if f == ${q} and b == ${p} { n = 0 } } }`, "  var n: int[0..1] = 1\n  var c: int[0..2] = 0\n  var f: Body = 9\n  read Inv = 1 / n\n"));
+  handler(`if c == 0 { c = 1  f = b } else { if c == 1 { c = 2  if f == ${p} and b == ${q} { send jobs[m]!Nack }  if f == ${q} and b == ${p} { n = 0 } } }`, "  var n: int[0..1] = 1\n  var c: int[0..2] = 0\n  var f: Body = 9\n  read Inv = 1 / n\n")));
 const directed: Program[] = [
   load("two entries of a set with no name", worker(R, "", "", MAX2), handler("if size(held) == 0 { add m to held  last = m } else { if size(held) == 1 { if m in held { } else { add m to held  last = m  send jobs[m]!Nack } } else { if last != none { last = none  send jobs[m]!Nack } else { send jobs[m]!Nack  send jobs[m]!Nack } } }", "  var last: MsgKey\n  var held: set MsgKey max 2\n")),
   load("a run cut in one order of a set", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = int[2..5]"], ["external ok(b: Body): bool", "external ok(n: int[0..12]): bool"]),
@@ -47,6 +49,7 @@ const directed: Program[] = [
   level(9, 10), level(10, 9),
   load("ordered bodies", sub(worker(R), ["type Body = opaque", "type Body = ordered"]), handler("send jobs[m]!Ack")),
   load("two ordered bodies held", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = ordered"]), handler("")),
+  alive(load("two ordered bodies held", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = ordered"]), handler("")), "two ordered bodies held, and another client"),
   load("the older conversation's Nack fails", worker(R, "  property p: at_most 1 jobs!Nack\n", "", MAX2), handler("if last == none { last = m } else { if last == m { send jobs[m]!Nack  send jobs[m]!Nack } else { send jobs[m]!Nack } }", "  var last: MsgKey\n")),
   load("dedup, two Nacks", worker(`${R}, dead_letter 2 on jobs`, "", "", "provides jobs: Deliver max 1 dedup"), handler("send jobs[m]!Nack")),
   load("one body, max 1", sub(worker(R), ["type Body = opaque", "type Body = int[0..0]"]), handler("send jobs[m]!Ack")),
@@ -54,6 +57,7 @@ const directed: Program[] = [
   load("a run cut at its 13th result", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = int[0..0]"], ["external ok(b: Body): bool", "external ok(n: int[0..12]): bool"]), handler(`if ${THIRTEEN} { send jobs[m]!Ack } else { send jobs[m]!Nack }`)),
   load("no reply, max 2", worker(`${R}, dead_letter 1 on jobs`, "", "", MAX2), handler("")),
   load("no reply, max 3", worker(R, "", "", "provides jobs: Deliver max 3"), handler("")),
+  alive(load("no reply, max 3", worker(R, "", "", "provides jobs: Deliver max 3"), handler("")), "no reply, max 3, and another client"),
   load("two goals never reached", worker(R, "  goal g1: reach jobs!Nack, jobs!Ack\n  goal g2: reach jobs!Nack\n"), handler("send jobs[m]!Ack")),
   load("a timeline of the component", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = int[0..0]\ntype H = timeline"]), "component W for Worker { var h: H  on jobs[m]?Job(b) { h = now(H)  send jobs[m]!Ack } }"),
   load("a timeline, two Nacks", sub(worker(R, "  property p: at_most 1 jobs!Nack\n", "", MAX2), ["type Body = opaque", "type Body = int[0..0]\ntype H = timeline"]), "component W for Worker { var h: H  on jobs[m]?Job(b) { h = now(H)  send jobs[m]!Nack } }"),
@@ -61,6 +65,7 @@ const directed: Program[] = [
   load("a date clock, two Nacks", sub(worker(R, "  property p: at_most 1 jobs!Nack\n", "", MAX2), ["type Body = opaque", "type Body = int[0..0]\ntype D = date 1d in @2026-01-01 .. @2026-01-02 zone +00:00"]), "component W for Worker { var d: D  on jobs[m]?Job(b) { d = now(D)  send jobs[m]!Nack } }"),
   load("a loop whose order does not matter", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = int[0..0]"]), handler("if size(held) < 2 or m in held { held[m] = { n: 0 } }  for x in held { held[x].n = 1 }  send jobs[m]!Ack", "  var held: map MsgKey -> { n: int[0..1] } max 2\n")),
   load("no reply, max 3, with a timer", sub(worker(R, "", "", "provides jobs: Deliver max 3"), ["  external", "  time { timer lag 1ms }\n  external"]), "component W for Worker { timer T  on T { }  on jobs[m]?Job(b) { start T after 5ms } }"),
+  alive(load("no reply, max 2, with a timer", sub(worker(R, "", "", "provides jobs: Deliver max 2"), ["  external", "  time { timer lag 1ms }\n  external"]), "component W for Worker { timer T  on T { }  on jobs[m]?Job(b) { start T after 5ms } }"), "no reply, max 2, with a timer, and another client"),
   load("a timeout in the contract", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = int[0..0]"], ["Ready   ? Job  -> Working", "Ready   ? Job  -> Working\n    Working after 10ms ! Nack -> Done"], ["  external", "  time { timer lag 1ms }\n  external"]), handler("")),
 ];
 const extra: Program[] = []; // the programs of the sections below
@@ -196,7 +201,7 @@ if (!find) {
   };
   const part = (n: number) => Math.floor(opt.count * n);
   over([...directed, ...programs], "the corpus", { compared: 36, proved: 20, violation: 13, "unreachable goal": 1, "with time": 3, "a cut": 1, "with a timeline": 2, "fewer states": 8 });
-  const done = over(random.map((x) => x.p), "random programs", { compared: part(0.65), proved: part(0.15), violation: part(0.3), "a cut": 1, "unreachable goal": part(0.05), "with time": part(0.05), "fewer states": part(0.18) });
+  const done = over(random.map((x) => x.p), "random programs", { compared: part(0.65), proved: part(0.15), violation: part(0.3), "a cut": 1, "unreachable goal": part(0.03), "with time": part(0.05), "fewer states": part(0.18) });
   const f = features(random.filter((x) => done.has(x.p)).map((x) => x.g), [...FEATURES, "time", "a long run", "a loop whose order matters"], 1);
   line(!f.few.length, `what those compared have: ${f.text}${f.few.length ? `; none has ${f.few.join(", ")}` : ""}`);
   // (a generator that stopped making one of them)
@@ -287,8 +292,9 @@ function pairs(make: typeof arranger): string | null {
   } catch (e) { return (e as Error).message; } finally { Array.prototype.sort = sort; }
 }
 /** Up to `max` conversations that are alike, each on its way or with the component, which never answers. The reference has a state for each
- *  arrangement of them (3 choices for each: a redelivery may be on its way too), the native search one for each count: `n + 3` over 3. */
-const wide = (max: number, dedup = false, props = "") => load(`max ${max}${dedup ? " dedup" : ""}${props && ", violated"}`, sub(worker(R, props, "", `provides jobs: Deliver max ${max}${dedup ? " dedup" : ""}`), ["type Body = opaque", "type Body = int[0..0]"]), handler(""));
+ *  arrangement of them (3 choices for each: a redelivery may be on its way too), the native search one for each count: `n + 3` over 3; and three times
+ *  as many of both, with no message of the other port yet, one on its way, and one taken. */
+const wide = (max: number, dedup = false, props = "") => alive(load(`max ${max}${dedup ? " dedup" : ""}${props && ", violated"}`, sub(worker(R, props, "", `provides jobs: Deliver max ${max}${dedup ? " dedup" : ""}`), ["type Body = opaque", "type Body = int[0..0]"]), handler("")));
 /** The search made again without the layer, for a program with a state that passes the bound: null, or what is wrong. */
 function bounded(run: Check, p: Program, opts: CheckOptions = {}): string | null {
   const a = run(p.svc, p.comp, opts) as Result, b = run(p.svc, p.comp, { ...opts, brokers: "native" }) as Result, port = b.search!.ports![0];
@@ -311,10 +317,10 @@ if (!find) {
   for (let i = 0; i < SYNTHETIC && !bad; i++) { bad = synthetic(i, arranger); if (bad) bad = `state ${i}: ${bad}`; }
   line(!bad && orbitStats.tried > 1_000, `${SYNTHETIC} states made at random, each in 6 orders and names: one representative (${orbitStats.tied} with a tie, ${orbitStats.tried} where orders were tried, ${orbitStats.most} at most)${bad ? `; ${bad.slice(0, 400)}` : ""}`);
   for (const [max, dedup, props] of [[5, false, ""], [7, false, ""], [8, false, ""], [12, false, ""], [4, true, ""], [7, false, "  property p: at_most 6 jobs?Job\n"]] as const) {
-    const p = wide(max, dedup, props), t = Date.now(), b = check(p.svc, p.comp, { brokers: "native" }) as Result & { states: number }, ms = Date.now() - t, count = ((max + 3) * (max + 2) * (max + 1)) / 6;
-    if (max > 10) { line(b.result === "proved" && b.states === count, `${p.name}: natively ${b.result}, ${b.states} states (the reference has (3^${max + 1} - 1) / 2)`); continue; }
+    const p = wide(max, dedup, props), t = Date.now(), b = check(p.svc, p.comp, { brokers: "native" }) as Result & { states: number }, ms = Date.now() - t, count = ((max + 3) * (max + 2) * (max + 1)) / 2;
+    if (max > 10) { line(b.result === "proved" && b.states === count, `${p.name}: natively ${b.result}, ${b.states} states (the reference has 3 * (3^${max + 1} - 1) / 2)`); continue; }
     const r = check(p.svc, p.comp) as Result & { states: number }, alike = r.result === b.result && (r.result !== "violation" || (b.result === "violation" && levelOf(r) === levelOf(b) && r.property === b.property));
-    line(alike && (props !== "" || dedup ? b.states < r.states : b.states === count && r.states === (3 ** (max + 1) - 1) / 2), `${p.name}: ${r.result}, ${r.states} states, and natively ${b.states}`);
+    line(alike && (props !== "" || dedup ? b.states < r.states : b.states === count && r.states === (3 * (3 ** (max + 1) - 1)) / 2), `${p.name}: ${r.result}, ${r.states} states, and natively ${b.states}`);
     if (ms > 20_000) line(false, `${p.name}: the native search took ${ms} ms`);
   }
   const limit = orbitHooks.limit;

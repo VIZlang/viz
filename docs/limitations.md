@@ -49,7 +49,10 @@ suggests. The language reference is [spec.md](spec.md).
   forever on such a provider violates neither `respond` nor the deadlock check.
 - **`respond` has no exceptions** ("respond B unless C"), and it opens at every occurrence of A.
 - **`respond` on a `provides` port** whose protocol state only allows sends adds nothing to the deadlock
-  check, which already reports that case.
+  check, which already reports that case. A port with `dead_letter` is the exception. A component that never answers may not be a
+  deadlock there: the broker gives the message up and sends the next one, without end. With `dead_letter 1` such a component is proved
+  if it has no property. Ask for the answer: `for each k: after jobs[k]?Job respond jobs[k]!Ack or jobs[k]!Nack` gives the
+  violation (`after jobs?Job respond jobs!Ack or jobs!Nack` in a component `per` key).
 - **An old A can justify a late B.** In `A precedes each B`, an A stays available until a B consumes it,
   however much later that B comes.
 - **Scopes judge the opening event.** In `after S until T: never E`, if S itself matches E, the property is

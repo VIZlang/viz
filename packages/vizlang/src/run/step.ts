@@ -2016,12 +2016,12 @@ export class Semantics {
   private due(port: string, c: Conv): boolean { const n = this.brokerOf(port)?.deadLetter; return n !== undefined && !!c.rd && c.nk! > n; }
   /** F9': whether the broker, with no fault, is to give the message of `c` up: its last Nack is taken, or the last delivery had no answer and
    *  nothing of it is on its way (rule 7) */
-  private ends(s: State, i: number, c: Conv): boolean { const p = this.ports[i].name; return this.due(p, c) || (!!c.rd && this.spent(p, c) && !c.ci.length && !c.co.length && !this.held(s, i, c)); }
+  private ends(i: number, c: Conv): boolean { const p = this.ports[i].name; return this.due(p, c) || (!!c.rd && this.spent(p, c) && !c.ci.length && !c.co.length); }
   /** The end of a message that waits at the broker after its last delivery, or null when there is none in `s`. It needs no fault left, and
    *  it takes away a conversation that waits: after it the others of `s` are as they were. */
   lastEnd(s: State): Action | null {
     for (const [i, p] of this.ports.entries()) {
-      const c = this.brokerOf(p.name) && s.cv?.[i].find((x) => x.k !== null && (this.due(p.name, x) || (awaits(x) && this.ends(s, i, x))));
+      const c = this.brokerOf(p.name) && s.cv?.[i].find((x) => x.k !== null && (this.due(p.name, x) || (awaits(x) && this.ends(i, x))));
       if (c) return { type: "redeliver", port: p.name, ...this.keyProp(i, c.k) };
     }
     return null;
@@ -2183,11 +2183,12 @@ export class Semantics {
     this.ports.forEach((p, i) => {
       if (this.kind[i] !== "plain") {
         const cs = s.cv![i].filter((c) => !awaits(c));
-        // (a new key is never a used one; the key of an instance may be)
-        const can = (cs.length < this.cap(i) && peerSends(p, p.contract.initial) && !(this.kind[i] === "inst" && this.usedKey(s, i, s.ik))) || cs.some((c) => !c.rd && used(c.ci) < p.contract.queue && peerSends(p, c.ev) && !this.usedKey(s, i, c.k));
+        // (a new key is never a used one; the key of an instance may be. A broker sends only where the port has a place, rule 5. A port with
+        // `cap` conversations has one that the component is not in: something of it is on its way)
+        const can = (cs.length < this.cap(i) && !this.held(s, i, null) && peerSends(p, p.contract.initial) && !(this.kind[i] === "inst" && this.usedKey(s, i, s.ik))) || cs.some((c) => !c.rd && !this.held(s, i, c) && used(c.ci) < p.contract.queue && peerSends(p, c.ev) && !this.usedKey(s, i, c.k));
         if (can) { free = true; if (!p.provided) quiet = true; }
         // (F9': the end of a message that had its last delivery is still to come, as a message in flight)
-        if (cs.some((c) => c.ci.length || c.co.length) || s.cv![i].some((c) => this.ends(s, i, c))) free = quiet = true;
+        if (cs.some((c) => c.ci.length || c.co.length) || s.cv![i].some((c) => this.ends(i, c))) free = quiet = true;
         return;
       }
       if (used(s.ci[i]) < p.contract.queue && peerSends(p, s.ev[i])) { free = true; if (!p.provided) quiet = true; }

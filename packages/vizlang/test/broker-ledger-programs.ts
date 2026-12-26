@@ -4,7 +4,7 @@
 
 /** `want`: the results that are right, of either mode; "limit": the states run out. `second`: whether the search may run a second time, which
  *  forgets nothing (the first one found what no run gives). */
-export interface LedgerProgram { name: string; svc: string; comp: string; want: ("proved" | "property" | "obligation" | "unreachable_goal" | "limit")[]; second?: true }
+export interface LedgerProgram { name: string; svc: string; comp: string; want: ("proved" | "property" | "obligation" | "deadlock" | "unreachable_goal" | "limit")[]; second?: true }
 
 export const TYPES = "type K = opaque\ntype Body = opaque\n";
 const KEYS = "type K = opaque\n";
@@ -69,7 +69,7 @@ const forgets: LedgerProgram[] = [
     comp: component("var g: int[0..6] = 0  var s: set K max 4", `if g == 0 { if m in s { g = 6  ${ACK} } else if size(s) < 4 { add m to s  ${NACK} } else { g = 1  for x in s { remove x from s }  send bell!Gone  ${ACK} } } else if g < 5 { g = g + 1  ${NACK} } else { ${ACK} }`) },
   { name: "a violation that the first search meets and cannot show", svc: TYPES + deliver({ body: "b: Body" }) + service(DL(3), "property p: jobs?Job(b) precedes each jobs~DeadLetter(b)"), comp: component("", NACK, "", "on jobs[m]?Job(b)"), want: ["property"], second: true },
   { name: "the first search finds no run, and the second does", svc: TYPES + deliver({ body: "b: Body" }) + service(`${DL(2)}, loss 1 on jobs`, "property p: jobs?Job(b) precedes each jobs~DeadLetter(b)", { dedup: true }), comp: component("", NACK, "", "on jobs[m]?Job(b)"), want: ["property"], second: true },
-  { name: "a kept message is sent again", svc: KEYS + deliver({ queue: 2 }) + BELL + service(`${DL(2)}, dup 3 on jobs`, "property p: after bell!Gone until jobs~Refused: at_most 1 jobs~DeadLetter", { ports: RING }), comp: component("var g: int[0..2] = 0", `if g < 1 { g = g + 1  ${NACK} } else if g == 1 { g = 2  send bell!Gone }`), want: ["property"] },
+  { name: "a kept message is sent again", svc: KEYS + deliver({ queue: 2 }) + BELL + service(`${DL(2)}, dup 3 on jobs`, "property p: after bell!Gone until jobs~Refused: at_most 1 jobs~DeadLetter", { ports: RING }), comp: component("var g: int[0..2] = 0", `if g < 1 { g = g + 1  ${NACK} } else if g == 1 { g = 2  send bell!Gone  ${NACK} } else { ${NACK} }`), want: ["property"] },
 ];
 
 const crossing: LedgerProgram[] = [
@@ -77,7 +77,13 @@ const crossing: LedgerProgram[] = [
   { name: "a dead letter of a job that was never received", svc: `${KEYS}type Body = opaque\n${deliver({ body: "b: Body" })}${ADM}${service(DL(1), "property p: for each k: jobs[k]?Job(b) precedes each jobs[k]~DeadLetter(b)", { ports: "provides adm: Adm" })}`, comp: component("var h: set K max 1", `if size(h) == 0 { add m to h } else { ${ACK} }`, "on adm?Go { for x in h { remove x from h  send jobs[x]!Ack } }", "on jobs[m]?Job(b)"), want: ["property"] },
   { name: "the end of a job with no answer is still to come: its dead letter is owed", svc: plain + service(DL(1), "property p: for each k: after jobs[k]?Job respond jobs[k]~DeadLetter"), comp: component("", ""), want: ["proved"] },
   { name: "the same, and an Ack is owed", svc: plain + service(DL(1), "property p: for each k: after jobs[k]?Job respond jobs[k]!Ack"), comp: component("", ""), want: ["obligation"] },
-  { name: "with a delivery left, the broker may never send again", svc: plain + service(DL(2), "property p: for each k: after jobs[k]?Job respond jobs[k]~DeadLetter"), comp: component("", ""), want: ["obligation"] },
+  { name: "with a delivery left, the broker may never send again", svc: plain + service(DL(2), "property p: after jobs?Job respond jobs~DeadLetter"), comp: component("", ""), want: ["obligation"] },
+  // a read is an action with an event, and none of the things that are to come: the run has ended where the state is a deadlock
+  { name: "a read in a state that is a deadlock", svc: `${KEYS}${deliver().replace("queue 1", "read N: int[0..1]\n  queue 1")}${service(DL(2), "property p: after jobs?Job never jobs@N")}`, comp: component("var n: int[0..1] = 0  read N = n", "n = 1"), want: ["deadlock"] },
+  { name: "a read in a state where an answer is owed", svc: `${KEYS}${deliver().replace("queue 1", "read N: int[0..1]\n  queue 1")}${service(RD, "property q: after jobs?Job respond jobs!Ack  property p: after jobs?Job never jobs@N")}`, comp: component("var n: int[0..1] = 0  read N = n", "n = 1"), want: ["obligation"] },
+  { name: "the same with no broker", svc: `${KEYS}${deliver().replace("queue 1", "read N: int[0..1]\n  queue 1")}service W { provides jobs: Deliver max 1  property q: after jobs?Job respond jobs!Ack  property p: after jobs?Job never jobs@N }`, comp: component("var n: int[0..1] = 0  read N = n", "n = 1"), want: ["obligation"] },
+  { name: "a silent component of all the keys: its place is taken, so nothing comes", svc: plain + service(DL(2), ""), comp: component("", ""), want: ["deadlock"] },
+  { name: "the same with two places: the second job comes, and then nothing", svc: plain + service(DL(2), "", { max: 2 }), comp: component("", ""), want: ["deadlock"] },
   { name: "the give-up overtakes the job", svc: plain + service(`${DL(1)}, dup 1 on jobs`, "property p: jobs?Job precedes each jobs~DeadLetter"), comp: FINE, want: ["property"] },
   { name: "the redelivery overtakes the job", svc: plain + service(`${DL(2)}, dup 2 on jobs`, "property p: jobs?Job precedes each jobs~DeadLetter"), comp: FINE, want: ["property"] },
   { name: "one dup is one overtaking", svc: plain + service(`${DL(2)}, dup 1 on jobs`, "property p: jobs?Job precedes each jobs~DeadLetter"), comp: FINE, want: ["proved"] },
