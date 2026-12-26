@@ -864,16 +864,18 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
 
 /** What a run of the durable runtime did with a trace: per step of the trace (by index), the messages the runtime
  *  appended in it, in order (as `Transport.drain` gives them); and per message id, the copies of it the runtime handed
- *  to a receiver that acts on copies, each counted. */
-export interface CopyPlan { appended: { id: string; port: string; key?: Value }[][]; copies: Map<string, number> }
+ *  to a receiver that acts on copies, each counted. `at`: per message id, the step of the trace in which its last copy was
+ *  counted, and a half more when the step's own timeout had been committed before the count. */
+export interface CopyPlan { appended: { id: string; port: string; key?: Value }[][]; copies: Map<string, number>; at?: Map<string, number> }
 
 /** The extended run ρ' and how viz run takes it. `accepted`: viz run runs every step to the end of ρ' (the copies are
  *  model actions), the last one refused only for the violation the trace itself ends in (`replayEnd`);
  *  `budget`: it refuses a `dup` or a `resend` as not enabled (a fault budget spent: the copy injected, or one of the
  *  trace's own, that the copies left no budget for); `refused`: it refuses another step (the peer's reaction to a copy
  *  changes what the rest of the trace may do), or stops before the end of ρ' (a violation the trace does not end in, or
- *  an external result missing), with the message; `dropped`: a copy the trace's timeout discarded
- *  before it reached the head of its queue. `replayed`: the copies injected as `dup` and received before the end or
+ *  an external result missing), or the plan counts a copy of a message that the runtime never appended, with the message;
+ *  `dropped`: a copy counted after the trace's timeout had emptied its queue (one counted before it ends there, as a copy
+ *  of the model may). `replayed`: the copies injected as `dup` and received before the end or
  *  the refusal. */
 /** the trace's own copies a runtime cannot see: `component`, the network's `dup`s of the component's messages (rule 7
  *  on a queue from the component, a copy a peer gets); `unseen`, copies to the component the trace loses, discards or
@@ -1007,6 +1009,8 @@ export function withoutUnseen(trace: Trace, ports: RService["ports"], slot: (i: 
  * (outside assumption EA6 on a port whose budget the runtime's copies spend), and the copies left out.
  */
 export function extendedRun(pair: Pair, trace: Trace, plan: CopyPlan): Extended {
+  const sent = new Set(plan.appended.flat().filter((m) => m).map((m) => m.id)), odd = [...plan.copies.keys()].find((id) => !sent.has(id));
+  if (odd !== undefined) return { verdict: "refused", replayed: 0, injected: 0, message: `a copy counted of '${odd}', which is no message that the runtime appended`, networkDups: { component: [], unseen: 0, budgets: [] } };
   // an original the network lost whose copy was delivered is left out too when the trace without it is a run of the
   // model (`withoutUnseen` with `lost`): the runtime saw one message, and the run it saw spent neither fault
   const x = extendedOnce(pair, trace, plan, true);
@@ -1106,7 +1110,7 @@ function extendedOnce(pair: Pair, trace: Trace, plan: CopyPlan, lost: boolean): 
       }
       else if (a.type === "timeout") {
         const k2 = slot(i, a.key);
-        if (lists.get(k2)?.some((e) => e.injected)) dropped ??= `a copy on '${a.port}' discarded by the trace's timeout before it reached the peer`;
+        if (lists.get(k2)?.some((e) => e.injected && (plan.at?.get(e.id) ?? Infinity) > k)) dropped ??= `a copy on '${a.port}' counted after the trace's timeout discarded its message`;
         lists.delete(k2);
       }
     }
@@ -1143,4 +1147,63 @@ function extendedOnce(pair: Pair, trace: Trace, plan: CopyPlan, lost: boolean): 
   const failed = out[at]?.act.type;
   if ((failed === "dup" || failed === "resend") && /is not enabled/.test(ir.message)) return { verdict: "budget", replayed: counted(at), injected, message: ir.message, networkDups };
   return { verdict: "refused", replayed: counted(at), injected, message: ir.message, networkDups };
+}
+
+/** the component's part of a state: its variables, its place in each protocol and in each conversation it takes part in,
+ *  its timers and clocks, and the properties' monitors */
+const componentOf = (sem: Semantics, s: State): string => JSON.stringify([s.v, sem.kind.map((k, i) => (k === "plain" ? s.mv[i] : null)),
+  (s.cv ?? []).map((cs) => cs.filter((c) => c.o === 1).map((c) => JSON.stringify([c.k, c.mv, c.te ?? null])).sort()), s.mon, s.goal, s.ik, s.now, s.tm, s.tc, s.dk, s.tl, s.px, s.uk]);
+
+/**
+ * Lemma S of docs/design/durable-proof.md (4.7): σ, the trace without its faults, run beside the trace. What changes nothing of the component is
+ * left out (a send, a receipt, a loss, a copy, and a delivery rejected, replayed or discarded); each message that the
+ * component takes, or refuses past `max`, is sent right before its delivery; and the peers take each output at once. `new`
+ * gives in σ the name that it gave in the trace. Null: σ is a run of the model with the same events and outcomes, and with
+ * the same component part after each step. Else what differs, or why the lemma says nothing of the trace.
+ */
+export function faultFree(pair: Pair, steps: Trace["steps"]): string | null {
+  if (pair.service.broker && Object.keys(pair.service.broker).length) return "a port with a broker";
+  const A = semantics(pair, undefined, true), B = semantics(pair, undefined, true), a0 = A.initial(), b0 = B.initial();
+  if (a0.k !== "ok" || b0.k !== "ok") return "the component has no first state";
+  const names: Value[] = [], fresh = A.freshValue.bind(A), own = B.freshValue.bind(B);
+  A.freshValue = (...x) => { const v = fresh(...x); names.push(v); return v; };
+  B.freshValue = (...x) => names.shift() ?? own(...x);
+  const said = (r: StepResult) => (r.k === "ok" ? `${r.outcome ?? "ok"} ${JSON.stringify(r.events)}`
+    : r.k === "violation" ? `${r.kind} ${r.property ?? ""} ${r.message ?? ""} ${JSON.stringify(r.events)}` : r.k);
+  let s = a0.state, t = b0.state;
+  for (const [k, { act: a, externals }] of steps.entries()) {
+    const at = `step ${k + 1} (${a.type}${a.port !== undefined ? ` ${a.port}` : ""})`, i = A.ports.findIndex((p) => p.name === a.port);
+    const m = a.type === "deliver" ? queueOf(A, s, i, a, "ci")[a.index ?? 0] : undefined;
+    names.length = 0;
+    const r = A.step(s, a, externals);
+    if (["env_send", "env_receive", "lose", "dup", "resend"].includes(a.type) || (r.k === "ok" && ["rejected", "replayed", "discarded"].includes(r.outcome ?? ""))) {
+      if (r.k !== "ok") return `${at}: ${said(r)}`;
+      s = r.state;
+      if (componentOf(A, s) !== componentOf(B, t)) return `${at}: it changes the component, and the run without faults has no such step`;
+      continue;
+    }
+    if (r.k === "violation" && r.kind === "queue_full") return `${at}: refused for queue_full, which the copies in a queue may cause`;
+    try {
+      if (m) {
+        const x = B.step(t, { type: "env_send", port: a.port, ...("key" in a && a.key !== undefined ? { key: a.key } : {}), msg: m.m, values: m.a } as Action, []);
+        if (x.k !== "ok") return `${at}: the run without faults cannot send the message: ${said(x)}`;
+        t = x.state;
+      }
+      const { index: _, ...b } = a as Action & { index?: number };
+      const y = B.step(t, b as Action, externals);
+      if (said(y) !== said(r)) return `${at}: ${said(r)}, and without faults ${said(y)}`;
+      if (r.k !== "ok" || y.k !== "ok") return k === steps.length - 1 ? null : `${at}: ${said(r)}, and the trace goes on`;
+      s = r.state;
+      t = y.state;
+      for (const [j, p] of B.ports.entries()) for (;;) {
+        const c = B.kind[j] === "plain" ? undefined : t.cv![j].find((x) => x.co.length);
+        if (B.kind[j] === "plain" ? !t.co[j].length : !c) break;
+        const x = B.step(t, { type: "env_receive", port: p.name, ...(B.kind[j] === "keyed" ? { key: c!.k } : {}) } as Action, []);
+        if (x.k !== "ok" || x.outcome !== "received") return `${at}: the peer of '${p.name}' does not take the component's message: ${said(x)}`;
+        t = x.state;
+      }
+    } catch (e) { return `${at}: the run without faults: ${(e as Error).message}`; }
+    if (componentOf(A, s) !== componentOf(B, t)) return `${at}: the component differs from the one without faults`;
+  }
+  return null;
 }

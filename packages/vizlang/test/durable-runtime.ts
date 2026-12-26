@@ -198,6 +198,9 @@
 //             model's dup budgets, by the commit just before its hand-off (a copy beyond the budget a breach it records);
 //             and ρ', the trace with each counted copy as the model's dup and env_receive, runs in viz run, refused for
 //             want of budget exactly when the runtime reported a budget breach (`extendedRun` of the harness); a run
+//             (where the peer's side of ρ' cannot be replayed, the run without faults of Lemma S is compared in its place); each
+//             message handed is the one that the store holds, each count names those handed after it, and no run counts twice
+//             for one hand-off; a run
 //             whose network duplicates a message of the component on a port whose dup budget the runtime's copies
 //             spend is outside EA6, and only such a run is excused (any other refusal fails, with viz run's message).
 //             A mutation for each kind of comparison shows that it can fail (`G1_AT`), each on one trace.
@@ -1071,6 +1074,20 @@ const MUTATIONS: Mutation[] = [
   // review of M4b-2, round 10: G1' takes a replay of ρ' only when it reached the end of ρ'
   { name: "g1x-copy-received-twice", what: "G1''s run ρ' has the peer take each copy twice: a run that the model does not have", file: HARNESS,
     edits: [["        out.push({ act: { type: \"env_receive\", port: ports[i].name, ...keyProp(i, key) } as Action, externals: [] });", "        for (let twice = 0; twice < 2; twice++) out.push({ act: { type: \"env_receive\", port: ports[i].name, ...keyProp(i, key) } as Action, externals: [] });"]] },
+  { name: "g1x-late-copy-taken", what: "G1''s run ρ' has a copy counted after the trace's timeout end with the queue that the timeout emptied before it", file: HARNESS,
+    edits: [["(e) => e.injected && (plan.at?.get(e.id) ?? Infinity) > k)", "(e) => e.injected && plan.at === undefined)"]] },
+  { name: "g1x-unknown-id-taken", what: "G1' passes over a counted id that is of no message the runtime appended", file: HARNESS,
+    edits: [["  if (odd !== undefined) return {", "  if (odd === \"\") return {"]] },
+  { name: "g1x-names-its-own", what: "Lemma S: `new` gives in the run without faults the name that is free there, not the trace's", file: HARNESS,
+    edits: [["names.shift() ?? own(...x)", "own(...x)"]] },
+  { name: "g1x-outcomes-unread", what: "Lemma S: a step refused for queue_full, which its hypothesis excludes, let through, and the outcomes of the run without faults not compared with the trace's", file: HARNESS,
+    edits: [["if (r.k === \"violation\" && r.kind === \"queue_full\") return", "if (r.k === \"violation\" && r.kind === \"queue_full\" && !steps.length) return"], ["if (said(y) !== said(r)) return", "if (!steps.length) return"]] },
+  { name: "g1x-hands-last", what: "4.7: after a restart the last message in flight on the port is counted and handed in place of the unit", file: DUR,
+    edits: [["const again = rest || u.keys.some((k) => m.unknown.has(k));", "const again = rest || u.keys.some((k) => m.unknown.has(k));\n      if (again) { const port = u.queue.port, es = [...D.records.values()].filter((r) => r.kind === \"outbox\" && messageOf(r as OutboxEntry).port === port) as OutboxEntry[]; if (es.length) u = { ...u, entries: u.entries.map(() => es.at(-1)!) }; }"]] },
+  { name: "g1x-count-twice", what: "4.7: two counts are committed for one hand-off, so that a `dup` is spent that no copy used", file: DUR,
+    edits: [["else try { yield* this.countSteps(n, x, D, r6, p, u); } catch", "else try { yield* this.countSteps({}, x, D, r6, p, u); yield* this.countSteps(n, x, this.readFor(x).D, r6, p, u); } catch"]] },
+  { name: "g1x-names-unknown", what: "4.7: the count's commit names messages that do not exist", file: DUR,
+    edits: [["trace: { copies: { port, ids }, ...", "trace: { copies: { port, ids: ids.map((i) => `${i}?`) }, ..."]] },
   { name: "g1x-replay-short", what: "G1''s replay taken as complete when viz run stops ρ' early (a violation the trace does not end in, or an external result missing), its later copies unchecked", file: HARNESS,
     edits: [["const short: string | undefined = replayEnd(ir, out.length, lastAt, ofTrace, trace.steps.length);", "const short: string | undefined = undefined;"]] },
   // M4c, authenticated peers (durable-op6.md 11.7): each fails the gate peer-auth
@@ -2675,6 +2692,26 @@ contract Jobs { key m: K  message Job  message Ack  message Nack  queue 1  proto
 service S { provides jobs: Jobs max 1  external ok(m: K): bool  faults { dup 1 on jobs, dead_letter 2 on jobs } }`, `component C for S {
   on jobs[m]?Job { if ok(m) { send jobs[m]!Ack } else { send jobs[m]!Nack } }
 }`, [send("jobs", "Job", "#1"), deliver("jobs", "#1", [false]), take("jobs", "#1"), resend("jobs", "#1"), deliver("jobs", "#1", [true]), take("jobs", "#1")]),
+    // a unit handed again whose copy the port's timeout discards, a `dup` budget on a port with timeouts
+    long("copy-timed-out", fs.readFileSync(path.join(ROOT, "examples/charge-timeout/service.viz"), "utf8").replace("loss 1 on bank", "dup 1 on bank"), fs.readFileSync(path.join(ROOT, "examples/charge-timeout/component.viz"), "utf8"),
+      [send("cli", "Charge"), deliver("cli"), act({ type: "advance", ms: 5000 }), act({ type: "timeout", port: "bank", msg: "Unknown" }), take("cli")]),
+    // a message whose first delivery was rejected, or refused past `max`, and whose copy is taken: its receipt, which spends no `dup`
+    long("rejected-taken", `contract Api { message A  message B  order none  queue 2  protocol { initial I  I ? A -> M  M ? B -> N } }
+contract L { message E  protocol { initial I  I ? E -> I } }
+service S { provides cli: Api  requires log: L  faults { dup 1 } }`, "component C for S { on cli?A { send log!E } on cli?B { } }",
+      [send("cli", "A"), send("cli", "B"), act({ type: "dup", port: "cli", queue: "to_component", index: 1 }), deliver("cli", undefined, undefined, 1), deliver("cli"), deliver("cli"), take("log")]),
+    long("refused-taken", `type K = opaque
+contract Q { key id: K  message Open  message Done  queue 1  protocol { initial I  I ? Open -> B  B ! Done -> E } }
+contract Adm { message Close(k: K)  protocol { initial I  I ? Close -> I } }
+contract L { message E  protocol { initial I  I ? E -> I } }
+service S { provides cli: Q max 1  provides adm: Adm  requires log: L  faults { dup 1 } }`, "component C for S { on cli[k]?Open { send log!E } on adm?Close(k) { send cli[k]!Done } }",
+      [send("cli", "Open", "#1"), deliver("cli", "#1"), send("cli", "Open", "#2"), act({ type: "dup", port: "cli", key: "#2", queue: "to_component", index: 0 }), deliver("cli", "#2"),
+        send("adm", "Close", undefined, ["#1"]), deliver("adm"), deliver("cli", "#2"), take("log"), take("log")]),
+    // the first of two messages in flight on a port, handed again to a client that then does what only one that took no copy may
+    long("last-again", `contract Q { message X  message E  message F  queue 3  protocol { initial I  I ! E -> Q0  Q0 ! F -> Q1  Q1 ! F -> P  Q1 ? X -> R } }
+contract Adm { message G  message H  protocol { initial I  I ? G -> I  I ? H -> I } }
+service S { provides cli: Q  provides adm: Adm  faults { dup 1 } }`, "component C for S { on cli?X { } on adm?G { send cli!E } on adm?H { send cli!F } }",
+      [send("adm", "G"), deliver("adm"), send("adm", "H"), deliver("adm"), take("cli"), take("cli"), send("cli", "X"), deliver("cli")]),
     long("replay-taken", DEDUP_SVC, DEDUP_COMP, [send("cli", "Req", undefined, [0]), resend("cli"), deliver("cli"), deliver("cli"), take("cli"), take("cli"), send("cli", "Req", undefined, [1]), deliver("cli"), take("cli")]),
   ];
 }
@@ -2768,7 +2805,22 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
   // commits counted (the count commit's trace entry names them)
   let curStep = -1, beyondBy = 0;
   const found = new Set<string>();
-  const plan: CopyPlan = { appended: [], copies: new Map() };
+  const plan: CopyPlan = { appended: [], copies: new Map(), at: new Map() };
+  // G1': the copies as the harness counts them, against the service's budgets (a port is in one `dup` budget at most), and how
+  // many are beyond. Both have each input that the step took again (received again, replayed or discarded). `sure` has each message
+  // that the transport got again; `most` each one that a count names, of which a crash may have cut the hand-off
+  const own = { sure: { used: new Map<number, number>(), over: 0 }, most: { used: new Map<number, number>(), over: 0 } };
+  const dups = mod.X.semantics(pair).faults.filter((x) => x.kind === "dup");
+  const copyOn = (port: string, ...of: ("sure" | "most")[]) => {
+    const i = pair.service.ports.findIndex((p) => p.name === port), j = dups.findIndex((x) => x.ports.includes(i)), max = j < 0 ? 0 : dups[j]!.n;
+    for (const c of of.map((n) => own[n])) {
+      const used = c.used.get(j) ?? 0;
+      if (max === "any" || used < max) c.used.set(j, used + 1); else c.over++;
+    }
+  };
+  const takenIn = new Set<string>();
+  // (the messages that the run's last count names, until a hand-off follows it)
+  let counts: { g: number; ids: string[] } | undefined;
   // G1' (Theorem 1', 4.7): the receivers act on copies (the runtime's default). The last two commits on the entity, to
   // check that each unit handed again was counted, against the model's dup budgets, by the commit just before it
   let lastCommits: Txn[] = [];
@@ -2796,7 +2848,16 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
       lastCommits = [...lastCommits.slice(-1), e.T];
       const raw = e.T.commit.trace;
       const tr = (typeof raw === "string" ? JSON.parse(raw) : raw) as { copies?: { port: string; ids: string[] }; beyond?: { id: string; copies: number } } | null;
-      if (e.T.commit.step === "observation" && tr?.copies) for (const id of tr.copies.ids) { plan.copies.set(id, (plan.copies.get(id) ?? 0) + 1); log.countedCopies++; }
+      if (e.T.commit.step === "observation" && tr?.copies) {
+        if (counts?.g === g) log.copies.push(`two counts of copies with no hand-off between them: of ${counts.ids.join(", ")}, then of ${tr.copies.ids.join(", ")}`);
+        counts = { g, ids: tr.copies.ids };
+        for (const id of tr.copies.ids) {
+          plan.copies.set(id, (plan.copies.get(id) ?? 0) + 1);
+          plan.at!.set(id, curStep + (opCommits.some((T) => T.commit.step === "timer") ? 0.5 : 0));
+          log.countedCopies++;
+          copyOn(tr.copies.port, "most");
+        }
+      }
       // (a unit's copies beyond the budget are one finding, which the count that first goes beyond records, and every one names)
       beyondBy = tr?.beyond?.copies ?? 0;
       log.beyond += beyondBy;
@@ -2814,11 +2875,16 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
   /** G1': a unit handed again (`again`) to a receiver that acts on copies: the commit just before is the count, an
    *  observation commit whose monitors spent, of the dup budgets of the unit's port, one per copy, but for those its
    *  trace says are beyond the budget (their finding recorded by it, or before); and no budget is spent past its size (so the run with each counted copy
-   *  as the model's `dup` right after the step that appended it exists, and a copy beyond it is reported) */
+   *  as the model's `dup` right after the step that appended it exists, and a copy beyond it is reported). In every run, the
+   *  messages handed are those that the store holds under the unit's keys, and the count names just those: so what is counted is a copy
+   *  of a message that is still in flight, as the model's `dup` is */
   const counted = (h: DurT.HandOff) => {
     // (the harness sees for itself what was handed before, by any run: `again` is the runtime's own word)
-    const before = h.keys.some((k) => handed.has(k));
-    for (const k of h.keys) handed.add(k);
+    const before = h.keys.some((k) => handed.has(k)), named = counts?.ids;
+    for (const k of h.keys) { if (handed.has(k)) copyOn(h.queue.port, "sure"); handed.add(k); }
+    counts = undefined;
+    const D = store.read(entity), held = h.keys.map((k) => { const x = D.records.get(k); return x?.kind === "outbox" ? mod.D.messageOf(x) : null; });
+    if (JSON.stringify(held) !== JSON.stringify(h.messages)) log.copies.push(`the messages handed on '${h.queue.port}' are not those of the unit ${h.keys.join(", ")}: ${JSON.stringify(h.messages)}, and the store holds ${JSON.stringify(held)}`);
     if (!h.again) {
       if (before) log.copies.push(`the unit ${h.keys.join(", ")} handed again on '${h.queue.port}' as a first hand-off, its copies uncounted`);
       return;
@@ -2830,6 +2896,7 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
     const delta = spent(P?.mon) - (Q ? spent(Q.mon) : 0);
     if (!last || last.commit.step !== "observation" || delta + missed !== h.keys.length)
       log.copies.push(`the unit ${h.keys.join(", ")} handed again on '${h.queue.port}' with no count of its ${h.keys.length} copies by the commit before it (${last?.commit.step ?? "none"}: ${delta} spent, ${missed} beyond)`);
+    else if (JSON.stringify(named) !== JSON.stringify(held.map((x) => x?.id))) log.copies.push(`the count before the unit ${h.keys.join(", ")} is handed again on '${h.queue.port}' names ${JSON.stringify(named)}, and its messages are ${JSON.stringify(held.map((x) => x?.id))}`);
     const fs = dr.inner.sem.faults;
     for (const [j, n] of (P?.mon.dup ?? []).entries()) if (fs[j]?.n !== "any" && n > (fs[j]?.n as number)) log.copies.push(`the dup budget ${j} spent ${n} times, past its ${String(fs[j]?.n)}`);
     log.copied += h.keys.length;
@@ -2939,6 +3006,11 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
       // F1: a replay's copies have the ids of the replies they repeat
       const sentOn = (x: Delivery) => x.sent.filter((s) => s.port === port).map((s) => s.id);
       if (d.outcome === "received" && !firstSent.has(`${port}|${id}`)) firstSent.set(`${port}|${id}`, sentOn(d));
+      // (a copy that a broker redelivers spends no `dup`; a message only rejected or refused so far was not taken)
+      if (!pair.service.broker?.[port]?.redeliver) {
+        if (d.outcome === "replayed" || d.outcome === "discarded" || (d.outcome === "received" && takenIn.has(`${port}|${id}`))) copyOn(port, "sure", "most");
+        if (d.outcome === "received") takenIn.add(`${port}|${id}`);
+      }
       if (d.outcome === "replayed") {
         log.replays++;
         log.replayedIds += sentOn(d).length;
@@ -3019,7 +3091,7 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
       if (opCommits.length) log.retry.push(`the retry of '${c.id}' committed`);
     }
   };
-  return { net, log, finish, plan };
+  return { net, log, finish, plan, over: () => ({ sure: own.sure.over, most: own.most.over }) };
 }
 
 /** one run of a trace on the durable runtime: the first difference with viz run (null: none), or `inapplicable` */
@@ -3040,11 +3112,30 @@ async function runTrace(mod: Mod, generated: Generated, pair: Pair, trace: Trace
   if (!diff && (d.log.countedCopies || d.log.beyond)) {
     const x = mod.X.extendedRun(pair, trace, d.plan);
     d.log.replayed = x.replayed;
-    const v = g1xVerdict(x, d.log.beyond, d.plan);
+    const v = g1xOf(mod, pair, trace, x, d.log.beyond, d.plan, d.over());
     if (v.error) d.log.copies.push(v.error);
     if (v.outside) return { diff: null, inapplicable: v.outside, log: d.log };
   }
   return { diff, log: d.log };
+}
+
+/**
+ * G1' on a run: the budget by the harness's own counts, and ρ', or σ where the peer's side cannot be replayed. The copies that a count
+ * names are over the budget just when the runtime reported a breach, and those that the transport got are only then. ρ' is as `g1xVerdict`
+ * says; where viz run stops it for want of budget at a `dup` or a `resend`, at a client's message that the copies leave its protocol no place
+ * for, or at an index that cannot be mapped, the run without faults (`faultFree`, Lemma S of 4.7) must be a run of the model with the
+ * trace's events and component. Any other refusal is a failure. That each counted copy is one of a message in flight, `counted` shows.
+ */
+function g1xOf(mod: Mod, pair: Pair, trace: Trace, x: Extended, beyond: number, plan: CopyPlan, over: { sure: number; most: number }): { error?: string; outside?: string } {
+  const v = g1xVerdict(x, beyond, plan);
+  if ((over.most > 0) !== (beyond > 0) || (over.sure > 0 && !beyond)) {
+    const c = `by the harness's own count ${over.sure} to ${over.most} copies are beyond a dup budget, and the runtime reported ${beyond}`;
+    return { error: v.error ? `${v.error}; ${c}` : c };
+  }
+  const peers = x.verdict === "budget" || (x.verdict === "refused" && /"type":"env_send".* is not enabled|not in the reduced queue|undelivered copy whose original/.test(x.message));
+  if (!v.error || !peers) return v;
+  const e = mod.X.faultFree(pair, trace.steps);
+  return e === null ? {} : { error: `${v.error}; and the run without faults: ${e}` };
 }
 
 /**
@@ -3315,6 +3406,25 @@ async function gateG1x(mod: Mod, f: Fails): Promise<void> {
   const x10 = extendedRun(ext.pair, { target: "t", steps: [req, { ...st({ type: "deliver", port: "cli" }), externals: [true, true] }] }, none);
   f.ok(x9.verdict === "refused" && /external result needed/.test(x9.message) && x10.verdict === "accepted",
     `a delivery whose external results are missing: viz run stops ρ' before its end, not a replay; with them, accepted (${x9.verdict} ${x9.message ?? ""}; ${x10.verdict} ${x10.message ?? ""})`);
+  // a copy ends with the queue that the trace's timeout empties, when it was counted before the timeout; one counted after it is a
+  // failure, and so is a budget passed, and a count that names no message of the runtime
+  const timed = pairs().find((n) => n.name === "copy-timed-out")!, tt = timed.own![0]!, charged = [undefined, [{ id: "m1", port: "bank" }]] as CopyPlan["appended"];
+  const ends = ([["m1", 1, 1], ["m1", 1, 3], ["m1", 1, 3.5], ["m1", 1, 4], ["m1", 2, 1], ["m2", 1, 1]] as const).map(([id, n, at]) => extendedRun(timed.pair, tt, { appended: charged, copies: new Map([[id, n]]), at: new Map([[id, at]]) }).verdict).join();
+  f.ok(ends === "accepted,accepted,dropped,dropped,budget,refused", `a copy counted before the timeout's step, in it, after its commit, and after it; two copies; and a count of a message never sent: ${ends}`);
+  // Lemma S: the run without faults has the trace's events and component, also where `new` finds other names free; it
+  // says nothing of a port with a broker, nor of a step refused for queue_full, and then no run is taken by it
+  const same = pairs().filter((n) => ["rejected-taken", "refused-taken", "copy-timed-out", "last-again"].includes(n.name)).map((n) => `${n.name} ${mod.X.faultFree(n.pair, n.own![0]!.steps)}`).join("; ");
+  f.ok(same === "copy-timed-out null; rejected-taken null; refused-taken null; last-again null", `the runs without faults of the pairs with a copy, a rejection and a refusal are runs of the model: ${same}`);
+  const named = load(`type K = opaque
+contract Cli { message A  message B(k: K)  order none  queue 2  protocol { initial I  I ? A -> I  I ? B -> I } }
+contract Log { message E(k: K)  queue 2  protocol { initial I  I ? E -> I } }
+service S { provides cli: Cli  requires log: Log }`, "component C for S { var x: K  on cli?A { x = new  send log!E(x) x = none } on cli?B(k) { send log!E(k) } }");
+  const sB = st({ type: "env_send", port: "cli", msg: "B", values: ["#1"] }), sA = st({ type: "env_send", port: "cli", msg: "A", values: [] });
+  const fresh = mod.X.faultFree(named, [sB, sA, st({ type: "deliver", port: "cli", index: 1 }), st({ type: "deliver", port: "cli" })]);
+  f.ok(fresh === null, `a name that \`new\` gives while a message in flight holds another: the run without faults takes the same name (${fresh})`);
+  const dead = pairs().find((n) => n.name === "dead-letter")!, full = load("contract Cli { message A  queue 2  protocol { initial I  I ? A -> I } }\ncontract Log { message E  queue 1  protocol { initial I  I ? E -> I } }\nservice S { provides cli: Cli  requires log: Log }", "component C for S { on cli?A { send log!E } }");
+  const dA = st({ type: "deliver", port: "cli" }), none2 = [mod.X.faultFree(dead.pair, dead.own![0]!.steps), mod.X.faultFree(full, [sA, dA, sA, dA])];
+  f.ok(none2[0] === "a port with a broker" && /^step 4 .*queue_full/.test(none2[1] ?? ""), `Lemma S is not applied to a port with a broker, nor to a step refused for queue_full: ${none2.join("; ")}`);
   // the verdict: EA6 excuses a run only for a network copy on a port that shares a dup budget with a port where the
   // runtime handed a counted copy, and a
   // refusal of another kind is a failure, with viz run's message
@@ -18215,6 +18325,12 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
   },
   "g1x": {
     "a copy appended in the trace's last step, refused for a violation: viz run stops ρ' before the copy, which G1' does not take for a replay": ["g1x-replay-short"],
+    "a copy counted before the timeout's step, in it, after its commit, and after it; two copies; and a count of a message never sent: ": [
+      "g1x-late-copy-taken",
+      "g1x-unknown-id-taken",
+    ],
+    "a name that `new` gives while a message in flight holds another: the run without faults takes the same name": ["g1x-names-its-own"],
+    "Lemma S is not applied to a port with a broker, nor to a step refused for queue_full: ": ["g1x-outcomes-unread"],
   },
   "f1": {
     "dedup-reply \"deliver cli Req (copy): replayed\": the replay of 'peer:1' on 'cli' sent": ["replay-new-ids"],
@@ -18270,12 +18386,15 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "dedup-reply \"…\": the runtime reported … copies beyond a dup budget, and viz run takes every copy of ρ'": ["g1x-beyond-early"],
     "dedup-reply \"…\" crashed at …: a count of … copies beyond the budget with no breach recorded, by it or by a commit before it": ["copies-finding-unrecorded"],
     "dedup-reply \"…\" crashed at …: ρ' is not a run of the model (refused: ": ["g1x-copy-received-twice"],
+    "last-again \"long\" crashed at …: the messages handed on 'cli' are not those of the unit ": ["g1x-hands-last"],
+    "dedup-reply \"…\" crashed at …: two counts of copies with no hand-off between them: ": ["g1x-count-twice"],
+    "dedup-reply \"…\" crashed at …: the count before the unit … is handed again on '…' names ": ["g1x-names-unknown"],
     "dedup-reply \"…\": a store breach on the honest store (G2's converse): ": ["no-R5"],
     "dedup-reply \"…\": an effect (ack), then the point chi6, with no check of ": ["no-post-ack-check"],
     "dedup-reply \"…\": the replay of '…' on '…' sent ": ["replay-new-ids"],
   },
   "g1-engine": {
-    "examples/charge-timeout/component.viz \"…\" crashed at …: the runtime reported … copies beyond a dup budget, and viz run takes every copy of ρ'": ["g1x-copy-counted-not-named"],
+    "examples/charge-timeout/component.viz \"…\" crashed at …: the count before the unit … is handed again on '…' names ": ["g1x-copy-counted-not-named"],
   },
 };
 {
@@ -18313,6 +18432,9 @@ const G1_AT: Record<string, { pair: string; trace: string }> = {
   "g1x-spend-past-budget": { pair: "dedup-reply", trace: "deliver cli Req (copy): replayed" },
   "g1x-beyond-early": { pair: "dedup-reply", trace: "deliver cli Req (copy): replayed" },
   "copies-finding-unrecorded": { pair: "dedup-reply", trace: "deliver cli Req (copy): replayed" },
+  "g1x-hands-last": { pair: "last-again", trace: "long" },
+  "g1x-count-twice": { pair: "dedup-reply", trace: "deliver cli Req: received" },
+  "g1x-names-unknown": { pair: "dedup-reply", trace: "deliver cli Req: received" },
   "no-R5": { pair: "dedup-reply", trace: "deliver cli Req: received" },
   "no-post-ack-check": { pair: "dedup-reply", trace: "deliver cli Req: received" },
   "replay-new-ids": { pair: "dedup-reply", trace: "deliver cli Req (copy): replayed" },
