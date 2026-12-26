@@ -1054,7 +1054,9 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
 - Responses: 200 (`received`, `discarded` or `replayed`, with the `events` and the ids `sent`), 409
   (`rejected`, with the protocol `state`), 429 (`refused`: an opening beyond the port's `max`), 500
   (`violation`: the step was refused), 400 (a message the port does not have, a missing or extra field, a
-  value outside its type, a keyed port without `Conversation-Key`), 404 and 405.
+  value outside its type, a keyed port without `Conversation-Key`), 413 (a body over the option `maxBody`, any safe integer of at
+  least 1 byte, by default 1 MiB, `MAX_BODY`: it is not kept in memory or delivered, and the connection is closed
+  after the answer), 404 and 405.
 - Outgoing: each message the component sends is POSTed to the peer of its port with `Message-Id` and
   `Idempotency-Key` set to its id, and `Conversation-Key` on a keyed port. A 2xx or 4xx answer settles it; a network error, a timeout or a 5xx is
   retried (3 tries by default), and then the message is lost: settled, and passed to `onLost`.
