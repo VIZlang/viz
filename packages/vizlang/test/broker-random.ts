@@ -132,7 +132,7 @@ export function generateReplies(seed: number): BrokerProgram {
     jobs: [["Working", "Ack Next"], ["Working", "Nack Ready"]],
   } as Record<string, [string, string][]>)[shape];
   const from = (s: string) => moves.filter(([x]) => x === s).map(([, y]) => y.split(" ") as [string, string]);
-  const body = r.pick(["int[0..0]", "int[0..0]", "int[0..1]"]), queue = r.pick([2, 3]);
+  const int = r.pick(["int[0..0]", "int[0..0]", "int[0..1]"]), keys = shape === "first" && seed % 2 === 0, queue = r.pick([2, 3]);
   const orderNone = maybe(0.15, "order none"), dedup = maybe(0.25, "dedup"), other = shape === "first" || maybe(0.35, "a reply from another handler");
   const faults: string[] = [], dead = r.pick([0, 1, 1, 2, 2, 2]);
   faults.push("redeliver on jobs");
@@ -153,22 +153,23 @@ export function generateReplies(seed: number): BrokerProgram {
     return text;
   };
   const vars = ["  var last: MsgKey"], cond = r.pick(["ok(b)", "ok(b)", "seen == b"]);
-  if (cond === "seen == b") vars.push("  var seen: Body = 0");
-  const note = cond === "seen == b" ? "seen = b  " : "";
+  // (where the component speaks first, half of the programs have the key of another job in the body, and speak to that one)
+  if (keys || cond === "seen == b") vars.push(keys ? "  var seen: MsgKey" : "  var seen: Body = 0");
+  const note = keys || cond === "seen == b" ? "seen = b  " : "", to = keys && r.chance(0.6) ? "seen" : "last";
   const job = r.chance(0.5) ? `${note}${replies("Working", "m")}` : `if ${cond} { ${note}${replies("Working", "m")}} else { ${note}${replies("Working", "m")}}`;
   const at = shape === "first" ? r.pick(["Ready", "Ready", "Said"]) : r.pick(["Working", ...(shape === "after" ? ["After", "After"] : shape === "either" ? ["Left"] : [])]);
-  const handlers = [`  on jobs[m]?Job(b) { last = m  ${job} }`, ...(other ? [`  on more?Go { if last != none { ${replies(at, "last")}}  send more!Ok }`] : [])];
+  const handlers = [`  on jobs[m]?Job(b) { last = m  ${job} }`, ...(other ? [`  on more?Go { if ${to} != none { ${replies(at, to)}}  send more!Ok }`] : [])];
   const pool = [
     ...(dead ? ["never jobs~DeadLetter", "never jobs~DeadLetter", "jobs?Job(b) precedes each jobs~DeadLetter(b)", "jobs!Nack precedes each jobs~DeadLetter", "after jobs~DeadLetter never jobs?Job", "at_most 1 jobs~DeadLetter", "for each k: after jobs[k]!Ack never jobs[k]~DeadLetter"] : []),
     `at_most ${dead || 2} jobs?Job`, "after jobs!Nack never jobs!Ack", "at_most 2 jobs!Nack", "at_most 1 jobs!Ack", "for each k: after jobs[k]!Ack never jobs[k]?Job", "after jobs?Job respond jobs!Ack",
   ];
   const props = [`  property a: ${r.pick(pool)}`, ...(r.chance(0.4) ? [`  property c: ${r.pick(pool)}`] : []), ...(dead && r.chance(0.15) ? ["  goal g: reach jobs~DeadLetter"] : [])];
   const svc = [
-    "type MsgKey = opaque", `type Body = ${body}`,
-    "contract Deliver {", "  key m: MsgKey", "  message Job(b: Body)", "  message Ack", "  message Nack", ...(shape === "first" ? ["  message Hello"] : []), `  queue ${queue}`, ...(orderNone ? ["  order none"] : []),
+    "type MsgKey = opaque", ...(keys ? [] : [`type Body = ${int}`]),
+    "contract Deliver {", "  key m: MsgKey", `  message Job(b: ${keys ? "MsgKey" : "Body"})`, "  message Ack", "  message Nack", ...(shape === "first" ? ["  message Hello"] : []), `  queue ${queue}`, ...(orderNone ? ["  order none"] : []),
     `  protocol { initial Ready  Ready ? Job -> Working${shape === "jobs" ? "  Next ? Job -> Working" : ""}  ${moves.map(([s, y]) => `${s} ! ${y.replace(" ", " -> ")}`).join("  ")} }`, "}",
     ...(other ? ["contract More { message Go  message Ok  queue 1  protocol { initial I  I ? Go -> X  X ! Ok -> E } }"] : []),
-    "service W {", `  provides jobs: Deliver max ${r.chance(0.1) ? 2 : 1}${dedup ? " dedup" : ""}`, ...(other ? ["  provides more: More"] : []), "  external ok(b: Body): bool",
+    "service W {", `  provides jobs: Deliver max ${r.chance(0.1) ? 2 : 1}${dedup ? " dedup" : ""}`, ...(other ? ["  provides more: More"] : []), `  external ok(b: ${keys ? "MsgKey" : "Body"}): bool`,
     `  faults { ${faults.join(", ")} }`, ...props, "}"].join("\n") + "\n";
   return { seed, svc, comp: ["component C for W {", ...vars, ...handlers, "}"].join("\n") + "\n", has };
 }

@@ -69,9 +69,9 @@ export function brokerPrograms(): (Program & { paper?: [number, number, number, 
   // the other rows of the table
   const [s2, c2] = family(2, 2);
   add("table: queue worker, dead_letter 2, max 2, kept", sub(s2, ["property handled: never jobs~DeadLetter", "property kept: jobs?Job(b) precedes each jobs~DeadLetter(b)"]), c2, [37, 37, 25, 25]);
-  add("table: always-nack worker, dead_letter 3, max 2", sub(qs, ["max 1", "max 2"]), qn, [1_768, 783, 428, 211]);
+  add("table: always-nack worker, dead_letter 3, max 2", sub(qs, ["max 1", "max 2"]), qn, [1_899, 849, 467, 233]);
   add("table: case broker, max 1", bs, bc, [70, 66, 52, 52]);
-  add("table: case broker, max 2", sub(bs, ["max 1", "max 2"]), bc, [845, 367, 417, 209]);
+  add("table: case broker, max 2", sub(bs, ["max 1", "max 2"]), bc, [860, 379, 432, 221]);
   // test/brokers.ts
   const HANDLED = "  property handled: never jobs~DeadLetter\n";
   const twice = handler("if nacks < 2 and not ok(b) { nacks = nacks + 1  send jobs[m]!Nack } else { send jobs[m]!Ack }", "  var nacks: int[0..2] = 0\n");

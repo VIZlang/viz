@@ -81,7 +81,8 @@ class Rest {
     };
     return same(all, (e) => e.names, (e, f) => [e.color, e.names.map(f)])
       && same(this.s.px ?? [], (m) => opaqueIn(m.a), (m, f) => [m.n, m.r, m.a.map((x) => (isOpaque(x) ? f(x) : x))])
-      && (this.s.uk ?? []).every((ks) => same(ks, (k) => opaqueIn(k), (k, f) => (isOpaque(k) ? f(k) : k)));
+      && (this.s.uk ?? []).every((ks) => same(ks, (k) => opaqueIn(k), (k, f) => (isOpaque(k) ? f(k) : k)))
+      && (this.s.wk ?? []).every((ks) => same(ks, (k) => opaqueIn(k), (k, f) => (isOpaque(k) ? f(k) : k)));
   }
 
   /** What tells the names apart before the conversations do: where in the rest of the state each is. `values`: the opaque
@@ -95,6 +96,7 @@ class Rest {
     if (isOpaque(s.ik)) put(s.ik, "instance");
     s.dd?.forEach((r, i) => { if (isOpaque(r.k)) put(r.k, `record ${i}`); put(r.id, `record ${i}`); r.r.forEach((m, j) => namesOf(m).forEach((x, k) => put(x, `record ${i} ${j} ${k}`))); });
     s.uk?.forEach((ks, i) => ks.forEach((k) => { if (isOpaque(k)) put(k, `used ${i}`); }));
+    s.wk?.forEach((ks, i) => ks.forEach((k) => { if (isOpaque(k)) put(k, `forgotten ${i}`); }));
     s.px?.forEach((m) => m.a.forEach((x, i) => { if (isOpaque(x)) put(x, `memo ${m.n} ${m.r} ${i}`); }));
     return new Map([...at].map(([x, what]) => [x, what.sort().join("; ")]));
   }

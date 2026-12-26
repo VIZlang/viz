@@ -277,7 +277,7 @@ const CHANGES: Record<keyof State, "computed" | readonly StepKind[]> = {
   mon: "computed", tc: "computed", goal: "computed", v: "computed", tm: "computed",
   // a program with a pure external, with dates or with timelines is not one the rules read; what was forgotten is noted
   // only in the replay of a counterexample
-  now: ["time"], ik: [], px: [], dk: [], tl: [], fg: [],
+  now: ["time"], ik: [], px: [], dk: [], tl: [], fg: [], wk: [],
 };
 const FIELDS = Object.entries(CHANGES).filter((x): x is [keyof State, readonly StepKind[]] => x[1] !== "computed");
 const kindOfStep = (a: Action, outcome: string | undefined): StepKind =>

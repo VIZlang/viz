@@ -35,7 +35,7 @@ const wrongCopy = (copy: typeof shareHooks.copy): string => {
   const s = { v: { n: 1 }, mv: ["S"], ev: ["T"], ci: [[m]], co: [[]], last: [m], fb: [1], mon: [0, ["#1"]], goal: [2] };
   // (each optional key of State and of Conv: a key added to either and not to these does not compile)
   const parts: Required<Omit<State, keyof typeof s>> = {
-    cv: [[c as Conv]], ik: "#1", dd: [{ p: 0, k: "#1", id: 1, r: [m] }], uk: [["#1"]], fg: ["x"], px: [["f"]] as unknown as Required<State>["px"], now: 3, tm: [null, 1], tc: [[2]],
+    cv: [[c as Conv]], ik: "#1", dd: [{ p: 0, k: "#1", id: 1, r: [m] }], uk: [["#1"]], wk: [["#1"]], fg: ["x"], px: [["f"]] as unknown as Required<State>["px"], now: 3, tm: [null, 1], tc: [[2]],
     dk: { t: [1], h: [null], ta: [null] }, tl: { h: [1], r: [2] },
   };
   const own: Required<Omit<Conv, keyof typeof c>> = { te: 4, rd: m, nk: 2, gu: 1 };

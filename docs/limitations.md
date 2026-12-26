@@ -214,7 +214,8 @@ suggests. The language reference is [spec.md](spec.md).
     its last committed offset, across keys, is not in the model (docs/spec.md, "Brokers"; planned for 0.4).
   - The search may reach the limit of states, whatever it is, for a message with an instant or a value of a timeline on a port
     with `redeliver`, and for a contract in which the broker may send a message while the last answers of a conversation are on
-    their way (docs/design/f9-redelivery-proof.md, J2 and J3, with their solutions).
+    their way (docs/design/f9-redelivery-proof.md, J2 and J3, with their solutions). The same holds for jobs with the keys of other jobs in
+    their bodies, when only a job that the broker does not send would reach a goal or break a property (J6 there).
   - The broker's adapter has three duties, which `viz check` lists with `proved` (docs/spec.md, "Brokers").
   - The runtime can keep one conversation, with its `dedup` record, for each key it has seen on a port with `redeliver`, and does
     not see a dead letter: neither its monitors nor its trace have that event (docs/design/f9-redelivery-proof.md, section 9; 0.2

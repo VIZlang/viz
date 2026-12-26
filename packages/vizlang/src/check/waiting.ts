@@ -8,8 +8,8 @@ import type { Action } from "../run/step.js";
 import type { ComponentImpl } from "./impl.js";
 
 type Item = { act?: Action; externals?: unknown };
-type Back = Omit<Extract<Action, { type: "redeliver" }>, "type"> & { type: "redeliver" | "resend" };
-/** Whether the action is the return of a message that the search kept without its key */
+type Back = Omit<Extract<Action, { type: "redeliver" }>, "type"> & { type: "redeliver" | "resend" | "env_send"; watch?: boolean[]; start?: true };
+/** Whether the action is a return: of a message that the search kept without its key, or forgot; or a new message with the key of one that it forgot */
 export const comesBack = (a: unknown): a is Back => !!a && (a as Back).from !== undefined;
 
 /** The most runs tried for one trace */
@@ -37,15 +37,23 @@ export function realRun(service: RService, impl: ComponentImpl, trace: readonly 
       if (got) return got;
     }
     // a message forgotten whole may also be one that was not sent before
-    const { key, msg, values } = b;
-    return b.from! < 0 ? go(list.map((x, k) => (k === at ? { ...x, act: { type: "env_send", port: b.port, key: key!, msg: msg!, values: values! } } : x)), named) : null;
+    const { key, msg, values, watch } = b;
+    if (b.from! >= 0 || b.type === "resend") return null; // (a late copy is one of a message sent before)
+    const send: Item = { ...list[at], act: { type: "env_send", port: b.port, key: key!, msg: msg!, values: values!, ...(watch ? { watch } : {}) } };
+    const plain = go([...list.slice(0, at), send, ...list.slice(at + 1)], named);
+    if (plain) return plain;
+    // or the broker still has the message of that key, and gives it up first: nobody sees that end, so the search has no step for it
+    const freed = [...list.slice(0, at), { act: { type: "redeliver", port: b.port, key: key! } as Action }, send, ...list.slice(at + 1)];
+    if (left-- <= 0) return null;
+    const r = run(service, impl, { ...opts, ends: false, atEnd: undefined, trace: freed.slice(0, at + 2) });
+    return r.result === "error" || (r.result === "violation" && at + 2 < freed.length) ? null : go(freed, named);
   };
   return go(trace.filter((x) => (x as Item).act) as Item[], (x) => x);
 }
 
 /** `list` with the message that comes back at `at` the one sent at `j`, which has its fields then */
 function unified(list: Item[], j: number, at: number, types: RType[]): { list: Item[]; named: (text: string) => string } {
-  const { from: _f, values, msg: _g, more: _m, nk: _n, ...bare } = list[at].act as Back, sent = list[j].act as Extract<Action, { type: "env_send" }>;
+  const { from: _f, values, msg: _g, more: _m, nk: _n, watch: _w, start: _s, ...back } = list[at].act as Back, bare = { ...back, type: back.type === "resend" ? "resend" as const : "redeliver" as const }, sent = list[j].act as Extract<Action, { type: "env_send" }>;
   const as = new Map<Value, Value>(), of = (v: Value): Value => { let x = v; while (as.has(x)) x = as.get(x)!; return x; };
   const same = (x: Value, y: Value): void => { const a = of(x), b = of(y); if (a !== b) as.set(b, a); };
   same(sent.key!, bare.key!);

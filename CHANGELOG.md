@@ -1420,10 +1420,11 @@ breaking changes.
   | a property that a dead letter broke, in a program that also answers outside the protocol | violation | `send_outside_protocol`, some steps later | that dead letter is gone, and the other fault shows |
   | a second answer outside the protocol, with `loss` | `send_outside_protocol` | violation of the property | both are true; the other one shows when you correct the first |
   | a message with a field of type `time`, or a contract in which the broker may send while the last answers are on their way | any result | may be `inconclusive` | the search may not end (docs/limitations.md) |
+  | jobs with the keys of other jobs in their bodies, and a goal or a property that only a job which the broker does not send would reach or break | `unreachable_goal`, or proved | may be `inconclusive` | such a step is not taken for a real one, and the search that looks for a real one may not end (docs/limitations.md) |
 
   A program whose states ran out may now have a result, and one with many jobs that wait for an answer may run out. Of 46 broker
   programs of the examples, tests and benchmarks 30 have the same result (29 in the native mode), and of 420 random ones that
-  both take 267 (the same number in the native mode; section 5 of the document has the tables of both). A program without `redeliver` or `dead_letter` has the same output, byte for byte, but for one kind: a contract with
+  both take 263 (264 in the native mode; section 5 of the document has the tables of both). A program without `redeliver` or `dead_letter` has the same output, byte for byte, but for one kind: a contract with
   `read`, in a program without `time`, where a read broke a property in a state that is already a deadlock, or in which a `respond` is owed. `viz check` now
   names the deadlock or the obligation, one step earlier, as `viz run` did. Correct that one, and the property is looked at again. A
   counterexample on a broker port can be longer than the shortest one. New tests: `test/f9-prime.ts`, `test/broker-ledger.ts`.

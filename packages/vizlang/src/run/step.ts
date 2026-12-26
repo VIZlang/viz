@@ -76,6 +76,9 @@ export interface State {
   /** item 9, RR-K: by port, the keys of the conversations that closed, on a port whose contract has `key fresh` (present
    *  only when there is one); a key leaves when its value is nowhere else in the state (item9-proof.md, 6.12) */
   uk?: Value[][];
+  /** by port, the keys of the messages of a broker that the search forgot, while something else in the state has their names (present only
+   *  when there is one): a new message with such a key is a return (f9-redelivery-proof.md, R6 and R7) */
+  wk?: Value[][];
   /** the opaque and ordered values forgotten with a used key or a memo entry, the ordered ones without their `~` (present
    *  only with `noteForgotten`, once there is one): no part of what the state is, so `canonical` leaves it out, and no new
    *  value takes a name in it */
@@ -107,8 +110,9 @@ export type Queue = "to_component" | "from_component";
  *  of the `for` loops whose body does not commute (F3): each the index, among the entries not visited yet in the
  *  collection's order, of the next one; a choice not listed is 0 (the collection's order). */
 export type Action = (
-  /** rule 1: the peer of `port` sends `msg` with `values` */
-  | { type: "env_send"; port: string; msg: string; values: Value[] }
+  /** rule 1: the peer of `port` sends `msg` with `values`. `from`, in the search only: it has the key of a message that the search
+   *  forgot (`State.wk`), so it may be that one coming back, or one that the broker does not send */
+  | { type: "env_send"; port: string; msg: string; values: Value[]; from?: -1 }
   /** rule 2: the peer of `port` takes the first message of the queue from the component (message `index`, out of
    *  order: under `order none`, or with a `reorder` budget) */
   | { type: "env_receive"; port: string; index?: number }
@@ -120,7 +124,7 @@ export type Action = (
   /** rule 7: the network duplicates message `index` of a queue of `port` */
   | { type: "dup"; port: string; queue: Queue; index: number }
   /** rule 8: the client of `port` resends its last message */
-  | { type: "resend"; port: string; key?: Value; from?: number; msg?: string; values?: Value[]; more?: true }
+  | { type: "resend"; port: string; key?: Value; from?: number; msg?: string; values?: Value[]; more?: true; nk?: number; start?: true }
   /** item 9: the client of `port` reads `read` with `values`, the read's parameters and on a port with `from` the
    *  sender: the event `port@read(…)`, with the read's value, happens, and nothing else changes */
   | { type: "read"; port: string; read: string; values: Value[] }
@@ -638,6 +642,8 @@ export class Semantics {
   /** the component is the interpreter's own (isOwnComponent), which never writes into the variables it is given:
    *  a step may share them with its input (`share`) */
   private readonly ownVars: boolean;
+  /** the types of the component's variables, as far as it declares them */
+  private readonly varTypes: Map<string, RType>;
 
   constructor(readonly service: RService, readonly impl: Pick<ComponentImpl, "init" | "hasHandler" | "run" | "read">, readonly opts: SemanticsOptions = {}) {
     this.ports = service.ports;
@@ -667,6 +673,7 @@ export class Semantics {
     })).filter((r) => r.kinds.length);
     const named = [...service.properties.flatMap((pr) => propEvents(pr.p)), ...service.goals.flatMap((g) => g.seq)].filter((e) => e.dir === "@");
     this.readNames = this.ports.map((p) => (p.contract.reads ?? []).map((r) => r.name).filter((r) => named.some((e) => e.port === p.name && e.msg === r)));
+    this.varTypes = new Map((decl?.vars ?? []).map((v) => [v.name, v.type]));
     this.dclocks = opts.clocks ?? decl?.clocks ?? [];
     {
       const seen = new Map<string, { name: string; R: number; N: number }>();
@@ -1047,7 +1054,7 @@ export class Semantics {
   private enabledConv(s: State, i: number, values: (t: RType) => Value[], out: Action[]) {
     const p = this.ports[i], port = p.name, kind = this.kind[i];
     const cs = s.cv![i];
-    const sends = (st: string, key: { key?: Value }) => {
+    const sends = (st: string, key: { key?: Value; from?: -1 }) => {
       for (const [dm] of p.contract.trans.get(st)!) {
         if (dm[0] !== Semantics.peerSendDir(p)) continue;
         const msg = dm.slice(1);
@@ -1060,7 +1067,10 @@ export class Semantics {
     for (const c of open) if (this.maySend(s, i, c)) sends(c.ev, this.keyProp(i, c.k));
     if (this.mayOpen(s, i)) {
       const keys = kind === "exchange" ? [null] : kind === "inst" ? [s.ik!] : values(p.contract.key!.type).filter((v) => v !== null && !open.some((c) => c.k === v));
-      for (const k of keys) if (this.freeKey(s, i, k)) sends(p.contract.initial, this.keyProp(i, k));
+      for (const k of keys) if (this.freeKey(s, i, k)) {
+        if (!s.wk?.[i].includes(k)) sends(p.contract.initial, this.keyProp(i, k));
+        else if (this.hasKey(s, i, k)) sends(p.contract.initial, { ...this.keyProp(i, k), from: -1 });
+      }
     }
     for (const c of cs) if (c.co.length) out.push({ type: "env_receive", port, ...this.keyProp(i, c.k) });
     for (const c of cs) if (c.ci.length && !this.noPlace(s, i, c)) this.delivers(i, c.ci[0], { type: "deliver", port, ...this.keyProp(i, c.k) }, out);
@@ -1205,10 +1215,12 @@ export class Semantics {
     return (this.dead[port] ??= has(this.service.properties.map((q) => q.p)) || has(this.service.goals.map((g) => g.seq)));
   }
   private dead: Record<string, boolean> = Object.create(null);
-  /** Whether the search forgets waiting messages of port `i`: of an opaque key */
+  /** Whether the search forgets waiting messages of port `i`: of an opaque key, and only where the component never sends first. (A message waits in the
+   *  initial state of the protocol, so there the component could send into a conversation that was forgotten: Lemma X.) */
   private forgetsAt(i: number): boolean {
     const p = this.ports[i], bk = this.brokerOf(p.name);
-    return !!bk && !!this.opts.brokerSearch && !this.opts.keepWaiting && searchHooks.forget && this.kind[i] === "keyed" && p.contract.key!.type.k === "opaque";
+    return !!bk && !!this.opts.brokerSearch && !this.opts.keepWaiting && searchHooks.forget && this.kind[i] === "keyed" && p.contract.key!.type.k === "opaque"
+      && ![...p.contract.trans.get(p.contract.initial)!.keys()].some((dm) => dm[0] === Semantics.peerRecvDir(p));
   }
   /** Forgets, after a step, what a waiting message has that nothing else in the state names. When nobody sees its dead letter, the
    *  message itself: it comes back as a new message that has any count of deliveries behind it (`backs`). Else the key and the
@@ -1219,7 +1231,7 @@ export class Semantics {
     this.ports.forEach((p, i) => {
       const cs = s.cv?.[i];
       if (!this.forgetsAt(i) || !cs!.some((c) => awaits(c) && c.k !== null)) return;
-      const named = opaqueIn({ ...s, px: null, uk: null, fg: null, dd: null, cv: s.cv!.map((x) => x.filter((c) => !awaits(c))) });
+      const named = opaqueIn({ ...s, px: null, uk: null, fg: null, dd: null, wk: null, cv: s.cv!.map((x) => x.filter((c) => !awaits(c))) });
       const next = (ev: string, m: string) => p.contract.trans.get(ev)!.get(Semantics.peerSendDir(p) + m);
       const kept: Conv[] = [], kinds: Conv[] = [], count = new Map<string, number>();
       for (const c of cs!) {
@@ -1229,6 +1241,7 @@ export class Semantics {
         if (c.k !== null) {
           any = true;
           if (this.opts.noteForgotten) this.note(s, [c.k, ...c.rd!.a]);
+          (s.wk ??= this.ports.map(() => []))[i].push(c.k); // (`tidy` takes it out when nothing has its name)
           if (!this.deadSeen(p.name) && (next(c.ev, c.rd!.m) ?? c.ev) === next(p.contract.initial, c.rd!.m)) continue;
         }
         const blank = (m: Msg): Msg => ({ ...m, a: m.a.map((v, k) => (named1(fields[k].type) ? null : v)) });
@@ -1244,17 +1257,26 @@ export class Semantics {
     });
     return any;
   }
-  /** The returns of the messages forgotten whole: a new message (`env_send`) but for the broker's count, which is from 2 to
-   *  `dead_letter N` with the delivery. Without `dead_letter` nothing tells the two apart. */
+  /** The returns of the messages forgotten whole, each the step of `viz run` with that message. The broker sends it again (`redeliver`; `nk` counts that
+   *  delivery, so it is from 2 to `dead_letter N`; without `dead_letter` nothing tells it from a new message). Or, with a `dup`
+   *  left, a late copy of it comes (`resend`), also while the port has no place: `nk` is then the count that it waited with, and one more than `N` when its last `Nack` was
+   *  taken; `start`: the peer's side was back at the start of the protocol, as after a `Nack`. */
   private backs(s: State, i: number, open: number, values: (t: RType) => Value[], out: Action[]): void {
-    const p = this.ports[i], n = this.brokerOf(p.name)?.deadLetter ?? 0;
-    if (n < 2 || !this.forgetsAt(i) || this.deadSeen(p.name) || open >= this.room(i) || this.held(s, i, null)) return;
+    const p = this.ports[i], n = this.brokerOf(p.name)?.deadLetter;
+    if (!this.forgetsAt(i) || this.deadSeen(p.name) || open >= this.room(i)) return;
+    const dup = this.budget(s, "dup", i) >= 0, to = (k: number) => Array.from({ length: k }, (_x, x) => ({ nk: x + 1 })), ways: { type: "redeliver" | "resend"; nk?: number; start?: true }[] = [];
+    if (!this.held(s, i, null)) ways.push(...to(n ?? 0).slice(1).map((x) => ({ type: "redeliver" as const, ...x })));
+    if (dup) for (const x of n !== undefined ? to(n + 1) : [{}]) {
+      if (n === undefined || (x as { nk: number }).nk <= n) ways.push({ type: "resend", ...x });
+      if (!isDeliver(p) || (n !== undefined && (x as { nk: number }).nk > n)) ways.push({ type: "resend", ...x, start: true });
+    }
+    if (!ways.length) return;
     for (const dm of p.contract.trans.get(p.contract.initial)!.keys()) {
       if (dm[0] !== Semantics.peerSendDir(p)) continue;
       const fields = p.contract.messages.get(dm.slice(1))!.fields;
       if (fields.some((f) => f.type.k === "time" || f.type.k === "timeline")) continue;
       const bodies = product(this.offered(p, `?${dm.slice(1)}`, fields, values));
-      for (const key of this.unwatched(s, i, values)) for (const vs of bodies) for (let nk = 2; nk <= n; nk++) out.push({ type: "redeliver", port: p.name, key, from: -1, msg: dm.slice(1), values: vs, nk });
+      for (const key of this.unwatched(s, i, values)) for (const vs of bodies) for (const way of ways) out.push({ ...way, port: p.name, key, from: -1, msg: dm.slice(1), values: vs });
     }
   }
   /** The keys that a message kept or forgotten may have: a new one, or one in the state that no property watches and no conversation
@@ -1262,7 +1284,18 @@ export class Semantics {
   private unwatched(s: State, i: number, values: (t: RType) => Value[]): Value[] {
     const watched = new Set(s.mon.flatMap((m, j) => (Array.isArray(m) && this.service.properties[j].forEach && m[0] === 1 ? [m[1]] : [])));
     const present = opaqueIn(s), all = values(this.ports[i].contract.key!.type), fresh = all.find((v) => !present.has(v as string));
-    return all.filter((v) => v === fresh || (present.has(v as string) && !watched.has(v) && !s.cv![i].some((c) => c.k === v)));
+    return all.filter((v) => v === fresh || (present.has(v as string) && !watched.has(v) && !s.cv![i].some((c) => c.k === v) && (!s.wk?.[i].includes(v) || this.hasKey(s, i, v))));
+  }
+  /** Whether a place of the type of the keys of port `i` may have the name `k`: false when only places of other types have it. (The
+   *  search has one list of names for all the opaque types: f9-redelivery-proof.md, Lemma U.) */
+  private hasKey(s: State, i: number, k: Value): boolean {
+    const key = this.ports[i].contract.key!.type, mine = (t: RType) => t.k === "opaque" && t.name === (key as { name: string }).name;
+    const inMsg = (j: number, m: Msg | null | undefined) => !!m && m.a.some((v, x) => v === k && mine(this.ports[j].contract.messages.get(m.m)!.fields[x].type));
+    const has = (x: unknown) => opaqueIn(x).has(k as string);
+    if (Object.entries(s.v).some(([name, v]) => has(v) && (typeof v !== "string" || mine(this.varTypes.get(name) ?? key)))) return true;
+    if (s.cv!.some((cs, j) => cs.some((c) => (c.k === k && mine(this.ports[j].contract.key?.type ?? key)) || [...c.ci, ...c.co, c.last, c.rd].some((m) => inMsg(j, m))))) return true;
+    if ([s.ci, s.co].some((qs) => qs.some((q, j) => q.some((m) => inMsg(j, m)))) || s.last.some((m, j) => inMsg(j, m))) return true;
+    return has([s.mon, s.ik, s.dd, s.px]); // (their types are not looked at: a name there is taken for a key's, and the return is then checked)
   }
   /** The returns of the messages kept without their keys. The opaque and ordered fields are any. */
   private recalls(s: State, i: number, open: number, values: (t: RType) => Value[], out: Action[]): void {
@@ -1282,13 +1315,14 @@ export class Semantics {
     });
   }
   /** A message kept without its key has its conversation again, with the key `key` and the fields `values`; one forgotten whole has it
-   *  with its `nk`-th delivery on the way. */
-  private recall(n: State, i: number, { key: k, from, msg, values: vs, nk, more }: Extract<Action, { type: "redeliver" }>): void {
+   *  with its `nk`-th delivery on the way, or as it waited, before a late copy comes (`backs`). */
+  private recall(n: State, i: number, { type, key: k, from, msg, values: vs, nk, more, start }: Omit<Extract<Action, { type: "resend" }>, "type"> & { type: "redeliver" | "resend" }): void {
     const key = k!, values = zeroed(vs!), p = this.ports[i];
     if (this.opts.noteForgotten) this.note(n, [key, ...values]); // (its name is that of a message sent before: no other gets it)
     if (from! < 0) {
       const m: Msg = { m: msg!, a: values, ...(p.dedup ? { id: this.freshId(n) } : {}) };
-      n.cv![i].push({ k: key, o: 0, mv: p.contract.initial, ev: p.contract.trans.get(p.contract.initial)!.get(Semantics.peerSendDir(p) + msg!)!, ci: [m], co: [], last: { ...m, a: [...m.a] }, rd: body(m), nk: nk! });
+      const due = type === "resend" && nk !== undefined && nk > this.brokerOf(p.name)!.deadLetter!;
+      n.cv![i].push({ k: key, o: 0, mv: p.contract.initial, ev: start ? p.contract.initial : p.contract.trans.get(p.contract.initial)!.get(Semantics.peerSendDir(p) + msg!)!, ci: type === "redeliver" ? [copyOf(m)] : [], co: [], last: { ...m, a: [...m.a], ...(due ? { g: 1 as const } : {}) }, rd: body(m), ...(nk ? { nk } : {}) });
       return;
     }
     const cs = n.cv![i], f = cs[from!], rec = n.dd?.find((r) => r.p === i && r.k === null && r.id === f.rd!.id);
@@ -1671,12 +1705,13 @@ export class Semantics {
     const cs = n.cv![i];
     let ci = this.convIndex(n, i, key);
     if ((a.type === "redeliver" || a.type === "resend") && a.from !== undefined) { // a message kept without its key comes back
-      this.recall(n, i, a as Extract<Action, { type: "redeliver" }>);
-      if (a.from < 0) return { k: "ok", state: n, events: [] };
+      this.recall(n, i, a);
+      if (a.from < 0 && a.type === "redeliver") return { k: "ok", state: n, events: [] };
       return this.stepConv(n, s, i, { type: a.type, port: a.port, key: a.key }, externals, watch);
     }
     if (a.type === "env_send" && this.usedKey(n, i, key)) throw new Error(`env_send ${a.port}: a conversation of the key ${JSON.stringify(key)} closed, and 'key fresh' opens no other with it`);
     if (a.type === "env_send" && ci < 0) { // a new conversation
+      if (n.wk?.[i].includes(key!) && a.from === undefined) throw new Error(`internal error: env_send ${a.port}: the search forgot a message of the key ${JSON.stringify(key)}`);
       if (cs.filter((c) => !awaits(c)).length >= this.room(i)) throw new Error(`env_send ${a.port}: no room for another conversation`);
       cs.push({ k: key!, o: 0, mv: p.contract.initial, ev: p.contract.initial, ci: [], co: [], last: null });
       ci = cs.length - 1;
@@ -2117,9 +2152,15 @@ export class Semantics {
     }
     // item 9: a used key whose value nothing else holds is forgotten (item9-proof.md, Lemma K)
     if (s.uk && !this.opts.keepUsed) {
-      const present = textsIn({ ...s, uk: null, fg: null });
+      const present = textsIn({ ...s, uk: null, wk: null, fg: null });
       if (this.opts.noteForgotten) this.note(s, s.uk.flat().filter((k) => !present.has(k as string)));
       s.uk = s.uk.map((ks) => ks.filter((k) => present.has(k as string)));
+    }
+    // F9', R6: the key of a forgotten message goes when nothing else has its name, or with a conversation of that key
+    if (s.wk) {
+      const present = opaqueIn({ ...s, uk: null, wk: null, fg: null });
+      const left = s.wk.map((ks, i) => [...new Set(ks)].filter((k) => present.has(k as string) && !s.cv![i].some((c) => c.k === k)));
+      if (left.some((ks) => ks.length)) s.wk = left; else delete s.wk;
     }
   }
 
@@ -2262,7 +2303,7 @@ export class Semantics {
     const px = s.px!;
     delete s.px;
     // (a used key is no place of its value: it is forgotten itself when no other holds it)
-    const present = textsIn({ ...s, uk: null, fg: null });
+    const present = textsIn({ ...s, uk: null, wk: null, fg: null });
     s.px = px.filter((m) => this.pure.get(m.n)!.every((k) => m.a[k] === null || present.has(m.a[k] as string)));
     if (this.opts.noteForgotten) this.note(s, px.filter((m) => !s.px!.includes(m)).flatMap((m) => m.a));
   }

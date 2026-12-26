@@ -119,6 +119,7 @@ export function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow =
   }
   // item 9, RR-K: the used keys, each elsewhere in the state (the memo included), so named already, and sorted: their order changes nothing
   if (s.uk) out.uk = s.uk.map((ks) => (ks.map(rv) as Value[]).sort());
+  if (s.wk) out.wk = s.wk.map((ks) => (ks.map(rv) as Value[]).sort());
   return { key: JSON.stringify(out), values: [...vmap.keys()] };
 }
 
@@ -211,7 +212,7 @@ const byText = (a: unknown, b: unknown) => { const x = JSON.stringify(a), y = JS
 
 /** The keys of a state in the stored form, and those of each kind of record in it (a conversation, a message, a record of a
  *  `dedup` port, an entry of the memo), in the order `canonical` writes them. */
-const STATE_KEYS = ["v", "mv", "ev", "ci", "co", "last", "fb", "mon", "goal", "cv", "ik", "now", "tm", "tc", "dk", "tl", "dd", "px", "uk"];
+const STATE_KEYS = ["v", "mv", "ev", "ci", "co", "last", "fb", "mon", "goal", "cv", "ik", "now", "tm", "tc", "dk", "tl", "dd", "px", "uk", "wk"];
 const CONV_KEYS = ["k", "o", "mv", "ev", "ci", "co", "last", "te", "rd", "nk", "gu"];
 const MSG_KEYS = ["m", "a", "d", "id", "g"];
 const DED_KEYS = ["p", "k", "id", "r"];
@@ -301,7 +302,7 @@ export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: numb
       1 | (omitted(s.mv) ? 0 : 2) | (omitted(s.ev) ? 0 : 4) | 8 | 16 | 32 | (omitted(s.fb) ? 0 : 64) | 128 | (omitted(s.goal) ? 0 : 256) |
       (s.cv ? 1 << 9 : 0) | (s.ik !== undefined && !omitted(s.ik) ? 1 << 10 : 0) |
       (timedNow && !omitted(s.now) ? 1 << 11 : 0) | (timedNow && !omitted(s.tm) ? 1 << 12 : 0) | (timedNow && !omitted(s.tc) ? 1 << 13 : 0) |
-      (s.dk && !omitted(s.dk) ? 1 << 14 : 0) | (s.tl && !omitted(s.tl) ? 1 << 15 : 0) | (s.dd ? 1 << 16 : 0) | (s.px ? 1 << 17 : 0) | (s.uk ? 1 << 18 : 0)));
+      (s.dk && !omitted(s.dk) ? 1 << 14 : 0) | (s.tl && !omitted(s.tl) ? 1 << 15 : 0) | (s.dd ? 1 << 16 : 0) | (s.px ? 1 << 17 : 0) | (s.uk ? 1 << 18 : 0) | (s.wk ? 1 << 19 : 0)));
     // v: canonical keeps every own key, '__proto__' as data, so the encoder writes each as it is
     const vs = s.v as Record<string, unknown>;
     const ks = Object.keys(vs);
@@ -391,6 +392,7 @@ export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: numb
       w.field(17, a);
     }
     if (s.uk) { a = w.mark(); w.json(s.uk.map((ks) => (ks.map(rv) as Value[]).sort())); w.field(18, a); }
+    if (s.wk) { a = w.mark(); w.json(s.wk.map((ks) => (ks.map(rv) as Value[]).sort())); w.field(19, a); }
     return vn.size;
   };
 }
@@ -621,7 +623,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
    *  entries, which it then sorted (docs/design/item11-timed.md, 3.3). With at most one such value it is the last one named,
    *  so `canonical` is not needed to know the order. */
   const presentIn = (s: State, n: number): string[] =>
-    host || (timed && n > 1 && s.px && s.px.length > 1 && opaqueIn({ ...s, px: null, uk: null }).size < n - 1) ? canonical(s, colls, owidth).values : opaqueNames1(n);
+    host || (timed && n > 1 && s.px && s.px.length > 1 && opaqueIn({ ...s, px: null, uk: null, wk: null }).size < n - 1) ? canonical(s, colls, owidth).values : opaqueNames1(n);
 
   /** The successors of `s` (with zone `z`, with time) in a fixed order, through `sink`; or the first violation. Every
    *  combination of external results, of `for each` choices and of the sides of a guard on time is a separate
@@ -1020,7 +1022,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     if (r.result !== "inconclusive") return { ...r, ...("states" in r ? { states: spent + r.states } : {}), ...ms() };
     return r.code === "limit.state_budget" ? { ...budget, states: spent + r.states, ...ms() } : { ...r, max_states: maxStates, ...ms() };
   };
-  const mayMiss = Object.values(service.broker ?? {}).some((b) => b.deadLetter !== undefined);
+  /** whether a trace may have a return: a port with a broker forgets messages (without `dead_letter` too: R7) */
+  const mayMiss = Object.values(service.broker ?? {}).some((b) => b.redeliver || b.deadLetter !== undefined);
 
   /** The chain of states from the initial one to `id`. */
   const chainTo = (id: number) => {

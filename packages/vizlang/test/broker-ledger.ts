@@ -5,16 +5,19 @@
 import fs from "node:fs";
 import { parseArgs } from "node:util";
 import type { CheckOptions } from "../src/check/explore.js";
+import { DslComponent } from "../src/check/impl.js";
 import { check, runComponent, type OracleResult } from "../src/check/oracle.js";
 import { disposePools, parStats } from "../src/check/par.js";
+import { orderedIn } from "../src/lang/ordered.js";
+import { comesBack } from "../src/check/waiting.js";
 import { Renderer } from "../src/run/render.js";
 import type { RType, Value } from "../src/lang/typecheck.js";
-import { isFault, Semantics, searchHooks, type State } from "../src/run/step.js";
+import { type Action, isFault, Semantics, searchHooks, type State, type StepResult } from "../src/run/step.js";
 import { corpus, load } from "./broker-corpus.js";
 import { Explorer } from "./broker-explorer.js";
 import { BELL, CLOCK, component, deliver, ledgerPrograms, service, type LedgerProgram } from "./broker-ledger-programs.js";
 import { Broker, compare, source, Steps, type Setup, type Transition } from "./broker-model.js";
-import { generateBroker } from "./broker-random.js";
+import { generateBroker, generateReplies } from "./broker-random.js";
 import { generateFrontend } from "./differential/generate-frontend.js";
 import { eachMutant, type Mutation } from "./mutant.js";
 
@@ -133,6 +136,136 @@ function coming(run: Check, Sem: typeof Semantics, p: { svc: string; comp: strin
   return bad;
 }
 
+// ------------------------------------------------------------------ a trace without a return is a run (Lemma X)
+/** Programs whose messages have keys in their bodies, and whose component compares and keeps both: what still names a forgotten message then decides. */
+function named(n: number): { name: string; svc: string; comp: string } {
+  const { rnd, pick } = random(n), two = rnd(4) === 0, body = rnd(5) ? "K" : "Body", dead = rnd(3), same = body === "K", first = same && rnd(4) === 0;
+  const test = () => pick(["last == m", "last == none", "st == 0", "st == 1", "st == 2", ...(same ? ["b == last", "m == other", "b == m", "b == other"] : ["b == other"])]);
+  const change = () => pick(["", "last = m", "last = none", "st = 0", "st = 1", "st = 2", "other = b", "other = none", ...(same ? ["last = b", "other = m"] : [])]);
+  const answer = () => pick(["send jobs[m]!Nack", "send jobs[m]!Nack", "send jobs[m]!Nack", "send jobs[m]!Ack"]);
+  const block = (d: number): string => (d && rnd(5) ? `if ${test()} { ${change()}  ${block(d - 1)} } else { ${change()}  ${block(d - 1)} }` : `${change()}  ${answer()}`);
+  const to = pick(["b", "b", "other"]), hello = first ? `  if ${pick(["st == 1", "st == 2", "b == last"])} and ${to} != none and ${to} != m { send jobs[${to}]!Hello  send jobs[${to}]!${pick(["Ack", "Nack"])}  ${pick(["", "other = none"])} }` : ""; // (the component speaks first)
+  const faults = ["redeliver on jobs", ...(dead ? [`dead_letter ${dead} on jobs`] : []), ...(rnd(5) ? [] : ["loss 1 on jobs"]), ...(rnd(3) ? [] : ["dup 1 on jobs"]), ...(two ? ["redeliver on more"] : [])];
+  const asks = pick(["goal g: reach jobs!Ack", "goal g: reach jobs!Nack, jobs!Ack, jobs!Nack", "goal g: reach jobs!Ack, jobs!Ack", "property p: never jobs!Ack", "property p: at_most 2 jobs!Nack", "property p: for each k: at_most 1 jobs[k]!Nack", ...(dead ? ["goal g: reach jobs~DeadLetter", "property p: at_most 1 jobs~DeadLetter"] : [])]);
+  return { name: `keys in bodies, ${n}`, svc: `type K = opaque\ntype Body = opaque\n${deliver({ body: `b: ${body}`, ...(first ? { queue: 3, messages: "message Hello", more: "Ready ! Hello -> Said  Said ! Ack -> Done  Said ! Nack -> Ready" } : {}) })}${two ? "contract More { key m: K  message Go(b: K)  message Ack  message Nack  queue 1  protocol { initial R  R ? Go -> W  W ! Ack -> D  W ! Nack -> R } }\n" : ""}
+service W { provides jobs: Deliver max ${1 + rnd(2)}${rnd(4) ? "" : " dedup"}  ${two ? "provides more: More max 1" : ""}  faults { ${faults.join(", ")} }  ${asks} }`,
+    comp: `component C for W { var st: int[0..2] = 0  var last: K  var other: ${body}  on jobs[m]?Job(b) { ${block(3)}${hello} }  ${two ? `on more[m]?Go(b) { ${pick(["", "last = b", "last = m"])}  send more[m]!${pick(["Ack", "Nack"])} }` : ""} }` };
+}
+/** An action as the lists of steps here have it */
+const step = (x: Action): string => [x.type, x.port, x.key, ...("values" in x ? x.values ?? [] : []), ...((x as { index?: number }).index ? [`at ${(x as { index?: number }).index}`] : [])].filter((v) => v !== undefined && v !== null).join(" ");
+/** A walk of the search (`A`) in which nothing returns, each step made by the step function of `viz run` too (`E`): it has the step, with the same events, and the
+ *  component is in the same state. Null, or the step that is the search's alone. `n` counts the steps, and those that a return was left out of. */
+function walk(Sem: typeof Semantics, p: { name: string; svc: string; comp: string }, seed0: number, n = { steps: 0, kept: 0 }, length = 24, script?: readonly string[]): string | null {
+  const { service, component: c } = load(p.name, p.svc, p.comp), { rnd } = random(seed0), impl = new DslComponent(c, service);
+  const a = new Sem(service, impl, { brokerSearch: true, noteForgotten: true }), e = new Sem(service, impl, {});
+  if (a.timed || a.lines.length || c.per) return null;
+  const s0 = a.initial(), t0 = e.initial();
+  if (s0.k !== "ok" || t0.k !== "ok") return null;
+  let s = s0.state, t = t0.state, top = 0, high = 0; // (a value that left the state is not named again: `viz run` still knows what an external said of it)
+  const said: string[] = [];
+  for (let k = 0; k < length; k++) {
+    const own = [...new Set(JSON.stringify({ ...s, fg: null }).match(/#\d+/g) ?? [])], fresh = [`#${top + 1}`, `#${top + 2}`], dates = [...orderedIn(s), `~${high + 1}`];
+    const values = (x: RType): Value[] => (x.k === "opaque" ? [...own, ...fresh] : x.k === "enum" ? x.values : x.k === "bool" ? [false, true] : x.k === "int" ? [x.lo, x.hi] : x.k === "ordered" ? dates : [null]);
+    const all = a.enabled(s, values), may = all.filter((x) => !comesBack(x));
+    if (all.length > may.length && s.wk) n.kept++;
+    if (!may.length) break;
+    // (half of the time a message with a name that the state has: what a forgotten key can break)
+    const sends = may.filter((x) => x.type === "env_send" && own.includes(x.key as string)), from = sends.length && rnd(2) ? sends : may, act = script ? may.find((x) => step(x) === script[k]) : from[rnd(from.length)];
+    if (!act) break;
+    const watch: boolean[] = [], ext: boolean[] = [], order: number[] = [];
+    let r = a.step(s, act, ext, { fork: true });
+    while (r.k === "need_external" || r.k === "need_watch" || r.k === "need_order") {
+      if (r.k === "need_external") ext.push(rnd(2) === 0); else if (r.k === "need_watch") watch.push(rnd(2) === 0); else order.push(rnd(r.n));
+      r = a.step(s, { ...act, watch, order }, ext, { fork: true });
+    }
+    said.push(JSON.stringify({ ...act, ...(watch.length ? { watch } : {}) }));
+    if (r.k !== "ok" && r.k !== "violation") break;
+    const wrong = (why: string) => `${p.name}, walk ${seed0}: ${why}: ${said.join(" ")}`;
+    let q: typeof r;
+    try { q = e.step(t, { ...act, watch, order }, ext) as typeof r; } catch (x) { return wrong(`viz run has no such step (${(x as Error).message})`); }
+    if (q.k !== r.k || JSON.stringify(q.events) !== JSON.stringify(r.events)) return wrong(`${r.k} ${JSON.stringify(r.events)} of the search, ${q.k} ${JSON.stringify(q.events)} of viz run`);
+    n.steps++;
+    if (r.k === "violation" || q.k === "violation") break;
+    s = r.state; t = q.state;
+    if (JSON.stringify([s.v, s.mon, s.goal]) !== JSON.stringify([t.v, t.mon, t.goal])) return wrong("another state of the component");
+    for (const x of said.at(-1)!.match(/#\d+/g) ?? []) top = Math.max(top, Number(x.slice(1)));
+    for (const x of said.at(-1)!.match(/~\d+/g) ?? []) high = Math.max(high, Number(x.slice(1)));
+  }
+  return null;
+}
+/** The other way (Lemma S): a run of `viz run` (`E`, with the search's bound of the conversations), and all the states of the search that go with it. For each step of
+ *  `E` the search has one with the same events and the same state of the component; the end of a message that nobody sees is no step there. Null, or the step
+ *  that the search has not. Each name is of one type (Lemma U). */
+function follow(Sem: typeof Semantics, p: { name: string; svc: string; comp: string }, seed0: number, n = { steps: 0, kept: 0 }, length = 30): string | null {
+  const { service, component: c } = load(p.name, p.svc, p.comp), { rnd } = random(seed0), impl = new DslComponent(c, service);
+  const a = new Sem(service, impl, { brokerSearch: true }), e = new Sem(service, impl, { brokerSearch: true, keepWaiting: true });
+  if (a.timed || a.lines.length || c.per || /ordered|time/.test(p.svc)) return null;
+  const s0 = a.initial(), t0 = e.initial();
+  if (s0.k !== "ok" || t0.k !== "ok") return null;
+  let set = [s0.state], t = t0.state, top = 0;
+  const type = new Map<string, string>(), says = new Map<string, boolean>(), said: string[] = [], name = (x: RType) => (x as { name: string }).name;
+  const told = (r: StepResult): string => JSON.stringify([r.k, "events" in r ? r.events.filter((x) => x.msg !== "DeadLetter" || p.svc.includes(`${x.port}~DeadLetter`)) : 0]);
+  const own = (s: State) => JSON.stringify([s.v, s.mon, s.goal]);
+  for (let k = 0; k < length; k++) {
+    const has = [...new Set(JSON.stringify(t).match(/#\d+/g) ?? [])], fresh = new Map<string, string>();
+    const only = (names: readonly string[]) => (x: RType): Value[] => (x.k !== "opaque" ? (x.k === "enum" ? x.values : x.k === "bool" ? [false, true] : x.k === "int" ? [x.lo, x.hi] : [null]) : names.filter((v) => type.get(v) === name(x)));
+    const values = (x: RType): Value[] => { if (x.k === "opaque" && !fresh.has(name(x))) { const v = `#${++top}`; fresh.set(name(x), v); type.set(v, name(x)); } return only([...has, ...fresh.values()])(x); };
+    const all = e.enabled(t, values), takes = all.filter((x) => x.type === "env_receive"), own1 = all.filter((x) => x.type === "env_send" && has.includes(x.key as string)), rest = all.filter((x) => x.type !== "env_send");
+    // (an answer is taken first, as the search does it: Lemma T)
+    const from = takes.length ? takes : rest.length && rnd(5) < 3 ? rest : own1.length && rnd(2) ? own1 : all;
+    if (!from.length) break;
+    const act = from[rnd(from.length)], j = service.ports.findIndex((x) => x.name === act.port), was = t.cv?.[j]?.find((x) => x.k === act.key), picks = new Map<string, boolean>();
+    const run = (sem: Semantics, s: State, x: Action): StepResult => { // the choices of a `for each` are those of the run
+      for (const watch: boolean[] = [], order: number[] = [], ext: boolean[] = []; ;) {
+        const r = sem.step(s, { ...x, watch, order }, ext, { fork: true });
+        if (r.k === "need_order") order.push(0);
+        else if (r.k === "need_external") { const id = JSON.stringify([service.pure?.includes(r.name) ? "" : k, r.name, r.args]); if (!says.has(id)) says.set(id, rnd(2) === 0); ext.push(says.get(id)!); }
+        else if (r.k === "need_watch") { const id = `${r.property} ${r.value}`; if (!picks.has(id)) picks.set(id, sem === e && rnd(3) === 0); watch.push(picks.get(id)!); } else return r;
+      }
+    };
+    const r = run(e, t, act), next = new Map<string, State>();
+    said.push(JSON.stringify(act));
+    if (r.k !== "ok" && r.k !== "violation") break;
+    const names = [act.key, ...(act.type === "env_send" ? act.values : was?.rd?.a ?? [])].filter((v): v is string => typeof v === "string"), count = r.k === "ok" ? r.state.cv?.[j]?.find((x) => x.k === act.key)?.nk : undefined;
+    const on = act.type === "deliver" ? was?.ci : act.type === "env_receive" ? was?.co : act.type === "lose" ? (act.queue === "to_component" ? was?.ci : was?.co) : undefined, replay = service.ports[j]?.dedup && !!on?.[(act as { index?: number }).index ?? 0]?.d;
+    // (without that copy the others have another place in their queue: what an action takes is then its message)
+    const place = (z: State, x: Action): unknown => {
+      const { index, from: _f, ...rest } = x as Action & { index?: number; from?: number }, c1 = z.cv?.[j]?.find((y) => y.k === x.key), m = service.ports[j]?.dedup && index !== undefined && (x.type === "env_receive" || (x as { queue?: string }).queue === "from_component" ? c1?.co : c1?.ci)?.[index];
+      return m ? { ...rest, m: [m.m, m.a] } : { ...rest, index };
+    };
+    let ended = false;
+    for (const s of set) {
+      const back = (act.type === "redeliver" || act.type === "resend") && !s.cv?.[j].some((x) => x.k === act.key);
+      // (a step with a message that the search forgot, which nobody sees, may be none of it: also a redelivery that the `dedup` record answers,
+      // and the copy of it that is still on its way before a new message of the key)
+      if (act.type !== "env_send" && act.key !== undefined && (replay || !s.cv?.[j].some((x) => x.k === act.key)) && r.k === "ok" && told(r) === told({ k: "ok", state: s, events: [] }) && own(r.state) === own(s)) next.set(JSON.stringify(s), s);
+      for (const x of a.enabled(s, only(names))) {
+        if (x.port !== act.port || x.key !== act.key) continue;
+        if (back) { if (!(x.type === "env_send" || comesBack(x)) || JSON.stringify((x as { values?: Value[] }).values) !== JSON.stringify(was!.rd!.a)) continue; } else if (JSON.stringify(place(s, x)) !== JSON.stringify(place(t, act))) continue;
+        const q = run(a, s, x);
+        if (told(q) !== told(r)) continue;
+        if (q.k !== "ok" || r.k !== "ok") { ended = true; continue; }
+        const nk = q.state.cv?.[j]?.find((y) => y.k === act.key)?.nk;
+        if (own(q.state) === own(r.state) && (!back || nk === count || nk === undefined || (count ?? 0) > (service.broker?.[act.port!]?.deadLetter ?? 0))) { next.set(JSON.stringify(q.state), q.state); if (comesBack(x)) n.kept++; }
+      }
+    }
+    if (ended) break;
+    if (!next.size) return `${p.name}, run ${seed0}: the search has no such step, with ${told(r)}: ${said.join(" ")}`;
+    n.steps++;
+    if (r.k !== "ok") break;
+    set = [...next.values()].slice(0, 200); t = r.state;
+  }
+  return null;
+}
+/** The component speaks first, to #1, which the body of #3 names while the broker keeps a job of it, and ends that conversation; then another job of #1 comes, which the
+ *  broker does not send. (That contract has no bound of the conversations, so no search of it ends: the steps are given.) */
+const SPOKEN = ["env_send jobs #1 #2", "deliver jobs #1", "env_receive jobs #1", "env_send jobs #3 #1", "deliver jobs #3", "env_receive jobs #3", "redeliver jobs #3", "deliver jobs #3", "env_receive jobs #3",
+  "env_send more", "deliver more", "env_receive jobs #1", "env_receive jobs #1", "env_send jobs #1 #4", "deliver jobs #1"];
+const spoken = (Sem: typeof Semantics, n?: { steps: number; kept: number }): string | null => walk(Sem, ledgerPrograms.find((x) => x.name === "a component that speaks first to a key that the broker keeps")!, 0, n, SPOKEN.length, SPOKEN);
+const WALKS = 12;
+const follows = (Sem: typeof Semantics, p: { name: string; svc: string; comp: string }, n?: { steps: number; kept: number }): string | null => { for (let k = 1; k <= WALKS; k++) { const w = follow(Sem, p, k, n); if (w) return w; } return null; };
+const walks = (Sem: typeof Semantics, p: { name: string; svc: string; comp: string }, n?: { steps: number; kept: number }, times = WALKS): string | null => { for (let k = 1; k <= times; k++) { const w = walk(Sem, p, k, n); if (w) return w; } return null; };
+
 // ------------------------------------------------------------------ the bound
 /** How many dead letters can come after a bell that the component rings once, when it has `given` jobs: at most `most`? */
 function belled(n: number): LedgerProgram & { more: string } {
@@ -208,34 +341,64 @@ if (!args.find) {
     const n = { states: 0, rest: 0, stuck: 0, refused: 0 }, w = timed("to come", () => first([...ps.entries()], ([i, p]) => { const e = coming(check, Semantics, p, n, 400, MODES[i % 2]); return e && `${p.name}: ${e}`; }));
     line(!w && n.rest >= least && n.refused < ps.length / 4, `${ps.length} ${what}, ${n.refused} refused by the types: the same in ${n.states} states, ${n.rest} of them with nothing to come, ${n.stuck} with a message that has no place${w ? `; ${w.slice(0, 700)}` : ""}`);
   }
+  console.log("[a trace of the search in which nothing returns is one of viz run]");
+  { const n = { steps: 0, kept: 0 }, w = spoken(Semantics, n); line(!w && n.steps === SPOKEN.length - 2, `a component that speaks first to a key that the broker keeps: ${n.steps} steps, and no other job of that key${w ? `; ${w}` : ""}`); }
+  for (const [what, ps] of [
+    ["the programs of the proof", ledgerPrograms], ["random programs with keys in their bodies", Array.from({ length: count * 5 }, (_x, i) => named(seed + i))],
+    ["random programs", seeds.map(program)], ["programs of a broker's generators", Array.from({ length: count * 2 }, (_x, i) => ({ name: `a broker's program ${seed + i}`, ...(i % 2 ? generateReplies : generateBroker)(seed + i) }))],
+  ] as const) {
+    const n = { steps: 0, kept: 0 }, w = timed("walks", () => first(ps as readonly { name: string; svc: string; comp: string }[], (p) => walks(Semantics, p, n)));
+    line(!w && n.steps > ps.length * 20 && (ps.length < count * 5 || n.kept > count), `${ps.length} ${what}: ${n.steps} steps, ${n.kept} with a key alone, whose return was left out${w ? `; ${w.slice(0, 900)}` : ""}`);
+    const m = { steps: 0, kept: 0 }, v = timed("runs", () => first(ps as readonly { name: string; svc: string; comp: string }[], (p) => follows(Semantics, p, m)));
+    line(!v && m.steps > ps.length * 20 && m.kept > ps.length, `the other way, runs of viz run: ${m.steps} steps, each one of the search too, ${m.kept} of them a return${v ? `; ${v.slice(0, 900)}` : ""}`);
+  }
   console.log("[the search, and one that forgets nothing, takes nothing first and has no bound]");
   // (the search that forgets nothing often has no end: then a proof is compared with the states it had, and a violation there is the failure)
+  // (a program with two violations: each search gives the one with the fewest steps in it, and without the bound the property may need fewer. Then, without the property, both must have the other violation)
+  const PROPERTY = / property p: [^\n]*(?= \}\s*$)/;
   const both = (ps: LedgerProgram[], what: string, hooks: Partial<typeof searchHooks>, least: number, max: number): void => timed(what, () => {
     const met = new Map<string, number>(), wrong: string[] = [];
     for (const [i, p] of ps.entries()) {
-      const f = () => kind(check(p.svc, p.comp, { maxStates: max, brokers: MODES[i % 2] }) as OracleResult), a = f(), b = hooked(hooks, f), k = a === b ? a : b === "limit" ? `${a} (the other: no result)` : a === "limit" ? "no result (the other has one)" : "different";
+      const f = (svc = p.svc) => kind(check(svc, p.comp, { maxStates: max, brokers: MODES[i % 2] }) as OracleResult), a = f(), b = hooked(hooks, () => f()), plain = p.svc.replace(PROPERTY, ""), other = [a, b].find((x) => x !== "property")!;
+      const two = a !== b && [a, b].includes("property") && ["deadlock", "queue_full"].includes(other) && plain !== p.svc && f(plain) === other && hooked(hooks, () => f(plain)) === other;
+      const k = two ? "two violations" : a === b ? a : b === "limit" ? `${a} (the other: no result)` : a === "limit" ? "no result (the other has one)" : "different";
       met.set(k, (met.get(k) ?? 0) + 1);
       if (k === "different" || a.startsWith("error")) wrong.push(`${p.name}: ${a}, and ${b}`);
     }
-    const ended = [...met].filter(([k]) => !/^(limit|no result|different)/.test(k)).reduce((n, [, x]) => n + x, 0);
+    const ended = [...met].filter(([k]) => !/^(limit|no result|different|two violations)/.test(k)).reduce((n, [, x]) => n + x, 0);
     line(!wrong.length && ended >= least, `${ps.length} ${what}: ${[...met].map(([k, n]) => `${k} ${n}`).join(", ")}${wrong.length ? `; ${wrong[0]}` : ""}`);
   });
   both(seeds.map(program), "random programs", WHOLE, Math.floor(count * 0.4), 2_500);
+  both(Array.from({ length: count * 2 }, (_x, i) => ({ ...named(seed + i), want: [] })), "random programs with keys in their bodies", WHOLE, Math.floor(count * 0.6), 2_500);
   both(seeds.map(belled), "programs with a bell, with the bound and without", { room: Infinity }, Math.floor(count * 0.5), 2_500);
 }
 
 // ------------------------------------------------------------------ mutations
 {
   const S = "run/step.ts" as const, K = "check/keyed.ts" as const;
-  type Gate = "coming" | "programs" | "bound" | "told" | "parallel" | "model" | "texts";
+  type Gate = "walk" | "follow" | "coming" | "programs" | "bound" | "told" | "parallel" | "model" | "texts";
   const M: (Mutation & { gate?: Gate; by: string | number })[] = [
-    { name: "rule 1: a key in the state is forgotten too", file: S, from: "(named.has(c.k as string) || fields.some", to: "(fields.some", by: "without dedup, each refusal once" },
+    { name: "rule 1: a key in the state is forgotten too", file: S, from: "(named.has(c.k as string) || fields.some", to: "(fields.some", by: "dedup: each refusal once" },
     { name: "rule 2: always forgotten whole (dead letters seen)", file: S, from: "if (!this.deadSeen(p.name) && (next", to: "if ((next", by: "2 jobs refused, at most 1 dead letters" },
-    { name: "rule 2: comes back only with the first delivery", file: S, from: "nk <= n; nk++) out.push", to: "nk < 0; nk++) out.push", by: "a new body after a dead letter that nobody saw" },
+    { name: "rule 2: comes back only with the first delivery", file: S, from: "to(n ?? 0).slice(1)", to: "to(n ?? 0).slice(9)", by: "a new body after a dead letter that nobody saw" },
     { name: "rule 3: no 'more than many'", file: S, from: "of n > searchHooks.many ? [false, true] : [false]", to: "of [false]", by: "four messages alike wait at once" },
     { name: "rule 3: the count of deliveries is not kept", file: S, from: "d: Conv = c.k === null ? c : { ...c, k: null,", to: "d: Conv = c.k === null ? c : { ...c, k: null, nk: c.nk && 1,", by: "the count of the waiting messages, one refusal more" },
     { name: "rule 3: the bool fields are not kept", file: S, from: "named1(fields[k].type) ? null : v", to: "named1(fields[k].type) ? null : fields[k].type.k === \"bool\" ? true : v", by: "a bool comes back as it was, refused twice" },
     { name: "rule 3: the record of dedup is not kept", file: S, from: "r === rec ? { ...r, k: null,", to: "r === rec ? { ...r, k: \"gone\",", by: "dedup: a redelivery answered from the record, with a body" },
+    { name: "rule 6: the key of a forgotten message is not kept", file: S, from: "(s.wk ??= this.ports.map(() => []))[i].push(c.k);", to: "", by: "a key that only a body names: another job of it is no run" },
+    { name: "the same, by the walks", file: S, from: "(s.wk ??= this.ports.map(() => []))[i].push(c.k);", to: "", gate: "walk", by: 2 },
+    { name: "rule 6: only a key that no waiting message has in its body is kept", file: S, from: "const present = opaqueIn({ ...s, uk: null, wk: null, fg: null });", to: "const present = opaqueIn({ ...s, uk: null, wk: null, fg: null, cv: s.cv!.map((cs) => cs.filter((c) => !awaits(c))) });", gate: "walk", by: 2 },
+    { name: "rule 6: the key goes from every port with a conversation of it on one", file: S, from: "present.has(k as string) && !s.cv![i].some((c) => c.k === k)", to: "present.has(k as string) && !s.cv!.some((cs) => cs.some((c) => c.k === k))", gate: "walk", by: 62 },
+    { name: "rule 7: the key of a forgotten message is not offered", file: S, from: "else if (this.hasKey(s, i, k)) sends(", to: "else if (false) sends(", by: "a key that only a body names: its own job comes back" },
+    { name: "rule 7: the new message is no return", file: S, from: "{ ...this.keyProp(i, k), from: -1 }", to: "this.keyProp(i, k)", also: [["if (n.wk?.[i].includes(key!) && a.from === undefined) throw", "if (false) throw"]], by: "a key that only a body names: another job of it is no run" },
+    { name: "rule 7: a name in the body of a waiting message is no key", file: S, from: "[...c.ci, ...c.co, c.last, c.rd].some((m) => inMsg(j, m))", to: "[...c.ci, ...c.co].some((m) => inMsg(j, m))", by: "a key that the body of a waiting message names comes back before that message" },
+    { name: "rule 7: a goal reached by a return needs no run without dead_letter", file: K, from: "some((b) => b.redeliver || b.deadLetter !== undefined)", to: "some((b) => b.deadLetter !== undefined)", by: "a key that only a body names: another job of it is no run" },
+    { name: "Lemma X: also where the component speaks first", file: S, from: "&& ![...p.contract.trans.get(p.contract.initial)!.keys()].some((dm) => dm[0] === Semantics.peerRecvDir(p))", to: "", gate: "walk", by: SPOKEN[0] },
+    { name: "Lemma S: a late copy of a forgotten message asks for a place", file: S, from: "if (dup) for (const x of n", to: "if (dup && !this.held(s, i, null)) for (const x of n", gate: "follow", by: "a late copy needs no place" },
+    { name: "Lemma S: no late copy of a message whose last Nack was taken", file: S, from: "for (const x of n !== undefined ? to(n + 1) : [{}])", to: "for (const x of n !== undefined ? to(n) : [{}])", gate: "follow", by: 45 },
+    { name: "Lemma S: a delivery that came back is no copy", file: S, from: "ci: type === \"redeliver\" ? [copyOf(m)] : []", to: "ci: type === \"redeliver\" ? [m] : []", gate: "follow", by: 751 },
+    { name: "Lemma S: the peer's side is never back at the start", file: S, from: "ways.push({ type: \"resend\", ...x, start: true });", to: "void 0;", gate: "follow", by: 45 },
+    { name: "Lemma R: no new message after a give-up that nobody saw", file: "check/waiting.ts", from: "if (plain) return plain;", to: "return plain;", by: "a new job of a key that only a body names, after a give-up that nobody saw" },
     { name: "rule 4: the key is always a new one", file: S, from: "v === fresh || (present.has(v as string)", to: "v === fresh || (false && present.has(v as string)", by: "a violation that only a wrong name gives: the second search proves" },
     { name: "rule 4: also a key that a property watches", file: S, from: "&& !watched.has(v) &&", to: "&&", by: "a watched key is not the key of a forgotten one" },
     { name: "rule 4: also a key of an open conversation", file: S, from: "&& !s.cv![i].some((c) => c.k === v)", to: "", by: "a new body after a dead letter that nobody saw" },
@@ -283,6 +446,8 @@ if (!args.find) {
   ];
   const fails = (gate: Gate, by: string | number, run: Check, Sem?: typeof Semantics, hooks?: typeof searchHooks, stats?: typeof parStats, Show?: typeof Renderer): string | null => {
     const p = ledgerPrograms.find((x) => x.name === by);
+    if (gate === "follow") { if (typeof by === "number") return follows(Sem!, named(by)); for (let k = 1; k <= 200; k++) { const w = follow(Sem!, p!, k); if (w) return w; } return null; }
+    if (gate === "walk") return by === SPOKEN[0] ? spoken(Sem!) : walks(Sem!, typeof by === "number" ? named(by) : p!);
     if (gate === "coming") return coming(run, Sem!, typeof by === "number" ? twoPorts(by) : p ?? frontend(Number(/\d+$/.exec(by)![0])));
     if (gate === "model") return model(by as number, Sem, hooks);
     if (gate === "bound") { const b = belled(by as number), f = () => kind(run(b.svc, b.comp, { maxStates: 2_500 }) as OracleResult), w = hooked({ room: Infinity }, () => kind(check(b.svc, b.comp, { maxStates: 2_500 }) as OracleResult)), a = f(); return a === w || [a, w].includes("limit") ? null : `${a}, and ${w} with no bound`; }
@@ -295,7 +460,7 @@ if (!args.find) {
     const bad = (x: string | number) => { try { return fails(gate, x, run, step.Semantics, step.searchHooks, par.parStats, Show); } catch (e) { return (e as Error).message.slice(0, 150); } };
     if (args.find) {
       const hits: [number, string | number][] = [];
-      for (const x of gate === "model" || gate === "bound" ? seeds : gate === "coming" ? Array.from({ length: count * 6 }, (_x, i) => seed + i) : (gate === "parallel" ? WIDE : ledgerPrograms).map((p) => p.name)) { const t = Date.now(); if (hits.length < 5 && bad(x)) hits.push([Date.now() - t, x]); }
+      for (const x of gate === "model" || gate === "bound" ? seeds : gate === "coming" || gate === "walk" || gate === "follow" ? Array.from({ length: count * 6 }, (_x, i) => seed + i) : (gate === "parallel" ? WIDE : ledgerPrograms).map((p) => p.name)) { const t = Date.now(); if (hits.length < 5 && bad(x)) hits.push([Date.now() - t, x]); }
       par.disposePools();
       console.log(`FIND ${m.name}\t${JSON.stringify(hits.sort((x, y) => x[0] - y[0])[0]?.[1] ?? null)}\t${JSON.stringify(hits)}`);
       return;

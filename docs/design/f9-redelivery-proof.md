@@ -126,65 +126,130 @@ broker still owes a dead letter could be reported as a missing answer, only beca
 
 A key is **named** when it is in the component's state, a monitor, a message in flight, a conversation that does not wait, or that
 part of any port. The bodies of other waiting messages, the memo of a pure external and the list of used keys do not name it. The
-dead letters of a port are **seen** when a property or a goal has `p~DeadLetter` without a key.
+dead letters of a port are **seen** when a property or a goal has `p~DeadLetter` without a key. A name is **in the state** when anything has
+it: also the body of a waiting message that is kept, and the memo.
 
-- **R1.** A waiting message with a named key is kept as it is. There is no bound.
-- **R2.** Its key is not named and the dead letters of its port are not seen: the message goes from the state whole. It comes back
-  as a new message with any number of sends from 2 to `N`; number 1 is a new send (`env_send`).
+- **R1.** A waiting message with a named key is kept as it is. There is no bound. So is every message of a port whose contract lets the component send in
+  the initial state (Lemma X).
+- **R2.** Its key is not named and the dead letters of its port are not seen: the message goes from the state whole. It comes back in one
+  of the ways in which the broker or the client send it in `E`, each the step of `E` on the message as it waited. *Again* (`redeliver`): with any number of sends from 2 to `N`,
+  that one counted; without `dead_letter` it is a new send (`env_send`). *Late* (`resend`), with a `dup` left, which it spends: a copy from the client, which needs no place; the message has any number of sends from 1 to `N`, or
+  had its last `Nack` taken. The peer's side is where the message left it, or back at the start.
 - **R3.** Its key is not named and the dead letters are seen: what stays is its **kind**: the state of the protocol, the message's
   name, the fields that are neither opaque nor ordered, `nk`, whether a last message is kept for a copy, and the replies of its
   `dedup` record. Of the messages of one kind at most three stay; the third says "three or more".
-- **R4.** It comes back with a key that is new, or is in the state, is not watched by a `for each`, and has no conversation on the
+- **R4.** It comes back with a key that is new, or is in the state (one of `wk`: at a place of the key's type), is not watched by a `for each`, and has no conversation on the
   port. Its opaque and ordered fields take any value. From the third of a kind on it comes back with the third staying, and
   without.
 - **R5.** A violation, or a goal, that was reached through a return is given only when a run of `E` gives it (Lemma R).
+- **R6.** The key of a forgotten message stays, alone, while it is in the state: each port has a list `wk` of such keys. After each step a key leaves
+  `wk` when nothing but `wk` and the used keys has its name, or when the port has a conversation of that key. `wk` names nothing: R1, the memo, the
+  used keys and `wk` itself do not look at it.
+- **R7.** A new message with a key of `wk` is a **return** too (`env_send` with the mark `from`), with any fields, and with the first number. It is offered
+  when a place of the key's own type has the name; when only places of other types have it, the key is not offered.
 
 Why R2 has the numbers from 2 on: a message that is refused once more and dies unseen leaves its key free for another message with
 *another body*, which the component can tell. With number 1 alone the broker would still keep the old one.
 
 **Lemma S (`A` misses nothing).** Let `E` reach `s`. Then `A` reaches a `t` that is `s` but for waiting messages forgotten under
 R2 or R3 and for names; and the monitors and goals of `t` are those of `s`, and its budgets are those of `s` or more. *Proof.* By
-induction on the run, by the cases of a step of `E`.
+Lemma U, take a run of `E` in which no name serves two types. Then by induction on it, by the cases of a step of `E`.
 - *A step that touches no forgotten message.* The guards of `E` read the waiting messages at three places: a new message of a key
   that the broker keeps; the bound of the conversations; the places of `max` (A1). The last two count the others alone, and the
-  first only takes steps away from `E`. So `A` has the step, with the same event. A value that `E` finds only in a forgotten
-  message is new to `A`. `E` then asks no `for each` choice for it, and does not watch it (a watched key is in the monitor, so
+  first only takes steps away from `E`. The one guard that `A` has and `E` has not is R7. If `E` sends a new message of a key `k` that is in `wk`, the
+  message that `A` forgot is over in `E`, and `A` has the marked step, with the same choices of a `for each`. (In `t` too the name is then at a place of the key's
+  type, so R7 offers it.) A key that is not in `wk` is as before. So `A` has the step, with the same event. A value that
+  `E` finds only in a forgotten message is new to `A`. `E` then asks no `for each` choice for it, and does not watch it (a watched key is in the monitor, so
   named: R1); `A` asks, and has the branch "not watched".
-- *A redelivery, or a copy by `dup`, of a forgotten message.* If its key is in `t`, R4 offers it: it is not watched, and has no
+- *A redelivery, or a late copy, of a forgotten message.* If its key is in `t`, R4 offers it: it is not watched, and has no
   other conversation on the port. Else the new key is offered, and names do not count (symmetry of opaque values). The fields: R4
-  offers any, or the kind has them. The count: the kind has it (R3), or every number is offered (R2). `E` spends a `dup` for a
-  copy, and `A` under R2 may spend none: hence "or more". Several alike: from the third on both answers to "is there another" are
-  offered.
+  offers any, or the kind has them. The count: the kind has it (R3), or every number is offered (R2). What `E` knows of a waiting message besides is where the peer's
+  side is. Under R2 a redelivery leads it to one state from wherever it is, so it was in that state, when the answer was lost, or before it; and before it is the start, since the component is out of the
+  conversation (rule 3) and the peer has taken its answers. R2 offers both. So `A` has the step of `E` itself, with the same guards and the same `dup`: a late copy asks
+  for no place of `max` in either. (That matters: with `max 1` a late copy of a refused job may come while another job is on its way, and be handled first.)
+  Several alike: from the third on both answers to "is there another" are offered.
 - *A give-up of a forgotten message.* R3: as before, with the same event. R2: no monitor and no goal moves, since the key is not
   watched and nobody says the event without a key; `t` has not the message, so `t` stays.
 - *A redelivery that the `dedup` record answers.* R3: the record comes back with the message. R2: no handler runs and there is no
-  event; after the replies the message waits again, is given up, or is acknowledged, and `t` has each.
-- *A message becomes one that is forgotten.* `t` forgets it too, by the rules, which read nothing but `t`. ∎
+  event, so `t` stays; after the replies the message waits again, is given up, or is acknowledged, and `t` has each. What `E` has on its way of it are copies, or their replies,
+  on a `dedup` port: no queue counts them, and one before a new message of the key only delays that one in `E`.
+- *A redelivery of a forgotten message without `dead_letter`.* `A` has no step of its own for it: the message comes back as a new one (R2). When its key is in
+  `wk`, that is the marked step of R7, so R7 may not be left out on a port without `dead_letter`. The key alone is kept, and not the body, so `A`
+  offers every body, and `E` has one of them. In `E` the redelivery is a copy, which the queue does not count, and in `A` it is not. No step tells: a message that waits has nothing on its way, so this one is
+  the first of its queue, what comes behind it are copies (`resend`, or a redelivery that costs a `dup`) with the same text, and without `dead_letter` nothing is given up on its way. So it can be the one that leaves first, and no new message of
+  the key comes before.
+- *A message becomes one that is forgotten.* `t` forgets it too, by the rules, which read nothing but `t`; its key goes to `wk` if it is in `t`. ∎
 
-So `proved` holds, and `unreachable_goal` holds.
+So `proved` holds for the properties, and `unreachable_goal` holds. That a goal is reached is Lemma X, or Lemma R.
 
-**Lemma X (without `dead_letter`, `A` adds nothing).** Give each value that is new in a run of `A` a name that `E` never had. The
-return of a message is in `E` then a new message, and the ones that `E` still keeps are never sent again: nobody obliges the
-broker, and an unbounded wait is no violation. ∎ With `dead_letter`, `A` can add runs: "three or more" may be three, a return may
-take the key of something that came later or fields that were not its own, and under R2 a message may come with a number that no
-send gave it. So:
+**Where a name can be, and what each place does.**
+
+| Place | R1 | `wk` |
+|---|---|---|
+| a variable, an entry of a collection, a monitor (its key, its bound values), a message in flight, `last` and the key of a conversation that does not wait, on any port | names the key: the message is kept | - |
+| the instance's own key | names it. The port of an instance forgets nothing: its key is always there | - |
+| the key, the body, `last` or the `dedup` record of a waiting message that is kept, on this port or another one of the same type | does not | keeps the key |
+| the memo of a pure external | does not | keeps the key, as long as the memo has the entry: an entry goes when no other place has one of its values |
+| the list of used keys | does not | does not: a used key goes when nothing else has it |
+
+A key that is in `wk` can be named later, when the kept message comes back and the component reads its body. The forgotten message is not made whole again then; its key
+stays in `wk`, and its return is checked.
+
+**With `dead_letter`.** `E` gives the forgotten message up, and `A` does not see it (R2), so the key stays in `wk` although the broker is done with it. That is why R7 offers the
+key and does not refuse it: Lemma R tries the new message after the give-up. The key leaves `wk` with that new message, whose conversation the port then has, or when its
+name leaves the state. Until then the list only says "perhaps". When the end is seen (R3), the give-up has its event, and it is one of a message whose key `A` does not know: the key
+stays as well, for the same reason.
+
+**Lemma U (one list of names for all the opaque types).** The search offers each name of the state for a field of any opaque type, also a name that only
+places of another type have. This is sound by itself, with a broker or without, and adds no result. *Proof.* Every place of a state has one type: a
+variable, an entry of a collection, a field, a key, a value that a monitor bound, an argument of an external. A type rule refuses to compare, or to assign, two
+values of different opaque types. So replace, in a run, the name `v` at the places of type `T` by a name `(v, T)`. Every comparison gives what it gave, so every handler,
+guard, property and external can answer as it did, and the run has the same events up to names. One rule asks without the type: whether a value is new in
+the state, for the choice of a `for each`. A value that is new for its type and known by another one gets no choice, which is the branch "not watched"; the run with
+two names has that branch, and the others. (Types that are `ordered` are not concerned: only a new opaque value asks for that choice, and `wk` has opaque keys only.) So each run in which two types share a name is one in which they do not, and the search has that one too. ∎
+What the search *concludes* from a name being in the state must ask for the type, or be safe without it. It keeps a used key and a memo entry too long, which costs states and
+nothing else. For `wk` see R7.
+
+**Lemma X (a trace without a return is a run).** Let a trace of `A` have no return: no message of R4 comes back, and no new message has a key of `wk`. Then
+it is a run of `E`, up to names. *Proof.* By induction, with this invariant: `E` is in a state that is `t` and some waiting messages more, and *each of them
+whose key is in the state `t` has its key in `wk`*. It holds at the start.
+- *A message is forgotten.* Its key goes to `wk` if it is in the state (R6).
+- *A key leaves `wk`.* Either its name left the state: then the invariant asks nothing of it, and a later value of `t` that has the same name is another value,
+  which gets a name in `E` that `E` never had. Or the port has a conversation of the key: only a return gives one to a key of `wk`, and the trace has none.
+- *A name comes into the state.* It is a value of the message that brings it, so it is new, or was in the state. No step takes a value from a
+  forgotten message.
+- *A new message with key `k`.* It has no mark, so `k` is not in `wk`. If `k` is new, `E` never had it. If it was in the state, the invariant says that `E` keeps no
+  message of `k` but those that `t` has too. In both cases the guard of `E` is the one of `A`. The other guards read only what `t` has.
+- *A send of the component.* It goes into the conversation of its key, and `E` may have one there that `t` has not: that of a forgotten message. A message waits only when the component is out of its
+  conversation, so the component's side is in the initial state there, as in a conversation that does not exist yet. By R1 the contract has no send of the component in that state, so both
+  runs end with the same `send_outside_protocol`. Without that condition the component would open a conversation of a key of `wk` in `t`, and end it; the key would leave `wk`, and the next
+  message with it would have no mark, while `E` still keeps the first.
+- *Any other step* reads nothing of the messages that `t` does not have. ∎
+The messages that `E` still keeps are never sent again there, or given up: nobody obliges the broker, and an unbounded wait is no violation. Where the end of one of them is
+owed, Lemma Q adds it. The old form of this lemma had no `wk`, and took every key of a new message for one that `E` does not keep. That is false for a
+key that only the body of a kept message still names: `A` offered it, `E` keeps a message of it, and a goal that only this step reached was `proved`.
+
+With a return, `A` can add runs: "three or more" may be three, a return may take the key of something that came later or fields that were not its own, and under R2
+a message may come with a number that no send gave it. So:
 
 **Lemma R (what is reported is real).** For a trace with a return, the checker looks for the message that comes back among those
-sent before on that port with the same name, latest first (under R2 also a new message); it makes the two names one in the whole
-trace and runs it with `viz run`, which is `E`. The violation is reported only when `E` gives the same one, and the steps reported
+sent before on that port with the same name, latest first (under R2 and R7 also a new message, and a new message just after the give-up of the one that the
+broker still has of that key); it makes the two names one in the whole trace and runs it with `viz run`, which is `E`. The violation is reported only when `E` gives the same one, and the steps reported
 are those of `E`. When no choice gives a run, the search goes on past it, at most 20 times. At its end, if there was such a
 violation, or a goal that only such a state reached, **the search runs again and forgets nothing**, with the states that are left.
 That second search is `E` with Lemmas C and T alone, so what it finds is a run, and when it ends it has seen every run. When the
-states run out, the result is the plain state limit. With time a goal has no trace to try, so a goal that no state without a
+states run out, the result is the plain state limit. By Lemma X a trace without a return needs no such search, on any port. With time a goal has no trace to try, so a goal that no state without a
 return reached asks for the second search too. ∎ The number of states told after a second search is that of both. As the limit it
 gives the same result, and one less does not. With `--workers` a violation that a worker meets on such a program is looked at
 again by the main thread, which goes on past it as the serial search does.
 
 **Lemma F (the search ends).** Named waiting messages are at most the opaque values that the variables, the monitors, the other
-conversations and the queues hold. Kinds are finitely many, each at most three times. Counts are at most `N`. So `A` has finitely
-many states whenever the other conversations are bounded (Lemma C), the kept fields have finitely many values, and the program
+conversations and the queues hold. A kept message does not make another one named by its body, so there is no chain: if a body named a key, the message of that key would
+be kept with its own body, and so on without a bound. `wk` has the key and no body, and names nothing, so it does not go on either. Every key in it is a name that the rest
+of the state has, so on each port it is at most as long as the names of that rest, which are finitely many. Kinds are finitely many, each at most three times. Counts are at most `N`. So `A` has finitely
+many states whenever the port is one that forgets (R1), the other conversations are bounded (Lemma C), the kept fields have finitely many values, and the program
 without the broker has finitely many. ∎ Not when a field is an instant or a value of a timeline (J2), nor when a message may cross
-the last answers (J3).
+the last answers (J3), which is so wherever the component may send first and end the conversation alone.
 
 **Lemma Q (the quiet state).** `A` drops a due message whole when nobody sees its end (R2), so `A` can be quiet where `E` still
 has the give-up to come. Let `s` be the state of `E` at the end of a run, and `t` that of `A`. Let `s'` be `s` after the give-up
@@ -270,13 +335,13 @@ Three more follow from the place that is free at the `Nack`:
 | | 46 broker programs of the examples, the tests and the benchmarks | 457 random programs |
 |---|---|---|
 | refused by the types | 0 | 37 |
-| the same result | 30 (29) | 267 |
+| the same result | 30 (29) | 263 (264) |
 | proved, and a violation now | 7 | 22 |
-| proved, and `inconclusive` now | 0 | 17 (14) |
-| a violation, and proved now (a `queue_full`, or a property) | 1 | 8 (11) |
+| proved, and `inconclusive` now | 0 | 21 (17) |
+| a violation, and proved now (a `queue_full`, or a property) | 1 | 7 (10) |
 | a violation, and another one now | 3 | 31 |
-| a violation, and `inconclusive` now | 1 | 34 (29) |
-| `inconclusive`, and a result now | 4 (5) | 39 (44) |
+| a violation, and `inconclusive` now | 1 | 39 (34) |
+| `inconclusive`, and a result now | 4 (5) | 35 (40) |
 | `unreachable_goal`, and proved now | 0 | 1 |
 | `unreachable_goal`, and a violation now | 0 | 1 |
 
@@ -304,8 +369,16 @@ Each kind that turns, against the approved results:
 | the same with `dead_letter 1`, per key; the property alone | internal error | violation of the property, 3 steps: by (2) the first state is no deadlock | 2 |
 | a component per key that answers `Nack`, `redeliver` alone or `dead_letter 2`, and a second port whose client asked and waits | proved | deadlock, 5 steps | 3 |
 
-With `dead_letter 2` a component per key that never answers is a deadlock as before. Of the 46 programs none turns. Of the 457, 27 turn (26 in the
-native mode): 16 of them, in either mode, are a deadlock now, by (3), and more run out of their 4,000 states, since the search has more to look at.
+With `dead_letter 2` a component per key that never answers is a deadlock as before. Of the 46 programs none turns. Of the 457, 43 turn (42 in the
+native mode): 18 of them, in either mode, are a deadlock now, by (3), and more run out of their 4,000 states, since the search has more to look at.
+
+(5) The key of a forgotten message is kept while the state has it (R6, R7; J5 in section 7). A goal, or a property, that only a job reaches which the broker does not send was
+`proved`, or an internal error, on the approved version, and is `inconclusive` now. No program of the 503 is of that kind.
+(6) With a `dup`, a late copy of a forgotten message comes also while the port has no place (R2), and where the component may send first nothing is forgotten (R1). No verdict changes by
+it; the search has more states. By (5) and (6) 13 programs pass the limit of 4,000 states (12 in the native mode), and each has the result from before with a limit of 60,000. Of the 1,006 searches
+813 have the same number of states. Of the programs without a `dup` 21 grow by more than a tenth: a queue worker of the benchmarks (`dead_letter 4`,
+`max 2`) from 17,239 to 21,263, and the most a random one, from 1,161 to 2,017 (native). Of the 114 with a `dup` 43 do, most of them to some times as many, and one from 1,373 to 35,253 (with the limit of 60,000); J7 has how to have that back. For (5), on two programs
+with `wk` left out of the states, the set of them is the one from before.
 
 ## 6. What the proof assumes of the adapter
 
@@ -322,7 +395,8 @@ That the broker keeps to its declaration is the assumption of docs/spec.md's tab
 ## 7. Open items
 
 - **J1, the time of a second search.** It keeps every waiting message, so its states grow, and the limit of states does not bound
-  its time by itself. Solutions: (a) a limit of the waiting messages that raises itself, with the result `inconclusive` past it;
+  its time by itself. A trace with a key of `wk` (R7) needs this search too, so a goal that only such a trace reaches may
+  be `inconclusive`. Solutions: (a) a limit of the waiting messages that raises itself, with the result `inconclusive` past it;
   (b) a faster canonical form for many alike. Recommended: (b), then (a).
 - **J2, a message with an instant or a value of a timeline** (a field of type `time` or of a `timeline`), or with a key that is
   not opaque, is kept whole. A delivery outside its window is rejected and gets no answer, so on a port with `redeliver` such a
@@ -338,17 +412,18 @@ That the broker keeps to its declaration is the assumption of docs/spec.md's tab
   11 s in the native mode for 8,000 states. With (a) the number of conversations has a bound, and so has that cost.
 - **J4, layer C of item 3** (docs/design/item3-proof.md, section 7) was proved for the rules of F9 and is not built. Its proof has
   to be made again on the ledger before it is.
-- **J5, a forgotten key that another waiting message has in its body. A wrong result.** A message A waits, and nothing names its key; a message B
-  waits too, is kept (R1), and has A's key as a value of its body. The search forgets A, and the value is still in the state, so it is offered as the key of a new
-  message, which the broker of `E` does not send while it has A. Lemma X does not hold there: its proof takes the value for a new one. The trace has no return
-  in it, so Lemma R does not look at it either. Seen: a goal that only such a step reaches is `proved` (on 0.1 it was `unreachable_goal`), and a property that only
-  such a step breaks ends in an internal error, "viz run does not reproduce the counterexample". A property that is `proved` is not affected: Lemma S holds. The
-  program needs a body field of an opaque type; with the type of the key it shows the wrong goal, and with another type the internal error, since the search
-  offers one list of names to all the opaque types. The memo of a pure external may hold such a value too. Solutions: (a) keep the key alone of a forgotten message
-  while the state has its name: a list with a bound, since the names in a state have one. A new message may take the key only as a return, which Lemma R looks at,
-  and without `dead_letter` not at all; (b) treat every new message with such a key as a return: no new part of the state, but more second searches, which may
-  be `inconclusive`; (c) keep A whole: exact, but the bodies may name each other in a chain, and Lemma F fails. Recommended: (a). Lemmas S, X, R and F have to be
-  proved again for it.
+- **J6, a definite answer where a kept body names the key of a forgotten message** (what J5 leaves). R6 and R7 make the result `inconclusive` when only a job that the broker does not send reaches the
+  goal, or breaks the property, and the second search does not end. Solutions: (a) without `dead_letter`, keep the message, and blank in it the names that nothing else in the
+  state has; its return gives them any value again. A trial of about 25 lines gives `unreachable_goal` for the goal and `proved` for the property, each in 734 states, on the program of section 5 (5). But
+  of 129 random programs 4 without `dead_letter` went from a result to `inconclusive`, and a goal that is reached took 6,187 states and not 1,798; (b) the same only in the second search, in the place
+  of the one that keeps everything, so that a program with a result today keeps it. Recommended: (b), after (a) is proved. To prove: that a run of `E` and one of the blanked search are the same up to the blanked names, in
+  both directions, and that the chain of the names in kept bodies has a bound.
+- **J7, the states of a port with a `dup`.** The search has each late copy of a forgotten message as a step of its own (R2), also where another order of the same events does without it. The rule
+  before had fewer states, and no such steps. Measured, on random walks of `viz run` over 6,602 programs: at 94 places the rule before had no step for the one of `viz run`, of three kinds: a late copy while another message has the
+  place (90), a copy after the last `Nack` was taken (3), and a return that the queue counts and the copy it is (1). At each of the 94 the rule before has another run with the same events and the same component,
+  monitors and goals at that place. So no wrong `proved` is known of it; that the runs go on alike from there is not measured, and is what is to be proved. Solutions: (a) Lemma S by order, as Lemma C does, on the
+  three kinds: the message that has the place can go on its way after the copy, since its sending has no event. Then the rule before, with its states, is right; (b) offer the copy as its own step only while the port has no
+  place, which still needs a proof for the other two kinds. Recommended: (a). It has to say what the queue counts, what of a message that was given up is still on its way, and what the `dedup` record answers.
 - **F9'-5, a redelivery over HTTP that has the id of a request on record.** The adapters tell a client's retry by its
   `Idempotency-Key` (in durable mode, by its `Message-Id` too), and answer it from what they answered first. A redelivery has both
   ids of the message, so it is answered from the record after a `Nack` that the broker took: the handler does not run, no reply is
@@ -372,6 +447,13 @@ conversations (F9'-3, section 3); a redelivery that crosses an `Ack` (F9'-4, rul
 give-up (F9'-9, rule 7); another body after a `Nack` (F9'-10, rule 1); another message after a refused one (F9'-11, rule 3); a
 dead letter that only the broker sees (F9'-6, A6).
 
+**Closed after the approval: J5, a forgotten key that is still in the state** (J6 has what is left). A message A waits and is forgotten, and the body of another waiting message
+has A's key. The search offered that key as the one of a new message, which the broker of `E` does not send while it has A. A goal that only such a step
+reaches was `proved`, and a property that only such a step breaks ended in the internal error "viz run does not reproduce the counterexample". A `proved` of a
+property was not affected (Lemma S). R6 keeps the key alone, and by R7 a message with it is a return, on a port without `dead_letter` too: the broker does send
+A again there. The programs are in `test/broker-ledger-programs.ts` ("a key that only a body names" and those after it). Such a goal is now `inconclusive`
+where the second search does not end, which is so when jobs can be refused without a limit.
+
 ## 8. Gates and mutations
 
 - `test/f9-prime.ts`: a run for each rule of section 1, step by step; the table of section 5; and 17 mutations of the rules in
@@ -382,13 +464,19 @@ dead letter that only the broker sees (F9'-6, A6).
 - `test/broker-ledger.ts` also has: a program for each case of sections 3 and 4 (`test/broker-ledger-programs.ts`), in both modes,
   with each counterexample replayed by `viz run` as the user has it; the number of states told; the output with workers; random
   programs against the search that forgets nothing, takes nothing first and has no bound; how many dead letters can follow a bell,
-  with the bound of Lemma C and with none; and 45 mutations of the rules R1 to R5 and of Lemmas C, N, Q, R and T.
+  with the bound of Lemma C and with none; walks of the search in which nothing returns, each step made by `viz run` too (Lemma X), on programs whose
+  messages have keys in their bodies; runs of `viz run`, each step made by the search too, with every return that fits (Lemma S), on the same programs and those of the broker's generators; and 65 mutations of the rules R1 to R7 and of Lemmas C, N, Q, R, T and X.
 - `test/brokers.ts` has the types, the properties and the counterexamples of a broker port, against the reference search.
   `test/brokers-native.ts` and `test/brokers-orbit.ts` have the native mode.
 
 Random programs do not tell the bound of Lemma C from one less by themselves; the programs with a bell do. One mutation has no
 effect that a program can show, and is not in the list: that the dead letter of a due message costs a `dup` when something stale
 is on its way (that message may always come first).
+
+**To run whole before the pull request**, by hand and on a machine that is free for it: `test/differential/sweep-rules.ts`. docs/design/item9-proof.md, 11.1, says that it
+writes 3,253 mutants of `src/run/step.ts`. It makes 3,927 with the broker's rules, and three that it names were not run: `enabledConv: this.brokerOf(port)?.redeliver -> true`,
+`brokerReply: !bk -> false`, and `enabledConv: this.unordered(s, i, c.ci, c.co, this.keyProp(i, c.k), out); -> gone`. The code of R6 and R7 adds more. Then the numbers of 11.1 and
+the list of names are written again from that run.
 
 ## 9. The runtime
 
