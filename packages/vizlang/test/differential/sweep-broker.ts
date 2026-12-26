@@ -73,7 +73,7 @@ try {
     ...[...corpus().filter((p) => p.service.broker), ...ledgerPrograms, ...seeds(2 * count, G.twoPorts), ...generated].map((p, i) => ({ gate: "coming", name: p.name, f: () => G.coming(check, Semantics, p, undefined, 400, G.MODES[i % 2]) })),
     ...[...seeds(count, G.program), ...seeds(count, G.named), ...seeds(count, G.dated)].map((p, i) => ({ gate: "whole", name: p.name, f: () => G.twice(check, Semantics, p, G.WHOLE, 1_000, G.MODES[i % 2]).wrong })),
     ...seeds(count, G.belled).map((p, i) => ({ gate: "bound", name: p.name, f: () => G.twice(check, Semantics, p, { room: Infinity }, 1_000, G.MODES[i % 2]).wrong })),
-    ...[...ledgerPrograms, ...generated].map((p) => ({ gate: "orbit", name: p.name, f: () => { const q = load(p.name, p.svc, p.comp); return q.service.time || q.component.clocks?.length || q.component.lines?.length || !new Explorer(q).hasB ? null : onGraph(q, 60)?.bad ?? null; } })),
+    ...[...ledgerPrograms, ...generated].map((p) => ({ gate: "orbit", name: p.name, f: () => { const q = load(p.name, p.svc, p.comp); return q.service.time || q.component.clocks?.length || q.component.lines?.length || !q.service.ports.some((x) => x.contract.key) || !new Explorer(q).hasB ? null : onGraph(q, 60)?.bad ?? null; } })),
   ];
 
   // ---------------------------------------------------------------- the source
