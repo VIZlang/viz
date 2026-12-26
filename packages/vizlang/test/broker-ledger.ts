@@ -10,7 +10,7 @@ import { disposePools, parStats } from "../src/check/par.js";
 import { Renderer } from "../src/run/render.js";
 import { Semantics, searchHooks } from "../src/run/step.js";
 import { corpus } from "./broker-corpus.js";
-import { alike, belled, type Check, coming, dated, follow, follows, frontend, hooked, kind, letters, LETTERS, model, MODES, named, parallel, program, programs, replayed, spoken, SPOKEN, texts, told, twice, twoPorts, unhurried, walks, WHOLE, wide } from "./broker-gates.js";
+import { alike, belled, bounds, type Check, coming, dated, follow, follows, frontend, hooked, kind, letters, LETTERS, model, MODES, named, parallel, program, programs, replayed, spoken, SPOKEN, texts, told, twice, twoPorts, unhurried, walks, WHOLE, wide } from "./broker-gates.js";
 import { ledgerPrograms, type LedgerProgram } from "./broker-ledger-programs.js";
 import { generateBroker, generateReplies } from "./broker-random.js";
 import { eachMutant, type Mutation } from "./mutant.js";
@@ -67,6 +67,7 @@ if (!args.find) {
   }
   { const w = unhurried(Semantics); line(!w, `with an Ack on its way, viz run has every action, and the search that one alone${w ? `; ${w}` : ""}`); }
   { const w = replayed(Semantics); line(!w, `a job that comes again too late is answered by its record${w ? `; ${w}` : ""}`); }
+  { const n = { none: 0, some: 0 }, w = bounds(Semantics, n); line(!w && n.none > 100 && n.some > 100, `the bound of the conversations in progress: ${n.some} contracts have one, and ${n.none}, where a message may cross the last answers, none${w ? `; ${w}` : ""}`); }
   { const w = alike(Semantics); line(!w, `of the messages alike that wait, as many come back as there are, and no more${w ? `; ${w}` : ""}`); }
   { const n = { all: 0, broke: 0 }, w = timed("letters", () => first([...LETTERS, ...ledgerPrograms, ...seeds.map(twoPorts), ...seeds.map(dated)] as readonly { name: string; svc: string; comp: string }[], (p) => letters(Semantics, p, n)));
     line(!w && n.broke > 100, `${n.all} dead letters as the runtime takes them, ${n.broke} of them break a property: the event, the state and the monitors of the search's own step${w ? `; ${w.slice(0, 900)}` : ""}`); }

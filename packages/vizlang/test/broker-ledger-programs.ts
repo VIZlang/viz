@@ -182,6 +182,7 @@ const learned = (test: string): string => component("var st: int[0..3] = 0  var 
     else { if st == 2 and m == last { x = b  st = 3  last = none  ${NACK} }
     else { if st == 3 and m == x${test} { ${ACK} } else { ${NACK} } } } }`, "", "on jobs[m]?Job(b)");
 const inBody = `type K = opaque\n${deliver({ body: "b: K" })}`, NEVER = "property p: never jobs!Ack", REACH = "goal g: reach jobs!Ack";
+const MORE = "contract More { key m: K  message Go(b: K)  message Ack  message Nack  queue 1  protocol { initial R  R ? Go -> W  W ! Ack -> D  W ! Nack -> R } }\n";
 const keyAlone: LedgerProgram[] = [
   // the broker never sends a job of k1 with another body: no run has it, and the search that forgets nothing has no end
   { name: "a key that only a body names: another job of it is no run", svc: inBody + service(RD, REACH), comp: learned(" and b != b1"), want: ["limit"], second: true },
@@ -190,8 +191,7 @@ const keyAlone: LedgerProgram[] = [
   { name: "the same, as a property that it breaks", svc: inBody + service(RD, NEVER), comp: learned(" and b == b1"), want: ["property"] },
   { name: "the same, with dead_letter", svc: inBody + service(DL(2), NEVER), comp: learned(" and b == b1"), want: ["property"] },
   // the broker has given k1 up, which nobody sees, and a new job of it comes
-  { name: "a new job of a key that only a body names, after a give-up that nobody saw", svc: `${plain}contract More { key m: K  message Go(b: K)  message Ack  message Nack  queue 1  protocol { initial R  R ? Go -> W  W ! Ack -> D  W ! Nack -> R } }
-${service(`${DL(1)}, redeliver on more`, NEVER, { ports: "provides more: More max 1" })}`,
+  { name: "a new job of a key that only a body names, after a give-up that nobody saw", svc: `${plain}${MORE}${service(`${DL(1)}, redeliver on more`, NEVER, { ports: "provides more: More max 1" })}`,
     comp: component("var st: int[0..3] = 0  var last: K  var x: K", `if st == 3 and m == x { ${ACK} } else { if st == 0 { last = m  st = 1 }  ${NACK} }`,
       "on more[m]?Go(b) { if st == 1 and b == last and m != b { last = m  st = 2 } else { if st == 2 and m == last { x = b  st = 3  last = none } }  send more[m]!Nack }"), want: ["property"] },
   // k2 waits with the key k1 in its body, k1 is refused and nothing else names it; k1 comes back while k2 still waits, and k2 then tells that it was k1
@@ -210,6 +210,34 @@ ${service(RD, REACH, { ports: "provides more: More" })}`, comp: component("var s
     else { if st == 4 and m == x and b != b1 { ${ACK} } else { ${NACK} } } } }`, "on more?Go { if st == 3 { st = 4  send jobs[x]!Hello  send jobs[x]!Nack }  send more!Ok }", "on jobs[m]?Job(b)"), want: ["limit"] },
   // two opaque types share the names of the search: a body with the name of a waiting key says nothing of that key
   { name: "a key and a body with one name", svc: `${KEYS}type Body = opaque\n${deliver({ body: "b: Body" })}${service(DL(3), "property a: at_most 2 jobs?Job")}`, comp: component("var last: K", `last = m  ${NACK}`, "", "on jobs[m]?Job(b)"), want: ["property"] },
+];
+
+// The key of a forgotten job has its name in one place alone (step.ts, hasKey), and the job comes back. Without that return each of these is "proved".
+// k1 is refused, then k2 whose body is k1; `Ask` lets the client say `Go` from then on, when k1 is forgotten, and `x` is k1. k2 comes again with x, and the
+// component forgets both. Now only what a copy of `Go` is made of names k1: the next job is k1 if the copy says so, and its `Ok` finds no place, since the client
+// has not taken the first one (it would have, before another `Go`). Any other job on the way ends it.
+const kept = (n: number): string => `if st == 0 and m != b { last = m  st = 1  ${NACK} }
+    else { if st == 1 and m != last and b == last { last = m  st = 2  ${NACK}  send adm!Ask }
+    else { if st == ${n} and m == last and b == x { last = none  x = none  st = ${n + 1}  ${NACK} }
+    else { if st == ${n + 1} { x = m  st = ${n + 2} } else { st = 7  last = none  x = none }  ${NACK} } } }`;
+const copied = (contract: string, n: number, rest: string): Omit<LedgerProgram, "name" | "want"> => ({ svc: KEYS + deliver({ body: "b: K" }) + contract + service(`${RD}, dup 1 on adm`, "", { ports: "provides adm: Adm" }),
+  comp: component("var st: int[0..7] = 0  var last: K  var x: K", kept(n), rest, "on jobs[m]?Job(b)") });
+const oneName: LedgerProgram[] = [
+  { name: "a key that only the last message of another port names", want: ["queue_full"],
+    ...copied("contract Adm { message Ask  message Go(k: K)  message Ok  queue 1  protocol { initial S  S ! Ask -> I  I ? Go -> W  W ! Ok -> I } }\n", 3,
+      "on adm?Go(k) { if st == 2 { x = k  st = 3  send adm!Ok } else { if st == 5 and k == x { st = 6  send adm!Ok } } }") },
+  // `Ping` overtakes the copy and is the last message now. (Two `Ok`, and a queue of 3: a copy of `Ask` that overtakes it leaves the `Ask` on its way)
+  { name: "a key that only a message on its way to another port names", want: ["queue_full"],
+    ...copied("contract Adm { message Ask  message Go(k: K)  message Ping  message Ok  queue 3  order none  protocol { initial S  S ! Ask -> I  I ? Go -> W  W ? Ping -> X  X ! Ok -> V  W ! Ok -> V  V ! Ok -> I } }\n", 4,
+      "on adm?Go(k) { if st == 2 { x = k  st = 3 } else { if st == 6 and k == x { st = 7  send adm!Ok  send adm!Ok } } }  on adm?Ping { if st == 3 { st = 4  send adm!Ok  send adm!Ok } }") },
+  // k1 is learned from the body of `more`, and a set has it. Then a message of `more` that names itself has that port, and another job that of `jobs`, before k1 comes back
+  { name: "a key that only a set names", want: ["property"], svc: KEYS + deliver() + MORE + service(`${RD}, redeliver on more`, "property p: never jobs!Ack", { ports: "provides more: More max 1" }),
+    comp: component("var st: int[0..6] = 0  var last: K  var x: set K max 1", `if st == 5 and m in x { ${ACK} } else { if st == 0 { last = m  st = 1 } else { if st == 4 and not (m in x) { st = 5 } else { st = 6 } }  ${NACK} }`,
+      `on more[m]?Go(b) { if st == 3 and b == m and not (m in x) { st = 4 } else {
+      if st == 1 and b == last and m != b { last = m  st = 2 } else { if st == 2 and m == last { add b to x  st = 3  last = none } else { if st == 3 { st = 6 } } }  send more[m]!Nack } }`) },
+  // the conversation of `desk` has the name of k1, and its key is of another type: that says nothing of k1
+  { name: "a forgotten key and the key of another port with one name", want: ["property"], svc: `${KEYS}type D = opaque\n${deliver({ body: "d: D" })}contract Desk { key d: D  message Hello  message Bye  queue 1  protocol { initial I  I ? Hello -> O  O ! Bye -> E } }
+${service(RD, "property p: at_most 3 jobs?Job", { ports: "provides desk: Desk max 1" })}`, comp: component("var last: K", `last = m  ${NACK}`, "on desk[d]?Hello { }", "on jobs[m]?Job(d)") },
 ];
 
 // the component says Ack, then Nack: the broker takes the Nack first, and gives the job up, only where an answer may overtake another
@@ -252,4 +280,4 @@ const others: LedgerProgram[] = [
   { name: "an answered job with an instant, whose Ack is lost", svc: KEYS + CLOCK + deliver({ body: "at: time[0s .. 5s]" }) + service(`${DL(2)}, loss 1 on jobs`, "property p: for each k: after jobs[k]!Ack never jobs[k]~DeadLetter", { ports: "provides clk: Clk", time: LAG, dedup: true }), comp: component("", ACK, tick, "on jobs[m]?Job(at)"), want: ["property"] },
 ];
 
-export const ledgerPrograms: LedgerProgram[] = [...forgets, ...keyAlone, ...crossing, ...bound, ...ends, ...written, ...waits, ...respond, ...orders, ...leftovers, ...told, ...others];
+export const ledgerPrograms: LedgerProgram[] = [...forgets, ...keyAlone, ...oneName, ...crossing, ...bound, ...ends, ...written, ...waits, ...respond, ...orders, ...leftovers, ...told, ...others];

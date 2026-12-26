@@ -449,17 +449,17 @@ That the broker keeps to its declaration is the assumption of docs/spec.md's tab
   monitors and goals at that place. So no wrong `proved` is known of it; that the runs go on alike from there is not measured, and is what is to be proved. Solutions: (a) Lemma S by order, as Lemma C does, on the
   three kinds: the message that has the place can go on its way after the copy, since its sending has no event. Then the rule before, with its states, is right; (b) offer the copy as its own step only while the port has no
   place, which still needs a proof for the other two kinds. Recommended: (a). It has to say what the queue counts, what of a message that was given up is still on its way, and what the `dedup` record answers.
-- **J8, sixteen changes of `src/run/step.ts` that no gate sees** (section 8; `BROKER_ACCEPTED` in `test/differential/sweep-accepted.ts` has their names, as "not held"). Each takes an action from the search, so if the
+- **J8, seven changes of `src/run/step.ts` that no gate sees** (section 8; `BROKER_ACCEPTED` in `test/differential/sweep-accepted.ts` has their names, as "not held"). Each takes an action from the search, so if the
   action is needed a proof could miss a run; if it is not, the code can be simpler. No wrong result is known of any. For each family, what settles it:
-  - *Where the answers cross, no bound* (9: `answersCross`, and its use in `room`). A proof: J3 (a), after which the bound is another one and this test goes. A program: a contract in which a message of the
-    broker crosses the last answers, with more conversations at one time than `max`, the `dup` budget and one, and a rule that needs them all. 616 random programs whose component speaks first and six written for it have none.
   - *A late copy of a message forgotten whole* (5: the conditions of `resend` in `backs`). A proof: Lemma S by order, J7 (a): the same events come from a new message, or from one sent again. Then these steps can go,
     and the search has fewer states. A program: a run of `viz run` that ends on such a copy and that `follow` does not find; none in 800 random programs with a `dup`.
   - *Lemma T not with time* (1: `this.timed` in `settleFirst`). A proof: taking an answer reads and starts no clock, and no state is quiet, or late for a `respond … within`, only because the answer is still on its way.
     Then the condition goes. A program: with time, a violation that is reached only while an answer waits.
   - *A name that only places of another type have* (1: `wk` in `unwatched`). A proof: Lemma U for a return, that such a key and a new one give the same runs up to the names. A program: two opaque types, and a rule that
     compares a returned key with a name of the other type; the types refuse to compare them, so a proof is the more likely.
-  Recommended: J7 (a) first, since it settles five and makes the search smaller; then the two of one change; the first with J3.
+  Recommended: J7 (a) first, since it settles five and makes the search smaller; then the two of one change.
+  (Where the answers cross, the search has no bound: that is now held by a test of the bound itself, `bounds` in `test/broker-gates.ts`, for each contract of a small family. Whether a program needs it is open
+  with J3: 474 random programs of such contracts give the same with the bound and without, where both end.)
 - **F9'-5, a redelivery over HTTP that has the id of a request on record.** The adapters tell a client's retry by its
   `Idempotency-Key` (in durable mode, by its `Message-Id` too), and answer it from what they answered first. A redelivery has both
   ids of the message, so it is answered from the record after a `Nack` that the broker took: the handler does not run, no reply is

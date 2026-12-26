@@ -3,9 +3,9 @@
 // many minutes. One mutant at a time, in a copy of the sources, it runs those gates on the programs that reach the mutant's place,
 // until one fails or crashes. The copy is wrong as a whole, as the source would be: the search, `viz run`, and the search that forgets nothing.
 //
-//   tsx packages/vizlang/test/differential/sweep-broker.ts [--count N] [--part K/N] [--only TEXT] [--skip FILE] [--from FILE] [--quick] [--long N] [--gates A,B] [--all] [--unreached] [--costs] [--verbose]
+//   tsx packages/vizlang/test/differential/sweep-broker.ts [--count N] [--part K/N] [--only TEXT] [--skip FILE] [--from FILE] [--quick] [--long N] [--gates A,B] [--class] [--all] [--unreached] [--costs] [--verbose]
 // (--count: how many random programs of each kind; --only: the mutants with TEXT in their name; --skip: not those that FILE names,
-// one on each line; --from: only those; --quick: without the cases over 400,000 asks, --long N: over N, --gates: only the cases of these gates, so a mutant that is not caught may be by the whole run; --all: also those that sweep-rules.ts holds)
+// one on each line; --from: only those; --quick: without the cases over 400,000 asks, --long N: over N, --gates: only the cases of these gates, so a mutant that is not caught may be by the whole run; --class: no gate, only the class, for mutants that an earlier run did not catch; --all: also those that sweep-rules.ts holds)
 //
 // ELSEWHERE has the functions that are no rule of a broker (clocks, dates, timelines, reads, the judges of the properties): the tests that hold them are not these,
 // so the mutants of them that only these programs reach are counted and not run.
@@ -18,7 +18,7 @@
 //
 // A mutant that is in a place that the programs of sweep-rules.ts reach, and that is not in the list of that sweep, is held there and not run here.
 // One that no gate stops is looked at again: on each call that the gates make of the step function, does it say the same as the source? Its class:
-//   no effect   the same on every call (of the shortest cases, up to a number of tests: LOOK)
+//   no effect   the same on every call (of the shortest cases, up to a number of tests, LOOK, and of three at least)
 //   cost        only more: actions that the source does not offer, or another form of a state kept (the search is larger, and no verdict of a
 //               program here is another)
 //   loss        an action that the source offers is missing: a proof could miss a run. The class that matters
@@ -66,7 +66,7 @@ try {
     { gate: "queues", name: "random queues", f: () => textsOfQueues(3_000).firstWrong || null },
     ...upTo(count, (n) => ({ gate: "model", name: `setup ${n}`, f: () => G.model(n) })),
     ...[...upTo(5 * count, (n) => n), 3091].map((n) => ({ gate: "wide", name: `setup ${n}`, f: () => G.wide(n) })),
-    { gate: "walks", name: "spoken", f: () => G.spoken(Semantics) }, { gate: "walks", name: "unhurried", f: () => G.unhurried(Semantics) }, { gate: "walks", name: "replayed", f: () => G.replayed(Semantics) }, { gate: "walks", name: "alike", f: () => G.alike(Semantics) },
+    { gate: "walks", name: "spoken", f: () => G.spoken(Semantics) }, { gate: "walks", name: "unhurried", f: () => G.unhurried(Semantics) }, { gate: "walks", name: "replayed", f: () => G.replayed(Semantics) }, { gate: "walks", name: "alike", f: () => G.alike(Semantics) }, { gate: "bound", name: "contracts", f: () => G.bounds(Semantics) },
     ...[...G.LETTERS, ...ledgerPrograms, ...seeds(count, G.twoPorts), ...seeds(count, G.dated)].map((p) => ({ gate: "letters", name: p.name, f: () => G.letters(Semantics, p) })),
     ...steps.flatMap((p) => [{ gate: "walks", name: p.name, f: () => G.walks(Semantics, p) }, { gate: "follows", name: p.name, f: () => G.follows(Semantics, p) }]),
     ...[...steps, ...seeds(2 * count, G.belled), ...seeds(2 * count, G.twoPorts)].map((p) => ({ gate: "alone", name: p.name, f: () => G.follows(Semantics, p, undefined, true) })),
@@ -130,7 +130,7 @@ try {
         return x.r;
       } finally { run.on = -1; depth--; }
     };
-    try { for (const k of ks) { at = `${cases[k].gate}, ${cases[k].name}`; run.most = 100 * reach[k].n + 1_000_000; try { cases[k].f(); } catch { /* the class is of what was seen before */ } if (found === "loss") break; } } finally { for (const [m, f] of was) proto[m] = f; run.on = -1; }
+    try { for (const k of ks) { at = `${cases[k].gate}, ${cases[k].name}`; run.n = 0; run.most = 100 * reach[k].n + 1_000_000; try { cases[k].f(); } catch { /* the class is of what was seen before */ } if (found === "loss") break; } } finally { for (const [m, f] of was) proto[m] = f; run.on = -1; }
     return { found, where };
   };
   const diff = (x: string, y: string): string => { let k = 0; while (k < x.length && x[k] === y[k]) k++; return `${x.slice(Math.max(0, k - 30), k + 60)} | ${y.slice(Math.max(0, k - 30), k + 60)}`; };
@@ -143,12 +143,19 @@ try {
   for (const i of mine) {
     const { name, line } = mutants[i], known = reasons.get(name), ks = order.filter((k) => reach[k].hit[i] && reach[k].n <= LONG && (!gates || gates.includes(cases[k].gate)));
     let gate = "", why = "";
-    for (const k of ks) {
+    // (a mutant that runs past the limit of asks is run on, on the shorter cases, for a gate that says what is wrong: else its only sign is the limit, and its name is told)
+    let past = "", slow = 0;
+    if (!args.includes("--class")) for (const k of ks) {
+      if (past && (reach[k].n > 1_000_000 || slow >= 50)) continue;
       run.on = i; run.n = 0; run.most = 10 * reach[k].n + 100_000;
-      try { const w = cases[k].f(); if (w) { gate = cases[k].gate; why = `${cases[k].name}: ${w}`; } } catch (e) { gate = "crash"; why = `${cases[k].gate}, ${cases[k].name}: ${(e as Error).message ?? e}`; }
+      let w: string | null, crash = false;
+      try { w = cases[k].f(); } catch (e) { w = String((e as Error).message ?? e); crash = true; }
+      if (run.n > run.most) { past ||= `${cases[k].gate}, ${cases[k].name}`; slow++; }
+      else if (w) { gate = crash ? "crash" : cases[k].gate; why = `${crash ? `${cases[k].gate}, ` : ""}${cases[k].name}: ${w}`; }
       run.on = -1;
       if (gate) break;
     }
+    if (!gate && past) { gate = "limit"; why = past; if (!verbose) console.log(`  caught by the limit alone ${line} ${name} | ${why.slice(0, 160)}`); }
     if (gate) {
       add(by, gate);
       if (verbose) console.log(`  caught ${line} ${name} | ${gate}: ${why.slice(0, 160)}`);
@@ -156,7 +163,7 @@ try {
       continue;
     }
     let asked = 0;
-    const { found, where } = looked(i, ks.filter((k) => (asked += reach[k].n) <= LOOK));
+    const { found, where } = looked(i, ks.filter((k, n) => (asked += reach[k].n) <= LOOK || n < 3));
     add(left, `${found}${known ? ", in the list" : ""}`);
     if (known?.class === found) { if (verbose) console.log(`  known ${line} ${name} | ${found}: ${known.why}`); continue; }
     bad++;

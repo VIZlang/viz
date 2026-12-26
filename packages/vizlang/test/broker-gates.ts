@@ -383,6 +383,27 @@ export function replayed(Sem: typeof Semantics): string | null {
   return last === "replayed, Ack" ? null : `a late copy of an answered job: '${last}', not 'replayed, Ack'`;
 }
 
+/** The bound of Lemma C, for each contract of a small family: none where the peer may send in a state from which answers alone lead to an end or back to the
+ *  start; else `max`, the `dup` of the port, and one more where the protocol is not that of `Deliver`. The paths are walked here one by one. No program
+ *  is known whose result needs the first case: the proof asks for it */
+export function bounds(Sem: typeof Semantics, n = { none: 0, some: 0 }): string | null {
+  const ends = ["Ready", "Done", "After"], after = ["", "After ? Job -> Working", "After ? More -> Late", "After ? More -> Done"], answers = ["", "After ! Nack -> Done", "After ! Nack -> Ready", "After ! Nack -> Late"], late = ["", "Late ! Ack -> Done", "Late ! Nack -> After"];
+  for (const ack of ends) for (const nack of ends) for (const x of after) for (const y of answers) for (const z of late) for (const dup of [0, 2]) {
+    const edges = ["Ready ? Job -> Working", `Working ! Ack -> ${ack}`, `Working ! Nack -> ${nack}`, x, y, z].filter((e) => e).map((e) => e.split(" ") as [string, string, string, string, string]);
+    const from = (st: string) => edges.filter((e) => e[0] === st), reached = new Set(["Ready"]);
+    for (const st of reached) for (const e of from(st)) reached.add(e[4]);
+    if (edges.some((e) => !reached.has(e[0]))) continue; // (not a contract)
+    const over = (st: string, seen: string[]): boolean => from(st).some((e) => e[1] === "!" && (e[4] === "Ready" || !from(e[4]).length || (!seen.includes(e[4]) && over(e[4], [...seen, e[4]]))));
+    const crossed = [...reached].some((st) => from(st).some((e) => e[1] === "?") && over(st, [st])), plain = nack === "Ready" && ack !== "Ready" && !from(ack).length;
+    const more = [x, y, z].filter((e) => e).join("  "), svc = `type K = opaque\n${deliver({ ack, nack, messages: more.includes("More") ? "message More" : "", more })}${service(`redeliver on jobs${dup ? `, dup ${dup} on jobs` : ""}`, "", { max: 2 })}`;
+    const { service: sv, component: c } = load(more, svc, component("", "send jobs[m]!Ack", more.includes("More") ? "on jobs[m]?More { }" : "")), got = (new Sem(sv, new DslComponent(c, sv), { brokerSearch: true }) as unknown as { room(i: number): number }).room(0);
+    const want = crossed ? Infinity : 2 + dup + (plain ? 0 : 1);
+    n[crossed ? "none" : "some"]++;
+    if (got !== want) return `Ack -> ${ack}, Nack -> ${nack}, ${more}, dup ${dup}: at most ${got} conversations, not ${want}`;
+  }
+  return null;
+}
+
 /** Of `n` jobs alike that wait without their keys, the search lets `n` come back, and then none waits (rule 3: it counts `many`, and "more than that"), for each `n` up to 5 */
 export function alike(Sem: typeof Semantics): string | null {
   const p = ledgerPrograms.find((x) => x.name === "2 jobs refused, at most 1 dead letters")!, svc = p.svc.replace("at_most 1", "at_most 9"), { service } = load(p.name, svc, p.comp);
