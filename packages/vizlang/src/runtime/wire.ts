@@ -6,7 +6,7 @@
 import type { InModule } from "../lang/dates.js";
 import { parseUnit } from "../lang/dates.js";
 import { ordOf, shownValue } from "../lang/ordered.js";
-import { compDir, typeName, type RPort, type RType, type Value } from "../lang/typecheck.js";
+import { compDir, typeName, type RPort, type RService, type RType, type Value } from "../lang/typecheck.js";
 
 /** The form of a value: a type of the language, as the checker has it or as a generated module does. A window is no part of it: it is
  *  checked when the message arrives (409) */
@@ -25,19 +25,22 @@ export interface WirePort {
   /** the messages the component receives, with their fields in order, without the sender (`from`) */
   messages: Map<string, WireField[]>;
   reads: Map<string, WireRead>;
+  /** its peer is a broker that redelivers (F9'); `letters`: and that gives a message up (`dead_letter`) */
+  broker?: { letters: boolean };
 }
 export type WireTable = Map<string, WirePort>;
 
 /** The fields of a message in its body: the sender that a port `from` adds to those it receives, as the last, is not one */
 export const wireFields = (p: Pick<RPort, "contract" | "from">, m: { name: string; fields: { name: string; type: RType }[] }): { name: string; type: RType }[] => (p.from && p.contract.msgDir.get(m.name) === "?" ? m.fields.slice(0, -1) : m.fields);
 
-/** The table of a service's ports. `per`: the component has an instance for each key; `hash`: `contractHash` */
-export function tableOf(ports: readonly RPort[], per: boolean, hash: (p: RPort) => string): WireTable {
+/** The table of a service's ports. `per`: the component has an instance for each key; `hash`: `contractHash`; `brokers`: the service's */
+export function tableOf(ports: readonly RPort[], per: boolean, hash: (p: RPort) => string, brokers: RService["broker"] = {}): WireTable {
   return new Map(ports.map((p) => [p.name, {
     name: p.name, provided: p.provided, hash: hash(p),
     conversation: p.contract.exchange ? "exchange" : !p.contract.key ? "none" : per && p.provided ? "instance" : "message",
     messages: new Map([...p.contract.messages.values()].filter((m) => compDir(p, m.name) === "?").map((m) => [m.name, wireFields(p, m)])),
     reads: new Map((p.provided ? p.contract.reads ?? [] : []).map((r) => [r.name, { params: r.params, type: r.type }])),
+    ...(Object.hasOwn(brokers, p.name) && brokers[p.name].redeliver ? { broker: { letters: brokers[p.name].deadLetter !== undefined } } : {}),
   }]));
 }
 

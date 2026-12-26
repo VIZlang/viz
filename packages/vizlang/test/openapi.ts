@@ -90,8 +90,8 @@ const at = (doc: Doc, ref: string): Doc => { const x = ref.replace(/^#\//, "").s
 
 interface Request { method: string; target: string; headers: Record<string, string>; body?: Buffer }
 /** a request as OpenAPI validation sees it: its operation, the values of its parameters and its body */
-interface Seen { op: Doc; to: "message" | "read" | "unit"; port: string; query: string; parts: string[]; value?: unknown }
-const kindOf = (route: string, method: string) => (method === "get" ? "read" : route.split("/").length === 4 ? "unit" : "message");
+interface Seen { op: Doc; to: "message" | "read" | "unit" | "report" | "places"; port: string; query: string; parts: string[]; value?: unknown }
+const kindOf = (route: string, method: string) => (method === "get" ? (route.endsWith("/~places") ? "places" : "read") : route.endsWith("/~DeadLetter") ? "report" : route.split("/").length === 4 ? "unit" : "message");
 const decoded = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
 const text = (b: Buffer) => b.toString("utf8"), lenient = (b: Buffer) => new TextDecoder().decode(b);
 /** the reading of numbers, for the mutation of the evaluator that 11 names */
@@ -197,6 +197,7 @@ const RULES: Record<string, (rule: Doc, r: Request, s: Seen, doc: Doc) => boolea
     return given.length === params.length && params.every((p) => { const its = given.filter(([k]) => k === p.name); return its.length === 1 && (p.schema.type !== "integer" || new RegExp(x.integers).test(its[0][1])) && (p.schema.type !== "boolean" || ["true", "false"].includes(its[0][1])); });
   },
   "read-body": (_x, r) => !r.body?.length,
+  "enqueue-id": (x, r, s) => { const [of, ...ids] = (x.needs_one as string[]).filter((n) => n !== "Idempotency-Key" || x.ports.includes(s.port)); return header(r, of) === undefined || ids.some((n) => header(r, n) !== undefined); },
   "one-id": (x, r, s) => { const [a, b] = (x.equal as string[]).map((n) => header(r, n)); return !x.ports.includes(s.port) || a === undefined || b === undefined || a === b; },
   dates: (_x, r, s, doc) => valuesIn(r, s).every(([schema, v]) => [...datesIn(doc, schema, v)].every(([d, x]) => { const t = msOf(x as string), a = msOf(d.first); return t >= a && t <= msOf(d.last) && (t - a) % d.unit_ms === 0; })),
   "exact-numbers": (_x, r, s, doc) => {
@@ -312,6 +313,9 @@ const CLIENT = program("a client", `${CHAT.replace("key c: Id  ", "")}  type Id 
 const file = (f: string) => fs.readFileSync(path.join(root, f), "utf8");
 const CORPUS = [...fs.readdirSync(path.join(root, "examples")).map((d) => `examples/${d}`), ...fs.readdirSync(path.join(root, "test/conformance/cases")).map((d) => `test/conformance/cases/${d}`)]
   .filter((d) => fs.existsSync(path.join(root, d, "service.viz"))).map((d) => program(path.basename(d), file(`${d}/service.viz`), file(`${d}/component.viz`)));
+CORPUS.push(program("a broker that never gives up", `type Id = opaque
+contract Deliver { key k: Id  message Job(n: int[0..1])  message Ack  protocol { initial R  R ? Job -> W  W ! Ack -> D } }
+service Work { provides jobs: Deliver max 2  faults { redeliver on jobs } }`, "component C for Work { on jobs[k]?Job(n) { send jobs[k]!Ack } }"));
 
 // ---------------------------------------------------------------- the requests: every value at its bounds, every part changed
 
@@ -351,15 +355,17 @@ function requests(p: Program, adapter: Adapter, whole: boolean): Request[] {
   const FENCES: Record<string, string>[] = [{ "viz-store": "s", "viz-generation": "1" }, { "viz-store": "s" }, { "viz-generation": "1" }, { "viz-store": "", "viz-generation": "1" }, { "viz-store": "s", "viz-generation": "0" }, { "viz-store": "s", "viz-generation": "9007199254740991" }, { "viz-store": "s", "viz-generation": "9007199254740992" }, { "viz-store": "s", "viz-generation": "01" }, { "viz-store": "s", "viz-generation": "x" },
     { "viz-fence": "1", "viz-fence-store": "t" }, { "viz-store": "s", "viz-generation": "1", "viz-fence": "1", "viz-fence-store": "t" }, { "viz-store": "s", "viz-generation": "1", "viz-fence": "1" }, { "viz-store": "s", "viz-generation": "1", "viz-fence-store": "t" }, { "viz-store": "s", "viz-generation": "1", "viz-fence": "1", "viz-fence-store": "" }, { "viz-store": "s", "viz-generation": "1", "viz-fence": "-1", "viz-fence-store": "t" }, { "viz-signature": "x" }, { "viz-store": "s", "viz-generation": "1", "viz-signature": "x" }];
   for (const port of service.ports) {
-    const keyed: Record<string, string> = port.contract.key && !(component.per && port.provided) ? { "conversation-key": "#k" } : {}, hash = http.contractHash(port), base = `/v0/e/${port.name}`;
-    const headers = (target: string, body: string | undefined, method: string) => {
+    const broker = service.broker && Object.hasOwn(service.broker, port.name) ? service.broker[port.name] : undefined;
+    const keyed: Record<string, string> = { ...(port.contract.key && !(component.per && port.provided) ? { "conversation-key": "#k" } : {}), ...(broker?.deadLetter !== undefined ? { "message-id": "m", "delivery-count": "1" } : {}) }, keyedBy = keyed, hash = http.contractHash(port), base = `/v0/e/${port.name}`;
+    const headers = (target: string, body: string | undefined, method: string, keyed: Record<string, string> = keyedBy) => {
+      if (broker) for (const h of [{ "message-id": "a", "idempotency-key": "b" }, { "message-id": "a", "idempotency-key": "a" }, { "viz-contract": hash }, { "viz-contract": "0" }, ...FENCES] as Record<string, string>[]) post(target, body, { ...keyed, ...h }, method);
       for (const h of [{}, { "conversation-key": "" }, { "conversation-key": "a" }, { "conversation-key": "#" }, { "conversation-key": "#k" }] as Record<string, string>[]) post(target, body, h, method);
       for (const h of [{ "viz-contract": hash }, { "viz-contract": "" }, { "viz-contract": "0" }, { "viz-contract": hash.toUpperCase() }, { "message-id": "a" }, { "idempotency-key": "a" }, { "message-id": "a", "idempotency-key": "a" }, { "message-id": "a", "idempotency-key": "b" }, { "message-id": "", "idempotency-key": "b" }, { "content-type": "text/plain" }, { "x-other": "1" }, ...FENCES]) post(target, body, { ...keyed, ...h } as Record<string, string>, method);
       for (const other of NAUGHTY) post(target.replace("/v0/e/", `/v0/${other}/`), body, keyed, method);
       for (const other of ["PUT", "DELETE", "OPTIONS", method === "GET" ? "POST" : "GET"]) post(target, body, keyed, other);
       for (const x of [`/v1${target.slice(3)}`, `${target}/`, `/x${target}`, target.replace(port.name, `%${port.name.charCodeAt(0).toString(16)}${port.name.slice(1)}`), target.replace(port.name, port.name.toUpperCase()), target.replace(port.name, "none")]) post(x, body, keyed, method);
     };
-    const bodies = (target: string, body: string) => {
+    const bodies = (target: string, body: string, keyed: Record<string, string> = keyedBy) => {
       for (const b of [undefined, "", " \r\n\t", "\u00a0", "\u2028", "\v", "\f", "\ufeff", "\ufeff ", `\ufeff${body}`, ` ${body} `, "[]", "null", "1", '"a"', "{", `${body}}`, `${body}{}`, body.replace(/}$/, ",}"), body.replace(/}$/, `${body === "{}" ? "" : ","}"none":1}`), body.replace(/}$/, `${body === "{}" ? "" : ","}"__proto__":{}}`),
         body.replace(/}$/, `${body === "{}" ? "" : ","}"no":{"a":1,"a":1}}`), Buffer.from([0x7b, 0x22, 0xff, 0x22, 0x3a, 0x31, 0x7d]), Buffer.concat([Buffer.from(body.slice(0, -1)), Buffer.from([0xc0, 0xaf]), Buffer.from("}")])]) post(target, b, keyed);
     };
@@ -379,6 +385,23 @@ function requests(p: Program, adapter: Adapter, whole: boolean): Request[] {
         post(target, of(fields).replace(`${name}:`, `${JSON.stringify(` ${f.name}`)}:`), keyed);
       }
       if (whole || first) { bodies(target, of(fields)); headers(target, of(fields), "POST"); post(`${target}?a=1&a=2`, of(fields), keyed); }
+      if (broker && (whole || first)) {
+        // what a broker's adapter says of a delivery, and its report that the message ended
+        const report = `${target}/~DeadLetter`, by = { ...keyed, "message-id": "m", reason: "purged" };
+        for (const [to, all] of [[target, keyed], [report, by]] as [string, Record<string, string>][]) for (const h of [{}, ...["", "0", "1", "01", "+1", "1.0", "1e3", "1 1", "x", "999999999999999", "1000000000000000"].map((x) => ({ "delivery-count": x })), { "enqueue-id": "" }, { "enqueue-id": "e" }] as Record<string, string>[]) {
+          post(to, of(fields), { ...all, ...h });
+          for (const k of ["message-id", "delivery-count"]) { const { [k]: _k, ...less } = { ...all, ...h }; post(to, of(fields), less); }
+        }
+        for (const x of ["", "limit", "expired", "purged", "rejected", "LIMIT", "none", "constructor"]) post(report, of(fields), { ...by, reason: x });
+        const { reason: _r, ...unsaid } = by;
+        post(report, of(fields), unsaid);
+        for (const x of tokens(fields[0]?.type ?? { k: "bool" })) if (fields.length) post(report, of(fields, { [fields[0].name]: x }), by);
+        bodies(report, of(fields), by); headers(report, of(fields), "POST", by);
+        for (const x of ["~deadletter", "DeadLetter", "~places", "~DeadLetter/", "%7EDead%4Cetter", "%ff"]) post(`${target}/${x}`, of(fields), by);
+        for (const b of [undefined, "", "{}"]) post(`${base}/~places`, b, {}, "GET");
+        headers(`${base}/~places`, undefined, "GET");
+        for (const x of [`${base}/%7Eplaces`, `${base}/~places/~DeadLetter`, `${base}/~places?a=%ff`, `${base}/~Places`]) post(x, undefined, {}, "GET");
+      } else if (first) { post(`${target}/~DeadLetter`, of(fields), { ...keyed, "message-id": "m", reason: "purged" }); post(`${base}/~places`, undefined, {}, "GET"); }
       first = false;
       if (m.name === "None" || m.name === "Hi") for (const n of [http.MAX_BODY, http.MAX_BODY + 1]) post(target, `${of(fields)}${" ".repeat(n - of(fields).length)}`, keyed);
     }
@@ -495,6 +518,8 @@ const gate = async (says: string, f: () => Promise<string | void> | string | voi
 
 console.log("[the description and the adapters]");
 const cases: Case[] = [];
+/** those of programs with a broker's port */
+const brokers: Case[] = [];
 /** what each program's start on each adapter says; "" when it starts */
 const started = new Map<string, string>();
 await gate("a program has a description when the adapter starts it, and only then", async () => {
@@ -540,10 +565,13 @@ await gate("PO15: a request passes checks 1, 3 and 4 when it is valid against th
   for (const p of [...DIRECTED, ...SERVED]) for (const adapter of ADAPTERS) {
     const c = await caseOf(p, adapter, DIRECTED.includes(p));
     if (DIRECTED.includes(p)) cases.push(c);
+    const kinds = (x: Program) => Object.values(x.pair.service.broker ?? {}).map((b) => b.deadLetter !== undefined);
+    if (kinds(p).some((k) => !brokers.some((b) => b.adapter === adapter && kinds(b.p).includes(k)))) brokers.push(c);
     n += c.requests.length; taken += c.passes.filter(Boolean).length;
     const why = differs(c);
     if (why) throw new Fails(why);
   }
+  must(brokers.length >= 2, "no program with a broker's port");
   return `${n} requests to ${DIRECTED.length + SERVED.length} programs, ${taken} taken`;
 });
 
@@ -555,9 +583,15 @@ function operationsOf(doc: Doc, p: Program, adapter: Adapter): string | null {
     const c = port.contract, own = per && port.provided, base = `/v0/{entity}/${port.name}`, its = [...c.messages.values()].filter((m) => compDir(port, m.name) === "?");
     const key = c.exchange ? (port.provided ? [] : ["header Conversation-Key"]) : !c.key ? [] : own ? ["header Conversation-Key"] : ["header Conversation-Key!"], contract = "header Viz-Contract", path = "path entity!";
     const says = (body: string, names: string[]) => `${body}: ${names.sort().join(", ")}`;
-    for (const m of its) want[`post ${base}/${m.name}`] = says(wireM.wireFields(port, m).length ? "a body" : "a body or none", [path, ...key, contract, "header Message-Id", ...(port.provided ? ["header Idempotency-Key"] : [])]);
+    const broker = p.pair.service.broker?.[port.name], letters = broker?.deadLetter !== undefined, idem = port.provided ? ["header Idempotency-Key"] : [];
+    for (const m of its) {
+      const body = wireM.wireFields(port, m).length ? "a body" : "a body or none";
+      want[`post ${base}/${m.name}`] = says(body, [path, ...key, contract, `header Message-Id${letters ? "!" : ""}`, ...(broker ? [`header Delivery-Count${letters ? "!" : ""}`, "header Enqueue-Id"] : []), ...idem]);
+      if (broker) want[`post ${base}/${m.name}/~DeadLetter`] = says(body, [path, ...key, contract, "header Message-Id!", "header Delivery-Count", "header Enqueue-Id", `header Reason${letters ? "" : "!"}`, ...idem]);
+    }
+    if (broker) want[`get ${base}/~places`] = says("no body", [path, ...(own ? key : []), contract]);
     for (const r of port.provided ? c.reads ?? [] : []) want[`get ${base}/${r.name}`] = says("no body", [path, ...(own ? key : []), contract, ...r.params.map((x) => `query ${x.name}!`)]);
-    if (adapter === "serveDurable" && its.length) want[`post ${base}`] = says("a body", [path, ...key, contract]);
+    if (adapter === "serveDurable" && its.length && !letters) want[`post ${base}`] = says("a body", [path, ...key, contract]);
   }
   const has = Object.fromEntries(Object.entries(doc.paths as Doc).flatMap(([route, item]) => Object.entries(item as Doc).map(([method, op]) => [`${method} ${route}`, `${op.requestBody ? (op.requestBody.required ? "a body" : "a body or none") : "no body"}: ${(op.parameters as Doc[]).map((x) => `${x.in} ${x.name}${x.required ? "!" : ""}`).sort().join(", ")}`])));
   for (const k of new Set([...Object.keys(want), ...Object.keys(has)])) if (want[k] !== has[k]) return `${k} is described with ${has[k]}, and has ${want[k]}`;
@@ -842,15 +876,16 @@ await gate("Lemma O3: the expression of a date takes the texts that its reader t
 // ---------------------------------------------------------------- the answers (OI-5: a gate, not a theorem)
 
 /** the rows that this gate does not meet, each with the kind of request: they need a store under other rules of a time zone (zones-runtime.ts), an id
- *  whose record is gone (durable-runtime.ts), or closed conversations and receipts with messages still in flight (honest-peers.ts) */
-const UNMET = ["serveHttp message 503 deferred", "serveHttp message 503 deferred receipt", "serveDurable message 200 replayed", "serveDurable message 503 deferred receipt", "serveDurable message 500 error runtime.recorded_not_run",
-  ...["message", "read", "unit"].map((to) => `serveDurable ${to} 503 refused runtime.tz_stored_mismatch`)];
+ *  whose record is gone (durable-runtime.ts), or closed conversations and receipts with messages still in flight (honest-peers.ts), or an instance from
+ *  before the ledger of a broker's messages (f9-runtime.ts) */
+const UNMET = ["serveHttp message 503 deferred", "serveHttp message 503 deferred receipt", "serveHttp report 200 ignored before_upgrade", "serveDurable message 200 replayed", "serveDurable message 503 deferred receipt", "serveDurable report 200 ignored before_upgrade", "serveDurable message 500 error runtime.recorded_not_run",
+  ...["message", "read", "unit", "report", "places"].map((to) => `serveDurable ${to} 503 refused runtime.tz_stored_mismatch`)];
 /** what a client may conclude, by 3.6 of the document: the answers that say what became of the request itself, on any attempt; those that are of this
  *  attempt alone, so that on a retry the request may have been taken before; those of a request that was not taken yet; and those that say nothing */
 const CLASSES: [string[], string, string][] = [
-  [["200 received", "200 discarded", "200 replayed", "200", "200 taken", "200 rejected protocol", "200 rejected late", "200 rejected window", "200 refused", "409 rejected protocol", "409 rejected late", "409 rejected window", "409 rejected runtime.instance_key_taken", "429 refused", "500 violation", "500 refused"], "definite", "definite"],
+  [["200 dead_letter", "200 ended", "200 ignored acknowledged", "200 ignored told", "200 ignored before_upgrade", "200 received", "200 discarded", "200 replayed", "200", "200 taken", "200 rejected protocol", "200 rejected late", "200 rejected window", "200 refused", "409 rejected protocol", "409 rejected late", "409 rejected window", "409 rejected runtime.instance_key_taken", "429 refused", "500 violation", "500 refused"], "definite", "definite"],
   [["400", "401 runtime.unauthenticated", "403 runtime.origin_refused", "403 runtime.sender_refused", "403 refused runtime.peer_unauthenticated", "404", "405", "409 rejected runtime.contract_mismatch", "409 rejected runtime.id_reuse", "412 fenced", "413"], "definite", "unknown"],
-  [["503 deferred", "503 deferred receipt", "503 refused", "503 refused runtime.tz_stored_mismatch", "503 error"], "transient", "transient"],
+  [["503 deferred", "503 deferred receipt", "503 deferred acknowledgement", "503 refused", "503 refused runtime.tz_stored_mismatch", "503 error"], "transient", "transient"],
   [["409 unknown runtime.received_before", "500 error", "500 error runtime.recorded_not_run"], "unknown", "unknown"],
 ];
 /** headers of an answer that are HTTP's own or of cross-origin requests, and are not described */
@@ -874,7 +909,7 @@ function told(doc: Doc, r: Request, a: Answer, after = false): string | null {
   const its = s.op.responses[a.status] as Doc | undefined, response = its?.$ref ? at(doc, its.$ref) : its;
   if (!response) return "its operation has no such status";
   if (!valid(doc, response.content["application/json"].schema, b)) return "its body is not valid";
-  for (const [h, x] of Object.entries((response.headers ?? {}) as Doc)) { const v = a.headers[h.toLowerCase()]; if (v === undefined ? h !== "Idempotent-Replayed" : !valid(doc, x.schema, v)) return `its header ${h} is ${v}`; }
+  for (const [h, x] of Object.entries((response.headers ?? {}) as Doc)) { const v = a.headers[h.toLowerCase()]; if (v === undefined ? !["Idempotent-Replayed", "Places"].includes(h) : !valid(doc, x.schema, v)) return `its header ${h} is ${v}`; }
   const names = Object.keys((response.headers ?? {}) as Doc).map((h) => h.toLowerCase()), more = Object.keys(a.headers).find((h) => !PLAIN.includes(h) && !names.includes(h));
   return more ? `its header ${more} is not described` : null;
 }
@@ -965,6 +1000,41 @@ service Few { provides chat: Chat from Role dedup max 1 allow { chat?Hi by A  ch
     await asks({ store, authenticate: null }, [[first, 200]], one, d1);
     await asks({ store, generation: 2, authenticate: () => "me" }, [[first, 409], [{ ...first, target: "/v0/e/chat", headers: {}, body: Buffer.from(`{"messages":[${body("a")}]}`) }, 409]], one, d1);
   }
+  // a broker's adapter: its deliveries, its reports and the free places. The broker takes each answer for the key "#1", and gives none for another
+  const work = program("work of a broker", `type Id = opaque  type Role = enum { A, B }
+contract Deliver { key k: Id  message Job(n: int[0..1])  message Ack  message Nack  protocol { initial R  R ? Job -> W  W ! Ack -> D  W ! Nack -> R } }
+service Work { provides jobs: Deliver from Role max 2  allow { jobs?Job by A }  faults { redeliver on jobs, dead_letter 1 on jobs }  property all_done: never jobs~DeadLetter }`, "component C for Work { on jobs[k]?Job(n) from who { send jobs[k]!Ack } }");
+  const hung: nodeHttp.ServerResponse[] = [], peer = nodeHttp.createServer((q, res) => { q.resume(); if (q.headers["conversation-key"] === "#1") res.writeHead(200).end(); else hung.push(res); });
+  await new Promise<void>((ok) => peer.listen(0, "127.0.0.1", ok));
+  try {
+    for (const adapter of ADAPTERS) {
+      const doc = docOf(openapi, work, adapter), durable = adapter === "serveDurable", fence = { "viz-store": "s", "viz-generation": "1" };
+      const s = await serve(http, await genOf(work), adapter, { peers: { jobs: `http://127.0.0.1:${(peer.address() as net.AddressInfo).port}` }, cors: { origins: ["https://shop.example"] }, peerAuth: undefined,
+        authenticate: (r: HttpT.AuthRequest) => { if (r.headers.authorization === "away") throw new Error("away"); return r.headers.authorization === "none" ? null : r.headers.authorization ?? "A"; } }), { ask, end } = asker(s.url);
+      const job = (key: string, id: string, more: Record<string, string> = {}, to = ""): Request => ({ method: "POST", target: `/v0/e/jobs/Job${to}`, headers: { "conversation-key": key, "message-id": id, ...(to ? {} : { "delivery-count": "1" }), ...more }, body: Buffer.from('{"n":1}') });
+      const report = (key: string, id: string, more: Record<string, string> = {}) => job(key, id, more, "/~DeadLetter"), places = (more: Record<string, string> = {}): Request => ({ method: "GET", target: "/v0/e/jobs/~places", headers: more });
+      const large = (r: Request): Request => ({ ...r, body: Buffer.concat([r.body!, Buffer.alloc(http.MAX_BODY, " ")]) });
+      const list: [Request, number, string?][] = [[places(), 200], [job("#1", "a"), 200, "received"], [job("#1", "a", { "delivery-count": "2" }), 200, "ignored acknowledged"], [report("#1", "a"), 200, "ignored acknowledged"],
+        [job("#2", "b"), 200, "received"], [job("#2", "c"), 503, "deferred acknowledgement"], [report("#2", "b"), 200, "dead_letter"], [report("#2", "b"), 200, "ignored told"], [report("#2", "c", { reason: "expired" }), 200, "ended"], [places(), 200],
+        ...[report("#3", "d"), places()].flatMap((r): [Request, number][] => [[{ authorization: "none" }, 401], [{ authorization: "B" }, 403], [{ origin: "https://evil.example" }, 403], [{ "viz-contract": "x" }, 409], [{ authorization: "away" }, 500],
+          ...(durable ? [[fence, 403], [{ ...fence, authorization: "away" }, 403]] as [Record<string, string>, number][] : [])].map(([h, status]) => [{ ...r, headers: { ...r.headers, ...h as Record<string, string> } }, status as number])),
+        [large(report("#3", "d")), 413], [report("3", "d"), 400], [{ ...places(), body: Buffer.from("{}") }, 400]];
+      try {
+        for (const [r, status, want] of list) {
+          // (the broker's word on the answer before comes by itself)
+          const owed = () => ((s.runtime as { snapshot(e: string): { in_flight: Record<string, string[]> } }).snapshot("e").in_flight["jobs[#1]"] ?? []).length;
+          for (const t = Date.now(); want?.startsWith("ignored ack") && owed() && Date.now() - t < 5000;) await new Promise((ok) => setTimeout(ok, 5));
+          const a = await ask(r);
+          const why = a.status !== status || (want && [a.body?.outcome, a.body?.reason].filter(Boolean).join(" ") !== want) ? `not ${status} ${want ?? ""}` : told(doc, r, a);
+          must(why === null, `${adapter}: ${a.status} ${JSON.stringify(a.body)} ${JSON.stringify(a.headers)}: ${why}: ${show(r)}`);
+          n++;
+        }
+      } finally { end(); await s.close(); }
+      if (!durable) continue;
+      const t = await serve(http, await genOf(work), adapter, { authenticate: () => { throw new Error("away"); } }), of = asker(t.url);
+      try { for (const r of [report("#3", "d", fence), places(fence)]) { const a = await of.ask(r), why = a.status === 503 ? told(doc, r, a) : "not 503"; must(why === null, `${a.status} ${JSON.stringify(a.body)}: ${why}: ${show(r)}`); } } finally { of.end(); await t.close(); }
+    }
+  } finally { for (const r of hung) r.destroy(); peer.closeAllConnections(); await new Promise<void>((ok) => peer.close(() => ok())); }
   const unmet = ADAPTERS.flatMap((x) => answersM.answersOf(x).flatMap((r) => r.to.filter((to) => x === "serveDurable" || to !== "unit").map((to) => rowName(x, to, r)))).filter((x) => !met.has(x));
   must(JSON.stringify(unmet) === JSON.stringify(UNMET), `the rows that no request here meets are ${JSON.stringify(unmet)}`);
   return `${n} answers`;
@@ -979,7 +1049,7 @@ for (const x of new Map(cases.flatMap((c) => (c.doc["x-viz-rules"] as Doc[]).map
   const [name, c] = x, but = (f: (r: Doc) => Doc[]) => differs(c, { ...c.doc, "x-viz-rules": (c.doc["x-viz-rules"] as Doc[]).flatMap((r) => (r.name === name ? f(r) : [r])) });
   line(but(() => []) !== null && but((r) => [{ ...r, answer: 499 }]) !== null, `without the rule ${name}, or with another answer to it, the description differs from the adapter`);
 }
-type How = "adapters" | "targets" | "names" | "hands" | "requests" | "text" | "answers" | "starts" | "dates" | "values" | "adapter" | "units";
+type How = "adapters" | "targets" | "names" | "hands" | "requests" | "text" | "answers" | "starts" | "dates" | "values" | "adapter" | "units" | "broker";
 const D = "openapi/document.ts" as const, P = "openapi/dates.ts" as const, A = "openapi/answers.ts" as const, I = "openapi/index.ts" as const, W = "runtime/wire.ts" as const, F = "runtime/http-frontend.ts" as const, HTTP = "runtime/http.ts" as const, O = "lang/ordered.ts" as const;
 const MUTANTS: (Mutation & { by: How | null })[] = [
   { by: null, name: "none", file: D, from: "/** `DECIMAL` of", to: "/** (the control) `DECIMAL` of" },
@@ -1017,12 +1087,23 @@ const MUTANTS: (Mutation & { by: How | null })[] = [
   { by: "requests", name: "a unit's message needs no id", file: D, from: 'required: ["message", "id", ', to: 'required: ["message", ' },
   { by: "requests", name: "the fields of a unit's message are always needed", file: D, from: '...(fields.length ? ["fields"] : [])', to: '"fields"' },
   { by: "requests", name: "the fields of a unit's message are not null", file: D, from: '{ anyOf: [body, { type: "null" }] }', to: "body" },
-  { by: "requests", name: "a unit is not described", file: D, from: 'if (adapter === "serveDurable" && p.messages.size) {', to: "if (false) {" },
+  { by: "requests", name: "a unit is not described", file: D, from: 'if (adapter === "serveDurable" && p.messages.size && !p.broker?.letters) {', to: "if (false) {" },
   { by: "requests", name: "reads are not described", file: D, from: "for (const [read, r] of p.reads) {", to: "for (const [read, r] of [...p.reads].slice(1)) {" },
   { by: "requests", name: "a parameter of a read has any value", file: D, from: "in: \"query\", required: true, schema: fragment(f.type, true) })", to: 'in: "query", required: true, schema: {} })' },
   { by: "text", name: "a parameter of a read is not needed", file: D, from: 'in: "query", required: true,', to: 'in: "query", required: false,' },
-  { by: "text", name: "Message-Id is not described", file: D, from: 'header("Message-Id", false, { type: "string" }, "the id of the message, the same on every copy"), ', to: "" },
-  { by: "text", name: "Idempotency-Key is not described", file: D, from: '...(p.provided ? [header("Idempotency-Key"', to: '...(false ? [header("Idempotency-Key"' },
+  { by: "text", name: "Message-Id is not described", file: D, from: '[header("Message-Id", false, { type: "string" }, "the id of the message, the same on every copy")]', to: "[]" },
+  { by: "text", name: "Idempotency-Key is not described", file: D, from: '(p.provided ? [header("Idempotency-Key", false, { type: "string" }, "the id of', to: '(false ? [header("Idempotency-Key", false, { type: "string" }, "the id of' },
+  { by: "text", name: "a report is not described", file: D, from: "      if (p.broker) paths[", to: "      if (false) paths[" },
+  { by: "text", name: "the places are not described", file: D, from: "    if (p.broker) paths[`/v0/{entity}/${p.name}/~places`]", to: "    if (false) paths[`/v0/{entity}/${p.name}/~places`]" },
+  { by: "text", name: "a unit is described for a port with dead_letter", file: D, from: "p.messages.size && !p.broker?.letters) {", to: "p.messages.size) {" },
+  { by: "text", name: "the count of a delivery is not needed with dead_letter", file: D, from: 'header("Delivery-Count", p.broker.letters && !report,', to: 'header("Delivery-Count", false,' },
+  { by: "text", name: "the reason of a report is not needed without dead_letter", file: D, from: 'header("Reason", !p.broker.letters,', to: 'header("Reason", false,' },
+  { by: "broker", name: "a count of a delivery may begin with 0", file: D, from: "^[1-9][0-9]{0,14}$", to: "^[0-9]{1,15}$" },
+  { by: "broker", name: "without the rule enqueue-id", file: D, from: '{ name: "enqueue-id", of: ["message"]', to: '{ name: "enqueue-id", of: []' },
+  { by: "broker", name: "the frontend takes the identity of an enqueue without the message's id", file: F, from: "if (send?.enqueued !== undefined && (id ?? idem) === undefined)", to: "if (false)" },
+  { by: "broker", name: "a report may have any reason", file: D, from: '{ enum: REASONS.filter((x) => x !== "limit" || p.broker!.letters) }', to: '{ type: "string" }' },
+  { by: "broker", name: "the frontend takes a delivery without its count on a port with dead_letter", file: F, from: "(id === undefined || (send!.delivery === undefined && !ended))", to: "id === undefined" },
+  { by: "broker", name: "the frontend answers a unit on a port with dead_letter", file: F, from: "u ? !broker?.letters :", to: "u ? true :" },
   { by: "text", name: "the key of the instance is not described", file: D, from: ': p.conversation === "instance" ? [header', to: ": false ? [header" },
   { by: "text", name: "the id of an exchange is not described", file: D, from: ': p.conversation === "exchange" && !p.provided && to !== "read" ? [header', to: ": false ? [header" },
   { by: "answers", name: "the run of the service is not described", file: D, from: 'const run = (to === "read" && status === 200) || adapter === "serveDurable";', to: "const run = false;" },
@@ -1156,7 +1237,7 @@ const MUTANTS: (Mutation & { by: How | null })[] = [
 /** what a mutant gets wrong, by the gate that must see it */
 const wrong: Record<How, (load: (file: string) => Promise<unknown>) => Promise<string | null>> = {
   requests: async (load) => { const o = (await load("openapi/index.ts")) as typeof openapi; for (const c of cases) { const why = differs(c, docOf(o, c.p, c.adapter)); if (why) return why; } return null; },
-  text: async (load) => { const o = (await load("openapi/index.ts")) as typeof openapi; for (const c of cases) { const why = textOf(o, c.p, c.adapter); if (why) return why; } return null; },
+  text: async (load) => { const o = (await load("openapi/index.ts")) as typeof openapi; for (const c of [...cases, ...brokers]) { const why = textOf(o, c.p, c.adapter); if (why) return why; } return null; },
   answers: async (load) => {
     const o = (await load("openapi/index.ts")) as typeof openapi, docs = new Map<string, Doc>();
     for (const { p, adapter, r, a, after } of answered) { const k = `${p.name} ${adapter}`; if (!docs.has(k)) docs.set(k, docOf(o, p, adapter)); const why = told(docs.get(k)!, r, a, after); if (why) return why; }
@@ -1168,6 +1249,17 @@ const wrong: Record<How, (load: (file: string) => Promise<unknown>) => Promise<s
   values: async (load) => { const did = await agree((await load("runtime/wire.ts")) as typeof wireM, DIRECTED); return typeof did === "string" ? did : null; },
   adapters: async (load) => adapters((await load("openapi/index.ts")) as typeof openapi),
   targets: async (load) => targets((await load("runtime/http.ts")) as H),
+  // the requests to programs with a broker's port, of the description and of the adapter that are given
+  broker: async (load) => {
+    const o = (await load("openapi/index.ts")) as typeof openapi, h = (await load("runtime/http.ts")) as H;
+    for (const c of brokers) {
+      const why = differs(c, docOf(o, c.p, c.adapter));
+      if (why) return why;
+      const did = await verdicts(h, c.p, c.adapter, c.requests, c.statuses), i = did.findIndex((x, k) => x !== c.statuses[k]);
+      if (i >= 0) return `${c.p.name}, ${c.adapter}: ${did[i]}, and not ${c.statuses[i]}, to ${show(c.requests[i])}`;
+    }
+    return null;
+  },
   names: async (load) => names((await load("runtime/http.ts")) as H),
   hands: async (load) => hands((await load("runtime/http.ts")) as H, http),
   adapter: async (load) => {

@@ -731,7 +731,7 @@ service Worker {
 `;
   const g = await loadGenerated(load(s, `component W for Worker { on jobs[m]?Job(b) { send jobs[m]!Nack } }`), dir, "zero");
   const rt = new Runtime(g, {});
-  const d = rt.receive("e", "jobs", "Job", [-0], { key: "#k" });
+  const d = rt.receive("e", "jobs", "Job", [-0], { key: "#k", id: "j", delivery: 1 });
   const vals = d.events.flatMap((e) => (e.msg === "Job" ? [`${e.msg}:${Object.is(e.values[0], -0) ? "-0" : String(e.values[0])}`] : []));
   line(vals.join() === "Job:0", `-0 in a received Job: its event has 0 (${vals.join(" ")})`);
 }
