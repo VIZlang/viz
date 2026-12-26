@@ -111,7 +111,7 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
     const s = sideOf(w.d!), from = s ? w.sent.length - s.n : 0;
     // (what the ledger of a broker's port says of its messages; not the numbers of the steps, nor the breaches told)
     const b = w.d!.inst?.broker, id = (x: { id?: string }) => (x.id === undefined ? "" : same(x.id)), over = (l: [string, { how: string; d: number }][]) => l.map(([k, x]) => [same((JSON.parse(k.slice(k.indexOf("|") + 1)) as [string])[0]), x.how, x.d]);
-    const brokers = b && [b.kept.map(([, k]) => [id(k), k.d, k.s, k.first?.outcome]), b.ans.map(([, a]) => [id(a), a.d, a.ack, a.off !== undefined]), over(b.done), over(b.dead), b.work.map(([, a]) => [id(a), a.d]),
+    const brokers = b && [b.kept.map(([, k]) => [id(k), k.d, k.s, k.first?.outcome]), b.ans.map(([, a]) => [id(a), a.d, a.ack, a.off !== undefined, b.kept.some(([, k]) => k.e === a.e)]), over(b.done), over(b.dead), b.work.map(([, a]) => [id(a), a.d, b.kept.some(([, k]) => k.e === a.e)]),
       [...w.d!.inst!.state.cv[0], ...b.rest.map(([, c]) => c)].map((c) => { const { nk, gu, rd, co } = c as { nk?: number; gu?: 1; rd?: { m: string }; co?: { g?: 1 }[] }; return [nk, gu, rd?.m, co?.map((m) => m.g)]; })];
     return JSON.stringify([brokers, flight(w.d!).map((x) => num(Number(x))), s && [s.log.map((x) => [num(from + x.n - 1), x.id === undefined]), s.w !== undefined, s.rd && [s.rd.m, s.rd.id !== undefined && same(s.rd.id)], [s.cfg, (s as { fol?: Conf[] }).fol].map((l) => l?.map((q) => [q.e, q.p.length, q.f, q.u]))]]);
   };
@@ -304,9 +304,9 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
         // (a message of a unit is taken, or not, as one that comes alone, and leaves the same instance)
         const u = on(w, (r) => r.receive("e", "cli", name(m), day, { ...opts, unit: true } as never));
         if (u.got !== got || JSON.stringify(u.d) !== JSON.stringify(d)) return says(w, [...steps(how), `${name(m)} comes in a unit`], `it is ${u.got}, and not what it is alone, ${got}`);
-        // F9': of a broker, a message whose `Ack` it took comes no more, but with a copy of the network; and the next one waits for the
+        // F9': of a broker, a message whose `Ack` it took (its settlement says so, or the next message of the key) comes no more, but with a copy of the network; and the next one waits for the
         // settlement of an `Ack` that says how the last one ended (also of one that a timeout of the component took off)
-        if (p.broker && got === "ignored/acknowledged" && !can("dup") && w.d.inst!.broker!.done.some(([k]) => k.includes(JSON.stringify(i.id)))) { todo.push({ w: { ...to, d }, how: [how, `${name(m)} comes, and the broker took its Ack`] }); return null; }
+        if (p.broker && got === "ignored/acknowledged" && !can("dup") && [...w.d.inst!.broker!.done, ...w.d.inst!.broker!.dead.filter(([, x]) => x.how === "presumed")].some(([k]) => k.includes(JSON.stringify(i.id)))) { todo.push({ w: { ...to, d }, how: [how, `${name(m)} comes, and the broker took its Ack`] }); return null; }
         // (nor does a send with a count that is not greater than the last make a step)
         if (p.broker?.deadLetter !== undefined && got.endsWith(", as before") && !can("dup")) { todo.push({ w: { ...to, d }, how: [how, `${name(m)} comes, sent before the last one`] }); return null; }
         if (p.broker && got === "deferred/acknowledgement" && w.sent.some((x, n) => x === 0 && (flight(w.d!).includes(`${n}`) || w.d!.inst!.broker!.ans.some(([k, a]) => k === `${n}` && a.off !== undefined)))) return null;
@@ -484,7 +484,10 @@ const WRITTEN: Record<string, { c: Small; left: World["left"]; on?: string }> = 
 const [NEVER, LATER, OPENED, OPENS, NAMED, GOES_ON, ONE_STATE, ONE_PLACE, REOPENED, ANEW, AHEAD, DATED, AFTER, CROSSES, AGAIN, _READ_AGAIN, LAST_NACK, TAKEN_OFF, NO_RECORD, GIVEN_UP, SETTLED_LOST, OPENS_LATE, ITS_OWN] = Object.keys(WRITTEN);
 const writtenOn = (p: Port) => Object.values(WRITTEN).filter((x) => x.on === undefined || x.on === p.name);
 
-type Edit = { from: string; to: string };
+type Edit = { from: string; to: string; file?: "broker" };
+/** the ledger of a broker's port keeps no message that is over: a send of one, which makes no step while it is kept, comes as a new one. (L3 then takes it for the next message, R1 in
+ *  f9-redelivery-proof.md, 9.12: that rule is off here) */
+const NONE_OVER: Edit[] = [{ from: "export const OVER_KEEP = 256;", to: "export const OVER_KEEP = 0;", file: "broker" }, { from: "held?.id !== undefined && this.exact(i)", to: "held?.id !== undefined && !this.exact(i)" }];
 const ONCE_MORE: Edit = { from: "      if (n.m === CLOSED && !n.h && !y.length && !f.length) add({ ...n, e: ct.initial });\n", to: "" };
 const START: Edit = { from: "const PEER_START_WORK = 120_000;", to: "const PEER_START_WORK = 1;" };
 /** `real`: found with the runtime itself, not by the start alone */
@@ -517,7 +520,7 @@ export const MUTATIONS: { name: string; on: string; port?: string; given?: Edit[
   // (the peer that starts again and is told all that a timeout discarded comes to the same places, so that rule goes with it)
   { name: "a side made after a timeout takes no redelivery", on: AFTER, real: true, edits: [ONCE_MORE, { from: "again && (!mark || (mark.id", to: "again && !!mark && ((mark.id" }] },
   { name: "a redelivery tells that the broker passed what was sent", on: CROSSES, real: true, edits: [{ from: "else if (owed) after.push(c);", to: "else if (owed && its.every((x) => hasPassed(c, x.n, ordered))) after.push(c);" }] },
-  { name: "what a broker delivered again never comes after a later message", on: AGAIN, real: true, edits: [{ from: "strays = again && (", to: "strays = !gone && (" }, { from: "this.peerDrops(i).size) ? cs.map(", to: "this.peerDrops(i).size) && !cs ? cs.map(" }] },
+  { name: "what a broker delivered again never comes after a later message", on: AGAIN, real: true, given: NONE_OVER, edits: [{ from: "strays = again && (", to: "strays = !gone && (" }, { from: "this.peerDrops(i).size) ? cs.map(", to: "this.peerDrops(i).size) && !cs ? cs.map(" }] },
   { name: "the dead letter does not close", on: LAST_NACK, edits: [{ from: ", ...(letter && dm.slice(1) === \"Nack\" ? [CLOSED] : [])", to: "" }] },
   { name: "the state keeps what a contract timeout took off", on: TAKEN_OFF, real: true, edits: [{ from: "      if (this.redelivers(i)) this.outQueue(r.state, i, key).splice(0, gone.length);\n", to: "" }] },
   { name: "a copy whose record is gone says that the peer sent something new", on: NO_RECORD, real: true, given: [{ from: "const DEDUP_KEEP = 64;", to: "const DEDUP_KEEP = 0;" }], edits: [{ from: "|| (p.dedup && head.d === 1)) after.push(...was.cfg);", to: ") after.push(...was.cfg);" }] },
@@ -565,12 +568,11 @@ const WIDE: Row[] = [
 export async function codeOf(tmp: string, n: string, edits: Edit[]): Promise<typeof Runtime> {
   const dir = path.join(tmp, n), file = path.join(dir, "runtime", "index.ts");
   fs.cpSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src"), dir, { recursive: true });
-  let text = fs.readFileSync(file, "utf8");
   for (const e of edits) {
+    const at = e.file ? path.join(dir, "runtime", `${e.file}.ts`) : file, text = fs.readFileSync(at, "utf8");
     if (text.split(e.from).length !== 2) throw new Error(`the text to replace, '${e.from}', occurs ${text.split(e.from).length - 1} times`);
-    text = text.replace(e.from, () => e.to);
+    fs.writeFileSync(at, text.replace(e.from, () => e.to));
   }
-  fs.writeFileSync(file, text);
   return ((await import(pathToFileURL(file).href)) as { Runtime: typeof Runtime }).Runtime;
 }
 let made = 0;

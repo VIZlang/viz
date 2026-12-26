@@ -328,7 +328,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
         const h = slot === null ? "" : createHash("sha256").update(JSON.stringify([event, values])).digest("base64");
         const named = id === undefined ? undefined : asks ? JSON.stringify([...by, id]) : id;
         // (F9', 9.8: a redelivery of a broker is no retry of the request)
-        const again = ended || (!!send && named !== undefined && runtime.sentAgainNow(entity, port, { id: named, ...(key !== undefined ? { key } : {}), ...send }));
+        const again = ended || (!!send && named !== undefined && runtime.sentAgainNow(entity, port, { id: named, ...(key !== undefined ? { key } : {}), ...send, what: { msg: event, values } }));
         const was = slot === null || again ? undefined : kept.get(mine)?.get(slot);
         if (was) {
           if (was.h !== h) answer(409, { outcome: "rejected", code: "runtime.id_reuse", error: "Idempotency-Key names another request" });

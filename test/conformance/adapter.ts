@@ -332,11 +332,14 @@ console.log("[a peer's answer before its acknowledgement (L0-F1)]");
   const g = await loadGenerated(pair, tmp, "worker");
   let url = "";
   const answers: { status: number; outcome: unknown }[] = [];
-  let nacks = 0;
+  let nacks = 0, firstAnswered = () => {};
+  // (f9-redelivery-proof.md, 9.7: nothing further of a key is sent while a request of it has no answer)
+  const answered = new Promise<void>((r) => { firstAnswered = r; });
   const broker = http.createServer((req, res) => {
     req.resume();
     req.on("end", async () => {
       if (req.url!.endsWith("/Nack") && nacks++ === 0) {
+        await answered;
         const r = await post(`${url}/v0/e/jobs/Job`, { b: "#b" }, { "message-id": "j1", "conversation-key": "#k", "delivery-count": "2" });
         answers.push({ status: r.status, outcome: r.json.outcome });
       }
@@ -347,6 +350,7 @@ console.log("[a peer's answer before its acknowledgement (L0-F1)]");
   const rt = await serveHttp(g, { externals: { run: () => false } }, { peers: { jobs: `http://127.0.0.1:${(broker.address() as { port: number }).port}` } });
   url = rt.url;
   const first = await post(`${rt.url}/v0/e/jobs/Job`, { b: "#b" }, { "message-id": "j1", "conversation-key": "#k", "delivery-count": "1" });
+  firstAnswered();
   for (let k = 0; k < 100 && !answers.length; k++) await new Promise((r) => setTimeout(r, 20));
   await rt.idle();
   line(first.status === 200 && answers.length === 1 && answers[0].status === 200 && answers[0].outcome === "received" && nacks === 2 && rt.runtime.snapshot("e").in_flight.jobs?.length === 0,

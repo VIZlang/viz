@@ -2312,10 +2312,20 @@ service S { provides cli: Deliver max 1  faults { redeliver on cli } }`, "compon
   rt.importInstance("e", structuredClone(rt.exportInstance("e")));
   at.push(job("j2"), flight());
   if (at.join() !== "received,1,received,2,received,2") return `a Job, the same again, and from the store a new one: ${at}`;
-  // (j1 was over once, so only the message that was taken last, which the side keeps, says that this is another one)
+  // (j2 showed that the broker took an Ack of j1: this is a send that crossed it. It makes no step, and settles nothing)
   rt.importInstance("e", structuredClone(rt.exportInstance("e")));
   const then = [job("j1"), flight()].join();
-  return then === "received,2" ? null : `a Job, the same again, a new one, and from the store the first once more: ${then}`;
+  if (then !== "ignored,2") return `a Job, the same again, a new one, and from the store the first once more: ${then}`;
+  // (the broker refused the Ack of j1, sent j2, and then j1 once more, as new work. It was over once, so only the message that was taken last, which the side
+  // keeps, says that this is another one, which the broker sends once it took the Ack of j2)
+  const sent: string[] = [], back = new R(await loadGenerated(load(`contract Deliver { key m: K  message Job  message Ack  queue 3  protocol { initial Ready  Ready ? Job -> Working  Working ! Ack -> Idle  Idle ? Job -> Working } }
+type K = opaque
+service S { provides cli: Deliver max 2  faults { redeliver on cli } }`, "component C for S { on cli[k]?Job { send cli[k]!Ack } }"), tmp, "job-again"), { output: (o) => { sent.push(o.id); }, onNotice: () => {} });
+  const comes = (id: string) => { const { outcome } = back.receive("e", "cli", "Job", [], { key: "#k", id }); back.importInstance("e", structuredClone(back.exportInstance("e"))); return outcome; };
+  const anew: string[] = [comes("j1")];
+  back.settle("e", "cli", sent[0], "lost");
+  anew.push(comes("j2"), comes("j1"), String((back.snapshot("e").in_flight["cli[#k]"] ?? []).length));
+  return anew.join() === "received,received,received,1" ? null : `a Job whose Ack is refused, a new one, and the first again, each from the store: ${anew}`;
 }
 
 /** L0-F19: a message that its sender gave up within the `loss` budget comes later all the same. The server of the first part

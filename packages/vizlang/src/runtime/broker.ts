@@ -1,20 +1,27 @@
 // What the runtime keeps of a port whose broker redelivers (docs/design/f9-redelivery-proof.md, section 9): which delivery the
 // message that the broker holds came with, which delivery each answer is about, and the messages that are over.
 // Internal, but for the types: no export path of the package reaches this module.
+import crypto from "node:crypto";
 import type { Conv } from "../run/step.js";
 
-/** What names a delivery (9.2): the message's id, the broker's identity of the enqueue, and the broker's count of its sends */
-export interface Named { id?: string; enq?: string; d: number }
+/** What names a delivery (9.2): the message's id, the broker's identity of the enqueue, and the broker's count of its sends. `e`: the runtime's
+ *  own number of the message, one for each that it took as new (none: from before it had them, or a message that was over) */
+export interface Named { id?: string; enq?: string; d: number; e?: number }
 /** What the first delivery with a count was answered, for a retry of the request (L2) */
 export interface First { outcome: string; reason?: string; state?: string }
 /** The message that the broker holds for a conversation (`rd` of the state), as the broker names it. `d`: the count of its last
- *  delivery (none: the message is from before the ledger, and its next delivery says it); `s`: an answer to that delivery has settled */
-export interface Kept { id?: string; enq?: string; d?: number; s?: 1; first?: First }
+ *  delivery (none: the message is from before the ledger, and its next delivery says it); `s`: an answer to that delivery has settled; `c`:
+ *  what the message is (`contentOf`) */
+export interface Kept { id?: string; enq?: string; e?: number; d?: number; s?: 1; first?: First; c?: string }
 /** How a message ended without an `Ack` that settled as taken: given up (`dead`), an `Ack` that the next message or the broker showed to
  *  have counted (`presumed`), another message of its key in its place (`replaced`), or dropped by the broker for another reason (`dropped`) */
 export type How = "dead" | "presumed" | "replaced" | "dropped";
-export interface Over { how: How | "ack"; d: number; first?: First }
-/** An answer on its way: the delivery that it answers. `off`: a contract timeout took it off its queue (`q`) before it settled */
+/** `d`: the count of its last delivery that came; `c`: what it is (`contentOf`); `q`: its queue, of one that is `presumed` while no other message of
+ *  its key has come since: until then, a dead letter of it is in its place; `inferred`: the next message of its key made its dead letter, and its report
+ *  has not come yet */
+export interface Over { how: How | "ack"; d: number; first?: First; c?: string; q?: string; inferred?: 1 }
+/** An answer on its way: the delivery that it answers. `off`: the queue that it left before it settled, at a contract timeout or since a later
+ *  message of the peer, or a later answer that settled, says that the peer has passed it */
 export interface Answered extends Named { ack: boolean; off?: string }
 
 export interface Ledger {
@@ -35,21 +42,26 @@ export interface Ledger {
   rest: Map<string, Conv>;
   /** the number of the instance's last step, for the places (9.7) */
   at: number;
+  /** the last number that a message got (`Named.e`) */
+  seq: number;
   /** the instance is from before the ledger: a report of a message that is not known may be of a dead letter told then (9.9) */
   from?: 0;
 }
 export interface LedgerData {
   ledger: 1; kept: [string, Kept][]; work: [string, Named][]; ans: [string, Answered][]; done: [string, Over][]; dead: [string, Over][];
-  holes: [number, number][]; told: string[]; rest: [string, Conv][]; at: number; from?: 0;
+  holes: [number, number][]; told: string[]; rest: [string, Conv][]; at: number; seq?: number; from?: 0;
 }
 /** Each port of an instance keeps this many messages of each of the two kinds that are over; the oldest goes */
 export const OVER_KEEP = 256;
 /** An instance keeps the identities of this many breaches of its brokers */
 export const TOLD_KEEP = 256;
 
-export const newLedger = (): Ledger => ({ kept: new Map(), work: new Map(), ans: new Map(), done: new Map(), dead: new Map(), holes: new Map(), told: new Set(), rest: new Map(), at: 0 });
-export const ledgerData = (l: Ledger): LedgerData => ({ ledger: 1, kept: [...l.kept], work: [...l.work], ans: [...l.ans], done: [...l.done], dead: [...l.dead], holes: [...l.holes], told: [...l.told], rest: [...l.rest], at: l.at, ...(l.from !== undefined ? { from: l.from } : {}) });
-export const ledgerOf = (d: LedgerData): Ledger => ({ kept: new Map(d.kept), work: new Map(d.work), ans: new Map(d.ans), done: new Map(d.done), dead: new Map(d.dead), holes: new Map(d.holes), told: new Set(d.told), rest: new Map(d.rest), at: d.at, ...(d.from !== undefined ? { from: d.from } : {}) });
+export const newLedger = (): Ledger => ({ kept: new Map(), work: new Map(), ans: new Map(), done: new Map(), dead: new Map(), holes: new Map(), told: new Set(), rest: new Map(), at: 0, seq: 0 });
+export const ledgerData = (l: Ledger): LedgerData => ({ ledger: 1, kept: [...l.kept], work: [...l.work], ans: [...l.ans], done: [...l.done], dead: [...l.dead], holes: [...l.holes], told: [...l.told], rest: [...l.rest], at: l.at, seq: l.seq, ...(l.from !== undefined ? { from: l.from } : {}) });
+export const ledgerOf = (d: LedgerData): Ledger => ({ kept: new Map(d.kept), work: new Map(d.work), ans: new Map(d.ans), done: new Map(d.done), dead: new Map(d.dead), holes: new Map(d.holes), told: new Set(d.told), rest: new Map(d.rest), at: d.at, seq: d.seq ?? 0, ...(d.from !== undefined ? { from: d.from } : {}) });
+
+/** What a message is, for the ledger to tell when its broker uses one id for two: its queue (the port and the key), its name and its fields */
+export const contentOf = (qk: string, msg: string, fields: readonly unknown[]): string => crypto.createHash("sha256").update(JSON.stringify([qk, msg, fields])).digest("base64").slice(0, 22);
 
 const overKey = (i: number, id: string, enq?: string) => `${i}|${JSON.stringify([id, enq ?? null])}`;
 /** The message `id` of port `i` among those that are over: with the same enqueue, where both have one */
@@ -58,6 +70,12 @@ export function overOf(those: Map<string, Over>, i: number, id: string, enq?: st
   if (x || enq !== undefined) return x;
   const from = `${i}|[${JSON.stringify(id)},`;
   return [...those].reverse().find(([k]) => k.startsWith(from))?.[1];
+}
+/** Whether that is the same enqueue of it, and known to be */
+export const sameEnqueue = (those: Map<string, Over>, i: number, id: string, enq?: string): boolean => enq !== undefined && those.has(overKey(i, id, enq));
+/** Another message has come on the queue `qk`: a dead letter of one that was presumed there has no place any more */
+export function passed(l: Ledger, qk: string): void {
+  for (const [k, { q, ...x }] of l.dead) if (q === qk) l.dead.set(k, x);
 }
 /** The message is over (it is among the others no more) */
 export function isOver(l: Ledger, i: number, id: string, enq: string | undefined, x: Over): void {

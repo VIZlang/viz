@@ -409,7 +409,9 @@ breaking changes.
     `{"outcome": "unknown"}`) or refused (410);
   - `deadLetter`, over HTTP `POST .../{Msg}/~DeadLetter`, reports a message that the broker ended. `p~DeadLetter` goes to the monitors, to the goals and to the trace;
   - `places`, over HTTP `GET .../~places` and the header `Places`, says how many messages the adapter may ask for;
-  - what a broker does against its declaration is a breach: sends that never arrived past `loss`, a message sent again after its `Ack`, two messages of one key, one without a free place;
+  - what a broker does against its declaration is a breach: sends that never arrived past `loss`, a message sent again after its `Ack`, two messages of one key, one without a free place, one id for two messages;
+  - what a sound broker can do and the runtime cannot decide is told by `onNotice`: a message that came again after its `Ack` and did not run, for example;
+  - **the adapter sends nothing further of a key while a request of it has no answer**, and applies an answer to exactly the delivery that it names (docs/spec.md has a check for that);
   - a store with such an instance is refused at the start by a version that does not know the ledger (`runtime.stored_needs`), and an instance from before is converted when it is read;
   - `viz openapi` describes all of this for a service with such a port.
 - **A violation says when it may come from a copy.** In the durable mode the violation of a refused step has `copy`, the message's id, when that id was taken before and no `dup` of the port is left.

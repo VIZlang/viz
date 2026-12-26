@@ -722,13 +722,11 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       const broker = fromBroker(runtime.service, port), mid = req.headers["message-id"];
       let send: ReturnType<typeof sendOf> = {};
       try { if (broker) send = sendOf(req.headers); } catch (e) { reply(400, { error: (e as Error).message }); return; }
-      // (F9', 9.8: a redelivery of a broker, or a message sent again after its end, is no retry of the request, and goes to the step)
-      const again = broker && typeof mid === "string" && runtime.sentAgainNow(entity, port, { id: mid, ...(typeof ckey === "string" ? { key: ckey } : {}), ...send });
-      if (slot && !report && !again && replies.has(slot)) {
-        const r = replies.get(slot)!;
+      const recorded = () => {
+        const r = replies.get(slot!)!;
         reply(r.status, r.body, { "idempotent-replayed": "true" });
-        return;
-      }
+      };
+      if (slot && !report && !broker && replies.has(slot)) { recorded(); return; }
       let values: Value[];
       try {
         const text = raw.toString("utf8");
@@ -737,6 +735,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         reply(400, { error: e instanceof SyntaxError ? `the body is not JSON: ${e.message}` : (e as Error).message });
         return;
       }
+      // (F9', 9.8: a redelivery of a broker, a message sent again after its end, or another one with its id, is no retry of the request, and goes to the step)
+      if (slot && !report && broker && replies.has(slot) && !(typeof mid === "string" && runtime.sentAgainNow(entity, port, { id: mid, ...(typeof ckey === "string" ? { key: ckey } : {}), ...send, what: { msg, values } }))) { recorded(); return; }
       let d: Delivery;
       try {
         const of = { ...(typeof mid === "string" ? { id: mid } : {}), ...(typeof ckey === "string" ? { key: ckey } : {}), ...send };
@@ -1920,6 +1920,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       if (instanceTooLong(entity)) { reply(400, { error: `the name of the instance is longer than ${MAX_INSTANCE_BYTES} bytes of UTF-8` }); return; }
       const p = runtime.inner.service.portByName.get(port);
       if (!p) { reply(400, { error: `no port '${port}'` }); return; }
+      // (a unit has no count of a broker's sends, which a port with `dead_letter` needs: f9-redelivery-proof.md 9.9)
+      if (unit && runtime.inner.service.broker?.[port]?.deadLetter !== undefined) { reply(404, { error: `not found: port '${port}' has 'dead_letter', and takes one delivery for each request: POST /v0/{entity}/${port}/{message}` }); return; }
       const sender = peerOf(mq);
       if (!sender) return;
       const ckey = req.headers["conversation-key"];

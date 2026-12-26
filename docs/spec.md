@@ -255,23 +255,27 @@ are those of `serveHttp` and `serveDurable`, the names in brackets those in proc
 
 - *It delivers.* A message comes with its id, `Message-Id` (`id`), and the broker's count of its sends, from 1, `Delivery-Count` (`delivery`). Both are
   required on a port with `dead_letter`, 400 without them. `Enqueue-Id` (`enqueued`) is optional: the broker's identity of this one enqueue, which differs when an operator sends an
-  old message again. Without it, a message that was given up and comes again is taken as new work. The answers are those of any message, and one more: 200 `ignored` with the reason
+  old message again. Without it, a message that was given up and comes again is taken as new work; on a port with `dup` it runs as a copy. **While a request of a key has no answer, the adapter sends nothing further of that key**: no later delivery, no next message and no report. An id that comes with
+  another key, name or fields is a breach, and is taken as a new message. The answers are those of any message, and one more: 200 `ignored` with the reason
   `acknowledged`, for a message whose `Ack` the broker has taken: the adapter acknowledges it again. A 503 with the reason `acknowledgement` says that the message waits until the
   `Ack` of the one before it has settled.
 - *It passes on the answers.* `Ack` and `Nack` name the delivery that they answer, in `Answers-Id`, `Answers-Delivery` and `Answers-Enqueue` (`answers`), and `Answers-Stale` when the message was
   over already. The adapter applies them to that delivery and to no other, and says what the broker said: 200, it took it; 200 with `{"outcome": "unknown"}`, it does not have that
-  message; 410, it has it and refuses the answer, for example since the lease was lost.
+  message; 410, it has it and refuses the answer, for example since the lease was lost. The runtime cannot see an adapter that applies an answer to another message, which is then lost. So check yours: the same `Ack` sent twice has to give `unknown` the second time, and leave the next message of the key in its place.
 - *It reports what ended without an `Ack`*: `POST {base}/v0/{entity}/{port}/{Msg}/~DeadLetter` (`deadLetter`) with the headers and the body of the delivery. `Reason` is `limit` (it was given up
   after its N sends, also when the header is not there), `expired`, `purged` or `rejected`. With `limit` the event `p~DeadLetter` goes to the monitors, to the goals and to the
-  trace, and the answer is 200 `dead_letter`. When it breaks a property the report is stored all the same, since the broker's message is gone: the answer has the names in `violated`, `onViolation` is told, and
+  trace, and the answer is 200 `dead_letter`. When it breaks a property the report is stored all the same, since the broker's message is gone: the answer has the names in `violated`, `onViolation` is told (in the durable mode at least once, with the same `id` each time, as a breach is), and
   the property does not count that event. With another reason the message is forgotten, with a breach, and the answer is 200 `ended`. A repeated report is 200 `ignored`.
-  When the next message of the key comes before the report of one that had its last send, the runtime makes the event then, and answers the report with `ignored`.
+  When the next message of the key comes before the report of one that had its last send, the runtime makes the event then, and answers the report with `ignored`; the sends that did not come are taken off the port's `loss`, and past it the next message is a breach.
 - *It asks for no more messages than there are places*: `GET {base}/v0/{entity}/{port}/~places` (`places`) gives `{"places", "at"}`, and each answer to a delivery and each message to the broker
   has the same two in the header `Places: 3; at=812`. The pair with the greatest `at` counts. The adapter subtracts the messages that it asked for and has no answer about. One adapter for
   each port of an instance.
 
 What a proof assumes of the broker, and what a delivery shows to be false, is a breach (`onBreach`): more sends that never arrived than `loss` allows, a message sent again though
-its `Ack` was taken, another message of a key while the broker holds one, a message without a free place, a send after the N-th, an `Ack` that was refused.
+its `Ack` was taken, another message of a key while the broker holds one, a message without a free place, a send after the N-th, an `Ack` that was refused, one id for two messages.
+
+What a sound broker can do, and the runtime cannot decide, is a notice (`onNotice`, or the standard error where the host has none), with its key and id. In the durable mode it is stored with the step and told at least once. `message_not_run`: a message whose `Ack` was sent came again and did not run; it is a late send, or one that an operator sent
+again. `message_run_as_copy`: on a port with `dup`, a message that had been given up ran as a copy. `dead_letter_after_ack`: a report, after the next message of the key, of a message whose `Ack` was sent; no event is made, and the notice has the fields. `dead_letter_again`: a second report of a message, which can be of a new enqueue whose sends were all lost. With `Enqueue-Id` the first two and the last do not arise.
 
 `viz check --brokers native` asks for the native search of brokers (0.2, [item3-proof.md](design/item3-proof.md)): two
 reductions of the search, each allowed on a port only under conditions the checker tests before it searches, and reported
@@ -2186,7 +2190,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   are one, with one id (`f-…`), reported once in a run. Which receivers may act on copies
   is the option `copies`; by default (decision Q16) every receiver but a VIZ peer, one that has answered a hand-off on
   the port with its fencing headers: a VIZ peer answers a copy of a unit it took from its response index and acts on
-  none. A receiver not heard from yet is counted, and one that takes a unit without fencing headers is no longer
+  none. On a port with `redeliver` no answer is counted by default, since the broker's adapter applies one that is sent again to nothing ("Brokers"). A receiver not heard from yet is counted, and one that takes a unit without fencing headers is no longer
   taken for a VIZ peer. A unit goes uncounted only when every earlier attempt of it was handed by the same run and
   answered with the fencing headers of one VIZ peer (the one that last took a unit on the port, when there is one; a
   deferral of the first unit vouches for the store that gave it); what a reply settles in part leaves a unit handed

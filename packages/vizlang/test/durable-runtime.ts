@@ -1629,7 +1629,7 @@ const MUTATIONS: Mutation[] = [
   { name: "aged-kept-record-counted", what: "3.2: a record the model keeps past its expiry counted against the capacity (the capacity-1 dedup port stalls)", file: DUR,
     edits: [["const counted = every.filter((g) => !past(r, g.x));", "const counted = every.filter((g) => !past(r, g.x) || g.ids.some((id) => seen.has(id)));"]] },
   { name: "aged-public-option", what: "3.2: aged reachable from the public options before item 9's M3 (a field of DurableOptions)", file: DUR,
-    edits: [["export interface DurableOptions extends Omit<RuntimeOptions, \"output\" | \"onBreach\"> {\n", "export interface DurableOptions extends Omit<RuntimeOptions, \"output\" | \"onBreach\"> {\n  aged?: Record<string, AgedPort>;\n"]] },
+    edits: [["export interface DurableOptions extends Omit<RuntimeOptions, \"output\" | \"onBreach\" | \"onViolation\" | \"onBroken\" | \"onNoted\"> {\n", "export interface DurableOptions extends Omit<RuntimeOptions, \"output\" | \"onBreach\" | \"onViolation\" | \"onBroken\" | \"onNoted\"> {\n  aged?: Record<string, AgedPort>;\n"]] },
   { name: "age-public-key", what: "3.2: age reachable from the public 0.1 options (a key age of retention taken and used)", file: "runtime/index.ts",
     edits: [
       ["    if (opts.retention && typeof opts.retention === \"object\" && \"age\" in opts.retention) throw new TypeError(", "    if (opts === null) throw new TypeError("],
@@ -2904,7 +2904,9 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
   const counted = (h: DurT.HandOff) => {
     // (the harness sees for itself what was handed before, by any run: `again` is the runtime's own word)
     const before = h.keys.some((k) => handed.has(k)), count = counts, named = counts?.ids;
-    for (const k of h.keys) { if (handed.has(k)) copyOn(h.queue.port, "sure"); handed.add(k); }
+    // (f9-redelivery-proof.md, 9.7: a broker's adapter applies an answer that it gets again to nothing, so that is no copy)
+    const broker = !!pair.service.broker?.[h.queue.port]?.redeliver, copies = broker ? 0 : h.keys.length;
+    for (const k of h.keys) { if (handed.has(k) && !broker) copyOn(h.queue.port, "sure"); handed.add(k); }
     counts = undefined;
     const D = store.read(entity), held = h.keys.map((k) => { const x = D.records.get(k); return x?.kind === "outbox" ? mod.D.messageOf(x) : null; });
     if (JSON.stringify(held) !== JSON.stringify(h.messages)) log.copies.push(`the messages handed on '${h.queue.port}' are not those of the unit ${h.keys.join(", ")}: ${JSON.stringify(h.messages)}, and the store holds ${JSON.stringify(held)}`);
@@ -2913,7 +2915,7 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
     const oldest = Math.min(...waits.map((w) => w.x.v)), first = waits.filter((w) => w.x.v === oldest).sort((a, b) => a.x.j - b.x.j).map((w) => w.key);
     if (JSON.stringify(first) !== JSON.stringify(h.keys)) log.copies.push(`the unit handed on ${JSON.stringify(h.queue)} is not the first of that queue not yet settled: ${h.keys.join(", ")}, and the store holds ${first.join(", ")}`);
     if (!h.again) {
-      if (before) log.copies.push(`the unit ${h.keys.join(", ")} handed again on '${h.queue.port}' as a first hand-off, its copies uncounted`);
+      if (before && !broker) log.copies.push(`the unit ${h.keys.join(", ")} handed again on '${h.queue.port}' as a first hand-off, its copies uncounted`);
       return;
     }
     const [prev, last] = lastCommits.length === 2 ? lastCommits : [undefined, lastCommits[0]];
@@ -2921,9 +2923,9 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
     const spent = (m: DurT.Monitors | undefined) => (m?.dup ?? []).reduce((a, b) => a + b, 0);
     const missed = beyondBy;
     const delta = spent(P?.mon) - (Q ? spent(Q.mon) : 0);
-    if (!last || last.commit.step !== "observation" || delta + missed !== h.keys.length)
+    if (broker ? missed > 0 || (last?.commit.step === "observation" && delta > 0) : !last || last.commit.step !== "observation" || delta + missed !== copies)
       log.copies.push(`the unit ${h.keys.join(", ")} handed again on '${h.queue.port}' with no count of its ${h.keys.length} copies by the commit before it (${last?.commit.step ?? "none"}: ${delta} spent, ${missed} beyond)`);
-    else if (JSON.stringify(named) !== JSON.stringify(held.map((x) => x?.id))) log.copies.push(`the count before the unit ${h.keys.join(", ")} is handed again on '${h.queue.port}' names ${JSON.stringify(named)}, and its messages are ${JSON.stringify(held.map((x) => x?.id))}`);
+    else if (!broker && JSON.stringify(named) !== JSON.stringify(held.map((x) => x?.id))) log.copies.push(`the count before the unit ${h.keys.join(", ")} is handed again on '${h.queue.port}' names ${JSON.stringify(named)}, and its messages are ${JSON.stringify(held.map((x) => x?.id))}`);
     if (count && count.port !== h.queue.port) log.copies.push(`the count before the unit ${h.keys.join(", ")} is handed again on '${h.queue.port}' is of the port '${count.port}'`);
     const fs = dr.inner.sem.faults;
     for (const [j, n] of (P?.mon.dup ?? []).entries()) if (fs[j]?.n !== "any" && n > (fs[j]?.n as number)) log.copies.push(`the dup budget ${j} spent ${n} times, past its ${String(fs[j]?.n)}`);
@@ -6557,9 +6559,11 @@ type HowRun = "the 0.1 runtime" | "serveHttp" | "the durable runtime" | "serveDu
 const HOW_RUN: HowRun[] = ["the 0.1 runtime", "serveHttp", "the durable runtime", "serveDurable"];
 /** the hooks of the options of each runtime that it calls: all of the types but its own ones (an identity the durable runtime
  *  takes itself, a binding the adapter judges) */
+// (`onBroken` and `onNoted` are the durable runtime's own, which it gives to the runtime inside it: test/f9-runtime.ts, "the durable runtime alone")
+const OF_A_HOST = (x: string) => x !== "onBroken" && x !== "onNoted";
 const HOOKS_OF: Record<HowRun, () => string[]> = {
-  "the 0.1 runtime": () => hooksOfType("RuntimeOptions"),
-  "serveHttp": () => [...hooksOfType("RuntimeOptions").filter((x) => x !== "output"), ...hooksOfType("HttpOptions")],
+  "the 0.1 runtime": () => hooksOfType("RuntimeOptions").filter(OF_A_HOST),
+  "serveHttp": () => [...hooksOfType("RuntimeOptions").filter((x) => x !== "output" && OF_A_HOST(x)), ...hooksOfType("HttpOptions")],
   "the durable runtime": () => hooksOfType("DurableOptions").filter((x) => x !== "onOccurrences"),
   "serveDurable": () => hooksOfType("DurableHttpOptions").filter((x) => x !== "onOccurrences" && x !== "binds"),
 };
