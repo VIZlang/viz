@@ -1659,12 +1659,15 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   - `serveHttp` answers from the delivery, and gives the error to `onRequestError` for a request, to `onError` for a timer. The error
     names the function and what it was called about, and has the one thrown as its `cause`. So also for an `onViolation` that throws. A call that the host makes itself on `server.runtime` has the
     delivery too, and the error goes to standard error.
-  - The durable runtime throws the first error at the end, with the others, after it gave the delivery to `ack`; `serveDurable` answers from the delivery, and tells the
-    host as `serveHttp` does. An `onNotice` or an `onOwed` that throws is written to standard error in every case.
-    Over `serveDurable`, an `onViolation` that throws is told as over `serveHttp`.
+  - The durable runtime throws the first error at the end, with the others, after it gave the delivery to `ack`.
+  - `serveDurable` does as `serveHttp` for `schedule`, `unschedule`, `onBreach` and `onViolation`, with and without `authenticate` or `cors`: each error
+    is told once, with the function and what it was called about, and a call on `server.runtime` returns the delivery. What one of them throws at the restart, which is no step, is
+    told as the restart's error. A function that is called about a hand-off (`onUnknown`, `onDeferred`) has its error told with the hand-off, and
+    `onStoreBreach` with the breach.
+  - An `onNotice` or an `onOwed` that throws is written to standard error in every case. A refused step that `onViolation` was called with is not told to `onRequestError` as well.
   - A timer at which `schedule` threw is due in the runtime, and may be armed by nobody. In process and over `serveHttp` the next step
     of the instance asks `schedule` for it again, with a new generation; in the durable runtime the next restart does. Until then the
-    host, which has the error, may arm it itself: the timer is what `schedule` was called with, and the error of `serveHttp` says so.
+    host, which has the error, may arm it itself: the timer is what `schedule` was called with, and the error of `serveHttp` and of `serveDurable` names it and says who asks again.
 
   A function called before the commit (`clock`, `counters`, `fresh`, an external, or `onViolation` for a late response) that throws in
   process ends the step, which is not taken.
@@ -1868,7 +1871,7 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   (`violation`: the step was refused; the sender gets the violation's `kind`, `property` and `code`, and in the durable mode `copy`, see "Monitors"; its
   message and values, which can come from the component's state, go to `onViolation` only), 400 (a message the port does not have, a missing or extra field, a
   value outside its type, a keyed port without `Conversation-Key`), 413 (a body over the option `maxBody`, any safe
-  integer of at least 1 byte, by default 1 MiB, `MAX_BODY`, another value refused when the adapter starts; in either mode: not buffered past the cap, the rest of it read and dropped, for 30 seconds and 64 MiB at most, and the connection closed after the answer, so that the client can read it), 404 and 405. An error inside the adapter ends no process, in either mode: the request is answered 500, or
+  integer of at least 1 byte, by default 1 MiB, `MAX_BODY`, another value refused when the adapter starts; in either mode: not buffered past the cap, the rest of it read and dropped, 64 MiB of it at most and for 30 seconds after the answer at most, and the connection closed after the answer, and after those to the requests before it on that connection, so that the client can read them), 404 and 405. An error inside the adapter ends no process, in either mode: the request is answered 500, or
   its connection is closed where nothing true can be answered, and the host is told (`onRequestError`, by default standard error). A request the runtime refuses
   because a step of its entity is going on (`runtime.reentrant_delivery`) gets the 500 of a step that threw
   (`"outcome": "error"`): nothing changed and its `Message-Id` and `Idempotency-Key` are not recorded, so the

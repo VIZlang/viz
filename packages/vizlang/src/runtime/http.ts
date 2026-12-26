@@ -348,6 +348,8 @@ function unfitUrl(base: string): string | undefined {
 
 /** what holds of a timer that the host's `schedule` threw at */
 const UNARMED = ": it is due in the runtime and may be armed by nobody, and the instance's next step asks for it again";
+/** the same in the durable mode */
+const UNARMED_KEPT = ": it is due in the runtime and may be armed by nobody, and the next restart asks for it again";
 /** how many times `serveHttp` doubles the wait between two tries, at most */
 const LONGER = 7;
 /** the tries after which it tells the host that a message is not settled, and how many more before it says so again */
@@ -1576,6 +1578,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   // (the durable runtime takes the errors of the other hooks after its commit, rule H, and tells them with the entry's)
   const { guarded, within } = hookGuard((e) => isA(e, RunStopped) || isA(e, StoreBreach));
   const told = new Told(guarded);
+  /** a hook called after the commit. The restart is no step: what one throws there ends it, or is told as its error */
+  const after = (hook: string, args: unknown[], call: () => void, then?: string): void => { if (restarting) call(); else guarded(hook, args, call, then); };
   // timers on the runtime's clock, as the 0.1 adapter arms them
   const report = (e: unknown, t: Scheduled, room?: Room) => {
     if (!isA(e, RunStopped)) reportOf(opts, t, e, room);
@@ -1678,7 +1682,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   if (typeof goOn !== "boolean") throw new TypeError("unnamedCallers is true or false");
   const runtime: DurableRuntime = new DurableRuntime(generated, optionsOver(opts, {
     // PO11: the host's onBreach, or the adapter's own (see Breaches above); and the host's timers, or the adapter's
-    onBreach: (x: string, breach: string[], d?: Delivery, id?: string) => { (opts.onBreach ?? breachToStderr).call(opts, x, breach, d, id); },
+    onBreach: (x: string, breach: string[], d?: Delivery, id?: string) => { after("onBreach", [x, breach], () => { (opts.onBreach ?? breachToStderr).call(opts, x, breach, d, id); }); },
     get onViolation() { return told.by(opts, opts.onViolation); },
     // Q12: a breach the restart finds has no caller to throw it to: with no onStoreBreach it is written here. (One found later is
     // written by the entry that met it: a request, a timer, a wake, a settlement)
@@ -1687,8 +1691,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       if (hook) return (x: string, b: StoreBreach["result"]) => { hook.call(opts, x, b); };
       return restarting ? (x: string, b: StoreBreach["result"]) => { toldNow.add(b); line(`viz runtime: the restart: ${new StoreBreach(x, b).message}`); } : undefined;
     },
-    schedule: (t: Scheduled) => { const arms = opts.schedule; if (arms) arms.call(opts, t); else arm(t); },
-    unschedule: (t: Scheduled) => { const drops = opts.unschedule; if (drops) drops.call(opts, t); else unarm(t); },
+    // (an error of the clock, as the adapter arms a timer itself, is the entry's: the instance then owes the timer)
+    schedule: (t: Scheduled) => { const arms = opts.schedule; if (arms) after("schedule", [t], () => { arms.call(opts, t); }, UNARMED_KEPT); else arm(t); },
+    unschedule: (t: Scheduled) => { const drops = opts.unschedule; if (drops) after("unschedule", [t], () => { drops.call(opts, t); }); else unarm(t); },
     transport,
     // 11.5: a unit held is not woken; one that goes on being refused is held between its rounds, a step's hand-off
     // included; any other waits `retryDelay`, unless a step taken hands it before
@@ -1789,19 +1794,27 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     const asks = { ...t.sender, ...(t.key !== undefined ? { key: t.key } : {}), ...(t.from ? { sender: by![0] } : {}),
       ...(bare.length ? { content: msgs.map((m) => contentOf(runtime.inner, port, by ?? null, m)) } : {}), ...(named && bare.length ? { callers: true } : {}), ...beforeOf(runtime.inner, port, msgs, named) };
     const headers = (d: Delivery | undefined, replayed: boolean | undefined) => ({ ...(d ? retryAfterOf(d) : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) });
-    if (t.unit || (from !== undefined && bare.length)) {
-      runtime.receiveUnit(entity, port, msgs.map((m, k) => ({ msg: m.msg, values: m.values, id: ids[k] })), { ...asks, ack: (a, replayed) => {
-        const late = a.turned?.outcome === "deferred" ? a.turned : undefined, status = unitStatus(a);
-        if (!replayed) for (const d of a.deliveries) t.met(d);
-        ack(status, t.unit ? { outcome: a.outcome, ...(late?.reason === "retention" ? { retry_in: late.retryIn } : {}), deliveries: a.deliveries.map(t.body) } : a.deliveries[0] ? t.body(a.deliveries[0]) : { outcome: a.outcome }, headers(late, replayed));
+    // (what `ack` is given is a copy: the host's hooks had the delivery that the entry returns, or leaves when it throws a hook's error)
+    let fresh = false, its: Delivery | UnitAnswer | undefined;
+    unreturned.delete(runtime);
+    try {
+      if (t.unit || (from !== undefined && bare.length)) {
+        its = runtime.receiveUnit(entity, port, msgs.map((m, k) => ({ msg: m.msg, values: m.values, id: ids[k] })), { ...asks, ack: (a, replayed) => {
+          const late = a.turned?.outcome === "deferred" ? a.turned : undefined, status = unitStatus(a);
+          fresh = !replayed;
+          ack(status, t.unit ? { outcome: a.outcome, ...(late?.reason === "retention" ? { retry_in: late.retryIn } : {}), deliveries: a.deliveries.map(t.body) } : a.deliveries[0] ? t.body(a.deliveries[0]) : { outcome: a.outcome }, headers(late, replayed));
+        } });
+        return;
+      }
+      const m = msgs[0];
+      its = runtime.receive(entity, port, m.msg, m.values, { ...asks, ...(bare.length ? { id: ids[0] } : {}), retry: bare.length > 0 && t.provided, ack: (d, replayed) => {
+        fresh = !replayed;
+        ack(statusOf(d), t.body(d), headers(d, replayed));
       } });
-      return;
+    } finally {
+      its ??= unreturned.get(runtime) as Delivery | UnitAnswer | undefined;
+      if (fresh && its) for (const d of "deliveries" in its ? its.deliveries : [its]) t.met(d);
     }
-    const m = msgs[0];
-    runtime.receive(entity, port, m.msg, m.values, { ...asks, ...(bare.length ? { id: ids[0] } : {}), retry: bare.length > 0 && t.provided, ack: (d, replayed) => {
-      if (!replayed) t.met(d);
-      ack(statusOf(d), t.body(d), headers(d, replayed));
-    } });
   };
 
   const server = http.createServer((req, res) => {
@@ -1902,6 +1915,11 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       if (!sender) return;
       const ckey = req.headers["conversation-key"];
       const key = typeof ckey === "string" ? { key: ckey } : {};
+      /** the entry of the request, whose hooks' errors go to the host, as in every way to serve */
+      const enter = (entry: () => void): void => {
+        const errors: unknown[] = [];
+        try { within(errors, entry); } finally { for (const e of errors) reportTo(opts, e, path, { method: "POST", entity, port, event: msg }); }
+      };
       let text: string, body: unknown;
       try { text = raw.toString("utf8"); body = text.trim() ? JSON.parse(text) : {}; } catch (e) { reply(400, { error: `the body is not JSON: ${(e as Error).message}` }); return; }
       const fail = (e: unknown) => {
@@ -1946,7 +1964,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         // that says so (L0-F16: 409 or 429 would have the sender hand it again); its shape is a single message's
         if (sender.from !== undefined && id) {
           try {
-            runtime.receiveUnit(entity, port, [{ msg, values, id }], {
+            enter(() => { runtime.receiveUnit(entity, port, [{ msg, values, id }], {
               ...key, ...sender, ...beforeOf(runtime.inner, port, [{ msg, values, id }], false),
               ack: (a: UnitAnswer, replayed) => {
                 const d = a.deliveries[0];
@@ -1954,13 +1972,13 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
                 reply(a.outcome === "taken" ? 200 : statusOf(d) === 200 ? 500 : statusOf(d), deliveryBody(d, port, msg),
                   { ...retryAfterOf(d), ...(replayed ? { "idempotent-replayed": "true" } : {}) }, true);
               },
-            });
+            }); });
           } catch (e) { fail(e); }
           if (!answered) reply(500, { outcome: "error", error: "the unit was not answered" });
           return;
         }
         try {
-          runtime.receive(entity, port, msg, values, {
+          enter(() => { runtime.receive(entity, port, msg, values, {
             ...(id !== undefined ? { id } : {}), ...key, ...sender, ...beforeOf(runtime.inner, port, [{ msg, values, ...(id !== undefined ? { id } : {}) }], false),
             // Q8: on a provides port a request with an id may repeat one whose step committed; on a requires port a copy
             // of a reply is discarded by the step (rule 3), as in 0.1
@@ -1968,7 +1986,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
             ack: (d, replayed) => {
               reply(statusOf(d), deliveryBody(d, port, msg), { ...retryAfterOf(d), ...(replayed ? { "idempotent-replayed": "true" } : {}) }, true);
             },
-          });
+          }); });
         } catch (e) { fail(e); }
         if (!answered) reply(500, { outcome: "error", error: "the step was not answered" });
         return;
@@ -1986,7 +2004,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         if (new Set(msgs.map((x) => x.id)).size !== msgs.length) throw new BadMessage("the messages of a unit have different ids");
       } catch (e) { reply(400, { error: (e as Error).message }); return; }
       try {
-        runtime.receiveUnit(entity, port, msgs, {
+        enter(() => { runtime.receiveUnit(entity, port, msgs, {
           ...key, ...sender, ...beforeOf(runtime.inner, port, msgs, false),
           ack: (a: UnitAnswer, replayed) => {
             // a deferred unit has its deferral's Retry-After, as a single message has (11.5); one deferred by retention by
@@ -1996,7 +2014,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
             reply(unitStatus(a), { outcome: a.outcome, ...(wait ? { retry_in: wait.retryIn } : {}), deliveries: a.deliveries.map((d, k) => deliveryBody(d, port, msgs[k]?.msg ?? "")) },
               { ...(late ? retryAfterOf(late) : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) }, true);
           },
-        });
+        }); });
       } catch (e) { fail(e); }
       if (!answered) reply(500, { outcome: "error", error: "the unit was not answered" });
     });

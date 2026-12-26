@@ -45,13 +45,21 @@ breaking changes.
   called about, and the error thrown as its `cause`: a host that compares the error itself reads `cause`. In process, a call still throws it, once all the
   work of the step is done: a message after one whose `output` threw is handed now. The new `Runtime.takenDespite(entity, error)` says whether the step was taken, and gives its delivery.
   A timer at which `schedule` threw is asked for again by the instance's next step.
+- **`serveDurable` tells what a hook threw as `serveHttp` does.** An error of `schedule`, `unschedule`, `onBreach` or `onViolation` in a request went to
+  standard error, or with `authenticate` to `onRequestError` as it was thrown, without the function's name; for `schedule` the
+  timer that nobody had armed was not named. It goes to `onRequestError` (a timer's to `onError`) in every way to serve, and names the function, the
+  instance and the timer, with the error thrown as its `cause`. So a call that the host makes on `server.runtime` returns the delivery now, and that error goes to standard
+  error; before, the call threw it. A refused step that `onViolation` was called with is not told to `onRequestError` a second time.
 - **`serveHttp` and `serveDurable` answered 500 with the text of the host's error** when its `onViolation` threw at a refused step, or at a step that
   found a response late, which was then not taken. The answer is the step's, and the host is told of its error. Over
   `serveDurable`, a timer's step that was refused, with no `onViolation`, was told to nobody when `onBreach` threw at the same step: `onError` has both now.
 - **The answer to a request whose body is too large could be lost.** `serveHttp` and `serveDurable` closed the connection with the answer 413, with
   bytes of the body still on their way: the system then resets the connection, and the client saw that instead of the answer
-  (nearly always with a body of 60 MB). The answer is sent at once now, with its `Content-Length`, and the rest of the request is read and dropped, for 30 seconds and 64 MiB at most.
+  (nearly always with a body of 60 MB). The answer has its `Content-Length` now, and the connection is closed once it is sent, after the answers to the requests before it on that connection,
+  and once the rest of the request was read and dropped (64 MiB at most, and for 30 seconds after the answer at most).
   A `serveHttp` that sends without `attempts` tried such a message again without end, where the 413 settles it (`onLost`).
+- **A request was left without an answer, and its connection open,** when an `authenticate` that returns a promise had said who sends it, and an error of the adapter
+  then met the answer as it was made. The connection is closed, as it is when `authenticate` answers without a promise, and `onRequestError` has the error.
 - **A request to a name longer than 256 bytes over `serveDurable`** is answered 400. Before, the connection was closed without an answer, though nothing had been taken.
 - **The runtime could lose a message to a client that keeps its contract (L0-F8 of docs/design/durable-l0.md).** When
   the client's message crossed one of the component's and was rejected, the runtime took it for never sent. The

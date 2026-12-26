@@ -889,7 +889,8 @@ host here. The restart goes on past a breach that an entry of one of its callbac
 entry's error, and the restart gives it only if the callback lets it through. The HTTP adapter writes to standard error, or gives `onError` for a timer, each error no answer carries to
 the operator: one of the store or of the clock at any entry, any error past the take point (the client sees a cut
 connection), a store breach that the host has no `onStoreBreach` for (one the restart finds too, though the restart goes
-on: written as it is found, and not again when the callback whose entry found it lets it through) or whose report to it threw, and every error that came with another. An error's own cause
+on: written as it is found, and not again when the callback whose entry found it lets it through) or whose report to it threw, and every error that came with another. What the host's `schedule`, `unschedule`, `onBreach` or `onViolation` throws at a step it tells
+by itself, with the function's name (docs/spec.md, "A function of the host that fails"). An error's own cause
 is no error that came with it: it stays in the error, which `onError` is given whole.
 
 **Rule H (what is read of an error).** *The host may throw any value, one that cannot be read too (a getter that throws,

@@ -64,7 +64,7 @@ import { ageOf, type AgeOf } from "../age.js";
 import { copyOf } from "../copy.js";
 import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds, same } from "../errors.js";
 import { refuseClauses } from "../frontend.js";
-import { HookError, breachOf, calledSafely, giveNotice, hear, heldBy, isA, line, optionsOver, rejected } from "../hooks.js";
+import { HookError, breachOf, calledSafely, giveNotice, hear, heardAs, heldBy, isA, line, optionsOver, rejected } from "../hooks.js";
 import {
   canonical, check, commitId, commitKey, holdsWait, mayAct, newNonce, outboxKey, prepare, sha256, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
@@ -847,7 +847,7 @@ export class DurableRuntime {
     // (rule H: the 0.1 runtime makes of a RuntimeError that an external throws a violation, with its message alone: what
     // came with it, the errors of an entry the external took, is given in a notice)
     // (the proxy is of an object of its own: one of a frozen `externals` may answer nothing but the frozen function)
-    const externalsOf = (given: NonNullable<RuntimeOptions["externals"]>) => new Proxy(Object.create(given) as typeof given, { get: (_o, k) => {
+    const externalsOf = (given: NonNullable<RuntimeOptions["externals"]>) => heardAs(given, new Proxy(Object.create(given) as typeof given, { get: (_o, k) => {
       const f = Reflect.get(given, k) as unknown;
       return typeof f !== "function" ? f : (...a: unknown[]): unknown => {
         try { return (f as (...a: unknown[]) => unknown).apply(given, a); } catch (e) {
@@ -856,7 +856,7 @@ export class DurableRuntime {
           throw e;
         }
       };
-    } });
+    } }));
     const host = this.opts;
     const quarantined = (x: string) => this.quarantined(x);
     return optionsOver(host, {

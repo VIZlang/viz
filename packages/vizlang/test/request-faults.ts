@@ -52,12 +52,14 @@ service S { provides cli: C  requires be: B }`, "component X for S { on cli?M(n,
 };
 
 interface Said { status: number; body: string }
+/** the largest body that a server takes, by default, and what is said of a longer one whose connection was closed without an answer */
+const CAP = 1024 * 1024, OVER = " (a body over the cap)";
 /** sends one request, and gives its answer: 0 when the connection was closed without one */
 const ask = (port: number, method: string, target: string, headers: http.OutgoingHttpHeaders, text: string | Buffer): Promise<Said> => new Promise((ok) => {
   const q = http.request({ port, host: "127.0.0.1", method, path: target, headers: { "content-type": "application/json", "content-length": Buffer.byteLength(text), ...headers }, agent: false }, (r) => {
     let all = ""; r.on("data", (x) => { all += x; }); r.on("end", () => ok({ status: r.statusCode!, body: all })); r.on("error", () => ok({ status: 0, body: "" }));
   });
-  q.on("error", (e) => ok({ status: 0, body: String(e) }));
+  q.on("error", (e) => ok({ status: 0, body: `${String(e)}${Buffer.byteLength(text) > CAP ? OVER : ""}` }));
   const late = setTimeout(() => { ok({ status: -1, body: "no answer in 10 s" }); q.destroy(); }, 10_000); q.on("close", () => { clearTimeout(late); });
   q.end(text);
 });
@@ -65,7 +67,7 @@ const ask = (port: number, method: string, target: string, headers: http.Outgoin
 const raw = (port: number, text: string): Promise<void> => new Promise((ok) => { const s = net.connect(port, "127.0.0.1", () => { s.end(text, "latin1"); }); s.on("error", () => ok()); s.on("data", () => {}); s.on("close", () => ok()); setTimeout(() => s.destroy(), 500).unref(); });
 
 type Http = typeof import("../src/runtime/http.js");
-const CORS = { cors: { origins: ["http://localhost:5173"] } }, AUTH = { authenticate: () => "#who" }, ROLE = { authenticate: () => "A" };
+const CORS = { cors: { origins: ["http://localhost:5173"] } }, AUTH = { authenticate: async (q: { entity: string }) => { if (q.entity === "late") await new Promise((r) => setTimeout(r, 1500)); return "#who"; } }, ROLE = { authenticate: () => "A" };
 /** the ways to serve: the program, whether `serveDurable`, the options */
 const MODES: [string, string, boolean, Any][] = [["serveHttp", "plain", false, {}], ["serveHttp, keyed", "keyed", false, {}], ["serveHttp, a program that sends", "sending", false, {}], ["serveHttp with cors", "plain", false, CORS], ["serveHttp with authenticate", "plain", false, AUTH],
   ["serveHttp with a read and senders", "asking", false, ROLE], ["serveDurable", "plain", true, {}], ["serveDurable, keyed", "keyed", true, {}], ["serveDurable, a program that sends", "sending", true, {}], ["serveDurable with cors", "plain", true, CORS], ["serveDurable with authenticate", "plain", true, AUTH], ["serveDurable with a read and senders", "asking", true, ROLE]];
@@ -142,21 +144,49 @@ async function play(tmp: string, H: Http, only: (m: string) => boolean, all = fa
         const c = net.connect({ port, host: "127.0.0.1", allowHalfOpen: true }), piece = "a".repeat(8192);
         let all = "", left = 256, why = "";
         const late = setTimeout(() => { why = "not closed in 10 s"; c.destroy(); }, 10_000), more = () => { if (c.destroyed) return; if (!left--) { c.end(); c.resume(); return; } c.write(piece, () => { setImmediate(more); }); };
-        c.pause(); c.on("data", (x) => { all += String(x); }); c.on("error", (e) => { why = String(e); }); c.on("close", () => { clearTimeout(late); ok(all ? answerOf(all) : { status: 0, body: why }); });
+        c.pause(); c.on("data", (x) => { all += String(x); }); c.on("error", (e) => { why = String(e); }); c.on("close", () => { clearTimeout(late); ok(all ? answerOf(all) : { status: 0, body: `${why}${OVER}` }); });
         c.write(`${head}Content-Length: ${256 * 8192}\r\n\r\n`, more);
       }), (r) => r.status === 413);
+      // a request, and one too large behind it on its connection: both are answered, the first one first, also when it is answered late
+      const first = `POST /v0/${more === AUTH ? "late" : "e"}/cli/M HTTP/1.1\r\nHost: a\r\n${name === "keyed" ? "Conversation-Key: #a\r\n" : ""}Content-Length: ${Buffer.byteLength(body({}))}\r\n\r\n${body({})}`;
+      await one("a request, and one too large behind it", () => new Promise<Said>((ok) => {
+        const c = net.connect({ port, host: "127.0.0.1" });
+        let all = "";
+        const late = setTimeout(() => { c.destroy(); }, 10_000);
+        c.on("data", (x) => { all += String(x); }); c.on("error", () => {}); c.on("close", () => { clearTimeout(late); ok({ status: 0, body: `by ${[...all.matchAll(/HTTP\/1\.1 (\d+)/g)].map((x) => x[1]).join() || "nothing"}` }); });
+        c.write(`${first}${head}Content-Length: ${2 * CAP}\r\n\r\n${"a".repeat(2 * CAP)}`);
+      }), (r) => r.body === "by 200,413");
+      // a client that sends the whole of its body and leaves the connection open: the server closes it once it has read the body, not after 30 s
+      await one("a body of 2 MB, of a client that never closes", () => new Promise<Said>((ok) => {
+        const c = net.connect({ port, host: "127.0.0.1", allowHalfOpen: true });
+        let all = "";
+        const late = setTimeout(() => { ok({ status: -1, body: `still open after ${LAST} ms` }); c.destroy(); }, LAST);
+        h.server.once("connection", (its) => { its.once("close", () => { clearTimeout(late); setTimeout(() => { ok(answerOf(all)); c.destroy(); }, 50); }); });
+        c.on("data", (x) => { all += String(x); }); c.on("error", () => {});
+        c.write(`${head}Content-Length: ${2 * CAP}\r\n\r\n${"a".repeat(2 * CAP)}`);
+      }), (r) => r.status === 413);
+      // one without an end behind a request that is answered late: no more than the 64 MiB (and what the sockets hold) is read before that
+      if (more === AUTH) await one("a body without an end, behind a request that is answered late", () => new Promise<Said>((ok) => {
+        const c = net.connect({ port, host: "127.0.0.1", allowHalfOpen: true }), piece = `100000\r\n${"a".repeat(CAP)}\r\n`;
+        let all = "", its: net.Socket | undefined;
+        const late = setTimeout(() => { c.destroy(); }, 10_000), more = () => { if (!c.destroyed) c.write(piece, () => { setImmediate(more); }); };
+        h.server.once("connection", (x) => { its = x; });
+        c.on("data", (x) => { all += String(x); }); c.on("error", () => {}); c.on("close", () => { clearTimeout(late); ok({ status: its!.bytesRead <= 72 * CAP ? 0 : 1, body: `after ${Math.round(its!.bytesRead / CAP)} MiB: ${all.slice(9, 12)}` }); });
+        c.write(`${first}${head}Transfer-Encoding: chunked\r\n\r\n`, more);
+      }), (r) => r.status === 0);
       // one without an end, of a client that reads the answer and goes on sending: its connection is cut all the same, after 30 s (here 0.3 s), or
-      // after 64 MiB
+      // after 64 MiB. Each bound is met alone, however short the waits of the machine's timers are: the slow one sends a byte at a time once it is
+      // past the cap, too few for the bound of bytes, and the time of the fast one is longer than the test waits
       const endless = (ms: number, pause: number): Promise<Said> => {
         const wait = globalThis.setTimeout;
         globalThis.setTimeout = ((f: () => void, t?: number, ...a: unknown[]) => wait(f, t === 30_000 ? ms : t, ...a)) as typeof setTimeout;
         return new Promise<Said>((ok) => {
           let all = "";
-          const c = net.connect({ port, host: "127.0.0.1", allowHalfOpen: true }), chunk = `10000\r\n${"a".repeat(65_536)}\r\n`;
+          const c = net.connect({ port, host: "127.0.0.1", allowHalfOpen: true }), large = `10000\r\n${"a".repeat(65_536)}\r\n`, chunk = pause ? "1\r\na\r\n" : large;
           const more = () => { if (!c.destroyed) c.write(chunk, () => { if (pause) wait(more, pause); else setImmediate(more); }); };
           const late = wait(() => { all = `still open after ${LAST} ms`; c.destroy(); }, LAST);
           c.on("data", (x) => { all += String(x); }); c.on("error", () => {}); c.on("close", () => { clearTimeout(late); ok(answerOf(all)); });
-          c.write(`${head}Transfer-Encoding: chunked\r\n\r\n`, more);
+          c.write(`${head}Transfer-Encoding: chunked\r\n\r\n${large.repeat(CAP / 65_536 + 1)}`, more);
         }).finally(() => { globalThis.setTimeout = wait; });
       };
       await one("a body without an end, sent slowly", () => endless(300, 5), (r) => r.status === 413);
@@ -204,11 +234,15 @@ const MUTATIONS: Mutation[] = [
   { name: "no boundary around the body of serveHttp and serveDurable", file: HTTP, from: "  req.on(\"end\", safe(() => { if (!over) body(Buffer.concat(chunks)); }));", to: "  req.on(\"end\", () => { if (!over) body(Buffer.concat(chunks)); });", ways: AT("serveHttp", "serveDurable"), fails: /an error as the port is looked for ends the process: ours/ },
   { name: "no boundary around the listener of serveHttp", file: HTTP, from: "    safe(() => { serve(req, res, safe); })();", to: "    serve(req, res, safe);", ways: AT("serveHttp with cors"), fails: /an error as the port is looked for ends the process: ours/ },
   { name: "no boundary around the listener of serveDurable", file: HTTP, from: "    safe(() => { serve(safe); })();", to: "    serve(safe);", ways: AT("serveDurable with cors"), fails: /an error as the port is looked for ends the process: ours/ },
-  { name: "a connection is closed with bytes of the request still to come", file: FRONT, from: "if (headers.connection !== \"close\" || req.complete) {", to: "if (res) {", ways: AT("serveHttp"), fails: /a body of (60 MB|2 MB in small pieces, its answer read at the end) is answered 0 .*(ECONNRESET|EPIPE)/ },
+  { name: "a connection is closed with bytes of the request still to come", file: FRONT, from: "if (headers.connection !== \"close\" || req.complete) {", to: "if (res) {", ways: AT("serveHttp"), fails: /is answered 0 .*(ECONNRESET|EPIPE).* \(a body over the cap\)/ },
   { name: "a refused body without an end is read for ever", file: FRONT, from: "late = setTimeout(() => { socket.destroy(); }, DROPPED_FOR);", to: "late = setTimeout(() => {}, DROPPED_FOR);", ways: AT("serveHttp"), fails: /a body without an end, sent slowly is answered/ },
-  { name: "a refused body without an end is read without a bound of its bytes", file: FRONT, from: "if (left < 0) socket.destroy(); });", to: "});", ways: AT("serveHttp"), fails: /a body without an end, sent fast is answered/ },
+  { name: "a refused body without an end is read without a bound of its bytes", file: FRONT, from: "if (left < 0) { req.pause(); over(); } });", to: "});", ways: AT("serveHttp"), fails: /a body without an end, sent fast is answered/ },
+  { name: "our half is closed before the answers before are written", file: FRONT, from: "  res.write(text, () => {\n", to: "  res.write(text);\n  setImmediate(() => {\n", ways: AT("serveHttp with authenticate"), fails: /a request, and one too large behind it is answered 0 by (nothing|200)$/ },
+  { name: "a refused body that ended leaves its connection open", file: FRONT, from: "  req.once(\"close\", () => { read = true; over(); });\n", to: "", ways: AT("serveHttp"), fails: /a body of 2 MB, of a client that never closes is answered -1 still open/ },
+  { name: "all is read of a refused body while an answer before it is owed", file: FRONT, from: "req.pause(); over(); }", to: "over(); }", ways: AT("serveHttp with authenticate"), fails: /behind a request that is answered late is answered 1 after \d+ MiB/ },
   { name: "the host is not told", file: FRONT, from: "      reportTo(opts, e, path, { method: req.method", to: "      if (!e) reportTo(opts, e, path, { method: req.method", ways: AT("serveHttp"), fails: /an error as the port is looked for \(500\) is told to nobody/ },
   { name: "a request with no answer is left open", file: FRONT, from: "      if (!res.writableEnded) req.socket.destroy();\n      if (bad)", to: "      if (bad)", ways: AT("serveDurable"), fails: /an error as the answer is made is answered -1/ },
+  { name: "the same, once an async authenticate has answered", file: FRONT, from: ".catch(safe((e: unknown) => { throw e; }));", to: ".catch(safe(unknown));", ways: AT("serveDurable with authenticate"), fails: /an error as the answer is made is answered -1/ },
 ];
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-request-faults-")), t0 = Date.now(), i = process.argv.indexOf("--mutations");

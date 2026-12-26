@@ -24,7 +24,8 @@ export function optionsOver<T extends object, O extends object>(host: T, over: O
       if (mine(k)) return Reflect.get(over, k);
       const v = Reflect.get(host, k) as unknown;
       // (a record of functions keeps its own, also one that is itself a function: a class with static methods)
-      return typeof v === "function" && k !== "counters" && k !== "externals" ? (v as (...a: unknown[]) => unknown).bind(host) : v;
+      if (typeof v !== "function" || k === "counters" || k === "externals") return v;
+      return heardAs(v, (v as (...a: unknown[]) => unknown).bind(host));
     },
     has: (_o, k) => mine(k) || k in host,
   }) as Omit<T, keyof O> & O;
@@ -82,13 +83,10 @@ export class HookError extends Error {
     this.name = "HookError";
   }
 }
-/** the promises a caller hears already: two layers of options over one host tell a rejection once */
-const heard = new WeakSet<object>();
 /** Hears the promise that a function of the host may have returned as `r`: with none to hear it, one that rejects ends the process. `failed`
  *  is given the error, that of a `then` that cannot be read too. Nothing waits for it */
 export function hear(r: unknown, failed: (e: unknown) => void): void {
-  if (r === null || (typeof r !== "object" && typeof r !== "function") || heard.has(r)) return;
-  heard.add(r);
+  if (r === null || (typeof r !== "object" && typeof r !== "function")) return;
   try {
     const then: unknown = (r as { then?: unknown }).then;
     if (typeof then !== "function") return;
@@ -99,6 +97,11 @@ export function hear(r: unknown, failed: (e: unknown) => void): void {
 export const rejected = (name: string, args: readonly unknown[]) => (e: unknown): void => { line(`viz runtime: ${name} rejected with ${say(e)} ${aboutOf(name, args)}`); };
 /** the functions of a host whose promise its caller hears itself: what it answers is waited for, or its error is told with what it was to be given */
 const OWN = new Set<PropertyKey>(["authenticate", "onRequestError", "onError", "onLost"]);
+/** the functions that `calledSafely` made, and those bound to them (`optionsOver`): what one returns is heard as it is called, each call by
+ *  itself (a host may return one promise again), so a layer of options over another tells nothing twice */
+const heard = new WeakSet<object>();
+/** `to`, which calls `from` and gives back what it returns: heard already when `from` is */
+export const heardAs = <T extends object>(from: object, to: T): T => { if (heard.has(from)) heard.add(to); return to; };
 /** the options that are no function to call, but may be one that holds others (a class with static methods) */
 const HOLDERS = new Set<PropertyKey>(["peers", "store"]);
 /**
@@ -113,7 +116,9 @@ export function calledSafely<T extends object>(host: T): T {
       const its: unknown = Reflect.get(host, k);
       if (its !== null && (k === "counters" || k === "externals" ? typeof its === "object" || typeof its === "function" : k === "fresh" && typeof its === "object")) return heldCalls(its as object, k as string);
       if (typeof its !== "function" || HOLDERS.has(k)) return its;
-      return function (this: unknown, ...args: unknown[]) { const r = Reflect.apply(its, this === safe ? host : this, args) as unknown; if (!OWN.has(k)) hear(r, rejected(String(k), args)); return r; };
+      const told = OWN.has(k) || heard.has(its), call = function (this: unknown, ...args: unknown[]) { const r = Reflect.apply(its, this === safe ? host : this, args) as unknown; if (!told) hear(r, rejected(String(k), args)); return r; };
+      heard.add(call);
+      return call;
     },
     set: (_o, k, v) => Reflect.set(host, k, v),
     defineProperty: (_o, k, d) => Reflect.defineProperty(host, k, d),
@@ -123,6 +128,7 @@ export function calledSafely<T extends object>(host: T): T {
 }
 /** the functions that an option of the host holds by name (an external predicate, a counter), called so too */
 function heldCalls(given: object, option: string): object {
+  if (heard.has(given)) return given;
   const held: object = new Proxy(Object.create(null) as object, {
     get: (_o, k) => {
       const f = Reflect.get(given, k) as unknown;
@@ -130,6 +136,7 @@ function heldCalls(given: object, option: string): object {
     },
     has: (_o, k) => k in given,
   });
+  heard.add(held);
   return held;
 }
 

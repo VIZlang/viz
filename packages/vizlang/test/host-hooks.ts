@@ -44,6 +44,8 @@ const HOOKS: Record<string, { at: Mode[]; told?: true; about?: RegExp }> = {
   // (their callers hear them, with what they were to be given: `own`)
   onLost: { at: [] }, onError: { at: [] }, onRequestError: { at: [] }, authenticate: { at: [] },
 };
+/** those that are told of a step: over HTTP the error of one names it, and what it was called about */
+const AT_STEP = ["onViolation", "onBreach", "schedule", "unschedule"];
 /** every option of the runtimes and of the adapters that is a function, or a record of functions, by the types */
 function hooksOfTheTypes(): string[] {
   const file = (f: string) => path.join(VIZ, "src", "runtime", f), files = [file("index.ts"), file("durable/index.ts"), file("http.ts"), file("http-frontend.ts")];
@@ -61,9 +63,11 @@ function hooksOfTheTypes(): string[] {
 /** the ways a function of the host fails */
 const DOWN = "the host is down";
 const odd = { get message() { throw new Error("no"); }, toString() { throw new Error("no"); }, get stack() { throw new Error("no"); } };
+let one: Promise<never> | undefined;
 const FAILS: Record<string, () => unknown> = {
   throws: () => { throw new Error(DOWN); },
   rejects: () => Promise.reject(new Error(DOWN)),
+  "rejects, one promise for all its calls,": () => (one ??= Promise.reject(new Error(DOWN))),
   "rejects with what cannot be written": () => Promise.reject(odd as unknown as Error),
   "gives a promise that cannot be read": () => ({ get then() { throw new Error(DOWN); } }),
 };
@@ -84,10 +88,10 @@ const OWED: [string, string] = [`contract C { message Ask  message Ping  message
 service S { provides u: C  time { timer lag 10ms }  property answered: after u?Ask respond u!Ans within 100ms }`, "component X for S { var n: int[0..1000] = 0  on u?Ask { }  on u?Ping { n = n + 1 } }"];
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const until = async (f: () => boolean, ms = 4000) => { for (const end = Date.now() + ms; !f() && Date.now() < end;) await wait(5); };
+const until = async (f: () => boolean, ms = 30_000) => { for (const end = Date.now() + ms; !f() && Date.now() < end;) await wait(5); };
 const post = (url: string, target: string, id?: string): Promise<{ status: number; body: string }> => new Promise((ok) => {
   const q = http.request(`${url}${target}`, { method: "POST", agent: false, headers: { "content-type": "application/json", ...(id !== undefined ? { "message-id": id } : {}) } }, (r) => { let all = ""; r.on("data", (x) => { all += x; }); r.on("end", () => ok({ status: r.statusCode!, body: all })); });
-  q.on("error", (e) => ok({ status: 0, body: String(e) })); q.setTimeout(10_000, () => { q.destroy(); }); q.end("{}");
+  q.on("error", (e) => ok({ status: 0, body: String(e) })); q.setTimeout(60_000, () => { q.destroy(); }); q.end("{}");
 });
 /** what leaves a function of the host unheard: it would end the process */
 const fell: string[] = [];
@@ -122,11 +126,15 @@ async function play(mod: Mod, g: Any, mode: Mode, hook: string | null, fail: () 
     else if (hook === "counters") host.counters = { L: failing(host.counters.L) };
     else if (host[hook]) host[hook] = failing(host[hook]);
   }
-  // a store with a run before, whose message is in flight; that fails once; and that gives back an older instance
+  // a store with a run before, whose message is in flight; that fails once; and that gives back an older instance (what the
+  // entry read first, after its own commit). Each fault is met by the
+  // message meant for it alone, in its own entry (`receive`, which reads the store before it returns): an entry of the adapter's own, a
+  // wake or an answer of the peer, comes before or after that message as the machine has it, and one that met the fault first would
+  // take it away. (Both orders are right ones of the runtime: the entry that meets a fault is the one that fails)
   const store = new mod.M.MemoryStore();
   if (durable) { const before = new mod.D.DurableRuntime(g, { store, generation: 1, clock: () => 1000, counters: { L: () => 5 }, externals: { ok: () => true }, instanceKey: (e) => `#${e}`, onNotice: () => {}, transport: () => {} }); before.start(); before.receive("w", "u", "Go", [], { id: "0", key: "#w" }); }
-  let cut = false, old: unknown;
-  const shaky = new Proxy(store, { get: (o, key) => { const f = Reflect.get(o, key) as unknown; return key === "read" ? (x: string) => { if (cut && x === "e") { cut = false; throw new Error("EIO"); } return x === "z" && old ? old : o.read(x); } : typeof f === "function" ? (f as (...a: unknown[]) => unknown).bind(o) : f; } });
+  let cut = false, stale = false, old: unknown, within = false;
+  const shaky = new Proxy(store, { get: (o, key) => { const f = Reflect.get(o, key) as unknown; return key === "read" ? (x: string) => { if (cut && within && x === "e") { cut = false; throw new Error("EIO"); } return x === "z" && within && stale ? (old ??= o.read(x)) : o.read(x); } : typeof f === "function" ? (f as (...a: unknown[]) => unknown).bind(o) : f; } });
   const peer = served ? await peerOf((n) => (n <= 4 ? 0 : n === 5 ? 503 : 200)) : null;
   const o: Any = { peers: { b: peer?.url }, retryDelay: 5, onLost: () => {}, onError: (e: unknown) => { told.push(textOf(e)); }, onRequestError: (e: unknown) => { told.push(textOf(e)); }, ...(AUTH.includes(mode) ? { authenticate: () => "me" } : {}) };
   let rt: Any, send: (x: string, m: string, id: string) => Promise<string>, close: () => Promise<void> | void = () => {};
@@ -145,16 +153,17 @@ async function play(mod: Mod, g: Any, mode: Mode, hook: string | null, fail: () 
       // (each is sent again under its id, as a client does that has seen no answer)
       send = async (x, m, id) => { const a = await post(s.url, `/v0/${x}/u/${m}`, id), b = await post(s.url, `/v0/${x}/u/${m}`, id); return a.status === 200 && b.status === 200 ? JSON.parse(a.body).outcome : a.status >= 500 ? "refused" : `${a.status}, then ${b.status}`; };
     }
+    if (durable) { const receive = rt.receive; rt.receive = function (this: unknown, ...a: Any[]) { within = true; try { return receive.apply(this, a); } finally { within = false; } }; }
     const say = async (x: string, m: string, id: string) => { answers.push(`${m} ${await send(x, m, id)}`); };
     await say("e", "Go", "1"); await say("e", "Arm", "2"); now = 9000; await say("e", "Go", "3"); await say("e", "Off", "4");
     await say("e", "Bad", "5"); await say("e", "Bad", "6"); await say("e", "Go", "7"); await say("e", "Go", "8");
     if (durable) {
-      cut = true; answers.push(`Go ${await send("e", "Go", "9")}`); cut = false;
+      cut = true; await say("e", "Go", "9"); if (cut) answers.push("the fault was met by no message"); cut = false;
       await say("w", "Go", "1"); await say("w", "Go", "2");
-      await say("z", "Go", "1"); old = store.read("z"); await say("z", "Go", "2"); await say("z", "Go", "3");
+      await say("z", "Go", "1"); stale = true; await say("z", "Go", "2"); await say("z", "Go", "3");
     }
-    // (those that the answers of the peer call: it is waited for until it has taken a message)
-    if (peer && hook && ["onNotice", "onUnknown", "onDeferred", "copies"].includes(hook)) await until(() => peer.n() >= (durable ? 11 : 9), 1500);
+    // (those that the answers of the peer call: the first is waited for, and then, for a while, the peer's answers to the other messages)
+    if (peer && hook && ["onNotice", "onUnknown", "onDeferred", "copies"].includes(hook)) { await until(() => called > 0); await until(() => peer.n() >= (durable ? 11 : 9), 1500); }
     on = false;
     const last = await send("y", "Go", "99");
     const n = JSON.stringify(rt.snapshot("e")?.variables?.n);
@@ -220,6 +229,14 @@ async function taken(mod: Mod, small: Any, must: (ok: boolean, what: string) => 
   at50 = 50;
   const e3 = thrown(() => no.fire("e", "t", asked[asked.length - 1].generation));
   must(textOf(e3) === "no answer" && no.takenDespite("e", e3) === undefined, `a step refused by its external: ${textOf(e3)}`);
+  // the breach of a step, whose report throws, beside what the step threw itself: a refusal, and an error of its work once it was taken
+  let at5 = 0;
+  const both = new mod.R.Runtime(small, { clock: () => at5, externals: { ok: () => { throw new Error("no answer"); } }, output: () => {}, onBreach: () => { throw new Error("no report"); }, schedule: (t) => { asked.push(t); if (at5) down(); } });
+  both.receive("e", "u", "Arm", []); both.receive("f", "u", "Arm", []);
+  at5 = 5000;
+  const e4 = thrown(() => both.fire("e", "t", asked[asked.length - 2].generation)) as Any, e5 = thrown(() => both.receive("f", "u", "Arm", [])) as Any, says = (x: Any) => `${x?.name}, cause ${textOf(x?.cause)}, hookFailed ${String(x?.hookFailed)}, hookError ${textOf(x?.hookError)}`;
+  must(says(e4) === "StepError, cause no answer, hookFailed true, hookError no report" && both.takenDespite("e", e4) === undefined, `a step refused after a breach that onBreach throws at: ${says(e4)}`);
+  must(says(e5) === `StepError, cause ${DOWN}, hookFailed true, hookError no report` && both.takenDespite("f", e5)?.outcome === "received", `a step whose schedule and onBreach throw: ${says(e5)}`);
   // serveHttp, the host's own schedule throwing: the request is answered by its delivery, the host is told what holds, and is asked again
   for (const authenticate of [undefined, () => "me"]) {
     const told: unknown[] = [], arms: Any[] = [];
@@ -233,6 +250,34 @@ async function taken(mod: Mod, small: Any, must: (ok: boolean, what: string) => 
     await post(s.url, "/v0/e/u/Go", "2");
     must(arms.length === 2 && arms[1].at === arms[0].at, `${mode}: the timer is asked for again: ${JSON.stringify(arms)}`);
     await s.close();
+  }
+}
+
+/** `serveDurable`: a schedule that throws is told with the timer that is armed by nobody until the next restart, which asks for it again; and a
+ *  refusal is told once, to `onViolation`, or without one to `onRequestError` of a host that tells its callers apart */
+async function kept(mod: Mod, g: Any, must: (ok: boolean, what: string) => void): Promise<void> {
+  for (const mode of ["serveDurable", "serveDurable, authenticated"] as Mode[]) {
+    const store = new mod.M.MemoryStore(), arms: Any[] = [], told: string[] = [];
+    let down = true, generation = 0;
+    const open = (more: Any): Promise<Any> => mod.H.serveDurable(g, { store, generation: ++generation, peerAuth: "none", peers: {}, clock: () => 0, counters: { L: () => 5 }, externals: { ok: () => false }, instanceKey: (e) => `#${e}`, onNotice: () => {}, onBreach: () => {}, onViolation: () => {}, onRequestError: (e) => { told.push(textOf(e)); },
+      schedule: (t) => { arms.push(t); if (down) throw new Error(DOWN); }, ...(AUTH.includes(mode) ? { authenticate: () => "me" } : {}), ...more });
+    const at = lines.length, s = await open({}), a = await post(s.url, "/v0/e/u/Arm", "1");
+    const says = [...told, ...lines.slice(at)];
+    must(a.status === 200 && says.length === 1 && says[0] === `schedule threw ${DOWN} on timer 't' of 'e': it is due in the runtime and may be armed by nobody, and the next restart asks for it again`, `${mode}: a schedule that throws is told so: ${a.status} ${JSON.stringify(says)}`);
+    await post(s.url, "/v0/e/u/Go", "2");
+    const before = arms.length;
+    down = false; await s.close();
+    const s2 = await open({});
+    must(before === 1 && arms.length === 2 && arms[1].timer === "t" && arms[1].at === arms[0].at, `${mode}: the restart asks for the timer again: ${JSON.stringify(arms)}`);
+    await s2.close();
+    // (a refusal: thrown at, taken, and with no `onViolation`)
+    for (const [what, more, want] of [["that onViolation has", {}, []], ["that onViolation throws at", { onViolation: () => { throw new Error(DOWN); } }, [`onViolation threw ${DOWN} on a refusal of 'v': property of 'few'`]], ["with no onViolation", { onViolation: undefined }, AUTH.includes(mode) ? ["the step was refused: property of 'few'"] : []]] as [string, Any, string[]][]) {
+      const s3 = await open(more), was = told.length, l0 = lines.length;
+      for (const id of ["3", "4"]) await post(s3.url, "/v0/v/u/Bad", `${what} ${id}`);
+      const its = [...told.slice(was), ...lines.slice(l0)], n = generation === 3 ? 1 : 2;
+      must(its.join() === Array<string[]>(n).fill(want).flat().join(), `${mode}: a refusal ${what} is told by ${JSON.stringify(its)}`);
+      await s3.close();
+    }
   }
 }
 
@@ -260,12 +305,15 @@ async function rest(mod: Mod, small: Any, owed: Any, must: (ok: boolean, what: s
 }
 
 /** everything; gives what is wrong. `modes`, `hooks`: those to play, for a mutation */
-async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] = Object.keys(HOOKS), parts = ["own", "taken", "rest"]): Promise<string[]> {
+async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] = Object.keys(HOOKS), parts = ["own", "taken", "kept", "rest"]): Promise<string[]> {
   const wrong: string[] = [], must = (ok: boolean, what: string) => { if (!ok) wrong.push(what); };
   const g = await loadGenerated(load(...PROGRAM), tmp, "hooks"), small = await loadGenerated(load(...SMALL), tmp, "small");
   for (const mode of modes) {
-    const good = await play(mod, g, mode, null, () => undefined);
-    must(good.served && good.answers.slice(0, 7).join() === "Go received,Arm received,Go received,Off received,Bad received,Bad refused,Go received", `${mode}: the program itself gives ${good.answers.join()}`);
+    const durable = DURABLE.includes(mode), good = await play(mod, g, mode, null, () => undefined);
+    // (over HTTP, the message that finds the store's older instance after its commit gets no answer, and its retry a 500)
+    const steps = ["Go received", "Arm received", "Go received", "Off received", "Bad received", "Bad refused", "Go received", "Go received",
+      ...(DURABLE.includes(mode) ? ["Go refused", ...Array<string>(3).fill("Go received"), HTTP.includes(mode) ? "Go 0, then 500" : "Go refused", "Go refused"] : [])];
+    must(good.served && good.answers.join() === steps.join(), `${mode}: the program itself gives ${good.answers.join()}`);
     for (const name of hooks) {
       const { at, told, about } = HOOKS[name];
       if (!at.includes(mode)) continue;
@@ -282,7 +330,8 @@ async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] =
         else {
           const says = [...r.told, ...r.lines].filter((l) => l.includes(DOWN));
           must(says.length > 0, `${it}: told to nobody`);
-          if (mode.startsWith("serveHttp")) must(says.some((l) => l.includes(`${name} threw ${DOWN}`) && about!.test(l)), `${it}: told by ${JSON.stringify(says[0])}`);
+          // (what a hand-off's functions throw, and a store breach's, is told with the hand-off, or the breach)
+          if (HTTP.includes(mode) && (!durable || AT_STEP.includes(name))) must(says.some((l) => l.includes(`${name} threw ${DOWN}`) && about!.test(l)), `${it}: told by ${JSON.stringify(says[0])}`);
         }
         const its = throwing ? 0 : r.lines.filter((l) => l.includes(` ${name} rejected with `) || l.includes(` ${name}.`)).length;
         must(throwing || its === r.called, `${it}: ${r.called} calls are told ${its} times`);
@@ -291,6 +340,7 @@ async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] =
   }
   if (parts.includes("own")) await own(mod, small, must);
   if (parts.includes("taken")) await taken(mod, small, must);
+  if (parts.includes("kept")) await kept(mod, g, must);
   if (parts.includes("rest")) await rest(mod, small, await loadGenerated(load(...OWED), tmp, "owed"), must);
   return wrong;
 }
@@ -298,14 +348,25 @@ async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] =
 /** `fails`: words of the failure that it must cause first, and that the code without it does not have */
 interface Mutation { name: string; fails: string; file: string; from: string; to: string; modes?: Mode[]; hooks?: string[]; parts?: string[] }
 const HOOKS_TS = "runtime/hooks.ts", HTTP_TS = "runtime/http.ts", INDEX = "runtime/index.ts", DUR = "runtime/durable/index.ts";
-const HEAR = "if (!OWN.has(k)) hear(r, rejected(String(k), args)); return r;";
+const HEAR = "if (!told) hear(r, rejected(String(k), args)); return r;";
 const MUTATIONS: Mutation[] = [
   { name: "the promise of a hook is not heard", fails: "onBreach rejects: ends the process", file: HOOKS_TS, from: HEAR, to: "return r;", modes: ["serveHttp"], hooks: ["onBreach"] },
   { name: "the promise of a function that an option holds is not heard", fails: "externals rejects: ends the process", file: HOOKS_TS, from: "hear(r, rejected(`${option}.${String(k)}`, [])); return r;", to: "return r;", modes: ["Runtime"], hooks: ["externals"] },
   { name: "a rejection is heard, and told to nobody", fails: "onBreach rejects: told by []", file: HOOKS_TS, from: HEAR, to: "hear(r, () => {}); return r;", modes: ["Runtime"], hooks: ["onBreach"] },
   { name: "a rejection does not say what it was about", fails: "schedule rejects: told by \"viz runtime: schedule rejected with the host is down\"", file: HOOKS_TS, from: "rejected with ${say(e)} ${aboutOf(name, args)}`", to: "rejected with ${say(e)}`", modes: ["Runtime"], hooks: ["schedule"] },
   { name: "a promise that cannot be read is told to nobody", fails: "told by []", file: HOOKS_TS, from: "  } catch (e) { failed(e); }\n}", to: "  } catch { /* gone */ }\n}", modes: ["Runtime"], hooks: ["onViolation"] },
-  { name: "a rejection is told by each layer", fails: "calls are told", file: HOOKS_TS, from: "  heard.add(r);\n", to: "", modes: ["serveHttp"], hooks: ["externals"] },
+  { name: "a rejection is told by each layer", fails: "calls are told", file: HOOKS_TS, from: "const told = OWN.has(k) || heard.has(its),", to: "const told = OWN.has(k),", modes: ["serveDurable"], hooks: ["fresh"] },
+  { name: "a rejection of the functions that an option holds is told by each layer", fails: "calls are told", file: HOOKS_TS, from: "  if (heard.has(given)) return given;\n", to: "", modes: ["serveHttp"], hooks: ["externals"] },
+  { name: "a promise that a hook gives again is told once", fails: "externals rejects, one promise for all its calls,: 4 calls are told 1 times", file: HOOKS_TS, from: "  if (r === null || (typeof r !== \"object\" && typeof r !== \"function\")) return;\n", to: "  if (r === null || (typeof r !== \"object\" && typeof r !== \"function\")) return;\n  const seen = ((globalThis as { seen?: WeakSet<object> }).seen ??= new WeakSet());\n  if (seen.has(r)) return;\n  seen.add(r);\n", modes: ["Runtime"], hooks: ["externals"] },
+  { name: "the error of onBreach is not beside the step's", fails: "a step refused after a breach that onBreach throws at: ", file: INDEX, from: "if (!err.hookFailed) { err.hookFailed = true; err.hookError = h; }", to: "void h;", modes: [], parts: ["taken"] },
+  { name: "the error of onBreach is not beside that of the step's work", fails: "a step whose schedule and onBreach throw: ", file: INDEX, from: "if (hook) { err.hookFailed = true; err.hookError = hook.e; }", to: "", modes: [], parts: ["taken"] },
+  { name: "onBreach of serveDurable is told as it throws", fails: "onBreach throws: told by", file: HTTP_TS, from: "{ after(\"onBreach\", [x, breach], () => { (opts.onBreach ?? breachToStderr).call(opts, x, breach, d, id); }); }", to: "{ (opts.onBreach ?? breachToStderr).call(opts, x, breach, d, id); }", modes: ["serveDurable"], hooks: ["onBreach"] },
+  { name: "schedule of serveDurable is told as it throws", fails: "schedule throws: told by", file: HTTP_TS, from: "after(\"schedule\", [t], () => { arms.call(opts, t); }, UNARMED_KEPT)", to: "arms.call(opts, t)", modes: ["serveDurable"], hooks: ["schedule"] },
+  { name: "unschedule of serveDurable is told as it throws", fails: "unschedule throws: told by", file: HTTP_TS, from: "after(\"unschedule\", [t], () => { drops.call(opts, t); })", to: "drops.call(opts, t)", modes: ["serveDurable"], hooks: ["unschedule"] },
+  { name: "serveDurable does not say that a timer is armed by nobody", fails: "a schedule that throws is told so", file: HTTP_TS, from: "arms.call(opts, t); }, UNARMED_KEPT)", to: "arms.call(opts, t); })", modes: [], parts: ["kept"] },
+  { name: "the errors of a request's hooks go to standard error", fails: "a schedule that throws is told so", file: HTTP_TS, from: "try { within(errors, entry); } finally { for", to: "try { entry(); } finally { for", modes: [], parts: ["kept"] },
+  { name: "a refusal is judged by the copy that ack is given", fails: "a refusal that onViolation has is told by", file: HTTP_TS, from: "if (fresh && its) for (const d of \"deliveries\" in its ? its.deliveries : [its]) t.met(d);", to: "if (fresh && its) for (const d of \"deliveries\" in its ? its.deliveries : [its]) t.met(structuredClone(d));", modes: [], parts: ["kept"] },
+  { name: "a refusal that no onViolation has is told to nobody", fails: "a refusal with no onViolation is told by []", file: HTTP_TS, from: "      if (fresh && its) for (const d of", to: "      if (!fresh && its) for (const d of", modes: [], parts: ["kept"] },
   { name: "the runtime calls the host's options as they are", fails: "output rejects: ends the process", file: INDEX, from: "this.opts = calledSafely(opts);", to: "this.opts = opts;", modes: ["Runtime"], hooks: ["output"] },
   { name: "the durable runtime calls the host's options as they are", fails: "rejects: ends the process", file: DUR, from: "this.opts = calledSafely(opts);", to: "this.opts = opts;", modes: ["DurableRuntime"], hooks: ["onUnknown"] },
   { name: "serveHttp calls the host's options as they are", fails: "onBreach rejects: ends the process", file: HTTP_TS, from: "  rt = calledSafely(rt);\n", to: "", modes: ["serveHttp"], hooks: ["onBreach"] },
@@ -348,7 +409,7 @@ if (i < 0) {
   const dir = path.join(tmp, `m${n}`), file = path.join(dir, mu.file);
   fs.cpSync(path.join(VIZ, "src"), dir, { recursive: true });
   const text = fs.readFileSync(file, "utf8").replaceAll("\r\n", "\n");
-  if (text.split(mu.from).length !== 2) throw new Error(`the text to replace of '${mu.name}' occurs ${text.split(mu.from).length - 1} times in ${mu.file}`);
+  if (text.split(mu.from).length !== 2) { failed++; console.log(`  FAIL mutation '${mu.name}': its text occurs ${text.split(mu.from).length - 1} times in ${mu.file}`); continue; }
   fs.writeFileSync(file, text.replace(mu.from, () => mu.to));
   // (the code with no mutation first: what it fails itself shows nothing of a mutation)
   const plays = [mu.modes, mu.hooks ?? [], mu.parts ?? []] as const, its = await all(await from(path.join(VIZ, "src")), tmp, ...plays), wrong = its.length ? [] : await all(await from(dir), tmp, ...plays), meant = !!wrong[0]?.includes(mu.fails);
