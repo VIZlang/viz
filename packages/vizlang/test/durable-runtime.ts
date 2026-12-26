@@ -211,7 +211,7 @@
 // (--pair, with g1 or no --gate: g1 on one example or case only, such as examples/payment/component.viz or cases/time.)
 // With --quick (part of `npm test`), g1 runs a few examples and cases (at most 12 traces each) and its paired crashes on
 // a sample. A mutation must fail the check meant for it, in its gate, before any other check (`OWN_GATE` names both; a mutation it does
-// not name is an error at the start), and runs against no other gate but g1, on one trace, where `OWN_GATE` names it there too. One that
+// not name is an error at the start, and so is a name in it that begins no text of this file, test/check-texts.ts), and runs against no other gate but g1, on one trace, where `OWN_GATE` names it there too. One that
 // survives its gate runs against the others, to say which catches it, if any. The exit code is 1 when a gate fails on the code, or a
 // mutation survives its gate, also when another catches it, or fails another check of its gate first (with --gate, a mutation that
 // survives the one gate is reported, not failed). --shard K/N runs the K-th of N parts of the mutations, every N-th from the K-th, and the
@@ -229,6 +229,7 @@ import v8 from "node:v8";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkArgs, partOf, passed } from "./durable-args.js";
+import { unsaid } from "./check-texts.js";
 import { fork, type ChildProcess } from "node:child_process";
 import { generateTs } from "../src/gen/ts.js";
 import type * as DurT from "../src/runtime/durable/index.js";
@@ -409,6 +410,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["const how = r.status === 412 && (r.from || auth.mode === \"none\") ? \"fenced\" : r.status >= 200", "const how = r.status === 0 ? \"fenced\" : r.status >= 200"]] },
   { name: "http-lost-no-from", what: "a unit lost by every try's answer settled without the answering run (its generation not taken)", file: HTTP,
     edits: [["      done(\"lost\", seen[seen.length - 1], seen.slice(0, -1), lastBare);","      done(\"lost\", undefined, undefined, lastBare);"]] },
+  { name: "http-sender-tries-after-stop", what: "R6: neither the next try of a hand-off nor its bytes ask whether the run has stopped", file: HTTP,
+    edits: [["if (closed || !h.live()) return;\n        let r", "if (closed) return;\n        let r"], ["if (closed || !h.live()) { end(\"stopped\"); req.destroy(); return; }", "if (closed) { end(\"stopped\"); req.destroy(); return; }"]] },
   { name: "http-sender-no-flag", what: "R6: a try of a hand-off sent without testing the run's stop flag", file: HTTP,
     edits: [["if (closed || !h.live()) { end(\"stopped\"); req.destroy(); return; }", "if (closed) { end(\"stopped\"); req.destroy(); return; }"]] },
   { name: "http-stopped-answers", what: "R6: a run that has stopped still answers (an error)", file: HTTP,
@@ -2593,9 +2596,12 @@ async function generatedFor(mod: Mod, pair: Pair, name: string): Promise<Generat
  *  gate does not stop before all have */
 class Fails {
   list: string[] = [];
+  /** the checks made */
+  made = 0;
   private per = new Map<string, number>();
   constructor(private all = false, private left = new Set<string>()) {}
   ok(cond: boolean, what: string) {
+    this.made++;
     if (cond) return cond;
     for (const c of this.left) if (isOf(what, c)) this.left.delete(c);
     if (!this.all) { if (this.list.length < 5) this.list.push(what); return cond; }
@@ -8543,6 +8549,15 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
     await new Promise((r) => setTimeout(r, 800));
     await A.idle();
     f.ok(first && prox.reqs.length === n0 + 1, `[${b}] after the run stops, no further try of a hand-off is sent (${prox.reqs.length - n0} tries)`);
+    // and in the turn in which the try's bytes would go to the socket: a run that stops while the try waits for its socket sends nothing
+    {
+      const n1 = prox.reqs.length, C = await serve(impl, { ...optsA(1), store: backendOf(mod, b).forRun() });
+      C.runtime.receive("x", "cli", "Go", [1], { id: "s1", ack: () => {} });
+      C.runtime.stop();
+      await new Promise((q) => { setTimeout(q, 200); });
+      f.ok(prox.reqs.length === n1, `[${b}] a run that stops while a try waits for its socket sends no byte of it (${prox.reqs.length - n1} requests)`);
+      await C.close({ stop: false });
+    }
     // a unit every try of which a VIZ receiver answered without taking it: lost, and the answering store's generation taken
     prox.mode = { status: 409, headers: { "viz-store": "SZ", "viz-generation": "7" } };
     const beL = backendOf(mod, b);
@@ -16683,10 +16698,11 @@ const GATES: [string, Gate][] = [
 
 
 const reportOf = (n: string) => (n === "g1" ? g1Report : n === "g1-engine" ? g1EngineReport : n === "identity" ? identityReport : n === "nested" ? nestedReport : "");
-const gateLine = (n: string, fails: string[], secs: number, report: string) =>
-  `  ${fails.length ? "FAIL" : "ok  "} ${n} (~${secs.toFixed(1)} s)${report ? `: ${report}` : ""}${fails.map((x) => `\n         ${x}`).join("")}`;
+/** `made`: the checks that the gate made, so that one that checks less than before is seen (in a gate that waits for the clock it may differ a little) */
+const gateLine = (n: string, fails: string[], made: number, secs: number, report: string) =>
+  `  ${fails.length ? "FAIL" : "ok  "} ${n} (${made} checks, ~${secs.toFixed(1)} s)${report ? `: ${report}` : ""}${fails.map((x) => `\n         ${x}`).join("")}`;
 const throwsText = (e: unknown) => `throws: ${(e as Error).stack?.split("\n").slice(0, 4).join(" | ")}`;
-async function attempt(mod: Mod, g: Gate, all = false, left = new Set<string>()): Promise<string[]> {
+async function attempt(mod: Mod, g: Gate, all = false, left = new Set<string>()): Promise<{ fails: string[]; made: number }> {
   const f = new Fails(all, left);
   gateWatch.reset();
   // what a hook of the host throws or rejects with, and nobody takes, would end the host's process, and this one: it fails the gate
@@ -16701,12 +16717,14 @@ async function attempt(mod: Mod, g: Gate, all = false, left = new Set<string>())
   // PO11: every StepError a durable runtime threw in the gate has the id of each of its breaches' records
   const gap = gateWatch.found();
   if (gap) f.ok(false, gap);
-  return f.list;
+  return { fails: f.list, made: f.made };
 }
 const gateOf = (n: string) => GATES.find(([m]) => m === n)![1];
 type MutantResult = { n: string; fails: string[]; left: string[] } | null;
 /** The check each mutation must fail, the one meant for what it breaks: by gate, the start of the check's text (up to the values it says; `…`
  *  stands for any text, and the backend is left out), and the mutations that must fail it, one on a line where they are more than one.
+ *  A name that begins no text of this file or of the harness stops the suite at its start (test/check-texts.ts): what a check computes and
+ *  no source writes, as a date, is `…` here, and so is what may differ from run to run or from year to year.
  *  A check's text is written here once, whatever the number of its mutations: who edits it edits one line here. A mutation under two checks
  *  of its gate must fail both: one that sees it on the way, and after it the one that is meant for it. */
 const OWN_GATE: Record<string, Record<string, string[]>> = {
@@ -16809,6 +16827,8 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
   },
   "stop": {
     "a message, the run's first commit, stopped from hook chi0#1: the store has its 0 commits of before the stop, and no other": ["no-R6-commit-flag"],
+    "a message, …, stopped from …: nothing committed, answered or handed after the stop record, and the next run starts": ["no-R6-commit-flag"],
+    "a count of copies the stop cut is not made: one copy handed, one counted, no finding": ["no-R6-commit-flag"],
     "a message, the run's first commit, stopped from outside#1: the store has its 0 commits of before the stop, and no other": ["R6-commit-flag-early"],
     "a message, the run's first commit, the instance quarantined from clock#1: nothing committed, answered, handed or given after it, and the breach reported once": ["commit-after-quarantine"],
     "a message, the run's first commit, the instance quarantined from ack#1: nothing committed, answered, handed or given after it, and the breach reported once": ["breach-found-twice"],
@@ -16910,7 +16930,10 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "after a crash with no commit since, the breach is reported again with the same id": ["f3-new-id"],
     "once a run has reported it and committed, the next run does not report it": ["f3-kept-reported"],
     "a schedule that throws after a commit does not cut its report: the breach is reported, then the error thrown": ["f3-schedule-cuts"],
-    "a run without onBreach leaves the pending breaches in the payload: a later run with it reports them": ["f3-restart-drops-unreported"],
+    "a run without onBreach leaves the pending breaches in the payload: a later run with it reports them": [
+      "f3-restart-drops-unreported",
+      "f3-report-marks-silent",
+    ],
     "a breach a step commits in a run without onBreach stays pending through its next commit, for a later run with it": ["f3-report-marks-silent"],
     "an onBreach that throws does not cut the publishers: the step's message is handed, then the error thrown": ["f3-report-cuts"],
     "a first tick outside the date ranges, on an entity with no stored instance, reports the episode once": [
@@ -16923,7 +16946,6 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
       "restart-transport-cuts",
     ],
     "without onBreach, a schedule that throws after a commit with a breach throws a StepError with the breach and the cause": ["deferred-error-loses-breach"],
-    "a unit refused whole whose onViolation throws: the retry's StepError carries the id of the first report": ["refused-steperror-no-id"],
     "commitOf gives the id of the commit that recorded an answer's step": ["commit-of-unrecorded"],
     "an onOccurrences that throws after a step: the breach is reported, then the error thrown": ["occurrences-skip-report"],
     "an onOccurrences and an onBreach that both throw after a step: both are called, the first error thrown": ["occurrences-second-error-wins"],
@@ -16964,6 +16986,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "a unit refused whole outside the ranges, whose onViolation throws: its StepError carries the id of the report, and the retry's has no episode to report": [
       "unit-observations-dropped",
       "unit-new-entity-forgotten",
+      "refused-steperror-no-id",
     ],
     "a host with other rules of a zone, found by a refused unit, then a tick and a taken step: reported once, under one id": ["unit-zones-forgotten"],
     "a further retry finds the deadlines and not the move back, which its commit kept; every occurrence recorded before under two ids, it carries the id its first one was recorded under": ["unit-reading-forgotten"],
@@ -17072,7 +17095,10 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
       "tick-before-ranges-refused",
       "tick-before-ranges-passes",
     ],
-    "a retry's StepError with two breaches of one text, one recorded before and one new, gives the record of each by its occurrence, index for index (the first message's timeout first)": ["steperror-ids-equal-exchanged"],
+    "a retry's StepError with two breaches of one text, one recorded before and one new, gives the record of each by its occurrence, index for index (the first message's timeout first)": [
+      "steperror-ids-equal-exchanged",
+      "steperror-ids-by-text",
+    ],
     "two timed properties of one trigger: each response reported once, at its own bound": ["responses-one-property"],
     "a step refused alone three times: the response is reported once": ["responses-refused-alone"],
     "a unit deferred for a receipt three times: the response is reported once": ["responses-deferred-forgotten"],
@@ -17090,7 +17116,6 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
       "steperror-ids-none",
     ],
     "a durable runtime's StepError with a breach whose record's id its ids lack": ["rethrow-ids-missing"],
-    "a retry's StepError whose breach has the text of a new occurrence of the retry gives the record of its own occurrence, the first attempt's": ["steperror-ids-by-text"],
     "a tick where the host agrees ends the episode, and the next one, found by a tick, is stored: a later run finds no other": ["zone-ledger-not-compared"],
     "the durable runtime, the host's externals a frozen object: the external is called, and its answer taken": ["externals-frozen-refused"],
     "the durable runtime: each hook is read each time it is called, so one that puts another in its place is called no more": ["externals-read-once"],
@@ -17135,7 +17160,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     ],
     "a unit handed again after a restart, its earlier attempts unheard, is counted at each hand-off": ["copies-restart-vouched"],
     "a unit taken without fencing headers forgets the port's VIZ peer": ["copies-peer-kept-outside"],
-    "the option {\"idHorizon\":0} is refused": ["id-horizon-zero"],
+    "the option … is refused": ["id-horizon-zero"],
     "a broker's redelivery on a provides port without dedup: taken, and no copy beyond the dup budget": ["redelivery-counted-as-copy"],
     "an id repeated within a unit on a requires port is a copy, counted against the port's dup budget": ["unit-copy-unseen"],
     "two copies the component rejects, one dup on the port: neither spends it": ["copy-monitor-rejected"],
@@ -17271,7 +17296,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "taken: R4's hold stays with the settled unit while run 1 has no stop record": ["operator-lifts-hold"],
     "taken: it is no answer of the receiver: no peer learned or forgotten, no fence raised": ["operator-forgets-peer"],
     "the commit's trace holds the assertion": ["operator-trace-empty"],
-    "taken: counted ({\"operatorStops\":[],\"operatorLifts\":0,\"operatorUnits\":{\"taken\":0,\"lost\":0}})": ["operator-not-counted"],
+    "taken: counted (": ["operator-not-counted"],
     "a settlement committed whose check cannot read: the attempt ended, the settlement counted, and the next wake hands the next unit": [
       "operator-attempt-goes-on",
       "operator-cut-goes-on",
@@ -17406,7 +17431,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
       "tick-told-not-owed",
       "tick-clock-back-unmarked",
     ],
-    "a message, the store throwing at operation …, then a wake: the host gets what the run without the error gives": [
+    "a message, the store throwing at operation …, then a wake: the next entry gives the host what is owed, and the host gets what the run without the error gives": [
       "owes-read-unmarked",
       "owes-not-told",
     ],
@@ -17417,12 +17442,12 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
       "owes-units-for-ever",
       "owes-forgets-flight",
     ],
-    "the first message after a restart, the store throwing at operation …, then a wake: the host gets what the run without the error gives": ["owes-stops-unmarked"],
+    "the first message after a restart, the store throwing at operation …, then a wake: the next entry gives the host what is owed, and the host gets what the run without the error gives": ["owes-stops-unmarked"],
     "a message, the clock throwing at operation …, then a wake: the next entry gives the host what is owed": ["owes-clock-unmarked"],
-    "a message, the store throwing at operation …, then a retry from the index: the host gets what the run without the error gives": ["owes-rest-drains"],
+    "a message, the store throwing at operation …, then a retry from the index: the next entry gives the host what is owed, and the host gets what the run without the error gives": ["owes-rest-drains"],
     "a message, the store throwing at operation …, then a tick: the next entry gives the host what is owed": ["owes-tick-unpaid"],
-    "the restart, the store throwing at operation …, then a wake: the host gets what the run without the error gives": ["owes-dropped-before-read"],
-    "a violation, the store throwing at operation …, then a step refused by throwing: the host gets what the run without the error gives": ["owes-refused-unpaid"],
+    "the restart, the store throwing at operation …, then a wake: the next entry gives the host what is owed, and the host gets what the run without the error gives": ["owes-dropped-before-read"],
+    "a message, the store throwing at operation …, then a step refused by throwing: the next entry gives the host what is owed, and the host gets what the run without the error gives": ["owes-refused-unpaid"],
     "a restart whose store goes back on one instance at its read 2: that one is quarantined, the other's timer armed and unit handed": ["restart-breach-cuts"],
     "a restart whose store goes back on one instance at its read 2, the report of it throwing: that one is quarantined, the other's timer armed and unit handed": ["restart-breach-hook-lost"],
     "a hand-off refused as fenced, the stop record not written: the run is stopped, and the notice says the fence": ["fenced-notice-lost"],
@@ -17537,6 +17562,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "a recovery of 6 queues whose transport answers at once, cut by a publisher, a unit taken next,: each unit handed once": ["covered-any-mark"],
     "an answer for another queue that waits for a settlement's window is settled at its end": ["settlement-no-drain"],
     "a transport that throws at the restart, then a store breach on its instance: the restart ends with the transport's error": ["restart-errors-before-breach"],
+    "a message, the store throwing at operation …, then a tick: the next entry gives the host what is owed, and the host gets what the run without the error gives": ["owes-rest-drains"],
   },
   "edges": {
     "an Error thrown by the clock, then by the store, in one step: the store cuts the entry, and the answer waits for the next": [
@@ -17565,9 +17591,15 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "an entry taken from schedule in a payment quarantines the instance: that call is the last": ["quarantine-arms-the-rest"],
     "a store breach whose listing of the stop records throws undefined is reported and thrown": ["breach-listing-no-error"],
     "a binds that throws at a hand-off, once, then a wake: every unit handed": ["binds-cuts-reserved"],
-    "a binds that takes a wake, which hands the unit: it is handed once": ["binds-hand-off-unseen"],
+    "a binds that takes a wake, which hands the unit: it is handed once": [
+      "binds-hand-off-unseen",
+      "copies-hand-off-unseen",
+    ],
     "a binds that takes an entry which commits: it is asked once for the hand-off": ["binds-asked-again"],
-    "a notice of a stale answer from which the host stops the run: the settlement ends there": ["stale-notice-after-stop"],
+    "a notice of a stale answer from which the host stops the run: the settlement ends there": [
+      "stale-notice-after-stop",
+      "stale-notice-ends-next",
+    ],
     "a notice of a stale answer from which the host finds the store gone back: the settlement ends there": ["stale-notice-after-quarantine"],
   },
   "errors": {
@@ -17663,20 +17695,22 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "an ack that throws NaN: it is thrown, and is no other error of its entry": ["entry-nan-twice"],
   },
   "nested": {
-    "seed 54, round 1: (a) the unit of": ["publish-unchecked"],
-    "seed 77, round 0: (a) x is still owing;": ["breach-of-another-cuts-step"],
-    "seed 1, round 0: (b) cli?End m7 on z met the host's transport is down": [
+    "seed …, round …: (a) the unit of": ["publish-unchecked"],
+    "seed …, round …: (a) ": ["breach-of-another-cuts-step"],
+    "seed …, round …: (b) … met the host's … is down": [
       "entry-through-itself-only",
       "entry-through-taken-off",
     ],
     "(b) an error that the host throws in two runs, at the restart of the second: it carries what the first run met with it": ["entry-stale-of-another-run"],
-    "seed 47, round 0: (b) the restart met the host's onBreach is down": ["notice-first-error-only"],
-    "seed 23, round 0: (c) a unit of": ["copies-entry-unseen"],
-    "seed …: (b) the restart met store breach on": ["restart-breach-let-through"],
-    "seed 29, round 0: (c) a unit of": ["pause-rejected-step"],
-    "seed 4, round 0: (b) the restart gave the store's read is down": ["entry-errors-swallowed-given"],
-    "seed 8, round 2: (b) cli?Go m14 on y found a store breach on y, and gave the host's ack is down": ["entry-breach-dropped"],
-    "seed 3, round 0: (a) the run stopped, and no callback stopped it": ["breach-stops-run"],
+    "seed …, round …: (b) the restart met the host's … is down": ["notice-first-error-only"],
+    "seed …, round …: (c) a unit of": [
+      "copies-entry-unseen",
+      "pause-rejected-step",
+    ],
+    "seed …, round …: (b) the restart met store breach on": ["restart-breach-let-through"],
+    "seed …, round …: (b) the restart gave ": ["entry-errors-swallowed-given"],
+    "seed …, round …: (b) … found a store breach on …, and gave ": ["entry-breach-dropped"],
+    "seed …, round …: (a) the run stopped, and no callback stopped it": ["breach-stops-run"],
   },
   "identity": {
     "[identity] an occurrence reported under two ids": [
@@ -17693,7 +17727,6 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "the newer run's hand-off carries its generation and echoes the receiver's (Viz-Fence):": ["http-sender-no-echo"],
     "a hand-off answered 412 stops the run (it is fenced), which writes its stop record": ["http-412-not-fenced"],
     "a unit answered 409 by every try is lost, and the settlement takes the answering store's generation (R3): {}": ["http-lost-no-from"],
-    "after the run stops, no further try of a hand-off is sent": ["http-sender-no-flag"],
     "a run that has stopped answers nothing": ["http-stopped-answers"],
     "a hand-off on a port named 'constructor' with no peer URL is lost at once, not looked up through the prototype": ["http-peer-proto"],
     "a restart that fails after arming the timers leaves none armed": ["http-start-leaves-timers"],
@@ -17748,6 +17781,8 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     ],
     "a try that got no answer is the last of its hand-off": ["http-retry-copies"],
     "serveDurable with maxBody 1024: a body of 4112 bytes is answered 413": ["http-max-body-ignored"],
+    "a run that stops while a try waits for its socket sends no byte of it": ["http-sender-no-flag"],
+    "after the run stops, no further try of a hand-off is sent": ["http-sender-tries-after-stop"],
   },
   "timers": {
     "serveHttp on a port already taken: refused": ["listen-refused-uncaught"],
@@ -17771,6 +17806,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
       "timer-standing-polled",
     ],
     "serveDurable, a clock low from the arming on for 400 ms, at a pause of 20 ms: the timer fires": ["timer-low-at-arming"],
+    "serve…, … low …: the timer fires": ["timer-held-ten-times"],
     "serveDurable, a timer held 0.8 s by right readings and one low reading some 300 ms before its deadline: it fires": ["timer-due-forgotten"],
     "serveDurable, a timer armed again before it fires: it fires once": ["timer-longest-wait"],
     "serveHttp, the clock, a clock back by some ms at the firing, before the deadline alone: the timer fires once": ["timer-early-firing-lost"],
@@ -17823,9 +17859,9 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
       "timer-firing-after-close-misnamed",
     ],
     "serveDurable, a request whose clock throws at a reading that arms and closes: standard error has nothing": ["clock-told-after-close"],
-    "serveDurable, a request whose clock throws at a reading that arms: standard error has one line, /^viz runtime: a request on 'cli' of 'e'(, after its answer)?: the clock is down$/": ["request-arming-unsaid"],
-    "serveDurable, a request whose clock throws at a reading that arms and closes, onBreach throwing: standard error has one line, /^viz runtime: a request on 'cli' of 'e'.*: boom$/": ["request-after-close-unsaid"],
-    "serveDurable, a request whose clock throws at a reading that is the step's own and closes: standard error has one line, /^viz runtime: a request on 'cli' of 'e'(, after its answer)?: the clock is down$/": ["request-clock-after-close-unsaid"],
+    "serveDurable, a request whose clock throws at a reading that arms: standard error has one line, ": ["request-arming-unsaid"],
+    "serveDurable, a request whose clock throws at a reading that arms and closes, onBreach throwing: standard error has one line, ": ["request-after-close-unsaid"],
+    "serveDurable, a request whose clock throws at a reading that is the step's own and closes: standard error has one line, ": ["request-clock-after-close-unsaid"],
     "serveDurable, a clock that throws one error each time: an arming, then a request refused by the reading that closes it: standard error has a line for a request on 'cli' of 'e' and a request on 'cli' of 'e'": ["arming-error-sticks"],
     "serveDurable, a clock that throws one error each time: a request refused, then another's arming that closes it: standard error has a line for a request on 'cli' of 'e'": ["clock-error-sticks"],
     "one error object that the store and the clock throw is of the kind the entry just cut met it as": [
@@ -17849,7 +17885,6 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "serveDurable, a clock right, a timer 25 days ahead": ["timer-account-anew-durable"],
     "serveDurable, one low reading of the clock when a step arms its timer: the timer fires a pause later": ["timer-four-pauses"],
     "serveDurable, the clock, the firing's reading throws: the timer fires once": ["owed-wake-three-pauses"],
-    "serveDurable, a getter of the clock, one low reading in the callback: the timer fires once": ["timer-held-ten-times"],
     "serveHttp, a retryDelay of 3,000,000,000 ms and a clock down for ever": [
       "timer-clock-four-pauses",
       "timer-pause-no-longest",
@@ -17901,7 +17936,6 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
       "peer-bound-at-start",
       "peer-bound-late-silent",
     ],
-    "under peerAuth \"none\", a bare 200 to a hand-off made before the peer was learned, answered after: taken, not handed again": ["peer-bound-binds-ignored"],
     "a signed 409, the peer learned by another conversation, then a 404 without fencing headers: no answer (never lost), reported, handed again and taken": [
       "peer-bound-judged-by-from",
       "peer-bound-last-unsaid",
@@ -17938,6 +17972,8 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     ],
     "a request signed with a Viz-Try of 33 digits: 403 that names Viz-Try, nothing read, and not an answer the earlier form verifies": ["peer-try-longer"],
     "and its own notice, once, that names Viz-Try, after that of a bad signature": ["peer-no-try-as-bad"],
+    "a port declared \"outside\": a 200 without fencing headers settles the unit taken and forgets the learned peer": ["peer-bound-binds-ignored"],
+    "under a port declared \"outside\", a bare 200 to a hand-off made before the peer was learned, answered after: taken, not handed again": ["peer-bound-binds-ignored"],
   },
   "peer-handoffs": {
     "without authenticate, a unit with a message rejected and then one that is a violation: the answer is that one's, and nothing is taken": [
@@ -17957,7 +17993,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "on a store of an older version, a message that its client gave up and that arrives later settles nothing, and M is handed over": ["sides-exact-with-loss"],
     "a message id with a character of U+0080 to U+00FF: signed as it travels, verified and taken at the first try": ["handoff-body-string"],
     "a message id with a character beyond Latin-1: the hand-off never written, the unit lost after its tries, the notice naming the cause": ["untravelled-cause-unnamed"],
-    "a 503 of the verified peer with Retry-After \"1.5\", \"-5\", \"1 Jan 2001\", \"soon\", \"Sun, 31 Feb 2027 10:00:00 GMT\": handed again after retryDelay (40 ms), never at once, nor after a number read from it": [
+    "a 503 of the verified peer with Retry-After \"1.5\", \"-5\", \"1 Jan 2001\", \"soon\", \"Sun, 31 Feb … 10:00:00 GMT\": handed again after retryDelay (40 ms), never at once, nor after a number read from it": [
       "retry-after-any-date",
       "retry-after-impossible-date",
       "retry-after-number-read",
@@ -17967,7 +18003,6 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
       "retry-after-asctime-zone",
       "retry-after-dates-ignored",
     ],
-    "a 503 with an RFC 850 date whose year is 51 years ahead is one of the past, at 49 years ahead it is waited for": ["retry-after-century"],
     "a timeout and a retryDelay of 2^32 ms, over the longest timer: a try answered after 60 ms is taken, and the try after a refusal does not follow at once": [
       "timeout-over-longest-timer",
       "pause-over-longest-timer",
@@ -17980,14 +18015,17 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
       "receiver-403-unbounded",
       "strangers-one",
     ],
-    "a copy of a unit taken, past the receiver's response horizon: answered 500 runtime.recorded_not_run, the outcome unknown at the sender (never lost), reported, handed again": ["recorded-not-run-uncoded"],
+    "a copy of a unit taken, past the receiver's response horizon: answered 500 runtime.recorded_not_run, the outcome unknown at the sender (never lost), reported": ["recorded-not-run-uncoded"],
     "and it is held: one hand-off in the run, no commit and no breach after it": ["recorded-not-run-refusal"],
     "a unit of two messages deferred at a full port: 503 with Retry-After 1": ["unit-deferral-no-retry-after"],
     "peerAuth with a peer's private key as PEM: refused with a TypeError (taken)": ["peer-key-private"],
     "peerAuth with peers a Map: refused with a TypeError (taken)": ["peer-auth-any-object"],
     "peerAuth with a field 'port': refused with a TypeError (taken)": ["peer-auth-field-unread"],
     "an onNotice whose promise rejects: no unhandled rejection": ["notice-rejection-unhandled"],
-    "a 503 with an RFC 850 date over 50 years ahead is one of the past, under 50 years ahead it is waited for": ["retry-after-fifty-years"],
+    "a 503 with an RFC 850 date over 50 years ahead is one of the past, under 50 years ahead it is waited for": [
+      "retry-after-fifty-years",
+      "retry-after-century",
+    ],
     "a known peer refused after the made-up stores is reported": ["strangers-hide-peers"],
     "a copy in another conversation than its original's on a dedup port: 500 with the code": ["recorded-not-run-dedup-uncoded"],
     "peerAuth with a peer's private KeyObject under `key` of a class: refused with a TypeError (taken)": ["peer-key-private-inner"],
@@ -18035,7 +18073,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
       "stale-fenced-silent",
       "fence-said-early",
     ],
-    "a Retry-After of Thu, 31 Dec 2026 23:59:60 GMT read at 2026-12-31T23:59:59.000Z: handed again after 950 to 1800 ms, not after retryDelay (100 s)": [
+    "a Retry-After of … 23:59:60 GMT read at …: handed again after 950 to 1800 ms, not after retryDelay (100 s)": [
       "retry-after-leap-second",
       "leap-second-short",
       "leap-second-to-come-unread",
@@ -18058,7 +18096,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
       "no-peer-at-retry-delay",
       "no-peer-constant-delay",
     ],
-    "a Retry-After of Sunday, 03-Jun-76 08:49:37 GMT read at 2026-06-01T00:00:00.000Z: handed again after 0 to 700 ms, not after retryDelay (100 s)": ["retry-after-century-unread"],
+    "a Retry-After of Sunday, … 08:49:37 GMT read at …: handed again after 0 to 700 ms, not after retryDelay (100 s)": ["retry-after-century-unread"],
     "a request's step committed whose check after the answer cannot read: its units are handed after retryDelay, and the error is written to standard error, once": ["error-after-answer-silent"],
     "a restart that meets an error of the host and store: it does not start, and throws the host's": ["restart-store-error-first"],
     "a restart that meets a clock on one instance after the checks serves, and recovers every instance": ["http-restart-clock-fails"],
@@ -18148,7 +18186,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "a keyed dedup port across a restart that raises E: conversation 1's entry kept by the model, outside the count (its copy replayed), conversation 3 deferred until 131 s and taken at the first reading past it, at most one id counted after every commit (the recor": ["aged-kept-record-dropped"],
     "the public option types (DurableOptions, DurableHttpOptions) have no 'aged', nor RuntimeOptions' retention an 'age'": ["aged-public-option"],
     "the 0.1 runtime refuses a key 'age' in its option retention": ["age-public-key"],
-    "the public option types (DurableOptions, DurableHttpOptions) have no 'aged', nor RuntimeOptions' retention an 'age': Type '0' is not assignable to type '1'.": ["age-public-type"],
+    "the public option types (DurableOptions, DurableHttpOptions) have no 'aged', nor RuntimeOptions' retention an 'age': …": ["age-public-type"],
     "serveDurable refuses an option 'aged'": ["aged-serve-takes-option"],
     "over HTTP, a unit of 2 on a port of capacity 1: 422 runtime.unit_over_capacity, signed, nothing committed, reported": ["aged-over-capacity-status"],
     "over HTTP, a new id on a full port: 503 deferred, reason retention, retry_in 64,001 ms and Retry-After 64 s, signed, nothing committed or recorded": ["aged-retry-after-one"],
@@ -18184,6 +18222,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "copies made by two runtimes over one instance are settled apart": ["replay-ref-no-run"],
     "each replay sends its conversation's reply ids": ["replies-by-port-id"],
   },
+  // (each check is made in every cell, a failure at an entry, and by how the machine runs a mutation fails it in one cell or another)
   "owes-rate": {
     "copies for ever, at the restart: before its fence a start asks the store for list, read": ["look-reads-twice"],
     "the store's read for ever, at the restart: before its fence a start asks the store for list, read, list, read, list, read": [
@@ -18191,27 +18230,25 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
       "look-made-again",
     ],
     "onStoreBreach, and a store gone back for ever, at the restart, with authenticate: before its fence a start asks the store for list, read": ["look-without-authenticate-alone"],
-    "copies for ever, at a request: nothing is called without a pause": [
+    "… for ever, at …: nothing is called without a pause": [
       "owes-refused-at-once",
       "owes-violation-at-once",
     ],
-    "every callback of the host for ever, at a request: nothing is called without a pause": ["owes-throw-at-once"],
-    "copies for ever, then no more, at a request: all that is owed is given": ["owes-refused-dropped"],
-    "copies for ever, at a request: at most one wake in each retryDelay for the mark and for each queue": ["owed-wake-at-once"],
+    "every callback of the host for ever, at …: nothing is called without a pause": ["owes-throw-at-once"],
     "the clock of another runtime gone back, passed on by an external, is not the clock of the instance": ["clock-back-others"],
-    "outside, with a run before for ever, at a request: nothing is called without a pause": ["owes-cut-at-once"],
-    "copies for ever, at a request: the instance is tried again at most once per retryDelay for each cause": [
+    "outside, with a run before for ever, at …: nothing is called without a pause": ["owes-cut-at-once"],
+    "… for ever, at …: the instance is tried again at most once per retryDelay for each cause": [
+      "owed-wake-at-once",
       "owed-wake-halved",
+      "owed-wake-late",
+      "unknown-unheld",
+      "unknown-wake-for-each",
       "unknown-wake-halved",
       "unknown-wake-quarter-short",
     ],
-    "onViolation for ever, at a firing whose step is refused: the instance is tried again at most once per retryDelay for each cause": ["unknown-unheld"],
-    "onBreach for ever, at a request: the instance is tried again at most once per retryDelay for each cause": [
-      "unknown-wakes-add-up",
-      "unknown-wake-for-each",
-    ],
     "onUnknown for ever, at ten requests: a step taken hands a unit in its pause": ["unknown-held-from-steps"],
-    "copies for ever, at ten requests: the instance is tried again at most once per retryDelay for each cause": ["owed-wake-late"],
+    "… for ever, then no more, at …: all that is owed is given": ["owes-refused-dropped"],
+    "… for ever, at …: at most one wake in each retryDelay for the mark and for each queue": ["unknown-wakes-add-up"],
   },
   "order": {
     "examples/charge-timeout/component.viz \"…\": an effect (ack), then the point chi6, with no check of ": ["no-post-ack-check"],
@@ -18306,7 +18343,7 @@ const TRIES: Record<string, number> = { timers: 3 };
 async function mutantRun(mu: Mutation, gates: string[]): Promise<MutantResult> {
   const mod = await loadMod(mu), own = ownGate(mu.name);
   const fail = async (n: string) => {
-    const left = new Set(checksIn(mu.name, n)), fails = await attempt(mod, gateOf(n), false, left);
+    const left = new Set(checksIn(mu.name, n)), { fails } = await attempt(mod, gateOf(n), false, left);
     return fails.length ? { n, fails, left: [...left] } : null;
   };
   let last: MutantResult = null;
@@ -18350,6 +18387,10 @@ async function main(): Promise<number> {
   if (pair && !pairs().some((n) => n.name === pair)) throw new Error(`unknown pair ${pair}; the pairs: ${pairs().map((n) => n.name).join(", ")}`);
   // (g1 alone reads it: g1-engine plays a list of its own)
   if (pair && only && only !== "g1") throw new Error(`--pair selects a pair of the gate g1, not of ${only}`);
+  // (a mutation that must fail a check of a text that nothing says would tell so only at its turn)
+  const none = unsaid([fileURLToPath(import.meta.url), harnessFile].map((p) => fs.readFileSync(p, "utf8")), Object.values(OWN_GATE).flatMap((checks) => Object.keys(checks)),
+    ["MUTATIONS", "OWN_GATE", "G1_AT"], pairs().map((n) => n.name));
+  if (none.length) throw new Error(`OWN_GATE names what is the text of no check: ${none.map((c) => JSON.stringify(c)).join(", ")}`);
   const lost = QUICK_G1.filter((q) => !pairs().some((n) => n.name === q));
   if (lost.length) throw new Error(`--quick names pairs that do not exist: ${lost.join(", ")}`);
   const shard = argOf("shard");
@@ -18370,8 +18411,8 @@ async function main(): Promise<number> {
     const mod = await loadMod();
     for (const [n, g] of gates) {
       const t = performance.now();
-      const fails = await attempt(mod, g, true);
-      console.log(gateLine(n, fails, (performance.now() - t) / 1000, reportOf(n)));
+      const { fails, made } = await attempt(mod, g, true);
+      console.log(gateLine(n, fails, made, (performance.now() - t) / 1000, reportOf(n)));
       if (fails.length) failed++;
     }
   }
@@ -18400,13 +18441,13 @@ type Unit =
   | { kind: "part"; gate: string; pair: number; k: number; of: number; eAt?: [number, number][] }
   | { kind: "mutant"; name: string; gates: string[] };
 interface PartResult {
-  kind: "part"; name: string; total: number; secs: number; t: Omit<G1Tally, "reasons" | "reasonAt">; reasons: [string, number, number][];
+  kind: "part"; name: string; total: number; made: number; secs: number; t: Omit<G1Tally, "reasons" | "reasonAt">; reasons: [string, number, number][];
   tally: { breaches: number; copied: number; replayed: number }; starts: [number, number][]; fails: [number, string][]; thrown?: [number, string];
   /** the first finding of the checks every gate has (`gateWatch`), with the trace it was found in */
   gap?: [number, string];
 }
 type Result =
-  | { kind: "code"; gates: { n: string; fails: string[]; secs: number; report: string }[] }
+  | { kind: "code"; gates: { n: string; fails: string[]; made: number; secs: number; report: string }[] }
   | { kind: "count"; selected: number }
   | PartResult
   | { kind: "mutant"; res: MutantResult }
@@ -18419,6 +18460,7 @@ class PartFails extends Fails {
   private seen = new Map<string, number>();
   constructor() { super(true); }
   override ok(cond: boolean, what: string) {
+    this.made++;
     if (cond) return cond;
     const k = /^\S+/.exec(what)?.[0] ?? "";
     const n = (this.seen.get(k) ?? 0) + 1;
@@ -18433,11 +18475,11 @@ async function runUnit(u: Unit): Promise<Result> {
   if (u.kind === "mutant") return { kind: "mutant", res: await mutantRun(MUTATIONS.find((m) => m.name === u.name)!, u.gates) };
   const mod = await (codeMod ??= loadMod());
   if (u.kind === "code") {
-    const out: { n: string; fails: string[]; secs: number; report: string }[] = [];
+    const out: { n: string; fails: string[]; made: number; secs: number; report: string }[] = [];
     for (const n of u.gates) {
       const t = performance.now();
-      const fails = await attempt(mod, gateOf(n), true);
-      out.push({ n, fails, secs: (performance.now() - t) / 1000, report: reportOf(n) });
+      const { fails, made } = await attempt(mod, gateOf(n), true);
+      out.push({ n, fails, made, secs: (performance.now() - t) / 1000, report: reportOf(n) });
     }
     return { kind: "code", gates: out };
   }
@@ -18459,7 +18501,7 @@ async function runUnit(u: Unit): Promise<Result> {
   try { total = tracesOf(n).length; } catch { /* reported by the part that throws */ }
   const { reasons, reasonAt, ...counts } = t;
   return {
-    kind: "part", name: n.name, total, secs: (performance.now() - t0) / 1000, t: counts, reasons: [...reasons].map(([r, c]) => [r, c, reasonAt.get(r)!]),
+    kind: "part", name: n.name, total, made: f.made, secs: (performance.now() - t0) / 1000, t: counts, reasons: [...reasons].map(([r, c]) => [r, c, reasonAt.get(r)!]),
     tally, starts: part.starts!, fails: f.recs, ...(thrown ? { thrown } : {}), ...(gap ? { gap } : {}),
   };
 }
@@ -18584,6 +18626,8 @@ async function g1InParts(pool: Pool, gate: string, jobs: number): Promise<{ line
   for (const [p, ps] of parts.entries()) for (const r of ps) for (const [ti, x] of r.fails) if (at(p, ti)) recs.push([p, ti, x]);
   recs.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   for (const [, , x] of recs) f.ok(false, x);
+  // (the parts' checks, and below those of the gate's end)
+  f.made = parts.flat().reduce((a, r) => a + r.made, 0);
   // the progress lines of the pairs done before the gate ends
   if (s.progress) for (const [p, ps] of parts.entries()) if (!stop || p < stop[0]) lines.push(`         ${progressLine(list[p]!.name, ps[0]!.total, ps.reduce((a, r) => a + r.t.runs, 0), ps.reduce((a, r) => a + r.secs, 0))}`);
   if (stop) {
@@ -18610,7 +18654,7 @@ async function g1InParts(pool: Pool, gate: string, jobs: number): Promise<{ line
   gaps.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   if (gaps.length) f.list.push(gaps[0]![2]);
   // its time: the parts' own, summed (the work of the gate, not the time it waited for workers)
-  lines.push(gateLine(gate, f.list, parts.flat().reduce((a, r) => a + r.secs, 0), stop ? "" : reportOf(gate)));
+  lines.push(gateLine(gate, f.list, f.made, parts.flat().reduce((a, r) => a + r.secs, 0), stop ? "" : reportOf(gate)));
   return { lines, failed: f.list.length > 0 };
 }
 
@@ -18631,7 +18675,7 @@ async function mainParallel(jobs: number, codeGates: string[], gates: string[], 
       const done = code ? errorOf(await code) : null;
       for (const n of codeGates) {
         const g = done?.kind === "code" ? done.gates.find((x) => x.n === n) : undefined;
-        if (g) { console.log(gateLine(n, g.fails, g.secs, g.report)); if (g.fails.length) failed++; continue; }
+        if (g) { console.log(gateLine(n, g.fails, g.made, g.secs, g.report)); if (g.fails.length) failed++; continue; }
         const r = await inParts.get(n)!;
         for (const l of r.lines) console.log(l);
         if (r.failed) failed++;
