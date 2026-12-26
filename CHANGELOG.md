@@ -381,6 +381,7 @@ breaking changes.
 
 ### Added
 
+- **A violation says when it may come from a copy.** In the durable mode the violation of a refused step has `copy`, the message's id, when that id was taken before and no `dup` of the port is left.
 - **`viz openapi` (item 9, M4).** It prints the OpenAPI 3.1 description of a service over HTTP: the messages and reads that a
   client may send, the exact form of each value (dates included), the headers and the answers. The adapters' checks of a request's form and
   the description are read from one table, so a request has a right form when it is valid against the description and

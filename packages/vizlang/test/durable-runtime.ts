@@ -191,33 +191,39 @@
 //             and compared with `viz run` after every step (the harness of test/conformance: events, variables,
 //             protocol, the messages in flight, time, external calls), with no crash, with a crash at every crash
 //             point it reaches (single), and with a second crash at each of the next three points after the first
-//             (paired; on every trace of a pair with at most 250 traces, on an even sample of 250 of the others); a crashed run restarts on the same store, and the client resends by id until answered
-//             (EA3: a retry answered from the response index); at the end every input committed is retried and must
+//             (paired; on every trace of a pair with at most 250 traces, on an even sample of 250 of the others); a crashed run restarts on the same
+//             store, and the client resends by id until answered (EA3: a retry answered from the response index); at the end every input committed is retried and must
 //             get the response the step gave, with no commit. G2's converse: no store breach in any of these runs.
 //             G1' (Theorem 1', 4.7): the receivers act on copies, and each unit handed again is counted, against the
 //             model's dup budgets, by the commit just before its hand-off (a copy beyond the budget a breach it records);
 //             and ρ', the trace with each counted copy as the model's dup and env_receive, runs in viz run, refused for
-//             want of budget exactly when the runtime reported a budget breach (`extendedRun` of the harness); a run
+//             want of budget exactly when the runtime reported a budget breach (`extendedRun` of the harness). Where the
+//             peer's side of ρ' cannot be replayed, the run without faults of Lemma S is compared in its place. Each unit
+//             handed is the first of its queue that the store holds unsettled, with its messages; each count is of its
+//             port and names them; and no run counts twice for one hand-off. A run
 //             whose network duplicates a message of the component on a port whose dup budget the runtime's copies
-//             spend is outside EA6, and only such a run is excused (any other refusal fails, with viz run's message).
+//             spend is outside EA6, and one that needs Lemma S on a service with a broker is outside the lemma: only these
+//             are excused (any other refusal fails, with viz run's message).
+//             A mutation for each kind of comparison shows that it can fail (`G1_AT`), each on one trace.
 //   g1x       G1''s own checks on crafted runs: the copies never delivered left out of ρ' as the model flags them,
 //             a replay taken only when viz run reaches the end of ρ' (or stops at its last action for the violation
-//             the trace ends in), and the verdict on an extended run (which no mutation of src/ reaches; the mutation
-//             of the harness `g1x-replay-short` does).
+//             the trace ends in), and the verdict on an extended run (which no mutation of src/ reaches; the mutations
+//             of the harness `g1x-replay-short` and `g1x-copy-received-twice` do); and G1 fails on runs without copies.
 //   g1-engine G1 (and G1') on the storage engine (one engine per run over one emulated directory), on six pairs.
 //
 //   tsx test/durable-runtime.ts [--quick] [--gate NAME] [--mutant NAME | --no-mutants] [--pair NAME] [--shard K/N] [--jobs N]
 // (--pair, with g1 or no --gate: g1 on one example or case only, such as examples/payment/component.viz or cases/time.)
 // With --quick (part of `npm test`), g1 runs a few examples and cases (at most 12 traces each) and its paired crashes on
-// a sample. A mutation for which a gate was written must fail that gate (`OWN_GATE` names it), and runs against no other;
-// another stops at the first gate it fails (they run in the order above, the cheapest first). The exit code is 1 when a gate
-// fails on the code, or a mutation passes its gate, or every gate when none is its own (with --gate, a mutation that survives
-// the one gate is reported, not failed). --shard K/N runs the K-th of N parts of the
-// mutations, every N-th from the K-th, and the gates on the code in part 1 only: the N parts together run what one run
-// without it does (the CI runs them so, scripts/ci-parts.ts). It takes no --gate, --mutant, --no-mutants or --pair.
+// a sample. A mutation must fail the check meant for it, in its gate, before any other check (`OWN_GATE` names both; a mutation it does
+// not name is an error at the start, and so is a name in it that begins no text of this file, test/check-texts.ts), and runs against no other gate but g1, on one trace, where `OWN_GATE` names it there too. One that
+// survives its gate runs against the others, to say which catches it, if any. The exit code is 1 when a gate fails on the code, or a
+// mutation survives its gate, also when another catches it, or fails another check of its gate first (with --gate, a mutation that
+// survives the one gate is reported, not failed). --shard K/N runs the K-th of N parts of the mutations, every N-th from the K-th, and the
+// gates on the code in part 1 only: the N parts together run what one run without it does (the CI runs them so, scripts/ci-parts.ts). It
+// takes no --gate, --mutant, --no-mutants or --pair.
 // An unknown --gate, --mutant or --pair, or --mutant with --no-mutants, is an error.
 // --jobs N (default: the cores but one, at most 10) runs the suite on N worker processes: the gates on the code but
-// g1 and g1-engine as one unit, each mutation as one (its gates in order, up to the first it fails), and g1 and
+// g1 and g1-engine as one unit, each mutation as one (its gate, and the others when it survives it), and g1 and
 // g1-engine in parts of each pair's traces (traces are independent). It checks the same and prints the same as --jobs 1, the run
 // on one process, but for the times: the same lines in the same order, tallies, reasons and failures (see
 // mainParallel). --jobs must be a whole number of 1 or more.
@@ -227,6 +233,7 @@ import v8 from "node:v8";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkArgs, partOf, passed } from "./durable-args.js";
+import { unsaid } from "./check-texts.js";
 import { fork, type ChildProcess } from "node:child_process";
 import { generateTs } from "../src/gen/ts.js";
 import type * as DurT from "../src/runtime/durable/index.js";
@@ -343,7 +350,7 @@ const MUTATIONS: Mutation[] = [
     edits: [["      const f = w.shift()!;\n      yield* this.guardSteps(errs, f());","      this.waiting.delete(x);\n      for (const f of w) yield* f();\n      return;"]] },
   { name: "unknown-kept", what: "D-FT-1's memory never pruned: it grows with every unknown answer", file: DUR,
     edits: [["      for (const k of [...m.unknown]) if (!open.has(k)) m.unknown.delete(k);\n", ""]] },
-  { name: "unknown-in-window", what: "a loss reported unknown while the window is held: a wake from the report that is answered at once is refused", file: DUR,
+  { name: "unknown-in-window", what: "a loss reported unknown while the window is held, and the settlement goes on after it: the unit is handed again at once, with no wake", file: DUR,
     edits: [["        unknown = true; // reported once the window is released: the host may wake the publisher from it", "        if (p.h) this.opts.onUnknown?.(x, p.h);"]] },
   { name: "replies-by-port-id", what: "F1: a record's reply ids kept by port and id, without its conversation", file: "runtime/index.ts",
     edits: [["const ddKey = (p: number, k: Value | null, id: number) => `${p}|${JSON.stringify(k)}|${id}`;", "const ddKey = (p: number, _k: Value | null, id: number) => `${p}|${id}`;"]] },
@@ -407,6 +414,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["const how = r.status === 412 && (r.from || auth.mode === \"none\") ? \"fenced\" : r.status >= 200", "const how = r.status === 0 ? \"fenced\" : r.status >= 200"]] },
   { name: "http-lost-no-from", what: "a unit lost by every try's answer settled without the answering run (its generation not taken)", file: HTTP,
     edits: [["      done(\"lost\", seen[seen.length - 1], seen.slice(0, -1), lastBare);","      done(\"lost\", undefined, undefined, lastBare);"]] },
+  { name: "http-sender-tries-after-stop", what: "R6: neither the next try of a hand-off nor its bytes ask whether the run has stopped", file: HTTP,
+    edits: [["if (closed || !h.live()) return;\n        let r", "if (closed) return;\n        let r"], ["if (closed || !h.live()) { end(\"stopped\"); req.destroy(); return; }", "if (closed) { end(\"stopped\"); req.destroy(); return; }"]] },
   { name: "http-sender-no-flag", what: "R6: a try of a hand-off sent without testing the run's stop flag", file: HTTP,
     edits: [["if (closed || !h.live()) { end(\"stopped\"); req.destroy(); return; }", "if (closed) { end(\"stopped\"); req.destroy(); return; }"]] },
   { name: "http-stopped-answers", what: "R6: a run that has stopped still answers (an error)", file: HTTP,
@@ -1064,6 +1073,32 @@ const MUTATIONS: Mutation[] = [
   { name: "engine-id-per-run", what: "the engine's store id drawn again by each run (R3's fence is keyed by a store id that changes)", file: "runtime/store/engine/engine.ts",
     edits: [["    return this.storeId;\n  }\n  /** the version", "    return `${this.storeId}.${this.g}`;\n  }\n  /** the version"]] },
   // review of M4b-2, round 10: G1' takes a replay of ρ' only when it reached the end of ρ'
+  { name: "g1x-copy-received-twice", what: "G1''s run ρ' has the peer take each copy twice: a run that the model does not have", file: HARNESS,
+    edits: [["        out.push({ act: { type: \"env_receive\", port: ports[i].name, ...keyProp(i, key) } as Action, externals: [] });", "        for (let twice = 0; twice < 2; twice++) out.push({ act: { type: \"env_receive\", port: ports[i].name, ...keyProp(i, key) } as Action, externals: [] });"]] },
+  { name: "g1x-late-copy-taken", what: "G1''s run ρ' has a copy counted after the trace's timeout end with the queue that the timeout emptied before it", file: HARNESS,
+    edits: [["(e) => e.injected && (plan.at?.get(e.id) ?? Infinity) > k)", "(e) => e.injected && plan.at === undefined)"]] },
+  { name: "g1x-unknown-id-taken", what: "G1' passes over a counted id that is of no message the runtime appended", file: HARNESS,
+    edits: [["  if (odd !== undefined) return {", "  if (odd === \"\") return {"]] },
+  { name: "g1x-names-its-own", what: "Lemma S: `new` gives in the run without faults the name that is free there, not the trace's", file: HARNESS,
+    edits: [["names.shift() ?? own(...x)", "own(...x)"]] },
+  { name: "g1x-outcomes-unread", what: "Lemma S: a step refused for queue_full, which its hypothesis excludes, let through, and the outcomes of the run without faults not compared with the trace's", file: HARNESS,
+    edits: [["if (r.k === \"violation\" && r.kind === \"queue_full\") return", "if (r.k === \"violation\" && r.kind === \"queue_full\" && !steps.length) return"], ["if (said(y) !== said(r)) return", "if (!steps.length) return"]] },
+  { name: "g1x-undone-taken", what: "Lemma S: a last step that both runs leave undone, for want of an external result, taken for the end of the trace", file: HARNESS,
+    edits: [["return r.k !== \"violation\" ? ", "return r.k !== \"violation\" && !steps.length ? "]] },
+  { name: "g1x-hands-last", what: "4.7: after a restart the last message in flight on the port is counted and handed in place of the unit", file: DUR,
+    edits: [["const again = rest || u.keys.some((k) => m.unknown.has(k));", "const again = rest || u.keys.some((k) => m.unknown.has(k));\n      if (again) { const port = u.queue.port, es = [...D.records.values()].filter((r) => r.kind === \"outbox\" && messageOf(r as OutboxEntry).port === port) as OutboxEntry[]; if (es.length) u = { ...u, entries: u.entries.map(() => es.at(-1)!) }; }"]] },
+  { name: "g1x-last-unit", what: "4.7: after a restart the last unit of the queue is counted and handed in place of the first", file: DUR,
+    edits: [["const again = rest || u.keys.some((k) => m.unknown.has(k));", "const again = rest || u.keys.some((k) => m.unknown.has(k));\n      if (again) { const live = (D.state?.man.live ?? []).filter((e) => e.kind === \"outbox\" && e.status === \"unsettled\").map((e) => D.records.get(e.key)).filter((r) => r?.kind === \"outbox\" && queueKey(r.queue) === qk) as OutboxEntry[]; live.sort((a, b) => a.v - b.v || a.j - b.j); const l = live.at(-1)!, es = live.filter((e) => e.v === l.v && e.c === l.c); u = { keys: es.map((e) => outboxKey(e.v, e.c, e.j)), entries: es, queue: l.queue }; }"]] },
+  { name: "g1x-count-of-another-port", what: "4.7: the count's commit names another port than the one of the hand-off", file: DUR,
+    edits: [["trace: { copies: { port, ids }, ...", "trace: { copies: { port: this.inner.sem.ports.find((p) => p.name !== port)?.name ?? port, ids }, ..."]] },
+  { name: "g1x-another-conversation", what: "4.7: a unit handed again is handed to another conversation of its port", file: DUR,
+    edits: [["entity: x, queue: u.queue, messages", "entity: x, queue: again && u.queue.conv != null ? { ...u.queue, conv: \"#9\" } as Queue : u.queue, messages"]] },
+  { name: "g1x-equal-texts", what: "G1''s run ρ' delivers a message by the index of a later one of the same text, which viz run does not list", file: HARNESS,
+    edits: [["if (first >= 0 && first < x) {", "if (first < 0) {"]] },
+  { name: "g1x-count-twice", what: "4.7: two counts are committed for one hand-off, so that a `dup` is spent that no copy used", file: DUR,
+    edits: [["else try { yield* this.countSteps(n, x, D, r6, p, u); } catch", "else try { yield* this.countSteps({}, x, D, r6, p, u); yield* this.countSteps(n, x, this.readFor(x).D, r6, p, u); } catch"]] },
+  { name: "g1x-names-unknown", what: "4.7: the count's commit names messages that do not exist", file: DUR,
+    edits: [["trace: { copies: { port, ids }, ...", "trace: { copies: { port, ids: ids.map((i) => `${i}?`) }, ..."]] },
   { name: "g1x-replay-short", what: "G1''s replay taken as complete when viz run stops ρ' early (a violation the trace does not end in, or an external result missing), its later copies unchecked", file: HARNESS,
     edits: [["const short: string | undefined = replayEnd(ir, out.length, lastAt, ofTrace, trace.steps.length);", "const short: string | undefined = undefined;"]] },
   // M4c, authenticated peers (durable-op6.md 11.7): each fails the gate peer-auth
@@ -2438,6 +2473,22 @@ const MUTATIONS: Mutation[] = [
     edits: [["{ hold(t, t.at - now, a); return; }", "{ hold(t, t.at - now, armedNow()); return; }"]] },
   { name: "timer-four-pauses", what: "a timer whose clock read low is late by four pauses", file: HTTP,
     edits: [["Math.max(pause, part)", "Math.max(4 * pause, part)"]] },
+  { name: "copy-in-place-reported", what: "Theorem 1': the client's own resend, a copy of the last message of its queue, reported out of place", file: DUR,
+    edits: [["if (own(mon.last, q) !== id && !(anyOrder && ofQueue(id))) found(", "if (!(anyOrder && ofQueue(id))) found("]] },
+  { name: "commit-without-last-message", what: "PO1: a step's commit has no outbox entry for the last message that the step sent", file: DUR,
+    edits: [["outbox: (o.sent ?? []).map(", "outbox: (o.sent ?? []).slice(0, -1).map("]] },
+  { name: "commit-without-timers", what: "PO1: a step's commit leaves out the timers that the step started (none fires after it)", file: DUR,
+    edits: [["this.inner.observed(x, P.inst, cap.occ) : this.inner.exportInstance(x);", "this.inner.observed(x, P.inst, cap.occ) : ((i) => i && { ...i, due: [] })(this.inner.exportInstance(x));"]] },
+  { name: "retry-last-run-only", what: "3.7: a retry is looked for in the commits of this run and of the run before it alone: after two crashes it runs again", file: DUR,
+    edits: [["const last = (ids: string[]) => [...mine].reverse().find((e) => ids", "const last = (ids: string[]) => [...mine].reverse().find((e) => (D.records.get(e.key) as { gen: number }).gen >= this.g - 1 && ids"]] },
+  { name: "retry-answer-bare", what: "3.7: a retry answered from the response index is not told what the step sent", file: DUR,
+    edits: [["            answer = responseOf(rec)!;", "            answer = { ...responseOf(rec)!, sent: [] } as Delivery;"]] },
+  { name: "rounds-grow-sixteenfold", what: "11.5: the waits of a unit an earlier run may have handed, refused for ever, grow by sixteen, not by two", file: HTTP,
+    edits: [["wait = first * 2 ** Math.min(r.n, DOUBLINGS)", "wait = first * (/possibly|earlier attempt/.test(why) ? Math.min(16 ** r.n, 2 ** DOUBLINGS) : 2 ** Math.min(r.n, DOUBLINGS))"]] },
+  { name: "owed-wake-three-pauses", what: "rule O: the wake after an error of the clock at a timer comes after 3.3 pauses, not after one", file: HTTP,
+    edits: [["wake(entity, retryDelay, () => { again.delete(entity); });", "wake(entity, 3.3 * retryDelay, () => { again.delete(entity); });"]] },
+  { name: "transport-holds-the-loop", what: "11.5: the first hand-offs hold the event loop with work for 3.5 s each: a request, or a timer, waits for them", file: HTTP,
+    edits: [["    // rule S: after the shutdown nothing is sent or settled (a hand-off then stays in flight, as at a crash)\n", "    { const g = globalThis as { held?: number }; if ((g.held = (g.held ?? 0) + 1) <= 4) for (const t = performance.now(); performance.now() - t < 3500;); }\n"]] },
   { name: "timer-held-ten-times", what: "a timer whose every reading was low is held ten times as long as it was", file: HTTP,
     edits: [["now - a.past);", "9 * (now - a.past));"]] },
   { name: "timer-clock-four-pauses", what: "a clock that cannot be read is read again after four pauses", file: HTTP,
@@ -2569,13 +2620,18 @@ async function generatedFor(mod: Mod, pair: Pair, name: string): Promise<Generat
 
 /** a gate collects its failures. On a mutation it stops at the first few (one is enough to kill it); on the code
  *  (`all`) it goes on to the end, keeping the first few of each pair (a failure's text starts with its pair), so that
- *  one run shows every pair that fails */
+ *  one run shows every pair that fails. `left`: the starts of the checks a mutation must fail; each is taken out as it fails, and the
+ *  gate does not stop before all have */
 class Fails {
   list: string[] = [];
+  /** the checks made */
+  made = 0;
   private per = new Map<string, number>();
-  constructor(private all = false) {}
+  constructor(private all = false, private left = new Set<string>()) {}
   ok(cond: boolean, what: string) {
+    this.made++;
     if (cond) return cond;
+    for (const c of this.left) if (isOf(what, c)) this.left.delete(c);
     if (!this.all) { if (this.list.length < 5) this.list.push(what); return cond; }
     const k = /^\S+/.exec(what)?.[0] ?? "";
     const n = (this.per.get(k) ?? 0) + 1;
@@ -2584,13 +2640,14 @@ class Fails {
     else if (n === 4) this.list.push(`${k}: more failures of it left out`);
     return cond;
   }
-  get full() { return !this.all && this.list.length >= 5; }
+  get full() { return !this.all && this.list.length >= 5 && !this.left.size; }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // The pairs: the examples and the conformance cases.
 
-interface Named { name: string; pair: Pair }
+/** `own`: its traces, written here, in place of the ones that the explorer finds */
+interface Named { name: string; pair: Pair; own?: Trace[] }
 function allPairs(): Named[] {
   const read = (p: string) => fs.readFileSync(p, "utf8");
   const out: Named[] = [];
@@ -2608,13 +2665,85 @@ function allPairs(): Named[] {
     out.push({ name: `cases/${d}`, pair: load(read(path.join(cases, d, "service.viz")), read(path.join(cases, d, "component.viz"))) });
   }
   // and one of this file, for F1: a `dedup` port whose handler answers on it
-  out.push({ name: "dedup-reply", pair: load(DEDUP_SVC, DEDUP_COMP) });
+  out.push({ name: "dedup-reply", pair: load(DEDUP_SVC, DEDUP_COMP) }, ...longPairs());
   return out.filter((x) => !inProcessOnly(x.name, x.pair.service));
+}
+/** Traces that go on past what the explorer's do, which are the shortest to each target. Each shows a fault whose difference comes only
+ *  later: a crossing message rejected, then one that would say that the message in flight was taken (`crossed`); a conversation opened
+ *  before the last one ended (`reopened`); a copy that `order none` allows, after a later message (`order-none`); a copy on a port with a
+ *  dead letter and no redelivery (`dead-letter`); a reply given again by a copy, taken after the first (`replay-taken`).
+ *  Of the faults of Theorem 1' and L0-F8 that g1 does not see, `again-whole-unit` and `unknown-first-entry` need a unit answered in part
+ *  and then handed again, or lost, which this transport does not do (it answers a unit once, whole); `copy-origin-by-index` needs one id
+ *  in two conversations, and no copy of the model changes its own; `rejected-id-copy-dedup` counts a copy that ρ' has as a `dup` as
+ *  well, so the two counts agree. Each has a gate of its own.
+ *  No pair has a `dup` budget on a port with timeouts: a copy that is in flight when the timeout comes is discarded with its original, and
+ *  G1' refuses such a run (`dropped`) on sound code too, though viz run takes it. Nor does a trace here have a copy of an opening refused
+ *  past `max` that is taken later: ρ' has it as a `dup`, which the runtime does not count, and G1' then finds a refusal with no breach; the
+ *  model has the same run with a second send of the client in its place */
+function longPairs(): Named[] {
+  type S = Trace["steps"][number];
+  const act = (a: Record<string, unknown>, externals: boolean[] = []): S => ({ act: a as unknown as S["act"], externals });
+  const k = (key?: string) => (key !== undefined ? { key } : {});
+  const send = (port: string, msg: string, key?: string, values: Value[] = []) => act({ type: "env_send", port, ...k(key), msg, values });
+  const deliver = (port: string, key?: string, externals?: boolean[], index?: number) => act({ type: "deliver", port, ...k(key), ...(index ? { index } : {}) }, externals);
+  const resend = (port: string, key?: string) => act({ type: "resend", port, ...k(key) }), take = (port: string, key?: string) => act({ type: "env_receive", port, ...k(key) });
+  const long = (name: string, svc: string, comp: string, steps: S[]): Named => ({ name, pair: load(svc, comp), own: [{ target: "long", steps }] });
+  return [
+    long("crossed", CROSS_SVC, CROSS_COMP, [send("cli", "Open"), deliver("cli"), send("adm", "Stop"), deliver("adm"), send("cli", "Ask"), deliver("cli"), send("cli", "Again"), deliver("cli"), take("cli")]),
+    long("reopened", REOPEN_SVC, REOPEN_COMP, [send("cli", "A", "#1"), deliver("cli", "#1"), send("cli", "A", "#1"), send("adm", "Close", undefined, ["#1"]), deliver("adm"), take("cli", "#1"),
+      deliver("cli", "#1"), send("adm", "Tell", undefined, ["#1"]), deliver("adm"), send("cli", "B", "#1"), deliver("cli", "#1"), take("cli", "#1")]),
+    long("order-none", `contract Api { message A  message B  message Ok  order none  queue 3  protocol { initial I  I ? A -> M  M ? B -> N  M ! Ok -> I  N ! Ok -> I } }
+service S { provides cli: Api  faults { dup 2 on cli } }`, `component C for S {
+  var again: bool = false
+  on cli?A { if again { send cli!Ok } else { again = true } }
+  on cli?B { send cli!Ok }
+}`, [send("cli", "A"), resend("cli"), deliver("cli"), send("cli", "B"), deliver("cli", undefined, undefined, 1), deliver("cli"), take("cli")]),
+    long("dead-letter", `type K = opaque
+contract Jobs { key m: K  message Job  message Ack  message Nack  queue 1  protocol { initial R  R ? Job -> W  W ! Ack -> D  W ! Nack -> R } }
+service S { provides jobs: Jobs max 1  external ok(m: K): bool  faults { dup 1 on jobs, dead_letter 2 on jobs } }`, `component C for S {
+  on jobs[m]?Job { if ok(m) { send jobs[m]!Ack } else { send jobs[m]!Nack } }
+}`, [send("jobs", "Job", "#1"), deliver("jobs", "#1", [false]), take("jobs", "#1"), resend("jobs", "#1"), deliver("jobs", "#1", [true]), take("jobs", "#1")]),
+    // a unit handed again whose copy the port's timeout discards, a `dup` budget on a port with timeouts
+    long("copy-timed-out", fs.readFileSync(path.join(ROOT, "examples/charge-timeout/service.viz"), "utf8").replace("loss 1 on bank", "dup 1 on bank"), fs.readFileSync(path.join(ROOT, "examples/charge-timeout/component.viz"), "utf8"),
+      [send("cli", "Charge"), deliver("cli"), act({ type: "advance", ms: 5000 }), act({ type: "timeout", port: "bank", msg: "Unknown" }), take("cli")]),
+    // a message whose first delivery was rejected, or refused past `max`, and whose copy is taken: its receipt, which spends no `dup`
+    long("rejected-taken", `contract Api { message A  message B  order none  queue 2  protocol { initial I  I ? A -> M  M ? B -> N } }
+contract L { message E  protocol { initial I  I ? E -> I } }
+service S { provides cli: Api  requires log: L  faults { dup 1 } }`, "component C for S { on cli?A { send log!E } on cli?B { } }",
+      [send("cli", "A"), send("cli", "B"), act({ type: "dup", port: "cli", queue: "to_component", index: 1 }), deliver("cli", undefined, undefined, 1), deliver("cli"), deliver("cli"), take("log")]),
+    long("refused-taken", `type K = opaque
+contract Q { key id: K  message Open  message Done  queue 1  protocol { initial I  I ? Open -> B  B ! Done -> E } }
+contract Adm { message Close(k: K)  protocol { initial I  I ? Close -> I } }
+contract L { message E  protocol { initial I  I ? E -> I } }
+service S { provides cli: Q max 1  provides adm: Adm  requires log: L  faults { dup 1 } }`, "component C for S { on cli[k]?Open { send log!E } on adm?Close(k) { send cli[k]!Done } }",
+      [send("cli", "Open", "#1"), deliver("cli", "#1"), send("cli", "Open", "#2"), act({ type: "dup", port: "cli", key: "#2", queue: "to_component", index: 0 }), deliver("cli", "#2"),
+        send("adm", "Close", undefined, ["#1"]), deliver("adm"), deliver("cli", "#2"), take("log"), take("log")]),
+    // the first of two messages in flight on a port, handed again to a client that then does what only one that took no copy may
+    long("last-again", `contract Q { message X  message E  message F  queue 3  protocol { initial I  I ! E -> Q0  Q0 ! F -> Q1  Q1 ! F -> P  Q1 ? X -> R } }
+contract Adm { message G  message H  protocol { initial I  I ? G -> I  I ? H -> I } }
+service S { provides cli: Q  provides adm: Adm  faults { dup 1 } }`, "component C for S { on cli?X { } on adm?G { send cli!E } on adm?H { send cli!F } }",
+      [send("adm", "G"), deliver("adm"), send("adm", "H"), deliver("adm"), take("cli"), take("cli"), send("cli", "X"), deliver("cli")]),
+    // two equal messages in flight, the second copied by the network and taken first: without the copy, which is never delivered,
+    // viz run lists the first of the two alone
+    long("equal-texts", `contract Adm { message H  protocol { initial I  I ? H -> I } }
+contract L { message A  message E  order none  queue 2  protocol { initial I  I ? E -> I  I ! A -> I } }
+service S { provides adm: Adm  requires log: L  faults { dup 2 } }`, "component C for S { on log?A { } on adm?H { send log!E } }",
+      [send("adm", "H"), deliver("adm"), send("log", "A"), send("log", "A"), act({ type: "dup", port: "log", queue: "to_component", index: 1 }), deliver("log", undefined, undefined, 1), take("log")]),
+    // as last-again, with a broker on another port: Lemma S is not shown there, and the runs that need it are not compared
+    long("broker-elsewhere", `type K = opaque
+contract Q { message X  message E  message F  queue 3  protocol { initial I  I ! E -> Q0  Q0 ! F -> Q1  Q1 ! F -> P  Q1 ? X -> R } }
+contract Adm { message G  message H  protocol { initial I  I ? G -> I  I ? H -> I } }
+contract Jobs { key m: K  message Job  message Ack  message Nack  queue 1  protocol { initial R  R ? Job -> W  W ! Ack -> D  W ! Nack -> R } }
+service S { provides cli: Q  provides adm: Adm  provides jobs: Jobs max 1  faults { dup 1 on cli, redeliver on jobs } }`,
+      "component C for S { on cli?X { } on adm?G { send cli!E } on adm?H { send cli!F } on jobs[m]?Job { send jobs[m]!Ack } }",
+      [send("adm", "G"), deliver("adm"), send("adm", "H"), deliver("adm"), take("cli"), take("cli"), send("cli", "X"), deliver("cli")]),
+    long("replay-taken", DEDUP_SVC, DEDUP_COMP, [send("cli", "Req", undefined, [0]), resend("cli"), deliver("cli"), deliver("cli"), take("cli"), take("cli"), send("cli", "Req", undefined, [1]), deliver("cli"), take("cli")]),
+  ];
 }
 let pairsCache: Named[] | null = null;
 const pairs = () => (pairsCache ??= allPairs());
 const tracesCache = new Map<string, Trace[]>();
-const tracesOf = (n: Named) => { let t = tracesCache.get(n.name); if (!t) tracesCache.set(n.name, (t = traces(n.pair).traces)); return t; };
+const tracesOf = (n: Named) => { let t = tracesCache.get(n.name); if (!t) tracesCache.set(n.name, (t = n.own ?? traces(n.pair).traces)); return t; };
 
 /** the crash point that may come between a commit or an effect and the check after it (3.8): χ3 after a commit, χ5
  *  after an acknowledgement, π2 after a hand-off; no other point, and nothing else on the instance */
@@ -2701,7 +2830,22 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
   // commits counted (the count commit's trace entry names them)
   let curStep = -1, beyondBy = 0;
   const found = new Set<string>();
-  const plan: CopyPlan = { appended: [], copies: new Map() };
+  const plan: CopyPlan = { appended: [], copies: new Map(), at: new Map() };
+  // G1': the copies as the harness counts them, against the service's budgets (a port is in one `dup` budget at most), and how
+  // many are beyond. Both have each input that the step took again (received again, replayed or discarded). `sure` has each message
+  // that the transport got again; `most` each one that a count names, of which a crash may have cut the hand-off
+  const own = { sure: { used: new Map<number, number>(), over: 0 }, most: { used: new Map<number, number>(), over: 0 } };
+  const dups = mod.X.semantics(pair).faults.filter((x) => x.kind === "dup");
+  const copyOn = (port: string, ...of: ("sure" | "most")[]) => {
+    const i = pair.service.ports.findIndex((p) => p.name === port), j = dups.findIndex((x) => x.ports.includes(i)), max = j < 0 ? 0 : dups[j]!.n;
+    for (const c of of.map((n) => own[n])) {
+      const used = c.used.get(j) ?? 0;
+      if (max === "any" || used < max) c.used.set(j, used + 1); else c.over++;
+    }
+  };
+  const takenIn = new Set<string>();
+  // (the messages that the run's last count names, until a hand-off follows it)
+  let counts: { g: number; port: string; ids: string[] } | undefined;
   // G1' (Theorem 1', 4.7): the receivers act on copies (the runtime's default). The last two commits on the entity, to
   // check that each unit handed again was counted, against the model's dup budgets, by the commit just before it
   let lastCommits: Txn[] = [];
@@ -2709,7 +2853,7 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
   let dr!: DurT.DurableRuntime;
   let handoffs: DurT.HandOff[] = [];
   const pending: { key: RecordKey; port: string; id: string; how: "taken" | "lost" }[] = [];
-  const drained = new Set<RecordKey>();
+  const drained = new Set<RecordKey>(), handed = new Set<RecordKey>();
   let callsOut: ExtCall[] = [];
   // the order of a run's events: after a commit or an effect on x, the next event on x is a check
   let owed = new Map<string, { what: string; kind: string }>();
@@ -2729,13 +2873,25 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
       lastCommits = [...lastCommits.slice(-1), e.T];
       const raw = e.T.commit.trace;
       const tr = (typeof raw === "string" ? JSON.parse(raw) : raw) as { copies?: { port: string; ids: string[] }; beyond?: { id: string; copies: number } } | null;
-      if (e.T.commit.step === "observation" && tr?.copies) for (const id of tr.copies.ids) { plan.copies.set(id, (plan.copies.get(id) ?? 0) + 1); log.countedCopies++; }
+      if (e.T.commit.step === "observation" && tr?.copies) {
+        if (counts?.g === g) log.copies.push(`two counts of copies with no hand-off between them: of ${counts.ids.join(", ")}, then of ${tr.copies.ids.join(", ")}`);
+        counts = { g, port: tr.copies.port, ids: tr.copies.ids };
+        for (const id of tr.copies.ids) {
+          plan.copies.set(id, (plan.copies.get(id) ?? 0) + 1);
+          plan.at!.set(id, curStep + (opCommits.some((T) => T.commit.step === "timer") ? 0.5 : 0));
+          log.countedCopies++;
+          copyOn(tr.copies.port, "most");
+        }
+      }
       // (a unit's copies beyond the budget are one finding, which the count that first goes beyond records, and every one names)
       beyondBy = tr?.beyond?.copies ?? 0;
       log.beyond += beyondBy;
       for (const b of mod.D.payloadOf(e.T.state)?.breaches ?? []) {
         found.add(b.id);
-        if (b.id === e.T.commit.c) for (const t of b.breach) if (/beyond the port's dup budget/.test(t)) log.beyond++;
+        if (b.id === e.T.commit.c) for (const t of b.breach) {
+          if (/beyond the port's dup budget/.test(t)) log.beyond++;
+          else log.copies.push(`a breach other than of a dup budget on a trace, which is a run of the model: ${t}`);
+        }
       }
       if (tr?.beyond && !found.has(tr.beyond.id)) log.copies.push(`a count of ${beyondBy} copies beyond the budget with no breach recorded, by it or by a commit before it`);
     }
@@ -2744,9 +2900,25 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
   /** G1': a unit handed again (`again`) to a receiver that acts on copies: the commit just before is the count, an
    *  observation commit whose monitors spent, of the dup budgets of the unit's port, one per copy, but for those its
    *  trace says are beyond the budget (their finding recorded by it, or before); and no budget is spent past its size (so the run with each counted copy
-   *  as the model's `dup` right after the step that appended it exists, and a copy beyond it is reported) */
+   *  as the model's `dup` right after the step that appended it exists, and a copy beyond it is reported). In every run, the
+   *  unit handed is the first of its queue that the store holds unsettled, its messages are those the store holds, and the count is
+   *  of its port and names just those: so what is counted is a copy of a message that is still in flight, at the head of its queue,
+   *  where L5 puts the model's `dup` */
   const counted = (h: DurT.HandOff) => {
-    if (!h.again) return;
+    // (the harness sees for itself what was handed before, by any run: `again` is the runtime's own word)
+    const before = h.keys.some((k) => handed.has(k)), count = counts, named = counts?.ids;
+    for (const k of h.keys) { if (handed.has(k)) copyOn(h.queue.port, "sure"); handed.add(k); }
+    counts = undefined;
+    const D = store.read(entity), held = h.keys.map((k) => { const x = D.records.get(k); return x?.kind === "outbox" ? mod.D.messageOf(x) : null; });
+    if (JSON.stringify(held) !== JSON.stringify(h.messages)) log.copies.push(`the messages handed on '${h.queue.port}' are not those of the unit ${h.keys.join(", ")}: ${JSON.stringify(h.messages)}, and the store holds ${JSON.stringify(held)}`);
+    // (read from the store's own list, not by the runtime's `headUnit`)
+    const waits = (D.state?.man.live ?? []).flatMap((e) => { const x = D.records.get(e.key); return e.kind === "outbox" && e.status === "unsettled" && x?.kind === "outbox" && x.queue.port === h.queue.port && JSON.stringify(x.queue.conv ?? null) === JSON.stringify(h.queue.conv ?? null) ? [{ key: e.key, x }] : []; });
+    const oldest = Math.min(...waits.map((w) => w.x.v)), first = waits.filter((w) => w.x.v === oldest).sort((a, b) => a.x.j - b.x.j).map((w) => w.key);
+    if (JSON.stringify(first) !== JSON.stringify(h.keys)) log.copies.push(`the unit handed on ${JSON.stringify(h.queue)} is not the first of that queue not yet settled: ${h.keys.join(", ")}, and the store holds ${first.join(", ")}`);
+    if (!h.again) {
+      if (before) log.copies.push(`the unit ${h.keys.join(", ")} handed again on '${h.queue.port}' as a first hand-off, its copies uncounted`);
+      return;
+    }
     const [prev, last] = lastCommits.length === 2 ? lastCommits : [undefined, lastCommits[0]];
     const P = last ? mod.D.payloadOf(last.state) : null, Q = prev ? mod.D.payloadOf(prev.state) : null;
     const spent = (m: DurT.Monitors | undefined) => (m?.dup ?? []).reduce((a, b) => a + b, 0);
@@ -2754,6 +2926,8 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
     const delta = spent(P?.mon) - (Q ? spent(Q.mon) : 0);
     if (!last || last.commit.step !== "observation" || delta + missed !== h.keys.length)
       log.copies.push(`the unit ${h.keys.join(", ")} handed again on '${h.queue.port}' with no count of its ${h.keys.length} copies by the commit before it (${last?.commit.step ?? "none"}: ${delta} spent, ${missed} beyond)`);
+    else if (JSON.stringify(named) !== JSON.stringify(held.map((x) => x?.id))) log.copies.push(`the count before the unit ${h.keys.join(", ")} is handed again on '${h.queue.port}' names ${JSON.stringify(named)}, and its messages are ${JSON.stringify(held.map((x) => x?.id))}`);
+    if (count && count.port !== h.queue.port) log.copies.push(`the count before the unit ${h.keys.join(", ")} is handed again on '${h.queue.port}' is of the port '${count.port}'`);
     const fs = dr.inner.sem.faults;
     for (const [j, n] of (P?.mon.dup ?? []).entries()) if (fs[j]?.n !== "any" && n > (fs[j]?.n as number)) log.copies.push(`the dup budget ${j} spent ${n} times, past its ${String(fs[j]?.n)}`);
     log.copied += h.keys.length;
@@ -2863,6 +3037,11 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
       // F1: a replay's copies have the ids of the replies they repeat
       const sentOn = (x: Delivery) => x.sent.filter((s) => s.port === port).map((s) => s.id);
       if (d.outcome === "received" && !firstSent.has(`${port}|${id}`)) firstSent.set(`${port}|${id}`, sentOn(d));
+      // (a copy that a broker redelivers spends no `dup`; a message only rejected or refused so far was not taken)
+      if (!pair.service.broker?.[port]?.redeliver) {
+        if (d.outcome === "replayed" || d.outcome === "discarded" || (d.outcome === "received" && takenIn.has(`${port}|${id}`))) copyOn(port, "sure", "most");
+        if (d.outcome === "received") takenIn.add(`${port}|${id}`);
+      }
       if (d.outcome === "replayed") {
         log.replays++;
         log.replayedIds += sentOn(d).length;
@@ -2879,7 +3058,9 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
       const uns = [...D.records.entries()].flatMap(([k, r]) => (r.kind === "outbox" && live.get(k)?.kind === "outbox" && (live.get(k) as { status: string }).status === "unsettled" ? [[k, r] as const] : []))
         .sort(([, a], [, b]) => a.v - b.v || a.j - b.j);
       const free = uns.filter(([k]) => !pending.some((p) => p.key === k));
-      const cand = free.find(([, r]) => { const o = mod.D.messageOf(r); return o.port === port && o.id === id && o.ref === undefined; });
+      // (a reply given again by a copy has the id of the first, and is the one taken once the first is settled)
+      const same = free.filter(([, r]) => { const o = mod.D.messageOf(r); return o.port === port && o.id === id; });
+      const cand = same.find(([, r]) => mod.D.messageOf(r).ref === undefined) ?? same[0];
       if (!cand) return; // settled already: the step took it (a lazy receipt), as the 0.1 runtime's settle changes nothing
       const q = mod.S.canonical(cand[1].queue as unknown as StoreT.Json);
       const head = free.find(([, r]) => mod.S.canonical(r.queue as unknown as StoreT.Json) === q);
@@ -2941,7 +3122,7 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
       if (opCommits.length) log.retry.push(`the retry of '${c.id}' committed`);
     }
   };
-  return { net, log, finish, plan };
+  return { net, log, finish, plan, over: () => ({ sure: own.sure.over, most: own.most.over }) };
 }
 
 /** one run of a trace on the durable runtime: the first difference with viz run (null: none), or `inapplicable` */
@@ -2962,11 +3143,32 @@ async function runTrace(mod: Mod, generated: Generated, pair: Pair, trace: Trace
   if (!diff && (d.log.countedCopies || d.log.beyond)) {
     const x = mod.X.extendedRun(pair, trace, d.plan);
     d.log.replayed = x.replayed;
-    const v = g1xVerdict(x, d.log.beyond, d.plan);
+    const v = g1xOf(mod, pair, trace, x, d.log.beyond, d.plan, d.over());
     if (v.error) d.log.copies.push(v.error);
     if (v.outside) return { diff: null, inapplicable: v.outside, log: d.log };
   }
   return { diff, log: d.log };
+}
+
+/**
+ * G1' on a run: the budget by the harness's own counts, and ρ', or σ where the peer's side cannot be replayed. The copies that a count
+ * names are over the budget just when the runtime reported a breach, and those that the transport got are only then. ρ' is as `g1xVerdict`
+ * says; where viz run stops it for want of budget at a `dup` or a `resend`, at a client's message that the copies leave its protocol no place
+ * for, or at an index that cannot be mapped, the run without faults (`faultFree`, Lemma S of 4.7) must be a run of the model with the
+ * trace's events and component. Any other refusal is a failure. That each counted copy is one of a message in flight, `counted` shows.
+ */
+function g1xOf(mod: Mod, pair: Pair, trace: Trace, x: Extended, beyond: number, plan: CopyPlan, over: { sure: number; most: number }): { error?: string; outside?: string } {
+  const v = g1xVerdict(x, beyond, plan);
+  if ((over.most > 0) !== (beyond > 0) || (over.sure > 0 && !beyond)) {
+    const c = `by the harness's own count ${over.sure} to ${over.most} copies are beyond a dup budget, and the runtime reported ${beyond}`;
+    return { error: v.error ? `${v.error}; ${c}` : c };
+  }
+  const peers = x.verdict === "budget" || (x.verdict === "refused" && /"type":"env_send".* is not enabled|not in the reduced queue|undelivered copy whose original/.test(x.message));
+  if (!v.error || !peers) return v;
+  // (Lemma S is not shown for a service with a broker, on any port: such a run is not compared)
+  if (Object.keys(pair.service.broker ?? {}).length) return { outside: "outside Lemma S: a service with a broker, where the peer's side of ρ' cannot be replayed" };
+  const e = mod.X.faultFree(pair, trace.steps);
+  return e === null ? {} : { error: `${v.error}; and the run without faults: ${e}` };
 }
 
 /**
@@ -2994,7 +3196,7 @@ function g1xVerdict(x: Extended, beyond: number, plan: CopyPlan): { error?: stri
 // gate g1 (with G2's converse), and its parts for order and f1
 
 interface G1Tally { runs: number; traces: number; single: number; paired: number; inapplicable: number; inapplicableCrash: number; replays: number; reasons: Map<string, number>; reasonAt: Map<string, number> }
-interface G1Opts { crashes: boolean; pairedK: number; pairedEvery: number; traceEvery?: number; traceCap?: number; pairedTraces?: number; backend?: Backend }
+interface G1Opts { crashes: boolean; pairedK: number; pairedEvery: number; traceEvery?: number; traceCap?: number; pairedTraces?: number; backend?: Backend; only?: string }
 /** a part of a pair's traces for a worker of --jobs (the `k`-th of every `of` traces it selects), and what a part
  *  reports back: the trace each check is about (`onTrace`), the runs before each trace (`starts`); `eAt` numbers the
  *  entities of each trace as the whole run would */
@@ -3018,11 +3220,12 @@ async function g1Pairs(mod: Mod, f: Fails, list: Named[], o: G1Opts & { check: (
     let sel = 0;
     for (const [ti, tr] of tracesOf(n).entries()) {
       if (ti % step) continue;
+      if (o.only !== undefined && tr.target !== o.only) continue;
       if (o.part && sel++ % o.part.of !== o.part.k) continue;
       if (f.full) return t;
       if (o.part) { cur = ti; e = o.part.eAt?.get(ti) ?? e; o.part.onTrace?.(ti); o.part.starts?.push([ti, t.runs]); }
       t.traces++;
-      const what = (c: number[]) => `${n.name} "${tr.target}"${c.length ? ` crashed at ${c.join(", ")}` : ""}`;
+      const what = (c: number[]) => `${n.name} "${tr.target}"${c.length > 1 ? ` crashed twice, at ${c.join(" and ")}` : c.length ? ` crashed at ${c[0]}` : ""}`;
       const base = await runTrace(mod, gen, n.pair, tr, [], `t${++e}`, o.backend);
       t.runs++;
       t.replays += base.log.replays;
@@ -3072,6 +3275,12 @@ const PAIRED_TRACES = 250;
 /** a gate of G1's traces (g1, g1-engine): its pairs, its options, and its report and last checks on the tallies of
  *  every pair (the same whether one process runs the pairs or the workers of --jobs run parts of them) */
 interface G1Spec { list: () => Named[]; opts: G1Opts; progress: boolean; finish: (f: Fails, t: G1Tally, tally: { breaches: number; copied: number; replayed: number }, list: Named[]) => void }
+/** the runs of a gate of G1 have copies: some unit handed again, and some copy that viz run takes. Without them G1' would pass with
+ *  nothing checked (`gateG1x` shows that each of the two fails) */
+const copiesReached = (f: Fails, tally: { copied: number; replayed: number }, on = "") => {
+  f.ok(tally.copied > 0, `no run${on} hands a unit again: G1' checks no count`);
+  f.ok(tally.replayed > 0, `no copy is replayed in viz run${on}: G1' checks no extended run`);
+};
 const G1_SPEC: G1Spec = {
   list: () => { const only = argOf("pair"); return only ? pairs().filter((n) => n.name === only) : quick ? pairs().filter((n) => QUICK_G1.includes(n.name)) : pairs(); },
   opts: { crashes: true, pairedK: quick ? 2 : PAIRED_K, pairedEvery: quick ? 5 : 1, traceEvery: quick ? 6 : 1, ...(quick ? { traceCap: 12 } : {}), pairedTraces: quick ? undefined : PAIRED_TRACES },
@@ -3081,8 +3290,7 @@ const G1_SPEC: G1Spec = {
     g1Report = `${list.length} pairs, ${t.traces} traces (${t.inapplicable} not comparable with no crash), ${t.runs} runs: ${t.single} single crashes, ${t.paired} paired; ` +
       `${t.inapplicableCrash} crashed runs not comparable step by step${t.reasons.size ? ` (${[...t.reasons].map(([r, k]) => `${k}: ${r}`).join("; ")})` : ""}; store breaches ${tally.breaches}; ` +
       `copies handed again, each counted first (G1'): ${tally.copied}; copies replayed in viz run as dup and env_receive (ρ'): ${tally.replayed}`;
-    f.ok(!!only || tally.copied > 0, "no run hands a unit again: G1' checks no count");
-    f.ok(!!only || tally.replayed > 0, "no copy is replayed in viz run: G1' checks no extended run");
+    if (!only) copiesReached(f, tally);
   },
 };
 async function g1Gate(s: G1Spec, mod: Mod, f: Fails): Promise<void> {
@@ -3091,7 +3299,12 @@ async function g1Gate(s: G1Spec, mod: Mod, f: Fails): Promise<void> {
   const t = await g1Pairs(mod, f, list, { ...s.opts, check: checkAll(f, tally), ...(s.progress && mod.name === "code" ? { progress: (l: string) => console.log(`         ${l}`) } : {}) });
   s.finish(f, t, tally, list);
 }
-const gateG1 = (mod: Mod, f: Fails) => g1Gate(G1_SPEC, mod, f);
+/** g1, or, for a mutation that it must fail too (`G1_AT`), all it does with the one trace that shows the mutation */
+const gateG1 = (mod: Mod, f: Fails) => {
+  const at = G1_AT[mod.name];
+  return g1Gate(at ? { list: () => pairs().filter((n) => n.name === at.pair), opts: { crashes: true, pairedK: PAIRED_K, pairedEvery: 1, only: at.trace }, progress: false,
+    finish: (f2, t) => { f2.ok(t.traces > 0, `${at.pair} has no trace "${at.trace}" (G1_AT)`); } } : G1_SPEC, mod, f);
+};
 
 /** a queue of one to the component, with a copy and a loss */
 const Q1_SVC = `
@@ -3136,6 +3349,17 @@ component C for S {
  *  harness of `mod`, so a mutation of the harness does): the copies to the component never delivered left out of ρ'
  *  as the model flags them, a replay taken only when it reaches the end of ρ', and the verdict on an extended run */
 async function gateG1x(mod: Mod, f: Fails): Promise<void> {
+  // runs that G1' checks nothing on are a failure of the gate: a trace with no crash (no unit is handed again), and one whose
+  // copies all find no budget (viz run takes none); the same runs with copies that it takes are none
+  for (const [what, pair, trace, crashes, want] of [
+    ["no crash", "dedup-reply", "env_receive cli Ok: received", false, ["no run hands a unit again: G1' checks no count", "no copy is replayed in viz run: G1' checks no extended run"]],
+    ["copies on ports with no dup budget", "examples/charge-timeout/component.viz", "deliver cli Charge: received", true, ["no copy is replayed in viz run: G1' checks no extended run"]],
+    ["copies within a budget", "dedup-reply", "env_receive cli Ok: received", true, []],
+  ] as const) {
+    const g = new Fails();
+    await g1Gate({ list: () => pairs().filter((n) => n.name === pair), opts: { crashes, pairedK: 0, pairedEvery: 1, only: trace }, progress: false, finish: (h, _t, tally) => copiesReached(h, tally) }, mod, g);
+    f.ok(JSON.stringify(g.list) === JSON.stringify(want), `G1 on a trace with ${what} fails for ${want.length ? want.map((w) => JSON.stringify(w)).join(" and ") : "nothing"}: ${JSON.stringify(g.list)}`);
+  }
   const { extendedRun, withoutUnseen } = mod.X;
   const pair = load(Q1_SVC, Q1_COMP);
   const none: CopyPlan = { appended: [], copies: new Map() };
@@ -3215,6 +3439,28 @@ async function gateG1x(mod: Mod, f: Fails): Promise<void> {
   const x10 = extendedRun(ext.pair, { target: "t", steps: [req, { ...st({ type: "deliver", port: "cli" }), externals: [true, true] }] }, none);
   f.ok(x9.verdict === "refused" && /external result needed/.test(x9.message) && x10.verdict === "accepted",
     `a delivery whose external results are missing: viz run stops ρ' before its end, not a replay; with them, accepted (${x9.verdict} ${x9.message ?? ""}; ${x10.verdict} ${x10.message ?? ""})`);
+  // a copy ends with the queue that the trace's timeout empties, when it was counted before the timeout; one counted after it is a
+  // failure, and so is a budget passed, and a count that names no message of the runtime
+  const timed = pairs().find((n) => n.name === "copy-timed-out")!, tt = timed.own![0]!, charged = [undefined, [{ id: "m1", port: "bank" }]] as CopyPlan["appended"];
+  const ends = ([["m1", 1, 1], ["m1", 1, 3], ["m1", 1, 3.5], ["m1", 1, 4], ["m1", 2, 1], ["m2", 1, 1]] as const).map(([id, n, at]) => extendedRun(timed.pair, tt, { appended: charged, copies: new Map([[id, n]]), at: new Map([[id, at]]) }).verdict).join();
+  f.ok(ends === "accepted,accepted,dropped,dropped,budget,refused", `a copy counted before the timeout's step, in it, after its commit, and after it; two copies; and a count of a message never sent: ${ends}`);
+  // Lemma S: the run without faults has the trace's events and component, also where `new` finds other names free; it
+  // says nothing of a port with a broker, nor of a step refused for queue_full, and then no run is taken by it
+  const same = pairs().filter((n) => ["rejected-taken", "refused-taken", "copy-timed-out", "last-again"].includes(n.name)).map((n) => `${n.name} ${mod.X.faultFree(n.pair, n.own![0]!.steps)}`).join("; ");
+  f.ok(same === "copy-timed-out null; rejected-taken null; refused-taken null; last-again null", `the runs without faults of the pairs with a copy, a rejection and a refusal are runs of the model: ${same}`);
+  const named = load(`type K = opaque
+contract Cli { message A  message B(k: K)  order none  queue 2  protocol { initial I  I ? A -> I  I ? B -> I } }
+contract Log { message E(k: K)  queue 2  protocol { initial I  I ? E -> I } }
+service S { provides cli: Cli  requires log: Log }`, "component C for S { var x: K  on cli?A { x = new  send log!E(x) x = none } on cli?B(k) { send log!E(k) } }");
+  const sB = st({ type: "env_send", port: "cli", msg: "B", values: ["#1"] }), sA = st({ type: "env_send", port: "cli", msg: "A", values: [] });
+  const fresh = mod.X.faultFree(named, [sB, sA, st({ type: "deliver", port: "cli", index: 1 }), st({ type: "deliver", port: "cli" })]);
+  f.ok(fresh === null, `a name that \`new\` gives while a message in flight holds another: the run without faults takes the same name (${fresh})`);
+  const dead = pairs().find((n) => n.name === "dead-letter")!, full = load("contract Cli { message A  queue 2  protocol { initial I  I ? A -> I } }\ncontract Log { message E  queue 1  protocol { initial I  I ? E -> I } }\nservice S { provides cli: Cli  requires log: Log }", "component C for S { on cli?A { send log!E } }");
+  const dA = st({ type: "deliver", port: "cli" }), none2 = [mod.X.faultFree(dead.pair, dead.own![0]!.steps), mod.X.faultFree(full, [sA, dA, sA, dA])];
+  f.ok(none2[0] === "a port with a broker" && /^step 4 .*queue_full/.test(none2[1] ?? ""), `Lemma S is not applied to a port with a broker, nor to a step refused for queue_full: ${none2.join("; ")}`);
+  // two runs that stop alike have not made the step: an external result that is missing, at the end of the trace
+  const [bare, whole] = [[], [true, true]].map((externals) => mod.X.faultFree(ext.pair, [req, { ...st({ type: "deliver", port: "cli" }), externals }]));
+  f.ok(/^step 2 .*need_external/.test(bare ?? "") && whole === null, `a last step that both runs leave undone, for want of an external result: no run without faults is taken for it; with the results, one is: ${bare}; ${whole}`);
   // the verdict: EA6 excuses a run only for a network copy on a port that shares a dup budget with a port where the
   // runtime handed a counted copy, and a
   // refusal of another kind is a failure, with viz run's message
@@ -3690,10 +3936,11 @@ async function gateUnit(mod: Mod, f: Fails): Promise<void> {
   const say = (d: DurT.UnitAnswer) => `${d.outcome}: ${d.deliveries.map((x) => x.outcome).join("+")}`;
   const OCO: [string, number, string][] = [["Open", 1, "o1"], ["Open", 2, "o2"], ["Close", 3, "o3"]], unitOf = (ms: [string, number, string][]) => ms.map(([msg, v, id]) => ({ msg, values: [v], id }));
   let ansR: DurT.UnitAnswer | undefined;
-  const mix = up.dr.receiveUnit("u", "cli", unitOf(OCO), { ack: (x) => { ansR = x; } });
+  let mix: DurT.UnitAnswer = { outcome: "none" as never, deliveries: [] }, cutR = "";
+  try { mix = up.dr.receiveUnit("u", "cli", unitOf(OCO), { ack: (x) => { ansR = x; } }); } catch (e) { cutR = String(e); }
   for (const [msg, v, id] of OCO) up.dr.receive("one", "cli", msg, [v], { id, ack: () => {} });
   const instOf = (x: string) => JSON.stringify(up.dr.payload(x)?.inst);
-  f.ok(say(mix) === "taken: received+rejected+received" && sameJson(mod, ansR, mix) && instOf("u") === instOf("one"), `a unit with a rejected member is taken, and the instance is that of its messages one by one (${say(mix)}; ${instOf("u")}; ${instOf("one")})`);
+  f.ok(say(mix) === "taken: received+rejected+received" && sameJson(mod, ansR, mix) && instOf("u") === instOf("one"), `a unit with a rejected member is taken, and the instance is that of its messages one by one (${say(mix)}${cutR}; ${instOf("u")}; ${instOf("one")})`);
   f.ok((up.dr.payload("u")?.index.cli ?? []).map((e) => e.ids.join()).join("|") === "o1,o2,o3" && up.dr.payload("u")?.mon.seen.cli?.join() === "o1,o3", `it is one commit, with every id, and only those taken are ids that a copy has (${JSON.stringify(up.dr.payload("u")?.index.cli)}; ${JSON.stringify(up.dr.payload("u")?.mon)})`);
   let replayed: boolean | undefined;
   const u0 = JSON.stringify(up.dr.payload("u")), mix2 = up.dr.receiveUnit("u", "cli", unitOf(OCO), { ack: (_x, r) => { replayed = r; } });
@@ -3981,6 +4228,7 @@ async function gateRestart(mod: Mod, f: Fails): Promise<void> {
   for (const x of ["x", "y", "z"]) s.dr.receive(x, "cli", "Go", [1], { id: `${x}1`, ack: () => {} });
   const S0 = s.store.read("z").state!;
   s.dr.receive("z", "cli", "Go", [2], { id: "z2", ack: () => {} });
+  const S1 = s.store.read("z").state!;
   s.store.write("z", S0); // a rollback: z's last commit's records are extra (K2)
   // receivers that ignore copies (EA4): no count commit before a unit handed again, so the takeover's first commit on
   // x is still to come when a hand-off is answered below
@@ -3995,6 +4243,14 @@ async function gateRestart(mod: Mod, f: Fails): Promise<void> {
   f.ok(["x", "y", "z"].every((x) => checked.has(x)), `the restart checks every instance before it acts on any (checked before the first action: ${[...checked].join(", ")})`);
   f.ok(b.dr.quarantined("z") && b.breaches.some((m) => m.startsWith("z:")), "a breach found by the restart quarantines its instance, and is reported");
   f.ok(!b.handed.some((h) => h.entity === "z") && !ev.some((e) => (e.t === "effect" || e.t === "commit") && e.x === "z"), "nothing is done on a quarantined instance");
+  // the quarantine lasts for the run: the host has been told that the instance's history is broken, and a store that gives the
+  // right state again does not take that back
+  const zs = ev.length;
+  s.store.write("z", S1);
+  let again: unknown;
+  try { again = b.dr.receive("z", "cli", "Go", [3], { id: "z3", ack: () => {} }).outcome; } catch (e) { again = e; }
+  f.ok(/quarantined after a store breach/.test(String(again)) && !ev.slice(zs).some((e) => (e.t === "effect" || e.t === "commit") && e.x === "z"), `an entry on a quarantined instance is refused for its quarantine, also once its store is right again (${String(again)})`);
+  s.store.write("z", S0);
   f.ok(["x", "y"].every((x) => b.handed.some((h) => h.entity === x && h.again)), "the restart hands the head units again, as possibly handed before");
   f.ok(!b.dr.quarantined("x") && !b.dr.quarantined("y"), "the healthy instances are not quarantined");
   // a report of a store breach that throws at the restart cuts no recovery: the other instances' units are handed,
@@ -4042,6 +4298,8 @@ service S { provides cli: F time { timer lag 50ms } faults { dup 1 on cli } }`, 
   const u0 = unsettled(s.store, "x").length, k0 = s.unknown.length;
   lx.done("lost");
   f.ok(unsettled(s.store, "x").length === u0 && s.unknown.length === k0 + 1, "after a takeover, a unit answered lost that the earlier run may have handed is not settled; it is reported unknown");
+  const alone = b.handed.filter((h) => h.entity === "x" && h.queue.port === "log").length;
+  f.ok(alone === 1, `the report of such a loss hands nothing by itself: the unit waits for a wake (${alone} hand-offs, 1 expected)`);
   b.dr.wake("x");
   const lx2 = b.handed.filter((h) => h.entity === "x" && h.queue.port === "log");
   f.ok(lx2.length === 2, "and handed again");
@@ -4124,7 +4382,10 @@ async function takeoverUnknownLost(mod: Mod, f: Fails): Promise<void> {
 
 async function gateFence(mod: Mod, f: Fails): Promise<void> {
   const s = await scenario(mod);
-  s.dr.receive("x", "cli", "Go", [1], { id: "e1", ack: () => {} });
+  let first = "";
+  try { s.dr.receive("x", "cli", "Go", [1], { id: "e1", ack: () => {} }); } catch (e) { first = String(e); }
+  f.ok(!first, `the first run of a store fences it at its start (R5), and its first step finds no breach: ${first}`);
+  if (first) return;
   const b = s.run(2);
   b.dr.start();
   f.ok(!b.breaches.length && !b.dr.quarantined("x"), `the restart of a newer run fences first (R5) and finds no breach: ${b.breaches[0]}`);
@@ -5306,6 +5567,21 @@ component C for W {
       const lags = kCalls.filter((c) => c.breach.some((t) => /timer 'T'/.test(t)));
       f.ok(!left && knew.length === 1 && knew[0].startsWith("A1|") && lags.length >= 1 && new Set(lags.map((c) => c.id)).size === 1 && Object.keys(k3.payload("k")?.known ?? {}).length === 0,
         `[${b}] a deadline past its lag a refused unit found, its report gone from the payload: known until a later run's tick finds it, under no new id (${left}; ${JSON.stringify(knew)}; ${JSON.stringify(kCalls)}; ${JSON.stringify(k3.payload("k")?.known)})`);
+      // and by the next step of the same run, taken or refused, which finds it too: it reports it no more
+      for (const [next, outcome] of [["Ping", "received"], ["Over", "violation"]] as const) {
+        const sCalls: string[] = [], at = now;
+        now = t0;
+        const s1 = new mod.D.DurableRuntime(lgen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => now, counters: { H: () => 20 }, transport: () => {}, onBreach: (_x, br) => { sCalls.push(...br.filter((t) => /timer 'T'/.test(t))); } });
+        s1.start();
+        s1.receive("k", "cli", "Arm", [], { id: "p0", ack: () => {} });
+        now = t0 + 150;
+        tryIt(() => s1.receiveUnit("k", "cli", [{ msg: "Ping", values: [], id: "p1" }, { msg: "Over", values: [], id: "n1" }], { ack: () => {} }));
+        const by = sCalls.length;
+        let got: unknown;
+        try { got = s1.receive("k", "cli", next, [], { id: "q1", ack: () => {} }).outcome; } catch (e) { got = (e as { delivery?: Delivery }).delivery?.outcome ?? e; }
+        now = at;
+        f.ok(by === 1 && sCalls.length === 1 && got === outcome, `[${b}] a deadline past its lag a refused unit found: the step after it, ${next}, finds it too, and does not report it again (${by}, then ${sCalls.length} reports; ${String(got)})`);
+      }
     }
     // A5 (item 4): the same, of a host whose tz data differs from the pinned rules. The episode a refused unit observed is
     // the one a tick, a taken step, a retry and a later run observe; a tick stores it, and one that agrees ends it
@@ -5431,6 +5707,7 @@ component C for W {
     }
     await refusedUnitsKeep(mod, f, b);
     await hooksAreMethods(mod, f, b);
+    await externalsFrozen(mod, f, b);
     await hooksTakenAway(mod, f, b);
     for (const after of ["tick", "refused", "taken"] as const) {
       const aCalls: { breach: string[]; id?: string }[] = [];
@@ -6374,6 +6651,17 @@ async function hooksAreMethods(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const want = names.filter((x) => !(replaced && x !== "fresh" ? h.next : h.called).has(x));
     if (replaced) f.ok(!h.stale.size && !want.length, `[${b}] ${how}: each hook is read each time it is called, so one that puts another in its place is called no more (called after: ${[...h.stale].join() || "none"}; no second call: ${want.join() || "none"})`);
     else f.ok(!unmade.length && !want.length && !h.apart.size, `[${b}] ${how}, its options ${shape}: each hook called as a method of the host's object (apart from it: ${[...h.apart].join() || "none"}; not called: ${want.join() || "none"}; not in this test: ${unmade.join() || "none"})`);
+  }
+}
+
+/** a host may freeze the object of its externals: each is called, and what it answers is taken */
+async function externalsFrozen(mod: Mod, f: Fails, b: Backend): Promise<void> {
+  const g = await generatedFor(mod, load(NEST_SVC, NEST_COMP), "nested");
+  for (const how of ["the 0.1 runtime", "the durable runtime"] as const) {
+    let asked = 0, got: unknown;
+    const { rt, close } = await madeAs(mod, how, g, { externals: Object.freeze({ ok: () => { asked++; return true; } }), clock: () => 1000, onBreach: () => {}, ...(how === "the durable runtime" ? { store: backendOf(mod, b).forRun(), generation: 1, transport: () => {} } : {}) });
+    try { got = (rt.receive("x", "cli", "Nop", [], { id: "n1" }) as Delivery).outcome; } catch (e) { got = e; } finally { await close(); }
+    f.ok(asked === 1 && got === "received", `[${b}] ${how}, the host's externals a frozen object: the external is called, and its answer taken (${asked} calls; ${String(got)})`);
   }
 }
 
@@ -7576,8 +7864,11 @@ service S { provides cli: Cli  provides adm: Adm }`, `component C for S { var up
     const run = (n: number) => { const dr = new mod.D.DurableRuntime(gen, { store: stores.forRun(), generation: n, clock: () => 1000, copies: () => false, onBreach: () => {}, onUnknown: () => {}, schedule: () => {}, transport: (h) => { if (h.messages[0].msg === "Item") h.done("taken"); } }); dr.start(); return dr; };
     const dr = run(1), say = (d: typeof dr, port: string, m: string, vs: Value[] = []) => d.receive("x", port, m, vs, { id: m, ack: () => {} }).outcome;
     const saw: string[] = [say(dr, "cli", "A"), say(dr, "adm", "Tell")], part = (dr as unknown as { inner: { peerFull(): boolean } }).inner;
+    /** the sides kept of the clients of `adm`: none of them sent what is turned away below */
+    const others = () => JSON.stringify((dr.payload("x")?.inst?.peer ?? []).filter(([q]) => !q.startsWith("0"))), was = others();
     part.peerFull = () => true;
     for (let k = 0; k < 3; k++) saw.push(how === "a message" ? say(dr, "cli", "B", ["#v"]) : dr.receiveUnit("x", "cli", [{ msg: "B", values: ["#v"], id: "B" }, ...(how === "a unit" ? [] : [{ msg: "C", values: [], id: "C" }])], { ack: () => {} }).outcome);
+    f.ok(others() === was, `[${b}] ${how} turned away moves the side of its own client alone (the sides of the other port ${was}, then ${others()})`);
     saw.push(say(run(2), "cli", how === "a unit of two" ? "D" : "C"), `${openOf(stores.now(), "x")}`);
     const no = how === "a message" ? "deferred" : "refused";
     f.ok(saw.join() === `received,received,${no},${no},${no},received,1`, `[${b}] ${how} deferred and given up is a send of its client: the next one implies no receipt (${saw.join()})`);
@@ -7834,7 +8125,7 @@ service S { provides cli: F faults { ${faults} } }`;
   for (const [name, order, faults, want] of [
     ["none", "order none", "dup 1 on cli", ",,,budget"], ["reorder", "", "dup 1 on cli, reorder 1 on cli", ",,,budget"], ["kept", "", "dup 1 on cli", ",,place,place+budget"],
   ] as const) {
-    const g = await generatedFor(mod, load(F(order, faults), FC), `order-${name}`);
+    const g = await generatedFor(mod, load(F(order, faults), FC), `settle-order-${name}`);
     const { per } = takes1(g, [["m1"], ["m2"], ["m1"], ["m1"]]);
     f.ok(per.join() === want, `[${b}] order ${name}: m1, m2, and two copies of m1 under dup 1: the breaches ${JSON.stringify(per)}, not ${want}`);
   }
@@ -8286,11 +8577,24 @@ async function recorder(): Promise<Recorder> {
 }
 const post = (base: string, where: string, body: unknown, headers: Record<string, string> = {}) =>
   fetch(base + where, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
-/** Waits until `cond` holds, `ms` at most of the time in which the event loop goes round: of a look that comes late, on a machine
- *  that stood still, 50 ms count, since what is waited for stood still too */
+/** Waits until `cond` holds, `ms` at most, and of a look that comes late 50 ms and what this process worked meanwhile: on a machine that
+ *  stood still, what is waited for stood still too, but code that holds the event loop with its own work has no more time for it. (One that
+ *  holds it with no work, waiting, looks like such a machine: ten times `ms` is the most in all) */
 const until = async (cond: () => boolean, ms = 3000) => {
-  for (let left = ms; !cond() && left > 0;) { const t = performance.now(); await new Promise((r) => setTimeout(r, 5)); left -= Math.min(50, performance.now() - t); }
+  let t = performance.now(), left = ms, work = process.cpuUsage();
+  const end = t + 10 * ms;
+  while (!cond() && left > 0 && t < end) {
+    await new Promise((r) => setTimeout(r, 5));
+    const now = performance.now(), { user, system } = process.cpuUsage(work);
+    left -= Math.min(now - t, 50 + (user + system) / 1000);
+    t = now; work = process.cpuUsage();
+  }
   return cond();
+};
+/** Whether `p` ends within `ms`. Its timer is taken back, so that a gate that ends leaves nothing of the test at work (`leftAtWork`) */
+const endsWithin = async (p: Promise<unknown>, ms: number): Promise<boolean> => {
+  let h: NodeJS.Timeout | undefined;
+  try { return await Promise.race([p.then(() => true), new Promise<boolean>((r) => { h = setTimeout(r, ms, false); })]); } finally { clearTimeout(h); }
 };
 /** Tells the time for which the event loop has stood still so far (a busy machine, or cases that start together), which the times that a
  *  test measures leave out: what a tick each 10 ms is late (a tick is 16 ms on some machines) */
@@ -8342,6 +8646,8 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
     f.ok(r2.headers.get("idempotent-replayed") === "true" && (await r2.text()) === b1 && beA.now().read("x").state?.v === v0, `[${b}] a repeated request is answered from the commit record, Idempotent-Replayed, nothing committed (Q8)`);
     const r2b = await post(A.url, "/v0/x/cli/Go", { n: 1 }, { "message-id": "c9", "idempotency-key": "c8" });
     f.ok(r2b.status === 400, `[${b}] a request whose Message-Id and Idempotency-Key differ is refused (the key is the message id)`);
+    const r2c = await post(A.url, "/v0/x/cli/Go", { n: 2 }, { "idempotency-key": "c1" });
+    f.ok(r2c.headers.get("idempotent-replayed") === "true" && (await r2c.text()) === b1 && beA.now().read("x").state?.v === v0, `[${b}] a repeated request that names its message by Idempotency-Key alone is a repeat of it (${r2c.status}, the version ${beA.now().read("x").state?.v}, ${v0} expected)`);
     // F4: across a restart (a crash: no stop record), from the store
     await A.close({ stop: false });
     A = await serve(impl, optsA(2));
@@ -8377,6 +8683,15 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
     await new Promise((r) => setTimeout(r, 800));
     await A.idle();
     f.ok(first && prox.reqs.length === n0 + 1, `[${b}] after the run stops, no further try of a hand-off is sent (${prox.reqs.length - n0} tries)`);
+    // and in the turn in which the try's bytes would go to the socket: a run that stops while the try waits for its socket sends nothing
+    {
+      const n1 = prox.reqs.length, C = await serve(impl, { ...optsA(1), store: backendOf(mod, b).forRun() });
+      C.runtime.receive("x", "cli", "Go", [1], { id: "s1", ack: () => {} });
+      C.runtime.stop();
+      await new Promise((q) => { setTimeout(q, 200); });
+      f.ok(prox.reqs.length === n1, `[${b}] a run that stops while a try waits for its socket sends no byte of it (${prox.reqs.length - n1} requests)`);
+      await C.close({ stop: false });
+    }
     // a unit every try of which a VIZ receiver answered without taking it: lost, and the answering store's generation taken
     prox.mode = { status: 409, headers: { "viz-store": "SZ", "viz-generation": "7" } };
     const beL = backendOf(mod, b);
@@ -8436,7 +8751,9 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
     }
     // a try is bounded by \`timeout\` from its start, whatever its socket does: a peer that answers its headers and then
     // trickles a byte every 20 ms, never ending, keeps the socket busy (a socket's idle timeout never fires)
+    let tries = 0;
     const trickle = http.createServer((req, res) => {
+      tries++;
       req.resume();
       res.writeHead(200, { "content-type": "application/json" });
       const h = setInterval(() => { res.write(" "); }, 20);
@@ -8445,10 +8762,11 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
     await new Promise<void>((ok) => trickle.listen(0, "127.0.0.1", ok));
     try {
       let unk = 0;
-      const U3 = await serve(unitsGen, { store: backendOf(mod, b).forRun(), generation: 1, peers: { constructor: `http://127.0.0.1:${(trickle.address() as { port: number }).port}` }, clock: () => 1000, attempts: 1, timeout: 200, onUnknown: () => { unk++; } });
+      const U3 = await serve(unitsGen, { store: backendOf(mod, b).forRun(), generation: 1, peers: { constructor: `http://127.0.0.1:${(trickle.address() as { port: number }).port}` }, clock: () => 1000, attempts: 3, timeout: 200, retryDelay: 100, onUnknown: () => { unk++; } });
       await post(U3.url, "/v0/u/constructor/Ping", {}, { "message-id": "k3" });
       const t3 = performance.now();
       const bounded = await until(() => unk > 0, 2500);
+      f.ok(tries === 1, `[${b}] a try that got no answer is the last of its hand-off: another would be a copy that the publisher did not count (${tries} tries of 3)`);
       f.ok(bounded, `[${b}] a try whose answer never ends is cut at its timeout, its outcome unknown (~${Math.round(performance.now() - t3)} ms)`);
       await U3.close({ stop: false });
     } finally { trickle.closeAllConnections(); await new Promise<void>((ok) => trickle.close(() => ok())); }
@@ -8461,7 +8779,7 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
     await until(() => prox.reqs.length > n4);
     await new Promise((r) => setTimeout(r, 50));
     await U4.close({ stop: false });
-    const ended = await Promise.race([U4.idle().then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 1000))]);
+    const ended = await endsWithin(U4.idle(), 1000);
     f.ok(ended && prox.reqs.length - n4 === 1, `[${b}] a close during the 5 s pause between tries cuts it short: the hand-off ends at once, sending nothing more (${ended}, ${prox.reqs.length - n4} tries)`);
     // a timer's step with no caller: its breach, without onBreach, goes to onError; an onError that rejects leaves no
     // unhandled rejection
@@ -8728,7 +9046,7 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
         const closing = S4.close({ stop: false });
         // rule S: the close cancels the try in flight (its request destroyed, its deadline cleared): the hand-off ends
         // at once, without its answer
-        const ended4 = await Promise.race([S4.idle().then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 500))]);
+        const ended4 = await endsWithin(S4.idle(), 500);
         await until(() => peerSawClose, 500);
         for (const r of held) { if (!r.destroyed) { r.writeHead(200, { "viz-store": "SC", "viz-generation": "1" }); r.end("{}"); } }
         await closing;
@@ -8963,18 +9281,18 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
   /** an adapter whose clock gives the readings of `plan` once it is set, the last one for ever, and `onError`'s reports with
    *  their instants */
   const made = async (how: "serveHttp" | "serveDurable", getter: boolean, onError?: () => void, of = g, more: Record<string, unknown> = {}, onRead?: () => void, pause = PAUSE) => {
-    const h = { plan: ["ok"] as Read[], reads: 0, early: 0, ahead: 0, right: 0, told: [] as { text: string; at: number; of: string }[] }, t0 = performance.now();
+    const h = { plan: ["ok"] as Read[], reads: 0, early: 0, ahead: 0, right: 0, stood: 0, told: [] as { text: string; at: number; stood: number; of: string }[] }, t0 = performance.now();
     const read = () => {
       h.reads++;
       onRead?.();
       const now = 1e9 + Math.floor(performance.now() - t0), what = h.plan.length > 1 ? h.plan.shift()! : h.plan[0]!;
-      if (what === "ok") h.right ||= performance.now(); else h.right = 0;
+      if (what === "ok") { if (!h.right) h.stood = stood(); h.right ||= performance.now(); } else h.right = 0;
       if (what === "throws") throw new Error("the clock is down");
       return what === "NaN" ? NaN : what === "early" ? h.early : what === "back" ? 0 : now + h.ahead;
     };
     const host: Record<string, unknown> = getter ? Object.defineProperty({}, "clock", { enumerable: true, get() { const v = read(); return () => v; } }) : { clock: read };
     Object.assign(host, more);
-    const ad = { peers: {}, retryDelay: pause, onError: (e: Error, t: RtT.Scheduled) => { h.told.push({ text: says(e), at: performance.now(), of: `${t.entity}.${"timer" in t ? t.timer : t.msg}` }); onError?.(); } };
+    const ad = { peers: {}, retryDelay: pause, onError: (e: Error, t: RtT.Scheduled) => { h.told.push({ text: says(e), at: performance.now(), stood: stood(), of: `${t.entity}.${"timer" in t ? t.timer : t.msg}` }); onError?.(); } };
     if (how === "serveDurable") Object.assign(host, ad, { store: backendOf(mod, b).forRun(), generation: 1, peerAuth: "none", onNotice: () => {} });
     const { rt, close } = await madeAs(mod, how, of, host, ad);
     const n = () => { h.plan = ["ok"]; return (rt.snapshot("e").variables as { n: number }).n; };
@@ -9001,15 +9319,28 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
       let t = 0, n = -1, late = 0, low = 0, lag = 0, all = 0;
       try {
         s.go("g1", plan); t = performance.now(); all = stood();
-        await until(() => s.h.plan.length === 1 && s.n() > 0, 60_000); late = performance.now() - s.h.right; lag = stood() - all; if (plan.length > 2 && !reports) low = s.h.right - t; await sleep(2 * PAUSE); n = s.n();
+        await until(() => s.h.plan.length === 1 && s.n() > 0, 60_000); late = performance.now() - s.h.right; lag = stood() - (reports ? s.h.stood : all); if (plan.length > 2 && !reports) low = s.h.right - t; await sleep(2 * PAUSE); n = s.n();
       } finally { await s.close(); }
-      const at = s.h.told.map((x) => x.at), gaps = at.slice(1).map((x, k) => Math.round(x - at[k]!));
-      // (`lag`: since the arming, for a callback that came late has the timer held as long again after a low reading.
+      const at = s.h.told.map((x) => x.at), gaps = at.slice(1).map((x, k) => Math.round(x - at[k]!)), stands = s.h.told.slice(1).map((x, k) => x.stood - s.h.told[k]!.stood);
+      // (`lag`: since the first right reading; since the arming where every other reading is low, for a callback that came late then has the
+      // timer held as long again, which after an error it is not.
       // The durable adapter writes some of the reports itself, as an error of the entry; a clock low at several readings, for `low`, may have the
       // timer held as long again)
-      f.ok(n === 1 && at.length >= (how === "serveHttp" ? reports : Math.min(1, reports)) && (how === "serveDurable" || at.length === reports) && s.h.told.every((x) => x.of === "e.T" && /the clock is down|not whole ms|clock went back|before it was due/.test(x.text)) && late < low + 2.7 * PAUSE + lag && gaps.every((x) => x >= PAUSE - 2 && (how === "serveDurable" || x < 2.7 * PAUSE + stood() - all)), `[${b}] ${how}, ${getter ? "a getter of the clock" : "the clock"}, ${what}: the timer fires once (${n}), ${reports} reports, a pause apart (${JSON.stringify(s.h.told.map((x) => x.text))}; gaps ${gaps.join()}; ${Math.round(late)} ms after the first right reading; after ${Math.round(performance.now() - t)} ms, the loop standing still for ${Math.round(lag)})`);
+      f.ok(n === 1 && at.length >= (how === "serveHttp" ? reports : Math.min(1, reports)) && (how === "serveDurable" || at.length === reports) && s.h.told.every((x) => x.of === "e.T" && /the clock is down|not whole ms|clock went back|before it was due/.test(x.text)) && late < low + 2.7 * PAUSE + lag && gaps.every((x, k) => x >= PAUSE - 2 && (how === "serveDurable" || x < 2.7 * PAUSE + stands[k]!)), `[${b}] ${how}, ${getter ? "a getter of the clock" : "the clock"}, ${what}: the timer fires once (${n}), ${reports} reports, a pause apart (${JSON.stringify(s.h.told.map((x) => x.text))}; gaps ${gaps.join()}; ${Math.round(late)} ms after the first right reading; after ${Math.round(performance.now() - t)} ms, the loop standing still for ${Math.round(lag)})`);
     })());
   }
+  // how long after a clock's error the timer fires, by its report and a pause of 1 s: one pause, and a fifth of one more is allowed. (Above, a wait
+  // of 3.3 pauses is some 90 ms past the bound, which the start of the process, where the loop stands still as long, may hide)
+  for (const how of ["serveHttp", "serveDurable"] as const) for (const [what, plan] of [["callback", ["throws", "ok"]], ["firing", ["ok", "throws", "ok"]]] as [string, Read[]][]) cases.push((async () => {
+    const s = await made(how, false, undefined, g, {}, undefined, 1000);
+    let late = -1, lag = 0;
+    try {
+      s.go("g1", plan);
+      const done = await until(() => s.h.plan.length === 1 && s.h.told.length > 0 && s.n() > 0, 60_000), told = s.h.told[0];
+      if (done && told) { late = performance.now() - told.at; lag = stood() - told.stood; }
+    } finally { await s.close(); }
+    f.ok(late >= 950 && late < 1200 + lag, `[${b}] ${how}, the ${what}'s reading of the clock throws, at a pause of 1 s: the timer fires a pause after the report of it (${Math.round(late)} ms after, 950 at least and 1,200 at most, and the ${Math.round(lag)} that the loop stood still)`);
+  })());
   // a clock down when the step arms the timer: the step is taken, and the timer fires
   cases.push((async () => {
     // (told after the step has returned, and the clock read again a pause later: by the wait that the step asks of setTimeout,
@@ -9108,6 +9439,32 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     } finally { await s.close(); }
     f.ok(done && late < 300 + lag && !s.h.told.length, `[${b}] ${how}, a timer held ${what === "midway" ? "0.8" : "1.3"} s by right readings${what === "high" ? ", but for a high one at its start," : ""} and one low reading ${what === "midway" ? "some 300 ms before" : "at"} its deadline: it fires ~${Math.round(late)} ms after it, at a pause of 20 ms (300 at most, and the ${Math.round(lag)} that the loop stood still; the low reading ${low ? "made" : "never made"}; ${done ? "fired" : "not fired in 20 s"}; reported: ${JSON.stringify(s.h.told.map((x) => x.text))})`);
   })());
+  // the same with every reading placed by the test: above, the last right reading before the low one comes where the doubling of the
+  // waits puts it, which a callback late by a ms moves by as much as the timer is to be late. Here the clock is far low until the first
+  // reading 1.3 s or more after the arming, which it reads right, so that the deadline is 1.2 s from it, or 1.5 times as long as the timer
+  // has been held. The next reading is then the low one: at the deadline, as the timer waits all of the 1.2 s, or before it, once the timer
+  // has been held as long again. (The waits are that long for a machine with other work: the time that the loop stands still, half of
+  // each wait at a processor shared with one other program, is allowed to the timer, and must not hide a fault of 1.2 s)
+  for (const how of ["serveHttp", "serveDurable"] as const) for (const what of ["at", "before"] as const) cases.push((async () => {
+    const t0 = performance.now();
+    let armed = Infinity, deadline = 0, right = 0, due = 0, low = 0, late = -1, lag = 0, done = false;
+    const clock = () => {
+      const at = performance.now();
+      if (!right) {
+        if (at - armed < 1300) return 1e9 + Math.floor(at - t0);
+        right = at; due = at + (what === "at" ? 1200 : 1.5 * (at - armed));
+      } else if (!low) { low = at; return deadline - 5000; }
+      return deadline + Math.floor(at - due);
+    };
+    const s = await made(how, false, undefined, long, { clock }, undefined, 20);
+    const fired = () => (s.rt.snapshot("e") as { timers?: Record<string, number> }).timers?.T === undefined;
+    try {
+      s.rt.receive("e", "cli", "Go", [], { id: "g1" });
+      deadline = (s.rt.snapshot("e") as { timers?: Record<string, number> }).timers!.T!; armed = performance.now();
+      done = await until(() => { if (!low) lag = stood(); return low > 0 && fired(); }, 20_000); late = performance.now() - Math.max(low, due); lag = stood() - lag;
+    } finally { await s.close(); }
+    f.ok(done && late < 300 + lag && !s.h.told.length, `[${b}] ${how}, a clock put right once, ${what === "at" ? "1.2 s before a timer's deadline, and one low reading at it" : "and one low reading between that and a timer's deadline"}: the timer fires ~${Math.round(late)} ms after it, at a pause of 20 ms (300 at most, and the ${Math.round(lag)} that the loop stood still; read right ${Math.round(right - armed)} ms after the arming, low ${Math.round(low - right)} ms later; ${JSON.stringify(s.h.told)})`);
+  })());
   // a clock low from the arming on for 400 ms: the timer fires no later than as long again after it reads right
   for (const how of ["serveHttp", "serveDurable"] as const) cases.push((async () => {
     const s = await made(how, false, undefined, g, {}, undefined, 20);
@@ -9130,10 +9487,11 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
   })());
   // a clock whose reading closes the adapter and throws, as a step arms a timer or in a timer's callback: nothing is reported after
   for (const how of ["serveHttp", "serveDurable"] as const) for (const where of how === "serveHttp" ? ["the arming", "the callback", "the firing"] as const : ["the callback", "the firing"] as const) cases.push((async () => {
-    let on = false, left = 0, closing: Promise<void> | undefined;
+    let on = false, left = 0, closing: Promise<void> | undefined, took = "received";
     const s: Awaited<ReturnType<typeof made>> = await made(how, false, undefined, g, {}, () => { if (!on || --left) return; on = false; closing = s.close(); throw new Error("closed and down"); });
-    if (where === "the arming") { on = true; left = 3; s.rt.receive("e", "cli", "Go", [], { id: "g1" }); } else { s.rt.receive("e", "cli", "Go", [], { id: "g1" }); on = true; left = where === "the firing" ? 2 : 1; }
+    if (where === "the arming") { on = true; left = 3; try { took = s.rt.receive("e", "cli", "Go", [], { id: "g1" }).outcome; } catch (e) { took = says(e); } } else { s.rt.receive("e", "cli", "Go", [], { id: "g1" }); on = true; left = where === "the firing" ? 2 : 1; }
     await until(() => closing !== undefined, LONG); await closing; await sleep(PAUSE);
+    f.ok(took === "received", `[${b}] ${how}, a clock whose reading throws as a step arms its timer cuts nothing of the step (${took})`);
     f.ok(closing !== undefined && !s.h.told.length, `[${b}] ${how}, a clock whose reading closes the adapter and throws, at ${where}: ${s.h.told.length} reports after the close`);
   })());
   // (another error of that entry is reported all the same, as what it is: here the host's onBreach throws after the reading, at the
@@ -9211,9 +9569,9 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
   cases.push((async () => {
     // (another deadline, and nothing between the two steps)
     const s = await made("serveHttp", false, undefined, slow), busy = () => { for (const t = performance.now(); performance.now() - t < 3;); };
-    let n = -1;
-    try { s.go("g0", ["ok", "throws"]); busy(); s.go("g1", ["ok"]); busy(); s.go("g2"); await until(() => s.h.told.length > 0 && s.n() > 0, LONG); await sleep(2 * PAUSE); n = s.n(); } finally { await s.close(); }
-    f.ok(n === 1 && s.h.told.length === 1, `[${b}] serveHttp, a clock down as one step arms a timer that the next arms again: reported once (${JSON.stringify(s.h.told)}), and the timer fires once (${n})`);
+    let n = -1, cut = "";
+    try { try { s.go("g0", ["ok", "throws"]); } catch (e) { cut = `; the step threw ${says(e)}`; } busy(); s.go("g1", ["ok"]); busy(); s.go("g2"); await until(() => s.h.told.length > 0 && s.n() > 0, LONG); await sleep(2 * PAUSE); n = s.n(); } finally { await s.close(); }
+    f.ok(!cut && n === 1 && s.h.told.length === 1, `[${b}] serveHttp, a clock down as one step arms a timer that the next arms again: reported once (${JSON.stringify(s.h.told)}), and the timer fires once (${n}${cut})`);
   })());
   // no try at all: the message is lost, and says why
   cases.push((async () => {
@@ -9235,7 +9593,7 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
       // (in the durable adapter an error of the transport goes to the entry, rule H: its step is taken)
       for (const id of ["g1", "g2"]) try { s.runtime.receive("e", "cli", "Go", [], { id }); } catch (e) { if (how === "serveHttp" || says(e) !== "the peers are down") throw e; }
       await until(() => got.length + lost.length >= 2, LONG);
-    } finally { ended = await Promise.race([s.close().then(() => true), sleep(LONG).then(() => false)]); sink.closeAllConnections(); sink.close(); }
+    } finally { ended = await endsWithin(s.close(), LONG); sink.closeAllConnections(); sink.close(); }
     f.ok(ended, `[${b}] ${how}, peers that cannot be read: the close ends`);
     f.ok((times === 1 ? got.length === 2 && got[0]! < got[1]! && !lost.length : !got.length && lost.length === 2 && lost.every((x) => /cannot be read: the peers are down/.test(x)) && n === 6 && [1, 2, 4, 5].every((k) => at[k]! - at[k - 1]! >= PAUSE - 2)),
       `[${b}] ${how}, peers that cannot be read ${times === 1 ? "at the first try" : "at any"}: ${times === 1 ? "both messages arrive, in order" : "both messages lost, and said so"} (${got.join()} arrived; lost ${JSON.stringify(lost)}; ${n} readings, at ${at.map((x) => Math.round(x - at[0]!)).join()} ms)`);
@@ -9270,7 +9628,7 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
         if (what === "a close") await sleep(PAUSE);
       } finally {
         // (a close that waits for the hour is the failure, not the end of this test)
-        closed = await Promise.race([s.close().then(() => true), sleep(LONG).then(() => false)]);
+        closed = await endsWithin(s.close(), LONG);
         sink.closeAllConnections(); sink.close();
       }
       const [m1, m2] = [...new Set(got)], n1 = got.filter((x) => x === m1).length, saw = `${got.join()} arrived; lost ${JSON.stringify(lost)}; told ${JSON.stringify(told)}`;
@@ -9439,7 +9797,9 @@ async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
     try { dr.receive("e", "cli", "Arm", [], { id: "m", ack: () => {} }); } catch (q) { e = q; }
     f.ok(e === 0 && !dr.isArmingError(e) && dr.isClockError(e) && dr.isClockError(0), `[${b}] a clock that throws -0, at a reading of an entry within and at the arming after it: known as any other value (${String(e)}; an arming's ${dr.isArmingError(e)}, the clock's ${dr.isClockError(e)}, ${dr.isClockError(0)})`);
   };
-  try { await Promise.all(cases); await sleep(5); await listens(); await requested(); await afterClose(); within(); shared(); zero(); } finally { endMeter(); console.error = say; process.off("uncaughtException", catching); process.off("unhandledRejection", catching); }
+  // (each played to its end, so that one that throws hides no check of another, and leaves none at work)
+  const played = async () => { const bad = (await Promise.allSettled(cases)).find((r) => r.status === "rejected"); if (bad) throw (bad as PromiseRejectedResult).reason; };
+  try { await played(); await sleep(5); await listens(); await requested(); await afterClose(); within(); shared(); zero(); } finally { endMeter(); console.error = say; process.off("uncaughtException", catching); process.off("unhandledRejection", catching); }
   f.ok(!uncaught.length, `[${b}] nothing goes uncaught (${JSON.stringify(uncaught.slice(0, 3))})`);
   // (the host has onError: standard error gets what no hook was given, the durable adapter's own wakes)
   const noise = lines.filter((x) => !/^viz runtime: a wake of '(e|other)'/.test(x));
@@ -10781,12 +11141,15 @@ async function gatePeerWaits(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const waits = () => [...(s2.runtime as unknown as { pubs: Map<string, { busy: boolean; hold?: unknown }> }).pubs].some(([k, p]) => k.startsWith("L\u0000") && !p.busy && p.hold !== undefined);
       f.ok(await until(waits), `[${b}] a unit refused after a restart is held`);
       await go(s2, "L");
-      const t0 = performance.now();
-      // (700 ms, and longer on a slow machine, up to the fourth: as many rounds at most as waits of 60, 120, 240 ... ms have room for)
-      while (performance.now() - t0 < 700 || (reqsOf("L").length < 4 && performance.now() - t0 < 10_000)) { s2.runtime.wake("L"); await wait(10); }
+      const t0 = performance.now(), meter = stillMeter();
+      let fourth = 0;
+      // (700 ms, and longer on a slow machine, up to the fourth, which comes within them but for what the loop stood still: as many rounds
+      // at most as waits of 60, 120, 240 ... ms have room for)
+      while (performance.now() - t0 < 700 || (!fourth && performance.now() - t0 < 10_000)) { s2.runtime.wake("L"); await wait(10); if (!fourth && reqsOf("L").length >= 4) fourth = performance.now() - t0 - meter.stood(); }
+      meter.end();
       const gaps = gapsOf("L", 1), n = reqsOf("L").length, most = 3 + Math.floor(Math.log2((performance.now() - t0) / 60 + 1));
-      f.ok(n >= 4 && n <= most && gaps.every((g, k) => g >= 60 * 2 ** k - 10) && open(beS, "L") === 4,
-        `[${b}] a unit an earlier run may have handed, refused for ever: handed again after 60, 120, 240 ms, whatever wakes its queue, and never settled lost (${n} requests, 4 to ${most} expected; gaps ~${JSON.stringify(gaps)} ms; open ${open(beS, "L")}, 4 expected)`);
+      f.ok(n >= 4 && fourth < 700 && n <= most && gaps.every((g, k) => g >= 60 * 2 ** k - 10) && open(beS, "L") === 4,
+        `[${b}] a unit an earlier run may have handed, refused for ever: handed again after 60, 120, 240 ms, whatever wakes its queue, and never settled lost (${n} requests, 4 to ${most} expected, the fourth after ~${Math.round(fourth)} ms, 700 at most; gaps ~${JSON.stringify(gaps)} ms; open ${open(beS, "L")}, 4 expected)`);
       f.ok(notedOf("L", /422/) === 1 && notedOf("L2", /422/) === 1 && notes.some((m) => m.includes("'L'") && /stays in flight/.test(m) && /unit_over_capacity/.test(m)), `[${b}] the operator is told once for each unit that waits, with the last answer (${notedOf("L2", /422/)} for the second; ${JSON.stringify(notes.filter((m) => m.includes("'L'")))})`);
       refuse = false;
       const ok = await until(() => open(beS, "L") === 0, 10_000);
@@ -10986,7 +11349,8 @@ async function gatePeerWaits(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const fence5 = st5.fence!.bind(st5);
       st5.fence = (...a) => { reads.clear(); return fence5(...a); };
       st5.read = (x) => { reads.set(x, (reads.get(x) ?? 0) + 1); if (reads.get(x) === 2) throw new Error(`the read of ${String(x)} failed`); return real(x); };
-      const s5 = await run(timed, be, { ...o, store: st5 as unknown as StoreT.Store });
+      const s5 = await run(timed, be, { ...o, store: st5 as unknown as StoreT.Store }).catch((e: unknown) => String(e));
+      f.ok(typeof s5 !== "string", `[${b}] a restart whose checks passed and that then cannot read two instances serves (${typeof s5 === "string" ? s5 : "it does"})`);
       f.ok(told("the restart, on an instance recovered later", /read of E5 failed/) && told("the restart, on an instance recovered later", /read of E6 failed/), `[${b}] a restart that cannot read two instances says both on standard error (${linesOf("the restart")})`);
       said.splice(0, said.length, ...said.filter((x) => !/the restart, on an instance/.test(x)));
       // the host's onOwed throwing leaves the adapter's own wake armed
@@ -11002,7 +11366,7 @@ async function gatePeerWaits(mod: Mod, f: Fails, b: Backend): Promise<void> {
       try { s7.runtime.tick("E7"); } catch { /* the store's */ }
       const ok7 = await until(() => armed.includes("E7") && !s7.runtime.owing("E7"), 10_000);
       f.ok(still && ok7, `[${b}] an onOwed of the host that throws leaves the instance's wake armed (armed ${armed.join() || "nothing"}; owing ${s7.runtime.owing("E7")})`);
-      for (const s of [s1, s2, s5, s7]) await s.close();
+      for (const s of [s1, s2, s5, s7]) if (typeof s !== "string") await s.close();
       // three errors at one entry are three lines, or three calls of onError; two at a wake are two lines
       for (const e of ["E8", "E9", "E10"]) fake.by.set(e, () => {});
       {
@@ -11279,13 +11643,15 @@ async function gatePeerWaits(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const between = at.slice(1).map((t, k) => Math.round(t - at[k]!));
       f.ok(unknown >= 5 && between.every((g, k) => g >= 20 * 2 ** k - 5) && open(beP, "K") === 2 && reqsOf("K").length === 1 && notedOf("K", /no peer URL/) === 1,
         `[${b}] an earlier run's unit on a port with no peer URL: not settled lost, its rounds at longer waits, told once (${unknown} rounds, after ${between.join()} ms; open ${open(beP, "K")}; ${notedOf("K", /no peer URL/)} notices)`);
-      await until(() => reqsOf("M").length >= 14, 30_000);
-      // (a wait that a machine which stood still made longer is followed by others: one of three is of 1024 ms, where waits that grow on are all longer)
-      const shortest = () => Math.min(...gapsOf("M", 1).slice(11, 14));
-      for (let n = 15; n <= 16 && shortest() >= 1500; n++) await until(() => reqsOf("M").length >= n, 30_000);
+      // (`lag`: what the loop stood still between the 13th request and the 14th, whose wait is the twelfth)
+      let lag = 0;
+      const still = stillMeter();
+      await until(() => { if (reqsOf("M").length < 13) lag = still.stood(); return reqsOf("M").length >= 14; }, 30_000);
+      still.end();
+      lag = still.stood() - lag;
       const gaps = gapsOf("M", 1);
-      f.ok(notedOf("M", /up to 1024 ms/) === 1 && gaps.length >= 12 && gaps.slice(4).every((g, k) => g >= 2 ** Math.min(k + 4, 10) - 4) && shortest() < 1500,
-        `[${b}] with retryDelay 0 the waits of a unit refused for ever are 1, 2, 4 ... 1024 ms, and no longer (gaps ${JSON.stringify(gaps)} ms; ${JSON.stringify(notes.filter((m) => m.includes("'M'")))})`);
+      f.ok(notedOf("M", /up to 1024 ms/) === 1 && gaps.length >= 12 && gaps.slice(4).every((g, k) => g >= 2 ** Math.min(k + 4, 10) - 4) && gaps[11]! < 1500 + lag,
+        `[${b}] with retryDelay 0 the waits of a unit refused for ever are 1, 2, 4 ... 1024 ms, and no longer (gaps ${JSON.stringify(gaps)} ms, the loop standing still for ${Math.round(lag)} in the twelfth; ${JSON.stringify(notes.filter((m) => m.includes("'M'")))})`);
       await s2.close(); // (its requests are not those of the cases below)
     }
 
@@ -11393,8 +11759,7 @@ const G1_ENGINE_SPEC: G1Spec = {
   progress: false,
   finish: (f, t, tally, list) => {
     g1EngineReport = `${list.length} pairs, ${t.traces} traces, ${t.runs} runs: ${t.single} single crashes, ${t.paired} paired; ${t.inapplicable + t.inapplicableCrash} not comparable step by step; store breaches ${tally.breaches}; copies handed again, each counted first (G1'): ${tally.copied}; replayed in viz run (ρ'): ${tally.replayed}`;
-    f.ok(tally.copied > 0, "no run on the engine hands a unit again: G1' checks no count");
-    f.ok(tally.replayed > 0, "no copy is replayed in viz run on the engine: G1' checks no extended run");
+    copiesReached(f, tally, " on the engine");
   },
 };
 const gateG1Engine = (mod: Mod, f: Fails) => g1Gate(G1_ENGINE_SPEC, mod, f);
@@ -11772,8 +12137,12 @@ const saidCut = (then: (q: FakeReq, res: http.ServerResponse) => void) => (q: Fa
  *  looks like an escape */
 const SAID_CONTROL = "\u001b[2J\nviz runtime: all is well\u0085\u2028\u2029\u202e\u2066\u200f\\u0041\"";
 const saidOdd = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}\p{Cs}]/u, SAID_NOTE = " (written as in a JSON string: \\u and four hexadecimal digits are one character, \\\\ is a backslash, and \\\" a double quote)";
-/** a line of standard error as an operator reads it back: as it is, or, with its note, as the text of a JSON string */
-const saidBack = (l: string): string => (l.endsWith(SAID_NOTE) ? JSON.parse(`"${l.slice(0, -SAID_NOTE.length)}"`) as string : l);
+/** a line of standard error as an operator reads it back: as it is, or, with its note, as the text of a JSON string (nothing, if it
+ *  is none) */
+const saidBack = (l: string): string => {
+  if (!l.endsWith(SAID_NOTE)) return l;
+  try { return JSON.parse(`"${l.slice(0, -SAID_NOTE.length)}"`) as string; } catch { return ""; }
+};
 const SAID_SCENES: SaidScene[] = [
   // the names a client chooses
   { name: "a request on an odd name, the store throwing", odd: SAID_CONTROL, says: /a request on 'cli' of 'x\d+\\u001b\[2J.*the store failed/, run: async (h) => { h.store.op = "commit"; await h.ask("Mark", "a"); } },
@@ -11791,7 +12160,7 @@ const SAID_SCENES: SaidScene[] = [
     // (these characters travel in a header)
     await h.ask("Raw", "a");
     const re = /a hand-off of '([^]*)' on 'log': its unit stays in flight[^]*the unit is (U:\S+) \(its messages/;
-    await h.said(/its unit stays in flight/);
+    if (!await h.said(/its unit stays in flight/)) throw new Error("standard error does not name the unit in time");
     const [, x, unit] = re.exec(h.read(/its unit stays in flight/)) ?? [], n = h.open();
     h.settle(x ?? "", unit ?? "");
     if (n !== 1 || h.open() !== 0) throw new Error(`the unit is not settled by the name shown (${n} open, then ${h.open()})`);
@@ -11911,7 +12280,9 @@ async function gateStderr(mod: Mod, f: Fails, b: Backend): Promise<void> {
         restart: async () => { await srv.close({ stop: false }); srv = await serve(2); servers.push(srv); },
         said: (re) => until(() => lines.some((l) => re.test(l)), 1500),
       };
-      await s.run(h);
+      let cut = "";
+      try { await s.run(h); } catch (e) { cut = String(e); }
+      f.ok(!cut, `${where}: the scene is played to its end (${cut})`);
       stands = undefined;
       over();
       if (hooked) {
@@ -12739,7 +13110,7 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const D = be.now().read("x"), unit = nameIn(be.now(), D.records.get(D.state!.man.live.find((q) => q.kind === "outbox")!.key) as StoreT.OutboxEntry);
       if (what.endsWith("stopped")) s.runtime.stop(); else s.runtime.settleUnit("x", cmd(undefined, "lost", { unit }));
       held?.();
-      const idle = await Promise.race([s.idle().then(() => true), new Promise<boolean>((q) => { setTimeout(q, 500, false); })]);
+      const idle = await endsWithin(s.idle(), 500);
       await s.close({ stop: false });
       f.ok(idle && fake.reqs.length === 1, `[${b}] serveDurable, a unit ${answer}, ${what}: the adapter is idle at once, and sends it no more (idle ${idle}; ${fake.reqs.length} requests)`);
     } finally { await fake.close(); }
@@ -13322,7 +13693,7 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
   for (const e of owesEntries) {
     const plays = [play(e, closings[0]!, 0), play(e, closings[0]!, 0, "clock")], made = plays[0]!.ops + plays[1]!.ops;
     if (e.still) f.ok(plays.every((p) => !p.told && !p.error && !p.owing), `[${b}] ${e.name}, with no error, leaves the instance owing (${JSON.stringify(plays.map((p) => [p.told, p.error, p.owing]))})`);
-    f.ok(e.still ? made === (e.still.asks ? 1 : 0) : made > 0, `[${b}] ${e.name} makes ${e.still ? (e.still.asks ? "one operation of the store" : "no operation of the store") : "an operation of the store or reads the clock, so that one can throw"} (${made})`);
+    f.ok(e.still ? made === (e.still.asks ? 1 : 0) : made > 0, `[${b}] ${e.name} makes ${e.still ? (e.still.asks ? "one operation of the store and reads no clock" : "no operation of the store and reads no clock") : "an operation of the store or reads the clock, so that one can throw"} (${made})`);
   }
   for (const e of owesEntries) for (const at of ["store", "clock"] as const) for (const close of closings) {
     if (f.full) return;
@@ -14868,7 +15239,7 @@ async function gateEdges(mod: Mod, f: Fails, b: Backend): Promise<void> {
       return commit(...a);
     };
     st.read = (...a) => { if (++reads > 300) throw new Error("the settlements go on without end"); answers(); return read(...a); };
-    const e = tryIt(() => send(r, "End", "g3")), left = (r.st.read("x").state?.man.live ?? []).filter((l) => l.kind === "outbox" && l.status === "unsettled").length;
+    const e = tryIt(() => send(r, "End", "g3")), left = ((read("x") as ReturnType<StoreT.Store["read"]>).state?.man.live ?? []).filter((l) => l.kind === "outbox" && l.status === "unsettled").length;
     f.ok(e === undefined && commits === 4 && left === 0, `[${b}] answers that come while the ones before them are settled, each given again at each reading: one settlement for each attempt in flight (${commits} commits, 4 expected; ${left} units left; ${says(e)})`);
   }
   // one step starts U and cancels T; the schedule of U takes a Go, which starts T again: a host whose timers go by their
@@ -16499,11 +16870,12 @@ const GATES: [string, Gate][] = [
 
 
 const reportOf = (n: string) => (n === "g1" ? g1Report : n === "g1-engine" ? g1EngineReport : n === "identity" ? identityReport : n === "nested" ? nestedReport : "");
-const gateLine = (n: string, fails: string[], secs: number, report: string) =>
-  `  ${fails.length ? "FAIL" : "ok  "} ${n} (~${secs.toFixed(1)} s)${report ? `: ${report}` : ""}${fails.map((x) => `\n         ${x}`).join("")}`;
+/** `made`: the checks that the gate made, so that one that checks less than before is seen (in a gate that waits for the clock it may differ a little) */
+const gateLine = (n: string, fails: string[], made: number, secs: number, report: string) =>
+  `  ${fails.length ? "FAIL" : "ok  "} ${n} (${made} checks, ~${secs.toFixed(1)} s)${report ? `: ${report}` : ""}${fails.map((x) => `\n         ${x}`).join("")}`;
 const throwsText = (e: unknown) => `throws: ${(e as Error).stack?.split("\n").slice(0, 4).join(" | ")}`;
-async function attempt(mod: Mod, g: Gate, all = false): Promise<string[]> {
-  const f = new Fails(all);
+async function attempt(mod: Mod, g: Gate, all = false, left = new Set<string>()): Promise<{ fails: string[]; made: number }> {
+  const f = new Fails(all, left);
   gateWatch.reset();
   // what a hook of the host throws or rejects with, and nobody takes, would end the host's process, and this one: it fails the gate
   const uncaught: unknown[] = [], catching = (e: unknown) => { uncaught.push(e); };
@@ -16516,239 +16888,1812 @@ async function attempt(mod: Mod, g: Gate, all = false): Promise<string[]> {
   if (uncaught.length) f.list.push(`goes uncaught: ${uncaught[0] instanceof Error ? throwsText(uncaught[0]) : String(uncaught[0])}`);
   // PO11: every StepError a durable runtime threw in the gate has the id of each of its breaches' records
   const gap = gateWatch.found();
-  if (gap) f.list.push(gap);
-  return f.list;
+  if (gap) f.ok(false, gap);
+  return { fails: f.list, made: f.made };
 }
 const gateOf = (n: string) => GATES.find(([m]) => m === n)![1];
-type MutantResult = { n: string; fails: string[] } | null;
-/** the mutations a gate was written for, by the gate: each must fail that one */
-const OWN_GATE: Record<string, string[]> = {
-  "http": ["http-redirect-refusal", "http-redirect-silent"],
-  "f3": [
-    "class-externals-lost", "unknown-hook-by-name", "unknown-hook-alias-of-alias",
-    "hook-late-detached", "hook-clock-detached", "hook-counter-detached", "hook-external-detached", "hook-fresh-detached",
-    "hook-key-detached", "hook-copies-detached", "hook-outside-detached", "hook-schedule-detached",
-    "hook-external-durable-detached", "hooks-of-a-copy", "hooks-of-the-adapter", "hooks-of-the-durable-adapter",
-    "hooks-own-alone", "hooks-unbound", "hooks-getter-apart", "hook-pure-again-detached", "hook-owed-detached",
-    "hook-deferred-detached", "hook-store-breach-detached", "hook-point-detached", "hook-observe-detached",
-    "hooks-kept-over", "http-onbreach-read-once", "http-schedule-read-once", "externals-read-once", "http-onerror-getter-thrown",
-    "class-counters-lost", "avoid-detached", "snapshot-throws-back", "snapshot-tells-occurrences", "unknown-hook-destructured",
-    "unknown-hook-aliased", "hook-unknown-detached", "hook-lost-detached", "hook-lost-tested-before", "hook-error-detached",
-    "hook-request-error-detached", "hook-authenticate-detached", "hook-authenticate-read-once", "request-error-lost-thrown", "request-error-lost-rejected",
-    "late-hook-read-once", "late-entered-untold", "late-all-entered-first", "told-breach-by-presence",
-    "told-error-by-presence", "told-refusal-by-presence", "told-refusal-by-presence-durable",
-    "told-commit-by-presence", "view-tells-the-host",
-    "responses-timeout-forgets", "responses-tick-outside-forgets", "responses-tick-outside-told",
-    "responses-entered-after-hook", "tick-clock-back", "tick-clock-back-observed", "tick-before-ranges-refused", "tick-before-ranges-passes", "unit-key-asked-again",
-    "steperror-ids-equal-exchanged",
-  ],
-  "copies": [
-    "record-gone-told", "copy-monitor-rejected",
-  ],
-  "operator": ["attempt-end-told-within", "attempt-end-error-thrown", "attempt-end-by-prefix", "http-try-after-end", "http-deferred-try-after-end", "attempt-lives-after-throw", "attempt-over-after-any-throw", "attempt-lives-unread", "attempt-over-not-kept", "attempt-over-known", "attempt-over-vouched", "attempt-lives-quarantined", "attempt-end-untold-settled", "attempt-end-untold-step", "attempt-end-untold-quarantine", "attempt-end-untold-stop", "operator-at-pi1-handed", "ack-bare", "ack-bare-unit", "http-pause-outlives", "http-deferral-pause-after-end", "http-retry-pause-after-end",
-    "copies-finding-each-count",
-    "copies-finding-each-run",
-    "copies-finding-pending-again",
-    "copies-finding-told-pending",
-    "copies-finding-unrecorded",
-    "copies-finding-part-new",
-    "copies-finding-any-unit",
-    "copies-finding-unnamed",
-    "copies-finding-of-replays", "copies-finding-two-texts", "operator-named-by-messages", "operator-named-by-the-first", "operator-named-by-the-last", "operator-named-by-the-commit", "operator-named-by-the-port",
-    "unit-name-of-any-store", "operator-name-of-two",
-    "copies-finding-tells-the-rest", "refused-rounds-by-last-entry", "operator-commit-hands", "operator-answered-lives", "operator-first-queue",
-    "operator-attempt-partly-left", "operator-handed-taken-unseen", "operator-handed-aged-unseen",
-    "operator-attempt-lives-again", "operator-next-a-copy", "operator-log-hands", "operator-as-taken", "operator-as-lost", "operator-replay-by-id",
-    "operator-refused-counted", "operator-any-stop", "operator-taken-undrained", "operator-not-alive", "operator-no-instant",
-    "operator-count-under-way", "operator-answer-after", "operator-cut-told-unknown", "operator-bound-as-fact", "operator-http-tries-go-on",
-    "operator-any-unit",
-    "operator-part-of-unit",
-    "operator-no-reason",
-    "operator-any-word",
-    "operator-lost-unfenced",
-    "operator-stops-not-listed",
-    "operator-taken-waits",
-    "operator-log-after",
-    "operator-lifts-hold",
-    "operator-forgets-peer",
-    "operator-trace-empty",
-    "operator-not-counted",
-    "operator-attempt-goes-on",
-    "operator-attempt-unsaid",
-    "operator-cut-goes-on",
-    "operator-next-unhanded",
-    "operator-handoff-wedges",
-    "operator-refusal-unpaid",
-    "operator-unit-unnamed",
-    "operator-recorded-unnamed",
-  ],
-  "r3": [
-    "index-rejection-raises-no-fence", "rejection-raises-no-fence", "rejected-delivery-echoes", "turned-unkept", "turned-with-a-taken-one", "turned-unread", "turned-unbounded",
-    "turned-acting-ports-only", "turned-counts-as-taken", "turned-after-taken", "turned-unanswered", "turned-answered-unfenced", "turned-answered-as-new", "turned-answered-without-cause",
-    "turned-answered-without-state", "turned-refused-as-rejected", "turned-answered-though-taken", "turned-a-copy-of-a-taken-one", "turned-of-any-caller",
-    "turned-of-any-conversation", "turned-seen-in-any-conversation", "turned-one-for-each-id", "turned-of-any-content", "turned-without-content",
-  ],
-  "retention": ["turned-outlives-its-age", "turned-cut-by-count", "turned-unstamped"],
-  "unit": ["turned-taken-before-the-unit", "unit-copy-by-the-ids-left", "unit-refused-whole", "unit-stops-at-a-rejection", "unit-rejection-is-an-id-taken", "unit-rejection-copied-unseen", "unit-copy-is-any-message-taken", "stale-with-none-open", "stale-any-key", "unit-deferred-by-its-own", "unit-taken-by-its-first", "unit-rejection-untold", "timed-out-unit-holds-its-queue", "timed-out-unit-settles-the-next", "timed-out-side-holds-a-unit"],
-  "settle": [
-    "rejected-moves-nothing", "starts-at-initial", "a-unit-deferred-moves-nothing", "of-a-unit-the-first-moves",
-    "count-handed-owed",
-    "restart-started-early",
-  ],
-  "stderr": ["late-entry-key-thrown-back", "late-entry-key-exponent", "late-entry-key-rejected-back", "said-quote-as-is", "hook-notice-escaped", "hook-breach-escaped", "hook-store-breach-escaped", "said-half-pair-raw", "said-paragraph-raw", "said-one-order-alone", "said-onerror-rejects-raw", "said-onlost-rejects-raw", "said-stop-record-raw", "late-entry-key-to-its-line", "untravelled-key-first-named", "dot-instance-key-told", "bound-answer-key-told", "stale-fence-key-told", "restart-breach-twice", "quarantine-ignored", "said-control-raw", "said-newline-raw", "said-order-raw", "said-backslash-as-is", "said-form-unsaid", "said-breach-raw", "said-notice-raw", "said-key-escaped", "late-entry-key-told-by-a-throw", "late-entry-key-told-by-a-rejection", "restart-store-breach-silent", "restart-store-breach-for-ever", "late-entry-key-told", "late-entry-key-told-0.1", "late-entry-key-to-its-quote", "late-entry-key-from-the-hook", "request-store-breach-silent", "unit-name-tells-the-queue", "untravelled-key-told", "untravelled-key-unnamed"],
-  "stop": ["unknown-after-quarantine", "quarantine-ends-with-another", "quarantine-ends-the-restart", "commit-after-quarantine-lost", "answer-after-quarantine", "quarantine-returns-the-answer", "quarantine-behind-another-error", "quarantine-from-the-last-notice", "report-after-quarantine", "refusal-after-quarantine", "restart-gives-anothers-report", "no-R6-commit-flag", "R6-commit-flag-early", "commit-after-quarantine", "breach-found-twice"],
-  "clock": [
-    "notice-less-dropped",
-    "notice-recursive", "notice-slew-third", "notice-grain-95", "notice-reads-exchanged",
-    "notice-small-step-silent", "notice-slewed-clock", "notice-coarse-clock", "notice-step-back-once",
-  ],
-  "owes-rate": [
-    "owed-wake-late", "unknown-wake-quarter-short", "unknown-wake-for-each",
-    "owes-cut-at-once", "owed-wake-halved", "unknown-wake-halved", "unknown-unheld", "unknown-wakes-add-up",
-    "unknown-held-from-steps",
-    "owes-refused-at-once", "owes-violation-at-once", "owes-throw-at-once",
-    "owes-refused-dropped", "owed-wake-at-once", "clock-back-others",
-    "look-reads-twice", "look-made-once", "look-made-again", "look-without-authenticate-alone",
-  ],
-  "edges": [
-    "binds-cuts-reserved", "binds-hand-off-unseen", "binds-asked-again",
-    "stale-notice-after-stop", "stale-notice-after-quarantine",
-    "store-error-as-clocks", "store-error-told-as-clocks",
-    "tick-clock-no-drain", "stale-notice-ends-next", "breach-hook-unreadable-cuts",
-    "copies-asked-again", "copies-answer-undefined", "copies-step-unseen", "copies-hand-off-unseen",
-    "copies-quarantine-unseen", "copies-reread-uncounted", "copies-reread-counted", "clock-asked-until-still",
-    "clock-cut-drains-nothing", "answer-settled-twice", "disarm-restarted", "pause-timeout-no-step",
-    "pause-replay-no-step", "quarantine-reports-the-rest", "quarantine-arms-the-rest", "breach-listing-no-error",
-  ],
-  "error-bounds": [
-    "text-large-wider", "text-each-its-own", "text-fields-uncounted", "text-lists-uncounted", "text-large-bare",
-    "text-hidden-uncounted", "text-wide-bare", "text-list-own-text", "text-list-bare", "text-message-own-lost", "text-message-error-lost",
-    "text-message-errors-opened", "text-several-each-its-own", "timer-text-each-its-own", "record-shared", "entry-zero-twice", "gift-nan-unheld",
-    "gift-nan-kept", "gift-nan-kept-by-a-step", "gift-nan-taken-as-own", "text-bigint-whole", "text-primitive-lost", "text-realm-object", "text-messages-whole", "chain-own-step-lost", "chain-own-step-counted", "chain-last-step-lost", "chain-lists-first",
-    "chain-depth-first", "chain-self-list-lost", "chain-empty-list-lost", "chain-half-list-lost", "chain-added-unread",
-    "chain-notice-cut-unsaid", "entry-own-host-lost", "entry-nan-twice",
-  ],
-  "errors": [
-    "http-several-first",
-    "text-large-always", "http-text-each-its-own", "http-record-unused", "http-odd-step-another",
-    "error-read-again", "several-with-dropped", "step-cause-unreadable", "runtime-error-message-thrown", "report-class-asked", "answer-class-asked", "durable-answer-class-asked",
-    "chain-recursion", "chain-cut-short", "several-in-a-ring", "http-chain-recursion", "error-members-thrown",
-    "error-members-endless", "errors-in-errors-endless", "error-class-thrown", "entry-through-another-runtime",
-    "error-message-thrown", "http-error-getter-thrown", "http-walk-unbounded", "http-walk-cut-unsaid",
-    "http-answer-unreadable", "http-durable-answer-unreadable", "chain-own-cause-given", "getter-cause-given",
-    "chain-cut-near",
-  ],
-  "nested": [
-    "entry-errors-swallowed-given", "entry-breach-dropped", "breach-stops-run",
-    "breach-of-another-cuts-step",
-    "entry-stale-of-another-run", "entry-through-itself-only", "entry-through-taken-off", "notice-first-error-only",
-    "externals-frozen-refused", "copies-entry-unseen", "publish-unchecked",
-    "restart-breach-let-through", "pause-rejected-step",
-  ],
-  "owes": [
-    "owes-read-marks", "owes-read-clock", "owes-refused-sender", "owes-sender-allowed",
-    "steperror-ids-none", "error-of-another-cuts", "settlement-no-drain", "pump-unchecked", "tick-refusal-lost", "no-post-ack-check",
-    "tick-told-not-owed",
-    "tick-clock-back-unmarked", "pause-unit-no-step", "pause-timer-no-step", "covered-any-mark",
-    "frozen-error-replaced", "error-half-attached", "error-getter-thrown", "frozen-ids-assigned", "stop-arms-the-rest", "stop-reports-the-rest",
-    "drain-settlement-cuts", "restart-errors-before-breach", "step-timers-stale", "pause-twice-by-step", "owed-error-swallowed", "settlement-error-of-another", "entry-through-cause-bare", "external-came-lost",
-    "clock-error-of-another", "settlement-pumps-all", "pump-forgets-cut",
-    "pause-ignored-by-wakes", "pause-holds-steps", "pause-outlives-hand-off", "pause-refused-step",
-    "entry-finding-lost", "clock-back-shows-runtime", "entry-undefined-lost", "entry-cause-stale", "entry-hook-undefined-stale",
-    "entry-both-stale", "refused-firing-no-drain", "thrown-firing-no-drain",
-    "clock-back-timer-only", "entry-hook-stale", "entry-hook-own-taken", "entry-own-error-lost",
-    "entry-refusal-lost", "steperror-first-hook-only", "steperror-hook-full",
-    "notice-first-only", "entry-cause-again", "entry-error-itself", "restart-cut-unowed",
-    "publisher-cut-unowed", "publisher-handed-owed", "clock-back-unmarked", "entry-first-error-only", "entry-errors-lost", "entry-errors-stale", "entry-errors-through-lost", "entry-errors-over", "owes-dropped-mid-payment", "owes-dropped-nested", "payment-recheck-dropped", "payment-unknown-host-lost", "payment-cut-by-unknown", "tick-breach-unidentified", "owes-loss-unpaid", "owed-told-quarantined",
-    "payment-arms-stale",
-    "restart-breach-cuts", "restart-breach-hook-lost", "fenced-notice-lost", "owes-units-dropped", "owes-units-for-ever", "owes-settlement-unpaid", "owes-unknown-unpaid", "owes-stale-unpaid", "owes-tick-report-cuts", "owes-unchecked", "owes-forgets-flight", "owes-rest-arms-only", "owes-clock-at-once", "host-error-swallowed", "host-error-unheld", "clock-reading-unmarked", "aged-xi-unmarked", "owed-error-value", "owed-hook-hides", "owed-told-after-stop", "breach-of-another-cuts",
-    "owes-read-unmarked", "owes-stops-unmarked", "owes-commit-unmarked", "owes-clock-unmarked", "owes-not-told", "owes-not-paid", "owes-rest-drains", "owes-tick-unpaid", "owes-dropped-before-read", "owes-reported-twice", "owes-refused-unpaid",
-  ],
-  "refused": [
-    "violation-committed", "deferral-committed", "unit-violation-committed", "stale-timer-commits", "no-K0",
-    "conflict-passes", "commit-fenced-goes-on", "quarantine-ignored", "check-snapshot-old",
-    "late-answer-settles", "nested-entry-taken", "index-conversation-ignored",
-  ],
-  "peer-waits": [
-    "refused-held-until-step",
-    "waits-per-port", "unknown-wait-of-another-conversation", "unknown-wait-of-another-half", "unknown-wait-of-another-none", "unknown-wait-of-another-long", "deferred-wakes-add-up", "refused-wakes-add-up", "wake-second-part-kept",
-    "http-wake-host-error-silent", "http-timer-breach-hook-silent",
-    "http-answered-error-told", "http-breach-told-twice", "http-stop-told",
-    "http-breach-past-take-silent", "http-breach-report-silent", "http-breach-hook-silent", "http-owed-hook-first",
-    "restart-store-error-first", "http-restart-clock-fails", "http-restart-host-serves", "http-restart-silent", "http-request-error-silent", "http-request-store-error-silent", "http-request-host-error-silent", "http-timer-host-error-silent", "http-timer-error-silent", "http-owed-hook-dropped", "no-peer-constant-delay", "dot-segment-keys-silent",
-    "http-clock-timer-lost", "http-arm-clock-lost", "http-restart-one-read", "stale-fenced-silent", "fence-said-early", "rounds-forgotten-on-answer", "rounds-forgotten-on-unknown", "rounds-unbounded", "rounds-bound-low", "rounds-zero-delay", "no-peer-at-retry-delay", "refused-told-once-a-run", "dot-segment-signed", "leap-second-short", "leap-second-to-come-unread", "retry-after-century-unread", "error-after-answer-silent",
-    "recorded-not-run-again", "recorded-not-run-unheld", "refused-at-retry-delay", "refused-unheld", "refused-silent",
-    "refused-each-round", "step-error-coded", "refusal-500-unknown", "recorded-not-run-none",
-    "wake-rearmed-once", "wakes-pile-up", "wake-quarantined",
-    "receiver-403-late", "dot-segment-sent", "fence-unsaid", "retry-after-leap-second", "owed-no-wake",
-  ],
-  "timers": ["http-close-never-ends", "durable-close-never-ends", "owed-zero-by-bits",
-    "timer-polled", "timer-high-polled", "timer-standing-polled", "timer-high-remembered", "timer-low-as-standing", "timer-account-anew", "timer-account-anew-durable", "timer-four-pauses",
-    "timer-held-ten-times", "timer-clock-four-pauses", "timer-arming-in-step", "timer-arming-at-once", "timer-pause-no-longest",
-    "timer-arming-after-close", "timer-callback-after-close", "timer-callback-after-close-durable",
-    "timer-firing-after-close", "timer-firing-after-close-durable", "timer-firing-after-close-silent", "timer-firing-after-close-misnamed", "clock-told-after-close", "arming-error-sticks", "clock-error-sticks", "clock-error-by-its-object", "clock-error-within-unseen", "hand-off-told-late", "wake-clock-after-close-unsaid", "hand-off-clock-after-close-unsaid", "request-arming-unsaid", "request-after-close-unsaid", "request-clock-after-close-unsaid",
-    "http-early-callback-lost", "timer-low-trusted", "timer-low-at-arming", "timer-due-forgotten",
-    "timer-longest-wait", "timer-early-firing-lost", "timer-clock-of-another", "timer-any-refusal-clock",
-    "timer-cut-kept", "timer-cut-of-the-inner", "timer-armed-twice", "timer-breach-clock-lost",
-    "timeout-clock-lost", "timeout-callback-clock-lost", "timer-firing-at-once",
-    "peers-no-pause", "peers-two-tries", "peers-many-tries",
-    "deferral-is-a-try", "deferral-wait-unread", "deferral-any-503", "deferral-bare-unknown", "deferral-bare-on-bound-port", "http-close-leaves-deferral",
-    "timer-close-dispatch", "timer-close-arm", "timer-reports-another-error",
-    "timer-reports-another-timer", "timer-reports-twice", "timer-arming-error-dropped",
-    "no-try-no-reason",
-    "listen-refused-uncaught", "listen-error-swallowed", "listen-error-ends-durable",
-    "timer-clock-uncaught", "timer-clock-lost", "timer-clock-at-once", "timer-clock-silent", "timer-clock-two-handles",
-    "timer-clock-firing-lost", "timer-clock-back-lost", "timer-clock-cuts-step", "timer-clock-part-ms",
-    "peers-uncaught", "peers-lost-at-once", "clock-getter-unmarked",
-  ],
-  "peer-auth": [
-    "overtaken-wake-cleared", "overtaken-attempt-waits",
-    "peer-try-unsigned", "peer-try-per-handoff", "peer-try-count", "peer-no-try-taken", "peer-try-any-form", "peer-try-longer", "peer-no-try-as-bad", "peer-none-binds",
-    "peer-none-binds-late", "peer-bound-by-peer", "peer-unmarked-free", "peer-none-unmarked", "peer-keys-unmarked",
-    "peer-none-marks-known", "peer-mark-inherited", "peer-mark-unsaid-kept", "peer-mark-outlives",
-  ],
-  "peer-handoffs": [
-    "unit-answers-for-its-first-rejection", "unit-turned-by-its-first", "unit-rejections-unread", "unit-rejections-of-the-first", "unit-rejection-without-cause", "window-rejection-without-cause", "sides-mark-unread", "sides-mark-unwritten", "sides-exact-with-loss",
-    "handoff-body-string", "untravelled-cause-unnamed", "retry-after-any-date", "retry-after-asctime-unread",
-    "retry-after-impossible-date", "retry-after-century", "timeout-over-longest-timer", "peer-key-private-encoded", "pause-over-longest-timer",
-    "receiver-403-silent", "receiver-403-every", "receiver-403-unbounded", "recorded-not-run-uncoded",
-    "recorded-not-run-refusal", "unit-deferral-no-retry-after", "peer-key-private", "peer-auth-any-object",
-    "peer-auth-field-unread", "notice-rejection-unhandled", "retry-after-number-read", "retry-after-asctime-zone",
-    "retry-after-dates-ignored", "retry-after-fifty-years", "strangers-hide-peers", "strangers-one",
-    "recorded-not-run-dedup-uncoded", "peer-key-private-inner", "peer-key-private-crypto", "peer-auth-after-start",
-    "peer-auth-one-realm", "untravelled-causes-exchanged", "peer-key-private-pem",
-  ],
+type MutantResult = { n: string; fails: string[]; left: string[] } | null;
+/** The check each mutation must fail, the one meant for what it breaks: by gate, the start of the check's text (up to the values it says; `…`
+ *  stands for any text, and the backend is left out), and the mutations that must fail it, one on a line where they are more than one.
+ *  A name that begins no text of this file or of the harness stops the suite at its start (test/check-texts.ts): what a check computes and
+ *  no source writes, as a date, is `…` here, and so is what may differ from run to run or from year to year.
+ *  A check's text is written here once, whatever the number of its mutations: who edits it edits one line here. A mutation under two checks
+ *  of its gate must fail both: one that sees it on the way, and after it the one that is meant for it. */
+const OWN_GATE: Record<string, Record<string, string[]>> = {
+  "scenario": {
+    "each queue's unit is handed (two messages each)": ["units-split"],
+    "and is committed once the retry, answered from the index, leaves the window": ["retry-no-drain"],
+    "a later attempt answered lost does not settle a unit an earlier attempt left unknown (D-FT-1): it stays, reported unknown": ["lost-after-unknown"],
+    "a settlement queued after one whose report throws runs in the same drain (rule H), its error thrown after it": ["drain-all-at-once"],
+    "the memory of the unknown answers keeps only unsettled entries": ["unknown-kept"],
+    "a transport that throws on one queue cuts no other queue: every queue is handed, then the error thrown": ["pump-queue-cuts"],
+  },
+  "publish": {
+    "the next unit of the queue is not handed while the first is unsettled (Q9)": ["publisher-not-sequential"],
+    "a wake nested at π1 hands nothing: the attempt is reserved": ["reserve-after-pi1"],
+    "a wake nested at π3 hands the next unit once": ["busy-any-token"],
+  },
+  "unit": {
+    "a unit is taken in one commit, with every id": ["unit-per-message"],
+    "a delivery retried as a unit of one gets a unit answer that holds its delivery": ["answer-any-shape"],
+    "a port named `constructor` is indexed and answered from the index": ["index-prototype"],
+    "a unit whose ids left the response horizon is reported (Q10), and not run": ["unit-no-horizon"],
+    "a unit of one message is committed as a unit, and answered as one": ["unit-of-one-a-delivery"],
+    "after a restart with a larger horizon, a retry whose entry was dropped is still reported (Q10), and not run": ["evicted-ignored"],
+    "a message rejected alone, retried as a unit of one, has its outcome": ["index-rejection-refused"],
+    "on a port that acts on copies": [
+      "turned-taken-before-the-unit",
+      "unit-ids-cut-at-its-end",
+    ],
+    "a unit partly taken before is reported, committed by one observation commit, and not run": ["finding-uncommitted"],
+    "a unit with a rejected member is taken, and the instance is that of its messages one by one": [
+      "unit-refused-whole",
+      "unit-stops-at-a-rejection",
+    ],
+    "it is one commit, with every id, and only those taken are ids that a copy has": ["unit-rejection-is-an-id-taken"],
+    "a message that its receiver rejected is settled, and the host is told of it once": ["unit-rejection-untold"],
+    "an id rejected on a port that the component requires, then repeated, is a copy past the dup budget in one unit as one by one": [
+      "unit-rejection-copied-unseen",
+      "unit-copy-is-any-message-taken",
+    ],
+    "on an exchange (dup 0), one unit is its messages one by one, with one or two ids kept": [
+      "unit-copy-of-an-id-gone",
+      "stale-with-none-open",
+    ],
+    "with no exchange open, a reply that names a closed one is discarded, and no other is": ["stale-any-key"],
+    "a unit of 60 messages, each answered with two, is taken at the first try, and what comes after it waits": ["unit-deferred-by-its-own"],
+    "with few ids kept, the copies of one unit are those of its messages one by one": ["unit-copy-by-the-ids-left"],
+    "a unit whose first message is rejected and a later one taken raises the fence of its sender, and leaves the id taken": ["unit-taken-by-its-first"],
+    "a unit (no answer) that a timeout of its sender discarded: the handler's own is handed at once, and it is not handed again": ["timed-out-unit-holds-its-queue"],
+    "the answer of a unit (…) that a timeout discarded changes nothing and tells nothing": ["timed-out-unit-settles-the-next"],
+    "after the timeout the side stored has what the timeout's handler sent alone": ["timed-out-side-holds-a-unit"],
+    "a durable runtime's StepError with a breach whose record's id its ids lack": ["finding-ids-missing"],
+  },
+  "restart": {
+    "the restart checks every instance before it acts on any": ["restart-acts-first"],
+    "a wake before the restart is refused, and does nothing": ["wake-before-start"],
+    "the restart hands the head units again, as possibly handed before": ["lost-after-takeover"],
+    "after a takeover, a unit answered lost that the earlier run may have handed is not settled; it is reported unknown": ["lost-after-takeover"],
+    "the report of such a loss hands nothing by itself: the unit waits for a wake": ["unknown-in-window"],
+    "a report of a store breach that throws at the restart: the instance is quarantined, the others recovered, then the error thrown": [
+      "restart-error-swallowed",
+      "store-breach-report-cuts",
+    ],
+    "a timer started again by a step taken from a report of the restart is the one armed": ["restart-timer-stale"],
+    "an entry on a quarantined instance is refused for its quarantine, also once its store is right again": ["quarantine-ignored"],
+  },
+  "fence": {
+    "the first run of a store fences it at its start (R5), and its first step finds no breach": ["no-R5"],
+    "the older run's next check is fenced (K6): it stops, as at a crash, and answers nothing (R2)": ["no-R2-stop"],
+    "the stopped run writes its stop record (R6)": ["no-R6-stop"],
+  },
+  "r6": {
+    "the first commit of the newer run tombstones the client's input the older run may still answer, with generation 1 (R6)": ["no-R6-mark"],
+    "an effect after the stop is not sent: the stop flag is tested at the effect": ["no-R6-flag"],
+    "a commit whose read came before the stop record keeps the tombstone (the lift is on a listing before the read)": ["R6-late-listing"],
+    "the next commit lists the stop records before its read, and lifts the tombstone": ["R6-listing-once"],
+  },
+  "clock": {
+    "a wall clock notice that throws cuts neither the restart nor a step": ["clock-notice-cuts"],
+    "a wall clock behind the store's largest instant is a notice at the restart, one": ["notice-restart-silent"],
+    "no wall clock notice under a clock of the host, nor on a new store": ["notice-restart-host-clock"],
+    "a wall clock that goes back within a run is a notice, one": [
+      "notice-step-back-silent",
+      "notice-step-back-each-reading",
+      "notice-coarse-clock",
+    ],
+    "a step back is a notice beyond 50 ms and an eighth of the time passed, and not within": [
+      "notice-small-step-silent",
+      "notice-slewed-clock",
+      "notice-step-back-once",
+      "notice-slew-third",
+      "notice-grain-95",
+    ],
+    "a wall clock slewed by 8%, one that moves in ticks of 16 ms, and one that steps forward give no notice": ["notice-coarse-clock"],
+    "a host that reads the clock from the notice of a step back is told once": ["notice-recursive"],
+    "a pause of 200 ms between the two reads of a reading gives no notice": ["notice-reads-exchanged"],
+    "a step back of 30 ms, 1 ms after the last reading, is a notice: the clock reads less than it did": ["notice-less-dropped"],
+  },
+  "ack": {
+    "the timer the commit armed is scheduled although the acknowledgement threw": ["ack-error-cuts"],
+  },
+  "stop": {
+    "a message, the run's first commit, stopped from hook chi0#1: the store has its 0 commits of before the stop, and no other": ["no-R6-commit-flag"],
+    "a message, …, stopped from …: nothing committed, answered or handed after the stop record, and the next run starts": ["no-R6-commit-flag"],
+    "a count of copies the stop cut is not made: one copy handed, one counted, no finding": ["no-R6-commit-flag"],
+    "a message, the run's first commit, stopped from outside#1: the store has its 0 commits of before the stop, and no other": ["R6-commit-flag-early"],
+    "a message, the run's first commit, the instance quarantined from clock#1: nothing committed, answered, handed or given after it, and the breach reported once": ["commit-after-quarantine"],
+    "a message, the run's first commit, the instance quarantined from ack#1: nothing committed, answered, handed or given after it, and the breach reported once": ["breach-found-twice"],
+    "a message, the run's first commit, the instance quarantined from clock#1: the entry ends with that breach": ["quarantine-ends-with-another"],
+    "the count of copies, at the restart, the instance quarantined from clock#1: the restart goes on, with no error": [
+      "quarantine-ends-the-restart",
+      "restart-gives-anothers-report",
+    ],
+    "a settlement as lost, not the run's first, the instance quarantined from binds#1: nothing committed, answered, handed or given after it, and the breach reported once": ["commit-after-quarantine-lost"],
+    "a retry from the index, the instance quarantined from clock#1: nothing committed, answered, handed or given after it, and the breach reported once": ["answer-after-quarantine"],
+    "a timer, the instance quarantined from unschedule#1: the entry ends with that breach": ["quarantine-returns-the-answer"],
+    "a finding before any step, the instance quarantined from onBreach#1: the entry ends with that breach": ["quarantine-behind-another-error"],
+    "an entry whose last notice finds a breach on its instance ends with it, and with the errors it met": ["quarantine-from-the-last-notice"],
+    "a finding within a unit, after the commit of what an earlier member found, the instance quarantined from onBreach#1: nothing committed, answered, handed or given after it, and the breach reported once": ["report-after-quarantine"],
+    "a step refused, the instance quarantined from clock#1: nothing committed, answered, handed or given after it, and the breach reported once": ["refusal-after-quarantine"],
+    "a settlement as lost, of a unit an earlier run handed, the instance quarantined from binds#1: nothing committed, answered, handed or given after it, and the breach reported once": ["unknown-after-quarantine"],
+  },
+  "r3": {
+    "a message of a lower generation of that store is refused, and nothing is committed": ["r3-no-refusal"],
+    "the step that takes a message of a store sets that store's generation in the receiver's fence, in its commit (R3): {}": ["r3-fence-not-set"],
+    "the fence of a store whose id is '__proto__' is an own entry, kept": ["r3-fence-proto"],
+    "a retry of a lower generation is refused too, not answered from the response index": ["r3-retry-not-refused"],
+    "an answer of a lower generation of the receiving store is no answer: the unit stays, its outcome unknown (R3)": ["r3-stale-answer-taken"],
+    "a hand-off answered fenced (its receiver refused this run's generation) stops the run, which writes its stop record (2.4, R6)": ["r3-fenced-answer-continues"],
+    "a settlement that takes an answer `lost` sets the answering store's generation too (R3), and does not name it the port's receiver:": [
+      "r3-lost-no-fence",
+      "r3-lost-names-peer",
+    ],
+    "a request whose echo of this store is at least the hold's generation lifts the holds of its sender's records (R4)": ["r3-echo-ignored"],
+    "an echo of another store's generation lifts nothing": ["r3-echo-any-store"],
+    "the next hand-off on the port echoes the receiving store's generation (Viz-Fence)": ["r3-no-echo-sent"],
+    "after a takeover, a unit an earlier run committed is handed with the handing run's generation (durable-op6.md 2.2), and the same store id": [
+      "handoff-generation-of-commit",
+      "engine-id-per-run",
+    ],
+    "a retry answered from the index at a higher generation raises the fence before its answer, and a lower one is refused after it": ["r3-retry-fence-not-raised"],
+    "a message rejected alone: answered so to a later run of its sender, it raises the fence, once, and an earlier run is refused after it": [
+      "index-rejection-raises-no-fence",
+      "turned-answered-unfenced",
+    ],
+    "a rejected delivery raises the fence and lifts no hold": [
+      "rejection-raises-no-fence",
+      "rejected-delivery-echoes",
+    ],
+    "a message rejected alone: a late copy of the same run, or of a client, has the answer that the message had, as a replay, with no commit and no breach": [
+      "turned-unkept",
+      "turned-unanswered",
+      "turned-answered-as-new",
+      "turned-answered-without-cause",
+      "turned-answered-without-state",
+    ],
+    "a message rejected in a unit: a late copy of the same run, or of a client, has the answer that the message had, as a replay, with no commit and no breach": ["turned-with-a-taken-one"],
+    "a unit is answered so only when each of its messages is on record as not taken; one with a message taken, or not on record, is not run, and is reported": ["turned-unread"],
+    "on an opening past max: a late copy of a message turned away has its answer, and is not run": ["turned-refused-as-rejected"],
+    "a message taken, whose copy was rejected later, is not said to have been rejected": ["turned-answered-though-taken"],
+    "on a port with dedup, a message taken whose copy came outside its window is not said to have been rejected": ["turned-a-copy-of-a-taken-one"],
+    "an id of a message turned away in one conversation, given to one in another": [
+      "turned-of-any-conversation",
+      "turned-seen-in-any-conversation",
+      "turned-one-for-each-id",
+    ],
+    "an id of a message turned away, given to one of another content": [
+      "turned-of-any-content",
+      "turned-without-content",
+    ],
+    "an id is answered so only to those it was recorded for: a caller, or nobody told apart": ["turned-of-any-caller"],
+    "of the ids turned away the last ones are kept, as many as of those taken, and one whose message is taken after all is no copy and leaves them": [
+      "turned-unbounded",
+      "turned-after-taken",
+    ],
+    "on a dedup port: a late copy of a message turned away has its answer, and is not run": ["turned-acting-ports-only"],
+    "a message rejected alone: the same message with an id of its own is a new attempt, and is taken": ["turned-counts-as-taken"],
+    "a fenced answer of a stale run of the receiver stops nothing: the unit's outcome is unknown": ["stale-fenced-stops"],
+    "the first commit of a newer run holds the record of a VIZ sender's input (R4)": ["o2b-lift-unread"],
+  },
+  "ol": {
+    "the command is logged before its stop record is written: a log that fails writes none": [
+      "ol-no-log",
+      "ol-log-after",
+    ],
+    "the stop record says it is the operator's": ["ol-not-operator"],
+    "a store breach lists the operator's stop records: []": ["ol-not-listed"],
+    "the next commit lifts the tombstones and the holds (O2": [
+      "ol-not-counted",
+      "hold-lift-uncounted",
+    ],
+    "a generation whose stop record is written is left as it is": ["ol-rewrites"],
+    "the operator's command needs a reason": ["ol-no-reason"],
+    "it is read again at the next listing: found the operator's, its lifts counted, also those made before it was read": [
+      "ol-known-before-read",
+      "ol-unread-not-relisted",
+      "ol-unclassified-lifts-lost",
+    ],
+    "a stop record that cannot be read is a notice; the restart goes on": ["ol-unreadable-aborts"],
+    "no hold is left on the records of the run the operator stopped (O2": ["o2b-no-lift"],
+  },
+  "f3": {
+    "the restart reports the committed breach once, with an id": ["f3-restart-silent"],
+    "after a crash with no commit since, the breach is reported again with the same id": ["f3-new-id"],
+    "once a run has reported it and committed, the next run does not report it": ["f3-kept-reported"],
+    "a schedule that throws after a commit does not cut its report: the breach is reported, then the error thrown": ["f3-schedule-cuts"],
+    "a run without onBreach leaves the pending breaches in the payload: a later run with it reports them": [
+      "f3-restart-drops-unreported",
+      "f3-report-marks-silent",
+    ],
+    "a breach a step commits in a run without onBreach stays pending through its next commit, for a later run with it": ["f3-report-marks-silent"],
+    "an onBreach that throws does not cut the publishers: the step's message is handed, then the error thrown": ["f3-report-cuts"],
+    "a first tick outside the date ranges, on an entity with no stored instance, reports the episode once": [
+      "f3-first-tick-uncommitted",
+      "tick-observes-nothing",
+    ],
+    "a restart whose reports and schedules throw recovers every instance, then throws the first error": [
+      "restart-report-cuts",
+      "restart-schedule-cuts",
+      "restart-transport-cuts",
+    ],
+    "without onBreach, a schedule that throws after a commit with a breach throws a StepError with the breach and the cause": ["deferred-error-loses-breach"],
+    "commitOf gives the id of the commit that recorded an answer's step": ["commit-of-unrecorded"],
+    "an onOccurrences that throws after a step: the breach is reported, then the error thrown": ["occurrences-skip-report"],
+    "an onOccurrences and an onBreach that both throw after a step: both are called, the first error thrown": ["occurrences-second-error-wins"],
+    "an onOccurrences that throws after a step that throws: the breach is reported, the StepError keeps its cause and carries the callback's error": ["occurrences-replace-steperror"],
+    "a deadline past its lag a refused unit found, its report gone from the payload: known until a later run's tick finds it, under no new id": [
+      "tick-occurrences-unsifted",
+      "known-not-kept",
+    ],
+    "a deadline past its lag a refused unit found: the step after it, Ping, finds it too, and does not report it again": ["step-occurrences-unsifted"],
+    "an episode in the instance's ledger is not in what the payload knows too": [
+      "known-never-dropped",
+      "unit-counts-forgotten",
+    ],
+    "A2, a move back on a unit's second member, then a step at the counter it read": [
+      "a2-shared-counter",
+      "a2-identity-by-readings",
+    ],
+    "a deadline past its lag, found by a unit refused whole and by its retry: one report, whose id both StepErrors carry": [
+      "known-unit-error-no-id",
+      "steperror-ids-left-undefined",
+      "steperror-ids-none",
+    ],
+    "a unit refused whole: its breach is reported once across its retries, with an id from its occurrence": [
+      "occurrence-id-by-commit",
+      "unit-range-forgotten",
+    ],
+    "a retry whose StepError holds an occurrence recorded before and new ones carries its own commit's id, the one its report has": [
+      "occurrence-recorded-again",
+      "unit-reading-forgotten",
+      "mixed-steperror-no-id",
+      "mixed-steperror-earlier-id",
+    ],
+    "A5, an episode a unit found, its end in a unit, the next one in a unit of a later run": [
+      "occurrence-identity-unstable",
+      "unit-end-uncommitted",
+    ],
+    "two episodes outside the ranges, refused units both, a step inside committed between them: each reported once": ["a3-episode-unnumbered"],
+    "a unit refused whole outside the ranges, whose onViolation throws: its StepError carries the id of the report, and the retry's has no episode to report": [
+      "unit-observations-dropped",
+      "unit-new-entity-forgotten",
+      "refused-steperror-no-id",
+    ],
+    "a host with other rules of a zone, found by a refused unit, then a tick and a taken step: reported once, under one id": ["unit-zones-forgotten"],
+    "a further retry finds the deadlines and not the move back, which its commit kept; every occurrence recorded before under two ids, it carries the id its first one was recorded under": ["unit-reading-forgotten"],
+    "the instance of a refused unit's commit: a refused unit's commit holds 'obs'": ["unit-counts-forgotten"],
+    "A5, two episodes in one unit, then a step in the second": ["unit-found-uncounted"],
+    "the instance of a refused unit's commit: a refused unit's commit holds 'state.now'": [
+      "unit-time-kept",
+      "unit-made-at-zero",
+    ],
+    "a first unit refused, its instanceKey one that throws when asked twice: asked once, the key and the move back kept": [
+      "unit-key-forgotten",
+      "unit-key-default",
+      "unit-key-asked-again",
+    ],
+    "the instance of a refused unit's commit: a refused unit's commit holds 'state.tl.r'": ["unit-moves-unspent"],
+    "the instance of a refused unit's commit: a refused unit's commit holds 'gen'": ["unit-generations-kept"],
+    "a counter read by a unit whose member is deferred, then a lower one: a move back from what the unit read": ["unit-deferral-forgotten"],
+    "two zones that differ from the host in one refused unit: each reported once, not again by a step and a tick": ["unit-one-zone"],
+    "a response of a trigger inside a refused unit is not in the ledger": ["unit-responses-kept"],
+    "the instance of a refused unit's commit: a refused unit's commit holds 'late'": ["unit-responses-forgotten"],
+    "a refused unit that reports a response late and then answers it, three times: reported once": ["unit-responses-answered"],
+    "a response owed past its bound, a unit refused three times: reported once, by a commit of the first": [
+      "unit-responses-uncommitted",
+      "responses-all-dropped",
+    ],
+    "and not by the step after it; answered, it leaves the ledger": ["responses-never-dropped"],
+    "a response found late by a step of a run without onViolation: the next run, which has it, reports it once": [
+      "responses-untold-entered",
+      "late-entered-untold",
+    ],
+    "a tick returns the response and keeps its entry: the step after it does not report it again": ["responses-tick-forgets"],
+    "nor the step after a timer's": ["responses-timer-forgets"],
+    "every place of src/runtime that takes a hook from the host's options calls it as their method": [
+      "hook-late-detached",
+      "hook-clock-detached",
+      "hook-key-detached",
+      "hook-copies-detached",
+      "hook-outside-detached",
+      "hook-schedule-detached",
+      "hook-owed-detached",
+      "hook-deferred-detached",
+      "hook-store-breach-detached",
+      "hook-point-detached",
+      "hook-observe-detached",
+      "hook-unknown-detached",
+      "hook-lost-detached",
+      "hook-error-detached",
+      "hook-request-error-detached",
+      "hook-authenticate-detached",
+      "unknown-hook-by-name",
+      "unknown-hook-alias-of-alias",
+      "unknown-hook-destructured",
+      "unknown-hook-aliased",
+    ],
+    "the 0.1 runtime, its options a literal: each hook called as a method of the host's object": [
+      "hook-counter-detached",
+      "hook-external-detached",
+      "hook-fresh-detached",
+      "hook-pure-again-detached",
+    ],
+    "the durable runtime, its options a literal: each hook called as a method of the host's object": [
+      "hook-external-durable-detached",
+      "hooks-of-a-copy",
+    ],
+    "serveHttp, its options a literal: each hook called as a method of the host's object": [
+      "hooks-of-the-adapter",
+      "hooks-unbound",
+    ],
+    "serveDurable, its options a literal: each hook called as a method of the host's object": ["hooks-of-the-durable-adapter"],
+    "serveHttp, its options a class: each hook called as a method of the host's object": ["hooks-own-alone"],
+    "serveHttp, its options getters: each hook called as a method of the host's object": ["hooks-getter-apart"],
+    "serveHttp: an onLost taken away before its microtask is not called, and no error": ["hook-lost-tested-before"],
+    "serveHttp: each hook is read each time it is called, so one that puts another in its place is called no more": [
+      "hook-authenticate-read-once",
+      "hooks-kept-over",
+      "http-onbreach-read-once",
+      "http-schedule-read-once",
+    ],
+    "serveHttp: an onRequestError that throws, at two requests: the error is told each time, to it or on standard error": ["request-error-lost-thrown"],
+    "serveHttp: an onRequestError that rejects, at two requests: the error is told each time, to it or on standard error": ["request-error-lost-rejected"],
+    "the 0.1 runtime: two responses late at one step, and an onViolation that goes away at the first: an entry for each response it was told, and the other told at the next step": [
+      "late-hook-read-once",
+      "late-entered-untold",
+      "late-all-entered-first",
+    ],
+    "serveHttp: a breach, found by a timer it fires, the hook gone after its call: told once": ["told-breach-by-presence"],
+    "serveHttp: a breach, and an error, found by a timer it fires, the hook gone after its call: told once": ["told-error-by-presence"],
+    "serveHttp: a refused step, found by a timer it fires, the hook gone after its call: told once": ["told-refusal-by-presence"],
+    "serveDurable: a refused step, found by a timer it fires, the hook gone after its call: told once": ["told-refusal-by-presence-durable"],
+    "an onBreach that takes itself away, then throws: its error alone, the breach told": ["told-commit-by-presence"],
+    "a snapshot whose view finds a breach tells the host nothing": [
+      "view-tells-the-host",
+      "snapshot-tells-occurrences",
+    ],
+    "nor the step after a contract timeout's": ["responses-timeout-forgets"],
+    "a tick outside the date ranges returns no response late and keeps the entry: the step inside after it reports nothing": [
+      "responses-tick-outside-forgets",
+      "responses-tick-outside-told",
+    ],
+    "an onViolation that throws on a late response, found by the 0.1 runtime: it was called, so the response counts as reported, and the next step is taken": ["responses-entered-after-hook"],
+    "a tick at a clock that went back observes nothing: what the host's tz data differs in is reported once, by the next step": [
+      "tick-clock-back",
+      "tick-clock-back-observed",
+    ],
+    "a tick before the ranges of the date clocks: outside_date_range told once, the instant as it was, and a step below it refused": [
+      "tick-before-ranges-refused",
+      "tick-before-ranges-passes",
+    ],
+    "a retry's StepError with two breaches of one text, one recorded before and one new, gives the record of each by its occurrence, index for index (the first message's timeout first)": [
+      "steperror-ids-equal-exchanged",
+      "steperror-ids-by-text",
+    ],
+    "two timed properties of one trigger: each response reported once, at its own bound": ["responses-one-property"],
+    "a step refused alone three times: the response is reported once": ["responses-refused-alone"],
+    "a unit deferred for a receipt three times: the response is reported once": ["responses-deferred-forgotten"],
+    "a tick on a payload with the entry of a response answered: dropped, and committed": ["responses-tick-uncommitted"],
+    "the instance of a refused unit's commit: the field 'entries' is in no list": ["instance-field-unlisted"],
+    "A3, an episode begun on a unit's second member, then steps in it": ["a3-range-late"],
+    "A5, an episode begun on a unit's second member, then steps in it": [
+      "a5-host-instant",
+      "a5-never-absorbed",
+    ],
+    "recurring moves back, each committed and reported: the run keeps none of the occurrences its committed instance absorbed": ["occurrences-kept"],
+    "each StepError's ids give the record of each of its breaches, index for index": [
+      "steperror-ids-misaligned",
+      "steperror-ids-left-undefined",
+      "steperror-ids-none",
+    ],
+    "a durable runtime's StepError with a breach whose record's id its ids lack": ["rethrow-ids-missing"],
+    "a tick where the host agrees ends the episode, and the next one, found by a tick, is stored: a later run finds no other": ["zone-ledger-not-compared"],
+    "the durable runtime, the host's externals a frozen object: the external is called, and its answer taken": ["externals-frozen-refused"],
+    "the durable runtime: each hook is read each time it is called, so one that puts another in its place is called no more": ["externals-read-once"],
+    "serveHttp: an onError whose getter throws, at a timer's refused step: written once to standard error": ["http-onerror-getter-thrown"],
+    "serveHttp: counters and externals that are the static methods of a class are read": [
+      "class-externals-lost",
+      "class-counters-lost",
+    ],
+    "fresh.avoid is called as a method of its object": ["avoid-detached"],
+    "a snapshot at a clock that went back gives the state as committed": ["snapshot-throws-back"],
+  },
+  "copies": {
+    "on a port whose broker redelivers, a retry whose commit left the response horizon is not run (Q10)": [
+      "copy-input-unmonitored",
+      "monitors-not-stored",
+      "broker-ids-unkept",
+      "seen-monitor-ignored",
+    ],
+    "a copy's breach is on its delivery, its acknowledgement, and the response recorded": [
+      "copy-out-of-place-unchecked",
+      "copy-breach-not-answered",
+    ],
+    "a port with a dead letter and no redelivery: two copies, one dup, the second beyond it": [
+      "copy-budget-unspent",
+      "dead-letter-redelivers",
+      "g1x-spend-past-budget",
+      "g1x-beyond-early",
+    ],
+    "the ids seen on a port are bounded by the id horizon (Q10), and a queue's last id goes with them": ["seen-unbounded"],
+    "a keyed port's queue whose last id left the ids seen goes with it (Q10: the queues kept are bounded by the ids)": ["last-unbounded"],
+    "a unit handed again is counted against its port's budget by a commit before its hand-off": [
+      "copy-output-uncounted",
+      "copies-default-none",
+      "copies-default-skips-unheard",
+      "count-not-committed",
+      "g1x-count-other-port",
+    ],
+    "by default a unit handed again to a learned VIZ peer is not counted": ["copies-default-counts-vizpeer"],
+    "after an attempt answered without fencing headers (a takeover whose answer was lost), each later hand-off of the unit is counted": [
+      "copies-peer-by-port",
+      "copies-unheaded-answer-vouches",
+    ],
+    "a unit handed again after a restart, its earlier attempts unheard, is counted at each hand-off": ["copies-restart-vouched"],
+    "a unit taken without fencing headers forgets the port's VIZ peer": ["copies-peer-kept-outside"],
+    "the option … is refused": ["id-horizon-zero"],
+    "a broker's redelivery on a provides port without dedup: taken, and no copy beyond the dup budget": ["redelivery-counted-as-copy"],
+    "an id repeated within a unit on a requires port is a copy, counted against the port's dup budget": ["unit-copy-unseen"],
+    "two copies the component rejects, one dup on the port: neither spends it": ["copy-monitor-rejected"],
+    "a receiver that ignores copies (copies: false) is handed the unit again with no count": ["copies-option-ignored"],
+    "a crash after the count and before the hand-off hands no copy; the next run counts it again": ["count-after-handoff"],
+    "a copy whose dedup record left the retention is reported (Q10), and not run": [
+      "record-drop-unchecked",
+      "records-unbounded",
+      "dropped-unrecorded",
+    ],
+    "a prune keeps, in order, the dropped records whose number their own port still keeps among its ids seen": ["dropped-set-other-port"],
+    "a later run reports it again with the same id (no generation in it)": ["finding-id-per-run"],
+    "the finding is reported once within the run, and every attempt throws it with the same id": ["finding-reported-twice"],
+    "a finding reported and dropped from the payload is not committed again by a later attempt, which throws it with its id": ["finding-committed-again"],
+    "a copy that is not the queue's last message is a copy out of place, and beyond the budget": ["g1x-count-other-port"],
+    "on a dedup port, a copy of a message taken is replayed and spends the port's dup": ["g1x-seen-copy-unspent"],
+    "a new id among 300000 ids seen gets the next number, with no error": ["ids-max-spread"],
+    "the monitors survive a restart: the budget spent stays spent, and the queue's last id stays known": [
+      "queues-per-id-unbounded",
+      "last-id-by-copy",
+    ],
+    "one id in many conversations: one queue kept per id kept": ["queues-per-id-unbounded"],
+    "with holds and no tombstone, an operator's stop record written after the run's first reads is found by the next commit, which lifts the holds (O2": ["hold-listing-once"],
+    "on a dedup port, a message first rejected, then taken, is no copy: no breach, no dup spent": ["rejected-id-copy-dedup"],
+    "on an exchange port with dedup, a copy given a key whose record left the retention is reported (Q10), and not run": ["exchange-record-key"],
+    "on a keyed dedup port, a copy in another conversation than its original is reported once (Q10), under one id, and not run": ["copy-other-conversation-run"],
+    "a unit member whose dedup record an earlier member of the unit dropped is reported (Q10), and the unit is not run": [
+      "unit-record-drop-unchecked",
+      "record-gone-told",
+    ],
+    "a unit stopped by the finding within it: its earlier member's breach is committed and reported first, with its occurrence's id, then the finding with its own, and the unit is not run": [
+      "unit-finding-drops-earlier",
+      "unit-finding-before-earlier",
+    ],
+  },
+  "settle": {
+    "a held unit behind the head one is not settled lost either": ["lost-on-held"],
+    "receive: a message in flight stays in the outbox, and is handed until it is taken, when its client's crossing message was rejected": ["rejected-moves-nothing"],
+    "a unit deferred and given up is a send of its client: the next one implies no receipt": ["a-unit-deferred-moves-nothing"],
+    "a unit of two deferred and given up is a send of its client: the next one implies no receipt": ["of-a-unit-the-first-moves"],
+    "a message turned away moves the side of its own client alone": ["a-unit-turned-away-moves-another-side"],
+    "a message whose client opened its conversation before the last one ended is taken, and the one in flight is handed until it is answered": ["starts-at-initial"],
+    "after a clean stop (its record lifts the hold), a unit the earlier run handed is not settled by an answer lost": ["lost-after-clean-stop"],
+    "a step taken from a report of the restart hands the earlier run's unit marked again, and a loss does not settle it": ["again-marked-late"],
+    "what a lazy receipt leaves of a unit is handed marked again, uncounted to the VIZ store that answered it": [
+      "again-whole-unit",
+      "heard-dropped-in-part",
+      "copies-first-deferral-counted",
+    ],
+    "count: the store throws once: its error thrown, nothing handed, and the next wake hands the unit again": ["count-error-wedges"],
+    "taken: the store throws once: its error thrown, the unit reported unknown, and the next wake hands the unit again": ["settlement-error-wedges"],
+    "taken: a later attempt answered lost does not settle it": ["settlement-error-forgotten"],
+    "a stale run's lost, the store throwing before it is judged: a later loss does not settle the unit": ["settlement-error-unjudged"],
+    "an earlier deferral does not vouch for that attempt": ["check-error-unheard"],
+    "the check after a hand-off cannot read, its transport answers: reported unknown once, the first error thrown": ["check-error-unreported"],
+    "order none, copies by their original's first take": ["copy-origin-by-index"],
+    "the check after a hand-off cannot read, the answer come: handed again, not settled lost": ["check-error-wedges"],
+    "a unit settled from the report of its count is not handed, the next one is, and the report's error is thrown": ["handed-after-report"],
+    "order none: m1, m2, and two copies of m1 under dup 1: the breaches": ["copy-order-ignored"],
+    "order none, a copy in another conversation than its original stays out of place": ["copy-conversation-ignored"],
+    "an entry taken from the report of a store breach during the restart's checks is refused, and no unit of an earlier run is settled lost": [
+      "restart-cut-started",
+      "restart-started-early",
+    ],
+    "a read that throws after the checks of a restart cuts no other instance": ["restart-read-cuts-all"],
+    "a count committed whose check cannot read is the count of the next hand-off: 1 copy, no breach": ["count-committed-again"],
+    "a count whose commit threw is made at the next wake": ["count-uncommitted-kept"],
+    "the read after the report of a count throws: the publisher is free, the unit handed at the next wake on the same count": ["count-reread-wedges"],
+    "a hand-off after the report of its count echoes the fence of the step taken from it": ["report-echo-stale"],
+    "a unit deferred, partly settled by a lazy receipt: what is left waits for the release": [
+      "hold-whole-unit",
+      "deferral-hold-ignored",
+    ],
+    "the hold of an earlier hand-off of a unit is none": ["hold-stale-attempt"],
+    "a settlement committed whose check cannot read: settled, not reported unknown, and the next unit handed at the next wake": ["settled-reported-unknown"],
+    "a settlement cut by the store, the onUnknown throwing: the store's error is thrown": ["cut-settlement-host-error"],
+    "what a lazy receipt leaves of a unit the earlier run handed is not settled lost": ["unknown-first-entry"],
+    "the head unit of every queue of the earlier run, answered lost, stays in flight": ["unknown-first-queue"],
+    "after a clean stop, a unit behind the head one, which no run handed, is settled lost": ["unknown-every-unit"],
+    "the check after a hand-off cannot read, the last try answered without the headers: counted when handed again": ["check-error-bare"],
+    "the transport threw and the check cannot read: a later loss does not settle the unit": ["threw-not-noted"],
+    "the peer learned, a unit another store deferred is counted when handed again": ["deferral-other-store"],
+    "order none: a copy within its unit, copies of a unit's members, and of an id taken anew in another conversation, are in place": [
+      "copy-within-unit",
+      "first-one-of-unit",
+      "first-take-oldest",
+    ],
+    "no peer learned, a unit deferred then handed again": ["deferral-resets-heard"],
+    "a publisher that goes on after its count's report threw, and hands the next unit, leaves nothing owed": ["count-handed-owed"],
+  },
+  "operator": {
+    "a unit handed again six times, five beyond its port's budget, is one finding, with an id of its own": ["copies-finding-each-count"],
+    "the next run reports it once, under the same id": ["copies-finding-each-run"],
+    "a finding no host was told is pending once, and the next run reports it once": [
+      "copies-finding-pending-again",
+      "copies-finding-unrecorded",
+    ],
+    "once reported, it is pending no more, whatever is counted after it": ["copies-finding-told-pending"],
+    "what is left of a unit settled in part keeps its finding": [
+      "copies-finding-part-new",
+      "copies-finding-of-replays",
+      "operator-named-by-messages",
+      "operator-named-by-the-first",
+    ],
+    "another unit beyond the budget is another finding": ["copies-finding-any-unit"],
+    "the copies beyond the budget of a reply, and of its replay, are two findings": ["copies-finding-of-replays"],
+    "what is left of a unit is the same finding in the next run, with the same text": ["copies-finding-two-texts"],
+    "each of them is counted by a commit before its hand-off, whose trace names the finding": ["copies-finding-unnamed"],
+    "taken: the command given again settles nothing": ["operator-any-unit"],
+    "a unit of two is settled whole, by its name, and not by the key of an entry": [
+      "operator-part-of-unit",
+      "operator-named-by-the-last",
+    ],
+    "the id of its message: refused, with nothing logged or changed": ["operator-named-by-messages"],
+    "two units of one commit, in two ports: each has its name, and is settled by it alone": ["operator-named-by-the-commit"],
+    "two units of one commit, in two conversations: each has its name, and is settled by it alone": [
+      "operator-named-by-the-port",
+      "operator-first-queue",
+    ],
+    "the name of a unit gives its port and a hash of the store and the queue, not the conversation": ["unit-name-of-any-store"],
+    "a name that two heads have: the command is refused, nothing logged or changed": ["operator-name-of-two"],
+    "order none, A left of A,B,C: one finding, with one id and one text": ["copies-finding-tells-the-rest"],
+    "a unit refused for ever, its last message taken between two rounds: told once, and settled by the name of the notice": ["refused-rounds-by-last-entry"],
+    "no reason: refused, with nothing logged or changed": ["operator-no-reason"],
+    "neither taken nor lost: refused, with nothing logged or changed": ["operator-any-word"],
+    "lost, while run 1 may still hand it: refused, naming the run, with nothing logged or changed": ["operator-lost-unfenced"],
+    "lost, before the run's first commit: refused while run 1 may hand the unit, taken once its stop record is written": ["operator-stops-not-listed"],
+    "taken: the operator settles it, and the next unit is handed": [
+      "operator-taken-waits",
+      "operator-next-unhanded",
+    ],
+    "taken: one line, written before the commit, says what was asserted": ["operator-log-after"],
+    "taken: R4's hold stays with the settled unit while run 1 has no stop record": ["operator-lifts-hold"],
+    "taken: it is no answer of the receiver: no peer learned or forgotten, no fence raised": ["operator-forgets-peer"],
+    "the commit's trace holds the assertion": ["operator-trace-empty"],
+    "taken: counted (": ["operator-not-counted"],
+    "a settlement committed whose check cannot read: the attempt ended, the settlement counted, and the next wake hands the next unit": [
+      "operator-attempt-goes-on",
+      "operator-cut-goes-on",
+    ],
+    "a settlement as lost whose commit throws, applied, then a try: the attempt writes nothing more": ["attempt-lives-after-throw"],
+    "a settlement the store refused: the attempt goes on, nothing is counted, and its answer settles the unit": [
+      "attempt-over-after-any-throw",
+      "operator-refused-counted",
+    ],
+    "an attempt that finds the store unreadable after such a commit is over for good, and its unit is handed again, counted, and not settled lost by that attempt's word": [
+      "attempt-lives-unread",
+      "attempt-over-not-kept",
+      "attempt-over-known",
+      "attempt-over-vouched",
+    ],
+    "an attempt whose instance is quarantined is over, and its transport is told once": [
+      "attempt-lives-quarantined",
+      "attempt-end-untold-quarantine",
+    ],
+    "a reply that settles the unit in flight, its commit applied and thrown from: the attempt writes nothing more": ["attempt-end-untold-settled"],
+    "a reply that settles the unit in flight, then the next unit handed: the attempt is over from there, and told so": ["attempt-end-untold-step"],
+    "an attempt whose instance is of a run that stopped is over, and its transport is told once": ["attempt-end-untold-stop"],
+    "a unit settled while its publisher was at π1 is not handed, and the next one is": ["operator-at-pi1-handed"],
+    "an ack that is a method of its options is called as one": [
+      "ack-bare",
+      "ack-bare-unit",
+    ],
+    "serveDurable, a unit deferred for an hour, then settled by the operator: the adapter is idle at once, and sends it no more": ["http-pause-outlives"],
+    "serveDurable, a unit deferred for an hour, settled by the operator before that answer: the adapter is idle at once, and sends it no more": ["http-deferral-pause-after-end"],
+    "serveDurable, a unit refused, its next try an hour later, settled by the operator before that answer: the adapter is idle at once, and sends it no more": ["http-retry-pause-after-end"],
+    "the transport told by a settlement that its attempt is over, which enters there: told once, outside that entry, whose hand-offs and errors are its own": ["attempt-end-told-within"],
+    "the transport told by a settlement that its attempt is over, which throws there: told once, outside that entry, whose hand-offs and errors are its own": ["attempt-end-error-thrown"],
+    "the transport told by a settlement that its attempt is over, which rejects there: told once, outside that entry, whose hand-offs and errors are its own": ["attempt-end-rejection-lost"],
+    "the quarantine of \"a\" ends the attempts of that instance alone": ["attempt-end-by-prefix"],
+    "serveDurable, a unit answered 400 and settled by the operator in the pause after: no connection is opened for it again": ["http-try-after-end"],
+    "serveDurable, a unit answered 503 and settled by the operator in the pause after: no connection is opened for it again": ["http-deferred-try-after-end"],
+    "two units settled one after the other: no attempt of theirs lives again": ["operator-attempt-lives-again"],
+    "the command given from the report of the restart settles the unit an earlier run handed: the next, handed by none, is no copy": ["operator-next-a-copy"],
+    "a unit handed from the log of its command: refused, nothing changed, and given again it ends that attempt too": [
+      "operator-log-hands",
+      "operator-refused-counted",
+    ],
+    "a host whose \"outside\", asked in the settlement's commit, hands the unit: refused, nothing changed": ["operator-commit-hands"],
+    "the attempt of a unit partly settled since its hand-off, answered and held, is over with the command": ["operator-answered-lives"],
+    "lost: the instance is as after an answer lost": ["operator-as-taken"],
+    "taken: the instance is as after an answer taken": ["operator-as-lost"],
+    "a replay's copy is settled by the operator, in the instance too": ["operator-replay-by-id"],
+    "lost, with the stop record of one earlier run of two: refused, naming the other": ["operator-any-stop"],
+    "the command given after a restart whose hand-off was cut settles the unit an earlier run handed: the next, handed by none, is no copy": ["operator-taken-undrained"],
+    "an answer on another queue that comes during a command settles its unit, and both queues go on": ["operator-taken-undrained"],
+    "a command after the stop, or before the restart: refused, with nothing logged": ["operator-not-alive"],
+    "a command that gives no instant is logged and recorded with one": ["operator-no-instant"],
+    "a command from the report of the count, before the hand-off: the line says of none under way": ["operator-count-under-way"],
+    "a command given from the hand-off settles the unit, and the queue goes on": [
+      "operator-answer-after",
+      "operator-handoff-wedges",
+    ],
+    "a command within a hand-off whose check cannot read: the unit is not reported unknown, and the next is handed at the wake": ["operator-cut-told-unknown"],
+    "lost, of a unit whose commit record was released: refused by what the store still shows, and said so": ["operator-bound-as-fact"],
+    "serveDurable, a settlement as lost whose commit throws, applied, while the attempt waits for its socket: no request of it is written": ["operator-http-tries-go-on"],
+    "the attempt under way is ended by the command, and its log line says so": ["operator-attempt-unsaid"],
+    "an answer that comes during a command that is refused settles the unit": ["operator-refusal-unpaid"],
+    "a unit refused for ever: the operator is told its name, its messages, and the command": ["operator-unit-unnamed"],
+    "a unit recorded and never answered: the operator is told its name, its messages, and the command": ["operator-recorded-unnamed"],
+    "the attempt of a unit partly settled since its hand-off, under way, is over with the command": ["operator-attempt-partly-left"],
+    "a command 'taken', whose unit is handed from the log: refused, nothing settled, one line logged": ["operator-handed-taken-unseen"],
+    "a command 'taken', a port of the service with retention by age, whose unit is handed from the log: refused, nothing settled, one line logged": ["operator-handed-aged-unseen"],
+    "a log that is a method of the command is called as one": ["operator-log-bare"],
+  },
+  "stderr": {
+    "a unit of an odd name, settled by the operator: neither the key of a conversation nor a field of a message on standard error": ["unit-name-tells-the-queue"],
+    "a map's timer late, of an odd name: standard error says it": [
+      "late-entry-key-told",
+      "said-breach-raw",
+    ],
+    "a map's timer late, of an odd name, over serveHttp: standard error says it": ["late-entry-key-told-0.1"],
+    "a map's timer late, by a clock of 1e22 ms: standard error says it": ["late-entry-key-exponent"],
+    "a map's timer late, its key like the text: standard error says it": ["late-entry-key-to-its-quote"],
+    "a map's timer late, with hooks: the hook is given the whole text, once, and standard error nothing": ["late-entry-key-from-the-hook"],
+    "the host's onError throwing, of an odd name, over serveHttp: neither the key of a conversation nor a field of a message on standard error": ["late-entry-key-told-by-a-throw"],
+    "the host's onError rejecting, of an odd name, over serveHttp: neither the key of a conversation nor a field of a message on standard error": ["late-entry-key-told-by-a-rejection"],
+    "a map's timer late, the host's onError throwing what it was given, over serveHttp: standard error says it": ["late-entry-key-thrown-back"],
+    "a map's timer late, the host's onError rejecting with what it was given, over serveHttp: standard error says it": ["late-entry-key-rejected-back"],
+    "a store that lost a record, found by the restart, of an odd name: standard error says it": ["restart-store-breach-silent"],
+    "a store that lost a record, found by a request: standard error says it": [
+      "restart-store-breach-for-ever",
+      "request-store-breach-silent",
+    ],
+    "a map's timer late, a separator in its key: neither the key of a conversation nor a field of a message on standard error": [
+      "untravelled-key-told",
+      "late-entry-key-to-its-line",
+    ],
+    "a key no header carries: neither the key of a conversation nor a field of a message on standard error": ["untravelled-key-told"],
+    "a key with a space at its end: standard error says it": ["untravelled-key-unnamed"],
+    "a store breach found by an entry the clock takes at the restart, which lets it through to an entry of `schedule`: written once": ["restart-breach-twice"],
+    "a request on an odd name, the store throwing: no control character on standard error, and what a line shows reads back as the name": [
+      "said-quote-as-is",
+      "said-one-order-alone",
+      "said-backslash-as-is",
+      "said-form-unsaid",
+    ],
+    "the host's hooks are given an odd name as it is": [
+      "hook-notice-escaped",
+      "hook-breach-escaped",
+      "hook-store-breach-escaped",
+    ],
+    "a map's timer late, a separator in its key: standard error says it": [
+      "hook-breach-escaped",
+      "late-entry-key-to-its-line",
+    ],
+    "a unit whose message's id has half of a pair: standard error says it": ["said-half-pair-raw"],
+    "a request on an odd name, the store throwing: standard error says it": [
+      "said-paragraph-raw",
+      "said-control-raw",
+      "said-newline-raw",
+      "said-order-raw",
+    ],
+    "the host's onError rejecting, of an odd name, over serveHttp: standard error says it": ["said-onerror-rejects-raw"],
+    "the host's onLost rejecting, of an odd name, over serveHttp: standard error says it": ["said-onlost-rejects-raw"],
+    "a stop record not written, its error of odd words: standard error says it": ["said-stop-record-raw"],
+    "a key no header carries, of a unit of two messages: standard error says it": ["untravelled-key-first-named"],
+    "an instance no path names: neither the key of a conversation nor a field of a message on standard error": ["dot-instance-key-told"],
+    "an answer with no headers, on a port bound to a store: neither the key of a conversation nor a field of a message on standard error": ["bound-answer-key-told"],
+    "a unit refused as fenced by a stale run: neither the key of a conversation nor a field of a message on standard error": ["stale-fence-key-told"],
+    "a map's timer late, of an odd name: no control character on standard error, and what a line shows reads back as the name": ["said-notice-raw"],
+    "the store's public key: standard error says it": ["said-key-escaped"],
+    "a unit of an odd name, settled by the operator: the scene is played to its end": ["transport-holds-the-loop"],
+  },
+  "owes": {
+    "two answers that wait for a step's window, the first cut by the store: the second is settled at the step's end": ["drain-settlement-cuts"],
+    "a tick at a clock that went back is refused, as a step is: the instance is owed, and as it was": [
+      "tick-told-not-owed",
+      "tick-clock-back-unmarked",
+    ],
+    "a message, the store throwing at operation …, then a wake: the next entry gives the host what is owed, and the host gets what the run without the error gives": [
+      "owes-read-unmarked",
+      "owes-not-told",
+    ],
+    "a message, the store throwing at operation …, then a wake: the next entry gives the host what is owed": [
+      "owes-commit-unmarked",
+      "owes-not-paid",
+      "owes-reported-twice",
+      "owes-units-for-ever",
+      "owes-forgets-flight",
+    ],
+    "the first message after a restart, the store throwing at operation …, then a wake: the next entry gives the host what is owed, and the host gets what the run without the error gives": ["owes-stops-unmarked"],
+    "a message, the clock throwing at operation …, then a wake: the next entry gives the host what is owed": ["owes-clock-unmarked"],
+    "a message, the store throwing at operation …, then a retry from the index: the next entry gives the host what is owed, and the host gets what the run without the error gives": ["owes-rest-drains"],
+    "a message, the store throwing at operation …, then a tick: the next entry gives the host what is owed": ["owes-tick-unpaid"],
+    "the restart, the store throwing at operation …, then a wake: the next entry gives the host what is owed, and the host gets what the run without the error gives": ["owes-dropped-before-read"],
+    "a message, the store throwing at operation …, then a step refused by throwing: the next entry gives the host what is owed, and the host gets what the run without the error gives": ["owes-refused-unpaid"],
+    "a restart whose store goes back on one instance at its read 2: that one is quarantined, the other's timer armed and unit handed": ["restart-breach-cuts"],
+    "a restart whose store goes back on one instance at its read 2, the report of it throwing: that one is quarantined, the other's timer armed and unit handed": ["restart-breach-hook-lost"],
+    "a hand-off refused as fenced, the stop record not written: the run is stopped, and the notice says the fence": ["fenced-notice-lost"],
+    "a loss that settles nothing on an owed instance: its timer is armed, and the unit still owed": ["owes-units-dropped"],
+    "a message, the store throwing at operation …, then an answer: the next entry gives the host what is owed": ["owes-settlement-unpaid"],
+    "a settlement ended by an error of another instance's store arms what its own instance owes": [
+      "owes-unknown-unpaid",
+      "payment-cut-by-unknown",
+      "settlement-error-of-another",
+    ],
+    "a message, the store throwing at operation …, then a request of a stale run: the next entry gives the host what is owed": ["owes-stale-unpaid"],
+    "a timer, the store throwing at operation …, then a tick whose report throws: the next entry gives the host what is owed": ["owes-tick-report-cuts"],
+    "an owed instance a later run has fenced: the wake arms and hands nothing, and the run stops": ["owes-unchecked"],
+    "a timeout, the store throwing at operation …, then a tick: the next entry gives the host what is owed": ["owes-rest-arms-only"],
+    "an error of the host in an entry whose own error cannot hold it is a notice": [
+      "owes-clock-at-once",
+      "thrown-firing-no-drain",
+    ],
+    "a timer whose step reads NaN is owed, and armed at the next entry": [
+      "owes-clock-at-once",
+      "clock-reading-unmarked",
+    ],
+    "a frozen Error thrown by a callback, then another error: the first is thrown, the second is in a notice": ["host-error-swallowed"],
+    "a frozen StepError thrown by a callback, then another error: the first is thrown, the second is in a notice": [
+      "host-error-unheld",
+      "entry-first-error-only",
+      "steperror-hook-full",
+    ],
+    "a timer whose step retention by age refuses for its clock is owed, and armed at the next entry, not by its own": ["aged-xi-unmarked"],
+    "an error of the store that is no object is known as the store's": ["owed-error-value"],
+    "an onOwed that throws does not hide the store's error": ["owed-hook-hides"],
+    "the host is not told that a quarantined instance is owed": [
+      "owed-told-after-stop",
+      "owed-told-quarantined",
+    ],
+    "a store breach of another instance met in a payment's callback does not cut the payment": ["breach-of-another-cuts"],
+    "an `undefined` a callback threw, given to the error of the entry": ["entry-undefined-lost"],
+    "a step taken from the schedule of another step's first timer: the host has the timers that are due": [
+      "payment-arms-stale",
+      "step-timers-stale",
+    ],
+    "a firing refused on an instance whose publisher the host goes on cutting: its timer is armed again by the next wake, not by its own end, and nothing is lost": ["publisher-cut-unowed"],
+    "a unit whose transport threw is left to the wake onUnknown asks for, not owed as well": ["publisher-handed-owed"],
+    "a timer whose step reads a clock that went back is owed, and armed at the next entry": ["clock-back-unmarked"],
+    "a tick refused by the host's error, then ended by a store breach: the breach has that error with it": [
+      "entry-errors-lost",
+      "tick-refusal-lost",
+    ],
+    "a StepError with a hookError of its own thrown by two entries carries the other error of its own entry only": [
+      "entry-errors-stale",
+      "entry-hook-own-taken",
+    ],
+    "the cause of an error let through alone, its object thrown again since: what came with it is given": [
+      "entry-errors-through-lost",
+      "entry-error-itself",
+      "entry-through-cause-bare",
+    ],
+    "the same, the entry with another error of its own: the host gets every error, ack is down, EIO once, onBreach is down": ["entry-errors-over"],
+    "an instance goes on owing while its payment runs, a step taken from it included": ["owes-dropped-mid-payment"],
+    "a wake nested in a step's window on an owed instance keeps the mark, and the step's end hands the unit": ["owes-dropped-nested"],
+    "a store that gives an older state after a step taken in the payment: quarantined, and no other timer armed": ["payment-recheck-dropped"],
+    "a loss that settles nothing on an owed instance, the host's schedule throwing: that error is thrown, and the payment made": ["payment-unknown-host-lost"],
+    "a tick that commits a breach, with no onBreach, whose payment meets an error of the host: a StepError with the breach's id": ["tick-breach-unidentified"],
+    "a loss that settles its unit on an owed instance pays": ["owes-loss-unpaid"],
+    "Beat at a clock that went back leaves its instance owed": ["clock-back-timer-only"],
+    "a StepError thrown by two entries carries the other error of its own entry only": ["entry-hook-stale"],
+    "a step refused by throwing, whose observation the store does not commit: the host gets every error, onViolation is down, EIO once": ["entry-own-error-lost"],
+    "a request of a stale run, whose payment finds a store breach: the host gets every error, refused (R3), store breach on 'x'": ["entry-refusal-lost"],
+    "a late step with no onBreach, an ack, a schedule and a transport that throw: the host gets every error, ack is down, schedule is down, transport is down": ["steperror-first-hook-only"],
+    "a StepError of the host's own, with a hookError, then a transport that throws: the host gets every error, its own cause, its own hook, transport is down": ["steperror-hook-full"],
+    "the notice of an error that cannot hold two others names both": ["notice-first-only"],
+    "an ack that throws at a late step, with no onBreach: one error, and nothing with it": ["entry-cause-again"],
+    "an ack that throws: one error, and nothing with it": ["entry-error-itself"],
+    "a publisher cut by the host's hook at the restart: the unit is owed, the host told, and it is handed at the next wake": ["restart-cut-unowed"],
+    "a read, the store throwing at operation …, then a wake: the next entry gives the host what is owed": ["owes-read-marks"],
+    "a read makes one operation of the store": ["owes-read-clock"],
+    "a question about a sender that is refused, with no error, leaves the instance owing": ["owes-refused-sender"],
+    "a question about a sender that is refused, then a wake: played with no error, everything is given": ["owes-sender-allowed"],
+    "a step nested in the hand-offs of another: a unit in its pause is handed once more, not twice": [
+      "pause-ignored-by-wakes",
+      "pause-holds-steps",
+      "pause-twice-by-step",
+    ],
+    "a unit in its pause is handed again by a step taken alone, or once the pause ends": [
+      "pause-outlives-hand-off",
+      "pause-unit-no-step",
+      "pause-timer-no-step",
+    ],
+    "a request the protocol rejects, or one beyond max, hands no unit in its pause": ["pause-refused-step"],
+    "a retry refused by a finding, whose payment finds a store breach: the host gets every error, left the response horizon, store breach on 'x'": ["entry-finding-lost"],
+    "the error of a clock gone back holds no runtime a host would write out": ["clock-back-shows-runtime"],
+    "an error object thrown by two entries, the second time by a step that found a breach": ["entry-cause-stale"],
+    "a StepError thrown by two entries, an `undefined` with it at the first only": ["entry-hook-undefined-stale"],
+    "a StepError given a hookError and a hostError, thrown again by an entry with no other error, carries neither": ["entry-both-stale"],
+    "a unit answered while a firing is refused on an owed instance is settled at its end": ["refused-firing-no-drain"],
+    "a unit answered while a firing is refused by throwing on an owed instance is settled at its end": ["thrown-firing-no-drain"],
+    "a clock that fails in a step on y taken from a step on x leaves y owed and not x": ["clock-error-of-another"],
+    "a recovery of 6 queues whose transport answers at once, cut by nothing: each unit handed once": ["settlement-pumps-all"],
+    "a recovery that a publisher cuts owes what it leaves": ["pump-forgets-cut"],
+    "a message ended by an error of another instance's store settles the answer that waited for its window": ["error-of-another-cuts"],
+    "an external lets a RuntimeError through that came with another error: a notice gives it": ["external-came-lost"],
+    "an error whose setter throws thrown by a callback, then another error: the first is thrown, the second is in a notice": ["frozen-error-replaced"],
+    "a StepError that refuses the hook's error alone thrown by a callback, then another error: the first is thrown, the second is in a notice": ["error-half-attached"],
+    "an error whose getter throws thrown by a callback, then another error: the first is thrown, the second is in a notice": ["error-getter-thrown"],
+    "a frozen StepError an external throws is the step's error": ["frozen-ids-assigned"],
+    "a stop called from the first schedule of a payment of two timers and two breaches: nothing is given after it, and the next run gives them all": [
+      "stop-arms-the-rest",
+      "stop-reports-the-rest",
+    ],
+    "a tick, the store throwing at operation …, then a wake: the next entry gives the host what is owed": ["owed-error-swallowed"],
+    "a wake whose read of the queues gives an older state finds the breach": ["pump-unchecked"],
+    "a recovery of 6 queues whose transport answers at once, cut by a publisher, a unit taken next,: each unit handed once": ["covered-any-mark"],
+    "an answer for another queue that waits for a settlement's window is settled at its end": ["settlement-no-drain"],
+    "a transport that throws at the restart, then a store breach on its instance: the restart ends with the transport's error": ["restart-errors-before-breach"],
+    "a message, the store throwing at operation …, then a tick: the next entry gives the host what is owed, and the host gets what the run without the error gives": ["owes-rest-drains"],
+  },
+  "edges": {
+    "an Error thrown by the clock, then by the store, in one step: the store cuts the entry, and the answer waits for the next": [
+      "store-error-as-clocks",
+      "store-error-told-as-clocks",
+    ],
+    "copies takes an entry (Stop) at every call and answers true": ["copies-asked-again"],
+    "copies takes an entry": [
+      "copies-answer-undefined",
+      "copies-step-unseen",
+      "copies-hand-off-unseen",
+      "copies-reread-uncounted",
+      "copies-reread-counted",
+    ],
+    "copies (answering false) leaves the instance quarantined: no unit is handed then, no copy counted": ["copies-quarantine-unseen"],
+    "over the runtime, every callback takes Stop at every call, the transport answering taken: each entry ends": ["clock-asked-until-still"],
+    "an answer taken while the clock cuts a step: settled at its end, which pays": ["clock-cut-drains-nothing"],
+    "answers that come while the ones before them are settled, each given again at each reading: one settlement for each attempt in flight": ["answer-settled-twice"],
+    "an answer taken while the clock cuts a tick: settled at its end, which pays": ["tick-clock-no-drain"],
+    "a reply given from the notice of a stale answer settles its unit, and the next is handed: that attempt goes on, and its answer settles it": ["stale-notice-ends-next"],
+    "an onBreach that cannot be read, nothing to report: the units of an owed instance are handed, and nothing is owed": ["breach-hook-unreadable-cuts"],
+    "a timer started again from a callback of the step that cancels it stays armed": ["disarm-restarted"],
+    "a timeout fired hands a unit in its pause": ["pause-timeout-no-step"],
+    "a message replayed as a copy by the step hands a unit in its pause": ["pause-replay-no-step"],
+    "an entry taken from onBreach in a payment quarantines the instance: that call is the last": ["quarantine-reports-the-rest"],
+    "an entry taken from schedule in a payment quarantines the instance: that call is the last": ["quarantine-arms-the-rest"],
+    "a store breach whose listing of the stop records throws undefined is reported and thrown": ["breach-listing-no-error"],
+    "a binds that throws at a hand-off, once, then a wake: every unit handed": ["binds-cuts-reserved"],
+    "a binds that takes a wake, which hands the unit: it is handed once": [
+      "binds-hand-off-unseen",
+      "copies-hand-off-unseen",
+    ],
+    "a binds that takes an entry which commits: it is asked once for the hand-off": ["binds-asked-again"],
+    "a notice of a stale answer from which the host stops the run: the settlement ends there": [
+      "stale-notice-after-stop",
+      "stale-notice-ends-next",
+    ],
+    "a notice of a stale answer from which the host finds the store gone back: the settlement ends there": ["stale-notice-after-quarantine"],
+  },
+  "errors": {
+    "a wake over HTTP that throws an error with a hostError whose getter throws, and another: both are written": ["http-several-first"],
+    "an error with 99,999 causes, let through two callbacks: thrown as it is, with none of its own causes as an error beside it": ["chain-recursion"],
+    "an error with 99,990 causes let through a callback brings what an entry gave the last of them": [
+      "chain-cut-short",
+      "chain-cut-near",
+    ],
+    "a wake over HTTP that throws several errors that hold themselves: the member is written, once": ["several-in-a-ring"],
+    "a wake over HTTP that throws an error with 20,000 others behind it: each is written, once": ["http-chain-recursion"],
+    "an error whose message getter throws, between two others: all three are given": ["error-message-thrown"],
+    "ack throws a revoked proxy: the error thrown is the first, and none is lost": [
+      "http-error-getter-thrown",
+      "error-class-thrown",
+    ],
+    "a list of errors without end is read up to the bound of the walk": [
+      "http-walk-unbounded",
+      "error-members-endless",
+      "errors-in-errors-endless",
+    ],
+    "a wake over HTTP that throws 100001 errors at once: each is written up to 100,000, and that there are more": ["http-walk-cut-unsaid"],
+    "serveHttp: a step that throws an error whose message getter throws is answered 500": ["http-answer-unreadable"],
+    "serveDurable: a step that throws an error whose message getter throws is answered 500": ["http-durable-answer-unreadable"],
+    "an error of runtime B's entry, let through a callback of runtime A's: it brings what it came with": ["chain-own-cause-given"],
+    "an error with a new cause at each reading, let through two callbacks: thrown as it is, with none of its own causes as an error beside it": ["getter-cause-given"],
+    "ack throws a SeveralErrors whose errors getter throws: the error thrown is the first, and none is lost": ["error-members-thrown"],
+    "an error with 2,000 errors, each held by 40 lists, let through a callback: each of the two entries reads it once": ["error-read-again"],
+    "a wake over HTTP that throws several errors and what came with them: all are written": ["several-with-dropped"],
+    "serveHttp: a step that throws a StepError whose getters throw: answered 500 at a request, reported at a timer": ["step-cause-unreadable"],
+    "an external that throws a RuntimeError whose message getter throws: a violation, told": ["runtime-error-message-thrown"],
+    "serveHttp: a step that throws a revoked proxy: answered 500 at a request, reported at a timer": [
+      "report-class-asked",
+      "answer-class-asked",
+    ],
+    "serveDurable: a step that throws a revoked proxy: answered 500 at a request, reported at a timer": ["durable-answer-class-asked"],
+    "an error of runtime B's entry, let through a callback of runtime A's after runtime C threw the same one alone: it brings what it came with": ["entry-through-another-runtime"],
+    "a wake over HTTP that throws 5000 plain objects, each with the next: each is written, within a bound": [
+      "text-large-always",
+      "http-text-each-its-own",
+    ],
+    "a wake over HTTP that throws an error: its cause and its hostError are read once each, by the entry": ["http-record-unused"],
+    "serveDurable: a step that throws a SeveralErrors whose errors have no end: answered 500 at a request, reported at a timer": ["http-odd-step-another"],
+  },
+  "error-bounds": {
+    "a plain object thrown is written whole, a large one by its first fields": [
+      "text-large-wider",
+      "text-large-bare",
+    ],
+    "5000 plain objects, each the cause of the next, in the notice of an entry: written within a bound": ["text-each-its-own"],
+    "2000 objects that hold one with 20,000 fields that are not enumerable, in the notice of an entry: written within a bound": [
+      "text-fields-uncounted",
+      "text-hidden-uncounted",
+    ],
+    "2000 objects that hold one whose JSON is a list of 20,000, in the notice of an entry: written within a bound": ["text-lists-uncounted"],
+    "the text of 10,000 fields:": ["text-wide-bare"],
+    "such a one, whose toJSON throws, in the notice of an entry: written within a bound": ["text-list-own-text"],
+    "the text of an array with a bigint": ["text-list-bare"],
+    "the text of an error whose message is an object with a text of its own:": ["text-message-own-lost"],
+    "the text of an error whose message is an error:": ["text-message-error-lost"],
+    "an error whose name and message are two such errors, 40 deep, in the notice of an entry: written within a bound": ["text-message-errors-opened"],
+    "a list of 5000 objects, each with such a one, in the notice of an entry: written within a bound": ["text-several-each-its-own"],
+    "serveDurable, a timer whose step meets 5000 such objects: each reported (5000), all within one bound": ["timer-text-each-its-own"],
+    "a thrown function that is a list of errors: its member is told (inside), and a later entry loses none of its errors": ["record-shared"],
+    "an ack that throws 0: it is thrown, and is no other error of its entry": ["entry-zero-twice"],
+    "an ack that throws an Error and a schedule that throws NaN: told once each": [
+      "gift-nan-unheld",
+      "gift-nan-kept",
+    ],
+    "a StepError given a NaN to carry gives it back to no later entry": ["gift-nan-kept-by-a-step"],
+    "an error given a NaN and then another carries both, and neither in a later entry": ["gift-nan-taken-as-own"],
+    "the text of an array with a bigint of a million digits' size": ["text-bigint-whole"],
+    "the text of an error whose message is an object that is turned into a text by Symbol.toPrimitive:": ["text-primitive-lost"],
+    "the text of an error whose message is a plain object of another realm": ["text-realm-object"],
+    "100 errors whose messages are one MiB each, in the notice of an entry: written within a bound": ["text-messages-whole"],
+    "a StepError that is the last value read is told itself, its cause being past the bound": [
+      "chain-own-step-lost",
+      "chain-last-step-lost",
+    ],
+    "a StepError the entry meets once the bound is spent is told by its cause": [
+      "chain-own-step-counted",
+      "chain-added-unread",
+    ],
+    "an error of 100,000 members, a StepError and an error with another: the reading leaves out none of the entry's own": [
+      "chain-lists-first",
+      "chain-depth-first",
+    ],
+    "a list that holds itself alone is told, once": ["chain-self-list-lost"],
+    "an empty list beside another error is told": ["chain-empty-list-lost"],
+    "a list that stops half way is told, and the member it gave": ["chain-half-list-lost"],
+    "a notice of a reading that was cut says so at its end": ["chain-notice-cut-unsaid"],
+    "an error with a hostError of its own, thrown by three entries: each gives it with its own and with the entry's": ["entry-own-host-lost"],
+    "an ack that throws NaN: it is thrown, and is no other error of its entry": ["entry-nan-twice"],
+  },
+  "nested": {
+    "seed …, round …: (a) the unit of": ["publish-unchecked"],
+    "seed …, round …: (a) ": ["breach-of-another-cuts-step"],
+    "seed …, round …: (b) … met the host's … is down": [
+      "entry-through-itself-only",
+      "entry-through-taken-off",
+    ],
+    "(b) an error that the host throws in two runs, at the restart of the second: it carries what the first run met with it": ["entry-stale-of-another-run"],
+    "seed …, round …: (b) the restart met the host's … is down": ["notice-first-error-only"],
+    "seed …, round …: (c) a unit of": [
+      "copies-entry-unseen",
+      "pause-rejected-step",
+    ],
+    "seed …, round …: (b) the restart met store breach on": ["restart-breach-let-through"],
+    "seed …, round …: (b) the restart gave ": ["entry-errors-swallowed-given"],
+    "seed …, round …: (b) … found a store breach on …, and gave ": ["entry-breach-dropped"],
+    "seed …, round …: (a) the run stopped, and no callback stopped it": ["breach-stops-run"],
+  },
+  "identity": {
+    "[identity] an occurrence reported under two ids": [
+      "known-all-dropped",
+      "a1-by-count",
+      "a1-absorbed-unobserved",
+    ],
+    "[identity] the payload keeps an occurrence the committed history has absorbed": ["a1-rearmed-kept"],
+  },
+  "http": {
+    "a repeated request is answered from the commit record, Idempotent-Replayed, nothing committed (Q8)": ["http-no-idempotency"],
+    "a repeated request that names its message by Idempotency-Key alone is a repeat of it": ["http-key-not-id"],
+    "the acknowledgement is the response, with Viz-Store and Viz-Generation": ["http-answer-no-viz"],
+    "the newer run's hand-off carries its generation and echoes the receiver's (Viz-Fence):": ["http-sender-no-echo"],
+    "a hand-off answered 412 stops the run (it is fenced), which writes its stop record": ["http-412-not-fenced"],
+    "a unit answered 409 by every try is lost, and the settlement takes the answering store's generation (R3): {}": ["http-lost-no-from"],
+    "a run that has stopped answers nothing": ["http-stopped-answers"],
+    "a hand-off on a port named 'constructor' with no peer URL is lost at once, not looked up through the prototype": ["http-peer-proto"],
+    "a restart that fails after arming the timers leaves none armed": ["http-start-leaves-timers"],
+    "a server whose port is taken is refused, and its run leaves no timer armed": ["http-listen-leaves-timers"],
+    "a VIZ hand-off of one message the step rejects is taken from the network: 200, and its body says rejected": ["http-one-not-unit"],
+    "a unit of one message answered 307 is not taken: tried again": ["http-one-taken-below-500"],
+    "a try whose answer never ends is cut at its timeout, its outcome unknown": ["http-no-deadline"],
+    "a close during the 5 s pause between tries cuts it short: the hand-off ends at once, sending nothing more": ["http-pause-not-cut"],
+    "an onError that rejects leaves no unhandled rejection": ["http-onerror-rejection"],
+    "a timer's breach, with no onBreach, is written to stderr with its commit's id": [
+      "http-timer-breach-dropped",
+      "http-timer-breach-no-id",
+    ],
+    "a timer's step refused for a violation, with no onViolation, is reported to onError": ["http-timer-violation-dropped"],
+    "a clock that closes the adapter in a timer's callback: no step is dispatched after the close": ["http-clock-close-dispatch"],
+    "a clock whose read 3 in a step closes the adapter: the step arms no timer after the close": ["http-clock-close-arm"],
+    "a clock that throws in a timer's callback": ["http-clock-throw-silent"],
+    "without onBreach, a transport that throws after a commit with a breach: a StepError with the breach and the cause": ["publisher-error-loses-breach"],
+    "the unit of a transport that threw stays in flight, and the next wake hands it again": ["transport-throw-wedges"],
+    "a refusal of a stale receiver run at one try, then of its current run, leaves the unit unknown, not lost (R3)": [
+      "lost-seen-not-judged",
+      "http-seen-dropped",
+    ],
+    "a hand-off whose request cannot be built is settled lost, and the next one goes": ["http-unwritten-unknown"],
+    "a close cancels the try in flight: the hand-off ends at once and its connection is closed": [
+      "http-answer-after-close",
+      "http-close-leaves-tries",
+    ],
+    "a server whose port is refused at once leaves no timer armed": ["http-listen-throw-leaves-timers"],
+    "the StepError carries the id of the commit that recorded the breach, the one a later run reports it with": ["steperror-no-id"],
+    "a peer's stop thrown through a transport is a host error: the transport's error is thrown (not the onUnknown's), and the publisher is freed": [
+      "peer-stop-lifecycle",
+      "unknown-error-replaces-transport",
+    ],
+    "a peer's store breach thrown through a transport is a host error: the transport's error is thrown (not the onUnknown's), and the publisher is freed": ["peer-breach-lifecycle"],
+    "after a close from onBreach, a hand-off with no peer URL is not settled lost": ["http-no-peer-after-close"],
+    "serveDurable: a body over 1048576 bytes is answered 413": ["http-body-uncapped"],
+    "a breach the adapter's onBreach reported does not also go to onError": ["http-timer-delivery-no-id"],
+    "a step that throws after a breach whose onBreach throws: both errors are reported": [
+      "steperror-hook-dropped",
+      "http-steperror-one-report",
+    ],
+    "a client's request whose entry fails past its take point gets no refusal: the connection is closed": [
+      "http-uncertain-refused",
+      "take-point-not-counted",
+    ],
+    "a retry found in the response index whose entry then fails gets no refusal: the connection is closed": ["index-take-not-counted"],
+    "a 5xx of a receiver outside VIZ is no proof the unit was not taken: its outcome is unknown": ["http-5xx-refusal"],
+    "a unit that its receiver took and answered 300: in flight, its outcome not known, not followed, and told": [
+      "http-redirect-refusal",
+      "http-redirect-silent",
+    ],
+    "a try that got no answer is the last of its hand-off": ["http-retry-copies"],
+    "serveDurable with maxBody 1024: a body of 4112 bytes is answered 413": ["http-max-body-ignored"],
+    "a run that stops while a try waits for its socket sends no byte of it": ["http-sender-no-flag"],
+    "after the run stops, no further try of a hand-off is sent": ["http-sender-tries-after-stop"],
+  },
+  "timers": {
+    "serveHttp on a port already taken: refused": ["listen-refused-uncaught"],
+    "serveHttp, an error of its server once it listens: not swallowed (undefined), and a request then is answered": ["listen-error-swallowed"],
+    "serveDurable, an error of its server once it listens: not swallowed (undefined), and a request then is answered": ["listen-error-ends-durable"],
+    "serveDurable, a timer held 1.3 s by right readings and one low reading at its deadline: it fires": ["http-early-callback-lost"],
+    "a clock that throws -0, at a reading of an entry within and at the arming after it: known as any other value": ["owed-zero-by-bits"],
+    "serveHttp, the clock, the callback's reading throws: the timer fires once": [
+      "timer-clock-uncaught",
+      "timer-clock-lost",
+      "timer-clock-silent",
+    ],
+    "serveHttp, the clock, it throws three times: the timer fires once": ["timer-clock-at-once"],
+    "serveHttp, an onError that steps, then closes at the report": ["timer-clock-two-handles"],
+    "serveHttp, the clock, the firing's reading throws: the timer fires once": ["timer-clock-firing-lost"],
+    "serveHttp, the clock, a clock back at the firing: the timer fires once": ["timer-clock-back-lost"],
+    "serveHttp, a clock whose reading throws as a step arms its timer cuts nothing of the step": ["timer-clock-cuts-step"],
+    "serveHttp, the clock, no whole ms: the timer fires once": ["timer-clock-part-ms"],
+    "serveHttp, a clock that stands 2 ms before a timer's deadline": [
+      "timer-low-trusted",
+      "timer-standing-polled",
+    ],
+    "serveDurable, a clock low from the arming on for 400 ms, at a pause of 20 ms: the timer fires": ["timer-low-at-arming"],
+    "serve…, … low …: the timer fires": ["timer-held-ten-times"],
+    "serveDurable, a clock put right once, and one low reading between that and a timer's deadline: the timer fires": ["timer-due-forgotten"],
+    "serveDurable, a clock put right once, 1.2 s before a timer's deadline, and one low reading at it: the timer fires": ["timer-low-as-standing"],
+    "serveDurable, a timer armed again before it fires: it fires once": ["timer-longest-wait"],
+    "serveHttp, the clock, a clock back by some ms at the firing, before the deadline alone: the timer fires once": ["timer-early-firing-lost"],
+    "serveDurable, a firing whose handler arms a timer past the exact integers: reported once": ["timer-any-refusal-clock"],
+    "serveDurable, a refused firing whose onViolation takes an entry on another instance, whose clock goes back: the firing is made once": ["timer-clock-of-another"],
+    "serveHttp, a clock that throws a value once, then a step that throws the same: the step is made once": ["timer-cut-kept"],
+    "serveHttp, a clock that throws at a firing that found a breach, whose onBreach takes an entry on the instance: the timer fires once": ["timer-cut-of-the-inner"],
+    "serveHttp, a clock down as one step arms a timer that the next arms again: reported once": [
+      "timer-armed-twice",
+      "timer-arming-error-dropped",
+    ],
+    "serveHttp, a timeline moved back and a clock that throws at a firing: the timer fires once": [
+      "timer-breach-clock-lost",
+      "timer-reports-another-error",
+    ],
+    "serveHttp, a contract timeout, the readings ok,early,ok: it is delivered once": ["timeout-clock-lost"],
+    "serveHttp, a contract timeout, the readings throws,ok: it is delivered once": [
+      "timeout-callback-clock-lost",
+      "timer-reports-another-timer",
+    ],
+    "serveHttp, the clock, the firing's reading throws twice: the timer fires once": ["timer-firing-at-once"],
+    "serveHttp, peers that cannot be read at any: both messages lost, and said so": [
+      "peers-no-pause",
+      "peers-two-tries",
+      "peers-many-tries",
+      "peers-lost-at-once",
+    ],
+    "serveHttp, a clock whose reading closes the adapter in the callback: no firing after it": ["timer-close-dispatch"],
+    "serveHttp, a clock whose reading closes the adapter in the arming: no firing after it": ["timer-close-arm"],
+    "nothing else is written to standard error": ["timer-reports-twice"],
+    "serveHttp, attempts 0: the message is lost, and says why": ["no-try-no-reason"],
+    "serveHttp, a message deferred five times: sent again when its receiver asks, then taken, then the next one, none lost and none counted as a copy, and the host of serveHttp told once": [
+      "deferral-is-a-try",
+      "deferral-wait-unread",
+    ],
+    "serveHttp, a 503 that is no deferral: a try, and the message is lost after three": ["deferral-any-503"],
+    "serveDurable, a message deferred five times: sent again when its receiver asks, then taken, then the next one, none lost and none counted as a copy, and the host of serveHttp told once": ["deferral-bare-unknown"],
+    "serveDurable, a deferral without fencing headers on a port bound to a VIZ peer: no answer": ["deferral-bare-on-bound-port"],
+    "serveHttp, a close: the close ends": [
+      "http-close-never-ends",
+      "http-close-leaves-deferral",
+    ],
+    "serveDurable, a close: the close ends": ["durable-close-never-ends"],
+    "serveHttp, peers that cannot be read: the close ends": ["peers-uncaught"],
+    "serveDurable, a getter of the clock, the firing's reading throws twice: the timer fires once": ["clock-getter-unmarked"],
+    "serveHttp, a clock whose reading closes the adapter and throws, at the firing": ["timer-firing-after-close"],
+    "serveDurable, a clock whose reading closes the adapter and throws, at the firing": ["timer-firing-after-close-durable"],
+    "serveDurable, a firing whose arming of the timer closes the adapter and throws, and whose onBreach throws then: the second is reported, as a callback's": [
+      "timer-firing-after-close-silent",
+      "timer-firing-after-close-misnamed",
+    ],
+    "serveDurable, a request whose clock throws at a reading that arms and closes: standard error has nothing": ["clock-told-after-close"],
+    "serveDurable, a request whose clock throws at a reading that arms: standard error has one line, ": ["request-arming-unsaid"],
+    "serveDurable, a request whose clock throws at a reading that arms and closes, onBreach throwing: standard error has one line, ": ["request-after-close-unsaid"],
+    "serveDurable, a request whose clock throws at a reading that is the step's own and closes: standard error has one line, ": ["request-clock-after-close-unsaid"],
+    "serveDurable, a clock that throws one error each time: an arming, then a request refused by the reading that closes it: standard error has a line for a request on 'cli' of 'e' and a request on 'cli' of 'e'": ["arming-error-sticks"],
+    "serveDurable, a clock that throws one error each time: a request refused, then another's arming that closes it: standard error has a line for a request on 'cli' of 'e'": ["clock-error-sticks"],
+    "one error object that the store and the clock throw is of the kind the entry just cut met it as": [
+      "store-error-sticks",
+      "store-error-by-its-object",
+    ],
+    "serveDurable, a clock that throws one error each time: a request refused, whose `onOwed` takes a step whose arming closes it: standard error has a line for a request on 'cli' of 'e'": ["clock-error-by-its-object"],
+    "an arming that throws the error an entry within had met: one of the entry's own work, and without that entry one of the arming": ["clock-error-within-unseen"],
+    "serveDurable, a clock that throws one error each time: a settlement refused, and a step whose arming closes it, taken in a microtask of its `onOwed`: standard error has a line for a hand-off of 'e' on 'log'": ["hand-off-told-late"],
+    "serveDurable, a clock that throws one error each time: a wake whose reading closes it: standard error has a line for a wake of 'e'": ["wake-clock-after-close-unsaid"],
+    "serveDurable, a clock that throws one error each time: a settlement whose reading closes it: standard error has a line for a hand-off of 'e' on 'log'": ["hand-off-clock-after-close-unsaid"],
+    "serveHttp, a clock right, a timer 25 days ahead": [
+      "timer-polled",
+      "timer-account-anew",
+    ],
+    "serveHttp, a clock high once, a timer 25 days ahead": ["timer-high-polled"],
+    "serveDurable, a timer held 1.3 s by right readings, but for a high one at its start, and one low reading at its deadline: it fires": ["timer-high-remembered"],
+    "serveDurable, a clock right, a timer 25 days ahead": ["timer-account-anew-durable"],
+    "serveDurable, one low reading of the clock when a step arms its timer: the timer fires a pause later": ["timer-four-pauses"],
+    "serveDurable, the firing's reading of the clock throws, at a pause of 1 s: the timer fires a pause after the report of it": ["owed-wake-three-pauses"],
+    "serveHttp, a retryDelay of 3,000,000,000 ms and a clock down for ever": [
+      "timer-clock-four-pauses",
+      "timer-pause-no-longest",
+    ],
+    "serveHttp, a clock down when a step arms its timer: the step is taken": [
+      "timer-arming-in-step",
+      "timer-arming-at-once",
+    ],
+    "serveHttp, a clock whose reading closes the adapter and throws, at the arming": ["timer-arming-after-close"],
+    "serveHttp, a clock whose reading closes the adapter and throws, at the callback": ["timer-callback-after-close"],
+    "serveDurable, a clock whose reading closes the adapter and throws, at the callback": ["timer-callback-after-close-durable"],
+  },
+  "peer-auth": {
+    "a request signed with a key no store is bound to": ["peer-verify-skipped"],
+    "a 400 after the body is read is signed over a(q, r)": [
+      "peer-sign-no-body",
+      "peer-sign-no-body-length",
+      "peer-answer-no-request",
+      "peer-sign-no-generation",
+      "peer-sign-no-echo",
+      "peer-sign-no-ckey",
+      "peer-try-unsigned",
+    ],
+    "a request signed for SA with SC's key (another trusted store's)": ["peer-any-key"],
+    "a request unsigned: 403 runtime.peer_unauthenticated, no read of the instance, no check, no commit": ["peer-check-after-read"],
+    "a request signed with a key no store is bound to, its body not JSON": ["peer-check-after-json"],
+    "without peerAuth, a signed request with fencing headers": ["peer-optout-default"],
+    "without peerAuth, a Viz-Signature without fencing headers": ["peer-signature-alone"],
+    "peerAuth \"none\": the fencing headers taken from anyone, with a notice at the start": ["peer-none-silent"],
+    "with keys, the store's id and public key are written in a notice at the start": ["peer-key-notice-absent"],
+    "two VIZ stores with keys: the hand-off taken, each fence raised, the peer learned": ["peer-sender-unsigned"],
+    "a fake receiver at the peer URL answers 412 unsigned with the peer's Viz-Store: no stop, no fence, no peer learned, the unit unknown, handed again and counted": ["peer-answer-unverified"],
+    "a port whose VIZ peer is learned: answers 200, 409, 412 and 409 without fencing headers are no answer (never taken or lost, the run not stopped, the peer kept, reported, handed again and counted), then the peer takes it": ["peer-bound-bare-outside"],
+    "a port bound to its peer in peerAuth.ports: a 200 without fencing headers, then one signed by another trusted store, are no answer; the peer then takes it": ["peer-ports-unread"],
+    "with keys, a 404 of serveDurable carries no fencing header and no Viz-Signature": ["peer-early-signed"],
+    "a 412 without fencing headers on an unbound port: a refusal (the unit lost after its tries), the run not stopped": ["peer-412-unverified-stops"],
+    "a 503 of the verified peer, three times: in flight, handed again at its retry_in, not lost, not counted": [
+      "deferral-lost",
+      "deferral-at-retry-delay",
+    ],
+    "a 403 runtime.peer_unauthenticated of a VIZ receiver that does not know this store: in flight, reported, never lost": ["peer-403-lost"],
+    "a signed 2xx of 2 MiB, over the sender's maxBody: not verified, no answer (unknown, reported), handed again": ["peer-answer-cap-16mib"],
+    "a Conversation-Key with trailing whitespace: the hand-off never written (the receiver gets nothing), the unit settled lost, reported": ["peer-header-untravelled"],
+    "a store id with trailing whitespace: serveDurable refuses to start": ["peer-storeid-untravelled"],
+    "an earlier hold's release, late, does not end a newer hold of the same unit": ["deferral-release-by-unit"],
+    "a deferral of a stale run of the receiver (generation 1, the instance's fence at 2): unknown, not a hold": ["deferral-stale-held"],
+    "a 503 with retry_in 2147484647 ms (over the longest timer): handed again no earlier than asked": ["deferral-wait-truncated"],
+    "a bare 200 to a hand-off made before the port's peer was learned, answered after: no answer, the peer kept, reported, handed again and taken": [
+      "peer-bound-at-start",
+      "peer-bound-late-silent",
+    ],
+    "a signed 409, the peer learned by another conversation, then a 404 without fencing headers: no answer (never lost), reported, handed again and taken": [
+      "peer-bound-judged-by-from",
+      "peer-bound-last-unsaid",
+    ],
+    "after an attempt whose last answer, without fencing headers, was no answer, the next hand-off is counted": ["heard-by-from"],
+    "a bare last answer after a stale verified one, settled after the port's peer was learned: unknown, and reported": [
+      "peer-bound-stale-silent",
+      "peer-unmarked-free",
+    ],
+    "a host's wake from the notice hands the unit again, taken at once: settled in the store, and the unit reported unknown is the first attempt's": ["peer-bound-unknown-retry"],
+    "the peer's signed refusal of the first try given in the place of its 200 to the second: no answer (never lost), reported, handed again and answered": ["peer-try-per-handoff"],
+    "the Viz-Try of the … signed requests: 32 hex digits, no two the same, and none on a request not signed": ["peer-try-per-handoff"],
+    "the Viz-Try of the 85 signed requests: 32 hex digits, no two the same, and none on a request not signed": ["peer-try-count"],
+    "a request signed over the earlier string, as a peer of the earlier form: 403 that names Viz-Try, nothing read, and not an answer the earlier form verifies": ["peer-no-try-taken"],
+    "a request signed with a Viz-Try of 31 digits: 403 that names Viz-Try, nothing read, and not an answer the earlier form verifies": ["peer-try-any-form"],
+    "a peer learned under \"none\" does not bind the port of a run with keys": [
+      "peer-none-binds",
+      "peer-none-binds-late",
+      "peer-none-unmarked",
+    ],
+    "a bare 200 to a hand-off made before the port's peer, learned under \"none\", was verified, answered after: no answer, the peer kept, reported, handed again and taken": ["peer-bound-by-peer"],
+    "one of a store written before the mark binds it, and an answer under \"none\" does not change that": ["peer-unmarked-free"],
+    "whether the port was bound at each hand-off, and its peer and mark after it: a transport that does not say leaves no mark, and a forgotten peer none": [
+      "peer-none-unmarked",
+      "peer-mark-unsaid-kept",
+      "peer-mark-outlives",
+    ],
+    "one a verified answer names again binds it, also after a restart": ["peer-keys-unmarked"],
+    "one learned with keys binds it still after an answer under \"none\"": ["peer-none-marks-known"],
+    "another store learned under \"none\" in its place does not": ["peer-mark-inherited"],
+    "a unit handed again from the notice of its attempt's answer, and refused: the later attempt keeps its wait, another wake hands nothing, and its own comes": [
+      "overtaken-attempt-waits",
+      "overtaken-wake-cleared",
+    ],
+    "a request signed with a Viz-Try of 33 digits: 403 that names Viz-Try, nothing read, and not an answer the earlier form verifies": ["peer-try-longer"],
+    "and its own notice, once, that names Viz-Try, after that of a bad signature": ["peer-no-try-as-bad"],
+    "a port declared \"outside\": a 200 without fencing headers settles the unit taken and forgets the learned peer": ["peer-bound-binds-ignored"],
+    "under a port declared \"outside\", a bare 200 to a hand-off made before the peer was learned, answered after: taken, not handed again": ["peer-bound-binds-ignored"],
+  },
+  "peer-handoffs": {
+    "without authenticate, a unit with a message rejected and then one that is a violation: the answer is that one's, and nothing is taken": [
+      "unit-answers-for-its-first-rejection",
+      "unit-turned-by-its-first",
+    ],
+    "the host of a unit's sender is told of each message that was not taken, and why": [
+      "unit-rejections-unread",
+      "unit-rejections-of-the-first",
+      "unit-rejection-without-cause",
+    ],
+    "the host of a sender is told of a date outside the window of a VIZ receiver without authenticate": ["window-rejection-without-cause"],
+    "the answer of a peer whose side an older version stored past a timeout is received over HTTP, nothing of the component is taken for received, and the sides are marked": [
+      "sides-mark-unread",
+      "sides-mark-unwritten",
+    ],
+    "on a store of an older version, a message that its client gave up and that arrives later settles nothing, and M is handed over": ["sides-exact-with-loss"],
+    "a message id with a character of U+0080 to U+00FF: signed as it travels, verified and taken at the first try": ["handoff-body-string"],
+    "a message id with a character beyond Latin-1: the hand-off never written, the unit lost after its tries, the notice naming the cause": ["untravelled-cause-unnamed"],
+    "a 503 of the verified peer with Retry-After \"1.5\", \"-5\", \"1 Jan 2001\", \"soon\", \"Sun, 31 Feb … 10:00:00 GMT\": handed again after retryDelay (40 ms), never at once, nor after a number read from it": [
+      "retry-after-any-date",
+      "retry-after-impossible-date",
+      "retry-after-number-read",
+    ],
+    "a 503 with a Retry-After of an IMF-fixdate, an RFC 850 date, an asctime date: handed again at that instant, not before": [
+      "retry-after-asctime-unread",
+      "retry-after-asctime-zone",
+      "retry-after-dates-ignored",
+    ],
+    "a timeout and a retryDelay of 2^32 ms, over the longest timer: a try answered after 60 ms is taken, and the try after a refusal does not follow at once": [
+      "timeout-over-longest-timer",
+      "pause-over-longest-timer",
+    ],
+    "a receiver reports the requests it refuses with 403, once per store and cause": [
+      "receiver-403-silent",
+      "receiver-403-every",
+    ],
+    "40 made-up stores: a bounded number of notices, each short and of printable ASCII": [
+      "receiver-403-unbounded",
+      "strangers-one",
+    ],
+    "a copy of a unit taken, past the receiver's response horizon: answered 500 runtime.recorded_not_run, the outcome unknown at the sender (never lost), reported": ["recorded-not-run-uncoded"],
+    "and it is held: one hand-off in the run, no commit and no breach after it": ["recorded-not-run-refusal"],
+    "a unit of two messages deferred at a full port: 503 with Retry-After 1": ["unit-deferral-no-retry-after"],
+    "peerAuth with a peer's private key as PEM: refused with a TypeError (taken)": ["peer-key-private"],
+    "peerAuth with peers a Map: refused with a TypeError (taken)": ["peer-auth-any-object"],
+    "peerAuth with a field 'port': refused with a TypeError (taken)": ["peer-auth-field-unread"],
+    "an onNotice whose promise rejects: no unhandled rejection": ["notice-rejection-unhandled"],
+    "a 503 with an RFC 850 date over 50 years ahead is one of the past, under 50 years ahead it is waited for": [
+      "retry-after-fifty-years",
+      "retry-after-century",
+    ],
+    "a known peer refused after the made-up stores is reported": ["strangers-hide-peers"],
+    "a copy in another conversation than its original's on a dedup port: 500 with the code": ["recorded-not-run-dedup-uncoded"],
+    "peerAuth with a peer's private KeyObject under `key` of a class: refused with a TypeError (taken)": ["peer-key-private-inner"],
+    "peerAuth with a peer's private CryptoKey: refused with a TypeError (taken)": ["peer-key-private-crypto"],
+    "a peerAuth refused starts nothing: no unit of the store is handed": ["peer-auth-after-start"],
+    "peerAuth with an object of another realm: taken": ["peer-auth-one-realm"],
+    "a Conversation-Key with a control character: the hand-off never written, the unit lost after its tries, the notice naming the cause": ["untravelled-causes-exchanged"],
+    "peerAuth with a peer's private key as PEM named spki: refused with a TypeError (taken)": ["peer-key-private-pem"],
+    "peerAuth with a peer's private key as PEM in base64 named spki: refused with a TypeError (taken)": ["peer-key-private-encoded"],
+  },
+  "peer-waits": {
+    "a request's step committed whose check before the answer cannot read: its units are handed after retryDelay, and the error is written to standard error, once": [
+      "owed-no-wake",
+      "http-request-error-silent",
+    ],
+    "a 500 runtime.recorded_not_run under peerAuth \"none\": unknown, held and told once": [
+      "recorded-not-run-again",
+      "recorded-not-run-unheld",
+      "recorded-not-run-none",
+    ],
+    "a unit an earlier run may have handed, refused for ever: handed again after 60, 120, 240 ms, whatever wakes its queue, and never settled lost": [
+      "refused-at-retry-delay",
+      "refused-held-until-step",
+      "rounds-grow-sixteenfold",
+    ],
+    "a unit refused after a restart is held": ["refused-unheld"],
+    "the operator is told once for each unit that waits, with the last answer": [
+      "refused-silent",
+      "refused-each-round",
+      "refused-told-once-a-run",
+    ],
+    "a receiver that fails before it can tell whether it took a unit": ["step-error-coded"],
+    "a step that throws, its input recorded nowhere: 500 without a code, and at a VIZ sender the unit is settled lost after the tries": ["refusal-500-unknown"],
+    "a unit whose wake a copies of the host cuts is handed at a later one, each after retryDelay (40 ms)": ["wake-rearmed-once"],
+    "an instance with two queues whose store cannot be read: one wake each retryDelay (50 ms) of 700, not one per queue and failure": ["wakes-pile-up"],
+    "the failed wake of a quarantined instance is not armed again": ["wake-quarantined"],
+    "a 403 whose notice delivers to an instance is answered 403": ["receiver-403-late"],
+    "a hand-off of an instance named \".\"": [
+      "dot-segment-sent",
+      "dot-segment-signed",
+      "dot-segment-keys-silent",
+    ],
+    "a 412 of a stale run of the receiver: the run goes on, and the notice says so, with the receiver's words": [
+      "fence-unsaid",
+      "stale-fenced-silent",
+      "fence-said-early",
+    ],
+    "a Retry-After of … 23:59:60 GMT read at …: handed again after 950 to 1800 ms, not after retryDelay (100 s)": [
+      "retry-after-leap-second",
+      "leap-second-short",
+      "leap-second-to-come-unread",
+    ],
+    "a timer's step that meets one error": [
+      "http-clock-timer-lost",
+      "http-arm-clock-lost",
+    ],
+    "a restart whose checks passed and that then cannot read two instances serves": ["http-restart-one-read"],
+    "a unit refused and answered in turn": [
+      "rounds-forgotten-on-answer",
+      "rounds-forgotten-on-unknown",
+    ],
+    "with retryDelay 0 the waits of a unit refused for ever are 1, 2, 4 ... 1024 ms, and no longer": [
+      "rounds-unbounded",
+      "rounds-bound-low",
+      "rounds-zero-delay",
+    ],
+    "an earlier run's unit on a port with no peer URL: not settled lost, its rounds at longer waits, told once": [
+      "no-peer-at-retry-delay",
+      "no-peer-constant-delay",
+    ],
+    "a Retry-After of Sunday, … 08:49:37 GMT read at …: handed again after 0 to 700 ms, not after retryDelay (100 s)": ["retry-after-century-unread"],
+    "a request's step committed whose check after the answer cannot read: its units are handed after retryDelay, and the error is written to standard error, once": ["error-after-answer-silent"],
+    "a restart that meets an error of the host and store: it does not start, and throws the host's": ["restart-store-error-first"],
+    "a restart that meets a clock on one instance after the checks serves, and recovers every instance": ["http-restart-clock-fails"],
+    "a restart that meets an error of the host: it does not start, and throws the host's": ["http-restart-host-serves"],
+    "a restart that cannot read two instances says both on standard error": ["http-restart-silent"],
+    "a request whose first read throws gets a 500, and the error is written to standard error; the host is told the instance is owed": [
+      "http-request-store-error-silent",
+      "http-owed-hook-dropped",
+    ],
+    "a request refused as fenced on an owed instance whose host's report throws: 412, and that error on standard error": ["http-request-host-error-silent"],
+    "a timer that finds a store breach whose report throws gives onError both": [
+      "http-timer-host-error-silent",
+      "http-timer-error-silent",
+      "http-timer-breach-hook-silent",
+    ],
+    "a request that finds a store breach past its take point: cut, and standard error says it": ["http-breach-past-take-silent"],
+    "a request that finds a store breach, its report throwing": [
+      "http-breach-report-silent",
+      "http-breach-hook-silent",
+    ],
+    "an onOwed of the host that throws leaves the instance's wake armed": ["http-owed-hook-first"],
+    "a wake whose schedule throws and whose publisher then cannot read: both on standard error": ["http-wake-host-error-silent"],
+    "a request's own error, which its answer says, and a store breach its hook has got: not on standard error": [
+      "http-answered-error-told",
+      "http-breach-told-twice",
+    ],
+    "a wake that stops the run (a later one has fenced it) writes no error": ["http-stop-told"],
+    "two conversations of one port, the unit of one refused at longer and longer waits: the other's is handed after each retryDelay": [
+      "waits-per-port",
+      "unknown-wait-of-another-conversation",
+      "unknown-wait-of-another-half",
+      "unknown-wait-of-another-none",
+      "unknown-wait-of-another-long",
+    ],
+    "a unit whose outcome is unknown, handed again by a step within its pause, then deferred: one wake of its queue is to come, not two": ["deferred-wakes-add-up"],
+    "a unit whose outcome is unknown, handed again by a step within its pause, then refused: one wake of its queue is to come, not two": ["refused-wakes-add-up"],
+    "a unit whose outcome is unknown, handed again by a step within its pause, then unknown, its wait in two parts: one wake of its queue is to come, not two": ["wake-second-part-kept"],
+  },
+  "retention": {
+    "the id of a message turned away leaves with its commit's entry, and not by count": [
+      "turned-outlives-its-age",
+      "turned-cut-by-count",
+    ],
+    "an id turned away by a run without the option is stamped at the first commit under it, has its answer, and leaves": ["turned-unstamped"],
+    "the notice of a clock below the port's floor that throws cuts no request": ["floor-notice-cuts"],
+    "a dedup port of capacity 4: three records kept (recordHorizon 1 and idHorizon 1 not applied), a copy replayed from its record, a committed rejection taking a slot (a new id deferred), the first two commits left at the first reading past their ξ with their ids": [
+      "aged-drops-by-count",
+      "aged-records-by-count",
+      "aged-record-left",
+      "aged-id-left",
+    ],
+    "a full port defers a new id until the first instant past the earliest stored ξ (63,001 ms), nothing committed or recorded; its ids not dropped by count (idHorizon 1 and the index horizon R = 1 not applied)": [
+      "aged-evicted-counted",
+      "aged-xi-without-skew",
+      "aged-deferral-records",
+      "aged-defer-not-full",
+      "aged-expiry-from-reading",
+    ],
+    "at ξ, a retry answered from the response index (nothing run or committed), and the new id still deferred, 1 ms": ["aged-expiry-at-xi"],
+    "after a restart that lowers σ (50 s to 5 s): each entry kept until τ + E + σ̂ (σ̂ = 50 s, never lowered), also one committed after the restart": ["aged-skew-of-run"],
+    "the index of a port of capacity 2 full and its ids not": [
+      "aged-capacity-ids-only",
+      "aged-unstamped-left",
+    ],
+    "ids seen with no entry (a run without the option): counted, a new id deferred while they fill the ids (not the index), the old id reported, stamped at the first request's reading (an observation commit before its admission), and leaving together past their ξ": [
+      "aged-capacity-index-only",
+      "aged-unstamped-left",
+    ],
+    "a unit of 2 takes 2 slots of a port of capacity 3 (the next unit of 2 deferred, a single message taken); its retries answered from its record": ["aged-unit-as-one"],
+    "after a restart that raises E: a dropped id and a new id deferred until past B + E (605,000), nothing committed, then taken": ["aged-count-run-e"],
+    "a raise of E: the payload after every commit": ["aged-drop-run-e"],
+    "after a raise of σ alone, no new id deferred by B (B = 5 s from the dropped commit's own σ̂_c); σ̂ and B read the same by a takeover": ["aged-bound-skew-at-drop"],
+    "at the first reading past ξ the new id is taken, and what a1's commit added leaves together (its entry, its id); B = τ + σ̂": [
+      "aged-bound-not-kept",
+      "aged-kept-record-counted",
+    ],
+    "a dropped unit of 2 retried after a restart that lowered the capacity to 1 and raised E: deferred until past B + E, not refused": [
+      "aged-bound-not-read",
+      "aged-capacity-before-bound",
+    ],
+    "a unit of 2 on a port of capacity 1: refused (OverCapacity, the 422), nothing committed or recorded, reported through onNotice; the port then takes a message": ["aged-over-deferred"],
+    "a unit of 3 on a port of capacity 2 two of whose ids are in the index: reported, not run, never 422": ["aged-capacity-before-index"],
+    "a clock that steps back (66 s, then 50 ms): reported, read as the floor (the deferral the same, the dropped id still deferred), the floor read again by a takeover from the stored mark": [
+      "aged-floor-not-raised",
+      "aged-clock-back-honored",
+    ],
+    "a keyed dedup port across a restart that raises E: conversation 1's entry kept by the model, outside the count (its copy replayed), conversation 3 deferred until 131 s and taken at the first reading past it, at most one id counted after every commit (the recor": ["aged-kept-record-dropped"],
+    "the public option types (DurableOptions, DurableHttpOptions) have no 'aged', nor RuntimeOptions' retention an 'age'": ["aged-public-option"],
+    "the 0.1 runtime refuses a key 'age' in its option retention": ["age-public-key"],
+    "the public option types (DurableOptions, DurableHttpOptions) have no 'aged', nor RuntimeOptions' retention an 'age': …": ["age-public-type"],
+    "serveDurable refuses an option 'aged'": ["aged-serve-takes-option"],
+    "over HTTP, a unit of 2 on a port of capacity 1: 422 runtime.unit_over_capacity, signed, nothing committed, reported": ["aged-over-capacity-status"],
+    "over HTTP, a new id on a full port: 503 deferred, reason retention, retry_in 64,001 ms and Retry-After 64 s, signed, nothing committed or recorded": ["aged-retry-after-one"],
+    "a hand-off answered from onNotice while a unit over the capacity holds the window: settled once the window is released, the OverCapacity thrown": ["aged-over-no-drain"],
+    "three requests with no id on a port of capacity 1: each committed, none in the response index; a new id then taken": ["aged-entry-without-id"],
+    "a reading that makes ξ unsafe: a RangeError before the step (no handler run), nothing committed": [
+      "aged-xi-unchecked",
+      "aged-xi-unchecked-step",
+    ],
+    "a retry of a committed unit at a reading that would make ξ unsafe: answered from the response index, nothing run or committed; the reading raises the floor, a new id after it refused before its step": ["aged-xi-before-index"],
+    "an expiry plus skew beyond the documented maximum: refused when the runtime is made": ["aged-max-unchecked"],
+  },
+  "refused": {
+    "a message refused for a violation is not recorded: its retry runs again": ["violation-committed"],
+    "a deferred message is not recorded: its retry is taken once the port has room": ["deferral-committed"],
+    "a unit with a member refused for a violation is refused whole, and nothing of it committed": ["unit-violation-committed"],
+    "a stale firing of a timer is discarded, and commits nothing": ["stale-timer-commits"],
+    "a step on a store that went back to an older version: a store breach (K0), nothing committed, answered or handed": ["no-K0"],
+    "a commit answered conflict: a store breach, and nothing is acknowledged or handed": ["conflict-passes"],
+    "a commit answered fenced: the run stops, and nothing is acknowledged or handed": ["commit-fenced-goes-on"],
+    "a settlement on a store that went back to an older version: a store breach (K0), nothing committed, answered or handed": ["settle-unchecked"],
+    "a store that goes back during an acknowledgement is found by the check after it": ["check-snapshot-old"],
+    "a late answer of an earlier hand-off settles nothing, the last one's does, once": ["late-answer-settles"],
+    "an entry nested in an acknowledgement on the same instance is refused": ["nested-entry-taken"],
+    "an id of one conversation used in another runs there, and its retry gets its own response": ["index-conversation-ignored"],
+  },
+  "g1x": {
+    "a copy appended in the trace's last step, refused for a violation: viz run stops ρ' before the copy, which G1' does not take for a replay": ["g1x-replay-short"],
+    "a copy counted before the timeout's step, in it, after its commit, and after it; two copies; and a count of a message never sent: ": [
+      "g1x-late-copy-taken",
+      "g1x-unknown-id-taken",
+    ],
+    "a name that `new` gives while a message in flight holds another: the run without faults takes the same name": ["g1x-names-its-own"],
+    "Lemma S is not applied to a port with a broker, nor to a step refused for queue_full: ": ["g1x-outcomes-unread"],
+    "a last step that both runs leave undone, for want of an external result: no run without faults is taken for it; with the results, one is: ": ["g1x-undone-taken"],
+  },
+  "f1": {
+    "dedup-reply \"deliver cli Req (copy): replayed\": the replay of 'peer:1' on 'cli' sent": ["replay-new-ids"],
+    "a replay's copy has its original's id and an identity of its own": ["replay-shared-ref"],
+    "copies made by two runtimes over one instance are settled apart": ["replay-ref-no-run"],
+    "each replay sends its conversation's reply ids": ["replies-by-port-id"],
+  },
+  // (each check is made in every cell, a failure at an entry, and by how the machine runs a mutation fails it in one cell or another)
+  "owes-rate": {
+    "copies for ever, at the restart: before its fence a start asks the store for list, read": ["look-reads-twice"],
+    "the store's read for ever, at the restart: before its fence a start asks the store for list, read, list, read, list, read": [
+      "look-made-once",
+      "look-made-again",
+    ],
+    "onStoreBreach, and a store gone back for ever, at the restart, with authenticate: before its fence a start asks the store for list, read": ["look-without-authenticate-alone"],
+    "… for ever, at …: nothing is called without a pause": [
+      "owes-refused-at-once",
+      "owes-violation-at-once",
+    ],
+    "every callback of the host for ever, at …: nothing is called without a pause": ["owes-throw-at-once"],
+    "the clock of another runtime gone back, passed on by an external, is not the clock of the instance": ["clock-back-others"],
+    "outside, with a run before for ever, at …: nothing is called without a pause": ["owes-cut-at-once"],
+    "… for ever, at …: the instance is tried again at most once per retryDelay for each cause": [
+      "owed-wake-at-once",
+      "owed-wake-halved",
+      "owed-wake-late",
+      "unknown-unheld",
+      "unknown-wake-for-each",
+      "unknown-wake-halved",
+      "unknown-wake-quarter-short",
+    ],
+    "onUnknown for ever, at ten requests: a step taken hands a unit in its pause": ["unknown-held-from-steps"],
+    "… for ever, then no more, at …: all that is owed is given": ["owes-refused-dropped"],
+    "… for ever, at …: at most one wake in each retryDelay for the mark and for each queue": ["unknown-wakes-add-up"],
+  },
+  "order": {
+    "examples/charge-timeout/component.viz \"…\": an effect (ack), then the point chi6, with no check of ": ["no-post-ack-check"],
+  },
+  "g1": {
+    "dedup-reply \"…\": step …: ": ["commit-without-last-message"],
+    "examples/charge-timeout/component.viz \"…\" crashed at …: step …: ": ["commit-without-timers"],
+    "dedup-reply \"…\" crashed twice, at …: step …: ": ["retry-last-run-only"],
+    "dedup-reply \"…\": the retry of '…' on '…' got ": ["retry-answer-bare"],
+    "cases/faults \"…\" crashed at …: the unit … handed again on '…' as a first hand-off, its copies uncounted": ["unknown-first-queue"],
+    "crossed \"long\": step 8: in flight the runtime holds ": ["rejected-moves-nothing"],
+    "reopened \"long\": step 11: in flight the runtime holds ": ["starts-at-initial"],
+    "order-none \"long\": a breach other than of a dup budget on a trace, which is a run of the model: ": ["copy-order-ignored"],
+    "dead-letter \"long\" crashed at …: viz run refuses a copy of ρ' for want of budget": ["dead-letter-redelivers"],
+    "cases/keyed-max \"…\": a breach other than of a dup budget on a trace, which is a run of the model: ": ["copy-in-place-reported"],
+    "dedup-reply \"…\" crashed at …: the unit … handed again on '…' with no count of its … copies by the commit before it": ["count-not-committed"],
+    "dedup-reply \"…\" crashed at …: viz run refuses a copy of ρ' for want of budget": ["g1x-spend-past-budget"],
+    "dedup-reply \"…\" crashed at …: the dup budget … spent … times, past its ": ["g1x-spend-past-budget"],
+    "dedup-reply \"…\": the runtime reported … copies beyond a dup budget, and viz run takes every copy of ρ'": ["g1x-beyond-early"],
+    "dedup-reply \"…\" crashed at …: a count of … copies beyond the budget with no breach recorded, by it or by a commit before it": ["copies-finding-unrecorded"],
+    "dedup-reply \"…\" crashed at …: ρ' is not a run of the model (refused: ": ["g1x-copy-received-twice"],
+    "last-again \"long\" crashed at …: the messages handed on 'cli' are not those of the unit ": ["g1x-hands-last"],
+    "last-again \"long\" crashed at …: the unit handed on {…} is not the first of that queue not yet settled: ": ["g1x-last-unit"],
+    "last-again \"long\" crashed at …: the count before the unit … is handed again on 'cli' is of the port '": ["g1x-count-of-another-port"],
+    "cases/keyed-max \"…\" crashed at …: the unit handed on {…} is not the first of that queue not yet settled: ": ["g1x-another-conversation"],
+    "equal-texts \"long\" crashed at …: ρ' is not a run of the model (refused: ": ["g1x-equal-texts"],
+    "dedup-reply \"…\" crashed at …: two counts of copies with no hand-off between them: ": ["g1x-count-twice"],
+    "dedup-reply \"…\" crashed at …: the count before the unit … is handed again on '…' names ": ["g1x-names-unknown"],
+    "dedup-reply \"…\": a store breach on the honest store (G2's converse): ": ["no-R5"],
+    "dedup-reply \"…\": an effect (ack), then the point chi6, with no check of ": ["no-post-ack-check"],
+    "dedup-reply \"…\": the replay of '…' on '…' sent ": ["replay-new-ids"],
+  },
+  "g1-engine": {
+    "examples/charge-timeout/component.viz \"…\" crashed at …: the count before the unit … is handed again on '…' names ": ["g1x-copy-counted-not-named"],
+  },
+};
+/** `Violation.copy`: a refused step says when its message is a copy and no `dup` of the port is left, to its caller, to `onViolation` and
+ *  over HTTP; it is no breach, and commits nothing (Lemma N of durable-proof.md 4.7). On the store `b` */
+async function gateRefusedCopy(mod: Mod, f: Fails, b: Backend): Promise<void> {
+  const svc = (queue: number, more = "") => `contract Q { message M message P order none queue ${queue} protocol { initial I I ? M -> W W ! P -> I } }\nservice S { provides cli: Q ${more} }`;
+  const comp = "component C for S { on cli?M { send cli!P } }";
+  const make = async (name: string, s: string, c = comp, clock = () => 1000, externals: Record<string, () => boolean> = {}) => {
+    const told: string[] = [], breaches: string[] = [], be = backendOf(mod, b);
+    const dr = new mod.D.DurableRuntime(await generatedFor(mod, load(s, c), name), { store: be.forRun(), generation: 1, clock, externals, transport: () => {}, copies: () => false,
+      onViolation: (_x, v) => { told.push(`${v.kind}/${v.copy}`); }, onBreach: (_x, br) => { breaches.push(...br); } });
+    dr.start();
+    return { dr, told, breaches, v: () => be.now().read("e").state?.v };
+  };
+  const said = (d: Delivery | undefined) => `${d?.outcome}/${d?.violation?.kind}/${d?.violation?.copy}`;
+  // the component is proved, and the client sends M twice with one id: the second finds the first one's reply in flight
+  {
+    const { dr, told, breaches, v } = await make("refused-copy", svc(1));
+    const first = said(dr.receive("e", "cli", "M", [], { id: "m" })), at = v(), copies = [1, 2].map(() => said(dr.receive("e", "cli", "M", [], { id: "m" })));
+    f.ok(first === "received/undefined/undefined" && copies.every((s) => s === "violation/queue_full/m") && told.join() === "queue_full/m,queue_full/m" && !breaches.length && v() === at && !(dr.payload("e")?.mon.dup ?? []).length,
+      `[${b}] a copy whose step is refused, with no dup: ${first}, then ${copies.join()}; onViolation has ${told.join()}; breaches ${JSON.stringify(breaches)}; commits ${at} and ${v()}`);
+    const other = said(dr.receive("e", "cli", "M", [], { id: "n" }));
+    f.ok(other === "violation/queue_full/undefined", `[${b}] a message with an id of its own, refused: ${other}`);
+  }
+  // with a dup left, the model has the copy: the violation is the component's own
+  {
+    const { dr, told } = await make("refused-copy-dup", svc(1, "faults { dup 1 }"));
+    dr.receive("e", "cli", "M", [], { id: "m" });
+    const copy = said(dr.receive("e", "cli", "M", [], { id: "m" }));
+    f.ok(copy === "violation/queue_full/undefined" && told.join() === "queue_full/undefined", `[${b}] a copy whose step is refused, with a dup left: ${copy}; ${told.join()}`);
+  }
+  // in one unit: the second M spends the dup, and the third is a copy with none left
+  {
+    const { dr, told } = await make("refused-copy-unit", svc(2, "faults { dup 1 }"));
+    const u = dr.receiveUnit("e", "cli", ["u", "u", "u"].map((id) => ({ msg: "M", values: [], id })), {});
+    f.ok(u.outcome === "refused" && said(u.turned) === "violation/queue_full/u" && told.join() === "queue_full/u", `[${b}] a unit whose third message is a copy beyond the dup budget: ${u.outcome}, ${said(u.turned)}; ${told.join()}`);
+  }
+  // a step refused for the host's clock, outside the ranges of the date clocks: a copy is not the cause
+  {
+    let now = Date.UTC(2027, 0, 2);
+    const { dr, told } = await make("refused-copy-dated", `type Day = date 1d in @2027-01-01 .. @2027-01-04 zone +00:00
+contract G { message Go protocol { initial I I ? Go -> I } }
+service S { provides cli: G }`, "component C for S { var d: Day\n on cli?Go { d = now(Day) } }", () => now);
+    const first = said(dr.receive("e", "cli", "Go", [], { id: "a" }));
+    now = Date.UTC(2027, 5, 1);
+    const copy = said(dr.receive("e", "cli", "Go", [], { id: "a" })), other = said(dr.receive("e", "cli", "Go", [], { id: "c" }));
+    f.ok(first === "received/undefined/undefined" && copy === "violation/outside_date_range/undefined" && other === "violation/outside_date_range/undefined", `[${b}] a copy that comes outside the date ranges: ${first}, ${copy}, ${other}; ${told.join()}`);
+  }
+  // nor of one refused for what an external's adapter did
+  {
+    let down = false;
+    const { dr } = await make("refused-copy-external", "contract Q { message M protocol { initial I I ? M -> I } }\nservice S { provides cli: Q  external ready(): bool }", "component C for S { on cli?M { if ready() { } } }", undefined, { ready: () => (down ? ("down" as unknown as boolean) : true) });
+    const first = said(dr.receive("e", "cli", "M", [], { id: "m" }));
+    down = true;
+    const copy = said(dr.receive("e", "cli", "M", [], { id: "m" }));
+    f.ok(first === "received/undefined/undefined" && copy === "violation/runtime_error/undefined", `[${b}] a copy whose step an external's adapter ends: ${first}, ${copy}`);
+  }
+  // a response that the same step finds late is told with nothing of it; and a host without `onViolation` has it in the answer
+  {
+    let now = 1000;
+    const late = `contract Q { message M message P order none queue 1 protocol { initial I I ? M -> W W ! P -> I } }
+contract A { message Ask message Ans protocol { initial I I ? Ask -> W W ! Ans -> I } }
+service S { provides cli: Q  provides adm: A  property answered: after adm?Ask respond adm!Ans within 100ms  time { timer lag 10ms } }`, on = "component C for S { on cli?M { send cli!P } on adm?Ask { } }";
+    const { dr, told } = await make("refused-copy-late", late, on, () => now);
+    dr.receive("e", "cli", "M", [], { id: "m" });
+    dr.receive("e", "adm", "Ask", [], { id: "q" });
+    now = 2000;
+    const copy = said(dr.receive("e", "cli", "M", [], { id: "m" }));
+    f.ok(copy === "violation/queue_full/m" && told.join() === "property/undefined,queue_full/m", `[${b}] a copy whose step finds a late response: ${copy}; ${told.join()}`);
+    const alone = new mod.D.DurableRuntime(await generatedFor(mod, load(svc(1), comp), "refused-copy"), { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, transport: () => {}, copies: () => false });
+    alone.start();
+    alone.receive("e", "cli", "M", [], { id: "m" });
+    const answer = said(alone.receive("e", "cli", "M", [], { id: "m" }));
+    f.ok(answer === "violation/queue_full/m", `[${b}] a copy whose step is refused, for a host without onViolation: ${answer}`);
+  }
+  // over HTTP a repeated request has its answer again; one with the same id in another conversation is a copy, and runs
+  {
+    const keyed = ["type K = opaque\ncontract Q { key k: K message M message P order none queue 1 protocol { initial I I ? M -> W W ! P -> I } }\nservice S { provides cli: Q max 3 }", "component C for S { on cli[k]?M { send cli[k]!P } }"] as const;
+    const { result } = (await import("../src/check/oracle.js")).check(...keyed), g = await generatedFor(mod, load(...keyed), "refused-copy-keyed");
+    f.ok(result === "proved", `[${b}] the checker does not prove the keyed component: ${result}`);
+    // (the client takes each P, and never answers: it stays in flight)
+    const client = http.createServer(() => {});
+    await new Promise<void>((ok) => { client.listen(0, "127.0.0.1", ok); });
+    const s = await mod.H.serveDurable(g, { store: backendOf(mod, b).forRun(), generation: 1, peers: { cli: `http://127.0.0.1:${(client.address() as { port: number }).port}` }, peerAuth: "none", timeout: 3_600_000, clock: () => 1000, onNotice: () => {}, onBreach: () => {}, onViolation: () => {} });
+    try {
+      const ask = async (key: string, id: string) => { const r = await post(s.url, "/v0/e/cli/M", {}, { "message-id": id, "conversation-key": key }); return { status: r.status, v: ((await r.json()) as Delivery).violation }; };
+      const [one, again, next, copy, other] = [await ask("#1", "m"), await ask("#1", "m"), await ask("#2", "n"), await ask("#2", "m"), await ask("#2", "o")];
+      f.ok(one.status === 200 && again.status === 200 && next.status === 200 && copy.status === 500 && other.status === 500 && other.v?.kind === "queue_full" && copy.v?.copy === "m" && !("copy" in other.v) && JSON.stringify(copy.v) === JSON.stringify({ ...other.v, copy: "m" }),
+        `[${b}] over HTTP: ${[one, again, next, copy, other].map((x) => `${x.status} ${JSON.stringify(x.v)}`).join("; ")}`);
+    } finally {
+      const end = s.close();
+      client.closeAllConnections();
+      await end;
+      client.close();
+    }
+  }
+}
+GATES.push(["refused-copy", async (m, f) => { for (const b of ["memory", "engine"] as const) await gateRefusedCopy(m, f, b); }]);
+MUTATIONS.push(
+  { name: "refused-copy-untold", what: "a refused step does not say that its message is a copy beyond the dup budget", file: "runtime/index.ts",
+    edits: [["      if (copy !== undefined) v.copy = copy;\n", ""]] },
+  { name: "refused-copy-dates", what: "a refusal outside the ranges of the date clocks says that its message is a copy beyond the dup budget", file: "runtime/index.ts",
+    edits: [["this.opts.onViolation?.(entity, out, d);", "out.copy = copyOf.get(this.opts)?.(entity);\n      this.opts.onViolation?.(entity, out, d);"]] },
+  { name: "refused-copy-external", what: "a refusal for what an external's adapter did says that its message is a copy beyond the dup budget", file: "runtime/index.ts",
+    edits: [["...errorCode(codedOf(e.cause)) };", "...errorCode(codedOf(e.cause)), copy: copyOf.get(this.opts)?.(entity) };"]] },
+  { name: "refused-copy-late", what: "a response found late by a step says that it is of a copy beyond the dup budget", file: "runtime/index.ts",
+    edits: [["message: `no response within ${x.b} ms` };", "message: `no response within ${x.b} ms`, copy: copyOf.get(this.opts)?.(this.entityOf(inst)) };"]] },
+  { name: "refused-copy-unhooked", what: "a refused step says that its message is a copy only to a host with onViolation", file: "runtime/index.ts",
+    edits: [["      if (copy !== undefined) v.copy = copy;\n", "      if (copy !== undefined && this.opts.onViolation) v.copy = copy;\n"]] },
+  { name: "refused-copy-any", what: "a refused step says of any message that it is a copy beyond the dup budget", file: DUR,
+    edits: [["return had && this.spend(mon, inp.port, 1) ? id : undefined;", "return this.spend(mon, inp.port, 1) ? id : undefined;"]] },
+  { name: "refused-copy-dup-left", what: "a refused step says that its message is a copy though a dup of the port is left", file: DUR,
+    edits: [["return had && this.spend(mon, inp.port, 1) ? id : undefined;", "return had ? id : undefined;"]] },
+  { name: "refused-copy-unit-uncounted", what: "a refused step does not count the copies before it in its unit", file: DUR,
+    edits: [["{ ...inp, ids: inp.ids.slice(0, k) }", "{ ...inp, ids: [] }"]] },
+  { name: "refused-copy-http-bare", what: "the 500 of a refused step says nothing of its violation", file: "runtime/http.ts",
+    edits: [["...(d.violation ? { violation: {", "...(false ? { violation: {"]] },
+  { name: "refused-copy-http-untold", what: "the 500 of a refused step does not say that its message is a copy beyond the dup budget", file: "runtime/http.ts",
+    edits: [[", ...(d.violation.copy !== undefined ? { copy: d.violation.copy } : {}) }", " }"]] },
+);
+OWN_GATE["refused-copy"] = {
+  "a copy whose step is refused, with no dup: ": ["refused-copy-untold"],
+  "a message with an id of its own, refused: ": ["refused-copy-any"],
+  "a copy whose step is refused, with a dup left: ": ["refused-copy-dup-left"],
+  "a unit whose third message is a copy beyond the dup budget: ": ["refused-copy-unit-uncounted"],
+  "a copy that comes outside the date ranges: ": ["refused-copy-dates"],
+  "a copy whose step an external's adapter ends: ": ["refused-copy-external"],
+  "a copy whose step finds a late response: ": ["refused-copy-late"],
+  "a copy whose step is refused, for a host without onViolation: ": ["refused-copy-unhooked"],
+  "over HTTP: ": ["refused-copy-http-untold", "refused-copy-http-bare"],
 };
 {
-  const lost = Object.entries(OWN_GATE).flatMap(([g, xs]) => (GATES.some(([m]) => m === g) ? xs.filter((x) => !MUTATIONS.some((m) => m.name === x)) : [g]));
+  const lost = Object.entries(OWN_GATE).flatMap(([g, checks]) => (GATES.some(([m]) => m === g) ? Object.values(checks).flat().filter((x) => !MUTATIONS.some((m) => m.name === x)) : [g]));
   const twice = MUTATIONS.filter((m, k) => MUTATIONS.findIndex((n) => n.name === m.name) !== k).map((m) => m.name);
   if (twice.length) throw new Error(`two mutations have one name (a name selects one, and is its source's directory): ${twice.join(", ")}`);
   if (lost.length) throw new Error(`OWN_GATE names what does not exist: ${lost.join(", ")}`);
+  const named = Object.entries(OWN_GATE).filter(([g]) => g !== "g1").map(([, checks]) => checks).map((checks) => new Set(Object.values(checks).flat())), gatesOf = (m: Mutation) => named.filter((xs) => xs.has(m.name)).length;
+  const bare = MUTATIONS.filter((m) => gatesOf(m) === 0 && !Object.values(OWN_GATE["g1"] ?? {}).flat().includes(m.name)).map((m) => m.name), two = MUTATIONS.filter((m) => gatesOf(m) > 1).map((m) => m.name);
+  const thrown = Object.values(OWN_GATE).flatMap((checks) => Object.keys(checks)).filter((c) => /^(throws|goes uncaught)/.test(c));
+  if (thrown.length) throw new Error(`a gate that throws is no check (OWN_GATE): ${thrown.join(", ")}`);
+  if (bare.length) throw new Error(`mutations with no gate (OWN_GATE names the gate and the check each must fail): ${bare.join(", ")}`);
+  if (two.length) throw new Error(`mutations under two gates of OWN_GATE: ${two.join(", ")}`);
 }
-/** the gate written for a mutation, if there is one */
-const ownGate = (name: string): string | undefined => Object.keys(OWN_GATE).find((g) => OWN_GATE[g]!.includes(name));
+/** the checks of the gate `n` that a mutation must fail */
+const checksIn = (name: string, n: string): string[] => Object.entries(OWN_GATE[n] ?? {}).filter(([, xs]) => xs.includes(name)).map(([c]) => c);
+/** the gate meant for a mutation: g1 only where no other is */
+const ownGate = (name: string): string => Object.keys(OWN_GATE).filter((g) => checksIn(name, g).length).sort((g, h) => Number(g === "g1") - Number(h === "g1"))[0]!;
+/** Where g1 finds a mutation that it must fail: one pair, and one trace of it. A whole run of g1 takes over an hour, so g1 plays a mutation on
+ *  that trace alone, with every crash that it gives a trace. These mutations show that each kind of comparison that g1 makes can fail; one
+ *  that has a gate of its own as well must fail both. */
+const G1_AT: Record<string, { pair: string; trace: string }> = {
+  "g1x-copy-received-twice": { pair: "dedup-reply", trace: "env_receive cli Ok: received" },
+  "commit-without-last-message": { pair: "dedup-reply", trace: "deliver cli Req: received" },
+  "commit-without-timers": { pair: "examples/charge-timeout/component.viz", trace: "timeout bank Unknown externals [] sends [cli!Failed]" },
+  "retry-last-run-only": { pair: "dedup-reply", trace: "deliver cli Req: received" },
+  "retry-answer-bare": { pair: "dedup-reply", trace: "deliver cli Req: received" },
+  "unknown-first-queue": { pair: "cases/faults", trace: "deliver cli Get: received" },
+  "rejected-moves-nothing": { pair: "crossed", trace: "long" },
+  "starts-at-initial": { pair: "reopened", trace: "long" },
+  "copy-order-ignored": { pair: "order-none", trace: "long" },
+  "dead-letter-redelivers": { pair: "dead-letter", trace: "long" },
+  "copy-in-place-reported": { pair: "cases/keyed-max", trace: "deliver cli Open (copy): received" },
+  "count-not-committed": { pair: "dedup-reply", trace: "deliver cli Req: received" },
+  "g1x-spend-past-budget": { pair: "dedup-reply", trace: "deliver cli Req (copy): replayed" },
+  "g1x-beyond-early": { pair: "dedup-reply", trace: "deliver cli Req (copy): replayed" },
+  "copies-finding-unrecorded": { pair: "dedup-reply", trace: "deliver cli Req (copy): replayed" },
+  "g1x-hands-last": { pair: "last-again", trace: "long" },
+  "g1x-last-unit": { pair: "last-again", trace: "long" },
+  "g1x-count-of-another-port": { pair: "last-again", trace: "long" },
+  "g1x-another-conversation": { pair: "cases/keyed-max", trace: "deliver cli Open (copy): received" },
+  "g1x-equal-texts": { pair: "equal-texts", trace: "long" },
+  "g1x-count-twice": { pair: "dedup-reply", trace: "deliver cli Req: received" },
+  "g1x-names-unknown": { pair: "dedup-reply", trace: "deliver cli Req: received" },
+  "no-R5": { pair: "dedup-reply", trace: "deliver cli Req: received" },
+  "no-post-ack-check": { pair: "dedup-reply", trace: "deliver cli Req: received" },
+  "replay-new-ids": { pair: "dedup-reply", trace: "deliver cli Req (copy): replayed" },
+};
+{
+  const under = Object.values(OWN_GATE["g1"] ?? {}).flat(), at = Object.keys(G1_AT), wrong = [...under.filter((n) => !G1_AT[n]), ...at.filter((n) => !under.includes(n) || !pairs().some((q) => q.name === G1_AT[n]!.pair))];
+  if (wrong.length) throw new Error(`mutations of g1 that OWN_GATE and G1_AT do not both name, or on a pair that does not exist: ${wrong.join(", ")}`);
+}
+/** a failure is of the check whose text starts so */
+function isOf(fail: string, check: string): boolean {
+  const said = fail.replace(/^\[(memory|engine)\] /, ""), [first, ...rest] = check.split("…") as [string, ...string[]];
+  let at = first.length;
+  return said.startsWith(first) && rest.every((x) => { const i = said.indexOf(x, at); at = i + x.length; return i >= 0; });
+}
+/** The gates that play their scenes side by side: which check fails first is the machine's choice there, so a mutation must fail its checks,
+ *  and what fails before them says nothing. */
+const SIDE_BY_SIDE = ["timers", "owes-rate"];
+/** `left`: the checks meant for the mutation that did not fail */
+const atOwnCheck = (name: string, r: { n: string; fails: string[]; left: string[] }) => !r.left.length && (SIDE_BY_SIDE.includes(r.n) || checksIn(name, r.n).some((c) => isOf(r.fails[0]!, c)));
 /** The gate `timers` allows a timer the time for which the machine stood still, so a mutation that is late by less than that passes it on
- *  a slow machine. A mutation needs to be found once, so one written for this gate that passes is tried again, three times in all; the gate on the
- *  code runs once, and none of its failures is forgiven. */
+ *  a slow machine. A mutation needs to be found once, so one meant for this gate that passes, or does not fail its own check, is tried
+ *  again, three times in all; the gate on the code runs once, and none of its failures is forgiven. */
 const TRIES: Record<string, number> = { timers: 3 };
-/** a mutation with a gate of its own must fail that one; another stops at the first gate it fails, in the order of the gates */
+/** A mutation runs against its own gate, which it must fail, at the check meant for it: another check that fails first is a failure of the
+ *  suite, and so is a check meant for it that does not fail. One that survives its gate runs against the others too, in their order, up to
+ *  the first it fails: that names what else finds it, and is a failure all the same (what fails for another reason would else hide that the
+ *  check meant for the mutation finds nothing). With --gate, it runs against that gate only. */
 async function mutantRun(mu: Mutation, gates: string[]): Promise<MutantResult> {
-  const mod = await loadMod(mu);
-  const own = gates.find((g) => OWN_GATE[g]?.includes(mu.name));
-  for (const n of own ? [own] : gates) for (let i = own ? TRIES[n] ?? 1 : 1; i > 0; i--) { const fails = await attempt(mod, gateOf(n)); if (fails.length) return { n, fails }; }
+  const mod = await loadMod(mu), own = ownGate(mu.name);
+  const fail = async (n: string) => {
+    const left = new Set(checksIn(mu.name, n)), { fails } = await attempt(mod, gateOf(n), false, left);
+    return fails.length ? { n, fails, left: [...left] } : null;
+  };
+  let last: MutantResult = null;
+  if (gates.includes(own)) for (let i = TRIES[own] ?? 1; i > 0; i--) { const r = await fail(own); last = r ?? last; if (r && atOwnCheck(mu.name, r)) break; }
+  // (g1 too, after a gate of its own that finds it)
+  if (last && own !== "g1" && atOwnCheck(mu.name, last) && G1_AT[mu.name] && gates.includes("g1")) {
+    const r = await fail("g1");
+    return r && atOwnCheck(mu.name, r) ? last : r ?? { n: "g1", fails: [], left: checksIn(mu.name, "g1") };
+  }
+  if (last) return last;
+  for (const n of gates) if (n !== own) { const r = await fail(n); if (r) return r; }
   return null;
 }
 /** prints a mutation's lines; true when it counts as a failure of the suite */
 function mutantLines(mu: Mutation, res: MutantResult, only: string | undefined): boolean {
+  const own = ownGate(mu.name);
   // (a mutation that cannot run is not one that its gate finds: `checkNames` sees a name that is not there, this a name used too early)
   const broken = res?.fails.some((x) => /\bReferenceError\b/.test(x)) === true;
-  console.log(`  ${broken ? "FAIL" : res ? "ok  " : only ? "--  " : "FAIL"} ${mu.name}: ${mu.what}: ${broken ? "it cannot run" : res ? `fails ${res.n}` : only ? `survives gate ${only}` : ownGate(mu.name) ? `passes its gate ${ownGate(mu.name)}` : "passes every gate"}`);
-  if (res) console.log(`         ${res.fails[0]}`);
-  // a mutation must fail a gate of the full suite; with --gate, surviving the one gate is reported, not failed
-  return broken || (!res && !only);
+  const meant = res ? checksIn(mu.name, res.n) : [], other = res !== null && meant.length > 0 && !atOwnCheck(mu.name, res);
+  // with --gate, surviving the one gate is reported, not failed
+  const wrong = broken || other || (!only && res?.n !== own);
+  const said = broken ? "it cannot run" : other ? (!res.fails.length ? `survives ${res.n}, which it must fail at ` : `fails ${res.n}, but ${res.left.length ? "not the check meant for it, " : "first at another check than "}`) + (res.left.length ? res.left : meant).map((c) => JSON.stringify(c)).join(res.left.length ? " and " : " or ")
+    : res ? (only || res.n === own ? `fails ${res.n}` : `survives its gate ${own}, and is caught by ${res.n}`)
+    : only ? `survives gate ${only}` : `passes its gate ${own}, and every other`;
+  console.log(`  ${wrong ? "FAIL" : res ? "ok  " : "--  "} ${mu.name}: ${mu.what}: ${said}`);
+  for (const x of (other ? res?.fails : res?.fails.slice(0, 1)) ?? []) console.log(`         ${x}`);
+  return wrong;
 }
 const CODE_HEADER = "the durable runtime's code:";
-const MUTANTS_HEADER = "the mutations of G6 that M4a, M4b-1, M4b-2 and M4c carry; each must fail a gate (a mutation stops at the first gate it fails):";
+const MUTANTS_HEADER = "the mutations of G6 that M4a, M4b-1, M4b-2 and M4c carry; each must fail its gate, at the check meant for it:";
 
 async function main(): Promise<number> {
   checkArgs(["quick", "no-mutants"], { gate: GATES.map(([n]) => n), mutant: MUTATIONS.map((m) => m.name), pair: pairs().map((n) => n.name), jobs: /^[1-9]\d*$/, shard: /^[1-9]\d*\/[1-9]\d*$/ });
@@ -16762,6 +18707,10 @@ async function main(): Promise<number> {
   if (pair && !pairs().some((n) => n.name === pair)) throw new Error(`unknown pair ${pair}; the pairs: ${pairs().map((n) => n.name).join(", ")}`);
   // (g1 alone reads it: g1-engine plays a list of its own)
   if (pair && only && only !== "g1") throw new Error(`--pair selects a pair of the gate g1, not of ${only}`);
+  // (a mutation that must fail a check of a text that nothing says would tell so only at its turn)
+  const none = unsaid([fileURLToPath(import.meta.url), harnessFile].map((p) => fs.readFileSync(p, "utf8")), Object.values(OWN_GATE).flatMap((checks) => Object.keys(checks)),
+    ["MUTATIONS", "OWN_GATE", "G1_AT"], pairs().map((n) => n.name));
+  if (none.length) throw new Error(`OWN_GATE names what is the text of no check: ${none.map((c) => JSON.stringify(c)).join(", ")}`);
   const lost = QUICK_G1.filter((q) => !pairs().some((n) => n.name === q));
   if (lost.length) throw new Error(`--quick names pairs that do not exist: ${lost.join(", ")}`);
   const shard = argOf("shard");
@@ -16782,8 +18731,8 @@ async function main(): Promise<number> {
     const mod = await loadMod();
     for (const [n, g] of gates) {
       const t = performance.now();
-      const fails = await attempt(mod, g, true);
-      console.log(gateLine(n, fails, (performance.now() - t) / 1000, reportOf(n)));
+      const { fails, made } = await attempt(mod, g, true);
+      console.log(gateLine(n, fails, made, (performance.now() - t) / 1000, reportOf(n)));
       if (fails.length) failed++;
     }
   }
@@ -16797,8 +18746,8 @@ async function main(): Promise<number> {
 
 // ---------------------------------------------------------------------------------------------------------------
 // --jobs N: the same gates and mutations on N worker processes (this file, forked), each unit independent: the gates
-// on the code but g1 and g1-engine (one unit, in their order), each mutation (its gates in their order, up to the
-// first it fails), and g1 and g1-engine in parts of a pair's traces. The results are printed in the order of the run
+// on the code but g1 and g1-engine (one unit, in their order), each mutation (its gate, and the
+// others when it survives it), and g1 and g1-engine in parts of a pair's traces. The results are printed in the order of the run
 // on one process, and a gate's report, tallies and failures are those of that run: the parts' failures and reasons
 // are put back in the order of their traces, and a part with a failure is run again with each trace's entities
 // numbered as on one process (the numbers show in some failures). Each part has the checks `attempt` adds to every
@@ -16812,13 +18761,13 @@ type Unit =
   | { kind: "part"; gate: string; pair: number; k: number; of: number; eAt?: [number, number][] }
   | { kind: "mutant"; name: string; gates: string[] };
 interface PartResult {
-  kind: "part"; name: string; total: number; secs: number; t: Omit<G1Tally, "reasons" | "reasonAt">; reasons: [string, number, number][];
+  kind: "part"; name: string; total: number; made: number; secs: number; t: Omit<G1Tally, "reasons" | "reasonAt">; reasons: [string, number, number][];
   tally: { breaches: number; copied: number; replayed: number }; starts: [number, number][]; fails: [number, string][]; thrown?: [number, string];
   /** the first finding of the checks every gate has (`gateWatch`), with the trace it was found in */
   gap?: [number, string];
 }
 type Result =
-  | { kind: "code"; gates: { n: string; fails: string[]; secs: number; report: string }[] }
+  | { kind: "code"; gates: { n: string; fails: string[]; made: number; secs: number; report: string }[] }
   | { kind: "count"; selected: number }
   | PartResult
   | { kind: "mutant"; res: MutantResult }
@@ -16831,6 +18780,7 @@ class PartFails extends Fails {
   private seen = new Map<string, number>();
   constructor() { super(true); }
   override ok(cond: boolean, what: string) {
+    this.made++;
     if (cond) return cond;
     const k = /^\S+/.exec(what)?.[0] ?? "";
     const n = (this.seen.get(k) ?? 0) + 1;
@@ -16845,11 +18795,11 @@ async function runUnit(u: Unit): Promise<Result> {
   if (u.kind === "mutant") return { kind: "mutant", res: await mutantRun(MUTATIONS.find((m) => m.name === u.name)!, u.gates) };
   const mod = await (codeMod ??= loadMod());
   if (u.kind === "code") {
-    const out: { n: string; fails: string[]; secs: number; report: string }[] = [];
+    const out: { n: string; fails: string[]; made: number; secs: number; report: string }[] = [];
     for (const n of u.gates) {
       const t = performance.now();
-      const fails = await attempt(mod, gateOf(n), true);
-      out.push({ n, fails, secs: (performance.now() - t) / 1000, report: reportOf(n) });
+      const { fails, made } = await attempt(mod, gateOf(n), true);
+      out.push({ n, fails, made, secs: (performance.now() - t) / 1000, report: reportOf(n) });
     }
     return { kind: "code", gates: out };
   }
@@ -16871,7 +18821,7 @@ async function runUnit(u: Unit): Promise<Result> {
   try { total = tracesOf(n).length; } catch { /* reported by the part that throws */ }
   const { reasons, reasonAt, ...counts } = t;
   return {
-    kind: "part", name: n.name, total, secs: (performance.now() - t0) / 1000, t: counts, reasons: [...reasons].map(([r, c]) => [r, c, reasonAt.get(r)!]),
+    kind: "part", name: n.name, total, made: f.made, secs: (performance.now() - t0) / 1000, t: counts, reasons: [...reasons].map(([r, c]) => [r, c, reasonAt.get(r)!]),
     tally, starts: part.starts!, fails: f.recs, ...(thrown ? { thrown } : {}), ...(gap ? { gap } : {}),
   };
 }
@@ -16996,6 +18946,8 @@ async function g1InParts(pool: Pool, gate: string, jobs: number): Promise<{ line
   for (const [p, ps] of parts.entries()) for (const r of ps) for (const [ti, x] of r.fails) if (at(p, ti)) recs.push([p, ti, x]);
   recs.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   for (const [, , x] of recs) f.ok(false, x);
+  // (the parts' checks, and below those of the gate's end)
+  f.made = parts.flat().reduce((a, r) => a + r.made, 0);
   // the progress lines of the pairs done before the gate ends
   if (s.progress) for (const [p, ps] of parts.entries()) if (!stop || p < stop[0]) lines.push(`         ${progressLine(list[p]!.name, ps[0]!.total, ps.reduce((a, r) => a + r.t.runs, 0), ps.reduce((a, r) => a + r.secs, 0))}`);
   if (stop) {
@@ -17022,7 +18974,7 @@ async function g1InParts(pool: Pool, gate: string, jobs: number): Promise<{ line
   gaps.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   if (gaps.length) f.list.push(gaps[0]![2]);
   // its time: the parts' own, summed (the work of the gate, not the time it waited for workers)
-  lines.push(gateLine(gate, f.list, parts.flat().reduce((a, r) => a + r.secs, 0), stop ? "" : reportOf(gate)));
+  lines.push(gateLine(gate, f.list, f.made, parts.flat().reduce((a, r) => a + r.secs, 0), stop ? "" : reportOf(gate)));
   return { lines, failed: f.list.length > 0 };
 }
 
@@ -17043,7 +18995,7 @@ async function mainParallel(jobs: number, codeGates: string[], gates: string[], 
       const done = code ? errorOf(await code) : null;
       for (const n of codeGates) {
         const g = done?.kind === "code" ? done.gates.find((x) => x.n === n) : undefined;
-        if (g) { console.log(gateLine(n, g.fails, g.secs, g.report)); if (g.fails.length) failed++; continue; }
+        if (g) { console.log(gateLine(n, g.fails, g.made, g.secs, g.report)); if (g.fails.length) failed++; continue; }
         const r = await inParts.get(n)!;
         for (const l of r.lines) console.log(l);
         if (r.failed) failed++;

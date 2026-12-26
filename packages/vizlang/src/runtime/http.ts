@@ -25,7 +25,7 @@
 // {"outcome": "violation", "violation"}: the step broke a property or hit a runtime error and was
 // refused, nothing changed (the id of the message is not recorded either, nor is the response kept for its
 // Idempotency-Key: a retry is delivered again).
-// The sender gets the violation's `kind`, `property` and `code` only: its message and values, which can come from
+// The sender gets the violation's `kind`, `property`, `code` and `copy` (its own id) only: its message and values, which can come from
 // the component's state, go to the runtime's `onViolation`; 400 for a message the port does not have, a value outside its type or a
 // keyed port without Conversation-Key; 404 and 405 for other paths and methods; 500 {"outcome": "error", "error"} for
 // a step that threw, and for a delivery the runtime refused because a step of the same entity was going on (a host
@@ -122,7 +122,7 @@ export interface HttpRuntime {
   url: string;
   /** resolves when every message sent so far has settled */
   idle(): Promise<void>;
-  /** resolves when the message `id` has settled (at once if it is not being sent), and every copy of it a `dedup`
+  /** resolves when the message `id` has settled (at once if the adapter does not hold it; one that waits behind another of its queue once the queue comes to it), and every copy of it a `dedup`
    *  replay sent with the same id (F1) */
   settled(id: string): Promise<void>;
   /** the operator's word on the message `id`, the one of its queue being sent, whose outcome the adapter cannot learn: its
@@ -844,8 +844,9 @@ function deliveryBody(d: Delivery, port: string, msg: string): Record<string, un
       error: `${port}?${msg}: '${port}' has as many conversations as it can hold, closed ones whose replies are `
         + "still in flight included; retry later",
     } : {}),
-    // what the sender learns of a refused step: its kind, property and code (see the header)
-    ...(d.violation ? { violation: peerViolation(d.violation) } : {}),
+    // what the sender learns of a refused step: its kind, property and code (see the header), and that its message is a copy beyond the `dup`
+    // budget (`Violation.copy`), as `breach` says it of one that was taken; a service that tells its callers apart answers without either
+    ...(d.violation ? { violation: { ...peerViolation(d.violation), ...(d.violation.copy !== undefined ? { copy: d.violation.copy } : {}) } } : {}),
     ...(d.breach ? { breach: d.breach } : {}),
   };
 }
