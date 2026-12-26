@@ -1,4 +1,4 @@
-// Two VIZ services on the two ends of one contract (docs/design/durable-l0.md, 6.7; L0-F9, L0-F12 to L0-F14, L0-F16, L0-F17):
+// Two VIZ services on the two ends of one contract (docs/design/durable-l0.md, 6.7; L0-F9, L0-F12 to L0-F14, L0-F16, L0-F17, L0-F23):
 // each is the peer of the other, and either may defer what the other sends. A walk tells each service, through a port of its
 // own, what to send, and moves what is on its way in any order that keeps each queue: a message reaches the other end,
 // its settlement comes at once or later, a time passes. What a contract timeout discarded has no order any more: it comes
@@ -16,6 +16,7 @@
 //   tsx test/two-services.ts --seed K      (one program alone, with its text and what happened)
 //   tsx test/two-services.ts --mutations   (the runtime with rules of 6.7 undone: each must fail)
 import fs from "node:fs";
+import { spawn, type ChildProcess } from "node:child_process";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -150,7 +151,15 @@ const CLIENTS: Program & { walk: string } = { name: "L0-F18, a message that the 
  *  with `~`, later; with `?`, if it is still on its way); `time` passes, and the timeouts fire; `settle` lets what waits
  *  settle; `all`: the next message of the end that provides comes, then that of the other. A step has no key (`s:Go`, `X`)
  *  where the contract has none, or has `key exchange`. */
-const WRITTEN: (Program & { walk: string })[] = [
+/** L0-F23: on a port out of order each end sends its next message only after it took the other's, and no answer has come yet */
+const rally = (rest: string, budget = "", rounds = 12): Program["ends"] => {
+  const cli = `contract Cli { message M  message A  ${rest}  protocol { initial I  I ? M -> W  W ! A -> I } }`;
+  const its = (m: string) => `contract Adm { message ${m}  protocol { initial I  I ? ${m} -> I } }`;
+  return [[`${cli}\n${its("None")}\nservice S { provides cli: Cli  provides adm: Adm  ${budget} }`, "component C for S { on cli?M { send cli!A } }"],
+    [`${cli}\n${its("Go")}\nservice R { requires cli: Cli  provides adm: Adm  ${budget} }`, `component D for R { var n: int[0..${rounds}] = 0  on adm?Go { if n == 0 { n = 1  send cli!M } }  on cli?A { if n < ${rounds} { n = n + 1  send cli!M } } }`]];
+};
+/** `local`: not over HTTP, where the next message of a queue waits for the answer to the one before it */
+const WRITTEN: (Program & { walk: string; local?: true })[] = [
   // X and C cross at the end of a conversation of the key, then X and B at the beginning of the next
   { name: "L0-F12", keyed: true, keys: 1, told: [["Tell"], ["SB", "SC"]],
     walk: "c:SB#a B#a s:Tell#a c:SC#a X#a C#a s:Tell#a c:SB#a X#a B#a",
@@ -336,6 +345,7 @@ const WRITTEN: (Program & { walk: string })[] = [
   on cli?M { st = 2 }
   on cli?N { }
   on cli?P { if st == 3 { st = 4 send cli!R } } }`]) },
+  ...[["order none  queue 1", ""], ["queue 1", "faults { reorder 1 on cli }"]].map(([rest, budget]) => ({ name: `L0-F23, ${budget ? "reorder 1" : "order none"}`, keyed: false, keys: 1, local: true as const, told: [["None"], ["Go"]] as const, ends: rally(rest, budget), walk: `c:Go${" M~ A~".repeat(6)}` })),
 ];
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -721,6 +731,109 @@ async function noticed({ serveHttp }: Code, tmp: string): Promise<string | null>
     : `serveHttp with no onNotice: ${n} conversations are taken, and standard error has ${JSON.stringify(lines).slice(0, 300)}`;
 }
 
+/** L0-F23 as a host sees it: the two services of `rally` over HTTP, with the requiring end's answers `delay` ms late. Every round is
+ *  played, with no violation, while most answers are still on their way */
+async function rallied({ serveHttp, serveDurable }: Code, tmp: string): Promise<string | null> {
+  const rounds = 12;
+  for (const [name, ends] of [["order none", rally("order none  queue 1", "", rounds)], ["reorder 1", rally("queue 1", "faults { reorder 1 on cli }", rounds)]] as const) {
+    const gens = await gensOf({ name: `rally ${name}`, keyed: false, keys: 1, told: [[], []], ends }, tmp);
+    for (const how of ["serveHttp", "serveDurable"] as const) for (const delay of [40, 1000]) {
+      const url = ["", ""], broken: string[] = [], hs: { runtime: unknown; url: string; close(): Promise<void> }[] = [], waits = new Set<NodeJS.Timeout>();
+      const proxy = http.createServer((req, res) => {
+        const parts: Buffer[] = [];
+        req.on("data", (d: Buffer) => parts.push(d)).on("end", async () => {
+          const headers = Object.fromEntries(Object.entries(req.headers).filter(([k, v]) => typeof v === "string" && !["host", "content-length", "connection", "transfer-encoding"].includes(k))) as Record<string, string>;
+          try {
+            const r = await fetch(url[1] + req.url!, { method: "POST", headers, body: Buffer.concat(parts) }), text = await r.text();
+            const t = setTimeout(() => { waits.delete(t); res.writeHead(r.status, Object.fromEntries([...r.headers].filter(([k]) => k.startsWith("viz") || k === "content-type"))).end(text); }, delay);
+            waits.add(t);
+          } catch { res.destroy(); }
+        });
+      });
+      await new Promise<void>((ok) => { proxy.listen(0, "127.0.0.1", ok); });
+      const at = `http://127.0.0.1:${(proxy.address() as { port: number }).port}`, played = () => ((hs[1].runtime as Rt).snapshot("e") as unknown as { variables: { n: number } }).variables.n;
+      // (each end needs the other's address: the one behind the proxy starts last)
+      try {
+        for (const e of [0, 1]) {
+          const o = { onNotice: () => {}, onViolation: (_x: string, d: { violation?: { kind: string } }) => { broken.push(d.violation?.kind ?? "?"); } }, peers = { cli: e ? url[0] : at };
+          hs.push((how === "serveHttp" ? await serveHttp(gens[e] as never, o as never, { peers, onLost: () => {} }) : await serveDurable(gens[e] as never, { ...o, store: new MemoryStore(), generation: 1, peerAuth: "none", peers, onBreach: () => {} } as never)) as never);
+          url[e] = hs[e].url;
+        }
+        (hs[1].runtime as Rt).receive("e", "adm", "Go", [], { id: "go", ack: () => {} });
+        for (const t0 = performance.now(); played() < rounds && !broken.length && performance.now() - t0 < 20_000;) await new Promise((r) => setTimeout(r, 5));
+        if (broken.length || played() !== rounds) return `L0-F23, ${name}, ${how}, answers ${delay} ms late: round ${played()} of ${rounds}, violations: ${broken.join() || "none"}`;
+      } finally { for (const t of waits) clearTimeout(t); proxy.closeAllConnections(); await Promise.all(hs.map((h) => h.close())); proxy.close(); }
+    }
+  }
+  return null;
+}
+
+/** L0-F23 over a restart: the durable runtime stops between the hand-off of a unit of two messages and its settlement, and a new
+ *  run on the store hands it again. The peer's next message says that it took both, or one, or none, and has that room */
+async function restarted({ DurableRuntime }: Code, tmp: string): Promise<string | null> {
+  const cases = [["both", "I ? M -> P  P ! A -> Q  Q ! A -> I", "received"], ["one", "I ? M -> P  P ! A -> Q  Q ! A -> R  Q ? M -> P  R ? M -> P", "violation queue_full"], ["none", "I ? M -> I  I ! A -> I", "violation queue_full"]] as const;
+  for (const [took, protocol, want] of cases) for (const settles of [false, true]) {
+    const svc = `contract Cli { message M  message A  order none  queue 2  protocol { initial I  ${protocol} } }\nservice S { provides cli: Cli }`;
+    const gen = await loadGenerated(load(svc, "component C for S { on cli?M { send cli!A  send cli!A } }"), tmp, `restarted-${took}-${settles}`), store = new MemoryStore();
+    const run = (generation: number) => {
+      const units: HandOff[] = [], rt = new DurableRuntime(gen as never, { store, generation, copies: () => false, onBreach: () => {}, onUnknown: () => {}, onNotice: () => {}, transport: (h: HandOff) => { units.push(h); } } as never);
+      rt.start();
+      return { units, say: (id: string) => { const d = rt.receive("e", "cli", "M", [], { id, ack: () => {} } as never); return `${d.outcome}${d.violation ? ` ${d.violation.kind}` : ""}`; } };
+    };
+    const a = run(1), first = a.say("m1"), b = run(2);
+    if (first !== "received" || a.units[0]?.messages.length !== 2 || b.units[0]?.messages.length !== 2) return `L0-F23, a restart: M is ${first}, and the units handed have ${[a, b].map((x) => x.units.map((u) => u.messages.length)).join(" and ")} messages`;
+    if (settles) b.units[0].done("taken");
+    const got = b.say("m2");
+    if (got !== (settles ? "received" : want)) return `L0-F23, a restart after a unit of two messages, ${settles ? "settled" : "not settled"}, of which the peer's next message shows ${took}: it is ${got}, and not ${settles ? "received" : want}`;
+  }
+  return null;
+}
+
+/** L0-F23 where the process of a durable service is killed (`SIGKILL`) between the hand-off of a unit of two messages and its
+ *  settlement: another process on the same directory hands the unit again, and the peer's next message has the room that it shows */
+async function killed(tmp: string): Promise<string | null> {
+  const seen: string[] = [], client = http.createServer((q, r) => { let s = ""; q.on("data", (x) => { s += x; }); q.on("end", () => { seen.push(`${q.url} ${s}`); if (answers) r.writeHead(200).end(); }); });
+  let answers = false;
+  await new Promise<void>((ok) => client.listen(0, "127.0.0.1", ok));
+  const until = async (is: () => boolean, what: string) => { const t = Date.now(); while (!is()) { if (Date.now() - t > 30_000) throw new Error(`${what} within 30 s`); await new Promise((ok) => setTimeout(ok, 10)); } };
+  const kids: ChildProcess[] = [];
+  try {
+    for (const [took, protocol, want] of [["both", "I ? M -> P  P ! A -> Q  Q ! A -> I", 200], ["none", "I ? M -> I  I ! A -> I", 500]] as const) {
+      const dir = path.join(tmp, `killed-${took}`), src = [`contract Cli { message M  message A  order none  queue 2  protocol { initial I  ${protocol} } }\nservice S { provides cli: Cli }`, "component C for S { on cli?M { send cli!A  send cli!A } }"];
+      const run = async () => {
+        const kid = spawn(process.execPath, [...process.execArgv, fileURLToPath(import.meta.url)], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, [CHILD]: JSON.stringify({ dir, src, peer: `http://127.0.0.1:${(client.address() as { port: number }).port}` }) } });
+        kids.push(kid);
+        let url = "";
+        kid.stdout!.on("data", (x) => { url += x; });
+        await until(() => url.endsWith("\n"), "the service did not start");
+        return { say: async (id: string) => (await fetch(`${url.trim()}/v0/e/cli/M`, { method: "POST", headers: { "message-id": id, "content-type": "application/json" }, body: "{}" })).status,
+          kill: async () => { const gone = new Promise((ok) => kid.on("close", ok)); kid.kill("SIGKILL"); await gone; } };
+      };
+      seen.length = 0; answers = false;
+      const a = await run(), first = await a.say("m1");
+      await until(() => seen.length === 1, "the unit did not come");
+      await a.kill();
+      const b = await run();
+      await until(() => seen.length === 2, "the unit did not come again");
+      const got = await b.say("m2");
+      await b.kill();
+      if (first !== 200 || seen[0] !== seen[1] || got !== want) return `L0-F23, a killed process after a unit of two messages, of which the peer's next message shows ${took}: M is ${first}, the unit handed again is ${seen[0] === seen[1] ? "the same" : "another"}, and the next M is ${got}, not ${want}`;
+    }
+    return null;
+  } finally { for (const k of kids) k.kill("SIGKILL"); client.closeAllConnections(); client.close(); }
+}
+const CHILD = "VIZ_TWO_SERVICES_CHILD";
+/** the service of `killed`, in its own process, on the files of `dir`: it writes its address, and serves until it is killed */
+async function child(o: { dir: string; src: [string, string]; peer: string }): Promise<void> {
+  const { Engine, RealFS, acquire } = await import("../src/runtime/store/engine/index.js"), { serveDurable } = await import("../src/runtime/http.js");
+  fs.mkdirSync(path.join(o.dir, "store"), { recursive: true });
+  const gen = await loadGenerated(load(...o.src), path.join(o.dir, "gen"), `p${process.pid}`), files = new RealFS(path.join(o.dir, "store")), nonce = `p${process.pid}`;
+  const got = acquire(files, { pid: process.pid, nonce, alive: (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as { code?: string }).code === "EPERM"; } } });
+  if (!got.ok) throw new Error(got.why);
+  const h = await serveDurable(gen as never, { store: new Engine(files, { nonce, store: "S" }), generation: got.g, peerAuth: "none", peers: { cli: o.peer }, onNotice: () => {}, onBreach: () => {}, onUnknown: () => {} } as never);
+  fs.writeSync(1, `${h.url}\n`);
+}
+
 /** the generated modules of the two ends, one after the other: each writes the `package.json` of the folder that they share.
  *  One that is no program is a fault of `program`, which makes none */
 async function gensOf(p: Program, tmp: string): Promise<unknown[]> {
@@ -731,10 +844,11 @@ async function gensOf(p: Program, tmp: string): Promise<unknown[]> {
   return out;
 }
 
-/** `net`: only a walk over HTTP shows it */
+/** `net`: only a walk over HTTP shows it; `slow`: `rallied` is what must show it */
 type Edit = { from: string; to: string; file?: "http.ts" | "durable/index.ts" };
 /** Each rule of 6.7 undone that a walk between two services shows (the room of rule 2: test/durable-l0.ts, test/brokers.ts) */
-const MUTATIONS: { name: string; edits: Edit[]; net?: true }[] = [
+const MUTATIONS: { name: string; edits: Edit[]; net?: true; slow?: true }[] = [
+  ...[true as const, undefined].map((slow) => ({ name: `a message of the peer that came may still come again (L0-F23)${slow ? ", over HTTP" : ""}`, slow, edits: [{ from: "joined(u, [m]) : this.peerMore(i, most);", to: "joined(u, [m]) : this.inOrder(i) ? more : (u, m) => joined(u, [m]);" }] })),
   { name: "a message waits while any is in flight (L0-F12)", edits: [{ from: "held.length <= queue + Math.max(queue, PEER_AHEAD)", to: "!held.length" }] },
   { name: "an opening waits at max + 1 entries, at both ends (L0-F13)", edits: [{ from: "most = this.sem.cap(i) + PEER_AHEAD", to: "most = this.sem.cap(i)" }, { from: "if (p.provided && this.opensPast(inst, i)) return", to: "if (this.opensPast(inst, i)) return" }] },
   { name: "no timeout of the peer (L0-F14)", edits: [{ from: "return !!p.contract.timeouts?.get(e)?.some((x) => x.dm[0] === dir);", to: "return !dir;" }] },
@@ -784,7 +898,7 @@ async function play(code: Code, first: boolean, seeds: number[], overNet: boolea
     stats.programs++;
     // (an adapter hands a message on once the one before it is answered: of the programs with a contract timeout, those
     // whose walk asks for no more are played over HTTP, with the walk's clock and timers, as a host may give its own)
-    const wire = overNet && (!p.ends[0][0].includes("after 5ms") || [...DISCARDED, CLIENTS].some((x) => x === p)) && (script !== undefined || (p.name.endsWith("units") !== last.endsWith("units") ? (net = 1) : ++net) <= OVER_HTTP) ? ["serveHttp", "serveDurable"] as const : [];
+    const wire = overNet && !(p as { local?: true }).local && (!p.ends[0][0].includes("after 5ms") || [...DISCARDED, CLIENTS].some((x) => x === p)) && (script !== undefined || (p.name.endsWith("units") !== last.endsWith("units") ? (net = 1) : ++net) <= OVER_HTTP) ? ["serveHttp", "serveDurable"] as const : [];
     last = p.name;
     /** the walks of `grouped`, by their number: those of the durable runtime are the same */
     const each: string[] = [];
@@ -806,10 +920,12 @@ async function play(code: Code, first: boolean, seeds: number[], overNet: boolea
   }
   return null;
 }
+// (the process that `killed` starts, and kills)
+if (process.env[CHILD]) { fs.rmSync(tmp, { recursive: true, force: true }); await child(JSON.parse(process.env[CHILD]!)); await new Promise(() => {}); }
 try {
   const range = (n: number) => Array.from({ length: n }, (_x, k) => k + 1);
   if (MUTATE) for (const m of MUTATIONS) {
-    const code = await codeOf(tmp, m.edits), why = m.net ? await play(code, true, [], true) : m.edits[0].file === "http.ts" ? await paused(code, tmp) ?? await noticed(code, tmp) : await play(code, true, range(SEEDS), false);
+    const code = await codeOf(tmp, m.edits), why = m.slow ? await restarted(code, tmp) ?? await rallied(code, tmp) : m.net ? await play(code, true, [], true) : m.edits[0].file === "http.ts" ? await paused(code, tmp) ?? await noticed(code, tmp) : await play(code, true, range(SEEDS), false);
     if (!why) failures++;
     console.log(`  ${why ? "ok  " : "FAIL"} mutation '${m.name}': ${why?.slice(0, 260) ?? "every walk passes"}`);
   } else {
@@ -820,6 +936,8 @@ try {
     if (f15) { failures++; console.log(`  FAIL L0-F15 (open): ${f15}`); }
     const pause = one ? null : await paused(code, tmp) ?? await noticed(code, tmp);
     if (pause) { failures++; console.log(`  FAIL ${pause}`); }
+    const slow = one ? null : await restarted(code, tmp) ?? await killed(tmp) ?? await rallied(code, tmp);
+    if (slow) { failures++; console.log(`  FAIL ${slow}`); }
   }
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 if (MUTATE) { console.log(failures ? `\n${failures} FAILED` : "\nevery mutation fails a walk"); process.exit(failures ? 1 : 0); }

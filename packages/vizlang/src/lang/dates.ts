@@ -397,7 +397,7 @@ export class Clocks {
 /** A date from a trace or the wire: "2026-01-05" (optionally after '@'), a unit inside the range and on a boundary;
  *  else a message why not. */
 export function parseUnit(v: unknown, spec: DateSpec, what: string): number | string {
-  if (typeof v !== "string") return `${what} is a date, written as a string such as "${format(0, spec)}"; it is ${JSON.stringify(v)}`;
+  if (typeof v !== "string") return `${what} is a date, written as a string such as "${format(0, spec)}"; it is ${shownValue(v)}`;
   const t = parseLocal(v.startsWith("@") ? v.slice(1) : v);
   if (typeof t === "string") return `${what}: ${t}`;
   if (!onBoundary(t, spec)) return `${what} = ${v} is not on a unit boundary of the type`;

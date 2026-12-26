@@ -33,6 +33,31 @@ breaking changes.
   no `dup`: a sender that wants the message taken sends it with a new id. Only senders outside VIZ are concerned: a component cannot send a
   timeline value in 0.1.
   The runtime holds no message past the queue any more after such a rejection: the step that would send it is refused with `queue_full`.
+- **A step of a proved program was refused with `queue_full` on a port out of order (L0-F23 of docs/design/durable-l0.md).** On a
+  port with `order none` or a `reorder` budget, each message that the component had sent counted against `queue` until it was
+  settled, also when the peer's next message could be sent only after it. Two services that take turns could so stop at the
+  second round when the answers of their POSTs came late, over `serveHttp` and `serveDurable`. The runtime now counts, of
+  each kind of message, how many the peer may still have to take, and a step has the room of the rest. No step is taken for which the peer
+  has no room: a message that the peer has not shown to have taken counts as before. Fewer messages wait for their
+  settlement too. A step that `viz check` takes can still be refused there while messages are not settled, in fewer cases
+  (docs/limitations.md). The stored form of what an instance knows of its peers has a new number: an instance that a version before stored
+  is read, and until its conversation ends (on a port without conversations, for good) it knows only that its peer may be anywhere,
+  unless its state says where, and its messages count until they are settled. No released version stores an instance. No verdict of `viz check` changes.
+- **A request sent again with `Message-Id` alone over `serveHttp` was taken twice.** On a `provides` port with neither
+  `dedup`, nor a `dup` budget, nor a broker, only `Idempotency-Key` made a second request a retry. `Message-Id` does so now where
+  a request has no `Idempotency-Key`, once the message was taken (200): the second gets that response, with
+  `Idempotent-Replayed: true`. After a 409, 429, 500 or 503 under `Message-Id` alone it is delivered again, since the message may only
+  have come early; under an `Idempotency-Key` a 409 and a 429 are still the answer to every retry. The last 1,024 responses under a `Message-Id` are
+  kept for each port of an instance (for each sender too, with `authenticate`), and an empty `Message-Id` is none, over `serveDurable` too: two requests with an empty one both run, where the second was taken for a retry of the first. **A request with both headers and two values is answered 400**, as over `serveDurable`; before, it was
+  taken under the first and the second was not compared. `viz openapi` lists the rule `one-id` for `serveHttp` too.
+- **Another request under a name already used was lost with a 200 over `serveHttp`.** A second message, or another content, with the
+  `Idempotency-Key` of a request answered before got the response of the first, and was not delivered. **It is answered 409 with the
+  code `runtime.id_reuse`** now, under either header, as it was with `authenticate`, with `cors` and in a program with reads or senders. A client that used one key for two
+  requests gives each its own. A retry whose values are written in another form (`12.5`, then `"12.50"`; a date with and without its time of 00:00) is the same request, over `serveHttp` and `serveDurable`:
+  with `authenticate`, `cors`, reads or senders it was answered 409.
+- **An error inside an adapter while it handles a request no longer ends the process.** `serveHttp` and `serveDurable` catch what no check caught, answer 500 (or close the connection, where `serveDurable`
+  may have taken the message), and tell `onRequestError`, by default standard error; so that option is now called for every program, not only one with reads, senders, `authenticate` or `cors`.
+  A value nested thousands of levels deep is answered 400 with the field's name; before, 500 or 400 with "Maximum call stack size exceeded".
 - **A request to a name longer than 256 bytes over `serveDurable`** is answered 400. Before, the connection was closed without an answer, though nothing had been taken.
 - **The runtime could lose a message to a client that keeps its contract (L0-F8 of docs/design/durable-l0.md).** When
   the client's message crossed one of the component's and was rejected, the runtime took it for never sent. The
@@ -409,7 +434,9 @@ breaking changes.
     `{"outcome": "unknown"}`) or refused (410);
   - `deadLetter`, over HTTP `POST .../{Msg}/~DeadLetter`, reports a message that the broker ended. `p~DeadLetter` goes to the monitors, to the goals and to the trace;
   - `places`, over HTTP `GET .../~places` and the header `Places`, says how many messages the adapter may ask for;
-  - what a broker does against its declaration is a breach: sends that never arrived past `loss`, a message sent again after its `Ack`, two messages of one key, one without a free place;
+  - what a broker does against its declaration is a breach: sends that never arrived past `loss`, a message sent again after its `Ack`, two messages of one key, one without a free place, one id for two messages;
+  - what a sound broker can do and the runtime cannot decide is told by `onNotice`: a message that came again after its `Ack` and did not run, for example;
+  - **the adapter sends nothing further of a key while a request of it has no answer**, and applies an answer to exactly the delivery that it names (docs/spec.md has a check for that);
   - a store with such an instance is refused at the start by a version that does not know the ledger (`runtime.stored_needs`), and an instance from before is converted when it is read;
   - `viz openapi` describes all of this for a service with such a port.
 - **A violation says when it may come from a copy.** In the durable mode the violation of a refused step has `copy`, the message's id, when that id was taken before and no `dup` of the port is left.
