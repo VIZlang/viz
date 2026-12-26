@@ -19,7 +19,7 @@ No verdict of `viz check` changes.
   looked at the message, so anybody who could reach the server could end the process or block it with one large
   request: 60 MB ended a process with a heap of 512 MB, and 480 MB kept one with Node's default heap from answering for
   more than two minutes. A body over 1 MiB (`MAX_BODY`) is now answered 413 as soon as that much has come: it is not kept
-  or delivered, and the connection is closed. If you cannot update, put a proxy with a limit on the body in front of the
+  or delivered, and the connection is closed (a client that is still sending may see that before the 413). If you cannot update, put a proxy with a limit on the body in front of the
   server. Tested by `test/http-body.ts`, with four mutations.
 
 ### Added
