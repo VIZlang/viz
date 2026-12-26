@@ -4,7 +4,7 @@
 
 /** `want`: the results that are right, of either mode; "limit": the states run out. `second`: whether the search may run a second time, which
  *  forgets nothing (the first one found what no run gives). */
-export interface LedgerProgram { name: string; svc: string; comp: string; want: ("proved" | "property" | "obligation" | "deadlock" | "unreachable_goal" | "queue_full" | "limit")[]; second?: true }
+export interface LedgerProgram { name: string; svc: string; comp: string; want: ("proved" | "property" | "obligation" | "deadlock" | "unreachable_goal" | "queue_full" | "too_many_conversations" | "limit")[]; second?: true }
 
 export const TYPES = "type K = opaque\ntype Body = opaque\n";
 const KEYS = "type K = opaque\n";
@@ -280,4 +280,23 @@ const others: LedgerProgram[] = [
   { name: "an answered job with an instant, whose Ack is lost", svc: KEYS + CLOCK + deliver({ body: "at: time[0s .. 5s]" }) + service(`${DL(2)}, loss 1 on jobs`, "property p: for each k: after jobs[k]!Ack never jobs[k]~DeadLetter", { ports: "provides clk: Clk", time: LAG, dedup: true }), comp: component("", ACK, tick, "on jobs[m]?Job(at)"), want: ["property"] },
 ];
 
-export const ledgerPrograms: LedgerProgram[] = [...forgets, ...keyAlone, ...oneName, ...crossing, ...bound, ...ends, ...written, ...waits, ...respond, ...orders, ...leftovers, ...told, ...others];
+// A port with no broker beside the jobs: the order of its messages, and the place of a copy that overtakes its message
+const two = (messages: string, queue: number, protocol: string): string => `${KEYS}${deliver()}contract Two { message Go  message ${messages}  queue ${queue}  order none  protocol { ${protocol} } }\n`;
+const unordered: LedgerProgram[] = [
+  { name: "a message of a port with no broker overtakes another, is rejected, and the answer to it never comes", svc: two("Next  message End", 2, "initial I  I ! Go -> J  J ! Next -> X  X ? End -> E") + service(RD, "property p: after two?Go respond two!End", { ports: "requires two: Two" }), comp: component("", ACK, "on two?Go { }  on two?Next { send two!End }"), want: ["obligation"] },
+  { name: "a copy of a request overtakes it and is taken for it: the request left on its way takes no place", svc: two("Ask", 1, "initial I  I ? Ask -> W  W ! Go -> X  X ? Ask -> Y  Y ! Go -> E") + service(`${RD}, dup 1 on two`, "", { ports: "requires two: Two" }), comp: component("var n: int[0..2] = 0", `if n == 0 { n = 1  send two!Ask }  ${ACK}`, "on two?Go { if n == 1 { n = 2  send two!Ask } }"), want: ["proved"] },
+  { name: "a copy that overtakes its message is the message: the peer that drops copies takes the request", svc: `contract Start { message Now  queue 1  protocol { initial I  I ? Now -> E } }
+contract Call { message Ask  message Go  queue 1  idempotent Ask  order none  protocol { initial I  I ? Ask -> W  W ! Go -> E } }
+service S { provides start: Start  requires call: Call  faults { dup 1 on call }  property p: after call!Ask respond call?Go }`, comp: "component C for S { on start?Now { send call!Ask }  on call?Go { } }", want: ["proved"] },
+];
+
+// What a component says first, and what comes back of a message kept beside others like it
+const HELLO = { queue: 3, messages: "message Hello", more: "Ready ! Hello -> Said  Said ! Ack -> Done  Said ! Nack -> Ready" };
+const later: LedgerProgram[] = [
+  { name: "an Ack that the component says of itself does not settle the refused job: its next refusal is the last", svc: KEYS + deliver(HELLO) + BELL + ADM + service(DL(2), "property p: bell!Gone precedes each jobs~DeadLetter", { ports: `${RING}  provides adm: Adm` }), comp: component("var st: int[0..4] = 0  var x: K", `if st == 0 { st = 1  x = m  ${NACK} } else if st == 2 and m == x { st = 3  ${NACK} } else if st == 3 and m == x { st = 4  send bell!Gone  ${NACK} } else { ${ACK} }`, "on adm?Go { if st == 1 { st = 2  send jobs[x]!Hello  send jobs[x]!Ack } }"), want: ["property"] },
+  { name: "the component speaks first to a job while another one takes the place", svc: KEYS + deliver(HELLO) + BELL + service(RD, "", { ports: RING }), comp: component("var x: K", `if x == none { x = m  ${NACK} } else if x != m { send jobs[x]!Hello  ${ACK} } else { ${ACK} }`), want: ["too_many_conversations"] },
+  { name: "dedup: four refused jobs are given up after the last refusal, each from its own record", svc: plain + ADM + service(DL(2), "goal p: reach adm?Go, jobs~DeadLetter, jobs~DeadLetter, jobs~DeadLetter, jobs~DeadLetter", { ports: "provides adm: Adm", dedup: true }), comp: component("var g: int[0..4] = 0", `if g < 4 { g = g + 1  ${NACK} } else { ${ACK} }`, "on adm?Go { g = 4 }"), want: ["proved"], second: true },
+  { name: "dedup: three refused jobs are given up, and no more", svc: plain + service(DL(2), "property p: at_most 3 jobs~DeadLetter", { dedup: true }), comp: first(3), want: ["proved"], second: true },
+];
+
+export const ledgerPrograms: LedgerProgram[] = [...forgets, ...keyAlone, ...oneName, ...crossing, ...bound, ...ends, ...written, ...waits, ...respond, ...orders, ...leftovers, ...told, ...others, ...unordered, ...later];

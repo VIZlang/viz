@@ -218,6 +218,16 @@ key and does not refuse it: Lemma R tries the new message after the give-up. The
 name leaves the state. Until then the list only says "perhaps". When the end is seen (R3), the give-up has its event, and it is one of a message whose key `A` does not know: the key
 stays as well, for the same reason.
 
+**Lemma D (the `dedup` record in a kind).** The text of a kind has the names of the answers on record and not their fields. That is all there is of them: the peer takes an answer by its name, taking it has no event, and
+a redelivery that the record answers runs no handler, so nothing reads a field. *With the record left out of the text, no trace is lost either.* (The search keeps it: it costs little, and then a kind needs no more than Lemma S.)
+*Proof.* Two waiting messages with one text but for the record are alike in `ev`, body and `nk`. Take a run of `E`, and change it as follows; its trace of events, its verdict and the order of its budgets' use by
+the component's steps stay. (1) A message that waits with no record was never handled: its deliveries were lost or rejected, which has no event. Do all of these, and its sending, just before the delivery that is
+handled, or just before its end; the place of `max` that this delivery needs is free then. (2) Where the last answer of a record is a `Nack` that was lost, let the peer take it: the message may come again
+as before, one `loss` is left over, and the peer's side is at the start. (3) What waits now has a record that ends in a lost `Ack`, with the peer's side not at the start (it can take that `Ack`, and the port forgets only where the
+component does not speak first), or one that ends in a `Nack`, at the start. So of one text there are only records of one of the two, and those are answered alike: other answers before the last one change neither the end nor an event.
+(4) Beside a message of (1), one with a lost `Ack` may have the same text while (1) does its steps. Let the broker send that one again first: its `Ack` is taken, and it is gone; or, if the run gives it up later, the `Ack` is
+lost now and not later, and its count is ahead. At `N` both only have their end left, with one event. ∎ (The contract has no other answer that leaves a message waiting: `type.broker_second_message` and rule 3.)
+
 **Lemma U (one list of names for all the opaque types).** The search offers each name of the state for a field of any opaque type, also a name that only
 places of another type have. This is sound by itself, with a broker or without, and adds no result. *Proof.* Every place of a state has one type: a
 variable, an entry of a collection, a field, a key, a value that a monitor bound, an argument of an external. A type rule refuses to compare, or to assign, two

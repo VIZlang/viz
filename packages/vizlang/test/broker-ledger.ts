@@ -5,7 +5,7 @@
 //   --find                every mutation on every program: the list of what finds it
 import fs from "node:fs";
 import { parseArgs } from "node:util";
-import { check, type OracleResult } from "../src/check/oracle.js";
+import { check, runComponent, type OracleResult } from "../src/check/oracle.js";
 import { disposePools, parStats } from "../src/check/par.js";
 import { Renderer } from "../src/run/render.js";
 import { Semantics, searchHooks } from "../src/run/step.js";
@@ -54,6 +54,8 @@ if (!args.find) {
     line(!w && n.rest >= least && n.refused < ps.length / 4, `${ps.length} ${what}, ${n.refused} refused by the types: the same in ${n.states} states, ${n.rest} of them with nothing to come, ${n.stuck} with a message that has no place${w ? `; ${w.slice(0, 700)}` : ""}`);
   }
   console.log("[a trace of the search in which nothing returns is one of viz run]");
+  { const p = ledgerPrograms.find((x) => x.name === "dedup: three refused jobs are given up, and no more")!, r = runComponent(p.svc, p.comp, { trace: [] }) as { enabled?: { type: string }[] }, n = r.enabled?.filter((x) => x.type === "env_send").length;
+    line(n === 1, `the list of a run has the opening of a keyed port once, with no key (${n})`); }
   { const n = { steps: 0, kept: 0 }, w = spoken(Semantics, n); line(!w && n.steps === SPOKEN.length - 2, `a component that speaks first to a key that the broker keeps: ${n.steps} steps, and no other job of that key${w ? `; ${w}` : ""}`); }
   for (const [what, ps] of [
     ["the programs of the proof", ledgerPrograms], ["random programs with keys in their bodies", upTo(count * 5, KNOWN.named).map(named)],

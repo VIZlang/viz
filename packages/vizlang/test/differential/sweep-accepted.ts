@@ -519,6 +519,8 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[] }[] =
     class: "other", why: "the mark `gu` is read only while the component is in the conversation, and each way in writes it again (`deliver`, `sendConv`): only the form of the state is another",
     names: [
       "tidy: delete x.gu; -> gone",
+      "tidy: delete x.gu; -> gone (2)",
+      "gone: c.o === 1 -> true",
     ],
   },
   {
@@ -695,6 +697,147 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[] }[] =
     class: "no effect", why: "a mark (`d`, `g`, `gu`) is there or not: each place that asks for it asks that alone, and never its number",
     names: [
       "recall: 1 as const -> 1 is 2",
+    ],
+  },
+  {
+    class: "no effect", why: "`c.last` is there for each waiting message of the port or for none: each send of the peer writes it, and `tidy` takes it from all of them with the last `dup`",
+    names: [
+      "kindText: !!c.last -> false",
+      "kindText: !!c.last -> true",
+      "kindText: !c.last -> false",
+      "kindText: !c.last -> true",
+    ],
+  },
+  {
+    class: "no effect", why: "with `dead_letter` each waiting message has its count, and without it none has",
+    names: [
+      "kindText: c.nk ?? 0 -> 0 is 1",
+    ],
+  },
+  {
+    class: "no effect", why: "an id is of one message in the whole state (`freshId`), so it finds the record alone, and a record is a list of answers, which no number is equal to",
+    names: [
+      "kindText: r.k === null -> true",
+      "kindText: r.p === i && r.k === null -> true",
+      "kindText: s.dd?.find((r) => r.p === i && r.k === null && r.id === c.rd!.id)?.r.map((m) => m.m) ?? 0 -> 0 is 1",
+      "recall: r.k === null -> true",
+      "recall: r.p === i && r.k === null -> true",
+    ],
+  },
+  {
+    class: "no effect", why: "the text of a kind says less of the `dedup` record, so messages alike but for it are counted as one kind: no trace is lost by it (Lemma D of docs/design/f9-redelivery-proof.md)",
+    names: [
+      "kindText: r.id === c.rd!.id -> true",
+      "kindText: r.p === i && r.k === null && r.id === c.rd!.id -> false",
+      "kindText: r.p === i && r.k === null && r.id === c.rd!.id -> true",
+    ],
+  },
+  {
+    class: "no effect", why: "no port of a contract with `order none` is in a `reorder` budget (the typechecker), so there is none to spend",
+    names: [
+      "take: !this.ports[i].contract.orderNone -> true",
+    ],
+  },
+  {
+    class: "no effect", why: "a message that is no copy finds no other with its id that is none",
+    names: [
+      "take: m.d -> true",
+    ],
+  },
+  {
+    class: "no effect", why: "`c.last` is there only while a `dup` is left (`tidy`), and a message with no way to come back has none to list",
+    names: [
+      "recalls: this.budget(s, \"dup\", i) >= 0 -> true",
+      "recalls: dup -> true",
+      "recalls: !types.length -> false",
+      "recalls: return; -> gone (3)",
+    ],
+  },
+  {
+    class: "no effect", why: "the next lines write the same: the count of a `redeliver` is at most `N`, no number is over a count that is not there, and `tidy` takes the component out of a conversation that is at its start",
+    names: [
+      "recall: type === \"resend\" && nk !== undefined -> true",
+      "recall: type === \"resend\" -> true",
+      "recall: nk !== undefined -> true",
+      "recall: o: 0 -> 0 is 1",
+    ],
+  },
+  {
+    class: "no effect", why: "the line after it writes `c.o = 1` for a conversation just made too",
+    names: [
+      "sendConv: o: 1 -> 1 is 0",
+      "sendConv: o: 1 -> 1 is 2",
+    ],
+  },
+  {
+    class: "no effect", why: "only `>= 0` is asked of the place that is not there, and a queue has no copy of a message without an id",
+    names: [
+      "original: -1 -> 1 is 2",
+    ],
+  },
+  {
+    class: "other", why: "the names of forgotten messages, which only the replay of a counterexample asks for (`noteForgotten`), are then in the state of the search too: a larger search with the same steps",
+    names: [
+      "recall: this.opts.noteForgotten -> true",
+    ],
+  },
+  {
+    class: "other", why: "a late copy of a message forgotten whole, whose dead letter nobody sees (R1). The mark `g` says that the broker takes no answer to it any more: without it an Ack ends what had no delivery left, and with it on each copy the message may only come again, which is a return and is checked (Lemma R)",
+    names: [
+      "recall: type === \"resend\" && nk !== undefined && nk > this.brokerOf(p.name)!.deadLetter! -> true",
+      "recall: type === \"resend\" && nk !== undefined && nk > this.brokerOf(p.name)!.deadLetter! -> false",
+      "recall: nk > this.brokerOf(p.name)!.deadLetter! -> true",
+      "recall: nk > this.brokerOf(p.name)!.deadLetter! -> >=",
+      "recall: 1 as const -> 1 is 0",
+    ],
+  },
+  {
+    class: "other", why: "the message has a new id and its record has the same one, or an id on a port without `dedup`, where a queue has only copies of a message that waited and nothing asks for the id: another name in the state",
+    names: [
+      "recall: more -> true",
+      "recall: f.rd!.id !== undefined -> true",
+    ],
+  },
+  {
+    class: "other", why: "without a `dup` there is no last message, and what stands there then is read by nothing and taken out by `tidy`",
+    names: [
+      "recall: f.last && whole(f.last) -> true",
+      "recall: f.last -> true",
+      "gone: c.last && !c.last.g -> true",
+    ],
+  },
+  {
+    class: "other", why: "the record without a key has no message, and `tidy` takes it out at the end of the step: it is there only in the state of a violation",
+    names: [
+      "recall: more || r !== rec -> true",
+    ],
+  },
+  {
+    class: "cost", why: "the search offers no key `none`. `viz run` does, and would list each opening of a keyed port twice: test/broker-ledger.ts has the list of a run",
+    names: [
+      "enabledConv: v !== null -> true",
+    ],
+  },
+  {
+    class: "cost", why: "a move back that the budget does not have is offered and then refused (`move`), so the search goes nowhere with it; `viz run --seed` stops on it, and test/timeline.ts catches it",
+    names: [
+      "enabled: s.tl!.r[i] > 0 -> true",
+      "enabled: s.tl!.r[i] > 0 -> >=",
+    ],
+  },
+  {
+    class: "other", why: "where the peer's side is when a late copy comes. While the broker holds the message, the peer sends nothing from either place (`maySend`), and the end of the message puts its side at the start. After an `Ack` of the copy, a side that was where the message left it goes on in the conversation, which it does after a new message of the key too, and the sends of that message have no event; a side at the start has only an opening, which the component takes or rejects as from the other side",
+    names: [
+      "recall: start -> true",
+      "recall: start -> false",
+    ],
+  },
+  {
+    class: "no effect", why: "what has the mark `g` gets the same mark again, and a copy of a message without an id has an id that is not there, as before",
+    names: [
+      "gone: !m.g -> true",
+      "gone: !c.last.g -> true",
+      "copyOf: m.id === undefined -> false",
     ],
   },
 ];
