@@ -159,8 +159,10 @@ suggests. The language reference is [spec.md](spec.md).
     a `dup` budget, or whose queue to the component may be reordered, the explanations count the network's faults
     without their budget, and more messages of the peer on their way than its `queue` allows. So while messages are not settled a step that
     the checker takes can still be refused as `queue_full`: with a `dup` budget wherever the room needs a message that is not settled, and out of
-    order in few programs (docs/design/durable-l0.md, lemma G, has the measure, and the design that would close it). The
-    step changes nothing, and is taken when the peer's message is sent again after they settled.
+    order where the peer could have sent more than `queue` messages at once, or where messages of an earlier conversation of the key could still be on
+    their way by the contract (docs/design/durable-l0.md, lemma G, has the measure, and the design that would close it). The
+    step changes nothing, and once they settled the queue no longer stands in the way of the peer's message, sent again: the
+    protocol and the windows of time and timeline values are checked anew.
   - On the other ports, the runtime takes a peer's message although it cannot tell which messages in flight the peer
     had taken before it sent it, and leaves those in flight until they settle. Past `queue + max(queue, 64)` messages
     in flight on one queue it defers the peer's next message (outcome `deferred`, reason `receipt`; HTTP 503 with

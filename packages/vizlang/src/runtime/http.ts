@@ -10,8 +10,11 @@
 //   Message-Id       on a requires port: the id of the reply; a second message with an id already received is a
 //                    network copy, and is discarded (docs/spec.md, rule 3). On a provides port with `dedup`: a
 //                    second message with an id already handled is answered with the replies recorded for it. On one with
-//                    neither `dedup` nor a `dup` budget nor a broker, it does what Idempotency-Key does, if that is absent.
+//                    neither `dedup` nor a `dup` budget nor a broker, it does what Idempotency-Key does, if that is absent, for a
+//                    message that was taken (200): one answered 409 or 429 is delivered again when it is sent again. The last
+//                    1,024 of these responses are kept for each port of an instance. An empty one is none.
 //                    (With both, they are equal: 400 otherwise.)
+//   One name for two requests, of another message or content: the second gets 409 `runtime.id_reuse`, and is not delivered.
 //   Conversation-Key on a keyed port: the key of the message's conversation (required, but not on a port keyed by the
 //   instance, whose conversation is the entity's). On a requires port with
 //                    `key exchange`: the exchange id the runtime gave the request; a reply with another one than
@@ -77,7 +80,7 @@ import https from "node:https";
 import { Value } from "../lang/typecheck.js";
 import { DurableRuntime, IdReuse, OverCapacity, Quarantined, ReceivedBefore, RunStopped, StaleGeneration, StoreBreach, internalOf, type DurableOptions, type Answer, type Asked, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
 import { causeOf, errorsOf } from "./errors.js";
-import { frontendOf, namesOf, refusePairs, type FrontendOptions, type Taken } from "./http-frontend.js";
+import { frontendOf, keptAnswers, namesOf, refusePairs, type FrontendOptions, type Taken } from "./http-frontend.js";
 import { breachOf, giveNotice, heldBy, isA, optionsOver } from "./hooks.js";
 import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
 import { leftOf, offEarly } from "./left.js";
@@ -679,8 +682,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
 
   for (const p of runtime.service.ports) if (p.contract.exchange) oneQueue.add(p.name);
   const front = frontendOf(runtime.service, opts, () => ({ runtime, closed: () => closed, maxBody, readBody, statusOf, keyTaken: (e, x) => (keyTaken(e, runtime, x) ? KEY_TAKEN_ANSWER : undefined), violation: peerViolation, told: (x) => told.has(x), refused: (v) => new RefusedStep(v) }), "serveHttp");
-  /** responses kept for Idempotency-Key, per entity, port and key, and, on a keyed port, conversation */
-  const replies = new Map<string, { status: number; body: string }>();
+  /** the responses kept for the names of requests, per entity and port */
+  const kept = keptAnswers(true);
 
   const server = http.createServer((req, res) => {
     if (front) { front(req, res); return; }
@@ -701,14 +704,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       const ckey = req.headers["conversation-key"];
       let names: ReturnType<typeof namesOf>;
       try { names = namesOf(req.headers, p.provided, runtime.comesOnce(port)); } catch (e) { reply(400, { error: describeThrown(e) }); return; }
-      const { id: mid, retry: key } = names;
-      // (a port whose conversation is not the caller's to name reads no Conversation-Key: it does not make a retry another request)
-      const slot = key !== undefined ? JSON.stringify([entity, port, key, runtime.needsKey(port) && typeof ckey === "string" ? ckey : null]) : null;
-      if (slot && replies.has(slot)) {
-        const r = replies.get(slot)!;
-        reply(r.status, r.body, { "idempotent-replayed": "true" });
-        return;
-      }
+      const { id: mid } = names;
       let values: Value[];
       try {
         const text = raw.toString("utf8");
@@ -717,6 +713,9 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         reply(400, { error: e instanceof SyntaxError ? `the body is not JSON: ${e.message}` : (e as Error).message });
         return;
       }
+      // (a port whose conversation is not the caller's to name reads no Conversation-Key: it does not make a retry another request)
+      const { was, keep } = kept(JSON.stringify([entity, port]), names, runtime.needsKey(port) && typeof ckey === "string" ? ckey : null, msg, values);
+      if (was) { reply(was.status, was.body, was.headers); return; }
       let d: Delivery;
       try {
         d = runtime.receive(entity, port, msg, values, { ...(mid !== undefined ? { id: mid } : {}), ...(typeof ckey === "string" ? { key: ckey } : {}) });
@@ -733,10 +732,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       const status = statusOf(d);
       const body = deliveryBody(d, port, msg);
       const text = reply(status, body, d.outcome === "deferred" ? { "retry-after": "1" } : {});
-      // only a step the runtime took is kept for the key. A refused step (a violation, runtime.reentrant_delivery
-      // included) and a deferred opening changed nothing and recorded nothing, not even the message's id: like a
-      // thrown step, they are not kept, and the sender's retry is delivered again
-      if (slot && d.outcome !== "violation" && d.outcome !== "deferred") replies.set(slot, { status, body: text });
+      keep(d, status, text);
     });
   });
 

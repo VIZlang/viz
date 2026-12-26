@@ -603,19 +603,26 @@ const logOf = (side: PeerSide) => (side.w === undefined ? side.log : side.log.fi
  *  (with N messages the peer may send in any order, 2^N of them). */
 const U_ANY = "\u0002";
 const PEER_CONF_MAX = 256;
+/** L0-F23: the work `peerClosure` may do on such a queue before it widens as past `PEER_CONF_MAX`: each configuration that it comes to
+ *  is one, and one more for each that it is compared with. Counted, so that the set is the same on every machine. */
+const PEER_CONF_WORK = 65_536;
 /** L0-F9, L0-F12 (durable-l0.md, 6.7, rules 3 and 4): how far past the contract the runtime goes before it holds back a
  *  message: a queue from the component may have `queue` messages more in flight than the contract allows, or this many,
  *  and a port this many conversations more. */
 const PEER_AHEAD = 64;
-/** L0-F19, L0-F23: in `f` and in `u` a name stands for any number of messages of its kind, and `once` of it, written n times, for n at
- *  most. `counted(most)` adds one to such a list: past `most` of a kind there may be any number, never `most` and no more. `more` is
- *  that of one, and `less` takes one away (of any number, any number is left) */
+/** L0-F19, L0-F23: in `f` and in `u` a name stands for any number of messages of its kind, and `some(m, n)` for n at most, so a list has
+ *  one entry for each kind, however many there are. `counted(most)` adds one to such a list: past `most` of a kind there may be any
+ *  number, never `most` and no more. `more` is that of one, and `less` takes one away (of any number, any number is left) */
 const once = (m: string) => `\u0005${m}`;
-const nameOf = (x: string) => (x[0] === "\u0005" ? x.slice(1) : x);
-const has = (l: string[], m: string) => l.includes(m) || l.includes(once(m));
-const times = (l: string[], x: string) => l.reduce((n, y) => (y === x ? n + 1 : n), 0);
-const less = (l: string[], m: string) => { const k = l.indexOf(once(m)); return k < 0 ? l : l.filter((_x, j) => j !== k); };
-const counted = (most: number) => (l: string[], m: string) => (l[0] === U_ANY || l.includes(m) ? l : times(l, once(m)) < most ? [...l, once(m)].sort() : [...l.filter((x) => x !== once(m)), m].sort());
+const some = (m: string, n: number) => (n === 1 ? once(m) : n === Infinity ? m : `\u0005${n}\u0005${m}`);
+const nameOf = (x: string) => (x[0] === "\u0005" ? x.slice(x.lastIndexOf("\u0005") + 1) : x);
+const countIn = (x: string) => { if (x[0] !== "\u0005") return Infinity; const at = x.lastIndexOf("\u0005"); return at ? Number(x.slice(1, at)) : 1; };
+const times = (l: string[], m: string) => { for (const x of l) if (x.endsWith(m) && nameOf(x) === m) return countIn(x); return 0; };
+const has = (l: string[], m: string) => times(l, m) > 0;
+/** `l` with `n` of kind `m` */
+const setTo = (l: string[], m: string, n: number) => [...l.filter((x) => nameOf(x) !== m), ...(n ? [some(m, n)] : [])].sort();
+const less = (l: string[], m: string) => { const n = times(l, m); return !n || n === Infinity ? l : setTo(l, m, n - 1); };
+const counted = (most: number) => (l: string[], m: string) => { const n = l[0] === U_ANY ? Infinity : times(l, m); return n === Infinity ? l : setTo(l, m, n < most ? n + 1 : Infinity); };
 const more = counted(1);
 const mayTake = (c: PeerConf, m: string) => has(c.f, m);
 /** L0-F8: the places, one per configuration and message of the log, past which the configurations of a queue kept in
@@ -633,8 +640,19 @@ const mayHaveSent = (c: PeerConf, m: string) => c.u[0] === U_ANY || has(c.u, m);
  *  and one more for each message it names. */
 const PEER_START_WORK = 120_000;
 const PEER_START_KEEP = [8, 4, 2, 1];
-const holdsAll = (a: string[], b: string[]) => { const s = a.length < 16 ? null : new Set(a), at = (x: string) => (s ? s.has(x) : a.includes(x)); return b.every((x, k) => (at(x) && (x !== b[k - 1] || times(a, x) >= times(b, x))) || (x[0] === "\u0005" && at(nameOf(x)))); };
-const joined = (a: string[], b: string[]) => { if (a[0] === U_ANY || a === b || holdsAll(a, b)) return a; if (b[0] === U_ANY) return [U_ANY]; const s = new Set([...a, ...b]); return [...s].flatMap((x) => (x[0] !== "\u0005" ? [x] : s.has(nameOf(x)) ? [] : Array<string>(Math.max(times(a, x), times(b, x))).fill(x))).sort(); };
+/** L0-F23: the most that the start counts of one kind in `u`, out of order; past it there may be any number */
+const PEER_START_COUNT = 32;
+const countsOf = (l: string[]) => new Map(l.map((x) => [nameOf(x), countIn(x)]));
+const holdsAll = (a: string[], b: string[]) => { const s = a.length < 16 ? null : countsOf(a); return b.every((x) => (s ? s.get(nameOf(x)) ?? 0 : times(a, nameOf(x))) >= countIn(x)); };
+/** whether `a` stands for all that `b` does */
+const covers = (a: string[], b: string[]) => a[0] === U_ANY || a === b || (b[0] !== U_ANY && holdsAll(a, b));
+const joined = (a: string[], b: string[]) => {
+  if (covers(a, b)) return a;
+  if (b[0] === U_ANY) return [U_ANY];
+  const s = countsOf(a);
+  for (const x of b) s.set(nameOf(x), Math.max(s.get(nameOf(x)) ?? 0, countIn(x)));
+  return [...s].map(([m, n]) => some(m, n)).sort();
+};
 /** L0-F8: `cs` with those of one state and one place in the log joined: `f` over-approximates, so a larger one adds
  *  explanations and never removes one. */
 const confJoin = (cs: PeerConf[], ordered: boolean): PeerConf[] => {
@@ -2127,20 +2145,21 @@ export class Runtime {
   }
   /** The points of `peerStarts`: the least set closed under the moves of the two sides, over nodes of the component's
    *  state (`CLOSED`: no conversation), the peer's state and the messages of the component it has not passed: the oldest
-   *  `keep` in order (`y`), the kinds of the later ones as a set (`f`, joined over equal nodes, as `u` is). Null past
-   *  `PEER_START_WORK`. */
+   *  `keep` in order (`y`), the kinds of the later ones as a set (`f`, joined over equal nodes, as `u` is). Out of order the points of one state are not
+   *  joined, up to `PEER_CONF_MAX`. Null past `PEER_START_WORK`. */
   private peerPoints(i: number, keep: number): PeerConf[] | null {
     const p = this.sem.ports[i], ct = p.contract, S = Semantics.peerSendDir(p), T = Semantics.peerRecvDir(p), CLOSED = "\u0003";
     const ordered = this.inOrder(i), loss = this.hasFault(i, "loss"), dup = this.hasFault(i, "dup");
     // a copy that the runtime cannot tell from a message; a broker's redelivery, which may cross the component's answer
     const drops = this.peerDrops(i), other = this.sem.kind[i] === "exchange" && !p.provided, copies = p.provided && (!!p.dedup || dup), again = this.redelivers(i), letter = this.brokerOf(i)?.deadLetter !== undefined;
-    const gone = this.peerGone(i), strays = again && (loss || !ordered || drops.size > 0);
+    const gone = this.peerGone(i, PEER_START_COUNT), strays = again && (loss || !ordered || drops.size > 0);
     // whether all of `u` is still in a queue: nothing discards or gives up what the peer sent, and nothing delivers it again
     const queued = !loss && !again && !ct.timeouts?.size;
     interface Node { m: string; e: string; h: boolean; y: string[]; f: string[]; g: string[]; u: string[] }
     const nodes = new Map<string, Node>(), todo = new Set<string>();
     let work = 0;
     const add = (n: Node) => {
+      if (!ordered) n = { ...n, u: joined(n.u, this.peerPumps(i, n.e, [...new Set([...n.y.slice(1), ...n.f])].sort())) };
       const k = [n.m, n.e, n.h ? "h" : "", ...n.y].join("\u0001"), was = nodes.get(k);
       work += (was ? 1 : 40) + n.y.length + n.f.length + n.g.length + n.u.length;
       const now = was ? { ...was, f: joined(was.f, n.f), g: joined(was.g, n.g), u: joined(was.u, n.u) } : n;
@@ -2192,13 +2211,17 @@ export class Runtime {
     // Where only a message of the peer, no copy, opens a conversation, that send is one the component takes there
     const opens = ct.trans.get(ct.initial)!, any = !ordered || copies || again || loss || drops.size > 0 || [...opens.keys()].some((dm) => dm[0] === T);
     const goes = (n: Node) => [...ct.trans.get(n.e)!.keys()].some((dm) => dm[0] === S && (any || opens.has(dm)));
-    const by = new Map<string, PeerConf>();
+    const by = new Map<string, PeerConf>(), apart: PeerConf[] = [];
     for (const n of nodes.values()) {
       if (n.m !== CLOSED || n.h || (ordered && (n.y.length || !any) && !goes(n))) continue;
+      if (!ordered) apart.push({ e: n.e, p: [], f: joined(n.y.reduce(this.peerMore(i), n.g), n.f), u: n.u });
       const was = by.get(n.e) ?? { e: n.e, p: [], f: [], u: [] };
       by.set(n.e, { ...was, f: joined(was.f, joined(n.y.reduce(more, n.g), n.f)), u: joined(was.u, n.u) });
     }
-    return [...by.values()];
+    // (out of order those of one state stay apart, as in a side: joined, one that has a message to take and one that has sent what comes
+    // after it make a peer that is neither, and no message would show that the first was taken: L0-F23)
+    const got = [...new Map(apart.map((c) => [placeKey(c, false), c])).values()];
+    return ordered || got.length > PEER_CONF_MAX ? [...by.values()] : got;
   }
   /** F9: the broker's freedoms on port `i`, by its own name only (never an inherited property) */
   private brokerOf(i: number): { redeliver?: true; deadLetter?: number } | undefined {
@@ -2208,11 +2231,11 @@ export class Runtime {
   private redelivers(i: number): boolean { return !!this.brokerOf(i)?.redeliver; }
   /** L0-F19: `u` with one more message, which the peer of port `i` sent and that may come later. Out of order, and of a broker, which
    *  may send it again, it may be there any number of times */
-  private peerGone(i: number): (u: string[], m: string) => string[] {
-    return this.redelivers(i) ? (u, m) => joined(u, [m]) : this.peerMore(i);
+  private peerGone(i: number, most = Infinity): (u: string[], m: string) => string[] {
+    return this.redelivers(i) ? (u, m) => joined(u, [m]) : this.peerMore(i, most);
   }
-  /** one more message in a list of port `i`: out of order they are counted up to `queue`, past which there may be any number */
-  private peerMore(i: number): (l: string[], m: string) => string[] { return this.inOrder(i) ? more : counted(this.sem.ports[i].contract.queue); }
+  /** one more message in a list of port `i`: out of order they are counted up to `queue`, or `most` if that is less, past which there may be any number */
+  private peerMore(i: number, most = Infinity): (l: string[], m: string) => string[] { return this.inOrder(i) ? more : counted(Math.min(most, this.sem.ports[i].contract.queue)); }
   /** L0-F20: the configurations `cs` once message `m` of the peer came. What a broker delivered again may be discarded, given up or
    *  overtaken as any message is, and then comes after newer ones */
   private mayRepeat(i: number, cs: PeerConf[], m: string): PeerConf[] {
@@ -2301,7 +2324,7 @@ export class Runtime {
       // (L0-F23: of each kind, those in flight past the most that the peer may still take)
       const q = this.outQueue(inst.state, j, this.sem.kind[j] === "keyed" ? k! : inst.state.ik ?? null), held = new Map<string, number>();
       for (const [x, id] of ids.entries()) if (!q[x].d && !cut.has(id)) held.set(q[x].m, (held.get(q[x].m) ?? 0) + 1);
-      passed = Math.min(...cs.map((c) => [...held].reduce((n, [m, all]) => n + (c.f.includes(m) ? 0 : Math.max(0, all - times(c.f, once(m)))), 0)));
+      passed = Math.min(...cs.map((c) => [...held].reduce((n, [m, all]) => n + Math.max(0, all - times(c.f, m)), 0)));
     }
     return side.fol ? passed : Math.min(passed, Math.max(this.sem.ports[j].contract.queue, PEER_AHEAD));
   }
@@ -2349,6 +2372,7 @@ export class Runtime {
    *  queue that may be reordered, beyond `PEER_CONF_MAX` configurations it starts again with each kind in `f` and `u` there any
    *  number of times, and beyond it once more with every `f` and `u` that is not empty widened to every kind (`U_ANY` for `u`), so
    *  that each takes two values: the configurations it computes then reach a superset of the explanations' points (sound: `lazyReceipt` infers fewer receipts, never more).
+   *  So it does past `PEER_CONF_WORK`. What the peer may send again and again is there any number of times at once (`peerPumps`).
    *  L0-F14: the peer may also end its conversation by a contract timeout of its own (`peerEnds`), or turn a message away
    *  without a move (`peerTurns`). The model's peer does neither, so a followed `run` has no such move. */
   private peerClosure(i: number, log: Sent[], from: PeerConf[], run = false): PeerConf[] {
@@ -2358,18 +2382,20 @@ export class Runtime {
     // (`h`: the peer has sent what its own contract timeout, still to come, discards)
     type Hidden = PeerConf & { h?: true };
     const gone = this.peerGone(i), drops = run ? new Set<string>() : this.peerDrops(i), seen = new Map<string, Hidden>(), todo: string[] = [];
-    let wide = 0;
+    let wide = 0, work = 0;
     const largest = new Map<string, Set<string>>(), all = [...ct.messages.keys()].sort();
     // (the `f` of one state and one place in the log are joined, as in `confJoin`)
     const add = (c: Hidden) => {
       if (wide) c = { ...c, f: !c.f.length ? c.f : wide > 1 ? all : joined([], c.f.map(nameOf)), u: !c.u.length || c.u[0] === U_ANY ? c.u : wide > 1 ? [U_ANY] : joined([], c.u.map(nameOf)) };
+      if (!ordered && !run && c.u[0] !== U_ANY) c = { ...c, u: joined(c.u, this.peerPumps(i, c.e, dup ? all : c.f.filter((x) => x[0] !== "\u0005"))) };
       const k = (c.h ? "\u0004" : "") + placeKey(c, ordered), was = seen.get(k), f = was ? joined(was.f, c.f) : c.f, u = was ? joined(was.u, c.u) : c.u;
       if (was && f === was.f && u === was.u) return;
       if (!ordered) {
         // one of the same place whose `f` and `u` hold those of another has each of its explanations
         const at = c.e, its = largest.get(at) ?? new Set<string>();
-        for (const j of its) { const o = seen.get(j)!; if (j !== k && joined(o.f, f) === o.f && joined(o.u, u) === o.u) return; }
-        for (const j of its) { const o = seen.get(j)!; if (j !== k && joined(f, o.f) === f && joined(u, o.u) === u) { seen.delete(j); its.delete(j); } }
+        work += 1 + its.size;
+        for (const j of its) { const o = seen.get(j)!; if (j !== k && covers(o.f, f) && covers(o.u, u)) return; }
+        for (const j of its) { const o = seen.get(j)!; if (j !== k && covers(f, o.f) && covers(u, o.u)) { seen.delete(j); its.delete(j); } }
         largest.set(at, its.add(k));
       }
       seen.set(k, { ...c, f, u });
@@ -2378,16 +2404,18 @@ export class Runtime {
     const place = new Map(log.map((x, k) => [x.n, k]));
     const begin: number[][] = [];
     from.forEach(add);
-    while (todo.length) {
-      if (!ordered && wide < 2 && seen.size > PEER_CONF_MAX) {
+    // (out of order those come first that took and sent the least, so that most of what comes later is held in one that is there)
+    for (let next = 0; next < todo.length;) {
+      if (!ordered && wide < 2 && (seen.size > PEER_CONF_MAX || work > PEER_CONF_WORK)) {
         wide++;
+        work = next = 0;
         seen.clear();
         largest.clear();
         todo.length = 0;
         from.forEach(add);
         continue;
       }
-      const c = seen.get(todo.pop()!);
+      const c = seen.get(ordered ? todo.pop()! : todo[next++]);
       if (!c) continue;
       const at = c.p.length ? place.get(c.p[c.p.length - 1])! + 1 : 0, x = log[at];
       if (x) {
@@ -2407,6 +2435,29 @@ export class Runtime {
       }
     }
     return drops.size ? [...seen.values()].filter((c) => !c.h) : [...seen.values()];
+  }
+  private readonly pumps = new Map<string, string[]>();
+  /** L0-F23: the kinds that the peer of port `i`, a queue out of order, may have sent any number of times before the runtime took one, when it
+   *  is in state `e`: those that it sends on a way from `e` back to `e` that needs no message that is counted. On it are its sends, and
+   *  its takes of the kinds `free`, of which any number may come. Without it `u` would climb to `queue` one by one, to the same end. */
+  private peerPumps(i: number, e: string, free: string[]): string[] {
+    const at = `${i}\u0001${e}\u0001${free.join()}`, known = this.pumps.get(at);
+    if (known) return known;
+    const p = this.sem.ports[i], ct = p.contract, S = Semantics.peerSendDir(p), its = new Set(free);
+    const back = new Map<string, string[]>(), sends: [from: string, m: string, to: string][] = [], from = new Set([e]);
+    for (const x of from) for (const dm of ct.trans.get(x)?.keys() ?? []) {
+      const m = dm.slice(1), to = this.peerMove(i, x, dm[0], m)!;
+      if (dm[0] !== S && !its.has(m)) continue;
+      if (dm[0] === S) sends.push([x, m, to]);
+      const l = back.get(to);
+      if (l) l.push(x); else back.set(to, [x]);
+      from.add(to);
+    }
+    const round = new Set([e]);
+    for (const x of round) for (const y of back.get(x) ?? []) round.add(y);
+    const got = [...new Set(sends.filter(([x, , to]) => round.has(x) && round.has(to)).map(([, m]) => m))].sort();
+    this.pumps.set(at, got);
+    return got;
   }
   /** L0-F1: the side with configurations `cfg`, normalized: one of each; a message of the log that every
    *  configuration passed is behind every explanation's point, and goes; beyond `PEER_KEEP` settled messages (and

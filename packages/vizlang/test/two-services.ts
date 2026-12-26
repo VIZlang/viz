@@ -848,7 +848,7 @@ async function gensOf(p: Program, tmp: string): Promise<unknown[]> {
 type Edit = { from: string; to: string; file?: "http.ts" | "durable/index.ts" };
 /** Each rule of 6.7 undone that a walk between two services shows (the room of rule 2: test/durable-l0.ts, test/brokers.ts) */
 const MUTATIONS: { name: string; edits: Edit[]; net?: true; slow?: true }[] = [
-  ...[true as const, undefined].map((slow) => ({ name: `a message of the peer that came may still come again (L0-F23)${slow ? ", over HTTP" : ""}`, slow, edits: [{ from: "joined(u, [m]) : this.peerMore(i);", to: "joined(u, [m]) : this.inOrder(i) ? more : (u, m) => joined(u, [m]);" }] })),
+  ...[true as const, undefined].map((slow) => ({ name: `a message of the peer that came may still come again (L0-F23)${slow ? ", over HTTP" : ""}`, slow, edits: [{ from: "joined(u, [m]) : this.peerMore(i, most);", to: "joined(u, [m]) : this.inOrder(i) ? more : (u, m) => joined(u, [m]);" }] })),
   { name: "a message waits while any is in flight (L0-F12)", edits: [{ from: "held.length <= queue + Math.max(queue, PEER_AHEAD)", to: "!held.length" }] },
   { name: "an opening waits at max + 1 entries, at both ends (L0-F13)", edits: [{ from: "most = this.sem.cap(i) + PEER_AHEAD", to: "most = this.sem.cap(i)" }, { from: "if (p.provided && this.opensPast(inst, i)) return", to: "if (this.opensPast(inst, i)) return" }] },
   { name: "no timeout of the peer (L0-F14)", edits: [{ from: "return !!p.contract.timeouts?.get(e)?.some((x) => x.dm[0] === dir);", to: "return !dir;" }] },

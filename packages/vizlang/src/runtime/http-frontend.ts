@@ -95,19 +95,50 @@ export interface Wire {
 }
 
 const AUTH_WAIT = 10_000;
-/** the responses kept for `Idempotency-Key`, for each sender on each instance's port (for all, when the host is not asked who sends) */
+/** the responses kept for a name of a request, for each sender on each instance's port (for all, when the host is not asked who sends) */
 const KEPT = 1024;
 /** The names of a request of one message, in every adapter: `id`, its Message-Id; `idem`, its Idempotency-Key, which a `provides` port
  *  (`provided`) reads; and `retry`, the name under which the adapters in memory keep the response for the same request sent again.
  *  That is the Idempotency-Key, and where a request has none, the Message-Id, on a port whose contract has no second message
  *  (`Runtime.comesOnce`): a client that names its message so sends it again after a lost answer too, and as a new message it would say
- *  that the client went on (L0-F23). Elsewhere the runtime or the component takes it for the copy that it is. Two names that differ
- *  are refused */
+ *  that the client went on (L0-F23). Elsewhere the runtime or the component takes it for the copy that it is. Two headers that
+ *  differ are refused, an empty one too */
 export function namesOf(headers: http.IncomingHttpHeaders, provided: boolean, once: boolean): { id?: string; idem?: string; retry?: string } {
   const of = (h: string) => { const v = headers[h]; return typeof v === "string" ? v : undefined; };
   const id = of("message-id"), idem = provided ? of("idempotency-key") : undefined;
   if (id !== undefined && idem !== undefined && id !== idem) throw new Malformed("Message-Id and Idempotency-Key differ: the key is the message id");
-  return { id, idem, retry: idem ?? (once ? id : undefined) };
+  // (an empty Message-Id names nothing)
+  const named = id || undefined;
+  return { id: named, idem, retry: idem ?? (once ? named : undefined) };
+}
+/** The responses that the adapters in memory keep for the names of requests (`namesOf`), of each `place`: an instance's port, and the
+ *  sender where the host is asked for it. A name is of one request in one conversation (`conv`): `was` is the response kept for it, or the
+ *  409 of a name that another message or other content has. Under a Message-Id alone only a 200 is kept: a message that was rejected or
+ *  refused may only have come early, so it is delivered again when it is sent again. The last `KEPT` of a place stay, but with `keys`
+ *  every one under an Idempotency-Key */
+export function keptAnswers(keys: boolean) {
+  type Kept = { h: string; status: number; body: string };
+  const last = new Map<string, Map<string, Kept>>(), all = new Map<string, Map<string, Kept>>();
+  const hash = (x: unknown) => createHash("sha256").update(JSON.stringify(x)).digest("base64");
+  return (place: string, names: { idem?: string; retry?: string }, conv: string | null, msg: string, values: Value[]) => {
+    const { idem, retry } = names, slot = retry === undefined ? null : hash([retry, conv]), h = slot === null ? "" : hash([msg, values]);
+    const was = slot === null ? undefined : all.get(place)?.get(slot) ?? last.get(place)?.get(slot);
+    return {
+      was: was && was.h !== h ? { status: 409, body: JSON.stringify({ outcome: "rejected", code: "runtime.id_reuse", error: `${idem === undefined ? "Message-Id" : "Idempotency-Key"} names another request` }), headers: {} as Record<string, string> }
+        : was && { status: was.status, body: was.body, headers: { "idempotent-replayed": "true" } as Record<string, string> },
+      // only a step the runtime took is kept for a key. A refused step (a violation, runtime.reentrant_delivery included) and a deferred opening
+      // changed nothing and recorded nothing, not even the message's id: like a thrown step, they are not kept, and the
+      // sender's retry is delivered again
+      keep(d: Delivery, status: number, body: string) {
+        if (slot === null || d.outcome === "violation" || d.outcome === "deferred" || (idem === undefined && status !== 200)) return;
+        const free = keys && idem !== undefined, to = free ? all : last;
+        let of = to.get(place);
+        if (!of) to.set(place, of = new Map());
+        of.set(slot, { h, status, body });
+        if (!free && of.size > KEPT) of.delete(of.keys().next().value!);
+      },
+    };
+  };
 }
 const REQUEST_HEADERS = "Content-Type, Idempotency-Key, Message-Id, Conversation-Key, Viz-Contract, Authorization";
 const ANSWER_HEADERS = "Viz-Store, Viz-Generation, Idempotent-Replayed, Retry-After";
@@ -165,7 +196,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
   const table = tableOf(service.ports, adapter().runtime.generated.component.per !== undefined, contractHash);
   /** this run: what the versions of its instances are counted in */
   const store = randomUUID();
-  const kept = new Map<string, Map<string, { h: string; status: number; body: string }>>();
+  const kept = keptAnswers(false);
 
   return (req, res, wire) => {
     const { runtime, closed, maxBody, readBody, statusOf, keyTaken, violation, told, refused } = adapter();
@@ -314,14 +345,8 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
         }
         // the response kept for the same request of the same sender: what `authenticate` gave, on a port without `from` too
         const by = asks ? [sender] : [];
-        const mine = JSON.stringify([entity, port, ...by]), slot = retry === undefined ? null : createHash("sha256").update(JSON.stringify([retry, runtime.needsKey(port) ? key : null])).digest("base64");
-        const h = slot === null ? "" : createHash("sha256").update(JSON.stringify([event, values])).digest("base64");
-        const was = slot === null ? undefined : kept.get(mine)?.get(slot);
-        if (was) {
-          if (was.h !== h) answer(409, { outcome: "rejected", code: "runtime.id_reuse", error: `${idem === undefined ? "Message-Id" : "Idempotency-Key"} names another request` });
-          else answer(was.status, was.body, { "idempotent-replayed": "true" });
-          return;
-        }
+        const { was, keep } = kept(JSON.stringify([entity, port, ...by]), { idem, retry }, runtime.needsKey(port) ? key ?? null : null, event, values);
+        if (was) { answer(was.status, was.body, was.headers); return; }
         let d: Delivery;
         try {
           d = runtime.receive(entity, port, event, values, { ...who, ...(id !== undefined ? { id: asks ? JSON.stringify([...by, id]) : id } : {}), ...(key !== undefined ? { key } : {}) });
@@ -332,12 +357,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
         told2(d);
         const status = statusOf(d);
         const text = answer(status, bodyOf(d), d.outcome === "deferred" ? { "retry-after": "1" } : {});
-        if (slot !== null && d.outcome !== "violation" && d.outcome !== "deferred") {
-          let of = kept.get(mine);
-          if (!of) kept.set(mine, of = new Map());
-          of.set(slot, { h, status, body: text });
-          if (of.size > KEPT) of.delete(of.keys().next().value!);
-        }
+        keep(d, status, text);
       };
       // check 5: who sends; nothing of the runtime is entered while the host is asked, or once the adapter is closed
       if (!asks) { run(undefined); return; }

@@ -72,8 +72,8 @@ export interface Real { rt: Runtime; clock: { now: number } }
 const KEY = "#a", QK = `0|"#a"`;
 const S = (e: number) => `S${e}`;
 const named = (c: Small, p: Port, m: number) => (m >= c.mine ? `A${m - c.mine}` : p.broker && m === 0 ? "Ack" : p.broker?.deadLetter !== undefined && m === 1 ? "Nack" : `X${m}`);
-/** whether the list `all` of a configuration has the messages `ms`: a name is any number of them, and one after \u0005 one, as often as it is there */
-export const holds = (all: string[], ms: string[]) => all[0] === "\u0002" || ms.every((m) => all.includes(m) || all.filter((x) => x === `\u0005${m}`).length >= ms.filter((x) => x === m).length);
+/** whether the list `all` of a configuration has the messages `ms`: a name is any number of them, and one after \u0005 one, or as many as the number before it says */
+export const holds = (all: string[], ms: string[]) => all[0] === "\u0002" || ms.every((m) => all.includes(m) || Number(/^\u0005(?:(\d+)\u0005)?(.*)$/.exec(all.find((x) => x[0] === "\u0005" && x.endsWith(`\u0005${m}`)) ?? "")?.slice(1).map((x, k) => (k ? 0 : x ?? 1))[0] ?? 0) >= ms.filter((x) => x === m).length);
 /** the runtime's private functions over a contract that is not compiled: they read the port and nothing else */
 export function innerOf(R: typeof Runtime, c: Small, p: Port): Inner {
   const names = (m: number) => named(c, p, m), comp = p.provided ? "!" : "?", peer = p.provided ? "?" : "!";
@@ -87,7 +87,7 @@ export function innerOf(R: typeof Runtime, c: Small, p: Port): Inner {
   Object.assign(rt, {
     sem: { ports: [{ name: "cli", provided: p.provided, contract, max: 1, ...(p.dedup ? { dedup: true } : {}) }], kind: [p.kind], faults: (p.faults ?? []).map((kind) => ({ kind, n: 1, ports: [0] })),
       max: () => 1, cap: () => 2, convIndex: (s: Inst["state"], i: number) => (s.cv[i].length ? 0 : -1) },
-    starts: [], opts: {}, noted: new Map(), ageFn: () => null,
+    starts: [], pumps: new Map(), opts: {}, noted: new Map(), ageFn: () => null,
   });
   Object.defineProperty(rt, "service", { value: p.broker ? { broker: { cli: p.broker } } : {} });
   return rt as unknown as Inner;
@@ -509,22 +509,22 @@ const settles = (what: string, port: string, where: string) => ({ name: `every m
 export const MUTATIONS: { name: string; on: string; port?: string; edits: Edit[]; real?: true; walk?: number }[] = [
   ...([
     ["out of order there is the room of the explanation that passed the most", 10, "plain, reorder", { from: "passed = Math.min(...cs.map((c) => [...held]", to: "passed = Math.max(...cs.map((c) => [...held]" }],
-    ["a count stops at the bound", 2, "plain, reorder", { from: ": [...l.filter((x) => x !== once(m)), m].sort());", to: ": l);" }],
-    ["the take of one is the take of all of its kind", 10, "plain, reorder", { from: "l.filter((_x, j) => j !== k); };", to: "l.filter((x) => x !== once(m)); };" }],
-    ["a list holds another of a larger count", 4, "plain, reorder", { from: "(at(x) && (x !== b[k - 1] || times(a, x) >= times(b, x)))", to: "at(x)" }],
-    ["a configuration stands for one with more on its way to the component", 2, "plain, reorder", { from: "if (j !== k && joined(o.f, f) === o.f && joined(o.u, u) === o.u) return;", to: "if (j !== k && joined(o.f, f) === o.f) return;" }],
-    ["a configuration stands for one with more to take", 27, "plain, reorder", { from: "if (j !== k && joined(o.f, f) === o.f && joined(o.u, u) === o.u) return;", to: "if (j !== k && joined(o.u, u) === o.u) return;" }],
-    ["a new configuration puts out one with more on its way to the component", 192, "plain, reorder", { from: "if (j !== k && joined(f, o.f) === f && joined(u, o.u) === u)", to: "if (j !== k && joined(f, o.f) === f)" }],
-    ["a new configuration puts out one with more to take", 4, "plain, reorder", { from: "if (j !== k && joined(f, o.f) === f && joined(u, o.u) === u)", to: "if (j !== k && joined(u, o.u) === u)" }],
+    ["a count stops at the bound", 2, "plain, reorder", { from: "n < most ? n + 1 : Infinity", to: "Math.min(n + 1, most)" }],
+    ["the take of one is the take of all of its kind", 10, "plain, reorder", { from: "setTo(l, m, n - 1)", to: "setTo(l, m, 0)" }],
+    ["a list holds another of a larger count", 4, "plain, reorder", { from: " >= countIn(x)); };", to: " > 0); };" }],
+    ["a configuration stands for one with more on its way to the component", 10, "plain, reorder", { from: "if (j !== k && covers(o.f, f) && covers(o.u, u)) return;", to: "if (j !== k && covers(o.f, f)) return;" }],
+    ["a configuration stands for one with more to take", 27, "plain, reorder", { from: "if (j !== k && covers(o.f, f) && covers(o.u, u)) return;", to: "if (j !== k && covers(o.u, u)) return;" }],
+    ["a new configuration puts out one with more on its way to the component", 4015, "plain, reorder", { from: "if (j !== k && covers(f, o.f) && covers(u, o.u))", to: "if (j !== k && covers(f, o.f))" }],
+    ["a new configuration puts out one with more to take", 4, "plain, reorder", { from: "if (j !== k && covers(f, o.f) && covers(u, o.u))", to: "if (j !== k && covers(u, o.u))" }],
     ["a peer that starts again has nothing on its way, within a `loss` budget", 13, "loss, reorder", { from: "const queued = !loss && ", to: "const queued = " }],
     ["what was sent is counted once", 2, "plain, reorder", { from: ": free ? { ...c, f: this.peerMore(i)(c.f, x.m) } : c));", to: ": free ? { ...c, f: joined(c.f, [once(x.m)]) } : c));" }],
     ["what was sent is not to come", 2, "plain, reorder", { from: ": free ? { ...c, f: this.peerMore(i)(c.f, x.m) } : c));", to: ": c));" }],
     ["one configuration is enough for a receipt out of order", 10, "plain, reorder", { from: "!after.some((c) => has(c.f, co[x].m))", to: "!after.every((c) => has(c.f, co[x].m))" }],
-    ["any number of a kind is taken for none", 10, "plain, reorder", { from: "(c.f.includes(m) ? 0 : Math.max(", to: "(Math.max(" }],
+    ["any number of a kind is taken for none", 10, "plain, reorder", { from: "Math.max(0, all - times(c.f, m))", to: "(c.f.includes(m) ? all : Math.max(0, all - times(c.f, m)))" }],
     ["what settled as lost within a `loss` budget is not to come", 2, "plain, loss, reorder", { from: "was.cfg.map(without(some)), fol", to: "was.cfg.map((c) => (how === \"lost\" ? { ...c, f: less(c.f, q[k].m) } : c)), fol" }],
     // (a bound that is soon passed, so that the widening is reached)
     ["widened, what is on its way to the peer is forgotten", 2, "plain, reorder", { from: "const PEER_CONF_MAX = 256;", to: "const PEER_CONF_MAX = 1;" }, { from: "wide > 1 ? all : joined([], c.f.map(nameOf))", to: "[]" }],
-    ["widened to each kind, what is on its way to the component is forgotten", 10, "plain, reorder", { from: "const PEER_CONF_MAX = 256;", to: "const PEER_CONF_MAX = 6;" }, { from: "wide > 1 ? [U_ANY] : joined([], c.u.map(nameOf))", to: "wide > 1 ? [U_ANY] : []" }],
+    ["widened to each kind, what is on its way to the component is forgotten", 133, "plain, reorder", { from: "const PEER_CONF_MAX = 256;", to: "const PEER_CONF_MAX = 3;" }, { from: "wide > 1 ? [U_ANY] : joined([], c.u.map(nameOf))", to: "wide > 1 ? [U_ANY] : []" }],
     ["widened to every kind, what is on its way to the component is forgotten", 2, "plain, reorder", { from: "const PEER_CONF_MAX = 256;", to: "const PEER_CONF_MAX = 2;" }, { from: "wide > 1 ? [U_ANY] : joined([], c.u.map(nameOf))", to: "wide > 1 ? [] : joined([], c.u.map(nameOf))" }],
   ] as [string, number, string, ...Edit[]][]).map(([name, walk, port, ...edits]) => ({ name: `${name} (L0-F23)`, on: "", walk, port, edits, real: true as const })),
   { name: "what a timeout discarded comes before the next message", on: NEVER, edits: [{ from: "add({ ...n, m: CLOSED, y: [], f: [], g: joined(y.reduce(more, g), f) });", to: "add({ ...n, m: CLOSED });" }] },

@@ -40,7 +40,7 @@ const SEEDS = 546, WALKS = 12, STEPS = 34, LONG = 4, DAY = 86_400_000;
 const DEFERRED = 0;
 /** the messages that a later one of their peer settled, all in all: fewer is a receipt that is no longer inferred, more is
  *  one that needs a proof. (Four are of a port with a `reorder` budget: durable-l0.md, 6.4b) */
-const SETTLED_BY_SEND = 211;
+const SETTLED_BY_SEND = 215;
 const FORMS = ["", "late", "line", "date", "timeout", "dedup", "dup", "loss", "reorder", "redeliver", "dead_letter", "redeliver_dedup", "redeliver_loss"] as const;
 const KINDS = ["plain", "keyed", "instance"] as const;
 type Form = (typeof FORMS)[number];

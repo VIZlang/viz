@@ -598,7 +598,12 @@ queue kept in order:
 
 On a queue that may be reordered, every closed node is a point. A node with `h` is none: the peer has sent there, and
 `peerClosure` makes these sends again from the node before them. The messages of `y`, `f` and `g` become the `f` of the
-configuration, which over-approximates them (they may be taken in any order), and points of one `e` are joined. A
+configuration, which over-approximates them (they may be taken in any order). In order, points of one `e` are joined. Out of order they
+stay apart, equal ones as one, up to `PEER_CONF_MAX` of them (past it they are joined): Lemma S puts each explanation in a
+*node*, so no point needs what two nodes have together, and joined they hold a peer that is in neither. With `order none`, `queue 1`, a key
+and I ? Q -> W, W ! A -> T, T ? Q -> W, T ? E -> Z, one node in W has the A to take and an old E on its way; another has taken it, and
+its Q and E are on their way. Joined, a peer with A not taken could have sent the next Q, so the Q that shows that A was taken had no room
+(until review 215 of L0-F23). The counts of `u` in the start end at 32 (`PEER_START_COUNT`), or at `queue` if that is less, past which the entry is ∞: that is only a larger count. A
 redelivery that moves nothing is no such send: the peer's point may be after it, since step 2 keeps every configuration
 when it comes. With Lemma S, *I6 holds when a side is made, and at each message rejected or refused while none is
 kept*. That needs the point of every explanation, not one of them, which is why `{initial}` was too little.
@@ -1263,10 +1268,14 @@ of the model.
   its configuration, with the count that it had. On a `provides` port with none of the two no copy comes (E4), and a
   client's retry of a request that was answered is no message: the adapter answers it with the response that it keeps for
   the id, in either mode, whichever of the two headers names it (`comesOnce`, `namesOf`; `serveHttp` took a retry with
-  `Message-Id` alone for a new message until L0-F23, on each of its two paths).
+  `Message-Id` alone for a new message until L0-F23, on each of its two paths). Under a `Message-Id` alone it keeps the response of a
+  message that was taken (200) and no other. That is all this case needs: a message answered 409 or 429 was not taken, and
+  sent again it is the same message, on its way for longer (below, "`M` comes and is not taken").
 - *What must still be known for that.* The id: past `retention` (the bounds that a host sets on the ids), past the last
-  64 records of a `dedup` port, or, with `authenticate`, past the last 1,024 responses that `serveHttp` keeps for a
-  sender, a copy or a late retry is a new message to the runtime. That breaks E4 on every port, in order or not.
+  64 records of a `dedup` port, or past the last 1,024 responses that `serveHttp` keeps for each port of an instance (and, with
+  `authenticate`, each sender), a copy or a late retry is a new message to the runtime. That breaks E4 on every port, in
+  order or not. (With none of `authenticate`, `cors`, a read or a sender, the 1,024 are those under a `Message-Id` alone, and every response under an
+  `Idempotency-Key` is kept.)
 - *`M` comes and is not taken* (rejected, refused past `max`, late, outside its window). Nothing is written on a queue
   out of order (`peerNotTaken`), so the count is one too many, which is allowed. If the same message comes again and is
   taken then, it is taken once.
@@ -1293,8 +1302,14 @@ operator who settles one as lost can. With a `dup` budget a take leaves `f` as i
 those of one state that are contained in it, both `f` and `u`: each move of the contained one is a move of the larger, to
 one that contains the result. *Widening* past `PEER_CONF_MAX` configurations makes every entry of `f` and `u` ∞, and then,
 if that is not enough, every kind that the contract has, in each list that is not empty. An empty `f` stays empty: such a
-configuration has nothing left to take. All of these only raise counts. Lists of counts up to `queue`, or ∞, are
-finitely many. ∎
+configuration has nothing left to take. The same is done past a count of the work (`PEER_CONF_WORK`: the configurations met, and the comparisons
+of each). All of these only raise counts. Lists of counts up to `queue`, or ∞, are finitely many. ∎
+
+*What the peer may send again and again* (`peerPumps`). In `peerClosure` and in the start, a configuration of state `e` gets ∞ in `u` at
+once for each kind that the peer sends on a way from `e` back to `e` on which it takes only kinds with ∞ in `f`. This only raises counts, and it
+adds nothing that was not there: the way can be gone any number of times, `f` is the same after each, and one round takes every such
+send, so after `queue + 1` rounds each of these entries is ∞ anyway. The set that is reached is the same, and no step is refused for it. What
+changes is the work, which was a round for each of `queue` and is now one.
 
 *In the start* (Lemma S) the same counts hold for the nodes, with one change to rule 9. The model's peer starts again only
 where both queues are empty. Where nothing discards or gives up a message of the peer, and no broker is there, what is
@@ -1368,7 +1383,7 @@ left out are those of (b) and (c). Here every unseen fault would be left out too
 error, so the bound that is kept is (2).
 
 **What is left (open).** A proved program can still be refused with `queue_full` where C4f fails: an explanation with
-fewer passes exists that no run of the model has. Two classes are known.
+fewer passes exists that no run of the model has, or one that some other run has and this one did not. Three classes are known.
 
 1. *Out of order, without `dup`: explanations in which more than `queue` messages of the peer are on their way at once.*
    The peer may do that in no run of the model, whose `env_send` waits for room. (0) counts them all the same, since a
@@ -1379,19 +1394,23 @@ fewer passes exists that no run of the model has. Two classes are known.
    to arrive is the message, so a peer acts on a copy of `x` only after it passed `x`, and a copy could be taken only of
    a kind passed before. In a sample of 163 proved programs it cured one of 41 that are refused, and 13 of 666 refusals.
    The way for `dup` is the design below.
+3. *Out of order, on a keyed port: a conversation of a key that may have had others.* The side of a new conversation holds what may be
+   on its way from an earlier one of the key, by the contract (`Start(i)`). Where the contract lets the component send first
+   (S0 ! X), or with a `loss` budget, that is any number of its messages, though this program may never have sent one. Nothing stored says so.
 
-In a sample of 146 proved programs whose queues are out of order, without `dup` (seeds 1 to 12,000 of random programs, each
-played with settlements at once, half of them never, late, and never): 71 were refused at some time before L0-F23, with
-1,636 refusals, and 4 after it, with 73. None was refused where each message settles at once, and none for good: once
-what is in flight settled, each step was taken. A larger `queue` is no cure: with two more it cured none of the 4. The
-configurations of a side are 1.4 on average and 8 at most in the sample, where they were 18.0 and 1,006, so a delivery costs less than before.
+In a sample of 209 proved programs whose queues are out of order, without `dup` (seeds 1 to 12,000 of random programs, 70 on a port
+without conversations and 139 on a keyed one, each played with settlements at once, half of them never, late, and never): 66 were
+refused at some time before L0-F23 (29 and 37), with 1,315 refusals, and 20 after it (3 and 17), with 365. In 15 of the 17
+the contract lets the component send first, and the other two have a `loss` budget: the third class. None was refused
+where each message settles at once, and none for good: once what is in flight settled, each step was taken. The
+configurations of a side are at most 7 in the sample, where they were up to 759.
 
 *What is wider than it need be.* The counts of `u` in the start, and the conditions of rule 9 on a contract timeout and
 a broker, exclude nothing that a test could show to be needed: the nodes hold every beginning of a run, from which
 `peerClosure` makes the unseen sends again; a timeout of the peer leads to the initial state by rule 8 already; and `mayRepeat` keeps
 what a broker sends. They only add explanations, so they stay as the simpler rule.
 
-**What would close both (a design, not built).** By (1) the step itself fits in the mirror's run. So the runtime can tell
+**What would close all three (a design, not built).** By (1) the step itself fits in the mirror's run. So the runtime can tell
 the two cases apart:
 
 - *the step sends more than `queue` originals on `q` by itself:* no run has room for it. `queue_full`, as now;
@@ -1556,8 +1575,8 @@ the transport and calls `settle`, its `arm` is the scheduler. Its role in L0:
 - **Incoming.** A request becomes `receive(entity, port, msg, values, {id: Message-Id, key: Conversation-Key})`: E3 is
   the sender's. 400 (`BadMessage`), 500 with `outcome: "error"` (a thrown step, T9, or a reentrant delivery) leave
   nothing recorded, and the sender's retry is a first send. On a `provides` port a repeated `Idempotency-Key` for the
-  same entity, port and conversation key is answered from `replies` and never reaches the runtime: a copy that is not
-  in `ρ` (E4). Only a step the runtime took is kept under the key: the 500 of a refused step (a violation) and the 503
+  same entity, port and conversation key is answered from the responses kept (`keptAnswers`) and never reaches the runtime: a copy that is not
+  in `ρ` (E4). A `Message-Id` alone does the same for a message that was taken, on a port where no second one comes (`comesOnce`). Only a step the runtime took is kept under the key: the 500 of a refused step (a violation) and the 503
   of a deferred message (T4', T4'') are not, as the 500 of a thrown step is not, so the sender's retry is delivered
   again, as the header says. (Before, the adapter kept the 500 of a violation, except `runtime.reentrant_delivery`, and
   a retry with the same key got it without delivery; after a violation the theorem is cut, so L0 did not depend on it.)
@@ -2894,10 +2913,15 @@ may still take: the runtime had kept the last 8 messages, so nine replies in one
 that starts again has nothing in `u` where nothing of it can have been given up. (e) A client's retry that has only a `Message-Id` is
 answered with the first response by `serveHttp`: it would otherwise be a second message, which says that the client went on.
 
-**What is left (open).** The two classes of section 6.4b: explanations with more than `queue` messages of the peer on
-their way, out of order; and every port with a `dup` budget. That section has the design that would close both.
+**After review 215.** (f) The points of a start at one state are not joined out of order (section 3): the plainest keyed contract of questions and
+answers that the peer may end was refused at its second question. (g) What the peer may send again and again is counted at once: with a
+`queue` of 1,000 one delivery had taken seconds. (h) Under a `Message-Id` alone the response to a message that was not taken is not kept.
 
-**Checks.** `roomShown` and `sentAgain` in `test/durable-l0.ts` (`--findings`, `--mutations`); the rounds of two services,
+**What is left (open).** The three classes of section 6.4b: explanations with more than `queue` messages of the peer on
+their way, out of order; every port with a `dup` budget; and a keyed conversation, out of order, where the contract lets messages of
+an earlier one still be on their way. That section has the design that would close them.
+
+**Checks.** `roomShown`, `roomStarts`, `roomWork` (a count of the work, with a `queue` of 100 and of 1,000), `sentAgain` and `sentEarly` in `test/durable-l0.ts` (`--findings`, `--mutations`); the rounds of two services,
 in memory, durable and over HTTP with late answers, and a restart between a hand-off and its settlement in `test/two-services.ts`; the worlds
 with a small queue in `test/peer-worlds.ts`, where a step is taken only with fewer than `queue` messages that the peer has not
 taken, by enumeration and by walks through larger contracts.
@@ -3439,7 +3463,7 @@ whose record is gone (`startWalks`), and a port with a request and its reply (te
 kind of port: each message that comes to the runtime itself is also played as one of a unit, and must have the same
 outcome and leave the same instance.
 
-`npm test` has 2,360 contracts, 1,597,639 worlds and 394,913 comparisons, in about three minutes. In them are, over the
+`npm test` has 2,360 contracts, 1,598,757 worlds and 396,031 comparisons, in about three minutes. In them are, over the
 rules alone, all contracts of two states with one message each way on the six kinds without a budget, a broker,
 `dedup` or dates, and one of 37 on the others; seven of the 6,949 of three states and five of the 22,972 of four, on
 each kind; and 20 written ones, each the smallest that a mutation needs. On the runtime itself are, on each kind, one
@@ -3451,7 +3475,7 @@ does.
 
 *The room of a queue* (L0-F23) is asked of the runtime itself, with a queue of one to three, on 13 kinds, eight of them new, out of order or
 with a `dup` budget: a step is taken only where the peer has passed so much that at most `queue` are left, in every world.
-It was taken 31,774 times, and refused 8,191 times for want of that room. *By chance:* small contracts in full do not reach what
+It was taken 31,774 times, and refused 8,246 times for want of that room. *By chance:* small contracts in full do not reach what
 two messages of a kind on their way do. So each port out of order has also contracts of two to five states, with up to
 three messages each way, made from a number (`random`), and in each 30 long walks in place of all worlds: three in
 `npm test`, 400 in `--wide`. 17 of the 52 mutations are found by such a walk, one for each part of the counts of `f` and
@@ -3495,12 +3519,12 @@ component ends a conversation, and what it sent there still comes, behind the me
 never does; where the component can open a conversation, the timeout's handler opens it again. Fourteen more contracts
 are written for what a generated one seldom has, each with the beginning of a walk that reaches it. In all: 444
 programs, 8,244 walks, 61,736 messages, 10,203 rejected, 6,172 refused, none deferred, 2,105 units of two messages, 174
-of them with one taken and one not, 4,641 messages handed again, 3,773 violations, 3,499 restarts, 750 timeouts of which
+of them with one taken and one not, 4,641 messages handed again, 3,768 violations, 3,499 restarts, 750 timeouts of which
 440 opened the conversation again, and no failure. The number of deferrals is part of the check: it fails on another one
 than the recorded none, so a wait that is longer than needed is seen. So is the number of messages that a later one of
-their peer settled, 211: fewer would be a receipt no longer inferred, more one that needs a proof (four came with
-L0-F23, all on ports with a `reorder` budget, by the receipts of 6.4b, and seven violations went; before section 6.7
-there were 1,297). With the start before the correction of rule 6 these walks had 186, where they had 212 after it: one
+their peer settled, 215: fewer would be a receipt no longer inferred, more one that needs a proof (eight came with
+L0-F23, all on ports with a `reorder` budget, by the receipts of 6.4b, four of them with the points of a start kept
+apart, and twelve violations went; before section 6.7 there were 1,297). With the start before the correction of rule 6 these walks had 186, where they had 212 after it: one
 more is of a contract written since, and the other 25 are all of one, where the old set kept discarded messages among
 the live ones, in a list that grew past `k`, and so held states that no peer has there. With up to 8 messages of the
 component, 6 of the peer and 3 timeouts, no place of the peer of that contract is missing from the new set. It was 212

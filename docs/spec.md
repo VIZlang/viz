@@ -1176,7 +1176,7 @@ this section says; every other program as "Generating code and running it" does.
 - **A retry** with the same `Idempotency-Key` gets the first response, as in the adapter's section, but only for the same
   sender, the one that `authenticate` gave, on a port with `from` or without: another's request with that key is a request of
   its own, and no `Message-Id` is taken for a copy of another sender's. The key of another request, of another message or content, is 409 `runtime.id_reuse`. The
-  adapter keeps the last 1,024 responses of each sender on each instance's port. The runtime's memory of a `Message-Id` is not
+  adapter keeps the last 1,024 responses of each sender on each instance's port. (`Message-Id` alone does this for a message that was taken, on the ports that the adapter's section names.) The runtime's memory of a `Message-Id` is not
   kept by sender: it has a number of ids and `dedup` records for the port, which the messages of every caller fill, so a retry
   by `Message-Id` alone that comes after many others' messages may run again. A client that may retry late sends `Idempotency-Key`. Without `authenticate` nothing tells one
   caller from another: they share the keys, the ids and the 1,024 responses of the port, so one may get, or push out,
@@ -1683,7 +1683,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   acts only after it took the component's messages needs none of them settled first). With a `dup` budget a copy may stand for any message, so what is
   in flight counts until it settles. On a port with a `dup` budget, or out of order, the explanations are more than the runs that `viz check` tries, so a
   step that it takes may there still be refused as `queue_full` while messages are not settled (docs/design/durable-l0.md, lemma G, says when, and is open): nothing
-  is changed by it, and the peer's message is taken when it is sent again after they settled. On the other ports more than `queue` messages can wait for their
+  is changed by it, and once they settled the queue no longer stands in the way of the peer's message, sent again: the other checks, of the protocol and of the windows of time and timeline values, are made anew. On the other ports more than `queue` messages can wait for their
   settlement, up to a bound: with more than `queue + max(queue, 64)` in flight on the queue, the peer's message is not
   taken (outcome `deferred` with `reason` `"receipt"`, no event, its id not recorded; the sender delivers it again
   later) until some have settled (docs/design/durable-l0.md, C4r, 6.7 and lemma F; docs/limitations.md). Its step is
@@ -1821,10 +1821,12 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
 The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in both directions, as one
 `POST {base}/v0/{entity}/{port}/{Msg}` whose body has one key per field (what a program with reads or senders, or a host
 that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Requests, reads and senders"):
-- Incoming, on a `provides` port, `Idempotency-Key`, or `Message-Id` where a request has that alone (on a port with neither
-  `dedup`, nor a `dup` budget, nor a broker: there a second request with the id is answered as "Keys" and the budget say; a request with
-  both must have them equal, else 400): a second request with the same key for the same entity
-  and port (on a port that needs `Conversation-Key`, below, for the same conversation) is not delivered again; the first response is replayed, with `Idempotent-Replayed: true`. On a
+- Incoming, on a `provides` port, `Idempotency-Key`: a second request with the same key for the same entity
+  and port (on a port that needs `Conversation-Key`, below, for the same conversation) is not delivered again; the first response is replayed, with `Idempotent-Replayed: true`.
+  Another message or another content under that key is 409 `runtime.id_reuse`, and is not delivered. `Message-Id`, where a request has that alone (an empty one is none), does the same on
+  a port with neither `dedup`, nor a `dup` budget, nor a broker, but only once the message was taken (200): one that was rejected or refused may only have come
+  early, and is delivered again when it is sent again. Of these responses the last 1,024 are kept for each port of an instance. On a port with one of the three, a
+  second request with the id is answered as "Keys" and the budget say. A request with both headers must have them equal, else 400. On a
   `requires` port, `Message-Id`: a message with an id already received is a copy, and is discarded. The id of a
   message whose step is refused (500) or throws before it commits is not kept, so a retry with the same id is
   delivered again (a delivery to the same entity during the step is refused, see "Routing", so the id is still

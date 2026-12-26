@@ -22,9 +22,15 @@ breaking changes.
   unless its state says where, and its messages count until they are settled. No released version stores an instance. No verdict of `viz check` changes.
 - **A request sent again with `Message-Id` alone over `serveHttp` was taken twice.** On a `provides` port with neither
   `dedup`, nor a `dup` budget, nor a broker, only `Idempotency-Key` made a second request a retry. `Message-Id` does so now where
-  a request has no `Idempotency-Key`, as over `serveDurable`: the second gets the first response, with
-  `Idempotent-Replayed: true`. **A request with both headers and two values is answered 400**, as over `serveDurable`; before, it was
+  a request has no `Idempotency-Key`, once the message was taken (200): the second gets that response, with
+  `Idempotent-Replayed: true`. After a 409, 429, 500 or 503 under `Message-Id` alone it is delivered again, since the message may only
+  have come early; under an `Idempotency-Key` a 409 and a 429 are still the answer to every retry. The last 1,024 responses under a `Message-Id` are
+  kept for each port of an instance (for each sender too, with `authenticate`), and an empty `Message-Id` is none. **A request with both headers and two values is answered 400**, as over `serveDurable`; before, it was
   taken under the first and the second was not compared. `viz openapi` lists the rule `one-id` for `serveHttp` too.
+- **Another request under a name already used was lost with a 200 over `serveHttp`.** A second message, or another content, with the
+  `Idempotency-Key` of a request answered before got the response of the first, and was not delivered. **It is answered 409 with the
+  code `runtime.id_reuse`** now, under either header, as it was with `authenticate`, with `cors` and in a program with reads or senders. A client that used one key for two
+  requests gives each its own.
 - **A request to a name longer than 256 bytes over `serveDurable`** is answered 400. Before, the connection was closed without an answer, though nothing had been taken.
 - **The runtime could lose a message to a client that keeps its contract (L0-F8 of docs/design/durable-l0.md).** When
   the client's message crossed one of the component's and was rejected, the runtime took it for never sent. The
