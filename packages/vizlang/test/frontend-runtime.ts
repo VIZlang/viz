@@ -1202,7 +1202,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "edges", name: "the window of a timeline is asked in the initial state alone", file: RT, from: "if (!t.win || o < BigInt(t.win.lo) || o > BigInt(t.win.hi)) {", to: "if ((!rr || inst.state.mv[i] === p.contract.initial) && (!t.win || o < BigInt(t.win.lo) || o > BigInt(t.win.hi))) {" },
   { gate: "inputs", name: "a list with a hole is a list of values", file: RT, from: "    return fields.map((_, k) => {\n      const v = values[k];\n", to: "    return values.map((v, k) => {\n" },
   { gate: "inputs", name: "the values of a message are those that the list's iterator gives", file: RT, from: "    return fields.map((_, k) => {\n      const v = values[k];\n", to: "    return Array.from(values, (v, k) => {\n" },
-  { gate: "stored", name: "the messages of a unit are those that the list's iterator gives", file: DUR, from: "    msgs = Array.from({ length: msgs.length }, (_, k) => ({ msg: msgs[k].msg, values: msgs[k].values, id: msgs[k].id }));\n", to: "" },
+  { gate: "stored", name: "the messages of a unit are those that the list's iterator gives", file: DUR, from: "    msgs = Array.from({ length: msgs.length }, (_, k) => ({ msg: msgs[k].msg, values: msgs[k].values, id: msgs[k].id, ...sentOf(msgs[k]) }));\n", to: "" },
   { gate: "inputs", name: "nobody is asked for a name that allow does not list", file: "run/step.ts", from: "return !!by && (by === \"any\"", to: "return !by || (by === \"any\"" },
   { gate: "inputs", name: "a reply's name has a bound at the end of the dates", file: RT, from: "if (!cl || !clause) return null;\n    const { within } = clause,", to: "if (!cl) return null;\n    const { within } = clause!," },
   { gate: "inputs", name: "an id is any value", file: RT, from: "if (rr && typeof opts.id !== \"string\") throw", to: "if (rr && opts.id === undefined) throw" },
@@ -1276,13 +1276,13 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "stored", name: "a durable read of no instance stays in memory", file: DUR, from: "if (none && !known) this.mems.delete(x);", to: "" },
   { gate: "stored", name: "the version of a durable read is of the run", file: DUR, from: "version: D.state?.v ?? 0 };", to: "version: this.inner.version(x) };" },
   { gate: "stored", name: "a durable read's sender is not checked before the store", file: DUR, from: "    yield* this.authorizeSteps(x, port, read, sender);\n", to: "" },
-  { gate: "stored", name: "a message's sender is not checked before the store", file: DUR, from: "    yield* this.admitSteps(x, port, [{ msg, values }], o.sender);\n", to: "" },
+  { gate: "stored", name: "a message's sender is not checked before the store", file: DUR, from: "    yield* this.admitSteps(x, port, [{ msg, values }], o.sender);\n    const ids", to: "    const ids" },
   { gate: "stored", name: "a unit's senders are not checked before the store", file: DUR, from: "    yield* this.admitSteps(x, port, msgs, o.sender);\n", to: "" },
   { gate: "stored", name: "the first message's sender alone is checked", file: DUR, from: "for (const m of msgs) yield* this.authorizeSteps(", to: "for (const m of msgs.slice(0, 1)) yield* this.authorizeSteps(" },
   { gate: "stored", name: "the sender is checked before the message's form", file: DUR, from: "    for (const m of msgs) this.inner.message(port, m.msg, m.values);\n", to: "" },
   { gate: "stored", name: "the breach of a sender is told to no one", file: DUR, from: "if (own.breach.length) this.guard({ first: null, x }", to: "if (false) this.guard({ first: null, x }" },
   { gate: "stored", name: "a sender asked about in a step takes the step's reports", file: DUR, from: "finally { if (going) this.cap.set(x, going); else this.cap.delete(x); }", to: "finally { this.cap.delete(x); }" },
-  { gate: "stored", name: "the sender of a durable message is lost", file: DUR, from: "...(o.key !== undefined ? { key: o.key } : {}), ...(o.sender !== undefined ? { sender: o.sender } : {}) })],", to: "...(o.key !== undefined ? { key: o.key } : {}) })]," },
+  { gate: "stored", name: "the sender of a durable message is lost", file: DUR, from: "...(o.key !== undefined ? { key: o.key } : {}), ...(o.sender !== undefined ? { sender: o.sender } : {}), ...sentOf(o) })],", to: "...(o.key !== undefined ? { key: o.key } : {}), ...sentOf(o) })]," },
 ];
 console.log("[the mutations: each must fail its gate]");
 let run = 0;

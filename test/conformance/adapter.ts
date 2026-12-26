@@ -337,7 +337,7 @@ console.log("[a peer's answer before its acknowledgement (L0-F1)]");
     req.resume();
     req.on("end", async () => {
       if (req.url!.endsWith("/Nack") && nacks++ === 0) {
-        const r = await post(`${url}/v0/e/jobs/Job`, { b: "#b" }, { "message-id": "j1", "conversation-key": "#k" });
+        const r = await post(`${url}/v0/e/jobs/Job`, { b: "#b" }, { "message-id": "j1", "conversation-key": "#k", "delivery-count": "2" });
         answers.push({ status: r.status, outcome: r.json.outcome });
       }
       res.writeHead(200).end();
@@ -346,10 +346,10 @@ console.log("[a peer's answer before its acknowledgement (L0-F1)]");
   await new Promise<void>((r) => broker.listen(0, "127.0.0.1", r));
   const rt = await serveHttp(g, { externals: { run: () => false } }, { peers: { jobs: `http://127.0.0.1:${(broker.address() as { port: number }).port}` } });
   url = rt.url;
-  const first = await post(`${rt.url}/v0/e/jobs/Job`, { b: "#b" }, { "message-id": "j1", "conversation-key": "#k" });
+  const first = await post(`${rt.url}/v0/e/jobs/Job`, { b: "#b" }, { "message-id": "j1", "conversation-key": "#k", "delivery-count": "1" });
   for (let k = 0; k < 100 && !answers.length; k++) await new Promise((r) => setTimeout(r, 20));
   await rt.idle();
-  line(first.status === 200 && answers.length === 1 && answers[0].status === 200 && answers[0].outcome === "received" && nacks === 2 && rt.runtime.snapshot("e").in_flight["jobs[#k]"]?.length === 0,
+  line(first.status === 200 && answers.length === 1 && answers[0].status === 200 && answers[0].outcome === "received" && nacks === 2 && rt.runtime.snapshot("e").in_flight.jobs?.length === 0,
     `the redelivery, POSTed before the broker answers the Nack: ${answers.map((a) => `${a.status} ${a.outcome}`).join()} (the model's step, not 500 queue_full); both Nacks reach the broker (${nacks})`);
   await rt.close();
   await new Promise<void>((r) => { broker.closeAllConnections(); broker.close(() => r()); });

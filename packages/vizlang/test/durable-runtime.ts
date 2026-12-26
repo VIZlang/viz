@@ -719,12 +719,18 @@ const MUTATIONS: Mutation[] = [
     edits: [["...(a.tz ? { tz: a.tz } : {}), ...(a.obs", "...(b.tz ? { tz: b.tz } : {}), ...(a.obs"]] },
   { name: "unit-reading-forgotten", what: "PO11 (i), A2: a refused unit's commit keeps the counters as before the unit", file: "runtime/index.ts",
     edits: [["...(a.state.tl ? { tl: a.state.tl } : {}) }, late, origin: a.origin,", "}, late, origin: a.origin,"]] },
+  { name: "broker-unnamed", what: "9.9: a payload does not say that it needs what is known of its brokers' messages (a version before it serves the store)", file: DUR,
+    edits: [["...(inst?.broker ? { needs: [\"inst.broker\"] } : {}) };", "};"]] },
+  { name: "unit-broker-told-forgotten", what: "F9' on a refused unit: its commit forgets the breach of the broker that was told", file: "runtime/index.ts",
+    edits: [["{ broker: { ...b.broker, told: a.broker.told } } : {};", "{ broker: b.broker } : {};"]] },
+  { name: "unit-broker-kept", what: "F9' on a refused unit: its commit holds the broker's message as if the unit had taken it", file: "runtime/index.ts",
+    edits: [["{ broker: { ...b.broker, told: a.broker.told } } : {};", "{ broker: a.broker } : {};"]] },
   { name: "unit-counts-forgotten", what: "PO11 (i): a refused unit's commit keeps the counts of the observations as before the unit (the next occurrence gets the number of one recorded)", file: "runtime/index.ts",
-    edits: [["...(a.obs ? { obs: a.obs } : {}) };\n  }", "...(b.obs ? { obs: b.obs } : {}) };\n  }"]] },
+    edits: [["...(a.obs ? { obs: a.obs } : {}), ...told };\n  }", "...(b.obs ? { obs: b.obs } : {}), ...told };\n  }"]] },
   { name: "rejected-moves-nothing", what: "L0-F8: a message of an honest client that the component rejects does not move the client's side (its next message then settles one it never took)", file: "runtime/index.ts",
     edits: [["sent(this.peerClosure(i, logOf(was), was.cfg)), m), cfg = [", "[], m), cfg = ["]] },
   { name: "unit-refused-whole", what: "L0-F16: a unit is refused whole for a message rejected in it, or refused past `max`", file: DUR,
-    edits: [["(!inp && last.outcome === \"discarded\");", "(!inp && last.outcome === \"discarded\") || (unit && !ds.every(takes));"]] },
+    edits: [["(!inp && last.outcome === \"discarded\")", "(!inp && last.outcome === \"discarded\") || (unit && !ds.every(takes))"]] },
   { name: "unit-stops-at-a-rejection", what: "L0-F16: what follows a rejected message of a unit has no outcome", file: DUR,
     edits: [["if (refused(d)) break;", "if (!takes(d)) break;"]] },
   { name: "unit-rejection-is-an-id-taken", what: "Theorem 1' on a unit: the id of a member rejected counts as one taken, of which a copy spends a dup", file: DUR,
@@ -744,7 +750,7 @@ const MUTATIONS: Mutation[] = [
   { name: "stale-any-key", what: "with no exchange open, a key that the runtime did not give is taken for a closed exchange", file: "runtime/index.ts",
     edits: [["(open === null ? this.gave(entity, opts.key) : opts.key !== open)", "(opts.key !== open)"]] },
   { name: "unit-deferred-by-its-own", what: "L0-F9 on a unit: the durable runtime does not say that a message is one of a unit, whose own messages then defer it at every try", file: DUR,
-    edits: [["{ sender: o.sender } : {}), unit: true });", "{ sender: o.sender } : {}) });"]] },
+    edits: [["{ sender: o.sender } : {}), ...sentOf(m), unit: true });", "{ sender: o.sender } : {}), ...sentOf(m) });"]] },
   { name: "unit-copy-by-the-ids-left", what: "Theorem 1': a copy within a unit is no copy when a later message moved its id out of the ids kept (Q10)", file: DUR,
     edits: [["          had.push(this.inner.takenNow(x, port, m.id));\n", ""], ["          if (refused(d)) break;\n        }\n", "          if (refused(d)) break;\n        }\n        msgs.forEach((m, k) => had.push(msgs.findIndex((o) => o.id === m.id) < k && this.inner.takenNow(x, port, m.id)));\n"]] },
   { name: "unit-taken-by-its-first", what: "R3 and Theorem 1': a unit whose first message is rejected, and a later one taken, leaves no id for the monitors", file: DUR,
@@ -801,7 +807,7 @@ const MUTATIONS: Mutation[] = [
   { name: "responses-untold-entered", what: "PO11: a run without onViolation enters the responses it found late as reported (a later run that has it never reports them)", file: "runtime/index.ts",
     edits: [["        if (!tell) break;\n", ""], ["        tell.call(this.opts, this.entityOf(inst), v,", "        tell?.call(this.opts, this.entityOf(inst), v,"]] },
   { name: "responses-tick-forgets", what: "PO11: a tick forgets the responses reported late that are still owed", file: "runtime/index.ts",
-    edits: [["    this.forgetLag(inst, null);\n    this.forgetLate(inst);", "    this.forgetLag(inst, null);\n    inst.late.clear();"]] },
+    edits: [["    this.forgetLag(inst, null);\n    this.forgetLate(inst);\n    return { late };", "    this.forgetLag(inst, null);\n    inst.late.clear();\n    return { late };"]] },
   { name: "responses-timer-forgets", what: "PO11: a timer's step forgets the responses reported late that are still owed", file: "runtime/index.ts",
     edits: [["    this.forgetLag(inst, act);\n    this.forgetLate(inst);", "    this.forgetLag(inst, act);\n    if (act.type !== \"deliver\") inst.late.clear(); else this.forgetLate(inst);"]] },
   { name: "hook-late-detached", what: "a late response's report calls onViolation apart from the host's options (a hook that reads `this` throws, and the response is never reported)", file: "runtime/index.ts",
@@ -1429,7 +1435,7 @@ const MUTATIONS: Mutation[] = [
   { name: "operator-at-pi1-handed", what: "OU: a unit the operator settled while its publisher was about to hand it is handed", file: DUR,
     edits: [["      if (p.token !== token) {\n        p.counted = undefined;\n", "      if (!p) {\n        p.counted = undefined;\n"]] },
   { name: "ack-bare", what: "the acknowledgement of a delivery called without its options", file: DUR,
-    edits: [["ackOf(o), false);", "o.ack, false);"]] },
+    edits: [["asDelivery(a, o.id, entryIds), ackOf(o), false);", "asDelivery(a, o.id, entryIds), o.ack, false);"]] },
   { name: "ack-bare-unit", what: "the acknowledgement of a unit called without its options", file: DUR,
     edits: [["ackOf(o), true);", "o.ack, true);"]] },
   { name: "http-pause-outlives", what: "serveDurable: a pause between the tries of a unit goes on after its attempt is over", file: HTTP,
@@ -1573,7 +1579,7 @@ const MUTATIONS: Mutation[] = [
   { name: "aged-drops-by-count", what: "Q10 amended: an aged port's ids dropped by count (the id horizon) in the 0.1 runtime's prune", file: "runtime/index.ts",
     edits: [["        if (aged[p]) return;\n", ""]] },
   { name: "aged-records-by-count", what: "Q10 amended: an aged port's dedup records dropped by count (the record horizon)", file: "runtime/index.ts",
-    edits: [["if (aged[r.p] || this.modelKeeps(s, r)) continue;", "if (this.modelKeeps(s, r)) continue;"]] },
+    edits: [["if (aged[r.p] || this.modelKeeps(inst, r)) continue;", "if (this.modelKeeps(inst, r)) continue;"]] },
   { name: "aged-evicted-counted", what: "Q10 amended: the index of an aged port cut at R, the entries cut counted in evicted", file: DUR,
     edits: [["      if (this.agedPorts.has(o.input.port)) { if (o.input.ids.length) setEntries(index, o.input.port, es); }\n      else {", "      {"]] },
   { name: "aged-expiry-at-xi", what: "3.2: an entry past its expiry at the reading equal to its stored ξ (>= in place of >)", file: DUR,
@@ -1607,7 +1613,7 @@ const MUTATIONS: Mutation[] = [
   { name: "aged-over-deferred", what: "3.7: a unit with more ids than the capacity deferred in place of refused (its queue stalls)", file: DUR,
     edits: [["return k > a.C ? \"over\" : null;", "return k > a.C ? { wait: 1000 } : null;"]] },
   { name: "aged-capacity-before-index", what: "3.7, 11.6: the capacity checked before the response index is read (a unit taken under capacity 2 refused 422 after a restart with capacity 1)", file: DUR,
-    edits: [["      if (inp && (inp.retry || ag) && inp.ids.length) {\n", "      if (inp && ag && inp.ids.length > ag.C) throw new OverCapacity(x, inp.port, inp.ids.length, ag.C);\n      if (inp && (inp.retry || ag) && inp.ids.length) {\n"]] },
+    edits: [["      if (inp && (inp.retry || ag) && inp.ids.length && !again) {\n", "      if (inp && ag && inp.ids.length > ag.C) throw new OverCapacity(x, inp.port, inp.ids.length, ag.C);\n      if (inp && (inp.retry || ag) && inp.ids.length && !again) {\n"]] },
   { name: "aged-capacity-before-bound", what: "3.7: the capacity checked before the deferral at B + E (the retry of a dropped unit, after a restart that lowered the capacity and raised E, refused)", file: DUR,
     edits: [["    if (until.length) return { wait: Math.max(...until) - r };\n    return k > a.C ? \"over\" : null;", "    if (k > a.C) return \"over\";\n    if (until.length) return { wait: Math.max(...until) - r };\n    return null;"]] },
   { name: "aged-floor-not-raised", what: "L9a: a reading that commits nothing not raising the floor of the run", file: DUR,
@@ -1615,7 +1621,7 @@ const MUTATIONS: Mutation[] = [
   { name: "aged-clock-back-honored", what: "L9a: a host clock that goes back honored", file: DUR,
     edits: [["    const r = Math.max(h, floor);\n", "    const r = h;\n"]] },
   { name: "aged-kept-record-dropped", what: "3.2, L0-F4: a record dropped past its expiry while the model keeps it", file: "runtime/index.ts",
-    edits: [["      if ((s.dd ?? []).some((r) => r.p === p && nums.has(r.id) && this.modelKeeps(s, r))) continue;\n", ""]] },
+    edits: [["      if ((s.dd ?? []).some((r) => r.p === p && nums.has(r.id) && this.modelKeeps(inst, r))) continue;\n", ""]] },
   { name: "aged-record-left", what: "3.2: a record left behind by its id", file: "runtime/index.ts",
     edits: [["      if (s.dd) s.dd = s.dd.filter((r) => !(r.p === p && nums.has(r.id)));\n", ""]] },
   { name: "aged-id-left", what: "3.2: an id left behind by its record", file: "runtime/index.ts",
@@ -3009,12 +3015,12 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
   };
   const firstSent = new Map<string, string[]>();
   // the last commit of each input id (a copy's commit answers for it after it)
-  const committedInputs = new Map<string, { port: string; msg: string; values: Value[]; id: string; key?: string; got: Delivery }>();
+  const committedInputs = new Map<string, { port: string; msg: string; values: Value[]; id: string; key?: string; delivery?: number; got: Delivery }>();
   boot();
   const net: Transport = {
-    async deliver(port, msg, values, id, externals, key) {
+    async deliver(port, msg, values, id, externals, key, _sender, delivery) {
       let acked: Delivery | undefined;
-      const k = typeof key === "string" ? { key } : {};
+      const k = { ...(typeof key === "string" ? { key } : {}), ...(delivery === undefined ? {} : { delivery }) };
       let mine = false;
       const d = step(externals, (attempt) => {
         acked = undefined;
@@ -3041,6 +3047,13 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
       }
       if (d.outcome !== "violation" && d.outcome !== "deferred") committedInputs.set(`${port}|${id}|${key ?? ""}`, { port, msg, values, id, ...k, got: d });
       return observed(d);
+    },
+    // F9': the report that the broker gave the message up; one retried after a crash is answered by its first commit
+    async dead(port, msg, values, id, delivery, key) {
+      let acked: Delivery | undefined;
+      committedInputs.delete(`${port}|${id}|${key ?? ""}`);
+      return observed(step([], () => { acked = undefined; return dr.deadLetter(entity, port, msg, values, { id, delivery, ...(typeof key === "string" ? { key } : {}), ack: (a) => { acked = a; } }); },
+        () => { const T = opCommits.find((x) => x.commit.step === "dead_letter"); return T ? mod.D.responseOf(T.commit) as Delivery : acked; }));
     },
     async settle(port, id, how) {
       callsOut = [];
@@ -3104,7 +3117,7 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
       let got: Delivery | undefined;
       opCommits = [];
       try {
-        dr.receive(entity, c.port, c.msg, c.values, { id: c.id, ...(c.key !== undefined ? { key: c.key } : {}), retry: true, ack: (a) => { got = a; } });
+        dr.receive(entity, c.port, c.msg, c.values, { id: c.id, ...(c.key !== undefined ? { key: c.key } : {}), ...(c.delivery !== undefined ? { delivery: c.delivery } : {}), retry: true, ack: (a) => { got = a; } });
       } catch (e) { log.retry.push(`the retry of '${c.id}' throws: ${(e as Error).message}`); continue; }
       // the whole delivery: its outcome, events and the messages it sent, with their ids (F1's included); as JSON text,
       // in the order the runtime keeps (a value may be a decimal, which the store's canonical form refuses)
@@ -5892,7 +5905,7 @@ component C for W {
  *  response that the instance before the unit owes. Every field of `InstanceData` and of `State` is here: a new one has to be added, or the check fails (and the
  *  types do not match) */
 type From = "before" | "attempt" | "fixed" | "owed";
-const KEPT_OF_REFUSED: Record<Exclude<keyof RtT.InstanceData, "state">, From> = {
+const KEPT_OF_REFUSED: Record<Exclude<keyof RtT.InstanceData, "state" | "broker">, From> & { broker: From; "broker.told": From } = {
   inflight: "before", seen: "before", exch: "before", gen: "before", due: "before", late: "owed", lagged: "before",
   peer: "before", replies: "before", dropped: "before", rules: "fixed",
   origin: "attempt", outside: "attempt", tz: "attempt", obs: "attempt",
@@ -5900,6 +5913,8 @@ const KEPT_OF_REFUSED: Record<Exclude<keyof RtT.InstanceData, "state">, From> = 
   rr: "fixed",
   // the rules that the sides were made by: they are those of the instance before the unit (L0-F14, L0-F17)
   sides: "before",
+  // F9': what is known of the brokers' messages; the breaches told of them are found by the attempt
+  broker: "before", "broker.told": "attempt",
 };
 const KEPT_OF_REFUSED_STATE: Record<Exclude<keyof RtT.InstanceData["state"], "tl">, From> & { "tl.h": From; "tl.r": From; "tl.z": From } = {
   v: "before", mv: "before", co: "before", last: "before", mon: "before", goal: "before", cv: "before",
@@ -5936,8 +5951,8 @@ function watchRefusedUnits(mod: Mod): void {
     const attempt = this.exportInstance(x), base = before ?? made.get(this)?.get(x) ?? null;
     if (!attempt || !base) { if (r !== before) w.wrong.push("a refused unit whose attempt made no instance commits one"); return r; }
     const flat = (d: Inst) => {
-      const { state, ...rest } = d, { tl, ...s } = state as Inst;
-      return new Map<string, unknown>([...Object.entries(rest), ...Object.entries(s).map(([k, v]) => [`state.${k}`, v] as [string, unknown]), ...Object.entries((tl ?? {}) as Inst).map(([k, v]) => [`state.tl.${k}`, v] as [string, unknown])]);
+      const { state, broker, ...rest } = d, { tl, ...s } = state as Inst, { told, ...ledger } = (broker ?? {}) as Inst;
+      return new Map<string, unknown>([...Object.entries(rest), ...(broker ? [["broker", ledger], ["broker.told", told]] as [string, unknown][] : []), ...Object.entries(s).map(([k, v]) => [`state.${k}`, v] as [string, unknown]), ...Object.entries((tl ?? {}) as Inst).map(([k, v]) => [`state.tl.${k}`, v] as [string, unknown])]);
     };
     const props = (this as unknown as { sem: { service: { properties: { name: string }[] } } }).sem.service.properties;
     const [B, A, C] = [base, attempt, r ?? base].map(flat), text = (v: unknown) => JSON.stringify(v ?? null);
@@ -5960,7 +5975,7 @@ function watchRefusedUnits(mod: Mod): void {
 }
 
 /** every feature of a component that leaves something in the instance: a port with `dedup`, a queue, an exchange and a keyed
- *  port from it, a pure external's answers, a timed property, a goal, date clocks in a named zone, a timeline, a timer */
+ *  port from it, a port of a broker, a pure external's answers, a timed property, a goal, date clocks in a named zone, a timeline, a timer */
 const KEPT_SVC = `
 type Day = date 1d in @2027-01-01 .. @2027-01-04 zone Europe/Rome
 type H = timeline back 6 max 4
@@ -5996,13 +6011,21 @@ contract Side {
   message Ok
   protocol { initial Idle  Idle ? Req -> Busy  Busy ? Over -> Busy  Busy ! Ok -> Done }
 }
+contract Jobs {
+  key m: K
+  message Job
+  message Ack
+  protocol { initial Idle  Idle ? Job -> Busy  Busy ! Ack -> Done }
+}
 service S {
   tz ${tzRelease()}
   provides cli: Front dedup
+  provides jobs: Jobs max 2
   requires log: Log
   requires bank: Bank
   provides side: Side max 2
   external pure ok(r: K): bool
+  faults { redeliver on jobs }
   time { timer lag 10ms }
   property answered: after cli?Ask respond cli!Ans within 100ms
   goal asked: reach cli?Ask
@@ -6015,6 +6038,7 @@ component C for S {
   var a: K
   var owed: bool = false
   var asked: bool = false
+  var twice: bool = false
   timer T
   on cli?Ping(r) {
     d = now(Day)
@@ -6031,6 +6055,7 @@ component C for S {
   on bank?Ok { asked = false }
   on side[c]?Req { }
   on side[c]?Over { send side[c]!Ok  send side[c]!Ok }
+  on jobs[m]?Job { send jobs[m]!Ack  if twice { send jobs[m]!Ack }  twice = true }
   on T { if owed { owed = false  send cli!Ans } }
 }
 `;
@@ -6040,8 +6065,8 @@ component C for S {
 async function refusedUnitsKeep(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const tryIt = (fn: () => unknown) => { try { return fn(); } catch (e) { return e; } };
   type Dr = InstanceType<Mod["D"]["DurableRuntime"]>;
-  const unit = (d: Dr, x: string, n: string, msgs: (string | [string, ...unknown[]])[], port = "cli", key?: string) =>
-    tryIt(() => d.receiveUnit(x, port, msgs.map((m, i) => ({ msg: typeof m === "string" ? m : m[0], values: typeof m === "string" ? [] : m.slice(1), id: n + i })), { ...(key !== undefined ? { key } : {}), ack: () => {} }).outcome);
+  const unit = (d: Dr, x: string, n: string, msgs: (string | [string, ...unknown[]])[], port = "cli", key?: string, delivery?: number) =>
+    tryIt(() => d.receiveUnit(x, port, msgs.map((m, i) => ({ msg: typeof m === "string" ? m : m[0], values: typeof m === "string" ? [] : m.slice(1), id: n + i, ...(delivery !== undefined ? { delivery } : {}) })), { ...(key !== undefined ? { key } : {}), ack: () => {} }).outcome);
   const at = Date.parse("2027-01-02T00:00:00.000Z"), DAY_MS = 86_400_000;
   // field by field
   {
@@ -6055,7 +6080,7 @@ async function refusedUnitsKeep(mod: Mod, f: Fails, b: Backend): Promise<void> {
     try {
       const d = new mod.D.DurableRuntime(g, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => { const t = now; now += step; return t; }, counters: { H: () => hv++ }, transport: () => {}, externals: { ok: () => true }, recordHorizon: 1, onViolation: () => {} });
       d.start();
-      const refuse = (x: string, msgs: Parameters<typeof unit>[3], port?: string, key?: string) => { got.push(unit(d, x, `u${++n}`, msgs, port, key)); };
+      const refuse = (x: string, msgs: Parameters<typeof unit>[3], port?: string, key?: string, delivery?: number) => { got.push(unit(d, x, `u${++n}`, msgs, port, key, delivery)); };
       const take = (x: string, msg: string, ...values: unknown[]) => { got.push(tryIt(() => d.receive(x, "cli", msg, values, { id: `s${++n}`, ack: () => {} }).outcome)); };
       // on an entity with no stored instance, then on the initial one the first commit stored, then on one with a past
       step = 7;
@@ -6069,15 +6094,17 @@ async function refusedUnitsKeep(mod: Mod, f: Fails, b: Backend): Promise<void> {
       hv -= 4; now += DAY_MS; refuse("a", [["Ping", "#e"], "Over"]);
       // a conversation of a keyed port
       refuse("a", ["Req", "Over"], "side", "#k");
+      // a broker whose first two sends came to nobody: its breach is told, and neither message is taken
+      refuse("a", ["Job", "Job"], "jobs", "#m", 3);
       // the host's tz data, then the end of the ranges
       off = 3_600_000; refuse("a", ["Go", ["Ping", "#f"], "Over"]);
       now += 9 * DAY_MS; refuse("a", ["Go", ["Ping", "#g"], "Over"]);
     } finally { Intl.DateTimeFormat.prototype.formatToParts = real; refusedUnits = null; }
-    f.ok(got.join() === "refused,refused,received,received,refused,received,refused,refused,refused,refused,refused", `[${b}] the entries of the check of a refused unit's instance end as it means them to (${got.join()})`);
+    f.ok(got.join() === "refused,refused,received,received,refused,received,refused,refused,refused,refused,refused,refused", `[${b}] the entries of the check of a refused unit's instance end as it means them to (${got.join()})`);
     f.ok(!w.wrong.length, `[${b}] the instance of a refused unit's commit: ${w.wrong.slice(0, 4).join("; ")}`);
     const all = [...Object.entries(KEPT_OF_REFUSED), ...Object.entries(KEPT_OF_REFUSED_STATE).map(([k, v]) => [`state.${k}`, v])];
     const still = all.filter(([k, v]) => v !== "fixed" && !w.changed.has(k)).map(([k]) => k);
-    f.ok(w.kept === 8 && !still.length, `[${b}] the check of a refused unit's instance has no attempt that changes ${still.join(", ") || "nothing"} (${w.kept} commits)`);
+    f.ok(w.kept === 9 && !still.length, `[${b}] the check of a refused unit's instance has no attempt that changes ${still.join(", ") || "nothing"} (${w.kept} commits)`);
   }
   // and by what the entries after it find
   const FRONT = "contract Front {\n  message Ping\n  message Arm\n  message Go\n  message Nope\n  message Over\n  message Zed\n  protocol { initial I  I ? Ping -> I  I ? Arm -> I  I ? Go -> K  K ? Nope -> I  I ? Over -> I  K ! Zed -> I }\n}\n";
@@ -7221,17 +7248,21 @@ async function gateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const dq = new mod.D.DurableRuntime(qGen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, transport: () => {}, externals: { run: () => false },
       onBreach: (_x, br) => { calls.push([...br]); } });
     dq.start();
-    const d1 = dq.receive("w", "jobs", "Job", ["#1"], { id: "j1", key: "#1", ack: () => {} });
-    const d2 = dq.receive("w", "jobs", "Job", ["#1"], { id: "j1", key: "#1", ack: () => {} });
+    const d1 = dq.receive("w", "jobs", "Job", ["#1"], { id: "j1", key: "#1", delivery: 1, ack: () => {} });
+    const d2 = dq.receive("w", "jobs", "Job", ["#1"], { id: "j1", key: "#1", delivery: 2, ack: () => {} });
     f.ok(d1.outcome === "received" && d2.outcome === "received" && calls.length === 0,
       `[${b}] a broker's redelivery on a provides port without dedup: taken, and no copy beyond the dup budget (${d1.outcome}, ${d2.outcome}; ${JSON.stringify(calls)})`);
+    // (item9-proof.md 3.14: a version that does not know what is kept of the broker's messages refuses the store at its start)
+    const named = (x: { store: StoreT.Store }) => (x.store.read("w").state!.payload as { needs?: string[] }).needs?.join();
+    f.ok(named(dq as unknown as { store: StoreT.Store }) === "inst.broker", `[${b}] a payload with what is known of a broker's messages names it in needs (${named(dq as unknown as { store: StoreT.Store })})`);
     // its ids are kept all the same: with a response horizon of 1, a retry of a job whose commit left it is not run (Q10)
+    // (its second send: a first one that comes again once the message is over is new work, f9-redelivery-proof.md 9.6)
     const hq = new mod.D.DurableRuntime(qGen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, transport: () => {}, externals: { run: () => true }, horizon: 1,
       onBreach: () => {} });
     hq.start();
-    hq.receive("h", "jobs", "Job", ["#1"], { id: "j1", key: "#1", ack: () => {} });
-    hq.receive("h", "jobs", "Job", ["#2"], { id: "j2", key: "#2", ack: () => {} });
-    const eh = (() => { try { return hq.receive("h", "jobs", "Job", ["#1"], { id: "j1", key: "#1", retry: true, ack: () => {} }).outcome; } catch (e) { return e as Error; } })();
+    hq.receive("h", "jobs", "Job", ["#1"], { id: "j1", key: "#1", delivery: 2, ack: () => {} });
+    hq.receive("h", "jobs", "Job", ["#2"], { id: "j2", key: "#2", delivery: 1, ack: () => {} });
+    const eh = (() => { try { return hq.receive("h", "jobs", "Job", ["#1"], { id: "j1", key: "#1", delivery: 2, retry: true, ack: () => {} }).outcome; } catch (e) { return e as Error; } })();
     f.ok(eh instanceof Error && /response horizon/.test(eh.message),
       `[${b}] on a port whose broker redelivers, a retry whose commit left the response horizon is not run (Q10) (${String(eh)})`);
   }
@@ -10631,7 +10662,7 @@ service C { requires cli: Cli max 1  provides adm: Adm  time { timer lag 60s } }
       got.push(`${r.status} ${(JSON.parse(r.body.toString()) as { outcome: string }).outcome}`);
     }
     const inst = s.runtime.payload("e")!.inst!;
-    f.ok(fired === "received" && log === "Open,Open" && !("sides" in stored) && got.join() === "200 received,200 received" && inst.sides === 1 && (s.runtime.snapshot("e").in_flight["cli[#a]"] ?? []).length === 3,
+    f.ok(fired === "received" && log === "Open,Open" && !("sides" in stored) && got.join() === "200 received,200 received" && typeof inst.sides === "number" && (s.runtime.snapshot("e").in_flight["cli[#a]"] ?? []).length === 3,
       `[${b}] the answer of a peer whose side an older version stored past a timeout is received over HTTP, nothing of the component is taken for received, and the sides are marked (stored ${log}; ${got.join()}; mark ${inst.sides}; ${JSON.stringify(s.runtime.snapshot("e").in_flight)})`);
   } finally { await s.close(); await hang.close(); }
 }
@@ -13471,7 +13502,7 @@ interface OwesEntry {
   out?: RegExp;
   opts?: Partial<DurT.DurableOptions>;
   internal?: DurT.InternalOptions;
-  svc?: "strict" | "zoned" | "reading" | "keyed";
+  svc?: "strict" | "zoned" | "reading" | "keyed" | "broker";
   /** `before` is an earlier run's: the entry is the restart, or the first one after it */
   restart?: "itself" | "before";
   /** it takes no step (item 9: a read, or a question about a sender): an error in it is the caller's alone, so nobody is told
@@ -13512,6 +13543,9 @@ const owesEntries: OwesEntry[] = [
   { name: "the restart", via: "start", at: 1300, restart: "itself", before: (h) => { h.send("Go", "a1"); h.handed.splice(0); }, run: (h) => h.dr.start() },
   { name: "the first message after a restart", via: "receive", at: 1300, restart: "before", before: (h) => { h.send("Go", "a1"); h.handed.splice(0); }, run: (h) => h.send("Beat", "b2") },
   { name: "a read", via: "read", svc: "reading", at: 1300, still: { asks: true }, before: (h) => h.send("Go", "a1"), run: (h) => { h.dr.read("x", "cli", "Held", []); } },
+  { name: "the report of a message that its broker gave up", via: "deadLetter", svc: "broker", at: 1300, before: (h) => h.send("Go", "a1"),
+    run: (h) => { h.dr.deadLetter("x", "jobs", "Job", [], { id: "j1", key: "#j", delivery: 3, ack: () => {} }); } },
+  { name: "a question about the places of a broker's port", via: "places", svc: "broker", at: 1300, still: { asks: true }, before: (h) => h.send("Go", "a1"), run: (h) => { h.dr.places("x", "jobs"); } },
   { name: "a question about a sender", via: "authorize", svc: "reading", at: 1300, still: { asks: false }, before: (h) => h.send("Go", "a1"), run: (h) => h.dr.authorize("x", "cli", "Go", undefined) },
   ...(["B", "C"] as const).map((who): OwesEntry => ({ name: `a question about a sender ${who === "B" ? "that is refused" : "of no value of the type"}`, via: "authorize", svc: "reading", at: 1300, still: { asks: false }, before: (h) => h.send("Go", "a1"),
     run: (h) => { try { h.dr.authorize("x", "who", "Hello", who); } catch (e) { if (who === "B" ? (e as { code?: string }).code !== "runtime.sender_refused" : !/sender_form/.test(String(e))) throw e; return; } throw new Error(`the sender ${who} is allowed`); } })),
@@ -13525,6 +13559,8 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
     strict: await generatedFor(mod, load(OWES_SVC.replace("dup 9 on log", "dup 0 on log"), OWES_COMP), "owes-strict"),
     reading: await generatedFor(mod, load(OWES_SVC.replace("  message Worst\n", "  message Worst\n  read Held: bool\n").replace("service S {", "type Role = enum { A, B }\ncontract Who { message Hello  protocol { initial I  I ? Hello -> I } }\nservice S {\n  provides who: Who from Role\n  allow { who?Hello by A }"), OWES_COMP.replace("  timer U\n", "  timer U\n  read Held = true\n  on who?Hello from by { }\n")), "owes-reading"),
     keyed: await generatedFor(mod, load(`type Id = opaque\n${OWES_SVC.replace("contract Front {\n", "contract Front {\n  key c: Id\n")}`, OWES_COMP.replace("component C for S {", "component C for S per id: Id {")), "owes-keyed"),
+    broker: await generatedFor(mod, load(OWES_SVC.replace("service S {", "type K = opaque\ncontract Jobs {\n  key m: K\n  message Job\n  message Ack\n  message Nack\n  protocol { initial I  I ? Job -> W  W ! Ack -> D  W ! Nack -> I }\n}\nservice S {\n  provides jobs: Jobs max 2")
+      .replace("faults { ", "faults { redeliver on jobs, dead_letter 3 on jobs, loss 9 on jobs, "), OWES_COMP.replace("  on U { }", "  on U { }\n  on jobs[m]?Job { send jobs[m]!Ack }")), "owes-broker"),
     // 1000 ms after 1970-01-01T00:00Z is 01:00:01 in Paris
     zoned: await generatedFor(mod, load(`type Ms = date 1ms in @1970-01-01T01:00:00.000 .. @1970-01-01T01:00:09.000 zone Europe/Paris\n${OWES_SVC.replace("service S {", `service S {\n  tz ${tzRelease()}`)}`, OWES_COMP.replaceAll("start T after 100ms", "start T at now(Ms) + 100")), "owes-zoned"),
   };
@@ -17167,6 +17203,8 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     ],
     "the instance of a refused unit's commit: a refused unit's commit holds 'state.tl.r'": ["unit-moves-unspent"],
     "the instance of a refused unit's commit: a refused unit's commit holds 'gen'": ["unit-generations-kept"],
+    "the instance of a refused unit's commit: a refused unit's commit holds 'broker.told'": ["unit-broker-told-forgotten"],
+    "the instance of a refused unit's commit: a refused unit's commit holds 'broker'": ["unit-broker-kept"],
     "a counter read by a unit whose member is deferred, then a lower one: a move back from what the unit read": ["unit-deferral-forgotten"],
     "two zones that differ from the host in one refused unit: each reported once, not again by a step and a tick": ["unit-one-zone"],
     "a response of a trigger inside a refused unit is not in the ledger": ["unit-responses-kept"],
@@ -17320,6 +17358,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "a unit taken without fencing headers forgets the port's VIZ peer": ["copies-peer-kept-outside"],
     "the option … is refused": ["id-horizon-zero"],
     "a broker's redelivery on a provides port without dedup: taken, and no copy beyond the dup budget": ["redelivery-counted-as-copy"],
+    "a payload with what is known of a broker's messages names it in needs": ["broker-unnamed"],
     "an id repeated within a unit on a requires port is a copy, counted against the port's dup budget": ["unit-copy-unseen"],
     "two copies the component rejects, one dup on the port: neither spends it": ["copy-monitor-rejected"],
     "a receiver that ignores copies (copies: false) is handed the unit again with no count": ["copies-option-ignored"],

@@ -401,6 +401,17 @@ breaking changes.
 
 ### Added
 
+- **The runtime plays the broker's part on a port with `redeliver`** (docs/spec.md, "Brokers"; docs/design/f9-redelivery-proof.md, section 9). Before, it never saw a dead letter, and could keep a
+  conversation for each key that it had seen. Now:
+  - a delivery has the message's id and the broker's count of its sends (`delivery`, `Delivery-Count`), and `enqueued`, `Enqueue-Id`, if the broker has one. **Id and count are required on a port with
+    `dead_letter`**: a delivery without them is refused with 400;
+  - `Ack` and `Nack` name the delivery that they answer (`answers` of `output`; `Answers-Id`, `Answers-Delivery`, `Answers-Enqueue`, `Answers-Stale`), and may be settled as `unknown` (200 with
+    `{"outcome": "unknown"}`) or refused (410);
+  - `deadLetter`, over HTTP `POST .../{Msg}/~DeadLetter`, reports a message that the broker ended. `p~DeadLetter` goes to the monitors, to the goals and to the trace;
+  - `places`, over HTTP `GET .../~places` and the header `Places`, says how many messages the adapter may ask for;
+  - what a broker does against its declaration is a breach: sends that never arrived past `loss`, a message sent again after its `Ack`, two messages of one key, one without a free place;
+  - a store with such an instance is refused at the start by a version that does not know the ledger (`runtime.stored_needs`), and an instance from before is converted when it is read;
+  - `viz openapi` describes all of this for a service with such a port.
 - **A violation says when it may come from a copy.** In the durable mode the violation of a refused step has `copy`, the message's id, when that id was taken before and no `dup` of the port is left.
 - **`viz openapi` (item 9, M4).** It prints the OpenAPI 3.1 description of a service over HTTP: the messages and reads that a
   client may send, the exact form of each value (dates included), the headers and the answers. The adapters' checks of a request's form and

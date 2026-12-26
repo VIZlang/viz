@@ -1,0 +1,743 @@
+// F9' in the runtime (docs/design/f9-redelivery-proof.md, section 9), row by row: each script plays the broker and its adapter by hand, against the
+// answers, the events, the breaches and the names on the answers to the broker that the section gives. On seven hosts: the runtime in process; the same,
+// stored and read again after each move; `serveHttp` and `serveDurable` over HTTP; `serveDurable` started again from its store after each move; and the
+// two adapters with `authenticate`, whose requests ../src/runtime/http-frontend.ts checks and answers.
+//   tsx test/f9-runtime.ts [part of a script's name]
+//   tsx test/f9-runtime.ts --mutations [name]      each on the two hosts in process
+// The walks of a broker against the model's states are those of durable-l0.ts, peer-worlds.ts and honest-peers.ts.
+import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { load, loadGenerated } from "../../../test/conformance/harness.js";
+import { MemoryStore } from "../src/runtime/store/memory.js";
+import { serveDurable, serveHttp } from "../src/runtime/http.js";
+import { type InstanceData, type Outbound, Runtime } from "../src/runtime/index.js";
+import { type Mutation, eachMutant } from "./mutant.js";
+
+const MUTATE = process.argv[2] === "--mutations", ONLY = process.argv[MUTATE ? 3 : 2];
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-f9rt-"));
+
+// ---- the programs
+
+const program = (o: { faults: string; max?: number; props?: string; back?: string; dedup?: boolean; /** the component waits 1 s at most in `back` */ late?: true }) => ({
+  svc: `type K = opaque
+type B = opaque
+contract Deliver { key m: K  message Job(b: B)  message Ack  message Nack${o.late ? "  message Late" : ""}  queue 2  protocol { initial R  R ? Job -> W  W ! Ack -> D  W ! Nack -> ${o.back ?? "R"}${o.back ? `  ${o.back} ? Job -> W` : ""}${o.late ? `  ${o.back} after 1s ? Late -> G` : ""} } }
+contract Ctl { message Go(m: K)  message Ok  protocol { initial I  I ? Go -> A  A ! Ok -> I } }
+service S { provides jobs: Deliver${o.dedup ? " dedup" : ""} max ${o.max ?? 2}  provides ctl: Ctl  external ack(m: K): bool  external nack(m: K): bool
+  faults { ${o.faults} }
+  ${o.late ? "time { timer lag 50ms }" : ""}
+  ${o.props ?? ""} }`,
+  comp: `component C for S {
+  on jobs[m]?Job(b) { if ack(m) { send jobs[m]!Ack } else { if nack(m) { send jobs[m]!Nack } } }
+${o.late ? "  on jobs[m]?Late { }\n" : ""}  on ctl?Go(m) { if ack(m) { send jobs[m]!Ack } else { send jobs[m]!Nack } send ctl!Ok }
+}`,
+});
+type Program = Parameters<typeof program>[0];
+const made = new Map<string, unknown>();
+async function generated(p: Program): Promise<never> {
+  const name = JSON.stringify(p);
+  if (!made.has(name)) { const x = program(p); made.set(name, await loadGenerated(load(x.svc, x.comp), tmp, `p${made.size}`)); }
+  return made.get(name) as never;
+}
+
+// ---- the hosts
+
+type How = "taken" | "unknown" | "lost";
+interface Got { status?: number; outcome: string; reason?: string; replayed?: boolean; violated?: string[]; inferred?: unknown; places?: string; events: string[] }
+interface Answer { id: string; msg: string; key?: string; of?: string; enq?: string; nth?: string; stale?: string; places?: string }
+interface Named { peer?: true; n?: number; key?: string; b?: string; enq?: string; reason?: string; msg?: string }
+interface Host {
+  /** the delivery `n` of the message `id` ("": without one) */
+  send(id: string, o?: Named): Promise<Got>;
+  report(id: string, o?: Named): Promise<Got>;
+  /** the component answers later */
+  go(key?: string): Promise<void>;
+  /** the answers to the broker that have not settled, in order */
+  answers: Answer[];
+  settle(how?: How): Promise<void>;
+  /** over HTTP: the first answer gets no reply, and the runtime sends it again */
+  cut?(): Promise<void>;
+  places(): Promise<string>;
+  breaches: string[];
+  violations: string[];
+  /** over HTTP, where a request may be answered from the record of its id */
+  http?: true;
+  /** the run starts again after each move */
+  starts?: true;
+  /** it takes requests with the fencing headers of a VIZ peer (`Named.peer`) */
+  fences?: true;
+  /** in process only: the stored instance, and one put in its place */
+  data?(): InstanceData;
+  put?(d: InstanceData): void;
+  /** in process only: the contract timeout of the component, which waits (`late`) */
+  expire?(): Promise<void>;
+  close(): Promise<void>;
+}
+/** what the component's next steps do. (The hosts play a script one after the other: they share it) */
+let next: "ack" | "nack" | "later" = "ack";
+const externals = { ack: () => next === "ack", nack: () => next === "nack" };
+const eventText = (e: { port: string; dir: string; msg: string }) => `${e.port}${e.dir}${e.msg}`;
+const heads = (p?: { places: number; at: number }) => p && `${p.places}; at=${p.at}`;
+
+async function inProcess(R: typeof Runtime, p: Program, stored: boolean): Promise<Host> {
+  const gen = await generated(p), breaches: string[] = [], violations: string[] = [], answers: Answer[] = [];
+  let clock = 1000;
+  const opts = {
+    ...(p.late ? { clock: () => clock, schedule: () => {} } : {}), externals, onBreach: (_e: string, b: string[]) => { breaches.push(...b); }, onViolation: (_e: string, v: { property?: string }) => { violations.push(v.property ?? "?"); },
+    output: (o: Outbound) => {
+      went.set(o.ref ?? o.id, o.msg);
+      if (o.port === "jobs") answers.push({ id: o.ref ?? o.id, msg: o.msg, key: o.key as string, of: o.answers?.id, enq: o.answers?.enqueued, nth: o.answers && String(o.answers.delivery), stale: o.answers && String(o.answers.stale), places: heads(o.places) });
+      else done.push(o.ref ?? o.id);
+    },
+  };
+  const done: string[] = [], went = new Map<string, string>();
+  let rt = new R(gen, opts as never);
+  /** what goes out is read by its place in the state's queue: after each move the queue has the ids in flight, and the messages sent with them */
+  const alike = () => {
+    const d = rt.exportInstance("e"), ids = new Map(d?.inflight ?? []);
+    for (const c of d?.state.cv![0] ?? []) {
+      const at = ids.get(`0|${JSON.stringify(c.k)}`) ?? [], text = at.map((id) => went.get(id));
+      if (JSON.stringify(text) !== JSON.stringify(c.co.map((m) => m.m))) throw new Error(`the state's queue is ${c.co.map((m) => m.m).join() || "empty"}, and in flight is ${text.join() || "nothing"}`);
+    }
+  };
+  const again = () => {
+    for (const id of done.splice(0)) rt.settle("e", "ctl", id);
+    alike();
+    if (!stored) return;
+    const d = JSON.parse(JSON.stringify(rt.exportInstance("e")));
+    rt = new R(gen, opts as never);
+    rt.importInstance("e", d);
+  };
+  const ask = async (f: () => { outcome: string; reason?: string; replayed?: true; violated?: string[]; inferred?: unknown; places?: { places: number; at: number }; events: { port: string; dir: string; msg: string }[] }): Promise<Got> => {
+    let d: ReturnType<typeof f>;
+    try { d = f(); } catch (e) { if ((e as Error).name === "BadMessage" || e instanceof TypeError || /BadMessage/.test(String((e as Error).constructor.name))) return { outcome: "bad", events: [] }; throw e; }
+    again();
+    return { outcome: d.outcome, ...(d.reason ? { reason: d.reason } : {}), ...(d.replayed ? { replayed: true } : {}), ...(d.violated ? { violated: d.violated } : {}), ...(d.inferred ? { inferred: d.inferred } : {}), places: heads(d.places), events: d.events.map(eventText) };
+  };
+  return {
+    answers, breaches, violations,
+    send: (id, o = {}) => ask(() => rt.receive("e", "jobs", o.msg ?? "Job", [o.b ?? "#b"], { ...(id ? { id } : {}), key: o.key ?? "#k", ...(o.n !== undefined ? { delivery: o.n } : {}), ...(o.enq ? { enqueued: o.enq } : {}) }) as never),
+    report: (id, o = {}) => ask(() => rt.deadLetter("e", "jobs", o.msg ?? "Job", [o.b ?? "#b"], { ...(id ? { id } : {}), key: o.key ?? "#k", ...(o.n !== undefined ? { delivery: o.n } : {}), ...(o.enq ? { enqueued: o.enq } : {}), ...(o.reason ? { reason: o.reason } : {}) } as never) as never),
+    async go(key = "#k") { rt.receive("e", "ctl", "Go", [key], {}); again(); },
+    async settle(how = "taken") { const a = answers.shift(); if (!a) throw new Error("no answer to settle"); rt.settle("e", "jobs", a.id, how as never); again(); },
+    async places() { const x = rt.places("e", "jobs"); return `${x.places}; at=${x.at}`; },
+    data: () => JSON.parse(JSON.stringify(rt.exportInstance("e"))),
+    put(d) { rt = new R(gen, opts as never); rt.importInstance("e", d); },
+    async expire() {
+      clock += 1000;
+      const t = rt.exportInstance("e")!.due.map(([, x]) => x).find((x) => "msg" in x && x.msg === "Late") as { port: string; msg: string; generation: number; key?: string }, got = rt.timeout("e", t.port, t.msg, t.generation, t.key).outcome;
+      if (got !== "received") throw new Error(`the timeout is ${got}`);
+      again();
+    },
+    async close() {},
+  };
+}
+
+/** what the runtime last gave for a delivery or a report */
+let last: { events: unknown[]; inferred?: unknown } = { events: [] };
+{
+  const P = Runtime.prototype as unknown as Record<string, (...a: unknown[]) => typeof last>;
+  for (const m of ["receive", "deadLetter"]) { const f = P[m]; P[m] = function (...a) { return (last = f.apply(this, a)); }; }
+}
+
+async function overHttp(p: Program, kind: "http" | "durable" | "restarted", asks = false): Promise<Host> {
+  const gen = await generated(p), breaches: string[] = [], violations: string[] = [];
+  /** `res`: the request that waits for the broker's word; undefined, the runtime that made it is gone */
+  const answers: (Answer & { res?: http.ServerResponse })[] = [];
+  /** how many answers of each key the runtime owes the broker: of a queue it sends the first, and the next one once that has settled */
+  const due = new Map<string, number>();
+  const owe = (key: string, n: number) => { due.set(key, (due.get(key) ?? 0) + n); };
+  const arrived = () => wait(() => [...due].every(([k, n]) => !n || answers.find((a) => a.key === k)?.res), "the answers to reach the broker");
+  const peer = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      const h = req.headers, one = (n: string) => h[n] as string | undefined, msg = req.url!.split("/").pop()!;
+      if (req.url!.includes("/ctl/")) { res.writeHead(200).end(); return; }
+      // (a run that starts again hands over what it does not know to be settled; this broker's connection to the old one is gone)
+      const was = answers.findIndex((a) => a.id === one("message-id"));
+      if (was >= 0) answers[was].res = res;
+      else answers.push({ id: one("message-id")!, msg, key: one("conversation-key"), of: one("answers-id"), enq: one("answers-enqueue"), nth: one("answers-delivery"), stale: one("answers-stale"), places: one("places"), res });
+    });
+  });
+  await new Promise<void>((r) => peer.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(peer.address() as AddressInfo).port}`, peers = { jobs: base, ctl: base };
+  const hooks = { externals, ...(asks ? { authenticate: () => "broker" } : {}),
+    // (a run that ends before it could note that it told one tells it again)
+    onBreach: (_e: string, b: string[]) => { breaches.push(...b.filter((x) => !breaches.includes(x))); }, onViolation: (_e: string, v: { property?: string }) => { violations.push(v.property ?? "?"); }, onNotice: () => {}, onLost: () => {} };
+  const store = new MemoryStore();
+  let generation = 0;
+  const open = async () => (kind === "http" ? await serveHttp(gen, hooks as never, { peers, retryDelay: 20, onLost: () => {} } as never)
+    : await serveDurable(gen, { ...hooks, store, generation: ++generation, copies: () => false, peerAuth: "none", peers, attempts: 1000, retryDelay: 20, timeout: 30_000 } as never)) as { url: string; close(o?: { stop?: boolean }): Promise<void> };
+  let rt = await open();
+  async function wait(f: () => boolean | Promise<boolean>, what: string): Promise<void> { for (const t = Date.now(); !(await f()); await new Promise((r) => setTimeout(r, 2))) if (Date.now() - t > 5000) throw new Error(`waited 5 s for ${what}`); }
+  const again = async () => {
+    if (kind !== "restarted") return;
+    await rt.close({ stop: false });
+    for (const a of answers) delete a.res;
+    rt = await open();
+    // (a queue is sent in order: an answer that the new run leaves out, and sends a later one of its key, is over)
+    await wait(() => {
+      for (const [k, n] of due) {
+        const at = answers.findIndex((a) => a.key === k && a.res), over = answers.filter((a, j) => j < at && a.key === k);
+        if (n && at < 0) return false;
+        for (const a of over) { answers.splice(answers.indexOf(a), 1); owe(k, -1); }
+      }
+      return true;
+    }, "the answers to reach the broker again");
+  };
+  const post = async (where: string, id: string, o: Named): Promise<Got> => {
+    // (a request that is refused for its form reaches no runtime)
+    last = { events: [] };
+    const res = await fetch(`${rt.url}/v0/e/jobs/${o.msg ?? "Job"}${where}`, { method: "POST", body: JSON.stringify({ b: o.b ?? "#b" }),
+      headers: { "content-type": "application/json", ...(id ? { "message-id": id, "idempotency-key": id } : {}), "conversation-key": o.key ?? "#k", ...(o.n !== undefined ? { "delivery-count": String(o.n) } : {}), ...(o.enq ? { "enqueue-id": o.enq } : {}), ...(o.reason ? { reason: o.reason } : {}), ...(o.peer ? { "viz-store": "s", "viz-generation": "1" } : {}) } });
+    const body = (await res.json()) as Got & { events?: { port: string; dir: string; msg: string }[] };
+    // (behind `authenticate` an answer has no events: they are read where the runtime gave them)
+    if (asks) { body.events = last.events as never; if (last.inferred) body.inferred = last.inferred; }
+    const text = (body.events ?? []) as unknown as { port: string; dir: string; msg: string }[];
+    const replayed = res.headers.get("idempotent-replayed") === "true";
+    if (!replayed) owe(o.key ?? "#k", text.filter((e) => e.port === "jobs" && e.dir === "!").length);
+    await arrived();
+    await again();
+    return { status: res.status, outcome: res.status === 400 || res.status === 404 ? "bad" : body.outcome, ...(body.reason ? { reason: body.reason } : {}), ...(replayed ? { replayed: true } : {}), ...(body.violated ? { violated: body.violated } : {}), ...(body.inferred ? { inferred: body.inferred } : {}), ...(res.headers.get("places") ? { places: res.headers.get("places")! } : {}), events: text.map(eventText) };
+  };
+  const places = async () => { const x = (await (await fetch(`${rt.url}/v0/e/jobs/~places`)).json()) as { places: number; at: number; error?: string }; if (x.error) throw new Error(x.error); return `${x.places}; at=${x.at}`; };
+  return {
+    answers: answers as Answer[], breaches, violations, places, http: true, ...(kind !== "http" ? { fences: true } : {}), ...(kind === "restarted" ? { starts: true } : {}),
+    send: (id, o = {}) => post("", id, o),
+    report: (id, o = {}) => post("/~DeadLetter", id, o),
+    async go(key = "#k") {
+      const res = await fetch(`${rt.url}/v0/e/ctl/Go`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ m: key }) });
+      if (res.status !== 200) throw new Error(`Go: ${res.status} ${await res.text()}`);
+      owe(key, 1);
+      await arrived();
+      await again();
+    },
+    async settle(how = "taken") {
+      const a = answers.shift();
+      if (!a) throw new Error("no answer to settle");
+      owe(a.key!, -1);
+      const res = a.res!;
+      if (how === "lost") res.writeHead(410, { "content-type": "application/json" }).end("{}");
+      else res.writeHead(200, { "content-type": "application/json" }).end(how === "unknown" ? '{"outcome":"unknown"}' : "{}");
+      await wait(() => settled(rt, a.id), "the answer to settle");
+      await arrived();
+      await again();
+    },
+    async cut() {
+      const a = answers[0], was = a.res!;
+      delete a.res;
+      was.destroy();
+      await arrived();
+    },
+    async close() { await rt.close({ stop: false }).catch(() => {}); peer.closeAllConnections(); await new Promise<void>((r) => peer.close(() => r())); },
+  };
+}
+function settled(rt: unknown, id: string): boolean {
+  const s = (rt as { runtime: { snapshot(e: string): { in_flight: Record<string, string[]> } } }).runtime.snapshot("e");
+  return !Object.values(s.in_flight).flat().includes(id);
+}
+
+// ---- the scripts
+
+interface Script { name: string; p: Program; run(h: Host, is: (got: unknown, want: unknown, what: string) => void): Promise<void> }
+/** what an answer says, in one line: outcome, reason, a record's answer, and what a dead letter broke */
+const say = (g: Got) => [g.outcome, g.reason, g.replayed && "again", g.violated && `violated ${g.violated.join()}`, g.inferred && "inferred"].filter(Boolean).join(" ");
+const kinds = (h: Host) => h.breaches.map((b) => b.split(":")[0]).join();
+const N1 = "redeliver on jobs, dead_letter 1 on jobs", N2 = "redeliver on jobs, dead_letter 2 on jobs", N3 = "redeliver on jobs, dead_letter 3 on jobs";
+const LETTER = "jobs~DeadLetter";
+const scripts: Script[] = [
+  { name: "L1, L2: a redelivery with a greater count goes to the step, one with the same count gets the first answer", p: { faults: N3 }, async run(h, is) {
+    next = "nack";
+    is(say(await h.send("j", { n: 1 })), "received", "the first");
+    is(say(await h.send("j", { n: 1 })), "received again", "the same send again");
+    is(h.answers.length, 1, "one answer to the broker");
+    await h.settle();
+    next = "ack";
+    const g = await h.send("j", { n: 2 });
+    is([say(g), g.events], ["received", ["jobs?Job", "jobs!Ack"]], "the second send");
+    is(h.answers.map((a) => [a.msg, a.of, a.nth, a.stale]), [["Ack", "j", "2", "false"]], "the Ack names the second delivery");
+    await h.settle();
+    is(h.breaches, [], "no breach");
+  } },
+  { name: "holes: a send that reached no step is told past `loss`", p: { faults: N3 }, async run(h, is) {
+    next = "nack";
+    is(say(await h.send("j", { n: 2 })), "received", "the first that comes is the second send");
+    is(kinds(h), "broker_sends_lost", "it is told");
+    await h.settle();
+    await h.send("j", { n: 3 });
+    is(kinds(h), "broker_sends_lost", "no hole before the third");
+    await h.send("j2", { n: 4, key: "#2" });
+    is(kinds(h), "broker_sends_lost,broker_sends,broker_sends_lost", "a fourth send of dead_letter 3, and three that did not come");
+  } },
+  { name: "holes: `loss 1` allows one", p: { faults: `${N3}, loss 1 on jobs` }, async run(h, is) {
+    next = "nack";
+    await h.send("j", { n: 2 });
+    is(h.breaches, [], "the first hole is the budget's");
+    await h.send("j2", { n: 2, key: "#2" });
+    is(kinds(h), "broker_sends_lost", "the second is past it");
+  } },
+  { name: "L4: a send that crosses the Ack is no breach, and what no crossing explains is one", p: { faults: N3 }, async run(h, is) {
+    next = "ack";
+    await h.send("j", { n: 1 });
+    await h.settle();
+    is(say(await h.send("j", { n: 1 })), h.http ? "received again" : "ignored acknowledged", "a late copy of the first send, which the record answers");
+    is(say(await h.send("j", { n: 2 })), "ignored acknowledged", "the send that was on its way when the broker took the Ack");
+    is(say(await h.send("j", { n: 2 })), "ignored acknowledged", "handed over again");
+    is(h.breaches, [], "a sound broker is told nothing");
+    is(say(await h.send("j", { n: 3 })), "ignored acknowledged", "a third send");
+    is(kinds(h), "acknowledged_again", "a broker that took the Ack does not send again");
+    is(h.answers.length, 0, "the job did not run again");
+  } },
+  { name: "L4: `loss 1` leaves room for one send more", p: { faults: `${N3}, loss 1 on jobs` }, async run(h, is) {
+    next = "ack";
+    await h.send("j", { n: 1 });
+    await h.settle();
+    await h.send("j", { n: 3 });
+    is(h.breaches, [], "one lost, and one that crossed");
+    await h.send("j", { n: 4 });
+    is(kinds(h), "acknowledged_again", "two lost");
+  } },
+  { name: "L4: with `dup` a late copy runs, and its answer is stale", p: { faults: `${N3}, dup 1 on jobs` }, async run(h, is) {
+    next = "ack";
+    await h.send("j", { n: 1 });
+    await h.settle();
+    is(say(await h.send("j", { n: 2 })), h.http ? "received again" : "received", "the copy; over HTTP the record answers it");
+    if (!h.http) is(h.answers.map((a) => [a.msg, a.stale]), [["Ack", "true"]], "its answer is stale");
+    is(h.breaches, [], "no breach");
+  } },
+  { name: "L3: the next message waits while the Ack of one that may have been given up is not settled", p: { faults: N1 }, async run(h, is) {
+    next = "ack";
+    await h.send("j1", { n: 1 });
+    const g = await h.send("j2", { n: 1 });
+    is(say(g), "deferred acknowledgement", "j2 waits");
+    if (g.status !== undefined) is(g.status, 503, "its status");
+    await h.settle();
+    is(say(await h.send("j2", { n: 1 })), "received", "the same delivery once the Ack has settled");
+    is(h.breaches, [], "no breach");
+  } },
+  { name: "L3: the next message waits for the report too", p: { faults: N1 }, async run(h, is) {
+    next = "ack";
+    await h.send("j1", { n: 1 });
+    await h.send("j2", { n: 1 });
+    is(say(await h.report("j1")), "dead_letter", "the report of j1, whose Ack is on its way");
+    is(say(await h.send("j2", { n: 1 })), "received", "j2");
+    is(h.breaches, [], "no breach");
+  } },
+  { name: "L3: the next message shows that the one before was given up", p: { faults: N1 }, async run(h, is) {
+    next = "nack";
+    await h.send("j1", { n: 1 });
+    await h.settle();
+    const g = await h.send("j2", { n: 1 });
+    is(say(g), "received inferred", "j2, after the dead letter of j1");
+    is(eventText((g.inferred as { event: { port: string; dir: string; msg: string } }).event), LETTER, "the event");
+    is(say(await h.report("j1")), "ignored told", "the report comes late");
+    is(h.breaches, [], "no breach");
+  } },
+  { name: "L3: a message replaced before its last send is a breach", p: { faults: N2 }, async run(h, is) {
+    next = "nack";
+    await h.send("j1", { n: 1 });
+    await h.settle();
+    is(say(await h.send("j2", { n: 1 })), "received", "j2");
+    is(kinds(h), "message_replaced", "told");
+    is(say(await h.report("j1")), "dead_letter", "its report");
+    is(kinds(h), "message_replaced", "and no second breach");
+  } },
+  { name: "L3: with a send left and no `loss`, the next message shows that the Ack was taken", p: { faults: N2 }, async run(h, is) {
+    next = "ack";
+    await h.send("j1", { n: 1 });
+    is(say(await h.send("j2", { n: 1 })), "received", "j2");
+    is(h.breaches, [], "no breach");
+    is(h.answers.map((a) => a.of), h.starts ? ["j2"] : h.http ? ["j1"] : ["j1", "j2"], "the answers that the broker was sent: a new run sends that of j1 no more");
+    is(say(await h.report("j1")), "dead_letter", "a report that comes all the same is believed");
+    is(kinds(h), "report_late", "and is late");
+  } },
+  { name: "the report in time, repeated, and after a settled Ack", p: { faults: N1, max: 4 }, async run(h, is) {
+    next = "nack";
+    await h.send("j1", { n: 1 });
+    await h.settle();
+    const g = await h.report("j1");
+    is([say(g), g.events], ["dead_letter", [LETTER]], "in time");
+    is(say(await h.report("j1")), "ignored told", "again");
+    next = "ack";
+    await h.send("j2", { n: 1, key: "#2" });
+    await h.settle();
+    is(h.breaches, [], "no breach so far");
+    is(say(await h.report("j2", { key: "#2" })), "ignored acknowledged", "of a message whose Ack was taken");
+    is(kinds(h), "acknowledged_dead", "a false report is told");
+  } },
+  { name: "the report while an answer is on its way: the answer is stale", p: { faults: N1 }, async run(h, is) {
+    next = "nack";
+    await h.send("j1", { n: 1 });
+    is(say(await h.report("j1")), "dead_letter", "the report");
+    await h.settle();
+    is(say(await h.report("j1")), "ignored told", "its settlement makes nothing");
+    is(say(await h.send("j2", { n: 1 })), "received", "the next message");
+    is(h.breaches, [], "no breach");
+  } },
+  { name: "the report while the component works: it stays there, and its answer is stale", p: { faults: N1, max: 1 }, async run(h, is) {
+    next = "later";
+    await h.send("j1", { n: 1 });
+    is(say(await h.report("j1")), "dead_letter", "the report");
+    is((await h.places()).split(";")[0], "0", "it frees no place");
+    next = "ack";
+    await h.go();
+    is(h.answers.map((a) => [a.msg, a.of, a.stale]), [["Ack", "j1", "true"]], "the answer");
+    is((await h.places()).split(";")[0], "1", "the answer frees it");
+    await h.settle();
+    is(say(await h.report("j1")), "ignored told", "the Ack of a dead message ends nothing");
+    is(h.breaches, [], "no breach");
+  } },
+  { name: "the report that comes early, and of a message that never came: all the sends are holes", p: { faults: N2 }, async run(h, is) {
+    next = "nack";
+    await h.send("j1", { n: 1 });
+    await h.settle();
+    is(say(await h.report("j1")), "dead_letter", "after one of two sends");
+    is(kinds(h), "broker_sends_lost", "one is told");
+    const g = await h.report("j9", { key: "#9", b: "#z" });
+    is([say(g), g.events], ["dead_letter", [LETTER]], "of a message that never came");
+    is(kinds(h), "broker_sends_lost,broker_sends_lost", "two are told");
+    is(say(await h.report("j9", { key: "#9", b: "#z" })), "ignored told", "again");
+  } },
+  { name: "the other reasons end the message, with no event", p: { faults: N2 }, async run(h, is) {
+    next = "nack";
+    await h.send("j1", { n: 1 });
+    await h.settle();
+    const g = await h.report("j1", { reason: "expired" });
+    is([say(g), g.events], ["ended", []], "expired");
+    is(kinds(h), "message_dropped", "the host is told");
+    is(say(await h.report("j1", { reason: "expired" })), "ignored told", "again");
+    is(say(await h.send("j2", { n: 1 })), "received", "the next message of the key");
+    is(kinds(h), "message_dropped", "and nothing more");
+  } },
+  { name: "without `dead_letter` a report of the reason limit is refused, and the others are taken", p: { faults: "redeliver on jobs" }, async run(h, is) {
+    next = "nack";
+    is(say(await h.send("j1", {})), "received", "a delivery without a count");
+    await h.settle();
+    is(say(await h.report("j1")), "bad", "limit");
+    is(say(await h.report("j1", { reason: "purged" })), "ended", "purged");
+  } },
+  { name: "what is no delivery and no report changes nothing", p: { faults: N1 }, async run(h, is) {
+    next = "nack";
+    is(say(await h.send("j1", {})), "bad", "with dead_letter, a delivery without a count");
+    is(say(await h.send("", { n: 1 })), "bad", "and one without an id");
+    await h.send("j1", { n: 1 });
+    await h.settle();
+    is(say(await h.report("")), "bad", "a report without an id");
+    is(say(await h.report("j1", { b: "#other" })), "bad", "with other fields than the message");
+    is(say(await h.report("j1", { reason: "bored" })), "bad", "with no reason of the four");
+    is(say(await h.report("j1", { msg: "Ack" })), "bad", "of a message of the component");
+    is(h.breaches, [], "no breach");
+    is(say(await h.report("j1")), "dead_letter", "the right one is taken");
+  } },
+  { name: "a dead letter that breaks a property is a fact: it is told once, and the next messages are taken", p: { faults: N1, props: "property no_dead: never jobs~DeadLetter  property one: always count(jobs~DeadLetter) bound 9 <= 1" }, async run(h, is) {
+    next = "nack";
+    await h.send("j1", { n: 1 });
+    await h.settle();
+    is(say(await h.report("j1")), "dead_letter violated no_dead", "the report");
+    is(h.violations, ["no_dead"], "the host is told");
+    is(say(await h.report("j1")), "ignored told", "again");
+    is(h.violations, ["no_dead"], "once");
+    is(say(await h.send("j2", { n: 1 })), "received", "the next message of the key");
+    await h.settle();
+    is(say(await h.report("j2")), "dead_letter violated no_dead,one", "the property that the first one did not break has counted it");
+  } },
+  { name: "a violated count stays as it was before the event", p: { faults: N1, max: 4, props: "property few: always count(jobs~DeadLetter) bound 9 <= 1" }, async run(h, is) {
+    next = "nack";
+    for (const [k, want] of [[1, "dead_letter"], [2, "dead_letter violated few"], [3, "dead_letter violated few"]] as const) {
+      is(say(await h.send(`j${k}`, { n: 1, key: `#${k}` })), "received", `job ${k}`);
+      await h.settle();
+      is(say(await h.report(`j${k}`, { key: `#${k}` })), want, `its dead letter`);
+    }
+    is(h.violations, ["few", "few"], "each is told");
+  } },
+  { name: "9.6: a dead message sent again is new work", p: { faults: N2 }, async run(h, is) {
+    next = "nack";
+    await h.send("j", { n: 1 }); await h.settle();
+    await h.send("j", { n: 2 }); await h.settle();
+    await h.report("j");
+    is(say(await h.send("j", { n: 2 })), "received again", "the last send again, whose count is above 1");
+    is(say(await h.send("j", { n: 1 })), "received", "sent by an operator");
+    await h.settle();
+    await h.send("j", { n: 2 }); await h.settle();
+    is(say(await h.report("j")), "dead_letter", "it is given up again");
+    is(h.breaches, [], "no breach");
+  } },
+  { name: "9.6: with the identity of the enqueue there is no doubt", p: { faults: N1 }, async run(h, is) {
+    next = "ack";
+    await h.send("j", { n: 1, enq: "e1" });
+    is(h.answers.map((a) => a.enq), ["e1"], "the answer names it");
+    await h.settle();
+    is(say(await h.send("j", { n: 1, enq: "e1" })), h.http ? "received again" : "ignored acknowledged", "the same enqueue");
+    is(say(await h.send("j", { n: 1, enq: "e2" })), "received", "another");
+  } },
+  { name: "the refusal past `max` at a broker's port is a breach of the broker, and no event", p: { faults: N2, max: 1 }, async run(h, is) {
+    next = "later";
+    is((await h.places()), "1; at=0", "one place");
+    const a = await h.send("j1", { n: 1 }), at = (g?: string) => Number(/at=(\d+)/.exec(g ?? "")?.[1]);
+    is(a.places?.split(";")[0], "0", "the answer says that none is free");
+    const g = await h.send("j2", { n: 1, key: "#2" });
+    is([say(g), g.events], ["refused", []], "the second");
+    if (g.status !== undefined) is(g.status, 429, "its status");
+    is(kinds(h), "broker_places", "told");
+    await h.send("j2", { n: 1, key: "#2" });
+    is(kinds(h), "broker_places", "once");
+    next = "nack";
+    await h.go();
+    is([h.answers[0].places?.split(";")[0], at(h.answers[0].places) > at(a.places)], ["1", true], "the Nack says that a place is free, and its number is the greater");
+    const b = await h.send("j2", { n: 1, key: "#2" });
+    is(say(b), "received", "the same delivery then");
+    is(kinds(h), "broker_places", "the refusal left no hole");
+  } },
+  { name: "9.2: the broker does not have the message any more, for an Ack", p: { faults: N2 }, async run(h, is) {
+    next = "ack";
+    await h.send("j1", { n: 1 });
+    await h.settle("unknown");
+    is(say(await h.send("j2", { n: 1 })), "received", "the message is over");
+    is(h.breaches, [], "no breach");
+  } },
+  { name: "9.2: and for the last Nack, which leaves only the dead letter", p: { faults: N1 }, async run(h, is) {
+    next = "nack";
+    await h.send("j1", { n: 1 });
+    await h.settle("unknown");
+    is(say(await h.report("j1")), "dead_letter", "the report");
+    is(h.breaches, [], "no breach");
+  } },
+  { name: "an Ack that the broker does not take, with no `loss`, is a breach, and the message comes again", p: { faults: N2 }, async run(h, is) {
+    next = "ack";
+    await h.send("j1", { n: 1 });
+    await h.settle("lost");
+    is(kinds(h), "ack_refused", "told");
+    is(say(await h.send("j1", { n: 2 })), "received", "the next send");
+  } },
+  { name: "with `loss` it is none", p: { faults: `${N2}, loss 1 on jobs` }, async run(h, is) {
+    next = "ack";
+    await h.send("j1", { n: 1 });
+    await h.settle("lost");
+    is(h.breaches, [], "no breach");
+    is(say(await h.send("j1", { n: 2 })), "received", "the next send");
+  } },
+  { name: "9.2: a refused answer is refused on each of its tries, also one that had no reply", p: { faults: `${N3}, loss 1 on jobs`, max: 1 }, async run(h, is) {
+    for (const m of ["ack", "nack"] as const) {
+      next = m;
+      await h.send(m, { n: 1 });
+      await h.cut?.();
+      is(h.answers.length, 1, "one answer, sent again");
+      await h.settle("lost");
+      is(say(await h.send(m, { n: 2 })), "received", "the next send");
+      is(h.answers.map((a) => a.nth), ["2"], "its answer waits for none before it");
+      await h.settle();
+      if (m === "nack") { next = "ack"; await h.send(m, { n: 3 }); await h.settle(); }
+    }
+    is(h.breaches, [], "no breach");
+  } },
+  { name: "L5: a lost Ack ends nothing: the next message shows that this one was given up", p: { faults: `${N1}, loss 1 on jobs` }, async run(h, is) {
+    next = "ack";
+    await h.send("j1", { n: 1 });
+    await h.settle("lost");
+    is(say(await h.send("j2", { n: 1 })), "received inferred", "j2");
+    is(h.breaches, [], "no breach");
+  } },
+  { name: "L5: a stale Ack does not end the message that an operator sent again", p: { faults: N1 }, async run(h, is) {
+    next = "ack";
+    await h.send("j", { n: 1 });
+    is(say(await h.report("j")), "dead_letter", "the report, with the Ack on its way");
+    next = "later";
+    is(say(await h.send("j", { n: 1 })), "received", "the message again");
+    await h.settle();
+    is(say(await h.report("j")), "dead_letter", "it is given up again");
+    is(h.breaches, [], "no breach");
+  } },
+  { name: "L5: the Nack of an earlier delivery, settled late, leaves the last one alone", p: { faults: N2 }, async run(h, is) {
+    next = "nack";
+    await h.send("j1", { n: 1 });
+    next = "later";
+    is(say(await h.send("j1", { n: 2 })), "received", "the last send, before the first Nack settled");
+    await h.settle();
+    next = "ack";
+    await h.go();
+    is(h.answers.map((a) => [a.msg, a.nth, a.stale]), [["Ack", "2", "false"]], "the answer to it counts");
+    await h.settle();
+    is(say(await h.report("j1")).replace(/^ignored acknowledged$/, "acknowledged"), "acknowledged", "the message was acknowledged");
+  } },
+  { name: "L5: a late Nack of an earlier delivery is not the last", p: { faults: N2 }, async run(h, is) {
+    next = "nack";
+    await h.send("j1", { n: 1 });
+    await h.send("j1", { n: 2 });
+    await h.settle();
+    next = "ack";
+    is(h.answers.length, 1, "the second Nack is on its way");
+    await h.settle();
+    is(say(await h.report("j1")), "dead_letter", "the report");
+    is(h.breaches, [], "no breach");
+  } },
+  { name: "the conversations that only the broker is in take no place, and each comes back", p: { faults: N2, max: 1 }, async run(h, is) {
+    next = "nack";
+    for (let k = 0; k < 20; k++) { is(say(await h.send(`j${k}`, { n: 1, key: `#${k}` })), "received", `job ${k}`); await h.settle(); }
+    is((await h.places()).split(";")[0], "1", "the place is free");
+    if (h.data) is(h.data().state.cv![0].length, 0, "a step of another key does not copy them");
+    next = "ack";
+    for (let k = 0; k < 20; k++) { is(say(await h.send(`j${k}`, { n: 2, key: `#${k}` })), "received", `job ${k} again`); await h.settle(); }
+    is(h.breaches, [], "no breach");
+  } },
+  { name: "9.9: an instance from before the ledger", p: { faults: N2, max: 4 }, async run(h, is) {
+    if (!h.data) return;
+    next = "nack";
+    await h.send("j1", { n: 1 });
+    await h.settle();
+    const old = h.data();
+    // what that version stored: the message in the state, one count for its Nacks, and its id at the peer's side
+    const rest = old.broker!.rest.map(([, c]) => c);
+    old.state.cv![0].push(...rest);
+    delete old.broker;
+    h.put!(old);
+    is(say(await h.report("j7", { key: "#7" })), "ignored before_upgrade", "the report of a message that is not known");
+    is(kinds(h), "report_before_upgrade", "told");
+    is(say(await h.send("j1", { n: 2 })), "received", "the last send");
+    await h.settle();
+    is(say(await h.report("j1")), "dead_letter", "its report");
+    is(kinds(h), "report_before_upgrade", "and no hole");
+    is(h.data().broker!.from, 0, "the mark stays");
+  } },
+];
+
+scripts.push(
+  { name: "L1: a message that the contract rejects is the one that the broker holds", p: { faults: N1 }, async run(h, is) {
+    next = "later";
+    await h.send("j1", { n: 1 });
+    is(say(await h.send("j2", { n: 1 })).replace(" protocol", ""), "rejected inferred", "j2, while the component works on j1, whose sends are over");
+    is(say(await h.report("j2")), "dead_letter", "its report");
+    is(h.breaches, [], "its one send came");
+    next = "ack";
+    await h.go();
+    is(h.answers.map((a) => [a.of, a.stale]), [["j1", "true"]], "the answer is to j1");
+  } },
+  { name: "9.7: a delivery and a report with the headers of a VIZ peer are what the same ones without them are", p: { faults: N2 }, async run(h, is) {
+    if (!h.fences) return;
+    next = "nack";
+    is(say(await h.send("a", { n: 1, peer: true })), "received", "the delivery");
+    is([h.answers[0].of, h.answers[0].nth], ["a", "1"], "what its answer names");
+    await h.settle();
+    is(say(await h.send("a", { n: 2, peer: true })), "received", "the second delivery");
+    await h.settle();
+    is(say(await h.report("a", { peer: true })), "dead_letter", "the report");
+    is(say(await h.report("b", { peer: true, reason: "purged" })), "ended", "the report of a message that never came");
+    is(h.answers.length, 0, "the answers to the reports");
+  } },
+  { name: "9.3: what a contract timeout takes off is on its way no more, and what the component sends next is what goes out", p: { faults: N3, back: "P", late: true }, async run(h, is) {
+    if (!h.expire) return;
+    next = "nack";
+    await h.send("j", { n: 1 });
+    await h.expire();
+    next = "ack";
+    is(say(await h.send("j", { n: 2 })), "received", "the second delivery");
+    is(h.answers.map((a) => [a.msg, a.nth]), [["Nack", "1"], ["Ack", "2"]], "the answers that go out");
+    await h.settle();
+    is(h.data!().state.cv![0].flatMap((c) => c.co.map((m) => m.m)), ["Ack"], "what is on its way once the first has settled");
+    await h.settle();
+    is([h.data!().state.cv![0].length, h.data!().broker!.done.length], [0, 1], "conversations left, and messages acknowledged");
+    is(h.breaches, [], "no breach");
+  } },
+  { name: "L3: the next message takes off the Ack of the one before, and one that is sent again does not", p: { faults: "redeliver on jobs" }, async run(h, is) {
+    if (!h.data) return;
+    const flight = () => h.data!().inflight.flatMap(([, ids]) => ids).length;
+    next = "ack";
+    await h.send("j1", { n: 1 });
+    await h.send("j1", { n: 2 });
+    is(flight(), 2, "two Acks of one message");
+    await h.send("j2", { n: 1 });
+    is(flight(), 2, "the broker took the first of them, and nothing says that it took the second");
+    is(h.breaches, [], "no breach");
+  } },
+  { name: "the messages given up and those acknowledged each have a list of 256", p: { faults: N1 }, async run(h, is) {
+    if (!h.data) return;
+    next = "nack";
+    await h.send("dead", { n: 1 });
+    await h.settle();
+    await h.report("dead");
+    next = "ack";
+    for (let k = 0; k < 260; k++) { await h.send(`j${k}`, { n: 1 }); await h.settle(); }
+    is(say(await h.report("dead")), "ignored told", "a report repeated after 260 messages that were acknowledged");
+    is([h.data().broker!.done.length, h.data().broker!.dead.length], [256, 1], "what is kept");
+  } },
+);
+
+const HOSTS = ["in process", "stored", "serveHttp", "serveDurable", "serveDurable, started again after each move", "serveHttp, with authenticate", "serveDurable, with authenticate"] as const;
+async function play(R: typeof Runtime, x: Script, host: (typeof HOSTS)[number]): Promise<string[]> {
+  const wrong: string[] = [];
+  let checks = 0;
+  const h = host === "in process" || host === "stored" ? await inProcess(R, x.p, host === "stored") : await overHttp(x.p, host.startsWith("serveHttp") ? "http" : host.includes("started again") ? "restarted" : "durable", host.endsWith("authenticate"));
+  try {
+    await x.run(h, (got, want, what) => { checks++; const [g, w] = [got, want].map((y) => JSON.stringify(y)); if (g !== w) wrong.push(`${what}: ${g}, and not ${w}`); });
+  } catch (e) { wrong.push(`threw ${(e as Error).stack?.split("\n").slice(0, 4).join(" | ")}`); } finally { await h.close(); }
+  made0.checks += checks;
+  return wrong;
+}
+const made0 = { checks: 0 };
+
+// ---- the mutations
+
+const I = "runtime/index.ts" as Mutation["file"];
+const m = (name: string, from: string, to: string, file: string = I): Mutation => ({ name, file: file as Mutation["file"], from, to });
+const MUTATIONS: Mutation[] = [
+  m("L1 sets nothing for a rejected message", "  private arrived(c: Conv, i: number, head: Msg, a: Arrival): void {\n", "  private arrived(c: Conv, i: number, head: Msg, a: Arrival): void {\n    if (a.is === \"new\" && c.o === 1) return;\n"),
+  m("a hole is not counted: it spends no loss", "    if (a.holes) this.holes(L, i, a.holes, true);\n", ""),
+  m("a hole is not told", "    if (missed) this.tell(inst, fresh, \"broker_sends_lost\"", "    if (missed < 0) this.tell(inst, fresh, \"broker_sends_lost\""),
+  m("L2: a count that is not greater is a new send", "d !== undefined && kept?.d !== undefined && d <= kept.d) {", "d !== undefined && kept?.d !== undefined && d < kept.d) {"),
+  m("L3 reads an unsettled Ack as taken after the last send", "      if (ack && N !== undefined && (c.nk! >= N || this.hasFault(i, \"loss\"))) return", "      if (ack && N !== undefined && this.hasFault(i, \"loss\")) return"),
+  m("L3 infers a dead letter with a send left", "      else if (N !== undefined && c.nk! >= N) inferred", "      else if (N !== undefined) inferred"),
+  m("L3 infers no dead letter", "      else if (N !== undefined && c.nk! >= N) inferred", "      else if (N !== undefined && c.nk! > N + 1) inferred"),
+  m("L4 runs the job again without dup", "      if (done && !dup) return answer({ outcome: \"ignored\", reason: \"acknowledged\" });\n", ""),
+  m("L4 tells a breach of a send that crossed the Ack", "this.holes(L, i, d - done.d - 1, false))", "this.holes(L, i, d - done.d, false))"),
+  m("L4 tells no false count", "this.holes(L, i, d - done.d - 1, false))", "this.holes(L, i, 0, false))"),
+  m("L4 lets two sends cross", "this.holes(L, i, d - done.d - 1, false))", "this.holes(L, i, d - done.d - 2, false))"),
+  m("the state keeps what a contract timeout took off", "      if (this.redelivers(i)) this.outQueue(r.state, i, key).splice(0, gone.length);\n", ""),
+  m("L3: the Ack of a message that is over stays on its way", "    if (over !== undefined) after.splice(", "    if (over === null) after.splice("),
+  m("L5: a Nack of an earlier delivery is the last", "    if (N === undefined || a.d < N) return null;", "    if (N === undefined || c.nk! < N) return null;"),
+  m("L5: a lost Ack ends the message", "    if (how === \"lost\") return null;\n    if (a.ack) {", "    if (a.ack) {"),
+  m("L5: a stale Ack ends the message", "      if (!a || m.g) continue;", "      if (!a) continue;"),
+  m("the answer names the message, and not the delivery", "        const a = inst.broker!.work.get(qk) ?? { d: 1 };", "        const a = { ...(inst.broker!.work.get(qk) ?? {}), d: 1 };"),
+  m("L6 makes the event twice", "    if (was && (was.how === \"dead\" ||", "    if (was && (was.how === \"dropped\" ||"),
+  m("a false report is believed", "    if (overOf(L.done, i, id, enq)) {", "    if (overOf(L.done, i, id, enq) && reason !== \"limit\") {"),
+  m("a report that comes late is not told", "    if (was?.how === \"presumed\" && rd) this.tell", "    if (was?.how === \"dropped\" && rd) this.tell"),
+  m("a report before all the sends leaves no hole", "      const n = kept?.d === undefined ? 0 : Math.max(0, N! - kept.d);", "      const n = 0;"),
+  m("the monitor of a violated property moves", "{ all.push(pr.name); s.mon[i] = mon; if (s.tc) s.tc[i] = tc!; }", "all.push(pr.name);", "run/step.ts"),
+  m("the other monitors do not move", "all.push(pr.name); s.mon[i] = mon; if (s.tc) s.tc[i] = tc!; }", "all.push(pr.name); s.mon[i] = mon; if (s.tc) s.tc[i] = tc!; } else s.mon[i] = mon;", "run/step.ts"),
+  m("those given up share the list of those acknowledged", "those = x.how === \"ack\" ? l.done : l.dead;", "those = x.how === \"ack\" ? l.done : l.dead;\n  if (l.done.size + l.dead.size > OVER_KEEP) for (const o of l.dead.keys()) { l.dead.delete(o); break; }", "runtime/broker.ts"),
+  m("a dead message sent again is a late copy", "      arrival = done ? {", "      if (dead) return first(dead.first);\n      arrival = done ? {"),
+  m("its last send again is new work", "      if (dead && enq === undefined && d !== undefined && d > 1 && d === dead.d) return first(dead.first);\n", ""),
+  m("the enqueue is not read", "  const x = those.get(overKey(i, id, enq)) ?? ", "  const x = (enq !== undefined ? overOf(those, i, id) : undefined) ?? those.get(overKey(i, id, enq)) ?? ", "runtime/broker.ts"),
+  m("the refusal past `max` is not told", "      this.tell(inst, fresh, \"broker_places\"", "      if (key === null) this.tell(inst, fresh, \"broker_places\""),
+  m("no refusal past `max`", "&& this.placesOf(inst, i).places === 0) {", "&& this.placesOf(inst, i).places < 0) {"),
+  m("a dead letter frees the place", "    return { places: Math.max(0, this.sem.max(i) - inst.state.cv![i].filter((c) => c.o === 1).length)", "    return { places: Math.max(0, this.sem.max(i) - inst.state.cv![i].filter((c) => c.o === 1 && !!c.rd).length)"),
+  m("a conversation at rest is left out of its own key's step", "    const c = inst.broker!.rest.get(qk);\n    if (!c) return;", "    const c = inst.broker!.rest.get(qk);\n    if (c) return;"),
+  m("the conversations at rest stay in the state", "    this.toRest(inst);\n  }", "  }"),
+  m("9.9: no mark of the time before", "    L.from = 0;\n", ""),
+  m("9.9: a converted message has a hole", "        L.kept.set(qk, id !== undefined ? { id } : {});", "        L.kept.set(qk, { ...(id !== undefined ? { id } : {}), d: 0 });"),
+];
+
+let failures = 0;
+const list = scripts.filter((x) => MUTATE || !ONLY || x.name.includes(ONLY));
+try {
+  if (!MUTATE) for (const x of list) {
+    const bad: string[] = [];
+    for (const host of HOSTS) { const w = await play(Runtime, x, host); if (w.length) bad.push(`       ${host}: ${w.slice(0, 3).join("; ")}`); }
+    if (bad.length) failures++;
+    console.log(`  ${bad.length ? "FAIL" : "ok  "} ${x.name}${bad.length ? `\n${bad.join("\n")}` : ""}`);
+  } else {
+    // (a script that fails without a mutation would say that each one is found)
+    for (const x of scripts) for (const host of HOSTS.slice(0, 2)) { const [w] = await play(Runtime, x, host); if (w) throw new Error(`without a mutation, ${x.name}, ${host}: ${w}`); }
+    await eachMutant(MUTATIONS.filter((m) => !ONLY || m.name.includes(ONLY)), async (m, _c, loadFile) => {
+      const { Runtime: R } = (await loadFile(I)) as { Runtime: typeof Runtime };
+      let why = "";
+      for (const x of scripts) { for (const host of HOSTS.slice(0, 2)) { const [w] = await play(R, x, host); if (w) { why = `${x.name}: ${w}`; break; } } if (why) break; }
+      if (!why) failures++;
+      console.log(`  ${why ? "ok  " : "FAIL"} mutation "${m.name}": ${why.slice(0, 260) || "every script passes"}`);
+    }, true, false);
+  }
+  if (!list.length) { failures++; console.log(`  FAIL no script is named ${ONLY}`); }
+} finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+console.log(failures ? `\n${failures} FAILED` : MUTATE ? `\n${MUTATIONS.filter((m) => !ONLY || m.name.includes(ONLY)).length} mutations each fail a script` : `\nthe runtime answers its broker by section 9: ${list.length} scripts, ${made0.checks} checks`);
+process.exit(failures ? 1 : 0);

@@ -970,7 +970,7 @@ const MUTANTS = [
   M("implied", "what the host settled is taken for what its peer's message shows", "this.left?.off(entity, gone, true);", "this.left?.off(entity, gone, false);", "index.ts"),
   M("implied", "a try of what the host settled goes on for a while", "      if (settledBy(flight)) turn.cut.abort();\n      else if", "      if"),
   M("implied", "a try goes out though the host settled its message while the peers were read", "      if (settledBy(flight)) { end = \"gone\"; break; }\n", ""),
-  M("implied", "a message that the host settled as lost ends those before it", "const earlier = how === \"taken\" && !q[k]?.d", "const earlier = !q[k]?.d", "index.ts"),
+  M("implied", "a message that the host settled as lost ends those before it", "const earlier = how !== \"lost\" && !q[k]?.d", "const earlier = !q[k]?.d", "index.ts"),
   M("implied", "the host's word holds though an older state has the message in flight again", "f.left === \"settled\" && !f.back;", "f.left === \"settled\";"),
   M("implied", "the host's word is forgotten once an older state had the message in flight", "        flight.back = true;\n", "        flight.back = true;\n        flight.left = \"shown\";\n"),
   M("implied", "the host's word that an older state took back counts at the next reply", "else if (flight.back || !flight.left) flight.left", "else if (!flight.left) flight.left"),

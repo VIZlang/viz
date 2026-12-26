@@ -217,9 +217,8 @@ suggests. The language reference is [spec.md](spec.md).
     their way (docs/design/f9-redelivery-proof.md, J2 and J3, with their solutions). The same holds for jobs with the keys of other jobs in
     their bodies, when only a job that the broker does not send would reach a goal or break a property (J6 there).
   - The broker's adapter has three duties, which `viz check` lists with `proved` (docs/spec.md, "Brokers").
-  - The runtime can keep one conversation, with its `dedup` record, for each key it has seen on a port with `redeliver`, and does
-    not see a dead letter: neither its monitors nor its trace have that event (docs/design/f9-redelivery-proof.md, section 9; 0.2
-    is not released without it).
+  - In durable mode the time of a step grows with the messages of the instance that wait at the broker after a refusal; no result depends on it. This and what
+    else is open in the runtime's part (R1 to R7), with the solutions, is in docs/design/f9-redelivery-proof.md, 9.12.
   - That a real broker behaves like its declared variant is an assumption, which no proof covers; the runtime has no
     adapter to a real broker in 0.1. A broker may deliver a message again before the component's replies have reached
     it: no reply is then taken for received, and each stays in flight until the transport settles it

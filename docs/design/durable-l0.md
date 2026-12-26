@@ -419,10 +419,9 @@ unit, or of a part of it, is explained too. `fol` stays.
 *The start again.* The model forgets a conversation once the component's side is closed and nothing of it is in its
 queues (`tidy`), and its peer starts again from the initial state, wherever it was: a client whose opening was refused
 and that then took the last message of the conversation before is one. The runtime does not see when: it may still hold
-messages that the peer has taken. `fol` had that move (`peerRestart`) and `cfg` had not, so an explanation with it had
-no configuration (6 points of 51,996 in the walks of a review; no message was lost there). Now, at the end of each step
-and settlement that leaves a closed conversation with a side, `cfg` gets the configuration `(initial, log, {}, {})`
-(`peerAnew`). *This is I6.* When an explanation starts again both queues are empty in it: it has passed every message
+messages that the peer has taken. `fol` has that move (`peerRestart`). `cfg` needs none: at the end of each step
+and settlement that leaves a closed conversation with a side, it can come to the configuration `(initial, log, {}, {})` by
+what it still takes, as shown below. *This is I6.* When an explanation starts again both queues are empty in it: it has passed every message
 of `log`, those dropped from it included, and nothing it sent is in its queue. So its point there is that
 configuration, exactly, when nothing was discarded or given up. What was is in no queue: it does not keep the peer from
 starting again, and may still come then. For that explanation `cfg` holds another configuration at the same place: the
@@ -432,18 +431,27 @@ from one conversation to the next, and the peer that starts again is one of them
 since every configuration may pass the rest of `log`. While the conversation is closed the component sends nothing on
 it, so `log` is the same from the last step or settlement to the moment it starts again; and when the component opens
 the conversation anew, the configuration is there before the first message of it joins `log`. On a side that was
-bounded ("The size of a side") `log` is the part of it that `cfg` tells apart. It only adds a member to `cfg`: at most
-fewer receipts. A message that is not taken keeps the configurations before it, so `cfg` also holds the component's own
-run, which is at the initial state by itself once it passed `log`. The point is then a new one only where the contract
-goes on after the conversation ended, which is after a dead letter: in the walks of test/honest-peers.ts no other side
-lacked it. It is added in every case, since the argument above does not need the difference.
+bounded ("The size of a side") `log` is the part of it that `cfg` tells apart.
+
+*Why `cfg` comes there.* It always has a configuration of the component's own run: one that, once it passes the rest of `log` in order, is where the
+component is. By induction over what changes a side. A new side has the initial state (`Start(i)`). A message that the component sends joins `log`, and that
+run takes it, since the contract has the move. A message of the peer that the component takes is a move of that run too, from the place where it passed `log`. One
+that is not taken keeps the configurations before it, and so does one refused past `max`. A message settled as taken is passed by it. A bounded side
+keeps its state and may take each message of `log`. A contract timeout of the component drops the side. A dead letter, or a broker that took the last `Nack`, adds the
+initial state itself (`atStart`). When the conversation is closed the component is in a final state, or a broker's is back at the initial one, and `peerMove` takes a final state for the
+initial one: so that run is at the point. The one exception is a message settled as lost on a port without a `loss` budget: that run cannot take it. It breaks the
+assumption on the network, and then the next opening shows no receipt, and what is in flight waits for its settlement.
+
+An earlier version added the point (`peerAnew`). It was needed when nothing told the runtime of a dead letter. Before it was removed, each of the
+13,822 times that it added the point in test/peer-worlds.ts, test/honest-peers.ts and test/durable-l0.ts was checked, and `cfg` came there without it each time.
 
 *A broker's redelivery.* What a broker does is defined first, since each earlier form of this rule was read off the
 model's row and was too narrow. *A broker delivers again the message it sent last, or the one that the component took
-last, at any time and any number of times, until it takes, in a state that has it, an `Ack` that the component sent
+last, at any time and any number of times, until it takes an `Ack` that the component sent
 after it took that message.* (The model repeats the second, `conv.rd`; the two differ where a later message came and was
 not taken.) A redelivery moves the broker as a send does where its state sends the message, and moves nothing elsewhere.
-An `Ack` that the broker turns away, or that its state does not have, is not taken, and a contract timeout of either end
+An `Ack` that its state does not have is taken too, and the broker is then at its start (f9-redelivery-proof.md, the model's `env_receive`). One that it
+refuses is not taken, and settles as lost. A contract timeout of either end
 changes nothing of this: the broker is not told of one, and its own does not give it the `Ack`. A redelivery is a
 message on its queue as any other. It may be discarded, given up or overtaken, and then comes after newer ones. A broker
 that repeats an older message too, as a partitioned log does that is read again from the last committed offset, is in
@@ -3205,7 +3213,7 @@ whose record is gone (`startWalks`), and a port with a request and its reply (te
 kind of port: each message that comes to the runtime itself is also played as one of a unit, and must have the same
 outcome and leave the same instance.
 
-`npm test` has 2,137 contracts, 1,376,232 worlds and 204,550 comparisons, in about 90 seconds. In them are, over the
+`npm test` has 2,143 contracts, 1,227,637 worlds and 182,572 comparisons, in about 90 seconds. In them are, over the
 rules alone, all contracts of two states with one message each way on the six kinds without a budget, a broker,
 `dedup` or dates, and one of 37 on the others; seven of the 6,949 of three states and five of the 22,972 of four, on
 each kind; and 20 written ones, each the smallest that a mutation needs. On the runtime itself are, on each kind, one
@@ -3263,10 +3271,10 @@ programs, 77,184 walks, and no failure. The first run with that many had one, of
 counted one send for a message turned away and handed again on a port that keeps no id of it, where the model also has
 the run with two (section 3, "Where nothing is added"; `viz run` gives the same violation for it).
 
-With `--mutations` the test runs against the runtime with a defect put in it, 17 of them: those that an earlier form
+With `--mutations` the test runs against the runtime with a defect put in it, 16 of them: those that an earlier form
 of this test let pass (the bound of a side that keeps one state, a message past `PEER_KEEP` forgotten, no date in rule
 4, no contract timeout in the start, a redelivery without an id not recognised, a required port that starts from the
-initial state alone, no start again), and those of the messages not taken (a refused opening that drops the
+initial state alone), and those of the messages not taken (a refused opening that drops the
 configurations before it, a redelivery answered from its record that is not counted, a unit refused whole for a message
 rejected in it, one that stops at that message, and a false violation), a followed run that starts again before it takes
 the last message, and a side that goes on past the component's timeout, or begins there with the peer at the start

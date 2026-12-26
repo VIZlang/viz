@@ -37,12 +37,16 @@ const ONLY = MUTATE || process.argv[2] === undefined ? 0 : Number(process.argv[2
 if (!Number.isSafeInteger(ONLY) || ONLY < 0) { console.error("usage: tsx test/honest-peers.ts [seed | --mutations]"); process.exit(2); }
 // (the first walk of a program is `LONG` times as long)
 const SEEDS = 546, WALKS = 12, STEPS = 34, LONG = 4, DAY = 86_400_000;
-/** the messages that these walks may have deferred, all in all: none comes as far ahead of its peer as durable-l0.md, 6.7,
+/** the messages that these walks may have deferred, all in all, but for WAITS: none comes as far ahead of its peer as durable-l0.md, 6.7,
  *  lets it (rule 3). A rule that made one wait more would show here alone. */
 const DEFERRED = 0;
+/** the messages of a broker that wait for the settlement of an `Ack` that the broker may have taken, or for a dead letter
+ *  (f9-redelivery-proof.md, 9.4, L3) */
+const WAITS = 64;
 /** the messages that a later one of their peer settled, all in all: fewer is a receipt that is no longer inferred, more is
- *  one that needs a proof */
-const SETTLED_BY_SEND = 207;
+ *  one that needs a proof. (21 are of the last two written contracts. 35 are of brokers: with an id on both, the next message of a key shows
+ *  that the first `Ack` of the one before was taken, f9-redelivery-proof.md, 9.4, L3; without that row they are 3) */
+const SETTLED_BY_SEND = 227;
 const FORMS = ["", "late", "line", "date", "timeout", "dedup", "dup", "loss", "reorder", "redeliver", "dead_letter", "redeliver_dedup", "redeliver_loss"] as const;
 const KINDS = ["plain", "keyed", "instance"] as const;
 type Form = (typeof FORMS)[number];
@@ -105,6 +109,14 @@ const WRITTEN: { form: Form; needs?: true; queue: number; max: number; waits?: n
   // says nothing of the next A
   { form: "dead_letter", most: 2, queue: 2, max: 1, moves: "0 A 1, 1 Nack 0, 1 Ack 2, 2 A 1",
     lead: "sends A, comes, tells Nack, takes, again, comes, gives, tells Ack, sends A, comes, takes, settles, tells Nack, takes, again, comes, tells Ack, takes" },
+  // X ends the conversation while B is on its way, and takes the client from S3 to S4, which sends A too. The client starts again after it took X, so
+  // it is in S7 and took Y when it sends C, and there is room for Z. (With X still to come, it goes to S8, and Y is on its way)
+  { form: "", queue: 1, max: 1, moves: "0 A 1, 1 X 2, 1 Y 6, 1 B 3, 3 X 4, 4 A 5, 5 C 8, 6 C 7, 7 Z 2, 8 Z 2",
+    lead: "sends A, comes, sends B, tells X, comes, takes, anew, sends A, comes, tells Y, takes, sends C, comes, tells Z" },
+  // the broker delivers again twice, and has taken no Nack: the first one was sent before the second delivery was taken. (No
+  // answer leads back to S0: a conversation that is there again is over, and then an old Nack may still come at the start, which hides it)
+  { form: "redeliver", queue: 2, max: 1, moves: "0 A 1, 1 Ack 2, 1 Nack 2, 2 A 1",
+    lead: "sends A, comes, tells Nack, again, comes, tells Nack, again, comes" },
 ];
 
 /** The states a contract may be in with a message of the broker that has no Ack or Nack yet. */
@@ -184,7 +196,7 @@ ${sends.map((m) => `  on adm?T${m}${keyField && "(k)"} { ${body(m, true)} }`).jo
 }` };
 }
 
-interface Way { m: string; id: string; value: unknown[]; state: number; took: Set<string>; again?: true }
+interface Way { m: string; id: string; value: unknown[]; state: number; took: Set<string>; again?: true; /** the broker's count of its sends of it */ nth?: number }
 interface Peer { state: number; coming: { id: string; m: string; old?: true }[]; way: Way[]; took: Set<string>; lost: Set<string>; owed: string[]; turned: boolean; held?: Way[]; made: number; got: number; last?: Way; unacked?: Way; /** `dead_letter`: how often the broker sent `unacked` */ sent: number; /** the messages that it gave up */ over: Set<string>; /** the message that each answer is for */ of: Map<string, Way | undefined> }
 /** (a client that was turned away may start its conversation again once it took all that was sent to it and the
  *  component's side is closed). `each`: the outcomes of a unit's messages, in order */
@@ -193,9 +205,9 @@ type Answer = { outcome: string; each?: string[]; reason?: string; violation?: {
 type Logged = { n: number; m: string; id?: string };
 /** `gaveUp`: the broker's report of a dead letter. The runtime under test, as its host sees it (`blurred`: what a configuration may take at any later point, its side
  *  being bounded) */
-interface Host { take(msgs: { m: string; id: string; value: unknown[] }[], key?: string, copy?: boolean): Answer; adm(m: string, value: unknown[], id: string): Answer; gaveUp(x: { m: string; id: string; value: unknown[] }, key: string): Answer; settle(id: string, how: "received" | "lost"): boolean; flight(): Set<string>; side(q: string): { cl: { e: string; p: number[]; f: string[] }[]; log: Logged[]; blurred: Logged[] } | null; restart(): void; due(now: number): { key?: string; d: Answer }[] }
+interface Host { take(msgs: { m: string; id: string; value: unknown[]; nth?: number }[], key?: string, copy?: boolean): Answer; adm(m: string, value: unknown[], id: string): Answer; gaveUp(x: { m: string; id: string; value: unknown[]; nth?: number }, key: string): Answer; settle(id: string, how: "received" | "lost"): boolean; flight(): Set<string>; side(q: string): { cl: { e: string; p: number[]; f: string[] }[]; log: Logged[]; blurred: Logged[] } | null; restart(): void; due(now: number): { key?: string; d: Answer }[] }
 
-const stats = { programs: 0, walks: 0, sent: 0, received: 0, rejected: 0, refused: 0, deferred: 0, points: 0, settledBySend: 0, restarts: 0, violations: 0, timeouts: 0, reopened: 0, units: 0, mixed: 0, retried: 0, requires: 0, anew: 0, kept: 0, letters: 0, told: 0 };
+const stats = { programs: 0, walks: 0, sent: 0, received: 0, rejected: 0, refused: 0, deferred: 0, waits: 0, points: 0, settledBySend: 0, restarts: 0, violations: 0, timeouts: 0, reopened: 0, units: 0, mixed: 0, retried: 0, requires: 0, anew: 0, kept: 0, letters: 0, told: 0 };
 const byForm: Record<string, number> = {};
 
 /** the runtimes under test: the code's, or a copy of it with some of its text replaced */
@@ -231,18 +243,14 @@ const alarms = (fire: (t: Extract<Scheduled, { port: string }>) => Answer) => {
   };
 };
 
-/** the call of section 9.5 of f9-redelivery-proof.md, which a runtime without it does not have: no walk with a dead letter passes there */
-const reported = (rt: object) => rt as { deadLetter?(entity: string, port: string, msg: string, values: unknown[], o: { id: string; key: string; ack?: () => void }): Answer };
-const NO_CALL: Answer = { outcome: "no such call" };
-
-function inMemory({ Runtime }: Code, gen: unknown, out: (o: Outbound) => void, clock: () => number, counter: () => number): Host {
+function inMemory({ Runtime }: Code, gen: unknown, out: (o: Outbound) => void, clock: () => number, counter: () => number, breach: (b: string[]) => void): Host {
   const timers = alarms((t) => rt.timeout(t.entity, t.port, t.msg, t.generation, t.key));
-  const rt = new Runtime(gen as never, { output: out, clock, schedule: timers.schedule, counters: { H: counter }, instanceKey: () => "#a" } as never);
+  const rt = new Runtime(gen as never, { output: out, clock, schedule: timers.schedule, counters: { H: counter }, instanceKey: () => "#a", onBreach: (_e: string, b: string[]) => { breach(b); } } as never);
   const inst = () => (rt as unknown as { instances: Map<string, { inflight: Map<string, string[]>; peer: Map<string, { log: Logged[]; cfg: unknown; w?: number }> }> }).instances.get("e");
   return {
-    take: ([x], key) => rt.receive("e", "cli", x.m, x.value, { ...(x.id ? { id: x.id } : {}), ...(key ? { key } : {}) }),
+    take: ([x], key) => rt.receive("e", "cli", x.m, x.value, { ...(x.id ? { id: x.id, ...(x.nth ? { delivery: x.nth } : {}) } : {}), ...(key ? { key } : {}) }),
     adm: (m, value, id) => rt.receive("e", "adm", m, value, { id }),
-    gaveUp: (x, key) => reported(rt).deadLetter?.("e", "cli", x.m, x.value, { id: x.id, key }) ?? NO_CALL,
+    gaveUp: (x, key) => rt.deadLetter("e", "cli", x.m, x.value, { id: x.id, key, delivery: x.nth }),
     settle: (id, how) => { rt.settle("e", "cli", id, how === "lost" ? "lost" : "taken"); return true; },
     flight: () => new Set([...inst()?.inflight.entries() ?? []].filter(([q]) => q.startsWith("0|")).flatMap(([, ids]) => ids)),
     side: (q) => {
@@ -254,7 +262,7 @@ function inMemory({ Runtime }: Code, gen: unknown, out: (o: Outbound) => void, c
   };
 }
 /** the durable runtime, whose units (a VIZ sender's hand-offs) and restarts are played too */
-function durable({ DurableRuntime }: Code, gen: unknown, out: (o: Outbound) => void, clock: () => number, counter: () => number): Host {
+function durable({ DurableRuntime }: Code, gen: unknown, out: (o: Outbound) => void, clock: () => number, counter: () => number, breach: (b: string[]) => void): Host {
   const store = new MemoryStore();
   let generation = 0, dr!: DurableRuntime;
   const timers = alarms((t) => dr.timeout(t.entity, t.port, t.msg, t.generation, t.key));
@@ -262,7 +270,7 @@ function durable({ DurableRuntime }: Code, gen: unknown, out: (o: Outbound) => v
   const hands = new Map<string, HandOff>(), entry = new Map<string, unknown>();
   const start = () => {
     hands.clear();
-    dr = new DurableRuntime(gen as never, { store, generation: ++generation, clock, copies: () => false, onBreach: () => {}, onUnknown: () => {}, schedule: timers.schedule, counters: { H: counter }, instanceKey: () => "#a",
+    dr = new DurableRuntime(gen as never, { store, generation: ++generation, clock, copies: () => false, onBreach: (_e: string, b: string[]) => { breach(b); }, onUnknown: () => {}, schedule: timers.schedule, counters: { H: counter }, instanceKey: () => "#a",
       transport: (h: HandOff) => { h.messages.forEach((o, j) => { hands.set(o.id, h); entry.set(o.id, h.keys[j]); out(o); }); } } as never);
     dr.start();
     dr.wake("e");
@@ -276,13 +284,13 @@ function durable({ DurableRuntime }: Code, gen: unknown, out: (o: Outbound) => v
   return {
     take: (xs, key, copy) => {
       // (a unit that comes again is a VIZ sender's retry, answered from its commit: a broker, or a copy, comes alone)
-      if (xs.length === 1 && (copy || xs[0].id.endsWith("0"))) return dr.receive("e", "cli", xs[0].m, xs[0].value, { id: xs[0].id, ...(key ? { key } : {}), ack: () => {} });
-      const a = dr.receiveUnit("e", "cli", xs.map((x) => ({ msg: x.m, values: x.value, id: x.id })), { ...(key ? { key } : {}), ack: () => {} });
+      if (xs.length === 1 && (copy || xs[0].id.endsWith("0"))) return dr.receive("e", "cli", xs[0].m, xs[0].value, { id: xs[0].id, ...(xs[0].nth ? { delivery: xs[0].nth } : {}), ...(key ? { key } : {}), ack: () => {} });
+      const a = dr.receiveUnit("e", "cli", xs.map((x) => ({ msg: x.m, values: x.value, id: x.id, ...(x.nth ? { delivery: x.nth } : {}) })), { ...(key ? { key } : {}), ack: () => {} });
       const each = a.deliveries.map((d) => d.outcome);
       return a.outcome === "taken" ? { outcome: each.find((d) => d !== "rejected" && d !== "refused") ?? each[0], each } : a.deliveries[a.deliveries.length - 1];
     },
     adm: (m, value, id) => dr.receive("e", "adm", m, value, { id, ack: () => {} }),
-    gaveUp: (x, key) => reported(dr).deadLetter?.("e", "cli", x.m, x.value, { id: x.id, key, ack: () => {} }) ?? NO_CALL,
+    gaveUp: (x, key) => dr.deadLetter("e", "cli", x.m, x.value, { id: x.id, key, delivery: x.nth, ack: () => {} }),
     settle: (id, how) => {
       const h = hands.get(id);
       done.add(id);
@@ -323,6 +331,9 @@ class Runs {
     const add = (x: { e: number; co: string[]; u: string[] }) => { const k = JSON.stringify(x); if (!seen.has(k)) { seen.set(k, x); todo.push(x); } };
     for (let x = todo.pop(); x; x = todo.pop()) {
       const { e, co, u } = x;
+      // (the model forgets a conversation that is closed, with nothing in its queues, and the peer is at the start and nowhere else: `tidy`. It
+      // keeps that of a message that a broker holds)
+      if (open && e && !this.m && !co.length && !u.length && !redelivers(form)) { seen.delete(JSON.stringify(x)); add({ e: 0, co, u }); continue; }
       const alive = co.findIndex((y) => !y.startsWith("-"));
       for (let j = 0; j < co.length; j++) {
         if (form !== "reorder" && j !== alive && !co[j].startsWith("-")) continue;
@@ -404,7 +415,7 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
     x.coming.push({ id: o.id, m: o.msg });
     x.owed.push(o.id);
     x.got++;
-  }, () => now, () => height);
+  }, () => now, () => height, (b) => { if (redelivers(p.form)) broken ??= `a broker that keeps its rules is told a breach: ${b.join("; ")}`; });
   const lostNow = (): string | null => {
     const there = host.flight();
     for (const [k, x] of peers) for (const id of x.owed) if (!there.has(id)) {
@@ -429,8 +440,10 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
     trail.push(`${k} ${xs.map((y) => y.m).join("+")} arrives: ${d.each?.join("+") ?? d.outcome}${d.reason ? `/${d.reason}` : ""}`);
     // (what the peer sends makes the component send nothing, so it breaks nothing)
     if (d.outcome === "violation") { broken ??= `the peer's message is refused with a violation, ${d.violation?.kind}`; return d; }
+    // (its broker took the Ack while this send was on its way: the adapter acknowledges it again)
+    if (d.outcome === "ignored") { if (x.unacked?.id === xs[0].id) broken ??= `${xs[0].m} is ignored, and the broker holds it`; delete x.held; return d; }
     if (xs.length > 1) stats.units++;
-    if (d.outcome === "deferred") { stats.deferred++; return d; }
+    if (d.outcome === "deferred") { if (d.reason === "acknowledgement") stats.waits++; else stats.deferred++; return d; }
     const each = d.each ?? [d.outcome], turned = (o: string) => o === "rejected" || o === "refused";
     for (const o of each) if (o === "rejected") stats.rejected++; else if (o === "refused") stats.refused++; else stats.received++;
     if (each.some(turned) && !each.every(turned)) stats.mixed++;
@@ -454,7 +467,7 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
     const was = x.held && d.outcome === "discarded" ? "rejected" : d.outcome;
     const fresh = !x.held && !copy && !["late", "date", "line"].includes(p.form);
     delete x.held;
-    if (d.outcome === "received") { x.last = xs[each.lastIndexOf("received")]; if (!letters) x.unacked = x.last; }
+    if (d.outcome === "received") { x.last = xs[each.lastIndexOf("received")]; }
     x.turned = each.some(turned);
     // (each message of a unit is a step of its own in the model: L0-F16)
     if (d.each && d.each.length !== xs.length) broken ??= `of a unit of ${xs.length} messages, ${d.each.length} have an outcome`;
@@ -474,7 +487,7 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
     const of = x.of.get(c.id);
     if (of && x.over.has(of.id)) { trail.push(`${k} takes ${c.m}, of ${of.m} that it gave up`); return; }
     if (to !== undefined) x.state = rest(to);
-    if (c.m === "Ack" && (!letters || x.unacked?.id === of?.id)) delete x.unacked;
+    if (c.m === "Ack" && x.unacked?.id === of?.id) delete x.unacked;
     trail.push(`${k} takes ${c.m}`);
   };
   const noPlace = (k: string) => !runs.get(k)!.m && [...runs.values()].filter((y) => y.m).length >= p.max;
@@ -501,17 +514,17 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
     if (what < 4) {
       const can = act ? [which] : p.its.filter((m) => next(x.state, m) !== undefined);
       // (a broker holds one message of a key at a time)
-      if (!can.length || x.way.length >= p.queue || (letters && x.unacked)) continue;
+      if (!can.length || x.way.length >= p.queue || (redelivers(p.form) && x.unacked)) continue;
       const m = can[int(can.length)], id = `m${++n}${int(2)}`;
-      x.way.push({ m, id, value: m === "B" && p.form === "late" ? [now] : m === "B" && p.form === "date" ? [new Date(now).toISOString().slice(0, 10)] : m === "B" && p.form === "line" ? [height] : m === "C" && p.valued ? [`#v${n}`] : [], state: x.state, took: new Set([...x.took, ...x.lost]) });
-      if (letters) { x.unacked = x.way[x.way.length - 1]; x.sent = 1; }
+      x.way.push({ m, id, value: m === "B" && p.form === "late" ? [now] : m === "B" && p.form === "date" ? [new Date(now).toISOString().slice(0, 10)] : m === "B" && p.form === "line" ? [height] : m === "C" && p.valued ? [`#v${n}`] : [], state: x.state, took: new Set([...x.took, ...x.lost]), ...(redelivers(p.form) ? { nth: 1 } : {}) });
+      if (redelivers(p.form)) { x.unacked = x.way[x.way.length - 1]; x.sent = 1; }
       x.state = rest(next(x.state, m)!);
       stats.sent++;
       trail.push(`${k} sends ${m}`);
     } else if (what < 8) {
       if (!x.way.length) continue;
       // (the adapter takes no more from the broker than the port has places for)
-      if (letters && noPlace(k)) continue;
+      if (redelivers(p.form) && noPlace(k)) continue;
       const j = ordered || !faults || x.held ? 0 : int(x.way.length), xs = x.held ?? (how === "durable" && ordered && (act ? act === "unit" : int(steps > STEPS ? 2 : 4) === 0) && !x.way.slice(0, 2).some((y) => y.again) ? x.way.slice(0, 2) : [x.way[j]]);
       if (j) faults--;
       const d = receive(k, x, xs, false, () => (act ? which === "kept" : !letters && int(4) === 0));
@@ -523,6 +536,7 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
         if (!x.unacked || x.way.length) continue;
         if (letters && (act ? act === "gives" : x.sent >= p.most)) { givesUp(k, x, act || int(3) ? 1 : 2); if (broken) return broken; continue; }
         x.sent++;
+        x.unacked.nth!++;
         x.way.push({ ...x.unacked, again: true, state: x.state, took: new Set([...x.took, ...x.lost]) });
         const to = next(x.state, x.unacked.m);
         if (to !== undefined) x.state = rest(to);
@@ -600,7 +614,7 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
     for (const id of x.owed.splice(0)) host.settle(id, x.lost.has(id) ? "lost" : "received");
   }
   for (const [k, x] of peers) for (const xs of [...(x.held ? [x.held] : []), ...x.way.splice(0).filter((y) => !x.held?.includes(y)).map((y) => [y])]) {
-    if (letters && noPlace(k)) continue;
+    if (redelivers(p.form) && noPlace(k)) continue;
     const y = xs[0], d = receive(k, x, xs);
     if (broken) return broken;
     if (d.outcome === "deferred") return `${y.m} of ${k || "cli"} is still deferred (${d.reason}) with nothing in flight`;
@@ -623,11 +637,10 @@ const MUTATIONS: { name: string; edits: Edit[]; tight?: 0 | 1 | 2; at?: number; 
   { name: "a port the component requires starts from the initial state alone", edits: [{ from: "if (kind === \"plain\" || isRR(p)) return [{", to: "if (!p.provided || kind === \"plain\" || isRR(p)) return [{" }], at: 3 },
   { name: "a unit is refused whole for a message rejected in it (L0-F16)", edits: [{ file: "durable", from: "(!inp && last.outcome === \"discarded\");", to: "(!inp && last.outcome === \"discarded\") || (unit && !ds.every(takes));" }] },
   { name: "what follows a rejected message of a unit is not looked at", edits: [{ file: "durable", from: "if (refused(d)) break;", to: "if (!takes(d)) break;" }] },
-  { name: "the peer of a closed conversation does not start again (R2)", edits: [{ from: "this.peerNorm(i, side, this.peerAnew(i, side),", to: "this.peerNorm(i, side, side.cfg," }], at: 5 },
   { name: "an opening refused past max moves the configurations before it, and keeps none", edits: [{ from: "cfg = [...was.cfg, ...moved];", to: "cfg = conv?.o === 0 && moved.length ? moved : [...was.cfg, ...moved];" }], at: 6 },
   { name: "a redelivery that a record answers moves nothing", edits: [{ from: "(copy && !this.redelivers(i))", to: "copy" }], at: 7 },
-  { name: "the followed runs start again before they take the last message (W3)", edits: [{ from: "this.peerRestart(i, side, this.peerClosure(i, side.log, side.fol!, true), closed)", to: "this.peerClosure(i, side.log, this.peerRestart(i, side, side.fol!, closed), true)" }], at: 11 },
-  { name: "a redelivery tells that the broker took what was sent before (L0-F10)", edits: [{ from: "else if (owed) after.push(c);", to: "else if (owed && (!was.rd || its.every((x) => x.n > was.rd!.n || hasPassed(c, x.n, ordered)))) after.push(c);" }], at: 2 },
+  { name: "the followed runs start again before they take the last message (W3)", edits: [{ from: "this.peerRestart(i, side, this.peerClosure(i, side.log, side.fol!, true), closed)", to: "this.peerClosure(i, side.log, this.peerRestart(i, side, side.fol!, closed), true)" }], at: 15 },
+  { name: "a redelivery tells that the broker took what was sent before (L0-F10)", edits: [{ from: "else if (owed) after.push(c);", to: "else if (owed && (!was.rd || its.every((x) => x.n > was.rd!.n || hasPassed(c, x.n, ordered)))) after.push(c);" }], at: 16 },
 ];
 
 const t0 = performance.now();
@@ -695,6 +708,7 @@ if (!ONLY) {
   if (stats.settledBySend !== SETTLED_BY_SEND) { failures++; console.log(`  FAIL settledBySend: ${stats.settledBySend}, and ${SETTLED_BY_SEND} are recorded`); }
   // (a wait that is longer than it must be loses nothing and ends, so no walk fails for it: the count shows it)
   if (stats.deferred !== DEFERRED) { failures++; console.log(`  FAIL deferred: ${stats.deferred}, and ${DEFERRED} are recorded`); }
+  if (stats.waits !== WAITS) { failures++; console.log(`  FAIL waits: ${stats.waits}, and ${WAITS} are recorded`); }
 }
 console.log(`${failures ? `\n${failures} FAILED` : "\nno honest peer lost a message or waits for ever"}: ${Object.entries(stats).map(([k, v]) => `${k} ${v}`).join(", ")} (~${Math.round((performance.now() - t0) / 1000)} s)`);
 process.exit(failures ? 1 : 0);

@@ -1,0 +1,106 @@
+// What the runtime keeps of a port whose broker redelivers (docs/design/f9-redelivery-proof.md, section 9): which delivery the
+// message that the broker holds came with, which delivery each answer is about, and the messages that are over.
+// Internal, but for the types: no export path of the package reaches this module.
+import type { Conv } from "../run/step.js";
+
+/** What names a delivery (9.2): the message's id, the broker's identity of the enqueue, and the broker's count of its sends */
+export interface Named { id?: string; enq?: string; d: number }
+/** What the first delivery with a count was answered, for a retry of the request (L2) */
+export interface First { outcome: string; reason?: string; state?: string }
+/** The message that the broker holds for a conversation (`rd` of the state), as the broker names it. `d`: the count of its last
+ *  delivery (none: the message is from before the ledger, and its next delivery says it); `s`: an answer to that delivery has settled */
+export interface Kept { id?: string; enq?: string; d?: number; s?: 1; first?: First }
+/** How a message ended without an `Ack` that settled as taken: given up (`dead`), an `Ack` that the next message or the broker showed to
+ *  have counted (`presumed`), another message of its key in its place (`replaced`), or dropped by the broker for another reason (`dropped`) */
+export type How = "dead" | "presumed" | "replaced" | "dropped";
+export interface Over { how: How | "ack"; d: number; first?: First }
+/** An answer on its way: the delivery that it answers. `off`: a contract timeout took it off its queue (`q`) before it settled */
+export interface Answered extends Named { ack: boolean; off?: string }
+
+export interface Ledger {
+  /** by queue: the message that the broker holds */
+  kept: Map<string, Kept>;
+  /** by queue: the delivery that the component took last, which its next answer is about */
+  work: Map<string, Named>;
+  /** by the identity that the transport settles them by */
+  ans: Map<string, Answered>;
+  /** the messages that are over, by port, id and enqueue: with an `Ack` that settled as taken, and in another way */
+  done: Map<string, Over>;
+  dead: Map<string, Over>;
+  /** the sends that reached no step, by the place of the `loss` budget that they spend */
+  holes: Map<number, number>;
+  /** the breaches told, by their identity (PO11) */
+  told: Set<string>;
+  /** the conversations that nothing but the broker is in (9.3), by queue: no step on another key reads them */
+  rest: Map<string, Conv>;
+  /** the number of the instance's last step, for the places (9.7) */
+  at: number;
+  /** the instance is from before the ledger: a report of a message that is not known may be of a dead letter told then (9.9) */
+  from?: 0;
+}
+export interface LedgerData {
+  ledger: 1; kept: [string, Kept][]; work: [string, Named][]; ans: [string, Answered][]; done: [string, Over][]; dead: [string, Over][];
+  holes: [number, number][]; told: string[]; rest: [string, Conv][]; at: number; from?: 0;
+}
+/** Each port of an instance keeps this many messages of each of the two kinds that are over; the oldest goes */
+export const OVER_KEEP = 256;
+/** An instance keeps the identities of this many breaches of its brokers */
+export const TOLD_KEEP = 256;
+
+export const newLedger = (): Ledger => ({ kept: new Map(), work: new Map(), ans: new Map(), done: new Map(), dead: new Map(), holes: new Map(), told: new Set(), rest: new Map(), at: 0 });
+export const ledgerData = (l: Ledger): LedgerData => ({ ledger: 1, kept: [...l.kept], work: [...l.work], ans: [...l.ans], done: [...l.done], dead: [...l.dead], holes: [...l.holes], told: [...l.told], rest: [...l.rest], at: l.at, ...(l.from !== undefined ? { from: l.from } : {}) });
+export const ledgerOf = (d: LedgerData): Ledger => ({ kept: new Map(d.kept), work: new Map(d.work), ans: new Map(d.ans), done: new Map(d.done), dead: new Map(d.dead), holes: new Map(d.holes), told: new Set(d.told), rest: new Map(d.rest), at: d.at, ...(d.from !== undefined ? { from: d.from } : {}) });
+
+const overKey = (i: number, id: string, enq?: string) => `${i}|${JSON.stringify([id, enq ?? null])}`;
+/** The message `id` of port `i` among those that are over: with the same enqueue, where both have one */
+export function overOf(those: Map<string, Over>, i: number, id: string, enq?: string): Over | undefined {
+  const x = those.get(overKey(i, id, enq)) ?? (enq !== undefined ? those.get(overKey(i, id)) : undefined);
+  if (x || enq !== undefined) return x;
+  const from = `${i}|[${JSON.stringify(id)},`;
+  return [...those].reverse().find(([k]) => k.startsWith(from))?.[1];
+}
+/** The message is over (it is among the others no more) */
+export function isOver(l: Ledger, i: number, id: string, enq: string | undefined, x: Over): void {
+  const k = overKey(i, id, enq), those = x.how === "ack" ? l.done : l.dead;
+  l.done.delete(k);
+  l.dead.delete(k);
+  those.set(k, x);
+  let n = 0;
+  for (const o of those.keys()) if (o.startsWith(`${i}|`)) n++;
+  if (n > OVER_KEEP) for (const o of those.keys()) if (o.startsWith(`${i}|`)) { those.delete(o); break; }
+}
+/** The message `id` is new again: it is over no more */
+export function notOver(l: Ledger, i: number, id: string, enq?: string): void {
+  l.done.delete(overKey(i, id, enq));
+  l.dead.delete(overKey(i, id, enq));
+}
+
+/** What the adapter says of a report (9.5) */
+export type Reason = "limit" | "expired" | "purged" | "rejected";
+export const REASONS: readonly string[] = ["limit", "expired", "purged", "rejected"];
+/** The free places of a broker's port, and the number of the step that they are after: the pair with the greatest `at` counts */
+export interface Places { places: number; at: number }
+
+// ---- the same over HTTP (9.2, 9.5, 9.7), for both adapters
+
+/** What a delivery's headers say of it: `Delivery-Count`, from 1, and `Enqueue-Id`. It throws for a count that is none */
+export function sendOf(h: Record<string, string | string[] | undefined>): { delivery?: number; enqueued?: string } {
+  const n = h["delivery-count"], e = h["enqueue-id"];
+  if (n !== undefined && !(typeof n === "string" && /^[1-9]\d{0,14}$/.test(n))) throw new Error("Delivery-Count is the broker's count of its sends of the message, a whole number from 1");
+  return { ...(n !== undefined ? { delivery: Number(n) } : {}), ...(typeof e === "string" ? { enqueued: e } : {}) };
+}
+/** The free places as a header, of an answer to a delivery or a report and of a message to the broker */
+export const placesHeader = (p: Places | undefined): Record<string, string> => (p ? { places: `${p.places}; at=${p.at}` } : {});
+/** The headers of an `Ack` or a `Nack` to a broker: the delivery that it answers. `own`: the message's id as its adapter gave it */
+export const answersHeaders = (o: { answers?: { id?: string; enqueued?: string; delivery: number; stale: boolean }; places?: Places }, own: (id: string) => string): Record<string, string> => ({
+  ...(o.answers ? {
+    ...(o.answers.id !== undefined ? { "answers-id": own(o.answers.id) } : {}), ...(o.answers.enqueued !== undefined ? { "answers-enqueue": o.answers.enqueued } : {}),
+    "answers-delivery": String(o.answers.delivery), "answers-stale": String(o.answers.stale),
+  } : {}), ...placesHeader(o.places) });
+/** Whether the broker's answer to an `Ack` or a `Nack` says that it does not have the message any more: a 2xx with `{"outcome":"unknown"}` */
+export function isAbsent(status: number, body: string | undefined): boolean {
+  if (status < 200 || status >= 300 || !body) return false;
+  try { return (JSON.parse(body) as { outcome?: unknown } | null)?.outcome === "unknown"; } catch { return false; }
+}
+/** Whether a delivery on the port of a broker made no step: its answer is none to keep on record */
+export const noStep = (d: { outcome: string; replayed?: true }): boolean => d.outcome === "ignored" || d.outcome === "refused" || d.replayed === true;

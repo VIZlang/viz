@@ -2,6 +2,7 @@
 // interpret (../runtime/wire.ts). What OpenAPI has no words for is in `x-viz-rules`, as data; a request passes the adapter's checks 1, 3
 // and 4 when it is valid against the description and keeps every rule, and only then. test/openapi.ts holds that (gate G9-5).
 import { format } from "../lang/dates.js";
+import { REASONS } from "../runtime/broker.js";
 import { MAX_BODY } from "../runtime/http.js";
 import { sha256 } from "../runtime/store/index.js";
 import { MAX_INSTANCE_BYTES } from "../runtime/store/types.js";
@@ -44,7 +45,8 @@ const bodyOf = (fields: readonly WireField[]): Obj => object(obj(fields.map((f) 
 
 /** what OpenAPI 3.1 cannot say of a request, each rule with the requests it is of, the part it reads, its predicate as data, and what refuses it */
 export function rulesOf(table: WireTable, adapter: AdapterName): Obj[] {
-  const ports = [...table.values()], reads = ports.some((p) => p.reads.size), posts = adapter === "serveDurable" ? ["message", "unit"] : ["message"], all = reads ? [...posts, "read"] : posts;
+  const ports = [...table.values()], reads = ports.some((p) => p.reads.size), brokers = ports.some((p) => p.broker);
+  const posts = ["message", ...(adapter === "serveDurable" ? ["unit"] : []), ...(brokers ? ["report"] : [])], gets = [...(reads ? ["read"] : []), ...(brokers ? ["places"] : [])], all = [...posts, ...gets];
   const provided = ports.filter((p) => p.provided).map((p) => p.name);
   const long = (fields: readonly WireField[]) => fields.some((f) => fragment(f.type)["x-viz-date"] !== undefined);
   const dates = [...(ports.some((p) => [...p.messages.values()].some(long)) ? posts : []), ...(ports.some((p) => [...p.reads.values()].some((r) => long(r.params))) ? ["read"] : [])];
@@ -57,10 +59,12 @@ export function rulesOf(table: WireTable, adapter: AdapterName): Obj[] {
     { name: "unique-keys", of: posts, part: "body", answer: 400, text: "No object of the body gives a key twice." },
     ...(reads ? [
       { name: "query", of: ["read"], part: "query", answer: 400, integers: QUERY_INTEGER, text: "The query gives each parameter once and no other, percent-encoded in UTF-8; an integer has the form of the expression integers, and a boolean is true or false." },
-      { name: "read-body", of: ["read"], part: "body", answer: 400, text: "A read has no body." },
     ] : []),
+    ...(gets.length ? [{ name: "read-body", of: gets, part: "body", answer: 400, text: "A read has no body." }] : []),
+    ...(ports.some((p) => p.broker && !p.broker.letters) ? [{ name: "enqueue-id", of: ["message"], part: "headers", answer: 400, needs_one: ["Enqueue-Id", "Message-Id", ...(provided.length ? ["Idempotency-Key"] : [])], ports: provided,
+      text: "With Enqueue-Id the message has its id too: in Message-Id or, on the ports of ports, in Idempotency-Key." }] : []),
     ...(adapter === "serveDurable" ? [
-      ...(provided.length ? [{ name: "one-id", of: ["message"], part: "headers", answer: 400, ports: provided, equal: ["Message-Id", "Idempotency-Key"], text: "On a port that the component provides, the two headers are equal when both are given." }] : []),
+      ...(provided.length ? [{ name: "one-id", of: posts.filter((x) => x !== "unit"), part: "headers", answer: 400, ports: provided, equal: ["Message-Id", "Idempotency-Key"], text: "On a port that the component provides, the two headers are equal when both are given." }] : []),
       { name: "unit-ids", of: ["unit"], part: "body", answer: 400, text: "The messages of a unit have different ids." },
       { name: "fencing-headers", of: all, part: "headers", answer: 400, together: [["Viz-Store", "Viz-Generation"], ["Viz-Fence", "Viz-Fence-Store"]], needs: [["Viz-Fence", "Viz-Store"], ["Viz-Signature", "Viz-Store"]],
         positive_integers: ["Viz-Generation", "Viz-Fence"], not_empty: ["Viz-Store", "Viz-Fence-Store"], text: "Only a VIZ peer sends these headers: those of a pair in together are both there or neither, the first of a pair in needs comes with the second, and a positive integer is a decimal below 2^53." },
@@ -77,6 +81,7 @@ export function answerSchema(r: AnswerRow, value: Obj = {}, read = ""): Obj {
   const is: Record<string, Json> = {
     error: { type: "string" }, violation: VIOLATION, deliveries: { type: "array", items: { $ref: "#/components/schemas/Delivery" } },
     read: { const: read }, value, version: { type: "integer", minimum: 0 },
+    violated: { type: "array", items: { type: "string" } }, places: { type: "integer", minimum: 0 }, at: { type: "integer", minimum: 0 },
   };
   const fixed = (["outcome", "reason", "code"] as const).filter((k) => r[k] !== undefined), more = Object.keys(r.more ?? {});
   return object({ ...obj(fixed.map((k) => [k, { const: r[k]! }])), ...obj(more.map((k) => [k, is[k]])) }, [...fixed, ...more.filter((k) => r.more![k] === "always")]);
@@ -84,27 +89,28 @@ export function answerSchema(r: AnswerRow, value: Obj = {}, read = ""): Obj {
 
 const string = (text: string): Obj => ({ schema: { type: "string" }, description: text });
 /** the headers of an answer, by its status and what it answers */
-function headersOf(status: number, to: Asked, adapter: AdapterName): Obj {
+function headersOf(status: number, to: Asked, adapter: AdapterName, brokers: boolean): Obj {
   const run = (to === "read" && status === 200) || adapter === "serveDurable";
   return {
     ...(run ? { "Viz-Store": string("what the versions of the answers are counted in"), "Viz-Generation": string("the run of the service") } : {}),
     ...(status === 401 ? { "WWW-Authenticate": string("Bearer") } : {}),
     ...(status === 503 ? { "Retry-After": string("the seconds after which to ask again") } : {}),
-    ...(to !== "read" && ![400, 401, 403, 413].includes(status) ? { "Idempotent-Replayed": { schema: { const: "true" }, description: "the answer is the one of an earlier attempt" } } : {}),
+    ...(brokers && ["message", "report"].includes(to) ? { Places: { schema: { type: "string", pattern: "^[0-9]+; at=[0-9]+$" }, description: "of a port whose broker redelivers: the free places after this step, and its number, as GET ~places gives them" } } : {}),
+    ...((to === "message" || to === "unit") && ![400, 401, 403, 413].includes(status) ? { "Idempotent-Replayed": { schema: { const: "true" }, description: "the answer is the one of an earlier attempt" } } : {}),
   };
 }
 
 /** The description of a service whose ports are `table`, as served by `adapter`. `always`: every request gets the checks that it
  *  describes; else those of a host that gives `authenticate` or `cors` do (3.9, 1) */
 export function documentOf(name: string, table: WireTable, adapter: AdapterName, always: boolean): Obj {
-  const ports = [...table.values()], asked: Asked[] = ["message", ...(ports.some((p) => p.reads.size) ? ["read" as const] : []), ...(adapter === "serveDurable" && ports.some((p) => p.messages.size) ? ["unit" as const] : []), "path"];
-  const rows = answersOf(adapter).flatMap((r) => { const to = r.to.filter((x) => asked.includes(x)); return to.length ? [{ ...r, to }] : []; }), paths: Obj = {}, schemas: Obj = {}, responses: Obj = {};
+  const ports = [...table.values()], brokers = ports.some((p) => p.broker), asked: Asked[] = ["message", ...(ports.some((p) => p.reads.size) ? ["read" as const] : []), ...(adapter === "serveDurable" && ports.some((p) => p.messages.size && !p.broker?.letters) ? ["unit" as const] : []), ...(brokers ? ["report" as const, "places" as const] : []), "path"];
+  const rows = answersOf(adapter).filter((r) => brokers || !r.broker).flatMap((r) => { const to = r.to.filter((x) => asked.includes(x)); return to.length ? [{ ...r, to }] : []; }), paths: Obj = {}, schemas: Obj = {}, responses: Obj = {};
   const entity: Obj = { name: "entity", in: "path", required: true, description: "the name of the instance", schema: { type: "string", minLength: 1 } };
   const header = (h: string, required: boolean, schema: Obj, description: string): Obj => ({ name: h, in: "header", required, description, schema });
   /** the answers to `to`, by status; `own`, the one of a read, whose value has its type */
   const answers = (to: Asked, own?: { read: string; type: WireType }): Obj => obj([...new Set(rows.filter((r) => r.to.includes(to)).map((r) => r.status))].sort((x, y) => x - y).map((status) => {
     const its = rows.filter((r) => r.status === status && r.to.includes(to));
-    const response = (): Obj => ({ description: its.map((r) => r.when).join("; or "), headers: headersOf(status, to, adapter),
+    const response = (): Obj => ({ description: its.map((r) => r.when).join("; or "), headers: headersOf(status, to, adapter, brokers),
       content: { "application/json": { schema: its.length === 1 ? answerSchema(its[0], own && fragment(own.type), own?.read) : { anyOf: its.map((r) => answerSchema(r)) } } } });
     if (own && status === 200) return [String(status), response()];
     const at = `${to}_${status}`;
@@ -112,19 +118,35 @@ export function documentOf(name: string, table: WireTable, adapter: AdapterName,
     return [String(status), { $ref: `#/components/responses/${at}` }];
   }));
   const contract = (p: WirePort): Obj => header("Viz-Contract", false, { const: p.hash }, "the hash of the contract that the client was made for");
-  const conversation = (p: WirePort, to: Asked): Obj[] => (p.conversation === "message" && to !== "read" ? [header("Conversation-Key", true, { type: "string", pattern: "^#" }, "the key of the conversation")]
+  const conversation = (p: WirePort, to: Asked): Obj[] => (p.conversation === "message" && to !== "read" && to !== "places" ? [header("Conversation-Key", true, { type: "string", pattern: "^#" }, "the key of the conversation")]
     : p.conversation === "instance" ? [header("Conversation-Key", false, { type: "string" }, "the key of the instance, when it is given: another is refused (400)")]
       : p.conversation === "exchange" && !p.provided && to !== "read" ? [header("Conversation-Key", false, { type: "string" }, "the id of the exchange that the message answers")] : []);
+  /** what the adapter of a broker says of a delivery, and of a report */
+  const named = (p: WirePort, report: boolean): Obj[] => (p.broker ? [
+    ...(report || p.broker.letters ? [header("Message-Id", true, { type: "string" }, "the id of the message at its broker, the same at each delivery")] : []),
+    header("Delivery-Count", p.broker.letters && !report, { type: "string", pattern: "^[1-9][0-9]{0,14}$" }, "how many times the broker has sent the message, this one with it"),
+    header("Enqueue-Id", false, { type: "string" }, "the broker's identity of this enqueue, another one when an old message is put on its queue again"),
+  ] : []);
   for (const p of table.values()) {
     for (const [msg, fields] of p.messages) {
       schemas[`${p.name}.${msg}`] = bodyOf(fields);
+      const requestBody: Obj = { required: fields.length > 0, content: { "application/json": { schema: { $ref: `#/components/schemas/${p.name}.${msg}` } } } };
       paths[`/v0/{entity}/${p.name}/${msg}`] = { post: {
         operationId: `${p.name}.${msg}`, tags: [p.name], summary: `sends ${msg} to ${p.name}`,
         parameters: [entity, ...conversation(p, "message"),
+          ...named(p, false),
           ...(p.provided ? [header("Idempotency-Key", false, { type: "string" }, "the id of the request, the same on every retry")] : []),
-          header("Message-Id", false, { type: "string" }, "the id of the message, the same on every copy"), contract(p)],
-        requestBody: { required: fields.length > 0, content: { "application/json": { schema: { $ref: `#/components/schemas/${p.name}.${msg}` } } } },
+          ...(p.broker?.letters ? [] : [header("Message-Id", false, { type: "string" }, "the id of the message, the same on every copy")]), contract(p)],
+        requestBody,
         responses: answers("message"),
+      } };
+      if (p.broker) paths[`/v0/{entity}/${p.name}/${msg}/~DeadLetter`] = { post: {
+        operationId: `${p.name}.${msg}.~DeadLetter`, tags: [p.name], summary: `reports a ${msg} that the broker of ${p.name} ended without an acknowledgement: the message as it was delivered, and why`,
+        parameters: [entity, ...conversation(p, "report"), ...named(p, true),
+          header("Reason", !p.broker.letters, { enum: REASONS.filter((x) => x !== "limit" || p.broker!.letters) }, `why the message ended${p.broker.letters ? "; without it, limit: the broker gave it up after its last send" : ""}`),
+          ...(p.provided ? [header("Idempotency-Key", false, { type: "string" }, "not used")] : []), contract(p)],
+        requestBody,
+        responses: answers("report"),
       } };
     }
     for (const [read, r] of p.reads) {
@@ -134,7 +156,12 @@ export function documentOf(name: string, table: WireTable, adapter: AdapterName,
         responses: answers("read", { read, type: r.type }),
       } };
     }
-    if (adapter === "serveDurable" && p.messages.size) {
+    if (p.broker) paths[`/v0/{entity}/${p.name}/~places`] = { get: {
+      operationId: `${p.name}.~places`, tags: [p.name], summary: `how many messages ${p.name} has places for: its adapter takes no more from the broker`,
+      parameters: [entity, ...conversation(p, "places"), contract(p)], responses: answers("places"),
+    } };
+    // (a unit has no count of a broker's sends, which a port with `dead_letter` needs)
+    if (adapter === "serveDurable" && p.messages.size && !p.broker?.letters) {
       const one = ([msg, fields]: [string, WireField[]]): Obj => {
         const body: Obj = { $ref: `#/components/schemas/${p.name}.${msg}` };
         return { type: "object", required: ["message", "id", ...(fields.length ? ["fields"] : [])], properties: { message: { const: msg }, id: { type: "string", pattern: "^[^\\n]" }, fields: fields.length ? body : { anyOf: [body, { type: "null" }] } } };

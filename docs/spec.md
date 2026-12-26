@@ -250,9 +250,28 @@ searches. Two kinds of program may reach the limit of states instead of a result
 that needs the second search and whose message on a port with `redeliver` has an instant or a value of a timeline, and a contract
 in which the broker may send a message while the last answers of a conversation are on their way.
 
-**In the runtime** the broker's part is not all there yet (section 9 of the same note). What a proof says holds: the runtime takes
-only steps that the checker has. But an instance can keep a conversation for each key that it has seen on a port with `redeliver`,
-and neither its monitors nor its trace have the event `p~DeadLetter`.
+**In the runtime** the adapter that stands between the broker and the component does four things (section 9 of the same note; the headers
+are those of `serveHttp` and `serveDurable`, the names in brackets those in process):
+
+- *It delivers.* A message comes with its id, `Message-Id` (`id`), and the broker's count of its sends, from 1, `Delivery-Count` (`delivery`). Both are
+  required on a port with `dead_letter`, 400 without them. `Enqueue-Id` (`enqueued`) is optional: the broker's identity of this one enqueue, which differs when an operator sends an
+  old message again. Without it, a message that was given up and comes again is taken as new work. The answers are those of any message, and one more: 200 `ignored` with the reason
+  `acknowledged`, for a message whose `Ack` the broker has taken: the adapter acknowledges it again. A 503 with the reason `acknowledgement` says that the message waits until the
+  `Ack` of the one before it has settled.
+- *It passes on the answers.* `Ack` and `Nack` name the delivery that they answer, in `Answers-Id`, `Answers-Delivery` and `Answers-Enqueue` (`answers`), and `Answers-Stale` when the message was
+  over already. The adapter applies them to that delivery and to no other, and says what the broker said: 200, it took it; 200 with `{"outcome": "unknown"}`, it does not have that
+  message; 410, it has it and refuses the answer, for example since the lease was lost.
+- *It reports what ended without an `Ack`*: `POST {base}/v0/{entity}/{port}/{Msg}/~DeadLetter` (`deadLetter`) with the headers and the body of the delivery. `Reason` is `limit` (it was given up
+  after its N sends, also when the header is not there), `expired`, `purged` or `rejected`. With `limit` the event `p~DeadLetter` goes to the monitors, to the goals and to the
+  trace, and the answer is 200 `dead_letter`. When it breaks a property the report is stored all the same, since the broker's message is gone: the answer has the names in `violated`, `onViolation` is told, and
+  the property does not count that event. With another reason the message is forgotten, with a breach, and the answer is 200 `ended`. A repeated report is 200 `ignored`.
+  When the next message of the key comes before the report of one that had its last send, the runtime makes the event then, and answers the report with `ignored`.
+- *It asks for no more messages than there are places*: `GET {base}/v0/{entity}/{port}/~places` (`places`) gives `{"places", "at"}`, and each answer to a delivery and each message to the broker
+  has the same two in the header `Places: 3; at=812`. The pair with the greatest `at` counts. The adapter subtracts the messages that it asked for and has no answer about. One adapter for
+  each port of an instance.
+
+What a proof assumes of the broker, and what a delivery shows to be false, is a breach (`onBreach`): more sends that never arrived than `loss` allows, a message sent again though
+its `Ack` was taken, another message of a key while the broker holds one, a message without a free place, a send after the N-th, an `Ack` that was refused.
 
 `viz check --brokers native` asks for the native search of brokers (0.2, [item3-proof.md](design/item3-proof.md)): two
 reductions of the search, each allowed on a port only under conditions the checker tests before it searches, and reported

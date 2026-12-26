@@ -453,14 +453,12 @@ That the broker keeps to its declaration is the assumption of docs/spec.md's tab
   `dedup`, answer "received" twice and send one `Nack`; `serveHttp` with `Message-Id` alone sends two. The gap is older than F9'.
   No step differs from the model's; what is lost is progress. Section 9 has the rule that closes it. Until then a broker behind
   these adapters has to give each delivery an id of its own, which on a port with `dedup` runs the handler again.
-- **F9'-12, two mutations of `test/honest-peers.ts` that no walk shows now.** Both are of the runtime's side of a peer
-  (durable-l0.md, L0-F8), and the test runs them as `open`: it fails when a walk shows one again. *W1* (a bounded side forgets a
-  redelivery too early) was shown on a port with `loss`, where the runtime no longer ends the redeliveries at the `Ack`: the
-  runtime's rules of a settlement (section 9) bring it back. *W3* (the runs start again before they take the last message) was
-  shown by a client that sends another message before the answer to its first one, which section 1.2 refuses; a closed
-  conversation of a contract without a broker, and one that a timeout ends, were tried and do not show it. Solutions: (a) a check
-  of `peerRestart` alone, on states made by hand; (b) prove that the two orders give the same on every contract that is left, and
-  take the simpler one. Recommended: (a), with the runtime's part.
+- **F9'-12, two mutations of `test/honest-peers.ts` that no walk showed: closed with the runtime's part.** *W1* (a bounded side forgets a
+  redelivery too early) changed `PeerSide.rd.end`, which no rule reads any more (9.4), so it is gone. *W3* (the runs start again before they take the last message)
+  has a contract now, the last but one in `WRITTEN`: the message that ends the conversation takes a client that crossed it to another state, not a final one, and the wrong order then keeps a run that
+  leaves the component no room. The test did not see it, since its own runs kept a peer of a forgotten conversation where it was, as well as at the start; they follow `tidy` now. A third one, *R2* (the peer
+  of a closed conversation does not start again in `cfg`), was shown by a dead letter that the runtime was not told of. Now it is told, and the rule was
+  shown to add nothing, so it was removed (durable-l0.md, section 3, "The start again").
 
 **Closed by the ledger:** a contract that takes a second message before the answer (F9'-8, section 1.2); the `N`-th delivery with
 no reply (F9'-1, rule 7); an old copy of an `Ack` taken for the next message's (F9'-2, rule 8); the bound of the kept
@@ -509,8 +507,9 @@ npx tsx packages/vizlang/test/differential/sweep-broker.ts --part 2/2
 
 ## 9. The runtime
 
-**Status: designed, not written (second version).** The results marked "shown" are from programs run on a trial copy of the
-tree, or from the checker. No code of it is on the branch. The owner approved the six recommendations of 9.11 on 2026-12-26; where the text below
+**Status: written (second version), with one part open: the records of the resting conversations in durable mode (9.3, and R5 in 9.12).**
+The code is `src/runtime/broker.ts` (the ledger), `src/runtime/index.ts`, `src/runtime/durable/index.ts` and the two HTTP adapters. The results marked
+"shown" are from the design: programs run on a trial copy of the tree, or the checker; what is measured now is in 9.10. The owner approved the six recommendations of 9.11 on 2026-12-26; where the text below
 follows one of them, it says so.
 
 The first version had four faults in its rules, all shown by a run: a late `Nack` was counted against a later delivery; the adapter could
@@ -575,21 +574,46 @@ enough.
 | Why it is still there | What ends it |
 |---|---|
 | the broker has it: after a `Nack`, or before any answer | its next delivery, its report, or the next message of its key |
-| the `Ack` has not settled | the settlement. The transport tries until the peer takes it or `attempts` is over |
+| the `Ack` has not settled | the settlement. The transport tries until the peer takes it or `attempts` is over. The next message of the key ends it too, where 9.4, L3, says that the broker took it |
 | the `Ack` settled as `lost` though the broker took it (the answer to the last try was lost) | the next message of its key; else the operator |
-| a contract timeout took the `Ack` off before it settled | the later settlement of that `Ack`: its name stays with `kept` |
+| a contract timeout took the `Ack` off before it settled | the later settlement of that `Ack`: its name stays with `kept`, and it leaves the state's queue too (below) |
 | the broker removed it: age, space, a purge | a report with that reason (9.5), the next message of its key, or the operator |
 | the report never came | the next message of its key; else the operator |
 
-The operator's way is the report itself, with the reason `purged`. In durable mode the status lists the kept messages with their age and
-count, the oldest first.
+*The state's queue after a contract timeout.* The model of a broker's port keeps the component's messages in its queue at a timeout, since they can still
+reach the broker. The runtime took them out of flight and left them in the state. A message to send is read from the state's queue at the
+place that the ids in flight say, so the next one went out as the old one: a worker that refused a job, timed out, and acknowledged the next delivery had a second
+`Nack` sent for it (`f9-runtime.ts`, "9.3: what a contract timeout takes off"). The fault came with the model that keeps the conversation at a timeout, so no release has it. Now they leave the state's queue with
+their ids: the state from which the model's broker took them, which is a run of the model for all but the `Ack` of the message that is kept. That one stays with `kept` until it settles,
+and the state has at most fewer messages on their way than the model's, so no send finds less room. Two tests check after each move that the state's queue and the ids in flight are the same messages in the same
+order: `peer-worlds.ts`, in every world of the runtime itself, and `f9-runtime.ts`, in process and stored, after a dead letter, a late report and a restart from the store too.
+
+The operator's way is the report itself, with the reason `purged`. A list of the kept messages, with their age and count, is not there yet (R2 in 9.12).
 
 **The cost.** Today each step copies all conversations: with 50 kept messages a job took 5.4 ms, with 200 it took 16.0 and with 600 it took 41.1
 (shown). So a conversation *at rest* (the component's part is over, nothing on its way, only `rd` and `nk` left) is stored apart,
-by key, and is put back into the state when an input for its key comes. In durable mode it is a record of its own, which a step
-of another key neither reads nor writes. *Lemma to prove and test:* a step on key `k` has the same result with and without the resting conversations
-of other keys. The reasons: they hold no place (A1), have no timer, and no handler can read them. The gate runs each corpus
-program both ways, and measures that the cost with 600 kept is that with none, within the noise.
+by key (`rest` of the ledger), and is put back into the state when an input for its key comes. *Lemma to prove and test:* a step on key `k` has the same result with and without the resting conversations
+of other keys. The reasons: they hold no place (A1), have no timer, and no handler can read them. `test/durable-l0.ts` compares them on both sides at each
+step, and `f9-runtime.ts` has a mutation for each direction (one left out of its own key's step, and one that stays in the state).
+
+*In process* the cost is flat now. *In durable mode* it still grows, since the payload of an instance holds the resting conversations, and each commit
+writes the payload whole. Measured by `scripts/bench-kept.ts`, a job and its `Ack`:
+
+| | none kept | 300 | 600 |
+|---|---|---|---|
+| in process | 1.4 ms | 0.3 ms | 0.3 ms |
+| durable | 11 ms | 77 ms | 137 ms |
+| durable, with as many keys that are done (`Ack` taken) and none kept | | 31 ms | 37 ms |
+
+The last row says that a part of it is older than brokers: the ids of the jobs that are done are in the payload too. About a third of the time is the reading of the
+payload (`payloadOf`). Only the time of a step depends on this, and no result.
+
+*What the number kept grows with:* the jobs that wait at the broker and were delivered here at least once: after a `Nack`, or after a delivery whose `Ack` came to
+nothing, such as one with a lost lease. A job that ends with its `Ack` leaves none, and neither do jobs that the broker has not sent yet.
+*What bounds it:* the broker sends each of them again, or gives it up after `N` sends, and each of these ends the wait. So the number is about the rate of refused jobs
+times the time that the broker lets a refused job wait, and at most the length of the queue. A worker that refuses one job in a second, with a wait of 30 s, keeps about 30.
+A worker whose every job is refused, since what it calls is down, keeps as many as it was sent in that time: there the cost is felt. The number is for one instance, so a `per`
+component, or a queue shared out over several entities, divides it. The solutions are R5 in 9.12.
 
 With an `Ack` settled as taken and nothing on its way, all of the conversation goes: 300 jobs with a key each, all with `Ack`, leave none.
 An instance of a `per` component stays, as today (open item R4).
@@ -615,12 +639,39 @@ Without an id (allowed with `redeliver` alone): the same name and fields.
 | no `Ack`, or only ones settled as `lost`; `nk = N` | it was given up. The event `p~DeadLetter` is made now, *before* the new message, marked `inferred`; a report that comes later is `told`. Then L1 (9.11, point 2) |
 | no `Ack`, or only ones settled as `lost`; `nk < N`, or no `dead_letter` | the broker removed it, or holds two messages of one key. No event; a breach that names the key, the old id, `nk`, `N` and what was not settled. It ended as `replaced`, then L1 |
 
+  In the second row the `Ack` that is taken off is the first one of the old message, with what was sent before it; a later one, to a redelivery, stays until it settles. The
+  peer's side cannot show this alone, since the start of a conversation has places with an earlier `Ack` still to come. So the ledger says it, and only where it knows it: on an
+  ordered port without `loss` or `dup`, with an id on both messages, and where the new one was never over. Without an id it may be a redelivery that left before the `Ack` came; and
+  after a timeout of the broker's side, one of a message that is over can come after the next message. Two wider versions were tried, and `peer-worlds.ts` refused both:
+  - *no message is on its way when a conversation starts*, for any ordered port of a broker without budgets. Refused on `broker, no ids` with `S0 ? A0 -> S1, S1 ! X0 -> S0`: the redelivery of A0 leaves, the `Ack` is taken
+    and settles, and the redelivery comes. It opens a conversation, and its broker sent it from S1;
+  - *the row for each new id, one that was over too.* Refused on `broker` with `S0 ? A0 -> S1, S1 ! X0 -> S2, S1 ! X1 -> S2, S2 ? A0 -> S1` and a timeout of the broker in S2: after the timeout the next message comes before the
+    redelivery of the old one, which is then taken for one sent again (9.6) and would take off the `Ack` of the next message.
+
+  Where a condition is not met, the `Ack` stays on its way until its transport settles it, or until a later message shows its receipt by the peer's side. That can cost room, or a refusal of the component's next send, never a receipt that is not there.
+
   The third row does not ask whether the component still works on the old message. If it does, the contract rejects the new one, as in the
   model (rule 7), and that one waits as the new `rd`: it comes again, or is given up without having been received.
 - **L4, a message that is over.** *In `done`:* the broker took its `Ack`. With a `dup` budget it is delivered with the stale mark, as the
   model does. Without one, no step is made: the answer is 200 `ignored`, reason `acknowledged`, on which the adapter
-  acknowledges that delivery at the broker; and if its count is greater than the last, a breach. (The first version ran the job again,
-  three times in the reader's program, with no breach.) *In `dead`:* see 9.6, a message sent again.
+  acknowledges that delivery at the broker. (The first version ran the job again, three times in the reader's program, with no breach.)
+  *In `dead`:* see 9.6, a message sent again.
+
+  *When such a send is a breach.* An earlier text said: when its count is greater than the last. That told a breach of a sound broker, in
+  a walk of `durable-l0.ts` (`inline/broker-crossing-on`): send 1 is taken, its `Ack` is on its way, the broker's time is over and send 2 leaves, the
+  broker takes the `Ack`, the runtime learns so, and send 2 arrives. The model has this run (`redeliver`, `env_receive` of the `Ack`, `deliver`), without `dup`. It has
+  one such send and no more: the next one leaves only after the port's queue has no other send of the message, and a broker that took the `Ack` makes none.
+  So with `D`, the count of the last delivery that came before the `Ack` settled, a send with the count `d` is a breach, `acknowledged_again`,
+  when the `d - D - 1` sends between them are more than the `loss` that the port has left. They are not taken off that budget, since no step is made.
+  Not told, then:
+  - *one false send:* a broker that took the `Ack` and sends the message once more, with the count `D + 1`, looks as the crossing one does. It is told at its next
+    send, `D + 2`; if it makes none, never. With `loss L` it is told at `D + 2 + L` at the latest, and with `loss any` never;
+  - *a count that stands still:* each send with the count `D + 1`, or with one that came before, is taken for that delivery handed over again, however often it comes;
+  - *a send without a count,* on a port without `dead_letter`, and each one on a port with `dup`, whose network makes copies;
+  - what comes when the message has left `done` (256 later ones, R1): it is taken for a new message, and a count above 1 for a hole.
+
+  None of these runs the job again, but the last one and those of a port with `dup`: the answer is `ignored`, and the adapter acknowledges the send. So what is lost is the word to
+  the host that its broker does not keep its rules, and no guarantee of the proof.
 - **L5, a settlement** of an answer to delivery `a` of message `w`. If `w` is not `rd`, or the answer is stale, it changes nothing here.
   - `Ack`, `taken`: the message is over (the model's `gone`), in `done`.
   - `Ack`, `unknown`: the message is over as `presumed`. Mostly the broker took an earlier try of the same `Ack`. A report that still
@@ -781,6 +832,7 @@ answers it gets is wrong in both directions, and can stop for ever. The runtime 
   It asks for `places` less that number. The second reader would have it keep none; but the runtime cannot know of a message that is on its way to
   it, and an adapter that reads "1" twice asks for two (shown: the second is refused, with a breach that the adapter could not foresee).
 - After a restart it reads `~places` before its first request; messages it had asked for come again by the broker's own time.
+- On a port with `from`, `~places` is for a sender that `allow` lets send at least one message of the port; another one gets the 403 of a message.
 - Two adapters on one port of an instance each see the same places. For 0.2: one, or they share the places out between them.
 
 Alternatives: places in process only (the first version: an HTTP adapter can stop for ever); a refusal without a breach, with the number as
@@ -805,7 +857,8 @@ the step, and not to the record, if
 - `rd` is this message, and its count is greater than `nk`; or
 - `rd` is this message, it has no count (so the port has no `dead_letter`), and an answer to the last delivery has settled with none owed or on
   its way, or the delivery was rejected; or
-- it is new by 9.6.
+- it is new by 9.6; or
+- its `Ack` was taken, its count is greater than the last, and the port has no `dup`: the answer is L4's `ignored`, and a false count is seen.
 
 Else it is answered from the record, as today. Without a count, a redelivery that comes while the last answer is not settled gets the
 record's answer, and the broker sends it again after its own time. With `dead_letter` that broke a proof: `never jobs~DeadLetter` is
@@ -821,6 +874,10 @@ proved for a worker that gives one `Nack` and then an `Ack`, with `N = 2`; the s
 | past the horizon `R` | - | an id whose entry has gone: run if the rule above says so; else 500 `runtime.recorded_not_run`, as today |
 
 `takeCopies` counts no `dup` for a redelivery, as today.
+
+A VIZ peer that stands for the broker may sign its requests (`Viz-Store` and the other fencing headers). A delivery then goes in as a unit of one message, with the
+same names (9.2), and a report as a report. Two faults were found here by `test/openapi.ts` and `test/f9-runtime.ts` before the release: such a report ran as a delivery, so the job
+ran again, and such a delivery came without its count. On a port with `dead_letter` a unit (`POST /v0/{entity}/{port}`) is 404 over HTTP, since its messages have no place for the count.
 
 **The messages that are taken off early.** L5 is in `settleIn`, before the adapter is told that the message is off. So an `Ack` that the
 host settles by `runtime.settle`, also inside `output` before it is handed over, ends the message in the ledger and is sent no more. The
@@ -841,11 +898,12 @@ host has then said that the broker has it. L6 takes nothing off: a stale answer 
   - the index has no trace of it (it is past the horizon, or there is none, as in process): it cannot be known. No event; 200 `ignored`, reason
     `before_upgrade`, and a breach with the report's fields, so that a dead letter which was not told is seen by the host.
 
-  The mark goes at the host's word that the reports from before are through. A new instance has none.
-- **The sides** change (9.4), so `SIDES` becomes 2, and `peerWiden` widens a stored one, as it did at the last change.
-- **A durable file** needs no new format: the fields are in the instance's data. A run writes them at the first commit of the instance. The records of
-  the resting conversations and the kind of commit `dead_letter` are new: a test has to show that a version before them refuses such a store at the
-  start, and does not fail in the middle of a restart.
+  A new instance has no mark. The host's word that the reports from before are through, which would take it away, has no call yet (R6 in 9.12).
+- **The sides** change (9.4), so `SIDES` takes the next number, and `peerWiden` widens a stored one, as it did at the last change.
+- **A durable file** needs no new format: the fields are in the instance's data. A run writes them at the first commit of the instance. An older version
+  would pass over the ledger, and then drop it at its next commit. So a payload with a ledger names it in `needs`, as `inst.broker` (item9-proof.md 3.14), and a version that
+  does not know the name refuses the store at its start with `runtime.stored_needs`. Shown once with the runtime of the commit before this one; `test/durable-runtime.ts` has a mutation that leaves
+  the name out.
 - **Back to an older version:** it would take `nk` for something else. Not proved, so it needs the broker's queues empty.
 
 ### 9.10 Gates, mutations, and the red tests
@@ -882,16 +940,26 @@ conversations, violated reports or `~places`).
 | `conformance/examples.ts`: 1 | L1, L5 | green | not run |
 | `honest-peers.ts`: no keyed `dead_letter` program | the test's broker, which reports (written) | red | green: 20 programs, 331 dead letters, 82 in a run of the component |
 | `honest-peers.ts`: `settledBySend` 180 of 207 | below | 179 | 179 |
-| `honest-peers.ts`: W1 and W3 `open` | W1: L5 on a port with `loss`; W3: a check of `peerRestart` alone | not run | not run |
+| `honest-peers.ts`: W1 and W3 `open` (now closed: F9'-12) | W1: L5 on a port with `loss`; W3: a check of `peerRestart` alone | not run | not run |
 
 Both trials had the comparison of `durable-l0.ts` without the waiting conversations, and with settlements at once.
 
-**`settledBySend`.** 27 of the 207 were of programs with `dead_letter`, 24 of them of one written contract. There the arrival of a new message of the
-key showed that the broker had taken the `Nack` before it. With the ledger it shows no such thing: a dead letter frees the key with no answer taken.
-So these settlements are gone by the rule, and no program brings them back. The other programs with a broker have contracts that the generator changed (no second message
-before the answer): some lost one and others won one, and the sum is the same. 180 is the number to record for the branch. The trials' 179 is a fault of
-the trials (seed 549): the `Ack` that L3 shows as taken was made stale, and not taken off.
+**Now.** All of these are green: `durable-l0.ts` (209 pairs, with settlements at once and late, the waiting conversations compared on both sides), its `window` and `late`
+mutations, `peer-worlds.ts` (2,143 contracts), the conformance suites in process, over HTTP, with the adapter and with the examples, and `honest-peers.ts` with keyed programs that have
+`dead_letter`. `f9-runtime.ts` runs each script on 7 hosts: in process, stored after each step, and over both adapters, with and without `authenticate`, one of them started again after each move.
 
+**`settledBySend`.** The number was 207 before the ledger, and 227 is recorded now. The trials gave 179 and 180, without the second row of L3.
+- 27 of the 207 were of programs with `dead_letter`, where a new message of the key showed that the broker had taken the `Nack` before it. With the ledger it shows no such thing: a dead letter
+  frees the key with no answer taken.
+- 6 came from the test's own broker, which held two messages of one key at a time in one kind of run. That broke rule 1 of section 1, so the test's broker no longer does it. That leaves 174, 3 of them of brokers.
+- The second row of L3 gives 32 more: `redeliver` 3 to 21, `redeliver_dedup` 0 to 9, `dead_letter` 0 to 5.
+- The written contract for W3 gives 20, and the one for L0-F10 gives 1.
+
+**Witnesses that the rules had overtaken.** Five mutations of the older rules for a redelivery no longer failed, and each has a witness again. Three (a redelivery passed all that was sent, or what
+was sent before its message was taken; one without an id is another message) were shown on a contract whose `Nack` leads back to the initial state. A conversation that is there again is over now, so an old
+`Nack` may still come at its start, and that covers what the mutation drops. Their contract does not return there any more; the last one in `WRITTEN` of `honest-peers.ts` is of this kind too. *A stored side
+forgets the redelivery*: the second row of L3 settles that `Ack` without the mark, so the witness has a message that was over once and comes again. *The dead letter does not close*: `peer-worlds.ts` shows
+it, on a contract whose last `Nack` leads to another state than the start.
 
 ### 9.11 For the owner
 
@@ -939,13 +1007,21 @@ not is seen by the breach of L3's last row, or when the old message comes again.
 
 - **R1, more than 256 ended messages** of one kind before a repeated report or a late copy: a second event, or a second run of the job.
   Solutions: (a) a horizon that the host sets; (b) `dedup`, whose ids are kept. Recommended: (a), with 256 as it stands.
-- **R2, a report that never comes,** of a key with no later message. Solutions: (a) the durable status lists the messages with `nk > N`, with their
-  age; (b) a time after which it is a breach. Recommended: (a); a time would be a new rule.
+- **R2, a report that never comes,** of a key with no later message. Solutions: (a) a call, in process and over HTTP, that lists the messages kept, with their
+  age and count, the oldest first, and marks those with `nk > N`; (b) a time after which it is a breach. Recommended: (a); a time would be a new rule.
 - **R3, a waiting message (L3) whose predecessor's `Ack` never settles,** since the peer is down and `attempts` has no bound. Solutions: (a) the status
   shows it, and the operator settles the `Ack`; (b) a bound on the wait, after which the old one ends as `presumed`. Recommended: (a); (b) can
   put an event after the next message.
 - **R4, the instances of a `per` component** are not removed when their work is over, with a broker or without. Solutions: (a) a call that
   removes an instance which is at its start with nothing kept; (b) the store's retention. Recommended: (a), as an item of its own.
+- **R5, the time of a durable step grows with the messages that wait at the broker** (9.3 has the measurements, what the number grows with, and what bounds it). Only time
+  depends on it. Solutions: (a) a record of its own for each resting conversation, written in the commit that makes it rest or takes it back, and read when an input for its key comes: a step
+  then costs the same whatever waits; it changes what a commit of the store writes, so it needs its own proof that a run which stops between two records leaves neither half; (b) the
+  payload is read once for each entry and not for each part of it, about a third of the time. Recommended: (a), as the next step after this one, with `scripts/bench-kept.ts` to show the gain.
+- **R6, the mark of an upgraded instance** (`from`, 9.9) stays, so each report of a message that the instance does not know is `before_upgrade`, with a breach, also long after the upgrade.
+  Solutions: (a) an option of the runtime with which the host says that the reports from before are through; (b) the mark goes by itself after a time that the host sets. Recommended: (a).
+- **R7, a unit over HTTP on a port with `dead_letter`** is 404. Solutions: (a) each message of a unit gets the members `delivery` and `enqueued`, which the durable runtime takes already in process;
+  (b) one request for each delivery, as now. Recommended: (a), when a broker's adapter that hands over groups is written.
 
 ## 10. For 0.4: the limits of a queue
 

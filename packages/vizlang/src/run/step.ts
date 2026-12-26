@@ -2266,36 +2266,64 @@ export class Semantics {
 
   /** docs/spec.md "Events": every property monitor and every goal moves, in declaration order. Changes `s`; returns
    *  the name of the first property that fails, or null. A `for each` property's events written port[k] match only
-   *  in the conversation of the key it watches. */
-  private observe(s: State, e: Event): string | null {
+   *  in the conversation of the key it watches. `all` (the runtime's, for an event that is a fact: `letter`): takes the name of
+   *  each property that fails, whose monitor stays as it was before the event. */
+  private observe(s: State, e: Event, all?: string[]): string | null {
     const { port, dir, msg } = e;
     let violated: string | null = null;
     this.service.properties.forEach((pr, i) => {
-      if (pr.p.k === "only_if") {
-        const m = s.mon[i];
-        const hitAll = (set: EventSet) => set.filter((r) => matches(r, port, dir, msg, e.values) && (r.key === undefined || (!!pr.forEach && (m as Value[])[0] === 1 && e.key === (m as Value[])[1])));
-        if (this.judgeOnlyIf(i, pr.p, hitAll, e.values)) violated ??= pr.name;
-        return;
-      }
-      if (!pr.forEach) {
-        const hitF = (set: EventSet) => hit(set, port, dir, msg, e.values);
-        const r = this.timed && isTimed(pr.p) ? this.judgeTimed(s, i, s.mon[i], hitF, e.values) : judge(pr.p, s.mon[i], hitF, this.bindNames[i], e.values);
-        s.mon[i] = r.mon;
-        if (r.bad) violated ??= pr.name;
-        return;
-      }
-      const m = s.mon[i] as Value[];
-      const watching = m[0] === 1, key = m[1];
-      const hitK = (set: EventSet) => set.find((r) => matches(r, port, dir, msg, e.values) && (r.key === undefined || (watching && e.key === key)));
-      const inner = Semantics.arrayMonitor(pr.p) ? m.slice(2) : (m[2] as number);
-      const r = this.timed && isTimed(pr.p) ? this.judgeTimed(s, i, inner, hitK, e.values) : judge(pr.p, inner, hitK, this.bindNames[i], e.values);
-      if (typeof r.mon === "number") m[2] = r.mon; else m.splice(2, r.mon.length, ...r.mon);
-      if (r.bad) violated ??= pr.name;
+      if (all) {
+        const mon = structuredClone(s.mon[i]), tc = structuredClone(s.tc?.[i]);
+        if (this.observeOne(s, e, i)) { all.push(pr.name); s.mon[i] = mon; if (s.tc) s.tc[i] = tc!; }
+      } else if (this.observeOne(s, e, i)) violated ??= pr.name;
     });
     this.service.goals.forEach((g, i) => {
       if (s.goal[i] < g.seq.length && matches(g.seq[s.goal[i]], port, dir, msg, e.values)) s.goal[i]++;
     });
     return violated;
+  }
+  /** The monitor of property `i` moves on `e`: whether it fails */
+  private observeOne(s: State, e: Event, i: number): boolean {
+    const { port, dir, msg } = e, pr = this.service.properties[i];
+    if (pr.p.k === "only_if") {
+      const m = s.mon[i];
+      const hitAll = (set: EventSet) => set.filter((r) => matches(r, port, dir, msg, e.values) && (r.key === undefined || (!!pr.forEach && (m as Value[])[0] === 1 && e.key === (m as Value[])[1])));
+      return this.judgeOnlyIf(i, pr.p, hitAll, e.values);
+    }
+    if (!pr.forEach) {
+      const hitF = (set: EventSet) => hit(set, port, dir, msg, e.values);
+      const r = this.timed && isTimed(pr.p) ? this.judgeTimed(s, i, s.mon[i], hitF, e.values) : judge(pr.p, s.mon[i], hitF, this.bindNames[i], e.values);
+      s.mon[i] = r.mon;
+      return !!r.bad;
+    }
+    const m = s.mon[i] as Value[];
+    const watching = m[0] === 1, key = m[1];
+    const hitK = (set: EventSet) => set.find((r) => matches(r, port, dir, msg, e.values) && (r.key === undefined || (watching && e.key === key)));
+    const inner = Semantics.arrayMonitor(pr.p) ? m.slice(2) : (m[2] as number);
+    const r = this.timed && isTimed(pr.p) ? this.judgeTimed(s, i, inner, hitK, e.values) : judge(pr.p, inner, hitK, this.bindNames[i], e.values);
+    if (typeof r.mon === "number") m[2] = r.mon; else m.splice(2, r.mon.length, ...r.mon);
+    return !!r.bad;
+  }
+
+  /** F9', the runtime's: the broker gave up on a message of port `i`, in the conversation of key `k`: it is the one that the broker
+   *  keeps there, or `values` are its fields. The event is a fact, so a property that it breaks refuses nothing: `violated` names
+   *  each, and its monitor is as before the event; the others move. `s` is not changed. */
+  letter(s: State, i: number, k: Value | null, values?: Value[]): { state: State; event: Event; violated: string[]; note?: string } {
+    const n = share(s, this.ownVars), outer = { ck: this.ck, seenC: this.seenC };
+    if (this.onlyIf) this.seenC = this.service.properties.map(() => []);
+    this.ck = this.timed ? this.clockFor(n) : null;
+    try {
+      const at = this.convIndex(n, i, k), key = this.keyProp(i, k as string);
+      const event: Event = values ? { port: this.ports[i].name, dir: "~", msg: "DeadLetter", values: [...values], ...key } : this.giveUp(i, n.cv![i][at], key);
+      const violated: string[] = [], bad = structuredClone(n);
+      this.observe(n, event, violated);
+      this.tidy(n);
+      const note = violated.length ? (this.observe(bad, event), this.violationNote(bad, violated[0])) : null;
+      return { state: n, event, violated, ...(note ? { note } : {}) };
+    } finally {
+      this.ck = outer.ck;
+      this.seenC = outer.seenC;
+    }
   }
 
   /** F7: drops each memo entry with an opaque or ordered argument that is nowhere else in the state. Such a value
@@ -2601,17 +2629,17 @@ const named1 = (t: RType): boolean => t.k === "opaque" || t.k === "ordered";
 /** For the tests of the search over brokers: what `brokerSearch` does, how many messages alike, kept without their keys, it counts, and
  *  another bound of the conversations */
 export const searchHooks: { first: boolean; forget: boolean; many: number; room?: number } = { first: true, forget: true, many: 2 };
-const body = (m: Msg): Msg => (m.id === undefined ? { m: m.m, a: [...m.a] } : { m: m.m, a: [...m.a], id: m.id });
+export const body = (m: Msg): Msg => (m.id === undefined ? { m: m.m, a: [...m.a] } : { m: m.m, a: [...m.a], id: m.id });
 /** F9': the broker keeps the message no more: what is in flight, and the conversation the component is in, are not of the message it
  *  may keep next (`g`, `gu`) */
-const gone = (c: Conv): void => {
+export const gone = (c: Conv): void => {
   delete c.rd; delete c.nk;
   for (const q of [c.ci, c.co]) q.forEach((m, k) => { if (!m.g) q[k] = { ...m, g: 1 }; });
   if (c.last && !c.last.g) c.last = { ...c.last, g: 1 };
   if (c.o === 1) c.gu = 1;
 };
 /** F9': only the broker has the message of the conversation: the component is out of it, and nothing is in flight */
-const awaits = (c: Conv): boolean => c.o === 0 && !!c.rd && !c.ci.length && !c.co.length;
+export const awaits = (c: Conv): boolean => c.o === 0 && !!c.rd && !c.ci.length && !c.co.length;
 /** A copy of message `m` made by the network: it keeps the message's identity. */
 const copyOf = (m: Msg): Msg => (m.id === undefined ? { m: m.m, a: [...m.a], d: 1 } : { m: m.m, a: [...m.a], d: 1, id: m.id });
 
