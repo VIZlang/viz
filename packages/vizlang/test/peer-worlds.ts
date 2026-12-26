@@ -13,7 +13,7 @@
 //   - the runtime takes what its contract has it take: nothing waits, and nothing is a violation;
 //   - a message that comes in a unit does what it does alone.
 //   tsx test/peer-worlds.ts               (the contracts of the size that `npm test` plays)
-//   tsx test/peer-worlds.ts --wide        (larger ones)
+//   tsx test/peer-worlds.ts --wide        (larger ones; `--wide 1/5` a fifth of them, `--wide 1/5 18` from the 18th row on: the rows out of order)
 //   tsx test/peer-worlds.ts --mutations   (the runtime with each defect: each must fail)
 import fs from "node:fs";
 import os from "node:os";
@@ -641,8 +641,8 @@ async function leftOut(tmp: string): Promise<string | null> {
 }
 
 async function main(argv: string[]): Promise<number> {
-  const mode = argv[0] ?? "", part = argv[1]?.split("/").map(Number);
-  if (!["", "--wide", "--mutations"].includes(mode) || argv.length > (mode === "--wide" ? 2 : mode ? 1 : 0) || (part && !(part.length === 2 && part[0] >= 1 && part[0] <= part[1]))) { console.error("usage: tsx test/peer-worlds.ts [--wide [PART/PARTS] | --mutations]"); return 2; }
+  const mode = argv[0] ?? "", part = argv[1]?.split("/").map(Number), from = argv[2] === undefined ? 1 : Number(argv[2]);
+  if (!["", "--wide", "--mutations"].includes(mode) || argv.length > (mode === "--wide" ? 3 : mode ? 1 : 0) || !(from >= 1 && from <= WIDE.length && Number.isInteger(from)) || (part && !(part.length === 2 && part[0] >= 1 && part[0] <= part[1]))) { console.error("usage: tsx test/peer-worlds.ts [--wide [PART/PARTS [ROW]] | --mutations]"); return 2; }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-worlds-"));
   let bad = 0;
   try {
@@ -666,7 +666,7 @@ async function main(argv: string[]): Promise<number> {
     if (left) { bad++; console.log(`  FAIL what is left out: ${left}`); }
     const total = { worlds: 0, checks: 0, contracts: 0, fits: 0, full: 0 };
     let turn = 0;
-    for (const row of mode ? WIDE : ROWS) for (const p of row.ports) {
+    for (const row of mode ? WIDE.slice(from - 1) : ROWS) for (const p of row.ports) {
       const t0 = performance.now(), count: Count & { left: number } = { worlds: 0, checks: 0, left: 0 };
       let k = 0, n = 0, first: string | null = null;
       // (the runtime with a bound at its smallest: on one kind of port each, and over the rules, on the ports beyond the plain ones, one contract of three)
