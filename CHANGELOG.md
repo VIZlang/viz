@@ -156,7 +156,7 @@ breaking changes.
   receiver's); a URL to which no request can be sent is told to `onLost` at once, by its cause. A message that its
   receiver defers on and on is told to `onNotice`. A peer outside VIZ answers 2xx to what it has, and drops a repeated
   `Message-Id`. New: `settleMessage(id, as, reason)`, by which the operator ends a wait. What a contract timeout
-  discarded is not sent again. Nor is a message whose every answer was lost, once a later message of the peer shows that
+  discarded is not sent again, nor, on any port, what the host settled itself (`runtime.settle`), also before the step had handed it over; a try of it that waits for its answer is ended. Nor is a message whose every answer was lost, once a later message of the peer shows that
   it was taken: the queue goes on at once, or, while a try waits for its answer, after `retryDelay` at most, which ends the try. So `idle()` waits for
   it no longer than that either, whether another message follows it or not. (On a port with a contract timeout the
   try goes on to its answer or `timeout`: the message may be one that the timeout discarded, which may still be taken.) A message whose instance the host takes out or replaces
@@ -378,6 +378,7 @@ breaking changes.
 
 ### Added
 
+- **A violation says when it may come from a copy.** In the durable mode the violation of a refused step has `copy`, the message's id, when that id was taken before and no `dup` of the port is left.
 - **`viz openapi` (item 9, M4).** It prints the OpenAPI 3.1 description of a service over HTTP: the messages and reads that a
   client may send, the exact form of each value (dates included), the headers and the answers. The adapters' checks of a request's form and
   the description are read from one table, so a request has a right form when it is valid against the description and

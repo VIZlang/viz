@@ -58,7 +58,8 @@ import { type Exchanges, type ExchangesData, type Refusal, type Reply, type Sent
 import { Renderer } from "../run/render.js";
 import { mapZones, serviceFromData } from "../gen/model.js";
 import { ageOf, type AgeOf } from "./age.js";
-import { leftOf, type Left } from "./left.js";
+import { copyOf } from "./copy.js";
+import { leftOf, offEarly, type Left } from "./left.js";
 import { giveNotice, heldBy, isA } from "./hooks.js";
 import { VERSION } from "../version.js";
 
@@ -298,8 +299,11 @@ export interface Outbound {
 }
 
 /** `code` and `values` (item 10): for a runtime_error, its code and the values of its message; `where` (PO17): for a
- *  runtime_error, where in the component it happened ("line N"), when known, as viz check and viz run report it */
-export interface Violation { kind: string; property?: string; message?: string; where?: string; code?: RuntimeCode; values?: Record<string, unknown> }
+ *  runtime_error, where in the component it happened ("line N"), when known, as viz check and viz run report it; `copy`: the id of
+ *  the step's message, when the durable runtime knows that a message with it was taken before and no `dup` of the port is left: the
+ *  model has no such copy, so the violation of a component that `viz check` proves comes from its sender. Not for a refusal whose cause
+ *  is the host's clock or an external's adapter */
+export interface Violation { kind: string; property?: string; message?: string; where?: string; code?: RuntimeCode; values?: Record<string, unknown>; copy?: string }
 
 /** What happened to one incoming message. */
 export interface Delivery {
@@ -1807,6 +1811,9 @@ export class Runtime {
     }
     if (r.k === "violation") {
       const v: Violation = { kind: r.kind, ...(r.property !== undefined ? { property: r.property } : {}), ...(r.message !== undefined ? { message: r.message } : {}), ...(r.where !== undefined ? { where: r.where } : {}), ...errorCode(r) };
+      // (only here: a refusal for the clock, or for what an external's adapter did, has another cause, whatever the message is)
+      const copy = copyOf.get(this.opts)?.(entity);
+      if (copy !== undefined) v.copy = copy;
       const d: Delivery = withBreach({ outcome: "violation", events: this.absEvents(inst, r.events), sent: [], violation: v });
       att?.refused();
       hold.p = null;
@@ -1888,7 +1895,7 @@ export class Runtime {
     }
     this.openedPast(inst, r.state);
     inst.state = r.state;
-    if (gone.length) this.left?.off(entity, gone);
+    if (gone.length) this.left?.off(entity, gone, false);
     this.peerRedelivers(inst, came && r.outcome === "received" ? { qk: this.qkey(i, key), m: came, ...(m?.id !== undefined ? { id: m.id } : {}) } : null);
     inst.steps = (inst.steps ?? 0) + 1;
     if (att?.request && (r.outcome === "rejected" || r.outcome === "refused")) {
@@ -1912,7 +1919,11 @@ export class Runtime {
       d.reason = act.type === "deliver" && act.late ? "late" : act.type === "deliver" && win ? "window" : "protocol";
       if (d.reason === "protocol") d.state = before;
     }
-    for (const o of sent) this.opts.output?.(o);
+    for (const [x, o] of sent.entries()) {
+      // (the host may have settled it while an earlier one was handed over)
+      if (this.left && !inst.inflight.get(this.qkey(emitted[x].j, emitted[x].k))?.includes(o.ref ?? o.id)) offEarly.add(o);
+      this.opts.output?.(o);
+    }
     hold.p = null;
     return d;
   }
@@ -2776,7 +2787,7 @@ export class Runtime {
       for (const x of [k, ...earlier].sort((a, b) => b - a)) { q.splice(x, 1); gone.push(...ids.splice(x, 1)); }
       this.sem.tidy(s);
       inst.state = s;
-      this.left?.off(entity, gone);
+      this.left?.off(entity, gone, true);
       this.prune(inst, entity);
       this.peerRestarts(inst);
       return;

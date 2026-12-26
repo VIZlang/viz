@@ -2384,7 +2384,8 @@ compared below is the one that was chosen and built, on every port, with a `loss
   less, never wrongly, and with `loss` the run that gives Q up is not the real one. So the sender ends Q as taken, and
   tells the host nothing. It does so at once if Q is between two tries, whether a message waits behind Q or not, since
   `idle` waits for Q too: the runtime tells the adapter of each message that it takes off (`runtime/left.ts`,
-  internal), by the peer's message, a contract timeout or `settle`. That a message is not in flight is no reason by
+  internal), by the peer's message, a contract timeout or `settle` (which may come before the message is handed over:
+  the host's code runs while its step hands over an earlier one). That a message is not in flight is no reason by
   itself: a host may take its instance out (`importInstance` of `null`) or put another state in its place, which says
   nothing of what the peer has, so the message is sent on, before those behind it on its queue. This goes on by the
   point above, until its peer answers, no try can still be taken and it is given up, or the operator says what became
@@ -2406,6 +2407,17 @@ compared below is the one that was chosen and built, on every port, with a `loss
   that waits for its answer goes on to it, or to `timeout`, whatever took the message off, since the peer may still
   take one that was discarded: the bound of `retryDelay` does not hold on such a port, and what waits behind the
   message, and `idle`, wait for that try.
+- *What the host says itself.* `settle` called by the host is no inference from the peer's messages: it is the
+  operator's word, as `settleMessage` is, and the adapter can check neither. So it counts whatever the sender knows of
+  its tries, on every port, and for a replay's copy: a message settled is sent no more, and a try of it that waits for
+  its answer is ended at once. (To send on what the host called lost would bring the peer a message that the host may
+  have made up for already.) Said as taken, it covers those before it on a queue in order, which the runtime settles
+  with it (with a `loss` budget one of those may have been lost, and nobody is told); said as lost, it covers that
+  message alone. A state put in place that has the message in flight again suspends the word, as it does the others.
+  The rule above, that the queue goes on only once no try can be taken, then rests on the host: a try that went out may
+  still come, after the messages behind it, and without a `loss` budget the peer may have rejected one of those, which
+  is then lost with nothing told. When a state suspends the word, and the message is taken off again for another
+  reason, that reason counts, with its own rules, and the word is over.
 - *What is assumed* (of E2): that nothing on the way answers 2xx by itself, nor a 307, a 308 or a 4xx to a request it
   passed on; that the words of this wire (`rejected`, `refused`, `violation`, `deferred`, the codes) are the
   receiver's, whoever gives them; that the record of an id outlives the requests that carry it; that a peer whose URL

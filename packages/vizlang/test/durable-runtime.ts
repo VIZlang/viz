@@ -18397,6 +18397,123 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "examples/charge-timeout/component.viz \"…\" crashed at …: the count before the unit … is handed again on '…' names ": ["g1x-copy-counted-not-named"],
   },
 };
+/** `Violation.copy`: a refused step says when its message is a copy and no `dup` of the port is left, to its caller, to `onViolation` and
+ *  over HTTP; it is no breach, and commits nothing (Lemma N of durable-proof.md 4.7). On the store `b` */
+async function gateRefusedCopy(mod: Mod, f: Fails, b: Backend): Promise<void> {
+  const svc = (queue: number, more = "") => `contract Q { message M message P order none queue ${queue} protocol { initial I I ? M -> W W ! P -> I } }\nservice S { provides cli: Q ${more} }`;
+  const comp = "component C for S { on cli?M { send cli!P } }";
+  const make = async (name: string, s: string, c = comp, clock = () => 1000, externals: Record<string, (...a: never[]) => boolean> = {}) => {
+    const told: string[] = [], breaches: string[] = [], be = backendOf(mod, b);
+    const dr = new mod.D.DurableRuntime(await generatedFor(mod, load(s, c), name), { store: be.forRun(), generation: 1, clock, externals, transport: () => {}, copies: () => false,
+      onViolation: (_x, v) => { told.push(`${v.kind}/${v.copy}`); }, onBreach: (_x, br) => { breaches.push(...br); } });
+    dr.start();
+    return { dr, told, breaches, v: () => be.now().read("e").state?.v };
+  };
+  const said = (d: Delivery | undefined) => `${d?.outcome}/${d?.violation?.kind}/${d?.violation?.copy}`;
+  // the component is proved, and the client sends M twice with one id: the second finds the first one's reply in flight
+  {
+    const { dr, told, breaches, v } = await make("refused-copy", svc(1));
+    const first = said(dr.receive("e", "cli", "M", [], { id: "m" })), at = v(), copies = [1, 2].map(() => said(dr.receive("e", "cli", "M", [], { id: "m" })));
+    f.ok(first === "received/undefined/undefined" && copies.every((s) => s === "violation/queue_full/m") && told.join() === "queue_full/m,queue_full/m" && !breaches.length && v() === at && !(dr.payload("e")?.mon.dup ?? []).length,
+      `[${b}] a copy whose step is refused, with no dup: ${first}, then ${copies.join()}; onViolation has ${told.join()}; breaches ${JSON.stringify(breaches)}; commits ${at} and ${v()}`);
+    const other = said(dr.receive("e", "cli", "M", [], { id: "n" }));
+    f.ok(other === "violation/queue_full/undefined", `[${b}] a message with an id of its own, refused: ${other}`);
+  }
+  // with a dup left, the model has the copy: the violation is the component's own
+  {
+    const { dr, told } = await make("refused-copy-dup", svc(1, "faults { dup 1 }"));
+    dr.receive("e", "cli", "M", [], { id: "m" });
+    const copy = said(dr.receive("e", "cli", "M", [], { id: "m" }));
+    f.ok(copy === "violation/queue_full/undefined" && told.join() === "queue_full/undefined", `[${b}] a copy whose step is refused, with a dup left: ${copy}; ${told.join()}`);
+  }
+  // in one unit: the second M spends the dup, and the third is a copy with none left
+  {
+    const { dr, told } = await make("refused-copy-unit", svc(2, "faults { dup 1 }"));
+    const u = dr.receiveUnit("e", "cli", ["u", "u", "u"].map((id) => ({ msg: "M", values: [], id })), {});
+    f.ok(u.outcome === "refused" && said(u.turned) === "violation/queue_full/u" && told.join() === "queue_full/u", `[${b}] a unit whose third message is a copy beyond the dup budget: ${u.outcome}, ${said(u.turned)}; ${told.join()}`);
+  }
+  // a step refused for the host's clock, outside the ranges of the date clocks: a copy is not the cause
+  {
+    let now = Date.UTC(2027, 0, 2);
+    const { dr, told } = await make("refused-copy-dated", `type Day = date 1d in @2027-01-01 .. @2027-01-04 zone +00:00
+contract G { message Go protocol { initial I I ? Go -> I } }
+service S { provides cli: G }`, "component C for S { var d: Day\n on cli?Go { d = now(Day) } }", () => now);
+    const first = said(dr.receive("e", "cli", "Go", [], { id: "a" }));
+    now = Date.UTC(2027, 5, 1);
+    const copy = said(dr.receive("e", "cli", "Go", [], { id: "a" })), other = said(dr.receive("e", "cli", "Go", [], { id: "c" }));
+    f.ok(first === "received/undefined/undefined" && copy === "violation/outside_date_range/undefined" && other === "violation/outside_date_range/undefined", `[${b}] a copy that comes outside the date ranges: ${first}, ${copy}, ${other}; ${told.join()}`);
+  }
+  // nor of one refused for what an external's adapter did
+  {
+    let down = false;
+    const { dr } = await make("refused-copy-external", "contract Q { message M protocol { initial I I ? M -> I } }\nservice S { provides cli: Q  external ready(): bool }", "component C for S { on cli?M { if ready() { } } }", undefined, { ready: () => (down ? ("down" as unknown as boolean) : true) });
+    const first = said(dr.receive("e", "cli", "M", [], { id: "m" }));
+    down = true;
+    const copy = said(dr.receive("e", "cli", "M", [], { id: "m" }));
+    f.ok(first === "received/undefined/undefined" && copy === "violation/runtime_error/undefined", `[${b}] a copy whose step an external's adapter ends: ${first}, ${copy}`);
+  }
+  // a response that the same step finds late is told with nothing of it; and a host without `onViolation` has it in the answer
+  {
+    let now = 1000;
+    const late = `contract Q { message M message P order none queue 1 protocol { initial I I ? M -> W W ! P -> I } }
+contract A { message Ask message Ans protocol { initial I I ? Ask -> W W ! Ans -> I } }
+service S { provides cli: Q  provides adm: A  property answered: after adm?Ask respond adm!Ans within 100ms  time { timer lag 10ms } }`, on = "component C for S { on cli?M { send cli!P } on adm?Ask { } }";
+    const { dr, told } = await make("refused-copy-late", late, on, () => now);
+    dr.receive("e", "cli", "M", [], { id: "m" });
+    dr.receive("e", "adm", "Ask", [], { id: "q" });
+    now = 2000;
+    const copy = said(dr.receive("e", "cli", "M", [], { id: "m" }));
+    f.ok(copy === "violation/queue_full/m" && told.join() === "property/undefined,queue_full/m", `[${b}] a copy whose step finds a late response: ${copy}; ${told.join()}`);
+    const alone = new mod.D.DurableRuntime(await generatedFor(mod, load(svc(1), comp), "refused-copy"), { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, transport: () => {}, copies: () => false });
+    alone.start();
+    alone.receive("e", "cli", "M", [], { id: "m" });
+    const answer = said(alone.receive("e", "cli", "M", [], { id: "m" }));
+    f.ok(answer === "violation/queue_full/m", `[${b}] a copy whose step is refused, for a host without onViolation: ${answer}`);
+  }
+  // over HTTP a repeated request has its answer again; one with the same id in another conversation is a copy, and runs
+  {
+    const keyed = ["type K = opaque\ncontract Q { key k: K message M message P order none queue 1 protocol { initial I I ? M -> W W ! P -> I } }\nservice S { provides cli: Q max 3 }", "component C for S { on cli[k]?M { send cli[k]!P } }"] as const;
+    const { result } = (await import("../src/check/oracle.js")).check(...keyed), g = await generatedFor(mod, load(...keyed), "refused-copy-keyed");
+    f.ok(result === "ok" || result === "proved", `[${b}] the checker does not prove the keyed component: ${result}`);
+    // (the client takes each P, and never answers: it stays in flight)
+    const client = http.createServer(() => {});
+    await new Promise<void>((ok) => { client.listen(0, "127.0.0.1", ok); });
+    const s = await mod.H.serveDurable(g, { store: backendOf(mod, b).forRun(), generation: 1, peers: { cli: `http://127.0.0.1:${(client.address() as { port: number }).port}` }, peerAuth: "none", timeout: 3_600_000, clock: () => 1000, onNotice: () => {}, onBreach: () => {}, onViolation: () => {} });
+    try {
+      const ask = async (key: string, id: string) => { const r = await post(s.url, "/v0/e/cli/M", {}, { "message-id": id, "conversation-key": key }); return { status: r.status, v: JSON.stringify(((await r.json()) as Delivery).violation) }; };
+      const [one, again, next, copy, other] = [await ask("#1", "m"), await ask("#1", "m"), await ask("#2", "n"), await ask("#2", "m"), await ask("#2", "o")];
+      f.ok(one.status === 200 && again.status === 200 && next.status === 200 && copy.status === 500 && other.status === 500 && copy.v === other.v?.replace(/}$/, ',"copy":"m"}'),
+        `[${b}] over HTTP: ${[one, again, next, copy, other].map((x) => `${x.status} ${x.v}`).join("; ")}`);
+    } finally {
+      const end = s.close();
+      client.closeAllConnections();
+      await end;
+      client.close();
+    }
+  }
+}
+GATES.push(["refused-copy", async (m, f) => { for (const b of ["memory", "engine"] as const) await gateRefusedCopy(m, f, b); }]);
+MUTATIONS.push(
+  { name: "refused-copy-untold", what: "a refused step does not say that its message is a copy beyond the dup budget", file: "runtime/index.ts",
+    edits: [["      if (copy !== undefined) v.copy = copy;\n", ""]] },
+  { name: "refused-copy-dates", what: "a refusal outside the ranges of the date clocks says that its message is a copy beyond the dup budget", file: "runtime/index.ts",
+    edits: [["this.opts.onViolation?.(entity, out, d);", "out.copy = copyOf.get(this.opts)?.(entity);\n      this.opts.onViolation?.(entity, out, d);"]] },
+  { name: "refused-copy-external", what: "a refusal for what an external's adapter did says that its message is a copy beyond the dup budget", file: "runtime/index.ts",
+    edits: [["...errorCode(codedOf(e.cause)) };", "...errorCode(codedOf(e.cause)), copy: copyOf.get(this.opts)?.(entity) };"]] },
+  { name: "refused-copy-late", what: "a response found late by a step says that it is of a copy beyond the dup budget", file: "runtime/index.ts",
+    edits: [["message: `no response within ${x.b} ms` };", "message: `no response within ${x.b} ms`, copy: copyOf.get(this.opts)?.(this.entityOf(inst)) };"]] },
+  { name: "refused-copy-unhooked", what: "a refused step says that its message is a copy only to a host with onViolation", file: "runtime/index.ts",
+    edits: [["      if (copy !== undefined) v.copy = copy;\n", "      if (copy !== undefined && this.opts.onViolation) v.copy = copy;\n"]] },
+  { name: "refused-copy-any", what: "a refused step says of any message that it is a copy beyond the dup budget", file: DUR,
+    edits: [["return had && this.spend(mon, inp.port, 1) ? id : undefined;", "return this.spend(mon, inp.port, 1) ? id : undefined;"]] },
+  { name: "refused-copy-dup-left", what: "a refused step says that its message is a copy though a dup of the port is left", file: DUR,
+    edits: [["return had && this.spend(mon, inp.port, 1) ? id : undefined;", "return had ? id : undefined;"]] },
+  { name: "refused-copy-unit-uncounted", what: "a refused step does not count the copies before it in its unit", file: DUR,
+    edits: [["{ ...inp, ids: inp.ids.slice(0, k) }", "{ ...inp, ids: [] }"]] },
+  { name: "refused-copy-http-untold", what: "the 500 of a refused step does not say that its message is a copy beyond the dup budget", file: "runtime/http.ts",
+    edits: [[", ...(d.violation.copy !== undefined ? { copy: d.violation.copy } : {}) }", " }"]] },
+);
+OWN_GATE["refused-copy"] = MUTATIONS.map((m) => m.name).filter((n) => n.startsWith("refused-copy-"));
 {
   const lost = Object.entries(OWN_GATE).flatMap(([g, checks]) => (GATES.some(([m]) => m === g) ? Object.values(checks).flat().filter((x) => !MUTATIONS.some((m) => m.name === x)) : [g]));
   const twice = MUTATIONS.filter((m, k) => MUTATIONS.findIndex((n) => n.name === m.name) !== k).map((m) => m.name);
