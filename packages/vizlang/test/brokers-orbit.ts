@@ -150,7 +150,7 @@ const isBudget = (r: Result) => r.result === "inconclusive" && r.cut === undefin
  *  step that does. */
 const levelOf = (r: Extract<Result, { result: "violation" }>) => r.steps.length - 1 - (r.kind === "obligation" || r.kind === "deadlock" || (r.kind === "runtime_error" && r.detail.startsWith("in this state")) ? 0 : 1);
 /** A budget at which a search that spent the smaller one is compared again. */
-const MORE = 4;
+const MORE = 8;
 /** The external at whose call a run was cut. (The conversation may be another one: the modes meet the cuts in their own orders.) */
 const cutAt = (x: string | undefined): string => { const m = /the call (\w+)\(/.exec(x ?? ""); if (!m) throw new Error(`a cut that names no call: ${x}`); return m[1]; };
 /** What differs between the modes that must not, or null; and what was met. "compared": both searches ended by themselves. */
