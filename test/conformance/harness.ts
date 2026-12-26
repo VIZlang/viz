@@ -902,7 +902,9 @@ export type Extended =
  * `lose`. That trace holds the original in its queue until the delivery, where the copy held no place, so it may not
  * be a run of the model (`extendedRun` tries it, and keeps it only when it is). A copy the network made whose delivery
  * changed nothing (`noop(k)` of its delivery's step: rejected, or refused for a violation) is left out with that
- * delivery and the `dup` or `resend` that made it (Lemma N of durable-proof.md 4.7). `acts[k]`: step k as it is in the
+ * delivery and the `dup` or `resend` that made it (Lemma N of durable-proof.md 4.7). A message whose text is that of an
+ * earlier one in its reduced queue is delivered as the first of them, the one that viz run lists: a copy left out may have
+ * been what told the two apart, and the state is the same. `acts[k]`: step k as it is in the
  * reduced trace, or null when it is left out; a string when an index cannot be mapped.
  */
 export function withoutUnseen(trace: Trace, ports: RService["ports"], slot: (i: number, key: Value | undefined) => string, lost = false,
@@ -968,6 +970,10 @@ export function withoutUnseen(trace: Trace, ports: RService["ports"], slot: (i: 
   const red = new Map<string, E[]>();
   const r = (k: string) => { let l = red.get(k); if (!l) red.set(k, (l = [])); return l; };
   const acts: (Action | null)[] = [];
+  // what the model holds of each element of the reduced queues: its message (the text of one that a broker sent again is
+  // not known here), its id (the original's number, once the model gives it one) and whether it is a copy
+  const text = new Map<number, string>(), held = new Map<E, { id?: number; d: boolean }>();
+  const same = (x: E, y: E) => { const [u, v] = [held.get(x)!, held.get(y)!]; return u.d === v.d && u.id === v.id && text.get(x.o) !== undefined && text.get(x.o) === text.get(y.o); };
   for (let k = 0; k < trace.steps.length; k++) {
     const a = trace.steps[k].act;
     const i = a.port !== undefined ? ports.findIndex((p) => p.name === a.port) : -1;
@@ -979,13 +985,22 @@ export function withoutUnseen(trace: Trace, ports: RService["ports"], slot: (i: 
       const x = at(target[k]);
       if (x < 0) return `a copy to the component made of a message not in the reduced queue (step ${k + 1})`;
       acts.push({ ...a, index: x } as Action);
-      if (e && !gone.has(e)) t.push(e);
+      const h = held.get(t[x])!;
+      if (!ports[i].provided) h.id ??= t[x].o;
+      if (e && !gone.has(e)) { t.push(e); held.set(e, { ...h, d: true }); }
     } else if (e) {
-      if (!gone.has(e)) t.push(e);
+      if (a.type === "env_send") text.set(e.o, JSON.stringify([a.msg, a.values]));
+      if (!gone.has(e)) { t.push(e); held.set(e, { ...(ports[i].dedup ? { id: e.o } : {}), d: a.type !== "env_send" }); }
       acts.push(a);
     } else if (a.type === "deliver" || (a.type === "lose" && a.queue === "to_component")) {
-      const x = at(target[k]);
+      let x = at(target[k]);
       if (x < 0) return `a ${a.type} on '${a.port}' of a message not in the reduced queue (step ${k + 1})`;
+      if (a.type === "deliver") {
+        const y = t[x], h = held.get(y)!, first = t.findIndex((z) => same(z, y));
+        if (first >= 0 && first < x) { t[x] = t[first]; x = first; }
+        // (rule 2: a copy taken before its original leaves the original as the copy)
+        if (h.d && h.id !== undefined) { const o = t.find((z) => held.get(z)!.id === h.id && !held.get(z)!.d); if (o) held.get(o)!.d = true; }
+      }
       t.splice(x, 1);
       const act = { ...a, index: x } as Action;
       if (a.type === "deliver" && x === 0) delete (act as { index?: number }).index;
@@ -1192,7 +1207,8 @@ export function faultFree(pair: Pair, steps: Trace["steps"]): string | null {
       const { index: _, ...b } = a as Action & { index?: number };
       const y = B.step(t, b as Action, externals);
       if (said(y) !== said(r)) return `${at}: ${said(r)}, and without faults ${said(y)}`;
-      if (r.k !== "ok" || y.k !== "ok") return k === steps.length - 1 ? null : `${at}: ${said(r)}, and the trace goes on`;
+      // (only a violation ends a trace: any other result is a step that neither run made)
+      if (r.k !== "ok" || y.k !== "ok") return r.k !== "violation" ? `${at}: ${said(r)}, so neither run makes the step` : k === steps.length - 1 ? null : `${at}: ${said(r)}, and the trace goes on`;
       s = r.state;
       t = y.state;
       for (const [j, p] of B.ports.entries()) for (;;) {

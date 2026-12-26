@@ -5,10 +5,12 @@
 //   npx tsx scripts/ci-parts.ts --part NAME  runs a part, one test after another up to the first that fails, as npm does
 // Nothing has to be added here for a new test: what is not split or listed below is in the part `general`. test/ci-parts.ts tests the check.
 //
-// Measured (two runs of 2026-12-23 and 24, on GitHub's runner with 4 processors): test/durable-runtime.ts --quick takes 86 to
-// 104 minutes, nearly all in its 747 mutations, and all the rest 19 to 26; the start of a job (install and build) takes less than
-// one. So that suite is split, by its own --shard. The rest has grown since to some 40 minutes, and the longest of it are a part
-// of their own, `long`. Each run of a part ends with the time of each test, to choose the numbers and the list again.
+// Measured (a run of 2026-12-26, on GitHub's runner with 4 processors; the start of a job, install and build, takes less than one
+// minute). The four parts of test/durable-runtime.ts --quick, split by its own --shard, take 14, 12, 17 and 17 minutes: the first has the
+// gates on the code too, and each a fourth of the 1,092 mutations. All the rest takes 84: 31 of them the part `general`, and 30 one
+// test, test/differential/run-timed.ts --entries, with whose other runs the part `long` takes 33. So the other long tests (20 minutes)
+// are beside the parts of the split suite, some 20 minutes each then, and that one test is what the slowest job waits for. Each run of a
+// part ends with the time of each test, to choose the numbers and the lists again.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -21,13 +23,23 @@ export interface Part { name: string; commands: Command[] }
 export interface Split { test: string; name: string; parts: number }
 export const SPLIT: readonly Split[] = [{ test: "test/durable-runtime.ts", name: "durable-runtime", parts: 4 }];
 /** the tests of the part `long`, with whatever options they are run */
-export const LONG: readonly string[] = ["test/parallel.ts", "test/differential/run-timed.ts", "test/encode-timed.ts", "test/conformance/conformance.ts", "test/tz-host.ts", "test/frontend.ts", "test/durable-l0.ts", "test/honest-peers.ts"];
+export const LONG: readonly string[] = ["test/differential/run-timed.ts"];
+/** the tests run beside a part of a split one, by the name of the part, with whatever options they are run */
+export const BESIDE: Readonly<Record<string, readonly string[]>> = {
+  "durable-runtime-1": ["test/parallel.ts", "test/encode-timed.ts"],
+  "durable-runtime-2": ["test/durable-l0.ts", "test/tz-host.ts"],
+  "durable-runtime-3": ["test/honest-peers.ts"],
+  "durable-runtime-4": ["test/frontend.ts", "test/conformance/conformance.ts"],
+};
 
-export function partsOf(all: readonly Command[], split = SPLIT, long = LONG): Part[] {
+export function partsOf(all: readonly Command[], split = SPLIT, long = LONG, beside = BESIDE): Part[] {
   const of = (c: Command): Split | undefined => split.find((s) => s.test === c.words[0]);
   const rest = all.filter((c) => !of(c)), isLong = (c: Command): boolean => long.includes(c.words[0]!);
-  return [{ name: "general", commands: rest.filter((c) => !isLong(c)) }, { name: "long", commands: rest.filter(isLong) }, ...split.flatMap((s) => Array.from({ length: s.parts }, (_, i) => ({
-    name: `${s.name}-${i + 1}`, commands: all.filter((c) => of(c) === s).map((c) => ({ ...c, name: `${c.name} --shard ${i + 1}/${s.parts}`, words: [...c.words, "--shard", `${i + 1}/${s.parts}`] })),
+  // (one beside a part that does not exist is in none, which `uncovered` finds)
+  const placed = Object.values(beside).flat();
+  return [{ name: "general", commands: rest.filter((c) => !isLong(c) && !placed.includes(c.words[0]!)) }, { name: "long", commands: rest.filter(isLong) }, ...split.flatMap((s) => Array.from({ length: s.parts }, (_, i) => ({
+    name: `${s.name}-${i + 1}`, commands: [...all.filter((c) => of(c) === s).map((c) => ({ ...c, name: `${c.name} --shard ${i + 1}/${s.parts}`, words: [...c.words, "--shard", `${i + 1}/${s.parts}`] })),
+      ...rest.filter((c) => beside[`${s.name}-${i + 1}`]?.includes(c.words[0]!))],
   })))];
 }
 
@@ -61,7 +73,7 @@ const CHECKS = ["npm run typecheck", "scripts/tz-check.sh", RUN];
 const GATE = ["        run: |", '          echo "$RESULTS"', '          for r in $RESULTS; do [ "$r" = success ] || exit 1; done'].map((l) => l.slice(4)).join("\n");
 
 /** What is wrong with the workflow, read as text: it is written in the plain form that this knows, and any other is refused. */
-export function wrongIn(yml: string, all: readonly Command[], parts: readonly Part[], long = LONG): string[] {
+export function wrongIn(yml: string, all: readonly Command[], parts: readonly Part[], long = LONG, beside = BESIDE, split = SPLIT): string[] {
   const wrong: string[] = [], lines = yml.replaceAll("\r\n", "\n").split("\n").filter((l) => !/^\s*(#|$)/.test(l)).map((l) => l.replace(/\s+$/, ""));
   const at = lines.indexOf("jobs:"), jobs = new Map<string, string[]>();
   if (at < 0) return ["the workflow has no line 'jobs:'"];
@@ -85,7 +97,8 @@ export function wrongIn(yml: string, all: readonly Command[], parts: readonly Pa
     if ((runs > 0) !== j.some((l) => l.startsWith("    part: "))) wrong.push(`the job '${n}' has a list of parts and does not run them, or has none`);
     else if (runs > 1) wrong.push(`the job '${n}' runs its parts ${runs} times`);
   }
-  for (const t of long) if (!all.some((c) => c.words[0] === t)) wrong.push(`the list of the long tests has '${t}', which is no test of the scripts`);
+  for (const [list, tests] of [["long", long], ["split", split.map((s) => s.test)], ...Object.entries(beside).map(([part, ts]) => [`'${part}'`, ts] as const)] as const)
+    for (const t of tests) if (!all.some((c) => c.words[0] === t)) wrong.push(`the list of the ${list} tests has '${t}', which is no test of the scripts`);
   return [...wrong, ...uncovered(all, lists, parts)];
 }
 

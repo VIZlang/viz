@@ -1613,9 +1613,14 @@ queue of `σ` is empty; and in each conversation of `σ` the peer's state is the
 - *The names.* The name that `new` gave in `ρ`, or that a peer brought in, is in no part of `ρ`'s state, so in no part of
   the component's in `σ`. One place in `σ` may still hold it: the last message of a client (kept for rule 8 alone), where in
   `ρ` a later message, left out of `σ`, has replaced it, with the `dedup` record, the memo entry or the used key that
-  lives as long as it. No step of `σ` reads that message, since `σ` has no `resend`. Opaque values are only compared for
-  equality, so giving that value another name from there on changes no outcome, and no event but for the name: `σ` is a run of
-  the model up to that renaming, under which a property has the same truth, since no monitor holds the old value.
+  lives as long as it. No step of `σ` reads that message, since `σ` has no `resend`. There `σ` gives the value another name
+  from there on. An opaque value is only compared for equality, so any name that `σ` does not hold serves. An `ordered`
+  value takes a new value in the same place of the order among those that the component's part holds: the values are the
+  decimals, so there is one, not held by `σ`, below them all, between any two and above them all, and the client of the
+  model may pick a new one in each gap (`gaps`, lang/ordered.ts). So the names of `σ` keep the equalities and the order of
+  those of `ρ`, step by step, and a program that only compares them does the same: no outcome changes, and no event but
+  for the name. `σ` is a run of the model up to that renaming, under which a property has the same truth, since no
+  monitor holds the old value.
 - *An output.* The peer is in the state that the component sent from, so its protocol takes the message: it receives it,
   and the queue is empty again. A timer and a timeout depend on the component's part only; a timeout empties a queue that
   in `σ` is empty.
@@ -1648,10 +1653,12 @@ the ids of such a port are kept as on any other, for Q10).
 G1' replays the construction: for each run of G1, `ρ'` is the trace with each counted copy as `dup` right after the
 step that appended its message and its delivery as `env_receive` once it is first in its queue, run in `viz run`
 (`extendedRun` in test/conformance/harness.ts). What it promises: every event and state of the component is that of a run
-of the model without faults, and each message handed again is a true copy of one not yet settled, counted before it is
-handed and reported when it is beyond the `dup` budget. Three parts show it, none on the runtime's word alone.
-*Each copy, in every run:* the messages handed are those that the store holds under the unit's keys; the count's commit
-right before a unit handed again names exactly their ids; and no run makes two counts with no hand-off between them.
+of the model without faults, and each message handed again is a true copy of one of the first unit of its queue not yet
+settled, counted before it is handed and reported when it is beyond the `dup` budget. Three parts show it, none on the runtime's word alone.
+*Each copy, in every run:* the unit handed, the first time too, is the first of its queue that the store holds unsettled,
+as the harness reads it from the store's own list, so the copies are where L5 puts them; its messages are those that the
+store holds under its keys; the count's commit right before a unit handed again is of its port, and names exactly their
+ids; and no run makes two counts with no hand-off between them.
 *The budget, in every run:* the harness counts for itself, against the service's budgets, the copies that the transport
 got and those that a count named (a crash may cut the hand-off of these), each with the input copies that the step took
 again. The second number is beyond a budget exactly when the runtime reported a breach, and the first only then.
@@ -1659,7 +1666,9 @@ again. The second number is beyond a budget exactly when the runtime reported a 
 then one was. Only where the peer's side of `ρ'` cannot be replayed is `σ` of Lemma S, run beside the trace
 (`faultFree`), taken in place of `ρ'`: at a `dup` or a `resend` without budget, where the trace's own copy spent what the
 runtime rightly did not (Lemma N, or a copy that a timeout discarded); at a peer's send that is not enabled, since a copy
-moved that peer; and at an index of the trace that has no place in `ρ'`. No other refusal is excused. A counted copy may
+moved that peer; and at an index of the trace that has no place in `ρ'`. No other refusal is excused. On a service with
+a broker, on any port, Lemma S is not shown, and such a run is not comparable: the gate counts it as such, and its copies
+and its budget are checked as in every run. A counted copy may
 end with the queue that a timeout empties, if it was counted before the timeout's commit; one counted after it is a
 failure, and so is a count that names no message the runtime appended. The copies to the component the trace's
 network made and never delivered (lost, discarded by a timeout, or in flight at the end) are left out of `ρ'`: the
@@ -1669,7 +1678,9 @@ saw one message, and the run it saw spent neither fault (the copy held no place 
 does until the delivery, so the trace without them is tried, and kept only when `viz run` takes it or refuses it for
 want of budget). So is a copy whose delivery changes nothing, with the `dup` or `resend` that made it (Lemma N): its
 delivery rejected, as `viz run` runs the trace, or the trace's last step refused for a violation. A refusal beyond
-`max` is not one (its event `~Refused` is observed by the properties). A run whose network duplicates a message
+`max` is not one (its event `~Refused` is observed by the properties). Without the copies left out, two messages of a queue
+may have the same text where `ρ` told them apart: `ρ'` delivers the first of them, the one that the model lists, and the
+state is the same. A run whose network duplicates a message
 of the component (a `dup` on a queue from the component) on a port whose budget the runtime's copies spend is outside
 EA6, and is excused only then: any other refusal in a run without such a copy fails G1', with what `viz run` said, and
 where `σ` was tried, with what differs in it. A replay counts only when it reaches the end of `ρ'`:
