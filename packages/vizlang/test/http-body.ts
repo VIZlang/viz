@@ -59,6 +59,7 @@ async function wrong(H: Adapter, generated: Generated): Promise<string | null> {
       if (over.connection !== "close") return `${of}the connection of a body too large stays open`;
       // (ended at once: its end may come before the connection is closed)
       const ended = await post(server.url, bodyOf(cap + 1)).catch((e: Error) => e);
+      if (ended instanceof Error && !["ECONNRESET", "EPIPE"].includes((ended as NodeJS.ErrnoException).code ?? "")) return `${of}a body of ${cap + 1} bytes that has ended: ${ended.message}`;
       if (!(ended instanceof Error) && ended.status !== 413) return `${of}a body of ${cap + 1} bytes that has ended is answered ${ended.status}`;
       if (taken() !== 1) return `${of}a body too large was delivered`;
       const after = await post(server.url, [Buffer.from("{}")]);
@@ -78,6 +79,7 @@ const MUTATIONS: [string, string, string][] = [
   ["the body has no cap", "if (size > cap) { refuse(); return; }", ""],
   ["a body of the cap itself is refused", "if (size > cap)", "if (size >= cap)"],
   ["the option is not read", "maxBody = bodyCap(opts.maxBody)", "maxBody = bodyCap(undefined)"],
+  ["a body too large that has come whole has no answer", "tooLarge(); };", "setImmediate(() => { if (!req.complete) tooLarge(); }); };"],
   ["the connection stays open", '{ connection: "close" }', "{}"],
 ];
 
