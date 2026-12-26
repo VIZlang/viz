@@ -19,15 +19,22 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     ],
   },
   {
-    proof: "a used key opens nothing, so a conversation of it is over, and is kept only while one of its messages is in flight (tidy): the next line then says the same",
+    proof: "without a broker a conversation in which the client may not send its message has a full queue or a used key, and is then kept only while one of its messages is in flight (tidy): the next line then says the same",
     names: [
-      "checkState: !this.usedKey(s, i, c.k) -> true",
+      "toCome: this.maySend(s, i, c) -> true",
+    ],
+  },
+  {
+    proof: "only a broker keeps a message (`rd`), and no program here has one; and no used key is null, so the key null is free",
+    names: [
+      "freeKey: c.k === k -> true",
+      "toCome: this.kind[i] === \"keyed\" -> false",
     ],
   },
   {
     proof: "only a provides port has used keys (RR6), and a keyed one is of a component without instances: no state of it has the key of an instance, and no used key is undefined",
     names: [
-      "checkState: this.kind[i] === \"inst\" -> true",
+      "toCome: this.kind[i] === \"inst\" -> true",
     ],
   },
   {
@@ -188,10 +195,8 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
   {
     proof: "a full queue has a message, and with one in flight both answers are yes on the next line",
     names: [
-      "checkState: used(c.ci) < p.contract.queue -> true",
-      "checkState: used(c.ci) < p.contract.queue -> <=",
-      "checkState: used(s.ci[i]) < p.contract.queue -> true",
-      "checkState: used(s.ci[i]) < p.contract.queue -> <=",
+      "toCome: used(s.ci[i]) < p.contract.queue -> true",
+      "toCome: used(s.ci[i]) < p.contract.queue -> <=",
     ],
   },
   {

@@ -1057,10 +1057,10 @@ export class Semantics {
     };
     // F9': a conversation kept for a redelivery alone takes no room, and its key may open another
     const open = cs.some(awaits) ? cs.filter((c) => !awaits(c)) : cs;
-    for (const c of open) if (!c.rd && !this.held(s, i, c) && used(c.ci) < p.contract.queue && !this.usedKey(s, i, c.k)) sends(c.ev, this.keyProp(i, c.k));
-    if (open.length < this.room(i) && !this.held(s, i, null)) {
+    for (const c of open) if (this.maySend(s, i, c)) sends(c.ev, this.keyProp(i, c.k));
+    if (this.mayOpen(s, i)) {
       const keys = kind === "exchange" ? [null] : kind === "inst" ? [s.ik!] : values(p.contract.key!.type).filter((v) => v !== null && !open.some((c) => c.k === v));
-      for (const k of keys) if (!this.usedKey(s, i, k) && !cs.some((c) => c.k === k && c.rd)) sends(p.contract.initial, this.keyProp(i, k));
+      for (const k of keys) if (this.freeKey(s, i, k)) sends(p.contract.initial, this.keyProp(i, k));
     }
     for (const c of cs) if (c.co.length) out.push({ type: "env_receive", port, ...this.keyProp(i, c.k) });
     for (const c of cs) if (c.ci.length && !this.noPlace(s, i, c)) this.delivers(i, c.ci[0], { type: "deliver", port, ...this.keyProp(i, c.k) }, out);
@@ -1187,6 +1187,11 @@ export class Semantics {
   // ---- the messages that wait at a broker, in the search (f9-redelivery-proof.md, "What the search forgets")
   /** Whether the peer of keyed port `i` may open a conversation: those that only a broker still has take no room */
   mayOpen(s: State, i: number): boolean { return s.cv![i].filter((c) => !awaits(c)).length < this.room(i) && !this.held(s, i, null); }
+  /** Whether a conversation of the key `k`, which no conversation in progress has, may be opened: the broker keeps no message of it, and `key fresh` allows it.
+   *  (These three say what a peer may send, for `enabledConv` and for `checkState`: test/broker-ledger.ts compares the two.) */
+  private freeKey(s: State, i: number, k: Value): boolean { return !this.usedKey(s, i, k) && !s.cv![i].some((c) => c.k === k && c.rd); }
+  /** Whether the peer may send one more message of its own in the conversation `c`, if the contract has one there */
+  private maySend(s: State, i: number, c: Conv): boolean { return !c.rd && !this.held(s, i, c) && used(c.ci) < this.ports[i].contract.queue && !this.usedKey(s, i, c.k); }
   /** Whether `c` stands for a waiting message without its key */
   private nameless(i: number, c: Conv): boolean { return this.kind[i] === "keyed" && c.k === null; }
   /** What tells two messages kept without their keys apart */
@@ -2172,22 +2177,18 @@ export class Semantics {
     }
   }
 
-  /** docs/spec.md "Checks on a state": the reads (item 9), then obligation, then deadlock (goals are checked over the
-   *  whole graph). A read action is neither of the actions these look for: it changes no state. */
-  checkState(s: State): { kind: "obligation"; property: string } | { kind: "deadlock" } | ({ kind: "runtime_error" } & ReadError) | null {
-    const rd = this.checkReads(s);
-    if (rd) return rd;
-    // an action that is not a fault, and of those one that is not a client's new message (rule 1 on a provides port)
+  /** What is still to come in `s`. `free`: an action that is not a fault. `quiet`: one of those that is not a client's new message either (rule 1 on a
+   *  `provides` port). A read changes no state, and a clock that moves is nothing by itself. */
+  toCome(s: State): { free: boolean; quiet: boolean } {
     let free = false, quiet = false;
     const peerSends = (p: RPort, st: string) => [...p.contract.trans.get(st)!.keys()].some((dm) => dm[0] === Semantics.peerSendDir(p));
     this.ports.forEach((p, i) => {
       if (this.kind[i] !== "plain") {
         const cs = s.cv![i].filter((c) => !awaits(c));
-        // (a new key is never a used one; the key of an instance may be. A broker sends only where the port has a place, rule 5. A port with
-        // `cap` conversations has one that the component is not in: something of it is on its way)
-        const can = (cs.length < this.cap(i) && !this.held(s, i, null) && peerSends(p, p.contract.initial) && !(this.kind[i] === "inst" && this.usedKey(s, i, s.ik))) || cs.some((c) => !c.rd && !this.held(s, i, c) && used(c.ci) < p.contract.queue && peerSends(p, c.ev) && !this.usedKey(s, i, c.k));
+        // (a keyed port has always a new key, which is free)
+        const can = (this.mayOpen(s, i) && (this.kind[i] === "keyed" || this.freeKey(s, i, this.kind[i] === "inst" ? s.ik! : null)) && peerSends(p, p.contract.initial)) || cs.some((c) => this.maySend(s, i, c) && peerSends(p, c.ev));
         if (can) { free = true; if (!p.provided) quiet = true; }
-        // (F9': the end of a message that had its last delivery is still to come, as a message in flight)
+        // (F9': the end of a message that had its last delivery is still to come, as a message in flight. A message with no place, `noPlace`, counts too: f9-redelivery-proof.md, "What is still to come")
         if (cs.some((c) => c.ci.length || c.co.length) || s.cv![i].some((c) => this.ends(i, c))) free = quiet = true;
         return;
       }
@@ -2195,6 +2196,15 @@ export class Semantics {
       if (s.co[i].length || s.ci[i].length) free = quiet = true;
     });
     if (this.timed && this.armed(s)) free = quiet = true;
+    return { free, quiet };
+  }
+
+  /** docs/spec.md "Checks on a state": the reads (item 9), then obligation, then deadlock (goals are checked over the
+   *  whole graph). A read action is neither of the actions these look for: it changes no state. */
+  checkState(s: State): { kind: "obligation"; property: string } | { kind: "deadlock" } | ({ kind: "runtime_error" } & ReadError) | null {
+    const rd = this.checkReads(s);
+    if (rd) return rd;
+    const { free, quiet } = this.toCome(s);
     if (!quiet) {
       const open = this.service.properties.findIndex((pr, i) => pr.p.k === "respond" && pr.p.within === undefined && (s.mon[i] as Value[])[pr.forEach ? 2 : 0] === 1);
       if (open >= 0) return { kind: "obligation", property: this.service.properties[open].name };

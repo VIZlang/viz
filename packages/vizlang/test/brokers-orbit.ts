@@ -59,6 +59,11 @@ const directed: Program[] = [
   load("no reply, max 3", worker(R, "", "", "provides jobs: Deliver max 3"), handler("")),
   alive(load("no reply, max 3", worker(R, "", "", "provides jobs: Deliver max 3"), handler("")), "no reply, max 3, and another client"),
   load("two goals never reached", worker(R, "  goal g1: reach jobs!Nack, jobs!Ack\n  goal g2: reach jobs!Nack\n"), handler("send jobs[m]!Ack")),
+  // goals that no run reaches: the whole search is made, and it is wide
+  alive(load("a goal never reached, no answer, max 3", worker(`${R}`, "  goal g: reach jobs!Nack\n", "", "provides jobs: Deliver max 3"), handler(""))),
+  alive(load("a goal never reached, no answer, dead_letter 2, max 2", worker(`${R}, dead_letter 2 on jobs`, "  goal g: reach jobs~DeadLetter, jobs!Ack\n", "", MAX2), handler(""))),
+  load("a goal never reached, the first two jobs kept", worker(R, "  goal g: reach jobs!Ack, jobs!Nack\n", "", "provides jobs: Deliver max 3"), handler("if size(held) < 2 or m in held { add m to held } else { send jobs[m]!Ack }", "  var held: set MsgKey max 2\n")),
+  load("a goal never reached, bodies of integers", sub(worker(`${R}, loss 1 on jobs`, "  goal g: reach jobs!Ack\n", "", MAX2), ["type Body = opaque", "type Body = int[0..1]"]), handler("send jobs[m]!Nack")),
   load("a timeline of the component", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = int[0..0]\ntype H = timeline"]), "component W for Worker { var h: H  on jobs[m]?Job(b) { h = now(H)  send jobs[m]!Ack } }"),
   load("a timeline, two Nacks", sub(worker(R, "  property p: at_most 1 jobs!Nack\n", "", MAX2), ["type Body = opaque", "type Body = int[0..0]\ntype H = timeline"]), "component W for Worker { var h: H  on jobs[m]?Job(b) { h = now(H)  send jobs[m]!Nack } }"),
   load("a date clock", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = int[0..0]\ntype D = date 1d in @2026-01-01 .. @2026-01-02 zone +00:00"]), "component W for Worker { var d: D  on jobs[m]?Job(b) { d = now(D)  send jobs[m]!Ack } }"),
@@ -200,7 +205,7 @@ if (!find) {
     return compared;
   };
   const part = (n: number) => Math.floor(opt.count * n);
-  over([...directed, ...programs], "the corpus", { compared: 36, proved: 20, violation: 13, "unreachable goal": 1, "with time": 3, "a cut": 1, "with a timeline": 2, "fewer states": 8 });
+  over([...directed, ...programs], "the corpus", { compared: 36, proved: 20, violation: 13, "unreachable goal": 5, "with time": 3, "a cut": 1, "with a timeline": 2, "fewer states": 8 });
   const done = over(random.map((x) => x.p), "random programs", { compared: part(0.65), proved: part(0.15), violation: part(0.3), "a cut": 1, "unreachable goal": part(0.03), "with time": part(0.05), "fewer states": part(0.18) });
   const f = features(random.filter((x) => done.has(x.p)).map((x) => x.g), [...FEATURES, "time", "a long run", "a loop whose order matters"], 1);
   line(!f.few.length, `what those compared have: ${f.text}${f.few.length ? `; none has ${f.few.join(", ")}` : ""}`);

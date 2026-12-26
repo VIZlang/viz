@@ -113,7 +113,14 @@ which the give-up breaks a property was a deadlock for `viz run`. A client's rea
 a state on arrival as well.
 
 A new message is to come only where rule 3 lets the broker send it. So a component that keeps a job without an answer, and has no other place, is in a deadlock while the
-broker has a delivery left, whether it is one for all the keys or one `per` key.
+broker has a delivery left, whether it is one for all the keys or one `per` key. Nor may it send a new message of a key while it keeps one of that key: on the
+port of an instance there is no other key. `enabled` and `checkState` read the same conditions (`mayOpen`, `freeKey`, `maySend`), and
+`test/broker-ledger.ts` compares the two in each state of its programs. One difference is left: a message on its way for which the port has no place is not
+delivered, and `checkState` counts it as to come. No failure is lost. *Proof.* Take a run to a state in which nothing else is to come, and leave out the sends of
+the messages that wait so. Nothing took these messages, so the other steps are still possible, and they lead to the same component with the
+same places taken: no new message comes there either. What can be to come in that state is the end of a message that had its last delivery; it needs no place, and
+after it nothing is. So the deadlock, or the missing answer, is found on that run. ∎ If `checkState` did not count such a message, a state in which the
+broker still owes a dead letter could be reported as a missing answer, only because a copy is waiting.
 
 ## 3. What the search forgets
 
@@ -278,7 +285,7 @@ A program is `inconclusive` more often on random programs because many of them l
 
 **After the approval.** (1) The broker sends the next message of a key that it gave up on, also while the component still works on it. (2) The end of a message
 with no answer to its last delivery is still to come, so its state is no deadlock and not at rest.
-(3) A new message is to come only where the port has a place. (4) With reads, a state is checked before the reads in it, as `viz run` does.
+(3) A new message is to come only where the port has a place, and under no key of a message that the broker keeps. (4) With reads, a state is checked before the reads in it, as `viz run` does.
 Each kind that turns, against the approved results:
 
 | Program (`dead_letter 1`, unless it says another) | Approved | Now | By |
@@ -293,7 +300,9 @@ Each kind that turns, against the approved results:
 | the same; `for each k: after jobs[k]?Job respond jobs[k]!Ack or jobs[k]!Nack` | obligation, 2 steps | deadlock, 2 steps (both hold) | 3 |
 | no broker, a `read N`, a component that never answers; `after cli?Go never cli@N` | violation of the property, 3 steps | deadlock, 2 steps | 4 |
 | the same, with `after cli?Go respond cli!Ack` too | violation of the property, 3 steps | obligation, 2 steps | 4 |
-| the last two with a broker port | internal error | deadlock or obligation, 2 steps | 4 |
+| the last two with a broker port, `redeliver` alone or `dead_letter 2` | internal error | deadlock or obligation, 2 steps | 4 |
+| the same with `dead_letter 1`, per key; the property alone | internal error | violation of the property, 3 steps: by (2) the first state is no deadlock | 2 |
+| a component per key that answers `Nack`, `redeliver` alone or `dead_letter 2`, and a second port whose client asked and waits | proved | deadlock, 5 steps | 3 |
 
 With `dead_letter 2` a component per key that never answers is a deadlock as before. Of the 46 programs none turns. Of the 457, 27 turn (26 in the
 native mode): 16 of them, in either mode, are a deadlock now, by (3), and more run out of their 4,000 states, since the search has more to look at.
@@ -329,6 +338,17 @@ That the broker keeps to its declaration is the assumption of docs/spec.md's tab
   11 s in the native mode for 8,000 states. With (a) the number of conversations has a bound, and so has that cost.
 - **J4, layer C of item 3** (docs/design/item3-proof.md, section 7) was proved for the rules of F9 and is not built. Its proof has
   to be made again on the ledger before it is.
+- **J5, a forgotten key that another waiting message has in its body. A wrong result.** A message A waits, and nothing names its key; a message B
+  waits too, is kept (R1), and has A's key as a value of its body. The search forgets A, and the value is still in the state, so it is offered as the key of a new
+  message, which the broker of `E` does not send while it has A. Lemma X does not hold there: its proof takes the value for a new one. The trace has no return
+  in it, so Lemma R does not look at it either. Seen: a goal that only such a step reaches is `proved` (on 0.1 it was `unreachable_goal`), and a property that only
+  such a step breaks ends in an internal error, "viz run does not reproduce the counterexample". A property that is `proved` is not affected: Lemma S holds. The
+  program needs a body field of an opaque type; with the type of the key it shows the wrong goal, and with another type the internal error, since the search
+  offers one list of names to all the opaque types. The memo of a pure external may hold such a value too. Solutions: (a) keep the key alone of a forgotten message
+  while the state has its name: a list with a bound, since the names in a state have one. A new message may take the key only as a return, which Lemma R looks at,
+  and without `dead_letter` not at all; (b) treat every new message with such a key as a return: no new part of the state, but more second searches, which may
+  be `inconclusive`; (c) keep A whole: exact, but the bodies may name each other in a chain, and Lemma F fails. Recommended: (a). Lemmas S, X, R and F have to be
+  proved again for it.
 - **F9'-5, a redelivery over HTTP that has the id of a request on record.** The adapters tell a client's retry by its
   `Idempotency-Key` (in durable mode, by its `Message-Id` too), and answer it from what they answered first. A redelivery has both
   ids of the message, so it is answered from the record after a `Nack` that the broker took: the handler does not run, no reply is

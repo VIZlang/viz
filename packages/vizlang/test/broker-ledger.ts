@@ -2,16 +2,20 @@
 // against the one that forgets nothing, the bound of the conversations against no bound, and mutations of each rule.
 //   --count N, --seed S   random programs for each part (default 40), and the first seed
 //   --find                every mutation on every program: the list of what finds it
+import fs from "node:fs";
 import { parseArgs } from "node:util";
 import type { CheckOptions } from "../src/check/explore.js";
 import { check, runComponent, type OracleResult } from "../src/check/oracle.js";
 import { disposePools, parStats } from "../src/check/par.js";
 import { Renderer } from "../src/run/render.js";
-import { Semantics, searchHooks, type State } from "../src/run/step.js";
-import { load } from "./broker-corpus.js";
+import type { RType, Value } from "../src/lang/typecheck.js";
+import { isFault, Semantics, searchHooks, type State } from "../src/run/step.js";
+import { corpus, load } from "./broker-corpus.js";
 import { Explorer } from "./broker-explorer.js";
 import { BELL, CLOCK, component, deliver, ledgerPrograms, service, type LedgerProgram } from "./broker-ledger-programs.js";
 import { Broker, compare, source, Steps, type Setup, type Transition } from "./broker-model.js";
+import { generateBroker } from "./broker-random.js";
+import { generateFrontend } from "./differential/generate-frontend.js";
 import { eachMutant, type Mutation } from "./mutant.js";
 
 const { values: args } = parseArgs({ options: { count: { type: "string", default: "40" }, seed: { type: "string", default: "1" }, find: { type: "boolean", default: false } } });
@@ -82,6 +86,53 @@ function parallel(run: Check, p: LedgerProgram, stats = parStats): string | null
   return stats.fallbacks !== back ? "the search fell back to one thread" : stats.chunks === chunks ? "no state was sent to a worker" : null;
 }
 
+// ------------------------------------------------------------------ what is still to come
+/** Two ports of one component, one of them or both with a broker, for all the keys or one `per` key, with reads or time or none: what `checkState` says
+ *  of a state depends on the places, the keys and the queues of both. */
+function twoPorts(n: number): { name: string; svc: string; comp: string } {
+  const { rnd, pick } = random(n), per = rnd(2) === 0, at = per ? "" : "[m]", time = rnd(4) === 0, read = rnd(4) === 0, both = rnd(3) === 0, max = () => (per ? "" : ` max ${1 + rnd(2)}`);
+  const contract = (name: string, broker: boolean) => {
+    const after = pick(["D", "D", "R", "X"]), last = broker ? "Nack" : "Bye", wants = after === "X"; // (a second answer after the Ack)
+    return `contract ${name} { key m: K  message Job  message Ack  message Nack${wants && !broker ? "  message Bye" : ""}${read ? "  read N: int[0..1]" : ""}  queue ${1 + rnd(2)}
+  protocol { initial R  R ? Job -> W  W ! Ack -> ${after}  W ! Nack -> ${pick(["R", "D"])}${wants ? `  X ! ${last} -> D` : ""} } }`;
+  };
+  const freedom = (p: string) => [`redeliver on ${p}`, ...(rnd(3) ? [`dead_letter ${1 + rnd(2)} on ${p}`] : []), ...(rnd(3) ? [] : [`loss 1 on ${p}`]), ...(rnd(3) ? [] : [`dup 1 on ${p}`])].join(", ");
+  const says = (p: string) => pick(["", "", `send ${p}${at}!Ack`, `send ${p}${at}!Nack`, `if n == 0 { n = 1  send ${p}${at}!Ack }`, `if n == 0 { n = 1 } else { send ${p}${at}!Nack }`]);
+  return { name: `two ports, ${n}`, svc: `type K = opaque\n${contract("A", true)}\n${contract("B", both)}
+service W { provides a: A${max()}  provides b: B${max()}  faults { ${freedom("a")}${both ? `, ${freedom("b")}` : ""} }  ${time ? "time { timer lag 1ms }" : ""}  ${pick(["", "property p: after b?Job respond b!Ack", "property p: after a?Job respond a!Ack or a!Nack", read ? "property p: never b@N" : ""])} }`,
+    comp: `component C for W ${per ? "per m: K " : ""}{ var n: int[0..1] = 0  ${read ? "read N = n  " : ""}${time ? "timer T  on T { }  " : ""}on a${at}?Job { ${says("a")}${time ? "  start T after 5ms" : ""} }  on b${at}?Job { ${says("b")} } }` };
+}
+const frontend = (n: number) => { const x = generateFrontend(n); return { name: `a frontend's program ${n}`, svc: x.service, comp: x.component }; };
+/** `checkState` says from the state whether anything is still to come, and `enabled` lists it: the two on each state of the search of `p`. `n` counts the states, and
+ *  those with nothing to come. Null, or a state in which they differ. */
+function coming(run: Check, Sem: typeof Semantics, p: { svc: string; comp: string }, n = { states: 0, rest: 0, stuck: 0, refused: 0 }, maxStates = 400, brokers?: "native"): string | null {
+  const proto = Sem.prototype, was = proto.toCome;
+  let bad: string | null = null;
+  const values = (t: RType): Value[] => (t.k === "opaque" ? [null, "#new"] : t.k === "enum" ? t.values : t.k === "bool" ? [false] : [0]);
+  proto.toCome = function (this: Semantics, s: State) {
+    const r = was.call(this, s);
+    if (s.dk && s.dk.t[0] < 0) return r; // (a run with a date clock has not started)
+    let free = false, quiet = false;
+    for (const a of this.enabled(s, values)) {
+      if (a.type === "read" || a.type === "move" || (a.type === "tick" && !s.dk!.ta?.some((x) => x !== null))) continue; // (a unit that ends is something where a timer waits for a date)
+      if (a.type === "redeliver") { // the end of a message, after its last delivery
+        const i = this.ports.findIndex((x) => x.name === a.port), c = a.from === undefined ? s.cv![i].find((x) => a.key === undefined || x.k === a.key) : s.cv![i][a.from], most = this.service.broker![a.port].deadLetter;
+        if (!c || most === undefined || !(c.nk! > most || (c.nk! === most && !c.ci.length && !c.co.length))) continue;
+      } else if (isFault(a)) continue;
+      free = true;
+      if (a.type !== "env_send" || !this.ports.find((x) => x.name === a.port)!.provided) quiet = true;
+    }
+    // the one difference: a message with no place is not delivered, and `checkState` counts it as to come (f9-redelivery-proof.md, "What is still to come" has why)
+    if (s.cv?.some((cs, i) => cs.some((c) => c.ci.length && (this as unknown as { noPlace(s: State, i: number, c: unknown): boolean }).noPlace(s, i, c)))) { n.stuck++; free = quiet = true; }
+    n.states++;
+    if (!free) n.rest++;
+    if (free !== r.free || quiet !== r.quiet) bad ??= `to come: ${JSON.stringify(r)}, and by the actions ${JSON.stringify({ free, quiet })}, in ${JSON.stringify(s.cv)}`;
+    return r;
+  };
+  try { const r = run(p.svc, p.comp, { maxStates, brokers }) as OracleResult; if (r.result === "error") n.refused++; } finally { proto.toCome = was; }
+  return bad;
+}
+
 // ------------------------------------------------------------------ the bound
 /** How many dead letters can come after a bell that the component rings once, when it has `given` jobs: at most `most`? */
 function belled(n: number): LedgerProgram & { more: string } {
@@ -147,6 +198,16 @@ if (!args.find) {
   { const w = texts(ledgerPrograms.find((p) => p.name === "a kept message is sent again")!); line(!w, `the texts of a message that comes back without its key${w ? `; ${w}` : ""}`); }
   console.log("[the model written apart, and the step function]");
   { const w = timed("model", () => first(seeds, (n) => model(n))); line(!w, `${count} random programs: the same sequences of events${w ? `; ${w}` : ""}`); }
+  console.log("[what is still to come: checkState, and the actions enabled]");
+  for (const [what, ps, least] of [
+    ["the examples, the cases and the programs of the proof", [...corpus(), ...ledgerPrograms], 100],
+    ["the programs of the table", fs.readFileSync(new URL("./broker-table.jsonl", import.meta.url), "utf8").trim().split("\n").map((x) => JSON.parse(x) as { name: string; svc: string; comp: string }).filter((_x, i) => i % 4 === seed % 4), 15],
+    ["random programs of two ports", Array.from({ length: count * 6 }, (_x, i) => twoPorts(seed + i)), count],
+    ["random programs of other generators", seeds.flatMap((n) => [{ name: `a broker's program ${n}`, ...generateBroker(n) }, frontend(n)]), count / 4],
+  ] as const) {
+    const n = { states: 0, rest: 0, stuck: 0, refused: 0 }, w = timed("to come", () => first([...ps.entries()], ([i, p]) => { const e = coming(check, Semantics, p, n, 400, MODES[i % 2]); return e && `${p.name}: ${e}`; }));
+    line(!w && n.rest >= least && n.refused < ps.length / 4, `${ps.length} ${what}, ${n.refused} refused by the types: the same in ${n.states} states, ${n.rest} of them with nothing to come, ${n.stuck} with a message that has no place${w ? `; ${w.slice(0, 700)}` : ""}`);
+  }
   console.log("[the search, and one that forgets nothing, takes nothing first and has no bound]");
   // (the search that forgets nothing often has no end: then a proof is compared with the states it had, and a violation there is the failure)
   const both = (ps: LedgerProgram[], what: string, hooks: Partial<typeof searchHooks>, least: number, max: number): void => timed(what, () => {
@@ -166,7 +227,7 @@ if (!args.find) {
 // ------------------------------------------------------------------ mutations
 {
   const S = "run/step.ts" as const, K = "check/keyed.ts" as const;
-  type Gate = "programs" | "bound" | "told" | "parallel" | "model" | "texts";
+  type Gate = "coming" | "programs" | "bound" | "told" | "parallel" | "model" | "texts";
   const M: (Mutation & { gate?: Gate; by: string | number })[] = [
     { name: "rule 1: a key in the state is forgotten too", file: S, from: "(named.has(c.k as string) || fields.some", to: "(fields.some", by: "without dedup, each refusal once" },
     { name: "rule 2: always forgotten whole (dead letters seen)", file: S, from: "if (!this.deadSeen(p.name) && (next", to: "if ((next", by: "2 jobs refused, at most 1 dead letters" },
@@ -184,12 +245,15 @@ if (!args.find) {
     { name: "A1: the message on its way holds the place of its own redelivery", file: S, from: "!(x === c && c.rd) && ", to: "", by: "the redelivery overtakes the job" },
     { name: "the last Nack: the give-up at the take", file: S, from: "rd, nk: nk! + 1, ev: p.contract.initial });", to: "rd, nk: nk! + 1, ev: p.contract.initial }); { const d = this.giveUp(i, c, this.keyProp(i, c.k)), v = this.observe(n, d); return v ? { k: \"violation\", kind: \"property\", property: v, state: n, events: [d] } : { k: \"ok\", state: n, events: [d], outcome: \"received\" }; }", by: "2 jobs refused, at most 1 dead letters" },
     { name: "the last Nack: what is on its way is not made stale", file: S, from: "            gone(c);\n            Object.assign", to: "            Object.assign", by: "an Ack after the last Nack says nothing" },
-    { name: "no message of a key while the component works on the one given up", file: S, from: "if (!c.rd && !this.held(s, i, c) && used", to: "if (!c.rd && !(this.brokerOf(port) && c.gu && c.o === 1) && !this.held(s, i, c) && used", by: "a dead letter of a job that was never received" },
+    { name: "no message of a key while the component works on the one given up", file: S, from: "if (this.maySend(s, i, c)) sends", to: "if (this.maySend(s, i, c) && !(this.brokerOf(port) && c.gu && c.o === 1)) sends", by: "a dead letter of a job that was never received" },
     { name: "the end of a job with no answer is not to come", file: S, from: "return this.due(p, c) || (!!c.rd && this.spent(p, c) &&", to: "return this.due(p, c) || (false && this.spent(p, c) &&", by: "the end of a job with no answer is still to come: its dead letter is owed" },
     { name: "the end of a job is to come with a delivery left", file: S, from: "return this.due(p, c) || (!!c.rd && this.spent(p, c) &&", to: "return this.due(p, c) || (!!c.rd &&", by: "with a delivery left, the broker may never send again" },
     { name: "with reads a state is not checked on arrival", file: K, from: "const c = stateFailure(s);\n      if (c) return c;", to: "const c = stateFailure(s);\n      if (c?.kind === \"runtime_error\") return c;", by: "a read in a state where an answer is owed" },
-    { name: "a new message is to come also where the port has no place", file: S, from: "cs.length < this.cap(i) && !this.held(s, i, null) && peerSends", to: "cs.length < this.cap(i) && peerSends", by: "a silent component of all the keys: its place is taken, so nothing comes" },
-    { name: "the same, by the model", file: S, from: "cs.length < this.cap(i) && !this.held(s, i, null) && peerSends", to: "cs.length < this.cap(i) && peerSends", gate: "model", by: 6 },
+    { name: "a new message is to come also where the port has no place", file: S, from: "const can = (this.mayOpen(s, i) && (", to: "const can = (cs.length < this.cap(i) && (", by: "a silent component of all the keys: its place is taken, so nothing comes" },
+    { name: "the same, by the model", file: S, from: "const can = (this.mayOpen(s, i) && (", to: "const can = (cs.length < this.cap(i) && (", gate: "model", by: 6 },
+    { name: "a new message is to come under the key of one that the broker keeps, on an instance's port", file: S, from: "this.freeKey(s, i, this.kind[i] === \"inst\" ? s.ik! : null)", to: "!(this.kind[i] === \"inst\" && this.usedKey(s, i, s.ik))", by: "a client that waits, and a broker that need not send again" },
+    { name: "the same, by the actions", file: S, from: "this.freeKey(s, i, this.kind[i] === \"inst\" ? s.ik! : null)", to: "!(this.kind[i] === \"inst\" && this.usedKey(s, i, s.ik))", gate: "coming", by: "a client that waits, and a broker that need not send again" },
+    { name: "a used key is free, by the actions", file: S, from: "return !this.usedKey(s, i, k) && !s.cv![i].some((c) => c.k === k && c.rd); }", to: "return !s.cv![i].some((c) => c.k === k && c.rd); }", gate: "coming", by: "a frontend's program 19" },
     { name: "the last Nack: its end is not to come (obligation)", file: S, from: " || s.cv![i].some((c) => this.ends(i, c))) free", to: " ) free", by: "the end is still to come: an obligation" },
     { name: "the end of a message needs a place", file: S, from: "(c.o === 0 && !this.spent(p, c))", to: "c.o === 0", by: "an answered job given up at the cost of a dup, while another has the place" },
     { name: "the bound: max + 1 also with dup", file: S, from: "(n, f) => n + (f.kind === \"dup\"", to: "(n, f) => n + (false && f.kind === \"dup\"", by: "an answered job given up at the cost of a dup, while another has the place" },
@@ -219,6 +283,7 @@ if (!args.find) {
   ];
   const fails = (gate: Gate, by: string | number, run: Check, Sem?: typeof Semantics, hooks?: typeof searchHooks, stats?: typeof parStats, Show?: typeof Renderer): string | null => {
     const p = ledgerPrograms.find((x) => x.name === by);
+    if (gate === "coming") return coming(run, Sem!, typeof by === "number" ? twoPorts(by) : p ?? frontend(Number(/\d+$/.exec(by)![0])));
     if (gate === "model") return model(by as number, Sem, hooks);
     if (gate === "bound") { const b = belled(by as number), f = () => kind(run(b.svc, b.comp, { maxStates: 2_500 }) as OracleResult), w = hooked({ room: Infinity }, () => kind(check(b.svc, b.comp, { maxStates: 2_500 }) as OracleResult)), a = f(); return a === w || [a, w].includes("limit") ? null : `${a}, and ${w} with no bound`; }
     if (!p) throw new Error(`no program named ${by}`);
@@ -230,7 +295,7 @@ if (!args.find) {
     const bad = (x: string | number) => { try { return fails(gate, x, run, step.Semantics, step.searchHooks, par.parStats, Show); } catch (e) { return (e as Error).message.slice(0, 150); } };
     if (args.find) {
       const hits: [number, string | number][] = [];
-      for (const x of gate === "model" || gate === "bound" ? seeds : (gate === "parallel" ? WIDE : ledgerPrograms).map((p) => p.name)) { const t = Date.now(); if (hits.length < 5 && bad(x)) hits.push([Date.now() - t, x]); }
+      for (const x of gate === "model" || gate === "bound" ? seeds : gate === "coming" ? Array.from({ length: count * 6 }, (_x, i) => seed + i) : (gate === "parallel" ? WIDE : ledgerPrograms).map((p) => p.name)) { const t = Date.now(); if (hits.length < 5 && bad(x)) hits.push([Date.now() - t, x]); }
       par.disposePools();
       console.log(`FIND ${m.name}\t${JSON.stringify(hits.sort((x, y) => x[0] - y[0])[0]?.[1] ?? null)}\t${JSON.stringify(hits)}`);
       return;

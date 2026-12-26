@@ -1037,7 +1037,7 @@ try {
     try { rulesOf(moved, m.service, {} as State, () => [], m.component!, new DslComponent(m.component!, m.service)); } catch (e) { why = (e as Error).message; }
     line(moved !== g.service && /is not at the start of a line, and is not read/.test(why), `the rules refuse a program with ${what} that does not begin its line: ${why || "it is skipped"}`);
   }
-  const refuse = "if (!isRR(p) || !p.provided) return;", offer = "for (const c of open) if (!c.rd && !this.held(s, i, c) && used(c.ci) < p.contract.queue && !this.usedKey(s, i, c.k)) sends(c.ev, this.keyProp(i, c.k));";
+  const refuse = "if (!isRR(p) || !p.provided) return;", offer = "for (const c of open) if (this.maySend(s, i, c)) sends(c.ev, this.keyProp(i, c.k));";
   for (const [k, mu] of ([
     { name: "a refusal does nothing (RR-R)", file: "run/step.ts", from: refuse, to: "return;" },
     { name: "a reply joins the queue (RR-S)", file: "run/step.ts", from: "if (isRR(pj) && pj.provided) { done.ev[j]", to: "if (false) { done.ev[j]" },
@@ -1047,14 +1047,14 @@ try {
     { name: "a reply joins the queue of a plain port beside a keyed one (RR-S)", file: "run/step.ts", from: "if (isRR(pj) && pj.provided) { done.ev[j]", to: "if (isRR(pj) && pj.provided && !done.cv) { done.ev[j]" },
     { name: "a refusal does nothing on a plain port beside a keyed one (RR-R)", file: "run/step.ts", from: refuse, to: "if (!isRR(p) || !p.provided || (n.cv && !conv)) return;" },
     { name: "a refusal does nothing once a loss is spent (RR-R)", file: "run/step.ts", from: refuse, to: "if (!isRR(p) || !p.provided || this.faults.some((f, x) => f.kind === \"loss\" && n.fb[x] === 0)) return;" },
-    { name: "a conversation has one request (rule 1)", file: "run/step.ts", from: offer, to: offer.replace("p.contract.queue &&", "p.contract.queue && !isRR(p) &&") },
+    { name: "a conversation has one request (rule 1)", file: "run/step.ts", from: offer, to: offer.replace("this.maySend(s, i, c)", "!isRR(p) && this.maySend(s, i, c)") },
     // fresh keys (RR-K)
-    { name: "a used key opens a conversation (RR-K)", seed: "each key asks once, with fresh keys", file: "run/step.ts", from: "for (const k of keys) if (!this.usedKey(s, i, k) && !cs.some(", to: "for (const k of keys) if (!cs.some(", needs: "the client may not send it" },
-    { name: "a used key opens a conversation while a copy of its request is in flight (RR-K)", seed: "a copy of the request of a used key", file: "run/step.ts", from: "p.contract.queue && !this.usedKey(s, i, c.k)) sends(c.ev", to: "p.contract.queue) sends(c.ev", needs: "the client may not send it" },
+    { name: "a used key opens a conversation (RR-K)", seed: "each key asks once, with fresh keys", file: "run/step.ts", from: "for (const k of keys) if (this.freeKey(s, i, k)) sends(", to: "for (const k of keys) if (!cs.some((c) => c.k === k && c.rd)) sends(", needs: "the client may not send it" },
+    { name: "a used key opens a conversation while a copy of its request is in flight (RR-K)", seed: "a copy of the request of a used key", file: "run/step.ts", from: "if (this.maySend(s, i, c)) sends(c.ev", to: "if (!c.rd && !this.held(s, i, c) && used(c.ci) < p.contract.queue) sends(c.ev", needs: "the client may not send it" },
     { name: "a conversation that closes does not use its key (RR-K)", seed: "each key asks once, with fresh keys", file: "run/step.ts", from: "if (c.key?.fresh) s.uk![i].push(x.k);", to: "", needs: "the used keys after" },
     { name: "a used key is never forgotten (Lemma K)", seed: "the last key never asks again", file: "run/step.ts", from: "if (s.uk && !this.opts.keepUsed) {", to: "if (s.uk && this.opts.keepUsed) {", needs: "the used keys after" },
     { name: "a used key that the state holds is forgotten (Lemma K)", seed: "the last key never asks again", file: "run/step.ts", from: "ks.filter((k) => present.has(k as string))", to: "ks.filter(() => false)", needs: "the used keys after" },
-    { name: "an instance whose key is used is said to be able to ask (RR-K)", seed: "an instance whose conversation is over, and an answer owed on another port", file: "run/step.ts", from: " && !(this.kind[i] === \"inst\" && this.usedKey(s, i, s.ik))) ||", to: ") ||", needs: "deadlock" },
+    { name: "an instance whose key is used is said to be able to ask (RR-K)", seed: "an instance whose conversation is over, and an answer owed on another port", file: "run/step.ts", from: "(this.mayOpen(s, i) && (this.kind[i] === \"keyed\" || this.freeKey(s, i, this.kind[i] === \"inst\" ? s.ik! : null)) &&", to: "(this.mayOpen(s, i) &&", needs: "deadlock" },
     { name: "two senders are not compared (SN3)", seed: 26, file: "run/step.ts", from: "if (v !== m[1 + names.indexOf(nm)]) bad = true;", to: "if (false as boolean && v !== m[1 + names.indexOf(nm)]) bad = true;" },
     { name: "'only if' does not read a sender (SN3)", seed: 68, file: "run/step.ts", from: "set.filter((r) => matches(r, port, dir, msg, e.values)", to: "set.filter((r) => matches({ ...r, sender: undefined }, port, dir, msg, e.values)" },
     // the events against the action, the choices offered, the windows, the refusals and each move of a conversation
