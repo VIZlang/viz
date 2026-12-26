@@ -5,7 +5,6 @@
 // and mutations, each of which must fail the check written beside it.
 //   tsx test/bdd.ts
 import { spawnSync } from "node:child_process";
-import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Bdd, BddLimit } from "../src/check/bdd.js";
 import { check } from "../src/check/oracle.js";
@@ -18,7 +17,7 @@ import { rng } from "./differential/generate-timed.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 
 /** the deepest program of test/e4.ts: 64 places of 30 bits, 3,840 variables */
-const deep = (): { result: string } => check(`
+const deep = (f: typeof check): { result: string } => f(`
 type Big = int[0..1000000000]
 contract Front {
   message Set(n: Big)
@@ -30,7 +29,24 @@ service S { provides cli: Front }
 `, `component C for S {
 ${Array.from({ length: 62 }, (_, i) => `  var v${i}: Big = 0\n`).join("")}  on cli?Set(n) { v61 = n  send cli!Ok }
 }`, { engine: "bdd" });
-if (process.argv.includes("--deep")) { console.log(deep().result); process.exit(0); }
+/** larger frames: a function between two levels of relprod, whose recursion takes the most stack in the deepest program */
+const LARGER: Mutation = { name: "relprod calls itself through another function", file: "check/bdd.ts",
+  from: "r = this.rel(this.at0(f, v), this.at0(g, v));", to: "r = ((): Node => this.rel(this.at0(f, v), this.at0(g, v)))();" };
+/** A process of its own, with a stack of the size asked for: `--deep` checks the deepest program, `--deep larger` with LARGER. It tells the options that it has itself, since a program between (the command line of tsx is one) may not pass them on. */
+const DEEP = process.argv.indexOf("--deep");
+if (DEEP >= 0) {
+  const tell = (f: typeof check): void => console.log(JSON.stringify({ stack: process.execArgv.filter((x) => x.startsWith("--stack-size=")).join(" "), result: deep(f).result }));
+  if (process.argv[DEEP + 1] !== "larger") tell(check); else await eachMutant([LARGER], (_, mutated) => tell(mutated), true);
+  process.exit(0);
+}
+/** what the deepest program gives with `kb` KB of stack; a process that has another stack, or tells nothing, throws */
+function deepWith(kb: number, larger = false): string {
+  const r = spawnSync(process.execPath, [`--stack-size=${kb}`, "--import", import.meta.resolve("tsx"), fileURLToPath(import.meta.url), "--deep", ...(larger ? ["larger"] : [])], { encoding: "utf8" });
+  let told: { stack?: string; result?: string } = {};
+  try { told = JSON.parse(r.stdout) as typeof told; } catch { /* told below */ }
+  if (told.stack !== `--stack-size=${kb}` || told.result === undefined) throw new Error(`the process of the deepest program was to have ${kb} KB of stack: it has '${told.stack ?? ""}', exit ${r.status}, ${r.stderr.slice(0, 300)}`);
+  return told.result;
+}
 
 let failures = 0, passes = 0;
 const line = (ok: boolean, what: string) => { if (ok) passes++; else failures++; console.log(`  ${ok ? "ok  " : "FAIL"} ${what}`); };
@@ -172,11 +188,14 @@ for (const [name, bad] of Object.entries(GATES)) { const w = bad(real); line(!w,
 
 console.log("[the stack of the deepest program]");
 {
-  // the implementation before it took between 800 and 850 KB on Windows (Node 20) and between 850 and 880 on Linux (Node 22); this one 700 or less
-  const here = fileURLToPath(import.meta.url), KB = 800;
-  const r = spawnSync(process.execPath, [`--stack-size=${KB}`, path.resolve(path.dirname(here), "..", "..", "..", "node_modules", "tsx", "dist", "cli.mjs"), here, "--deep"], { encoding: "utf8" });
-  // (tsx starts a second process, with the options of the first)
-  line(r.status === 0 && r.stdout.trim() === "proved", `64 places of 30 bits with ${KB} KB of stack: ${r.stdout.trim() || r.stderr.slice(0, 300)}`);
+  // The least that proves it: 640 KB on Windows (Node 20) and 685 on Linux (Node 22), where the implementation before took 836 and
+  // 881. So that one would fail here, and so must LARGER; and with too little stack for any the program is not proved, which
+  // shows that the size asked for is the size the process has. The other operations need less here: larger frames of `ite` alone
+  // would not show.
+  const KB = 800, LITTLE = 400, enough = deepWith(KB), little = deepWith(LITTLE), larger = deepWith(KB, true);
+  line(enough === "proved", `64 places of 30 bits with ${KB} KB of stack: ${enough}`);
+  line(little === "inconclusive", `with ${LITTLE} KB: ${little}`);
+  line(larger === "inconclusive", `mutation "${LARGER.name}", with ${KB} KB: ${larger}`);
 }
 
 console.log("[whole checks with a cache of 16 entries]");
