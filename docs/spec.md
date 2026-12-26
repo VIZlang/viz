@@ -236,13 +236,16 @@ has its `Ack`, and use `dedup`, or a handler that may run twice (item D-MSG-4 of
 for 0.4 as `rewind`). A queue that lets a consumer hold several messages fits its row when each message has a key of its own, and
 a group of messages when the consumer holds one of a group at a time.
 
-That the real broker behaves like its row is an assumption, which no proof covers. Three more things are the duty of whoever
+That the real broker behaves like its row is an assumption, which no proof covers. These are the duties of whoever
 writes the adapter between the broker and the component. `viz check` lists them with `proved`, in `assumes`:
 
 | `assumption` | What the adapter does |
 |---|---|
 | `broker_places` | it takes from the broker no more messages than the port has places for (`max`): with none free, it does not ask |
 | `one_state_per_key` | every delivery of a message meets the state that the deliveries before it left: several instances of the component share the state of a key, or a key always goes to the same one |
+| `one_request_per_key` | while a request of a key has no answer, it sends nothing else of that key, and no request that it gave up arrives later |
+| `answer_to_its_delivery` | it applies each answer to exactly the delivery that the answer names, and to no other when the broker does not have that one any more |
+| `one_id_per_message` | where the messages have ids, no two messages have the same one |
 | `dead_letter_reported` | with `dead_letter`: it reports each message that the broker gave up. `p~DeadLetter` is that report, and the runtime learns of it in no other way |
 
 **The search.** Any number of refused messages may wait at the broker, so the search forgets what nothing else in the state can
@@ -276,8 +279,11 @@ are those of `serveHttp` and `serveDurable`, the names in brackets those in proc
 What a proof assumes of the broker, and what a delivery shows to be false, is a breach (`onBreach`): more sends that never arrived than `loss` allows, a message sent again though
 its `Ack` was taken, another message of a key while the broker holds one, a message without a free place, a send after the N-th, an `Ack` that was refused, one id for two messages.
 
+The runtime remembers the last 256 messages of a port that ended with an `Ack`, and as many that ended without one. A proof supposes that no send and no report of an older one comes: its job would run again, or its dead letter be told again. It supposes also that the report of a message of which no send came is made
+before the next message of its key comes; a later one is told where it comes, in an order that the model does not have.
+
 What a sound broker can do, and the runtime cannot decide, is a notice (`onNotice`, or the standard error where the host has none), with its key and id. In the durable mode it is stored with the step and told at least once. `message_not_run`: a message whose `Ack` was sent came again and did not run; it is a late send, or one that an operator sent
-again. `message_run_as_copy`: on a port with `dup`, a message that had been given up ran as a copy. `dead_letter_after_ack`: a report, after the next message of the key, of a message whose `Ack` was sent; no event is made, and the notice has the fields. `dead_letter_again`: a second report of a message, which can be of a new enqueue whose sends were all lost. With `Enqueue-Id` the first two and the last do not arise.
+again, and then the operator's second run does not take place. The same notice comes for a message that the broker gave up and that comes again, with the last count, before its report: report it first, or give `Enqueue-Id`. `message_run_as_copy`: on a port with `dup`, a message that had been given up ran as a copy. `dead_letter_after_ack`: a report, after the next message of the key, of a message whose `Ack` was sent; no event is made, and the notice has the fields. `dead_letter_again`: a second report of a message, which can be of a new enqueue whose sends were all lost. With `Enqueue-Id` the first two and the last do not arise.
 
 `viz check --brokers native` asks for the native search of brokers (0.2, [item3-proof.md](design/item3-proof.md)): two
 reductions of the search, each allowed on a port only under conditions the checker tests before it searches, and reported

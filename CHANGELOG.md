@@ -1458,7 +1458,9 @@ breaking changes.
 
   A result `proved` on such a port has the new key `assumes`, with the duties of the adapter: it asks the broker only when the
   port has a place (`broker_places`); every delivery of a message meets the state that the ones before it left
-  (`one_state_per_key`); and, with `dead_letter`, it reports each message that the broker gave up (`dead_letter_reported`).
+  (`one_state_per_key`); it has one request of a key at a time (`one_request_per_key`); it applies an answer to the delivery that
+  it names, and to no other (`answer_to_its_delivery`); no two messages have one id (`one_id_per_message`); and, with
+  `dead_letter`, it reports each message that the broker gave up (`dead_letter_reported`).
 
   Every result that changes is of one of these kinds:
 

@@ -1826,7 +1826,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     }
     runtime.receive(entity, port, m.msg, m.values, { ...asks, ...t.send, ...(bare.length ? { id: ids[0] } : {}), retry: bare.length > 0 && t.provided, ack: (d, replayed) => {
       if (!replayed) t.met(d);
-      ack(statusOf(d), t.body(d), headers(d, replayed));
+      ack(statusOf(d), t.body(d), headers(d, replayed || d.replayed));
     } });
   };
 
@@ -1926,7 +1926,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       const p = runtime.inner.service.portByName.get(port);
       if (!p) { reply(400, { error: `no port '${port}'` }); return; }
       // (a unit has no count of a broker's sends, which a port with `dead_letter` needs: f9-redelivery-proof.md 9.9)
-      if (unit && runtime.inner.service.broker?.[port]?.deadLetter !== undefined) { reply(404, { error: `not found: port '${port}' has 'dead_letter', and takes one delivery for each request: POST /v0/{entity}/${port}/{message}` }); return; }
+      if (unit && runtime.inner.service.broker?.[port]?.deadLetter !== undefined) { reply(404, { error: `not found: port '${port}' has 'dead_letter', and takes one delivery for each request: POST /v0/{entity}/{port}/{message}` }); return; }
       const sender = peerOf(mq);
       if (!sender) return;
       const ckey = req.headers["conversation-key"];

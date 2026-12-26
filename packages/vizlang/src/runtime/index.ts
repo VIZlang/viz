@@ -785,7 +785,7 @@ export interface SentOn { id: string; key?: string; delivery?: number; enqueued?
 /** F9' (f9-redelivery-proof.md, 9.4): what a delivery of a broker is. "new": a message; "again": another send of the one that the broker
  *  holds; "copy": the same send once more, which the port's `dup` allows; "stale": a copy of one that is over. `d`: its count; `holes`:
  *  the sends before it that reached no step; `end`: how the message of the key that was there before ended */
-interface Arrival { is: "new" | "again" | "copy" | "stale"; name: Named; holes: number; end?: How; /** (of one that is new) it was over once: sent again, or a send that comes late */ was?: true; /** what the message is */ c?: string }
+interface Arrival { is: "new" | "again" | "copy" | "stale"; name: Named; holes: number; end?: How; /** (of one that is new) it was over once: sent again, or a send that comes late */ was?: true; /** (of one that is new) by the broker's count it is no first send: those before it were lost, or it is a late one of a message that the ledger has forgotten */ late?: true; /** what the message is */ c?: string }
 
 /** PO11: the monitors that count their observations (A1's occurrences are placed by their arming, A4's by their
  *  attempt) */
@@ -2181,19 +2181,28 @@ export class Runtime {
     // (one that is no message of the port gets its refusal from the step)
     if (o.what) try { c = this.contentOf(i, qk, o.what.msg, this.message(port, o.what.msg, o.what.values)); } catch { return true; }
     if (c !== undefined && this.reused(l, i, qk, id, enq, c)) return true;
-    if (kept?.id === id && this.isHeld(kept, { id, enq, d: 0 })) {
-      if (n !== undefined && kept.d !== undefined) return n > kept.d || this.anew(kept, i, enq, n);
+    if (kept?.id === id && this.isThis(kept, { id, enq, d: 0 }, c)) {
+      if (n !== undefined && kept.d !== undefined) return n > kept.d || this.anew(kept, i, enq, n) || (enq === undefined && this.gaveUp(i, l.rest.get(qk) ?? d.state.cv![i].find((x) => this.qkey(i, x.k) === qk)));
       if (n !== undefined || kept.first?.outcome === "rejected") return true;
       return kept.s === 1 && ![...L.ans].some(([, a]) => this.isHeld(kept, a)) && !this.convIsOpen(d.state, i, qk);
     }
-    const done = overOf(l.done, i, id, enq), dead = overOf(l.dead, i, id, enq);
+    const done = overOf(l.done, i, id, enq, c), dead = overOf(l.dead, i, id, enq, c);
     // (L4 tells a count that no send on its way explains; with `dup` the record's answer saves the job a second run)
     if (done) return n !== undefined && n > done.d && !this.hasFault(i, "dup");
-    if (dead?.how === "presumed") return this.presumed(l, i, dead, id, enq, n) !== "over" || (n !== undefined && n > dead.d && !this.hasFault(i, "dup"));
+    if (dead?.how === "presumed") return this.presumed(l, i, dead, id, enq, n, c) !== "over" || (n !== undefined && n > dead.d && !this.hasFault(i, "dup"));
     if (dead) return true;
     return enq !== undefined && (kept?.id === id || !!overOf(new Map([...l.done, ...l.dead]), i, id));
   }
-  /** The same on the instance as it is, for `serveHttp` */
+  /** The durable runtime (9.8): whether the ledger of the instance `d` has this very message, by its id and what it is. Its record then answers it, though the id is on record for another one too */
+  knows(d: InstanceData | null, port: string, o: SentOn): boolean {
+    const i = this.port(port), L = d?.broker;
+    if (!L || !this.redelivers(i) || !o.what) return false;
+    const kind = this.sem.kind[i], qk = this.qkey(i, kind === "keyed" ? o.key : kind === "inst" ? d.state.ik : null), l = ledgerOf(L), { id, enqueued: enq } = o;
+    let c: string;
+    try { c = this.contentOf(i, qk, o.what.msg, this.message(port, o.what.msg, o.what.values)); } catch { return false; }
+    return this.isThis(l.kept.get(qk), { id, enq, d: 0 }, c) || !!overOf(l.done, i, id, enq, c) || !!overOf(l.dead, i, id, enq, c);
+  }
+  /** The same as `sentAgain` on the instance as it is, for `serveHttp` */
   sentAgainNow(entity: string, port: string, o: SentOn): boolean {
     const inst = this.instances.get(entity);
     return !!inst && this.sentAgain(dataOf(inst), port, o);
@@ -2203,10 +2212,11 @@ export class Runtime {
     const { fields } = this.sem.ports[i].contract.messages.get(msg)!;
     return contentOf(qk, msg, fields.slice(0, this.sem.ports[i].from ? -1 : undefined).map((f, k) => (f.type.k === "time" || f.type.k === "timeline" ? null : vals[k] === 0 ? 0 : vals[k])));
   }
-  /** Whether the ledger has the id, of the same enqueue as far as both say, for a message that is another than `c` */
+  /** Whether the ledger has the id, of the same enqueue as far as both say, for a message that is another than `c`, and not for `c` too: the broker is told once of each
+   *  message whose id was another's, and from then on that message is known by what it is */
   private reused(L: Ledger, i: number, qk: string, id: string, enq: string | undefined, c: string): boolean {
-    const over = overOf(L.done, i, id, enq) ?? overOf(L.dead, i, id, enq);
-    if (over?.c !== undefined && over.c !== c) return true;
+    if (this.isThis(L.kept.get(qk), { id, enq, d: 0 }, c) || overOf(L.done, i, id, enq, c) || overOf(L.dead, i, id, enq, c)) return false;
+    if (overOf(L.done, i, id, enq) ?? overOf(L.dead, i, id, enq)) return true;
     for (const [k, x] of L.kept) if (x.c !== undefined && x.c !== c && (k === qk || k.startsWith(`${i}|`)) && this.isHeld(x, { id, enq, d: 0 })) return true;
     return false;
   }
@@ -2214,9 +2224,9 @@ export class Runtime {
    *  adapter hands over nothing of a key while an earlier request of it has no answer, so no send or retry of before has a smaller count; "maybe": one of
    *  before, or a new enqueue: `x` can have been given up, and the sends that did not come are within `loss`
    *  (one of the new enqueue with the count `x.d` came, if it did, as a retry: over HTTP the record answers that, and the ledger does not see it); "over": one of before */
-  private presumed(L: Ledger, i: number, x: Over, id: string, enq: string | undefined, d: number | undefined): "new" | "maybe" | "over" {
+  private presumed(L: Ledger, i: number, x: Over, id: string, enq: string | undefined, d: number | undefined, c: string | undefined): "new" | "maybe" | "over" {
     const N = this.brokerOf(i)!.deadLetter;
-    if (d === undefined || sameEnqueue(L.dead, i, id, enq)) return "over";
+    if (d === undefined || sameEnqueue(L.dead, i, id, enq, c)) return "over";
     if (d < x.d && !this.hasFault(i, "dup")) return "new";
     return N !== undefined && !this.holes(L, i, Math.max(0, N - x.d) + d - 1 - (x.d < d ? 1 : 0), false) ? "maybe" : "over";
   }
@@ -2225,6 +2235,8 @@ export class Runtime {
   private anew(kept: Kept, i: number, enq: string | undefined, d: number | undefined): boolean {
     return d !== undefined && kept.d !== undefined && d < kept.d && !this.hasFault(i, "dup") && (enq === undefined || kept.enq !== enq);
   }
+  /** 9.4, L5: whether the broker took the last `Nack` that it waits for, so it has given up on the message of `c`, and its report is still to come */
+  private gaveUp(i: number, c: Conv | undefined): boolean { const N = this.brokerOf(i)!.deadLetter; return N !== undefined && !!c?.rd && c.nk! > N; }
   private convIsOpen(s: State, i: number, qk: string): boolean { return s.cv![i].some((c) => this.qkey(i, c.k) === qk && c.o === 1); }
   /** The conversation of `key` on port `i`, its key as the state has it */
   private convOn(s: State, i: number, key: Value | undefined): Conv | undefined { return s.cv![i][this.sem.convIndex(s, i, key)]; }
@@ -2235,6 +2247,9 @@ export class Runtime {
     return !!kept && (kept.id === undefined || a.id === undefined ? kept.id === a.id : kept.id === a.id && (kept.enq === undefined || a.enq === undefined || kept.enq === a.enq));
   }
 
+  /** The same for a delivery or a report, whose content `c` is known: a broker can use the id for another message too */
+  private isThis(kept: Kept | undefined, a: Named, c: string | undefined): boolean { return this.isHeld(kept, a) && (c === undefined || kept!.c === undefined || kept!.c === c); }
+
   /** 9.4, L1 to L4: what the delivery of `m` is, or its answer where no step is made */
   private arrives(entity: string, inst: Instance, i: number, key: Value | undefined, m: Msg, o: ReceiveOptions, now: number, fresh: string[]): Delivery | { arrival: Arrival; inferred?: Delivery["inferred"] } {
     const L = inst.broker!, qk = this.qkey(i, key), N = this.brokerOf(i)!.deadLetter, ct = this.sem.ports[i].contract, { id, enqueued: enq, delivery: d } = o;
@@ -2243,22 +2258,24 @@ export class Runtime {
     const c = this.convOn(inst.state, i, key), rd = c?.rd, kept = rd ? L.kept.get(qk) : undefined, dup = this.hasFault(i, "dup");
     const alike = !!rd && rd.m === m.m && JSON.stringify(rd.a) === JSON.stringify(m.a);
     const what = this.contentOf(i, qk, m.m, m.a as Value[]), twice = id !== undefined && this.reused(L, i, qk, id, enq, what);
-    const mine = !!rd && id !== undefined && kept?.id !== undefined && this.isHeld(kept, { id, enq, d: 0 }), again = mine && this.anew(kept!, i, enq, d);
+    const mine = !!rd && id !== undefined && kept?.id !== undefined && this.isThis(kept, { id, enq, d: 0 }, what), again = mine && this.anew(kept!, i, enq, d);
     const same = !!rd && (id !== undefined && kept?.id !== undefined ? mine && !twice && !again : alike);
     const name: Named = { ...(id !== undefined ? { id } : {}), ...(enq !== undefined ? { enq } : {}), d: d ?? (same ? (kept?.d ?? 0) + 1 : 1), ...(same && kept?.e !== undefined ? { e: kept.e } : {}) }, of = { id, d };
     if (twice) this.tell(inst, fresh, "message_id_reused", i, key, { id }, "the broker gave the id of another message, with another key, name or fields: this one is taken as a new message");
     let arrival: Arrival, over: Over | undefined;
     if (same) {
       if (d !== undefined && kept?.d !== undefined && d <= kept.d) {
+        // (9.6: the broker does not have it any more, by its answer to the last Nack)
+        if (!dup && enq === undefined && this.gaveUp(i, c)) this.note(inst, fresh, "message_not_run", i, key, of, "a message that the broker had given up came again before its report, and is not run: it is a late send, or a new enqueue of it. With the broker's identity of the enqueue there is no doubt, and none once it is reported");
         if (!dup) return first(kept.first);
         arrival = { is: "copy", name, holes: 0 };
       } else arrival = { is: "again", name, holes: d !== undefined && kept?.d !== undefined ? d - kept.d - 1 : 0 };
     } else {
-      const known = id !== undefined && !twice, done = known ? overOf(L.done, i, id, enq) : undefined, dead = known && !done ? overOf(L.dead, i, id, enq) : undefined;
+      const known = id !== undefined && !twice, done = known ? overOf(L.done, i, id, enq, what) : undefined, dead = known && !done ? overOf(L.dead, i, id, enq, what) : undefined;
       // (one more send may have been on its way when the broker took the Ack; and more, with `dup`)
       if (done && !dup && d !== undefined && this.holes(L, i, d - done.d - 1, false)) this.tell(inst, fresh, "acknowledged_again", i, key, of, "the broker took the Ack of the message, and sent it again after that");
       if (done && !dup) return answer({ outcome: "ignored", reason: "acknowledged" });
-      const is = dead?.how === "presumed" ? this.presumed(L, i, dead, id!, enq, d) : undefined;
+      const is = dead?.how === "presumed" ? this.presumed(L, i, dead, id!, enq, d, what) : undefined;
       if (is === "maybe") this.note(inst, fresh, "message_not_run", i, key, of, dup ? "a message whose Ack was sent came again: it is run as a copy, which the port's 'dup' allows, and if it is a new enqueue its dead letter would not be told. With the broker's identity of the enqueue there is no doubt"
         : "a message whose Ack was sent came again, and is not run: it is a late send, or a new enqueue of one that the broker had given up. With the broker's identity of the enqueue there is no doubt");
       if (is && is !== "new" && !dup) {
@@ -2267,9 +2284,9 @@ export class Runtime {
       }
       // (9.6: where the network makes copies, a late one of a message that ended cannot be told from a new enqueue: it is run, as a copy)
       const copy = !!dead && dup && is !== "new";
-      if (copy && is === undefined && !sameEnqueue(L.dead, i, id!, enq)) this.note(inst, fresh, "message_run_as_copy", i, key, of, "a message that had ended without an Ack came again: it is run as a copy, which the port's 'dup' allows, and if it is a new enqueue its dead letter would not be told. With the broker's identity of the enqueue there is no doubt");
+      if (copy && is === undefined && !sameEnqueue(L.dead, i, id!, enq, what)) this.note(inst, fresh, "message_run_as_copy", i, key, of, "a message that had ended without an Ack came again: it is run as a copy, which the port's 'dup' allows, and if it is a new enqueue its dead letter would not be told. With the broker's identity of the enqueue there is no doubt");
       if (copy) over = dead;
-      arrival = done || copy ? { is: "stale", name, holes: 0 } : { is: "new", name, holes: d !== undefined && !dead && !again && L.from === undefined ? d - 1 : 0, ...(dead ? { was: true as const } : {}) };
+      arrival = done || copy ? { is: "stale", name, holes: 0 } : { is: "new", name, holes: d !== undefined && !dead && !again && L.from === undefined ? d - 1 : 0, ...(dead ? { was: true as const } : {}), ...(d !== undefined && d > 1 ? { late: true as const } : {}) };
     }
     // A1: a place is taken until the component's part of a conversation is over
     if ((!c || c.o === 0) && ct.trans.get(ct.initial)!.has(`?${m.m}`) && this.placesOf(inst, i).places === 0) {
@@ -2289,7 +2306,7 @@ export class Runtime {
       else if (N !== undefined && !this.holes(L, i, lost, false)) {
         this.holes(L, i, lost, true);
         inferred = this.givesUp(entity, inst, i, key, now, fresh);
-        const gone = kept?.id !== undefined && overOf(L.dead, i, kept.id, kept.enq);
+        const gone = kept?.id !== undefined && overOf(L.dead, i, kept.id, kept.enq, kept.c);
         if (gone) gone.inferred = 1;
       }
       else {
@@ -2318,9 +2335,9 @@ export class Runtime {
     const L = inst.broker!, was = L.kept.get(qk), { name } = a;
     if (a.end && was?.id !== undefined) isOver(L, i, was.id, was.enq, { how: a.end, d: was.d ?? 0, ...(was.first ? { first: was.first } : {}), ...(was.c !== undefined ? { c: was.c } : {}) });
     if (a.is === "new") {
-      if (name.id !== undefined) notOver(L, i, name.id, name.enq);
+      if (name.id !== undefined) notOver(L, i, name.id, name.enq, a.c);
       name.e = ++L.seq;
-      L.kept.set(qk, { ...name, ...(a.c !== undefined ? { c: a.c } : {}) });
+      L.kept.set(qk, { ...name, ...(a.c !== undefined ? { c: a.c } : {}), ...(a.late ? { late: 1 as const } : {}) });
       passed(L, qk);
     } else if (a.is === "again") L.kept.set(qk, { ...was, ...name, s: undefined });
     if (a.holes) this.holes(L, i, a.holes, true);
@@ -2400,7 +2417,8 @@ export class Runtime {
     const over = (how: How, d: number, first?: First) => isOver(L, i, id, enq, { how, d, ...(first ? { first } : {}), c: what });
     const letter = (vs?: Value[]) => { const r = this.givesUp(entity, inst, i, key, null, fresh, vs && { msg, values: vs }); return answer({ outcome: "dead_letter", ...(r.violated ? { violated: r.violated } : {}) }, r.event); };
     const dropped = () => this.tell(inst, fresh, "message_dropped", i, key, { id }, `the broker ended the message without an Ack and without its last delivery: ${reason}`);
-    if (rd && (kept?.id !== undefined ? this.isHeld(kept, { id, enq, d: 0 }) : alike)) {
+    // (with other fields than the message that is held it is one of another message that had the id, where the ledger knows that one)
+    if (rd && (kept?.id !== undefined ? this.isHeld(kept, { id, enq, d: 0 }) && (alike || !(overOf(L.done, i, id, enq, what) ?? overOf(L.dead, i, id, enq, what))) : alike)) {
       if (!alike) throw new BadMessage(`the report has other fields than the message ${JSON.stringify(id)} that came on port '${port}'`);
       if (reason !== "limit") {
         const s: State = JSON.parse(JSON.stringify(inst.state));
@@ -2423,11 +2441,11 @@ export class Runtime {
     }
     const twice = this.reused(L, i, qk, id, enq, what);
     if (twice) this.tell(inst, fresh, "message_id_reused", i, key, { id }, "the broker gave the id of another message, with another key, name or fields: this report is taken as one of a message that did not come");
-    if (!twice && overOf(L.done, i, id, enq)) {
+    if (!twice && overOf(L.done, i, id, enq, what)) {
       this.tell(inst, fresh, "acknowledged_dead", i, key, { id }, "the broker took the Ack of the message, and reports that it ended without one");
       return answer({ outcome: "ignored", reason: "acknowledged" });
     }
-    const was = twice ? undefined : overOf(L.dead, i, id, enq);
+    const was = twice ? undefined : overOf(L.dead, i, id, enq, what);
     if (was?.how === "dead" && reason === "limit") {
       // (9.6: an enqueue that lost all its sends, or the report of before once more. The first one after an event that was inferred is the report of that)
       if (was.inferred) delete was.inferred;
@@ -2460,8 +2478,8 @@ export class Runtime {
   }
 
   /** L5: what the answer `a` to the message that the broker holds for `c` says once it settled: null, nothing; "over", the message is; "last",
-   *  the broker took the `Nack` of the last delivery, and only its dead letter is left. The caller marks what is on its way */
-  private settles(inst: Instance, i: number, qk: string, c: Conv, a: Answered, how: "taken" | "lost" | "unknown"): "over" | "last" | null {
+   *  the broker took the `Nack` of the last delivery, and only its dead letter is left. The caller marks what is on its way. `id`: the answer's own */
+  private settles(inst: Instance, i: number, qk: string, c: Conv, id: string, a: Answered, how: "taken" | "lost" | "unknown"): "over" | "last" | null {
     const L = inst.broker!, kept = L.kept.get(qk), N = this.brokerOf(i)!.deadLetter;
     if (!c.rd || !this.isHeld(kept, a)) return null;
     if (a.d === kept!.d) kept!.s = 1;
@@ -2473,8 +2491,10 @@ export class Runtime {
       return "over";
     }
     if (N === undefined || a.d < N) return null;
-    // (the broker does not have the message: an `Ack` of it that has not settled may be why, and its settlement says so)
-    if (how === "unknown" && [...L.ans.values()].some((x) => x !== a && x.ack && this.isHeld(kept, x))) return null;
+    // (the broker does not have the message: an `Ack` of it that has not settled may be why, and its settlement says so. On a queue in order that is
+    // one sent before this `Nack`, which else came first; out of order it is any)
+    const all = [...L.ans], sent = this.inOrder(i) ? all.slice(0, Math.max(0, all.findIndex(([x]) => x === id))) : all;
+    if (how === "unknown" && sent.some(([x, y]) => x !== id && y.ack && this.isHeld(kept, y))) return null;
     const { rd } = c;
     goneOf(c);
     c.rd = rd;
@@ -2487,9 +2507,12 @@ export class Runtime {
     let last = false;
     for (const x of xs) {
       const m = c.co[x], a = L.ans.get(ids[x]) ?? ((m.m === "Ack" || m.m === "Nack") && L.kept.has(qk) ? { ...L.kept.get(qk)!, d: c.nk ?? 1, ack: m.m === "Ack" } : undefined);
-      if (!a || m.g || (a.ack && x !== xs[xs.length - 1])) continue;
+      const end = xs[xs.length - 1];
+      if (!a || m.g || (a.ack && x !== end)) continue;
+      // (an `Ack` that the broker does not know may be one whose first try it took, after it refused this `Nack`: that has a word of its own)
+      if (how === "unknown" && x !== end && c.co[end].m === "Ack") continue;
       if (how === "lost") this.ackRefused(inst, i, qk, key, a, fresh);
-      if (this.settles(inst, i, qk, c, a, how) === "last") last = true;
+      if (this.settles(inst, i, qk, c, ids[x], a, how) === "last") last = true;
     }
     return last;
   }
@@ -2499,11 +2522,11 @@ export class Runtime {
   /** An answer that was taken off its queue before it settled (a contract timeout, a later message of the peer, or a later answer that settled): its name stayed */
   private settledOff(entity: string, inst: Instance, i: number, qk: string, id: string, a: Answered, how: "taken" | "lost" | "unknown", fresh: string[]): void {
     const L = inst.broker!, k = this.sem.kind[i] === "keyed" ? JSON.parse(qk.slice(qk.indexOf("|") + 1)) as Value : this.sem.kind[i] === "inst" ? inst.state.ik : null;
-    L.ans.delete(id);
     this.wake(inst, i, qk);
     if (how === "lost") this.ackRefused(inst, i, qk, k as Value | undefined, a, fresh);
     const s: State = JSON.parse(JSON.stringify(inst.state)), c = this.convOn(s, i, k);
-    const got = c && this.settles(inst, i, qk, c, a, how);
+    const got = c && this.settles(inst, i, qk, c, id, a, how);
+    L.ans.delete(id);
     if (got) {
       this.sem.tidy(s);
       inst.state = s;
@@ -3257,8 +3280,9 @@ export class Runtime {
     // no explanation: the peer broke its contract (E1); nothing is implied
     const ids = inst.inflight.get(qk) ?? [];
     // 9.4, L3: the broker sends the next message of the key once it took the first `Ack` of the one before, whatever else it passed. Both
-    // have an id, and this one was never over: else it may be a redelivery that left before the `Ack` came
-    const over = arrival?.end === "presumed" && !arrival.was && id !== undefined && held?.id !== undefined && this.exact(i)
+    // have an id, and this one was never over: else it may be a redelivery that left before the `Ack` came. Nor did either
+    // come first with a later send than the first by the broker's count, which can be a redelivery of a message that the ledger has forgotten
+    const over = arrival?.end === "presumed" && !arrival.was && !arrival.late && id !== undefined && held?.id !== undefined && !held.late && this.exact(i)
       ? was.log.find((x) => { const a = x.id === undefined ? undefined : inst.broker!.ans.get(x.id); return !!a?.ack && this.isHeld(held, a); })?.n : undefined;
     if (over !== undefined) after.splice(0, after.length, ...after.map((c) => (hasPassed(c, over) ? c : { ...c, p: was.log.filter((x) => x.n <= over).map((x) => x.n) })));
     const taken = !after.length ? []

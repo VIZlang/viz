@@ -1781,12 +1781,15 @@ export class DurableRuntime {
       // always one (its sending publisher hands it again until it is answered); so is every input with ids on a port
       // with retention by age (the index is read before anything of the admission, 3.7, L9a)
       // (F9', 9.8: not a redelivery of a broker, nor a message that was over and is sent again: that is another input with the same id)
-      const again = !!inp && this.redelivers(inp) && inp.ids.some((id, k) => this.inner.sentAgain(P.inst, inp.port, { id, ...(inp.key !== undefined ? { key: inp.key } : {}), ...inp.sends?.[k], ...(inp.what ? { what: inp.what[k] } : {}) }));
-      if (!again) { if (inp?.content) this.used(x, D, P, inp); }
+      const sent = (id: string, k: number) => ({ id, ...(inp!.key !== undefined ? { key: inp!.key } : {}), ...inp!.sends?.[k], ...(inp!.what ? { what: inp!.what[k] } : {}) });
+      const again = !!inp && this.redelivers(inp) && inp.ids.some((id, k) => this.inner.sentAgain(P.inst, inp.port, sent(id, k)));
+      // (one that the ledger knows by what it is, though another message has its id: the record of its own answers it)
+      const itself = !again && !!inp?.content && this.redelivers(inp) && inp.ids.every((id, k) => this.inner.knows(P.inst, inp.port, sent(id, k)));
+      if (!again && !itself) { if (inp?.content) this.used(x, D, P, inp); }
       if (inp && (inp.retry || ag) && inp.ids.length && !again) {
         const mine = entriesOf(P.index, inp.port).filter((e) => canonical(e.conv) === canonical(inp.conv));
         // the last commit that took them: a copy of a message (the same id) committed after it answers for it
-        const last = (ids: string[]) => [...mine].reverse().find((e) => ids.every((id) => e.ids.includes(id)));
+        const last = (ids: string[]) => [...mine].reverse().find((e) => ids.every((id, k) => e.ids.includes(id) && (!itself || this.isOf(D, e, id, inp.content![k]))));
         const { hit, ids: entryIds } = this.asked(x, D, inp, last(inp.ids), mine);
         // or, its commit gone from the index, from what the monitors keep of messages turned away (L0-F22)
         const away = hit ? null : this.turnedBefore(P, inp);
@@ -2242,6 +2245,12 @@ export class DurableRuntime {
       if (was && kept !== undefined && kept !== was.content()) throw new IdReuse(x, inp.port, inp.ids[was.k]);
     });
     return { hit: own, ids: own.ids.map((id) => { const w = before(id); return w ? inp.ids[w.k] : id; }) };
+  }
+
+  /** whether the entry `e` has the message `id` with this content, or does not say */
+  private isOf(D: Snapshot, e: IndexEntry, id: string, content: string): boolean {
+    const r = D.records.get(e.key), had = r?.kind === "commit" ? r.input : undefined, was = had?.content?.[had.ids.indexOf(id)];
+    return was === undefined || was === content;
   }
 
   /** Item 9 (item9-proof.md 3.11, 8): refuses `inp` when one of its ids is on record on the port for another content, or in another
