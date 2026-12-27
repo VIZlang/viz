@@ -3,9 +3,9 @@
 // many minutes. One mutant at a time, in a copy of the sources, it runs those gates on the programs that reach the mutant's place,
 // until one fails or crashes. The copy is wrong as a whole, as the source would be: the search, `viz run`, and the search that forgets nothing.
 //
-//   tsx packages/vizlang/test/differential/sweep-broker.ts [--count N] [--part K/N] [--only TEXT] [--skip FILE] [--from FILE] [--quick] [--long N] [--gates A,B] [--class] [--all] [--unreached] [--costs] [--verbose]
+//   tsx packages/vizlang/test/differential/sweep-broker.ts [--count N] [--part K/N] [--only TEXT] [--skip FILE] [--from FILE] [--quick] [--long N] [--gates A,B] [--class] [--all] [--unreached] [--costs] [--order SEED] [--verbose]
 // (--count: how many random programs of each kind; --only: the mutants with TEXT in their name; --skip: not those that FILE names,
-// one on each line; --from: only those; --quick: without the cases over 400,000 asks, --long N: over N, --gates: only the cases of these gates, so a mutant that is not caught may be by the whole run; --class: no gate, only the class, for mutants that an earlier run did not catch; --all: also those that sweep-rules.ts holds)
+// one on each line; --from: only those; --quick: without the cases over 400,000 asks, --long N: over N, --gates: only the cases of these gates, so a mutant that is not caught may be by the whole run; --class: no gate, only the class, for mutants that an earlier run did not catch; --all: also those that sweep-rules.ts holds; --order: the cases in another order, back to front (0) or by that seed, to see that no verdict rests on the order)
 //
 // ELSEWHERE has the functions that are no rule of a broker (clocks, dates, timelines, reads, the judges of the properties): the tests that hold them are not these,
 // so the mutants of them that only these programs reach are counted and not run.
@@ -37,7 +37,7 @@ import { workshop } from "./sweep-mutants.js";
 
 const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
-const count = Number(opt("--count") ?? 30), verbose = args.includes("--verbose"), only = opt("--only"), LONG = Number(opt("--long") ?? (args.includes("--quick") ? 400_000 : Infinity)), gates = opt("--gates")?.split(","), LOOK = 20_000_000;
+const count = Number(opt("--count") ?? 30), verbose = args.includes("--verbose"), only = opt("--only"), LONG = Number(opt("--long") ?? (args.includes("--quick") ? 400_000 : Infinity)), gates = opt("--gates")?.split(","), LOOK = 20_000_000, SHORT = 1_000_000;
 const skip = new Set(opt("--skip") ? fs.readFileSync(opt("--skip")!, "utf8").split(/\r?\n/) : []);
 const from = opt("--from") ? new Set(fs.readFileSync(opt("--from")!, "utf8").split(/\r?\n/)) : null;
 const ELSEWHERE = new Set(["ticksOf", "ticksInMs", "whole", "toUnitEnd", "inexact", "ConcreteClock", "at", "make", "test", "require", "window", "exact", "cmp", "clockFor", "clock", "invariants", "alarms", "armedEntries", "armed", "advance", "begin", "tick", "boundary", "syncDates",
@@ -68,7 +68,7 @@ try {
     { gate: "queues", name: "random queues", f: () => textsOfQueues(3_000).firstWrong || null },
     ...upTo(count, (n) => ({ gate: "model", name: `setup ${n}`, f: () => G.model(n) })),
     ...[...upTo(5 * count, (n) => n), 3091].map((n) => ({ gate: "wide", name: `setup ${n}`, f: () => G.wide(n) })),
-    { gate: "walks", name: "spoken", f: () => G.spoken(Semantics) }, { gate: "walks", name: "unhurried", f: () => G.unhurried(Semantics) }, { gate: "walks", name: "replayed", f: () => G.replayed(Semantics) }, { gate: "walks", name: "answers", f: () => G.answers(Semantics, runComponent) }, { gate: "walks", name: "words", f: () => G.words(Semantics) }, ...G.NOTES.map(([by, need]) => ({ gate: "walks", name: `notes, ${need}`, f: () => G.notes(ledgerPrograms.find((p) => p.name === by)!, need) })), { gate: "walks", name: "alike", f: () => G.alike(Semantics) }, { gate: "bound", name: "contracts", f: () => G.bounds(Semantics) },
+    { gate: "walks", name: "spoken", f: () => G.spoken(Semantics) }, { gate: "walks", name: "unhurried", f: () => G.unhurried(Semantics) }, { gate: "walks", name: "replayed", f: () => G.replayed(Semantics) }, { gate: "walks", name: "answers", f: () => G.answers(Semantics, runComponent) }, { gate: "walks", name: "words", f: () => G.words(Semantics) }, ...G.NOTES.map(([by, need]) => ({ gate: "walks", name: `notes, ${need}`, f: () => G.notes(ledgerPrograms.find((p) => p.name === by)!, need) })), { gate: "walks", name: "alike", f: () => G.alike(Semantics) }, { gate: "walks", name: "returns", f: () => G.returns(Semantics) }, { gate: "walks", name: "days", f: () => G.days(runComponent) }, { gate: "bound", name: "contracts", f: () => G.bounds(Semantics) },
     ...[...G.LETTERS, ...ledgerPrograms, ...seeds(count, G.twoPorts), ...seeds(count, G.dated)].map((p) => ({ gate: "letters", name: p.name, f: () => G.letters(Semantics, p) })),
     ...steps.flatMap((p) => [{ gate: "walks", name: p.name, f: () => G.walks(Semantics, p) }, { gate: "follows", name: p.name, f: () => G.follows(Semantics, p) }]),
     ...[...steps, ...seeds(2 * count, G.belled), ...seeds(2 * count, G.twoPorts)].map((p) => ({ gate: "alone", name: p.name, f: () => G.follows(Semantics, p, undefined, true) })),
@@ -94,9 +94,12 @@ try {
     if (wrong) throw new Error(`${c.gate}, ${c.name}: the source fails: ${wrong}`);
     return { hit: run.hit.slice(), n: run.n, ms: performance.now() - t };
   });
-  const order = cases.map((_c, k) => k).sort((x, y) => reach[x].ms - reach[y].ms), reached = mutants.map((_m, i) => i).filter((i) => reach.some((r) => r.hit[i]));
+  // the scripted runs first, and then the cases that ask least: counted, and not timed, so that the order is the same on each machine
+  const FIRST = new Set(["words", "answers", "returns", "days"]), order = cases.map((_c, k) => k).sort((x, y) => Number(FIRST.has(cases[y].name)) - Number(FIRST.has(cases[x].name)) || reach[x].n - reach[y].n || x - y), turn = opt("--order"), reached = mutants.map((_m, i) => i).filter((i) => reach.some((r) => r.hit[i]));
   const more = reached.filter((i) => args.includes("--all") || !held[i] || listed.has(mutants[i].name)), own = more.filter((i) => !elsewhere(mutants[i].name)), mine = own.filter((i, k) => k % parts === part - 1 && (only === undefined || mutants[i].name.includes(only)) && !skip.has(mutants[i].name) && (!from || from.has(mutants[i].name)));
   console.log(`${mutants.length} mutants, ${reached.length} in a place that ${cases.length} cases reach (one pass ~${(reach.reduce((a, r) => a + r.ms, 0) / 1000).toFixed(1)} s), ${more.length} of them not held by sweep-rules.ts, ${more.length - own.length} of those no broker's; ${mine.length} are run here (${minutes()})`);
+  const place = new Map(order.map((k, n) => [k, n])); // (the class is looked for in this order, whatever `--order` says)
+  if (turn !== undefined) { order.reverse(); let r = Number(turn); if (r) for (let k = order.length - 1; k > 0; k--) { r = (Math.imul(r, 1103515245) + 12345) >>> 0; const j = r % (k + 1); [order[k], order[j]] = [order[j], order[k]]; } }
   if (verbose) for (const g of new Set(cases.map((c) => c.gate))) console.log(`  ${g}: ${cases.filter((c) => c.gate === g).length} cases, ${(reach.reduce((a, r, k) => a + (cases[k].gate === g ? r.ms : 0), 0) / 1000).toFixed(1)} s`);
   if (args.includes("--costs")) for (const k of [...order].reverse()) console.log(`  ${reach[k].n} asked, ${reach[k].ms.toFixed(0)} ms: ${cases[k].gate}, ${cases[k].name}`);
   if (args.includes("--unreached")) for (const [i, m] of mutants.entries()) if (!held[i] && !reach.some((r) => r.hit[i])) console.log(`  not reached by any ${m.line} ${m.name}`);
@@ -162,33 +165,31 @@ try {
     const { name, line } = mutants[i], known = reasons.get(name), ks = order.filter((k) => reach[k].hit[i] && reach[k].n <= LONG && (!gates || gates.includes(cases[k].gate)));
     let gate = "", why = "";
     fs.writeSync(2, `> ${line} ${name}\n`); // (before it runs: when a mutant ends the process, this is its name)
-    // (a mutant that runs past the limit of asks is run on, on the shorter cases, for a gate that says what is wrong: else its only sign is the limit, and its name is told)
-    let past = "", slow = 0;
+    // (a mutant that runs past the limit of asks is run on, on each case that asks SHORT at most, for a gate that says what is wrong. The limit is no verdict, and neither is that of the states of a search: with no such
+    // gate the mutant is open, or in the list. What the limit stopped and what was not run is told)
+    let past = "", stopped = 0, unrun = 0;
     if (!args.includes("--class")) for (const k of ks) {
-      if (past && (reach[k].n > 1_000_000 || slow >= 50)) continue;
+      if (past && reach[k].n > SHORT) { unrun++; continue; }
       run.on = i; run.n = 0; run.most = 10 * reach[k].n + 100_000;
       let w: string | null, crash = false;
       try { w = cases[k].f(); } catch (e) { w = String((e as Error).message ?? e); crash = true; }
-      if (run.n > run.most) { past ||= `${cases[k].gate}, ${cases[k].name}`; slow++; }
+      if (run.n > run.most || w?.includes("(limit.state_budget)")) { past ||= `${cases[k].gate}, ${cases[k].name}`; stopped++; }
       else if (w) { gate = crash ? "crash" : cases[k].gate; why = `${crash ? `${cases[k].gate}, ` : ""}${cases[k].name}: ${w}`; }
       run.on = -1;
       if (gate) break;
     }
-    const look = () => { let asked = 0; return looked(i, ks.filter((k, n) => (asked += reach[k].n) <= LOOK || n < 3)); };
-    let seen: ReturnType<typeof looked> | undefined;
-    // (the limit says that the search is larger, and not that a gate would see the mutant: it is caught so only when it does nothing else)
-    if (!gate && past) { seen = look(); why = past; if (seen.found === "cost") gate = "limit"; console.log(`  the limit alone ${line} ${name} | ${why.slice(0, 160)} | ${seen.found}${seen.where && `, ${seen.where}`}`); }
+    const look = () => { let asked = 0; return looked(i, ks.slice().sort((x, y) => place.get(x)! - place.get(y)!).filter((k, n) => (asked += reach[k].n) <= LOOK || n < 3)); };
     if (gate) {
       add(by, gate);
       if (verbose) console.log(`  caught ${line} ${name} | ${gate}: ${why.slice(0, 160)}`);
       if (known) { bad++; console.log(`  CAUGHT NOW, and still in the list: ${name}`); }
       continue;
     }
-    const { found, where } = seen ?? look();
-    add(left, `${found}${known ? ", in the list" : ""}`);
-    if (known?.class === found) { if (verbose) console.log(`  known ${line} ${name} | ${found}${known.proof ? `, ${known.proof}` : ""}: ${known.why}`); continue; }
+    const { found, where } = look(), judged = past && `, ${stopped} of them stopped at the limit (${past}) and ${unrun} not run`;
+    add(left, `${found}${known ? ", in the list" : ""}${past && ", past the limit"}`);
+    if (known?.class === found) { if (verbose || past) console.log(`  known ${line} ${name} | ${found}${known.proof ? `, ${known.proof}` : ""}${past && ` | ${ks.length} cases${judged}`}: ${known.why}`); continue; }
     bad++;
-    console.log(`  ${known ? `ANOTHER CLASS than ${known.class}, ` : ""}${found.toUpperCase()} ${line} ${name} | ${ks.length} cases${where && `, ${where}`}`);
+    console.log(`  ${known ? `ANOTHER CLASS than ${known.class}, ` : ""}${found.toUpperCase()} ${line} ${name} | ${ks.length} cases${judged}${where && `, ${where}`}`);
   }
   const text = (m: Map<string, number>) => [...m].map(([k, n]) => `${k} ${n}`).join(", ") || "none";
   console.log(`caught: ${text(by)}; not caught: ${text(left)} (${minutes()})`);

@@ -585,7 +585,7 @@ where the second search does not end, which is so when jobs can be refused witho
   leave out by mistake is missed there (a run whose answers on their way give too many states is left, and the test counts those); one state in which `viz run` must have the actions that Lemma T leaves out; the second model again,
   on setups with more keys, bodies that name keys, `order none`, `reorder` and copies; of the messages alike that wait, as many come back as there are, and no more (R3); each dead letter as the runtime takes it (`letter`) against the
   step of the search; the runs of rule 9 (`ANSWERS` in `test/broker-gates.ts`), each with the answers that may be lost after it; runs with what each step says of its message, which the texts of `viz run` read, and what is left on its way, each listed action made as a step (`WORDS`);
-  what the search notes of the messages it forgot, and how many alike it keeps (`NOTES`); and 87 mutations of the rules R0 to R7 and 9 and of Lemmas C, N, Q, R, T and X. By default it runs every case that was the first to catch a mutant in the sweep below; `--long` has more random programs of the
+  what the search notes of the messages it forgot, and how many alike it keeps (`NOTES`); and 92 mutations of the rules R0 to R7 and 9 and of Lemmas C, N, Q, R, T and X. By default it runs every case that was the first to catch a mutant in the sweep below; `--long` has more random programs of the
   same kinds, and the few checks that take seconds and catch none alone.
 - `test/brokers.ts` has the types, the properties and the counterexamples of a broker port, against the reference search.
   `test/brokers-native.ts` and `test/brokers-orbit.ts` have the native mode.
@@ -599,9 +599,9 @@ is on its way (that message may always come first).
 does not hold: caught there, or in its list. (A mutant that is neither fails the first sweep; and the second fails when its count of what those programs reach is not the one that the first checks, so none falls between the two.) One that no gate stops is compared with the source on each call that the gates make, by an instance that the mutant itself made, and gets a class: *no effect*; *cost* (only more actions: the search is larger); *loss*
 (an action is missing, so a proof could miss a run); *other*. `BROKER_ACCEPTED` in `test/differential/sweep-accepted.ts` has the reason of each, and says of some that nothing holds them.
 
-A mutant may also run past a limit: ten times what the source asks on the same program, or the heap. **A catch by the limit alone says that the mutant makes the search larger, and nothing more**: no gate saw a wrong step
-or a wrong verdict. So the sweep takes it as a catch only when the class is *cost*, or when a call of the step function does not end, which gives no verdict at all: such a mutant has every run of the source and more, so with more room a `proved` of it would still be right. One that does something else too
-(*loss* or *other*) is not caught by its limit: it needs a gate, or a reason in the list.
+A mutant may also run past a limit: ten times what the source asks on the same program, 2,400 MB of the heap, or the limit of the states of a search. **The limit is no verdict.** The mutant is run on, on each case that asks a million times at most, for a gate that says what is wrong;
+with no such gate it is open, or in the list with its reason, and its line says how many cases the limit stopped and how many were not run. Nothing here is timed: the cases go in the order of what they ask, so with
+one version of Node a verdict is the same on each machine. Each case of a million asks or less is always run, so the order can only matter to a mutant that a longer case alone stops: `--order SEED` runs them in another order, and what is caught must be the same.
 
 ```
 npx tsx packages/vizlang/test/differential/sweep-broker.ts --part 1/2

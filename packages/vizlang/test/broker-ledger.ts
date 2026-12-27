@@ -10,7 +10,7 @@ import { disposePools, parStats } from "../src/check/par.js";
 import { Renderer } from "../src/run/render.js";
 import { Semantics, searchHooks } from "../src/run/step.js";
 import { corpus } from "./broker-corpus.js";
-import { alike, ANSWERS, answers, belled, bounds, type Check, coming, dated, follow, follows, frontend, hooked, kind, letters, LETTERS, model, MODES, named, notes, NOTES, parallel, program, programs, replayed, spoken, SPOKEN, texts, told, twice, twoPorts, unhurried, walks, WHOLE, wide, words, WORDS } from "./broker-gates.js";
+import { alike, returns, days, ANSWERS, answers, belled, bounds, type Check, coming, dated, follow, follows, frontend, hooked, kind, letters, LETTERS, model, MODES, named, notes, NOTES, parallel, program, programs, replayed, spoken, SPOKEN, texts, told, twice, twoPorts, unhurried, walks, WHOLE, wide, words, WORDS } from "./broker-gates.js";
 import { ledgerPrograms, type LedgerProgram } from "./broker-ledger-programs.js";
 import { generateBroker, generateReplies } from "./broker-random.js";
 import { eachMutant, type Mutation } from "./mutant.js";
@@ -76,6 +76,8 @@ if (!args.find) {
   { const w = replayed(Semantics); line(!w, `a job that comes again too late is answered by its record${w ? `; ${w}` : ""}`); }
   { const n = { none: 0, some: 0 }, w = bounds(Semantics, n); line(!w && n.none > 100 && n.some > 100, `the bound of the conversations in progress: ${n.some} contracts have one, and ${n.none}, where a message may cross the last answers, none${w ? `; ${w}` : ""}`); }
   { const w = alike(Semantics); line(!w, `of the messages alike that wait, as many come back as there are, and no more${w ? `; ${w}` : ""}`); }
+  { const w = returns(Semantics); line(!w, `a message forgotten whole comes back only where there is room, and its key is known in each place${w ? `; ${w}` : ""}`); }
+  { const w = days(runComponent); line(!w, `a run with a date clock: its first unit, and the end of it${w ? `; ${w}` : ""}`); }
   { const n = { all: 0, broke: 0 }, w = timed("letters", () => first([...LETTERS, ...ledgerPrograms, ...seeds.map(twoPorts), ...seeds.map(dated)] as readonly { name: string; svc: string; comp: string }[], (p) => letters(Semantics, p, n)));
     line(!w && n.broke > 100, `${n.all} dead letters as the runtime takes them, ${n.broke} of them break a property: the event, the state and the monitors of the search's own step${w ? `; ${w.slice(0, 900)}` : ""}`); }
   console.log("[a run of viz run, which shares none of the search's shortcuts, is one of the search]");
@@ -113,7 +115,7 @@ if (!args.find) {
 // ------------------------------------------------------------------ mutations
 {
   const S = "run/step.ts" as const, K = "check/keyed.ts" as const;
-  type Gate = "walk" | "alike" | "follow" | "coming" | "programs" | "bound" | "told" | "parallel" | "model" | "texts" | "twice" | "answers" | "words";
+  type Gate = "walk" | "alike" | "returns" | "follow" | "coming" | "programs" | "bound" | "told" | "parallel" | "model" | "texts" | "twice" | "answers" | "words";
   const M: (Mutation & { gate?: Gate; by: string | number })[] = [
     { name: "rule 0: a message with an instant is kept whole", file: S, from: "if (!awaits(c) || (c.k !== null && named.has(c.k as string)))", to: "if (!awaits(c) || (c.k !== null && (named.has(c.k as string) || fields.some((f) => f.type.k === \"time\"))))", by: "R0: an instant, always Ack" },
     { name: "rule 0: a message with a timeline value does not come back", file: S, from: "      const bodies = product(this.offered(p, `?${dm.slice(1)}`, fields, values));\n      for (const key of this.unwatched", to: "      if (fields.some((f) => f.type.k === \"timeline\")) continue;\n      const bodies = product(this.offered(p, `?${dm.slice(1)}`, fields, values));\n      for (const key of this.unwatched", gate: "follow", by: "a dated job, 7" },
@@ -197,6 +199,11 @@ if (!args.find) {
     { name: "rule 5: any answer to the last delivery is its Nack", file: S, from: "else if (m.m === \"Nack\" && this.spent(p.name, c))", to: "else if (this.spent(p.name, c))", by: "a note at the last delivery is no refusal: the Ack after it counts" },
     { name: "rule 2: forgotten whole wherever the peer's side is", file: S, from: "(next(c.ev, c.rd!.m) ?? c.ev) === next(p.contract.initial, c.rd!.m)", to: "true", gate: "words", by: "a note, then a Nack that is lost: the peer's side stays at the note" },
     { name: "a copy of an answer of a job that was given up is one of the next job", file: S, from: "if (qu[a.index].g) qu.at(-1)!.g = 1;", to: "", gate: "words", by: "late Ack: beside a dup" },
+    { name: "forgotten messages come back past the bound", file: S, from: "open >= this.room(i)) return;", to: "false) return;", gate: "returns", by: "a worker that refuses each job" },
+    { name: "one forgotten message more than the bound", file: S, from: "open >= this.room(i)) return;", to: "open > this.room(i)) return;", gate: "returns", by: "a worker that refuses each job" },
+    { name: "a forgotten message is sent again with no place", file: S, from: "if (!this.held(s, i, null)) ways.push(", to: "ways.push(", gate: "returns", by: "a worker that refuses each job" },
+    { name: "the key that a set has is not known", file: S, from: "(typeof v !== \"string\" || mine(", to: "(false || mine(", gate: "returns", by: "a key that only a set names" },
+    { name: "one delivery more than the last", file: S, from: "if (this.spent(p.name, c)) { // F9'", to: "if (false) { // F9'", gate: "words", by: "late Ack: beside a dup" },
     { name: "an external is never asked", file: S, from: "if (hit !== undefined) {", to: "if (true) {", by: "an external decides what is refused: its answer is asked for, and may be yes" },
     { name: "a resend of a job that is over marks the copy before it", file: S, from: "if (c.last.g) c.ci.at(-1)!.g = 1;", to: "if (c.last.g) c.ci[0].g = 1;", gate: "words", by: "the redelivery overtakes the job" },
     { name: "an answer of a job that was given up is said to be received", file: S, from: "if (m.g) return { k: \"ok\", state: n, events: [], outcome: \"ignored\" };", to: "if (m.g) return { k: \"ok\", state: n, events: [], outcome: \"received\" };", gate: "words", by: "late Ack: a later step" },
@@ -209,6 +216,7 @@ if (!args.find) {
     if (gate === "walk") return by === SPOKEN[0] ? spoken(Sem!) : walks(Sem!, typeof by === "number" ? named(by) : p!);
     if (gate === "coming") return coming(run, Sem!, typeof by === "number" ? twoPorts(by) : p ?? frontend(Number(/\d+$/.exec(by)![0])));
     if (gate === "alike") return alike(Sem!);
+    if (gate === "returns") return returns(Sem!);
     if (gate === "answers") return answers(Sem!, viz!, by as string);
     if (gate === "words") return words(Sem!, by as string);
     if (gate === "model") return model(by as number, Sem, hooks);

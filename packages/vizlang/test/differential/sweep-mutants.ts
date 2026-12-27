@@ -129,7 +129,10 @@ export function workshop(dirs: string[]): { mutants: Mutant[]; run: { on: number
     // a mutant may loop for ever, or open choices without end: it is stopped at ten times what the source asks; and before a list that grows fills the heap,
     // which would end the process and the mutants after it. Both count as the limit (`run.n > run.most`). (What nothing holds any more does not count: else the list
     // of one mutant, not collected yet, would stop the next one too, and that one would pass for caught)
-    const full = 0.6 * v8.getHeapStatistics().heap_size_limit, used = () => v8.getHeapStatistics().used_heap_size;
+    // (a number, and not a part of what the machine gives: the same mutant is stopped at the same place on each)
+    const full = 2_400 * 2 ** 20;
+    if (v8.getHeapStatistics().heap_size_limit < 4_000 * 2 ** 20) throw new Error("the heap is too small for the sweep: NODE_OPTIONS=--max-old-space-size=4144");
+    const used = () => v8.getHeapStatistics().used_heap_size;
     v8.setFlagsFromString("--expose-gc");
     const collect = vm.runInNewContext("gc") as () => void;
     const asked = () => {
