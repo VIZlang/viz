@@ -289,8 +289,8 @@ export interface HandOff {
    *  true again. A transport that tries again on its own tests it in the same synchronous turn as each try (R6) */
   live(): boolean;
   /** set by a transport that waits between its tries: called once, after `live` became false (after a commit that threw, once
-   *  a read of the store says so), so that it need not wait for the rest of its pause. It is called on its own, in a microtask,
-   *  never within the entry that ended the attempt: it may take an entry (`wake`) as any code of the host may, and an error it
+   *  a read of the store says so), so that it need not wait for the rest of its pause. It is called on its own, in a turn
+   *  of the event loop after it, never within the entry that ended the attempt: it may take an entry (`wake`) as any code of the host may, and an error it
    *  throws, or rejects with, goes to `onNotice` */
   ended?: () => void;
   /** keeps the unit from being handed again in this run, whatever wakes its publisher, until the function returned is
@@ -410,7 +410,8 @@ export interface DurableOptions extends Omit<RuntimeOptions, "output" | "onBreac
    *  The next entry on it that reads the store gives it, but not every one (a firing whose step is refused does not): so
    *  the host calls `wake(entity)` once, later, each time it is told (the HTTP adapter: after `retryDelay`). Called
    *  inside the entry that failed, whose error is thrown all the same; the error of one that throws is
-   *  written to standard error */
+   *  written to standard error. It must never call `wake` or `owe` at once, itself or in a microtask: `owe` is
+   *  told here again at once, and so is `wake` while the store is down, a loop with no pause */
   onOwed?: (entity: string) => void;
   /** a unit its receiver deferred (the transport's answer `deferred`, durable-op6.md 11.5): it stays in flight, and its
    *  publisher does not hand it again until `release` is called (the host calls it at the instant the receiver asked
@@ -794,7 +795,9 @@ export class DurableRuntime {
    *  port (one per port in a window: the admission's, the step's prune and the commit's are the same) */
   private readonly ageCtx = new Map<string, { P: Payload; at: Map<string, number> }>();
 
-  /** the host's options, each function of which is called as `calledSafely` says */
+  /** the host's options, each function of which is called as `calledSafely` says. A function read here and called from another that is
+   *  put here (`const old = opts.externals.ok; opts.externals.ok = () => old()`) is a function of the host in each: a promise that it returns and
+   *  that rejects is told by both */
   readonly opts: DurableOptions;
   constructor(readonly generated: Generated, opts: DurableOptions, internal: InternalOptions = {}) {
     this.opts = calledSafely(opts);
@@ -3005,12 +3008,12 @@ export class DurableRuntime {
     this.over(p);
     return false;
   }
-  /** tells the transport of `p`'s last attempt that it is over (`HandOff.ended`), once the entry that ended it has returned: what
-   *  the transport enters there is an entry of its own, which finds no publisher half freed, no window held and no stop or breach half
+  /** tells the transport of `p`'s last attempt that it is over (`HandOff.ended`), once the entry that ended it has returned, in a turn of the event loop
+   *  of its own (a `wake` there may hand the unit to an attempt that ends too, and in microtasks nothing else would run between): what the transport enters there is an entry of its own, which finds no publisher half freed, no window held and no stop or breach half
    *  written (rule O), and what it throws is no error of an entry (rule H) */
   private end(p: Pub): void {
     const h = p.h;
-    if (h?.ended) queueMicrotask(() => {
+    if (h?.ended) setImmediate(() => {
       const { ended } = h;
       h.ended = undefined;
       const threw = (e: unknown) => { giveNotice(this.opts, `a hand-off of '${h.entity}' on '${h.queue.port}': the transport's own 'ended' threw: ${describeThrown(e)}`); };

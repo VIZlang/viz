@@ -884,7 +884,9 @@ export class Runtime {
   private readonly ageFn: AgeOf | undefined;
   /** what hears of the messages that a step or a settlement takes off: given by `serveHttp` only, through `leftOf` (./left.ts) */
   private readonly left: Left | undefined;
-  /** the host's options, each function of which is called as `calledSafely` says */
+  /** the host's options, each function of which is called as `calledSafely` says. A function read here and called from another that is
+   *  put here (`const old = opts.externals.ok; opts.externals.ok = () => old()`) is a function of the host in each: a promise that it returns and
+   *  that rejects is told by both */
   readonly opts: RuntimeOptions;
   constructor(readonly generated: Generated, opts: RuntimeOptions = {}) {
     this.opts = calledSafely(opts);

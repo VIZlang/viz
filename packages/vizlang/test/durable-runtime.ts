@@ -858,8 +858,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["if (mine && !committed && h) this.guard(errs, () => this.opts.onUnknown?.(x, h));", "if (mine && !committed && h) this.guard(errs, () => (0, this.opts.onUnknown)?.(x, h));"]] },
   { name: "hook-lost-detached", what: "`onLost` called apart from the adapter's options", file: HTTP,
     edits: [["opts.onLost?.(o, why)", "(0, opts.onLost)?.(o, why)"]] },
-  { name: "hook-lost-tested-before", what: "`onLost` taken for there still at the microtask that calls it", file: HTTP,
-    edits: [["    queueMicrotask(() => {\n      try {\n        hear(opts.onLost?.(o, why),", "    if (opts.onLost) queueMicrotask(() => {\n      try {\n        hear(opts.onLost!(o, why),"]] },
+  { name: "hook-lost-tested-before", what: "`onLost` taken for there still at the turn that calls it", file: HTTP,
+    edits: [["  const lost = (o: Outbound, why: string) => {\n", "  const lost = (o: Outbound, why: string) => {\n    if (!opts.onLost) return;\n"], ["opts.onLost?.(o, why)", "opts.onLost!(o, why)"]] },
   { name: "hook-error-detached", what: "`onError` called apart from the options of either adapter", file: HTTP,
     edits: [["hear(tell.call(opts, err, t),", "hear(tell(err, t),"]] },
   { name: "hook-request-error-detached", what: "`onRequestError` called apart from the adapter's options", file: "runtime/http-frontend.ts",
@@ -1455,7 +1455,7 @@ const MUTATIONS: Mutation[] = [
   { name: "owed-zero-by-bits", what: "rule O: a clock that throws -0 not known by the 0 a set gives back for it", file: DUR,
     edits: [["same(this.owedValue.e, e)", "Object.is(this.owedValue.e, e)"]] },
   { name: "attempt-end-told-within", what: "the transport is told that its attempt is over within the entry that ended it (an entry it takes there hands the next unit, and so does the first)", file: DUR,
-    edits: [["if (h?.ended) queueMicrotask(() => {", "if (h?.ended) ((f: () => void) => { f(); })(() => {"]] },
+    edits: [["if (h?.ended) setImmediate(() => {", "if (h?.ended) ((f: () => void) => { f(); })(() => {"]] },
   { name: "attempt-end-error-thrown", what: "an error of the transport's own 'ended' goes to nobody", file: DUR,
     edits: [["giveNotice(this.opts, `a hand-off of '${h.entity}' on '${h.queue.port}': the transport's own 'ended' threw: ${describeThrown(e)}`);", "void e;"]] },
   { name: "attempt-end-rejection-lost", what: "a rejection of the transport's own 'ended', which is `async`, goes to nobody", file: DUR,
@@ -2122,7 +2122,7 @@ const MUTATIONS: Mutation[] = [
   { name: "timer-clock-back-lost", what: "a timer of serveHttp whose firing finds the clock back is not tried again", file: "runtime/index.ts",
     edits: [["throw this.cut(entity, new ClockWentBack(`the runtime's clock went", "throw (new ClockWentBack(`the runtime's clock went"]] },
   { name: "timer-clock-cuts-step", what: "a clock that throws when serveHttp arms a timer cuts the step, which is taken, and the timer is lost", file: HTTP,
-    edits: [["catch (e) { queueMicrotask(() => { if (!closed) reportOf(opts, t, e); }); }", "catch (e) { throw e; }"]] },
+    edits: [["catch (e) { if (!closed) apart.soon(() => { reportOf(opts, t, e); }); }", "catch (e) { throw e; }"]] },
   { name: "timer-clock-part-ms", what: "serveHttp's timers take a reading that is no whole ms", file: HTTP,
     edits: [["    if (!Number.isInteger(now)) throw new Error(`the runtime's clock gave ${now}, not whole ms`);\n    return now;", "    return now;"]] },
   { name: "timer-low-trusted", what: "a low reading of the clock in a timer's callback is trusted with the wait it asks for", file: HTTP,
@@ -2170,7 +2170,7 @@ const MUTATIONS: Mutation[] = [
   { name: "timer-reports-twice", what: "a clock's error that onError is given is written to standard error too", file: HTTP,
     edits: [["=> { if (closed) return; hold(t, pause, a); reportOf(opts, t, e); };", "=> { if (closed) return; hold(t, pause, a); console.error(say(e)); reportOf(opts, t, e); };"]] },
   { name: "timer-arming-error-dropped", what: "a clock's error met as a step arms a timer is lost when another step arms it again", file: HTTP,
-    edits: [["queueMicrotask(() => { if (!closed) reportOf(opts, t, e); });", "const at = a; queueMicrotask(() => { queueMicrotask(() => { if (!closed && armedAs.get(nameOf(t)) === at) reportOf(opts, t, e); }); });"], ["  const nameOf = scheduledName;\n", "  const nameOf = scheduledName, armedAs = new Map<string, Armed>();\n"], ["    const a = armedNow();\n    let wait = pause;", "    const a = armedNow();\n    armedAs.set(nameOf(t), a);\n    let wait = pause;"]] },
+    edits: [["if (!closed) apart.soon(() => { reportOf(opts, t, e); });", "const at = a; setImmediate(() => { setImmediate(() => { if (!closed && armedAs.get(nameOf(t)) === at) reportOf(opts, t, e); }); });"], ["  const nameOf = scheduledName;\n", "  const nameOf = scheduledName, armedAs = new Map<string, Armed>();\n"], ["    const a = armedNow();\n    let wait = pause;", "    const a = armedNow();\n    armedAs.set(nameOf(t), a);\n    let wait = pause;"]] },
   { name: "no-try-no-reason", what: "a message lost with no try made says nothing of why", file: HTTP,
     edits: [["why = `no try is made (attempts: ${attempts})`;", "why = \"\";"]] },
   { name: "deferral-is-a-try", what: "serveHttp gives up a message that its receiver defers after `attempts` tries, and sends the next one", file: HTTP,
@@ -2184,7 +2184,7 @@ const MUTATIONS: Mutation[] = [
   { name: "deferral-bare-on-bound-port", what: "11.2: a deferral without fencing headers believed on a port bound to a VIZ peer", file: HTTP,
     edits: [["r.bare && !bound && isDeferral(", "r.bare && isDeferral("]] },
   { name: "http-close-never-ends", what: "serveHttp: the promise of a close never resolves when a message waited for its next try, though it is settled", file: HTTP,
-    edits: [["closed = true; pauses.cut(); for (const h of", "const held = pauses[\"held\"].size; closed = true; pauses.cut(); for (const h of"], ["setImmediate(r); }); } while (pending.size);", "setImmediate(r); }); } while (pending.size || held);"]] },
+    edits: [["closed = true; pauses.cut(); for (const h of", "const held = pauses[\"held\"].size; closed = true; pauses.cut(); for (const h of"], ["      await idle();\n    },", "      await idle();\n      while (held) await aTurn();\n    },"]] },
   { name: "durable-close-never-ends", what: "serveDurable: the promise of a close never resolves when a message waited for its next try", file: HTTP,
     edits: [["      quiesce();\n      if (o.stop !== false)", "      if (pauses[\"held\"].size) return;\n      quiesce();\n      if (o.stop !== false)"]] },
   { name: "http-close-leaves-deferral", what: "a close of serveHttp leaves a deferred message to wait as long as its receiver asked", file: HTTP,
@@ -2515,13 +2515,13 @@ const MUTATIONS: Mutation[] = [
   { name: "timer-clock-four-pauses", what: "a clock that cannot be read is read again after four pauses", file: HTTP,
     edits: [["=> { if (closed) return; hold(t, pause, a); reportOf(opts, t, e); };", "=> { if (closed) return; hold(t, 4 * pause, a); reportOf(opts, t, e); };"]] },
   { name: "timer-arming-in-step", what: "the clock's error as a step arms a timer is reported within the step", file: HTTP,
-    edits: [["queueMicrotask(() => { if (!closed) reportOf(opts, t, e); });", "if (!closed) reportOf(opts, t, e);"]] },
+    edits: [["if (!closed) apart.soon(() => { reportOf(opts, t, e); });", "if (!closed) reportOf(opts, t, e);"]] },
   { name: "timer-arming-at-once", what: "a clock that cannot be read as a step arms a timer is read again at once", file: HTTP,
     edits: [["    let wait = pause;", "    let wait = 0;"]] },
   { name: "timer-pause-no-longest", what: "a retryDelay past setTimeout's longest wait has a clock that is down read at each ms", file: HTTP,
     edits: [["Math.min(MAX_WAIT, Math.max(1, retryDelay))", "Math.max(1, retryDelay)"]] },
   { name: "timer-arming-after-close", what: "serveHttp: the clock's error at an arming that closed the adapter is reported", file: HTTP,
-    edits: [["queueMicrotask(() => { if (!closed) reportOf(", "queueMicrotask(() => { reportOf("]] },
+    edits: [["if (!closed) apart.soon(() => { reportOf(", "apart.soon(() => { reportOf("]] },
   { name: "timer-callback-after-close", what: "serveHttp: the clock's error in a callback that closed the adapter is reported", file: HTTP,
     edits: [["=> { if (closed) return; hold(t, pause, a);", "=> { hold(t, pause, a);"]] },
   { name: "timer-callback-after-close-durable", what: "serveDurable: the clock's error in a callback that closed the adapter is reported", file: HTTP,
@@ -2652,7 +2652,7 @@ class Fails {
   ok(cond: boolean, what: string) {
     this.made++;
     if (cond) return cond;
-    for (const c of this.left) if (isOf(what, c)) this.left.delete(c);
+    for (const c of this.left) if (isOf(what, c) || (OR_BY[c] !== undefined && isOf(what, OR_BY[c]))) this.left.delete(c);
     if (!this.all) { if (this.list.length < 5) this.list.push(what); return cond; }
     const k = /^\S+/.exec(what)?.[0] ?? "";
     const n = (this.per.get(k) ?? 0) + 1;
@@ -6863,7 +6863,7 @@ async function hooksTakenAway(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const { rt, close } = await madeAs(mod, "serveHttp", await generatedFor(mod, load("contract F {\n  message Go\n  message Ok\n  protocol { initial I  I ? Go -> W  W ! Ok -> I }\n}\nservice S { provides cli: F }\n", "component C for S { on cli?Go { send cli!Ok } }\n"), "hooks-lost"), {}, ad);
       try { rt.receive("e", "cli", "Go", []); delete ad.onLost; await new Promise((r) => setTimeout(r, 5)); } finally { await close(); }
     } finally { console.error = say; }
-    f.ok(!lines.length && !calls.length, `[${b}] serveHttp: an onLost taken away before its microtask is not called, and no error (${JSON.stringify(lines)})`);
+    f.ok(!lines.length && !calls.length, `[${b}] serveHttp: an onLost taken away before its turn is not called, and no error (${JSON.stringify(lines)})`);
   }
   // an onBreach that throws once it is gone: its breach was told, so the error is the host's own, not one that carries the breach
   {
@@ -16108,18 +16108,18 @@ async function gateOwesRate(mod: Mod, f: Fails, b: Backend): Promise<void> {
   console.error = () => {}; // (the entries' errors: the gate peer-waits reads them)
   // each wait of a `retryDelay` that the adapter arms, with the cause it is for: the adapter arms it just before it calls the
   // host's callback of that cause, which says it (`armed`); and the one that goes off now (`off`)
-  const PAUSE = 120, APART = 61, late = seeded(0x5e7), real = globalThis.setTimeout;
+  const PAUSE = 120, APART = 61, LONG = 600, late = seeded(0x5e7), real = globalThis.setTimeout;
   let armed: { of?: string } | undefined, off: { of?: string } | undefined;
   const timed = new Proxy(real, { apply: (t, self, a: [() => void, number, ...unknown[]]) => {
-    if (a[1] !== PAUSE && a[1] !== APART) return Reflect.apply(t, self, a) as unknown;
+    if (a[1] !== PAUSE && a[1] !== APART && a[1] !== LONG) return Reflect.apply(t, self, a) as unknown;
     const mine: { of?: string } = armed = {};
-    return Reflect.apply(t, self, [() => { off = mine; try { a[0](); } finally { off = undefined; } }, a[1] === APART ? APART * (1 + late() / 2) : PAUSE]) as unknown;
+    return Reflect.apply(t, self, [() => { off = mine; try { a[0](); } finally { off = undefined; } }, a[1] === APART ? APART * (1 + late() / 2) : a[1]]) as unknown;
   } });
   const cell = async (e: string, fault: typeof RATE_FAULTS[number], entry: RateEntry, R = PAUSE, SPAN = 5, how = "", named = false): Promise<void> => {
     const be = backendOf(mod, b), calls = new Map<string, number>(), ids = new Set<string>();
     // what the pause is judged by: the causes of a wake not yet given one (the mark, and each queue's last attempt with
     // no known outcome), when each unit's last attempt ended, whether a step taken is running, and the payments
-    let causes = new Map<string, Cause>(), pays = 1, fired = 0, bySteps = 0, stepped = false, byTest = false, begun = false;
+    let causes = new Map<string, Cause>(), pays = 1, fired = 0, bySteps = 0, flying = 0, stepped = false, byTest = false, begun = false;
     const ended = new Map<string, Cause>(), soon: string[] = [], got: string[] = [];
     // (a timer counts from the start of its turn: a pause is over once a timer of the test's own of nine tenths of it, set
     // in the same turn, has gone off, or by the clock)
@@ -16177,13 +16177,14 @@ async function gateOwesRate(mod: Mod, f: Fails, b: Backend): Promise<void> {
         observe: (o) => {
           if (o.t === "commit" && o.result === "ok") { pays++; if (["delivery", "unit", "timer"].includes(o.T.commit.step)) { stepped = true; queueMicrotask(() => { stepped = false; }); } }
           if (o.t !== "effect" || o.kind !== "handoff") return;
+          flying++;
           const last = ended.get(o.keys.join());
           if (last === undefined || since(last)) return;
           if (stepped) bySteps++;
           else soon.push(`a unit handed again after ${(performance.now() - last.at).toFixed(0)} ms`);
         },
         onBreach: (_x, _b, _d, id) => { if (id !== undefined) ids.add(id); call("onBreach"); }, onStoreBreach: () => { call("onStoreBreach"); }, onViolation: () => { call("onViolation"); },
-        onUnknown: (_x, h) => { pays++; ended.set(h.keys.join(), cause()); if (armed) armed.of = h.queue.port; armed = undefined; causeOf(h.queue.port); call("onUnknown"); },
+        onUnknown: (_x, h) => { pays++; flying--; ended.set(h.keys.join(), cause()); if (armed) armed.of = h.queue.port; armed = undefined; causeOf(h.queue.port); call("onUnknown"); },
         onOwed: () => { if (armed) armed.of = "mark"; armed = undefined; if (!causes.has("mark")) causeOf("mark"); call("onOwed"); }, onNotice: () => { call("onNotice"); }, onError: () => {},
         ...(fault.fails.includes("schedule") ? { schedule: (q: RtT.Scheduled) => { call("schedule"); if (!("timer" in q) || q.timer !== "T") return; const h = setTimeout(() => { own.delete(h); try { s.runtime.fire(q.entity, q.timer, q.generation); } catch { /* the host's */ } }, 0); own.add(h); } } : {}),
       });
@@ -16222,8 +16223,9 @@ async function gateOwesRate(mod: Mod, f: Fails, b: Backend): Promise<void> {
     if (entry === "a request" || entry === "ten requests") {
       want = Array.from({ length: entry === "a request" ? 1 : 10 }, (_v, k) => `receive n${k + 1}`);
       for (const w of want) {
+        if (R === LONG) await until(() => flying === 0); // (each comes when the attempts before it have ended, all in their pause)
         await post(s!.url, `/v0/${e}/cli/Nop`, {}, { "message-id": w.slice(8) }).catch(() => {}); // (a commit that throws gives no answer)
-        if (want.length > 1) await wait(R / 10);
+        if (want.length > 1 && R !== LONG) await wait(R / 10);
       }
     } else if (entry === "a wake") {
       byTest = true;
@@ -16278,6 +16280,10 @@ async function gateOwesRate(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const cells = RATE_FAULTS.flatMap((x) => RATE_ENTRIES.map((n) => [x, n] as const));
   globalThis.setTimeout = timed;
   try {
+    // (first, alone, and in a pause that holds them all: ten requests, each of which hands the units again. Were each attempt's wake to
+    // stay, there would be ten for each queue within a pause, on a slow machine too. In the cells below what such wakes are found by, their
+    // count or the first of them, is by whether an entry comes before the first attempts have ended)
+    await cell("L0", RATE_FAULTS.find((x) => x.name === "onUnknown")!, "ten requests", LONG, 2, ", in one pause");
     for (let k = 0; k < cells.length; k += 24) await Promise.all(cells.slice(k, k + 24).map(([x, n], j) => cell(`P${k + j}`, x, n)));
     // the same with the waits spread: each of a `retryDelay` made up to half as long again, so that the wakes of the mark and
     // of each queue do not fall together (where they do, one may find the other's units in flight, and starts nothing), over
@@ -17111,7 +17117,7 @@ type MutantResult = { n: string; fails: string[]; left: string[] } | null;
  *  A name that begins no text of this file or of the harness stops the suite at its start (test/check-texts.ts): what a check computes and
  *  no source writes, as a date, is `…` here, and so is what may differ from run to run or from year to year.
  *  A check's text is written here once, whatever the number of its mutations: who edits it edits one line here. A mutation under two checks
- *  of its gate must fail both: one that sees it on the way, and after it the one that is meant for it. */
+ *  of its gate must fail both: one that sees it on the way, and after it the one that is meant for it (`OR_BY`: a check that another may stand for). */
 const OWN_GATE: Record<string, Record<string, string[]>> = {
   "scenario": {
     "each queue's unit is handed (two messages each)": ["units-split"],
@@ -17443,7 +17449,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "serveDurable, its options a literal: each hook called as a method of the host's object": ["hooks-of-the-durable-adapter"],
     "the 0.1 runtime, its options a class: each hook called as a method of the host's object": ["hooks-own-alone"],
     "the 0.1 runtime, its options getters: each hook called as a method of the host's object": ["hooks-getter-apart"],
-    "serveHttp: an onLost taken away before its microtask is not called, and no error": ["hook-lost-tested-before"],
+    "serveHttp: an onLost taken away before its turn is not called, and no error": ["hook-lost-tested-before"],
     "serveHttp: each hook is read each time it is called, so one that puts another in its place is called no more": [
       "hook-authenticate-read-once",
       "hooks-kept-over",
@@ -18646,13 +18652,12 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
       "owed-wake-halved",
       "owed-wake-late",
       "unknown-unheld",
-      "unknown-wake-for-each",
       "unknown-wake-halved",
       "unknown-wake-quarter-short",
     ],
     "onUnknown for ever, at ten requests: a step taken hands a unit in its pause": ["unknown-held-from-steps"],
     "… for ever, then no more, at …: all that is owed is given": ["owes-refused-dropped"],
-    "… for ever, at …: at most one wake in each retryDelay for the mark and for each queue": ["unknown-wakes-add-up"],
+    "… for ever, at …: at most one wake in each retryDelay for the mark and for each queue": ["unknown-wake-for-each", "unknown-wakes-add-up"],
   },
   "order": {
     "examples/charge-timeout/component.viz \"…\": an effect (ack), then the point chi6, with no check of ": ["no-post-ack-check"],
@@ -18878,6 +18883,11 @@ const G1_AT: Record<string, { pair: string; trace: string }> = {
   const under = Object.values(OWN_GATE["g1"] ?? {}).flat(), at = Object.keys(G1_AT), wrong = [...under.filter((n) => !G1_AT[n]), ...at.filter((n) => !under.includes(n) || !pairs().some((q) => q.name === G1_AT[n]!.pair))];
   if (wrong.length) throw new Error(`mutations of g1 that OWN_GATE and G1_AT do not both name, or on a pair that does not exist: ${wrong.join(", ")}`);
 }
+/** A check of a gate that waits for the clock, and another that finds its mutations too: on a machine under load fewer wakes come in the time
+ *  that the first one counts over, and each still comes before its pause is over. One of the two is enough */
+const OR_BY: Record<string, string> = {
+  "… for ever, at …: at most one wake in each retryDelay for the mark and for each queue": "… for ever, at …: the instance is tried again at most once per retryDelay for each cause",
+};
 /** a failure is of the check whose text starts so */
 function isOf(fail: string, check: string): boolean {
   const said = fail.replace(/^\[(memory|engine)\] /, ""), [first, ...rest] = check.split("…") as [string, ...string[]];

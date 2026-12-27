@@ -10,6 +10,14 @@ breaking changes.
 
 ### Fixed
 
+- `serveHttp`: when the host's clock failed as a timer was armed, and `onError` took a step that arms it again, no request and no timer
+  was served while the clock was down. Each such error is now told in a turn of the event loop of its own. One of a step taken just before
+  `close` was told to nobody: `close` now resolves after it is told. So does it, of `serveDurable` with `stop: false` too, for what the host's
+  `schedule` throws at a step that the host takes while `close` waits, in an `onLost` or in `onError` itself.
+- `serveHttp`: a message on a port with no peer URL is lost at once, and an `onLost` that took a step which sends another kept every request
+  and timer of the process waiting. `onLost` is now called in a turn of the event loop of its own, and no more in a microtask. `idle`, `settled`
+  and `settleMessage` resolve after it was called, as before, and `close` after each loss is told, those of messages that `onLost` sent included. The same holds of the function that a transport of the durable runtime sets as a hand-off's `ended`, which could so
+  wake its instance for ever while the store failed.
 - **A step of a proved program was refused with `queue_full` on a port out of order (L0-F23 of docs/design/durable-l0.md).** On a
   port with `order none` or a `reorder` budget, each message that the component had sent counted against `queue` until it was
   settled, also when the peer's next message could be sent only after it. Two services that take turns could so stop at the
@@ -1441,6 +1449,12 @@ breaking changes.
 - **The checker is faster on long searches.** The copy of a state is written with its keys in the source, and the entries of
   a map or a set with fewer than two entries are not turned into text to be ordered. A proof of 1.3 million states took
   about a fifth less time. No result changes.
+- **`viz check --engine bdd` is faster and takes less memory where its integer sets are large.** The diagrams and the results of their
+  operations are kept in typed arrays: seven programs of 30,000 to 1.6 million nodes took 18 to 55% of the time, and one of 1.6 million
+  nodes 255 MB in place of 844. A small program takes the time it took. The sets have the same nodes and take the same steps, and
+  the limits (4,000,000 nodes; 2^24 results of operations) are met at the same place. Results change in one direction only: the
+  operations need less stack and memory, so a program that ended `inconclusive` because its sets were too deep (64 places of 37
+  bits, for example), or that ran out of memory, can now have a verdict.
 - **The runtime's interface (L0-F1, L0-F3).** `Delivery.outcome` has a new value, `deferred` (an opening at `max + 1`
   conversations, not taken: retry it later), answered over HTTP as 503 with `Retry-After: 1`. `settle(entity, port,
   id, how)` takes `how`, `"taken"` (the default) or `"lost"`: a transport that reports a lost message as lost keeps
