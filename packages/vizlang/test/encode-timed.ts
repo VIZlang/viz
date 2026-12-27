@@ -381,6 +381,7 @@ const MUTATIONS: Seen[] = [
   { name: "the deliveries of a message are not in the record", by: ["given up", 1, 0], file: K, from: "(!omitted(c.nk) ? 512 : 0)", to: "0", also: [["          if (!omitted(c.nk)) w.json(c.nk);\n", ""]] },
   { name: "the mark of a copy is not in the record", by: ["a copy", 1, 0], file: K, from: "(m.d ? 4 : 0)", to: "0", also: [["    if (m.d) w.num(1);\n", ""]] },
   { name: "the mark of a Nack behind an Ack is not in the record", by: ["two answers", 1, 0], file: K, from: "(m.g ? 16 : 0)", to: "0", also: [["    if (m.g) w.num(1);\n", ""]] },
+  { name: "the mark of a late Ack is not in the record", by: ["given up", 1, 0], file: K, from: "(m.l ? 32 : 0)", to: "0", also: [["    if (m.l) w.num(1);\n", ""]] },
   // the order of the entries, by the rank of an ordered value
   { name: "an ordered value is sorted by its own text", by: ["ordered", 1, 0], file: K, from: "const y = c === 126 /* ~ */ ? ord(x) : x;", to: "const y = x;" },
   { name: "an ordered value is sorted by its own text, without time", by: ["ordered, no time", 1, 0], file: K, from: "const y = c === 126 /* ~ */ ? ord(x) : x;", to: "const y = x;" },

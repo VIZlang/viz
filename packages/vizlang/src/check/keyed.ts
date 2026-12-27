@@ -73,6 +73,7 @@ export function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow =
     if (m.d) o.d = 1;
     if (m.id !== undefined) o.id = rid(m.id);
     if (m.g) o.g = 1;
+    if (m.l) o.l = 1;
     return o;
   };
   const v: Record<string, unknown> = {};
@@ -214,7 +215,7 @@ const byText = (a: unknown, b: unknown) => { const x = JSON.stringify(a), y = JS
  *  `dedup` port, an entry of the memo), in the order `canonical` writes them. */
 const STATE_KEYS = ["v", "mv", "ev", "ci", "co", "last", "fb", "mon", "goal", "cv", "ik", "now", "tm", "tc", "dk", "tl", "dd", "px", "uk", "wk"];
 const CONV_KEYS = ["k", "o", "mv", "ev", "ci", "co", "last", "te", "rd", "nk", "gu"];
-const MSG_KEYS = ["m", "a", "d", "id", "g"];
+const MSG_KEYS = ["m", "a", "d", "id", "g", "l"];
 const DED_KEYS = ["p", "k", "id", "r"];
 const MEMO_KEYS = ["n", "a", "r"];
 /** For the self-check: a key of a state, or of a record in it, that its stored form does not keep, or undefined. The rest of
@@ -275,11 +276,11 @@ export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: numb
     return opaqueName(vn.name(x));
   };
   const rid = (id: number) => idn.name(id);
-  // rm: { m, a: renamed, d: 1 when m.d, id: renamed when m.id is defined, g: 1 when m.g }, or null
+  // rm: { m, a: renamed, d: 1 when m.d, id: renamed when m.id is defined, g: 1 when m.g, l: 1 when m.l }, or null
   const rm = (m: Msg | null): void => {
     if (!m) { w.nul(); return; }
     const hasId = m.id !== undefined;
-    w.obj(msg((omitted(m.m) ? 0 : 1) | 2 | (m.d ? 4 : 0) | (hasId ? 8 : 0) | (m.g ? 16 : 0)));
+    w.obj(msg((omitted(m.m) ? 0 : 1) | 2 | (m.d ? 4 : 0) | (hasId ? 8 : 0) | (m.g ? 16 : 0) | (m.l ? 32 : 0)));
     if (!omitted(m.m)) w.json(m.m);
     const a = m.a;
     w.arr(a.length);
@@ -287,6 +288,7 @@ export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: numb
     if (m.d) w.num(1);
     if (hasId) w.num(rid(m.id!));
     if (m.g) w.num(1);
+    if (m.l) w.num(1);
   };
   const list = (ms: (Msg | null)[]) => { w.arr(ms.length); for (const m of ms) rm(m); };
   const queues = (qs: Msg[][]) => { w.arr(qs.length); for (const q of qs) list(q); };

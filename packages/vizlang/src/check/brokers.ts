@@ -67,17 +67,24 @@ function deliverDiff(c: RContract): string | null {
 }
 
 /** The sends of a handler's body on port `p`, wherever they are nested. */
-function sendsOn(h: Handler, p: string): { key?: Expr; line: number }[] {
-  const out: { key?: Expr; line: number }[] = [];
+function sendsOn(h: Handler, p: string): { key?: Expr; line: number; msg?: string }[] {
+  const out: { key?: Expr; line: number; msg?: string }[] = [];
   const walk = (x: unknown): void => {
     if (!x || typeof x !== "object") return;
     if (Array.isArray(x)) { x.forEach(walk); return; }
-    const s = x as { k?: string; port?: string; key?: Expr; loc?: { line: number } };
-    if (s.k === "send" && s.port === p) out.push({ key: s.key, line: s.loc!.line });
+    const s = x as { k?: string; port?: string; msg?: string; key?: Expr; loc?: { line: number } };
+    if (s.k === "send" && s.port === p) out.push({ key: s.key, line: s.loc!.line, msg: s.msg });
     for (const [k, y] of Object.entries(x)) if (k !== "loc") walk(y);
   };
   walk(h.body);
   return out;
+}
+
+/** Whether the step that takes a message of port `p` may send an `Ack` there: a handler of one of its messages has such a send, whatever its key.
+ *  Of a component that is not of the language nothing is known, so it may. */
+export function answersInStep(impl: ComponentImpl, p: string): boolean {
+  const component = readable(impl);
+  return !component || [...component.handlers.values()].some((h) => !h.timer && h.port === p && sendsOn(h, p).some((s) => s.msg === "Ack"));
 }
 
 /** (c3) replies only: the first send on `p` that is not a reply in its handler's own conversation, or null. The key

@@ -167,7 +167,7 @@ console.log("[mutations of the rules in src/run/step.ts: each fails one of the r
     ["the first delivery is not counted", "deadLetter !== undefined) c.nk = 1; }", "deadLetter !== undefined) c.nk = 0; }", "the last Ack lost where the conversation goes on: its place of `max` is free after the dead letter"],
     ["a delivery more than declared", "return n !== undefined && (c.nk ?? 0) >= n;", "return n !== undefined && (c.nk ?? 0) > n;", "the last Ack lost where the conversation goes on: its place of `max` is free after the dead letter"],
     ["the last Nack is taken as any other", 'else if (m.m === "Nack" && this.spent(p.name, c)) {', 'else if (m.m === "Nack" && c.rd !== c.rd && this.spent(p.name, c)) {', "the same from the record"],
-    ["what is on its way at the end of a message is of the next one", "if (!m.g) q[k] = { ...m, g: 1 };", "if (!m.g) q[k] = m;", "a copy of a job that the give-up overtook: its Ack says nothing"],
+    ["what is on its way at the end of a message is of the next one", "q[k] = { ...x, g: 1 }; }", "q[k] = x; }", "a copy of a job that the give-up overtook: its Ack says nothing"],
     ["the conversation in which the component is goes on for the next message", "  if (c.o === 1) c.gu = 1;", "", "a late Ack is of the message given up, and not of the next one of its key"],
     ["the last message kept for a copy is of the next one", "  if (c.last && !c.last.g) c.last = { ...c.last, g: 1 };", "", "the same from the record"],
     ["a copy of a stale message is not stale", "if (qu[a.index].g) qu.at(-1)!.g = 1;", "", "a copy of a job that the give-up overtook: its Ack says nothing"],

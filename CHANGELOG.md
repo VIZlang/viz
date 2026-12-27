@@ -1461,7 +1461,10 @@ breaking changes.
   (`one_state_per_key`); it has one request of a key at a time (`one_request_per_key`); it applies an answer to the delivery that
   it names, and to no other (`answer_to_its_delivery`); no two messages have one id (`one_id_per_message`); it hands over
   the broker's identity of each enqueue, where there is one (`enqueue_identity`); and, with
-  `dead_letter`, it reports each message that the broker gave up (`dead_letter_reported`).
+  `dead_letter`, it reports each message that the broker gave up (`dead_letter_reported`),
+  and the `Ack` of the step that takes a delivery reaches the broker before that delivery's time ends (`answer_in_time`).
+
+  An `Ack` of the last delivery that a later step sends may come too late, so a dead letter can follow it in a counterexample, with no `loss`.
 
   Every result that changes is of one of these kinds:
 

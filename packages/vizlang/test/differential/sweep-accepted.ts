@@ -97,7 +97,6 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     names: [
       "constructor: pr.p.k === \"only_if\" -> true",
       "step: this.onlyIf -> true",
-      "observe: return; -> gone",
     ],
   },
   {
@@ -117,10 +116,10 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
   {
     proof: "a property that watches no key has null for it, and no event has the key null",
     names: [
-      "observe: !!pr.forEach && (m as Value[])[0] === 1 -> true",
-      "observe: (m as Value[])[0] === 1 -> true",
-      "observe: m[0] === 1 -> true",
-      "observe: watching -> true",
+      "observeOne: !!pr.forEach && (m as Value[])[0] === 1 -> true",
+      "observeOne: (m as Value[])[0] === 1 -> true",
+      "observeOne: m[0] === 1 -> true",
+      "observeOne: watching -> true",
     ],
   },
   {
@@ -262,15 +261,12 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
   {
     open: "no program has an external or a broker",
     names: [
-      "enabledConv: this.brokerOf(port)?.redeliver -> true",
-      "deliver: conv -> true (8)",
       "handle: idx = 0 -> 0 is 1",
       "handle: cut = false -> false is true",
       "handle: e instanceof NeedChoice -> true",
       "handle: nextCall = 0 -> 0 is 1",
       "handle: nextCall < calls.length -> <=",
       "handle: nextCall < calls.length -> true",
-      "brokerReply: !bk -> false",
       "freshId: add(c.rd ?? null); -> gone",
     ],
   },
@@ -308,7 +304,6 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
       "take: m.d -> false",
       "take: o >= 0 -> 0 is 1",
       "enabled: this.unordered(s, i, s.ci[i], s.co[i], {}, out); -> gone",
-      "enabledConv: this.unordered(s, i, c.ci, c.co, this.keyProp(i, c.k), out); -> gone",
       "original: m.id === undefined -> true",
     ],
   },
@@ -333,6 +328,7 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     names: [
       "step: this.ck = outer.ck; -> gone",
       "step: this.seenC = outer.seenC; -> gone",
+      "step: this.passed = outer.passed; -> gone",
     ],
   },
   {
@@ -374,5 +370,624 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     names: [
       "constructor: this.ownVars = isOwnComponent(impl as ComponentImpl); -> gone",
     ],
+  },
+  {
+    open: "no program here has a broker: the gates of sweep-broker.ts catch it",
+    names: [
+      "awaits: c.o === 0 -> 0 is 1",
+      "awaits: c.o === 0 -> true",
+      "constructor: this.varTypes = new Map((decl?.vars ?? []).map((v) => [v.name, v.type])); -> gone",
+      "deliver: a.late -> true",
+      "deliver: f.type.k === \"timeline\" -> true",
+      "deliver: lineFields -> true",
+      "enabledConv: this.backs(s, i, open.length, values, out); -> gone",
+      "enabledConv: this.noPlace(s, i, c) -> true",
+      "enabledConv: this.unordered(s, i, this.noPlace(s, i, c) ? [] : c.ci, c.co, this.keyProp(i, c.k), out); -> gone",
+      "noPlace: c.o === 0 -> 0 is 1",
+      "noPlace: c.o === 0 -> true",
+      "sendConv: this.brokerOf(pj.name) && settles(snd.msg) -> true",
+      "sendConv: this.brokerOf(pj.name) -> true (2)",
+      "settleFirst: !this.opts.brokerSearch -> false",
+      "settleFirst: !this.opts.brokerSearch || !searchHooks.first -> false",
+      "settleFirst: !this.opts.brokerSearch || !searchHooks.first || this.timed -> false",
+      "settleFirst: !this.opts.brokerSearch || !searchHooks.first || this.timed || !this.service.broker -> false",
+      "step: r.k === \"ok\" -> true (2)",
+      "stepConv: (a.type === \"redeliver\" || a.type === \"resend\") -> true",
+      "stepConv: a.type === \"resend\" -> false",
+      "stepConv: c.rd && this.brokerOf(p.name) -> true",
+      "tidy: x.mv === c.initial -> true",
+      "tidy: x.o === 1 && x.mv === c.initial -> true",
+      "tidy: x.o === 1 -> 1 is 0 (2)",
+      "tidy: x.o === 1 -> 1 is 2 (2)",
+    ],
+  },
+  {
+    open: "no program here has a broker, and the gates of sweep-broker.ts do not catch it: BROKER_ACCEPTED has the reason",
+    names: [
+      "awaits: !!c.rd -> true",
+      "awaits: !c.rd -> false",
+      "deliver: bk -> true",
+      "deliver: conv && this.brokerOf(p.name) -> true",
+      "deliver: conv -> true (3)",
+      "deliver: conv -> true (9)",
+      "deliver: this.brokerOf(p.name) -> true",
+      "due: n !== undefined && !!c.rd -> true",
+      "due: n !== undefined -> true",
+      "enabledConv: cs.some(awaits) -> true",
+      "enabledConv: this.brokerOf(port) -> true",
+      "ends: !!c.rd -> true",
+      "ends: !c.rd -> false",
+      "forgetsAt: !!bk -> true",
+      "forgetsAt: !bk -> false",
+      "room: this.kind[i] !== \"keyed\" -> false",
+      "step: this.service.broker -> true",
+      "stepConv: !awaits(c) -> false",
+      "stepConv: c.rd -> true",
+      "tidy: !!bk -> true",
+      "tidy: !bk -> false",
+      "tidy: bk -> true",
+      "tidy: c.k === r.k -> true",
+      "tidy: delete x.gu; -> gone",
+      "tidy: x.o === 1 -> true (2)",
+    ],
+  },
+  {
+    open: "only the runtime gives `passed`: test/peer-worlds.ts catches it (\"keyed, required, 2 1 1, the runtime itself\")",
+    names: [
+      "step: this.passed = opts.passed; -> gone",
+    ],
+  },
+];
+
+/** The class of a mutant that the gates of sweep-broker.ts do not stop (there) */
+export type Class = "no effect" | "cost" | "loss" | "other";
+/** The mutants of src/run/step.ts that no gate of sweep-broker.ts stops, each with its class and its reason */
+export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** no proof covers it whole */ proof?: "tested, not proved" }[] = [
+  {
+    class: "no effect", why: "`awaits`, `due` and `ends` ask of a conversation out of the component whether the broker keeps a message of it: one with nothing on its way, and no such message, is not in a state (tidy), and only a kept message has a count `nk`, where `dead_letter N` has N from 1",
+    names: [
+      "awaits: !!c.rd -> true",
+      "awaits: !c.rd -> false",
+      "due: n !== undefined && !!c.rd -> true",
+      "due: n !== undefined -> true",
+      "ends: !!c.rd -> true",
+      "ends: !c.rd -> false",
+    ],
+  },
+  {
+    class: "no effect", why: "only a port with a broker keeps a message (`rd`), and only a keyed port or one of instances, whose messages have a conversation, has a broker",
+    names: [
+      "deliver: conv && this.brokerOf(p.name) -> true",
+      "deliver: conv -> true (3)",
+      "deliver: this.brokerOf(p.name) -> true",
+      "deliver: conv -> true (9)",
+      "deliver: bk -> true",
+      "enabledConv: this.brokerOf(port) -> true",
+      "tidy: !!bk -> true",
+      "tidy: !bk -> false",
+    ],
+  },
+  {
+    class: "no effect", why: "an answer to a message that the broker no longer keeps has the mark `g` (`gone`), and the line before has returned for it",
+    names: [
+      "stepConv: c.rd -> true",
+    ],
+  },
+  {
+    class: "no effect", why: "a shorter way to the same: without a waiting conversation the filter keeps them all, without a broker `kinds` forgets nothing, and a conversation that the component is out of has nothing left to end",
+    names: [
+      "enabledConv: cs.some(awaits) -> true",
+      "step: this.service.broker -> true",
+      "tidy: x.o === 1 -> true (2)",
+    ],
+  },
+  {
+    class: "no effect", why: "an identity is used once in a state (freshId), so a record with it is of that conversation",
+    names: [
+      "tidy: c.k === r.k -> true",
+    ],
+  },
+  {
+    class: "no effect", why: "only the runtime gives `passed`: test/peer-worlds.ts catches it (\"keyed, required, 2 1 1, the runtime itself\")",
+    names: [
+      "step: this.passed = opts.passed; -> gone",
+    ],
+  },
+  {
+    class: "no effect", why: "what is put back is read by a step that another one runs inside, and here none does: no gate has a host whose answer takes a step, and the runtime takes none in `letter`",
+    names: [
+      "step: this.passed = outer.passed; -> gone",
+      "letter: this.ck = outer.ck; -> gone",
+      "letter: this.seenC = outer.seenC; -> gone",
+    ],
+  },
+  {
+    class: "no effect", why: "more is made than is read: only 'only if' reads the scratch, only a service with time reads the clock, and no property has the name undefined",
+    names: [
+      "letter: this.onlyIf -> true",
+      "letter: this.timed -> true",
+      "letter: violated.length -> true",
+    ],
+  },
+  {
+    class: "no effect", why: "not held here: an `env_send` beyond the bound is an error of who asks for it, since no search offers it",
+    names: [
+      "stepConv: !awaits(c) -> false",
+    ],
+  },
+  {
+    class: "other", why: "the mark `gu` is read only while the component is in the conversation, and each way in writes it again (`deliver`, `sendConv`): only the form of the state is another",
+    names: [
+      "tidy: delete x.gu; -> gone",
+      "tidy: delete x.gu; -> gone (2)",
+      "gone: c.o === 1 -> true",
+    ],
+  },
+  {
+    class: "other", why: "with no `dup` left nothing sends `last` again, on any port: only the form of the state is another",
+    names: [
+      "tidy: bk -> true",
+    ],
+  },
+  {
+    class: "cost", why: "a port of instances has one conversation for each: the bound of Lemma C, which is not less than one, is another number of the same",
+    names: [
+      "room: this.kind[i] !== \"keyed\" -> false",
+    ],
+  },
+  {
+    class: "cost", why: "more returns, of messages that a port with no broker forgot: none is forgotten there, and a counterexample with one is not a run of `viz run`, which the search looks at (`retrace`)",
+    names: [
+      "forgetsAt: !!bk -> true",
+      "forgetsAt: !bk -> false",
+    ],
+  },
+  {
+    class: "loss", why: "the same step under another number: `from` is only asked whether it is there, and whether it is below 0",
+    names: [
+      "enabledConv: -1 -> 1 is 2",
+      "backs: -1 -> 1 is 2",
+    ],
+  },
+  {
+    class: "loss", why: "the hook is of the tests, and is always on in the product: with it on this is the same, and with it off the search that takes nothing first is compared with itself",
+    names: [
+      "settleFirst: !searchHooks.first -> false",
+    ],
+  },
+  {
+    class: "loss", why: "one answer alone is on its way when it is taken first, with nothing on the way to the component: there is no other to change places with, so Lemma T holds with `order none` too",
+    names: [
+      "settleFirst: p.contract.orderNone -> false",
+    ],
+  },
+  {
+    class: "loss", why: "not held: the guard of Lemma T for a service with time. No program here has another result, or lacks a run, without it, and there is no proof that it is not needed",
+    names: [
+      "settleFirst: this.timed -> false",
+    ],
+  },
+  {
+    class: "loss", why: "not held: a late copy of a message forgotten whole. No run of 800 random programs with a `dup` lacks one: a new message, or one sent again, is seen to do the same. That it always is has no proof",
+    names: [
+      "backs: !isDeliver(p) -> false",
+      "backs: (x as { nk: number }).nk <= n -> <",
+      "backs: n !== undefined -> true",
+      "backs: n === undefined -> false",
+      "backs: start: true -> true is false",
+    ],
+  },
+  {
+    class: "loss", why: "not held: a name that only places of another type have is not given to a key that returns (Lemma U gives it a new one). No run of the programs here lacks it",
+    names: [
+      "unwatched: !s.wk?.[i].includes(v) -> false",
+    ],
+  },
+  {
+    class: "loss", why: "the moves of a timeline, which are no rule of a broker: test/timeline-zones.ts catches it (\"back 6 max 1 catches the program that assumes growth\", and the same with 1)",
+    names: [
+      "enabled: out.push({ type: \"move\", line: l.name, delta: d }); -> gone",
+      "enabled: s.tl!.r[i] > 0 -> false",
+      "enabled: d >= 1 -> 1 is 2",
+      "enabled: d >= 1 -> >",
+      "enabled: out.push({ type: \"move\", line: l.name, delta: -d }); -> gone",
+      "enabled: s.tl!.r[i] > 0 -> 0 is 1",
+      "enabled: d >= 1 && d <= l.R -> false",
+      "enabled: d <= l.R -> <",
+    ],
+  },
+  {
+    class: "loss", why: "the days of a zone, which are no rule of a broker: test/date-clock.ts catches it (\"the formula with end - begin and end - now(Day) swapped is caught\")",
+    names: [
+      "enabled: this.dclocks.forEach((c, i) => { if (s.dk!.t[i] < this.clocks!.last[i]) out.push({ type... -> gone",
+      "enabled: s.dk!.t[i] < this.clocks!.last[i] -> false",
+      "enabled: out.push({ type: \"tick\", date: c.name }); -> gone",
+    ],
+  },
+  {
+    class: "loss", why: "the search takes a move forward by any amount, whatever the number says: only what `viz run --seed` lists is another",
+    names: [
+      "enabled: [1] -> 1 is 2",
+      "enabled: [1] -> 1 is 0",
+    ],
+  },
+  {
+    class: "cost", why: "more returns (each has the mark `from`): a violation or a goal that needs one is given only when a run of `viz run` has it, and the second search, which forgets nothing, decides otherwise (Lemma R; Lemma U for a name of another type). Whether a state is quiet is not read from this list of actions (`toCome`)",
+    names: [
+      "enabledConv: this.hasKey(s, i, k) -> true",
+      "backs: !this.held(s, i, null) -> true",
+      "backs: to(n ?? 0).slice(1) -> 1 is 0",
+      "backs: n + 1 -> 1 is 2",
+      "backs: n === undefined || (x as { nk: number }).nk <= n -> true",
+      "backs: !isDeliver(p) || (n !== undefined && (x as { nk: number }).nk > n) -> true",
+      "backs: (x as { nk: number }).nk > n -> >=",
+      "backs: (x as { nk: number }).nk > n -> true",
+      "unwatched: (!s.wk?.[i].includes(v) || this.hasKey(s, i, v)) -> true",
+      "unwatched: present.has(v as string) -> true",
+      "hasKey: t.k === \"opaque\" && t.name === (key as { name: string }).name -> true",
+      "hasKey: t.name === (key as { name: string }).name -> true",
+      "hasKey: !!m && m.a.some((v, x) => v === k && mine(this.ports[j].contract.messages.get(m.m)!.fie... -> true",
+      "hasKey: m.a.some((v, x) => v === k && mine(this.ports[j].contract.messages.get(m.m)!.fields[x].... -> true",
+      "hasKey: mine(this.ports[j].contract.messages.get(m.m)!.fields[x].type) -> true",
+      "hasKey: v === k && mine(this.ports[j].contract.messages.get(m.m)!.fields[x].type) -> true",
+      "hasKey: v === k -> true",
+      "hasKey: (typeof v !== \"string\" || mine(this.varTypes.get(name) ?? key)) -> true",
+      "hasKey: Object.entries(s.v).some(([name, v]) => has(v) && (typeof v !== \"string\" || mine(this.v... -> true",
+      "hasKey: has(v) && (typeof v !== \"string\" || mine(this.varTypes.get(name) ?? key)) -> true",
+      "hasKey: has(v) -> true",
+      "hasKey: (c.k === k && mine(this.ports[j].contract.key?.type ?? key)) || [...c.ci, ...c.co, c.la... -> true",
+      "hasKey: c.k === k -> true",
+      "hasKey: mine(this.ports[j].contract.key?.type ?? key) -> true",
+      "hasKey: s.cv!.some((cs, j) => cs.some((c) => (c.k === k && mine(this.ports[j].contract.key?.typ... -> true",
+      "hasKey: [s.ci, s.co].some((qs) => qs.some((q, j) => q.some((m) => inMsg(j, m)))) || s.last.some... -> true",
+      "recalls: (seen.get(id) ?? 0) + 1 -> 1 is 2",
+      "recalls: seen.get(id) ?? 0 -> 0 is 1",
+      "recalls: n === undefined -> false",
+      "recalls: return; -> gone (2)",
+      "recalls: seen.delete(id); -> gone",
+      "recalls: n > searchHooks.many -> >=",
+    ],
+  },
+  {
+    class: "cost", why: "a larger bound of the conversations in progress: Lemma C says that its own is enough, and with none the runs are those of the broker too. (`c.last` is there only while a `dup` is left, so `room` alone says the same as `room && dup`)",
+    names: [
+      "room: f.kind === \"dup\" && f.ports.includes(i) ? Number(f.n) : 0 -> 0 is 1",
+      "room: f.ports.includes(i) -> true",
+      "recalls: open < this.room(i) -> <=",
+      "recalls: open < this.room(i) -> true",
+      "recalls: (room || this.spent(p.name, c)) -> true",
+    ],
+  },
+  {
+    class: "cost", why: "one step more, which `viz run` has too: an answer to a message that the broker no longer keeps may be lost, and to take it changes nothing either (Lemma T)",
+    names: [
+      "settleFirst: c.rd && !c.co[0].g -> true",
+    ],
+  },
+  {
+    class: "loss", why: "the last message of a port gives its name to nothing but a copy of it (`resend`), which takes no place. Nothing was sent on the port after it, so the copy could be made just after the message, with the same `dup`, and would stand at the same place of the queue: in that run the name is in the queue, and the key comes back",
+    names: [
+      "hasKey: s.last.some((m, j) => inMsg(j, m)) -> false",
+    ],
+  },
+  {
+    class: "no effect", why: "the first round of the loop runs with any number below 0",
+    names: [
+      "answersCross: -1 -> 1 is 2",
+    ],
+  },
+  {
+    class: "other", why: "a mark (`d`, `g`, `l`, `gu`) is there or not: each place that asks for it asks that alone, and never its number",
+    names: [
+      "stepConv: qu.at(-1)!.g = 1 -> 1 is 2",
+      "stepConv: c.ci.at(-1)!.g = 1 -> 1 is 2",
+      "deliver: conv!.co.at(-1)!.g = 1 -> 1 is 2",
+      "deliver: conv.gu = 1 -> 1 is 2",
+      "sendConv: c.gu = 1 -> 1 is 2",
+      "sendConv: 1 as const -> 1 is 2",
+      "sendConv: 1 as const -> 1 is 2 (2)",
+      "gone: g: 1 -> 1 is 2 (2)",
+      "take: d: 1 -> 1 is 2",
+      "copyOf: d: 1 -> 1 is 2",
+      "gone: c.gu = 1 -> 1 is 2",
+    ],
+  },
+  {
+    class: "no effect", why: "a mark (`d`, `g`, `l`, `gu`) is there or not: each place that asks for it asks that alone, and never its number",
+    names: [
+      "recall: 1 as const -> 1 is 2",
+    ],
+  },
+  {
+    class: "no effect", why: "`c.last` is there for each waiting message of the port or for none: each send of the peer writes it, and `tidy` takes it from all of them with the last `dup`",
+    names: [
+      "kindText: !!c.last -> false",
+      "kindText: !!c.last -> true",
+      "kindText: !c.last -> false",
+      "kindText: !c.last -> true",
+    ],
+  },
+  {
+    class: "no effect", why: "with `dead_letter` each waiting message has its count, and without it none has",
+    names: [
+      "kindText: c.nk ?? 0 -> 0 is 1",
+    ],
+  },
+  {
+    class: "no effect", why: "an id is of one message in the whole state (`freshId`), so it finds the record alone, and a record is a list of answers, which no number is equal to",
+    names: [
+      "kindText: r.k === null -> true",
+      "kindText: r.p === i && r.k === null -> true",
+      "kindText: s.dd?.find((r) => r.p === i && r.k === null && r.id === c.rd!.id)?.r.map((m) => m.m) ?? 0 -> 0 is 1",
+      "recall: r.k === null -> true",
+      "recall: r.p === i && r.k === null -> true",
+    ],
+  },
+  {
+    class: "no effect", proof: "tested, not proved", why: "the text of a kind says less of the `dedup` record, so messages alike but for it are counted as one kind: no program was found whose result it changes. Lemma D of docs/design/f9-redelivery-proof.md proves it for a port without `dup`; with one it is open (J10 there)",
+    names: [
+      "kindText: r.id === c.rd!.id -> true",
+      "kindText: r.p === i && r.k === null && r.id === c.rd!.id -> false",
+      "kindText: r.p === i && r.k === null && r.id === c.rd!.id -> true",
+    ],
+  },
+  {
+    class: "no effect", why: "no port of a contract with `order none` is in a `reorder` budget (the typechecker), so there is none to spend",
+    names: [
+      "take: !this.ports[i].contract.orderNone -> true",
+    ],
+  },
+  {
+    class: "no effect", why: "a message that is no copy finds no other with its id that is none",
+    names: [
+      "take: m.d -> true",
+    ],
+  },
+  {
+    class: "no effect", why: "`c.last` is there only while a `dup` is left (`tidy`), and a message with no way to come back has none to list",
+    names: [
+      "recalls: this.budget(s, \"dup\", i) >= 0 -> true",
+      "recalls: dup -> true",
+      "recalls: !types.length -> false",
+      "recalls: return; -> gone (3)",
+    ],
+  },
+  {
+    class: "no effect", why: "the next lines write the same: the count of a `redeliver` is at most `N`, no number is over a count that is not there, and `tidy` takes the component out of a conversation that is at its start",
+    names: [
+      "recall: type === \"resend\" && nk !== undefined -> true",
+      "recall: type === \"resend\" -> true",
+      "recall: nk !== undefined -> true",
+      "recall: o: 0 -> 0 is 1",
+    ],
+  },
+  {
+    class: "no effect", why: "the line after it writes `c.o = 1` for a conversation just made too",
+    names: [
+      "sendConv: o: 1 -> 1 is 0",
+      "sendConv: o: 1 -> 1 is 2",
+    ],
+  },
+  {
+    class: "no effect", why: "only `>= 0` is asked of the place that is not there, and a queue has no copy of a message without an id",
+    names: [
+      "original: -1 -> 1 is 2",
+    ],
+  },
+  {
+    class: "other", why: "the names of forgotten messages, which only the replay of a counterexample asks for (`noteForgotten`), are then in the state of the search too: a larger search with the same steps",
+    names: [
+      "recall: this.opts.noteForgotten -> true",
+    ],
+  },
+  {
+    class: "other", why: "a late copy of a message forgotten whole, whose dead letter nobody sees (R1). The mark `g` says that the broker takes no answer to it any more: without it an Ack ends what had no delivery left, and with it on each copy the message may only come again, which is a return and is checked (Lemma R)",
+    names: [
+      "recall: type === \"resend\" && nk !== undefined && nk > this.brokerOf(p.name)!.deadLetter! -> true",
+      "recall: type === \"resend\" && nk !== undefined && nk > this.brokerOf(p.name)!.deadLetter! -> false",
+      "recall: nk > this.brokerOf(p.name)!.deadLetter! -> true",
+      "recall: nk > this.brokerOf(p.name)!.deadLetter! -> >=",
+      "recall: 1 as const -> 1 is 0",
+    ],
+  },
+  {
+    class: "other", why: "the message has a new id and its record has the same one, or an id on a port without `dedup`, where a queue has only copies of a message that waited and nothing asks for the id: another name in the state",
+    names: [
+      "recall: more -> true",
+      "recall: f.rd!.id !== undefined -> true",
+    ],
+  },
+  {
+    class: "other", why: "without a `dup` there is no last message, and what stands there then is read by nothing and taken out by `tidy`",
+    names: [
+      "recall: f.last && whole(f.last) -> true",
+      "recall: f.last -> true",
+      "gone: c.last && !c.last.g -> true",
+    ],
+  },
+  {
+    class: "other", why: "the record without a key has no message, and `tidy` takes it out at the end of the step: it is there only in the state of a violation",
+    names: [
+      "recall: more || r !== rec -> true",
+    ],
+  },
+  {
+    class: "cost", why: "the search offers no key `none`. `viz run` does, and would list each opening of a keyed port twice: test/broker-ledger.ts has the list of a run",
+    names: [
+      "enabledConv: v !== null -> true",
+    ],
+  },
+  {
+    class: "cost", why: "a move back that the budget does not have is offered and then refused (`move`), so the search goes nowhere with it; `viz run --seed` stops on it, and test/timeline.ts catches it",
+    names: [
+      "enabled: s.tl!.r[i] > 0 -> true",
+      "enabled: s.tl!.r[i] > 0 -> >=",
+    ],
+  },
+  {
+    class: "other", why: "where the peer's side is when a late copy comes. While the broker holds the message, the peer sends nothing from either place (`maySend`), and the end of the message puts its side at the start. After an `Ack` of the copy, a side that was where the message left it goes on in the conversation, which it does after a new message of the key too, and the sends of that message have no event; a side at the start has only an opening, which the component takes or rejects as from the other side",
+    names: [
+      "recall: start -> true",
+      "recall: start -> false",
+    ],
+  },
+  {
+    class: "no effect", why: "what has the mark `g` gets the same mark again, and a copy of a message without an id has an id that is not there, as before",
+    names: [
+      "gone: !m.g -> true",
+      "gone: !c.last.g -> true",
+      "copyOf: m.id === undefined -> false",
+    ],
+  },
+  {
+    class: "other", why: "the memo of a pure external: held by test/externals.ts (shown with `initial: state.px = []; -> gone` and the last line of `handle` that writes the memo)",
+    names: [
+      "initial: state.px = []; -> gone",
+      "initial: this.pure.size -> false",
+      "handle: added.push({ n: name, a: [...args], r }); -> gone",
+      "handle: pure && !index -> false",
+      "handle: index = new Map(); -> gone",
+      "handle: !index.has(k) -> false",
+      "handle: !past -> false",
+      "handle: index.set(k, m.r); -> gone",
+      "handle: pure -> false (2)",
+      "handle: pure -> true (3)",
+      "handle: hit !== undefined -> false",
+      "handle: pure -> false (4)",
+      "handle: remember(name, args, r); -> gone (2)",
+      "handle: done.px && added.length -> false",
+      "handle: done.px = this.opts.keepMemo ? Past.extend(memo, added) : memo.concat(added); -> gone",
+      "tidy: s.px?.length && !this.opts.keepMemo -> false",
+      "tidy: this.forget(s); -> gone",
+      "forget: delete s.px; -> gone",
+      "forget: m.a[k] === null || present.has(m.a[k] as string) -> false",
+      "forget: m.a[k] === null || present.has(m.a[k] as string) -> true",
+      "forget: present.has(m.a[k] as string) -> false",
+      "forget: !s.px!.includes(m) -> false",
+      "forget: !s.px!.includes(m) -> true",
+      "handle: pure -> false",
+    ],
+  },
+  {
+    class: "other", why: "the calls of externals that a step tells: held by test/externals.ts (shown with `handle: idx < externals.length -> false`)",
+    names: [
+      "handle: cut = false -> false is true",
+      "handle: calls.push({ name, args: [...args], result: hit, memo: true }); -> gone",
+      "handle: memo: true -> true is false",
+      "handle: idx < externals.length -> false",
+      "handle: externals.length >= MAX_EXTERNAL_CALLS -> true",
+      "handle: cut -> true",
+    ],
+  },
+  {
+    class: "other", why: "the choices of a step (a `for each`, the order of a collection): held by test/collections.ts (shown with a mutant of `step`, one of `handle`)",
+    names: [
+      "step: !!opts.fork -> false (2)",
+      "step: !opts.fork -> true (2)",
+      "step: this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder, opts.follow); -> gone",
+      "handle: ord && ord.chooses -> false",
+      "Order: private k = 0; -> 0 is 1",
+      "Order: this.fork -> false",
+      "Order: this.list.length > 0 || this.fork -> false",
+      "Order: this.list.length > 0 || this.fork || !!this.follow -> false",
+      "next: this.fork -> false (2)",
+    ],
+  },
+  {
+    class: "other", why: "the clocks and the date clocks: held by test/date-clock.ts and test/zones.ts (shown with `initial: e - ms -> +` and `step: a.type !== \"tick\" -> true`; the text of a refusal has a mutation of its own in test/zones.ts)",
+    names: [
+      "initial: () => 0 -> 0 is 1 (2)",
+      "initial: this.timed -> true",
+      "initial: -1 -> 1 is 2 (2)",
+      "initial: e - ms -> +",
+      "step: a.type !== \"tick\" -> true",
+      "step: !this.clock.require(NOW, \"<\", { base: dk.h[i]!, off: 0 }) -> false",
+      "step: opts.clock -> true",
+      "step: over >= 0 -> 0 is 1",
+      "step: over >= 0 -> >",
+      "step: over >= 0 -> false",
+      "step: over >= 0 -> true",
+      "step: return { k: \"disabled\", why: over >= 0 ? `outside_date_range: the range of ${c.name} ha... -> a step",
+    ],
+  },
+  {
+    class: "other", why: "what `viz run` throws for an action that cannot happen: held by test/codes-coverage.ts",
+    names: [
+      "step: e instanceof Disabled -> true",
+    ],
+  },
+  {
+    class: "other", why: "a message with an instant or a value of a timeline: held by test/timeline.ts and test/time.ts (shown with `deliver: n.tl && … -> false` and `deliver: o > w.hi -> >=`)",
+    names: [
+      "deliver: a.late && lineFields && !isRR(p) -> false",
+      "deliver: t = 0 -> 0 is 1",
+      "deliver: f.type.k === \"timeline\" -> false (2)",
+      "deliver: n.tl && fields.some((f) => f.type.k === \"timeline\") -> false",
+      "deliver: t = 0 -> 0 is 1 (2)",
+      "deliver: args = fields.map((f, k) => { if (f.type.k !== \"timeline\") return args[k]; const w = f.... -> gone",
+      "deliver: f.type.k !== \"timeline\" -> true",
+      "deliver: o > w.hi -> >=",
+      "deliver: h + o -> -",
+    ],
+  },
+  {
+    class: "other", why: "the events of a dead letter that breaks a property: held by test/brokers.ts (shown with `events is []`)",
+    names: [
+      "stepConv: { k: \"violation\", kind: \"property\", property: vd, state: n, events: [dead] } -> events is []",
+      "stepConv: { k: \"violation\", kind: \"property\", property: vd, state: n, events: [dead] } -> with attempted",
+    ],
+  },
+  {
+    class: "other", why: "which messages are kinds, their order, and the empty list of keys: the same runs from another number of states, held by the counts of test/brokers-native.ts (shown with three of them)",
+    names: [
+      "kinds: !cs!.some((c) => awaits(c) && c.k !== null) -> false",
+      "kinds: awaits(c) && c.k !== null -> true",
+      "kinds: awaits(c) -> true",
+      "kinds: c.k !== null -> true",
+      "kinds: !awaits(c) -> false",
+      "kinds: -1 -> 1 is 0",
+      "kinds: texts.get(a)! < texts.get(b)! -> <=",
+      "kinds: texts.get(a)! < texts.get(b)! -> false",
+      "kinds: texts.get(a)! < texts.get(b)! -> true",
+      "tidy: left.some((ks) => ks.length) -> true",
+    ],
+  },
+  {
+    class: "other", why: "the names of forgotten messages, which only the replay of a counterexample asks for (`noteForgotten`): another list in the state of the search, with the same steps",
+    names: [
+      "kinds: this.note(s, [c.k, ...c.rd!.a]); -> gone",
+      "kinds: this.opts.noteForgotten -> false",
+      "kinds: this.opts.noteForgotten -> true",
+      "forget: this.note(s, px.filter((m) => !s.px!.includes(m)).flatMap((m) => m.a)); -> gone",
+      "forget: this.opts.noteForgotten -> false",
+      "forget: this.opts.noteForgotten -> true",
+      "note: v.slice(1) -> 1 is 0",
+      "note: v.slice(1) -> 1 is 2",
+      "note: own.length -> true",
+    ],
+  },
+  {
+    class: "other", why: "a count, a mark or a list whose value nothing asks for: `due` asks only whether `nk` is over N; with no `dedup` the list of records stays empty; with no `dup` left nothing sends `last` again; `gu` is written again by each way in; `max` of a port that is not keyed is compared with other conversations of the port, and it has none",
+    names: [
+      "max: this.kind[i] === \"keyed\" -> true",
+      "max: this.kind[i] === \"keyed\" ? this.ports[i].max! : 1 -> 1 is 2",
+      "initial: this.dedup -> true",
+      "stepConv: nk! + 1 -> 1 is 2",
+      "deliver: delete conv.gu; -> gone",
+      "tidy: bk && this.opts.brokerSearch && this.budget(s, \"dup\", i) < 0 -> false",
+      "tidy: x.last = null; -> gone",
+    ],
+  },
+  {
+    class: "no effect", why: "a late `Ack` is lost for free (rule 9): `spend` takes nothing for any number under 0",
+    names: ["stepConv: -1 -> 1 is 2"],
+  },
+  {
+    class: "no effect", why: "no program here has a stale answer alone on its way while the broker keeps a newer message and a `loss` is left: that takes a new message that was lost. The search would then also lose the stale one, which changes no more than taking it (Lemma T)",
+    names: ["settleFirst: c.rd -> true", "settleFirst: !c.co[0].g -> true"],
+  },
+  {
+    class: "no effect", why: "no program here has a waiting message kept without its key while the bound of the conversations is reached and one more place is asked for: the action would only be one more",
+    names: ["recalls: room -> true", "recalls: room && dup -> true"],
   },
 ];
