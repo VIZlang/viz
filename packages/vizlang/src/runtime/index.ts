@@ -2420,16 +2420,16 @@ export class Runtime {
   }
   /** 9.4, L3: the message before this one, `m`, was `presumed`, and its report has not come. A broker that took the `Ack` is in one of the states `after`; where it can
    *  send nothing in any of them, and the first state of the contract sends `m`, it had given that message up: its dead letter is made now, before `m` is handled. (One that can send
-   *  another message from there can give that one up, and be at the start again: no delivery of it has to have made a step) */
+   *  another message from there can give that one up, and be at the start again: no delivery of it has to have made a step.) None is made where the `Ack` was sent in the step that took a delivery
+   *  (`own`): a proof has no dead letter there, and the message may have been purged. Its report says what it was */
   private shown(entity: string, inst: Instance, i: number, key: Value | undefined, m: string, now: number, fresh: string[], hold: Hold): Ended | undefined {
     const L = inst.broker!, qk = this.qkey(i, key), N = this.brokerOf(i)!.deadLetter, S = Semantics.peerSendDir(this.sem.ports[i]);
     const it = [...L.dead].find(([, x]) => x.q === qk && x.after);
-    if (!it || N === undefined) return undefined;
+    if (!it || it[1].own || N === undefined) return undefined;
     const [k, { q: _q, now: _n, after, body: its, ...x }] = it;
     if (after!.some((e) => [...this.sem.ports[i].contract.trans.get(e)?.keys() ?? []].some((dm) => dm[0] === S)) || this.peerMove(i, this.sem.ports[i].contract.initial, S, m) === undefined) return undefined;
     if (this.holes(L, i, Math.max(0, N - Math.max(x.d, x.came ?? 0)), false)) return undefined;
     const s = this.asOf(entity, inst, now, fresh), [id, enq] = JSON.parse(k.slice(k.indexOf("|") + 1)) as (string | null)[];
-    this.tellLate(inst, fresh, i, key, id!, x, true);
     isOver(L, i, id!, enq ?? undefined, { ...x, how: "dead", d: Math.max(x.d, N), inferred: 1 });
     return { inferred: this.givesUp(entity, inst, i, key, s, hold, { msg: its!.m, values: its!.a as Value[] }), of: { id: id!, e: x.e } };
   }

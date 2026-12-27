@@ -621,11 +621,11 @@ const scripts: Script[] = [
     is([short(await h.send("j2", { n: 1 })), kinds(h), h.violations.join()], [came, b, v], "the next message");
     is([say(await h.report("j")), h.notices], [said, []], "the report");
   } })),
-  { name: "9.4, L3: the same, of a message whose Ack was sent in the step that took it", p: { faults: N1, max: 4, two: true }, async run(h, is) {
+  ...(["dead", "purged"] as const).map((why): Script => ({ name: `9.4, L3: the next message shows nothing of one whose Ack was sent in the step that took it, and the report says what it was (${why})`, p: { faults: N1, max: 4, two: true }, async run(h, is) {
     next = "ack"; await h.send("j", { n: 1 }); await h.settle("unknown");
-    is([short(await h.send("j2", { n: 1 })), kinds(h)], ["rejected inferred", "answer_in_time"], "the next message, and what a proof assumes");
-    is([say(await h.report("j")), kinds(h), h.notices], ["ignored told", "answer_in_time", []], "the report");
-  } },
+    is([short(await h.send("j2", { n: 1 })), h.breaches], ["rejected", []], "the next message");
+    is([say(await h.report("j", why === "purged" ? { reason: why } : {})), kinds(h), h.notices], why === "purged" ? ["ignored told", "", []] : ["ignored acknowledged", "answer_in_time", []], "the report");
+  } })),
   ...([["the broker can send the message after the Ack", { two: "fin" }, "Fin", "unknown", 1, "received"], ["the broker can send another message after the Ack, which can have made no step", { two: "fin" }, "Job", "unknown", 1, "rejected"], ["the Ack leads to the start", {}, "Job", "unknown", 1, "received"], ["the port has `loss`", { two: true, faults: `${N1}, loss 1 on jobs` }, "Job", "unknown", 1, "rejected"], ["the port has `dup`", { two: true, faults: `${N1}, dup 1 on jobs` }, "Job", "unknown", 1, "rejected"], ["the queue has no order", { two: true, loose: true }, "Job", "unknown", 1, "rejected"],
     ["a send of the message did not come", { two: true, faults: N2 }, "Job", "unknown", 1, "rejected"], ["the next message comes with its second send", { two: true, faults: N2 }, "Job", "unknown", 2, "rejected"]] as const).map(([why, o, m, how, n, came]): Script => ({ name: `9.4, L3: the next message shows nothing of the one before it where ${why}`, p: { faults: N1, max: 4, ...o } as Program, async run(h, is) {
     next = "later"; await h.send("j", { n: 1 });
@@ -1700,7 +1700,7 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("9.4, L3: it shows one by a send that is not the first", "!arrival.was && !arrival.late) ended", "!arrival.was) ended", I, "9.4, L3: the next message shows nothing of the one before it where the next message comes with"),
   m("9.4, L3: it shows one on a queue that the runtime does not see whole", "if (!this.exact(i) || (inst.inflight", "if ((inst.inflight", I, "9.4, L3: the next message shows nothing of the one before it where the port has `loss`"),
   m("9.4, L3: its report makes the event again", "{ ...x, how: \"dead\", d: Math.max(x.d, N), inferred: 1 }", "{ ...x, how: \"presumed\", d: Math.max(x.d, N) }", I, "9.4, L3: a next message that only"),
-  m("9.4, L3: the assumption is not named at what the next message shows", "    this.tellLate(inst, fresh, i, key, id!, x, true);\n", "", I, "9.4, L3: the same, of a message whose Ack"),
+  m("9.4, L3: the next message shows a dead letter of one whose Ack was sent in the step that took it", "if (!it || it[1].own || N === undefined)", "if (!it || N === undefined)", I, "9.4, L3: the next message shows nothing of one whose Ack"),
   m("9.5: a report out of order is told of no one", "if (!was && rd) this.note(", "if (!was && rd === null) this.note(", I, "9.5: the report of a message that never came, while"),
   m("9.5: each report of a message that never came is out of order", "if (!was && rd) this.note(", "if (!was) this.note(", I, "9.5: the report of a message that never came, while"),
   m("9.5: what a dead letter broke is not told where the host has no onViolation", "        else if (this.opts.onNotice) giveNotice(this.opts, brokenBy(entity, v));\n        else line(`viz runtime: ${brokenBy(entity, v)}`);\n", "", I, "9.5: a dead letter that a delivery showed, whose own step throws"),
