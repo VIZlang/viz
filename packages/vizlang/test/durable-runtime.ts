@@ -291,7 +291,7 @@ const MUTATIONS: Mutation[] = [
       ["private headUnit(D: Snapshot, qk: string): {", "private headUnit(D: Snapshot, qk: string, skip: RecordKey[] = []): {"],
       ["queueKey(r.queue) === qk) es.push(r);", "queueKey(r.queue) === qk && !skip.includes(e.key)) es.push(r);"],
       ["        if (p.unit.some((k) => { const e = live.get(k); return e?.kind === \"outbox\" && e.status === \"unsettled\"; })) return;\n", ""],
-      ["const head = this.headUnit(D, qk);", "const head = this.headUnit(D, qk, p.unit);"],
+      ["let u = this.headUnit(D, qk)!;", "let u = this.headUnit(D, qk, p.unit)!;"],
     ] },
   { name: "units-split", what: "with Q1, units split: the publisher hands one message at a time", file: DUR,
     edits: [["const unit = es.filter((e) => e.v === es[0].v && e.c === es[0].c);", "const unit = [es[0]];"]] },
@@ -1023,7 +1023,7 @@ const MUTATIONS: Mutation[] = [
   { name: "count-reread-wedges", what: "a store that throws at the read after a count's report leaves the publisher busy for the rest of the run", file: DUR,
     edits: [["} catch (e) { this.free(p); this.keep(errs, e); this.rethrow(errs); return; }", "} catch (e) { this.keep(errs, e); this.rethrow(errs); return; }"]] },
   { name: "report-echo-stale", what: "R3: the hand-off after a count's report echoes the fence read before it", file: DUR,
-    edits: [["{ D = this.readFor(x).D; this.checkX(x, D); left = this.headUnit(D, qk); }", "{ const D2 = this.readFor(x).D; this.checkX(x, D2); left = this.headUnit(D2, qk); }"]] },
+    edits: [["{ D = this.readFor(x).D; this.checkX(x, D); u = this.headUnit(D, qk)!; }", "{ const D2 = this.readFor(x).D; this.checkX(x, D2); u = this.headUnit(D2, qk)!; }"]] },
   { name: "hold-whole-unit", what: "11.5: a unit held and partly settled by a lazy receipt: what is left handed before the release", file: DUR,
     edits: [["if (!u.keys.some((k) => p.hold!.keys.includes(k))) p.hold = undefined;", "if (u.keys.join() !== p.hold.keys.join()) p.hold = undefined;"]] },
   { name: "hold-stale-attempt", what: "11.5: the hold of an earlier hand-off taken as one of the unit's last", file: DUR,
@@ -1589,6 +1589,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["    T = spec = payload = null as never;\n", ""]] },
   { name: "room-handoff-held", what: "what a hand-off was made from is held at the read after it", file: DUR,
     edits: [["      D = P = u = null as never;\n", ""]] },
+  { name: "room-unit-held", what: "the unit of a hand-off is held at the read after it, under another name", file: DUR,
+    edits: [["      if (!u) return;\n", "      if (!u) return;\n      const head = u;\n"], ["      yield \"pi2\";\n", "      yield \"pi2\";\n      if (!head) return;\n"]] },
   { name: "room-queues-held", what: "the read that named the queues is held while their publishers run", file: DUR,
     edits: [["    const qs = this.queuesNow(x);\n", "    const D = this.readOf(x);\n    this.checkX(x, D);\n    const qs = this.queuesOf(D);\n"]] },
   // M4c, retention by age (durable-proof.md 3.2, 3.7, L9a; durable-op6.md 11.7's capacity cases): each fails the gate
@@ -16068,7 +16070,7 @@ async function gateRoom(mod: Mod, f: Fails, b: Backend): Promise<void> {
     hands.shift()?.done("taken");
   }
   const least = (of: (s: number[]) => number) => Math.min(...steps.map(of)), at = steps.map((s) => s.map((h) => h.toFixed(1)).join(" ")).join("; ");
-  f.ok(least((s) => s[5]! - s[4]!) <= 1.5, `[${b}] at the read after a hand-off nothing holds the read it was made from (${at})`);
+  f.ok(least((s) => s[5]! - s[4]!) <= 0.5, `[${b}] at the read after a hand-off nothing holds the read it was made from (${at})`);
   f.ok(least((s) => s[4]! - s[3]!) <= 0.5, `[${b}] at a publisher's first read nothing holds the read that named its queue (${at})`);
   f.ok(least((s) => s[1]! - s[2]!) <= 5, `[${b}] at the read after its commit a step does not hold what it wrote (${at})`);
   f.ok(anew.length === 3 && anew.every((n) => n > 0), `[${b}] at the read after its commit nothing holds the texts of what the step read (made again: ${anew.join(", ")})`);
@@ -18631,7 +18633,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "at the read after its commit a step does not hold what it wrote": ["room-commit-held"],
     "at the read after its commit nothing holds the texts of what the step read": ["room-texts-held"],
     "at a publisher's first read nothing holds the read that named its queue": ["room-queues-held"],
-    "at the read after a hand-off nothing holds the read it was made from": ["room-handoff-held"],
+    "at the read after a hand-off nothing holds the read it was made from": ["room-handoff-held", "room-unit-held"],
   },
   // (each check is made in every cell, a failure at an entry, and by how the machine runs a mutation fails it in one cell or another)
   "owes-rate": {

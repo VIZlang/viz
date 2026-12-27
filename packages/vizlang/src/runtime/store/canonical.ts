@@ -8,8 +8,8 @@ export type Json = null | boolean | number | string | Json[] | { [k: string]: Js
  *  object and array in it, in order, with its keys or its length, and every other value. The text is the store's, so that keeping it takes no room
  *  while the store has the record (a snapshot held after that holds the text too); the texts of a commit that is computed are not kept, since they would be there once more beside the store's. A large value of a record is few parts (a
  *  message is one string), and a string is compared with itself at no cost, so asking whether a value is still what it was
- *  costs its parts and not its bytes. A value that was changed since has no kept text: its text is made again. The fields of a value are
- *  data: with an accessor, which may answer otherwise the next time, the text and the parts would be of two values. */
+ *  costs its parts and not its bytes. A value that was changed since has no kept text: its text is made again. A value with an
+ *  accessor in it has none either (`dataOf`). */
 const kept = new WeakMap<object, { text: string; parts: unknown[] }>();
 
 function partsOf(v: unknown, out: unknown[] = []): unknown[] {
@@ -37,16 +37,19 @@ function worth(v: unknown): boolean {
   return chars >= 32 * parts;
 }
 
+/** the field `k` of `o` when it is data. An accessor, which may answer otherwise the next time, is not asked: no part is `undefined`, so its value is made anew */
+const dataOf = (o: object, k: PropertyKey): unknown => Object.getOwnPropertyDescriptor(o, k)?.value;
+
 /** whether `v` is what it was when `parts` were taken, from the place `at` on: the place after it, or -1 */
 function still(v: unknown, parts: unknown[], at: number): number {
   if (!Object.is(v, parts[at++])) return -1;
   if (Array.isArray(v)) {
     if (v.length !== parts[at++]) return -1;
-    for (let i = 0; i < v.length && at >= 0; i++) at = still(v[i], parts, at);
+    for (let i = 0; i < v.length && at >= 0; i++) at = still(dataOf(v, i), parts, at);
   } else if (typeof v === "object" && v !== null) {
     const ks = Object.keys(v), proto = Object.getPrototypeOf(v);
     if ((proto !== Object.prototype && proto !== null) || ks.length !== parts[at++]) return -1;
-    for (const k of ks) { if (at < 0 || k !== parts[at++]) return -1; at = still((v as Record<string, unknown>)[k], parts, at); }
+    for (const k of ks) { if (at < 0 || k !== parts[at++]) return -1; at = still(dataOf(v, k), parts, at); }
   }
   return at;
 }

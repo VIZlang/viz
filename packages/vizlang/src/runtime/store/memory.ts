@@ -12,6 +12,10 @@ import { checkInstance, keyOf, newNonce, outboxOf, type CommitResult, type Fence
 /** the register (its text, and its version) and the records */
 interface Inst { reg: string | null; v: number; recs: Map<RecordKey, string> }
 
+/** `S` with each of its fields read once, so that its text and what is taken of it beside that are of one value (one that is not plain is
+ *  given back as it is: `canonical` refuses it) */
+const readOnce = (S: StateRecord): StateRecord => ([Object.prototype, null].includes(Object.getPrototypeOf(S) as null) ? { ...S } : S);
+
 export class MemoryStore implements Store {
   private F = 0;
   private xs = new Map<string, Inst>();
@@ -52,16 +56,16 @@ export class MemoryStore implements Store {
     // before anything changes, so a commit that throws leaves the store as it was; so is the instance id (an id the
     // engine's frames cannot carry exactly is refused by both stores alike)
     checkInstance(x);
-    const reg = canonical(T.state), recs = new Map<RecordKey, string>();
+    const S = readOnce(T.state), del = [...T.del], reg = canonical(S), recs = new Map<RecordKey, string>();
     for (const r of [T.commit, ...T.outbox]) {
       const k = keyOf(r);
       if (this.has(x, k) || recs.has(k)) throw new Error(`insert of an existing key ${k} of ${x}`);
       recs.set(k, canonical(r));
     }
     const i = this.inst(x);
-    i.reg = reg; i.v = T.state.v;
+    i.reg = reg; i.v = S.v;
     for (const [k, r] of recs) i.recs.set(k, r);
-    for (const k of T.del) this.remove(x, k);
+    for (const k of del) this.remove(x, k);
     return "ok";
   }
 
@@ -79,7 +83,7 @@ export class MemoryStore implements Store {
   // The operations of a commit, one at a time (durable-p5.md FM1: W, I(k), D(k)). `commit` applies them at once; the
   // fault-injecting store (faulty.ts) applies them on its own schedule. The runtime never calls them.
   /** W: the register takes `S` */
-  write(x: string, S: StateRecord): void { const reg = canonical(S), i = this.inst(x); i.reg = reg; i.v = S.v; }
+  write(x: string, state: StateRecord): void { const S = readOnce(state), reg = canonical(S), i = this.inst(x); i.reg = reg; i.v = S.v; }
   /** I(k): the record is inserted; a key is never written twice (NU), so an existing key is an error */
   insert(x: string, r: StoredRecord): void {
     const recs = this.inst(x).recs, k = keyOf(r);

@@ -2800,9 +2800,8 @@ export class DurableRuntime {
         p.token = ++this.tokens;
         this.end(p);
       }
-      const head = this.headUnit(D, qk);
-      if (!head) return;
-      let u = head;
+      let u = this.headUnit(D, qk)!; // (the one name of the unit: it is let go below)
+      if (!u) return;
       // 11.5: a unit its receiver deferred waits for the host's release (the instant the receiver asked for), as one whose
       // outcome is unknown does for its pause, which a step's own hand-off need not; a hold of a unit no longer at the
       // head (settled since) holds nothing
@@ -2872,11 +2871,11 @@ export class DurableRuntime {
           // the report ran the host's onBreach, which may have taken steps on x: line 1 again. What is left of the unit is
           // handed, its copies counted already; with nothing left of it, the publisher goes on with the queue
           const was = u.keys;
-          let left: typeof head | null = null;
+          u = null as never;
           try {
-            if (!this.stopped && !m.quarantined) { D = this.readFor(x).D; this.checkX(x, D); left = this.headUnit(D, qk); }
+            if (!this.stopped && !m.quarantined) { D = this.readFor(x).D; this.checkX(x, D); u = this.headUnit(D, qk)!; }
           } catch (e) { this.free(p); this.keep(errs, e); this.rethrow(errs); return; }
-          if (!left || !left.keys.some((k) => was.includes(k))) {
+          if (!u || !u.keys.some((k) => was.includes(k))) {
             p.counted = undefined;
             this.free(p);
             s.handed = true; // (the publisher that goes on says for itself)
@@ -2884,7 +2883,6 @@ export class DurableRuntime {
             this.rethrow(errs);
             return;
           }
-          u = left;
           if (p.heard.unit === was.join()) p.heard.unit = u.keys.join();
           p.unit = u.keys;
         }

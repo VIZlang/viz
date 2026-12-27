@@ -1921,10 +1921,9 @@ with fencing, outside W-ext and W-peer, and, with R6, at all.
   of `can(w)`, each array in its order and each object with its fields, `can` does not read the order of an object's fields,
   and a field that is `undefined` and the sign of `-0` were already dropped by the first `can`. So `t = can(v)` at that moment. With `t` the code
   keeps the parts of `v` at that moment: in one order, each object and array itself (its identity), its number of fields or elements,
-  each field's name, and each other value. The fields are data and not accessors, since `JSON.parse` makes no other: so the parts are
-  those of the value that `t` is the text of, though they are read after it was made. `t` is given only while the parts of `v`, taken again, are the same,
-  one by one, and each object is still plain; `can(v)` is a function of those parts, so it is still `t`. (An accessor that a caller puts in the
-  place of a field is read once by this comparison, and `t` is the text of what it gave then.) If any part differs, `can(v)` is computed. ∎
+  each field's name, and each other value. All are data, since `JSON.parse` makes no accessor. `t` is given only while the parts of `v`, taken again, are
+  the same, one by one, every field and element is still data, and each object is still plain; `can(v)` is a function of those parts, so it is still `t`.
+  If any part differs, or is an accessor (none is asked), `can(v)` is computed. ∎
   So no hash, no stored byte and no verdict of CHECK depends on whether a text was kept, whatever a host's store or a caller does to a
   record between its read and its check, and no property of the hash is used. A snapshot of a store of the host has no kept
   text; its values are made canonical as before, so a text of it that is JSON and not canonical checks as its value.

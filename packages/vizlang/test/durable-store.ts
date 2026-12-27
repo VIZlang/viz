@@ -122,6 +122,9 @@ const MUTATIONS: Mutation[] = [
   { name: "kept-length-unasked", gate: "texts", what: "5.6 (CT): an element that is gone from the end of a value is not seen", file: "canonical.ts", from: "if (v.length !== parts[at++]) return -1;", to: "at++;" },
   { name: "kept-longer-unasked", gate: "texts", what: "5.6 (CT): an array that is longer than it was is not seen", file: "canonical.ts", from: "if (v.length !== parts[at++]) return -1;", to: "if (v.length < (parts[at++] as number)) return -1;" },
   { name: "kept-not-plain", gate: "texts", what: "5.6 (CT): an object that is not plain any more is written by its kept text", file: "canonical.ts", from: "if ((proto !== Object.prototype && proto !== null) || ks", to: "if (ks" },
+  { name: "kept-accessor-asked", gate: "texts", what: "5.6 (CT): an accessor in the place of a field is asked, and what it answers taken for data", file: "canonical.ts", from: "Object.getOwnPropertyDescriptor(o, k)?.value", to: "(o as Record<PropertyKey, unknown>)[k]" },
+  { name: "commit-reads-again", gate: "texts", what: "2.3: the version beside the register is read from the caller's record after its text was made", file: "memory.ts", from: "? { ...S } : S);", to: "? S : S);" },
+  { name: "commit-deletes-late", gate: "texts", what: "2.3: the keys to delete are read after the store has changed", file: "memory.ts", from: "del = [...T.del],", to: "del = { [Symbol.iterator]: () => T.del[Symbol.iterator]() }," },
   { name: "text-not-canonical", gate: "texts", what: "6.3: the store keeps a record's text with its keys in the order they were given in", file: "memory.ts", from: "      recs.set(k, canonical(r));", to: "      recs.set(k, JSON.stringify(r));" },
   { name: "no-K3", gate: "texts", what: "K3 removed: a record whose stored text was damaged is not named (an entry of an earlier commit passes)", file: "check.ts", from: "if (r && sha256(r) !== e.hash)", to: "if (false)" },
   { name: "no-K6", gate: "check", what: "R2 removed: the check does not read the fence (no K6)", file: "check.ts",
@@ -901,6 +904,36 @@ function gateTexts(M: M, f: Fails): void {
     const o = [...t.read(x).records.values()][0] as unknown as { zz: unknown };
     change(o.zz);
     f.ok(Object.keys(o).at(-1) === "zz" && M.canonical(o) === plain(o), `a record read, then changed at its end (${what}): its canonical text ends in ${M.canonical(o).slice(-40)}`);
+  }
+  // a field or an element that is an accessor, which answers otherwise the second time: the check and the text are those of a value with no kept text
+  for (const [what, at] of [["a field", (o) => [o.message, "text"]], ["an element", (o) => [o.message.list, 0]]] as [string, (o: Changed) => [object, PropertyKey]][]) {
+    const said = [s.read(x), structuredClone(s.read(x))].map((E) => {
+      const o = [...E.records.values()].find((r) => r.kind === "outbox" && r.v === v) as unknown as Changed, [of, k] = at(o), was = Reflect.get(of, k) as unknown;
+      let n = 0;
+      Object.defineProperty(of, k, { enumerable: true, configurable: true, get: () => (n++ ? "another" : was) });
+      const r = [JSON.stringify(M.check(E, { g }))];
+      n = 0;
+      return [...r, M.canonical(o), M.canonical(o)].join(" ");
+    });
+    f.ok(said[0] === said[1] && said[0]!.includes("does not hash to its hash"), `${what} of a record read is an accessor: ${said[0]!.slice(0, 200)}; with no kept text ${said[1]!.slice(0, 200)}`);
+  }
+  // a state record whose version throws, or is another, when it is read again, and keys to delete that throw: a commit applies whole or
+  // not at all, and the version the store compares is the one it holds
+  for (let nth = 1; nth <= 4; nth++) for (const what of ["throws", "is another"]) for (const by of ["commit", "write"] as const) {
+    const t = new M.MemoryStore(), y = "y";
+    t.fence(1);
+    const T = M.prepare({ ...chainSpec(t.read(y), 1, 1), read: t.read(y) }), v1 = T.state.v;
+    let n = 0;
+    Object.defineProperty(T.state, "v", { enumerable: true, get: () => { if (++n < nth) return v1; if (what === "throws") throw new Error("read again"); return 9; } });
+    const got = throws(() => (by === "commit" ? t.commit(y, 0, 1, T) : t.write(y, T.state))), E = t.read(y), took = E.state !== null;
+    f.ok(t.version(y) === (E.state?.v ?? 0) && took === !got.startsWith("throws") && (by === "write" || E.records.has(M.keyOf(T.commit)) === took), `a version that ${what} at its read ${nth}: ${by} ${got}; the store compares ${t.version(y)} and holds ${E.state?.v}, the commit record is ${E.records.has(M.keyOf(T.commit)) ? "" : "not "}there`);
+  }
+  {
+    const t = new M.MemoryStore(), y = "y";
+    t.fence(1);
+    const T = Object.defineProperty(M.prepare({ ...chainSpec(t.read(y), 1, 1), read: t.read(y) }), "del", { get: () => { throw new Error("no keys"); } });
+    const got = throws(() => t.commit(y, 0, 1, T));
+    f.ok(got.startsWith("throws") && t.read(y).state === null, `keys to delete that throw: the commit ${got}, and the store holds ${t.read(y).state === null ? "nothing" : "its state record"}`);
   }
   { // a state record read, then changed: the next commit's `hprev` is of what it was computed from
     const D = s.read(x); (D.state!.payload as { deep: { list: unknown[] } }).deep.list.push("later");
