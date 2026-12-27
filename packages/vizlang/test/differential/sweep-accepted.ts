@@ -1519,44 +1519,10 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
     ],
   },
   {
-    class: "other", why: "the search does not take an answer first (Lemma T): each list then has every other action too, in another order, so the search is larger and misses nothing. The search `whole` of test/broker-gates.ts is one of this kind (`first: false`)",
-    names: [
-      "enabled: first -> false",
-      "settleFirst: !this.opts.brokerSearch || !searchHooks.first || this.timed || !this.service.broker -> true",
-      "settleFirst: !this.brokerOf(p.name) || !isDeliver(p) || p.contract.orderNone || this.budget(s, \"dup\"... -> true",
-      "settleFirst: x.o === 0 && !x.ci.length && x.co.length === 1 -> false",
-      "settleFirst: all.length -> false",
-    ],
-  },
-  {
     class: "loss", why: "the moves of a timeline: no program here has a result that needs one. Held by test/timeline.ts (shown)",
     names: [
       "enabled: s.tl -> false",
       "enabled: this.lines.forEach((l, i) => { for (const d of this.opts.moves?.forward ?? [1]) out.pus... -> gone",
-    ],
-  },
-  {
-    class: "other", why: "the deliveries are counted where no dead letter is declared, and no rule reads the count there (`spent` and `due` ask for `dead_letter`; `kindText` only tells more messages apart): each sending is a new state, so a search has no end, and a run is the same",
-    names: [
-      "stepConv: this.brokerOf(p.name)!.deadLetter !== undefined -> true",
-      "stepConv: c.nk !== undefined -> true",
-    ],
-  },
-  {
-    class: "other", why: "a list of choices that is never followed: the step asks for the same choice for ever, and gives no state. The one who asks has no end, and no verdict",
-    names: [
-      "next: this.k < this.list.length -> false (2)",
-    ],
-  },
-  {
-    class: "cost", why: "a loop without an end: the call says nothing, and a check with it never says `proved`. Only the limit stops it, and the limit is no verdict",
-    names: [
-      "samePlain: j < x.length -> true",
-      "newTexts: k < ki.length -> true",
-      "newTexts: i < j && !dup -> true",
-      "answersCross: n < ends.size -> true",
-      "answersCross: n < ends.size -> <=",
-      "answersCross: n = ends.size; -> gone",
     ],
   },
 ];

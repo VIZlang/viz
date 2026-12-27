@@ -2174,7 +2174,7 @@ that takes or loses its equal case; + for -; a number one more or one less, that
 outcome or a violation that is another of its kind; a result with a field less, or with one of another kind of
 result, or with no events; an error with another code, place, read or arguments; an event with a field that no event
 has), and runs the reference under the rules, on the programs written by hand and the first 95 random ones, with each
-mutant that some program reaches. A mutant must be caught, by a rule or by a crash, or be in `sweep-accepted.ts` with a
+mutant that some program reaches. A mutant must be caught, by a rule, by a crash or by a step that does not end, or be in `sweep-accepted.ts` with a
 proof that it changes nothing for any program the rules read, or with what is not held (OI-16). The run fails otherwise;
 when a mutant of that list is caught, or no program reaches it; when one with a proof has another search on some program
 (where the proof is that only names differ, the two are compared with their identities and opaque values numbered as
@@ -2184,6 +2184,10 @@ reaches: all are caught but 87 that have a proof and 139 that are not held. (55 
 of it has: `sweep-broker.ts` runs them, docs/design/f9-redelivery-proof.md, section 8.) The others are in a place that no program of
 it reaches (`--unreached` lists them): forms that the rules do not read or no program has (OI-16), tests of an action
 that no search asks for, what an earlier check stops first, and conditions that have one value in all of these programs.
+A mutant that asks ten times what the source asks on the same program is stopped there, and that is no verdict. *One step does not end* is one: a call of
+the step function (with the calls that make the same action of the same state again, because it asked for a choice) that asks more than a hundred times the most that one asks in the source on any of these programs, or takes a hundred times as many calls.
+Seven mutants are caught by that alone. Each is a loop that comes back to where it was (`freshId`, `checkReads`: the counter stands still, or every name is taken; `next`, and the catch of `NeedWatch` in `step`: the same choice is asked for again), or has no last value (`everyValue`).
+
 **So 11.1 claims the rules above for the mutants of those operators on those programs, and nothing of the places not
 reached.** It is not in `npm test`; run it when `step.ts` or the rules change, in two processes, about fifteen minutes:
 

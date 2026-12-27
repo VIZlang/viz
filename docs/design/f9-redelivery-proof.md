@@ -620,9 +620,12 @@ is on its way (that message may always come first).
 does not hold: caught there, or in its list. (A mutant that is neither fails the first sweep; and the second fails when its count of what those programs reach is not the one that the first checks, so none falls between the two.) One that no gate stops is compared with the source on each call that the gates make, by an instance that the mutant itself made, and gets a class: *no effect*; *cost* (only more actions: the search is larger); *loss*
 (an action is missing, so a proof could miss a run); *other*. `BROKER_ACCEPTED` in `test/differential/sweep-accepted.ts` has the reason of each, and says of some that nothing holds them.
 
-A mutant may also run past a limit: ten times what the source asks on the same program, 2,400 MB of the heap, or the limit of the states of a search. **The limit is no verdict.** The mutant is run on, on each case that asks a million times at most, for a gate that says what is wrong;
-with no such gate it is open, or in the list with its reason, and its line says how many cases the limit stopped and how many were not run. Nothing here is timed: the cases go in the order of what they ask, so with
-one version of Node a verdict is the same on each machine. Each case of a million asks or less is always run, so the order can only matter to a mutant that a longer case alone stops: `--order SEED` runs them in another order, and what is caught must be the same.
+A mutant may also run past a limit: ten times what the source asks on the same program, 2,400 MB of the heap, or the limit of the states of a search. **The limit is no verdict.** The mutant is run on, on every case that reaches it, for a gate that says what is wrong;
+with no such gate it is open, or in the list with its reason, and its line says how many cases the limit stopped. Nothing here is timed: the cases go in the order of what they ask (once a mutant met the limit, those of a million asks or less first), so with
+one version of Node a verdict is the same on each machine. No case is left out, so the order can only change which gate is named first, and not whether one is: `--order SEED` runs them in another order, and what is caught must be the same.
+*A step that does not end is no limit, and is caught* (docs/design/item9-proof.md, 11.1): it is counted by itself, against a hundred times the most that a step of the source asks on any case.
+
+Each mutant that is reached has a verdict of one of the two sweeps: both write the names that they judged with `--judged FILE`, and `sweep-broker.ts --joined A,B,C,D` fails on a mutant of a broker's rules that is in no file, and counts those of other functions that only a broker's program reaches (held by their own tests: `ELSEWHERE`).
 
 ```
 npx tsx packages/vizlang/test/differential/sweep-broker.ts --part 1/2

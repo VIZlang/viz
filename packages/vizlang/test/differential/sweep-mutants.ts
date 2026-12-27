@@ -116,16 +116,49 @@ export function schemata(text: string): { text: string; mutants: Mutant[] } {
   return { text: emit(file) + "\n", mutants };
 }
 
+/** `on`: the mutant that runs; `hit`: those that were reached; `n`, `most`: what was asked, and the limit of it. `inside`: a step is made now; `one`, `end`: what it has asked, and the limit of that; `long`: the most
+ *  that a step asked since `long` was 0; `calls`, `endCalls`, `longCalls`: the same of the calls that one step took; `endless`: the step that passed `end` */
+export interface Run { on: number; hit: Uint8Array; n: number; most: number; inside: boolean; one: number; end: number; long: number; calls: number; endCalls: number; longCalls: number; endless: string }
+/** What the searches ask of the step function from outside */
+export const METHODS = ["initial", "enabled", "step", "checkState", "toCome", "lastEnd", "invariants", "alarms", "armedEntries", "ended", "outOfWindow", "readsOver", "mayOpen", "usedKey", "allowed", "cap", "max"] as const;
+/** Counts what each step asks: a step is one call from outside. An answer that asks for more (`need_watch`, `need_order`, `need_test`) is no end of it: the caller makes the same action of the same state again, with more, so these calls are one step */
+export function counted(proto: object, run: Run): void {
+  const p = proto as Record<string, (...a: unknown[]) => unknown>;
+  let depth = 0, open: unknown = null; // (the state of a step that asked for more)
+  for (const m of METHODS) {
+    const f = p[m];
+    p[m] = function (this: unknown, ...a: unknown[]) {
+      if (depth) return f.apply(this, a);
+      if (open === null || m !== "step" || a[0] !== open) { run.one = 0; run.calls = 0; }
+      run.calls++;
+      open = null; depth++; run.inside = true;
+      try {
+        const r = f.apply(this, a);
+        if (run.one > run.end || run.calls > run.endCalls) { run.one = Infinity; throw new Error("one step does not end"); } // (a mutant may take the error for one of its own)
+        if (m === "step" && String((r as { k?: string }).k).startsWith("need_")) open = a[0];
+        return r;
+      } catch (e) {
+        if (run.one > run.end) run.endless ||= `${m}${m === "step" ? ` ${JSON.stringify(a[1]).slice(0, 80)}` : ""}`;
+        throw e;
+      } finally { run.long = Math.max(run.long, run.one); run.longCalls = Math.max(run.longCalls, run.calls); run.inside = false; depth--; }
+    };
+  }
+}
+/** The limit of one step, for a mutant that ran past the limit of asks: this many times the most that a step of the source asks (or the calls that it takes) on any program of the sweep. Past it
+ *  the step does not end, and that is a verdict, not a limit of the search: a search of any size has it. (The loops of `step.ts` that do so come back to where they were, or have
+ *  no last value: the limit only says when to stop the count) */
+export const TIMES = 100;
+
 /** A copy of the package's sources and of `dirs`, with every mutant in its step function. `run.on`: the mutant that runs (-1: none);
  *  `run.hit`: those whose place was reached since it was filled with 0; a mutant that asks more than `run.most` is stopped. */
-export function workshop(dirs: string[]): { mutants: Mutant[]; run: { on: number; hit: Uint8Array; n: number; most: number }; at(file: string): Promise<unknown>; close(): void } {
+export function workshop(dirs: string[]): { mutants: Mutant[]; run: Run; at(file: string): Promise<unknown>; close(): void } {
   const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".."), tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-sweep-")), close = () => fs.rmSync(tmp, { recursive: true, force: true });
   try {
     for (const d of ["src", "tz", "std", ...dirs]) fs.cpSync(path.join(pkgDir, d), path.join(tmp, d), { recursive: true });
     fs.copyFileSync(path.join(pkgDir, "package.json"), path.join(tmp, "package.json"));
     const step = path.join(tmp, "src", "run", "step.ts"), { text, mutants } = schemata(fs.readFileSync(step, "utf8").replace(/\r\n/g, "\n"));
     fs.writeFileSync(step, `// @ts-nocheck\n${text}`);
-    const run = { on: -1, hit: new Uint8Array(mutants.length), n: 0, most: Infinity };
+    const run: Run = { on: -1, hit: new Uint8Array(mutants.length), n: 0, most: Infinity, inside: false, one: 0, end: Infinity, long: 0, calls: 0, endCalls: Infinity, longCalls: 0, endless: "" };
     // a mutant may loop for ever, or open choices without end: it is stopped at ten times what the source asks; and before a list that grows fills the heap,
     // which would end the process and the mutants after it. Both count as the limit (`run.n > run.most`). (What nothing holds any more does not count: else the list
     // of one mutant, not collected yet, would stop the next one too, and that one would pass for caught)
@@ -137,6 +170,7 @@ export function workshop(dirs: string[]): { mutants: Mutant[]; run: { on: number
     const collect = vm.runInNewContext("gc") as () => void;
     const asked = () => {
       if (run.on >= 0 && (run.n & 1023) === 0 && used() > full) { collect(); if (used() > full) run.n = Infinity; }
+      if (run.inside && ++run.one > run.end) throw new Error("one step does not end");
       if (++run.n > run.most) throw new Error("the search does not end");
     };
     Object.assign(globalThis, {
