@@ -2,7 +2,7 @@
 // no memory of any value, and a chain of commits to compare the store's code with: gate `texts` of durable-store.ts (the reference
 // store) and of durable-engine.ts (the bytes of the files).
 import crypto from "node:crypto";
-import { commitId, commitKey, type RecordKey, type Snapshot, type StepSpec, type StoredRecord, type Txn } from "../src/runtime/store/index.js";
+import { commitId, commitKey, keyOf, prepare, type RecordKey, type Snapshot, type StepSpec, type Store, type StoredRecord, type Txn } from "../src/runtime/store/index.js";
 
 /** the canonical JSON of `v`: sorted keys, no spaces, safe integers, plain objects, an `undefined` field left out */
 export function plain(v: unknown): string {
@@ -44,6 +44,34 @@ export function chainSpec(D: Snapshot, n: number, g: number): Omit<StepSpec, "re
     outbox: Array.from({ length: n === 40 ? 12 : n % 4 }, (_, j) => ({ queue: j % 2 ? { port: "q", conv: { k: words[j]!, a: 1 } } : { port: "q" }, message: { text: "the message", zero: 0, word: words[(n + j) % words.length]!, zea: [], zeo: {}, zlong: long(4000), list: [j, { b: "deep", a: n }, "last"] } })),
     index: new Set<RecordKey>(inputs.slice(-2)), acked: new Set<RecordKey>(inputs.filter((_, i) => i % 2 === 0)), firstOfRun: n === 15 || n === 30, settles: open.slice(0, n % 3),
   };
+}
+
+/** what a commit reads of a caller's transaction: the object, the field, and another value that would be taken for it */
+const READ: [string, (T: Txn) => object, PropertyKey, unknown][] = [
+  ["T.state", (T) => T, "state", { v: 5, c: "zz.9", payload: null, man: null }], ["T.commit", (T) => T, "commit", { kind: "commit", v: 5, c: "zz.9" }],
+  ["T.outbox", (T) => T, "outbox", []], ["T.del", (T) => T, "del", ["C:1:chain.1"]], ["the state's version", (T) => T.state, "v", 9], ["the state's payload", (T) => T.state, "payload", 1],
+  ["the commit record's id", (T) => T.commit, "c", "zz.9"], ["the commit record's version", (T) => T.commit, "v", 9], ["an entry's id", (T) => T.outbox[0]!, "c", "zz.9"], ["an entry's number", (T) => T.outbox[0]!, "j", 7],
+];
+/** what is wrong with a store to which a caller gives a transaction whose field throws, or is another, from its read `nth` on: a commit
+ *  reads each field once, so that what it answers, holds, goes on from, and has in its log (`again`: the store recovered) are one */
+export function readAgain(open: () => Store, again: (s: Store) => Store): string[] {
+  const bad: string[] = [], x = "y", next = (s: Store, n: number) => { const D = s.read(x); return prepare({ ...chainSpec(D, n, 1), read: D }); };
+  const put = (s: Store, T: Txn): string => { const v = s.read(x).state?.v ?? 0; try { return s.commit(x, v, 1, T); } catch (e) { return `throws ${(e as Error).message}`; } };
+  const has = (s: Store) => { const D = s.read(x); return plain([D.state, [...D.records]]); };
+  const upTo = (n: number) => { const s = open(); for (let i = 1; i <= n; i++) if (put(s, next(s, i)) !== "ok") throw new Error(`commit ${i} is refused`); return s; };
+  const none = has(upTo(4)), whole = has(upTo(5));
+  for (const [what, of, k, other] of READ) for (const how of ["throws", "is another"]) for (let nth = how === "throws" ? 1 : 2; nth <= 4; nth++) {
+    const s = upTo(4), T = next(s, 5), o = of(T), was = Reflect.get(o, k) as unknown;
+    let n = 0;
+    Object.defineProperty(o, k, { enumerable: true, get: () => { if (++n < nth) return was; if (how === "throws") throw new Error("read"); return other; } });
+    const said = put(s, T), held = has(s), then = said === "ok" ? 6 : 5, went = held === none || held === whole ? put(s, next(s, then)) : "";
+    const end = has(s);
+    let log: string;
+    try { log = has(again(s)); } catch (e) { log = `throws ${(e as Error).message}`; }
+    const want = nth === 1 ? "throws read" : "ok";
+    if (said !== want || held !== (nth === 1 ? none : whole) || went !== "ok" || log !== end) bad.push(`${what} ${how} from its read ${nth} on: the commit ${said}, the store holds ${held === none ? "none of it" : held === whole ? "it" : "another"}, the next commit ${went || "is not made"}, the log ${log === end ? "is the same" : log.slice(0, 120)}`);
+  }
+  return bad;
 }
 
 export type Changed = { message: { text: unknown; zero?: number; word?: unknown; more?: unknown; zea?: unknown; zeo?: unknown; zlong?: string; list: unknown[] } & Record<string, unknown>; queue: Record<string, unknown> };

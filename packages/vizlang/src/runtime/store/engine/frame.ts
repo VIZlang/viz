@@ -30,12 +30,14 @@ export const SECTOR = 512;
 export const FILL = 0xff;
 const sha = (...parts: Uint8Array[]): Buffer => { const h = crypto.createHash("sha256"); for (const p of parts) h.update(p); return h.digest(); };
 
-export function encodeFrame(type: FrameType, x: string, body: Json): Buffer {
-  const xb = Buffer.from(x, "utf8"), bb = Buffer.from(canonical(body), "utf8");
+export const encodeFrame = (type: FrameType, x: string, body: Json): Buffer => frameOf(type, x, [canonical(body)]);
+/** the frame whose body is the canonical text that these pieces are together (none ends within a surrogate pair) */
+export function frameOf(type: FrameType, x: string, body: string[]): Buffer {
+  const xb = Buffer.from(x, "utf8"), bs = body.map((s) => Buffer.from(s, "utf8"));
   if (xb.length > MAX_INSTANCE_BYTES) throw new Error(`an instance id longer than ${MAX_INSTANCE_BYTES} bytes`);
   const head = Buffer.alloc(FIXED + xb.length);
-  MAGIC.copy(head, 0); head.writeUInt8(type, 4); head.writeUInt32BE(bb.length, 5); head.writeUInt16BE(xb.length, 9); xb.copy(head, FIXED);
-  return Buffer.concat([head, sha(head), bb, sha(head, bb)]);
+  MAGIC.copy(head, 0); head.writeUInt8(type, 4); head.writeUInt32BE(bs.reduce((n, b) => n + b.length, 0), 5); head.writeUInt16BE(xb.length, 9); xb.copy(head, FIXED);
+  return Buffer.concat([head, sha(head), ...bs, sha(head, ...bs)]);
 }
 
 /** the length of a frame's header with its hash */

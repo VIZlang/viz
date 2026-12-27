@@ -47,7 +47,7 @@ import type { CommitId, RecordKey, Snapshot, StoredRecord, Txn, CheckResult, Pla
 import * as P5 from "./durable-p5.js";
 import * as O6 from "./durable-op6.js";
 import { checkNames } from "./names.js";
-import { CHANGES, NOT_CANONICAL, chainSpec, hashText, hashesOf, long, plain, remade, type Changed } from "./texts.js";
+import { CHANGES, NOT_CANONICAL, chainSpec, hashText, hashesOf, long, plain, readAgain, remade, type Changed } from "./texts.js";
 
 type M = typeof Real;
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -103,7 +103,7 @@ const MUTATIONS: Mutation[] = [
   { name: "canonical-unsafe-number", gate: "ref", what: "5.6: a number that is not a safe integer written", file: "canonical.ts", from: "if (!Number.isSafeInteger(u)) throw", to: "if (false) throw" },
   { name: "model-conflict-first", gate: "ref", what: "durable-op6.md 3.1: a commit of a fenced generation on another version answers conflict (a breach, where a fence is none)", file: "memory.ts",
     from: "if (g < this.F) return \"fenced\";\n    if (this.version(x) !== expect || g !== this.F) return \"conflict\";", to: "if (this.version(x) !== expect) return \"conflict\";\n    if (g < this.F) return \"fenced\";\n    if (g !== this.F) return \"conflict\";" },
-  { name: "model-key-again", gate: "ref", what: "2.3: the reference model takes a key it already holds", file: "memory.ts", from: "if (this.has(x, k) || recs.has(k)) throw", to: "if (recs.has(k)) throw" },
+  { name: "model-key-again", gate: "ref", what: "2.3: the reference model takes a key it already holds", file: "memory.ts", from: "if (has(k) || recs.has(k)) throw", to: "if (recs.has(k)) throw" },
   { name: "model-list-stateless", gate: "ref", what: "2.3: list() without an instance that has records and no state record (its breach is never seen)", file: "memory.ts",
     from: ".filter(([, i]) => i.reg !== null || i.recs.size > 0)", to: ".filter(([, i]) => i.reg !== null)" },
   { name: "stop-record-again", gate: "ref", what: "R6: a second stop record of a generation replaces the first", file: "memory.ts", from: "if (!this.stopRecs.has(g)) this", to: "this" },
@@ -123,9 +123,11 @@ const MUTATIONS: Mutation[] = [
   { name: "kept-longer-unasked", gate: "texts", what: "5.6 (CT): an array that is longer than it was is not seen", file: "canonical.ts", from: "if (v.length !== parts[at++]) return -1;", to: "if (v.length < (parts[at++] as number)) return -1;" },
   { name: "kept-not-plain", gate: "texts", what: "5.6 (CT): an object that is not plain any more is written by its kept text", file: "canonical.ts", from: "if ((proto !== Object.prototype && proto !== null) || ks", to: "if (ks" },
   { name: "kept-accessor-asked", gate: "texts", what: "5.6 (CT): an accessor in the place of a field is asked, and what it answers taken for data", file: "canonical.ts", from: "Object.getOwnPropertyDescriptor(o, k)?.value", to: "(o as Record<PropertyKey, unknown>)[k]" },
-  { name: "commit-reads-again", gate: "texts", what: "2.3: the version beside the register is read from the caller's record after its text was made", file: "memory.ts", from: "? { ...S } : S);", to: "? S : S);" },
-  { name: "commit-deletes-late", gate: "texts", what: "2.3: the keys to delete are read after the store has changed", file: "memory.ts", from: "del = [...T.del],", to: "del = { [Symbol.iterator]: () => T.del[Symbol.iterator]() }," },
-  { name: "text-not-canonical", gate: "texts", what: "6.3: the store keeps a record's text with its keys in the order they were given in", file: "memory.ts", from: "      recs.set(k, canonical(r));", to: "      recs.set(k, JSON.stringify(r));" },
+  { name: "commit-reads-again", gate: "texts", what: "2.3: the version beside the register is read from the caller's record after its text was made", file: "memory.ts", from: "? { ...r } : r);", to: "? r : r);" },
+  { name: "commit-key-read-again", gate: "texts", what: "2.3: a record's key is of another read of it than its text", file: "memory.ts", from: "const r = readOnce(one), k = keyOf(r);", to: "const k = keyOf(one), r = readOnce(one);" },
+  { name: "insert-key-read-again", gate: "texts", what: "2.3: the key of a record inserted is of another read of it than its text", file: "memory.ts", from: "k = keyOf(one);", to: "k = keyOf(r);" },
+  { name: "commit-deletes-late", gate: "texts", what: "2.3: the keys to delete are read after the store has changed", file: "memory.ts", from: "del: [...del] };", to: "get del() { return [...T.del]; } };" },
+  { name: "text-not-canonical", gate: "texts", what: "6.3: the store keeps a record's text with its keys in the order they were given in", file: "memory.ts", from: "    recs.set(k, canonical(r));", to: "    recs.set(k, JSON.stringify(r));" },
   { name: "no-K3", gate: "texts", what: "K3 removed: a record whose stored text was damaged is not named (an entry of an earlier commit passes)", file: "check.ts", from: "if (r && sha256(r) !== e.hash)", to: "if (false)" },
   { name: "no-K6", gate: "check", what: "R2 removed: the check does not read the fence (no K6)", file: "check.ts",
     from: "if (D.F > o.g) return { verdict: \"fenced\"", to: "if (false) return { verdict: \"fenced\"" },
@@ -927,6 +929,15 @@ function gateTexts(M: M, f: Fails): void {
     Object.defineProperty(T.state, "v", { enumerable: true, get: () => { if (++n < nth) return v1; if (what === "throws") throw new Error("read again"); return 9; } });
     const got = throws(() => (by === "commit" ? t.commit(y, 0, 1, T) : t.write(y, T.state))), E = t.read(y), took = E.state !== null;
     f.ok(t.version(y) === (E.state?.v ?? 0) && took === !got.startsWith("throws") && (by === "write" || E.records.has(M.keyOf(T.commit)) === took), `a version that ${what} at its read ${nth}: ${by} ${got}; the store compares ${t.version(y)} and holds ${E.state?.v}, the commit record is ${E.records.has(M.keyOf(T.commit)) ? "" : "not "}there`);
+  }
+  const again = readAgain(() => { const t = new M.MemoryStore(); t.fence(1); return t; }, (t) => t);
+  f.ok(!again.length, `a transaction whose fields do not stay as they were: ${again.slice(0, 3).join("; ")} (${again.length})`);
+  for (let nth = 2; nth <= 4; nth++) {
+    const t = new M.MemoryStore(), r = { kind: "outbox", v: 1, c: "c.1", j: 1, queue: { port: "q" }, message: 1 } as Real.OutboxEntry;
+    let n = 0;
+    t.insert(x, Object.defineProperty(r, "c", { enumerable: true, get: () => (++n < nth ? "c.1" : "zz.9") }));
+    const [[k, had]] = [...t.read(x).records] as [[string, StoredRecord]];
+    f.ok(k === M.keyOf(had), `a record inserted whose id is another from its read ${nth} on: ${k} holds ${M.keyOf(had)}`);
   }
   {
     const t = new M.MemoryStore(), y = "y";

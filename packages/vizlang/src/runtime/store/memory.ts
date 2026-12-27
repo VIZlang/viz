@@ -12,9 +12,24 @@ import { checkInstance, keyOf, newNonce, outboxOf, type CommitResult, type Fence
 /** the register (its text, and its version) and the records */
 interface Inst { reg: string | null; v: number; recs: Map<RecordKey, string> }
 
-/** `S` with each of its fields read once, so that its text and what is taken of it beside that are of one value (one that is not plain is
- *  given back as it is: `canonical` refuses it) */
-const readOnce = (S: StateRecord): StateRecord => ([Object.prototype, null].includes(Object.getPrototypeOf(S) as null) ? { ...S } : S);
+/** `r` with each of its fields read once, so that its text and what is taken of it beside that (its key, its version) are of one value (one
+ *  that is not plain is given back as it is: `canonical` refuses it) */
+const readOnce = <T extends object>(r: T): T => ([Object.prototype, null].includes(Object.getPrototypeOf(r) as null) ? { ...r } : r);
+
+/** what a store takes of a transaction: the register (its text, and its version), each record's key and its text, and the keys to delete */
+export interface Taken { reg: string; v: number; recs: Map<RecordKey, string>; del: RecordKey[] }
+/** `T`, read once and encoded once, before a store changes anything: whatever the caller's `T` is or does later, what the store holds, what it
+ *  compares and what its log has are of these texts. Throws if `T` is not JSON, or if a key of it is there twice or is one that `has` */
+export function takeTxn(x: string, T: Txn, has: (k: RecordKey) => boolean): Taken {
+  const { state, commit, outbox, del } = T, S = readOnce(state), recs = new Map<RecordKey, string>();
+  const taken: Taken = { reg: canonical(S), v: S.v, recs, del: [...del] };
+  for (const one of [commit, ...outbox]) {
+    const r = readOnce(one), k = keyOf(r);
+    if (has(k) || recs.has(k)) throw new Error(`insert of an existing key ${k} of ${x}`);
+    recs.set(k, canonical(r));
+  }
+  return taken;
+}
 
 export class MemoryStore implements Store {
   private F = 0;
@@ -56,17 +71,16 @@ export class MemoryStore implements Store {
     // before anything changes, so a commit that throws leaves the store as it was; so is the instance id (an id the
     // engine's frames cannot carry exactly is refused by both stores alike)
     checkInstance(x);
-    const S = readOnce(T.state), del = [...T.del], reg = canonical(S), recs = new Map<RecordKey, string>();
-    for (const r of [T.commit, ...T.outbox]) {
-      const k = keyOf(r);
-      if (this.has(x, k) || recs.has(k)) throw new Error(`insert of an existing key ${k} of ${x}`);
-      recs.set(k, canonical(r));
-    }
-    const i = this.inst(x);
-    i.reg = reg; i.v = S.v;
-    for (const [k, r] of recs) i.recs.set(k, r);
-    for (const k of del) this.remove(x, k);
+    this.apply(x, takeTxn(x, T, (k) => this.has(x, k)));
     return "ok";
+  }
+
+  /** a transaction taken, at once: the register, the inserts, the deletes (2.3). It runs no code of the caller, and does not throw */
+  apply(x: string, t: Taken): void {
+    const i = this.inst(x);
+    i.reg = t.reg; i.v = t.v;
+    for (const [k, r] of t.recs) i.recs.set(k, r);
+    for (const k of t.del) i.recs.delete(k);
   }
 
   list(): string[] {
@@ -86,9 +100,9 @@ export class MemoryStore implements Store {
   write(x: string, state: StateRecord): void { const S = readOnce(state), reg = canonical(S), i = this.inst(x); i.reg = reg; i.v = S.v; }
   /** I(k): the record is inserted; a key is never written twice (NU), so an existing key is an error */
   insert(x: string, r: StoredRecord): void {
-    const recs = this.inst(x).recs, k = keyOf(r);
+    const one = readOnce(r), recs = this.inst(x).recs, k = keyOf(one);
     if (recs.has(k)) throw new Error(`insert of an existing key ${k} of ${x}`);
-    recs.set(k, canonical(r));
+    recs.set(k, canonical(one));
   }
   /** D(k): the key is deleted, if present */
   remove(x: string, k: RecordKey): void { this.xs.get(x)?.recs.delete(k); }

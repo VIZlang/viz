@@ -10,6 +10,9 @@ breaking changes.
 
 ### Fixed
 
+- A commit of either store reads the caller's transaction once, before anything changes. The storage engine read it again after its frame was on disk: with one
+  that gave something else then, or threw, the next commits went on from another state than the log's, and the next run could refuse the log. The runtime's own
+  transactions never change, so no instance served by `serveDurable` is touched by this.
 - `serveHttp`: when the host's clock failed as a timer was armed, and `onError` took a step that arms it again, no request and no timer
   was served while the clock was down. Each such error is now told in a turn of the event loop of its own. One of a step taken just before
   `close` was told to nobody: `close` now resolves after it is told. So does it, of `serveDurable` with `stop: false` too, for what the host's
