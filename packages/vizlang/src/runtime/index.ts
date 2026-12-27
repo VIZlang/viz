@@ -1432,6 +1432,10 @@ export class Runtime {
       if (had !== undefined) inst.seen[i].set(opts.id!, had);
       recorded = had = undefined;
     };
+    // (9.5: the dead letter that the message showed is made all the same where the step of that message is not)
+    const alone = (how: string) => {
+      if (ended) this.note(inst, fresh, "dead_letter_inferred", i, key, ended.of, `the broker gave up on the message (${ended.inferred.event.values.map((x) => shownValue(x)).join(", ")}), which the next message of its key showed: its event ${port}~DeadLetter is made, and the step of that next message was ${how}`);
+    };
     const att = { committed: false, refused: forget, window: outside, ...(arrival ? { arrival } : {}), ...(rr ? { request: { id: opts.id!, h, k: rk } } : {}) };
     // the message arrives: in its conversation's queue, which it opens if there is none
     const s: State = JSON.parse(JSON.stringify(inst.state));
@@ -1445,15 +1449,12 @@ export class Runtime {
     const act: Action = { type: "deliver", port, ...(kind === "keyed" ? { key } : {}), ...times, ...lines };
     try {
       const d = this.apply(entity, inst, s, act, now, { port, msg, values: vals, key: kind === "keyed" ? key : undefined, ...(opts.id !== undefined ? { id: opts.id } : {}) }, before, fresh, hold, att);
+      // (its answer says so, and is not on record: one that is lost is given by no retry)
+      if (!att.committed) alone("refused, so a retry of it has an answer without this event");
       return inferred ? { ...d, inferred } : d;
     } catch (e) {
       // a throw after the step committed (a host's schedule or output callback) keeps the id: the state holds the step
-      if (!att.committed) forget();
-      // (9.5: the dead letter that the message showed is made all the same, and there is no answer to say so)
-      if (ended && !att.committed) {
-        const { event: ev } = ended.inferred;
-        this.note(inst, fresh, "dead_letter_inferred", i, key, ended.of, `the broker gave up on the message (${ev.values.map((x) => shownValue(x)).join(", ")}), which the next message of its key showed: its event ${port}~DeadLetter is made, and the step of that next message was cut by an error, so no answer has it`);
-      }
+      if (!att.committed) { forget(); alone("cut by an error, so no answer has it"); }
       throw e;
     }
   }
@@ -2412,14 +2413,15 @@ export class Runtime {
     arrival.c = what;
     return { arrival, ...(ended ? { ended } : {}) };
   }
-  /** 9.4, L3: the message before this one, `m`, was `presumed`, and its report has not come. A broker that took the `Ack` is in one of the states `after`; where none of
-   *  them sends `m`, and the first state of the contract does, it had given that message up: its dead letter is made now, before `m` is handled */
+  /** 9.4, L3: the message before this one, `m`, was `presumed`, and its report has not come. A broker that took the `Ack` is in one of the states `after`; where it can
+   *  send nothing in any of them, and the first state of the contract sends `m`, it had given that message up: its dead letter is made now, before `m` is handled. (One that can send
+   *  another message from there can give that one up, and be at the start again: no delivery of it has to have made a step) */
   private shown(entity: string, inst: Instance, i: number, key: Value | undefined, m: string, now: number, fresh: string[], hold: Hold): Ended | undefined {
     const L = inst.broker!, qk = this.qkey(i, key), N = this.brokerOf(i)!.deadLetter, S = Semantics.peerSendDir(this.sem.ports[i]);
     const it = [...L.dead].find(([, x]) => x.q === qk && x.after);
     if (!it || N === undefined) return undefined;
     const [k, { q: _q, now: _n, after, body: its, ...x }] = it;
-    if (after!.some((e) => this.peerMove(i, e, S, m) !== undefined) || this.peerMove(i, this.sem.ports[i].contract.initial, S, m) === undefined) return undefined;
+    if (after!.some((e) => [...this.sem.ports[i].contract.trans.get(e)?.keys() ?? []].some((dm) => dm[0] === S)) || this.peerMove(i, this.sem.ports[i].contract.initial, S, m) === undefined) return undefined;
     if (this.holes(L, i, Math.max(0, N - Math.max(x.d, x.came ?? 0)), false)) return undefined;
     const s = this.asOf(entity, inst, now, fresh), [id, enq] = JSON.parse(k.slice(k.indexOf("|") + 1)) as (string | null)[];
     this.tellLate(inst, fresh, i, key, id!, x, true);
