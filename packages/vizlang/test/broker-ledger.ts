@@ -144,6 +144,7 @@ if (!args.find) {
     { name: "rule 7: a name in the body of a waiting message is no key", file: S, from: "[...c.ci, ...c.co, c.last, c.rd].some((m) => inMsg(j, m))", to: "[...c.ci, ...c.co].some((m) => inMsg(j, m))", by: "a key that the body of a waiting message names comes back before that message" },
     { name: "rule 7: a goal reached by a return needs no run without dead_letter", file: K, from: "some((b) => b.redeliver || b.deadLetter !== undefined)", to: "some((b) => b.deadLetter !== undefined)", by: "a key that only a body names: another job of it is no run" },
     { name: "Lemma X: also where the component speaks first", file: S, from: "&& ![...p.contract.trans.get(p.contract.initial)!.keys()].some((dm) => dm[0] === Semantics.peerRecvDir(p))", to: "", gate: "walk", by: SPOKEN[0] },
+    { name: "Lemma T: also where the first message is the component's", file: S, from: "first.length === 1 && dm[0] === \"?\" && ", to: "first.length === 1 && ", gate: "follow", by: "the component alone speaks first, and gives the answer too" },
     { name: "Lemma S: a late copy of a forgotten message asks for a place", file: S, from: "if (dup) for (const x of n", to: "if (dup && !this.held(s, i, null)) for (const x of n", gate: "follow", by: "a late copy needs no place" },
     { name: "Lemma S: no late copy of a message whose last Nack was taken", file: S, from: "for (const x of n !== undefined ? to(n + 1) : [{}])", to: "for (const x of n !== undefined ? to(n) : [{}])", gate: "follow", by: 45 },
     { name: "Lemma S: a delivery that came back is no copy", file: S, from: "ci: type === \"redeliver\" ? [copyOf(m)] : []", to: "ci: type === \"redeliver\" ? [m] : []", gate: "follow", by: 751 },
@@ -255,7 +256,7 @@ if (!args.find) {
   ];
   const fails = (gate: Gate, by: string | number, run: Check, Sem?: typeof Semantics, hooks?: typeof searchHooks, stats?: typeof parStats, Show?: typeof Renderer, viz?: typeof runComponent): string | null => {
     const p = typeof by === "string" && by.startsWith("late answers apart") ? apart(Number(/\d+$/.exec(by)![0])) : typeof by === "string" && by.startsWith("late answers") ? tardy(Number(/\d+$/.exec(by)![0])) : typeof by === "string" && by.startsWith("a dated job") ? dated(Number(/\d+$/.exec(by)![0])) : ledgerPrograms.find((x) => x.name === by);
-    if (gate === "follow") { if (typeof by === "number") return follows(Sem!, named(by)); for (let k = 1; k <= 200; k++) { const w = follow(Sem!, p!, k); if (w) return w; } return null; }
+    if (gate === "follow") { if (typeof by === "number") return follows(Sem!, named(by)); for (let k = 1; k <= 200; k++) { const w = follow(Sem!, p!, k) ?? follow(Sem!, p!, k, undefined, 30, true); if (w) return w; } return null; }
     if (gate === "walk") return by === SPOKEN[0] ? spoken(Sem!) : walks(Sem!, typeof by === "number" ? named(by) : p!);
     if (gate === "coming") return coming(run, Sem!, typeof by === "number" ? twoPorts(by) : p ?? frontend(Number(/\d+$/.exec(by)![0])));
     if (gate === "alike") return alike(Sem!);
