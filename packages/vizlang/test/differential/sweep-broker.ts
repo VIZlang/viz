@@ -26,11 +26,13 @@
 // A name in BROKER_ACCEPTED (sweep-accepted.ts) has its reason there. The run fails on a mutant that is not in it, and on a name of it that is
 // caught, that no program reaches, or whose class is not the one it is listed under.
 import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { corpus } from "../broker-corpus.js";
 import type * as Gates from "../broker-gates.js";
 import type { LedgerProgram } from "../broker-ledger-programs.js";
 import type * as Step from "../../src/run/step.js";
-import { ACCEPTED, BROKER_ACCEPTED, type Class } from "./sweep-accepted.js";
+import { ACCEPTED, BROKER_ACCEPTED, twice, type Class } from "./sweep-accepted.js";
 import { workshop } from "./sweep-mutants.js";
 
 const args = process.argv.slice(2);
@@ -79,8 +81,12 @@ try {
   // ---------------------------------------------------------------- the source
   // what the programs of the other sweep reach (with its numbers): it holds a mutant there that is not in its list
   run.hit.fill(0);
-  for (const p of [...frontends.PROGRAMS, ...upTo(95, frontends.generateFrontend)]) for (const o of [{ maxStates: 1_000 }, { maxStates: 10_000, narrow: { width: 12, depth: 8 }, target: { kind: "none" as const } }]) referenceTimed(p.service, p.component, o);
+  for (const p of [...frontends.PROGRAMS, ...upTo(95, frontends.generateFrontend)]) if (referenceTimed(p.service, p.component, { maxStates: 1_000 }).result !== "proved") referenceTimed(p.service, p.component, { maxStates: 10_000, narrow: { width: 12, depth: 8 }, target: { kind: "none" } });
   const held = run.hit.slice(), listed = new Set(ACCEPTED.flatMap((x) => x.names));
+  // "held there" is what that sweep says of each mutant that it reaches: caught, or in its list, else it fails. So these must be the ones that it reaches: it checks the number
+  // in 11.1 of the design against its own, and this one against the same number
+  const places = held.reduce((n, x) => n + x, 0), told = Number(/and (\d+) are in a place that a program reaches/.exec(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "docs", "design", "item9-proof.md"), "utf8").replace(/\s+/g, " "))?.[1]);
+  if (places !== told) { bad++; console.log(`  the programs of sweep-rules.ts reach ${places} mutants here, and 11.1 of docs/design/item9-proof.md says ${told}: one that is skipped here may be held by neither`); }
   const reach = cases.map((c) => {
     if (gates && !gates.includes(c.gate)) return { hit: run.hit.slice().fill(0), n: 0, ms: 0 };
     run.hit.fill(0); run.n = 0; run.most = Infinity;
@@ -122,6 +128,7 @@ try {
         const y = call(twin.of);
         if (run.hit[i]) twin.hit = true;
         if (!twin.hit) { if (y.e) throw y.e; return y.r; } // (the mutant is not in it)
+        if (y.e && run.n > run.most) { run.on = -1; note("cost", "a call that does not end"); return f.apply(this, a); }
         const Y = y.e ? `throws ${(y.e as Error).message}` : JSON.stringify(y.r);
         run.on = -1;
         const x = call(this), X = x.e ? `throws ${(x.e as Error).message}` : JSON.stringify(x.r);
@@ -148,6 +155,7 @@ try {
   // ---------------------------------------------------------------- the mutants
   const reasons = new Map(BROKER_ACCEPTED.flatMap((x) => x.names.map((n) => [n, x] as const))), by = new Map<string, number>(), left = new Map<string, number>();
   if (part === 1 && only === undefined) for (const n of reasons.keys()) if (!own.some((i) => mutants[i].name === n)) { bad++; console.log(`  IN THE LIST, and not run: ${n}`); }
+  for (const n of twice(BROKER_ACCEPTED)) { bad++; console.log(`  TWICE IN THE LIST: ${n}`); }
   if (!mine.length) { bad++; console.log("  no mutant is run: nothing here says that one is caught"); }
   const add = (m: Map<string, number>, k: string) => m.set(k, (m.get(k) ?? 0) + 1);
   for (const i of mine) {
@@ -166,15 +174,17 @@ try {
       run.on = -1;
       if (gate) break;
     }
-    if (!gate && past) { gate = "limit"; why = past; if (!verbose) console.log(`  caught by the limit alone ${line} ${name} | ${why.slice(0, 160)}`); }
+    const look = () => { let asked = 0; return looked(i, ks.filter((k, n) => (asked += reach[k].n) <= LOOK || n < 3)); };
+    let seen: ReturnType<typeof looked> | undefined;
+    // (the limit says that the search is larger, and not that a gate would see the mutant: it is caught so only when it does nothing else)
+    if (!gate && past) { seen = look(); why = past; if (seen.found === "cost") gate = "limit"; console.log(`  the limit alone ${line} ${name} | ${why.slice(0, 160)} | ${seen.found}${seen.where && `, ${seen.where}`}`); }
     if (gate) {
       add(by, gate);
       if (verbose) console.log(`  caught ${line} ${name} | ${gate}: ${why.slice(0, 160)}`);
       if (known) { bad++; console.log(`  CAUGHT NOW, and still in the list: ${name}`); }
       continue;
     }
-    let asked = 0;
-    const { found, where } = looked(i, ks.filter((k, n) => (asked += reach[k].n) <= LOOK || n < 3));
+    const { found, where } = seen ?? look();
     add(left, `${found}${known ? ", in the list" : ""}`);
     if (known?.class === found) { if (verbose) console.log(`  known ${line} ${name} | ${found}${known.proof ? `, ${known.proof}` : ""}: ${known.why}`); continue; }
     bad++;

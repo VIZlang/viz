@@ -3,6 +3,12 @@
 // or what it changes is not held here (docs/design/item9-proof.md, OI-16).
 export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { open: string; names: string[] })[] = [
   {
+    proof: "what a timer's handler was called with has no port, so no send is into the conversation of its message (`by.i === j` in `sendConv`), as with `null`",
+    names: [
+      "handle: timer -> false (5)",
+    ],
+  },
+  {
     proof: "the numbers of new names and identities start elsewhere: the loop still skips each one in use, so only a name is another",
     renames: true,
     names: [
@@ -374,6 +380,9 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
   {
     open: "no program here has a broker: the gates of sweep-broker.ts catch it",
     names: [
+      "enabledConv: c.co.forEach((m, index) => { if (m.l) out.push({ type: \"lose\", port, ...this.keyProp(i,... -> gone",
+      "handle: timer -> true (5)",
+      "sendConv: snd.msg === \"Ack\" -> true",
       "awaits: c.o === 0 -> 0 is 1",
       "awaits: c.o === 0 -> true",
       "constructor: this.varTypes = new Map((decl?.vars ?? []).map((v) => [v.name, v.type])); -> gone",
@@ -1020,9 +1029,10 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
     ],
   },
   {
-    class: "loss", why: "the dead letters of a port with a key count as seen when a property names those of one key only: more dead letters count as seen, so fewer messages are forgotten whole: `kinds` keeps each with its count, and `backs`, which has the returns of the ones forgotten, has none to give back. Rule 2 allows that always: the search is larger, and misses nothing",
+    class: "loss", why: "the dead letters of a port with a key count as seen when a property names those of one key only, or names any event of the port: more dead letters count as seen, so fewer messages are forgotten whole: `kinds` keeps each with its count, and `backs`, which has the returns of the ones forgotten, has none to give back. Rule 2 allows that always: the search is larger, and misses nothing",
     names: [
       "deadSeen: (x as EventRef).key === undefined -> true",
+      "deadSeen: (x as EventRef).msg === \"DeadLetter\" -> true",
     ],
   },
   {
@@ -1251,12 +1261,6 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
     ],
   },
   {
-    class: "no effect", why: "a peer whose message the broker keeps, while the component is in the conversation, waits for the answer: the contract has no message for it there (`type.broker_second_message`); and without a broker a conversation in which it may not send has a full queue or a used key, and is kept only while a message is on its way",
-    names: [
-      "toCome: this.maySend(s, i, c) -> true",
-    ],
-  },
-  {
     class: "no effect", why: "a conversation that the component is out of is kept only while a message is on its way, and then something is still to come, or while a broker has its message, and there the peer may speak first",
     names: [
       "checkState: c.o === 1 -> true",
@@ -1481,4 +1485,50 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
       "tidy: delete x.te; -> gone (2)",
     ],
   },
+  {
+    class: "no effect", why: "a value of a timeline beyond 2^53 - 1, from which no program here is near: held by test/timeline.ts (each a mutation there)",
+    names: [
+      "deliver: BigInt(h) + BigInt(o) -> -",
+      "deliver: BigInt(h) + BigInt(o) -> - (2)",
+    ],
+  },
+  {
+    class: "no effect", why: "what a timer's handler was called with has no port, so no send is into the conversation of its message (`by.i === j` in `sendConv`), as with `null`",
+    names: [
+      "handle: timer -> false (5)",
+    ],
+  },
+  {
+    class: "other", why: "the search does not take an answer first (Lemma T): each list then has every other action too, in another order, so the search is larger and misses nothing. The search `whole` of test/broker-gates.ts is one of this kind (`first: false`)",
+    names: [
+      "enabled: first -> false",
+      "settleFirst: !this.opts.brokerSearch || !searchHooks.first || this.timed || !this.service.broker -> true",
+      "settleFirst: !this.brokerOf(p.name) || !isDeliver(p) || p.contract.orderNone || this.budget(s, \"dup\"... -> true",
+      "settleFirst: x.o === 0 && !x.ci.length && x.co.length === 1 -> false",
+      "settleFirst: all.length -> false",
+    ],
+  },
+  {
+    class: "loss", why: "the moves of a timeline: no program here has a result that needs one. Held by test/timeline.ts (shown)",
+    names: [
+      "enabled: s.tl -> false",
+      "enabled: this.lines.forEach((l, i) => { for (const d of this.opts.moves?.forward ?? [1]) out.pus... -> gone",
+    ],
+  },
+  {
+    class: "other", why: "the deliveries are counted where no dead letter is declared, and no rule reads the count there (`spent` and `due` ask for `dead_letter`; `kindText` only tells more messages apart): each sending is a new state, so a search has no end, and a run is the same",
+    names: [
+      "stepConv: this.brokerOf(p.name)!.deadLetter !== undefined -> true",
+      "stepConv: c.nk !== undefined -> true",
+    ],
+  },
+  {
+    class: "other", why: "a list of choices that is never followed: the step asks for the same choice for ever, and gives no state. The one who asks has no end, and no verdict",
+    names: [
+      "next: this.k < this.list.length -> false (2)",
+    ],
+  },
 ];
+
+/** The names that stand twice in one list: only the last reason would be read. (One name in both lists is right: each is what one sweep has to say of it.) */
+export const twice = (list: readonly { names: string[] }[]): string[] => list.flatMap((x) => x.names).filter((n, i, all) => all.indexOf(n) !== i);

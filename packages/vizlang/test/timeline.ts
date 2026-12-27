@@ -176,6 +176,16 @@ console.log("[a value outside its window (f6b-proof.md, 'A rejected message')]")
   };
   const go = { type: "env_send", port: "cli", msg: "Go", values: [] }, late = (port: string) => ({ type: "deliver", port, late: true });
   const runs: Record<string, (f: typeof runComponent) => string | null> = {
+    "a window value of 2^53 - 1 at most, either way, is taken, and one beyond it is not": (go) => {
+      // (the counter starts at 0, and a move back takes it below)
+      const w = svc("back 1 max 1").replace("Height[40..2016]", `Height[${Number.MIN_SAFE_INTEGER}..${Number.MAX_SAFE_INTEGER}]`), offer = { type: "env_send", port: "cli", msg: "Offer", values: [null, 20] };
+      for (const top of [Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER]) for (const delta of [0, 1, -1]) {
+        const r = go(w, htlc(""), { trace: [...(delta ? [{ type: "move", line: "Height", delta }] : []), offer, { type: "deliver", port: "cli", lines: [top] }].map((act) => ({ act })) as never }) as unknown as Run;
+        const got = r.result === "error" ? (/beyond the exact integers/.test(r.message ?? "") ? "refused" : r.message) : "taken", want = delta && delta > 0 === top > 0 ? "refused" : "taken";
+        if (got !== want) return `now(Height) = ${delta}, offset ${top}: ${got}`;
+      }
+      return null;
+    },
     "viz run rejects a reply whose value is outside its window, and says so": (f) => {
       const r = f(asks("", undefined, ""), ASKS, { trace: [go, { type: "deliver", port: "cli" }, { type: "env_receive", port: "q" }, { type: "env_send", port: "q", msg: "Resp", values: [null] }, late("q")].map((act) => ({ act })) } as never) as unknown as Run;
       const last = r.steps?.at(-1)?.action ?? "";
@@ -207,6 +217,8 @@ console.log("[a value outside its window (f6b-proof.md, 'A rejected message')]")
   for (const [name, f] of Object.entries(runs)) { const bad = f(runComponent); line(bad === null, `${name}${bad ? `: ${bad}` : ""}`); }
   const S = "run/step.ts" as const;
   const M: (Mutation & { by: string })[] = [
+    { name: "a window value above the exact integers", file: S, from: "BigInt(h) + BigInt(o) > BigInt(Number.MAX_SAFE_INTEGER)", to: "BigInt(h) - BigInt(o) > BigInt(Number.MAX_SAFE_INTEGER)", by: "a window value of 2^53 - 1 at most, either way, is taken, and one beyond it is not" },
+    { name: "a window value below the exact integers", file: S, from: "BigInt(h) + BigInt(o) < BigInt(Number.MIN_SAFE_INTEGER)", to: "BigInt(h) - BigInt(o) < BigInt(Number.MIN_SAFE_INTEGER)", by: "a window value of 2^53 - 1 at most, either way, is taken, and one beyond it is not" },
     { name: "a timeline value is never outside its window", file: S, from: ' || f.type.k === "timeline")) out.push({ ...a, late: true }', to: ")) out.push({ ...a, late: true }", by: "a reply outside its window is the last of its peer" },
     { name: "a copy outside its window is answered from its record", file: S, from: "if (a.late && lineFields && !isRR(p)) return", to: "if (false) return", by: "a copy outside its window is rejected before its record is looked up" },
     { name: "no message is rejected for its window: the queue", file: S, from: ' || f.type.k === "timeline")) out.push({ ...a, late: true }', to: ")) out.push({ ...a, late: true }", by: "a client that goes on after a rejected message, with an answer on its way" },

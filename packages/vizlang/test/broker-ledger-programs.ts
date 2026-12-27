@@ -341,6 +341,7 @@ const sides: LedgerProgram[] = [
     comp: component("var n: bool = false", `if n { ${ACK} } else { n = true  send jobs[m]!Note  ${NACK} }`, "on jobs[m]?More { }"), want: ["proved"] },
   { name: "the component speaks first, and a dup is left: the client has nothing to send again", svc: `${KEYS}${deliver({ ...HELLO, queue: 2 })}contract Adm { message Go(k: K)  queue 1  protocol { initial I  I ? Go -> E } }
 ${service(`${RD}, dup 1 on jobs`, "", { ports: "provides adm: Adm" })}`, comp: component("", ACK, "on adm?Go(k) { send jobs[k]!Hello  send jobs[k]!Ack }"), want: ["queue_full"] },
+  { name: "an external decides what is refused: its answer is asked for, and may be yes", svc: plain + service(DL(1), "property p: never jobs~DeadLetter", { ports: "external ok(k: K): bool" }), comp: component("", `if ok(m) { ${NACK} } else { ${ACK} }`), want: ["property"] },
   { name: "dedup: a record has the answers of its port, and not those of another port with the same key", svc: `${plain}contract Ask { key k: K  message Q  queue 1  protocol { initial I  I ! Q -> E } }
 ${service(`${RD}, loss 1 on jobs`, "", { ports: "provides ask: Ask max 1", dedup: true })}`, comp: component("", `send ask[m]!Q  ${ACK}`), want: ["queue_full"] },
 ];

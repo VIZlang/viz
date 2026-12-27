@@ -443,6 +443,8 @@ export const WORDS: readonly { by: string; run: string; words: string; left: str
   { by: "late Ack: beside a dup", run: "send #1, dup #1", words: "- -", left: "Job, Job copy" }, // (the broker's port without `dedup`: no id)
   { by: "late Ack: beside a dup", run: "send #1, resend #1", words: "- -", left: "Job, Job copy" },
   { by: "late Ack: beside a dup", run: "send #1, deliver #1, redeliver #1, go, dup #1", words: "- received - - received -", left: "Ack stale, Ack copy stale" },
+  // a resend of a job that is over is of that job, also behind an older copy: else its answer would be one to the next job of the key
+  { by: "the redelivery overtakes the job", run: "send #1, resend #1, deliver #1, env_receive #1, resend #1", words: "- - received received -", left: "Job copy stale, Job copy stale" },
   { by: "late Ack: the record of dedup answers", run: "send #1", words: "-", left: "Job1" }, // (ids start at 1)
   { by: "a note at the last delivery, then the Nack: the dead letter is owed", run: "send #1, deliver #1, env_receive #1, env_receive #1", words: "- received received received", left: "" },
   { by: "R0: a timeline value, outside its window at its one delivery", run: "send #1, deliver #1 late", words: "- rejected", left: "" },
