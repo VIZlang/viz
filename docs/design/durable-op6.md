@@ -1532,7 +1532,7 @@ whether it is under way, was answered (`unknown`, `deferred`) or threw, since it
 no further try of it (`HandOff.live` is false, for ever, whatever is settled after it), and its answer, if one comes, in
 the hand-off itself too, is one of an earlier attempt and changes nothing. A transport that pauses between its tries is told
 so (`HandOff.ended`), and does not wait for the rest of the pause, which a deferral may ask to be an hour, nor makes another request. It is told
-in a microtask, once the entry that ended the attempt has returned: a transport may wake the instance there, and within the entry that
+in a turn of the event loop after the entry that ended the attempt has returned: a transport may wake the instance there, and within the entry that
 wake would find a publisher just freed, and hand the next unit before the publisher that goes on hands it too. When the settlement's commit
 throws, the run does not know whether the store has it: the attempt writes its next try only once a read of the store shows that it has not (durable-proof.md
 3.9), and then goes on as if the command had not been given. What the run keeps of a unit
