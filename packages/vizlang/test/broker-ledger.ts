@@ -201,6 +201,8 @@ if (!args.find) {
     { name: "rule 9: the step of another key is that of the delivery", file: S, from: "(kind === \"exchange\" || by.key === key)", to: "true", gate: "answers", by: "late Ack: the step of another job" },
     { name: "rule 9: the step of another port is that of the delivery", file: S, from: "by.i === j && (kind", to: "(kind", gate: "answers", by: "late Ack: another port with the key of the job" },
     { name: "rule 9: a timer's step is that of the delivery", file: S, from: "!(by && by.i === j", to: "!(!by || by.i === j", gate: "answers", by: "late Ack: a timer" },
+    { name: "rule 9: a lost answer that is not late may still come", file: S, from: "if (late && c.rd) c.rd =", to: "if (c.rd) c.rd =", gate: "answers", by: "late Ack: the record of dedup answers" },
+    { name: "the same, by the model", file: S, from: "if (late && c.rd) c.rd =", to: "if (c.rd) c.rd =", gate: "model", by: 9 },
     { name: "rule 9: it costs a loss", file: S, from: "const b = late ? -1 : this.budget(n, \"loss\", i);", to: "const b = this.budget(n, \"loss\", i);", gate: "answers", by: "late Ack: beside a loss" },
     { name: "rule 9: the Ack of a job that was given up too", file: S, from: "c.gu ? { g: 1 as const } : late ? { l: 1 as const } : {}", to: "late ? { l: 1 as const } : c.gu ? { g: 1 as const } : {}", gate: "answers", by: "late Ack: a later step" },
     { name: "rule 9: the give-up leaves the mark", file: S, from: "const { l: _l, ...x } = m; q[k] = { ...x, g: 1 };", to: "q[k] = { ...m, g: 1 };", gate: "answers", by: "late Ack: beside a dup" },
