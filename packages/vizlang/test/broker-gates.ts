@@ -473,6 +473,7 @@ export const ANSWERS: readonly { by: string; run: string; lost: string; comes: s
   ["it waits for another message", "send #2, deliver #2, send #1, deliver #1, go, lose #1", "", "late #1, deadlock"],
   ["it handles the job again", "send #2, deliver #2, send #1, deliver #1, go, lose #1", "", "late #1"],
   ["it handles the job again, beside a port with records", "env_send other #1, deliver other #1, send #2, deliver #2, send #1, deliver #1, go, lose #1", "", "late #1"], // (a record of another port's job)
+  ["the component may speak first", "send #1, deliver #1, go, lose #1", "", "waits #1"],
   ["it has a record of the job", "send #2, deliver #2, send #1, deliver #1, go, lose #1", "", "late #1, deadlock"],
   ["refused, and it handles the job again", "send #2, deliver #2, send #1, deliver #1, go, lose #1, env_receive #1", "", "refused #1"],
   ["beside a dup", "send #1, deliver #1, go, redeliver #1", ""], // the give-up takes the mark away

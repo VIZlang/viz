@@ -58,6 +58,8 @@ and a broker that ignores the `Nack` of a delivery whose time was over does what
 So no deadlock rests on a broker that ends the time of a delivery, does not take the `Ack`, and never sends the message again; and none is hidden by an `Ack` that a broker may refuse. An example of the second: on a contract with `W ! Ack -> V` and `V ? More -> E`, the component waits in `V` for `More`, which the client sends only after the `Ack`,
 and rejects the job each time it comes. For an obligation nothing changes.
 
+After a `Nack` it is otherwise: the broker may send the message again, and need not ("What is still to come"), while after an ended time it sends it as often as it can. So a component `per` key that refuses the first delivery, and answers its other client only on the second, is in a deadlock after the `Nack`, though sending again would help. That is the safe side: a deadlock too many is seen, and one too few is not.
+
 **What the network does is not in the ledger.** A copy that `dup` makes is no send, so it does not count. `loss` can lose a job or
 an answer; the broker keeps the message and sends it again. A `dedup` record answers each redelivery with what was answered
 before; the broker counts that delivery as any other, so a message that always fails ends in the dead letters.
@@ -228,7 +230,8 @@ Lemma U, take a run of `E` in which no name serves two types. Then by induction 
 - *A message with a mark.* The late `Ack` whose time ends, in a conversation that `t` has: the same step. If the message then waits and is forgotten, its kind has the mark (R3), or the port gets the marker (R2), so the invariant holds. *It comes back:* under R3 with the mark of its kind; under R2 in the way with the mark, which the marker offers, with any number of sends, or without `dead_letter`, where the marked way has the
   conversation that `E` has: the copy on its way, the fields, the peer's side after the job. A message without a mark comes back in the way without. *The late `Ack` comes:* by rule 10 the component is in the conversation or a delivery is on its way, so the message does not wait, `t` has it, with its mark, and takes the same step. This is what Lemma L is for: else `t` would need a step for a forgotten message whose key only becomes free.
   *Refused* is read by the steps of rule 10 alone, which are not there with it; `checkState` counts a marked message the same with the word and without. When the component handles a delivery the word goes (rule 11), so in a conversation that came back it is not there; on the way, the delivery is what is to come.
-- *`checkState`.* On a port that forgets, a message that waits holds no place. If one is free, a new key may come, in `s` and in `t`; if none is, the message cannot be sent again, and is nothing to come (`againDoes`). So `s` and `t` have the same answer.
+- *`checkState`.* On a port that forgets, the component never sends in the initial state (R1), so there the client opens each conversation; and a message that waits holds no place. If a place is free, a new key may come, in `s` and in `t`; if none is, the message cannot be sent again, and is nothing to come (`againDoes`). So `s` and `t` have the same answer.
+  Where the component may speak first (`Ready ! Hello`), a free place alone would not say that a client may open. But such a port forgets nothing (R1): `t` has the marked message as `s` has it, and the answer is the same. And where the component alone speaks first (`I ! Hello -> H`, `H ? Job -> W`), no client ever opens, so the broker has no message to keep.
 - *A message becomes one that is forgotten.* `t` forgets it too, by the rules, which read nothing but `t`; its key goes to `wk` if it is in `t`. ∎
 
 So `proved` holds for the properties, and `unreachable_goal` holds. That a goal is reached is Lemma X, or Lemma R.
@@ -385,6 +388,7 @@ layer B holds for one.
 
 A counterexample of a program with a broker port can therefore be longer than the shortest one: it may have these steps earlier
 than a shortest one has them, and one that a second search finds is the first of that search.
+For the same reason, and because it stops at a limit of states, the search may end `inconclusive`, or name another violation first, on a program where the search that forgets nothing finds a deadlock within the same limit. Neither is a wrong result: `inconclusive` claims nothing, and the violation it names is one of the program. It is `proved` that must not differ.
 
 **What is the same, and what is new.** *Two states* that differ by a mark alone are two: it is in the canonical text, in the record of the store and in the signature of layer B. *A copy* that `dup` makes of a late `Ack` has no mark, and the broker takes the first of the two that comes. The search and `viz run` make the marks by the same lines of the step function.
 
