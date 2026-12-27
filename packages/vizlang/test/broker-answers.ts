@@ -280,6 +280,8 @@ async function shows(R: typeof Runtime, p: (typeof SHOWS)[number], N: number, no
   });
   /** the brokers after the moves `path`. (A settlement moves none of them, so many histories have the same ones) */
   const known = new Map<string, At[]>(), after = (path: string, f: () => At[]): At[] => { let x = known.get(path); if (!x) known.set(path, (x = f())); return x; };
+  /** whether a send may be missing that the runtime cannot count yet, before the next message: the last one was `presumed`, or, with a `loss`, one before it */
+  const unknowable = (d: ReturnType<Runtime["exportInstance"]>): boolean => !d?.broker?.kept.length || (lossy && d.broker.dead.some(([, x]) => x.how === "presumed"));
   const start = sems.map((sem): At[] => [{ s: sem.initial().state, over: [], sends: 0 }]);
   // (a runtime is slow to make, so each has an instance for each of some hundred histories)
   const fresh = (out: Outbound[], told: string[]) => { let n = 0, rt: Runtime; return () => { if (n++ % 500 === 0) rt = new R(gen, host(out, told)); out.length = told.length = 0; return [rt, `e${n}`] as const; }; };
@@ -290,20 +292,20 @@ async function shows(R: typeof Runtime, p: (typeof SHOWS)[number], N: number, no
     let ws = start[0], path = "", sent = 0, held = 0, nth = 0, last = "Job", state = "R", skip = false, wrong: string | null = null;
     const so = (then: string) => `${p[0]}, dead_letter ${N}, ${now ? "the Ack in the step; " : ""}${[...moves.map(word), then].join(", ")}`;
     /** what a dead letter of the message `held` says, against the brokers `runs`; `m`: the message that showed it */
-    const judged = (runs: At[], more: () => At[], m: string, then: string): string | null => {
+    const judged = (runs: At[], more: () => At[], m: string, then: string, unseen: boolean): string | null => {
       n.inferred++;
       if (shown.has(held)) return `${so(then)}: a second dead letter of one message`;
       if (runs.some((x) => !x.over.includes(held))) return `${so(then)}: the runtime makes a dead letter, and a run of the model has none`;
       if (runs.length) return null;
-      // (no broker of the model comes here. It is no failure in two ways: the broker breaks its contract, since none that ended the message sends `m`, and the message is over all the same; or a send was lost that the port's `loss` does not allow, which the runtime cannot know yet, and each broker that loses more gave the message up)
-      const why = !rules.has(`R?${m}`) ? `the broker breaks its contract, which has no ${m} at its start` : ((w) => (w.length && w.every((x) => x.over.includes(held)) ? "more was lost than the port's loss allows" : null))(more());
+      // (no broker of the model comes here. It is no failure in two ways: the broker breaks its contract, since none that ended the message sends `m`, and the message is over all the same; or, of a message that was `presumed` (L3's fourth row), a send of one after it was lost that the port's `loss` does not allow, which the runtime cannot know yet, and each broker that loses more gave the message up. In the third row the runtime counts those sends itself, so there it is a failure; but with a `loss`, where a message before was `presumed` and its report, which tells what it lost, is still to come)
+      const why = !rules.has(`R?${m}`) ? `the broker breaks its contract, which has no ${m} at its start` : !unseen ? null : ((w) => (w.length && w.every((x) => x.over.includes(held)) ? "more was lost than the port's loss allows" : null))(more());
       if (!why) return `${so(then)}: the runtime makes a dead letter, and no run of the model has these messages`;
       n.odd.set(why, (n.odd.get(why) ?? 0) + 1);
       return null;
     };
     const move = (what: string, f: Moved): void => { path += `; ${what}`; did.push(f); ws = after(path, () => f(ws, 0)); }, wider = (f?: Moved): At[] => [...did, ...(f ? [f] : [])].reduce((w, g) => g(w, 1), start[1]);
     const step = (m: string, fails: boolean): void => {
-      const was = told.length;
+      const was = told.length, unseen = unknowable(rt.exportInstance(e));
       let g: { outcome: string; inferred?: unknown } | null = null;
       up = !fails;
       try { g = rt.receive(e, "jobs", m, [], { id: `j${sent}`, key: "#k", delivery: nth }); } catch { /* its step fails */ } finally { up = true; }
@@ -311,7 +313,7 @@ async function shows(R: typeof Runtime, p: (typeof SHOWS)[number], N: number, no
       if (g?.outcome === "ignored" || (fails && !none)) { skip = true; return; } // (the adapter acknowledges it; or it makes its step without the external, which is the other history)
       if (!fails && none) { skip = true; return; }
       move(`${m} ${sent} ${nth} ${none ? null : g!.outcome}`, comes(m, sent, nth, none ? null : g!.outcome));
-      if (g?.inferred || told.slice(was).some((x) => x.includes("dead_letter_inferred"))) { wrong ??= judged(ws, wider, m, "and there"); shown.add(held); }
+      if (g?.inferred || told.slice(was).some((x) => x.includes("dead_letter_inferred"))) { wrong ??= judged(ws, wider, m, "and there", unseen); shown.add(held); }
       if (!none) { held = sent; if (g!.outcome === "received") state = rules.get(`${state}?${m}`) ?? state; }
     };
     const next = (m: string, fails: boolean) => { sent++; nth = 1; last = m; step(m, fails); };
@@ -337,7 +339,7 @@ async function shows(R: typeof Runtime, p: (typeof SHOWS)[number], N: number, no
       const id = `j${sent + 1}`, g = r2.receive(e2, "jobs", m, [], { id, key: "#k", delivery: 1 });
       if (g.outcome === "deferred") continue;
       const last1 = comes(m, sent + 1, 1, g.outcome), runs = after(`${path}; ${m} ${g.outcome}`, () => last1(ws, 0)), then = `then ${m}`;
-      if (g.inferred) { const w = judged(runs, () => wider(last1), m, then); if (w) return w; }
+      if (g.inferred) { const w = judged(runs, () => wider(last1), m, then, unknowable(JSON.parse(kept) as never)); if (w) return w; }
       if (!g.inferred && !shown.has(held) && runs.length && runs.every((x) => x.over.includes(held))) { n.not++; n.example ||= so(then); }
       if (g.inferred) { const again = r2.deadLetter(e2, "jobs", "Job", [], { id: `j${held}`, key: "#k" }); if (held === 1 && `${again.outcome} ${again.reason}` !== "ignored told") return `${so(then)}: its report is ${again.outcome} ${again.reason}`; }
       if (runs.length) n.shown++;
@@ -506,6 +508,7 @@ const MUTATIONS: Mutation[] = ([
   ["L5, the condition of clause 2", "    if (all.some((x, n) => x.ack && x.h && !(this.inOrder(i) ? all.slice(0, n) : all).some((y) => !y.ack))) return \"presumed\";\n", ""],
   ["L5, clause 3", "if (!all.length || (this.inOrder(i) ? !all[0].h : all.some((x) => !x.h))) return null;\n    return (this.inOrder(i) ? all[0].ack : all.some((x) => x.ack)) ?", "if (!all.length || !all[0].h) return null;\n    return all[0].ack ?"],
   ["L5, clause 4", "this.answerSettles(inst, s, j, qk, conv, ids, k, how, fresh);", "[...earlier.filter((x) => q[x].m === \"Nack\"), k].map((x) => this.answerSettles(inst, s, j, qk, conv, ids, x, how, fresh)).some(Boolean);"],
+  ["a message that the next one replaced is given up, though more sends are missing than the loss allows", "else if (N !== undefined && !this.holes(L, i, lost, false)) {", "else if (N !== undefined) {"],
   ["a message sent again, whose Nack was not known, is told only where the sends that made no step fit the loss", "(enq === undefined || kept!.enq === undefined)) this.note", "(enq === undefined || kept!.enq === undefined) && !this.holes(L, i, Math.max(0, N - kept!.d!) + d! - 2, false)) this.note"],
   ["the same, whose Ack was not known", "N !== undefined ? \"maybe\"", "N !== undefined && !this.holes(L, i, Math.max(0, N - x.d) + d - 1 - (x.d < d ? 1 : 0), false) ? \"maybe\""],
 ] as [string, string, string][]).map(([name, from, to]) => ({ name, file: I, from, to } as Mutation));
@@ -544,6 +547,7 @@ try {
     w ??= await follows(R, { N: 2, most: 3, ordered: true }, [([{ is: "D", d: 1 }, { is: "say", ack: true }, { is: "say", ack: false }, { is: "say", ack: false }, { is: "settle", k: 1, how: "lost" }, { is: "settle", k: 2, how: "unknown" }, { is: "D", d: 2 }] as Step["ev"][]).map((ev) => ({ ev, end: null }))], { paths: 0, steps: 0 });
     if (!w) { const n: Again = { histories: 0, idle: 0, told: new Map(), silent: [], breaches: [] }; await again(R, 2, n, true); w = n.silent[0] ? `not told: ${n.silent[0]}` : null; }
     w ??= await shows(R, SHOWS[0], 1, "send jobs[m]!Ack", 1, { inferred: 0, shown: 0, not: 0, example: "", odd: new Map() });
+    w ??= await shows(R, SHOWS[0], 2, "", 1, { inferred: 0, shown: 0, not: 0, example: "", odd: new Map() });
     w ??= await shows(R, SHOWS[1], 1, "", 3, { inferred: 0, shown: 0, not: 0, example: "", odd: new Map() });
     for (const [N, later] of LATE.slice(0, 2)) w ??= await inTime(R, N, later, { told: 0, silent: 0, open: 0 });
     for (const { c, t } of told.slice(0, 4)) w ??= await follows(R, c, t.paths, { paths: 0, steps: 0 });

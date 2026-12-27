@@ -2054,8 +2054,8 @@ export class DurableRuntime {
       // a unit refused whole records its occurrences under an id from their identities, the same at every attempt
       const id = unit && occ.length ? occurrenceId(x, occ) : undefined;
       // line 5: an observation commit, when the monitors recorded something (Q17)
-      if (canonical(inst as unknown as Json) !== canonical(P.inst as unknown as Json) || breach.length) {
-        // a refused step's instance is its attempt's (it observed); a unit refused whole keeps the one before, with what
+      if (canonical(inst as unknown as Json) !== canonical(P.inst as unknown as Json) || breach.length || (!unit && cap.told.length)) {
+        // (a notice of a broker's port is told by the commit that has it, also where nothing else changed) a refused step's instance is its attempt's (it observed); a unit refused whole keeps the one before, with what
         // its attempt observed
         const c = yield* this.commitSteps(x, D, r6, P, inst, { step: "observation", breach, ...(id !== undefined ? { id } : {}), ...(occ.length ? { occ } : {}), ...(unit ? {} : { broke: cap.told }), ...(last?.inferred && !unit ? { trace: { inferred: last.inferred } as unknown as Json } : {}) });
         committed = { c, id: id ?? c, breach, ...(occ.length ? { occ } : {}), broke: unit ? [] : brokenIn(c, cap.told) };

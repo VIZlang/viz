@@ -672,7 +672,7 @@ export async function playReal(tmp: string, R: typeof Runtime, c: Small, p: Port
   }
   const gen = programs.get(k), clock = { now: 0 };
   if (!gen) return null;
-  const rt = new R(gen as never, { output: () => {}, clock: () => clock.now, schedule: () => {}, instanceKey: () => KEY } as never);
+  const rt = new R(gen as never, { output: () => {}, clock: () => clock.now, schedule: () => {}, onNotice: () => {}, instanceKey: () => KEY } as never);
   return explore(R, c, p, left, count, { rt, clock }, walks);
 }
 /** What `playReal` leaves out: a contract that the checker refuses, and nothing else; a program whose module cannot be made or

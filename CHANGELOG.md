@@ -1536,7 +1536,7 @@ breaking changes.
   names the deadlock or the obligation, one step earlier, as `viz run` did. Correct that one, and the property is looked at again. A
   counterexample on a broker port can be longer than the shortest one. New tests: `test/f9-prime.ts`, `test/broker-ledger.ts`.
 
-  **The generated code does not have the broker's part yet** (section 9 of the document), and 0.2 is not released without it.
+  The generated code has the broker's part too (section 9 of the document).
 - **The spec's row of a partitioned log is an approximation, and says so** (docs/spec.md, "Brokers"). A consumer that starts again from its last committed
   offset gets every message after it again, of every key, acknowledged ones too. That rewind across keys is not in the model; it is planned for 0.4.
 - **A step of `serveDurable` with a large message takes about two thirds of the time and of the memory.** The canonical text of a record

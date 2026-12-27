@@ -633,7 +633,7 @@ async function brokers(mod: Mod, tmp: string, must: (ok: boolean, what: string) 
     x.bad.clear(); h++;
     is(`the message whose Ack settled as ${how} comes again`, x.job("1", { delivery: how === "lost" ? 2 : 1 }), how === "lost" ? "received" : "ignored acknowledged");
   }
-  // a notice, whose onNotice throws or rejects: it is on standard error with its error, once, and is told no more, in this run or (once a commit came after it) in another
+  // a notice, whose onNotice throws or rejects: each is on standard error with its error, once, and no restart tells it again
   for (const [how, fail] of [["threw", down], ["rejected with", () => Promise.reject(new Error(DOWN))]] as [string, () => unknown][]) for (const durable of [false, true]) {
     let calls = 0, generation = 0;
     const store = new mod.M.MemoryStore(), host: Any = { clock: () => 0, counters: { H: () => 5 }, externals: { ack: () => false, nack: () => true }, onNotice: () => { calls++; return fail(); }, onBreach: () => {}, onViolation: () => {}, schedule: () => {}, unschedule: () => {} };
@@ -644,7 +644,7 @@ async function brokers(mod: Mod, tmp: string, must: (ok: boolean, what: string) 
     if (durable) rt = make();
     await wait(0);
     const its = lines.slice(at).filter((l) => l.includes(`onNotice ${how} ${DOWN} on the notice: 'e': dead_letter_again: `));
-    is(`${durable ? "DurableRuntime" : "Runtime"}: a notice whose onNotice ${how === "threw" ? "throws" : "rejects"}`, [got, calls, its.length, lines.length - at], [["dead_letter", "ignored", "ignored", "dead_letter"], 1, 1, 1]);
+    is(`${durable ? "DurableRuntime" : "Runtime"}: a notice whose onNotice ${how === "threw" ? "throws" : "rejects"}`, [got, calls, its.length, lines.length - at], [["dead_letter", "ignored", "ignored", "dead_letter"], 2, 2, 2]);
   }
   {
     // with no `onNotice`: a client chooses the name of the instance and the id, and no control character of them reaches the terminal
@@ -712,7 +712,7 @@ async function brokers(mod: Mod, tmp: string, must: (ok: boolean, what: string) 
     s = await serve(lossy);
     await ask(DL, "1"); since();
     is(`${mode}: a second report, whose notice's onNotice throws`, [await ask(DL, "1"), told.splice(0), lines.splice(at).map((l) => l.replace(/(dead_letter_again).*/s, "$1"))], ["200 ignored told", [], [`viz runtime: ${threw("onNotice", "on the notice: 'e': dead_letter_again")}`]]);
-    is(`${mode}: and once more`, [await ask(DL, "1"), since()], ["200 ignored told", [[], []]]);
+    is(`${mode}: and once more, which is told too`, [await ask(DL, "1"), since().map((l) => l.map((x: string) => x.replace(/(dead_letter_again).*/s, "$1")))], ["200 ignored told", [[], [`viz runtime: ${threw("onNotice", "on the notice: 'e': dead_letter_again")}`]]]);
     await s.close(); peer.close(); peer.closeAllConnections();
   }
   // the two that the durable runtime takes for itself, of a host that gives them
