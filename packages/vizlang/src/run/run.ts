@@ -249,7 +249,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
     // item 9: a read is of the whole instance, so it names no conversation
     const keyed = sem.kind[pi] === "keyed" && type !== "read";
     for (const k of Object.keys(o)) {
-      const out = (k === "index" && (type === "deliver" || type === "env_receive")) || ((k === "times" || k === "late" || k === "lines") && type === "deliver");
+      const out = (k === "index" && (type === "deliver" || type === "env_receive")) || (k === "late_ack" && type === "env_receive") || ((k === "times" || k === "late" || k === "lines") && type === "deliver");
       if (k !== "type" && k !== "watch" && k !== "order" && !(k === "key" && keyed) && !out && !KEYS[type].includes(k)) throw new BadInput(`action '${type}' has no '${k}'`);
     }
     if (keyed && !("key" in o)) throw new BadInput(`port '${p.name}' is keyed: action '${type}' needs 'key'`);
@@ -302,6 +302,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
     if ("index" in o && (!Number.isInteger(o.index) || (o.index as number) < 1)) {
       throw new BadInput(`'index' of '${type}' is the position of a message that is not first (1, 2, …); leave it out for the first`);
     }
+    if ("late_ack" in o && ((o.late_ack !== "taken" && o.late_ack !== "passed") || "index" in o)) throw new BadInput(`'late_ack' of 'env_receive' is "taken" or "passed", without 'index'`);
     const time: { times?: number[]; late?: true } = {};
     if ("times" in o) {
       if (!Array.isArray(o.times) || o.times.some((t) => typeof t !== "number")) throw new BadInput(`'times' must be a list of offsets in ms, one for each instant of the message`);
@@ -316,7 +317,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
       if (!Array.isArray(o.lines) || o.lines.some((t) => !Number.isSafeInteger(t))) throw new BadInput(`'lines' must be a list of whole offsets, one for each timeline value of the message`);
       (time as { lines?: number[] }).lines = o.lines as number[];
     }
-    return { type, port: p.name, ...(keyed ? { key: extra.key } : {}), ...("index" in o ? { index: o.index as number } : {}), ...time, ...(extra.watch ? { watch: extra.watch } : {}) } as Action;
+    return { type, port: p.name, ...(keyed ? { key: extra.key } : {}), ...("index" in o ? { index: o.index as number } : {}), ...("late_ack" in o ? { late_ack: o.late_ack } : {}), ...time, ...(extra.watch ? { watch: extra.watch } : {}) } as Action;
   };
   const readExternals = (x: unknown): boolean[] => {
     if (x === undefined) return [];

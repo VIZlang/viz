@@ -96,7 +96,7 @@ interface Conf { e: string; p: number[]; f: string[]; u: string[] }
 /** The statistics of a pair: comparisons of alpha, of them those with G not empty, comparisons of a peer's side, external calls, deferrals. */
 /** the runtime under test bounds each side at once (`peerBound`): the peer's run is then followed only as its own mirror */
 let narrow = false;
-interface Stats { units: number; mixed: number; rejected: number; compared: number; withG: number; peers: number; calls: number; deferred: number; waits: number; ignored: number }
+interface Stats { units: number; mixed: number; rejected: number; compared: number; withG: number; peers: number; calls: number; deferred: number; waits: number; ignored: number; /** late `Ack`s whose time ended, and those that came after it */ ended: number; came: number }
 const instOf = (rt: Runtime, entity: string): Inst | undefined => (rt as unknown as { instances: Map<string, Inst> }).instances.get(entity);
 
 /** A message on the network the test plays: its id, values, and whether it is a copy; from the component, `env` marks
@@ -219,9 +219,11 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
    *  (`g`) have come, on a copy of the runtime's instance */
   const onceSettled = (g: Set<string>): Inst | undefined => {
     const inst = instOf(rt, entity), back = owed.filter((o) => g.has(o.id) && isBroker[ports.findIndex((p) => p.name === o.port)]);
-    if (!inst || !back.length) return inst;
+    const off = [...ended].flatMap(([sl, fs]) => fs.filter((f) => g.has(f.id)).map((f) => ({ port: ports[Number(sl.slice(0, sl.indexOf("|")))].name, id: f.id })));
+    if (!inst || !(back.length + off.length)) return inst;
     const copy = mk({ ...options, output: () => {}, schedule: () => {}, onBreach: () => {} });
     copy.importInstance(entity, rt.exportInstance(entity));
+    for (const o of off) copy.settle(entity, o.port, o.id, "lost"); // (as in the model: it is off its queue, and the broker has the message)
     for (const o of back) copy.settle(entity, o.port, o.id);
     return instOf(copy, entity);
   };
@@ -336,9 +338,11 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
         const side: Side = inst.peer.get(sl) ?? { log: [], cfg: start(), fol: start() };
         stats.peers++;
         const there = new Set((fromComp.get(sl) ?? []).filter((x) => !x.env).map((x) => x.id));
+        // (the late `Ack`s whose time ended: the model's peer did not take them, and need not)
+        const never = new Set((ended.get(sl) ?? []).map((x) => x.id));
         const coming = (toComp.get(sl) ?? []).filter((x) => !x.d || x.moves).map((x) => x.m);
         const reaches = (c: Conf): boolean => {
-          if (side.log.some((x) => c.p.includes(x.n) && x.id !== undefined && there.has(x.id))) return false; // it passed a message the model's peer has not taken
+          if (side.log.some((x) => c.p.includes(x.n) && x.id !== undefined && (there.has(x.id) || never.has(x.id)))) return false; // it passed a message the model's peer has not taken
           // (a side past its bound: a configuration with every kind in `f` stands for its state at every place in the log)
           const left = side.log.filter((x) => x.n > (side.w ?? 0) && !c.p.includes(x.n) && !(x.id !== undefined && there.has(x.id)));
           const seen = new Set<string>(), todo = [{ e: c.e, left, coming, gone: ordered ? [] : untaken.get(sl) ?? [] }];
@@ -348,9 +352,9 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
             seen.add(k);
             if (y.e === ev && !y.left.length && !y.coming.length) return true;
             for (const x of ordered ? y.left.slice(0, 1) : y.left) {
-              const rest = y.left.filter((z) => z !== x);
-              todo.push({ ...y, e: move(i, y.e, takes, x.m) ?? y.e, left: rest });
-              if (x.skip) todo.push({ ...y, left: rest });
+              const rest = y.left.filter((z) => z !== x), not = x.id !== undefined && never.has(x.id);
+              if (!not) todo.push({ ...y, e: move(i, y.e, takes, x.m) ?? y.e, left: rest });
+              if (x.skip || not) todo.push({ ...y, left: rest });
             }
             for (const [j, m] of (ordered ? y.coming.slice(0, 1) : y.coming).entries()) {
               const rest = y.coming.filter((_z, q) => q !== j), to = move(i, y.e, sends, m);
@@ -386,6 +390,11 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
   const show = (a: Action) => JSON.stringify(a);
   // with --late-settle: the messages the peer took that the transport has not settled yet
   const owed: { port: string; id: string }[] = [];
+  /** F9', rules 9 to 11: by queue, the late `Ack`s whose delivery's time ended before the broker took them. The runtime is told nothing then, and
+   *  holds them: one settles when the broker takes it after all (`late_ack`), and the others never do here */
+  const ended = new Map<string, Flying[]>();
+  /** what the runtime may hold and the model does not: the settlements held back, and those `Ack`s */
+  const unsaid = () => new Set([...owed.map((o) => o.id), ...[...ended.values()].flat().map((f) => f.id)]);
   // with --strict-g: the run with receipts placed where the runtime takes the messages off, and the receipts held
   // (on pairs without externals: the strict run answers none)
   const strict = STRICT_G && LATE && !pair.service.externals.size;
@@ -468,6 +477,8 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
     }));
     // (a redelivery that the broker's own state allows is a send of its, and moves it)
     const brokerMoves = act.type === "redeliver" && move(i, s.cv![i][sem.convIndex(s, i, sem.kind[i] === "inst" ? s.ik : act.key)].ev, Semantics.peerSendDir(ports[i]), atBroker.get(sl)!.m) !== undefined;
+    // (rule 9: the message from the component whose time ends)
+    const modelled = act.type === "lose" && act.queue === "from_component" ? (sem.kind[i] === "plain" ? s.co[i] : s.cv![i][sem.convIndex(s, i, sem.kind[i] === "inst" ? s.ik : act.key)]?.co ?? [])[act.index] : undefined;
     const r: StepResult = sem.step(s, act, modelAnswer);
     if (r.k !== "ok" && r.k !== "violation") return `step ${k + 1} (${show(act)}): the model gives ${r.k}`;
     fresh = [...made];
@@ -508,11 +519,14 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
         case "lose": {
           const [f] = (act.queue === "to_component" ? q(toComp, sl) : q(fromComp, sl)).splice(act.index, 1);
           if (act.queue === "from_component") shTarget = { id: f.id, net: !!f.env };
+          if (act.queue === "from_component" && isBroker[i] && modelled?.l) { q(ended, sl).push(f); behind.add(sl); stats.ended++; break; } // (the redelivery to come crosses it, for the runtime)
           if (act.queue === "from_component" && !f.env) rt.settle(entity, act.port, f.id, "lost");
           break;
         }
         case "env_receive": {
-          const [f] = q(fromComp, sl).splice(act.index ?? 0, 1);
+          // (rule 10: the first of them or the last, in turn)
+          const [f] = act.late_ack === "taken" ? q(ended, sl).splice(k % 2 ? 0 : -1, 1) : q(fromComp, sl).splice(act.index ?? 0, 1);
+          if (act.late_ack === "taken") stats.came++;
           if (!f.env) { if (LATE) owed.push({ port: act.port, id: f.id }); else rt.settle(entity, act.port, f.id); }
           if (strict && !f.env) shHeld.push({ act: { ...act, index: 0 }, id: f.id });
           break;
@@ -540,7 +554,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
           // back come, and the sender delivers it again (durable-l0.md, lemma F's liveness). With none held back, the
           // runtime waits for a settlement this run does not make: the run ends, nothing changed (lemma F)
           if (got.outcome === "deferred" && (got.reason === "receipt" || got.reason === "acknowledgement")) {
-            const dr = alphaDiff(before, new Set(owed.map((o) => o.id)));
+            const dr = alphaDiff(before, unsaid());
             if (dr) return `${where}: after the deferral, ${dr}`;
             if (!owed.length) { stats.waits++; return null; }
             stats.deferred++;
@@ -553,7 +567,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
           // still in it: the runtime refuses the step, as the run of an explanation that did not take it does (lemma
           // F), and nothing changes; the settlements come, and the step is made again
           if (got.outcome === "violation" && got.violation?.kind === "queue_full" && r.k === "ok" && owed.length) {
-            const dr = alphaDiff(before, new Set(owed.map((o) => o.id)));
+            const dr = alphaDiff(before, unsaid());
             if (dr) return `${where}: after the refusal, ${dr}`;
             stats.deferred++;
             for (const o of owed.splice(0)) rt.settle(entity, o.port, o.id);
@@ -564,7 +578,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
           // its way, and it ends here
           if (got.outcome === "ignored" && f.nth !== undefined && !sem.faults.some((x) => x.kind === "dup" && x.ports.includes(i))) {
             stats.ignored++;
-            return alphaDiff(before, new Set(owed.map((o) => o.id)));
+            return alphaDiff(before, unsaid());
           }
           // the runtime's number of this id, matched with the model's id of the message it took (lemma R)
           const inst = instOf(rt, entity);
@@ -589,7 +603,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
           got = fire();
           // as for a delivery: a send that does not fit while settlements are held back
           if (got.outcome === "violation" && got.violation?.kind === "queue_full" && r.k === "ok" && owed.length) {
-            const dr = alphaDiff(before, new Set(owed.map((o) => o.id)));
+            const dr = alphaDiff(before, unsaid());
             if (dr) return `${where}: after the refusal, ${dr}`;
             stats.deferred++;
             for (const o of owed.splice(0)) rt.settle(entity, o.port, o.id);
@@ -646,7 +660,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
         if (r.message !== undefined && got.violation?.message !== r.message) return `${where}: the refusal says ${got.violation?.message}, the model's ${r.message}`;
         // a refused step changes nothing of the instance: alpha is the model's state before the step (up to the
         // messages held back that the model's peer took: G)
-        const dr = alphaDiff(before, new Set(owed.map((o) => o.id)));
+        const dr = alphaDiff(before, unsaid());
         return dr && `${where}: after the refusal, ${dr}`;
       }
       if (got.outcome === "violation") return `${where}: the runtime refuses the step (${got.violation?.kind}), the model takes it`;
@@ -674,12 +688,12 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
     const seen = !["move", "begin", "tick", "env_send", "dup", "resend"].includes(act.type) && (act.type !== "redeliver" || !!got)
       && !(act.type === "lose" && act.queue === "to_component");
     if (seen) {
-      const d = (strict ? alphaDiff(sh!, new Set(), true) : alphaDiff(s, new Set(owed.map((o) => o.id)))) ?? peerDiff(s);
+      const d = (strict ? alphaDiff(sh!, new Set(), true) : alphaDiff(s, unsaid())) ?? peerDiff(s);
       if (d) return `${where}: ${d}${owed.length ? ` (settlements held back${strict ? ", the strict run" : ""})` : ""}`;
     }
     if (settleNow && owed.length) {
       try { for (const o of owed.splice(0)) rt.settle(entity, o.port, o.id); } catch (e) { return `${where}: the runtime threw ${(e as Error).message}`; }
-      const d = (strict ? shCatchUp(where) : null) ?? (strict ? alphaDiff(sh!, new Set(), true) : alphaDiff(s)) ?? peerDiff(s);
+      const d = (strict ? shCatchUp(where) : null) ?? (strict ? alphaDiff(sh!, new Set(), true) : alphaDiff(s, unsaid())) ?? peerDiff(s);
       if (d) return `${where}: once the settlements came, ${d}`;
     }
   }
@@ -1846,7 +1860,7 @@ async function playPair(e: Source, pair: Pair, tmp: string, R: typeof Runtime) {
     : e.walks ? walks(e, pair) : e.every ? everyRun(pair, e.every) : traces(pair, MAX_STATES));
   if (argv.includes("--mutations")) played.set(e.name, t);
   if (!t) { if (!e.name.startsWith("generated/")) throw new Error(`${e.name}: a step is refused with a violation`); return null; }
-  const stats: Stats = { units: 0, mixed: 0, rejected: 0, compared: 0, withG: 0, peers: 0, calls: 0, deferred: 0, waits: 0, ignored: 0 };
+  const stats: Stats = { units: 0, mixed: 0, rejected: 0, compared: 0, withG: 0, peers: 0, calls: 0, deferred: 0, waits: 0, ignored: 0, ended: 0, came: 0 };
   let bad = 0, first = "";
   let n = 0;
   for (const tr of t.traces) {
@@ -2083,9 +2097,10 @@ service S { provides jobs: Deliver max 1  faults { redeliver on jobs } }`, "comp
   const say = (n: number) => rt.receive("e", "jobs", "Job", [], { id: "j", key: "#a", delivery: n }).outcome;
   if (say(1) !== "received" || say(2) !== "received") return "the job is not taken twice";
   const now = rt.exportInstance("e")!, first = now.peer[0][1].log[0]?.n, peer = now.peer.map(([k, x]) => [k, { ...x, cfg: x.cfg.filter((c) => c.p.includes(first)) }] as Stored["peer"][number]);
-  if (!peer[0][1].cfg.length || peer[0][1].cfg.length === now.peer[0][1].cfg.length) return "the broker is not at two places";
   const { broker: _ledger, ...before } = now;
-  for (const [what, d, want] of [["these rules", now, 3], ["these rules, whose broker passed the first Nack", { ...now, peer }, 2], ["the rules before", { ...now, peer, sides: now.sides! - 1 }, 3],
+  // (with every side bounded at once the two places are one that has both answers still to come, so no side has only the later place: the side as it is keeps them all)
+  if (narrow ? now.peer[0][1].cfg.length !== 1 || now.peer[0][1].w === undefined : !peer[0][1].cfg.length || peer[0][1].cfg.length === now.peer[0][1].cfg.length) return `the broker is not at ${narrow ? "one place for all" : "two places"}`;
+  for (const [what, d, want] of narrow ? [["these rules, bounded", now, 3], ["the rules before, bounded", { ...now, sides: now.sides! - 1 }, 3], ["the rules before, bounded, with no ledger", { ...before, sides: now.sides! - 1 }, 3]] as [string, Stored, number][] : [["these rules", now, 3], ["these rules, whose broker passed the first Nack", { ...now, peer }, 2], ["the rules before", { ...now, peer, sides: now.sides! - 1 }, 3],
     ["the rules before, with no ledger", { ...before, peer, sides: now.sides! - 1 }, 3], ["the first ones that had a ledger", { ...now, peer, sides: now.sides! - 2 }, 3]] as [string, Stored, number][]) {
     rt.importInstance("e", d);
     const got = say(3), left = rt.snapshot("e").in_flight["jobs[#a]"]?.length;
@@ -3568,7 +3583,7 @@ if (argv.includes("--mutations")) {
 
 if (filter && !pairs().some((e) => e.name.includes(filter))) usage(`no pair's name holds '${filter}'`);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-durable-l0-"));
-let failures = 0, passes = 0, runs = 0, compared = 0, calls = 0, withG = 0, peers = 0, deferred = 0, left = 0, units = 0, mixed = 0;
+let failures = 0, passes = 0, runs = 0, compared = 0, calls = 0, withG = 0, peers = 0, deferred = 0, left = 0, units = 0, mixed = 0, ended = 0, came = 0;
 /** what became of the generated contracts of each kind: a generator that makes few that are played, or few whose messages
  *  cross, checks little, and fails */
 const generated: Record<string, { all: number; played: number; rejecting: number }> = {};
@@ -3592,6 +3607,8 @@ try {
     deferred += stats.deferred;
     units += stats.units;
     mixed += stats.mixed;
+    ended += stats.ended;
+    came += stats.came;
     // (a pair with no run compared nothing)
     if (!t.traces.length) { bad++; first = `no run within ${MAX_STATES} states (--max-states): nothing is compared`; }
     const ok = bad === 0;
@@ -3610,6 +3627,8 @@ try {
   }
   // L0-F16: units are played, and some with messages rejected beside others taken
   if (!filter && !mixed) { failures++; console.log("  FAIL no unit has a message that is not taken beside one that is"); }
+  // F9', rules 9 and 10: the time of a late `Ack` ends, and the broker takes some of them after all
+  if (!filter && !(came && ended > came)) { failures++; console.log(`  FAIL the time of ${ended} late Acks ended, and ${came} of them came after it: both kinds are asked for`); }
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
@@ -3617,6 +3636,7 @@ console.log(failures ? `\n${failures} FAILED, ${passes} passed`
   : `\nall ${passes} pairs agree: ${runs} runs, alpha compared ${compared} times`
   + `${withG ? ` (${withG} with G not empty)` : ""}, the peer's side of a queue ${peers} times, ${calls} external calls matched by name and arguments`
   + `, ${units} units of more than one message, ${mixed} of them with messages not taken beside others taken`
+  + `${ended ? `, the time of ${ended} late Acks ended and ${came} of them came after it` : ""}`
   + `${deferred ? `, ${deferred} steps deferred or refused then taken` : ""}`
   + `${left ? `, ${left} generated programs left out, which the checker would refuse` : ""}`);
 process.exit(failures ? 1 : 0);

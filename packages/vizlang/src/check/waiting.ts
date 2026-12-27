@@ -8,7 +8,7 @@ import type { Action } from "../run/step.js";
 import type { ComponentImpl } from "./impl.js";
 
 type Item = { act?: Action; externals?: unknown };
-type Back = Omit<Extract<Action, { type: "redeliver" }>, "type"> & { type: "redeliver" | "resend" | "env_send"; watch?: boolean[]; start?: true };
+type Back = Omit<Extract<Action, { type: "redeliver" }>, "type"> & { type: "redeliver" | "resend" | "env_send"; watch?: boolean[]; start?: true; marked?: true };
 /** Whether the action is a return: of a message that the search kept without its key, or forgot; or a new message with the key of one that it forgot */
 export const comesBack = (a: unknown): a is Back => !!a && (a as Back).from !== undefined;
 
@@ -53,7 +53,7 @@ export function realRun(service: RService, impl: ComponentImpl, trace: readonly 
 
 /** `list` with the message that comes back at `at` the one sent at `j`, which has its fields then */
 function unified(list: Item[], j: number, at: number, types: RType[]): { list: Item[]; named: (text: string) => string } {
-  const { from: _f, values, msg: _g, more: _m, nk: _n, watch: _w, start: _s, ...back } = list[at].act as Back, bare = { ...back, type: back.type === "resend" ? "resend" as const : "redeliver" as const }, sent = list[j].act as Extract<Action, { type: "env_send" }>;
+  const { from: _f, values, msg: _g, more: _m, nk: _n, watch: _w, start: _s, marked: _l, ...back } = list[at].act as Back, bare = { ...back, type: back.type === "resend" ? "resend" as const : "redeliver" as const }, sent = list[j].act as Extract<Action, { type: "env_send" }>;
   const as = new Map<Value, Value>(), of = (v: Value): Value => { let x = v; while (as.has(x)) x = as.get(x)!; return x; };
   const same = (x: Value, y: Value): void => { const a = of(x), b = of(y); if (a !== b) as.set(b, a); };
   same(sent.key!, bare.key!);

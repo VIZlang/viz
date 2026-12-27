@@ -16,7 +16,7 @@ the next. So the broker has a **ledger**, which it alone writes, from what it se
 `Deliver` stands for the contract of the port, `N` for the number of `dead_letter N`. In a conversation (one for each key) the
 state has `rd`, the message that the broker keeps; `nk`, how many times it sent it; and on a message in flight the mark `g`: it
 belongs to a message that the broker is done with, it is *stale*. `gu` is the same mark on the conversation that the component is
-in. An `Ack` in flight may have the mark `l` (*late*, rule 9), never beside `g`.
+in. An `Ack` in flight may have the mark `l` (*late*, rule 9), never beside `g`. The message that the broker keeps may have the mark `l` (its late `Ack` may still come, rule 10), with `g` beside it once that `Ack` is refused (rule 11).
 
 **The broker sends.**
 1. *A new message* under a key only when it keeps none of that key, and `nk` is 1. It is a send of its protocol.
@@ -40,11 +40,25 @@ in. An `Ack` in flight may have the mark `l` (*late*, rule 9), never beside `g`.
    message outside the protocol; it is a send of the broker, so it comes again, or is given up without having been received.
 8. A stale answer is taken with no effect at all. A stale job reaches the component as any copy does, and its answer is stale.
 
-**The time of the last delivery.**
-9. An `Ack` is *late* when the component sends it with `nk = N`, for a message that the broker still keeps, in a later step than the one that takes a delivery of it: a timer's step, the step of another
-   port's message, or of another key's. A late `Ack` may be lost, and that costs no `loss`: the broker's time ended before it came. Rule 7 follows, as for any last delivery with no answer. An `Ack` of the step that takes the
-   delivery is not late, and neither is one that a `dedup` record says again: for those it is an assumption that they come in time (A11). A `Nack` needs no such rule: taken or not, the message is given up. Nor does
-   an `Ack` with `nk < N`: this rule is of the end of a message, and section 7 (J9) has what is open there. When the broker is done with the message the mark goes, and `g` is there.
+**The time of a delivery.**
+9. An `Ack` is *late* when the component sends it, for a message that the broker still keeps, in a later step than the one that takes a delivery of it: a timer's step, the step of another port's message, or of another key's. The time of the delivery may end before the broker takes a late `Ack`, and that costs no fault. The `Ack` then leaves the queue
+   (it is the first there, or the port has `order none`), and the message that the broker keeps has a mark: *its late `Ack` may still come*. Nothing holds the broker back any more: rule 2 sends the message again, or rule 7 gives it up.
+10. *The late `Ack` comes after all*, at any time while the message is kept and marked, and the component is in its conversation or a delivery of it is on its way. It is taken as any `Ack` (rule 4): the broker is done with the message, what is on its way is stale, and the key is free while the component may still work on it.
+11. *In order.* On a port in order, whatever the broker takes from the queue was sent after the marked `Ack`. So that `Ack` does not come any more: the broker had refused it. The mark goes with a `Nack`. After another answer, or a copy, it says "refused" until the component handles the next delivery. A `reorder` of the port's budget keeps the mark, as for any message that
+    another one passes. With `order none` the mark stays. It goes with the message, and with its last `Nack` (rule 6).
+
+An `Ack` of the step that takes the delivery is not late, and neither is one that a `dedup` record says again: for those it is an assumption that they come in time (A11). A `Nack` needs no rule of its own where the adapter names the delivery in each answer, which is a part of A11: the message comes again, or is given up,
+and a broker that ignores the `Nack` of a delivery whose time was over does what it does when it takes that `Nack` before it sends the message again. Without the name, the late `Nack` of delivery 1 ends the time of delivery 2, whose `Ack` is on its way, and delivery 3 crosses that `Ack`.
+
+**Is anything to come?** Once the time of a late `Ack` ended, a broker takes that `Ack` after all (rule 10), or it does not, and then it sends the message again, as often as it can: it does not leave both. A state is a deadlock when there is such a broker with which nothing happens any more.
+- *It takes the `Ack`.* That is another state, of this run or of the one in which it took the `Ack` at once (Lemma L), and it is looked at by itself.
+- *It never takes it.* Then the marked message is something to come (`againDoes`) only if sending it again does something: it has a place, and either the port has `dead_letter`, so the message is given up in the end; or the component's side of the conversation can take the message as it is now, no `dedup` record answers it, and its dates have not gone by.
+  Else each delivery is rejected or answered from the record, with no event, the state is the same again, and so on for ever. It is the same for an `Ack` that was refused (rule 11), where there is no other way.
+
+So no deadlock rests on a broker that ends the time of a delivery, does not take the `Ack`, and never sends the message again; and none is hidden by an `Ack` that a broker may refuse. An example of the second: on a contract with `W ! Ack -> V` and `V ? More -> E`, the component waits in `V` for `More`, which the client sends only after the `Ack`,
+and rejects the job each time it comes. For an obligation nothing changes.
+
+After a `Nack` it is otherwise: the broker may send the message again, and need not ("What is still to come"), while after an ended time it sends it as often as it can. So a component `per` key that refuses the first delivery, and answers its other client only on the second, is in a deadlock after the `Nack`, though sending again would help. That is the safe side: a deadlock too many is seen, and one too few is not.
 
 **What the network does is not in the ledger.** A copy that `dup` makes is no send, so it does not count. `loss` can lose a job or
 an answer; the broker keeps the message and sends it again. A `dedup` record answers each redelivery with what was answered
@@ -56,6 +70,8 @@ before; the broker counts that delivery as any other, so a message that always f
 
 - *`never p~DeadLetter`* needs that some delivery of the `N` is answered with an `Ack` that arrives, in time. A worker that
   answers in a later step, or a port where `loss` or `dup` can use up the deliveries, does not have it.
+- *The next job of a key while the component has the job again.* With a worker that answers in a later step the broker may send the job again, and then take the `Ack` of the delivery before (rule 10). The key is free, the next job of it is rejected
+  by the protocol that is still in progress, and may be given up though no delivery of it was handled.
 - *A dead letter after the `Ack`.* With a worker that answers in a later step the `Ack` may be sent and the dead letter still come (rule 9). For one that answers in the step that takes the job, "no dead letter after its `Ack`" is
   proved, and holds as far as A11 does.
 - *Order between messages.* The component can have other jobs between a `Nack` and the next delivery, and between the last `Nack`
@@ -112,6 +128,11 @@ first (Lemma T).
 (b) The runs that are new are those with other steps between the two: the broker has the refusal, and moves the message to its dead letters later.
 (c) Nothing that is on its way in between can change what will come: all of it is stale. (d) The key stays taken until the dead
 letter, as for any message that the broker keeps. ∎
+*With rule 10.* A marked `Ack` could come between the last `Nack` and the dead letter, on a port with `order none`. The run in which it comes just before that `Nack` has the same events and the same state after the two: the `Nack` is stale there, and what (c) calls stale is so already. So the mark may go with the last `Nack`, and (a) to (d) stand as they are.
+
+**Lemma L (when a late `Ack` can come).** Rule 10 leaves out the late `Ack` that comes while the message waits, or while only answers of it are on their way. No events are lost by that. *Proof.* Take the last step before the `Ack` comes in which the component was in the conversation or a delivery was on its way (there is one, since the message was delivered). After that step nothing of the message has happened but
+that its answers were taken or lost, with no event. Let the `Ack` come just before that step; or, if it was itself sent in that step or later, let the broker take it from the queue in the place of ending its time. What was taken or lost after it is then stale, and is taken or lost as before. If that step is a delivery, it is a delivery of a stale job, with the same events. If a `reorder` was spent to pass the `Ack` it is
+saved. Between the two moments the first run has a message that takes no place and sends nothing, so no other step asked for it, and the new run has at least the steps of the first. ∎
 
 **What is still to come.** A state is not quiet, and is no deadlock (`checkState`), while the end of a message is to come: it is due, or it had its
 `N` sends and nothing of it is on its way (rule 7; it needs no place). The broker's time for the answer ends, as a message in flight
@@ -146,8 +167,10 @@ it: also the body of a waiting message that is kept, and the memo.
   that one counted; without `dead_letter` it is a new send (`env_send`). *Late* (`resend`), with a `dup` left, which it spends: a copy from the client, which needs no place; the message has any number of sends from 1 to `N`, or
   had its last `Nack` taken. The peer's side is where the message left it, or back at the start. With the contract `Deliver` each
   number has one of the two: the start after the last `Nack`, else where the message left it (Lemma S says why that is enough).
+  *With a mark:* when a message with a mark goes from the state whole, the port keeps one marker, "a marked message was forgotten here", for good. While it is there, each of these ways is offered twice, without a mark and with one, and without `dead_letter` a marked redelivery is a third way, since a new message has no mark. The marker has no key, no
+  fields and no count; it names nothing, takes no place, and nothing is to come of it. "Refused" is forgotten.
 - **R3.** Its key is not named and the dead letters are seen: what stays is its **kind**: the state of the protocol, the message's
-  name, the fields that are neither opaque nor ordered, `nk`, whether a last message is kept for a copy, and the replies of its
+  name, the fields that are neither opaque nor ordered, `nk`, the mark, whether a last message is kept for a copy, and the replies of its
   `dedup` record. Of the messages of one kind at most three stay; the third says "three or more".
 - **R4.** It comes back with a key that is new, or is in the state (one of `wk`: at a place of the key's type), is not watched by a `for each`, and has no conversation on the
   port. Its opaque and ordered fields take any value. From the third of a kind on it comes back with the third staying, and
@@ -171,7 +194,7 @@ entry or a timer that keeps one is the component's. No answer has such a field (
 with an instant differs from another in its delivery alone, which has more branches.
 
 **Lemma S (`A` misses nothing).** It is for each port with `redeliver`, with `dead_letter`, `dup`, `loss` and `dedup` or without them, the record of a `dedup` being in the text of a kind (R3); on a port without `redeliver` nothing is forgotten. Let `E` reach `s`. Then `A` reaches a `t` that is `s` but for waiting messages forgotten under
-R2 or R3 and for names; and the monitors and goals of `t` are those of `s`, and its budgets are those of `s` or more. *Proof.* By
+R2 or R3, for names, for the word "refused" at messages that wait or are on their way to the component, and for the markers; for each message with a mark that is in `s` and forgotten whole in `t`, the port has its marker in `t`; and the monitors and goals of `t` are those of `s`, and its budgets are those of `s` or more. *Proof.* By
 Lemma U, take a run of `E` in which no name serves two types. Then by induction on it, by the cases of a step of `E`.
 - *A step that touches no forgotten message.* The guards of `E` read the waiting messages at three places: a new message of a key
   that the broker keeps; the bound of the conversations; the places of `max` (A1). The last two count the others alone, and the
@@ -204,6 +227,11 @@ Lemma U, take a run of `E` in which no name serves two types. Then by induction 
   offers every body, and `E` has one of them. In `E` the redelivery is a copy, which the queue does not count, and in `A` it is not. No step tells: a message that waits has nothing on its way, so this one is
   the first of its queue, what comes behind it are copies (`resend`, or a redelivery that costs a `dup`) with the same text, and without `dead_letter` nothing is given up on its way. So it can be the one that leaves first, and no new message of
   the key comes before.
+- *A message with a mark.* The late `Ack` whose time ends, in a conversation that `t` has: the same step. If the message then waits and is forgotten, its kind has the mark (R3), or the port gets the marker (R2), so the invariant holds. *It comes back:* under R3 with the mark of its kind; under R2 in the way with the mark, which the marker offers, with any number of sends, or without `dead_letter`, where the marked way has the
+  conversation that `E` has: the copy on its way, the fields, the peer's side after the job. A message without a mark comes back in the way without. *The late `Ack` comes:* by rule 10 the component is in the conversation or a delivery is on its way, so the message does not wait, `t` has it, with its mark, and takes the same step. This is what Lemma L is for: else `t` would need a step for a forgotten message whose key only becomes free.
+  *Refused* is read by the steps of rule 10 alone, which are not there with it; `checkState` counts a marked message the same with the word and without. When the component handles a delivery the word goes (rule 11), so in a conversation that came back it is not there; on the way, the delivery is what is to come.
+- *`checkState`.* On a port that forgets, the component never sends in the initial state (R1), so there the client opens each conversation; and a message that waits holds no place. If a place is free, a new key may come, in `s` and in `t`; if none is, the message cannot be sent again, and is nothing to come (`againDoes`). So `s` and `t` have the same answer.
+  Where the component may speak first (`Ready ! Hello`), a free place alone would not say that a client may open. But such a port forgets nothing (R1): `t` has the marked message as `s` has it, and the answer is the same. And where the component alone speaks first (`I ! Hello -> H`, `H ? Job -> W`), no client ever opens, so the broker has no message to keep.
 - *A message becomes one that is forgotten.* `t` forgets it too, by the rules, which read nothing but `t`; its key goes to `wk` if it is in `t`. ∎
 
 So `proved` holds for the properties, and `unreachable_goal` holds. That a goal is reached is Lemma X, or Lemma R.
@@ -241,7 +269,7 @@ there. Take a run of `E`. It is changed into another one with the same events, b
    everywhere it stands for this key after it, the bodies of other messages that wait included, as in Lemma S. A pure external that is asked of the new name gives what the run had for the old one: no answer for a new name is in the memo, so the run may choose it. If the run gives the first one up, that one is rejected as often as its count allows, in the moment of its first rejection, and
    waits at its last count; its dead letter has the same fields. If the run does not, it is left out. If its key was named all the while, it is no kind, and nothing is changed before the delivery that is handled.
 4. *After the handling.* A message that the run does not give up: the peer takes its answers, so one with an `Ack` is gone, and one with a free record waits, and has no other redelivery. One that the run gives up goes to its last count at once. If the component still works on it, the
-   redeliveries are rejected for free, and a late `Ack` at the last count is lost for free (rule 9). Else each redelivery has the place that the component left. With a free record they cost nothing. With an `Ack` on record the handled delivery and
+   redeliveries are rejected for free, and a late `Ack` is lost for free (rule 9). Else each redelivery has the place that the component left. With a free record they cost nothing. With an `Ack` on record the handled delivery (unless its `Ack` is late) and
    each one after it cost one `loss`, as many as the run spent: there each delivery was lost, or its `Ack` was, but for the free rejections, which are in 3 and in this step.
 
 In the run so made, a message that waits with no name for its key is at its last count, and has only its end left; or it is below it, has a free record, and is over with the run; or it is on its way through the steps of 4.
@@ -249,7 +277,8 @@ In the run so made, a message that waits with no name for its key is at its last
 - *Below it* the one on its way may be dropped, or stand behind one that is over with the run. Then that one goes instead: it has the same count, fields and side of the peer, its redeliveries cost nothing, and the place is free. It may meet the same again at the next count, and the next one goes on. The one that stayed is now
   over with the run, so if it has an `Ack` on record the peer takes the last one instead of losing it, and it is gone. So what waits below the last count has a free record again.
 
-No step that was moved, added or left out has an event or takes time, so each deadline of a property is where it was. *The end of the run:* a quiet state has no message at its last count, in either run, and one that waits below it is not to come (section 2). A run that ends elsewhere needs its events alone. ∎ By Lemma S the
+No step that was moved, added or left out has an event or takes time, so each deadline of a property is where it was. *With marks* the lemma stands, since on a `dedup` port they give no new events. The step that handles a job leaves a record, so no later delivery of that message is handled. Where a late `Ack` comes after all, let the broker take it from the queue in the place of ending its time, and leave out the deliveries between: they had no event. The run then has no mark that is used, and the
+steps 1 to 4 change it as before. (The place that these deliveries had is free, and a new message of the key that came after the `Ack` comes where it came.) *The end of the run:* a quiet state has no message at its last count, in either run, and one that waits below it is not to come (section 2). A run that ends elsewhere needs its events alone. ∎ By Lemma S the
 search without the record then has this run.
 
 *With a `dup` left this is not proved* (J10): a late copy can come of a message that has no redelivery left to come, so "over with the run" does not say that nothing of it is needed, and a copy costs a place in the counts of 2 to 4. The checker does not need the lemma, since it has the record in the text. The lemma is about three changes of
@@ -279,13 +308,14 @@ whose key is in the state `t` has its key in `wk`*. It holds at the start.
   conversation, so the component's side is in the initial state there, as in a conversation that does not exist yet. By R1 the contract has no send of the component in that state, so both
   runs end with the same `send_outside_protocol`. Without that condition the component would open a conversation of a key of `wk` in `t`, and end it; the key would leave `wk`, and the next
   message with it would have no mark, while `E` still keeps the first.
+- *The marks of rule 9.* The steps of rules 9 to 11 read the conversation of their message alone, and `t` has it. The marker is read where a return is offered, and nowhere else; the trace has none.
 - *Any other step* reads nothing of the messages that `t` does not have. ∎
 The messages that `E` still keeps are never sent again there, or given up: nobody obliges the broker, and an unbounded wait is no violation. Where the end of one of them is
 owed, Lemma Q adds it. The old form of this lemma had no `wk`, and took every key of a new message for one that `E` does not keep. That is false for a
 key that only the body of a kept message still names: `A` offered it, `E` keeps a message of it, and a goal that only this step reached was `proved`.
 
 With a return, `A` can add runs: "three or more" may be three, a return may take the key of something that came later or fields that were not its own, and under R2
-a message may come with a number that no send gave it. So:
+a message may come with a number that no send gave it. It may also come with a mark that it did not have, since the marker stays when the message that left it is over. So:
 
 **Lemma R (what is reported is real).** For a trace with a return, the checker looks for the message that comes back among those
 sent before on that port with the same name, latest first (under R2 and R7 also a new message, and a new message just after the give-up of the one that the
@@ -301,7 +331,7 @@ again by the main thread, which goes on past it as the serial search does.
 **Lemma F (the search ends).** Named waiting messages are at most the opaque values that the variables, the monitors, the other
 conversations and the queues hold. A kept message does not make another one named by its body, so there is no chain: if a body named a key, the message of that key would
 be kept with its own body, and so on without a bound. `wk` has the key and no body, and names nothing, so it does not go on either. Every key in it is a name that the rest
-of the state has, so on each port it is at most as long as the names of that rest, which are finitely many. Kinds are finitely many, each at most three times. Counts are at most `N`. So `A` has finitely
+of the state has, so on each port it is at most as long as the names of that rest, which are finitely many. Kinds are finitely many, each at most three times. Counts are at most `N`, a mark has three values, and a port has one marker or none. So `A` has finitely
 many states whenever the port is one that forgets (R1), the other conversations are bounded (Lemma C), the kept fields have finitely many values, and the program
 without the broker has finitely many. ∎ An instant or a value of a timeline adds one value to a kind (R0), and its
 clocks are of what does not wait. Not when a message may cross the last answers (J3), which is so wherever the component may send first and end the conversation alone.
@@ -312,7 +342,7 @@ of every message that `A` dropped and whose end is still to come. Then `s'` is r
 `s` and `s'`; and `s'` is quiet if and only if `t` is. *Proof.* The give-up of a due message, and of one that waits after its last delivery, asks for no place
 and no `dup`, and nothing of that message is on its way or matters. It reads no other conversation, no other port and no clock. So the give-up of one leaves the others possible, and
 they can all happen at the instant of the last step. Its event is one that no monitor and no goal reads (R2). What `s'` has less
-than `s` is those messages alone. ∎ So `viz check` adds these steps to the counterexample of an obligation, and the user's own
+than `s` is those messages alone. ∎ (With `order none` a message that is due has no mark, by rule 6 and Lemma N. One that waits after its last delivery with a mark owes its dead letter as one without, and the run in which its `Ack` came instead is one of Lemma L.) So `viz check` adds these steps to the counterexample of an obligation, and the user's own
 `viz run` of the steps shown gives the violation. (Calling such a state quiet would make the result of `viz run` depend on the
 program's other properties.)
 
@@ -325,13 +355,15 @@ do not cross, then for every run of `E` there is one with the same events and th
 from a step that spent a `dup` on it until it waits or is gone. Take an answer `x` on its way in a conversation `c` that is not
 charged and where the component's part is over. `x` is taken by the broker, or lost, or the run ends first. Move that step, for
 all such answers of `c` in their order, to just after the step in which the component's part ended.
-1. *It is allowed there.* A take needs `x` in its queue, and perhaps a `reorder`; a loss needs a `loss`, or that `x` is late (rule 9), which no step after its sending changes but the end of its message. The budgets are for the
+1. *It is allowed there.* A take needs `x` in its queue, and perhaps a `reorder`; a loss needs a `loss`, or that `x` is late (rule 9), which no step after its sending changes but the end of its message. (Whether a send is left does not matter here: a lost `x` leaves the message waiting, or at its end.) The budgets are for the
    whole port, and the total is the same.
 2. *The steps passed over do not touch `c`.* There is no other delivery without a `dup` while `x` is there, and no new message of
    its key while the broker has this one. When the entry is gone already (`x` stale) a new message of the key may be passed over,
    which asks nothing of the queue of `x`. (It may also have come before `x` was sent, while the component was still in `c`: it is then on its way in `c`, and
    uses the place that the component leaves.) The peer sends nothing else there: that is the hypothesis.
 3. *The step moved* has no event (rule 6), changes `c` and one budget alone, takes no time, and disables nothing after it: it frees room.
+4. *A late `Ack` that comes after all* (rule 10) while `x`, sent after it, is on its way: by the argument of Lemma L let it come before the step that sent `x`, or before the delivery that this step took; `x` is then stale. So no step of rule 10 is passed over that needs the mark which taking `x` ends. A late `Ack` that comes later than `x` is taken, with `order none` or for a `reorder`, comes later in the new run too, and the mark is there
+   at least as early.
 
 One event can depend on `x` staying: `queue_full`, when a later answer of `c` finds the queue full. It ends the run, so it is of
 one conversation: the `+ 1`. With `Deliver` the `Ack` and the `Nack` end the component's part and are not counted against the
@@ -343,7 +375,7 @@ its `max + 1`, where the runtime itself puts off an opening.
 
 **Lemma T (some answers first).** On a port with the protocol of `Deliver`, in order, with no `dup` left and no time: when the
 component is out of `c`, nothing is on its way to it and one answer `x` is on its way, the search takes "the broker takes `x`"
-alone; with a `loss` left and `x` not stale, or with `x` late, that and "`x` is lost", those two alone. *Proof.* By steps 1 to 3 of Lemma C whatever
+alone; with a `loss` left and `x` not stale, that and "`x` is lost"; with `x` late, that and "its time ends" (rule 9); and with a `reorder` left and a mark on the message, also "the broker takes `x` past the marked `Ack`", which spends it: these alone. *Proof.* By steps 1 to 3 of Lemma C whatever
 happens to `x` may happen now, and these are all that can. A run in which `x` stays for ever is a prefix of one in which it is
 taken. Each such step leaves one answer less on its way, so no cycle has them alone. With a timeline it holds too: such a step
 reads no counter and no value of the timeline and changes none, so it may come before a move or after it. "In order" is that the
@@ -356,18 +388,30 @@ layer B holds for one.
 
 A counterexample of a program with a broker port can therefore be longer than the shortest one: it may have these steps earlier
 than a shortest one has them, and one that a second search finds is the first of that search.
+For the same reason, and because it stops at a limit of states, the search may end `inconclusive`, or name another violation first, on a program where the search that forgets nothing finds a deadlock within the same limit. Neither is a wrong result: `inconclusive` claims nothing, and the violation it names is one of the program. It is `proved` that must not differ.
 
-**Rule 9 in the other lemmas.** A message that waits has nothing on its way, so no mark is in the text of a kind, and Lemma S, and what comes back (R3), are as they were: a late `Ack` that is lost leaves a message
-with `nk = N` whose one step is its end, which a lost last `Ack` of a `loss` left before. *Lemma D:* the same; its step (4) is about that end, whatever lost the `Ack`. *Lemma X:* the search and `viz run` set the mark by one line of
-the step function, from `nk` and from the message that the step delivers; both are in the state, or in the step. *Whether the answers cross* (Lemma C) is a question about the contract alone. *A copy* that `dup` makes of a late `Ack` has no
-mark: the broker takes the first of the two that comes, and a run in which one is lost and the other taken has the events of the run without the `dup`. *A quiet state:* a state with an answer on its way is not one, since the broker takes it or its time ends, so
-both ends of a late `Ack` are still to come; once it is lost, the dead letter is owed (rule 7), as after any last delivery. *Two states* that differ by the mark alone are two: the mark is in the canonical text, in the record of the store and in the
-signature of layer B. ∎
+**What is the same, and what is new.** *Two states* that differ by a mark alone are two: it is in the canonical text, in the record of the store and in the signature of layer B. *A copy* that `dup` makes of a late `Ack` has no mark, and the broker takes the first of the two that comes. The search and `viz run` make the marks by the same lines of the step function.
 
-*What a verdict can turn on.* Not a plain `never p~DeadLetter`. Take a run with a late `Ack`. Between the last delivery and the step that sends the `Ack` nothing of the conversation is on its way (but a copy, where a `dup` was spent), so there rule 2 lets the broker
-give the message up, and that run has a dead letter without rule 9. What rule 9 adds are the runs with the order `!Ack`, `~DeadLetter` of one message, and a property that asks what came before the dead letter can see it. One does: a component takes its first job, and in a later step
-sends `Fin(0)` and `Ack`; it answers every other job at once. With `dead_letter 1`, `always last(jobs~DeadLetter(b): b) <= 2 * first(jobs~DeadLetter(b) or jobs!Fin(b): b)` is proved without rule 9, and the runtime breaks it: job, `Fin` and `Ack`, report. With the rule it is violated in 8 steps
-("an order: the Ack of a later step, and then the dead letter of its job" in `test/broker-ledger-programs.ts`).
+**Lemma W (without `dead_letter`).** On a port with `redeliver` and no `dead_letter`, take a run in which no late `Ack` comes after all (rule 10). There is a run without rules 9 to 11 that has the same events at the same instants, and spends no more of any budget; and an obligation in the last state of the first run is one in the last state of the second. A deadlock in the last state of the first run is one in the last state of the second too, or it is one of a broker that never takes a late `Ack`, where sending the message again does nothing ("Is anything to come?"). So on such a port rule 9 alone gives no new violation but this deadlock, and what else is new are the runs of rule 10.
+*Proof.* Take the first late `Ack` that rule 9 loses, of a job `J` of key `k`. In the new run the broker takes it, so `J` is over there, and the client may send under `k` again. What the first run does with `J` after that is changed as follows; the rest stays.
+1. *A copy of `J` that the component does not handle* (rejected by its protocol, answered from a `dedup` record, or lost) has no event. It is left out, with what was spent on it. On a `dedup` port each later delivery is one of these, since the step that took `J` left a record.
+2. *A copy of `J` that the component handles.* The copies are left out, and just before the delivery the client sends a new message with the fields of `J`, where the message before it of this key is over in the new run; where that one is still kept (it had a `Nack`, or its answer was lost by a `loss`), the broker sends that
+   one again, and it has the same fields. The send is possible. The component's side takes the job there, and the client's side is in the same state once it has taken the answers on their way; taking them has no event, needs no budget, and leaves nothing else to wait for, since no contract with a broker lets the client send
+   a second message before the answer to the first (1.2). The place is the one that the copy had. The new message is the only one in its queue that counts for `queue`.
+3. *The answers.* The component handles the same job in the same state, so the step is the same, with its events. The next late `Ack` that is lost goes through the same steps, as its message is one that the broker keeps.
+4. *Nothing else tells the two apart.* No event says whether a message was sent before. Every property, `within` and the goals included, and every `for each`, is a function of the events and their instants; `never`, `after ... respond`, `first`, `count` and the others need no case of their own. An instant, a date or a value of a timeline is
+   checked, or gets its value, when the message arrives, for a new message as for a copy. An `order none` or a `reorder` only gives more orders. A `loss` or a `dup` that was spent on a copy is saved.
+5. *The end.* In the last state the new run has on its way at most what the first one has, and the client's next message is not among what an obligation waits for on a port that the component provides. So where the first run is quiet with an obligation open, the new one is too. In a deadlock of the first run nothing is to come. The new run has the same, but that `J` is over: if the client may then send its next message, or a new one for the place or the key that `J` had, the new run is in no deadlock, and that of the first run is the new one, of the broker that refuses the `Ack` for ever. If not, both are. ∎
+
+*What rule 10 adds, on every port with `redeliver`:* the key is free while the component has the job again. Two programs were proved before that a broker breaks. (1) With `dead_letter 3`, `max 1`: the component holds `j1`, and sends its `Ack` in a later step; the time of the delivery ends; `j2` comes and is refused; the broker sends `j1` again, and the component holds it; the `Ack` comes; the next job of the key is rejected each time and
+given up, though it never was the first. (2) Without `dead_letter`, on a contract whose first message is `Job` or `Note`: after the component refused a `Job` of a key, `Note` comes under that key, though in the model the broker still kept the job. (`for each k: after jobs[k]!Nack never jobs[k]?Note`.)
+
+*Checked.* The step function without rule 10, against the one without rules 9 to 11, in step, each as the set of states that a sequence of events can reach: 2,300 random programs of ports without `dead_letter`, 797 with a late `Ack`, 1,998 compared whole, and in none another sequence of events, another open obligation or another
+deadlock (with each marked `Ack` counted as taken, as the rule had it then). And rules 9 to 11 as they are, against the model of `test/broker-model.ts`, which has them from the text of docs/spec.md, lets the late `Ack` come at any time, also while the message waits (Lemma L) and after the last `Nack` on a port with `order none` (Lemma N): 2,100 random setups, with one set of sequences of events and of deadlocks. The model has no condition for a deadlock: it plays the broker that never takes a late `Ack`, by its own moves, until something happens or a state comes again. Without `dead_letter` most of these setups ended at a limit, since the model counted sends that nobody reads; it does not any more,
+and 600 setups of each kind have been compared since, and 2,400 random programs in which a component comes to rest beside a late `Ack` (`rests`), again with one set of sequences of events and of deadlocks.
+
+*With a send left (`nk < N`)* rule 9 also adds the runs in which the job comes again more than once after its `Ack`, and at `nk = N` those with the order `!Ack`, `~DeadLetter` of one message.
+
 
 ## 5. The results that change
 
@@ -456,6 +500,15 @@ with `wk` left out of the states, the set of them is the one from before.
 In 14 programs a search has another number of states or another counterexample. Three counterexamples are shorter. The cost is where a dead letter is seen, the worker answers later, and the port has no `loss`: messages with a lost `Ack` wait there now. The most is a random one, from 2,291 to
 20,567 states (native: 1,378 to 5,970), which passes the limit of 4,000 and has the same result with a greater one. The new assumption (A11) is listed with 124 results `proved` (native: 134).
 
+(8) Rules 9 to 11 for each delivery, with or without `dead_letter`, where before rule 9 was for the `Ack` of the last one alone: 1,136 programs with a broker port (of the examples, the tests and the benchmarks, of this note, and random ones), in both modes, and 859 of them also in the search that forgets nothing, against the version before.
+One has another verdict, `proved` before and a violation now: a worker that answers in a later step, and the order of its `Ack` and of the refusals after it (the program is of this note). No other verdict, kind of violation, property, assumption or counterexample is another one, step by step. Three searches of random programs pass the limit of 4,000 states (or of 2,000, where nothing is forgotten), and
+with a higher one each has the result from before: 1,693 states are 2,336, 2,150 are 6,858, and 3,647 are 8,353 (native; 3,711 are 8,420 in the reference). Where both searches end, the random programs have 1.1% more states, and those of the examples and tests 1.0%; the most is from 95 to 415. A message with a lost `Ack` is another state than one without, and it waits in the ports without `dead_letter` too.
+Four programs were written for the new rules (`test/broker-ledger-programs.ts`, "the late Ack comes after all" and the two after it): `proved` before, and violations now that `viz run` plays.
+
+(9) What is to come once the time of a late `Ack` ended ("Is anything to come?"), against the version that counted each such `Ack` as taken: the same 1,136 programs, in both modes, and those with `dead_letter` also in the search that forgets nothing. No verdict, counterexample or number of states is another one.
+A worker that waits for the client's message after its `Ack`, and rejects the job when it comes again, was `proved` and is a deadlock now; programs of this kind were written for it ("a broker that never takes the late Ack" and those after it, and `ANSWERS`). `viz run` plays each.
+And A11 is listed for each port where a step can answer `Ack` at once, not for those with `dead_letter` alone: with 166 of the 242 results `proved` of these programs, before 127 (native: 177 of 259, before 136). Of the programs of the tests three have it that did not. No verdict changes by that.
+
 ## 6. What the proof assumes of the adapter
 
 `viz check` lists these with `proved`, in `assumes`: they are for whoever writes the adapter between the broker and the component.
@@ -473,14 +526,16 @@ In 14 programs a search has another number of states or another counterexample. 
   end the next message of the key. It says `unknown` only where the broker does not have the message any more. A receipt that is no longer good, of a message that the broker still holds, is a refusal (`lost`, 410): `unknown` for it would cost the job, since the sends that come after it are then taken for late ones and do not run.
 - **A9, `one_id_per_message`.** Where the messages have ids, no two of them have the same one. The runtime knows by the id which message a delivery, an answer and a report are of. The broker of the model needs no ids.
 - **A10, `enqueue_identity`.** Where the broker gives each enqueue an identity of its own, the adapter hands it over with each delivery and each report. The runtime then never takes one enqueue for another (9.6). In the model there is nothing to confuse: a message that is sent again is a new one.
-- **A11, `answer_in_time`** (with `dead_letter`). An `Ack` sent in the step that takes a delivery reaches the broker before that delivery's time ends. The time counts from the broker's send: the hand-over, deferrals, the step, its commit, the
-  transport, retries and restarts are all in it. If it is false, a message that was done is given up, and a dead letter comes that the proof excludes.
+- **A11, `answer_in_time`.** An `Ack` sent in the step that takes a delivery reaches the broker before that delivery's time ends. The time counts from the broker's send: the hand-over, deferrals, the step, its commit, the
+  transport, retries and restarts are all in it. The answer to one delivery does not end the time of another: the adapter names the delivery in each answer, and a broker does not take an answer that names an earlier one as the answer to the last.
+  With `dead_letter`, if it is false, a message that was done is given up, and a dead letter comes that the proof excludes.
+  With `redeliver` alone, or before the last delivery, two more things can happen that a proof excludes: the broker takes the `Ack` while the component has the message again, and the next message of the key comes (as in rule 10); or it refuses the `Ack` each time, and the client's next message never comes (a deadlock). `loss any` covers the second, and not the first: an `Ack` that is lost is not taken afterwards.
   This is so for each delivery, not only the last: an `Ack` sent with `nk < N` that
   comes too late leaves the message at the broker, which sends it again. A component that refuses it then has a dead letter after its `Ack` (`Ack`, then `Nack`, with `dead_letter 2`), and `never p~DeadLetter` is proved of it.
   The runtime tells the breach for an `Ack` of any delivery (9.4). A `Nack` of the same delivery excuses the dead letter only at the last delivery or a later one, since only such a one gives the message up.
   It is listed for a port where a handler of one of its messages can send `Ack` there
-  (of a component that is not of the language nothing is known, so it is listed), and not where the port has `loss any` or `dup any`: with these the search has the dead letter past every `Ack`. With `loss n` it is listed: the search has no more
-  than `n` of them. There the runtime names no breach of it: the dead letter may be one of those `n`, and the runtime cannot tell. So on such a port a dead letter that the proof excludes is told as the property that it breaks, and the assumption is not named beside it.
+  (of a component that is not of the language nothing is known, so it is listed), with any budget of `loss` and `dup`. It was first listed with `dead_letter` alone, and not with `loss any`; four programs whose proof rests on it, and did not say so, are in `test/broker-ledger-programs.ts` ("answer_in_time: ...").
+  With a budget of `loss` the runtime names no breach of it: a dead letter may be the work of that budget, and the runtime cannot tell. So on such a port a dead letter that the proof excludes is told as the property that it breaks, and the assumption is not named beside it.
 
 A7 to A10 are the duties of 9.7, which the runtime cannot see kept, or not each time. They change no verdict: the model is the same, and `assumes` says what a proof already rested on.
 
@@ -488,14 +543,6 @@ That the broker keeps to its declaration is the assumption of docs/spec.md's tab
 
 ## 7. Open items
 
-- **J9, an `Ack` that comes too late with a delivery left.** With `nk < N`, or without `dead_letter`, the time of a delivery can end too while an `Ack` is on its way. The broker then sends the job again, and that delivery can reach the
-  component after its `Ack`. By rule 2 the model's broker sends while an answer is on its way only for a `dup`. What is known, for an `Ack` of a later step on a port without one:
-  - *One further delivery is covered.* The model's broker may send it before the `Ack`, when nothing is on its way, and it reaches the component after it. That is another order of a send of the broker, which no event shows. With `dead_letter 2` its count is the
-    last, so the `Ack` is late by rule 9, and the dead letter after a `Nack` to that delivery is there too.
-  - *The second one is not.* It would leave with the `Ack` still on its way. With `dead_letter 3` a component that sends the `Ack` of delivery 1 in a later step, and refuses deliveries 2 and 3, has a dead letter in the runtime, and a property of one key that excludes it is proved
-    ("an order: two refusals after the Ack of a later step (J9)" in `test/broker-ledger-programs.ts`, which is to be a violation when this is closed). A program that reuses its state for other jobs often has the violation from another run.
-
-  For an `Ack` of the step that takes the delivery neither is there; that is A11.
 - **J10, the `dedup` record left out of a kind, on a port with a `dup`.** Lemma D is for ports without one. With a `dup` the three changes of `kindText` in `BROKER_ACCEPTED` are tested and not proved: 1,842 programs, with and without a `dup`, and no verdict differs. The checker
   keeps the record in the text and needs neither. Solution: the lemma with the copies in it, or a program that tells the difference, which then is a gate.
 - **J1, the time of a second search.** It keeps every waiting message, so its states grow, and the limit of states does not bound
@@ -584,8 +631,8 @@ where the second search does not end, which is so when jobs can be refused witho
   which has none of the search's shortcuts: each of its steps, and each place where it rests, is matched by the search, by steps that take or lose an answer in between, so that a step which Lemmas C, S or T
   leave out by mistake is missed there (a run whose answers on their way give too many states is left, and the test counts those); one state in which `viz run` must have the actions that Lemma T leaves out; the second model again,
   on setups with more keys, bodies that name keys, `order none`, `reorder` and copies; of the messages alike that wait, as many come back as there are, and no more (R3); each dead letter as the runtime takes it (`letter`) against the
-  step of the search; the runs of rule 9 (`ANSWERS` in `test/broker-gates.ts`), each with the answers that may be lost after it; runs with what each step says of its message, which the texts of `viz run` read, and what is left on its way, each listed action made as a step (`WORDS`);
-  what the search notes of the messages it forgot, and how many alike it keeps (`NOTES`); and 92 mutations of the rules R0 to R7 and 9 and of Lemmas C, N, Q, R, T and X. By default it runs every case that was the first to catch a mutant in the sweep below; `--long` has more random programs of the
+  step of the search; the runs of rules 9 to 11 (`ANSWERS` in `test/broker-gates.ts`), each with the answers that may be lost after it and the late `Ack`s that may still come; what comes back of the jobs that wait, with the mark and without it (`MARKS`); runs with what each step says of its message, which the texts of `viz run` read, and what is left on its way, each listed action made as a step (`WORDS`);
+  what the search notes of the messages it forgot, and how many alike it keeps (`NOTES`); and 126 mutations of the rules R0 to R7 and 9 to 11 and of Lemmas C, N, Q, R, T and X. By default it runs every case that was the first to catch a mutant in the sweep below; `--long` has more random programs of the
   same kinds, and the few checks that take seconds and catch none alone.
 - `test/brokers.ts` has the types, the properties and the counterexamples of a broker port, against the reference search.
   `test/brokers-native.ts` and `test/brokers-orbit.ts` have the native mode.
@@ -599,9 +646,12 @@ is on its way (that message may always come first).
 does not hold: caught there, or in its list. (A mutant that is neither fails the first sweep; and the second fails when its count of what those programs reach is not the one that the first checks, so none falls between the two.) One that no gate stops is compared with the source on each call that the gates make, by an instance that the mutant itself made, and gets a class: *no effect*; *cost* (only more actions: the search is larger); *loss*
 (an action is missing, so a proof could miss a run); *other*. `BROKER_ACCEPTED` in `test/differential/sweep-accepted.ts` has the reason of each, and says of some that nothing holds them.
 
-A mutant may also run past a limit: ten times what the source asks on the same program, 2,400 MB of the heap, or the limit of the states of a search. **The limit is no verdict.** The mutant is run on, on each case that asks a million times at most, for a gate that says what is wrong;
-with no such gate it is open, or in the list with its reason, and its line says how many cases the limit stopped and how many were not run. Nothing here is timed: the cases go in the order of what they ask, so with
-one version of Node a verdict is the same on each machine. Each case of a million asks or less is always run, so the order can only matter to a mutant that a longer case alone stops: `--order SEED` runs them in another order, and what is caught must be the same.
+A mutant may also run past a limit: ten times what the source asks on the same program, 2,400 MB of the heap, or the limit of the states of a search. **The limit is no verdict.** The mutant is run on, on every case that reaches it, for a gate that says what is wrong;
+with no such gate it is open, or in the list with its reason, and its line says how many cases the limit stopped. Nothing here is timed: the cases go in the order of what they ask (once a mutant met the limit, those of a million asks or less first), so with
+one version of Node a verdict is the same on each machine. No case is left out, so the order can only change which gate is named first, and not whether one is: `--order SEED` runs them in another order, and what is caught must be the same.
+*A step that does not end is no limit, and is caught* (docs/design/item9-proof.md, 11.1): it is counted by itself, against a hundred times the most that a step of the source asks on any case.
+
+Each mutant that is reached has a verdict of one of the two sweeps: both write the names that they judged with `--judged FILE`, and `sweep-broker.ts --joined A,B,C,D` fails on a mutant of a broker's rules that is in no file, and counts those of other functions that only a broker's program reaches (held by their own tests: `ELSEWHERE`).
 
 ```
 npx tsx packages/vizlang/test/differential/sweep-broker.ts --part 1/2

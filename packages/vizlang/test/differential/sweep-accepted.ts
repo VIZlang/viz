@@ -380,7 +380,9 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
   {
     open: "no program here has a broker: the gates of sweep-broker.ts catch it",
     names: [
-      "enabledConv: c.co.forEach((m, index) => { if (m.l) out.push({ type: \"lose\", port, ...this.keyProp(i,... -> gone",
+      "passesLate: !!c.rd?.l && !c.rd.g && !!c.co.length && !c.co[0].g -> true",
+      "passesLate: !!c.rd?.l && !c.rd.g -> true",
+      "enabledConv: c.co.forEach((_m, index) => { if (this.timeEnds(i, c.co, index)) out.push({ type: \"lose... -> gone",
       "handle: timer -> true (5)",
       "sendConv: snd.msg === \"Ack\" -> true",
       "awaits: c.o === 0 -> 0 is 1",
@@ -452,6 +454,24 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
 export type Class = "no effect" | "cost" | "loss" | "other";
 /** The mutants of src/run/step.ts that no gate of sweep-broker.ts stops, each with its class and its reason */
 export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** no proof covers it whole */ proof?: "tested, not proved" }[] = [
+  {
+    class: "no effect", why: "a job with the mark of a late `Ack` was taken by a step before the one of that `Ack`, and on a port with `dedup` that step left a record of it, which stays while the broker keeps the job: so where the port has a record at all, the job has its own (`r.p === i` is still asked)",
+    names: [
+      "againDoes: r.id === m.id -> true",
+    ],
+  },
+  {
+    class: "no effect", why: "a record of the id of a job is a record of that job: a new id is one that no message and no record of any port has (`freshId`)",
+    names: [
+      "againDoes: r.p === i -> true",
+    ],
+  },
+  {
+    class: "cost", why: "the broker takes the stale first message past a late `Ack` at the cost of a `reorder`: a stale message settles nothing and leaves the mark when it is taken as it comes, so this only spends the budget",
+    names: [
+      "passesLate: !c.co[0].g -> true",
+    ],
+  },
   {
     class: "no effect", why: "`awaits`, `due` and `ends` ask of a conversation out of the component whether the broker keeps a message of it: one with nothing on its way, and no such message, is not in a state (tidy), and only a kept message has a count `nk`, where `dead_letter N` has N from 1",
     names: [
@@ -901,15 +921,8 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
       "initial: () => 0 -> 0 is 1 (2)",
       "initial: this.timed -> true",
       "initial: -1 -> 1 is 2 (2)",
-      "initial: e - ms -> +",
       "step: a.type !== \"tick\" -> true",
-      "step: !this.clock.require(NOW, \"<\", { base: dk.h[i]!, off: 0 }) -> false",
-      "step: opts.clock -> true",
-      "step: over >= 0 -> 0 is 1",
-      "step: over >= 0 -> >",
-      "step: over >= 0 -> false",
       "step: over >= 0 -> true",
-      "step: return { k: \"disabled\", why: over >= 0 ? `outside_date_range: the range of ${c.name} ha... -> a step",
     ],
   },
   {
@@ -1494,44 +1507,10 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
     ],
   },
   {
-    class: "other", why: "the search does not take an answer first (Lemma T): each list then has every other action too, in another order, so the search is larger and misses nothing. The search `whole` of test/broker-gates.ts is one of this kind (`first: false`)",
-    names: [
-      "enabled: first -> false",
-      "settleFirst: !this.opts.brokerSearch || !searchHooks.first || this.timed || !this.service.broker -> true",
-      "settleFirst: !this.brokerOf(p.name) || !isDeliver(p) || p.contract.orderNone || this.budget(s, \"dup\"... -> true",
-      "settleFirst: x.o === 0 && !x.ci.length && x.co.length === 1 -> false",
-      "settleFirst: all.length -> false",
-    ],
-  },
-  {
     class: "loss", why: "the moves of a timeline: no program here has a result that needs one. Held by test/timeline.ts (shown)",
     names: [
       "enabled: s.tl -> false",
       "enabled: this.lines.forEach((l, i) => { for (const d of this.opts.moves?.forward ?? [1]) out.pus... -> gone",
-    ],
-  },
-  {
-    class: "other", why: "the deliveries are counted where no dead letter is declared, and no rule reads the count there (`spent` and `due` ask for `dead_letter`; `kindText` only tells more messages apart): each sending is a new state, so a search has no end, and a run is the same",
-    names: [
-      "stepConv: this.brokerOf(p.name)!.deadLetter !== undefined -> true",
-      "stepConv: c.nk !== undefined -> true",
-    ],
-  },
-  {
-    class: "other", why: "a list of choices that is never followed: the step asks for the same choice for ever, and gives no state. The one who asks has no end, and no verdict",
-    names: [
-      "next: this.k < this.list.length -> false (2)",
-    ],
-  },
-  {
-    class: "cost", why: "a loop without an end: the call says nothing, and a check with it never says `proved`. Only the limit stops it, and the limit is no verdict",
-    names: [
-      "samePlain: j < x.length -> true",
-      "newTexts: k < ki.length -> true",
-      "newTexts: i < j && !dup -> true",
-      "answersCross: n < ends.size -> true",
-      "answersCross: n < ends.size -> <=",
-      "answersCross: n = ends.size; -> gone",
     ],
   },
 ];

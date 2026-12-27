@@ -76,11 +76,11 @@ export interface Assumption { assumption: "broker_places" | "one_state_per_key" 
  *  that the program does not declare: the adapter keeps the requests of a key apart (A7), applies an answer to the delivery that it names (A8), and
  *  gives each message an id of its own (A9), and hands over the broker's identity of each enqueue (A10). With `dead_letter`, `p~DeadLetter` is the report of the
  *  broker's adapter that the message was given up (A6): the broker gives no other sign of it. And the `Ack` of the step that takes a delivery
- *  comes in time (A11), where that can turn a result: with `loss any` or `dup any` the search has the dead letter past such an `Ack` too */
+ *  comes in time (A11), with `dead_letter` or without: else the key is free while the component has the job again, or the broker never takes that `Ack` */
 export function assumptions(service: RService, impl: ComponentImpl): Assumption[] {
   const has = (name: string) => (service.broker && Object.hasOwn(service.broker, name) ? service.broker[name] : undefined);
   const ports = service.ports.filter((p) => has(p.name)).map((p) => p.name), dead = ports.filter((p) => has(p)!.deadLetter !== undefined);
-  const any = (p: string) => service.faults.list.some((f) => f.kind !== "reorder" && f.n === "any" && f.ports.includes(p)), timely = dead.filter((p) => !any(p) && answersInStep(impl, p));
+  const timely = ports.filter((p) => answersInStep(impl, p));
   return ports.length ? [{ assumption: "broker_places", ports, text: `the consumer of ${ports.join(", ")} takes from its broker no more messages than the port has places for (max), so none is refused for want of a place` },
     { assumption: "one_state_per_key", ports, text: `every delivery of a message on ${ports.join(", ")} meets the state that the deliveries before it left: with several instances of the component, they share the state of a key, or a key always goes to the same one` },
     { assumption: "one_request_per_key", ports, text: `while a request of a key on ${ports.join(", ")} has no answer, the broker's adapter sends nothing else of that key, and no request that it gave up arrives later: one that did would be a copy of a message, or a message out of its order, which the program does not declare` },
@@ -88,7 +88,7 @@ export function assumptions(service: RService, impl: ComponentImpl): Assumption[
     { assumption: "one_id_per_message", ports, text: `where the messages on ${ports.join(", ")} have ids, no two messages have the same one` },
     { assumption: "enqueue_identity", ports, text: `where the broker behind ${ports.join(", ")} gives each enqueue of a message an identity of its own, the adapter hands it over with each delivery and each report: a message that is sent again under its old id is then known from a late request` },
     ...(dead.length ? [{ assumption: "dead_letter_reported" as const, ports: dead, text: `the broker's adapter on ${dead.join(", ")} reports each message that the broker gave up (${dead.map((p) => `${p}~DeadLetter`).join(", ")}): the runtime learns of it in no other way` }] : []),
-    ...(timely.length ? [{ assumption: "answer_in_time" as const, ports: timely, text: `on ${timely.join(", ")}, an Ack sent in the step that takes a delivery reaches the broker before that delivery's time ends, counted from the broker's send: hand-over, deferrals, step, commit, transport, retries and restarts` }] : [])] : [];
+    ...(timely.length ? [{ assumption: "answer_in_time" as const, ports: timely, text: `on ${timely.join(", ")}, an Ack sent in the step that takes a delivery reaches the broker before that delivery's time ends, counted from the broker's send: hand-over, deferrals, step, commit, transport, retries and restarts; and the answer to one delivery does not end the time of another` }] : [])] : [];
 }
 
 /** Item 7: what `accelerate` did, when the search met a periodic timer:
