@@ -66,7 +66,7 @@ try {
     { gate: "queues", name: "random queues", f: () => textsOfQueues(3_000).firstWrong || null },
     ...upTo(count, (n) => ({ gate: "model", name: `setup ${n}`, f: () => G.model(n) })),
     ...[...upTo(5 * count, (n) => n), 3091].map((n) => ({ gate: "wide", name: `setup ${n}`, f: () => G.wide(n) })),
-    { gate: "walks", name: "spoken", f: () => G.spoken(Semantics) }, { gate: "walks", name: "unhurried", f: () => G.unhurried(Semantics) }, { gate: "walks", name: "replayed", f: () => G.replayed(Semantics) }, { gate: "walks", name: "answers", f: () => G.answers(Semantics, runComponent) }, { gate: "walks", name: "alike", f: () => G.alike(Semantics) }, { gate: "bound", name: "contracts", f: () => G.bounds(Semantics) },
+    { gate: "walks", name: "spoken", f: () => G.spoken(Semantics) }, { gate: "walks", name: "unhurried", f: () => G.unhurried(Semantics) }, { gate: "walks", name: "replayed", f: () => G.replayed(Semantics) }, { gate: "walks", name: "answers", f: () => G.answers(Semantics, runComponent) }, { gate: "walks", name: "words", f: () => G.words(Semantics) }, ...G.NOTES.map(([by, need]) => ({ gate: "walks", name: `notes, ${need}`, f: () => G.notes(ledgerPrograms.find((p) => p.name === by)!, need) })), { gate: "walks", name: "alike", f: () => G.alike(Semantics) }, { gate: "bound", name: "contracts", f: () => G.bounds(Semantics) },
     ...[...G.LETTERS, ...ledgerPrograms, ...seeds(count, G.twoPorts), ...seeds(count, G.dated)].map((p) => ({ gate: "letters", name: p.name, f: () => G.letters(Semantics, p) })),
     ...steps.flatMap((p) => [{ gate: "walks", name: p.name, f: () => G.walks(Semantics, p) }, { gate: "follows", name: p.name, f: () => G.follows(Semantics, p) }]),
     ...[...steps, ...seeds(2 * count, G.belled), ...seeds(2 * count, G.twoPorts)].map((p) => ({ gate: "alone", name: p.name, f: () => G.follows(Semantics, p, undefined, true) })),
@@ -96,25 +96,35 @@ try {
   if (args.includes("--unreached")) for (const [i, m] of mutants.entries()) if (!held[i] && !reach.some((r) => r.hit[i])) console.log(`  not reached by any ${m.line} ${m.name}`);
 
   // ---------------------------------------------------------------- the class of a mutant that no gate stops
-  /** each call of the step function from outside is made twice, by the source and by the mutant `i`; the search goes on with what the source said */
+  /** each call of the step function from outside is made twice, by the source and by the mutant `i`; the search goes on with what the source said. The mutant has an
+   *  instance of its own, made by it: what the constructor makes, and what an instance keeps for later calls (`deadSeen`), is then the mutant's too, and from the first
+   *  time that the mutant was in it each call is compared */
   const METHODS = ["initial", "enabled", "step", "checkState", "toCome", "lastEnd", "invariants", "alarms", "armedEntries", "ended", "outOfWindow", "readsOver", "mayOpen", "usedKey", "allowed", "cap", "max"] as const;
   const looked = (i: number, ks: number[]): { found: Class; where: string } => {
     const proto = Semantics.prototype as unknown as Record<string, (...a: unknown[]) => unknown>, was = new Map(METHODS.map((m) => [m, proto[m]]));
+    const twins = new WeakMap<object, { of: object; hit: boolean }>();
     let depth = 0, found = "no effect" as Class, where = "", at = "";
     const rank: Class[] = ["no effect", "cost", "other", "loss"], note = (c: Class, why: string) => { if (rank.indexOf(c) > rank.indexOf(found)) { found = c; where = `${at}: ${why}`.slice(0, 420); } };
     for (const m of METHODS) proto[m] = function (this: unknown, ...a: unknown[]) {
       const f = was.get(m)!, o = a[3] as { clock?: unknown; lines?: unknown; follow?: unknown } | undefined;
       // (a clock, a choice or an answer that the caller keeps would hear the second call too)
       if (depth || rank.indexOf(found) === rank.length - 1 || (m === "step" && (o?.clock || o?.lines || o?.follow || typeof a[2] === "function"))) return f.apply(this, a);
-      const call = () => { try { return { r: f.apply(this, a), e: undefined as unknown }; } catch (e) { return { r: undefined, e }; } };
+      const call = (of: unknown) => { try { return { r: f.apply(of, a), e: undefined as unknown }; } catch (e) { return { r: undefined, e }; } };
       depth++;
       try {
         run.on = i; run.n = 0; run.hit[i] = 0;
-        const y = call();
-        if (!run.hit[i]) { if (y.e) throw y.e; return y.r; } // (the mutant is not in it)
+        let twin = twins.get(this as object);
+        if (!twin) {
+          const { service, impl, opts } = this as Step.Semantics;
+          try { twin = { of: new Semantics(service, impl, opts), hit: false }; } catch (e) { note("other", `the constructor throws ${(e as Error).message}`); twin = { of: this as object, hit: false }; }
+          twins.set(this as object, twin);
+        }
+        const y = call(twin.of);
+        if (run.hit[i]) twin.hit = true;
+        if (!twin.hit) { if (y.e) throw y.e; return y.r; } // (the mutant is not in it)
         const Y = y.e ? `throws ${(y.e as Error).message}` : JSON.stringify(y.r);
         run.on = -1;
-        const x = call(), X = x.e ? `throws ${(x.e as Error).message}` : JSON.stringify(x.r);
+        const x = call(this), X = x.e ? `throws ${(x.e as Error).message}` : JSON.stringify(x.r);
         if (X !== Y) {
           if (m === "enabled" && !x.e && !y.e) {
             const xs = (x.r as unknown[]).map((v) => JSON.stringify(v)), ys = (y.r as unknown[]).map((v) => JSON.stringify(v)), less = xs.filter((v) => !ys.includes(v)), more = ys.filter((v) => !xs.includes(v));

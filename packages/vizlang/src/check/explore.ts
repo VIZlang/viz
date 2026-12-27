@@ -74,7 +74,7 @@ export interface Assumption { assumption: "broker_places" | "one_state_per_key" 
 /** F9' (docs/design/f9-redelivery-proof.md): on a port with a broker the search has no refusal for want of a place of `max` (A1), and
  *  each delivery of a message meets the state that the ones before it left (A5). With `dead_letter`, `p~DeadLetter` is the report of the
  *  broker's adapter that the message was given up (A6): the broker gives no other sign of it. And the `Ack` of the step that takes a delivery
- *  comes in time (A7), where that can turn a result: with `loss any` or `dup any` the search has the dead letter past such an `Ack` too */
+ *  comes in time (A11), where that can turn a result: with `loss any` or `dup any` the search has the dead letter past such an `Ack` too */
 export function assumptions(service: RService, impl: ComponentImpl): Assumption[] {
   const has = (name: string) => (service.broker && Object.hasOwn(service.broker, name) ? service.broker[name] : undefined);
   const ports = service.ports.filter((p) => has(p.name)).map((p) => p.name), dead = ports.filter((p) => has(p)!.deadLetter !== undefined);
