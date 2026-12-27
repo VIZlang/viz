@@ -411,18 +411,22 @@ function storedRules(R: Rt, D: Dur, stores: () => () => StoreT.Store): string | 
   return thrown(() => c.dr.receive("fresh", "cli", "Ping", []))?.code === STORED ? null : "the old version takes the instance of the new one";
 }
 /** over HTTP: a step refused, of an instance of the module's own rules, whose onViolation passes on the refusal of another
- *  runtime of the host's: an error of the host, not this instance's */
+ *  runtime of the host's, and one whose clock does (no error of a hook ends a step of the adapter; the clock's does): an error
+ *  of the host, not this instance's */
 const gBad = await loadGenerated(load(`${PARIS}\ncontract C { message Bad  message Ans  protocol { initial I  I ? Bad -> W  W ! Ans -> I } }\nservice S {\n  tz ${REL}\n  provides cli: C\n}\n`, "component X for S {\n  var d: D\n  on cli?Bad { d = now(D)  send cli!Ans  send cli!Ans }\n}\n"), tmp, `m${++made}`);
-async function foreignRefusal(serve: typeof serveDurable, R: Rt): Promise<string | null> {
+async function foreignRefusal(serve: typeof serveDurable, R: Rt): Promise<string | null> { return (await foreignFrom("onViolation", serve, R)) ?? foreignFrom("clock", serve, R); }
+async function foreignFrom(from: "onViolation" | "clock", serve: typeof serveDurable, R: Rt): Promise<string | null> {
   const at = T("2027-03-28T00:30Z"), mine = host(R, gParis, at), say = console.error;
   mine.rt.receive("q", "cli", "Ping", []);
   const its = { ...mine.rt.exportInstance("q")!, rules: [] };
-  let passed = "";
+  let passed = "", asked = false;
+  const refuse = () => { try { mine.rt.importInstance("q", its); } catch (e) { passed = String((e as { code?: unknown }).code); throw e; } };
   console.error = () => {};
-  const srv = await serve(gBad, { store: newStore(), generation: 1, clock: () => at, peers: {}, peerAuth: "none", onBreach: () => {}, onNotice: () => {}, onError: () => {}, onViolation: () => { try { mine.rt.importInstance("q", its); } catch (e) { passed = String((e as { code?: unknown }).code); throw e; } } });
+  const srv = await serve(gBad, { store: newStore(), generation: 1, clock: () => { if (asked && from === "clock") refuse(); return at; }, peers: {}, peerAuth: "none", onBreach: () => {}, onNotice: () => {}, onError: () => {}, onViolation: () => { if (from === "onViolation") refuse(); } });
   try {
+    asked = true;
     const r = await fetch(`${srv.url}/v0/e/cli/Bad`, { method: "POST", headers: { "content-type": "application/json", "message-id": "b1" }, body: "{}" }), text = await r.text();
-    return passed === STORED && r.status === 500 && r.headers.get("retry-after") === null ? null : `the refusal of another runtime, thrown by a hook (${passed || "none"}): ${r.status} ${text}`;
+    return passed === STORED && r.status === 500 && r.headers.get("retry-after") === null ? null : `the refusal of another runtime, thrown by ${from} (${passed || "none"}): ${r.status} ${text}`;
   } finally { console.error = say; await srv.close(); }
 }
 /** the rest of 3.7's entries on such an instance: a pending breach, a contract timeout, what is answered before the refusal, a

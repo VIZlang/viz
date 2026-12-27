@@ -1,3 +1,5 @@
+import { describeThrown, type Room } from "./index.js";
+
 /** whether `e` is of the class `of`: `instanceof`, for a value the host threw, which may be a proxy that cannot be asked */
 export function isA<T>(e: unknown, of: abstract new (...a: never[]) => T): e is T { try { return e instanceof of; } catch { return false; } }
 /** the breaches of `e`, a StepError; one of the host's own may hold no list of them, or one that cannot be read */
@@ -22,17 +24,129 @@ export function optionsOver<T extends object, O extends object>(host: T, over: O
       if (mine(k)) return Reflect.get(over, k);
       const v = Reflect.get(host, k) as unknown;
       // (a record of functions keeps its own, also one that is itself a function: a class with static methods)
-      return typeof v === "function" && k !== "counters" && k !== "externals" ? (v as (...a: unknown[]) => unknown).bind(host) : v;
+      if (typeof v !== "function" || k === "counters" || k === "externals") return v;
+      return heardAs(v, (v as (...a: unknown[]) => unknown).bind(host));
     },
     has: (_o, k) => mine(k) || k in host,
   }) as Omit<T, keyof O> & O;
 }
 
-/** gives a notice to the host's `onNotice`: a notice only, so one that throws, or returns a promise that rejects, is
- *  ignored (no rejection is left behind, which would end the process) */
-export function giveNotice(host: { onNotice?: (notice: string) => void }, text: string): void {
+/**
+ * A line the runtime itself writes to standard error, whatever its texts come from. A client chooses the name of an instance, a
+ * message's id and more of what they hold, and a control character of it, written as it is, would act on the operator's terminal, or
+ * begin a line that looks like another report. So where a line has one (an invisible one that orders the text, or half of a
+ * surrogate pair, included), the line is written as the text between the quotes of a JSON string, and says so: what is between
+ * them, a double quote included, can be given to a command as such a string. A hook is given its texts as they are.
+ */
+export const plain = (line: string): string => {
+  const odd = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}\p{Cs}]/u;
+  if (!odd.test(line)) return line;
+  const code = (c: string) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
+  return `${line.replace(/[\\"]/g, "\\$&").replace(new RegExp(odd, "gu"), code)} (written as in a JSON string: \\u and four hexadecimal digits are one character, \\\\ is a backslash, and \\" a double quote)`;
+};
+export const line = (text: string): void => { console.error(plain(text)); };
+
+/** a thrown value as text, for a report, which never throws */
+export const say = (x: unknown, room?: Room): string => { try { return String(describeThrown(x, room)); } catch { return "a value whose description throws"; } };
+/**
+ * The text of a breach as an adapter writes it to standard error, for a host with no hook or whose hook failed. One text has a value of the program:
+ * the lateness of the timer of a map's entry names the entry by its key, which may be personal data. There the timer is written
+ * with the key left out, `m[...].ttl`; a hook, the store and the trace have the text whole. The text is known by its form, all of
+ * it (`observeLag` of the runtime makes it, one breach a string): one that an earlier run recorded is no more than its text.
+ */
+export const unkeyed = (text: string): string => text.replace(/^(timer '\w+\[).*(\]\.\w+' is \d[\d.e+]* ms past its deadline, beyond the lag of \d[\d.e+]* ms)$/s, "$1...$2");
+
+/** the timer or timeout `t`, as a line names it: the key of a map's entry, which may be personal data, is left out */
+const namedTimer = (t: { entity?: unknown; timer?: unknown; port?: unknown; msg?: unknown }): string => (t.timer !== undefined ? `timer '${String(t.timer)}' of '${String(t.entity)}'` : `timeout '${String(t.msg)}' of '${String(t.port)}' of '${String(t.entity)}'`);
+/** what the call `args` of the host's `name` was about, for the line that says it failed: the instance, and the breach, the messages, the
+ *  timer or the notice. A refusal is told by its kind, property and code, and a timer without the key of its entry, as elsewhere on
+ *  standard error. It never throws */
+function aboutOf(name: string, args: readonly unknown[]): string {
   try {
-    const r: unknown = host.onNotice?.(text);
-    if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function") (r as PromiseLike<unknown>).then(undefined, () => {});
-  } catch { /* a notice only */ }
+    const [a, b] = args, of = `of '${String(a)}'`, ids = (h: unknown) => (h as { messages: { id: string }[] }).messages.map((m) => `'${m.id}'`).join(", ");
+    switch (name) {
+      case "onBreach": return `on a breach ${of}: ${(b as string[]).map(unkeyed).join("; ")}`;
+      case "onViolation": { const v = b as { kind: string; property?: string; code?: string }; return `on a refusal ${of}: ${v.kind}${v.property ? ` of '${v.property}'` : ""}${v.code ? ` [${v.code}]` : ""}`; }
+      case "onNotice": return `on the notice: ${String(a)}`;
+      case "onUnknown": case "onDeferred": return `on the messages ${ids(b)} ${of}`;
+      case "transport": return `on the messages ${ids(a)} of '${(a as { entity: string }).entity}'`;
+      case "output": { const o = a as { id: string; entity: string }; return `on the message '${o.id}' of '${o.entity}'`; }
+      case "schedule": case "unschedule": return `on ${namedTimer(a as object)}`;
+      default: return args.length === 0 ? "" : typeof a === "string" ? `on '${a}'` : `on ${typeof (a as { t?: unknown } | null)?.t === "string" ? String((a as { t: string }).t) : "its call"}`;
+    }
+  } catch { return "on a call that cannot be read"; }
+}
+/** An error of a function of the host, `cause`, with what the bare value does not say: which one, and what it was called about */
+export class HookError extends Error {
+  constructor(readonly hook: string, args: readonly unknown[], readonly cause: unknown, then = "") {
+    super(`${hook} threw ${say(cause)} ${aboutOf(hook, args)}${then}`);
+    this.name = "HookError";
+  }
+}
+/** Hears the promise that a function of the host may have returned as `r`: with none to hear it, one that rejects ends the process. `failed`
+ *  is given the error, that of a `then` that cannot be read too. Nothing waits for it */
+export function hear(r: unknown, failed: (e: unknown) => void): void {
+  if (r === null || (typeof r !== "object" && typeof r !== "function")) return;
+  try {
+    const then: unknown = (r as { then?: unknown }).then;
+    if (typeof then !== "function") return;
+    (then as (ok: undefined, no: (e: unknown) => void) => unknown).call(r, undefined, (e) => { try { failed(e); } catch { /* no standard error to write to */ } });
+  } catch (e) { failed(e); }
+}
+/** a rejection of the host's `name`, called with `args`, on standard error */
+export const rejected = (name: string, args: readonly unknown[]) => (e: unknown): void => { line(`viz runtime: ${name} rejected with ${say(e)} ${aboutOf(name, args)}`); };
+/** the functions of a host whose promise its caller hears itself: what it answers is waited for, or its error is told with what it was to be given */
+const OWN = new Set<PropertyKey>(["authenticate", "onRequestError", "onError", "onLost"]);
+/** the functions that `calledSafely` made, and those bound to them (`optionsOver`): what one returns is heard as it is called, each call by
+ *  itself (a host may return one promise again), so a layer of options over another tells nothing twice */
+const heard = new WeakSet<object>();
+/** `to`, which calls `from` and gives back what it returns: heard already when `from` is */
+export const heardAs = <T extends object>(from: object, to: T): T => { if (heard.has(from)) heard.add(to); return to; };
+/** the options that are no function to call, but may be one that holds others (a class with static methods) */
+const HOLDERS = new Set<PropertyKey>(["peers", "store"]);
+/** the traps by which what is set, defined or deleted on a proxy that reads the host's own object `to` is so there: where it is read from */
+export const writtenTo = <T extends object>(to: T): ProxyHandler<T> => ({
+  set: (_o, k, v) => Reflect.set(to, k, v), defineProperty: (_o, k, d) => Reflect.defineProperty(to, k, d), deleteProperty: (_o, k) => Reflect.deleteProperty(to, k),
+});
+/**
+ * The options of a host, `host`, as every runtime and adapter reads them: the one way a function of the host is called, whatever its name, so
+ * one added later is called so too. Its caller calls it as a method of these options, and it is one of the host's, with what it is given; what it returns or throws goes to
+ * its caller, who says what a throw does. A promise it returns is heard (`hear`): an async function that rejects is told on standard
+ * error, with its name and what it was called about, and changes nothing more. What an option holds is read when it is, and what is
+ * written to these options, or to a record they hold, is written to the host's own object
+ */
+export function calledSafely<T extends object>(host: T): T {
+  const safe: T = new Proxy({} as T, {
+    get: (_o, k) => {
+      const its: unknown = Reflect.get(host, k);
+      if (its !== null && (k === "counters" || k === "externals" ? typeof its === "object" || typeof its === "function" : k === "fresh" && typeof its === "object")) return heldCalls(its as object, k as string);
+      if (typeof its !== "function" || HOLDERS.has(k)) return its;
+      const told = OWN.has(k) || heard.has(its), call = function (this: unknown, ...args: unknown[]) { const r = Reflect.apply(its, this === safe ? host : this, args) as unknown; if (!told) hear(r, rejected(String(k), args)); return r; };
+      heard.add(call);
+      return call;
+    },
+    has: (_o, k) => k in host,
+    ...writtenTo(host),
+  });
+  return safe;
+}
+/** the functions that an option of the host holds by name (an external predicate, a counter), called so too */
+function heldCalls(given: object, option: string): object {
+  if (heard.has(given)) return given;
+  const held: object = new Proxy(Object.create(null) as object, {
+    get: (_o, k) => {
+      const f = Reflect.get(given, k) as unknown;
+      return typeof f !== "function" ? f : function (this: unknown, ...args: unknown[]) { const r = Reflect.apply(f, this === held ? given : this, args) as unknown; hear(r, rejected(`${option}.${String(k)}`, [])); return r; };
+    },
+    has: (_o, k) => k in given,
+    ...writtenTo(given),
+  });
+  heard.add(held);
+  return held;
+}
+
+/** gives a notice to the host's `onNotice`: a notice only, so one that throws cuts nothing: its error is written to standard
+ *  error, with the notice, which the host may not have. (`host` is one of `calledSafely`, which hears a promise that rejects) */
+export function giveNotice(host: { onNotice?: (notice: string) => void }, text: string): void {
+  try { host.onNotice?.(text); } catch (e) { line(`viz runtime: ${new HookError("onNotice", [text], e).message}`); }
 }
