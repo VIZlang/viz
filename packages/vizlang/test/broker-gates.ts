@@ -30,7 +30,7 @@ export const WHOLE = { forget: false, first: false, room: Infinity };
 export function programs(run: Check, p: LedgerProgram): string | null {
   for (const brokers of MODES) {
     const stats: Stats = {}, r = run(p.svc, p.comp, { maxStates: LIMIT, brokers, stats }) as OracleResult, at = `${brokers ?? "reference"}: `;
-    if (!(p.want as string[]).includes(kind(r))) return `${at}${kind(r)}, not ${p.want.join(" or ")}`;
+    if (!(p.want as string[]).includes(kind(r))) return `${at}${kind(r)}${r.result === "inconclusive" ? ` (${r.code})` : ""}, not ${p.want.join(" or ")}`;
     if (!!stats.second !== !!p.second) return `${at}${p.second ? "no" : "a"} second search`;
     if (r.result !== "violation" || r.kind === "unreachable_goal") continue;
     if (r.steps.some((x) => (x.act as { from?: number } | undefined)?.from !== undefined)) return `${at}a step that is only the search's`;
@@ -441,6 +441,8 @@ export const WORDS: readonly { by: string; run: string; words: string; left: str
   { by: "late Ack: of two deliveries", run: "send #1, deliver #1, redeliver #1, deliver #1", words: "- received - rejected", left: "" },
   { by: "late Ack: beside a loss", run: "send #1, lose #1", words: "- -", left: "" },
   { by: "late Ack: beside a dup", run: "send #1, dup #1", words: "- -", left: "Job, Job copy" }, // (the broker's port without `dedup`: no id)
+  { by: "the redelivery overtakes the job", run: "send #1, redeliver #1", words: "- -", left: "Job, Job copy" }, // (it uses the place of the message on its way: A1)
+  { by: "late Ack: beside a dup", run: "send #1, redeliver #1", words: "- -", left: "Job stale" }, // (the end of its deliveries, and not one more)
   { by: "late Ack: beside a dup", run: "send #1, resend #1", words: "- -", left: "Job, Job copy" },
   { by: "late Ack: beside a dup", run: "send #1, deliver #1, redeliver #1, go, dup #1", words: "- received - - received -", left: "Ack stale, Ack copy stale" },
   // a resend of a job that is over is of that job, also behind an older copy: else its answer would be one to the next job of the key
@@ -550,6 +552,59 @@ export function alike(Sem: typeof Semantics): string | null {
   }
   return null;
 }
+/** A message forgotten whole comes back only where there is room (Lemma C): with `max 1` and `dup` copies left at the start, while fewer than `1 + dup` conversations are in progress, and by the broker only
+ *  while the place is free (A1). Each state of the search on a worker that refuses each job */
+export function returns(Sem: typeof Semantics): string | null {
+  for (const dup of [0, 1]) {
+    const { service, component: c } = load("a worker that refuses each job", `type K = opaque\n${deliver()}${service_(dup)}`, "component C for W { on jobs[m]?Job { send jobs[m]!Nack } }"), sem = new Sem(service, new DslComponent(c, service), { brokerSearch: true }), s0 = sem.initial();
+    if (s0.k !== "ok") return "no first state";
+    const seen = new Set([JSON.stringify(s0.state)]);
+    let back = 0, full = 0;
+    for (const text of seen) {
+      const s = JSON.parse(text) as State, open = s.cv![0].filter((x) => x.o === 1 || x.ci.length || x.co.length), held = open.some((x) => x.o === 1 || x.ci.length), list = sem.enabled(s, () => ["#1", "#2", "#3"]);
+      const from = list.filter((a) => (a as { from?: number }).from === -1 && (a.type === "redeliver" || a.type === "resend"));
+      if (open.length > dup) full++;
+      if (from.length) back++;
+      const bad = open.length > dup ? from[0] : held ? from.find((a) => a.type === "redeliver") : undefined;
+      if (bad) return `dup ${dup}: '${step(bad)}' with ${open.length} conversations in progress${held ? ", and the place taken" : ""}`;
+      if (seen.size < 300) for (const a of list) { const r = sem.step(s, { ...a, watch: [] }, []); if (r.k === "ok") seen.add(JSON.stringify(r.state)); }
+    }
+    if (!back || !full) return `dup ${dup}: ${back} states with a return, ${full} with no room`;
+  }
+  for (const [by, script] of BACK) {
+    const p = ledgerPrograms.find((x) => x.name === by)!, { service, component: c } = load(by, p.svc, p.comp), sem = new Sem(service, new DslComponent(c, service), { brokerSearch: true }), s0 = sem.initial();
+    if (s0.k !== "ok") return `${by}: no first state`;
+    let s = s0.state;
+    const list = () => sem.enabled(s, (t) => (t.k === "opaque" ? ["#1", "#2"] : [0]));
+    for (const x of script.split(", ")) {
+      const act = list().find((a) => step(a).replace(" jobs", "").replace("env_send #", "send #") === x), r = act && sem.step(s, { ...act, watch: [false] }, []);
+      if (r?.k !== "ok") return `${by}: '${x}' ${r ? `gives ${r.k}` : "is not listed"}`;
+      s = r.state;
+    }
+    const jobs = list().filter((a) => a.type === "env_send" && a.port === "jobs" && a.key === "#1") as { from?: number }[];
+    if (!jobs.length || jobs.some((a) => a.from !== -1)) return `${by}: the job of the forgotten key is ${jobs.length ? "not a return" : "not offered"}`;
+  }
+  // (a copy on a port that the component provides has no id: the client's messages have none)
+  const t = ledgerPrograms.find((x) => x.name === BACK[2][0])!, { service, component: c } = load(t.name, t.svc, t.comp), sem = new Sem(service, new DslComponent(c, service), {}), s0 = sem.initial();
+  let s = (s0 as { state: State }).state;
+  for (const a of [{ type: "env_send", port: "jobs", key: "#1", msg: "Job", values: ["#2"] }, { type: "deliver", port: "jobs", key: "#1" }, { type: "env_receive", port: "jobs", key: "#1" }, { type: "env_send", port: "jobs", key: "#2", msg: "Job", values: ["#1"] }, { type: "deliver", port: "jobs", key: "#2" }, { type: "dup", port: "adm", queue: "from_component", index: 0 }] as Action[]) { const r = sem.step(s, a, []); if (r.k !== "ok") return `a copy of Ask: ${a.type} gives ${r.k}`; s = r.state; }
+  if (s.co[1].length !== 2 || s.co[1].some((m) => m.id !== undefined)) return `a copy of Ask: ${JSON.stringify(s.co[1])}`;
+  return null;
+}
+/** Runs of the search in which only one place has the key #1 of a job that is forgotten whole: its new job is then a return (`from`), and is offered with that mark alone */
+const BACK = [
+  ["a new job of a key that only a body names, after a give-up that nobody saw", "send #1, deliver #1, env_receive #1, env_send more #2 #1, deliver more #2, env_receive more #2"], // (a variable)
+  ["a key that only a set names", "send #1, deliver #1, env_receive #1, env_send more #2 #1, deliver more #2, env_receive more #2, redeliver more #2, deliver more #2, env_receive more #2"],
+  ["a key that only a message on its way to another port names", "send #1 #2, deliver #1, env_receive #1, send #2 #1, deliver #2, env_receive #2, redeliver #2, env_receive adm, env_send adm #1, deliver #2, env_receive #2, env_send adm"],
+] as const;
+/** What a run with a date clock has from its start on, in `viz run`: the unit, and the end of the last one, after which there is no step */
+export function days(run: typeof runComponent): string | null {
+  const p = ledgerPrograms.find((x) => x.name === "a message that comes back has a date")!, at = { port: "jobs", key: "#1" }, send = (day: string) => ({ act: { type: "env_send", ...at, msg: "Job", values: [true, day] } }), deliver = { act: { type: "deliver", ...at } };
+  const go = (start: string, ...steps: object[]) => { const r = run(p.svc, p.comp, { trace: [{ step: 0, action: "initial state", start: `${start}T23:59:59.999` }, ...steps] as never }) as { result: string; message?: string }; return r.result === "error" ? `${r.message}` : r.result; };
+  const day = go("@2027-01-01", send("@2027-01-01"), deliver), over = go("@2027-01-04", send("@2027-01-04"), { act: { type: "advance", ms: 1 } }, deliver);
+  return day !== "stopped" ? `in the first unit: ${day}` : !over.includes("outside_date_range") ? `a delivery after the last unit: ${over}` : null;
+}
+const service_ = (dup: number) => service(`redeliver on jobs, dead_letter 3 on jobs${dup ? `, dup ${dup} on jobs` : ""}`, "");
 /** Programs for `letters` with two properties that a dead letter breaks, one of each kind whose monitor is not a number: with a clock, with 'only if', and with an amount that has a bound */
 export const LETTERS: { name: string; svc: string; comp: string }[] = ([
   ["a time", "property a: after jobs~DeadLetter for 2s: never jobs~DeadLetter  property b: at_most 1 jobs~DeadLetter", "provides clk: Clk", "time { timer lag 50ms }", "on clk?Tick(t) { }"],

@@ -85,6 +85,7 @@ try {
   /** the print of a program up to its names, without a mutant: made when a mutant that only renames asks for it */
   const named = new Map<number, string>();
   const cells = new Set<string>();
+  const start = performance.now();
   const reach = programs.map((p, k) => {
     run.hit.fill(0);
     run.most = Infinity;
@@ -92,12 +93,12 @@ try {
     if (why) throw new Error(`${p.what}: ${why}`);
     return { print, hit: run.hit.slice(), n: run.n };
   });
-  // the shortest searches first: most mutants are seen in the first one that reaches them
-  const cost = programs.map((p) => { const t = performance.now(); search(p, false); return performance.now() - t; });
-  const order = programs.map((_, k) => k).sort((x, y) => cost[x] - cost[y]);
+  const pass = performance.now() - start;
+  // the searches that ask least first: most mutants are seen in the first one that reaches them (counted, and not timed: the same order on each machine)
+  const order = programs.map((_, k) => k).sort((x, y) => reach[x].n - reach[y].n || x - y);
   const reached = mutants.map((_, i) => i).filter((i) => reach.some((r) => r.hit[i]));
   const mine = reached.filter((i, k) => k % parts === part - 1 && (only === undefined || mutants[i].name.includes(only)) && !skip.has(mutants[i].name));
-  console.log(`${mutants.length} mutants, ${reached.length} in a place that ${programs.length} programs reach (one pass ~${(cost.reduce((a, b) => a + b, 0) / 1000).toFixed(1)} s); ${mine.length} are run here`);
+  console.log(`${mutants.length} mutants, ${reached.length} in a place that ${programs.length} programs reach (one pass ~${(pass / 1000).toFixed(1)} s); ${mine.length} are run here`);
   if (args.includes("--unreached")) for (const [i, m] of mutants.entries()) if (!reach.some((r) => r.hit[i])) console.log(`  not reached ${m.line} ${m.name}`);
   // 11.1 of the design gives the numbers of a run with no options: each one is counted here
   if (count === 95 && maxStates === 1_000) {
@@ -108,7 +109,7 @@ try {
   // (the random programs alone, with these budgets, have the faults on the way to a backend)
   const missed = count >= 95 ? BACKEND_RANDOM.filter((c) => !cells.has(c)) : [];
   if (missed.length) { bad++; console.log(`  no random program has these faults on a backend's port: ${missed.join("; ")}`); }
-  const tally = { rule: 0, crash: 0, gap: 0, none: 0, proof: 0, open: 0 };
+  const tally = { limit: 0, rule: 0, crash: 0, gap: 0, none: 0, proof: 0, open: 0 };
   const reasons = new Map(ACCEPTED.flatMap((x) => x.names.map((n) => [n, "proof" in x ? { kind: "proof" as const, why: x.proof, renames: x.renames } : { kind: "open" as const, why: x.open }] as const)));
   // a name of the list that is no mutant, or whose place no program reaches, has no reason to be there
   if (part === 1) for (const n of reasons.keys()) if (!reached.some((i) => mutants[i].name === n)) { bad++; console.log(`  IN THE LIST, and not run: ${n}`); }
@@ -117,10 +118,12 @@ try {
   for (const i of mine) {
     const { name, line } = mutants[i], known = reasons.get(name), renames = known?.kind === "proof" && known.renames, seeds = order.filter((k) => reach[k].hit[i]);
     run.on = i;
-    let why = "", by = "", differs = "";
+    let why = "", by = "", differs = "", past = "";
     for (const k of seeds) {
       run.most = 10 * reach[k].n + 100_000;
       const r = search(programs[k], !differs && (renames ? "names" : true));
+      // (the limit is no verdict: the mutant is run on, for a rule that says what is wrong)
+      if (run.n > run.most) { past ||= programs[k].what; continue; }
       if (r.why) { why = r.why; by = programs[k].what; break; }
       if (differs) continue;
       if (renames && !named.has(k)) { run.on = -1; named.set(k, search(programs[k], "names").print); run.on = i; }
@@ -133,6 +136,7 @@ try {
       if (reasons.has(name)) { bad++; console.log(`  CAUGHT NOW, and still in the list: ${name}`); }
       continue;
     }
+    if (past) { tally.limit++; console.log(`  no rule, and the limit on ${past}: ${line} ${name}`); differs ||= past; }
     // a proof says that the search is the same one (`renames`: up to the names in it): it is false when a program's is another
     if (known?.kind === "proof" && differs) { bad++; console.log(`  THE PROOF IS FALSE: ${name}: another search on ${differs}, and the list says: ${known.why}`); }
     tally[known ? known.kind : differs ? "gap" : "none"]++;
@@ -140,7 +144,7 @@ try {
     bad++;
     console.log(`  ${differs ? "A GAP" : "NO EFFECT"} ${line} ${name}${differs ? ` | ${differs}` : ` (${seeds.length} programs)`}`);
   }
-  console.log(`caught by a rule: ${tally.rule}; by a crash of the search: ${tally.crash}; in the list, with a proof: ${tally.proof}, as not held: ${tally.open}; a gap: ${tally.gap}; no effect: ${tally.none} (~${((Date.now() - t0) / 60_000).toFixed(1)} min)`);
+  console.log(`caught by a rule: ${tally.rule}; by a crash of the search: ${tally.crash}; in the list, with a proof: ${tally.proof}, as not held: ${tally.open}; a gap: ${tally.gap}; stopped at the limit and seen by no rule: ${tally.limit}; no effect: ${tally.none} (~${((Date.now() - t0) / 60_000).toFixed(1)} min)`);
 } finally { close(); }
 console.log(bad ? `the sweep FAILED: ${bad} line(s) above, of a mutant with no rule and no reason, a list that is not right, or a number of 11.1` : "the sweep PASSED: every mutant that is run is caught, or in the list with its reason");
 process.exit(bad ? 1 : 0);

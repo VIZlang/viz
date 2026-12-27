@@ -858,7 +858,6 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
       "handle: !past -> false",
       "handle: index.set(k, m.r); -> gone",
       "handle: pure -> false (2)",
-      "handle: pure -> true (3)",
       "handle: hit !== undefined -> false",
       "handle: pure -> false (4)",
       "handle: remember(name, args, r); -> gone (2)",
@@ -876,14 +875,10 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
     ],
   },
   {
-    class: "other", why: "the calls of externals that a step tells: held by test/externals.ts (shown with `handle: idx < externals.length -> false`)",
+    class: "other", why: "the calls of externals that a step tells: held by test/externals.ts (shown with `handle: idx < externals.length -> false`, which a program of the ledger stops too)",
     names: [
-      "handle: cut = false -> false is true",
       "handle: calls.push({ name, args: [...args], result: hit, memo: true }); -> gone",
       "handle: memo: true -> true is false",
-      "handle: idx < externals.length -> false",
-      "handle: externals.length >= MAX_EXTERNAL_CALLS -> true",
-      "handle: cut -> true",
     ],
   },
   {
@@ -1526,6 +1521,17 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
     class: "other", why: "a list of choices that is never followed: the step asks for the same choice for ever, and gives no state. The one who asks has no end, and no verdict",
     names: [
       "next: this.k < this.list.length -> false (2)",
+    ],
+  },
+  {
+    class: "cost", why: "a loop without an end: the call says nothing, and a check with it never says `proved`. Only the limit stops it, and the limit is no verdict",
+    names: [
+      "samePlain: j < x.length -> true",
+      "newTexts: k < ki.length -> true",
+      "newTexts: i < j && !dup -> true",
+      "answersCross: n < ends.size -> true",
+      "answersCross: n < ends.size -> <=",
+      "answersCross: n = ends.size; -> gone",
     ],
   },
 ];
