@@ -1,5 +1,5 @@
 // The diagrams of engine E4 (src/check/bdd.ts), against the implementation before it (bdd-reference.ts): every operation must give the same
-// number in the same steps, and meet both limits (of nodes and of results) at the same place; and against truth tables,
+// number in the same steps, and meet both limits (of nodes and of results) at the same place, with a bounded work inside the tables; and against truth tables,
 // which know nothing of diagrams, the function it names. Then what E4 needs of it after an error (no memory, a full stack), the
 // stack that it takes, and mutations, each of which must fail the check written beside it.
 //   tsx test/bdd.ts
@@ -221,18 +221,20 @@ function anyCall(make: Make): string | null {
   return threw > 5000 && most > 1024 ? null : `${threw} errors and ${most} nodes, too few to grow: no test of it`;
 }
 
+const WEIGHTS = ((rnd) => upTo(32).map(() => Math.floor(rnd() * 2 ** 20)))(rng(7));
+/** the function "the sum of 32 variables with these weights is `want` mod m" */
+function sum(b: Manager | ReferenceBdd, m: number, want: number): number {
+  let next: number[] = upTo(m, 0).map((x) => (x === want ? 1 : 0));
+  for (let v = WEIGHTS.length - 1; v >= 0; v--) { const x = b.v(v); next = next.map((_, k) => b.ite(x, next[(k + WEIGHTS[v]!) % m]!, next[k]!)); }
+  return next[0]!;
+}
+
 /** f: a sum of 32 variables with weights is 0 mod 60; g: it is 1 mod 58. The two have 2,000 nodes, their conjunction none (the sum is even
  *  and odd), and it takes a step for each pair of residues at each variable. An operation that computes a result again
  *  does so at every level. It is stopped at the first step more than the reference takes. */
 function steps(make: Make): string | null {
   const count = (b: Manager | ReferenceBdd, most: number): number => {
-    const rnd = rng(7), w = upTo(32).map(() => Math.floor(rnd() * 2 ** 20));
-    const sum = (m: number, want: number): number => {
-      let next: number[] = upTo(m, 0).map((x) => (x === want ? 1 : 0));
-      for (let v = w.length - 1; v >= 0; v--) { const x = b.v(v); next = next.map((_, k) => b.ite(x, next[(k + w[v]!) % m]!, next[k]!)); }
-      return next[0]!;
-    };
-    const f = sum(60, 0), g = sum(58, 1);
+    const f = sum(b, 60, 0), g = sum(b, 58, 1);
     b.clearMemo();
     // (each step keeps its result, by `keep` here and `memo.set` there)
     let n = 0;
@@ -247,6 +249,52 @@ function steps(make: Make): string | null {
   try { const got = count(make(), want); return got === want ? null : `${got} steps, and the reference ${want}`; } catch (e) { return (e as Error).message; }
 }
 
+/** Edits that count the work inside the tables: the slots visited, by a search or to put an entry in a wider table, and the slots
+ *  of every array made or cleared, whoever does it (a wider table, a copy, a new one). An entry of `memo` is four numbers, and
+ *  so is a slot here. */
+const COUNT: [string, string][] = [
+  ["export class Bdd {\n", `const WORK = { visited: 0, written: 0 };
+class Int32Array extends globalThis.Int32Array {
+  constructor(...a) { super(...a); WORK.written += this.length / 4; }
+  fill(...a) { WORK.written += this.length / 4; return super.fill(...a); }
+}
+export class Bdd {
+  readonly work = WORK;
+`],
+  ["const t = this.unique, mask = t.length - 1;", "const t = this.unique, mask = t.length - 1; WORK.visited++;"],
+  ["      s = (s + 1) & mask;\n    }", "      s = (s + 1) & mask; WORK.visited++;\n    }"],
+  ["const m = this.memo, mask = m.length - 1;", "const m = this.memo, mask = m.length - 1; WORK.visited++;"],
+  [" i = (i + 4) & mask;\n    return i;", " { i = (i + 4) & mask; WORK.visited++; }\n    return i;"],
+  ["while (t[s] !== 0) s = (s + 1) & mask;", "while (t[s] !== 0) { s = (s + 1) & mask; WORK.visited++; }"],
+  ["while (m[i] !== 0) i = (i + 4) & mask;", "while (m[i] !== 0) { i = (i + 4) & mask; WORK.visited++; }"],
+];
+const MOST_WORK = 8;
+/** The work inside the tables, on a manager with COUNT, for each node made and each result kept: a program that takes the steps of the
+ *  reference could still take a time that grows with their square. The run has one large operation, one function under
+ *  many tags, and then many levels of a thousand results, each after a `clearMemo`. */
+function work(make: Make): string | null {
+  const b = make(), w = (b as unknown as { work?: { visited: number; written: number } }).work;
+  if (!w) return "the work is not counted: no test of it";
+  w.visited = w.written = 0;
+  let before = 0;
+  const clear = (): void => { before += keptBy(b); b.clearMemo(); };
+  // (the counts are the same on every machine: at most 5.3 visited and 4.7 written, after any of the four parts)
+  const over = (part: string): string | null => {
+    const all = b.size + before + keptBy(b), visited = w.visited / all, written = w.written / all;
+    return visited <= MOST_WORK && written <= MOST_WORK ? null : `${part}: ${visited.toFixed(1)} slots visited and ${written.toFixed(1)} written for each node and result, more than ${MOST_WORK}`;
+  };
+  const f = sum(b, 60, 0), g = sum(b, 58, 1), small = sum(b, 12, 0), other = sum(b, 10, 1);
+  let bad = over("the functions");
+  if (bad) return bad;
+  clear();
+  b.ite(f, g, 0);
+  if ((bad = over("one large operation"))) return bad;
+  for (const k of upTo(100)) b.exists(small, (v) => v % 32 === k % 32, `t${k}`);
+  if ((bad = over("a hundred tags"))) return bad;
+  for (const _ of upTo(100)) { clear(); b.ite(small, other, 0); }
+  return over("a hundred levels");
+}
+
 const GATES = {
   "truth tables": (make: Make) => firstOf(upTo(30), (s) => wrong(make, s, 6, 300, { tables: true })),
   growth: (make: Make) => firstOf(upTo(4), (s) => wrong(make, s, 14, 900, { least: 4500 })),
@@ -255,13 +303,19 @@ const GATES = {
   // (as many as 64 places of 32 bits have: nodes that differ in their variable alone)
   "many variables": (make: Make) => { const b = make(), ref = new ReferenceBdd(); return firstOf(upTo(4096, 0), (v) => { const r = b.v(v); return r === ref.v(v) ? null : `variable ${v} is node ${r}`; }); },
   steps,
+  work,
   "after an error": afterErrors,
   "an error at any call": anyCall,
 } as const;
 type Gate = keyof typeof GATES;
 
 console.log("[against the implementation before it, and truth tables]");
-for (const [name, bad] of Object.entries(GATES)) { const w = bad(real); line(!w, w ? `${name}: ${w}` : `${name}: ${name.includes("error") ? "what is left is whole" : "as the implementation before"}`); }
+let counted = real;
+await eachMutant([{ name: "the work counted", file: "check/bdd.ts", from: COUNT[0]![0], to: COUNT[0]![1], also: COUNT.slice(1) }], async (_, _check, load) => {
+  const { Bdd: Counted } = (await load("check/bdd.ts")) as { Bdd: typeof Bdd };
+  counted = (limit, results) => new Counted(limit, results);
+}, false, false, "check");
+for (const [name, bad] of Object.entries(GATES)) { const w = bad(name === "work" ? counted : real); line(!w, w ? `${name}: ${w}` : `${name}: ${name.includes("error") ? "what is left is whole" : name === "work" ? `at most ${MOST_WORK} slots visited, and written, for each node and result` : "as the implementation before"}`); }
 line(new Bdd()["results"] === 2 ** 24, "the most results are those a Map holds");
 await eachMutant([{ name: "room for 16 results", file: "check/bdd.ts", from: "MAX_RESULTS = 1 << 24", to: "MAX_RESULTS = 1 << 4" }], (_, mutated) => {
   const r = deep(mutated, "low") as { result: string; reason?: string };
@@ -307,6 +361,10 @@ const MUTATIONS: (Mutation & { by: Gate })[] = ([
   ["the room told before there is any", "    const room = 2 * this.room;\n", "    const room = 2 * this.room; this.room = room;\n", "after an error"],
   ["a call between the count of a node and its numbers", "    const made = this.count++;\n", "    const made = this.count++; this.slot(v, lo, hi);\n", "an error at any call"],
   ["a call between the key of a result and the result", "m[i + 2] = c; m[i + 3] = r;", "m[i + 2] = c; this.entry(a, b, c); m[i + 3] = r;", "an error at any call"],
+  ["a hash of the first number alone", "  return h ^ (h >>> 13);", "  return a;", "work"],
+  ["a hash without the third number", " ^ Math.imul(c, 0xc2b2ae3d)", "", "work"],
+  ["the table copied at each result past 512", "this.widen();", "this.widen(); else if (this.kept > 512) this.memo = this.memo.slice();", "work"],
+  ["clearMemo leaves the wide table", "this.memo = new Int32Array(8 * FIRST); else this.memo.fill(0);", "this.memo = new Int32Array(this.memo.length); else this.memo.fill(0);", "work"],
   ["the constant conditions exchanged", "    if (f === 1) return g;\n    if (f === 0) return h;", "    if (f === 0) return g;\n    if (f === 1) return h;", "truth tables"],
   ["ite(f, 0, 1) taken for f", "if (g === 1 && h === 0) return f;", "if (g + h === 1) return f;", "truth tables"],
   ["one node more than the limit", "if (this.count >= this.limit)", "if (this.count > this.limit)", "the limit"],
@@ -317,7 +375,7 @@ const MUTATIONS: (Mutation & { by: Gate })[] = ([
   ["clearMemo keeps the results", "else this.memo.fill(0);\n    this.kept = 0;\n", "\n", "truth tables"],
   ["relprod stops at a true low side of any variable", "if (r === 1 && this.q(v))", "if (r === 1)", "truth tables"],
   ["exists keeps the variables", "return this.q(v) ? this.or(lo, hi) : this.mk(v, lo, hi);", "return this.mk(v, lo, hi);", "truth tables"],
-] as const).map(([name, from, to, by]) => ({ name, file: "check/bdd.ts", from, to, by, ...(name.startsWith("the old table") ? { also: BOUND } : {}) }));
+] as const).map(([name, from, to, by]) => ({ name, file: "check/bdd.ts", from, to, by, ...(name.startsWith("the old table") ? { also: BOUND } : by === "work" ? { also: COUNT } : {}) }));
 await eachMutant(MUTATIONS, async (m, _, load) => {
   const { Bdd: Mutant } = (await load("check/bdd.ts")) as { Bdd: typeof Bdd }, by = (m as (typeof MUTATIONS)[number]).by;
   // (a mutant may never end or fill the stack: an error of its own is found too)
