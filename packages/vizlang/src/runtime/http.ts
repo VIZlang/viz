@@ -674,6 +674,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     get onOccurrences() { const tell = rt.onOccurrences; return tell && ((entity: string, ids: (string | null)[]) => { guarded("onOccurrences", [entity, ids], () => { tell.call(rt, entity, ids); }); }); },
     get onBreach() { return told.by(rt, rt.onBreach); },
     get onViolation() { return told.by(rt, rt.onViolation); },
+    get hidesInferred() { return front !== null; },
     get onBroken() { const tell = rt.onBroken; return tell && ((entity: string, v: Violation, d: Delivery) => { guarded("onBroken", [entity, v, d], () => { tell.call(rt, entity, v, d); }); }); },
     get onNotice() { const tell = rt.onNotice; return (text: string) => { if (tell) tell.call(rt, text); else line(`viz runtime: ${text}`); }; },
     output: (o: Outbound) => {
@@ -979,7 +980,7 @@ export function scheduledName(t: Scheduled): string {
 //   - An instance stored under other rules of a named zone than the module's (item4-proof.md 5.8): no step is taken on it. A
 //     request that no record answers gets 503 {"outcome": "refused", "code": "runtime.tz_stored_mismatch"} with
 //     Retry-After: 60, nothing committed or recorded (a VIZ sender takes it as a deferral); its timers are not armed.
-//   - Units (Q1, EA5). The publisher hands each commit's messages of a queue as one unit. A unit of one message is POSTed
+//   - Units (Q1, EA5). The publisher hands each commit's messages of a queue as one unit, or, on a port with `redeliver`, each alone. A unit of one message is POSTed
 //     on the message's path (so that a peer outside VIZ takes it); a receiver in durable mode takes a request there
 //     that carries the fencing headers and an id as a unit of one: 200, the body the delivery's, also when the step
 //     rejects it, or refuses it beyond `max` (a client's request gets 409 or 429 for that).
@@ -1783,6 +1784,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     // 11.2: the binding of a port a learned peer binds, judged again at the settlement, and its notice
     binds,
     onNotice: notice,
+    get hidesInferred() { return front !== null; },
     // item 9 (item9-proof.md 3.13)
     unnamedCallers: named ? undefined : goOn,
     // 11.5: a deferred unit is released, and its publisher woken, at the instant its receiver asked for

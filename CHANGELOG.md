@@ -479,6 +479,10 @@ breaking changes.
   - where the next message of a key shows that the broker gave up the one before it, the event `p~DeadLetter` is made before that message is handled, and the later report is `ignored`; when the step of that message throws or is refused, a notice tells of the event;
   - a dead letter that breaks a property is told by `onViolation`, and by `onNotice` or on the standard error where the host has none;
   - **the adapter sends nothing further of a key while a request of it has no answer**, and applies an answer to exactly the delivery that it names (docs/spec.md has a check for that);
+  - **each message that a step sends to a broker is a request of its own**, also with `serveDurable`, which sent those of one step as one unit, whose `Ack` and `Nack` had no `Answers-*` headers. An `Ack` or a `Nack` that is handed again counts as no copy. Another message does, and one that is handed again
+    while a later one of its step waits is a new breach, "a copy out of place": no run of the model has it there. The option `copies` says that the adapter ignores a message that it has taken. The name of such a unit, for `settleUnit`, has the number of the message at its end;
+  - an `Ack` that the broker refuses is the breach `ack_refused` only if the step sent it that took the delivery: the time of the delivery may be over before the `Ack` of a later step comes;
+  - a breach that was told before under the same name (kind, port, key, id) is told as a notice, since it can be of another enqueue; and `dead_letter_inferred` is told too where the answer has no events (`authenticate`, `cors`, reads);
   - a store with such an instance is refused at the start by a version that does not know the ledger (`runtime.stored_needs`), and an instance from before is converted when it is read;
   - `viz openapi` describes all of this for a service with such a port.
 - **A violation says when it may come from a copy.** In the durable mode the violation of a refused step has `copy`, the message's id, when that id was taken before and no `dup` of the port is left.

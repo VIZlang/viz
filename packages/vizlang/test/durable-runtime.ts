@@ -293,8 +293,8 @@ const MUTATIONS: Mutation[] = [
       ["        if (p.unit.some((k) => { const e = live.get(k); return e?.kind === \"outbox\" && e.status === \"unsettled\"; })) return;\n", ""],
       ["let u = this.headUnit(D, qk)!;", "let u = this.headUnit(D, qk, p.unit)!;"],
     ] },
-  { name: "units-split", what: "with Q1, units split: the publisher hands one message at a time", file: DUR,
-    edits: [["const unit = es.filter((e) => e.v === es[0].v && e.c === es[0].c);", "const unit = [es[0]];"]] },
+  { name: "units-split", what: "with Q1, units split: the publisher hands one message at a time", file: "runtime/store/rule.ts",
+    edits: [["return !h ? [] : h.alone ? [h] :", "return !h ? [] : h ? [h] :"]] },
   { name: "unit-per-message", what: "a unit receipt in one commit per message", file: DUR,
     edits: [["    return this.drive(entity, this.unitSteps(entity, port, msgs, o));",
       "    const ds = msgs.map((m) => this.receive(entity, port, m.msg, m.values, { id: m.id, retry: true, ...(o.key !== undefined ? { key: o.key } : {}), ...(o.from !== undefined ? { from: o.from } : {}) }));\n" +
@@ -628,7 +628,7 @@ const MUTATIONS: Mutation[] = [
   { name: "last-unbounded", what: "Q10: a queue's last id kept after its id left the ids seen (the queues kept without bound)", file: DUR,
     edits: [["      if (gone.size) for (const o of queues) if (gone.has(own(mon.last, o)!)) delete mon.last[o];\n", ""]] },
   { name: "copy-output-uncounted", what: "Theorem 1': a unit handed again is not counted (Q16)", file: DUR,
-    edits: [["    const count = again && (asked ??= !!(this.opts.copies ? this.opts.copies(u.queue) : !learned));","    const count = false;"]] },
+    edits: [["    const count = again && !u.entries.every((e) => this.absorbed(e, u)) && (asked ??= !!(this.opts.copies ? this.opts.copies(u.queue) : !learned));","    const count = false;"]] },
   { name: "copies-default-none", what: "Theorem 1': by default no receiver acts on copies (a peer that does is not monitored)", file: DUR,
     edits: [["(this.opts.copies ? this.opts.copies(u.queue) : !learned)","(this.opts.copies ? this.opts.copies(u.queue) : false)"]] },
   { name: "copies-default-counts-vizpeer", what: "Q16: by default a learned VIZ peer is counted too (its copies spend budgets the model does not spend)", file: DUR,
@@ -776,7 +776,7 @@ const MUTATIONS: Mutation[] = [
   { name: "unit-found-uncounted", what: "PO11 (i): a refused unit that finds an occurrence and leaves the ledgers as they were commits no count (an episode begun and ended in it)", file: "runtime/index.ts",
     edits: [["late.join() === b.late.join() && !found.some((o) => o !== null && /^A[235]\\|/.test(o))) return before;", "late.join() === b.late.join()) return before;"]] },
   { name: "unit-end-uncommitted", what: "PO11 (i): a refused unit that finds no breach commits nothing (the end of an episode, or a counter's reading, is lost)", file: DUR,
-    edits: [["let inst = refused && unit ? this.inner.observed(", "let inst = refused && unit ? !cap.breach.length ? P.inst : this.inner.observed("]] },
+    edits: [["let inst = refused && whole ? this.inner.observed(", "let inst = refused && whole ? !cap.breach.length ? P.inst : this.inner.observed("]] },
   { name: "unit-new-entity-forgotten", what: "PO11 (i): a unit refused whole on an entity with no stored instance leaves none (its episode is found again)", file: "runtime/index.ts",
     edits: [["    const a = dataOf(i);\n    const b = before ?? this.blank(i);\n", "    if (!before) return before;\n    const a = dataOf(i);\n    const b = before ?? this.blank(i);\n"]] },
   { name: "unit-time-kept", what: "PO11 (i): the instance a refused unit leaves on a new entity has the instant of the unit's last member (an earlier entry is refused: the clock went back)", file: "runtime/index.ts",
@@ -793,7 +793,7 @@ const MUTATIONS: Mutation[] = [
   { name: "unit-generations-kept", what: "PO11 (i): a refused unit's commit keeps the generations it gave (the timer armed before it is stale)", file: "runtime/index.ts",
     edits: [["return { ...rest, state: { ...b.state, ...(a.state.tl", "return { ...rest, gen: a.gen, state: { ...b.state, ...(a.state.tl"]] },
   { name: "unit-deferral-forgotten", what: "PO11 (i): a unit refused because a member is deferred keeps nothing of what it observed", file: DUR,
-    edits: [["let inst = refused && unit ? this.inner.observed(", "let inst = refused && unit ? last?.outcome === \"deferred\" ? P.inst : this.inner.observed("]] },
+    edits: [["let inst = refused && whole ? this.inner.observed(", "let inst = refused && whole ? last?.outcome === \"deferred\" ? P.inst : this.inner.observed("]] },
   { name: "unit-one-zone", what: "PO11 (i), A5: a refused unit's commit keeps the episode of one zone alone", file: "runtime/index.ts",
     edits: [["{ tz: a.tz } : {}), ...(a.obs", "{ tz: a.tz.slice(0, 1) } : {}), ...(a.obs"]] },
   { name: "unit-responses-kept", what: "PO11 (i): a refused unit's commit keeps every response reported late, also of a trigger inside the unit", file: "runtime/index.ts",
@@ -924,7 +924,7 @@ const MUTATIONS: Mutation[] = [
   { name: "responses-refused-alone", what: "PO11: a step refused alone forgets the response it reported late (each retry reports it again)", file: DUR,
     edits: [["this.inner.observed(x, P.inst, cap.occ) : this.inner.exportInstance(x);", "this.inner.observed(x, P.inst, cap.occ) : refused && P.inst && this.inner.exportInstance(x) ? { ...this.inner.exportInstance(x)!, late: P.inst.late } : this.inner.exportInstance(x);"]] },
   { name: "responses-deferred-forgotten", what: "PO11 (i): a unit refused because a member waits for a receipt forgets the response it reported late", file: DUR,
-    edits: [["let inst = refused && unit ? this.inner.observed(x, P.inst, cap.occ) :", "let inst = refused && unit ? ((o) => last?.outcome === \"deferred\" && o && P.inst ? { ...o, late: P.inst.late } : o)(this.inner.observed(x, P.inst, cap.occ)) :"]] },
+    edits: [["let inst = refused && whole ? this.inner.observed(x, P.inst, cap.occ) :", "let inst = refused && whole ? ((o) => last?.outcome === \"deferred\" && o && P.inst ? { ...o, late: P.inst.late } : o)(this.inner.observed(x, P.inst, cap.occ)) :"]] },
   { name: "responses-tick-uncommitted", what: "PO11: a tick that only drops entries of responses answered commits nothing", file: DUR,
     edits: [[" late: i?.late ?? [], origin: i?.origin", " origin: i?.origin"]] },
   { name: "instance-field-unlisted", what: "PO11 (i): a new field of the persisted instance, of which nothing says whether a refused unit's commit keeps it", file: "runtime/index.ts",
@@ -1351,17 +1351,17 @@ const MUTATIONS: Mutation[] = [
   { name: "operator-part-of-unit", what: "OU: a unit settled by the key of one of its entries", file: DUR,
     edits: [["heads.filter(({ u }) => unitName(this.sid, u.entries) === unit);", "heads.filter(({ u }) => unitName(this.sid, u.entries) === unit || u.keys.includes(unit));"]] },
   { name: "operator-named-by-messages", what: "OU: a unit named by its message ids, which a replay's copy has too: the command for one settles the other", file: DUR,
-    edits: [["const unitName = (sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${e!.queue.port}:${sha256([sid, e!.queue] as unknown as Json)}:${e!.c}`;", "const unitName = (_sid: string, es: readonly OutboxEntry[]): string => es.map((e) => (JSON.parse(String(e.message)) as Outbound).id).join();"]] },
+    edits: [["const unitName = (sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${e!.queue.port}:${sha256([sid, e!.queue] as unknown as Json)}:${e!.c}${e!.alone ? `:${e!.j}` : \"\"}`;", "const unitName = (_sid: string, es: readonly OutboxEntry[]): string => es.map((e) => (JSON.parse(String(e.message)) as Outbound).id).join();"]] },
   { name: "operator-named-by-the-first", what: "11.5: a unit named by the first entry left of it, which a lazy receipt settles (two findings, and the name the notice gave is then none)", file: DUR,
-    edits: [["const unitName = (sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${e!.queue.port}:${sha256([sid, e!.queue] as unknown as Json)}:${e!.c}`;", "const unitName = (_sid: string, [e]: readonly OutboxEntry[]): string => outboxKey(e!.v, e!.c, e!.j);"]] },
+    edits: [["const unitName = (sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${e!.queue.port}:${sha256([sid, e!.queue] as unknown as Json)}:${e!.c}${e!.alone ? `:${e!.j}` : \"\"}`;", "const unitName = (_sid: string, [e]: readonly OutboxEntry[]): string => outboxKey(e!.v, e!.c, e!.j);"]] },
   { name: "operator-named-by-the-last", what: "11.5: a unit named by the last entry left of it, which a lazy receipt settles alone when the contract's order or a reorder budget lets the peer take it first", file: DUR,
-    edits: [["const unitName = (sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${e!.queue.port}:${sha256([sid, e!.queue] as unknown as Json)}:${e!.c}`;", "const unitName = (_sid: string, es: readonly OutboxEntry[]): string => { const e = es[es.length - 1]!; return outboxKey(e.v, e.c, e.j); };"]] },
+    edits: [["const unitName = (sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${e!.queue.port}:${sha256([sid, e!.queue] as unknown as Json)}:${e!.c}${e!.alone ? `:${e!.j}` : \"\"}`;", "const unitName = (_sid: string, es: readonly OutboxEntry[]): string => { const e = es[es.length - 1]!; return outboxKey(e.v, e.c, e.j); };"]] },
   { name: "operator-named-by-the-commit", what: "11.5: a unit named by its commit alone, which sends one on each of its queues", file: DUR,
-    edits: [["const unitName = (sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${e!.queue.port}:${sha256([sid, e!.queue] as unknown as Json)}:${e!.c}`;", "const unitName = (_sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${e!.c}`;"]] },
+    edits: [["const unitName = (sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${e!.queue.port}:${sha256([sid, e!.queue] as unknown as Json)}:${e!.c}${e!.alone ? `:${e!.j}` : \"\"}`;", "const unitName = (_sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${e!.c}`;"]] },
   { name: "operator-named-by-the-port", what: "11.5: a unit named by its commit and its port, whatever its conversation", file: DUR,
-    edits: [["const unitName = (sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${e!.queue.port}:${sha256([sid, e!.queue] as unknown as Json)}:${e!.c}`;", "const unitName = (sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${e!.queue.port}:${sha256([sid, { port: e!.queue.port }] as unknown as Json)}:${e!.c}`;"]] },
+    edits: [["const unitName = (sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${e!.queue.port}:${sha256([sid, e!.queue] as unknown as Json)}:${e!.c}${e!.alone ? `:${e!.j}` : \"\"}`;", "const unitName = (sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${e!.queue.port}:${sha256([sid, { port: e!.queue.port }] as unknown as Json)}:${e!.c}`;"]] },
   { name: "unit-name-tells-the-queue", what: "11.5: the name of a unit holds its queue, with the key of its conversation, which a notice or a breach writes to standard error", file: DUR,
-    edits: [["const unitName = (sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${e!.queue.port}:${sha256([sid, e!.queue] as unknown as Json)}:${e!.c}`;", "const unitName = (_sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${queueKey(e!.queue)}:${e!.c}`;"]] },
+    edits: [["const unitName = (sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${e!.queue.port}:${sha256([sid, e!.queue] as unknown as Json)}:${e!.c}${e!.alone ? `:${e!.j}` : \"\"}`;", "const unitName = (_sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${queueKey(e!.queue)}:${e!.c}`;"]] },
   { name: "late-entry-key-told", what: "11.5: the lateness of a map entry's timer written to standard error with the entry's key, for a host with no onBreach", file: HTTP,
     edits: [["${breach.map(unkeyed).join(\"; \")}`);", "${breach.join(\"; \")}`);"]] },
   { name: "late-entry-key-told-0.1", what: "the same over serveHttp, for a host with neither onBreach nor onError", file: HTTP,
@@ -1395,7 +1395,7 @@ const MUTATIONS: Mutation[] = [
   { name: "operator-name-of-two", what: "OU: a name that two heads have (a collision of its hash) taken for the first of them", file: DUR,
     edits: [["      if (twin) throw", "      if (false) throw"]] },
   { name: "copies-finding-tells-the-rest", what: "PO11 (ii): the text of the finding of a unit's copies names a message of what is left of it, another once a lazy receipt has settled that one", file: DUR,
-    edits: [["`the unit ${unit} handed again on", "`the unit ${unit} (its last message: ${ids[ids.length - 1]}) handed again on"]] },
+    edits: [[" : missed ? [`the unit ${unit} handed again on", " : missed ? [`the unit ${unit} (its last message: ${ids[ids.length - 1]}) handed again on"]] },
   { name: "refused-rounds-by-last-entry", what: "11.5: the rounds of a refused unit counted by its last entry: begun, and reported, again once a lazy receipt has settled that one", file: HTTP,
     edits: [["const q = queueOf(h), { unit } = h;", "const q = queueOf(h), unit = String(h.keys[h.keys.length - 1]);"]] },
   { name: "operator-first-queue", what: "OU: only the first queue of a port looked at (the unit of another conversation is not settled while the first waits)", file: DUR,
@@ -1585,7 +1585,7 @@ const MUTATIONS: Mutation[] = [
   { name: "nested-entry-taken", what: "an entry on an instance taken inside another entry's window on it", file: DUR,
     edits: [["if (this.held.has(x)) {\n      throw", "if (false) {\n      throw"]] },
   { name: "index-conversation-ignored", what: "3.7: a message whose id another conversation used answered from that conversation's entry, and never run", file: DUR,
-    edits: [["filter((e) => canonical(e.conv) === canonical(inp.conv))", "slice()"]] },
+    edits: [["filter((e) => canonical(e.conv) === canonical(inp.conv) && !this.stood(D, e, inp))", "slice()"]] },
   // what a step lets go before it reads again: each fails the gate room
   { name: "room-texts-held", what: "the texts of the snapshot a commit was computed from are held at the read after it", file: DUR,
     edits: [["    letGo([D.state, ...D.records.values()]);\n", ""]] },
@@ -2935,18 +2935,18 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
   const counted = (h: DurT.HandOff) => {
     // (the harness sees for itself what was handed before, by any run: `again` is the runtime's own word)
     const before = h.keys.some((k) => handed.has(k)), count = counts, named = counts?.ids;
-    // (f9-redelivery-proof.md, 9.7: a broker's adapter applies an answer that it gets again to nothing, so that is no copy)
-    const broker = !!pair.service.broker?.[h.queue.port]?.redeliver, copies = broker ? 0 : h.keys.length;
-    for (const k of h.keys) { if (handed.has(k) && !broker) copyOn(h.queue.port, "sure"); handed.add(k); }
+    // (Theorem 1' (b): a broker's adapter applies an answer that it gets again to nothing, so that is no copy; any other message is one)
+    const absorbed = !!pair.service.broker?.[h.queue.port]?.redeliver && h.messages.length === 1 && ["Ack", "Nack"].includes(h.messages[0].msg), copies = absorbed ? 0 : h.keys.length;
+    for (const k of h.keys) { if (handed.has(k) && !absorbed) copyOn(h.queue.port, "sure"); handed.add(k); }
     counts = undefined;
     const D = store.read(entity), held = h.keys.map((k) => { const x = D.records.get(k); return x?.kind === "outbox" ? mod.D.messageOf(x) : null; });
     if (JSON.stringify(held) !== JSON.stringify(h.messages)) log.copies.push(`the messages handed on '${h.queue.port}' are not those of the unit ${h.keys.join(", ")}: ${JSON.stringify(h.messages)}, and the store holds ${JSON.stringify(held)}`);
     // (read from the store's own list, not by the runtime's `headUnit`)
     const waits = (D.state?.man.live ?? []).flatMap((e) => { const x = D.records.get(e.key); return e.kind === "outbox" && e.status === "unsettled" && x?.kind === "outbox" && x.queue.port === h.queue.port && JSON.stringify(x.queue.conv ?? null) === JSON.stringify(h.queue.conv ?? null) ? [{ key: e.key, x }] : []; });
-    const oldest = Math.min(...waits.map((w) => w.x.v)), first = waits.filter((w) => w.x.v === oldest).sort((a, b) => a.x.j - b.x.j).map((w) => w.key);
+    const oldest = Math.min(...waits.map((w) => w.x.v)), first = waits.filter((w) => w.x.v === oldest).sort((a, b) => a.x.j - b.x.j).filter((w, n, all) => !n || !all[0].x.alone).map((w) => w.key);
     if (JSON.stringify(first) !== JSON.stringify(h.keys)) log.copies.push(`the unit handed on ${JSON.stringify(h.queue)} is not the first of that queue not yet settled: ${h.keys.join(", ")}, and the store holds ${first.join(", ")}`);
     if (!h.again) {
-      if (before && !broker) log.copies.push(`the unit ${h.keys.join(", ")} handed again on '${h.queue.port}' as a first hand-off, its copies uncounted`);
+      if (before && !absorbed) log.copies.push(`the unit ${h.keys.join(", ")} handed again on '${h.queue.port}' as a first hand-off, its copies uncounted`);
       return;
     }
     const [prev, last] = lastCommits.length === 2 ? lastCommits : [undefined, lastCommits[0]];
@@ -2954,9 +2954,9 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
     const spent = (m: DurT.Monitors | undefined) => (m?.dup ?? []).reduce((a, b) => a + b, 0);
     const missed = beyondBy;
     const delta = spent(P?.mon) - (Q ? spent(Q.mon) : 0);
-    if (broker ? missed > 0 || (last?.commit.step === "observation" && delta > 0) : !last || last.commit.step !== "observation" || delta + missed !== copies)
+    if (absorbed ? missed > 0 || (last?.commit.step === "observation" && delta > 0) : !last || last.commit.step !== "observation" || delta + missed !== copies)
       log.copies.push(`the unit ${h.keys.join(", ")} handed again on '${h.queue.port}' with no count of its ${h.keys.length} copies by the commit before it (${last?.commit.step ?? "none"}: ${delta} spent, ${missed} beyond)`);
-    else if (!broker && JSON.stringify(named) !== JSON.stringify(held.map((x) => x?.id))) log.copies.push(`the count before the unit ${h.keys.join(", ")} is handed again on '${h.queue.port}' names ${JSON.stringify(named)}, and its messages are ${JSON.stringify(held.map((x) => x?.id))}`);
+    else if (!absorbed && JSON.stringify(named) !== JSON.stringify(held.map((x) => x?.id))) log.copies.push(`the count before the unit ${h.keys.join(", ")} is handed again on '${h.queue.port}' names ${JSON.stringify(named)}, and its messages are ${JSON.stringify(held.map((x) => x?.id))}`);
     if (count && count.port !== h.queue.port) log.copies.push(`the count before the unit ${h.keys.join(", ")} is handed again on '${h.queue.port}' is of the port '${count.port}'`);
     const fs = dr.inner.sem.faults;
     for (const [j, n] of (P?.mon.dup ?? []).entries()) if (fs[j]?.n !== "any" && n > (fs[j]?.n as number)) log.copies.push(`the dup budget ${j} spent ${n} times, past its ${String(fs[j]?.n)}`);
@@ -12564,7 +12564,7 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
   type Cmd = Parameters<DurT.DurableRuntime["settleUnit"]>[1];
   const nameOf = (h: DurT.HandOff | undefined): string => h?.unit ?? "";
   /** the name of the unit of the outbox entry `o`, read from the store */
-  const nameIn = (st: StoreT.Store, o: StoreT.OutboxEntry): string => `U:${o.v}:${o.queue.port}:${crypto.createHash("sha256").update(mod.S.canonical([st.id(), o.queue] as unknown as StoreT.Json)).digest("hex")}:${o.c}`;
+  const nameIn = (st: StoreT.Store, o: StoreT.OutboxEntry): string => `U:${o.v}:${o.queue.port}:${crypto.createHash("sha256").update(mod.S.canonical([st.id(), o.queue] as unknown as StoreT.Json)).digest("hex")}:${o.c}${o.alone ? `:${o.j}` : ""}`;
   const cmd = (h: DurT.HandOff | undefined, as: "taken" | "lost", o: Partial<Cmd> = {}): Cmd => ({ unit: nameOf(h), as, reason: "the peer's operator says so", log: () => {}, at: "2026-12-23T00:00:00.000Z", ...o });
   const beyond = /handed again on 'log'.*beyond the port's dup budget/;
 

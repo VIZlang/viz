@@ -652,11 +652,13 @@ log (a settlement, a step), and nothing else is.
 ### 4.5 Lemma U: what the transport can realize
 
 The HTTP adapter hands the messages one commit appended to one queue as one unit, one unit at a time per queue, the
-next only after the previous one's settlement is committed (durable-proof.md 3.5, decisions Q1 and Q9). A peer
+next only after the previous one's settlement is committed (durable-proof.md 3.5, decisions Q1 and Q9). On a port with
+`redeliver` each message is a unit of its own (Q1 as amended). A peer
 therefore cannot take a message of the component before an earlier one of its queue, nor take part of a unit. Call a
 run **realizable** when, on every queue from the component, (U1) its messages leave the queue (by `env_receive` or
-`lose`) in the order they joined it, and (U2) the messages one step appended to it leave with one fate, all taken or
-all lost. `R_d(P)` is the set of realizable runs in `Runs_d(P)`.
+`lose`) in the order they joined it, and (U2) the messages of one unit leave with one fate, all taken or
+all lost: those one step appended to it, or, on a port with `redeliver`, one message, of which (U2) says nothing. So on
+such a port a run with only a part of a step's messages taken is realizable too. `R_d(P)` is the set of realizable runs in `Runs_d(P)`.
 
 **Lemma U.** For every execution of the durable runtime over the HTTP adapter under the hypotheses of Theorem 1, the
 run `ρ` that Theorem 1 constructs is realizable.

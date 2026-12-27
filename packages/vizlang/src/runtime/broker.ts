@@ -32,8 +32,9 @@ export interface Over extends Placed { how: How | "ack"; d: number; first?: Firs
 /** The end `how` of the message that was held */
 export const endOf = (k: Kept, how: Over["how"], d: number): Over => ({ how, d, ...(k.first ? { first: k.first } : {}), ...(k.c !== undefined ? { c: k.c } : {}), ...(k.e !== undefined ? { e: k.e } : {}), ...(k.own ? { own: k.own } : {}), ...(k.came !== undefined ? { came: k.came } : {}) });
 /** An answer on its way: the delivery that it answers. `off`: the queue that it left before it settled, at a contract timeout or since a later
- *  message of the peer, or a later answer that settled, says that the peer has passed it. `h`: it settled as `unknown`, and waits for the word of another (L5). `had`: a later one was refused, or a later `Nack` taken, so it did not end the message */
-export interface Answered extends Named { ack: boolean; off?: string; h?: 1; had?: 1 }
+ *  message of the peer, or a later answer that settled, says that the peer has passed it. `h`: it settled as `unknown`, and waits for the word of another (L5). `had`: a later one was refused, or a later `Nack` taken, so it did not end the message. `in`: the
+ *  step that took the delivery sent it, so a proof assumes that it comes in time (`answer_in_time`) */
+export interface Answered extends Named { ack: boolean; off?: string; h?: 1; had?: 1; in?: 1 }
 
 export interface Ledger {
   /** by queue: the message that the broker holds */

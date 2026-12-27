@@ -31,7 +31,7 @@ export interface StepSpec {
   /** the kind of step, its input (none for a timer, a settlement, an observation commit), its response and trace entry */
   step: string; input?: Input | null; response?: Json; trace?: Json;
   /** the messages the step sent, in order */
-  outbox?: { queue: Queue; message: Json }[];
+  outbox?: { queue: Queue; message: Json; alone?: true }[];
   /** the response index of the payload of `read`'s state record: the keys of the commit records it names */
   index: ReadonlySet<RecordKey>;
   /** acked(x): the commit records whose input the executor acknowledged since its last commit on `x` */
@@ -128,13 +128,20 @@ function heldAfterR4(s: StepSpec): Map<RecordKey, number> {
   return out;
 }
 
+/** Q1 (durable-proof.md 3.5, PUBLISH line 2): the first unit of a queue, of its unsettled entries `es`: of the oldest commit that has one, the first entry
+ *  where it goes alone, and otherwise all of them. In order */
+export function firstUnit(es: OutboxEntry[]): OutboxEntry[] {
+  const [h, ...more] = [...es].sort((a, b) => a.v - b.v || a.j - b.j);
+  return !h ? [] : h.alone ? [h] : [h, ...more.filter((e) => e.v === h.v && e.c === h.c)];
+}
+
 /**
  * R6's mark and lift (durable-op6.md 2.3 and 6.2). The tombstones of the read's manifest, less the generations whose
  * stop record the listing before the read found (a tombstone left with none goes); and, on a commit computed from a
  * state record of a lower generation, a tombstone for every key of the read's live set that a lower run may still act
  * on and whose receiver cannot be fenced: a commit record with an input from a client outside VIZ (`from` unset) that
- * is `pending`, or `acknowledged` within the response index; and the unsettled entries of the head unit (the oldest
- * commit with one) of each queue to a peer outside VIZ. Its generations: those from the record's generation (its
+ * is `pending`, or `acknowledged` within the response index; and the unsettled entries of the head unit (`firstUnit`)
+ * of each queue to a peer outside VIZ. Its generations: those from the record's generation (its
  * commit record's `gen`; every generation when that record is gone, a superset) to `g - 1` that fenced the store and
  * whose stop record was not found. A later takeover adds its range to a tombstone already there.
  */
@@ -153,22 +160,20 @@ function tombstones(s: StepSpec, readGen: number): Tombstone[] {
       const was = tomb.get(e.key);
       tomb.set(e.key, { key: e.key, ...extra, hash: was?.hash ?? e.hash, gens: [...new Set([...(was?.gens ?? []), ...gens])].sort((a, b) => a - b) });
     };
-    // the head unit of each queue: the unsettled entries of its oldest commit that has one
-    const heads = new Map<string, { v: number; c: CommitId }>();
+    // the head unit of each queue
+    const queues = new Map<string, OutboxEntry[]>();
     for (const e of Lr) {
       const r = D.records.get(e.key);
       if (e.kind !== "outbox" || e.status !== "unsettled" || r?.kind !== "outbox") continue;
-      const q = canonical(r.queue), h = heads.get(q);
-      if (!h || r.v < h.v) heads.set(q, { v: r.v, c: r.c });
+      const q = canonical(r.queue), es = queues.get(q);
+      if (es) es.push(r); else queues.set(q, [r]);
     }
+    const heads = new Set([...queues.values()].flatMap((es) => firstUnit(es).map((r) => outboxKey(r.v, r.c, r.j))));
     for (const e of Lr) {
       const r = D.records.get(e.key);
       if (e.kind === "commit" && e.input && r?.kind === "commit" && r.input && r.input.from === undefined
         && (e.input.status === "pending" || s.index.has(e.key))) mark(e, { input: [...e.input.ids] });
-      if (e.kind === "outbox" && e.status === "unsettled" && r?.kind === "outbox" && r6.outside(r.queue)) {
-        const h = heads.get(canonical(r.queue));
-        if (h && h.v === r.v && h.c === r.c) mark(e, { queue: r.queue });
-      }
+      if (e.kind === "outbox" && e.status === "unsettled" && r?.kind === "outbox" && r6.outside(r.queue) && heads.has(e.key)) mark(e, { queue: r.queue });
     }
   }
   return [...tomb.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -224,7 +229,7 @@ export function prepare(s: StepSpec): Txn {
   for (const k of K) m.delete(k);
 
   const v = (read?.v ?? 0) + 1, c = s.c;
-  const outbox: OutboxEntry[] = (s.outbox ?? []).map((o, i) => ({ kind: "outbox", v, c, j: i + 1, queue: o.queue, message: o.message }));
+  const outbox: OutboxEntry[] = (s.outbox ?? []).map((o, i) => ({ kind: "outbox", v, c, j: i + 1, queue: o.queue, message: o.message, ...(o.alone ? { alone: true as const } : {}) }));
   const input = s.input ?? null;
   const ck = commitKey(v, c);
   m.set(ck, { key: ck, hash: "", kind: "commit", input: input ? { ids: [...input.ids], status: "pending" } : null });

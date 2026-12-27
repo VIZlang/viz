@@ -27,7 +27,7 @@
 //     step; a unit receipt (one message of a queue, or several) is taken in one commit or not at all (3.7, Q1,
 //     EA5).
 //   - PUBLISH (3.5): one publisher per queue, sequential (Q9): it hands the first unit (every unsettled entry of the
-//     oldest commit with one on the queue, Q1), checks, and hands the next only once the settlement of that unit is
+//     oldest commit with one on the queue, Q1; or the first one alone, on a port with `redeliver`), checks, and hands the next only once the settlement of that unit is
 //     committed. A transport that cannot tell whether the peer took a unit answers `unknown`: the unit stays in
 //     flight (never settled `lost`, roadmap-1.0.md Q3, D-FT-1). A `lost` answer (this attempt never written) settles a
 //     unit only when no other attempt may have reached the receiver: not after an attempt of this run answered
@@ -67,7 +67,7 @@ import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds, same } from "../
 import { refuseClauses } from "../frontend.js";
 import { HookError, breachOf, brokenBy, calledSafely, giveNotice, hear, heardAs, heldBy, isA, line, optionsOver, rejected, writtenTo } from "../hooks.js";
 import {
-  canonical, check, commitId, commitKey, holdsWait, letGo, mayAct, newNonce, outboxKey, prepare, sha256, stopLifts, type StepSpec,
+  canonical, check, commitId, commitKey, holdsWait, letGo, mayAct, newNonce, outboxKey, prepare, sha256, firstUnit, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
 } from "../store/index.js";
 
@@ -259,7 +259,7 @@ export function payloadOf(S: StateRecord | null, entity = ""): Payload | null {
  *  transport does not say, and the peer learned binds */
 export interface Peer { store: string; generation: number; verified?: boolean }
 
-/** A unit handed to the transport (3.5): the messages of one queue that one commit sent, in order. */
+/** A unit handed to the transport (3.5): the messages of one queue that one commit sent, in order; on a port with `redeliver`, one message. */
 export interface HandOff {
   entity: string;
   queue: Queue;
@@ -397,7 +397,8 @@ export interface DurableOptions extends Omit<RuntimeOptions, "output" | "onBreac
    *  handed again to it is counted against the `dup` budgets of its port before it is handed. Default (Q16): every
    *  receiver but a VIZ peer, one that has answered a hand-off on the port with its fencing headers (the instance's
    *  `peers`, or the one store that answered every attempt of the unit where none is learned yet): a VIZ peer answers a
-   *  copy from its record and acts on none; a receiver not heard from yet is counted */
+   *  copy from its record and acts on none; a receiver not heard from yet is counted. On a port with `redeliver` an `Ack` or a `Nack` is never
+   *  counted (A8); of another message, `false` says that the adapter ignores one whose `Message-Id` it has taken, and then none is out of place */
   copies?: (q: Queue) => boolean;
   /** item 9 (item9-proof.md 3.13), for a run whose adapter does not tell its callers apart: `false`, a store with ids on record by caller is
    *  refused at the start (`CallersUnnamed`); `true`, it is served all the same, with a notice. Not given: the run does not look for them */
@@ -680,8 +681,8 @@ const marked = (D: Snapshot): boolean => (D.state?.payload as StoredPayload | un
 const queueKey = (q: Queue) => canonical(q as unknown as Json);
 /** The name of a unit of the store `sid`, given its entries, or those a lazy receipt left of it (durable-op6.md 11.5): the commit
  *  that sent it and its queue, which each of them holds. The queue is there by its port and a hash: the key of a conversation may
- *  be personal data, and the name goes to standard error where the host has no hook */
-const unitName = (sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${e!.queue.port}:${sha256([sid, e!.queue] as unknown as Json)}:${e!.c}`;
+ *  be personal data, and the name goes to standard error where the host has no hook. One that goes alone has its number too: the commit put others there */
+const unitName = (sid: string, [e]: readonly OutboxEntry[]): string => `U:${e!.v}:${e!.queue.port}:${sha256([sid, e!.queue] as unknown as Json)}:${e!.c}${e!.alone ? `:${e!.j}` : ""}`;
 const emptyMon = (): Monitors => ({ seen: {}, last: {}, dup: [] });
 /** the messages turned away on `port` (`Monitors.turned`) */
 const turnedOn = (mon: Monitors, port: string): string[] => (mon.turned && own(mon.turned, port)) ?? [];
@@ -1799,7 +1800,7 @@ export class DurableRuntime {
       const itself = !again && !!inp?.content && this.redelivers(inp) && inp.ids.every((id, k) => this.inner.knows(P.inst, inp.port, sent(id, k)));
       if (!again && !itself) { if (inp?.content) this.used(x, D, P, inp); }
       if (inp && (inp.retry || ag) && inp.ids.length && !again) {
-        const mine = entriesOf(P.index, inp.port).filter((e) => canonical(e.conv) === canonical(inp.conv));
+        const mine = entriesOf(P.index, inp.port).filter((e) => canonical(e.conv) === canonical(inp.conv) && !this.stood(D, e, inp));
         // the last commit that took them: a copy of a message (the same id) committed after it answers for it
         const last = (ids: string[]) => [...mine].reverse().find((e) => ids.every((id, k) => e.ids.includes(id) && (!itself || this.isOf(D, e, id, inp.content![k]))));
         const { hit, ids: entryIds } = this.asked(x, D, inp, last(inp.ids), mine);
@@ -2032,15 +2033,16 @@ export class DurableRuntime {
     const last = ds[ds.length - 1];
     // a stale firing of a timer or timeout changes nothing: it commits nothing, as a refusal; a unit stops at the member
     // that is deferred, or whose step is refused, and is then refused whole
-    // (F9': nor does a message of a broker that made no step, or a report that says nothing new, commit anything)
-    const still = !unit && !!inp && !!last && this.redelivers(inp) && noStep(last);
+    // (F9': nor does a message of a broker that made no step, or a report that says nothing new, commit anything; nor a unit of such messages, whose answer is that it was
+    //  taken, and none on record: the record of the step that a message did make is the one that answers for it)
+    const still = !!inp && !!last && this.redelivers(inp) && ds.every(noStep), whole = unit && !still;
     const refused = still || thrown !== undefined || !last || last.outcome === "violation" || last.outcome === "deferred" || (!inp && last.outcome === "discarded");
     // nothing of a refused unit is committed; what its attempt observed of the world is, as a single refused step's
     // (PO11 (i), `Runtime.observed`)
-    let inst = refused && unit ? this.inner.observed(x, P.inst, cap.occ) : this.inner.exportInstance(x);
+    let inst = refused && whole ? this.inner.observed(x, P.inst, cap.occ) : this.inner.exportInstance(x);
     // L0-F11: the peer sent the messages of a unit deferred past the bound of its queue, and moved by them: a sender
     // outside VIZ may give them up
-    if (refused && unit && inp?.msgs && thrown === undefined && last?.outcome === "deferred" && last.reason === "receipt")
+    if (refused && whole && inp?.msgs && thrown === undefined && last?.outcome === "deferred" && last.reason === "receipt")
       inst = this.inner.turnedAway(x, inst, inp.port, inp.key, inp.msgs);
     // PO11 (i): an occurrence already recorded is not recorded or reported again (`sift`): a unit refused whole keeps
     // the timers and the lag ledger before it, so its retry, and any step after it, finds the same deadline past its lag
@@ -2048,17 +2050,19 @@ export class DurableRuntime {
     const breach = sifted.breach;
     known = sifted.known;
     // the identities the commit records (one identified by its attempt, A4, only for a unit refused whole: its id)
-    const occ = refused && unit ? sifted.occ : sifted.occ.filter((o) => !o.startsWith("A4|"));
+    const occ = refused && whole ? sifted.occ : sifted.occ.filter((o) => !o.startsWith("A4|"));
     if (refused) {
-      answer = unit ? { outcome: "refused", deliveries: ds, turned: last } : last;
+      answer = !unit ? last : still ? { outcome: "taken", deliveries: ds } : { outcome: "refused", deliveries: ds, turned: last };
       // a unit refused whole records its occurrences under an id from their identities, the same at every attempt
-      const id = unit && occ.length ? occurrenceId(x, occ) : undefined;
+      const id = whole && occ.length ? occurrenceId(x, occ) : undefined;
       // line 5: an observation commit, when the monitors recorded something (Q17)
-      if (canonical(inst as unknown as Json) !== canonical(P.inst as unknown as Json) || breach.length || (!unit && cap.told.length)) {
+      // (R3: it answers its message for good, so it raises the fence as a retry that is answered from the record does)
+      const raises = still && inp!.from !== undefined && inp!.generation !== undefined && inp!.generation > (own(P.fence, inp!.from) ?? 0);
+      if (raises || canonical(inst as unknown as Json) !== canonical(P.inst as unknown as Json) || breach.length || (!whole && cap.told.length)) {
         // (a notice of a broker's port is told by the commit that has it, also where nothing else changed) a refused step's instance is its attempt's (it observed); a unit refused whole keeps the one before, with what
         // its attempt observed
-        const c = yield* this.commitSteps(x, D, r6, P, inst, { step: "observation", breach, ...(id !== undefined ? { id } : {}), ...(occ.length ? { occ } : {}), ...(unit ? {} : { broke: cap.told }), ...(last?.inferred && !unit ? { trace: { inferred: last.inferred } as unknown as Json } : {}) });
-        committed = { c, id: id ?? c, breach, ...(occ.length ? { occ } : {}), broke: unit ? [] : brokenIn(c, cap.told) };
+        const c = yield* this.commitSteps(x, D, r6, P, inst, { step: "observation", breach, ...(id !== undefined ? { id } : {}), ...(occ.length ? { occ } : {}), ...(whole ? {} : { broke: cap.told }), ...(raises ? { took: { store: inp!.from!, generation: inp!.generation! } } : {}), ...(last?.inferred && !whole ? { trace: { inferred: last.inferred } as unknown as Json } : {}) });
+        committed = { c, id: id ?? c, breach, ...(occ.length ? { occ } : {}), broke: whole ? [] : brokenIn(c, cap.told) };
       }
       // the refusal's answer (none when the step threw: its error is thrown)
       if (thrown === undefined) shaped = shape(answer, null);
@@ -2260,6 +2264,13 @@ export class DurableRuntime {
       if (was && kept !== undefined && kept !== was.content()) throw new IdReuse(x, inp.port, inp.ids[was.k]);
     });
     return { hit: own, ids: own.ids.map((id) => { const w = before(id); return w ? inp.ids[w.k] : id; }) };
+  }
+
+  /** whether the entry `e` is of a unit of several messages of a broker in which the one message of `inp` made no step: the record of its own step answers for it */
+  private stood(D: Snapshot, e: IndexEntry, inp: Inp): boolean {
+    if (inp.ids.length !== 1 || e.ids.length < 2 || !this.redelivers(inp)) return false;
+    const r = D.records.get(e.key), a = r?.kind === "commit" ? responseOf(r) : null, d = a && "deliveries" in a ? a.deliveries[e.ids.indexOf(inp.ids[0])] : undefined;
+    return !!d && noStep(d);
   }
 
   /** whether the entry `e` has the message `id` with this content, or does not say */
@@ -2599,7 +2610,8 @@ export class DurableRuntime {
     const readIndex = new Set(Object.values(P.index).flatMap((es) => es.map((e) => e.key)));
     let spec: StepSpec = {
       read: D, c, g: this.g, payload: payload as unknown as Json, step: o.step, input: o.input ?? null, response: o.response === undefined ? null : JSON.stringify(o.response), trace: o.trace === undefined ? null : JSON.stringify(o.trace),
-      outbox: (o.sent ?? []).map((s) => ({ queue: this.queueOf(s), message: JSON.stringify(s) })),
+      // (Q1: a broker's adapter gets each message in a request of its own, with the names of the delivery that an answer is about)
+      outbox: (o.sent ?? []).map((s) => ({ queue: this.queueOf(s), message: JSON.stringify(s), ...(this.fromBroker(s.port) ? { alone: true as const } : {}) })),
       index: readIndex, acked: m.acked, firstOfRun: !m.committed, settles: o.settles, settledBy, r6,
       // R4's lift: only an echo of this store's generation (a store id is part of the echo: an echo of another store,
       // where the sender's peer changed, lifts nothing; a choice where the design is silent)
@@ -2773,7 +2785,7 @@ export class DurableRuntime {
     }
     return [...qs].sort();
   }
-  /** the first unit of queue `qk` in `D`: the unsettled entries of the oldest commit that has one, in order (Q1) */
+  /** the first unit of queue `qk` in `D` (`firstUnit`, Q1) */
   private headUnit(D: Snapshot, qk: string): { keys: RecordKey[]; entries: OutboxEntry[]; queue: Queue } | null {
     const es: OutboxEntry[] = [];
     for (const e of D.state?.man.live ?? []) {
@@ -2781,9 +2793,24 @@ export class DurableRuntime {
       if (e.kind === "outbox" && e.status === "unsettled" && r?.kind === "outbox" && queueKey(r.queue) === qk) es.push(r);
     }
     if (!es.length) return null;
-    es.sort((a, b) => a.v - b.v || a.j - b.j);
-    const unit = es.filter((e) => e.v === es[0].v && e.c === es[0].c);
+    const unit = firstUnit(es);
     return { keys: unit.map((e) => outboxKey(e.v, e.c, e.j)), entries: unit, queue: unit[0].queue };
+  }
+
+  /** Theorem 1' (4.3): whether a copy of the entry `e` of the unit `u` changes nothing at its receiver, whoever that is: an answer that names its delivery, to the broker of a port with `redeliver` (A8 of
+   *  f9-redelivery-proof.md). One of a unit of several goes without those names */
+  private absorbed(e: OutboxEntry, u: { entries: readonly OutboxEntry[] }): boolean {
+    if (u.entries.length > 1 || !this.fromBroker(e.queue.port)) return false;
+    const o = messageOf(e);
+    return (o.msg === "Ack" || o.msg === "Nack") && o.answers !== undefined;
+  }
+  /** Theorem 1' (a): whether `D` has a later unsettled entry of the commit of `u` on its queue */
+  private waitsBehind(D: Snapshot, u: { entries: readonly OutboxEntry[] }): boolean {
+    const l = u.entries[u.entries.length - 1], q = queueKey(l.queue);
+    return (D.state?.man.live ?? []).some((e) => {
+      const r = D.records.get(e.key);
+      return e.kind === "outbox" && e.status === "unsettled" && r?.kind === "outbox" && r.v === l.v && r.c === l.c && r.j > l.j && queueKey(r.queue) === q;
+    });
   }
 
   private pub(x: string, qk: string, queue?: Queue): Pub {
@@ -2904,8 +2931,7 @@ export class DurableRuntime {
       const learned = p.heard.ok && p.heard.store !== undefined && (peer === undefined || p.heard.store === peer);
       const at = m.expect, turn = p.token;
       // (F9', 9.7: a broker's adapter applies an answer to the delivery that it names, so the same one again acts on nothing)
-      if (again && !this.opts.copies && this.fromBroker(u.queue.port)) asked = false;
-      const count = again && (asked ??= !!(this.opts.copies ? this.opts.copies(u.queue) : !learned));
+      const count = again && !u.entries.every((e) => this.absorbed(e, u)) && (asked ??= !!(this.opts.copies ? this.opts.copies(u.queue) : !learned));
       // (asked before anything is reserved, as `copies` is: one that throws leaves the publisher free, and x owed)
       binds ??= this.opts.binds?.(u.queue.port) === true;
       // (the host may have taken an entry from `copies` or `binds`. One that handed a unit of this queue has done this
@@ -3105,16 +3131,19 @@ export class DurableRuntime {
    * released (null: none, within the budget, or one this run reported), also when the check after the commit throws.
    */
   private *countSteps(s: { done?: PendingBreach | null }, x: string, D: Snapshot, r6: { outside: (q: Queue) => boolean; fenced: readonly number[]; stopped: ReadonlySet<number> }, p: Pub, u: { keys: RecordKey[]; entries: OutboxEntry[]; queue: Queue }): Gen<void> {
-    const m = this.mem(x), at = m.expect, port = u.queue.port, ids = u.entries.map((e) => messageOf(e).id), unit = unitName(this.sid, u.entries);
+    const m = this.mem(x), at = m.expect, port = u.queue.port, ids = u.entries.filter((e) => !this.absorbed(e, u)).map((e) => messageOf(e).id), unit = unitName(this.sid, u.entries);
     const release = this.enter(x);
     let found: PendingBreach | null = null;
     try {
       const P = this.payloadOf(D);
       const mon = json(P.mon);
-      const missed = this.spend(mon, port, ids.length);
+      const missed = this.spend(mon, port, ids.length), broker = this.fromBroker(port);
+      // Theorem 1' (a): a message that goes alone, handed again while a later one of its step waits, comes before that one, and the model's copies come after all of them
+      const out = this.waitsBehind(D, u) && !this.inner.sem.ports.find((p) => p.name === port)!.contract.orderNone;
       // (one id, one text: neither says how many copies there were, or what is left of the unit, which each count's trace does)
-      const breach = missed ? [`the unit ${unit} handed again on '${port}', beyond the port's dup budget (Theorem 1': the runtime counts as copies every unit it hands again to a receiver that may act on copies)`] : [];
-      const id = missed ? findingId(x, port, u.queue.conv ?? null, [unit], "copies beyond the budget") : undefined, had = P.breaches.find((e) => e.id === id);
+      const cure = broker ? ". Where the adapter of the port ignores a message whose Message-Id it has taken, the option 'copies' says so, and no copy is counted (a 'dup' budget on the port would be one of its deliveries too)" : "";
+      const breach = out ? [`the unit ${unit} handed again on '${port}' while a later message of the same step waits${missed ? ", and beyond the port's dup budget" : ""}: a copy out of place, which no run of the model has there, whatever the port's dup budget (Theorem 1')${cure}`] : missed ? [`the unit ${unit} handed again on '${port}', beyond the port's dup budget (Theorem 1': the runtime counts as copies every unit it hands again to a receiver that may act on copies)${cure}`] : [];
+      const id = out ? findingId(x, port, u.queue.conv ?? null, [unit], missed ? "a copy out of place, beyond the budget" : "a copy out of place") : missed ? findingId(x, port, u.queue.conv ?? null, [unit], "copies beyond the budget") : undefined, had = P.breaches.find((e) => e.id === id);
       if (id !== undefined && !m.reported.has(id)) found = had ?? { id, breach };
       // the commit record's trace entry names the copies it counted (the audit of Q16's count), and the finding of those
       // beyond the budget

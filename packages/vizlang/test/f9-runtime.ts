@@ -12,10 +12,12 @@ import os from "node:os";
 import path from "node:path";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { MemoryStore } from "../src/runtime/store/memory.js";
+import { Engine } from "../src/runtime/store/engine/index.js";
 import { DurableRuntime } from "../src/runtime/durable/index.js";
 import { serveDurable, serveHttp } from "../src/runtime/http.js";
 import { type InstanceData, type Outbound, Runtime } from "../src/runtime/index.js";
 import { type Mutation, eachMutant } from "./mutant.js";
+import { Emu } from "./durable-engine-fs.js";
 
 const MUTATE = process.argv[2] === "--mutations", ONLY = process.argv[MUTATE ? 3 : 2];
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-f9rt-"));
@@ -67,7 +69,7 @@ interface Host {
   /** the notices of the runtime about its broker */
   notices: string[];
   /** over HTTP, where a request may be answered from the record of its id */
-  http?: true; /** its answers have no events (`authenticate`), so no `inferred` */ hides?: true;
+  http?: true; /** its answers have no events (`authenticate`), so no `inferred`: the notice that says so is read as part of the answer */ hides?: true;
   /** the run starts again after each move */
   starts?: true;
   /** it takes requests with the fencing headers of a VIZ peer (`Named.peer`) */
@@ -88,10 +90,10 @@ const eventText = (e: { port: string; dir: string; msg: string }) => `${e.port}$
 const heads = (p?: { places: number; at: number }) => p && `${p.places}; at=${p.at}`;
 
 /** the runtime under test: ours, or the copy that a mutation is in (its adapters, and not only its steps) */
-interface Under { Runtime: typeof Runtime; DurableRuntime: typeof DurableRuntime; MemoryStore: typeof MemoryStore; serveHttp: typeof serveHttp; serveDurable: typeof serveDurable }
-const OURS: Under = { Runtime, DurableRuntime, MemoryStore, serveHttp, serveDurable };
+interface Under { Runtime: typeof Runtime; DurableRuntime: typeof DurableRuntime; MemoryStore: typeof MemoryStore; Engine: typeof Engine; serveHttp: typeof serveHttp; serveDurable: typeof serveDurable }
+const OURS: Under = { Runtime, DurableRuntime, MemoryStore, Engine, serveHttp, serveDurable };
 
-const ABOUT = /: (message_not_run|message_run_as_copy|dead_letter_after_ack|dead_letter_again|dead_letter_out_of_order|dead_letter_inferred|acknowledged_dead): |broke the property/;
+const ABOUT = /: (message_not_run|message_run_as_copy|dead_letter_after_ack|dead_letter_again|dead_letter_out_of_order|dead_letter_inferred|acknowledged_dead|answer_in_time|broker_sends_lost|broker_sends|broker_places|message_id_reused|message_replaced|message_dropped|acknowledged_again|ack_refused|nack_refused|report_before_upgrade): |broke the property/;
 async function inProcess({ Runtime: R }: Under, p: Program, stored: boolean): Promise<Host> {
   const notices: string[] = [], onNotice = (text: string) => { if (ABOUT.test(text)) notices.push(text); };
   const gen = await generated(p), breaches: string[] = [], violations: string[] = [], answers: Answer[] = [];
@@ -180,11 +182,12 @@ async function overHttp(U: Under, p: Program, kind: "http" | "durable" | "restar
   const ids = new Set<string>();
   // (a run tells at its start what the one before could not note that it told. Any other notice of the same text is another one)
   let starting = false;
+  const every: string[] = [];
   // (`serveDurable` has it among its options, which are one object; `serveHttp` among those of the adapter, its last)
   const auth = asks ? { authenticate: () => { asked++; return "broker"; } } : {};
   const hooks = { externals,
     // (a run that ends before it could note that it told one tells it again)
-    onBreach: (_e: string, b: string[]) => { breaches.push(...b.filter((x) => !breaches.includes(x) && !OTHER.test(x))); }, ...(p.mute ? {} : { onViolation: (_e: string, v: { property?: string }, _d: unknown, id?: string) => { if (id === undefined || !ids.has(id)) violations.push(v.property ?? "?"); if (id !== undefined) ids.add(id); } }), onNotice: (text: string) => { if (ABOUT.test(text) && !(starting && notices.includes(text))) notices.push(text); }, onLost: () => {} };
+    onBreach: (_e: string, b: string[]) => { breaches.push(...b.filter((x) => !breaches.includes(x) && !OTHER.test(x))); }, ...(p.mute ? {} : { onViolation: (_e: string, v: { property?: string }, _d: unknown, id?: string) => { if (id === undefined || !ids.has(id)) violations.push(v.property ?? "?"); if (id !== undefined) ids.add(id); } }), onNotice: (text: string) => { if (ABOUT.test(text) && !(starting && every.includes(text))) { notices.push(text); every.push(text); } }, onLost: () => {} };
   // (a run that starts again may hand over its reply on `ctl` once more, which is no broker's port: it counts that as a copy)
   const OTHER = /^the unit U:\d+:ctl:/, store = new U.MemoryStore();
   let generation = 0;
@@ -210,19 +213,25 @@ async function overHttp(U: Under, p: Program, kind: "http" | "durable" | "restar
   };
   const post = async (where: string, id: string, o: Named): Promise<Got> => {
     posts++;
+    const had = notices.length;
     // (a request that is refused for its form reaches no runtime)
     last = { events: [] };
     const res = await fetch(`${rt.url}/v0/e/jobs/${o.msg ?? "Job"}${where}`, { method: "POST", body: JSON.stringify({ b: o.b ?? "#b" }),
       headers: { "content-type": "application/json", ...(id ? { "message-id": id, "idempotency-key": id } : {}), "conversation-key": o.key ?? "#k", ...(o.n !== undefined ? { "delivery-count": String(o.n) } : {}), ...(o.enq ? { "enqueue-id": o.enq } : {}), ...(o.rec ? { "delivery-receipt": o.rec } : {}), ...(o.reason ? { reason: o.reason } : {}), ...(o.peer ? { "viz-store": "s", "viz-generation": "1" } : {}) } });
     const body = (await res.json()) as Got & { events?: { port: string; dir: string; msg: string }[] };
     // (behind `authenticate` an answer has no events: they are read where the runtime gave them)
-    if (asks) { body.events = last.events as never; if (last.inferred) body.inferred = last.inferred; }
+    if (asks) body.events = last.events as never;
     const text = (body.events ?? []) as unknown as { port: string; dir: string; msg: string }[];
     const replayed = res.headers.get("idempotent-replayed") === "true";
     // (a step that is refused sends nothing, and its answer has its events)
     if (!replayed && body.outcome !== "violation") owe(o.key ?? "#k", text.filter((e) => e.port === "jobs" && e.dir === "!").length);
     await arrived();
     await again();
+    if (asks && last.inferred) {
+      // (the event that this answer leaves out is told by a notice, of the step that was taken or of the one that was not)
+      const at = notices.findIndex((t, k) => k >= had && t.includes(": dead_letter_inferred: "));
+      if (at >= 0) { body.inferred = last.inferred; if (notices[at].includes("the step of that next message was taken")) notices.splice(at, 1); }
+    }
     return { status: res.status, outcome: res.status === 400 || res.status === 404 ? "bad" : body.outcome, ...(body.reason ? { reason: body.reason } : {}), ...(replayed ? { replayed: true } : {}), ...(body.violated ? { violated: body.violated } : {}), ...(body.inferred ? { inferred: body.inferred } : {}), ...(res.headers.get("places") ? { places: res.headers.get("places")! } : {}), events: text.map(eventText) };
   };
   const places = async () => { const x = (await (await fetch(`${rt.url}/v0/e/jobs/~places`)).json()) as { places: number; at: number; error?: string }; if (x.error) throw new Error(x.error); return `${x.places}; at=${x.at}`; };
@@ -278,10 +287,10 @@ const short = (g: Got) => say({ ...g, reason: undefined });
 const kinds = (h: Host) => h.breaches.map((b) => b.split(":")[0]).join();
 const N1 = "redeliver on jobs, dead_letter 1 on jobs", N2 = "redeliver on jobs, dead_letter 2 on jobs", N3 = "redeliver on jobs, dead_letter 3 on jobs";
 const LETTER = "jobs~DeadLetter";
-/** A script written as its moves, each with what the host is told at it (`>`, breaches and notices; else nothing). `j#2:ack@e`: the send 2 of j, of the enqueue e, whose step sends an Ack, or fails (`throw`);
+/** A script written as its moves, each with what the host is told at it (`>`, breaches and notices; else nothing; `*`, a notice of a breach that was told before). `j#2:ack@e`: the send 2 of j, of the enqueue e, whose step sends an Ack, or fails (`throw`);
  *  `go`: a later step sends an Ack; `!j/purged@e`: a report; `taken`, `unknown`, `lost`: how the first answer settles */
 const scene = (name: string, p: Program, moves: string): Script => ({ name, p, async run(h, is) {
-  const kind = (x: string) => /(?:^|: )(\w+): /.exec(x)![1];
+  const kind = (x: string) => `${/(?:^|: )(\w+): /.exec(x)![1]}${x.includes("This breach was told before") ? "*" : ""}`;
   let b = 0, n = 0;
   for (const [k, x] of moves.split(" ").entries()) {
     const [move, want = ""] = x.split(">"), [mv, enq] = move.split("@"), of = enq ? { enq } : {}, m = /^(\w+)#(\d+):(\w+)$/.exec(mv);
@@ -622,8 +631,6 @@ const scripts: Script[] = [
     is([say(await h.report("j", { enq: "e2" })), kinds(h)], ["dead_letter", "answer_in_time"], "it is of the second");
   } },
   { name: "9.4: answer_in_time: the Ack followed a Nack of the same delivery, which is not the last, in one step: a proof excludes the dead letter", p: { faults: N2, max: 4, back: "P", regret: true, both: true, props: `property nd: never ${LETTER}` }, async run(h, is) {
-    // (`serveDurable` hands the two over as one unit, which this broker does not read: R14 in 9.12)
-    if (h.fences) return;
     next = "ack"; await h.send("j", { n: 1 }); await h.settle(); await h.settle("lost");
     next = "nack"; await h.send("j", { n: 2 });
     is([say(await h.report("j")), kinds(h), h.violations], ["dead_letter violated nd", "ack_refused,answer_in_time", ["nd"]], "the event, what it breaks, and the assumption");
@@ -670,8 +677,8 @@ const scripts: Script[] = [
   { name: "9.5: the report of a message that never came, while the broker holds a later one of its key, is out of order", p: { faults: `${N1}, loss any on jobs`, max: 4 }, async run(h, is) {
     next = "later"; await h.send("j2", { n: 1 });
     is([say(await h.report("j")), h.breaches, h.notices.map((x) => /: (\w+): /.exec(x)?.[1])], ["dead_letter", [], ["dead_letter_out_of_order"]], "the event at once, and a notice");
-    is([say(await h.report("j", { enq: "e" })), h.notices.length], ["ignored told", 1], "once");
-    is([say(await h.report("j3", { key: "#3" })), h.notices.length], ["dead_letter", 1], "one of a key that has no message");
+    is([say(await h.report("j", { enq: "e" })), h.notices.map((x) => /: (\w+): /.exec(x)?.[1])], ["ignored told", ["dead_letter_out_of_order", "dead_letter_again"]], "once; and the second one names an enqueue, as the first did not, so it may be of another");
+    is([say(await h.report("j3", { key: "#3" })), h.notices.length], ["dead_letter", 2], "one of a key that has no message");
   } },
   ...([["another message of the key showed it", {}, "nack", "inferred"], ["the next message can only come from the start", { two: true }, "later", "presumed"]] as const).flatMap(([why, o, how, end]) => [false, true].map((mute): Script => ({ name: `9.5: a dead letter that a delivery showed, whose own step throws, is told once (${why}${mute ? "; the host has no onViolation" : ""})`, p: { faults: N1, max: 4, props: `property nd: never ${LETTER}`, ...o, ...(mute ? { mute } : {}) }, async run(h, is) {
     next = how; await h.send("j", { n: 1 });
@@ -718,7 +725,43 @@ const scripts: Script[] = [
   scene("9.4: a broker that goes on sending after the Ack is told of, and each send that does not run too", { faults: N5, max: 4 }, "j#1:ack unknown j#2:ack>message_not_run j#3:ack>acknowledged_again,message_not_run j#4:ack>acknowledged_again,message_not_run"),
   scene("9.4: the same, and its next send is the last one", { faults: N5, max: 4 }, "j#1:ack unknown j#5:ack>acknowledged_again,message_not_run"),
   scene("9.4: the same, on a port with loss", { faults: `${N5}, loss 1 on jobs`, max: 4 }, "j#1:ack unknown j#2:ack>message_not_run j#3:ack>message_not_run j#4:ack>acknowledged_again,message_not_run"),
-  scene("L5: a held message that the broker does not have any more: each send that does not run is told, on each host", { faults: N5, max: 4, back: "P", regret: true, loose: true }, "j#1:nack go unknown j#2:ack>message_not_run j#3:throw>message_not_run j#4:ack>message_not_run"),
+  scene("L5: a held message that the broker does not have any more: each send that does not run is told, on each host", { faults: N5, max: 4, back: "P", regret: true, loose: true }, "j#1:nack go unknown j#2:ack>message_not_run j#3:throw>acknowledged_again,message_not_run j#4:ack>acknowledged_again,message_not_run"),
+  scene("L5: the same, on a port with loss", { faults: `${N5}, loss 1 on jobs`, max: 4, back: "P", regret: true, loose: true }, "j#1:nack go unknown j#2:ack>message_not_run j#3:throw>message_not_run j#4:ack>acknowledged_again,message_not_run"),
+  scene("9.6: a breach that was told of an enqueue before is told as a notice: a message is purged twice", { faults: N1, max: 4 }, "j#1:later !j/purged>message_dropped j#1:later !j/purged>message_dropped*"),
+  scene("9.6: a breach that was told of an enqueue before is told as a notice: a send of each enqueue is lost", { faults: N2, max: 4 }, "j#2:ack@e1>broker_sends_lost taken j#2:nack@e2>broker_sends_lost* taken !j@e2 j#1:nack@e3 !j/expired@e3>message_dropped j#1:nack@e4 !j/expired@e4>message_dropped*"),
+  scene("9.6: a report of the message, which had no name: the adapter gives Enqueue-Id from now on", { faults: N1, max: 4 }, "j#1:later go unknown !j !j@e2>dead_letter_again"),
+  scene("9.6: the same, and the step of the named enqueue failed", { faults: N1, max: 4 }, "j#1:nack taken !j j#1:throw@e2 !j@e2>dead_letter_again"),
+  scene("9.6: the same, and the first one was purged", { faults: N1, max: 4 }, "j#1:nack taken !j/purged>message_dropped j#1:throw@e2 !j@e2>dead_letter_again"),
+  scene("9.6: a report with no name of a message that had one", { faults: N1, max: 4 }, "j#1:nack@e1 taken !j@e1 j#1:throw !j>dead_letter_again"),
+  scene("9.6: with a name on both there is no doubt: one report again says nothing, and the next enqueue has its event", { faults: N1, max: 4 }, "j#1:nack@e1 taken !j@e1 !j@e1 j#1:throw@e2 !j@e2>broker_sends_lost"),
+  scene("9.6: a named enqueue that was given up is not the one with no name that had its Ack later", { faults: N1, max: 4 }, "j#1:nack@e2 taken !j@e2 j#1:ack taken !j@e2"),
+  scene("9.6: a breach that was told of an enqueue before is told as a notice: two named enqueues are purged, and none of their sends came", { faults: N2, max: 4 }, "!j/purged@e1>message_dropped !j/purged@e2>message_dropped*"),
+  scene("9.6: a breach that was told of an enqueue before is told as a notice: two named enqueues are reported after their Ack was taken", { faults: N1, max: 4 }, "j#1:ack@e1 taken !j@e1>acknowledged_dead j#1:ack@e2 taken !j@e2>acknowledged_dead*"),
+  scene("ack_refused: the Ack of a later step may come after the time of its delivery: a sound broker refuses it", { faults: N2, max: 4 }, "j#1:later go lost j#2:ack lost>ack_refused"),
+  scene("ack_refused: the same, for the Ack of the last delivery", { faults: N1, max: 4 }, "j#1:later go lost !j k#1:ack lost>ack_refused"),
+  { name: "ack_refused: the Ack of a later step, after the next delivery came: only that of the step that took one is the assumption's", p: { faults: N3, max: 4 }, async run(h, is) {
+    if (!h.data) return;
+    next = "later"; await h.send("j", { n: 1 });
+    next = "ack"; await h.go();
+    await h.send("j", { n: 2 });
+    is(h.answers.map((a) => a.nth), ["1", "2"], "two are on their way");
+    await h.settle("lost");
+    is(h.breaches, [], "the first came too late");
+    await h.settle("lost");
+    is(kinds(h), "ack_refused", "the second is of the step that took delivery 2");
+  } },
+  ...(["taken", "unknown"] as const).map((how): Script => ({ name: `9.8: a signed delivery that makes no step does not become the answer on record: the Ack settled as ${how}`, p: { faults: N2, max: 4 }, async run(h, is) {
+    // (a request with the headers of a VIZ store is a unit of one message)
+    if (!h.fences) return;
+    next = "ack"; is(say(await h.send("j", { n: 1, peer: true })), "received", "the first");
+    await h.settle(how);
+    const g = await h.send("j", { n: 2, peer: true });
+    is([g.status, say(g)], [200, "ignored acknowledged"], "the send that crossed the Ack");
+    is(h.notices.length, how === "taken" ? 0 : 1, "its notice");
+    is(say(await h.send("j", { n: 1, peer: true })), "received again", "the first count again: the answer of its step, as for a request that is not signed");
+    is(say(await h.send("j", { n: 1 })), "received again", "and for one that is not");
+    is([h.answers.length, h.breaches], [0, []], "nothing ran again");
+  } })),
   scene("9.6: each notice is told, where the network makes copies and a step fails", { faults: `${N1}, dup 9 on jobs`, max: 4 }, "j#1:nack taken !j j#1:throw>message_run_as_copy j#1:nack>message_run_as_copy taken !j>dead_letter_again j#1:nack>message_run_as_copy"),
   // (no send was lost, and the runtime cannot tell that the first enqueue was given up: j comes again before its report)
   ...([["the Nack is not known, and the Ack is on its way", true], ["the Ack is not known", false]] as const).map(([why, both]): Script => ({ name: `9.6: a message that was given up after its step failed, and sent again before its report, does not run, and the host is told (${why})`, p: { faults: N2, max: 4, ...(both ? { undo: true as const } : {}) }, async run(h, is) {
@@ -860,7 +903,6 @@ const scripts: Script[] = [
     is([say(await h.send("j2", { n: 1 })), h.breaches], ["received", []], "j1 had its Ack: no dead letter");
   } })),
   ...([false, true] as const).map((loose): Script => ({ name: `L5: an Ack that was sent after the last Nack ${loose ? "may have come first, on queues with no order" : "did not come first"}: neither is known to the broker`, p: { faults: N1, back: "P", regret: true, ...(loose ? { loose: true as const } : {}) }, async run(h, is) {
-    if (!h.data) return;
     next = "nack"; await h.send("j1", { n: 1 });
     next = "ack"; await h.go();
     await h.settle("unknown"); await h.settle("unknown");
@@ -921,7 +963,6 @@ const scripts: Script[] = [
     is([j2, r, told], end === "given up" || end === "held" ? ["received inferred", "ignored told", []] : ["received", "ignored acknowledged", [end === "presumed" ? "dead_letter_after_ack" : "acknowledged_dead"]], end);
   } }))),
   { name: "L5: in order, a Nack that is not known decides, though an Ack after it has not settled", p: { faults: N1, back: "P", regret: true, both: true }, async run(h, is) {
-    if (!h.data) return;
     next = "ack"; await h.send("j1", { n: 1 }); await h.settle("unknown");
     is([say(await h.send("j2", { n: 1 })), h.breaches], ["received inferred", []], "the message was given up");
   } },
@@ -946,15 +987,16 @@ const scripts: Script[] = [
     is(h.answers.map((a) => a.msg), ["Ack", "Nack"], "one step sends both");
     h.answers.reverse(); await h.settle("unknown");
     is([say(await h.send("j1", { n: 2 })), say(await h.send("j1", { n: 3 })), h.answers.length], ["ignored acknowledged", "ignored acknowledged", 1], "the second delivery and the third");
+    // (the broker sends the third only when no other send of the message is on its way, so not both of them can have left before the end)
+    is(kinds(h), "acknowledged_again", "one send may have crossed the end, and not two");
     if (then === "the next message") is(say(await h.send("j2", { n: 1 })), "deferred acknowledgement", "the next message waits: the third delivery has left, so the broker may have given the message up");
     await h.settle(how);
-    if (then === "a report") is([say(await h.report("j1")), kinds(h)], ["dead_letter", "answer_in_time"], "the event, and no send is missing");
-    else is([say(await h.send("j2", { n: 1 })), h.breaches], ["received", []], "the next message");
+    if (then === "a report") is([say(await h.report("j1")), kinds(h)], ["dead_letter", "acknowledged_again,answer_in_time"], "the event, and no send is missing");
+    else is([say(await h.send("j2", { n: 1 })), kinds(h)], ["received", "acknowledged_again"], "the next message");
   } })),
   { name: "L5: a Nack before the last is not known to the broker, and the Ack was sent after it: the delivery that crossed the end runs", p: { faults: N3, back: "P", regret: true, both: true }, async run(h, is) {
-    if (!h.data) return;
     next = "ack"; await h.send("j1", { n: 1 });
-    is(h.answers.map((a) => a.msg), ["Nack", "Ack"], "one step sends both");
+    is(h.answers.map((a) => a.msg), h.http ? ["Nack"] : ["Nack", "Ack"], "one step sends both, and the broker of a host over HTTP gets the first one alone");
     await h.settle("unknown");
     is(say(await h.send("j1", { n: 2 })), "received", "the second delivery");
   } },
@@ -1275,7 +1317,8 @@ scripts.push(
     await h.go(); await h.settle();
     if (h.data) is(h.data().state.cv![0].length + h.data().broker!.rest.length, 1, "the conversations of the key");
     next = "ack"; is(say(await h.send("j", { n: 2 })), "received", "the second is a redelivery"); await h.settle();
-    is(h.breaches, [], "and the broker did nothing wrong");
+    // (the message that opens it is no answer: a run that starts again before it has settled hands it over once more, which counts as a copy, 9.7)
+    is(h.breaches.map((b) => /^the unit U:\d+:jobs:.* handed again on 'jobs', beyond the port's dup budget .*'copies'/.test(b)), h.starts ? [true] : [], "and the broker did nothing wrong");
   } },
   { name: "9.3: what a contract timeout takes off is on its way no more, and what the component sends next is what goes out", p: { faults: N3, back: "P", late: true }, async run(h, is) {
     if (!h.expire) return;
@@ -1580,6 +1623,8 @@ function alone(h: Host, c: Walk, seed: number): { next(): Promise<boolean>; all(
 // ---- the durable runtime alone: a stop at each point of a run, and a store from before the ledger
 
 interface Run { rt: DurableRuntime; hands: { done(how: string): void }[] }
+/** a breach that was told before, as a notice: a retry after the stop has it, so it does not say that the stored one was told */
+const AGAIN = /This breach was told before under this name/;
 /** A run of the same moves, stopped at the `k`-th point of its first life and started again from its store: what the host was told in all */
 async function stopped(U: Under, k: number): Promise<{ told: string[]; over: boolean }> {
   const gen = await generated({ faults: `${N2}`, props: "property nd: never jobs~DeadLetter" }), store = new U.MemoryStore(), told: string[] = [];
@@ -1588,7 +1633,7 @@ async function stopped(U: Under, k: number): Promise<{ told: string[]; over: boo
   const stop = (e: unknown): boolean => { for (let x = e as { cause?: unknown } | undefined; x; x = x.cause as never) if (x instanceof Stop) return true; return false; };
   const start = (): void => {
     const mine = ++g, hands: Run["hands"] = [];
-    w = { hands, rt: new U.DurableRuntime(gen, { externals, store, generation: g, copies: () => false, transport: (h: never) => { hands.push(h); }, onNotice: (t: string) => { const k = ABOUT.exec(t); if (k) told.push(k[1]); }, onUnknown: () => {},
+    w = { hands, rt: new U.DurableRuntime(gen, { externals, store, generation: g, copies: () => false, transport: (h: never) => { hands.push(h); }, onNotice: (t: string) => { const k = ABOUT.exec(t); if (k && !AGAIN.test(t)) told.push(k[1]); }, onUnknown: () => {},
       onViolation: (_e: string, v: { property?: string }) => { told.push(`violated ${v.property}`); }, onBreach: (_e: string, b: string[]) => { told.push(...b.map((x) => x.split(":")[0])); },
       hook: () => { if (mine === 1 && --left === 0) throw new Stop("stopped"); } } as never) };
     w.rt.start();
@@ -1608,6 +1653,60 @@ async function stopped(U: Under, k: number): Promise<{ told: string[]; over: boo
   send("j3", 2); settle(); send("j3", 2);
   return { told, over: left > 0 };
 }
+/** The last move of a run is made once, and the run ends at each point of it; no request comes again. What its commit has to tell is then told by that commit's record
+ *  alone: a retry would tell a notice a second time, and hide that the stored one was lost. `last`: the move, and `want`: what the host is told of it */
+interface Word { name: string; faults: string; before: (r: Moves) => void; last: (r: Moves) => void; want: RegExp }
+interface Moves { send(id: string, n: number, how: typeof next, enq?: string): void; report(id: string, reason?: string, enq?: string): void; settle(how?: string): void }
+const WORDS: Word[] = [
+  { name: "a notice of a delivery that makes no step", faults: N2, before: (r) => { r.send("j", 1, "nack"); r.settle(); r.send("j", 2, "nack"); r.settle(); }, last: (r) => r.send("j", 2, "ack"), want: /message_not_run/ },
+  { name: "a notice of a report that changes nothing", faults: N1, before: (r) => { r.send("j", 1, "nack"); r.settle(); r.report("j"); }, last: (r) => r.report("j"), want: /dead_letter_again/ },
+  { name: "a notice of a delivery whose own step throws", faults: N1, before: (r) => { r.send("j", 1, "nack"); r.settle(); }, last: (r) => r.send("j2", 1, "throw"), want: /dead_letter_inferred/ },
+  { name: "a breach that was told before, told as a notice", faults: N2, before: (r) => { r.send("j", 1, "later", "e1"); r.report("j", "purged", "e1"); r.send("j", 1, "later", "e2"); }, last: (r) => r.report("j", "purged", "e2"), want: AGAIN },
+  { name: "a breach of a report", faults: N2, before: (r) => { r.send("j", 1, "later"); }, last: (r) => r.report("j", "purged"), want: /message_dropped/ },
+  { name: "a breach of a delivery", faults: N3, before: (r) => { r.send("j", 1, "nack"); r.settle(); }, last: (r) => r.send("j", 3, "nack"), want: /broker_sends_lost/ },
+  { name: "a breach of a settlement", faults: N2, before: (r) => { r.send("j", 1, "ack"); }, last: (r) => r.settle("kept"), want: /ack_refused/ },
+  { name: "a property that a report breaks", faults: N1, before: (r) => { r.send("j", 1, "nack"); r.settle(); }, last: (r) => r.report("j"), want: /violated nd/ },
+];
+async function onlyWord(U: Under): Promise<string | null> {
+  for (const w of WORDS) for (const engine of [false, true]) {
+    const gen = await generated({ faults: w.faults, props: "property nd: never jobs~DeadLetter" });
+    let left0 = 0;
+    for (let k = 1; ; k++) {
+      const mem = new U.MemoryStore(), emu = new Emu(), at = `${w.name}, on ${engine ? "the engine" : "the reference store"}, a stop at the point ${k}, and no request after it: `;
+      let told: string[] = [], hands: Run["hands"] = [], left = Infinity, store!: { read(e: string): { state: { man: { v: number } } | null } };
+      const run = (generation: number): Run["rt"] => {
+        store = (engine ? new U.Engine(emu, { nonce: String(generation).repeat(32) } as never) : mem) as never;
+        hands = [];
+        const mine = hands, rt = new U.DurableRuntime(gen, { externals, store, generation, copies: () => false, transport: (h: never) => { mine.push(h); }, onUnknown: () => {}, onNotice: (t: string) => { told.push(t); }, onBreach: (_e: string, b: string[]) => { told.push(...b); },
+          onViolation: (_e: string, v: { property?: string }) => { told.push(`violated ${v.property}`); }, hook: () => { if (--left === 0) throw new Error("the run ends"); } } as never);
+        rt.start();
+        return rt;
+      };
+      const of = (rt: Run["rt"]): Moves => ({
+        send: (id, delivery, how, enqueued) => { next = how; rt.receive("e", "jobs", "Job", ["#b"], { key: "#k", id, delivery, enqueued } as never); },
+        report: (id, reason, enqueued) => { rt.deadLetter("e", "jobs", "Job", ["#b"], { key: "#k", id, reason, enqueued } as never); },
+        settle: (how = "taken") => { hands.shift()!.done(how); },
+      });
+      const first = of(run(1));
+      w.before(first);
+      const was = store.read("e").state!.man.v;
+      told = []; left = k;
+      try { w.last(first); } catch (e) { if (left > 0 && next !== "throw") throw e; }
+      const over = left > 0, once = told.filter((t) => w.want.test(t)).length;
+      left = Infinity;
+      // (what the store has once the run has ended, read by the next one before it does anything)
+      const second = run(2), done = store.read("e").state!.man.v > was;
+      second.wake("e");
+      made0.checks++;
+      const n = told.filter((t) => w.want.test(t)).length;
+      if (done && n < 1) return `${at}its commit is stored, and the host is told nothing of it`;
+      if (!done && n > 0) return `${at}its commit is not stored, and the host is told ${n} times`;
+      if (over) { if (!done || once !== 1) return `${at}a run with no stop tells it ${once} times`; if (!left0 || k < 4) return `${at}no stop is between the commit and the word`; break; }
+      if (done) left0++;
+    }
+  }
+  return null;
+}
 /** what is wrong with the durable runtime, or null */
 async function durableAlone(U: Under): Promise<string | null> {
   const whole = (await stopped(U, Infinity)).told, count = (told: string[], x: string) => told.filter((y) => y === x).length, kindsOf = [...new Set(whole)];
@@ -1617,6 +1716,41 @@ async function durableAlone(U: Under): Promise<string | null> {
     if (over) { if (k < 40) return `only ${k - 1} points`; made0.checks += k; break; }
     // (a stop after the commit of a report, and before its answer: the report comes again, and that is told)
     for (const x of new Set([...kindsOf, ...told])) if (count(told, x) < count(whole, x) || (!kindsOf.includes(x) && x !== "dead_letter_again")) return `a stop at the point ${k}: the host is told ${x} ${count(told, x)} times, and not ${count(whole, x)} at least`;
+  }
+  const word = await onlyWord(U);
+  if (word !== null) return word;
+  // 9.8: a unit of two messages, of which one makes no step: the record of its own step answers for that one, and the unit's for the other
+  {
+    const rt = new U.DurableRuntime(await generated({ faults: N2 }), { externals, store: new U.MemoryStore(), generation: 1, copies: () => false, transport: (h: { done(x: string): void }) => { h.done("taken"); }, onNotice: () => {}, onBreach: () => {} } as never);
+    rt.start();
+    next = "ack";
+    const one = (id: string, delivery: number) => { const d = rt.receive("e", "jobs", "Job", ["#b"], { id, key: "#k", delivery, retry: true } as never); return `${d.outcome}${d.reason ? ` ${d.reason}` : ""}`; };
+    const unit = () => rt.receiveUnit("e", "jobs", [{ msg: "Job", values: ["#b"], id: "j", delivery: 2 }, { msg: "Job", values: ["#b"], id: "j2", delivery: 1 }] as never, { key: "#k" } as never).deliveries.map((d) => d.outcome).join();
+    const got = [one("j", 1), unit(), one("j", 1), one("j2", 1), unit(), one("j2", 1)].join("; "), want = "received; ignored,received; received; received; ignored,ignored; received";
+    made0.checks++;
+    if (got !== want) return `9.8: a unit with a message that makes no step: ${got}, and not ${want}`;
+  }
+  // 9.8: a signed delivery that makes no step, and the run ends at each point of it: a notice whose answer went out is told, by the next run if not by this one; and a
+  // request of an older run of its sender is refused after it
+  for (let k = 1; ; k++) {
+    const store = new U.MemoryStore(), told: string[] = [], hands: Run["hands"] = [], gen = await generated({ faults: N2 });
+    let left = Infinity, answered = false, cut = false;
+    const run = (generation: number) => { const rt = new U.DurableRuntime(gen, { externals, store, generation, copies: () => false, transport: (h: never) => { hands.push(h); }, onNotice: (t: string) => { if (t.includes("message_not_run")) told.push(t); }, onBreach: () => {}, onUnknown: () => {},
+      hook: () => { if (generation === 1 && --left === 0) throw new Error("stopped"); } } as never); rt.start(); return rt; };
+    const unit = (rt: Run["rt"], delivery: number, generation: number) => rt.receiveUnit("e", "jobs", [{ msg: "Job", values: ["#b"], id: "j", delivery }] as never, { key: "#k", from: "S", generation, ack: () => { answered = true; } } as never);
+    const rt = run(1);
+    next = "ack";
+    unit(rt, 1, 1); hands.shift()!.done("absent");
+    left = k; answered = false;
+    try { unit(rt, 2, 2); } catch { cut = true; }
+    const said = answered, next2 = run(2);
+    next2.wake("e");
+    made0.checks++;
+    if (said && told.length < 1) return `9.8: a signed delivery that makes no step, and a stop at the point ${k}: its notice is told by no run`;
+    let old = "";
+    try { unit(next2, 2, 1); } catch (e) { old = (e as Error).message; }
+    if (said && !/generation/.test(old)) return `9.8: a signed delivery that makes no step, and a stop at the point ${k}: a request of the run before its sender's is taken (${old || "no error"})`;
+    if (!cut) { if (k < 4) return `9.8: a signed delivery that makes no step has only ${k - 1} points`; break; }
   }
   // 9.9: what the version before the ledger stored after the step of the last Nack, whose event it made then: no message, and the delivery in the index
   const gen = await generated({ faults: N1 }), told: string[] = [], hands: Run["hands"] = [], store = new U.MemoryStore();
@@ -1724,7 +1858,7 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("L5: a Nack that was refused before the Ack was taken is not told", "if (kept.no === a.d) {", "if (kept.no === -1) {", I, "L5: the Nack of a delivery is refused and its Ack is taken: the refusal"),
   m("L5: a Nack that was refused after the Ack was taken is not told", "return ids.length ? {", "return ids.length > 99 ? {", I, "L5: the Nack of a delivery is refused and its Ack is taken: the Ack settles first"),
   m("L5: a refused Nack is told with `loss`, the Ack first", "fresh: string[]): Pick<Over, \"w\"> {\n    if (this.hasFault(i, \"loss\") || this.hasFault(i, \"dup\")) return {};", "fresh: string[]): Pick<Over, \"w\"> {", I, "L5: the Nack of a delivery is refused and its Ack is taken: the port"),
-  m("L5: a refused Nack is told with `loss`", "fresh: string[]): void {\n    if (this.hasFault(i, \"loss\") || this.hasFault(i, \"dup\")) return;\n    if (a.ack) this.tell", "fresh: string[]): void {\n    if (a.ack) this.tell"),
+  m("L5: a refused Nack is told with `loss`", "fresh: string[]): void {\n    if (this.hasFault(i, \"loss\") || this.hasFault(i, \"dup\")) return;\n    if (a.ack) {", "fresh: string[]): void {\n    if (a.ack) {"),
   m("L5: a refused Nack of another delivery is told", "if (kept.no === a.d) {", "if (kept.no !== undefined) {", I, "L5: the Nack of a delivery is refused, since"),
   m("L5: a refused Nack of another delivery is told, the Ack first", "!y.h && y.d === a.d && this.isHeld", "!y.h && this.isHeld", I, "L5: the Nack of a delivery is refused, since"),
   m("9.4: answer_in_time is named of the last delivery alone", "if (N === undefined || !kept || !this.isHeld(kept, a)) return;", "if (N === undefined || a.d < N || !kept || !this.isHeld(kept, a)) return;", I, "9.4: answer_in_time: the Ack of the step that took a delivery before"),
@@ -1739,9 +1873,9 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("an answer is about whatever message has its names", "    if (kept?.e !== undefined && a.e !== undefined) return kept.e === a.e;\n", ""),
   m("the answer names the message, and not the delivery", "        const a = inst.broker!.work.get(qk) ?? { d: 1 };", "        const a = { ...(inst.broker!.work.get(qk) ?? {}), d: 1 };"),
   m("L6 makes the event twice", "    if (was && (was.how === \"dead\" ||", "    if (was && (was.how === \"dropped\" ||"),
-  m("a false report is believed", "    if (!twice && overOf(L.done, i, id, enq, what)) {", "    if (!twice && overOf(L.done, i, id, enq, what) && reason !== \"limit\") {"),
+  m("a false report is believed", "enq, what) && overOf(L.done, i, id, enq, what)) {", "enq, what) && overOf(L.done, i, id, enq, what) && reason !== \"limit\") {"),
   m("a report that comes after the next message makes its event", "    if (was?.how === \"presumed\" && was.q === undefined) {", "    if (was?.how === \"ack\" && was.q === undefined) {"),
-  m("a report that comes after the next message is not told", "enq !== undefined)) this.note(fresh, \"dead_letter_after_ack\"", "enq !== undefined) && fresh === null) this.note(fresh, \"dead_letter_after_ack\""),
+  m("a report that comes after the next message is not told", "enq !== undefined, true)) this.note(fresh, \"dead_letter_after_ack\"", "enq !== undefined) && fresh === null) this.note(fresh, \"dead_letter_after_ack\""),
   m("a report before all the sends leaves no hole", "      const n = kept?.d === undefined ? 0 : Math.max(0, N! - Math.max(kept.d, kept.came ?? 0));", "      const n = 0;"),
   m("the monitor of a violated property moves", "{ all.push(pr.name); s.mon[i] = mon; if (s.tc) s.tc[i] = tc!; }", "all.push(pr.name);", "run/step.ts"),
   m("the other monitors do not move", "all.push(pr.name); s.mon[i] = mon; if (s.tc) s.tc[i] = tc!; }", "all.push(pr.name); s.mon[i] = mon; if (s.tc) s.tc[i] = tc!; } else s.mon[i] = mon;", "run/step.ts"),
@@ -1762,7 +1896,7 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("L5: a send that did not run is forgotten at the end of the message", ", ...(k.came !== undefined ? { came: k.came } : {})", "", "runtime/broker.ts", "L5: a Nack before the last is not known to the broker"),
   m("L5: it is not said that a message may be a new enqueue where a Nack before the last was not known", "(enq === undefined || kept!.enq === undefined)) this.note", "enq === null) this.note", I, "L5: the same, on a port with loss"),
   m("9.4, L3: another message that the broker can send after the Ack is not looked at", "some((dm) => dm[0] === S)) || ", "some((dm) => dm === S + m)) || ", I, "9.4, L3: the broker took the Ack, and gave up"),
-  m("9.5: a dead letter that a refused step showed has no notice", 'if (!att.committed) alone("refused, so a retry of it has an answer without this event");', "", I, "9.5: a dead letter that a delivery showed, whose own step breaks"),
+  m("9.5: a dead letter that a refused step showed has no notice", 'if (!att.committed) alone("refused, so a retry of it has an answer without this event");', "if (!att.committed) { /* no word */ }", I, "9.5: a dead letter that a delivery showed, whose own step breaks"),
   m("9.4, L3: the next message shows no end of the one before it", "!arrival.late) ended = this.shown(", "!arrival.late && !key) ended = this.shown(", I, "9.4, L3: a next message that only"),
   m("9.4, L3: it shows one where a send did not come", "if (this.holes(L, i, Math.max(0, N - Math.max(x.d, x.came ?? 0)), false)) return undefined;\n    ", "", I, "9.4, L3: the next message shows nothing of the one before it where a send of the message"),
   m("9.4, L3: it shows one by a send that is not the first", "!arrival.was && !arrival.late) ended", "!arrival.was) ended", I, "9.4, L3: the next message shows nothing of the one before it where the next message comes with"),
@@ -1780,22 +1914,30 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("9.4: answer_in_time is named for a message that was over once", " || (kept.was && kept.enq === undefined)) return;", ") return;\n    if (kept.was && kept.enq === undefined) { kept.own = 1; return; }", I, "9.4: answer_in_time of a message that had been given up once: only"),
   m("9.4: answer_in_time is not told of a message that is held", "      this.tellLate(inst, fresh, i, key, id, kept, enq !== undefined);\n", "", I, "9.4: answer_in_time: the message"),
   m("9.4: answer_in_time is not told after the Ack settled", "    this.tellLate(inst, fresh, i, key, id, was, enq !== undefined);\n", "", I, "9.4: answer_in_time: the Ack settled"),
-  m("9.4: answer_in_time is not told after the next message", "      if (!this.tellLate(inst, fresh, i, key, id, was, enq !== undefined)) this", "      this", I, "9.4: answer_in_time: the Ack settled"),
+  m("9.4: answer_in_time is not told after the next message", "      if (!this.tellLate(inst, fresh, i, key, id, was, enq !== undefined, true)) this", "      this", I, "9.4: answer_in_time: the Ack settled"),
   m("the last count again is another send of the message that is held", "kept?.d !== undefined && d <= kept.d) {", "kept?.d !== undefined && d < kept.d) {"),
-  m("a second report of a dead message is not told", "      else if (enq === undefined) this.note(", "      else if (enq === null) this.note("),
-  m("a second report is not told where the sends of a new enqueue cannot have been lost, though their steps can have failed", "      else if (enq === undefined) this.note(", "      else if (enq === undefined && !this.holes(L, i, N!, false)) this.note(", I, "9.6: a second report of a dead message is told where no send"),
-  m("a report that names its enqueue is told", "      else if (enq === undefined) this.note(", "      else this.note("),
+  m("a second report of a dead message is not told", "      else if (!sameEnqueue(L.dead, i, id, enq, what)) this.note(", "      else if (enq === null) this.note("),
+  m("a second report is not told where the sends of a new enqueue cannot have been lost, though their steps can have failed", "      else if (!sameEnqueue(L.dead, i, id, enq, what)) this.note(", "      else if (!sameEnqueue(L.dead, i, id, enq, what) && !this.holes(L, i, N!, false)) this.note(", I, "9.6: a second report of a dead message is told where no send"),
+  m("a report that names its enqueue is told", "      else if (!sameEnqueue(L.dead, i, id, enq, what)) this.note(", "      else this.note("),
   m("the first report after an inferred dead letter is told", "        if (gone) gone.inferred = 1;\n", ""),
   m("no smaller count is new work after an Ack", "    if (d < x.d && !this.hasFault(i, \"dup\")) return \"new\";\n", "", I, "9.6: a smaller count than that of the last Ack"),
   m("what crossed the Ack is new work", "    if (d < x.d && !this.hasFault(i, \"dup\")) return", "    if (!this.hasFault(i, \"dup\")) return"),
   m("9.8: the answer that has a dead letter is not given again, once the Ack of its message settled as unknown", "n !== undefined && n === dead.d) return false;", "n !== undefined && n === dead.d && n < 0) return false;", I, "9.8: the answer that has the dead letter of the message before"),
   m("9.8: a retry of a message that is presumed is answered as a late send", "    if (dead?.how === \"presumed\" && n !== undefined && n === dead.d) return false;\n", "", I, "9.8: a send with the last count of a message that is presumed"),
-  m("9.6: a notice is told once for its text", "    this.notes.set(fresh, [...(this.notes.get(fresh) ?? []), this.textOf(", "    const seen = ((this as unknown as { seen?: Set<string> }).seen ??= new Set()), t = `${i} ${kind} ${of.id}`;\n    if (seen.has(t)) return;\n    seen.add(t);\n    this.notes.set(fresh, [...(this.notes.get(fresh) ?? []), this.textOf(", I, "9.6: each notice is told: the report comes twice"),
-  m("9.6: a second report of a message that ended in another way is not told", "      else if (enq === undefined) this.note(", "      else if (enq === undefined && was.how === \"dead\") this.note(", I, "9.6: each notice is told: one is given up after its Ack"),
-  m("9.6: a removal that the broker reports of a message that is over is not told", "      else if (enq === undefined) this.note(", "      else if (enq === undefined && reason === \"limit\") this.note(", I, "9.6: each notice is told: a purge"),
+  m("9.6: a notice is told once for its text", "    this.adds(fresh, this.textOf(kind, i, key, { id: of.id }, what));", "    const seen = ((this as unknown as { seen?: Set<string> }).seen ??= new Set()), t = `${i} ${kind} ${of.id}`;\n    if (seen.has(t)) return;\n    seen.add(t);\n    this.adds(fresh, this.textOf(kind, i, key, { id: of.id }, what));", I, "9.6: each notice is told: the report comes twice"),
+  m("9.6: a second report of a message that ended in another way is not told", "      else if (!sameEnqueue(L.dead, i, id, enq, what)) this.note(", "      else if (!sameEnqueue(L.dead, i, id, enq, what) && was.how === \"dead\") this.note(", I, "9.6: each notice is told: one is given up after its Ack"),
+  m("9.6: a removal that the broker reports of a message that is over is not told", "      else if (!sameEnqueue(L.dead, i, id, enq, what)) this.note(", "      else if (!sameEnqueue(L.dead, i, id, enq, what) && reason === \"limit\") this.note(", I, "9.6: each notice is told: a purge"),
   m("9.4: acknowledged_again is not told where the message may be a new enqueue", "        if (d !== undefined && this.holes(L, i, d - dead!.d - 1, false))", "        if (is === \"over\" && d !== undefined && this.holes(L, i, d - dead!.d - 1, false))", I, "9.4: a broker that goes on sending"),
   m("9.5: a breach that was told before is told by nothing", "    return this.tell(inst, fresh, \"answer_in_time\",", "    return !this.tell(inst, fresh, \"answer_in_time\",", I, "9.6: a breach that was told of an enqueue before"),
-  m("9.8: the durable runtime tells no notice that changes nothing", " || (!unit && cap.told.length)) {", ") {", DU, "9.6: each notice is told: the report comes twice"),
+  m("9.6: a breach that was told before is told by no notice", "      if (!own) this.adds(", "      if (own) this.adds(", I, "9.6: a breach that was told of an enqueue before is told as a notice: a message is purged"),
+  m("9.6: a report whose breach was told before is told twice", "      if (!own) this.adds(", "      this.adds(", I, "9.6: a breach that was told of an enqueue before leaves the notice"),
+  m("9.4: acknowledged_again is not told of a held message that the broker does not have", "        if (d !== undefined && kept!.d !== undefined && this.holes(L, i, d - kept!.d - 1, false))", "        if (d !== undefined && kept!.d === undefined && this.holes(L, i, d - kept!.d - 1, false))", I, "L5: a held message that the broker"),
+  m("9.4: acknowledged_again is told of a held message whatever the port's loss", "        if (d !== undefined && kept!.d !== undefined && this.holes(L, i, d - kept!.d - 1, false))", "        if (d !== undefined && kept!.d !== undefined && d - kept!.d > 1)", I, "L5: the same, on a port with loss"),
+  m("9.4: acknowledged_again is told of a held message at the send that crossed", "this.holes(L, i, d - kept!.d - 1, false)) this.tell", "this.holes(L, i, d - kept!.d, false)) this.tell", I, "L5: a held message that the broker"),
+  m("9.5: over serveHttp an answer without the dead letter that it showed is not followed by a notice", "    get hidesInferred() { return front !== null; },\n    get onBroken", "    get onBroken", "runtime/http.ts", "9.8: the answer that has the dead letter of the message before"),
+  m("9.5: over serveDurable an answer without the dead letter that it showed is not followed by a notice", "    onNotice: notice,\n    get hidesInferred() { return front !== null; },", "    onNotice: notice,", "runtime/http.ts", "9.8: the answer that has the dead letter of the message before"),
+  m("9.5: the notice comes also where the answer has the dead letter", "      else if (this.opts.hidesInferred) alone(", "      else alone(", I, "9.8: the answer that has the dead letter of the message before"),
+  m("9.8: the durable runtime tells no notice that changes nothing", " || (!whole && cap.told.length)) {", ") {", DU, "9.6: each notice is told: the report comes twice"),
   m("L5: it is told only where the sends that made no step fit the loss", "(enq === undefined || kept!.enq === undefined)) this.note", "(enq === undefined || kept!.enq === undefined) && !this.holes(L, i, Math.max(0, N - kept!.d!) + d! - 2, false)) this.note", I, "9.6: a message that was given up after its step failed"),
   m("9.6: what may be a new enqueue is told only where the sends that made no step fit the loss", "N !== undefined ? \"maybe\"", "N !== undefined && !this.holes(L, i, Math.max(0, N - x.d) + d - 1 - (x.d < d ? 1 : 0), false) ? \"maybe\"", I, "9.6: a message that was given up after its step failed"),
   m("9.5: a dead letter after the next message is not told where a send made no step", "      this.tellHoles(inst, fresh, i, key, { id }, lost);\n      if (!this.tellLate", "      this.tellHoles(inst, fresh, i, key, { id }, lost);\n      if (!this.holes(L, i, lost, false) && !this.tellLate", I, "9.4, L3: the next message shows nothing of the one before it where a send"),
@@ -1814,6 +1956,8 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("one id for two messages: a record that does not say what a message was answers with that of the other", " || (!inp.content && this.inner.knows(P.inst, inp.port, sent(id, k), true))", "", DU, "9.6: two messages with one id, of one key"),
   m("one id for two messages: the durable record answers with that of the other", "(!itself || this.isOf(D, e, id, inp.content![k]))", "true", DU, "9.6: two messages with one id, of one key"),
   m("a notice that a stopped run did not tell is lost", "breaches: json(p.breaches), evicted", "breaches: json(p.breaches).filter((b) => b.notice === undefined), evicted", DU),
+  m("a broken property that a stopped run did not tell is lost", "breaches: json(p.breaches), evicted", "breaches: json(p.breaches).filter((b) => b.violation === undefined), evicted", DU),
+  m("a breach that a stopped run did not tell is lost", "breaches: json(p.breaches), evicted", "breaches: json(p.breaches).filter((b) => !b.breach.length), evicted", DU),
   m("one id for two messages is not seen while the first is held", "    for (const [k, x] of L.kept) if (x.c !== undefined && x.c !== c &&", "    for (const [k, x] of L.kept) if (x.c === null &&", I, "an id used for another message is a breach, and that message runs: the first one is held"),
   m("the enqueue is not read", "  return (enq === undefined ? all[0] : all.find(([, e]) => e === enq) ?? all.find(([, e]) => e === undefined))?.[2];", "  return all[0]?.[2];", "runtime/broker.ts"),
   m("the refusal past `max` is not told", "      this.tell(inst, fresh, \"broker_places\"", "      if (key === null) this.tell(inst, fresh, \"broker_places\""),
@@ -1830,15 +1974,25 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("9.9: the response index is not read", "      if (indexed) return", "      if (indexed && fresh === null) return"),
   m("9.9: the index is read for another conversation", " && canonical(e.conv) === canonical(this.convOf(port, o.key)))", ")", DU),
   m("what a dead letter broke is told once at most", "...brokenIn(c, o.broke ?? [])];", "];", DU),
-  m("9.7: an answer that is sent again to a broker is counted as a copy", "      if (again && !this.opts.copies && this.fromBroker(u.queue.port)) asked = false;\n", "", DU),
+  m("9.7: an answer that is sent again to a broker is counted as a copy", "again && !u.entries.every((e) => this.absorbed(e, u)) && (asked", "again && (asked", DU),
   m("9.8: one name for two jobs: the record of the first answers, over serveHttp", "if (was && !(broker && mid !== undefined &&", "if (was && !(broker && mid === \"\" &&", "runtime/http.ts"),
   m("9.8: one name for two jobs: the record of the first answers, with authenticate", "if (was && !(send && named !== undefined &&", "if (was && !(send && named === \"\" &&", "runtime/http-frontend.ts"),
   m("9.8: one name for two jobs: the response index refuses the second", "      if (!again && !itself) { if (inp?.content)", "      if (inp) { if (inp.content)", DU),
   m("9.8: a report is answered from the record of the delivery, over serveHttp", "kept(JSON.stringify([entity, port]), report ? {} : names,", "kept(JSON.stringify([entity, port]), names,", "runtime/http.ts"),
   m("9.8: a report is answered from the record of the delivery, with authenticate", "ended ? {} : { idem, retry }", "{ idem, retry }", "runtime/http-frontend.ts"),
-  m("9.8: the answer of a delivery that made no step is kept, over serveHttp", "if (!(broker && noStep(d))) keep(", "keep(", "runtime/http.ts"),
-  m("9.8: the answer of a delivery that made no step is kept, with authenticate", "if (!(send && noStep(d))) keep(", "keep(", "runtime/http-frontend.ts"),
-  m("9.9: a unit is refused by the runtime", "      if (unit && runtime.inner.service.broker", "      if (!unit && runtime.inner.service.broker", "runtime/http.ts"),
+  m("9.8: the answer of a unit whose message made no step is kept", "this.redelivers(inp) && ds.every(noStep), whole", "this.redelivers(inp) && !unit && ds.every(noStep), whole", DU, "9.8: a signed delivery"),
+  m("9.8: a unit whose message made no step is answered as refused", 'answer = !unit ? last : still ? { outcome: "taken", deliveries: ds }', 'answer = !unit ? last : still && !inp ? { outcome: "taken", deliveries: ds }', DU, "9.8: a signed delivery"),
+  m("9.8: the record of a unit answers for a message in it that made no step", " && !this.stood(D, e, inp));", ");", DU),
+  m("9.8: the notice of a unit whose message made no step is not told", "broke: whole ? [] : brokenIn(c, cap.told) };", "broke: unit ? [] : brokenIn(c, cap.told) };", DU, "9.8: a signed delivery"),
+  m("9.8: the notice of a unit whose message made no step is not stored", "...(whole ? {} : { broke: cap.told }), ...(raises", "...(unit ? {} : { broke: cap.told }), ...(raises", DU),
+  m("9.8: a unit whose message made no step raises no fence", "...(raises ? { took: { store: inp!.from!, generation: inp!.generation! } } : {})", "...{}", DU),
+  m("9.6: a report whose name is not on record says nothing", "else if (!sameEnqueue(L.dead, i, id, enq, what)) this.note(fresh, \"dead_letter_again\"", "else if (enq === undefined) this.note(fresh, \"dead_letter_again\"", I, "9.6: a report of the message, which had no name"),
+  m("9.6: a named enqueue that was given up is taken for one with no name that had its Ack: its report", "if (!twice && !sameEnqueue(L.dead, i, id, enq, what) && overOf(", "if (!twice && overOf(", I, "9.6: a named enqueue that was given up"),
+  m("ack_refused: also of the Ack of a later step", "if (a.in) this.tell(inst, fresh, \"ack_refused\"", "this.tell(inst, fresh, \"ack_refused\"", I, "ack_refused: the Ack of a later step"),
+  m("ack_refused: never told", "...(inStep ? { in: 1 as const } : {})", "", I, "ack_refused: the Ack of a later step"),
+  m("9.8: the answer of a delivery that made no step is kept, over serveHttp", "if (!(broker && noStep(d))) keep(", "keep(", "runtime/http.ts", "9.6: after an Ack that settled as unknown, a smaller count is new work"),
+  m("9.8: the answer of a delivery that made no step is kept, with authenticate", "if (!(send && noStep(d))) keep(", "keep(", "runtime/http-frontend.ts", "9.6: after an Ack that settled as unknown, a smaller count is new work"),
+  m("9.9: a unit is refused by the runtime", "      if (unit && runtime.inner.service.broker", "      if (!unit && runtime.inner.service.broker", "runtime/http.ts", "9.9: a unit on a port with dead_letter"),
 ];
 
 /** the walks of each kind */
@@ -1882,7 +2036,7 @@ try {
     for (const x of scripts) for (const host of HOSTS) { const [w] = await play(OURS, x, host); if (w) throw new Error(`without a mutation, ${x.name}, ${host}: ${w}`); }
     await eachMutant(MUTATIONS.filter((m) => !ONLY || m.name.includes(ONLY)), async (mu, _c, loadFile) => {
       const m: Mutation & { by?: string } = mu;
-      const from = async (f: string) => (await loadFile(f)) as Under, U: Under = { ...(await from("runtime/http.ts")), ...(await from("runtime/store/memory.ts")), ...(await from("runtime/durable/index.ts")), ...(await from(I)) };
+      const from = async (f: string) => (await loadFile(f)) as Under, U: Under = { ...(await from("runtime/http.ts")), ...(await from("runtime/store/memory.ts")), ...(await from("runtime/store/engine/index.ts")), ...(await from("runtime/durable/index.ts")), ...(await from(I)) };
       watched(U);
       let why = "";
       // (every script in process first: that finds most of them, and takes no network; and every script on every host last, which takes minutes)
