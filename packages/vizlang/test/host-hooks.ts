@@ -698,7 +698,8 @@ async function brokers(mod: Mod, tmp: string, must: (ok: boolean, what: string) 
     is(`${mode}: the places`, [await ask("~places", ""), since()], ["200 number", [[], []]]);
     // (over serveHttp the step of the report asks for the timer again)
     is(`${mode}: a report whose onViolation throws`, [await ask(DL, "1"), since()], ["200 dead_letter", [[...(durable ? [] : [`${threw("schedule", late)} [jobs/Job]`]), `${threw("onViolation", "on a refusal of 'e': property of 'no_dead'")} [jobs/Job]`], []]]);
-    is(`${mode}: the same report again`, [await ask(DL, "1"), since()], ["200 ignored told", [[], []]]);
+    // (it is told: it can be one of a new enqueue whose steps failed)
+    is(`${mode}: the same report again`, [await ask(DL, "1"), since().map((l) => l.map((x: string) => x.replace(/(dead_letter_again).*/s, "$1")))], ["200 ignored told", [[], [`viz runtime: ${threw("onNotice", "on the notice: 'e': dead_letter_again")}`]]]);
     is(`${mode}: a report of a message that expired, whose onBreach throws`, [await ask(DL, "3", { reason: "expired" }), since().flat().map((l) => l.replace(/message_dropped.*(\[jobs)/s, "message_dropped $1"))], ["200 ended", [`${threw("onBreach", "on a breach of 'e': message_dropped")} [jobs/Job]`]]);
     // an Ack that the broker refuses: the settlement has no request, and its breach is told on standard error with its error
     ack = true; calls.onBreach = 0;

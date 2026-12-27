@@ -2309,13 +2309,12 @@ export class Runtime {
   }
   /** 9.4, L4: what a delivery with the count `d` of the message `x` is, whose `Ack` was sent and is presumed to have counted. "new": a new enqueue, since the
    *  adapter hands over nothing of a key while an earlier request of it has no answer, so no send or retry of before has a smaller count; "maybe": one of
-   *  before, or a new enqueue: `x` can have been given up, and the sends that did not come are within `loss`
-   *  (one of the new enqueue with the count `x.d` came, if it did, as a retry: over HTTP the record answers that, and the ledger does not see it); "over": one of before */
+   *  before, or a new enqueue, since `x` can have been given up. (No count of the sends that are missing speaks against it: one whose step failed came, and left nothing here); "over": one of before */
   private presumed(L: Ledger, i: number, x: Over, id: string, enq: string | undefined, d: number | undefined, c: string | undefined): "new" | "maybe" | "over" {
     const N = this.brokerOf(i)!.deadLetter;
     if (d === undefined || sameEnqueue(L.dead, i, id, enq, c)) return "over";
     if (d < x.d && !this.hasFault(i, "dup")) return "new";
-    return N !== undefined && !this.holes(L, i, Math.max(0, N - x.d) + d - 1 - (x.d < d ? 1 : 0), false) ? "maybe" : "over";
+    return N !== undefined ? "maybe" : "over";
   }
   /** 9.6: whether a delivery with the count `d`, which is not greater than the last, of the message that is held (`kept`) can be a new enqueue of it for all that the
    *  runtime knows: the broker counts from the start again, or has given up on the one of before. With its identity of the enqueue on both there is no doubt */
@@ -2360,13 +2359,13 @@ export class Runtime {
       } else if (mine && !dup && kept!.out?.some((x) => L.ans.has(x) && !L.ans.get(x)!.had)) {
         // (9.4, L5: the broker does not have it any more, and an `Ack` of it that has not settled may be why)
         if (d !== undefined) kept!.came = Math.max(d, kept!.came ?? 0);
-        if (N !== undefined && (enq === undefined || kept!.enq === undefined) && !this.holes(L, i, Math.max(0, N - kept!.d!) + d! - 2, false)) this.note(inst, fresh, "message_not_run", i, key, { id, e: kept!.e }, "a message whose Ack was sent, and that the broker does not have any more, came again, and is not run: it is a late send, or a new enqueue of one that the broker had given up. With the broker's identity of the enqueue there is no doubt");
+        if (N !== undefined && (enq === undefined || kept!.enq === undefined)) this.note(inst, fresh, "message_not_run", i, key, { id, e: kept!.e }, "a message whose Ack was sent, and that the broker does not have any more, came again, and is not run: it is a late send, or a new enqueue of one that the broker had given up. With the broker's identity of the enqueue there is no doubt");
         return answer({ outcome: "ignored", reason: "acknowledged" });
       } else arrival = { is: "again", name, holes: d !== undefined && kept?.d !== undefined ? d - kept.d - 1 : 0 };
     } else {
       const known = id !== undefined && !twice, done = known ? overOf(L.done, i, id, enq, what) : undefined, dead = known && !done ? overOf(L.dead, i, id, enq, what) : undefined;
       // (one more send may have been on its way when the broker took the Ack; and more, with `dup`)
-      if (done && !dup && d !== undefined && this.holes(L, i, d - done.d - 1, false)) this.tell(inst, fresh, "acknowledged_again", i, key, of, "the broker took the Ack of the message, and sent it again after that");
+      if (done && !dup && d !== undefined && this.holes(L, i, d - done.d - 1, false)) this.tell(inst, fresh, "acknowledged_again", i, key, of, "the broker took the Ack of the message, and sent it again after that, or a send before that reached no step");
       if (done && !dup) return answer({ outcome: "ignored", reason: "acknowledged" });
       // (an identity of the broker's that ended does not come back. One in whose place another came, which the broker still holds, may)
       if (dead && !dup && (dead.how === "dead" || dead.how === "dropped") && sameEnqueue(L.dead, i, id!, enq, what)) return answer({ outcome: "ignored", reason: "told" });
@@ -2374,7 +2373,7 @@ export class Runtime {
       if (is === "maybe") this.note(inst, fresh, "message_not_run", i, key, { id, e: dead!.e }, dup ? "a message whose Ack was sent came again: it is run as a copy, which the port's 'dup' allows, and if it is a new enqueue its dead letter would not be told. With the broker's identity of the enqueue there is no doubt"
         : "a message whose Ack was sent came again, and is not run: it is a late send, or a new enqueue of one that the broker had given up. With the broker's identity of the enqueue there is no doubt");
       if (is && is !== "new" && !dup) {
-        if (is === "over" && d !== undefined && this.holes(L, i, d - dead!.d - 1, false)) this.tell(inst, fresh, "acknowledged_again", i, key, of, "the component sent the Ack of the message, the broker does not have it any more, and sent it again after that");
+        if (is === "over" && d !== undefined && this.holes(L, i, d - dead!.d - 1, false)) this.tell(inst, fresh, "acknowledged_again", i, key, of, "the component sent the Ack of the message, the broker does not have it any more, and sent it again after that, or a send before that reached no step");
         if (d !== undefined && d > dead!.d) dead!.came = Math.max(d, dead!.came ?? 0);
         return answer({ outcome: "ignored", reason: "acknowledged" });
       }
@@ -2409,7 +2408,7 @@ export class Runtime {
       }
       else {
         arrival.end = "replaced";
-        this.tell(inst, fresh, "message_replaced", i, key, old, `another message of the key came${id !== undefined ? `, ${JSON.stringify(id)},` : ""} while the broker holds this one: ${N === undefined ? "it" : `${c.nk} of its ${N} deliveries came, and it`} had no Ack${c.co.some((x) => !x.g) ? ", and an answer to it has not settled" : ""}`);
+        this.tell(inst, fresh, "message_replaced", i, key, old, `another message of the key came${id !== undefined ? `, ${JSON.stringify(id)},` : ""} while the broker holds this one: ${N === undefined ? "it" : `${c.nk} of its ${N} deliveries made a step, and it`} had no Ack${c.co.some((x) => !x.g) ? ", and an answer to it has not settled" : ""}`);
       }
     }
     if (arrival.is === "new" && !rd && !twice && !arrival.was && !arrival.late) ended = this.shown(entity, inst, i, key, m.m, now, fresh, hold);
@@ -2598,9 +2597,9 @@ export class Runtime {
     }
     const was = twice ? undefined : overOf(L.dead, i, id, enq, what);
     if (was?.how === "dead" && reason === "limit") {
-      // (9.6: an enqueue that lost all its sends, or the report of before once more. The first one after an event that was inferred is the report of that)
+      // (9.6: an enqueue of which no send made a step, or the report of before once more. The first one after an event that was inferred is the report of that)
       if (was.inferred) delete was.inferred;
-      else if (enq === undefined && !this.holes(L, i, N!, false)) this.note(inst, fresh, "dead_letter_again", i, key, { id }, `the broker reports once more that it gave up on the message ${msg}(${a.map((x) => shownValue(x)).join(", ")}): it is a repeated report, or one of a new enqueue whose sends were all lost, and no event is made. With the broker's identity of the enqueue there is no doubt`);
+      else if (enq === undefined) this.note(inst, fresh, "dead_letter_again", i, key, { id }, `the broker reports once more that it gave up on the message ${msg}(${a.map((x) => shownValue(x)).join(", ")}): it is a repeated report, or one of a new enqueue of which no send made a step, and no event is made. With the broker's identity of the enqueue there is no doubt`);
     }
     if (was && (was.how === "dead" || was.how === "dropped" || reason !== "limit")) return answer({ outcome: "ignored", reason: "told" });
     if (!was && L.from !== undefined) {
@@ -2617,8 +2616,8 @@ export class Runtime {
     const lost = !was ? N! : was.how === "presumed" ? Math.max(0, N! - Math.max(was.d, was.came ?? 0)) : 0;
     if (was?.how === "presumed" && was.q === undefined) {
       // (another message of the key came: an event now would be after it, which no run of the model has. That the broker took the Ack is a run)
-      if (this.holes(L, i, lost, false)) this.tellHoles(inst, fresh, i, key, { id }, lost);
-      else if (!this.tellLate(inst, fresh, i, key, id, was, enq !== undefined)) this.note(inst, fresh, "dead_letter_after_ack", i, key, { id }, `the broker gave up on the message ${msg}(${a.map((x) => shownValue(x)).join(", ")}), whose Ack the component had sent, and delivered another of its key before it said so: no event is made`);
+      this.tellHoles(inst, fresh, i, key, { id }, lost);
+      if (!this.tellLate(inst, fresh, i, key, id, was, enq !== undefined)) this.note(inst, fresh, "dead_letter_after_ack", i, key, { id }, `the broker gave up on the message ${msg}(${a.map((x) => shownValue(x)).join(", ")}), whose Ack the component had sent, and delivered another of its key before it said so: no event is made`);
       over("dropped", was.d);
       return answer({ outcome: "ignored", reason: "acknowledged" });
     }
