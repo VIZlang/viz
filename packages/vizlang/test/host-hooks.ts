@@ -142,7 +142,7 @@ async function play(mod: Mod, g: Any, mode: Mode, hook: string | null, fail: () 
   try {
     if (mode === "Runtime") {
       rt = new mod.R.Runtime(g, host);
-      send = (x, m, id) => { let d: Any; try { d = rt.receive(x, "u", m, [], { id, key: `#${x}` }); } catch (e) { told.push(textOf(e)); d = rt.takenDespite(x, e); } return Promise.resolve(d && d.outcome !== "violation" ? d.outcome : "refused"); };
+      send = (x, m, id) => { let d: Any; try { d = rt.receive(x, "u", m, [], { id, key: `#${x}` }); } catch (e) { told.push(textOf(e)); d = rt.takenDespite(x, e) ?? { outcome: "violation" }; } return Promise.resolve(d.outcome !== "violation" ? d.outcome : "refused"); };
     } else if (mode === "DurableRuntime") {
       rt = new mod.D.DurableRuntime(g, { store: shaky, generation: 2, ...host });
       guard(() => rt.start());
@@ -306,6 +306,85 @@ async function alone(mod: Mod, g: Any, max: Any, must: (ok: boolean, what: strin
   }
 }
 
+/** programs whose counter `H` goes back at every entry, a breach that has its `onBreach` called whatever becomes of the message */
+const ENDS: [string, string] = [`type H = timeline
+type Id = opaque
+contract U { message Go  message At(t: H[0..1])  message Bad  message Ask  message No  protocol { initial I  I ? Go -> I  I ? At -> I  I ? Bad -> I  I ? Ask -> I  I ? No -> J  J ? Go -> J } }
+contract K { key k: Id  message Open  message Done  protocol { initial I  I ? Open -> O  O ! Done -> F } }
+contract X { key exchange  message Q  message A  protocol { initial I  I ? Q -> W  W ! A -> F } }
+service S { provides u: U  provides p: K max 1  requires x: X  external ok(): bool  property few: at_most 1 u?Bad }`,
+"component X for S { var h: H  var n: int[0..1000] = 0  on u?Go { n = n + 1  h = now(H)  send x!Q }  on u?At(t) { n = n + 1 }  on u?Bad { n = n + 1 }  on u?Ask { if ok() { n = n + 1 } }  on u?No { n = n + 1 }  on p[k]?Open { send p[k]!Done }  on x?A { n = n + 1 } }"];
+const DAYS: [string, string] = [`type Day = date 1d in @2027-01-01 .. @2027-01-04 zone +00:00
+contract U { message Go  protocol { initial I  I ? Go -> I } }
+service S { provides u: U  time { timer lag 10ms } }`, "component X for S { var d: Day  on u?Go { d = now(Day) } }"];
+const CLAUSES: [string, string] = [`type Id = opaque
+contract E { key fresh k: Id  message Ask  message Yes  message Late  protocol { initial I  I ? Ask -> W  W ! Yes -> E  W ! Late -> E }  request Ask -> Yes within 1h else Late }
+service S { provides u: E max 2  time { timer lag 10ms } }`, "component X for S { on u[k]?Ask { send u[k]!Yes } }"];
+
+/** `takenDespite` for each way in which an entry ends whose `onBreach` throws: the delivery of a step that was committed, whatever it says of
+ *  the message, and nothing for an entry with no such step */
+async function ends(mod: Mod, tmp: string, must: (ok: boolean, what: string) => void): Promise<void> {
+  const g = await loadGenerated(load(...ENDS), tmp, "ends"), days = await loadGenerated(load(...DAYS), tmp, "days"), clauses = await loadGenerated(load(...CLAUSES), tmp, "clauses");
+  let what = "", on = false, d0: Any;
+  const boom = (_x: string, _b: string[], d?: Any) => { if (on) { d0 = d; throw new Error(DOWN); } };
+  /** the entry `f` ends as `outcome`, its step `committed` or not */
+  const plays = (rt: Any, how: string, outcome: string, committed: boolean, f: () => Any) => {
+    what = how; on = true; d0 = undefined;
+    const v = rt.version("e");
+    let e: unknown, r: Any;
+    try { r = f(); } catch (x) { e = x; } finally { on = false; }
+    const its = rt.takenDespite("e", e), ran = rt.version("e") !== v;
+    must(e !== undefined && textOf(e) === DOWN && d0?.outcome === outcome && ran === committed, `an entry that ends ${what}: ${e === undefined ? `returned ${r?.outcome}` : textOf(e)}, ${String(d0?.outcome)}, ${ran ? "" : "not "}committed`);
+    must(committed ? its !== undefined && its === d0 : its === undefined, `takenDespite of an entry that ends ${what}: ${its ? `the delivery of a message ${its.outcome}` : "none"}, its step ${ran ? "" : "not "}committed`);
+  };
+  let h = 1_000_000;
+  const sent: Any[] = [], rt: Any = new mod.R.Runtime(g, { counters: { H: () => (on ? (h -= 10) : h) }, externals: { ok: (() => 7) as Any }, output: (m) => { sent.push(m); }, onBreach: boom });
+  const u = (m: string, v: unknown[] = [], o: Any = {}) => () => rt.receive("e", "u", m, v, o);
+  u("Go")();
+  const key = sent[0].key as string;
+  rt.receive("e", "x", "A", [], { id: "a1", key });
+  plays(rt, "discarded, a reply of a closed exchange", "discarded", false, () => rt.receive("e", "x", "A", [], { id: "a2", key }));
+  plays(rt, "rejected, a value outside its window", "rejected", false, u("At", [5]));
+  plays(rt, "refused, an external that answers no boolean", "violation", false, u("Ask"));
+  u("Bad")();
+  plays(rt, "refused, by a property", "violation", false, u("Bad"));
+  for (let i = 0; ; i++) if (rt.receive("e", "p", "Open", [], { id: `o${i}`, key: `#${i}` }).outcome === "deferred" || i > 500) break;
+  plays(rt, "deferred, too many conversations", "deferred", false, () => rt.receive("e", "p", "Open", [], { id: "o", key: "#o" }));
+  plays(rt, "taken", "received", true, u("Go"));
+  u("No")();
+  plays(rt, "rejected by the protocol, in a step", "rejected", true, u("Bad"));
+  let now = Date.UTC(2027, 0, 2);
+  const dt: Any = new mod.R.Runtime(days, { clock: () => now, output: () => {}, onBreach: boom });
+  dt.receive("e", "u", "Go", []);
+  now = Date.UTC(2027, 0, 6);
+  plays(dt, "refused, the clock outside the dates", "violation", false, () => dt.receive("e", "u", "Go", []));
+  const ct: Any = new mod.R.Runtime(clauses, { clock: () => 0, output: () => {}, schedule: () => {}, onBreach: boom }), ask = (id: string, k: string) => () => ct.receive("e", "u", "Ask", [], { id, key: k });
+  ask("1", "#1")();
+  plays(ct, "rejected, an id used again", "rejected", false, ask("1", "#2"));
+  plays(ct, "rejected, a key used again", "rejected", false, ask("2", "#1"));
+}
+
+/** what is written to the options of a runtime, or to a record they hold, goes to the host's own object, where it is read from */
+async function written(mod: Mod, small: Any, must: (ok: boolean, what: string) => void): Promise<void> {
+  for (const mode of ["Runtime", "DurableRuntime"] as Mode[]) {
+    const externals: Any = { ok: () => true }, host: Any = { clock: () => 0, externals, onNotice: () => {}, onBreach: () => {} }, asked: string[] = [];
+    const rt: Any = mode === "Runtime" ? new mod.R.Runtime(small, { ...host, output: () => {}, externals }) : new mod.D.DurableRuntime(small, { ...host, store: new mod.M.MemoryStore(), generation: 1, transport: () => {} });
+    if (mode === "DurableRuntime") rt.start();
+    const f = () => { asked.push("f"); return false; }, d = () => { asked.push("d"); return false; };
+    rt.opts.externals.ok = f;
+    must(externals.ok === f, `${mode}: an external set on the runtime's options is not the host's`);
+    const t: Any[] = [];
+    rt.opts.schedule = (x: Any) => { t.push(x); };
+    rt.receive("e", "u", "Arm", [], mode === "Runtime" ? {} : { ack: () => {} });
+    if (t.length) { rt.opts.clock = () => 20; rt.fire("e", "t", t[0].generation); }
+    must(asked.join() === "f", `${mode}: an external set on the runtime's options is called ${asked.length} times`);
+    Object.defineProperty(rt.opts.externals, "ok", { value: d, configurable: true, writable: true, enumerable: true });
+    must(externals.ok === d, `${mode}: an external defined on the runtime's options is not the host's`);
+    must(delete rt.opts.externals.ok && !("ok" in externals), `${mode}: an external deleted on the runtime's options is still the host's`);
+    must(delete rt.opts.onBreach && rt.opts.onBreach === undefined, `${mode}: a hook deleted on the runtime's options is still there`);
+  }
+}
+
 /** `serveDurable`: a schedule that throws is told with the timer that is armed by nobody until the next restart, which asks for it again; and a
  *  refusal is told once, to `onViolation`, or without one to `onRequestError` of a host that tells its callers apart */
 async function kept(mod: Mod, g: Any, must: (ok: boolean, what: string) => void): Promise<void> {
@@ -358,7 +437,7 @@ async function rest(mod: Mod, small: Any, owed: Any, must: (ok: boolean, what: s
 }
 
 /** everything; gives what is wrong. `modes`, `hooks`: those to play, for a mutation */
-async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] = Object.keys(HOOKS), parts = ["own", "taken", "kept", "alone", "rest"]): Promise<string[]> {
+async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] = Object.keys(HOOKS), parts = ["own", "taken", "kept", "ends", "written", "alone", "rest"]): Promise<string[]> {
   const wrong: string[] = [], must = (ok: boolean, what: string) => { if (!ok) wrong.push(what); };
   const g = await loadGenerated(load(...PROGRAM), tmp, "hooks"), small = await loadGenerated(load(...SMALL), tmp, "small");
   for (const mode of modes) {
@@ -394,6 +473,8 @@ async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] =
   if (parts.includes("own")) await own(mod, small, must);
   if (parts.includes("taken")) await taken(mod, small, must);
   if (parts.includes("kept")) await kept(mod, g, must);
+  if (parts.includes("ends")) await ends(mod, tmp, must);
+  if (parts.includes("written")) await written(mod, small, must);
   if (parts.includes("alone")) await alone(mod, g, await loadGenerated(load(...MAX), tmp, "max"), must);
   if (parts.includes("rest")) await rest(mod, small, await loadGenerated(load(...OWED), tmp, "owed"), must);
   return wrong;
@@ -436,7 +517,7 @@ const MUTATIONS: Mutation[] = [
   { name: "a timer that schedule threw at is asked for at every step", fails: "the timer is asked for again: ", file: INDEX, from: "      inst.unasked?.delete(name);\n      try {", to: "      try {", modes: [], parts: ["taken"] },
   { name: "an output that throws keeps the messages after it", fails: "an output that throws: ", file: INDEX, from: "met.push({ hook: \"output\", args: [o], e }); }", to: "met.push({ hook: \"output\", args: [o], e }); break; }", modes: [], parts: ["taken"] },
   { name: "an unschedule that throws cuts the step's work", fails: "unschedule throws: the steps are changed", file: INDEX, from: "met.push({ hook: \"unschedule\", args: [t], e }); }", to: "throw e; }", modes: ["Runtime"], hooks: ["unschedule"], parts: [] },
-  { name: "the caller is not told that the step was taken", fails: "the delivery undefined", file: INDEX, from: "    if (d) hold.taken = { e, d };\n", to: "", modes: [], parts: ["taken"] },
+  { name: "the caller is not told that the step was taken", fails: "the delivery undefined", file: INDEX, from: "    if (d && hold.met) hold.taken = { e, d };\n", to: "", modes: [], parts: ["taken"] },
   { name: "any error has the delivery of the last step", fails: "another error, or another instance, has the delivery", file: INDEX, from: "return t && Object.is(t.e, e) ? t.d : undefined;", to: "return t ? t.d : undefined;", modes: [], parts: ["taken"] },
   { name: "the second error of a step is told to nobody", fails: "the second error of a step is told by []", file: INDEX, from: "for (const m of met.slice(1)) if (!work || m !== hook) line(", to: "for (const m of met.slice(1)) if (!work || m !== hook) void (", modes: [], parts: ["taken"] },
   { name: "what onViolation throws is the answer of serveDurable", fails: "whose onViolation throws, is answered 500", file: HTTP_TS, from: "  const { guarded, within, during } = hookGuard(opts, (e) => isA(e, RunStopped) || isA(e, StoreBreach));", to: "  const { guarded, within, during } = hookGuard(opts, () => true);", modes: [], parts: ["rest"] },
@@ -444,6 +525,10 @@ const MUTATIONS: Mutation[] = [
   { name: "what schedule throws at the host's own step is not given to onError", fails: "the host's own step whose schedule throws, with onError: told by []", file: HTTP_TS, from: "else if ((hook === \"schedule\" || hook === \"unschedule\") && heldBy(opts, \"onError\"))", to: "else if (!hook)", modes: [], parts: ["alone"] },
   { name: "the same is given to onError within the step", fails: "the host's own step whose schedule throws, with onError: told by", file: HTTP_TS, from: "queueMicrotask(() => { reportOf(opts, args[0] as Scheduled, err); });", to: "reportOf(opts, args[0] as Scheduled, err);", modes: [], parts: ["alone"] },
   { name: "what a hook throws at a wake does not name the wake", fails: "a wake whose schedule throws, with no onError: told by", file: HTTP_TS, from: "line(`viz runtime: ${at}${err.message}`);", to: "line(`viz runtime: ${err.message}`);", modes: [], parts: ["alone"] },
+  { name: "an entry with no step has a delivery", fails: "takenDespite of an entry that ends discarded, a reply of a closed exchange: the delivery", file: INDEX, from: "if (d && hold.met) hold.taken", to: "if (d) hold.taken", modes: [], parts: ["ends"] },
+  { name: "a step that rejects its message has no delivery", fails: "takenDespite of an entry that ends rejected by the protocol, in a step: none", file: INDEX, from: "if (d && hold.met) hold.taken", to: "if (d?.outcome === \"received\") hold.taken", modes: [], parts: ["ends"] },
+  { name: "what is set on a record of the options is lost", fails: "an external set on the runtime's options is not the host's", file: HOOKS_TS, from: "    has: (_o, k) => k in given,\n    ...writtenTo(given),\n", to: "    has: (_o, k) => k in given,\n", modes: [], parts: ["written"] },
+  { name: "what is deleted of the options stays", fails: "is still the host's", file: HOOKS_TS, from: "deleteProperty: (_o, k) => Reflect.deleteProperty(to, k),", to: "", modes: [], parts: ["written"] },
   { name: "an ack that rejects ends the process", fails: "ack that rejects: ends the process", file: DUR, from: "{ hear(ack.call(o, a, replayed), rejected(\"ack\", [])); }", to: "{ ack.call(o, a, replayed); }", modes: [], parts: ["rest"] },
   { name: "the operator's log that rejects ends the process", fails: "log that rejects: ends the process", file: DUR, from: "    hear(o.log(`OL:", to: "    ((_r: unknown, _f: unknown) => {})(o.log(`OL:", modes: [], parts: ["rest"] },
   { name: "onLost that rejects ends the process", fails: "onError and onLost, rejects: one ends the process", file: HTTP_TS, from: "hear(opts.onLost?.(o, why), (h) =>", to: "((_r: unknown, _f: (h: unknown) => void) => {})(opts.onLost?.(o, why), (h) =>", modes: [], parts: ["own"] },

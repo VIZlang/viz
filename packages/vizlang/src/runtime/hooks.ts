@@ -104,11 +104,16 @@ const heard = new WeakSet<object>();
 export const heardAs = <T extends object>(from: object, to: T): T => { if (heard.has(from)) heard.add(to); return to; };
 /** the options that are no function to call, but may be one that holds others (a class with static methods) */
 const HOLDERS = new Set<PropertyKey>(["peers", "store"]);
+/** the traps by which what is set, defined or deleted on a proxy that reads the host's own object `to` is so there: where it is read from */
+export const writtenTo = <T extends object>(to: T): ProxyHandler<T> => ({
+  set: (_o, k, v) => Reflect.set(to, k, v), defineProperty: (_o, k, d) => Reflect.defineProperty(to, k, d), deleteProperty: (_o, k) => Reflect.deleteProperty(to, k),
+});
 /**
  * The options of a host, `host`, as every runtime and adapter reads them: the one way a function of the host is called, whatever its name, so
  * one added later is called so too. Its caller calls it as a method of these options, and it is one of the host's, with what it is given; what it returns or throws goes to
  * its caller, who says what a throw does. A promise it returns is heard (`hear`): an async function that rejects is told on standard
- * error, with its name and what it was called about, and changes nothing more. What an option holds is read when it is, and written to the host
+ * error, with its name and what it was called about, and changes nothing more. What an option holds is read when it is, and what is
+ * written to these options, or to a record they hold, is written to the host's own object
  */
 export function calledSafely<T extends object>(host: T): T {
   const safe: T = new Proxy({} as T, {
@@ -120,9 +125,8 @@ export function calledSafely<T extends object>(host: T): T {
       heard.add(call);
       return call;
     },
-    set: (_o, k, v) => Reflect.set(host, k, v),
-    defineProperty: (_o, k, d) => Reflect.defineProperty(host, k, d),
     has: (_o, k) => k in host,
+    ...writtenTo(host),
   });
   return safe;
 }
@@ -135,6 +139,7 @@ function heldCalls(given: object, option: string): object {
       return typeof f !== "function" ? f : function (this: unknown, ...args: unknown[]) { const r = Reflect.apply(f, this === held ? given : this, args) as unknown; hear(r, rejected(`${option}.${String(k)}`, [])); return r; };
     },
     has: (_o, k) => k in given,
+    ...writtenTo(given),
   });
   heard.add(held);
   return held;

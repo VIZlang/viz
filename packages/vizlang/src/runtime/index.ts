@@ -1437,7 +1437,8 @@ export class Runtime {
       e = err;
     }
     for (const m of met.slice(1)) if (!work || m !== hook) line(`viz runtime: ${new HookError(m.hook, m.args, m.e).message}`);
-    if (d) hold.taken = { e, d };
+    // (`met` is of a step that was committed: an entry that ended without one, refused, rejected, deferred or discarded, took nothing)
+    if (d && hold.met) hold.taken = { e, d };
     throw e;
   }
   /** The host could not arm `t`, which `schedule` gave it: it is due all the same, and the next step of its instance asks for it again, with
@@ -1447,9 +1448,10 @@ export class Runtime {
     for (const [name, x] of inst?.due ?? []) if (x.generation === t.generation && JSON.stringify(x) === JSON.stringify(t)) (inst!.unasked ??= new Set()).add(name);
   }
   private readonly despite = new Map<string, { e: unknown; d: Delivery }>();
-  /** The delivery of the last entry on `entity`, when its step was taken, and `e`, which the entry threw, is an error of a function
-   *  of the host called after the commit (`schedule`, `unschedule`, `output`, `onBreach`, `onOccurrences`); else undefined, and then
-   *  the step was not taken: the same message may be given again. All that was left of a taken step was made, but for the call that threw */
+  /** The delivery of the last entry on `entity`, when its step was committed, and `e`, which the entry threw, is an error of a function
+   *  of the host called after that (`schedule`, `unschedule`, `output`, `onBreach`, `onOccurrences`): its `outcome` says what became of the
+   *  message, which the protocol may have rejected in that step. Else undefined: no step was committed (the message was refused, deferred,
+   *  or rejected or discarded before one), and the same message may be given again. All that was left of a taken step was made, but for the call that threw */
   takenDespite(entity: string, e: unknown): Delivery | undefined { const t = this.despite.get(entity); return t && Object.is(t.e, e) ? t.d : undefined; }
 
   /** PO11: an occurrence a monitor observed, with its identity (po11-proof.md, section 2; null: its attempt), recorded

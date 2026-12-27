@@ -1654,7 +1654,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   armed. How the host learns of that error depends on the call:
   - `Runtime.receive`, `fire`, `timeout`, `tick` and the other calls in process throw the first one at the end; every further one is
     written to standard error. **An error thrown so does not mean that the message was not taken**: `rt.takenDespite(entity, error)`
-    gives the step's delivery when it was, and `undefined` when it was not, in which case the message may be given again. To give
+    gives the step's delivery when a step was committed (its `outcome` may be `rejected`: the protocol refused the message in that step), and
+    `undefined` when none was (the message was refused, deferred, or rejected or discarded before a step), in which case the message may be given again. To give
     again a message that was taken, without an id, runs its step twice.
   - `serveHttp` answers from the delivery, and gives the error to `onRequestError` for a request, to `onError` for a timer. The error
     names the function and what it was called about, and has the one thrown as its `cause`. So also for an `onViolation` that throws. A call that the host makes itself on `server.runtime` has the
