@@ -1410,11 +1410,12 @@ breaking changes.
 - **The checker is faster on long searches.** The copy of a state is written with its keys in the source, and the entries of
   a map or a set with fewer than two entries are not turned into text to be ordered. A proof of 1.3 million states took
   about a fifth less time. No result changes.
-- **`viz check --engine bdd` is faster and takes less memory where its integer sets are large.** The diagrams are kept in typed arrays, and the
-  results of their operations in a cache of 4 MB that forgets: seven programs of 30,000 to 1.6 million nodes took 12 to 51% of the
-  time, and one of 1.6 million nodes 118 MB in place of 818. A small program takes the time it took. The sets have the same nodes, and the limit
-  of 4,000,000 is met at the same one. The operations need less stack, so a program that ended `inconclusive` because its sets were too
-  deep (64 places of 37 bits, for example) can now have a verdict; no other result changes.
+- **`viz check --engine bdd` is faster and takes less memory where its integer sets are large.** The diagrams and the results of their
+  operations are kept in typed arrays: seven programs of 30,000 to 1.6 million nodes took 18 to 55% of the time, and one of 1.6 million
+  nodes 255 MB in place of 844. A small program takes the time it took. The sets have the same nodes and take the same steps, and
+  the limits (4,000,000 nodes; 2^24 results of operations) are met at the same place. Results change in one direction only: the
+  operations need less stack and memory, so a program that ended `inconclusive` because its sets were too deep (64 places of 37
+  bits, for example), or that ran out of memory, can now have a verdict.
 - **The runtime's interface (L0-F1, L0-F3).** `Delivery.outcome` has a new value, `deferred` (an opening at `max + 1`
   conversations, not taken: retry it later), answered over HTTP as 503 with `Retry-After: 1`. `settle(entity, port,
   id, how)` takes `how`, `"taken"` (the default) or `"lost"`: a transport that reports a lost message as lost keeps

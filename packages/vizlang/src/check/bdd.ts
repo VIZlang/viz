@@ -5,17 +5,19 @@
 // `size` lets the caller stop at a budget.
 //
 // The nodes are in columns of 32-bit integers, and `unique` is an open-addressing table of node numbers (0: a free slot),
-// at most half full. The operations keep their results in a cache of at most MAX_CACHE entries, one slot for
-// each key, where a new entry takes the place of the old one. Forgetting is sound:
-//   (1) An entry holds its whole key (the operation, its operands, its tag), and a hit compares all of it. So a hit is the
-//       result of that very operation, never of one that only has the same slot.
-//   (2) A node is never changed or removed, so a result stays right for as long as the manager lives. A tag stands for a
-//       function of the caller, up to the next `clearMemo`; after it a tag has a new number, which no entry has.
-//   (3) What was forgotten is computed again, and finds every node it needs in `unique`, which forgets nothing: it makes no
-//       node, and gives the same number. The numbers of the nodes, their count and the place where the limit is met are so
-//       those of a cache that forgets nothing (test/bdd.ts, against test/bdd-reference.ts).
+// at most half full. The results of the operations are in a table of the same kind, `memo`, that forgets nothing before
+// `clearMemo`, and grows with what it holds:
+//   (1) An entry holds its whole key (the operation, its operands, its tag), and a hit compares all of it: it is the result of
+//       that very operation. A tag stands for a function of the caller up to the next `clearMemo`, which empties the table.
+//   (2) So an operation computes each of its sub-problems once, and the time it takes is bounded by their number. A table that
+//       forgets would be as right, and make the same nodes, but could compute a result again at every level: twice the work
+//       with each variable, with no node made, so that no limit would end it (test/bdd.ts, the steps).
+//   (3) The table is full at MAX_RESULTS, and the operation ends there with an error that E4 takes for a limit. That is where the
+//       Map that was here before was full.
+// The numbers of the nodes, their count, the steps and the places of both limits are those of the implementation before,
+// with maps keyed by strings (test/bdd-reference.ts).
 // A stack overflow can be thrown at any call, and E4 goes on with the manager after one: so no call stands between
-// two writes that belong together.
+// two writes that belong together (test/bdd.ts, "an error at any call").
 //
 // Bit-vectors (Vec) are arrays of nodes, least significant bit first, in two's complement: the integer data of E4.
 
@@ -27,13 +29,12 @@ export class BddLimit extends Error {
   constructor(readonly limit: number) { super(`more than ${limit} BDD nodes`); }
 }
 
-/** the operations in a cache's key, added to the first operand: ITE is 0. A node is below 2^27 */
-const EXISTS = 1 << 27, RELPROD = 2 << 27, RENAME = 3 << 27, RESTRICT = 4 << 27;
-const MAX_NODE = 1 << 27;
-/** the nodes there is room for at first, and the entries of the first cache: a power of two */
+/** the operations with a tag: their number is in the third number of a key, below 0; ITE has a node there */
+const EXISTS = 0, RELPROD = 1, RENAME = 2, RESTRICT = 3;
+/** the nodes and the results there is room for at first: a power of two */
 const FIRST = 1024;
-/** the most entries of the cache (4 MB) */
-const MAX_CACHE = 1 << 18;
+/** the most results kept at a time: what a Map holds */
+const MAX_RESULTS = 1 << 24;
 
 const hash = (a: number, b: number, c: number): number => {
   let h = Math.imul(a, 0x9e3779b1) ^ Math.imul(b, 0x85ebca77) ^ Math.imul(c, 0xc2b2ae3d);
@@ -42,15 +43,12 @@ const hash = (a: number, b: number, c: number): number => {
 };
 
 export class Bdd {
-  /** `limit`: the most nodes; making one more throws BddLimit (a cache hit or an existing node never does).
-   *  `cache`: the most entries of the cache, a power of two (for tests) */
-  constructor(limit = Infinity, private readonly cache = MAX_CACHE) {
-    this.limit = Math.min(limit, MAX_NODE);
+  /** `limit`: the most nodes; making one more throws BddLimit (a known result or an existing node never does).
+   *  `results`: the most results kept (for tests) */
+  constructor(private readonly limit = Infinity, private readonly results = MAX_RESULTS) {
     this.vars[0] = this.vars[1] = 0x7fffffff; // after every variable
     this.los[1] = this.his[1] = 1;
-    this.memo = new Int32Array(4 * Math.min(FIRST, cache));
   }
-  private readonly limit: number;
   private vars: Int32Array = new Int32Array(FIRST);
   private los: Int32Array = new Int32Array(FIRST);
   private his: Int32Array = new Int32Array(FIRST);
@@ -59,15 +57,20 @@ export class Bdd {
   private room = FIRST;
   /** by the hash of (var, lo, hi) and the slots after it; twice `room` */
   private unique: Int32Array = new Int32Array(2 * FIRST);
-  /** four numbers an entry: the three of the key, and the result. The first of a key is never 0 */
-  private memo: Int32Array;
+  /** by the hash of the key and the slots after it, at most half full: four numbers an entry, the three of the key and the
+   *  result. The first of a key is a node above 1, and 0 in a free slot */
+  private memo: Int32Array = new Int32Array(8 * FIRST);
+  private kept = 0;
   private tags = new Map<string, number>();
-  private tagged = 0;
 
   /** the number of nodes made so far */
   get size(): number { return this.count; }
-  /** forgets the results of the operations with a tag: a tag may stand for another function from here on */
-  clearMemo(): void { this.tags.clear(); }
+  /** forgets the results of the operations (the nodes stay): a tag may stand for another function from here on */
+  clearMemo(): void {
+    if (this.memo.length > 8 * FIRST) this.memo = new Int32Array(8 * FIRST); else this.memo.fill(0);
+    this.kept = 0;
+    this.tags.clear();
+  }
 
   varOf(n: Node): number { return n <= 1 ? Infinity : this.vars[n]; }
   lo(n: Node): Node { return this.los[n]; }
@@ -107,32 +110,47 @@ export class Bdd {
       t[s] = n;
     }
     this.unique = t;
-    if (this.memo.length < 4 * Math.min(room, this.cache)) {
-      const old = this.memo, m = new Int32Array(2 * old.length), last = (m.length >> 2) - 1;
-      for (let i = 0; i < old.length; i += 4) {
-        if (old[i] === 0) continue;
-        const j = 4 * (hash(old[i], old[i + 1], old[i + 2]) & last);
-        m[j] = old[i]; m[j + 1] = old[i + 1]; m[j + 2] = old[i + 2]; m[j + 3] = old[i + 3];
-      }
-      this.memo = m;
-    }
     this.room = room;
   }
 
-  /** the result in the cache under this key, or -1 */
-  private known(a: number, b: number, c: number): Node {
-    const m = this.memo, i = 4 * (hash(a, b, c) & ((m.length >> 2) - 1));
-    return m[i] === a && m[i + 1] === b && m[i + 2] === c ? m[i + 3] : -1;
+  /** the place in `memo` of the entry with this key, or of the free slot where it goes */
+  private entry(a: number, b: number, c: number): number {
+    const m = this.memo, mask = m.length - 1;
+    let i = (hash(a, b, c) << 2) & mask;
+    while (m[i] !== 0 && (m[i] !== a || m[i + 1] !== b || m[i + 2] !== c)) i = (i + 4) & mask;
+    return i;
   }
+  /** the result under this key, or -1 */
+  private known(a: number, b: number, c: number): Node {
+    const i = this.entry(a, b, c);
+    return this.memo[i] === 0 ? -1 : this.memo[i + 3];
+  }
+  /** keeps the result under a key that has none */
   private keep(a: number, b: number, c: number, r: Node): Node {
-    const m = this.memo, i = 4 * (hash(a, b, c) & ((m.length >> 2) - 1));
+    // (the words of what a full Map throws, which E4 reports)
+    if (this.kept >= this.results) throw new RangeError("Map maximum size exceeded");
+    if (8 * this.kept >= this.memo.length) this.widen();
+    const i = this.entry(a, b, c), m = this.memo;
     m[i] = a; m[i + 1] = b; m[i + 2] = c; m[i + 3] = r;
+    this.kept++;
     return r;
   }
-  private tag(t: string): number {
+  /** twice the slots for the results */
+  private widen(): void {
+    const old = this.memo, m = new Int32Array(2 * old.length), mask = m.length - 1;
+    for (let k = 0; k < old.length; k += 4) {
+      if (old[k] === 0) continue;
+      let i = (hash(old[k], old[k + 1], old[k + 2]) << 2) & mask;
+      while (m[i] !== 0) i = (i + 4) & mask;
+      m[i] = old[k]; m[i + 1] = old[k + 1]; m[i + 2] = old[k + 2]; m[i + 3] = old[k + 3];
+    }
+    this.memo = m;
+  }
+  /** the third number of the keys of an operation with this tag */
+  private tag(op: number, t: string): number {
     let n = this.tags.get(t);
-    if (n === undefined) this.tags.set(t, n = ++this.tagged);
-    return n;
+    if (n === undefined) this.tags.set(t, n = this.tags.size);
+    return -1 - op - 4 * n;
   }
   /** the first variable of the three */
   private first(f: Node, g: Node, h: Node): number {
@@ -171,31 +189,33 @@ export class Bdd {
     return this.keep(f, g, h, r);
   }
 
-  /** what the operation with a tag under way was given, not passed down: these do not call one another */
+  /** what the operation with a tag under way was given, not passed down: these do not call one another. `under`: the third number
+   *  of its keys, and `whole` that of relprod's EXISTS, for a side that is true */
   private under = 0;
+  private whole = 0;
   private q: (v: number) => boolean = () => false;
   private to: (v: number) => number = (v) => v;
   private fix: Map<number, boolean> = new Map();
 
   /** ∃ the variables for which `q` holds: f */
   exists(f: Node, q: (v: number) => boolean, tag: string): Node {
-    this.under = this.tag(tag); this.q = q;
+    this.whole = this.tag(EXISTS, tag); this.q = q;
     return this.ex(f);
   }
   private ex(f: Node): Node {
     if (f <= 1) return f;
-    let r = this.known(EXISTS + f, 0, this.under);
+    let r = this.known(f, 0, this.whole);
     if (r >= 0) return r;
     r = this.ex(this.los[f]);
     r = this.join(this.vars[f], r, this.ex(this.his[f]));
-    return this.keep(EXISTS + f, 0, this.under, r);
+    return this.keep(f, 0, this.whole, r);
   }
   /** the node of the two results at variable `v`, or their disjunction when `v` goes */
   private join(v: number, lo: Node, hi: Node): Node { return this.q(v) ? this.or(lo, hi) : this.mk(v, lo, hi); }
 
   /** ∃ the variables for which `q` holds: f ∧ g, without building f ∧ g whole */
   relprod(f: Node, g: Node, q: (v: number) => boolean, tag: string): Node {
-    this.under = this.tag(tag); this.q = q;
+    this.under = this.tag(RELPROD, tag); this.whole = this.tag(EXISTS, tag); this.q = q;
     return this.rel(f, g);
   }
   private rel(f: Node, g: Node): Node {
@@ -207,44 +227,44 @@ export class Bdd {
     r = this.join(v, r, this.rel(this.at1(f, v), this.at1(g, v)));
     return this.relKeep(f, g, r);
   }
-  /** the result when one of the two is a constant or the cache has it, or -1 */
+  /** the result when one of the two is a constant or it is known, or -1 */
   private relKnown(f: Node, g: Node): Node {
     if (f === 0 || g === 0) return 0;
     if (f === 1) return this.ex(g);
     if (g === 1) return this.ex(f);
-    return f < g ? this.known(RELPROD + f, g, this.under) : this.known(RELPROD + g, f, this.under);
+    return f < g ? this.known(f, g, this.under) : this.known(g, f, this.under);
   }
   private relKeep(f: Node, g: Node, r: Node): Node {
-    return f < g ? this.keep(RELPROD + f, g, this.under, r) : this.keep(RELPROD + g, f, this.under, r);
+    return f < g ? this.keep(f, g, this.under, r) : this.keep(g, f, this.under, r);
   }
 
   /** f with each variable v renamed to `to(v)`; `to` must keep the order of the variables of f */
   rename(f: Node, to: (v: number) => number, tag: string): Node {
-    this.under = this.tag(tag); this.to = to;
+    this.under = this.tag(RENAME, tag); this.to = to;
     return this.ren(f);
   }
   private ren(f: Node): Node {
     if (f <= 1) return f;
-    let r = this.known(RENAME + f, 0, this.under);
+    let r = this.known(f, 0, this.under);
     if (r >= 0) return r;
     r = this.ren(this.los[f]);
     r = this.mk(this.to(this.vars[f]), r, this.ren(this.his[f]));
-    return this.keep(RENAME + f, 0, this.under, r);
+    return this.keep(f, 0, this.under, r);
   }
 
   /** f with the variables of `fix` set to their values */
   restrict(f: Node, fix: Map<number, boolean>, tag: string): Node {
-    this.under = this.tag(tag); this.fix = fix;
+    this.under = this.tag(RESTRICT, tag); this.fix = fix;
     return this.res(f);
   }
   private res(f: Node): Node {
     if (f <= 1) return f;
-    let r = this.known(RESTRICT + f, 0, this.under);
+    let r = this.known(f, 0, this.under);
     if (r >= 0) return r;
     const b = this.fix.get(this.vars[f]);
     if (b !== undefined) r = this.res(b ? this.his[f] : this.los[f]);
     else { r = this.res(this.los[f]); r = this.mk(this.vars[f], r, this.res(this.his[f])); }
-    return this.keep(RESTRICT + f, 0, this.under, r);
+    return this.keep(f, 0, this.under, r);
   }
 
   /** one assignment that makes f true (the variables it does not name may take any value), or null */
