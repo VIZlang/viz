@@ -65,12 +65,13 @@ try {
   const upTo = <T>(n: number, f: (k: number) => T): T[] => Array.from({ length: n }, (_x, k) => f(k + 1));
   const seeds = <T extends Named>(n: number, f: (k: number) => T) => upTo(n, f);
   const generated: Named[] = upTo(2 * count, (n) => ({ name: `a broker's program ${n}`, ...(n % 2 ? generateReplies : generateBroker)(n) }));
-  const steps: Named[] = [...ledgerPrograms, ...seeds(2 * count, G.named), ...seeds(count, G.dated), ...seeds(count, G.program), ...generated];
+  const steps: Named[] = [...ledgerPrograms, ...seeds(2 * count, G.named), ...seeds(count, G.dated), ...seeds(count, G.apart), ...seeds(count, G.program), ...generated];
   const { textsOfQueues } = await at("test/new-texts.ts") as typeof import("../new-texts.js");
   const cases: { gate: string; name: string; f: () => string | null }[] = [
     ...ledgerPrograms.map((p) => ({ gate: "programs", name: p.name, f: () => G.programs(check, p) })),
     { gate: "queues", name: "random queues", f: () => textsOfQueues(3_000).firstWrong || null },
     ...upTo(count, (n) => ({ gate: "model", name: `setup ${n}`, f: () => G.model(n) })),
+    ...upTo(count, (n) => ({ gate: "rests", name: `program ${n}`, f: () => G.rests(n) })),
     ...[...upTo(5 * count, (n) => n), 3091].map((n) => ({ gate: "wide", name: `setup ${n}`, f: () => G.wide(n) })),
     { gate: "walks", name: "spoken", f: () => G.spoken(Semantics) }, { gate: "walks", name: "unhurried", f: () => G.unhurried(Semantics) }, { gate: "walks", name: "replayed", f: () => G.replayed(Semantics) }, { gate: "walks", name: "answers", f: () => G.answers(Semantics, runComponent) }, { gate: "walks", name: "words", f: () => G.words(Semantics) }, { gate: "walks", name: "marks", f: () => G.marks(Semantics) }, ...G.NOTES.map(([by, need]) => ({ gate: "walks", name: `notes, ${need}`, f: () => G.notes(ledgerPrograms.find((p) => p.name === by)!, need) })), { gate: "walks", name: "alike", f: () => G.alike(Semantics) }, { gate: "walks", name: "returns", f: () => G.returns(Semantics) }, { gate: "walks", name: "days", f: () => G.days(runComponent) }, { gate: "bound", name: "contracts", f: () => G.bounds(Semantics) },
     ...[...G.LETTERS, ...ledgerPrograms, ...seeds(count, G.twoPorts), ...seeds(count, G.dated)].map((p) => ({ gate: "letters", name: p.name, f: () => G.letters(Semantics, p) })),

@@ -25,15 +25,9 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     ],
   },
   {
-    proof: "only a broker's port keeps a message, so only there is a late `Ack`, or one that may still come (rules 9 to 11 of docs/design/f9-redelivery-proof.md); no program that the rules read has a broker",
-    names: [
-      "lateTaken: !s.cv![i].some((x) => x.rd?.l) -> false",
-    ],
-  },
-  {
     proof: "without a broker a conversation in which the client may not send its message has a full queue or a used key, and is then kept only while one of its messages is in flight (tidy): the next line then says the same",
     names: [
-      "toCome: this.maySend(t, i, c) -> true",
+      "toCome: this.maySend(s, i, c) -> true",
     ],
   },
   {
@@ -461,21 +455,15 @@ export type Class = "no effect" | "cost" | "loss" | "other";
 /** The mutants of src/run/step.ts that no gate of sweep-broker.ts stops, each with its class and its reason */
 export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** no proof covers it whole */ proof?: "tested, not proved" }[] = [
   {
-    class: "no effect", why: "the state is returned as it is when no late `Ack` may still come: what follows makes an equal one",
+    class: "no effect", why: "a job with the mark of a late `Ack` was taken by a step before the one of that `Ack`, and on a port with `dedup` that step left a record of it, which stays while the broker keeps the job: so where the port has a record at all, the job has its own (`r.p === i` is still asked)",
     names: [
-      "lateTaken: !s.cv![i].some((x) => x.rd?.l) -> false",
+      "againDoes: r.id === m.id -> true",
     ],
   },
   {
-    class: "no effect", why: "a waiting job whose `Ack` counts as taken is then a conversation at its start instead of none. With the contract `Deliver` its client may send there, where it may open one; with another contract the search has room for one conversation more than the places",
+    class: "no effect", why: "a record of the id of a job is a record of that job: a new id is one that no message and no record of any port has (`freshId`)",
     names: [
-      "lateTaken: awaits(x) -> false",
-    ],
-  },
-  {
-    class: "no effect", why: "of the state that `lateTaken` gives for a port, only the conversations of that port are read",
-    names: [
-      "lateTaken: j === i -> true",
+      "againDoes: r.p === i -> true",
     ],
   },
   {

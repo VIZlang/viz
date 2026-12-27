@@ -111,16 +111,19 @@ export function coming(run: Check, Sem: typeof Semantics, p: { svc: string; comp
       if (a.type === "redeliver") { // the end of a message, after its last delivery
         const i = this.ports.findIndex((x) => x.name === a.port), c = a.from === undefined ? s.cv![i].find((x) => a.key === undefined || x.k === a.key) : s.cv![i][a.from], most = this.service.broker![a.port].deadLetter;
         if (!c || most === undefined || !(c.nk! > most || (c.nk! === most && !c.ci.length && !c.co.length))) continue;
-      } else if (isFault(a) || lateAck(a)) continue; // (a late Ack that is still to come is no reason that something must happen: it gives room, below)
+      } else if (isFault(a) || lateAck(a)) continue; // (a late Ack need not come)
       free = true;
       if (a.type !== "env_send" || !this.ports.find((x) => x.name === a.port)!.provided) quiet = true;
     }
-    // the client's next message, once the broker took each late Ack that may still come, by the step that takes it (one that the broker refused as well: rule 11)
-    if (s.cv?.some((cs) => cs.some((c) => c.rd?.l))) {
-      let t = { ...s, cv: s.cv.map((cs) => cs.filter((c) => !(c.rd?.l && c.o === 0 && !c.ci.length && !c.co.length)).map((c) => (c.rd?.l ? { ...c, rd: { ...c.rd, g: undefined }, ci: [...c.ci, { m: "last", a: [], d: 1 as const }] } : c))) } as State; // (a delivery on its way: the step is there also where an answer alone is left)
-      for (const [i, cs] of t.cv!.entries()) for (const c of cs) if (c.rd?.l) { const x = this.step(t, { type: "env_receive", port: this.ports[i].name, ...(this.kind[i] === "keyed" ? { key: c.k } : {}), late_ack: "taken" }); if (x.k !== "ok") throw new Error("a late Ack is not taken"); t = x.state; }
-      t = { ...t, cv: t.cv!.map((cs) => cs.map((c) => ({ ...c, ci: c.ci.filter((m) => m.m !== "last") }))) };
-      if (this.enabled(t, values).some((a) => a.type === "env_send")) free = true;
+    // a broker that never takes a late Ack sends the message again and again: whether anything happens, by the steps (a delivery that is rejected, or answered by a record, has no event)
+    for (const [i, cs] of s.cv?.entries() ?? []) for (const [from, c] of cs.entries()) if (!free && c.rd?.l) for (let t = s, n = 0; n < 9; n++) {
+      const port = this.ports[i].name, its = (x: Action) => x.type === "redeliver" && x.port === port && (x.from === undefined ? this.kind[i] !== "keyed" || x.key === c.k : x.from === from), again = this.enabled(t, values).find(its);
+      if (!again) break;
+      const sent = this.step(t, again);
+      if (sent.k !== "ok" || sent.events.length) { free = true; break; }
+      const got = this.step(sent.state, { type: "deliver", port, ...(this.kind[i] === "keyed" ? { key: c.k } : {}) });
+      if (got.k !== "ok" || got.events.length) { free = true; break; }
+      t = got.state;
     }
     // the one difference: a message with no place is not delivered, and `checkState` counts it as to come (f9-redelivery-proof.md, "What is still to come" has why)
     if (s.cv?.some((cs, i) => cs.some((c) => c.ci.length && (this as unknown as { noPlace(s: State, i: number, c: unknown): boolean }).noPlace(s, i, c)))) { n.stuck++; free = quiet = true; }
@@ -158,6 +161,16 @@ export function tardy(n: number): LedgerProgram {
   return { name: `late answers, ${n}`, want: [], svc: `type K = opaque\n${deliver({ queue: fin ? 2 : 1, none, messages: `${note ? "message Note  " : ""}${fin ? "message Fin" : ""}`, more: `${note ? "Ready ? Note -> Working  " : ""}${fin ? "Working ! Fin -> Told  Told ! Ack -> Done" : ""}` })}contract Adm { message Go  queue 1  protocol { initial I  I ? Go -> I } }
 service W { provides jobs: Deliver max ${1 + rnd(2)}${rnd(5) ? "" : " dedup"}  provides adm: Adm  faults { ${faults.join(", ")} }  ${asks} }`,
     comp: `component C for W { var n: int[0..2] = 0  var x: K  on jobs[m]?Job { ${job} }${note ? "  on jobs[m]?Note { send jobs[m]!Ack }" : ""}  on adm?Go { if x != none { ${rnd(4) ? ack : `if n == 1 { ${ack} } else { send jobs[x]!Nack }`}  x = none } } }` };
+}
+/** The programs of `tardy` in the settings that they do not have: a timeline value or an instant in each job, a component `per` key, or two more ports with a broker, of which one answers late too */
+export function apart(n: number): LedgerProgram {
+  const p = tardy(n), way = n % 4, name = `late answers apart, ${n}`;
+  if (way < 2) return { name, want: [], svc: `${way ? "type H = timeline back 1 max 1\n" : ""}${p.svc.replace("message Job", `message Job(t: ${way ? "H[0..2]" : "time[0s .. 2s]"})`).replace("faults {", way ? "faults {" : "time { timer lag 1s }  faults {")}`, comp: p.comp.replace("?Job {", "?Job(t) {") };
+  if (way === 2) return { name, want: [], svc: p.svc.replace("contract Adm {", "contract Adm { key m: K ").replace(/Deliver max \d/, "Deliver").replaceAll("for each k: ", "").replaceAll("[k]", ""),
+    comp: p.comp.replace("for W {", "for W per m: K {").replace("var x: K", "var x: bool = false").replaceAll("x = m", "x = true").replaceAll("x = none", "x = false").replaceAll("if x != none", "if x").replace(/\[[mx]\]/g, "") };
+  const late = p.svc.includes("message Fin") ? "send late[y]!Fin  send late[y]!Ack" : "send late[y]!Ack";
+  return { name, want: [], svc: p.svc.replace("provides adm:", "provides late: Deliver max 1  provides soon: Deliver max 1  provides adm:").replace("faults {", `faults { redeliver on late, redeliver on soon, dead_letter 2 on ${n % 8 === 3 ? "late" : "soon"}, `),
+    comp: p.comp.replace("var x: K", "var x: K  var y: K").replace("on adm?Go {", `${p.svc.includes("message Note") ? "on late[m]?Note { send late[m]!Ack }  on soon[m]?Note { send soon[m]!Ack }  " : ""}on late[m]?Job { if y == none { y = m } else { send late[m]!Nack } }  on soon[m]?Job { if n == 0 { send soon[m]!Nack } else { send soon[m]!Ack } }  on adm?Go { if y != none { ${late}  y = none }  `) };
 }
 /** The program `named(n)` with an instant (n even) or a value of a timeline in each job, which the component keeps: rule R0 */
 export function dated(n: number): LedgerProgram {
@@ -451,11 +464,17 @@ export const ANSWERS: readonly { by: string; run: string; lost: string; comes: s
   ["behind another message", "send #1, deliver #1, go, env_receive #1, lose #1, redeliver #1, deliver #1, go, env_receive #1", "#1", "refused #1"], // the broker took Fin, which was sent after the Ack
   ["behind another message, order none", "send #1, deliver #1, go", "#1 at 1"], // (what is before it does not hold it back)
   ["behind another message, order none", "send #1, deliver #1, go, lose #1 at 1", "", "waits #1"],
-  // with each marked Ack taken, what is still to come: the next job of the key, and a job for the place; and nothing for a job that has no mark
+  // the broker sends the job again, or gives it up; but it does not send one that finds no place
   ["beside a job that is held for good", "send #1, deliver #1, go, lose #1", "", "waits #1"],
   ["beside a job that is held for good", "send #1, deliver #1, go, lose #1, send #2, deliver #2", "", "waits #1, deadlock"],
   ["beside a job that is held for good", "send #1, deliver #1, go, lose #1, redeliver #1, deliver #1", "", "late #1"],
-  ["the component still owes a message after it", "send #1, deliver #1, go, lose #1", "", "late #1, deadlock"],
+  ["the component still owes a message after it", "send #1, deliver #1, go, lose #1", "", "late #1"], // (the next send is the last, or the broker gives the job up)
+  // without `dead_letter`, beside a job that the component holds for good: the broker sends the job again, and that does something, or nothing, for ever
+  ["it waits for another message", "send #2, deliver #2, send #1, deliver #1, go, lose #1", "", "late #1, deadlock"],
+  ["it handles the job again", "send #2, deliver #2, send #1, deliver #1, go, lose #1", "", "late #1"],
+  ["it handles the job again, beside a port with records", "env_send other #1, deliver other #1, send #2, deliver #2, send #1, deliver #1, go, lose #1", "", "late #1"], // (a record of another port's job)
+  ["it has a record of the job", "send #2, deliver #2, send #1, deliver #1, go, lose #1", "", "late #1, deadlock"],
+  ["refused, and it handles the job again", "send #2, deliver #2, send #1, deliver #1, go, lose #1, env_receive #1", "", "refused #1"],
   ["beside a dup", "send #1, deliver #1, go, redeliver #1", ""], // the give-up takes the mark away
   ["the record of dedup answers", "send #1, deliver #1, lose #1, redeliver #1, deliver #1", ""],
 ] as const).map(([by, run, lost, comes]) => ({ by: `late Ack: ${by}`, run, lost, comes: comes ?? "" }));
@@ -698,10 +717,14 @@ const BACK = [
   ["a key that only a set names", "send #1, deliver #1, env_receive #1, env_send more #2 #1, deliver more #2, env_receive more #2, redeliver more #2, deliver more #2, env_receive more #2"],
   ["a key that only a message on its way to another port names", "send #1 #2, deliver #1, env_receive #1, send #2 #1, deliver #2, env_receive #2, redeliver #2, env_receive adm, env_send adm #1, deliver #2, env_receive #2, env_send adm"],
 ] as const;
-/** What a run with a date clock has from its start on, in `viz run`: the unit, and the end of the last one, after which there is no step and time does not pass */
+/** What a run with a date clock has from its start on, in `viz run`: the unit, and the end of the last one, after which there is no step and time does not pass. And a job that is sent again and again does something on its day, and nothing after it */
 export function days(run: typeof runComponent): string | null {
   const p = ledgerPrograms.find((x) => x.name === "a message that comes back has a date")!, at = { port: "jobs", key: "#1" }, send = (day: string) => ({ act: { type: "env_send", ...at, msg: "Job", values: [true, day] } }), deliver = { act: { type: "deliver", ...at } };
   const go = (start: string, ...steps: object[]) => { const r = run(p.svc, p.comp, { trace: [{ step: 0, action: "initial state", start: `${start}T23:59:59.999` }, ...steps] as never }) as { result: string; message?: string }; return r.result === "error" ? `${r.message}` : r.result; };
+  const q = ledgerPrograms.find((x) => x.name === "the same, of a job whose date has gone by")!, ask = { port: "ask", key: "#1" };
+  const again = (...more: object[]) => (run(q.svc, q.comp, { trace: [{ step: 0, action: "initial state", start: "@2027-01-01T23:59:59.999" }, ...[{ type: "env_send", ...at, msg: "Job", values: ["@2027-01-01"] }, { type: "deliver", ...at }, { type: "env_send", port: "cli", msg: "Want", values: [] }, { type: "deliver", port: "cli" },
+    { type: "env_receive", ...ask }, { type: "env_send", ...ask, msg: "R", values: [] }, { type: "deliver", ...ask }, { type: "lose", ...at, queue: "from_component", index: 0 }, ...more].map((act) => ({ act }))] as never }) as { result: string; kind?: string }), its = again(), next = again({ type: "advance", ms: 1 });
+  if (its.result !== "stopped" || next.kind !== "deadlock") return `${q.name}: ${its.kind ?? its.result} on its day, and ${next.kind ?? next.result} after it`;
   const day = go("@2027-01-01", send("@2027-01-01"), deliver), over = go("@2027-01-04", send("@2027-01-04"), { act: { type: "advance", ms: 1 } }, deliver), beyond = go("@2027-01-04", { act: { type: "advance", ms: 1 } }, { act: { type: "advance", ms: 1 } });
   return day !== "stopped" ? `in the first unit: ${day}` : !over.includes("outside_date_range") ? `a delivery after the last unit: ${over}` : !beyond.includes("time cannot pass beyond the end of the range of Day") ? `time after the last unit: ${beyond}` : null;
 }
@@ -793,6 +816,18 @@ export function model(n: number, Sem: typeof Semantics = Semantics, hooks = sear
   hooks.forget = false; // (a message that comes back has another name)
   try { const d = compare(new Broker(p), new Steps(p, new Explorer(load("a setup", s.svc, s.comp), Sem)), 8, 150, 4_000); return d === null || d === "a limit" ? null : `${contract}, ${n}: '${d.trace}' of the ${d.only === "first" ? "model" : "step function"} only`; } finally { hooks.forget = was; }
 }
+/** The same with programs that can come to rest beside a late `Ack` whose time ended: `Go` comes once, and jobs are kept for good. In some contracts the component, once it said its `Ack`, waits for
+ *  another message of the client, and refuses the job when it comes again; in others it handles it. The model plays the broker that never takes the `Ack`, and looks whether anything happens. */
+export const RESTS = { "then More": "Working ! Ack After, Working ! Nack Ready, After ? More Done", "then Job": "Working ! Ack After, Working ! Nack Ready, After ? Job Working", "then either": "Working ! Ack After, Working ! Nack Ready, After ? More Done, After ? Job Working", "then its own": "Working ! Ack After, Working ! Nack Ready, After ! Nack Done", Deliver: CONTRACTS.Deliver };
+export function rest(n: number): { p: Setup; contract: string } {
+  const { rnd, pick } = random(n + 555), contract = pick(Object.keys(RESTS) as (keyof typeof RESTS)[]), says = (): Setup["table"][number]["says"] => { const k = rnd(8); return k < 5 ? [] : k < 7 ? ["Nack"] : ["Ack"]; };
+  return { contract, p: { contract: contractOf(RESTS[contract]), ...(rnd(3) ? {} : { limit: 2 + rnd(2) }), loss: 0, dup: rnd(4) ? 0 : 1, orderNone: rnd(5) === 0, dedup: rnd(4) === 0, queue: 1 + rnd(2), max: rnd(3) ? 2 : 1, keys: 2, bodies: 1, table: [{ says: [], next: rnd(3) }, { says: says(), next: rnd(3) }, { says: says(), next: rnd(3) }], go: ["Ack"], once: true, bell: false } };
+}
+export function rests(n: number, Sem: typeof Semantics = Semantics, hooks = searchHooks): string | null {
+  const { p, contract } = rest(n), s = source(p), was = hooks.forget;
+  hooks.forget = false;
+  try { const d = compare(new Broker(p), new Steps(p, new Explorer(load("a setup", s.svc, s.comp), Sem)), 8, 150, 4_000); return d === null || d === "a limit" ? null : `${contract}, at rest ${n}: '${d.trace}' of the ${d.only === "first" ? "model" : "step function"} only`; } finally { hooks.forget = was; }
+}
 /** The same with setups of four kinds that `setup` seldom gives: more keys than places, messages out of order in a queue, a copy out of order that leaves a queue of one place free, and a `reorder` with a copy left. Rest is no
  *  event here: the search takes an answer first (Lemma T), so it is at rest, and says a deadlock, where in `viz run` that answer is still on its way (`follow` compares the rest). */
 export function wide(n: number, Sem: typeof Semantics = Semantics, hooks = searchHooks): string | null {
@@ -801,7 +836,7 @@ export function wide(n: number, Sem: typeof Semantics = Semantics, hooks = searc
   const s = source(p), was = hooks.forget;
   hooks.forget = false;
   try {
-    const a = new Broker(p), b = new Steps(p, new Explorer(load("a setup", s.svc, s.comp), Sem)), quiet = <S>(xs: { to: S | null; events: string[] }[]) => xs.map((x) => ({ to: x.to, events: x.events.filter((e) => e !== "deadlock") }));
+    const a = new Broker(p), b = new Steps(p, new Explorer(load("a setup", s.svc, s.comp), Sem)), quiet = <S>(xs: { to: S | null; events: string[] }[]) => xs.filter((x) => !x.events.includes("deadlock"));
     const d = compare({ initial: () => a.initial(), key: (x) => a.key(x), steps: (x) => quiet(a.steps(x)) }, { initial: () => b.initial(), key: (x) => b.key(x), steps: (x) => quiet(b.steps(x)) }, 9, 250, 8_000);
     return d === null || d === "a limit" ? null : `${contract}, wide ${n}: '${d.trace}' of the ${d.only === "first" ? "model" : "step function"} only`;
   } finally { hooks.forget = was; }

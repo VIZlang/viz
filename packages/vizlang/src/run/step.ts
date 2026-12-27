@@ -2268,18 +2268,14 @@ export class Semantics {
     }
   }
 
-  /** `s` as it is once the broker took each late `Ack` of port `i` whose time ended: for a deadlock, that is still to come (f9-redelivery-proof.md, "Is anything to come?") */
-  private lateTaken(s: State, i: number): State {
-    if (!s.cv![i].some((x) => x.rd?.l)) return s;
-    const p = this.ports[i], c = p.contract, cv = s.cv![i].flatMap((x): Conv[] => {
-      if (!x.rd?.l) return [x];
-      if (awaits(x)) return [];
-      const y: Conv = { ...x }, to = c.trans.get(x.ev)!.get(Semantics.peerRecvDir(p) + "Ack") ?? c.initial;
-      delete y.rd;
-      y.ev = final(c, to) ? c.initial : to;
-      return [y];
-    });
-    return { ...s, cv: s.cv!.map((x, j) => (j === i ? cv : x)) };
+  /** Whether something is to come of the message that the broker keeps for `c`, a conversation of port `i`, once the time of its late `Ack` ended: a broker that does not take that `Ack` sends the message
+   *  again and again, and then the component handles it, or the broker gives it up in the end. If it takes the `Ack`, another run has that state (f9-redelivery-proof.md, "Is anything to come?").
+   *  (Where there is a record of the message it has no `Ack`, which would not be late, so nothing comes of it.) */
+  private againDoes(s: State, i: number, c: Conv): boolean {
+    const p = this.ports[i], m = c.rd;
+    if (!m?.l || this.held(s, i, c)) return false;
+    return this.brokerOf(p.name)!.deadLetter !== undefined
+      || (p.contract.trans.get(c.mv)!.has(Semantics.peerSendDir(p) + m.m) && !s.dd?.some((r) => r.p === i && r.id === m.id) && !this.outOfWindow(s, i, m));
   }
 
   /** What is still to come in `s`. `free`: an action that is not a fault. `quiet`: one of those that is not a client's new message either (rule 1 on a
@@ -2291,10 +2287,10 @@ export class Semantics {
       if (this.kind[i] !== "plain") {
         const cs = s.cv![i].filter((c) => !awaits(c));
         // (a keyed port has always a new key, which is free)
-        const t = this.lateTaken(s, i);
-        const can = (this.mayOpen(t, i) && (this.kind[i] === "keyed" || this.freeKey(t, i, this.kind[i] === "inst" ? s.ik! : null)) && peerSends(p, p.contract.initial)) || t.cv![i].some((c) => this.maySend(t, i, c) && peerSends(p, c.ev));
+        const can = (this.mayOpen(s, i) && (this.kind[i] === "keyed" || this.freeKey(s, i, this.kind[i] === "inst" ? s.ik! : null)) && peerSends(p, p.contract.initial)) || cs.some((c) => this.maySend(s, i, c) && peerSends(p, c.ev));
         if (can) { free = true; if (!p.provided) quiet = true; }
         // (F9': the end of a message that had its last delivery is still to come, as a message in flight. A message with no place, `noPlace`, counts too: f9-redelivery-proof.md, "What is still to come")
+        if (s.cv![i].some((c) => this.againDoes(s, i, c))) free = true;
         if (cs.some((c) => c.ci.length || c.co.length) || s.cv![i].some((c) => this.ends(i, c))) free = quiet = true;
         return;
       }

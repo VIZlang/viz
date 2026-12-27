@@ -1458,8 +1458,8 @@ breaking changes.
 
   A result `proved` on such a port has the new key `assumes`, with the duties of the adapter: it asks the broker only when the
   port has a place (`broker_places`); every delivery of a message meets the state that the ones before it left
-  (`one_state_per_key`); and, with `dead_letter`, it reports each message that the broker gave up (`dead_letter_reported`),
-  and the `Ack` of the step that takes a delivery reaches the broker before that delivery's time ends (`answer_in_time`).
+  (`one_state_per_key`); with `dead_letter`, it reports each message that the broker gave up (`dead_letter_reported`);
+  and the `Ack` of the step that takes a delivery reaches the broker before that delivery's time ends, where the answer to one delivery does not end the time of another (`answer_in_time`).
 
   An `Ack` that a later step sends than the one that took the delivery may come too late, with no `loss`: the broker sends the message again, or gives it up after the last delivery, so a dead letter can follow the `Ack` in a counterexample.
   The broker may still take that `Ack` afterwards, while the component has the message again. The next message of the key can then come and be rejected. This is so with `redeliver` alone too. In a trace these steps are `lose` of the `Ack`, and `env_receive` with `"late_ack": "taken"`.
@@ -1479,6 +1479,7 @@ breaking changes.
   | a component that never answers, with `dead_letter 1` | deadlock, or an obligation not met | proved, or a violation some steps later | the broker still has the job to give up, and then sends the next. To have the warning back, ask for the answer: `for each k: after p[k]?Job respond p[k]!Ack or p[k]!Nack` (in a component `per` key, without the `for each`) |
   | a component of all the keys that keeps a job without an answer, with `redeliver` alone or with a delivery left; or, also with `dead_letter 1`, one that does not send a second answer that the contract has after the `Ack` | proved, or `inconclusive` | deadlock | its places of `max` stay taken, and the broker sends only where there is one, if no other port has a client that may still send. Answer each job |
   | a component `per` key that answers `Nack`, with `redeliver` alone or with a delivery left, and a client of another port that waits for an answer | proved | deadlock | the broker keeps the message, so no new one of that key comes, and it need not send the old one again. Answer the client |
+  | a worker that sends `Ack` in a later step, with `redeliver` alone, on a contract in which the client has another message after the `Ack`, and a worker that waits for it and does not take the job again | proved | deadlock | the broker may never take that `Ack`: it sends the job again, the worker rejects it, and the client's next message never comes. Send the `Ack` in the step that takes the job, or let the contract and the worker take the job again there |
   | a `goal` that only a lost `Ack` reaches | `unreachable_goal` | proved | the `Ack` can be lost |
   | a `queue_full` that came from a redelivery past the `Ack` | violation | another result | the broker is done with the message |
   | a property that a dead letter broke, in a program that also answers outside the protocol | violation | `send_outside_protocol`, some steps later | that dead letter is gone, and the other fault shows |
