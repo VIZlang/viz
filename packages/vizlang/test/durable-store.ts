@@ -120,6 +120,7 @@ const MUTATIONS: Mutation[] = [
   { name: "kept-names-unasked", gate: "texts", what: "5.6 (CT): a field under another name is not seen", file: "canonical.ts", from: "if (at < 0 || k !== parts[at++]) return -1;", to: "if (at < 0) return -1; at++;" },
   { name: "kept-count-unasked", gate: "texts", what: "5.6 (CT): a field that is gone from the end of a value is not seen", file: "canonical.ts", from: "ks.length !== parts[at++]) return -1;", to: "at++ < 0) return -1;" },
   { name: "kept-length-unasked", gate: "texts", what: "5.6 (CT): an element that is gone from the end of a value is not seen", file: "canonical.ts", from: "if (v.length !== parts[at++]) return -1;", to: "at++;" },
+  { name: "kept-longer-unasked", gate: "texts", what: "5.6 (CT): an array that is longer than it was is not seen", file: "canonical.ts", from: "if (v.length !== parts[at++]) return -1;", to: "if (v.length < (parts[at++] as number)) return -1;" },
   { name: "kept-not-plain", gate: "texts", what: "5.6 (CT): an object that is not plain any more is written by its kept text", file: "canonical.ts", from: "if ((proto !== Object.prototype && proto !== null) || ks", to: "if (ks" },
   { name: "text-not-canonical", gate: "texts", what: "6.3: the store keeps a record's text with its keys in the order they were given in", file: "memory.ts", from: "      recs.set(k, canonical(r));", to: "      recs.set(k, JSON.stringify(r));" },
   { name: "no-K3", gate: "texts", what: "K3 removed: a record whose stored text was damaged is not named (an entry of an earlier commit passes)", file: "check.ts", from: "if (r && sha256(r) !== e.hash)", to: "if (false)" },
@@ -893,6 +894,7 @@ function gateTexts(M: M, f: Fails): void {
     ["its last element less", ["a", "b"], (e) => { (e as string[]).pop(); }],
     ["its last field less", { a: 1, b: 2 }, (e) => { delete (e as Record<string, unknown>).b; }],
     ["its last field under another name", { a: 1, b: 2 }, (e) => { const o = e as Record<string, unknown>; o.c = o.b; delete o.b; }],
+    ["an element more, and the parts after it as they were", { a: ["x"], b: "b" }, (e) => { const o = e as { a: string[]; b?: string }; o.a.push("b"); o.b = undefined; }],
   ] as [string, unknown, (end: unknown) => void][]) {
     const t = new M.MemoryStore();
     t.insert(x, { kind: "outbox", v: 1, c: "c.1", j: 1, queue: { port: "q" }, message: long(4000), zz: end } as unknown as Real.OutboxEntry);

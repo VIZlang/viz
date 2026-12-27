@@ -5,8 +5,8 @@ import crypto from "node:crypto";
 export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 
 /** The texts kept (5.6, lemma CT): of a record that the store read out of a text of its own, that text, and what the record was then: every
- *  object and array in it, in order, with its keys or its length, and every other value. The text is the store's, so that keeping it takes no
- *  room; the texts of a commit that is computed are not kept, since they would be there once more beside the store's. A large value of a record is few parts (a
+ *  object and array in it, in order, with its keys or its length, and every other value. The text is the store's, so that keeping it takes no room
+ *  while the store has the record (a snapshot held after that holds the text too); the texts of a commit that is computed are not kept, since they would be there once more beside the store's. A large value of a record is few parts (a
  *  message is one string), and a string is compared with itself at no cost, so asking whether a value is still what it was
  *  costs its parts and not its bytes. A value that was changed since has no kept text: its text is made again. The fields of a value are
  *  data: with an accessor, which may answer otherwise the next time, the text and the parts would be of two values. */

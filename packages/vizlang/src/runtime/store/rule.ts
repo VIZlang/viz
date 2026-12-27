@@ -181,7 +181,7 @@ function tombstones(s: StepSpec, readGen: number): Tombstone[] {
  *
  * `hstate`, the SHA-256 of the state record the commit writes, is taken over `S'` with the hash of `C'` in its own
  * live entry left empty: `live(S')` holds the hash of `C'`, which holds `hstate`, so neither can cover the other.
- * The text of each part is made once and kept (canonical.ts): the hashes here, and the store that writes `T`, take it.
+ * The text of a record that was read is the store's own (canonical.ts), and the hashes here take it; `T` keeps no text.
  */
 export function prepare(s: StepSpec): Txn {
   const D = s.read, read = D.state;
