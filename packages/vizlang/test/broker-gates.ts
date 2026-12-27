@@ -562,7 +562,7 @@ export function returns(Sem: typeof Semantics): string | null {
     let back = 0, full = 0;
     for (const text of seen) {
       const s = JSON.parse(text) as State, open = s.cv![0].filter((x) => x.o === 1 || x.ci.length || x.co.length), held = open.some((x) => x.o === 1 || x.ci.length), list = sem.enabled(s, () => ["#1", "#2", "#3"]);
-      const from = list.filter((a) => (a as { from?: number }).from === -1 && (a.type === "redeliver" || a.type === "resend"));
+      const from = list.filter((a) => ((a as { from?: number }).from ?? 0) < 0 && (a.type === "redeliver" || a.type === "resend"));
       if (open.length > dup) full++;
       if (from.length) back++;
       const bad = open.length > dup ? from[0] : held ? from.find((a) => a.type === "redeliver") : undefined;
@@ -582,7 +582,7 @@ export function returns(Sem: typeof Semantics): string | null {
       s = r.state;
     }
     const jobs = list().filter((a) => a.type === "env_send" && a.port === "jobs" && a.key === "#1") as { from?: number }[];
-    if (!jobs.length || jobs.some((a) => a.from !== -1)) return `${by}: the job of the forgotten key is ${jobs.length ? "not a return" : "not offered"}`;
+    if (!jobs.length || jobs.some((a) => (a.from ?? 0) >= 0)) return `${by}: the job of the forgotten key is ${jobs.length ? "not a return" : "not offered"}`;
   }
   // (a copy on a port that the component provides has no id: the client's messages have none)
   const t = ledgerPrograms.find((x) => x.name === BACK[2][0])!, { service, component: c } = load(t.name, t.svc, t.comp), sem = new Sem(service, new DslComponent(c, service), {}), s0 = sem.initial();
@@ -597,12 +597,12 @@ const BACK = [
   ["a key that only a set names", "send #1, deliver #1, env_receive #1, env_send more #2 #1, deliver more #2, env_receive more #2, redeliver more #2, deliver more #2, env_receive more #2"],
   ["a key that only a message on its way to another port names", "send #1 #2, deliver #1, env_receive #1, send #2 #1, deliver #2, env_receive #2, redeliver #2, env_receive adm, env_send adm #1, deliver #2, env_receive #2, env_send adm"],
 ] as const;
-/** What a run with a date clock has from its start on, in `viz run`: the unit, and the end of the last one, after which there is no step */
+/** What a run with a date clock has from its start on, in `viz run`: the unit, and the end of the last one, after which there is no step and time does not pass */
 export function days(run: typeof runComponent): string | null {
   const p = ledgerPrograms.find((x) => x.name === "a message that comes back has a date")!, at = { port: "jobs", key: "#1" }, send = (day: string) => ({ act: { type: "env_send", ...at, msg: "Job", values: [true, day] } }), deliver = { act: { type: "deliver", ...at } };
   const go = (start: string, ...steps: object[]) => { const r = run(p.svc, p.comp, { trace: [{ step: 0, action: "initial state", start: `${start}T23:59:59.999` }, ...steps] as never }) as { result: string; message?: string }; return r.result === "error" ? `${r.message}` : r.result; };
-  const day = go("@2027-01-01", send("@2027-01-01"), deliver), over = go("@2027-01-04", send("@2027-01-04"), { act: { type: "advance", ms: 1 } }, deliver);
-  return day !== "stopped" ? `in the first unit: ${day}` : !over.includes("outside_date_range") ? `a delivery after the last unit: ${over}` : null;
+  const day = go("@2027-01-01", send("@2027-01-01"), deliver), over = go("@2027-01-04", send("@2027-01-04"), { act: { type: "advance", ms: 1 } }, deliver), beyond = go("@2027-01-04", { act: { type: "advance", ms: 1 } }, { act: { type: "advance", ms: 1 } });
+  return day !== "stopped" ? `in the first unit: ${day}` : !over.includes("outside_date_range") ? `a delivery after the last unit: ${over}` : !beyond.includes("time cannot pass beyond the end of the range of Day") ? `time after the last unit: ${beyond}` : null;
 }
 const service_ = (dup: number) => service(`redeliver on jobs, dead_letter 3 on jobs${dup ? `, dup ${dup} on jobs` : ""}`, "");
 /** Programs for `letters` with two properties that a dead letter breaks, one of each kind whose monitor is not a number: with a clock, with 'only if', and with an amount that has a bound */
