@@ -27,6 +27,9 @@ export function hashesOf(T: Txn, prev: Txn["state"] | null): string[] {
   return bad;
 }
 
+/** a text of `n` characters: long enough for the text of what holds it to be kept (canonical.ts, `worth`) */
+export const long = (n: number): string => "The l\u00f6ng \"text\" of a message. ".repeat(Math.ceil(n / 30)).slice(0, n);
+
 /** the step `n` of the chain, computed from the read `D`: text of every kind (keys in another order than sorted, keys that are
  *  numbers and `__proto__`, escapes, characters of two and four bytes, fields that are `undefined`), inputs, settlements, holds */
 export function chainSpec(D: Snapshot, n: number, g: number): Omit<StepSpec, "read"> {
@@ -35,20 +38,23 @@ export function chainSpec(D: Snapshot, n: number, g: number): Omit<StepSpec, "re
   const inputs = (D.state?.man.live ?? []).filter((e) => e.kind === "commit" && e.input).map((e) => e.key);
   return {
     c: commitId("chain", n), g, step: n % 3 ? "deliver" : "timer",
-    payload: { z: n, "10": [n, -n, 0], "2": words[n % words.length]!, a: null, on: n % 2 === 0, none: undefined as never, proto: JSON.parse('{"__proto__":{"b":1,"a":2}}'), deep: { list: words.slice(0, n % 7), text: "v".repeat(n * 20) } },
+    payload: { z: n, "10": [n, -n, 0], "2": words[n % words.length]!, a: null, on: n % 2 === 0, none: undefined as never, proto: JSON.parse('{"__proto__":{"b":1,"a":2}}'), deep: { list: words.slice(0, n % 7), text: "v".repeat(n * 20) }, long: long(40_000) },
     input: n % 3 ? { ids: [`m${n}`], port: "p", ...(n % 2 ? { from: "S2" } : { from: undefined }) } : null,
     response: n % 3 ? { ok: true, words } : undefined, trace: n % 4 ? [n, { b: 1, a: words[n % 5]! }] : undefined,
-    outbox: Array.from({ length: n === 40 ? 12 : n % 4 }, (_, j) => ({ queue: j % 2 ? { port: "q", conv: { k: words[j]!, a: 1 } } : { port: "q" }, message: { text: "the message", zero: 0, word: words[(n + j) % words.length]!, list: [j, { b: "deep", a: n }, "last"] } })),
+    outbox: Array.from({ length: n === 40 ? 12 : n % 4 }, (_, j) => ({ queue: j % 2 ? { port: "q", conv: { k: words[j]!, a: 1 } } : { port: "q" }, message: { text: "the message", zero: 0, word: words[(n + j) % words.length]!, zea: [], zeo: {}, zlong: long(4000), list: [j, { b: "deep", a: n }, "last"] } })),
     index: new Set<RecordKey>(inputs.slice(-2)), acked: new Set<RecordKey>(inputs.filter((_, i) => i % 2 === 0)), firstOfRun: n === 15 || n === 30, settles: open.slice(0, n % 3),
   };
 }
 
-export type Changed = { message: { text: unknown; zero?: number; word?: unknown; more?: unknown; list: unknown[] } & Record<string, unknown>; queue: Record<string, unknown> };
+export type Changed = { message: { text: unknown; zero?: number; word?: unknown; more?: unknown; zea?: unknown; zeo?: unknown; zlong?: string; list: unknown[] } & Record<string, unknown>; queue: Record<string, unknown> };
 /** changes in place of an outbox entry of the chain, and what a check says of it when it was read from a store */
 export const CHANGES: [string, (o: Changed) => void, string][] = [
   ["nothing", () => {}, "gives pass"],
   ["a text", (o) => { o.message.text = "another"; }, "does not hash to its hash"],
   ["a text of the same length", (o) => { o.message.text = "the massage"; }, "does not hash to its hash"],
+  ["a long text near its end", (o) => { const t = o.message.zlong!; o.message.zlong = `${t.slice(0, -3)}#${t.slice(-2)}`; }, "does not hash to its hash"],
+  ["an empty array for an empty object", (o) => { o.message.zeo = []; }, "does not hash to its hash"],
+  ["an empty object for an empty array", (o) => { o.message.zea = {}; }, "does not hash to its hash"],
   ["a text deep in it", (o) => { (o.message.list[1] as { b: string }).b = "deeq"; }, "does not hash to its hash"],
   ["a number of an array", (o) => { o.message.list[0] = 7; }, "does not hash to its hash"],
   ["a number for its text", (o) => { o.message.zero = "0" as never; }, "does not hash to its hash"],

@@ -1911,23 +1911,29 @@ with fencing, outside W-ext and W-peer, and, with R6, at all.
   store), a monitor the roadmap asks for ("checksums monitored"). That monitor misses a changed record only if the
   change keeps its SHA-256: named with the monitor, not with PO2. A changed record whose hash still matches is SA3's
   case, assumed anyway.
-- **Lemma CT, the kept text** (for human review: it is new, and K3, K5 and the hashes of 3.3 are computed with it). Write
-  `can(v)` for the canonical text of 6.3. The code computes `can(v)` once for a large value and keeps it (`src/runtime/store/canonical.ts`);
-  wherever `can(v)` is asked for later, for a hash, for the store's record or for a frame, the kept text is given, and it is
-  the text that `can(v)` would be. *Proof.* A text `t` is kept for an object `v` in two places only: (a) where `can(v)` was just
-  computed, `t = can(v)`; (b) where the reference store reads one of its texts, `v = parse(t)`. In (b) `t` is `can(w)` for the
+- **Lemma CT, the kept text** (for human review: it is new, and K3, K5 and `hprev` are computed with it). Write
+  `can(v)` for the canonical text of 6.3. When the reference store reads a record out of a text of its own, the code keeps that text with
+  the record (`parsed` of `src/runtime/store/canonical.ts`); wherever `can` of the record is asked for later, for a hash, for the
+  store or for a frame, the kept text is given, and it is the text that `can(v)` would be. *Proof.* A text `t` is kept for an object `v`
+  only there, with `v = parse(t)`. `t` is `can(w)` for the
   record `w` that was written: the store makes every text itself, also those of the records recovery takes from a file,
   whatever text the file has. And `can(parse(can(w))) = can(w)`: parsing gives back every string, integer, boolean and null
   of `can(w)`, each array in its order and each object with its fields, `can` does not read the order of an object's fields,
   and a field that is `undefined` and the sign of `-0` were already dropped by the first `can`. So `t = can(v)` at that moment. With `t` the code
   keeps the parts of `v` at that moment: in one order, each object and array itself (its identity), its number of fields or elements,
-  each field's name, and each other value. `t` is given only while the parts of `v`, taken again, are the same, one by one,
-  and each object is still plain; `can(v)` is a function of those parts, so it is still `t`. If any part differs, `can(v)` is computed. ∎
+  each field's name, and each other value. The fields are data and not accessors, since `JSON.parse` makes no other: so the parts are
+  those of the value that `t` is the text of, though they are read after it was made. `t` is given only while the parts of `v`, taken again, are the same,
+  one by one, and each object is still plain; `can(v)` is a function of those parts, so it is still `t`. (An accessor that a caller puts in the
+  place of a field is read once by this comparison, and `t` is the text of what it gave then.) If any part differs, `can(v)` is computed. ∎
   So no hash, no stored byte and no verdict of CHECK depends on whether a text was kept, whatever a host's store or a caller does to a
   record between its read and its check, and no property of the hash is used. A snapshot of a store of the host has no kept
   text; its values are made canonical as before, so a text of it that is JSON and not canonical checks as its value.
+  What is computed for a commit has no kept text: it would be there once more beside the store's, and a step would need more memory than without it. Nor has a record of many small
+  values, whose parts take more room than its text. `can(v)` is written in pieces, and a hash reads them one by one: their bytes are those of the
+  whole, since no piece ends within a pair of surrogates, and half a pair is written as an escape.
   Evidence: gates `texts` of `packages/vizlang/test/durable-store.ts` and `durable-engine.ts` (both functions written a second time, a chain
-  whose bytes are those of the version before the change, each way to change a value, texts not canonical and damaged) and their mutations.
+  whose bytes are those of the version before the change, each way to change a value, how often a long text is written, strings cut at every
+  place of a pair, texts not canonical and damaged) and their mutations.
 - **`hprev`**, the hash of the replaced state record, cannot be checked by K0 to K5: the record it names is gone once
   replaced. It is kept for the audit of the engine's log (every state record is in the log until compaction, so a
   tool can verify the chain from the log), and for N4 in 0.4. PO2 does not use it; the design's manifest keeps it.

@@ -4,10 +4,12 @@ import crypto from "node:crypto";
 
 export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 
-/** The texts kept (5.6, lemma CT): of a value whose canonical text was made or read, that text, and what the value was then: every
- *  object and array in it, in order, with its keys or its length, and every other value. A large value of a record is few parts (a
+/** The texts kept (5.6, lemma CT): of a record that the store read out of a text of its own, that text, and what the record was then: every
+ *  object and array in it, in order, with its keys or its length, and every other value. The text is the store's, so that keeping it takes no
+ *  room; the texts of a commit that is computed are not kept, since they would be there once more beside the store's. A large value of a record is few parts (a
  *  message is one string), and a string is compared with itself at no cost, so asking whether a value is still what it was
- *  costs its parts and not its bytes. A value that was changed since has no kept text: its text is made again. */
+ *  costs its parts and not its bytes. A value that was changed since has no kept text: its text is made again. The fields of a value are
+ *  data: with an accessor, which may answer otherwise the next time, the text and the parts would be of two values. */
 const kept = new WeakMap<object, { text: string; parts: unknown[] }>();
 
 function partsOf(v: unknown, out: unknown[] = []): unknown[] {
@@ -19,6 +21,20 @@ function partsOf(v: unknown, out: unknown[] = []): unknown[] {
     for (const k of ks) { out.push(k); partsOf((v as Record<string, unknown>)[k], out); }
   }
   return out;
+}
+
+/** whether the text of `v` is worth its keeping: it is long for the parts that are kept with it (a list of many small values is made anew:
+ *  its parts would take as much as its text) */
+function worth(v: unknown): boolean {
+  let parts = 0, chars = 0;
+  const weigh = (u: unknown): void => {
+    parts++;
+    if (typeof u === "string") chars += u.length;
+    else if (Array.isArray(u)) { parts++; for (const e of u) weigh(e); }
+    else if (typeof u === "object" && u !== null) for (const k of Object.keys(u)) { parts += 2; weigh((u as Record<string, unknown>)[k]); }
+  };
+  weigh(v);
+  return chars >= 32 * parts;
 }
 
 /** whether `v` is what it was when `parts` were taken, from the place `at` on: the place after it, or -1 */
@@ -35,18 +51,69 @@ function still(v: unknown, parts: unknown[], at: number): number {
   return at;
 }
 
-/** makes the canonical text of `v` and keeps it: `canonical` gives it, for `v` alone or within another value, while `v` is not changed */
-export function keep<T>(v: T): T {
-  if (typeof v === "object" && v !== null) kept.set(v, { text: canonical(v), parts: partsOf(v) });
-  return v;
-}
-
 /** the value of `text`, which `canonical` made, with that text kept (the text of anyone else must not come here: `canonical`
  *  would give it whether it is canonical or not) */
 export function parsed(text: string): unknown {
   const v = JSON.parse(text) as unknown;
-  if (typeof v === "object" && v !== null) kept.set(v, { text, parts: partsOf(v) });
+  if (typeof v === "object" && v !== null && worth(v)) kept.set(v, { text, parts: partsOf(v) });
   return v;
+}
+
+/** a piece of text of this length is handed on as it is, a shorter one with those around it */
+const LONG = 1024;
+/** a string is written in parts of this length at the most, so that what writes it out needs no room for it twice */
+const PART = 65_536;
+/** gives `put` the canonical text of `v`, piece after piece, without making it whole: a kept text is one piece. No piece ends within a
+ *  character, so the bytes of the pieces are those of the whole (half a surrogate pair is escaped, as JSON.stringify does) */
+function write(v: unknown, put: (piece: string) => void): void {
+  let few: string[] = [];
+  const flush = () => { if (few.length) { put(few.join("")); few = []; } };
+  const out = (s: string) => { if (s.length >= LONG) { flush(); put(s); } else if (few.push(s) >= LONG) flush(); };
+  /** a string as JSON: a long one in parts, none of which ends between the halves of a surrogate pair */
+  const text = (s: string) => {
+    if (s.length <= PART) { out(JSON.stringify(s)); return; }
+    out('"');
+    for (let at = 0; at < s.length;) {
+      let end = Math.min(at + PART, s.length);
+      if (end < s.length && (s.charCodeAt(end - 1) & 0xfc00) === 0xd800) end--;
+      out(JSON.stringify(s.slice(at, end)).slice(1, -1));
+      at = end;
+    }
+    out('"');
+  };
+  const go = (u: unknown): void => {
+    if (u === null) { out("null"); return; }
+    switch (typeof u) {
+      case "boolean": out(u ? "true" : "false"); return;
+      case "string": text(u); return;
+      case "number":
+        if (!Number.isSafeInteger(u)) throw new TypeError(`canonical JSON: ${u} is not a safe integer`);
+        out(String(u === 0 ? 0 : u)); return; // -0 is 0
+      case "object": {
+        const k = kept.get(u);
+        if (k && still(u, k.parts, 0) >= 0) { out(k.text); return; }
+        if (Array.isArray(u)) {
+          for (let i = 0; i < u.length; i++) if (!(i in u)) throw new TypeError(`canonical JSON: an array with a hole at ${i}`);
+          out("[");
+          for (let i = 0; i < u.length; i++) { if (i) out(","); go(u[i]); }
+          out("]");
+          return;
+        }
+        const proto = Object.getPrototypeOf(u);
+        if (proto !== Object.prototype && proto !== null) throw new TypeError(`canonical JSON: an object that is not plain (${proto?.constructor?.name ?? "unknown"})`);
+        let sep = "{";
+        for (const f of Object.keys(u).filter((f) => (u as Record<string, unknown>)[f] !== undefined).sort()) {
+          out(`${sep}${JSON.stringify(f)}:`); sep = ",";
+          go((u as Record<string, unknown>)[f]);
+        }
+        out(sep === "{" ? "{}" : "}");
+        return;
+      }
+      default: throw new TypeError(`canonical JSON: a value of type ${typeof u}`);
+    }
+  };
+  go(v);
+  flush();
 }
 
 /** the canonical JSON of `v`; throws on a number that is not a safe integer, and on a value that is not JSON: an
@@ -54,28 +121,14 @@ export function parsed(text: string): unknown {
  *  Map, a class instance), and any other type. An object's field whose value is `undefined` is left out (an absent
  *  optional field), as JSON.stringify does. */
 export function canonical(v: unknown): string {
-  if (v === null) return "null";
-  switch (typeof v) {
-    case "boolean": return v ? "true" : "false";
-    case "string": return JSON.stringify(v);
-    case "number":
-      if (!Number.isSafeInteger(v)) throw new TypeError(`canonical JSON: ${v} is not a safe integer`);
-      return String(v === 0 ? 0 : v); // -0 is 0
-    case "object": {
-      const k = kept.get(v);
-      if (k && still(v, k.parts, 0) >= 0) return k.text;
-      if (Array.isArray(v)) {
-        for (let i = 0; i < v.length; i++) if (!(i in v)) throw new TypeError(`canonical JSON: an array with a hole at ${i}`);
-        return `[${v.map(canonical).join(",")}]`;
-      }
-      const proto = Object.getPrototypeOf(v);
-      if (proto !== Object.prototype && proto !== null) throw new TypeError(`canonical JSON: an object that is not plain (${proto?.constructor?.name ?? "unknown"})`);
-      return `{${Object.keys(v as object).filter((k) => (v as Record<string, unknown>)[k] !== undefined).sort()
-        .map((k) => `${JSON.stringify(k)}:${canonical((v as Record<string, unknown>)[k])}`).join(",")}}`;
-    }
-    default: throw new TypeError(`canonical JSON: a value of type ${typeof v}`);
-  }
+  const pieces: string[] = [];
+  write(v, (s) => { pieces.push(s); });
+  return pieces.length === 1 ? pieces[0]! : pieces.join("");
 }
 
 /** the SHA-256 of the canonical bytes of `v`, in hex */
-export const sha256 = (v: unknown): string => crypto.createHash("sha256").update(canonical(v), "utf8").digest("hex");
+export function sha256(v: unknown): string {
+  const h = crypto.createHash("sha256");
+  write(v, (s) => { h.update(s, "utf8"); });
+  return h.digest("hex");
+}
