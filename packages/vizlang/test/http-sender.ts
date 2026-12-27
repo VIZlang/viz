@@ -934,7 +934,7 @@ const MUTANTS = [
   M("pace", "a refusal is told late", "(over && !refused) || tries", "tries"),
   M("pace", "a refusal is told at each try", "        refused ||= over;\n", ""),
   M("pace", "a close does not say that a try may be taken", "${open ? \" (a try", "${!open ? \" (a try"),
-  M("closing", "the close waits for no try", "do { await idle(); await new Promise((r) => { setImmediate(r); }); } while (pending.size);", "await new Promise((r) => { setImmediate(r); });"),
+  M("closing", "the close waits for no try", "      await idle();\n    },", "      await apart.over();\n    },"),
   M("operator", "the operator's word does not end a wait", "      turn.cut.abort();\n      turn.ended?.();\n", "      turn.cut.abort();\n"),
   M("operator", "the operator's word does not end a try", "      turn.cut.abort();\n", ""),
   M("operator", "the operator's word while peers is read is not heard", "      if (turn.word) break;\n      if (settledBy(flight))", "      if (settledBy(flight))"),
