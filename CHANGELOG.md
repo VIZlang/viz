@@ -48,8 +48,9 @@ breaking changes.
 - **`serveDurable` tells what a hook threw as `serveHttp` does.** An error of `schedule`, `unschedule`, `onBreach` or `onViolation` in a request went to
   standard error, or with `authenticate` to `onRequestError` as it was thrown, without the function's name; for `schedule` the
   timer that nobody had armed was not named. It goes to `onRequestError` (a timer's to `onError`) in every way to serve, and names the function, the
-  instance and the timer, with the error thrown as its `cause`. So a call that the host makes on `server.runtime` returns the delivery now, and that error goes to standard
-  error; before, the call threw it. A refused step that `onViolation` was called with is not told to `onRequestError` a second time.
+  instance and the timer, with the error thrown as its `cause`. So a call that the host makes on `server.runtime` returns the delivery now, and that error goes to
+  `onError` with the timer when `schedule` or `unschedule` threw it, else to standard error; before, the call threw it. So does one of a wake or of a settlement
+  that the adapter makes: `onError` is new there, and the line on standard error names the wake or the hand-off as before. A refused step that `onViolation` was called with is not told to `onRequestError` a second time.
 - **`serveHttp` and `serveDurable` answered 500 with the text of the host's error** when its `onViolation` threw at a refused step, or at a step that
   found a response late, which was then not taken. The answer is the step's, and the host is told of its error. Over
   `serveDurable`, a timer's step that was refused, with no `onViolation`, was told to nobody when `onBreach` threw at the same step: `onError` has both now.

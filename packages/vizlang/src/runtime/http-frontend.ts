@@ -193,8 +193,9 @@ const DROPPED_FOR = 30_000, DROPPED = 64 * 1024 * 1024;
 /** Sends `text`, the whole of the answer `res`. One that closes the connection (`connection: close`, of a body too large) ends our half
  *  of it once the answer is written, and the other once the request was read, and dropped, to its end: a connection closed with bytes
  *  still on their way is reset, and the client could lose the answer, which a sender would take for no answer and send again. The answers to
- *  requests that came before on the connection are written first, and are lost with it neither. From then on a client that goes on for
- *  `DROPPED_FOR` is cut, and one that sends more than `DROPPED` (which before then is read no further) */
+ *  requests that came before on the connection are written first, and the client can read them too. Then one that goes on for
+ *  `DROPPED_FOR` is cut, and so is one that sends more than `DROPPED`, of which no more is read. A client cut so may lose this answer, and
+ *  with it those before that it has not read: its connection is reset */
 export function lastOf(req: http.IncomingMessage, res: http.ServerResponse, text: string | Buffer, headers: Record<string, string>): void {
   if (headers.connection !== "close" || req.complete) { res.end(text); return; }
   const socket = req.socket;

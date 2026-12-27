@@ -112,7 +112,8 @@ export interface HttpOptions extends FrontendOptions {
    *  cannot be read (it throws, gives no whole ms, or went back at the firing) is one: the timer is kept, and tried again
    *  after `retryDelay`, until it can be. Also, when the runtime has no `onBreach`, the breaches such a timer found, as a
    *  `StepError` without a `cause` (PO11), and when it has no `onViolation`, a step of such a timer that was refused, as
-   *  a `RefusedStep` */
+   *  a `RefusedStep`. And what the runtime's `schedule` or `unschedule` throws at a step that the host takes itself on `runtime`, with the
+   *  timer it was called with, in a microtask after the step (at a request, `onRequestError` has it) */
   onError?: (e: Error, t: Scheduled) => void;
   /** the largest request body taken, in bytes (default `MAX_BODY`, 1 MiB): a larger one is answered 413 and not
    *  buffered */
@@ -161,20 +162,26 @@ const written = (err: unknown, room?: Room): string => {
 /**
  * A hook of the host is told of a step, or is to arm a timer of one: what it throws changes nothing of the step, whose delivery is the
  * answer. `guarded` makes the call, `within` an entry that the adapter makes, whose hooks' errors go to `errors`: the adapter gives
- * them to `onRequestError` for a request, to `onError` for a timer. That of a hook called in no such entry (of a step the
- * host made itself on `runtime`) is written to standard error. An error that is the runtime's own (`own`) is thrown on
+ * them to `onRequestError` for a request, to `onError` for a timer. With no such entry (at a step the host takes itself on `runtime`,
+ * or in an entry of the adapter's own, a wake or a settlement, which `during` names), an error of `schedule` or `unschedule` is given to
+ * the host's `onError` (`opts`) with the timer it was called with, once the entry has returned, since a hook of a step may not call the
+ * runtime; that of another hook, and each for a host with no `onError`, is written to standard error. An error that is the runtime's own (`own`) is thrown on
  */
-function hookGuard(own: (e: unknown) => boolean = () => false) {
-  let met: unknown[] | undefined;
+function hookGuard(opts: { onError?: (error: Error, timer: Scheduled) => void }, own: (e: unknown) => boolean = () => false) {
+  let met: unknown[] | undefined, at = "";
+  const as = <T>(errors: unknown[] | undefined, where: string, entry: () => T): T => { const was = met, wasAt = at; met = errors; at = where; try { return entry(); } finally { met = was; at = wasAt; } };
   return {
     guarded: (hook: string, args: unknown[], call: () => void, then?: string): void => {
       try { call(); } catch (e) {
         if (own(e)) throw e;
         const err = new HookError(hook, args, e, then);
-        if (met) met.push(err); else line(`viz runtime: ${err.message}`);
+        if (met) met.push(err);
+        else if ((hook === "schedule" || hook === "unschedule") && heldBy(opts, "onError")) queueMicrotask(() => { reportOf(opts, args[0] as Scheduled, err); });
+        else line(`viz runtime: ${at}${err.message}`);
       }
     },
-    within: <T>(errors: unknown[], entry: () => T): T => { const was = met; met = errors; try { return entry(); } finally { met = was; } },
+    within: <T>(errors: unknown[], entry: () => T): T => as(errors, "", entry),
+    during: (where: string, entry: () => void): void => { as(undefined, `${where}: `, entry); },
   };
 }
 
@@ -560,7 +567,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     if (!Number.isInteger(now)) throw new Error(`the runtime's clock gave ${now}, not whole ms`);
     return now;
   };
-  const { guarded, within } = hookGuard();
+  const { guarded, within } = hookGuard(opts);
   const told = new Told(guarded);
   const nameOf = scheduledName;
   const arm = (t: Scheduled) => {
@@ -626,7 +633,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     get onOccurrences() { const tell = rt.onOccurrences; return tell && ((entity: string, ids: (string | null)[]) => { guarded("onOccurrences", [entity, ids], () => { tell.call(rt, entity, ids); }); }); },
     get onBreach() { return told.by(rt, rt.onBreach); },
     get onViolation() { return told.by(rt, rt.onViolation); },
-    get onNotice() { const tell = rt.onNotice; return (text: string) => (tell ? tell.call(rt, text) : line(`viz runtime: ${text}`)); },
+    get onNotice() { const tell = rt.onNotice; return (text: string) => { if (tell) tell.call(rt, text); else line(`viz runtime: ${text}`); }; },
     output: (o: Outbound) => {
       // L0-F2: one message at a time per queue. A message whose queue is idle starts at once (with no peer URL it
       // settles inside this call, as before); a later one starts once the earlier one has settled. A queue is the
@@ -985,7 +992,9 @@ export interface DurableHttpOptions extends Omit<DurableOptions, "transport" | "
   attempts?: number;
   retryDelay?: number;
   timeout?: number;
-  /** an error of a timer or timeout that the adapter fired (default: written to stderr); never a breach (`onBreach`) */
+  /** an error of a timer or timeout that the adapter fired (default: written to stderr); never a breach (`onBreach`). Also what
+   *  `schedule` or `unschedule` throws at a step that the host takes itself on `runtime`, or as the adapter wakes an instance, with the timer it
+   *  was called with, in a microtask after it (at a request, `onRequestError` has it) */
   onError?: (e: Error, t: Scheduled) => void;
   /** the largest request body taken, in bytes (default `MAX_BODY`, 1 MiB): a larger one is answered 413 and not
    *  buffered */
@@ -1451,19 +1460,19 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     // with no peer URL, the unit is never written: lost at once (D-FT-1 decides whether it may be settled so)
     if (!base) h.words = "the port has no peer URL";
     if (!base) { lasting.set(h, { why: refusedWhy("the port has no peer URL") }); h.done("lost"); return; }
+    const where = `a hand-off of '${h.entity}' on '${h.queue.port}'`;
     // the transport answers each hand-off once, at the end of its tries: a try without an answer leaves the outcome
     // unknown, the answering run of every try is kept (R3 judges each), a request that cannot be built is never written
     // with `bare`, whether the answer that decides carried no verified fencing headers (the runtime judges the
     // binding again with it at the settlement, 11.2)
     // (an error here is the settlement's, told as it is thrown: another entry may take its object as its own, `isArmingError`)
-    const done = (how: Answer, from?: Peer, seen?: Peer[], bare?: boolean) => { try { h.done(how, from, seen, bare); } catch (e) { failed(e); } };
-    const failed = (e: unknown) => { tell(`a hand-off of '${h.entity}' on '${h.queue.port}'`, e); };
+    const done = (how: Answer, from?: Peer, seen?: Peer[], bare?: boolean) => { try { during(where, () => { h.done(how, from, seen, bare); }); } catch (e) { failed(e); } };
+    const failed = (e: unknown) => { tell(where, e); };
     // 11.2: the port is bound to a VIZ peer when `peerAuth.ports` names its store, or when the peer the instance has
     // learned binds it (`HandOff.bound`: by `binds`, and unless that peer was learned under "none"); under "none" no
     // port is bound (as built)
     const decl = auth.ports.get(h.queue.port), named = decl !== undefined && decl !== "outside" ? decl : undefined;
     const bound = (auth.mode !== "none" && named !== undefined) || h.bound === true;
-    const where = `a hand-off of '${h.entity}' on '${h.queue.port}'`;
     const run = (async () => {
       const seen: Peer[] = [];
       // whether the last answer that refused the unit carried no verified fencing headers (none yet)
@@ -1576,7 +1585,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     errorsOf(e).forEach((x, k) => { if ((k || own) && !(isA(x, RunStopped)) && !unarmed(x) && !(restarting && isA(x, StoreBreach) && toldNow.has(heldBy(x, "result") as object))) line(`viz runtime: ${where}${k ? ", another error with it" : ""}: ${say(x, room)}`); });
   };
   // (the durable runtime takes the errors of the other hooks after its commit, rule H, and tells them with the entry's)
-  const { guarded, within } = hookGuard((e) => isA(e, RunStopped) || isA(e, StoreBreach));
+  const { guarded, within, during } = hookGuard(opts, (e) => isA(e, RunStopped) || isA(e, StoreBreach));
   const told = new Told(guarded);
   /** a hook called after the commit. The restart is no step: what one throws there ends it, or is told as its error */
   const after = (hook: string, args: unknown[], call: () => void, then?: string): void => { if (restarting) call(); else guarded(hook, args, call, then); };
@@ -1651,7 +1660,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         if (closed) return;
         if (left - step > 0) { part(left - step); return; }
         before();
-        try { runtime.wake(entity); } catch (e) { tell(`a wake of '${entity}'`, e); }
+        const where = `a wake of '${entity}'`;
+        try { during(where, () => { runtime.wake(entity); }); } catch (e) { tell(where, e); }
       }, step);
       wakes.add(last = h);
     };

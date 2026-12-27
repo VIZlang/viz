@@ -1658,10 +1658,12 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
     again a message that was taken, without an id, runs its step twice.
   - `serveHttp` answers from the delivery, and gives the error to `onRequestError` for a request, to `onError` for a timer. The error
     names the function and what it was called about, and has the one thrown as its `cause`. So also for an `onViolation` that throws. A call that the host makes itself on `server.runtime` has the
-    delivery too, and the error goes to standard error.
+    delivery too: what `schedule` or `unschedule` throws at it goes to `onError`, with the timer it was called with, in a microtask after the
+    call, and what another function throws, or for a host with no `onError`, to standard error.
   - The durable runtime throws the first error at the end, with the others, after it gave the delivery to `ack`.
   - `serveDurable` does as `serveHttp` for `schedule`, `unschedule`, `onBreach` and `onViolation`, with and without `authenticate` or `cors`: each error
-    is told once, with the function and what it was called about, and a call on `server.runtime` returns the delivery. What one of them throws at the restart, which is no step, is
+    is told once, with the function and what it was called about, and a call on `server.runtime` returns the delivery. A wake of an instance that the adapter
+    makes, and the settlement of a hand-off, are as such a call; the line on standard error then names them. What one of them throws at the restart, which is no step, is
     told as the restart's error. A function that is called about a hand-off (`onUnknown`, `onDeferred`) has its error told with the hand-off, and
     `onStoreBreach` with the breach.
   - An `onNotice` or an `onOwed` that throws is written to standard error in every case. A refused step that `onViolation` was called with is not told to `onRequestError` as well.

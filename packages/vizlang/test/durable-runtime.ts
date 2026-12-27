@@ -1895,7 +1895,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-several-first", what: "rule H: of several errors that go with one, the adapter writes the first", file: ERRORS,
     edits: [["      for (let k = h.came.length - 1; k >= 0; k--) next.push(h.came[k]);", "      for (let k = h.came.length - 1; k >= 0; k--) if (!k || !isA(e, SeveralErrors)) next.push(h.came[k]);"]] },
   { name: "http-wake-host-error-silent", what: "rule H: an error that came with a wake's own written nowhere", file: HTTP,
-    edits: [["        try { runtime.wake(entity); } catch (e) { tell(`a wake of '${entity}'`, e); }", "        try { runtime.wake(entity); } catch (e) { if (!(isA(e, RunStopped))) console.error(`viz runtime: a wake of '${entity}': ${say(e)}`); }"]] },
+    edits: [["        try { during(where, () => { runtime.wake(entity); }); } catch (e) { tell(where, e); }", "        try { during(where, () => { runtime.wake(entity); }); } catch (e) { if (!(isA(e, RunStopped))) console.error(`viz runtime: a wake of '${entity}': ${say(e)}`); }"]] },
   { name: "http-timer-breach-hook-silent", what: "Q12: at a timer, the error of an onStoreBreach that throws not reported", file: HTTP,
     edits: [["errorsOf(e).forEach((x, k) => { if (!late(x)) report(", "(isA(e, StoreBreach) ? [e] : errorsOf(e)).forEach((x, k) => { report("]] },
   { name: "http-answered-error-told", what: "a request's own error, which its answer says, written to standard error too", file: HTTP,
@@ -2376,7 +2376,7 @@ const MUTATIONS: Mutation[] = [
   { name: "hand-off-told-late", what: "serveDurable: a settlement's error is told once other entries have run", file: HTTP,
     edits: [["catch (e) { failed(e); } };", "catch (e) { queueMicrotask(() => { failed(e); }); } };"]] },
   { name: "wake-clock-after-close-unsaid", what: "serveDurable: the clock's error that refuses a wake, whose reading closed the adapter, written nowhere", file: HTTP,
-    edits: [["catch (e) { tell(`a wake of '${entity}'`, e); }", "catch (e) { if (!late(e)) tell(`a wake of '${entity}'`, e); }"]] },
+    edits: [["runtime.wake(entity); }); } catch (e) { tell(where, e); }", "runtime.wake(entity); }); } catch (e) { if (!late(e)) tell(where, e); }"]] },
   { name: "hand-off-clock-after-close-unsaid", what: "serveDurable: the same of a settlement", file: HTTP,
     edits: [["const failed = (e: unknown) => { tell(", "const failed = (e: unknown) => { if (!late(e)) tell("]] },
   { name: "said-quote-as-is", what: "a double quote of a name ends the text of the string it is shown in", file: "runtime/hooks.ts",
@@ -8937,6 +8937,7 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
         }
       } finally { globalThis.setTimeout = realST; }
     }
+    const backGen = await generatedFor(mod, load("type H = timeline\ncontract C { message Go  protocol { initial I  I ? Go -> I } }\nservice S { provides cli: C  time { timer lag 10ms } }\n", "component X for S {\n  timer T\n  var h: H\n  on cli?Go { h = now(H)  start T after 100ms }\n  on T { }\n}\n"), "back-clock");
     let tl = 1000;
     const errs: unknown[] = [];
     const unhandled: unknown[] = [];
@@ -8995,7 +8996,6 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
       // (the counter goes back at the timer's step, a breach, and then its clock throws, once)
       let tx = 1000, down = false;
       const xerrs: unknown[] = [];
-      const backGen = await generatedFor(mod, load("type H = timeline\ncontract C { message Go  protocol { initial I  I ? Go -> I } }\nservice S { provides cli: C  time { timer lag 10ms } }\n", "component X for S {\n  timer T\n  var h: H\n  on cli?Go { h = now(H)  start T after 100ms }\n  on T { }\n}\n"), "back-clock");
       const T8 = await serve(backGen, { store: backendOf(mod, b).forRun(), generation: 1, peers: {}, onError: (e) => { xerrs.push(e); },
         counters: { H: () => { if (tx < 1200) return 5; down = true; return 1; } }, clock: () => { if (down) { down = false; throw new Error("the host's clock is down"); } return tx; }, onBreach: () => { throw new Error("the host's breach sink is down"); } });
       await post(T8.url, "/v0/e/cli/Go", {}, { "message-id": "x1" });
@@ -9003,34 +9003,6 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
       await until(() => xerrs.length > 1, 2000);
       f.ok(xerrs.some((e) => e instanceof Error && /clock is down/.test(e.message)) && xerrs.some((e) => e instanceof Error && /breach sink is down/.test(e.message)) && !xerrs.some((e) => e instanceof mod.R.StepError),
         `[${b}] a step that throws after a breach whose onBreach throws: both errors are reported, and not the breach (${xerrs.map(String).join("; ")})`);
-      // the same in process, where no adapter tells the hook's error by itself: the runtime throws the step's with the hook's beside it
-      // and `errorsOf` reads each out of it
-      {
-        const E = await edgeErrors(mod), armed8: RtT.Scheduled[] = [];
-        let at8 = 1000, off = false, e8: unknown;
-        const r8 = new mod.D.DurableRuntime(backGen, { store: backendOf(mod, b).forRun(), generation: 1, transport: () => {}, onNotice: () => {}, schedule: (t) => { armed8.push(t); },
-          counters: { H: () => { if (at8 < 1200) return 5; off = true; return 1; } }, clock: () => { if (off) { off = false; throw new Error("the host's clock is down"); } return at8; }, onBreach: () => { throw new Error("the host's breach sink is down"); } });
-        r8.start();
-        r8.receive("e", "cli", "Go", [], { id: "x1" });
-        at8 = 1300;
-        const t8 = armed8[0] as { timer: string; generation: number };
-        try { r8.fire("e", t8.timer, t8.generation); } catch (x) { e8 = x; }
-        const all8 = E.errorsOf(e8).map((x) => String((x as Error)?.message));
-        f.ok(all8.length === 2 && all8.some((x) => /clock is down/.test(x)) && all8.some((x) => /breach sink is down/.test(x)), `[${b}] in process, a step that throws after a breach whose onBreach throws: the error thrown has both (${all8.join("; ")})`);
-      }
-      // a step that is refused after a breach, of a host with no onViolation, whose onBreach throws, and then its store, once: the refusal is reported too
-      const ferrs: unknown[] = [], st8 = backendOf(mod, b).forRun();
-      let cut = false;
-      const sick = new Proxy(st8, { get(t, k) { const v = Reflect.get(t, k, t) as unknown; return typeof v !== "function" ? v : (...a: unknown[]) => { if (cut && k === "read") { cut = false; throw new Error("the store cannot read"); } return (v as (...a: unknown[]) => unknown).apply(t, a); }; } });
-      tx = 1000;
-      const T8b = await serve(await generatedFor(mod, load(`type P = opaque\n${LATE_SVC}`, LATE_COMP.replace("  timer T\n", "  timer T\n  var p: P\n").replace("on T { }", "on T { p = new }")), "late-fresh"),
-        // (no second firing within the test: it would report the refusal in the first one's place)
-        { store: sick, retryDelay: 100_000, generation: 1, peers: {}, clock: () => tx, onError: (e) => { ferrs.push(e); }, fresh: () => { throw new Error("no value"); }, onBreach: () => { cut = true; throw new Error("the host's breach sink is down"); } });
-      await post(T8b.url, "/v0/e/cli/Go", {}, { "message-id": "x1" });
-      tx = 1300;
-      await until(() => ferrs.length > 2, 2000);
-      f.ok(ferrs.length === 3 && ferrs.some((e) => e instanceof Error && e.message === "the store cannot read") && ferrs.some((e) => e instanceof mod.H.RefusedStep && /runtime_error/.test(e.message)) && ferrs.some((e) => e instanceof Error && /breach sink is down/.test(e.message)),
-        `[${b}] a timer's step refused after a breach whose onBreach throws, and then its store, with no onViolation: the refusal is reported beside those errors (${ferrs.map(String).join("; ")})`);
       f.ok(stderr.some((l) => l.includes("onError rejected")), `[${b}] the rejection is written to stderr (${JSON.stringify(stderr)})`);
     } finally { console.error = realError; process.off("unhandledRejection", onUnhandled); }
     // rule S: a close from a host callback before the publishers (an onBreach): a hand-off on a port with no peer URL
@@ -9216,6 +9188,37 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
         f.ok(sent6.length === 2 && !P6.quarantined("e") && (err6 instanceof mod.D.RunStopped ? /the peer stopped/ : err6 instanceof mod.D.StoreBreach ? /a peer's/ : /^$/).test(String(err6)),
           `[${b}] a peer's ${what} thrown through a transport is a host error: the transport's error is thrown (not the onUnknown's), and the publisher is freed (${String(err6)}; ${sent6.length} handed)`);
       }
+    }
+    // (these two scenes come after those of the transport that throws, whose errors take the same way out of an entry: a fault there is seen there first)
+    // a step that throws after a breach whose onBreach throws, in process, where no adapter tells the hook's error by itself: the runtime throws the step's with the hook's beside it
+    // and `errorsOf` reads each out of it
+    {
+      const E = await edgeErrors(mod), armed8: RtT.Scheduled[] = [];
+      let at8 = 1000, off = false, e8: unknown;
+      const r8 = new mod.D.DurableRuntime(backGen, { store: backendOf(mod, b).forRun(), generation: 1, transport: () => {}, onNotice: () => {}, schedule: (t) => { armed8.push(t); },
+        counters: { H: () => { if (at8 < 1200) return 5; off = true; return 1; } }, clock: () => { if (off) { off = false; throw new Error("the host's clock is down"); } return at8; }, onBreach: () => { throw new Error("the host's breach sink is down"); } });
+      r8.start();
+      r8.receive("e", "cli", "Go", [], { id: "x1" });
+      at8 = 1300;
+      const t8 = armed8[0] as { timer: string; generation: number };
+      try { r8.fire("e", t8.timer, t8.generation); } catch (x) { e8 = x; }
+      const all8 = E.errorsOf(e8).map((x) => String((x as Error)?.message));
+      f.ok(all8.length === 2 && all8.some((x) => /clock is down/.test(x)) && all8.some((x) => /breach sink is down/.test(x)), `[${b}] in process, a step that throws after a breach whose onBreach throws: the error thrown has both (${all8.join("; ")})`);
+    }
+    // a step that is refused after a breach, of a host with no onViolation, whose onBreach throws, and then its store, once: the refusal is reported too
+    {
+      const ferrs: unknown[] = [], st8 = backendOf(mod, b).forRun();
+      let cut = false;
+      const sick = new Proxy(st8, { get(t, k) { const v = Reflect.get(t, k, t) as unknown; return typeof v !== "function" ? v : (...a: unknown[]) => { if (cut && k === "read") { cut = false; throw new Error("the store cannot read"); } return (v as (...a: unknown[]) => unknown).apply(t, a); }; } });
+      let tx = 1000;
+      const T8b = await serve(await generatedFor(mod, load(`type P = opaque\n${LATE_SVC}`, LATE_COMP.replace("  timer T\n", "  timer T\n  var p: P\n").replace("on T { }", "on T { p = new }")), "late-fresh"),
+        // (no second firing within the test: it would report the refusal in the first one's place)
+        { store: sick, retryDelay: 100_000, generation: 1, peers: {}, clock: () => tx, onError: (e) => { ferrs.push(e); }, fresh: () => { throw new Error("no value"); }, onBreach: () => { cut = true; throw new Error("the host's breach sink is down"); } });
+      await post(T8b.url, "/v0/e/cli/Go", {}, { "message-id": "x1" });
+      tx = 1300;
+      await until(() => ferrs.length > 2, 2000);
+      f.ok(ferrs.length === 3 && ferrs.some((e) => e instanceof Error && e.message === "the store cannot read") && ferrs.some((e) => e instanceof mod.H.RefusedStep && /runtime_error/.test(e.message)) && ferrs.some((e) => e instanceof Error && /breach sink is down/.test(e.message)),
+        `[${b}] a timer's step refused after a breach whose onBreach throws, and then its store, with no onViolation: the refusal is reported beside those errors (${ferrs.map(String).join("; ")})`);
     }
     // a server whose port is refused at once (listen throws, emitting no error) leaves nothing armed: its run's timer
     // never fires
@@ -11506,8 +11509,8 @@ async function gatePeerWaits(mod: Mod, f: Fails, b: Backend): Promise<void> {
         for (const e of ["E8", "E9"]) s8.runtime.receive(e, "cli", "Beat", [], { id: "b0" });
         on = true;
         s8.runtime.owe("E9");
-        await until(() => told("schedule threw schedule is down on timer 'T' of 'E9'", /./) && told("a wake of 'E9'", /read failed/), 10_000);
-        f.ok(told("a wake of 'E9'", /read failed/) && told("viz runtime: schedule threw schedule is down on timer 'T' of 'E9'", /./), `[${b}] a wake whose schedule throws and whose publisher then cannot read: both on standard error (${linesOf("'E9'")})`);
+        await until(() => told("a wake of 'E9'", /schedule is down/) && told("a wake of 'E9'", /read failed/), 10_000);
+        f.ok(told("a wake of 'E9'", /read failed/) && told("viz runtime: a wake of 'E9': schedule threw schedule is down on timer 'T' of 'E9'", /./), `[${b}] a wake whose schedule throws and whose publisher then cannot read: both on standard error (${linesOf("'E9'")})`);
         now = 1300;
         const got = await post(s8.url, "/v0/E8/cli/Go", {}, { "message-id": "g8" });
         on = false;

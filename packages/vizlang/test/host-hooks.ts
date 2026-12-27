@@ -184,7 +184,8 @@ async function own(mod: Mod, small: Any, must: (ok: boolean, what: string) => vo
     const a = await post(s.url, "/v0/e/u/Arm", "1"), two = await post(s.url, "/v0/e/u/Two", "2");
     await until(() => !!calls.onError && (durable || calls.onLost >= 2)); await wait(5);
     must(a.status === 200 && two.status === 200, `${mode}: onError and onLost, ${how}: the steps are answered ${a.status}, ${two.status}`);
-    const its = lines.slice(at);
+    const its = lines.slice(at), left = fell.length;
+    must(left === was, `${mode}: onError and onLost, ${how}: one ends the process (${fell.slice(was).join("; ")})`);
     must(its.some((l) => /onError (threw|rejected with) .* on: the timer's own/.test(l)), `${mode}: onError ${how}: told by ${JSON.stringify(its)}`);
     if (!durable) must(its.filter((l) => /onLost (threw|rejected with) .* for message '/.test(l)).length === 2, `${mode}: onLost ${how}: told by ${JSON.stringify(its)}`);
     await s.close(); peer.close();
@@ -192,10 +193,10 @@ async function own(mod: Mod, small: Any, must: (ok: boolean, what: string) => vo
       const b = await open({}), r = await post(b.url, "/v0/e/u/Go", "3"), n = lines.length;
       await until(() => lines.length >= n && !!calls.onRequestError); await wait(5);
       must(r.status === 500 && !!calls.authenticate && !!calls.onRequestError, `${mode}: authenticate ${how}: answered ${r.status}`);
+      must(fell.length === left, `${mode}: onRequestError and authenticate, ${how}: one ends the process (${fell.slice(left).join("; ")})`);
       must(lines.slice(at).some((l) => /onRequestError (threw|rejected with) .* on: /.test(l)), `${mode}: onRequestError ${how}: told by ${JSON.stringify(lines.slice(at))}`);
       await b.close();
     }
-    must(fell.length === was, `${mode}: onError, onLost, onRequestError, authenticate, ${how}: ends the process (${fell.slice(was).join("; ")})`);
   }
 }
 
@@ -253,6 +254,58 @@ async function taken(mod: Mod, small: Any, must: (ok: boolean, what: string) => 
   }
 }
 
+/** a program that opens conversations past the `max` of its port, which the runtime itself tells the host in a notice */
+const MAX: [string, string] = [`type K = opaque
+contract C { key k: K  message Open  message Done  protocol { initial I  I ? Open -> O  O ! Done -> F } }
+service S { provides p: C max 1 }`, "component X for S { on p[k]?Open { send p[k]!Done } }"];
+
+/** what has no request and no timer of the adapter to be told with: a notice of the runtime, and the hooks of a step that the host takes itself,
+ *  or that the adapter takes as it wakes an instance: what `schedule` and `unschedule` throw is given to `onError` with their timer, or, for a
+ *  host with none, as what the others throw, to standard error */
+async function alone(mod: Mod, g: Any, max: Any, must: (ok: boolean, what: string) => void): Promise<void> {
+  for (const mode of HTTP) {
+    const durable = DURABLE.includes(mode), auth: Any = AUTH.includes(mode) ? { authenticate: () => "me" } : {};
+    const serve = (gen: Any, host: Any, o: Any): Promise<Any> => (durable ? mod.H.serveDurable(gen, { store: new mod.M.MemoryStore(), generation: 1, peerAuth: "none", ...host, ...auth, ...o }) : mod.H.serveHttp(gen, host, { ...auth, ...o })) as Promise<Any>;
+    let calls = 0;
+    // (a peer that never answers: a message to it is not settled, so the conversation counts)
+    const mute = net.createServer((c) => { c.on("error", () => {}); }).unref();
+    await new Promise<void>((ok) => { mute.listen(0, "127.0.0.1", ok); });
+    const at = lines.length, was = fell.length, s = await serve(max, { clock: () => 0, onNotice: () => { calls++; return Promise.reject(new Error(DOWN)); } }, { peers: { p: `http://127.0.0.1:${(mute.address() as net.AddressInfo).port}` } });
+    for (let i = 0; i < 80 && calls < 2; i++) s.runtime.receive("e", "p", "Open", [], { id: String(i), key: `#${i}` });
+    await wait(5);
+    const its = lines.slice(at).filter((l) => l.includes(`onNotice rejected with ${DOWN} on the notice: `)).length;
+    must(calls > 0 && its === calls && fell.length === was, `${mode}: a notice of the runtime whose onNotice rejects: ${calls} calls are told ${its} times`);
+    await s.close(); mute.close();
+    for (const has of [true, false]) {
+      let now = 1000;
+      const told: [string, Any][] = [], given: Any[] = [], l0 = lines.length, down = (t: Any) => { given.push(t); throw new Error(DOWN); };
+      const r = await serve(g, { clock: () => now, counters: { L: () => 5 }, externals: { ok: () => false }, instanceKey: (e: string) => `#${e}`, fresh: () => "#f", onNotice: () => {}, onViolation: () => {}, schedule: down, unschedule: down, onBreach: () => { throw new Error(DOWN); } },
+        { peers: {}, retryDelay: 5, ...(has ? { onError: (e: unknown, t: Any) => { told.push([textOf(e), t]); } } : {}) });
+      const again = durable ? "the next restart asks for it again" : "the instance's next step asks for it again", what = (hook: string) => `${hook} threw ${DOWN} on timer 't' of 'e'${hook === "schedule" ? `: it is due in the runtime and may be armed by nobody, and ${again}` : ""}`;
+      const a = r.runtime.receive("e", "u", "Arm", [], { id: "1" }), sync = told.length, b = r.runtime.receive("e", "u", "Off", [], { id: "2" });
+      await wait(0);
+      // (over serveHttp the step that cancels it asks for the timer no more)
+      const want = [what("schedule"), what("unschedule")], says = has ? told.map(([e]) => e) : lines.slice(l0).map((l) => l.replace("viz runtime: ", ""));
+      must(a.outcome === "received" && b.outcome === "received" && sync === 0 && says.join() === want.join() && (!has || told.every(([, t], k) => t === given[k]) && lines.length === l0),
+        `${mode}: the host's own step whose schedule throws, ${has ? "with onError" : "with no onError"}: told by ${JSON.stringify(says)}${has ? "" : ", on standard error"}`);
+      r.runtime.receive("f", "u", "Arm", [], { id: "3" });
+      now = 9000;
+      const l1 = lines.length;
+      r.runtime.receive("f", "u", "Go", [], { id: "4" });
+      await wait(0);
+      must(lines.slice(l1).filter((l) => l.startsWith(`viz runtime: onBreach threw ${DOWN} on a breach of 'f': `)).length === 1, `${mode}: the host's own step whose onBreach throws: told by ${JSON.stringify(lines.slice(l1))}`);
+      if (durable) {
+        const l2 = lines.length, t2 = told.length, n = given.length;
+        r.runtime.owe("f");
+        await until(() => given.length > n); await wait(0);
+        const mine = has ? told.slice(t2).map(([e]) => e) : lines.slice(l2);
+        must(mine.length > 0 && mine[0] === `${has ? "" : "viz runtime: a wake of 'f': "}${what("schedule").replace("'e'", "'f'")}` && (!has || lines.length === l2), `${mode}: a wake whose schedule throws, ${has ? "with onError" : "with no onError"}: told by ${JSON.stringify(mine)}`);
+      }
+      await r.close();
+    }
+  }
+}
+
 /** `serveDurable`: a schedule that throws is told with the timer that is armed by nobody until the next restart, which asks for it again; and a
  *  refusal is told once, to `onViolation`, or without one to `onRequestError` of a host that tells its callers apart */
 async function kept(mod: Mod, g: Any, must: (ok: boolean, what: string) => void): Promise<void> {
@@ -305,7 +358,7 @@ async function rest(mod: Mod, small: Any, owed: Any, must: (ok: boolean, what: s
 }
 
 /** everything; gives what is wrong. `modes`, `hooks`: those to play, for a mutation */
-async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] = Object.keys(HOOKS), parts = ["own", "taken", "kept", "rest"]): Promise<string[]> {
+async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] = Object.keys(HOOKS), parts = ["own", "taken", "kept", "alone", "rest"]): Promise<string[]> {
   const wrong: string[] = [], must = (ok: boolean, what: string) => { if (!ok) wrong.push(what); };
   const g = await loadGenerated(load(...PROGRAM), tmp, "hooks"), small = await loadGenerated(load(...SMALL), tmp, "small");
   for (const mode of modes) {
@@ -341,6 +394,7 @@ async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] =
   if (parts.includes("own")) await own(mod, small, must);
   if (parts.includes("taken")) await taken(mod, small, must);
   if (parts.includes("kept")) await kept(mod, g, must);
+  if (parts.includes("alone")) await alone(mod, g, await loadGenerated(load(...MAX), tmp, "max"), must);
   if (parts.includes("rest")) await rest(mod, small, await loadGenerated(load(...OWED), tmp, "owed"), must);
   return wrong;
 }
@@ -385,11 +439,15 @@ const MUTATIONS: Mutation[] = [
   { name: "the caller is not told that the step was taken", fails: "the delivery undefined", file: INDEX, from: "    if (d) hold.taken = { e, d };\n", to: "", modes: [], parts: ["taken"] },
   { name: "any error has the delivery of the last step", fails: "another error, or another instance, has the delivery", file: INDEX, from: "return t && Object.is(t.e, e) ? t.d : undefined;", to: "return t ? t.d : undefined;", modes: [], parts: ["taken"] },
   { name: "the second error of a step is told to nobody", fails: "the second error of a step is told by []", file: INDEX, from: "for (const m of met.slice(1)) if (!work || m !== hook) line(", to: "for (const m of met.slice(1)) if (!work || m !== hook) void (", modes: [], parts: ["taken"] },
-  { name: "what onViolation throws is the answer of serveDurable", fails: "whose onViolation throws, is answered 500", file: HTTP_TS, from: "  const { guarded, within } = hookGuard((e) => isA(e, RunStopped) || isA(e, StoreBreach));", to: "  const { guarded, within } = hookGuard(() => true);", modes: [], parts: ["rest"] },
+  { name: "what onViolation throws is the answer of serveDurable", fails: "whose onViolation throws, is answered 500", file: HTTP_TS, from: "  const { guarded, within, during } = hookGuard(opts, (e) => isA(e, RunStopped) || isA(e, StoreBreach));", to: "  const { guarded, within, during } = hookGuard(opts, () => true);", modes: [], parts: ["rest"] },
+  { name: "a notice of the runtime over serveHttp is heard by two layers", fails: "a notice of the runtime whose onNotice rejects: ", file: HTTP_TS, from: "{ if (tell) tell.call(rt, text); else line(`viz runtime: ${text}`); }; }", to: "(tell ? tell.call(rt, text) : line(`viz runtime: ${text}`)); }", modes: [], parts: ["alone"] },
+  { name: "what schedule throws at the host's own step is not given to onError", fails: "the host's own step whose schedule throws, with onError: told by []", file: HTTP_TS, from: "else if ((hook === \"schedule\" || hook === \"unschedule\") && heldBy(opts, \"onError\"))", to: "else if (!hook)", modes: [], parts: ["alone"] },
+  { name: "the same is given to onError within the step", fails: "the host's own step whose schedule throws, with onError: told by", file: HTTP_TS, from: "queueMicrotask(() => { reportOf(opts, args[0] as Scheduled, err); });", to: "reportOf(opts, args[0] as Scheduled, err);", modes: [], parts: ["alone"] },
+  { name: "what a hook throws at a wake does not name the wake", fails: "a wake whose schedule throws, with no onError: told by", file: HTTP_TS, from: "line(`viz runtime: ${at}${err.message}`);", to: "line(`viz runtime: ${err.message}`);", modes: [], parts: ["alone"] },
   { name: "an ack that rejects ends the process", fails: "ack that rejects: ends the process", file: DUR, from: "{ hear(ack.call(o, a, replayed), rejected(\"ack\", [])); }", to: "{ ack.call(o, a, replayed); }", modes: [], parts: ["rest"] },
   { name: "the operator's log that rejects ends the process", fails: "log that rejects: ends the process", file: DUR, from: "    hear(o.log(`OL:", to: "    ((_r: unknown, _f: unknown) => {})(o.log(`OL:", modes: [], parts: ["rest"] },
-  { name: "onLost that rejects ends the process", fails: "onLost rejects: told by", file: HTTP_TS, from: "hear(opts.onLost?.(o, why), (h) =>", to: "((_r: unknown, _f: (h: unknown) => void) => {})(opts.onLost?.(o, why), (h) =>", modes: [], parts: ["own"] },
-  { name: "onRequestError that rejects ends the process", fails: "onRequestError rejects: told by", file: "runtime/http-frontend.ts", from: "hear(tell.call(opts, e, where), (x) =>", to: "((_r: unknown, _f: (x: unknown) => void) => {})(tell.call(opts, e, where), (x) =>", modes: [], parts: ["own"] },
+  { name: "onLost that rejects ends the process", fails: "onError and onLost, rejects: one ends the process", file: HTTP_TS, from: "hear(opts.onLost?.(o, why), (h) =>", to: "((_r: unknown, _f: (h: unknown) => void) => {})(opts.onLost?.(o, why), (h) =>", modes: [], parts: ["own"] },
+  { name: "onRequestError that rejects ends the process", fails: "onRequestError and authenticate, rejects: one ends the process", file: "runtime/http-frontend.ts", from: "hear(tell.call(opts, e, where), (x) =>", to: "((_r: unknown, _f: (x: unknown) => void) => {})(tell.call(opts, e, where), (x) =>", modes: [], parts: ["own"] },
 ];
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-host-hooks-")), t0 = Date.now(), i = process.argv.indexOf("--mutations"), real = console.error;
