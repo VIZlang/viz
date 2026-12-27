@@ -60,7 +60,7 @@ import { mapZones, serviceFromData } from "../gen/model.js";
 import { ageOf, type AgeOf } from "./age.js";
 import { copyOf } from "./copy.js";
 import { leftOf, offEarly, type Left } from "./left.js";
-import { giveNotice, heldBy, isA } from "./hooks.js";
+import { HookError, calledSafely, giveNotice, heldBy, isA, line } from "./hooks.js";
 import { VERSION } from "../version.js";
 
 /** A type as a generated module writes it: a date of a named zone has the hash of its rules, not their table */
@@ -379,7 +379,8 @@ export interface RuntimeOptions {
   instanceKey?: (entity: string) => string;
   /** with time (F5): the runtime's one source of time, in whole ms (default: Date.now) */
   clock?: () => number;
-  /** with time: asks the host to fire a timer or a timeout when it is due */
+  /** with time: asks the host to fire a timer or a timeout when it is due. One that throws leaves the timer due in the runtime, and
+   *  is asked again for it, with another generation, by the next step of the instance (`Runtime.takenDespite`) */
   schedule?: (t: Scheduled) => void;
   /** with time: a timer or timeout scheduled before is no longer armed (cancelled, re-armed, or its conversation
    *  closed); the host may drop it (firing it anyway is harmless: its generation is stale) */
@@ -405,7 +406,8 @@ export interface RuntimeOptions {
   /** a notice, besides the answer (none given: no one is told; the HTTP adapters write it to standard error): a port
    *  holds back messages of its peers, or keeps more conversations than its `max` asks for, because messages it sent
    *  are not settled (durable-l0.md, 6.7). It names the port and counts, never an entity or a key, and comes at the 1st,
-   *  2nd, 4th, 8th … such message of the port. One that throws is ignored; it must not call the runtime */
+   *  2nd, 4th, 8th … such message of the port. One that throws
+   *  cuts nothing: its error is written to standard error, with the notice. It must not call the runtime */
   onNotice?: (notice: string) => void;
 }
 
@@ -677,14 +679,19 @@ type Entry = "receive" | "fire" | "timeout" | "tick" | "settle" | "read";
  *  (the step runs, commits and schedules its timers); "out" while a committed step hands its messages to `output`;
  *  null once the entry is done with the instance (it reports a refusal to `onViolation`, or its breaches to
  *  `onBreach`). `outer`: the entry this one is nested in (a `tick` or `settle` taken from `output`), whose
- *  restriction still holds while this one runs and after it is done (`exclusive`). */
-interface Hold { p: "step" | "out" | null; outer?: Hold; cut?: { e: unknown } }
+ *  restriction still holds while this one runs and after it is done (`exclusive`). `met`: what the host's functions
+ *  called after the commit threw; `taken`: the delivery, and the error thrown all the same (`Runtime.takenDespite`) */
+interface Hold { p: "step" | "out" | null; outer?: Hold; cut?: { e: unknown }; met?: Met[]; taken?: { e: unknown; d: Delivery } }
+/** an error, `e`, of the host's function `hook`, called with `args` once the step was taken: it cuts nothing of the work that is left */
+interface Met { hook: string; args: unknown[]; e: unknown }
 
 interface Instance {
   state: State;
   /** with time: the clock's reading when this runtime made the instance, before any step of it (none: an instance taken
    *  from the durable payload). Not a part of what is persisted: `observed` alone reads it */
   made?: number;
+  /** not persisted: the names in `due` of the timers that the host's `schedule` threw at */
+  unasked?: Set<string>;
   /** not persisted: the steps this runtime committed (`Runtime.version`) */
   steps?: number;
   /** the ids of the messages in flight from the component, per port and conversation (see `qkey`), in queue order */
@@ -877,12 +884,17 @@ export class Runtime {
   private readonly ageFn: AgeOf | undefined;
   /** what hears of the messages that a step or a settlement takes off: given by `serveHttp` only, through `leftOf` (./left.ts) */
   private readonly left: Left | undefined;
-  constructor(readonly generated: Generated, readonly opts: RuntimeOptions = {}) {
+  /** the host's options, each function of which is called as `calledSafely` says */
+  readonly opts: RuntimeOptions;
+  constructor(readonly generated: Generated, opts: RuntimeOptions = {}) {
+    this.opts = calledSafely(opts);
     // retention by age is internal until item 9's M3: a host's key `age` in `retention` is refused
     if (opts.retention && typeof opts.retention === "object" && "age" in opts.retention) throw new TypeError("retention takes no key 'age': retention by age is internal to the durable runtime until item 9's M3 (durable-proof.md 3.2)");
     this.ageFn = ageOf.get(opts);
     this.left = leftOf.get(opts);
-    const f = opts.fresh;
+    const copy = copyOf.get(opts);
+    if (copy) copyOf.set(this.opts, copy);
+    const f = this.opts.fresh;
     // `made` and `current` are this step's, taken before any host code runs: `avoid` may deliver to another entity,
     // whose step sets the runtime's own for itself while it runs
     const gen: ((type: string, made: Value[], current: State) => string) | null = f === "model" ? null
@@ -1170,6 +1182,7 @@ export class Runtime {
       if (was) this.holds.set(entity, was); else this.holds.delete(entity);
       // (the entry that ended last: one within this one, taken from `onBreach`, has written its own before)
       if (hold.cut) this.cuts.set(entity, hold.cut); else this.cuts.delete(entity);
+      if (hold.taken) this.despite.set(entity, hold.taken); else this.despite.delete(entity);
     }
   }
 
@@ -1404,16 +1417,42 @@ export class Runtime {
       throw err;
     }
     hold.p = null;
+    const met = hold.met ?? [], d = "outcome" in r ? (r as unknown as Delivery) : undefined;
+    // the first error is of the step's own work after its commit (a timer to schedule, a message to hand out)
+    const work = met.length > 0;
+    let hook: Met | undefined;
     if (fresh.length) {
       // both callbacks are made, whichever throws; the first error is thrown after them
-      let first: { e: unknown } | null = null;
-      try { this.identify(entity, fresh); } catch (h) { first ??= { e: h }; }
-      r.breach = [...fresh];
-      try { this.opts.onBreach?.(entity, r.breach, "outcome" in r ? (r as unknown as Delivery) : undefined); } catch (h) { first ??= { e: h }; }
-      if (first) throw first.e;
+      const list = (r.breach = [...fresh]);
+      try { this.identify(entity, fresh); } catch (e) { met.push(hook = { hook: "onOccurrences", args: [entity], e }); }
+      try { this.opts.onBreach?.(entity, list, d); } catch (e) { const m = { hook: "onBreach", args: [entity, list, d], e }; met.push(m); hook ??= m; }
     }
-    return r;
+    if (!met.length) return r;
+    // the step is taken, and all its work made: the first error is thrown (with the breaches, when it is of the work: a
+    // host without `onBreach` has them there alone), and every other one is told
+    let e = met[0].e;
+    if (work && r.breach) {
+      const err = new StepError(r.breach, e);
+      if (hook) { err.hookFailed = true; err.hookError = hook.e; }
+      e = err;
+    }
+    for (const m of met.slice(1)) if (!work || m !== hook) line(`viz runtime: ${new HookError(m.hook, m.args, m.e).message}`);
+    // (`met` is of a step that was committed: an entry that ended without one, refused, rejected, deferred or discarded, took nothing)
+    if (d && hold.met) hold.taken = { e, d };
+    throw e;
   }
+  /** The host could not arm `t`, which `schedule` gave it: it is due all the same, and the next step of its instance asks for it again, with
+   *  another generation. One that `schedule` throws at is noted so by itself */
+  unarmed(t: Scheduled): void {
+    const inst = this.instances.get(t.entity);
+    for (const [name, x] of inst?.due ?? []) if (x.generation === t.generation && JSON.stringify(x) === JSON.stringify(t)) (inst!.unasked ??= new Set()).add(name);
+  }
+  private readonly despite = new Map<string, { e: unknown; d: Delivery }>();
+  /** The delivery of the last entry on `entity`, when its step was committed, and `e`, which the entry threw, is an error of a function
+   *  of the host called after that (`schedule`, `unschedule`, `output`, `onBreach`, `onOccurrences`): its `outcome` says what became of the
+   *  message, which the protocol may have rejected in that step. Else undefined: no step was committed (the message was refused, deferred,
+   *  or rejected or discarded before one), and the same message may be given again. All that was left of a taken step was made, but for the call that threw */
+  takenDespite(entity: string, e: unknown): Delivery | undefined { const t = this.despite.get(entity); return t && Object.is(t.e, e) ? t.d : undefined; }
 
   /** PO11: an occurrence a monitor observed, with its identity (po11-proof.md, section 2; null: its attempt), recorded
    *  in `fresh` (and its identity beside it, for `onOccurrences`) */
@@ -1941,7 +1980,8 @@ export class Runtime {
     this.forgetLate(inst);
     this.prune(inst, entity);
     this.peerRestarts(inst);
-    this.reschedule(entity, inst, act);
+    const met: Met[] = (hold.met = []);
+    this.reschedule(entity, inst, act, met);
     // the state is final: from here on, only `settle` and `tick` are taken on this instance until the messages are
     // handed to the transport, in order (`exclusive`)
     hold.p = "out";
@@ -1955,7 +1995,7 @@ export class Runtime {
     for (const [x, o] of sent.entries()) {
       // (the host may have settled it while an earlier one was handed over)
       if (this.left && !inst.inflight.get(this.qkey(emitted[x].j, emitted[x].k))?.includes(o.ref ?? o.id)) offEarly.add(o);
-      this.opts.output?.(o);
+      try { this.opts.output?.(o); } catch (e) { met.push({ hook: "output", args: [o], e }); }
     }
     hold.p = null;
     return d;
@@ -1988,7 +2028,7 @@ export class Runtime {
     return act.type === "timer" ? (act.key !== undefined ? `${act.timer}|${JSON.stringify(act.key)}` : act.timer)
       : act.type === "timeout" ? `${this.port(act.port)}|${JSON.stringify(this.sem.kind[this.port(act.port)] === "keyed" ? act.key : null)}|${act.msg}` : null;
   }
-  private reschedule(entity: string, inst: Instance, act: Action) {
+  private reschedule(entity: string, inst: Instance, act: Action, met: Met[]) {
     if (!this.sem.timed) return;
     const s = inst.state;
     const want = new Map<string, { at: number; t: Scheduled }>();
@@ -2013,19 +2053,22 @@ export class Runtime {
     // generation all the same
     const fired = this.firedName(act);
     for (const [name, w] of want) {
-      if (inst.due.get(name)?.at === w.at && name !== fired) continue; // still scheduled, as it was
+      if (inst.due.get(name)?.at === w.at && name !== fired && !inst.unasked?.has(name)) continue; // still scheduled, as it was
       const g = (inst.gen.get(name) ?? 0) + 1;
       inst.gen.set(name, g);
       const t = { ...w.t, generation: g };
       inst.due.set(name, t);
-      this.opts.schedule?.(t);
+      // (one that the host's `schedule` refused by throwing is due and may be armed by nobody: each step of the instance asks again)
+      inst.unasked?.delete(name);
+      try { this.opts.schedule?.(t); } catch (e) { this.unarmed(t); met.push({ hook: "schedule", args: [t], e }); }
     }
     for (const name of [...inst.due.keys()]) {
       if (want.has(name)) continue;
       const t = inst.due.get(name)!;
       inst.due.delete(name);
+      inst.unasked?.delete(name);
       inst.gen.set(name, (inst.gen.get(name) ?? 0) + 1);
-      this.opts.unschedule?.(t);
+      try { this.opts.unschedule?.(t); } catch (e) { met.push({ hook: "unschedule", args: [t], e }); }
     }
   }
 

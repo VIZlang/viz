@@ -1172,7 +1172,7 @@ this section says; every other program as "Generating code and running it" does.
   nothing else: not the step's events, its messages' ids, the protocol's state, a breach or a host's error, which may be of
   other callers. The statuses are those of the adapter's section. What the caller is not told goes to
   `onRequestError(e, request)`, by default standard error: an error of `authenticate`, of a step or of a hook the step called,
-  and a breach or a refused step that no `onBreach` or `onViolation` was told of.
+  and a breach or a refused step that no `onBreach` or `onViolation` was told of (see "A function of the host that fails").
 - **A retry** with the same `Idempotency-Key` gets the first response, as in the adapter's section, but only for the same
   sender, the one that `authenticate` gave, on a port with `from` or without: another's request with that key is a request of
   its own, and no `Message-Id` is taken for a copy of another sender's. The key of another request, of another message or content, is 409 `runtime.id_reuse`. The
@@ -1647,6 +1647,33 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   wants to deliver to the same entity defers it until the call returns (a queue, or `queueMicrotask`). An adapter that lets the error
   out refuses its own step with that code, as any adapter's error does. A call on another entity is taken at any
   time.
+- **A function of the host that fails.** No function that a host gives as an option ends the process. One that returns a promise is
+  not waited for (but for `authenticate`), and a rejection is written to standard error with the function's name and what it was called
+  about: it changes nothing of the step. What a function called after the step committed throws (`schedule`, `unschedule`, `output`,
+  `onOccurrences`, `onBreach`) changes nothing of it either: the rest of the step's work is done, every other message handed and timer
+  armed. How the host learns of that error depends on the call:
+  - `Runtime.receive`, `fire`, `timeout`, `tick` and the other calls in process throw the first one at the end; every further one is
+    written to standard error. **An error thrown so does not mean that the message was not taken**: `rt.takenDespite(entity, error)`
+    gives the step's delivery when a step was committed (its `outcome` may be `rejected`: the protocol refused the message in that step), and
+    `undefined` when none was (the message was refused, deferred, or rejected or discarded before a step), in which case the message may be given again. To give
+    again a message that was taken, without an id, runs its step twice.
+  - `serveHttp` answers from the delivery, and gives the error to `onRequestError` for a request, to `onError` for a timer. The error
+    names the function and what it was called about, and has the one thrown as its `cause`. So also for an `onViolation` that throws. A call that the host makes itself on `server.runtime` has the
+    delivery too: what `schedule` or `unschedule` throws at it goes to `onError`, with the timer it was called with, in a microtask after the
+    call, and what another function throws, or for a host with no `onError`, to standard error.
+  - The durable runtime throws the first error at the end, with the others, after it gave the delivery to `ack`.
+  - `serveDurable` does as `serveHttp` for `schedule`, `unschedule`, `onBreach` and `onViolation`, with and without `authenticate` or `cors`: each error
+    is told once, with the function and what it was called about, and a call on `server.runtime` returns the delivery. A wake of an instance that the adapter
+    makes, and the settlement of a hand-off, are as such a call; the line on standard error then names them. What one of them throws at the restart, which is no step, is
+    told as the restart's error. A function that is called about a hand-off (`onUnknown`, `onDeferred`) has its error told with the hand-off, and
+    `onStoreBreach` with the breach.
+  - An `onNotice` or an `onOwed` that throws is written to standard error in every case. A refused step that `onViolation` was called with is not told to `onRequestError` as well.
+  - A timer at which `schedule` threw is due in the runtime, and may be armed by nobody. In process and over `serveHttp` the next step
+    of the instance asks `schedule` for it again, with a new generation; in the durable runtime the next restart does. Until then the
+    host, which has the error, may arm it itself: the timer is what `schedule` was called with, and the error of `serveHttp` and of `serveDurable` names it and says who asks again.
+
+  A function called before the commit (`clock`, `counters`, `fresh`, an external, or `onViolation` for a late response) that throws in
+  process ends the step, which is not taken.
 - **The protocol gate.** A message the component's protocol does not allow in its state is rejected
   (rule 4): the handler does not run, and the sender gets an explicit error.
 - **Copies.** On a `requires` port, a message whose id the instance has already received is a network
@@ -1830,7 +1857,7 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   `requires` port, `Message-Id`: a message with an id already received is a copy, and is discarded. The id of a
   message whose step is refused (500) or throws before it commits is not kept, so a retry with the same id is
   delivered again (a delivery to the same entity during the step is refused, see "Routing", so the id is still
-  the last one recorded, and is forgotten); a step that throws after it committed (a host's `schedule` or `output` callback) keeps it. The
+  the last one recorded, and is forgotten); a step that throws after it committed (a host's `schedule` or `output` callback) keeps it. Over `serveHttp` and `serveDurable` such a step is answered by its delivery, as any that was taken. The
   `Idempotency-Key` of a `provides` port keeps only the response of a step the runtime took (200, 409, 429): the
   500 of a refused step, of any code, and the 503 of a deferred message are not kept, as the 500 of a step that
   threw is not, so a retry with the same key is delivered again.
@@ -1847,7 +1874,7 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   (`violation`: the step was refused; the sender gets the violation's `kind`, `property` and `code`, and in the durable mode `copy`, see "Monitors"; its
   message and values, which can come from the component's state, go to `onViolation` only), 400 (a message the port does not have, a missing or extra field, a
   value outside its type, a keyed port without `Conversation-Key`), 413 (a body over the option `maxBody`, any safe
-  integer of at least 1 byte, by default 1 MiB, `MAX_BODY`, another value refused when the adapter starts; in either mode: not buffered past the cap, the rest of it read and dropped, and the connection closed after the answer), 404 and 405. An error inside the adapter ends no process, in either mode: the request is answered 500, or
+  integer of at least 1 byte, by default 1 MiB, `MAX_BODY`, another value refused when the adapter starts; in either mode: not buffered past the cap, the rest of it read and dropped, 64 MiB of it at most and for 30 seconds after the answer at most, and the connection closed after the answer, and after those to the requests before it on that connection, so that the client can read them), 404 and 405. An error inside the adapter ends no process, in either mode: the request is answered 500, or
   its connection is closed where nothing true can be answered, and the host is told (`onRequestError`, by default standard error). A request the runtime refuses
   because a step of its entity is going on (`runtime.reentrant_delivery`) gets the 500 of a step that threw
   (`"outcome": "error"`): nothing changed and its `Message-Id` and `Idempotency-Key` are not recorded, so the

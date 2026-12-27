@@ -46,6 +46,8 @@ const open = await gen(`${DESK}  ${BANK}
 service S { provides cli: Desk dedup  requires bank: Bank }`, `component C for S { var n: int[0..99] = 0  read Sum = n
   on cli?Put(k) { if n < 80 { n = n + k } }  on cli?Big(k) { if n < 80 { n = n + k } }  on bank?Ok(k) { if n < 80 { n = n + k } } }`);
 const plain = await gen("contract C { message Put(n: int[0..9])  protocol { initial I  I ? Put -> I } }\nservice S { provides cli: C dedup }", "component C for S { var n: int[0..99] = 0  on cli?Put(k) { if n < 80 { n = n + k } } }");
+/** a step that arms a timer and sends a message */
+const armed = await gen("contract C { message Put(n: int[0..9])  protocol { initial I  I ? Put -> I } }\ncontract B { message Out  queue 9  protocol { initial I  I ? Out -> I } }\nservice S { provides cli: C  requires b: B  time { timer lag 1000ms } }", "component C for S { timer t  on cli?Put(k) { start t after 60000ms  send b!Out }  on t { } }");
 const tight = await gen(`${DESK}
 service S { provides cli: Desk }`, "component C for S { var n: int[0..99] = 0  read Sum = n  on cli?Put(k) { n = n + 9 + 10 * k }  on cli?Big(k) { n = 0 } }");
 const chat = (dedup: string) => gen(`type Id = opaque
@@ -898,9 +900,18 @@ async function answers(h: H) {
       if (!throws) at2.fence(++gens); else must((await s.ask("POST", "/v0/e/bank/Ok", mid("x"), put(1))).status === 200, "the backend's message is refused");
       const r = await Promise.race([s.ask("POST", throws ? "/v0/e/bank/Ok" : at, mid("x"), put(1)).then(seen, () => "closed"), new Promise((f) => setTimeout(() => f("nothing in 2 s"), 2000))]);
       must(s.s.runtime.isStopped && (throws || r === "closed"), `a run fenced meanwhile answers ${String(r)}`);
-      must(json(s.log.said.map(String)) === json(throws ? ["Error: the breach sink is down"] : []), `a run fenced meanwhile tells the host ${json(s.log.said.map(String))}`);
+      must(s.log.said.length === (throws ? 1 : 0) && (!throws || (/^HookError: onBreach threw the breach sink is down on a breach of 'e': a copy of /.test(String(s.log.said[0])) && String((s.log.said[0] as Error).cause) === "Error: the breach sink is down")), `a run fenced meanwhile tells the host ${json(s.log.said.map(String))}`);
     }, at2);
   }
+  // the same with an error that no hook threw: the clock's, as the adapter arms the timer of the step, which is taken; the run ends in it
+  const at3 = new Counted(), commit = at3.commit.bind(at3);
+  let ends = false;
+  at3.commit = (x, expect, g, T) => { const r = commit(x, expect, g, T); ends = x === "e" && at3.commits === 1; return r; };
+  await withServer(h, armed, { authenticate: who, clock: () => { if (ends) { ends = false; at3.fence(++gens); throw new Error("the clock is down"); } return 1000; } } as never, async (s) => {
+    const r = await Promise.race([s.ask("POST", at, mid("x"), put(1)).then(seen, () => "closed"), new Promise((f) => setTimeout(() => f("nothing in 2 s"), 2000))]);
+    must(s.s.runtime.isStopped && r !== "nothing in 2 s", `a run fenced as a timer is armed answers ${String(r)}`);
+    must(json(s.log.said.map(String)) === '["Error: the clock is down"]', `a run fenced as a timer is armed tells the host ${json(s.log.said.map(String))}`);
+  }, at3);
 }
 
 type Gate = "reuse" | "elsewhere" | "answers" | "credentials" | "withdrawn" | "order" | "peers" | "pages" | "callers" | "apart" | "upgraded" | "faults" | "versions" | "handOff" | "bounded" | "unnamed" | "needs";
@@ -1000,8 +1011,8 @@ const MUTANTS: Mutant[] = [
   { gate: "answers", name: "the end of the run is told as an error", file: F, from: "if (k || (!over && r.own)) report(x);", to: "if (k || over || r.own) report(x);" },
   { gate: "answers", name: "a refused step is told to nobody", file: F, from: "          if (d.violation && !told(d.violation)) report(refused(d.violation));\n", to: "" },
   { gate: "answers", name: "a run that ended is a fault", file: HTTP, from: "    if (isA(e, RunStopped)) return \"stopped\";\n", to: "" },
-  { gate: "faults", name: "a host whose promise is rejected is a 500 to a VIZ peer", file: F, from: "(e: unknown) => { still(() => { unknown(e); }); }).catch(safe(unknown));", to: "(e: unknown) => { still(() => { failed(e, \"the sender could not be established\"); }); }).catch(safe(unknown));" },
-  { gate: "handOff", name: "a unit that is taken is told as not taken", file: HTTP, from: "for (const d of a.deliveries) t.met(d);\n        ack(status,", to: "for (const d of a.deliveries) t.met(d);\n        ack(replayed ? status : 503," },
+  { gate: "faults", name: "a host whose promise is rejected is a 500 to a VIZ peer", file: F, from: "(e: unknown) => { still(() => { unknown(e); }); }).catch(safe(", to: "(e: unknown) => { still(() => { failed(e, \"the sender could not be established\"); }); }).catch(safe(" },
+  { gate: "handOff", name: "a unit that is taken is told as not taken", file: HTTP, from: "fresh = !replayed;\n          ack(status,", to: "fresh = !replayed;\n          ack(replayed ? status : 503," },
   // (four times over: once takes about as long as the gate allows, on a fast machine)
   { gate: "bounded", name: "a unit's messages are compared with each other", file: W, from: "  return msgs;\n}", to: "  let z = 0; for (let k = 0; k < 4; k++) for (const a of msgs) for (const b of msgs) if (a.id + b.id === \"q\") z++;\n  return z ? [] : msgs;\n}" },
   { gate: "credentials", name: "the string signed is of the headers given to Node", file: HTTP, from: "requestString(req.method, req.path, headerOf(req.getHeaders()), bytes)", to: "requestString(req.method, req.path, headerOf(headers), bytes)" },

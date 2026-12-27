@@ -64,7 +64,7 @@ import { ageOf, type AgeOf } from "../age.js";
 import { copyOf } from "../copy.js";
 import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds, same } from "../errors.js";
 import { refuseClauses } from "../frontend.js";
-import { breachOf, giveNotice, heldBy, isA, optionsOver } from "../hooks.js";
+import { HookError, breachOf, calledSafely, giveNotice, hear, heardAs, heldBy, isA, line, optionsOver, rejected, writtenTo } from "../hooks.js";
 import {
   canonical, check, commitId, commitKey, holdsWait, mayAct, newNonce, outboxKey, prepare, sha256, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
@@ -145,6 +145,9 @@ export interface InternalOptions { aged?: Record<string, AgedPort> }
 /** The internal entry of `serveDurable` (../http.ts): the internal options of the runtime it makes for the options
  *  object `opts` it is given, when this map holds them (the gate `retention` sets it; a host has no way to it) */
 export const internalOf = new WeakMap<object, InternalOptions>();
+/** The delivery of the last entry of a runtime, when it ended with an error of the host in its place (rule H): for `serveDurable`, whose timers'
+ *  steps have no caller, to tell a refused one all the same */
+export const unreturned = new WeakMap<object, unknown>();
 /** What the payload keeps per port with retention by age (3.2): `mark`, the newest reading stored for the port (every
  *  commit's on the instance); `sh`, σ̂, the largest skew any run used on it, never lowered; `B`, the drop bound, the
  *  largest `t + s` (τ + σ̂_c) of the commits whose entries the port dropped by age (null: none yet); `pre`, the ids the
@@ -406,7 +409,8 @@ export interface DurableOptions extends Omit<RuntimeOptions, "output" | "onBreac
    *  committed state owes the host there (a timer to arm, a breach to report, a unit to hand) may not have been given.
    *  The next entry on it that reads the store gives it, but not every one (a firing whose step is refused does not): so
    *  the host calls `wake(entity)` once, later, each time it is told (the HTTP adapter: after `retryDelay`). Called
-   *  inside the entry that failed, whose error is thrown all the same; one that throws is ignored */
+   *  inside the entry that failed, whose error is thrown all the same; the error of one that throws is
+   *  written to standard error */
   onOwed?: (entity: string) => void;
   /** a unit its receiver deferred (the transport's answer `deferred`, durable-op6.md 11.5): it stays in flight, and its
    *  publisher does not hand it again until `release` is called (the host calls it at the instant the receiver asked
@@ -420,7 +424,7 @@ export interface DurableOptions extends Omit<RuntimeOptions, "output" | "onBreac
   binds?: (port: string) => boolean;
   /** notices of the run: the wall clock went back, or is behind the store's largest instant at the restart (model time
    *  goes on with the monotonic clock), an answer a port's binding made no
-   *  answer at its settlement (11.2); one that throws is ignored */
+   *  answer at its settlement (11.2); the error of one that throws is written to standard error, with the notice */
   onNotice?: (notice: string) => void;
   /** a test's hook at each crash point; a hook that throws crashes the run there */
   hook?: (p: Point, entity: string) => void;
@@ -493,7 +497,7 @@ export function operatorStop(store: Store, generations: readonly number[], o: { 
   for (const g of [...new Set(generations)].sort((a, b) => a - b)) {
     if (have.has(g)) { already.push(g); continue; }
     // logged first: a command whose record is written is never missing from the log
-    o.log(`OL: the operator asserts that the process of run ${g} has ended, and writes STOP-${g} (${o.reason}; ${at})`);
+    hear(o.log(`OL: the operator asserts that the process of run ${g} has ended, and writes STOP-${g} (${o.reason}; ${at})`), rejected("log", []));
     store.stop(g, { operator: true, reason: o.reason, at });
     written.push(g);
   }
@@ -712,7 +716,7 @@ const taken = (a: Delivery | UnitAnswer) => ("deliveries" in a ? a.outcome === "
 /** the acknowledgement of a delivery's options, called as the method of them it may be */
 function ackOf<A>(o: { ack?: (a: A, replayed?: boolean) => void }): ((a: A, replayed?: boolean) => void) | undefined {
   const { ack } = o;
-  return ack && ((a, replayed) => ack.call(o, a, replayed));
+  return ack && ((a, replayed) => { hear(ack.call(o, a, replayed), rejected("ack", [])); });
 }
 /** the answer of a retry, or of a step, in the shape the entry declares (the response index holds a delivery's or a
  *  unit's): `receive` gets a Delivery, and `receiveUnit` a UnitAnswer. A choice where the design is silent: a
@@ -790,7 +794,10 @@ export class DurableRuntime {
    *  port (one per port in a window: the admission's, the step's prune and the commit's are the same) */
   private readonly ageCtx = new Map<string, { P: Payload; at: Map<string, number> }>();
 
-  constructor(readonly generated: Generated, readonly opts: DurableOptions, internal: InternalOptions = {}) {
+  /** the host's options, each function of which is called as `calledSafely` says */
+  readonly opts: DurableOptions;
+  constructor(readonly generated: Generated, opts: DurableOptions, internal: InternalOptions = {}) {
+    this.opts = calledSafely(opts);
     // item 9: this runtime does not run request clauses yet
     checkModuleVersion(generated);
     refuseClauses(generated.service);
@@ -840,7 +847,7 @@ export class DurableRuntime {
     // (rule H: the 0.1 runtime makes of a RuntimeError that an external throws a violation, with its message alone: what
     // came with it, the errors of an entry the external took, is given in a notice)
     // (the proxy is of an object of its own: one of a frozen `externals` may answer nothing but the frozen function)
-    const externalsOf = (given: NonNullable<RuntimeOptions["externals"]>) => new Proxy(Object.create(given) as typeof given, { get: (_o, k) => {
+    const externalsOf = (given: NonNullable<RuntimeOptions["externals"]>) => heardAs(given, new Proxy(Object.create(given) as typeof given, { ...writtenTo(given), get: (_o, k) => {
       const f = Reflect.get(given, k) as unknown;
       return typeof f !== "function" ? f : (...a: unknown[]): unknown => {
         try { return (f as (...a: unknown[]) => unknown).apply(given, a); } catch (e) {
@@ -849,7 +856,7 @@ export class DurableRuntime {
           throw e;
         }
       };
-    } });
+    } }));
     const host = this.opts;
     const quarantined = (x: string) => this.quarantined(x);
     return optionsOver(host, {
@@ -1012,7 +1019,9 @@ export class DurableRuntime {
     m.owes = "all";
     m.marks++;
     if (this.stopped || m.quarantined) return;
-    try { this.opts.onOwed?.(entity); } catch { /* its error is no answer of the entry */ }
+    try { this.opts.onOwed?.(entity); } catch (e) { // (no answer of the entry: told alone)
+      line(`viz runtime: ${new HookError("onOwed", [entity], e).message}`);
+    }
   }
   /** an operation of the store for the instance `x` (rule O): one that throws leaves x owing, whatever entry made it */
   private ofStore<T>(x: string, f: () => T): T {
@@ -1923,7 +1932,10 @@ export class DurableRuntime {
     }
     // line 14: the publishers of every queue (none at a firing refused on an instance owed, as above)
     yield* this.guardSteps(errs, refused(answer) && this.later(x, inp) ? this.drainWaiting(x) : this.pumpAll(x, undefined, done !== null && taken(answer)));
+    // (an entry with no `ack` returns its delivery alone: one that throws an error of the host in its place leaves it here)
+    unreturned.set(this, shaped);
     this.rethrow(errs, done ? { x, id: done.id, breach: done.breach } : undefined);
+    unreturned.delete(this);
     // the answer's commit, for `commitOf` (in-process only: no answer written to the wire carries it)
     if (done && typeof shaped === "object" && shaped !== null) this.commitIds.set(shaped, done.id);
     return shaped;
@@ -3064,7 +3076,7 @@ export class DurableRuntime {
       this.inner.importInstance(x, P.inst, true);
       for (const e of u.entries) { const s = messageOf(e); this.inner.settle(x, s.port, s.ref ?? s.id, as); }
       // logged first: a settlement the store has is never missing from the log
-      o.log(`OU: the operator asserts that ${named} ${as === "taken" ? "was taken by its receiver" : "was taken by no receiver, and will be by none"}, and settles it ${as}${under ? ", a hand-off of it under way" : ""} (${reason}; ${at})`);
+      hear(o.log(`OU: the operator asserts that ${named} ${as === "taken" ? "was taken by its receiver" : "was taken by no receiver, and will be by none"}, and settles it ${as}${under ? ", a hand-off of it under way" : ""} (${reason}; ${at})`), rejected("log", []));
       // (a callback of the host, the log or one the commit calls, took an entry that handed it: the operator's word is of before that
       // hand-off, and the line has none of it)
       const still = () => {
