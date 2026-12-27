@@ -239,7 +239,7 @@ error of its report (an `onBreach` that threw) goes with it as its `hookError` (
 entry met several, all of them as one `SeveralErrors`, so the HTTP adapter reports each for a timer. An entry that ends with another error (a message its
 port does not have, a request of a stale run, the store's, the first of several of the host) keeps it too, and every other error the entry met
 is its `hostError`: one place, the entry's end, reads them once and puts them together, so none is lost (a notice when
-the error thrown cannot hold them; an `onOwed` or an `onNotice` that throws is ignored by design; durable-proof.md 3.9).
+the error thrown cannot hold them; the error of an `onOwed` or an `onNotice` is no error of the entry, and is written to standard error; durable-proof.md 3.9).
 Only the run's own lifecycle errors cut the work: its stop (its flag set), and a store breach it found on the instance
 of the work (at the restart, the work on that instance only); a store breach of another instance, or a peer's stop or
 store breach, thrown through a callback or a transport, is a host error. A transport that throws before it answered

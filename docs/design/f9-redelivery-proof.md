@@ -621,7 +621,7 @@ refused, since the broker has already done what they say (9.4).
 | the message's id | `id` | `Message-Id` | required on a port with `dead_letter`, 400 without it: nothing else tells a repeated report from a new one |
 | the broker's count of its sends, from 1 | `delivery` | `Delivery-Count` | required on a port with `dead_letter` (9.11, point 1); an option with `redeliver` alone |
 | the broker's identity of this one enqueue | `enqueued` | `Enqueue-Id` | a duty where the broker has one (A10). It differs when an operator sends an old message again |
-| the broker's receipt of this one delivery | `receipt` | `Delivery-Receipt` | a duty (A8). The runtime does not read it: it keeps it with the answer and gives it back |
+| the broker's receipt of this one delivery | `receipt` | `Delivery-Receipt` | a duty (A8). The runtime does not read it: it keeps it with the answer and gives it back. One that a header cannot carry as it is (over 8,192 characters, a control character, one beyond Latin-1, a space at an end) is refused, 400: its `Ack` would never reach the broker. An adapter with such a receipt writes it in base64 |
 
 **An answer** (`Ack`, `Nack`) names the delivery that it answers. `output` gets `answers: { id, enqueued, delivery, receipt, stale }`, and the POST
 has the headers `Answers-Id`, `Answers-Enqueue`, `Answers-Delivery`, `Answers-Receipt` and `Answers-Stale`. The runtime writes them in the step that sends
@@ -767,21 +767,26 @@ Without an id (allowed with `redeliver` alone): the same name and fields.
   None of these runs the job again, but the last one and those of a port with `dup`: the answer is `ignored`, and the adapter acknowledges the send. So what is lost is the word to
   the host that its broker does not keep its rules, and no guarantee of the proof.
 - **L5, a settlement** of an answer to delivery `a` of message `w`. If `w` is not `rd`, or the answer is stale, it changes nothing here.
-  - `Ack`, `taken`: the message is over (the model's `gone`), in `done`.
-  - `Ack`, `unknown`: the message is over as `presumed`. Mostly the broker took an earlier try of the same `Ack`. A report that still
-    comes is believed, until another message of the key has come (9.5).
-  - `Nack`, `taken` or `unknown`, **with `a = N`**: only the dead letter is left; `nk = N + 1`, and what is on its way is stale.
-  - `Nack`, `unknown`, with `a = N`, while an `Ack` of the same message has not settled: nothing. The broker may have taken that `Ack`, and its settlement says so. The first text ended the message here, and the next one of the key
-    made a dead letter of a job that had its `Ack` (shown, with `N = 2` and `loss 1`).
-    *On an ordered port* only an `Ack` that was sent before that `Nack` counts. One that was sent after it reaches the broker after it, so the broker took the `Nack` first and gave the message up: the message is over, as by the `Nack` that is taken, and that `Ack` is stale. The text before this one looked at each `Ack`, and a dead letter
-    was then not told (shown). *With `order none`* either can have come first, so each unsettled `Ack` counts. If it then settles as `unknown` too, the broker does not have the message, and nothing says by which of the two: it is over as `presumed`, so its report is believed until another message of the key has come, and is the notice `dead_letter_after_ack` after that.
-  - An answer that settles speaks for the earlier ones of its queue, but an `Ack` that settles as `unknown` does not speak for an earlier `Nack`: the broker did not take that `Ack`, so it is no sign of what became of the `Nack`, which waits for its own settlement.
+  The answers to one message say together what became of it; a `Nack` counts here only **with `a = N`**. The rule has four parts:
+  1. *One that settles as `taken` decides, at once.* An `Ack`: the message is over (the model's `gone`), in `done`. A `Nack`: only the dead letter is left; `nk = N + 1`, and what is on its way is stale.
+  2. *Else the first one that was not refused decides,* in the order in which they were sent, once each before it has settled. If the broker does not know a `Nack`, it has given the message up, as above. If it does not know an `Ack`, the message is over
+     as `presumed`: mostly the broker took an earlier try of the same `Ack`. A report that still comes is believed, until another message of the key has come (9.5). Until it can decide, the ledger keeps that the `Ack` settled as `unknown`, and the next message of the key waits.
+     *An `Ack` that the broker does not know waits only for a `Nack` of delivery `N`.* `unknown` says that the message is over at the broker: by an `Ack`, by a `Nack` of delivery `N` that it took, or since the time after delivery `N` was over. With no such `Nack` before the `Ack` (with no order: none at all) nothing that may still settle can say more than `presumed`, so the message is over at once: to wait
+     would leave it open for a delivery that crossed the `Ack`s, and a done job would run again (shown, with `N = 3`: two `Ack`s, the second settles as `unknown` first, and then the third delivery comes). With such a `Nack` there the wait is safe: delivery `N` has come, so no further delivery of that enqueue can run while it lasts.
+  3. *With `order none` or `reorder` any of them can have come first,* so this waits until all have settled. Then an `Ack` that is not known gives `presumed`, and only `Nack`s that are not known give the message up.
+  4. *The settlement of another message says nothing of them,* also where it shows that the broker has passed them on the queue: the broker can have refused a `Nack` and then taken what came after it.
+
+  A short program checked this rule alone, over every row of up to four answers (three where the queue has no order), each way the broker can treat them and each order of the settlements: of 103,656 cases in order and 4,280 without, no dead letter is false, and none is missed where the settlements say it. What stays open is a message whose `Ack` is not known and whose
+  time was over before that `Ack` came: no settlement tells it from an `Ack` whose reply was lost, so its report decides, or after the next message is the notice `dead_letter_after_ack`.
+  The texts before this one had three faults, each shown: an `Ack` that settled as `taken` before the refusal of the `Nack` before it, and any later message that did, spoke for that `Nack`, and the next message of the key made a dead letter of a job that had its `Ack`, with no breach and no notice; and an `Ack` that settled as
+  `unknown` before the `Nack` before it was known to be taken ended the message as `presumed`, and its dead letter was missed.
   - `Nack` with `a < N`: nothing. The comparison is with the delivery that the answer names and not with `nk`: a second delivery
     may have come before the first `Nack` settled.
   - `lost`: nothing. The broker may send it again. On a port with neither `loss` nor `dup` a refused `Ack` is a breach: the model's broker takes
-    every `Ack` that arrives.
-  - The earlier messages of an ordered queue leave it with this one, in order. An earlier `Ack` ends nothing by that: it waits, with its name, for its own settlement, which can be that it was refused. The first text took it for taken, and the job
-    whose `Ack` was refused after a later `Nack` had settled was not run again (shown). So a host settles each `Ack`; one that it never settles keeps the message until its next delivery is answered, its report, or the next message of the key.
+    every `Ack` that arrives (`ack_refused`). A refused `Nack` alone is none: a sound broker refuses it when the time of the delivery is over, and what follows is what follows a `Nack`. But no run of the model has a `Nack` that is lost and an `Ack` of the same delivery that is taken after it. So if the broker takes the `Ack` of
+    the same delivery, before or after that settlement, it is the breach `nack_refused`, on a port with neither `loss` nor `dup`. As with `ack_refused`, it says that what happened is outside of what was proved, and not whose fault it is: the adapter can have given up sending the `Nack`, and a broker can refuse an expired receipt for the one and take it for the other. A retry of the delivery cannot cause it: it makes no step, so the delivery has one set of answers, with the one receipt. An `Ack` of a later delivery is none.
+  - The earlier messages of an ordered queue leave it with this one, in order. An earlier answer, `Ack` or `Nack`, ends nothing by that: it waits, with its name, for its own settlement, which can be that it was refused. The first text took it for taken, and the job
+    whose `Ack` was refused after a later `Nack` had settled was not run again (shown). So a host settles each answer; one that it never settles keeps the message until its next delivery is answered, its report, or the next message of the key.
 - **L6, the report** (9.5): the model's `redeliver` past `N`, which makes the event and ends the message.
 - **A contract timeout** of the component leaves `rd` and `nk`, as in the model.
 - **A hole:** a count greater than the last by more than one, or a first count above 1. The broker made sends that reached no step. Each is
@@ -843,10 +848,10 @@ every dead letter that breaks one.
 `Nack` and the runtime waits for the report. The event and what follows it are the same, since no send is left; until then the runtime's `nk` is `N` where the model has `N + 1`.
 
 **The breach `answer_in_time`.** The model's broker takes an `Ack` that is sent in the step of the last delivery before it gives the message up, so `never p~DeadLetter` can be proved of such a component, and a dead letter after that `Ack` is in no run of the model. So a proof assumes **`answer_in_time`**: an `Ack` sent in the step that takes a delivery reaches the broker before that delivery's time ends, counted from the
-broker's send: hand-over, deferrals, step, commit, transport, retries and restarts. The runtime marks the message in the ledger when it sends such an `Ack` for the last delivery, in the commit of the step; the mark stays with the message when the `Ack` settles as `unknown` and when the next message of the key comes. A dead letter of a message with the mark, reported or inferred, is the breach
+broker's send: hand-over, deferrals, step, commit, transport, retries and restarts. The runtime marks the message in the ledger when it sends such an `Ack`, of the last delivery or of one before it, in the commit of the step; the mark stays with the message when it comes again, when the `Ack` settles as `unknown` and when the next message of the key comes. A dead letter of a message with the mark, reported or inferred, is the breach
 `answer_in_time`. After the next message no event is made, as for every such report, and the breach comes in the place of the notice. The mark is made only where nothing else explains the dead letter:
 - the port has no `loss` (the `Ack` may be lost) and no `dup` (the broker may give up past what is on its way);
-- no `Nack` of that delivery went out before it, nor after it where the queue has no order;
+- no `Nack` of that delivery went out before it, nor any `Nack` after it where the queue has no order;
 - the id was not over before, or the enqueue is named, in the delivery and in the report. Else the report can be of the first enqueue.
 
 An `Ack` that settled as `lost` is no exception: the broker refused it, since the time of the delivery was over (9.2). That refusal has its own breach (`ack_refused`) when it settles; the one of the assumption follows if the message is given up.
@@ -932,7 +937,12 @@ was kept, and its second dead letter was ignored (shown).
 *A second report of a dead message* is a repeated one, or that of a new enqueue whose sends were all lost. The answer is `told` and no event is made, since a second one could be false. Where the report does not name its enqueue and `N` lost sends fit the `loss` that is left, the notice `dead_letter_again` says so, once for an id. The first
 report after a dead letter that was inferred gives none: it is the report of that one.
 
-*A notice* is no breach, since a sound broker can be behind it. It is stored in the commit of the step, and told at least once, by `onNotice`, or on the standard error where the host has none.
+*A report of a message whose `Ack` was taken* is `ignored`, `acknowledged`. Where it names the enqueue that had the `Ack`, the broker breaks its rules: the breach `acknowledged_dead`. Where it does not, it can be the report of an earlier enqueue, which was given up and which an
+operator sent again before the report came (shown, with `N = 1`: the breach blamed a sound broker). So it is a notice of the same name.
+
+*A notice* is no breach, since a sound broker can be behind it. It is stored in the commit of the step, and told at least once, by `onNotice`, or on the standard error where the host has none. One at which `onNotice` throws or rejects is told: it is on the standard error with the error, and no later commit has it.
+
+*A function of the host that throws.* A report and a settlement cannot be refused, so what is thrown once one is kept changes nothing of it. What a report asks of the host before that, the clock and the hook of a late response, it asks before any change of the ledger: when one throws, nothing is kept, and the same report again makes the event. (Else the ledger would say `dead` with no event made, and the report again would be `ignored`: the dead letter would be lost.)
 
 *One id for two messages.* An id that comes with another key, name or fields than it had is the breach `message_id_reused`, and the message is taken as a new one. It was answered as a copy before, so a job was lost with no word.
 From then on the ledger tells the two apart by what they are: `done` and `dead` are read by the port, the id, the enqueue and the content, and a message that comes back as itself is no reuse. So each of them has its own redeliveries, answers and report, and the breach is told once. The records of HTTP follow: a message that the ledger knows by what it is gets the answer of its own commit, or the step's where the record does not say what a message was, and no 409 since the id is on record for the other. (Before, each send and report of the first one counted as reused
@@ -964,7 +974,7 @@ Over HTTP the record of answers must not hide such a message: an id in `dead` go
 | new, the identity of the enqueue | hands it over with each delivery and report, where the broker has one | a message that is sent again looks like a late request | does not run it while the first one is held, and says so (9.6) |
 | new, 9.11 point 1 | gives the id and the broker's count | none is given | 400, nothing is taken |
 | new, one request of a key at a time | while a request of a key has no answer, sends nothing further of that key: no later delivery, no next message, no report. It hands over the same one until it is answered | an old request comes after its message was given up | takes it for a new enqueue: the job runs again, and can have a second dead letter |
-| new, an answer is applied to exactly the delivery that it names | hands over the broker's receipt of each delivery (`receipt`, `Delivery-Receipt`), gets it back with the answer (`Answers-Receipt`), asks the broker for that delivery by it, and says `unknown` where it is not there | an `Ack` that is sent again, since its reply was lost, acknowledges the next message of the key, which is lost | **cannot see it.** So the adapter's author checks it (below) |
+| new, an answer is applied to exactly the delivery that it names | hands over the broker's receipt of each delivery (`receipt`, `Delivery-Receipt`), gets it back with the answer (`Answers-Receipt`), asks the broker for that delivery by it, and says `unknown` where the broker does not have the message any more, and 410 where it has it and that receipt is good no more (9.2) | an `Ack` that is sent again, since its reply was lost, acknowledges the next message of the key, which is lost | **cannot see it.** So the adapter's author checks it (below) |
 
 *The check of the last duty*, for the adapter's author, against the real broker: put two messages of one key on the queue, let the first be delivered, and send its `Ack` twice, with the same `Answers-Id` and `Answers-Delivery`. The second time the adapter has to say `unknown`, and the second message
 has to be there and to be delivered.

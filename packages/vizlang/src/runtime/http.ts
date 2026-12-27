@@ -88,11 +88,11 @@ import { KeyObject, createPrivateKey, createPublicKey, randomBytes, sign as edSi
 import http from "node:http";
 import https from "node:https";
 import { Value } from "../lang/typecheck.js";
-import { DurableRuntime, IdReuse, OverCapacity, Quarantined, ReceivedBefore, RunStopped, StaleGeneration, StoreBreach, internalOf, type DurableOptions, type Answer, type Asked, type HandOff, type Peer, type ReportOptions, type UnitAnswer } from "./durable/index.js";
+import { DurableRuntime, IdReuse, OverCapacity, Quarantined, ReceivedBefore, RunStopped, StaleGeneration, StoreBreach, internalOf, unreturned, type DurableOptions, type Answer, type Asked, type HandOff, type Peer, type ReportOptions, type UnitAnswer } from "./durable/index.js";
 import { answersHeaders, isAbsent, noStep, placesHeader, sendOf, type Reason } from "./broker.js";
 import { causeOf, errorsOf } from "./errors.js";
-import { boundary, contentOf, frontendOf, keptAnswers, namesOf, refusePairs, type FrontendOptions, type Safe, type Taken } from "./http-frontend.js";
-import { breachOf, giveNotice, heldBy, isA, optionsOver } from "./hooks.js";
+import { boundary, contentOf, frontendOf, keptAnswers, lastOf, namesOf, refusePairs, reportTo, type FrontendOptions, type Safe, type Taken } from "./http-frontend.js";
+import { HookError, breachOf, calledSafely, giveNotice, hear, heldBy, isA, line, optionsOver, plain, say, unkeyed } from "./hooks.js";
 import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
 import { leftOf, offEarly } from "./left.js";
 import { MAX_INSTANCE_BYTES, instanceTooLong } from "./store/types.js";
@@ -123,7 +123,8 @@ export interface HttpOptions extends FrontendOptions {
    *  cannot be read (it throws, gives no whole ms, or went back at the firing) is one: the timer is kept, and tried again
    *  after `retryDelay`, until it can be. Also, when the runtime has no `onBreach`, the breaches such a timer found, as a
    *  `StepError` without a `cause` (PO11), and when it has no `onViolation`, a step of such a timer that was refused, as
-   *  a `RefusedStep` */
+   *  a `RefusedStep`. And what the runtime's `schedule` or `unschedule` throws at a step that the host takes itself on `runtime`, with the
+   *  timer it was called with, in a microtask after the step (at a request, `onRequestError` has it) */
   onError?: (e: Error, t: Scheduled) => void;
   /** the largest request body taken, in bytes (default `MAX_BODY`, 1 MiB): a larger one is answered 413 and not
    *  buffered */
@@ -155,42 +156,46 @@ export interface HttpRuntime {
  *  caller, tells the adapter's own way what neither was, whether the host has the hook or not when the step returns */
 class Told {
   private readonly given = new WeakSet<object>();
+  /** `guard` makes each call of a hook, `call`, and says what an error of it does (by default it is the caller's) */
+  constructor(private readonly guard: (hook: string, args: unknown[], call: () => void) => void = (_hook, _args, call) => { call(); }) {}
   has(x: object): boolean { return this.given.has(x); }
   /** the hook `tell` of `host` (none: none), called as its method, and noted */
   by<A extends object, R extends unknown[]>(host: object, tell: ((entity: string, x: A, ...rest: R) => void) | undefined): ((entity: string, x: A, ...rest: R) => void) | undefined {
-    return tell && ((entity, x, ...rest) => { this.given.add(x); return tell.call(host, entity, x, ...rest); });
+    return tell && ((entity, x, ...rest) => { this.given.add(x); this.guard(Array.isArray(x) ? "onBreach" : "onViolation", [entity, x, ...rest], () => { tell.call(host, entity, x, ...rest); }); });
   }
 }
 
-/**
- * A line the runtime itself writes to standard error, whatever its texts come from. A client chooses the name of an instance, a
- * message's id and more of what they hold, and a control character of it, written as it is, would act on the operator's terminal, or
- * begin a line that looks like another report. So where a line has one (an invisible one that orders the text, or half of a
- * surrogate pair, included), the line is written as the text between the quotes of a JSON string, and says so: what is between
- * them, a double quote included, can be given to a command as such a string. A hook is given its texts as they are.
- */
-const plain = (line: string): string => {
-  const odd = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}\p{Cs}]/u;
-  if (!odd.test(line)) return line;
-  const code = (c: string) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
-  return `${line.replace(/[\\"]/g, "\\$&").replace(new RegExp(odd, "gu"), code)} (written as in a JSON string: \\u and four hexadecimal digits are one character, \\\\ is a backslash, and \\" a double quote)`;
-};
-const line = (text: string): void => { console.error(plain(text)); };
-
-/** a thrown value as text, for a report, which never throws */
-const say = (x: unknown, room?: Room): string => { try { return String(describeThrown(x, room)); } catch { return "a value whose description throws"; } };
-/**
- * The text of a breach as an adapter writes it to standard error, for a host with no hook or whose hook failed. One text has a value of the program:
- * the lateness of the timer of a map's entry names the entry by its key, which may be personal data. There the timer is written
- * with the key left out, `m[...].ttl`; a hook, the store and the trace have the text whole. The text is known by its form, all of
- * it (`observeLag` of the runtime makes it, one breach a string): one that an earlier run recorded is no more than its text.
- */
-const unkeyed = (text: string): string => text.replace(/^(timer '\w+\[).*(\]\.\w+' is \d[\d.e+]* ms past its deadline, beyond the lag of \d[\d.e+]* ms)$/s, "$1...$2");
 /** what an adapter writes of `err` to standard error: a StepError that only carries breaches gives them `unkeyed` */
 const written = (err: unknown, room?: Room): string => {
   const breach = isA(err, StepError) && heldBy(err, "cause") === undefined ? breachOf(err) : undefined;
   return say(breach ? new StepError(breach.map(unkeyed)) : err, room);
 };
+/**
+ * A hook of the host is told of a step, or is to arm a timer of one: what it throws changes nothing of the step, whose delivery is the
+ * answer. `guarded` makes the call, `within` an entry that the adapter makes, whose hooks' errors go to `errors`: the adapter gives
+ * them to `onRequestError` for a request, to `onError` for a timer. With no such entry (at a step the host takes itself on `runtime`,
+ * or in an entry of the adapter's own, a wake or a settlement, which `during` names), an error of `schedule` or `unschedule` is given to
+ * the host's `onError` (`opts`) with the timer it was called with, once the entry has returned, since a hook of a step may not call the
+ * runtime; that of another hook, and each for a host with no `onError`, is written to standard error. An error that is the runtime's own (`own`) is thrown on
+ */
+function hookGuard(opts: { onError?: (error: Error, timer: Scheduled) => void }, own: (e: unknown) => boolean = () => false) {
+  let met: unknown[] | undefined, at = "";
+  const as = <T>(errors: unknown[] | undefined, where: string, entry: () => T): T => { const was = met, wasAt = at; met = errors; at = where; try { return entry(); } finally { met = was; at = wasAt; } };
+  return {
+    guarded: (hook: string, args: unknown[], call: () => void, then?: string): void => {
+      try { call(); } catch (e) {
+        if (own(e)) throw e;
+        const err = new HookError(hook, args, e, then);
+        if (met) met.push(err);
+        else if ((hook === "schedule" || hook === "unschedule") && heldBy(opts, "onError")) queueMicrotask(() => { reportOf(opts, args[0] as Scheduled, err); });
+        else line(`viz runtime: ${at}${err.message}`);
+      }
+    },
+    within: <T>(errors: unknown[], entry: () => T): T => as(errors, "", entry),
+    during: (where: string, entry: () => void): void => { as(undefined, `${where}: `, entry); },
+  };
+}
+
 /**
  * PO11: what the step of a timer that an adapter fires has to report, `e`, to the host's onError, or to standard error. The
  * one report of both adapters: it never throws, and leaves no rejection behind. An onError that cannot be read (a getter that
@@ -204,9 +209,7 @@ function reportOf(opts: { onError?: (error: Error, timer: Scheduled) => void }, 
   try {
     const tell = opts.onError;
     if (!tell) { line(`${where}: ${written(err, room)}`); return; }
-    const r: unknown = tell.call(opts, err, t);
-    if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function")
-      (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { line(`${where}: onError rejected with ${written(h, room)} on: ${written(err, room)}`); });
+    hear(tell.call(opts, err, t), (h) => { line(`${where}: onError rejected with ${written(h, room)} on: ${written(err, room)}`); });
   } catch (h) { line(`${where}: onError threw ${written(h, room)} on: ${written(err, room)}`); }
 }
 
@@ -364,6 +367,10 @@ function unfitUrl(base: string): string | undefined {
   return u.username || u.password ? "it has a user or a password" : undefined;
 }
 
+/** what holds of a timer that the host's `schedule` threw at */
+const UNARMED = ": it is due in the runtime and may be armed by nobody, and the instance's next step asks for it again";
+/** the same in the durable mode */
+const UNARMED_KEPT = ": it is due in the runtime and may be armed by nobody, and the next restart asks for it again";
 /** how many times `serveHttp` doubles the wait between two tries, at most */
 const LONGER = 7;
 /** the tries after which it tells the host that a message is not settled, and how many more before it says so again */
@@ -391,6 +398,8 @@ function waitAsked(body: string | undefined, retryAfter: string | undefined, ret
 export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "output">, opts: HttpOptions): Promise<HttpRuntime> {
   checkModuleVersion(generated);
   refusePairs(generated.service);
+  rt = calledSafely(rt);
+  opts = calledSafely(opts);
   const attempts = opts.attempts ?? Infinity, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000, maxBody = bodyCap(opts.maxBody);
   const notice = (text: string) => { if (heldBy(rt, "onNotice")) giveNotice(rt, text); else line(`viz runtime: ${text}`); };
   /** the messages being sent, by id: `word`, what the operator said of one, `cut`, which ends its try, and `req`, its request; `ended` ends its wait */
@@ -555,10 +564,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   const lost = (o: Outbound, why: string) => {
     queueMicrotask(() => {
       try {
-        const r: unknown = opts.onLost?.(o, why);
-        if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function") {
-          (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { line(`viz runtime: onLost rejected with ${say(h)} for message '${o.id}'`); });
-        }
+        hear(opts.onLost?.(o, why), (h) => { line(`viz runtime: onLost rejected with ${say(h)} for message '${o.id}'`); });
       } catch (h) { line(`viz runtime: onLost threw ${say(h)} for message '${o.id}'`); }
     });
   };
@@ -577,7 +583,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     if (!Number.isInteger(now)) throw new Error(`the runtime's clock gave ${now}, not whole ms`);
     return now;
   };
-  const told = new Told();
+  const { guarded, within } = hookGuard(opts);
+  const told = new Told(guarded);
   const nameOf = scheduledName;
   const arm = (t: Scheduled) => {
     // after close, no timer is armed: a step run then (an onLost queued before close, an in-process delivery) leaves
@@ -612,19 +619,20 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       const report = (e: unknown) => { reportOf(opts, t, e); };
       // (an error of the clock, as this step read it, cut the step: it was not taken, and the timer is still due)
       const tell = (e: unknown) => { (runtime.cutByClock(t.entity, e) ? later : report)(e); };
+      const errors: unknown[] = [];
       try {
-        const d = "timer" in t ? runtime.fire(t.entity, t.timer, t.generation, t.key) : runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key);
+        const d = within(errors, () => ("timer" in t ? runtime.fire(t.entity, t.timer, t.generation, t.key) : runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key)));
         if (d.breach?.length && !told.has(d.breach)) report(new StepError(d.breach));
         // a refused step has no caller to answer: without onViolation, the host learns of it here
         if (d.outcome === "violation" && d.violation && !told.has(d.violation)) report(new RefusedStep(d.violation));
       } catch (e) {
         if (isA(e, StepError)) {
-          const breach = breachOf(e), hook = heldBy(e, "hookError");
+          const breach = breachOf(e);
           if (breach && !told.has(breach)) report(new StepError(breach));
           tell(causeOf(e));
-          if (heldBy(e, "hookFailed")) report(isA(hook, Error) ? hook : new Error(`onBreach threw ${describeThrown(hook)}`));
         } else tell(e);
       }
+      for (const e of errors) report(e);
     }, wait);
     timers.set(name, h);
   };
@@ -635,11 +643,14 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   const given = optionsOver(rt, {
     // the host's hooks where it has them, and the adapter's own timers where it has none; its clock, as the timers read it
     clock,
-    schedule: (t: Scheduled) => { const arms = rt.schedule; if (arms) arms.call(rt, t); else arm(t); },
-    unschedule: (t: Scheduled) => { const drops = rt.unschedule; if (drops) drops.call(rt, t); else unarm(t); },
+    // (a timer that the host's own `schedule` threw at may be armed by nobody: the runtime asks again at the instance's next step)
+    schedule: (t: Scheduled) => { guarded("schedule", [t], () => { try { const arms = rt.schedule; if (arms) arms.call(rt, t); else arm(t); } catch (e) { runtime.unarmed(t); throw e; } }, UNARMED); },
+    unschedule: (t: Scheduled) => { guarded("unschedule", [t], () => { const drops = rt.unschedule; if (drops) drops.call(rt, t); else unarm(t); }); },
+    get onOccurrences() { const tell = rt.onOccurrences; return tell && ((entity: string, ids: (string | null)[]) => { guarded("onOccurrences", [entity, ids], () => { tell.call(rt, entity, ids); }); }); },
     get onBreach() { return told.by(rt, rt.onBreach); },
     get onViolation() { return told.by(rt, rt.onViolation); },
-    get onNotice() { const tell = rt.onNotice; return (text: string) => (tell ? tell.call(rt, text) : line(`viz runtime: ${text}`)); },
+    get onBroken() { const tell = rt.onBroken; return tell && ((entity: string, v: Violation, d: Delivery) => { guarded("onBroken", [entity, v, d], () => { tell.call(rt, entity, v, d); }); }); },
+    get onNotice() { const tell = rt.onNotice; return (text: string) => { if (tell) tell.call(rt, text); else line(`viz runtime: ${text}`); }; },
     output: (o: Outbound) => {
       // L0-F2: one message at a time per queue. A message whose queue is idle starts at once (with no peer URL it
       // settles inside this call, as before); a later one starts once the earlier one has settled. A queue is the
@@ -697,7 +708,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   runtime = new Runtime(generated, given);
 
   for (const p of runtime.service.ports) if (p.contract.exchange) oneQueue.add(p.name);
-  const front = frontendOf(runtime.service, opts, () => ({ runtime, closed: () => closed, maxBody, readBody, statusOf, keyTaken: (e, x) => (keyTaken(e, runtime, x) ? KEY_TAKEN_ANSWER : undefined), violation: peerViolation, told: (x) => told.has(x), refused: (v) => new RefusedStep(v) }), "serveHttp");
+  const front = frontendOf(runtime.service, opts, () => ({ runtime, closed: () => closed, maxBody, readBody, statusOf, keyTaken: (e, x) => (keyTaken(e, runtime, x) ? KEY_TAKEN_ANSWER : undefined), violation: peerViolation, told: (x) => told.has(x), refused: (v) => new RefusedStep(v), within }), "serveHttp");
   /** the responses kept for the names of requests, per entity and port */
   const kept = keptAnswers(true);
 
@@ -709,8 +720,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     if (front) { front(req, res, safe); return; }
     const reply = (status: number, body: unknown, headers: Record<string, string> = {}) => {
       const text = typeof body === "string" ? body : JSON.stringify(body);
-      res.writeHead(status, { "content-type": "application/json", ...headers });
-      res.end(text);
+      res.writeHead(status, { "content-type": "application/json", ...headers, "content-length": Buffer.byteLength(text) });
+      lastOf(req, res, text, headers);
       return text;
     };
     const path = (req.url ?? "").split("?")[0], report = REPORT.exec(path), m = report ?? PATH.exec(path);
@@ -744,10 +755,12 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       // (F9', 9.8: a redelivery of a broker, a message sent again after its end, or another one with its id, is no retry of the request, and goes to the step)
       if (was && !(broker && mid !== undefined && runtime.sentAgainNow(entity, port, { id: mid, ...(typeof ckey === "string" ? { key: ckey } : {}), ...send, what: { msg, values } }, was.other))) { reply(was.status, was.body, was.headers); return; }
       let d: Delivery;
+      const errors: unknown[] = [], tellErrors = () => { for (const e of errors) reportTo(opts, e, (req.url ?? "").split("?")[0], { method: "POST", entity, port, event: msg }); };
       try {
         const of = { ...(mid !== undefined ? { id: mid } : {}), ...(typeof ckey === "string" ? { key: ckey } : {}), ...send };
-        d = report ? runtime.deadLetter(entity, port, msg, values, { ...of, ...reasonOf(req.headers) } as ReportNamed) : runtime.receive(entity, port, msg, values, of);
+        d = within(errors, () => (report ? runtime.deadLetter(entity, port, msg, values, { ...of, ...reasonOf(req.headers) } as ReportNamed) : runtime.receive(entity, port, msg, values, of)));
       } catch (e) {
+        tellErrors();
         // PO11: a step that threw after it found breaches comes as a StepError; the response is its cause's, with
         // the same `breach` field as a delivery's
         if (keyTaken(e, runtime, entity)) { reply(409, KEY_TAKEN_ANSWER); return; }
@@ -757,6 +770,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         reply(500, { outcome: "error", error: isA(cause, Error) ? describeThrown(cause) : `the step threw ${describeThrown(cause)}`, ...breach });
         return;
       }
+      tellErrors();
       const status = statusOf(d);
       const body = deliveryBody(d, port, msg);
       const text = reply(status, body, { ...(d.outcome === "deferred" ? { "retry-after": "1" } : {}), ...(d.replayed ? { "idempotent-replayed": "true" } : {}), ...placesHeader(d.places) });
@@ -1014,7 +1028,9 @@ export interface DurableHttpOptions extends Omit<DurableOptions, "transport" | "
   attempts?: number;
   retryDelay?: number;
   timeout?: number;
-  /** an error of a timer or timeout that the adapter fired (default: written to stderr); never a breach (`onBreach`) */
+  /** an error of a timer or timeout that the adapter fired (default: written to stderr); never a breach (`onBreach`). Also what
+   *  `schedule` or `unschedule` throws at a step that the host takes itself on `runtime`, or as the adapter wakes an instance, with the timer it
+   *  was called with, in a microtask after it (at a request, `onRequestError` has it) */
   onError?: (e: Error, t: Scheduled) => void;
   /** the largest request body taken, in bytes (default `MAX_BODY`, 1 MiB): a larger one is answered 413 and not
    *  buffered */
@@ -1285,6 +1301,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   // durable-proof.md 3.2: retention by age is internal until item 9's M3 builds OI-11's expiry check; a host that
   // passes it anyway is refused at the start
   if (opts && typeof opts === "object" && "aged" in opts) throw new TypeError("serveDurable takes no option 'aged': retention by age is internal to the durable runtime until item 9's M3 (durable-proof.md 3.2)");
+  const internal = internalOf.get(opts) ?? {};
+  opts = calledSafely(opts);
   const attempts = opts.attempts ?? 3, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000, maxBody = bodyCap(opts.maxBody);
   /** the largest answer body the sender keeps to verify its signature: its own maxBody, as for a request's body (a
    *  VIZ answer is small); a larger answer cannot be verified, and is taken as one whose signature does not verify */
@@ -1478,19 +1496,19 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     // with no peer URL, the unit is never written: lost at once (D-FT-1 decides whether it may be settled so)
     if (!base) h.words = "the port has no peer URL";
     if (!base) { lasting.set(h, { why: refusedWhy("the port has no peer URL") }); h.done("lost"); return; }
+    const where = `a hand-off of '${h.entity}' on '${h.queue.port}'`;
     // the transport answers each hand-off once, at the end of its tries: a try without an answer leaves the outcome
     // unknown, the answering run of every try is kept (R3 judges each), a request that cannot be built is never written
     // with `bare`, whether the answer that decides carried no verified fencing headers (the runtime judges the
     // binding again with it at the settlement, 11.2)
     // (an error here is the settlement's, told as it is thrown: another entry may take its object as its own, `isArmingError`)
-    const done = (how: Answer, from?: Peer, seen?: Peer[], bare?: boolean) => { try { h.done(how, from, seen, bare); } catch (e) { failed(e); } };
-    const failed = (e: unknown) => { tell(`a hand-off of '${h.entity}' on '${h.queue.port}'`, e); };
+    const done = (how: Answer, from?: Peer, seen?: Peer[], bare?: boolean) => { try { during(where, () => { h.done(how, from, seen, bare); }); } catch (e) { failed(e); } };
+    const failed = (e: unknown) => { tell(where, e); };
     // 11.2: the port is bound to a VIZ peer when `peerAuth.ports` names its store, or when the peer the instance has
     // learned binds it (`HandOff.bound`: by `binds`, and unless that peer was learned under "none"); under "none" no
     // port is bound (as built)
     const decl = auth.ports.get(h.queue.port), named = decl !== undefined && decl !== "outside" ? decl : undefined;
     const bound = (auth.mode !== "none" && named !== undefined) || h.bound === true;
-    const where = `a hand-off of '${h.entity}' on '${h.queue.port}'`;
     const run = (async () => {
       const seen: Peer[] = [];
       // whether the last answer that refused the unit carried no verified fencing headers (none yet)
@@ -1604,7 +1622,11 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     const room = roomFor();
     errorsOf(e).forEach((x, k) => { if ((k || own) && !(isA(x, RunStopped)) && !unarmed(x) && !(restarting && isA(x, StoreBreach) && toldNow.has(heldBy(x, "result") as object))) line(`viz runtime: ${where}${k ? ", another error with it" : ""}: ${say(x, room)}`); });
   };
-  const told = new Told();
+  // (the durable runtime takes the errors of the other hooks after its commit, rule H, and tells them with the entry's)
+  const { guarded, within, during } = hookGuard(opts, (e) => isA(e, RunStopped) || isA(e, StoreBreach));
+  const told = new Told(guarded);
+  /** a hook called after the commit. The restart is no step: what one throws there ends it, or is told as its error */
+  const after = (hook: string, args: unknown[], call: () => void, then?: string): void => { if (restarting) call(); else guarded(hook, args, call, then); };
   // timers on the runtime's clock, as the 0.1 adapter arms them
   const report = (e: unknown, t: Scheduled, room?: Room) => {
     if (!isA(e, RunStopped)) reportOf(opts, t, e, room);
@@ -1633,16 +1655,22 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       try { now = runtime.now(); } catch (e) { if (closed) return; report(e, t); runtime.owe(t.entity); return; }
       if (closed) return;
       if (t.at - now > 0) { hold(t, t.at - now, a); return; }
+      const errors: unknown[] = [], hooks = () => { for (const e of errors) report(e, t); };
+      const refusal = (d: Delivery | undefined) => { if (d?.outcome === "violation" && d.violation && !told.has(d.violation)) report(new RefusedStep(d.violation), t); };
+      unreturned.delete(runtime);
       try {
-        const d = "timer" in t ? runtime.fire(t.entity, t.timer, t.generation, t.key) : runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key);
+        const d = within(errors, () => ("timer" in t ? runtime.fire(t.entity, t.timer, t.generation, t.key) : runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key)));
+        hooks();
         // a timer's step has no caller: its breaches went to onBreach (the host's, or the adapter's own), and, without
         // onViolation, its refusal is reported here
-        if (d.outcome === "violation" && d.violation && !told.has(d.violation)) report(new RefusedStep(d.violation), t);
+        refusal(d);
       } catch (e) {
         // a step that threw after its monitors found a breach (a hook that threw, say): the breach went to onBreach;
         // its cause, and the errors of the host's callbacks with it, are reported here
         const room = roomFor();
+        hooks();
         errorsOf(e).forEach((x, k) => { if (!late(x)) report(!k || isA(x, Error) ? x : new Error(`a callback of the host threw ${say(x, room)}`), t, room); });
+        refusal(unreturned.get(runtime) as Delivery | undefined);
       }
     }, partOf(a, left, Math.max(1, retryDelay))));
   };
@@ -1670,7 +1698,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         if (closed) return;
         if (left - step > 0) { part(left - step); return; }
         before();
-        try { runtime.wake(entity); } catch (e) { tell(`a wake of '${entity}'`, e); }
+        const where = `a wake of '${entity}'`;
+        try { during(where, () => { runtime.wake(entity); }); } catch (e) { tell(where, e); }
       }, step);
       wakes.add(last = h);
     };
@@ -1701,7 +1730,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   if (typeof goOn !== "boolean") throw new TypeError("unnamedCallers is true or false");
   const runtime: DurableRuntime = new DurableRuntime(generated, optionsOver(opts, {
     // PO11: the host's onBreach, or the adapter's own (see Breaches above); and the host's timers, or the adapter's
-    onBreach: (x: string, breach: string[], d?: Delivery, id?: string) => { (opts.onBreach ?? breachToStderr).call(opts, x, breach, d, id); },
+    onBreach: (x: string, breach: string[], d?: Delivery, id?: string) => { after("onBreach", [x, breach], () => { (opts.onBreach ?? breachToStderr).call(opts, x, breach, d, id); }); },
     get onViolation() { return told.by(opts, opts.onViolation); },
     // Q12: a breach the restart finds has no caller to throw it to: with no onStoreBreach it is written here. (One found later is
     // written by the entry that met it: a request, a timer, a wake, a settlement)
@@ -1710,8 +1739,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       if (hook) return (x: string, b: StoreBreach["result"]) => { hook.call(opts, x, b); };
       return restarting ? (x: string, b: StoreBreach["result"]) => { toldNow.add(b); line(`viz runtime: the restart: ${new StoreBreach(x, b).message}`); } : undefined;
     },
-    schedule: (t: Scheduled) => { const arms = opts.schedule; if (arms) arms.call(opts, t); else arm(t); },
-    unschedule: (t: Scheduled) => { const drops = opts.unschedule; if (drops) drops.call(opts, t); else unarm(t); },
+    // (an error of the clock, as the adapter arms a timer itself, is the entry's: the instance then owes the timer)
+    schedule: (t: Scheduled) => { const arms = opts.schedule; if (arms) after("schedule", [t], () => { arms.call(opts, t); }, UNARMED_KEPT); else arm(t); },
+    unschedule: (t: Scheduled) => { const drops = opts.unschedule; if (drops) after("unschedule", [t], () => { drops.call(opts, t); }); else unarm(t); },
     transport,
     // 11.5: a unit held is not woken; one that goes on being refused is held between its rounds, a step's hand-off
     // included; any other waits `retryDelay`, unless a step taken hands it before
@@ -1730,12 +1760,12 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     unnamedCallers: named ? undefined : goOn,
     // 11.5: a deferred unit is released, and its publisher woken, at the instant its receiver asked for
     onDeferred: (x: string, h: HandOff, release: () => void) => { wait(h, deferrals.get(h) ?? retryDelay, release); opts.onDeferred?.(x, h, release); },
-  }), internalOf.get(opts) ?? {});
+  }), internal);
   auth = authOf(opts.peerAuth, (p) => runtime.inner.service.portByName.has(p));
   // item 9 (item9-proof.md 3.11): the checks of the requests of a program with reads or senders, or whose host tells its callers apart
   const front = frontendOf(runtime.inner.service, opts, () => ({ runtime: runtime.inner, closed: () => closed || runtime.isStopped, maxBody, readBody, statusOf, keyTaken: () => undefined, violation: peerViolation,
     // (a breach always goes to onBreach, the host's or the adapter's own)
-    told: (x) => Array.isArray(x) || told.has(x), refused: (v) => new RefusedStep(v) }), "serveDurable");
+    told: (x) => Array.isArray(x) || told.has(x), refused: (v) => new RefusedStep(v), within }), "serveDurable");
   /**
    * Rule S, the shutdown (a restart that fails, a server that cannot listen, `close`), here and only here: `closed` is
    * set, so that nothing more is armed, sent or settled (a try not yet written is stopped at its socket, an answer that
@@ -1812,23 +1842,34 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     const asks = { ...t.sender, ...(t.key !== undefined ? { key: t.key } : {}), ...(t.from ? { sender: by![0] } : {}),
       ...(bare.length ? { content: msgs.map((m) => contentOf(runtime.inner, port, by ?? null, m)) } : {}), ...(named && bare.length ? { callers: true } : {}), ...beforeOf(runtime.inner, port, msgs, named) };
     const headers = (d: Delivery | undefined, replayed: boolean | undefined) => ({ ...(d ? retryAfterOf(d) : {}), ...placesHeader(d?.places), ...(replayed ? { "idempotent-replayed": "true" } : {}) });
-    if (t.unit || (!t.report && from !== undefined && bare.length)) {
-      runtime.receiveUnit(entity, port, msgs.map((m, k) => ({ msg: m.msg, values: m.values, id: ids[k], ...t.send })), { ...asks, ack: (a, replayed) => {
-        const late = a.turned?.outcome === "deferred" ? a.turned : undefined, status = unitStatus(a);
-        if (!replayed) for (const d of a.deliveries) t.met(d);
-        ack(status, t.unit ? { outcome: a.outcome, ...(late?.reason === "retention" ? { retry_in: late.retryIn } : {}), deliveries: a.deliveries.map(t.body) } : a.deliveries[0] ? t.body(a.deliveries[0]) : { outcome: a.outcome }, headers(late, replayed));
+    // (what `ack` is given is a copy: the host's hooks had the delivery that the entry returns, or leaves when it throws a hook's error)
+    let fresh = false, its: Delivery | UnitAnswer | undefined;
+    unreturned.delete(runtime);
+    try {
+      if (t.unit || (!t.report && from !== undefined && bare.length)) {
+        its = runtime.receiveUnit(entity, port, msgs.map((m, k) => ({ msg: m.msg, values: m.values, id: ids[k], ...t.send })), { ...asks, ack: (a, replayed) => {
+          const late = a.turned?.outcome === "deferred" ? a.turned : undefined, status = unitStatus(a);
+          fresh = !replayed;
+          ack(status, t.unit ? { outcome: a.outcome, ...(late?.reason === "retention" ? { retry_in: late.retryIn } : {}), deliveries: a.deliveries.map(t.body) } : a.deliveries[0] ? t.body(a.deliveries[0]) : { outcome: a.outcome }, headers(late, replayed));
+        } });
+        return;
+      }
+      const m = msgs[0];
+      if (t.report) {
+        its = runtime.deadLetter(entity, port, m.msg, m.values, { id: ids[0], ...(t.key !== undefined ? { key: t.key } : {}), ...(t.from ? { sender: by![0] } : {}), ...t.send, ...t.report, ack: (d) => {
+          fresh = true;
+          ack(statusOf(d), t.body(d), headers(d, false));
+        } });
+        return;
+      }
+      its = runtime.receive(entity, port, m.msg, m.values, { ...asks, ...t.send, ...(bare.length ? { id: ids[0] } : {}), retry: bare.length > 0 && t.provided, ack: (d, replayed) => {
+        fresh = !replayed;
+        ack(statusOf(d), t.body(d), headers(d, replayed || d.replayed));
       } });
-      return;
+    } finally {
+      its ??= unreturned.get(runtime) as Delivery | UnitAnswer | undefined;
+      if (fresh && its) for (const d of "deliveries" in its ? its.deliveries : [its]) t.met(d);
     }
-    const m = msgs[0];
-    if (t.report) {
-      runtime.deadLetter(entity, port, m.msg, m.values, { id: ids[0], ...(t.key !== undefined ? { key: t.key } : {}), ...(t.from ? { sender: by![0] } : {}), ...t.send, ...t.report, ack: (d) => { t.met(d); ack(statusOf(d), t.body(d), headers(d, false)); } });
-      return;
-    }
-    runtime.receive(entity, port, m.msg, m.values, { ...asks, ...t.send, ...(bare.length ? { id: ids[0] } : {}), retry: bare.length > 0 && t.provided, ack: (d, replayed) => {
-      if (!replayed) t.met(d);
-      ack(statusOf(d), t.body(d), headers(d, replayed || d.replayed));
-    } });
   };
 
   const server = http.createServer((req, res) => {
@@ -1856,8 +1897,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       const keyed = auth.mode === "keys";
       const hs: Record<string, string> = { "content-type": "application/json", ...(keyed && !mq ? {} : vizHeaders()), ...headers };
       if (keyed && mq) hs["viz-signature"] = signed(answerString(status, headerOf(hs), mq, text), auth.key!);
-      res.writeHead(status, hs);
-      res.end(text);
+      res.writeHead(status, { ...hs, "content-length": String(text.length) });
+      lastOf(req, res, text, headers);
     };
     const safe = boundary(req, res, opts, (status, body) => { reply(status, body); });
     safe(() => { serve(safe); })();
@@ -1932,6 +1973,11 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       if (!sender) return;
       const ckey = req.headers["conversation-key"];
       const key = typeof ckey === "string" ? { key: ckey } : {};
+      /** the entry of the request, whose hooks' errors go to the host, as in every way to serve */
+      const enter = (entry: () => void): void => {
+        const errors: unknown[] = [];
+        try { within(errors, entry); } finally { for (const e of errors) reportTo(opts, e, path, { method: "POST", entity, port, event: msg }); }
+      };
       let text: string, body: unknown;
       try { text = raw.toString("utf8"); body = text.trim() ? JSON.parse(text) : {}; } catch (e) { reply(400, { error: `the body is not JSON: ${(e as Error).message}` }); return; }
       const fail = (e: unknown) => {
@@ -1976,7 +2022,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         try { if (fromBroker(runtime.inner.service, port)) send = sendOf(req.headers); } catch (e) { reply(400, { error: (e as Error).message }); return; }
         if (report) {
           try {
-            runtime.deadLetter(entity, port, msg, values, { ...(id !== undefined ? { id } : {}), ...key, ...send, ...reasonOf(req.headers), ack: (d) => { reply(statusOf(d), deliveryBody(d, port, msg), placesHeader(d.places), true); } } as ReportOptions);
+            enter(() => { runtime.deadLetter(entity, port, msg, values, { ...(id !== undefined ? { id } : {}), ...key, ...send, ...reasonOf(req.headers), ack: (d) => { reply(statusOf(d), deliveryBody(d, port, msg), placesHeader(d.places), true); } } as ReportOptions); });
           } catch (e) { fail(e); }
           if (!answered) reply(500, { outcome: "error", error: "the report was not answered" });
           return;
@@ -1986,7 +2032,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         // that says so (L0-F16: 409 or 429 would have the sender hand it again); its shape is a single message's
         if (sender.from !== undefined && id) {
           try {
-            runtime.receiveUnit(entity, port, [{ msg, values, id, ...send }], {
+            enter(() => { runtime.receiveUnit(entity, port, [{ msg, values, id, ...send }], {
               ...key, ...sender, ...beforeOf(runtime.inner, port, [{ msg, values, id }], false),
               ack: (a: UnitAnswer, replayed) => {
                 const d = a.deliveries[0];
@@ -1994,13 +2040,13 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
                 reply(a.outcome === "taken" ? 200 : statusOf(d) === 200 ? 500 : statusOf(d), deliveryBody(d, port, msg),
                   { ...retryAfterOf(d), ...(replayed ? { "idempotent-replayed": "true" } : {}) }, true);
               },
-            });
+            }); });
           } catch (e) { fail(e); }
           if (!answered) reply(500, { outcome: "error", error: "the unit was not answered" });
           return;
         }
         try {
-          runtime.receive(entity, port, msg, values, {
+          enter(() => { runtime.receive(entity, port, msg, values, {
             ...(id !== undefined ? { id } : {}), ...key, ...send, ...sender, ...beforeOf(runtime.inner, port, [{ msg, values, ...(id !== undefined ? { id } : {}) }], false),
             // Q8: on a provides port a request with an id may repeat one whose step committed; on a requires port a copy
             // of a reply is discarded by the step (rule 3), as in 0.1
@@ -2008,7 +2054,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
             ack: (d, replayed) => {
               reply(statusOf(d), deliveryBody(d, port, msg), { ...retryAfterOf(d), ...placesHeader(d.places), ...(replayed || d.replayed ? { "idempotent-replayed": "true" } : {}) }, true);
             },
-          });
+          }); });
         } catch (e) { fail(e); }
         if (!answered) reply(500, { outcome: "error", error: "the step was not answered" });
         return;
@@ -2026,7 +2072,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         if (new Set(msgs.map((x) => x.id)).size !== msgs.length) throw new BadMessage("the messages of a unit have different ids");
       } catch (e) { reply(400, { error: (e as Error).message }); return; }
       try {
-        runtime.receiveUnit(entity, port, msgs, {
+        enter(() => { runtime.receiveUnit(entity, port, msgs, {
           ...key, ...sender, ...beforeOf(runtime.inner, port, msgs, false),
           ack: (a: UnitAnswer, replayed) => {
             // a deferred unit has its deferral's Retry-After, as a single message has (11.5); one deferred by retention by
@@ -2036,7 +2082,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
             reply(unitStatus(a), { outcome: a.outcome, ...(wait ? { retry_in: wait.retryIn } : {}), deliveries: a.deliveries.map((d, k) => deliveryBody(d, port, msgs[k]?.msg ?? "")) },
               { ...(late ? retryAfterOf(late) : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) }, true);
           },
-        });
+        }); });
       } catch (e) { fail(e); }
       if (!answered) reply(500, { outcome: "error", error: "the unit was not answered" });
     });

@@ -507,7 +507,7 @@ for (const [by, g] of [["timer", gTimerFirst], ["timeout", gTimeoutFirst]] as co
   await fetch(`${srv.url}/v0/e/cli/Go`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
   now = 200;
   await new Promise((r) => setTimeout(r, 400));
-  line(errors.map((e) => e.message).join("|") === "adapter down|hook failed",
+  line(errors.length === 2 && errors[0].message === "adapter down" && errors[1].message.startsWith("onBreach threw hook failed on a breach of 'e': timer 'T' is ") && (errors[1].cause as Error).message === "hook failed",
     `a timer that throws after a breach, with an onBreach that throws: both errors to onError (${errors.map((e) => e.message).join(" | ")})`);
   await srv.close();
 }
@@ -520,7 +520,7 @@ for (const [by, g] of [["timer", gTimerFirst], ["timeout", gTimeoutFirst]] as co
   await fetch(`${srv.url}/v0/e/cli/Go`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
   now = 200;
   await new Promise((r) => setTimeout(r, 400));
-  line(errors.length === 2 && errors[0].message === "adapter down" && errors[1].message === "onBreach threw undefined",
+  line(errors.length === 2 && errors[0].message === "adapter down" && errors[1].message.startsWith("onBreach threw undefined on a breach of 'e': timer 'T' is ") && errors[1].cause === undefined,
     `an onBreach that throws undefined: both reach onError (${errors.map((e) => e.message).join(" | ")})`);
   await srv.close();
 }

@@ -880,7 +880,8 @@ within was one of another runtime of the process, and when a third has thrown th
 The restart, which goes on after a store breach on one instance, throws an error met before the breach there. An error
 of an entry the host took from a callback, let through, brings what that entry met with it, through any number of
 entries (also one an external throws and the step makes a violation of: in a notice). (Two callbacks are outside it, by
-design: an `onOwed` and an `onNotice` that throw are ignored, being no part of the work.) A store breach found on `x`
+design: an `onOwed` and an `onNotice` that throw are no part of the work, and no entry throws their error: it is written to
+standard error.) A store breach found on `x`
 quarantines it, and nothing more is given (Q12), committed or answered: an entry going on there ends with it (3.4), whatever else it
 was to return or throw (an error it met goes with the breach), but for the run's own stop, and it is reported once; one of another instance,
 thrown through a callback, is an error of the
@@ -888,7 +889,8 @@ host here. The restart goes on past a breach that an entry of one of its callbac
 entry's error, and the restart gives it only if the callback lets it through. The HTTP adapter writes to standard error, or gives `onError` for a timer, each error no answer carries to
 the operator: one of the store or of the clock at any entry, any error past the take point (the client sees a cut
 connection), a store breach that the host has no `onStoreBreach` for (one the restart finds too, though the restart goes
-on: written as it is found, and not again when the callback whose entry found it lets it through) or whose report to it threw, and every error that came with another. An error's own cause
+on: written as it is found, and not again when the callback whose entry found it lets it through) or whose report to it threw, and every error that came with another. What the host's `schedule`, `unschedule`, `onBreach` or `onViolation` throws at a step it tells
+by itself, with the function's name (docs/spec.md, "A function of the host that fails"). An error's own cause
 is no error that came with it: it stays in the error, which `onError` is given whole.
 
 **Rule H (what is read of an error).** *The host may throw any value, one that cannot be read too (a getter that throws,
@@ -2541,6 +2543,10 @@ M4c needs M4b-2, and item 9's M3 needs M4c.
   the durable runtime is exported, then (b). A run that continues the store of another program must not use `peerWiden`
   as it is for the sides of its peers: that first looks for an exact side (`peerMet`), by pairs of states that are of
   one contract at both ends, where only the widest side is right (durable-l0.md, section 3, "A contract that changed").
+  Of a port with a broker, a conversation that the old program left at rest (f9-redelivery-proof.md 9.3) stays there when the new
+  program lets the component open conversations on that port: it opens a second one of the same key, beside the one at rest,
+  and the next delivery of the message is judged with the new one (shown). So (b) also brings the conversations at rest of such a port
+  back into the state, before the first step.
 - **OP-13, an entity's name is written whole.** The name of an instance is in every line the adapters write of it, in the
   ids of the messages it sends (`<entity>:<run>:<n>`) and in the URLs; for a `per k` component it is the key without its
   `#`. docs/spec.md ("Routing") says that it is an address and must not be personal data, which nothing checks. Solution:

@@ -854,7 +854,8 @@ const MUTATIONS: { name: string; edits: Edit[]; net?: true; slow?: true }[] = [
   { name: "no timeout of the peer (L0-F14)", edits: [{ from: "return !!p.contract.timeouts?.get(e)?.some((x) => x.dm[0] === dir);", to: "return !dir;" }] },
   { name: "a peer at its max takes an opening (L0-F14)", edits: [{ from: "(this.sem.kind[i] !== \"plain\" && e === ct.initial)", to: "false" }] },
   { name: "a unit is turned away whole for a message rejected in it (L0-F16)", edits: [{ from: "(!inp && last.outcome === \"discarded\");", to: "(!inp && last.outcome === \"discarded\") || (unit && !ds.every(takes));", file: "durable/index.ts" }] },
-  { name: "a unit is cut at the message rejected in it (L0-F16)", edits: [{ from: "if (refused(d)) break;", to: "if (!takes(d)) break;", file: "durable/index.ts" }] },
+  // (the messages after it are not taken, and answered as it was: with no answer for them, the unit's could not be made at all)
+  { name: "a unit is cut at the message rejected in it (L0-F16)", edits: [{ from: "if (refused(d)) break;", to: "if (refused(d)) break; if (!takes(d)) { while (ds.length < msgs.length) { had.push(false); ds.push(d); } break; }", file: "durable/index.ts" }] },
   { name: "the side of a conversation that a timeout closed goes on (L0-F17)", edits: [{ from: "      inst.peer.delete(qk);\n      if (this", to: "      if (this" }] },
   { name: "the answer of a unit that a timeout discarded settles the next one (L0-F16, L0-F17)", edits: [{ from: "=> this.answered(x, qk, token, how,", to: "=> this.answered(x, qk, p.token, how,", file: "durable/index.ts" }] },
   { name: "what a timeout discarded comes before the next message (L0-F17)", edits: [{ from: "add({ ...n, m: CLOSED, y: [], f: [], g: joined(y.reduce(more, g), f) });", to: "add({ ...n, m: CLOSED });" }] },
@@ -864,7 +865,7 @@ const MUTATIONS: { name: string; edits: Edit[]; net?: true; slow?: true }[] = [
   { name: "a unit deferred is answered for the message rejected in it (L0-F16)", net: true, edits: [{ from: "a.turned ? statusOf(a.turned) : 500; }", to: "statusOf(a.deliveries.find((d) => statusOf(d) !== 200)!); }", file: "http.ts" }] },
   { name: "serveHttp sends the exchanges of a port on queues of their own", net: true, edits: [{ from: "oneQueue.has(o.port) ? null : o.key ?? null", to: "o.key ?? null", file: "http.ts" }] },
   { name: "a receiver that asks for no pause gets none", edits: [{ from: "Math.max(MIN_PAUSE, ms)", to: "ms", file: "http.ts" }] },
-  { name: "a host of serveHttp without onNotice is told nothing", edits: [{ from: "tell.call(rt, text) : line(`viz runtime: ${text}`)", to: "tell.call(rt, text) : undefined", file: "http.ts" }] },
+  { name: "a host of serveHttp without onNotice is told nothing", edits: [{ from: "if (tell) tell.call(rt, text); else line(`viz runtime: ${text}`);", to: "if (tell) tell.call(rt, text);", file: "http.ts" }] },
 ];
 let copies = 0;
 async function codeOf(tmp: string, edits: Edit[]): Promise<Code> {

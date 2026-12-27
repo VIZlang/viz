@@ -9,7 +9,7 @@ import { frontendPort, type RPort, type RService, type RType, type Value } from 
 import { REASONS, noStep, placesHeader, sendOf, type Reason } from "./broker.js";
 import { causeOf, errorsOf } from "./errors.js";
 import { pairsReplies } from "./frontend.js";
-import { breachOf, isA } from "./hooks.js";
+import { breachOf, hear, isA, line } from "./hooks.js";
 import { BadMessage, RuntimeError, StepError, describeThrown, type Delivery, type Runtime, type Violation } from "./index.js";
 import type { ReceiveOptions } from "./durable/index.js";
 import { sha256 } from "./store/canonical.js";
@@ -42,7 +42,8 @@ export interface FrontendOptions {
   cors?: { origins: string[]; maxAge?: number };
   /** what a request met that its caller is not told: an error of the host's `authenticate`, of a step or of a hook
    *  that the step called, and what no `onBreach` or `onViolation` was called with: a breach (as a `StepError`) or a refused
-   *  step (default: written to stderr) */
+   *  step (default: written to stderr). What a hook threw comes as an error that names the hook and what it was called about, with
+   *  the hook's own as its `cause`, where the step's end does not depend on it. Called for every program of `serveHttp` and `serveDurable` */
   onRequestError?: (e: unknown, request: { method: string; entity: string; port: string; event: string }) => void;
 }
 /** What the adapter shares with this file */
@@ -58,6 +59,8 @@ export interface Adapter {
   /** whether the host's `onBreach` or `onViolation` was called with it */
   told: (x: object) => boolean;
   refused: (v: Violation) => Error;
+  /** makes `entry`, the entries of a request: what the host's hooks throw goes to `errors`, and changes nothing of them (not given: it is the entry's, rule H) */
+  within?: <T>(errors: unknown[], entry: () => T) => T;
 }
 
 /** What a VIZ peer says of itself (./durable/index.ts, `Sender`) */
@@ -190,16 +193,38 @@ function originsOf(cors: FrontendOptions["cors"]): Set<string> {
 
 const clip = (s: string) => (s.length > 300 ? `${s.slice(0, 300)}…` : s);
 
+/** what is read and dropped of a request after an answer that refuses it, at most: for how long, in ms, and how many bytes */
+const DROPPED_FOR = 30_000, DROPPED = 64 * 1024 * 1024;
+/** Sends `text`, the whole of the answer `res`. One that closes the connection (`connection: close`, of a body too large) ends our half
+ *  of it once the answer is written, and the other once the request was read, and dropped, to its end: a connection closed with bytes
+ *  still on their way is reset, and the client could lose the answer, which a sender would take for no answer and send again. The answers to
+ *  requests that came before on the connection are written first, and the client can read them too. Then one that goes on for
+ *  `DROPPED_FOR` is cut, and so is one that sends more than `DROPPED`, of which no more is read. A client cut so may lose this answer, and
+ *  with it those before that it has not read: its connection is reset */
+export function lastOf(req: http.IncomingMessage, res: http.ServerResponse, text: string | Buffer, headers: Record<string, string>): void {
+  if (headers.connection !== "close" || req.complete) { res.end(text); return; }
+  const socket = req.socket;
+  let left = DROPPED, read = false, sent = false;
+  const over = () => { if (sent && (read || left < 0)) socket.destroy(); };
+  req.on("data", (c: Buffer) => { left -= c.length; if (left < 0) { req.pause(); over(); } });
+  req.once("close", () => { read = true; over(); });
+  // (called once the bytes are the connection's: until the answers before have ended, they wait in `res`)
+  res.write(text, () => {
+    if (socket.destroyed) return;
+    const late = setTimeout(() => { socket.destroy(); }, DROPPED_FOR);
+    socket.once("close", () => { clearTimeout(late); });
+    socket.end(() => { sent = true; over(); });
+  });
+}
 /** gives the host what the caller is not told of a request to `path`; a report never throws, and leaves no rejection behind */
-function reportTo(opts: FrontendOptions, e: unknown, path: string, where: { method: string; entity: string; port: string; event: string }): void {
+export function reportTo(opts: FrontendOptions, e: unknown, path: string, where: { method: string; entity: string; port: string; event: string }): void {
   const say = (x: unknown): string => { try { return clip(String(describeThrown(x))); } catch { return "a value whose description throws"; } };
   const name = `viz runtime: ${where.method} ${clip(JSON.stringify(path))}`;
   try {
     const tell = opts.onRequestError;
-    if (!tell) { console.error(`${name}: ${say(e)}`); return; }
-    const r: unknown = tell.call(opts, e, where);
-    if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function") (r as PromiseLike<unknown>).then(undefined, (x: unknown) => { console.error(`${name}: onRequestError rejected with ${say(x)} on: ${say(e)}`); });
-  } catch (x) { console.error(`${name}: onRequestError threw ${say(x)} on: ${say(e)}`); }
+    if (!tell) { line(`${name}: ${say(e)}`); return; }
+    hear(tell.call(opts, e, where), (x) => { line(`${name}: onRequestError rejected with ${say(x)} on: ${say(e)}`); });
+  } catch (x) { line(`${name}: onRequestError threw ${say(x)} on: ${say(e)}`); }
 }
 /** Runs what a request's listener does, and lets nothing thrown leave it, which would end the process */
 export type Safe = <A extends unknown[]>(f: (...a: A) => void) => (...a: A) => void;
@@ -236,11 +261,11 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
   const kept = keptAnswers(false);
 
   return (req, res, safe, wire) => {
-    const { runtime, closed, maxBody, readBody, statusOf, keyTaken, violation, told, refused } = adapter();
+    const { runtime, closed, maxBody, readBody, statusOf, keyTaken, violation, told, refused, within = (_errors, entry) => entry() } = adapter();
     const answer = (status: number, body: Record<string, unknown> | string, headers: Record<string, string> = {}): string => {
       if (wire) { wire.reply(status, body as Record<string, unknown>, headers); return ""; }
       const text = typeof body === "string" ? body : JSON.stringify(body);
-      if (!res.headersSent) res.writeHead(status, { "content-type": "application/json", ...headers }).end(text);
+      if (!res.headersSent) { res.writeHead(status, { "content-type": "application/json", ...headers, "content-length": Buffer.byteLength(text) }); lastOf(req, res, text, headers); }
       return text;
     };
     /** a refusal before the body is read: the server drops the body, and closes the connection of one that may pass the cap */
@@ -348,6 +373,10 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
       const unsaid: [number, Record<string, string>] = fenced ? [503, { "retry-after": "1" }] : [500, {}];
       /** from here on one synchronous turn: check 6, and the instance */
       const run = (sender: Value | undefined) => {
+        const errors: unknown[] = [];
+        try { within(errors, () => { enter(sender); }); } finally { errors.forEach(report); }
+      };
+      const enter = (sender: Value | undefined) => {
         // check 6: `allow`, before any response kept, and before the instance
         const who = p.from ? { sender } : {}, on = wire ?? runtime;
         if (p.from) {
@@ -421,9 +450,10 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
       let asked: Value | undefined | Promise<Value | undefined>;
       try { asked = opts.authenticate!({ method, path: url, headers: peer?.headers ?? req.headers, body: raw, entity, port, event, ...(peer?.store !== undefined ? { peer: peer.store } : {}) }); } catch (e) { unknown(e); return; }
       if (asked === null || typeof asked !== "object") { still(() => { known(asked as Value | undefined); }); return; }
+      // (what `known` and `unknown` throw is the boundary's, as it is of a host that answers at once: an answer begun may have to be cut)
       let timer: ReturnType<typeof setTimeout>;
       const late = new Promise<never>((_r, no) => { timer = setTimeout(() => no(new Error(`authenticate gave no answer in ${AUTH_WAIT} ms`)), AUTH_WAIT); });
-      Promise.race([asked, late]).finally(() => clearTimeout(timer)).then((s) => { still(() => { known(s); }); }, (e: unknown) => { still(() => { unknown(e); }); }).catch(safe(unknown));
+      Promise.race([asked, late]).finally(() => clearTimeout(timer)).then((s) => { still(() => { known(s); }); }, (e: unknown) => { still(() => { unknown(e); }); }).catch(safe((e: unknown) => { throw e; }));
     });
   };
 }
