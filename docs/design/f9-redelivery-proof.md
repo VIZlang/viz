@@ -468,8 +468,11 @@ In 14 programs a search has another number of states or another counterexample. 
   It can come later than an `Ack` too: the broker gives the message up, the component, which does not know, sends its `Ack`, and then the report comes. 9.4 says what a proof
   covers of such a run.
 - **A11, `answer_in_time`** (with `dead_letter`). An `Ack` sent in the step that takes a delivery reaches the broker before that delivery's time ends. The time counts from the broker's send: the hand-over, deferrals, the step, its commit, the
-  transport, retries and restarts are all in it. This is so for each delivery, not only the last: an `Ack` sent with `nk < N` that
-  comes too late leaves the message at the broker, which sends it again. A component that refuses it then has a dead letter after its `Ack` (`Ack`, then `Nack`, with `dead_letter 2`), and `never p~DeadLetter` is proved of it. If it is false, a message that was done is given up, and a dead letter comes that the proof excludes. It is listed for a port where a handler of one of its messages can send `Ack` there
+  transport, retries and restarts are all in it. If it is false, a message that was done is given up, and a dead letter comes that the proof excludes.
+  This is so for each delivery, not only the last: an `Ack` sent with `nk < N` that
+  comes too late leaves the message at the broker, which sends it again. A component that refuses it then has a dead letter after its `Ack` (`Ack`, then `Nack`, with `dead_letter 2`), and `never p~DeadLetter` is proved of it.
+  The runtime tells the breach only for the last delivery, for now: when an `Ack` sent in the step of an earlier delivery stays open or settles `unknown`, and a later delivery has a `Nack`, the dead letter comes and no breach is told.
+  It is listed for a port where a handler of one of its messages can send `Ack` there
   (of a component that is not of the language nothing is known, so it is listed), and not where the port has `loss any` or `dup any`: with these the search has the dead letter past every `Ack`. With `loss n` it is listed: the search has no more
   than `n` of them.
 
