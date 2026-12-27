@@ -2541,7 +2541,30 @@ const MUTATIONS: Mutation[] = [
 /** `X`: the conformance harness (a copy with the mutation applied, for a mutation of it; its imports of src/ the sources') */
 interface Mod { name: string; src: string; D: typeof DurT; S: typeof StoreT; R: typeof RtT; E: typeof EngT; H: typeof HttpT; X: typeof HarnessT; gens: Map<string, Generated> }
 let tmpRoot: string | null = null; // removed in main's finally
-const tmp = () => (tmpRoot ??= fs.mkdtempSync(path.join(os.tmpdir(), "viz-durable-runtime-")));
+const TMP = "viz-durable-runtime-", OWNER = "owner.pid";
+const tmp = () => {
+  if (tmpRoot === null) {
+    clearTmp();
+    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), TMP));
+    fs.writeFileSync(path.join(tmpRoot, OWNER), String(process.pid));
+  }
+  return tmpRoot;
+};
+/** removes the folders of runs that were stopped: only a real folder (no link) of this name, whose file OWNER names a process that is gone. A folder with no
+ *  such file stays, and so does one whose number another process has now. `rmSync` removes a link inside, and not what it leads to. */
+function clearTmp(root = os.tmpdir()): void {
+  for (const e of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!e.name.startsWith(TMP) || !e.isDirectory()) continue;
+    const dir = path.join(root, e.name), file = path.join(dir, OWNER);
+    try {
+      if (!fs.lstatSync(dir).isDirectory() || !fs.lstatSync(file).isFile()) continue;
+      const pid = fs.readFileSync(file, "utf8");
+      if (!/^[1-9][0-9]*$/.test(pid)) continue;
+      try { process.kill(Number(pid), 0); continue; } catch (x) { if ((x as NodeJS.ErrnoException).code !== "ESRCH") continue; }
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch { /* it is of another user, or another run removes it now */ }
+  }
+}
 
 /** the edits of `mu` applied to `text` (each text to replace occurs once) */
 function mutated(mu: Mutation, text: string): string {
