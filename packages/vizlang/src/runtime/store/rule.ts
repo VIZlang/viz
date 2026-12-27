@@ -1,7 +1,7 @@
 // The transaction of a commit (STEP line 6 of docs/design/durable-proof.md 3.3) and the deletion rule (3.4), with D1
 // (docs/design/durable-p5.md section 4) and D2, the holds of docs/design/durable-op6.md R4; and the tombstones of R6
 // (durable-op6.md section 6.2), which add no clause to the deletion rule.
-import { canonical, sha256, type Json } from "./canonical.js";
+import { canonical, keep, sha256, type Json } from "./canonical.js";
 import { commitKey, outboxKey, parseKey, type CommitId, type CommitRecord, type Input, type LiveEntry, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Tombstone, type Txn } from "./types.js";
 
 /**
@@ -181,6 +181,7 @@ function tombstones(s: StepSpec, readGen: number): Tombstone[] {
  *
  * `hstate`, the SHA-256 of the state record the commit writes, is taken over `S'` with the hash of `C'` in its own
  * live entry left empty: `live(S')` holds the hash of `C'`, which holds `hstate`, so neither can cover the other.
+ * The text of each part is made once and kept (canonical.ts): the hashes here, and the store that writes `T`, take it.
  */
 export function prepare(s: StepSpec): Txn {
   const D = s.read, read = D.state;
@@ -223,7 +224,7 @@ export function prepare(s: StepSpec): Txn {
   for (const k of K) m.delete(k);
 
   const v = (read?.v ?? 0) + 1, c = s.c;
-  const outbox: OutboxEntry[] = (s.outbox ?? []).map((o, i) => ({ kind: "outbox", v, c, j: i + 1, queue: o.queue, message: o.message }));
+  const outbox: OutboxEntry[] = (s.outbox ?? []).map((o, i) => keep({ kind: "outbox", v, c, j: i + 1, queue: o.queue, message: o.message }));
   const input = s.input ?? null;
   const ck = commitKey(v, c);
   m.set(ck, { key: ck, hash: "", kind: "commit", input: input ? { ids: [...input.ids], status: "pending" } : null });
@@ -231,10 +232,10 @@ export function prepare(s: StepSpec): Txn {
   const live = [...m.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const hprev = read ? sha256(read) : null;
   const tomb = s.r6 ? tombstones(s, readGen) : [];
-  const state: StateRecord = { v, c, payload: s.payload, man: { v, c, hprev, input: input ? [...input.ids] : null, n: outbox.length, hout: sha256(outbox), live, ...(tomb.length ? { tomb } : {}) } };
-  const commit: CommitRecord = {
+  const state: StateRecord = { v, c, payload: keep(s.payload), man: { v, c, hprev, input: input ? [...input.ids] : null, n: outbox.length, hout: sha256(outbox), live, ...(tomb.length ? { tomb } : {}) } };
+  const commit: CommitRecord = keep({
     kind: "commit", v, c, gen: s.g, step: s.step, input, response: s.response ?? null, trace: s.trace ?? null, hprev, hstate: sha256(state),
-  };
+  });
   m.get(ck)!.hash = sha256(commit);
   return { state, commit, outbox, del: K };
 }

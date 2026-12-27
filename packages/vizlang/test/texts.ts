@@ -1,0 +1,93 @@
+// The canonical text of a record and its hash (docs/design/durable-proof.md 5.6), written a second time from the definition and with
+// no memory of any value, and a chain of commits to compare the store's code with: gate `texts` of durable-store.ts (the reference
+// store) and of durable-engine.ts (the bytes of the files).
+import crypto from "node:crypto";
+import { commitId, commitKey, type RecordKey, type Snapshot, type StepSpec, type StoredRecord, type Txn } from "../src/runtime/store/index.js";
+
+/** the canonical JSON of `v`: sorted keys, no spaces, safe integers, plain objects, an `undefined` field left out */
+export function plain(v: unknown): string {
+  if (v === null || typeof v === "boolean" || typeof v === "string") return JSON.stringify(v);
+  if (typeof v === "number") { if (!Number.isSafeInteger(v)) throw new TypeError("not a safe integer"); return JSON.stringify(v); }
+  if (typeof v !== "object") throw new TypeError(`a value of type ${typeof v}`);
+  if (Array.isArray(v)) return `[${Array.from({ length: v.length }, (_, i) => { if (!Object.hasOwn(v, i)) throw new TypeError("a hole"); return plain(v[i]); }).join(",")}]`;
+  if (![Object.prototype, null].includes(Object.getPrototypeOf(v) as null)) throw new TypeError("not a plain object");
+  return `{${Object.entries(v).filter(([, e]) => e !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, e]) => `${JSON.stringify(k)}:${plain(e)}`).join(",")}}`;
+}
+export const hashText = (t: string): string => crypto.createHash("sha256").update(Buffer.from(t, "utf8")).digest("hex");
+
+/** what is wrong with the hashes of a transaction computed from the state record `prev` */
+export function hashesOf(T: Txn, prev: Txn["state"] | null): string[] {
+  const { state, commit, outbox } = T, own = commitKey(state.v, state.c), bad: string[] = [];
+  const is = (what: string, got: string | null | undefined, v: unknown) => { const want = v === null ? null : hashText(plain(v)); if (got !== want) bad.push(`${what} is ${got}, not ${want}`); };
+  is("hprev", state.man.hprev, prev); is("the commit record's hprev", commit.hprev, prev);
+  is("hout", state.man.hout, outbox);
+  is("the commit record's hash", state.man.live.find((e) => e.key === own)?.hash, commit);
+  for (const o of outbox) is(`the hash of entry ${o.j}`, state.man.live.find((e) => e.key === `O:${o.v}:${o.c}:${o.j}`)?.hash, o);
+  is("hstate", commit.hstate, { ...state, man: { ...state.man, live: state.man.live.map((e) => (e.key === own ? { ...e, hash: "" } : e)) } });
+  return bad;
+}
+
+/** the step `n` of the chain, computed from the read `D`: text of every kind (keys in another order than sorted, keys that are
+ *  numbers and `__proto__`, escapes, characters of two and four bytes, fields that are `undefined`), inputs, settlements, holds */
+export function chainSpec(D: Snapshot, n: number, g: number): Omit<StepSpec, "read"> {
+  const open = (D.state?.man.live ?? []).filter((e) => e.kind === "outbox" && e.status === "unsettled").map((e) => e.key);
+  const words = ["a", "\u00e9", "\u65e5\u672c", "x\"y", "\\", "\ud83d\udca1", "tab\t", "nul\u0000", "\ud800", "\u2028"];
+  const inputs = (D.state?.man.live ?? []).filter((e) => e.kind === "commit" && e.input).map((e) => e.key);
+  return {
+    c: commitId("chain", n), g, step: n % 3 ? "deliver" : "timer",
+    payload: { z: n, "10": [n, -n, 0], "2": words[n % words.length]!, a: null, on: n % 2 === 0, none: undefined as never, proto: JSON.parse('{"__proto__":{"b":1,"a":2}}'), deep: { list: words.slice(0, n % 7), text: "v".repeat(n * 20) } },
+    input: n % 3 ? { ids: [`m${n}`], port: "p", ...(n % 2 ? { from: "S2" } : { from: undefined }) } : null,
+    response: n % 3 ? { ok: true, words } : undefined, trace: n % 4 ? [n, { b: 1, a: words[n % 5]! }] : undefined,
+    outbox: Array.from({ length: n === 40 ? 12 : n % 4 }, (_, j) => ({ queue: j % 2 ? { port: "q", conv: { k: words[j]!, a: 1 } } : { port: "q" }, message: { text: "the message", zero: 0, word: words[(n + j) % words.length]!, list: [j, { b: "deep", a: n }, "last"] } })),
+    index: new Set<RecordKey>(inputs.slice(-2)), acked: new Set<RecordKey>(inputs.filter((_, i) => i % 2 === 0)), firstOfRun: n === 15 || n === 30, settles: open.slice(0, n % 3),
+  };
+}
+
+export type Changed = { message: { text: unknown; zero?: number; word?: unknown; more?: unknown; list: unknown[] } & Record<string, unknown>; queue: Record<string, unknown> };
+/** changes in place of an outbox entry of the chain, and what a check says of it when it was read from a store */
+export const CHANGES: [string, (o: Changed) => void, string][] = [
+  ["nothing", () => {}, "gives pass"],
+  ["a text", (o) => { o.message.text = "another"; }, "does not hash to its hash"],
+  ["a text of the same length", (o) => { o.message.text = "the massage"; }, "does not hash to its hash"],
+  ["a text deep in it", (o) => { (o.message.list[1] as { b: string }).b = "deeq"; }, "does not hash to its hash"],
+  ["a number of an array", (o) => { o.message.list[0] = 7; }, "does not hash to its hash"],
+  ["a number for its text", (o) => { o.message.zero = "0" as never; }, "does not hash to its hash"],
+  ["a field more", (o) => { o.message.more = 1; }, "does not hash to its hash"],
+  ["a field less", (o) => { delete o.message.word; }, "does not hash to its hash"],
+  ["its last field less", (o) => { delete (o.message as Partial<Changed["message"]>).list; }, "does not hash to its hash"],
+  ["a field undefined", (o) => { o.message.word = undefined; }, "does not hash to its hash"],
+  ["a field under another name", (o) => { o.message.ward = o.message.word; delete o.message.word; }, "does not hash to its hash"],
+  ["its last field under another name", (o) => { const m = o.message as Record<string, unknown>; m.lost = m.list; delete m.list; }, "does not hash to its hash"],
+  ["an element more", (o) => { o.message.list.push(1); }, "does not hash to its hash"],
+  ["an element less", (o) => { o.message.list.pop(); }, "does not hash to its hash"],
+  ["two elements exchanged", (o) => { o.message.list.reverse(); }, "does not hash to its hash"],
+  ["an object replaced by another", (o) => { o.message.list[1] = { a: 1 }; }, "does not hash to its hash"],
+  ["an array for its object", (o) => { o.message.list[1] = []; }, "does not hash to its hash"],
+  ["an object replaced by an equal one", (o) => { o.message.list[1] = structuredClone(o.message.list[1]); }, "gives pass"],
+  ["the order of its fields", (o) => { const w = o.message.word; delete o.message.word; o.message.word = w; }, "gives pass"],
+  ["-0 for 0", (o) => { o.message.zero = -0; }, "gives pass"],
+  ["a field more that is undefined", (o) => { o.message.more = undefined; }, "gives pass"],
+  ["an object with no prototype", (o) => { Object.setPrototypeOf(o.message.list[1], null); }, "gives pass"],
+  ["a hole in an array", (o) => { delete o.message.list[0]; }, "is refused"],
+  ["a number that is not an integer", (o) => { o.message.zero = 0.5; }, "is refused"],
+  ["a Date in it", (o) => { o.message.word = new Date(0); }, "is refused"],
+  ["an object made one that is not plain", (o) => { Object.setPrototypeOf(o.message.list[1], Date.prototype); }, "is refused"],
+];
+/** the same value in new objects, whatever it holds (a hole and a prototype too) */
+export function remade<T>(v: T): T {
+  if (typeof v !== "object" || v === null) return v;
+  if (v instanceof Date && Object.keys(v).length === 0) return v;
+  const out = (Array.isArray(v) ? Array(v.length) : Object.create(Object.getPrototypeOf(v) as object | null)) as Record<string, unknown>;
+  for (const k of Object.keys(v)) Object.defineProperty(out, k, { value: remade((v as Record<string, unknown>)[k]), enumerable: true, writable: true, configurable: true });
+  return out as T;
+}
+
+const reversed = (v: unknown): unknown => (Array.isArray(v) ? v.map(reversed) : v !== null && typeof v === "object" ? { of: Object.entries(v).reverse().map(([k, e]) => [k, reversed(e)] as const) } : v);
+const write = (v: unknown): string => (Array.isArray(v) ? `[${v.map(write).join(",")}]` : v !== null && typeof v === "object" ? `{${(v as { of: [string, unknown][] }).of.map(([k, e]) => `${JSON.stringify(k)}:${write(e)}`).join(",")}}` : JSON.stringify(v));
+/** texts of the same value that are JSON and not canonical */
+export const NOT_CANONICAL: [string, (text: string) => string][] = [
+  ["with spaces", (t) => JSON.stringify(JSON.parse(t), null, 2)],
+  ["with its keys in another order", (t) => write(reversed(JSON.parse(t)))],
+  ["with letters written as escapes", (t) => t.replace(/([{,])"([a-z])/g, (_, p: string, c: string) => `${p}"\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)],
+  ["with a key twice", (t) => t.replace(/([{,])"v":(\d+)/g, '$1"v":0,"v":$2')],
+];

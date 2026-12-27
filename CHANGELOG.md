@@ -1429,6 +1429,10 @@ breaking changes.
 
 ### Changed
 
+- **A step of `serveDurable` with a large message takes about half the time and half the memory.** The canonical text of a record is
+  made once and kept while the record is not changed, where each hash, each check and each write made it again. For a message of 5 MB
+  that is taken and sent on, over the engine, a step takes 1.1 s instead of 2.0 and allocates 0.7 GB instead of 1.3; what an instance keeps
+  in memory is the same (`packages/vizlang/test/durable-measure.ts`). The bytes of the files, the hashes and what a check says do not change.
 - **An `ordered` whole number of 2^53 or more in size is written as a string** (`"1000000000000000000000"`, before `1e+21`): in
   the messages a component sends, the answers of reads, the events of a delivery, and the traces of `viz check` and `viz run`. Another reader of JSON
   could round it. Both forms are read as before, by 0.1.1 too, so traces and messages of earlier versions are taken; a program that reads such a value from an output
