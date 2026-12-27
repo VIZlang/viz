@@ -1994,7 +1994,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       if (instanceTooLong(entity)) { reply(400, { error: `the name of the instance is longer than ${MAX_INSTANCE_BYTES} bytes of UTF-8` }); return; }
       const p = runtime.inner.service.portByName.get(port);
       if (!p) { reply(400, { error: `no port '${port}'` }); return; }
-      // (a unit has no count of a broker's sends, which a port with `dead_letter` needs: f9-redelivery-proof.md 9.9)
+      // (a unit has no count of a broker's sends, which a port with `dead_letter` needs: f9-redelivery-proof.md, 9.8 and R7 in 9.12)
       if (unit && runtime.inner.service.broker?.[port]?.deadLetter !== undefined) { reply(404, { error: `not found: port '${port}' has 'dead_letter', and takes one delivery for each request: POST /v0/{entity}/{port}/{message}` }); return; }
       const sender = peerOf(mq);
       if (!sender) return;

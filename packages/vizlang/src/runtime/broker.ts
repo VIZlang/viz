@@ -3,6 +3,7 @@
 // Internal, but for the types: no export path of the package reaches this module.
 import crypto from "node:crypto";
 import type { Conv } from "../run/step.js";
+import type { Value } from "../lang/typecheck.js";
 
 /** What names a delivery (9.2): the message's id, the broker's identity of the enqueue, and the broker's count of its sends. `e`: the runtime's
  *  own number of the message, one for each that it took as new (none: from before it had them, or a message that was over). `rec`: the broker's
@@ -10,19 +11,23 @@ import type { Conv } from "../run/step.js";
 export interface Named { id?: string; enq?: string; d: number; e?: number; rec?: string }
 /** What the first delivery with a count was answered, for a retry of the request (L2) */
 export interface First { outcome: string; reason?: string; state?: string }
+/** 9.4, L3, where the runtime sees the queue whole: the states of the contract that the broker can be in, once it took all that the component sent since it sent the message
+ *  (`now`), and if it took the first `Ack` of the message (`after`), whatever it took of the rest. None: it is not known */
+export interface Placed { now?: string[]; after?: string[] }
 /** The message that the broker holds for a conversation (`rd` of the state), as the broker names it. `d`: the count of its last
  *  delivery (none: the message is from before the ledger, and its next delivery says it); `s`: an answer to that delivery has settled; `c`:
  *  what the message is (`contentOf`); `late`: it came first with a later send than the first, so it may be one that ran before and was forgotten; `was`: a
  *  message with its id was over before; `own`: a step that took a delivery of it sent its `Ack` (1; 2: and a message with its id was over before, so a
- *  report has to name the enqueue); `no`: the delivery whose `Nack` the broker refused last */
-export interface Kept { id?: string; enq?: string; e?: number; d?: number; s?: 1; first?: First; c?: string; late?: 1; was?: 1; own?: 1 | 2; no?: number }
+ *  report has to name the enqueue), and `on`: that delivery; `no`: the last delivery, whose `Nack` the broker refused */
+export interface Kept extends Placed { id?: string; enq?: string; e?: number; d?: number; s?: 1; first?: First; c?: string; late?: 1; was?: 1; own?: 1 | 2; on?: number; no?: number }
 /** How a message ended without an `Ack` that settled as taken: given up (`dead`), an `Ack` that the next message or the broker showed to
  *  have counted (`presumed`), another message of its key in its place (`replaced`), or dropped by the broker for another reason (`dropped`) */
 export type How = "dead" | "presumed" | "replaced" | "dropped";
 /** `d`: the count of its last delivery that came; `c`: what it is (`contentOf`); `q`: its queue, of one that is `presumed` while no other message of
- *  its key has come since: until then, a dead letter of it is in its place; `inferred`: the next message of its key made its dead letter, and its report
- *  has not come yet; `w`: of one whose `Ack` was taken, the `Nack`s of that same delivery whose settlement is still to come, by what the transport calls them, with the queue and the count */
-export interface Over { how: How | "ack"; d: number; first?: First; c?: string; q?: string; inferred?: 1; e?: number; own?: 1 | 2; w?: { q: string; d: number; ids: string[] } }
+ *  its key has come since: until then, a dead letter of it is in its place; `body`: such a message itself, with
+ *  `Placed`; `inferred`: the next message of its key made its dead letter, and its report
+ *  has not come yet; `came`: the greatest count of a send that came after its end and was not run; `w`: of one whose `Ack` was taken, the `Nack`s of that same delivery whose settlement is still to come, by what the transport calls them, with the queue and the count */
+export interface Over extends Placed { how: How | "ack"; d: number; first?: First; c?: string; q?: string; body?: { m: string; a: (Value | null)[] }; inferred?: 1; e?: number; own?: 1 | 2; came?: number; w?: { q: string; d: number; ids: string[] } }
 /** The end `how` of the message that was held */
 export const endOf = (k: Kept, how: Over["how"], d: number): Over => ({ how, d, ...(k.first ? { first: k.first } : {}), ...(k.c !== undefined ? { c: k.c } : {}), ...(k.e !== undefined ? { e: k.e } : {}), ...(k.own ? { own: k.own } : {}) });
 /** An answer on its way: the delivery that it answers. `off`: the queue that it left before it settled, at a contract timeout or since a later
@@ -87,7 +92,7 @@ export const anothers = (l: Ledger, i: number, id: string, c: string): boolean =
   || [l.done, l.dead].some((those) => [...namedSo(those, i, id)].some(([, , x]) => x.c !== undefined && x.c !== c));
 /** Another message has come on the queue `qk`: a dead letter of one that was presumed there has no place any more */
 export function passed(l: Ledger, qk: string): void {
-  for (const [k, { q, ...x }] of l.dead) if (q === qk) l.dead.set(k, x);
+  for (const [k, { q, now: _n, after: _a, body: _b, ...x }] of l.dead) if (q === qk) l.dead.set(k, x);
 }
 /** The message is over (it is among the others no more) */
 export function isOver(l: Ledger, i: number, id: string, enq: string | undefined, x: Over): void {

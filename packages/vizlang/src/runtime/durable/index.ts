@@ -65,7 +65,7 @@ import { ageOf, type AgeOf } from "../age.js";
 import { copyOf } from "../copy.js";
 import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds, same } from "../errors.js";
 import { refuseClauses } from "../frontend.js";
-import { HookError, breachOf, calledSafely, giveNotice, hear, heardAs, heldBy, isA, line, optionsOver, rejected, writtenTo } from "../hooks.js";
+import { HookError, breachOf, brokenBy, calledSafely, giveNotice, hear, heardAs, heldBy, isA, line, optionsOver, rejected, writtenTo } from "../hooks.js";
 import {
   canonical, check, commitId, commitKey, holdsWait, mayAct, newNonce, outboxKey, prepare, sha256, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
@@ -1317,7 +1317,7 @@ export class DurableRuntime {
     if (!b.violation) return;
     const { v, d } = b.violation;
     if (this.opts.onViolation) this.opts.onViolation(x, v, d, b.id);
-    else say(`a dead letter of '${x}' broke the property '${v.property}': ${v.message}`);
+    else say(brokenBy(x, v));
   }
   /** OL: the operator's stop records the store holds now, listed in a breach report */
   private operatorRecords(): { g: number; notice: Json }[] {

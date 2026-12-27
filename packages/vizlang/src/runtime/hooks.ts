@@ -152,6 +152,9 @@ function heldCalls(given: object, option: string): object {
   return held;
 }
 
+/** F9': what a host without `onViolation` is told of a dead letter that broke a property */
+export const brokenBy = (entity: string, v: { property?: string; message?: string }): string => `a dead letter of '${entity}' broke the property '${v.property}': ${v.message}`;
+
 /** gives a notice to the host's `onNotice`: a notice only, so one that throws cuts nothing: its error is written to standard
  *  error, with the notice, which the host may not have. (`host` is one of `calledSafely`, which hears a promise that rejects) */
 export function giveNotice(host: { onNotice?: (notice: string) => void }, text: string): void {

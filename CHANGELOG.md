@@ -470,6 +470,8 @@ breaking changes.
   - `places`, over HTTP `GET .../~places` and the header `Places`, says how many messages the adapter may ask for;
   - what a broker does against its declaration is a breach: sends that never arrived past `loss`, a message sent again after its `Ack`, two messages of one key, one without a free place, one id for two messages;
   - what a sound broker can do and the runtime cannot decide is told by `onNotice`: a message that came again after its `Ack` and did not run, for example;
+  - where the next message of a key shows that the broker gave up the one before it, the event `p~DeadLetter` is made before that message is handled, and the later report is `ignored`; when the step of that message throws, a notice tells of the event;
+  - a dead letter that breaks a property is told by `onViolation`, and by `onNotice` or on the standard error where the host has none;
   - **the adapter sends nothing further of a key while a request of it has no answer**, and applies an answer to exactly the delivery that it names (docs/spec.md has a check for that);
   - a store with such an instance is refused at the start by a version that does not know the ledger (`runtime.stored_needs`), and an instance from before is converted when it is read;
   - `viz openapi` describes all of this for a service with such a port.
