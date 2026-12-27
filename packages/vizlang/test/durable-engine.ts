@@ -42,6 +42,10 @@
 //            instance ids of 0, 8, 255 and 256 bytes; the clean-up of a compaction cut short, in increasing order; a
 //            compaction and a fence met by another run; a segment another wrote to; an operation after `close`; the
 //            sync calls of the real file system, and a name it cannot `stat`;
+//   texts    5.6 and 6.3: the bytes of the files are the frames of the canonical text of each commit and each snapshot (the
+//            definition written again in test/texts.ts), and the files of a fixed chain of three runs are, commit by commit,
+//            those of the versions before; a log whose frames are whole and hold JSON that is not canonical checks and goes
+//            on as the canonical one, and one with a damaged record gives the breach it gave;
 //   g5real   G5, with `--real`: a child process committing on a real directory, killed (SIGKILL; TerminateProcess
 //            on Windows) at random moments, then recovery in this process: the reference model after a prefix that
 //            contains every commit the child acknowledged;
@@ -56,15 +60,17 @@
 // survives it is reported, not failed). An unknown --gate or --mutant, or --mutant with --no-mutants, is an
 // error.
 import { spawn, type ChildProcess } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkArgs, passed } from "./durable-args.js";
-import { canonical, MemoryStore, commitId, outboxKey, type CommitRecord, type Json, type OutboxEntry, type RecordKey, type Snapshot, type Txn } from "../src/runtime/store/index.js";
+import { canonical, check, MemoryStore, commitId, outboxKey, prepare, type CommitRecord, type Json, type OutboxEntry, type RecordKey, type Snapshot, type Store, type Txn } from "../src/runtime/store/index.js";
 import type * as Real from "../src/runtime/store/engine/index.js";
 import { Emu, SECTOR, step, type ActorFS, type Entry, type Rec } from "./durable-engine-fs.js";
 import { checkNames } from "./names.js";
+import { NOT_CANONICAL, chainSpec, hashText, plain, readAgain } from "./texts.js";
 
 type Eng = typeof Real;
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -78,6 +84,14 @@ const argOf = (n: string) => { const i = process.argv.indexOf(`--${n}`); return 
 
 interface Mutation { name: string; gate: string; what: string; file: string; from: string; to: string; more?: [string, string][] }
 const MUTATIONS: Mutation[] = [
+  { name: "recovered-as-written", gate: "texts", what: "5.6 (CT): a record of the log is taken with the text the file has, canonical or not", file: "../memory.ts", from: "    recs.set(k, canonical(one));", to: "    recs.set(k, JSON.stringify(one));" },
+  { name: "recovered-no-version", gate: "texts", what: "2.3: the register that recovery writes has no version beside it", file: "../memory.ts", from: "i.v = S.v; }", to: "}" },
+  { name: "applied-from-caller", gate: "texts", what: "2.3: the index takes the caller's transaction, read again after its frame is durable", file: "engine.ts", from: "this.idx.apply(x, t);", to: "apply(this.idx, x, T);" },
+  { name: "engine-asked-once", gate: "texts", what: "2.3: a commit that an accessor of T made while T was read is not seen, and the log holds two on one version", file: "engine.ts", from: "    if (since) return since;\n", to: "" },
+  { name: "engine-key-again", gate: "texts", what: "2.3: a key that the store holds is not refused before its frame is written", file: "engine.ts", from: "    this.idx.checkNew(x, t);\n", to: "" },
+  { name: "framed-from-caller", gate: "texts", what: "2.3: the frame takes the caller's transaction, read again after what the index takes", file: "engine.ts", from: "commitBody(x, expect, g, this.o.nonce, t)", to: "[canonical({ x, expect, g, nonce: this.o.nonce, T } as unknown as Json)]" },
+  { name: "pieces-as-arguments", gate: "texts", what: "2.3: the pieces of a frame are given to a function as arguments, whose number is bounded", file: "frame.ts",
+    from: "sha(head, bs)]);", to: "((...ps: Uint8Array[]) => sha(head, ps))(...bs)]);" },
   { name: "unlink-error-swallowed", gate: "edges", what: "an error of a deletion (a compaction's, a fence's) ignored, and the engine goes on (6.4)", file: "engine.ts",
     from: "catch (e) { if (codeOf(e) !== \"ENOENT\" && codeOf(e) !== \"EPERM\") throw e; }", to: "catch { /* any error */ }" },
   { name: "fence-after-close", gate: "edges", what: "a fence taken by a closed engine (it writes a segment to the log)", file: "engine.ts",
@@ -139,7 +153,7 @@ const MUTATIONS: Mutation[] = [
       "let store = this.storeId;\n    for (let attempt = 0; ; attempt++) {\n      if (attempt > 64) throw new Error(\"fence: the segments kept changing\");"],
       ["G = s.g; store = s.store; }", "G = s.g; store ||= s.store; }"], ["store = b.store; }", "store ||= b.store; }"]] },
   { name: "no-id-check", gate: "g3", what: "beyond G6: the engine does not check the instance id before it writes (6.3)", file: "engine.ts",
-    from: "checkInstance(x);\n    const keys", to: "const keys" },
+    from: "checkInstance(x);\n    const t = takeTxn", to: "const t = takeTxn" },
   // each fails the gate edges (or g4)
   { name: "seal-over-torn-tail", gate: "g4", what: "a segment sealed at the end of its torn tail, not of its whole frames (its next recovery stops for ever)", file: "engine.ts",
     from: "{ seg: s.n, len: valid.get(s.n)! }", to: "{ seg: s.n, len: s.buf.length }" },
@@ -156,7 +170,7 @@ const MUTATIONS: Mutation[] = [
   { name: "recovery-base-unread", gate: "edges", what: "6.6: a snapshot that is not whole taken", file: "engine.ts",
     from: "if (bad !== buf.length || frames[0]?.type !== FT.SNAP || head!.M !== m || frames.length !== head!.count + 1 || frames.slice(1).some((f) => f.type !== FT.BASE))", to: "if (false)" },
   { name: "recovery-instance-unread", gate: "edges", what: "6.3: a COMMIT whose header names another instance than its body taken", file: "engine.ts", from: "if (b.x !== f.x) throw", to: "if (false) throw" },
-  { name: "key-twice-in-commit", gate: "edges", what: "2.3: a key repeated within one transaction not refused before its frame is written", file: "engine.ts", from: " || keys.has(k)", to: "" },
+  { name: "key-twice-in-commit", gate: "edges", what: "2.3: a key repeated within one transaction not refused before its frame is written", file: "../memory.ts", from: "    const k = keyOf(r);\n    if (recs.has(k)) throw", to: "    const k = keyOf(r);\n    if (false) throw" },
   { name: "close-without-frame", gate: "edges", what: "6.5: a clean stop writes no CLOSE frame", file: "engine.ts", from: "if (!this.broken && this.F === this.g) { this.fs.append", to: "if (false) { this.fs.append" },
   { name: "lock-release-unmarked", gate: "edges", what: "section 7: a clean stop leaves no release mark (the next run judges a process that lives)", file: "lock.ts",
     from: "try { fs.create(`${lockName(g)}.released`, new Uint8Array(0)); } catch (e) { if (codeOf(e) !== \"EEXIST\") throw e; }", to: "" },
@@ -1314,10 +1328,96 @@ async function gateG8real(E: Eng, f: Fails): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// gate texts: the bytes of the files (5.6, 6.3), against the definition written a second time (test/texts.ts)
+
+const FILES = "4fcb9255af79710bb76ba12e3336e1e2984e77dccbac1720cfcf732cc7c9e196";
+
+/** a frame of the format of 6.3 whose body is the text `text`, canonical or not */
+function rawFrame(type: number, x: string, text: string): Buffer {
+  const sha = (...parts: Buffer[]) => { const h = crypto.createHash("sha256"); for (const p of parts) h.update(p); return h.digest(); };
+  const xb = Buffer.from(x, "utf8"), body = Buffer.from(text, "utf8"), head = Buffer.alloc(11);
+  head.write("VIZF", 0, "latin1"); head.writeUInt8(type, 4); head.writeUInt32BE(body.length, 5); head.writeUInt16BE(xb.length, 9);
+  const h = Buffer.concat([head, xb]);
+  return Buffer.concat([h, sha(h), body, sha(h, body)]);
+}
+
+function gateTexts(E: Eng, f: Fails): void {
+  {
+    // (a commit has no bound on its entries, and an argument list has one: 150,000 pieces are more than it takes)
+    const n = 150_000, f1 = E.frameOf(E.FT.COMMIT, "x", ["[1", ...Array.from({ length: n - 1 }, () => ",1"), "]"]);
+    f.ok(f1.equals(E.encodeFrame(E.FT.COMMIT, "x", Array.from({ length: n }, () => 1))), "a frame of 150,000 pieces is the one of their text");
+  }
+  const x = "x", run = (emu: Emu, nonce: string, g: number) => { const e = new E.Engine(emu, { nonce, store: "S" }); if (e.fence(g) !== "ok") throw new Error("fenced"); return e; };
+  /** the chain on the engine: three runs, a compaction, a stop record; `n` commits, the last in the log */
+  const chain = (n: number, each: (emu: Emu, T: Txn, e: Real.Engine) => void = () => {}) => {
+    const emu = new Emu();
+    let e = run(emu, "r1", 1);
+    for (let i = 1; i <= n; i++) {
+      if (i === 15 || i === 30) { e.stop(e.generation(), { why: "the end", n: i }); e = run(emu, `r${i}`, e.generation() + 1); }
+      const D = e.read(x), T = prepare({ ...chainSpec(D, i, e.generation()), read: D });
+      if (e.commit(x, D.state?.v ?? 0, e.generation(), T) !== "ok") throw new Error(`commit ${i} is refused`);
+      if (i === 19 && e.compact() !== "ok") throw new Error("no compaction");
+      each(emu, T, e);
+    }
+    return { emu, e };
+  };
+  const files = (emu: Emu) => emu.list().map((name) => `${name} ${crypto.createHash("sha256").update(emu.bytes(name)).digest("hex")}`).join("\n");
+  const bad: string[] = [], all: string[] = [];
+  const last = chain(40, (emu, T, e) => {
+    const k = Math.max(...emu.list().map((n) => Number(/^log-(\d+)\.viz$/.exec(n)?.[1] ?? 0)));
+    const b = emu.bytes(E.segName(k)), fr = E.scan(b).frames.filter((q) => q.type === E.FT.COMMIT).at(-1);
+    if (T.state.v !== 19 && (!fr || !b.subarray(fr.start, fr.end).equals(rawFrame(E.FT.COMMIT, x, plain({ x, expect: T.state.v - 1, g: e.generation(), nonce: `r${e.generation() === 1 ? 1 : e.generation() * 15 - 15}`, T }))))) bad.push(`the frame of commit ${T.state.v} is not of the canonical bytes`);
+    const D = e.read(x), res = check(D, { g: e.generation(), expect: T.state.c });
+    if (res.verdict !== "pass") bad.push(`commit ${T.state.v} does not check`);
+    all.push(files(emu));
+  });
+  for (const name of last.emu.list().filter((n) => /^(BASE|log)-/.test(n))) for (const fr of E.scan(last.emu.bytes(name)).frames)
+    if (!last.emu.bytes(name).subarray(fr.start, fr.end).equals(rawFrame(fr.type, fr.x, plain(fr.body)))) bad.push(`${name}: a frame of type ${fr.type} is not of the canonical bytes`);
+  f.ok(!bad.length, `the bytes of the files: ${bad.slice(0, 3).join("; ")} (${bad.length})`);
+  f.ok(hashText(all.join("\n")) === FILES, `the files of the chain are not those of the version before (${hashText(all.join("\n"))})`);
+
+  // a caller's transaction that does not stay as it was: the index and the log, recovered, are of one reading of it
+  const disk = new Map<Store, Emu>();
+  const again = readAgain(() => { const emu = new Emu(), e = run(emu, "r1", 1); disk.set(e, emu); return e; }, (s) => run(disk.get(s)!, "r2", 2));
+  f.ok(!again.length, `a transaction whose fields do not stay as they were: ${again.slice(0, 3).join("; ")} (${again.length})`);
+
+  // a file whose frames are whole and hold JSON that is not canonical (no version of the engine writes one), and one of a damaged
+  // record: a run that recovers it checks and goes on as on the canonical text
+  /** the frames of the log and of the snapshot written again, each COMMIT and BASE with its text changed by `to` */
+  const rewrite = (emu: Emu, to: (t: string) => string) => {
+    for (const name of emu.list().filter((n) => /^(BASE|log)-/.test(n))) {
+      let out: Buffer = Buffer.alloc(0);
+      for (const fr of E.scan(emu.bytes(name)).frames) {
+        const t = plain(fr.body), one = rawFrame(fr.type, fr.x, fr.type === E.FT.COMMIT || fr.type === E.FT.BASE ? to(t) : t);
+        out = Buffer.concat([out, name.startsWith("log") ? E.placed(out.length, one) : one]);
+      }
+      emu.damage(name, out);
+    }
+  };
+  const goOn = (to: (t: string) => string, n: number) => {
+    const { emu } = chain(n);
+    rewrite(emu, to);
+    const e = run(emu, "z", 9), D = e.read(x), res = check(D, { g: 9 }), T = prepare({ ...chainSpec(D, n + 1, 9), read: D });
+    const ans = attempt(() => e.commit(x, D.state!.v, 9, T)), after = check(e.read(x), { g: 9 });
+    return { failed: res.verdict === "breach" ? res.failed : [res.verdict], next: plain(T), ans, after: after.verdict, dump: dump(e), compacted: e.compact(), files: files(emu).split("\n").filter((l) => l.startsWith("BASE-")).join("\n") };
+  };
+  for (const n of [19, 25]) { // (the snapshot alone, and commits above it)
+    const as = goOn((t) => t, n);
+    f.ok(as.failed.join() === "pass" && as.ans === "ok" && as.after === "pass" && as.files !== "", `the log written again as it was: ${JSON.stringify(as).slice(0, 300)}`);
+    for (const [what, to] of NOT_CANONICAL) {
+      const got = goOn(to, n);
+      f.ok(JSON.stringify(got) === JSON.stringify(as), `a log of ${n} commits ${what}: the check says ${got.failed.join("; ")}, then ${got.ans}, ${got.after}${got.next === as.next ? "" : "; another next commit"}${got.files === as.files ? "" : "; another snapshot"}`);
+    }
+    const c = `${n}:chain.${n}`, hurt = goOn((t) => t.split(`"message":{"list":[0,{"a":${n},"b":"deep"},"last"],"text":"the message"`).join(`"message":{"list":[0,{"a":${n},"b":"deep"},"last"],"text":"the massage"`), n).failed.join("; ");
+    f.ok(hurt === `K5: the outbox entries of chain.${n} do not hash to hout; K3: O:${c}:1 does not hash to its hash in live`, `a log of ${n} commits with an entry of the last damaged: the check says ${hurt}`);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 
 type Gate = (E: Eng, f: Fails) => void | Promise<void>;
 // edges first: it takes a tenth of a second
-const GATES: [string, Gate][] = [["edges", gateEdges], ["g3", gateG3], ["g8lock", gateG8lock], ["g8fence", gateG8fence], ["look", gateLook], ["g4", gateG4]];
+const GATES: [string, Gate][] = [["edges", gateEdges], ["texts", gateTexts], ["g3", gateG3], ["g8lock", gateG8lock], ["g8fence", gateG8fence], ["look", gateLook], ["g4", gateG4]];
 const REAL: [string, Gate][] = [["g5real", gateG5real], ["g8real", gateG8real]];
 
 async function main(): Promise<number> {

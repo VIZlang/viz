@@ -33,6 +33,11 @@ breaking changes.
   no `dup`: a sender that wants the message taken sends it with a new id. Only senders outside VIZ are concerned: a component cannot send a
   timeline value in 0.1.
   The runtime holds no message past the queue any more after such a rejection: the step that would send it is refused with `queue_full`.
+- A commit of either store reads the caller's transaction once, before anything changes. The storage engine read it again after its frame was on disk: with one
+  that gave something else then, or threw, the next commits went on from another state than the log's, and the next run could refuse the log. The runtime's own
+  transactions never change, so no instance served by `serveDurable` is touched by this. A transaction whose commit id or key to delete is not a string, or
+  whose version or entry number is not a safe integer, is now refused with an error by both stores, and nothing changes. A commit or a fence that the
+  transaction itself makes while it is read stands, and the commit it is in answers `conflict` or `fenced`: two commits on one version could both answer `ok`.
 - `serveHttp`: when the host's clock failed as a timer was armed, and `onError` took a step that arms it again, no request and no timer
   was served while the clock was down. Each such error is now told in a turn of the event loop of its own. One of a step taken just before
   `close` was told to nobody: `close` now resolves after it is told. So does it, of `serveDurable` with `stop: false` too, for what the host's
@@ -1534,6 +1539,11 @@ breaking changes.
   **The generated code does not have the broker's part yet** (section 9 of the document), and 0.2 is not released without it.
 - **The spec's row of a partitioned log is an approximation, and says so** (docs/spec.md, "Brokers"). A consumer that starts again from its last committed
   offset gets every message after it again, of every key, acknowledged ones too. That rewind across keys is not in the model; it is planned for 0.4.
+- **A step of `serveDurable` with a large message takes about two thirds of the time and of the memory.** The canonical text of a record
+  that was read is the store's own, while the record is not changed, where each hash and each check made it again; and a text is written and hashed
+  in pieces. For a message of 5 MB that is taken and sent on, over the engine, a step takes 1.2 s instead of 2.0 and allocates 0.8 GB instead of 1.3;
+  what an instance keeps in memory is the same (`packages/vizlang/test/durable-measure.ts`), and a snapshot that a host still holds after its records were replaced holds their text too. The smallest heap in which the store's part of a step runs
+  (the read, the check, the commit) is not larger than before: with a message and a state of 40 MB each, 422 MB instead of 443. A whole step also lets go what it read and wrote before it reads the instance again: with a message of 5 MB it runs in a heap of 377 MB, where it needed about 600. The bytes of the files, the hashes and what a check says do not change.
 - **An `ordered` whole number of 2^53 or more in size is written as a string** (`"1000000000000000000000"`, before `1e+21`): in
   the messages a component sends, the answers of reads, the events of a delivery, and the traces of `viz check` and `viz run`. Another reader of JSON
   could round it. Both forms are read as before, by 0.1.1 too, so traces and messages of earlier versions are taken; a program that reads such a value from an output
