@@ -66,7 +66,7 @@ import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds, same } from "../
 import { refuseClauses } from "../frontend.js";
 import { HookError, breachOf, calledSafely, giveNotice, hear, heardAs, heldBy, isA, line, optionsOver, rejected, writtenTo } from "../hooks.js";
 import {
-  canonical, check, commitId, commitKey, holdsWait, mayAct, newNonce, outboxKey, prepare, sha256, stopLifts, type StepSpec,
+  canonical, check, commitId, commitKey, holdsWait, letGo, mayAct, newNonce, outboxKey, prepare, sha256, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
 } from "../store/index.js";
 
@@ -2519,14 +2519,14 @@ export class DurableRuntime {
     const kept = this.unabsorbed(known, inst);
     // (a unit settled lost stays here until a commit after its telling)
     const lost: Lost[] = [...P.lost.filter((t) => !m.lostTold.has(t.id)), ...(o.lost ? [{ id: c, ...o.lost }] : [])];
-    const payload: StoredPayload = { inst: inst === null ? null : JSON.stringify(inst), index, breaches, evicted, fence, peers, ...(Object.keys(verified).length ? { verified } : {}), mon, ...(Object.keys(kept).length ? { known: kept } : {}), ...(Object.keys(aged).length ? { aged } : {}), ...(lost.length ? { lost } : {}), ...(P.callers || o.callers ? { callers: true } : {}) };
+    let payload: StoredPayload = { inst: inst === null ? null : JSON.stringify(inst), index, breaches, evicted, fence, peers, ...(Object.keys(verified).length ? { verified } : {}), mon, ...(Object.keys(kept).length ? { known: kept } : {}), ...(Object.keys(aged).length ? { aged } : {}), ...(lost.length ? { lost } : {}), ...(P.callers || o.callers ? { callers: true } : {}) };
     // the outbox entries the step found taken (its lazy receipts), or a timeout dropped: settled in this commit. A held
     // unit settled so keeps its hold (R4), and so is kept (D2): a lazy receipt is not an answer of the receiver's store,
     // and R4's answered lifts (its own answered hand-off's settlement, an echo, which lifts commit records) do not reach
     // an entry already settled; the stop records of the runs below the hold lift it (O2 (b), `stopLifts`)
     const settledBy = this.settledBy(D, inst, o.sent ?? []).filter((k) => !(o.settles ?? []).includes(k));
     const readIndex = new Set(Object.values(P.index).flatMap((es) => es.map((e) => e.key)));
-    const spec: StepSpec = {
+    let spec: StepSpec = {
       read: D, c, g: this.g, payload: payload as unknown as Json, step: o.step, input: o.input ?? null, response: o.response === undefined ? null : JSON.stringify(o.response), trace: o.trace === undefined ? null : JSON.stringify(o.trace),
       outbox: (o.sent ?? []).map((s) => ({ queue: this.queueOf(s), message: JSON.stringify(s) })),
       index: readIndex, acked: m.acked, firstOfRun: !m.committed, settles: o.settles, settledBy, r6,
@@ -2534,7 +2534,7 @@ export class DurableRuntime {
       // where the sender's peer changed, lifts nothing; a choice where the design is silent)
       ...(o.echo && o.echo.of.store === this.sid ? { echo: { from: o.echo.from, fence: o.echo.of.generation } } : {}),
     };
-    const T = prepare(spec);
+    let T = prepare(spec);
     // O2 (b): the holds the stop records lift (`stopLifts`), counted on the operator's records below (OL)
     const holdLifts = stopLifts(spec);
     yield "chi1";
@@ -2574,6 +2574,10 @@ export class DurableRuntime {
         else if (!this.known.has(h)) this.unclassifiedLifts.set(h, (this.unclassifiedLifts.get(h) ?? 0) + 1);
       }
     }
+    // (what the commit wrote and was computed from is let go before x is read again: a large message is in each of them. Of `D`, which the
+    // caller still has, the texts, which nothing hashes again)
+    T = spec = payload = null as never;
+    letGo([D.state, ...D.records.values()]);
     yield "chi3";
     const after = this.readOf(x);
     this.checkX(x, after);
@@ -2732,9 +2736,7 @@ export class DurableRuntime {
     // this entry (one error an entry: the units are handed with the rest, at the next)
     this.pay(x, keep);
     if (this.stopped || m.quarantined) { this.rethrow(errs); return; }
-    const D = this.readOf(x);
-    this.checkX(x, D);
-    const qs = this.queuesOf(D);
+    const qs = this.queuesNow(x);
     const marks = m.marks;
     m.pumps++;
     try {
@@ -2746,6 +2748,12 @@ export class DurableRuntime {
     if (m.owes === "units" && m.marks === marks && !m.paying && !this.held.has(x)) m.owes = "nothing";
     try { yield* this.drainWaiting(x); } catch (e) { keep(e); }
     this.rethrow(errs);
+  }
+  /** the queues of `x`, of a read that is checked. (A function of its own, so that the read is not held while the publishers read `x` again) */
+  private queuesNow(x: string): string[] {
+    const D = this.readOf(x);
+    this.checkX(x, D);
+    return this.queuesOf(D);
   }
   /** the settlements that waited for the window of `x` */
   private *drainWaiting(x: string): Gen<void> {
@@ -2781,8 +2789,7 @@ export class DurableRuntime {
     for (;;) {
       if (this.stopped || m.quarantined) return;
       if (p.busy && p.handing) return;
-      const { D: D0, r6 } = this.readFor(x);
-      let D = D0;
+      let { D, r6 } = this.readFor(x);
       this.checkX(x, D);
       // a unit in flight that a step settled since (a lazy receipt, a timeout): its settlement is committed, and the
       // next unit may go (the transport's late answer is then for an earlier hand-off, and changes nothing)
@@ -2793,9 +2800,8 @@ export class DurableRuntime {
         p.token = ++this.tokens;
         this.end(p);
       }
-      const head = this.headUnit(D, qk);
-      if (!head) return;
-      let u = head;
+      let u = this.headUnit(D, qk)!; // (the one name of the unit: it is let go below)
+      if (!u) return;
       // 11.5: a unit its receiver deferred waits for the host's release (the instant the receiver asked for), as one whose
       // outcome is unknown does for its pause, which a step's own hand-off need not; a hold of a unit no longer at the
       // head (settled since) holds nothing
@@ -2865,11 +2871,11 @@ export class DurableRuntime {
           // the report ran the host's onBreach, which may have taken steps on x: line 1 again. What is left of the unit is
           // handed, its copies counted already; with nothing left of it, the publisher goes on with the queue
           const was = u.keys;
-          let left: typeof head | null = null;
+          u = null as never;
           try {
-            if (!this.stopped && !m.quarantined) { D = this.readFor(x).D; this.checkX(x, D); left = this.headUnit(D, qk); }
+            if (!this.stopped && !m.quarantined) { D = this.readFor(x).D; this.checkX(x, D); u = this.headUnit(D, qk)!; }
           } catch (e) { this.free(p); this.keep(errs, e); this.rethrow(errs); return; }
-          if (!left || !left.keys.some((k) => was.includes(k))) {
+          if (!u || !u.keys.some((k) => was.includes(k))) {
             p.counted = undefined;
             this.free(p);
             s.handed = true; // (the publisher that goes on says for itself)
@@ -2877,7 +2883,6 @@ export class DurableRuntime {
             this.rethrow(errs);
             return;
           }
-          u = left;
           if (p.heard.unit === was.join()) p.heard.unit = u.keys.join();
           p.unit = u.keys;
         }
@@ -2893,7 +2898,7 @@ export class DurableRuntime {
         return;
       }
       // R3: the echo of the receiving store's generation the instance holds (none before it took an answer on the port)
-      const P = this.payloadOf(D);
+      let P = this.payloadOf(D);
       const to = own(P.peers, u.queue.port), echo = to === undefined ? undefined : own(P.fence, to);
       const h: HandOff = {
         entity: x, queue: u.queue, messages: u.entries.map(messageOf), keys: [...u.keys], unit: unitName(this.sid, u.entries), generation: this.g, store: this.sid, again,
@@ -2920,6 +2925,8 @@ export class DurableRuntime {
       // line 5: the check after every send. (OU: once a command given from the hand-off itself has settled the unit, the
       // attempt is over: what the transport answered, or threw, says nothing of a unit in flight)
       const open = () => p.token === token;
+      // (what was read for the hand-off is let go before x is read again, and is not held while the unit is in flight)
+      D = P = u = null as never;
       try { this.checkX(x, this.readOf(x)); } catch (e) {
         // the store threw at the read: the unit was handed. An answer still to come settles it; one that came already is
         // not settled, so the outcome is unknown, and the publisher is free: the attempt is heard as any other (Q16), and
