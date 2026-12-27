@@ -299,8 +299,9 @@ const later: LedgerProgram[] = [
   { name: "dedup: three refused jobs are given up, and no more", svc: plain + service(DL(2), "property p: at_most 3 jobs~DeadLetter", { dedup: true }), comp: first(3), want: ["proved"], second: true },
 ];
 
-// Rule 9: the Ack of the last delivery, when a later step sends it than the one that took the delivery. No verdict here needs the rule (where such a worker may
-// be late, the broker may give the job up before that step too): the runs of ANSWERS in test/broker-gates.ts hold it, and these programs are walked
+// Rule 9: the Ack of the last delivery, when a later step sends it than the one that took the delivery. No verdict of a plain `never p~DeadLetter` needs the rule (where
+// such a worker may be late, the broker may give the job up before that step too), and one that asks what came before the dead letter does (`lateOrders`, below): the runs
+// of ANSWERS in test/broker-gates.ts hold the rule step by step, and these programs are walked
 const HOLD = "x = m", AT_GO = "on adm?Go { if x != none { send jobs[x]!Ack  x = none } }", GO_IN = { ports: "provides adm: Adm" }, GOES = plain + ADM.replace("I ? Go -> E", "I ? Go -> I");
 const NONE_DEAD = "property p: never jobs~DeadLetter", held = component("var x: K", HOLD, AT_GO), heldOnce = component("var x: K  var n: bool = false", `if n { ${ACK} } else { n = true  ${HOLD} }`, AT_GO);
 const late: LedgerProgram[] = [
@@ -316,4 +317,33 @@ const late: LedgerProgram[] = [
   { name: "late Ack: the record of dedup answers", svc: plain + service(`${DL(2)}, loss 1 on jobs`, NONE_DEAD, { dedup: true }), comp: component("", ACK), want: ["proved", "property"] },
 ];
 
-export const ledgerPrograms: LedgerProgram[] = [...forgets, ...keyAlone, ...oneName, ...crossing, ...bound, ...ends, ...written, ...waits, ...respond, ...orders, ...leftovers, ...told, ...others, ...unordered, ...later, ...late];
+// What the order of an Ack and a dead letter decides. The first is proved without rule 9. In the second and the third the search has no run that a broker may give: the
+// second is what `answer_in_time` (A11) is for, also before the last delivery, and the third is the open item J9
+const FINAL = `contract Deliver { key m: K  message Job(b: int[1..2])  message Ack  message Nack  message Fin(b: int[0..1])  queue 2  protocol { initial R  R ? Job -> W  W ! Ack -> D  W ! Nack -> R  W ! Fin -> F  F ! Ack -> D } }\n`;
+const TELLS = { body: "b: int[1..1]", queue: 2, messages: "message More(b: int[0..0])", more: "Working ! More -> Told  Told ! Nack -> Ready" };
+const lateOrders: LedgerProgram[] = [
+  { name: "an order: the Ack of a later step, and then the dead letter of its job", svc: KEYS + FINAL + ADM.replace("I ? Go -> E", "I ? Go -> I") + service(DL(1), "property p: always last(jobs~DeadLetter(b): b) <= 2 * first(jobs~DeadLetter(b) or jobs!Fin(b): b)", GO_IN),
+    comp: component("var n: bool = false  var x: K", `if n { ${ACK} } else { n = true  x = m }`, "on adm?Go { if x != none { send jobs[x]!Fin(0)  send jobs[x]!Ack  x = none } }", "on jobs[m]?Job(b)"), want: ["property"] },
+  { name: "an order: Ack, then Nack at the last delivery: the first Ack is in time (A11)", svc: plain + service(DL(2), NONE_DEAD), comp: component("var n: int[0..2] = 0", `if n == 1 { n = 2  ${NACK} } else { if n == 0 { n = 1 }  ${ACK} }`), want: ["proved"] },
+  { name: "an order: two refusals after the Ack of a later step (J9)", svc: KEYS + deliver(TELLS) + ADM.replace("I ? Go -> E", "I ? Go -> I") + service(DL(3), "property p: for each k: always last(jobs[k]~DeadLetter(b): b) <= 2 * first(jobs[k]~DeadLetter(b) or jobs[k]!More(b): b)", GO_IN),
+    comp: component("var n: int[0..3] = 0  var x: K", `if n == 0 { n = 1  x = m } else if n == 1 { n = 2  ${NACK} } else if n == 2 { n = 3  send jobs[m]!More(0)  ${NACK} } else { ${ACK} }`, AT_GO, "on jobs[m]?Job(b)"), want: ["proved"] },
+  { name: "an order: one refusal after the Ack of a later step", svc: GOES + service(DL(2), "property p: for each k: after jobs[k]!Nack never jobs[k]~DeadLetter", GO_IN),
+    comp: component("var n: int[0..2] = 0  var x: K", `if n == 0 { n = 1  x = m } else if n == 1 { n = 2  ${NACK} } else { ${ACK} }`, AT_GO), want: ["property"] },
+];
+
+// An answer that is neither Ack nor Nack, and the place where a lost Nack leaves the peer's side (`WORDS` in test/broker-gates.ts reads it in the state)
+const NOTED = KEYS + deliver({ queue: 2, messages: "message Note", more: "Working ! Note -> Noted  Noted ! Ack -> Done  Noted ! Nack -> Ready" });
+const sides: LedgerProgram[] = [
+  { name: "a note at the last delivery is no refusal: the Ack after it counts", svc: NOTED + service(DL(1), NONE_DEAD), comp: component("", `send jobs[m]!Note  ${ACK}`), want: ["proved"] },
+  { name: "a note at the last delivery, then the Nack: the dead letter is owed", svc: NOTED + service(DL(1), "property p: for each k: after jobs[k]!Nack respond jobs[k]~DeadLetter"), comp: component("", `send jobs[m]!Note  ${NACK}`), want: ["proved"] },
+  { name: "a note, then a Nack that is lost: the peer's side stays at the note", svc: NOTED + service(`${RD}, loss 1 on jobs`, ""), comp: component("var n: bool = false", `if n { ${ACK} } else { n = true  send jobs[m]!Note  ${NACK} }`), want: ["proved"] },
+  { name: "the peer's side is where no Ack is taken: with the Ack the message is settled, and it is back at the start", svc: KEYS + deliver({ queue: 2, ack: "Mine", messages: "message Note  message More", more: "Working ! Note -> Noted  Noted ! Nack -> Ready  Mine ? More -> Done" }) + service(`${RD}, loss 1 on jobs`, ""),
+    comp: component("var n: bool = false", `if n { ${ACK} } else { n = true  send jobs[m]!Note  ${NACK} }`, "on jobs[m]?More { }"), want: ["proved"] },
+  { name: "the component speaks first, and a dup is left: the client has nothing to send again", svc: `${KEYS}${deliver({ ...HELLO, queue: 2 })}contract Adm { message Go(k: K)  queue 1  protocol { initial I  I ? Go -> E } }
+${service(`${RD}, dup 1 on jobs`, "", { ports: "provides adm: Adm" })}`, comp: component("", ACK, "on adm?Go(k) { send jobs[k]!Hello  send jobs[k]!Ack }"), want: ["queue_full"] },
+  { name: "an external decides what is refused: its answer is asked for, and may be yes", svc: plain + service(DL(1), "property p: never jobs~DeadLetter", { ports: "external ok(k: K): bool" }), comp: component("", `if ok(m) { ${NACK} } else { ${ACK} }`), want: ["property"] },
+  { name: "dedup: a record has the answers of its port, and not those of another port with the same key", svc: `${plain}contract Ask { key k: K  message Q  queue 1  protocol { initial I  I ! Q -> E } }
+${service(`${RD}, loss 1 on jobs`, "", { ports: "provides ask: Ask max 1", dedup: true })}`, comp: component("", `send ask[m]!Q  ${ACK}`), want: ["queue_full"] },
+];
+
+export const ledgerPrograms: LedgerProgram[] = [...forgets, ...keyAlone, ...oneName, ...crossing, ...bound, ...ends, ...written, ...waits, ...respond, ...orders, ...leftovers, ...told, ...others, ...unordered, ...later, ...late, ...lateOrders, ...sides];

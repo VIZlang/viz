@@ -11,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import v8 from "node:v8";
+import vm from "node:vm";
 import ts from "typescript";
 
 export interface Mutant { name: string; line: number }
@@ -126,10 +127,13 @@ export function workshop(dirs: string[]): { mutants: Mutant[]; run: { on: number
     fs.writeFileSync(step, `// @ts-nocheck\n${text}`);
     const run = { on: -1, hit: new Uint8Array(mutants.length), n: 0, most: Infinity };
     // a mutant may loop for ever, or open choices without end: it is stopped at ten times what the source asks; and before a list that grows fills the heap,
-    // which would end the process and the mutants after it. Both count as the limit (`run.n > run.most`)
-    const full = 0.6 * v8.getHeapStatistics().heap_size_limit;
+    // which would end the process and the mutants after it. Both count as the limit (`run.n > run.most`). (What nothing holds any more does not count: else the list
+    // of one mutant, not collected yet, would stop the next one too, and that one would pass for caught)
+    const full = 0.6 * v8.getHeapStatistics().heap_size_limit, used = () => v8.getHeapStatistics().used_heap_size;
+    v8.setFlagsFromString("--expose-gc");
+    const collect = vm.runInNewContext("gc") as () => void;
     const asked = () => {
-      if (run.on >= 0 && (run.n & 1023) === 0 && v8.getHeapStatistics().used_heap_size > full) run.n = Infinity;
+      if (run.on >= 0 && (run.n & 1023) === 0 && used() > full) { collect(); if (used() > full) run.n = Infinity; }
       if (++run.n > run.most) throw new Error("the search does not end");
     };
     Object.assign(globalThis, {

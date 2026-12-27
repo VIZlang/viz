@@ -8,7 +8,7 @@ import { orderedIn } from "../src/lang/ordered.js";
 import { comesBack } from "../src/check/waiting.js";
 import { Renderer } from "../src/run/render.js";
 import type { RService, RType, Value } from "../src/lang/typecheck.js";
-import { type Action, isFault, Semantics, searchHooks, type State, type StepResult } from "../src/run/step.js";
+import { type Action, isFault, opaqueIn, Semantics, searchHooks, type State, type StepResult } from "../src/run/step.js";
 import { load } from "./broker-corpus.js";
 import { Explorer } from "./broker-explorer.js";
 import { BELL, CLOCK, component, deliver, ledgerPrograms, service, type LedgerProgram } from "./broker-ledger-programs.js";
@@ -429,6 +429,82 @@ export function answers(Sem: typeof Semantics, run: typeof runComponent, only?: 
   if (only !== undefined && only !== t.name) return null;
   const r = run(quiet(t), t.comp, { trace: [{ type: "env_send", ...at, msg: "Job", values: [] }, { type: "deliver", ...at }, { type: "advance", ms: 1000 }, { type: "timer", timer: "t" }, { type: "lose", ...at, queue: "from_component", index: 0 }].map((act) => ({ act })) as never }) as OracleResult;
   return (r.result as string) === "stopped" ? null : `${t.name}: ${r.result}${r.result === "error" ? `, ${(r as { message?: string }).message ?? r.errors?.[0]?.message}` : ""}`;
+}
+
+/** What each step of a run says became of the message (`outcome`; "-": the step says nothing), and what is left after it: the messages on their way, with their
+ *  ids and marks. The runtime and the texts of `viz run` read the first, and the step that follows the second. Each action that is then listed is one
+ *  that a step takes. `search`: the step is that of the search, and
+ *  what is left is the places of the peer's side in the messages that the broker keeps */
+export const WORDS: readonly { by: string; run: string; words: string; left: string; search?: true }[] = [
+  { by: "late Ack: a later step", run: "send #1, deliver #1, go, env_receive #1", words: "- received - received received", left: "" },
+  { by: "late Ack: a later step", run: "send #1, deliver #1, redeliver #1, go, env_receive #1", words: "- received - - received ignored", left: "" }, // the Ack of a job that was given up
+  { by: "late Ack: of two deliveries", run: "send #1, deliver #1, redeliver #1, deliver #1", words: "- received - rejected", left: "" },
+  { by: "late Ack: beside a loss", run: "send #1, lose #1", words: "- -", left: "" },
+  { by: "late Ack: beside a dup", run: "send #1, dup #1", words: "- -", left: "Job, Job copy" }, // (the broker's port without `dedup`: no id)
+  { by: "late Ack: beside a dup", run: "send #1, resend #1", words: "- -", left: "Job, Job copy" },
+  { by: "late Ack: beside a dup", run: "send #1, deliver #1, redeliver #1, go, dup #1", words: "- received - - received -", left: "Ack stale, Ack copy stale" },
+  // a resend of a job that is over is of that job, also behind an older copy: else its answer would be one to the next job of the key
+  { by: "the redelivery overtakes the job", run: "send #1, resend #1, deliver #1, env_receive #1, resend #1", words: "- - received received -", left: "Job copy stale, Job copy stale" },
+  { by: "late Ack: the record of dedup answers", run: "send #1", words: "-", left: "Job1" }, // (ids start at 1)
+  { by: "a note at the last delivery, then the Nack: the dead letter is owed", run: "send #1, deliver #1, env_receive #1, env_receive #1", words: "- received received received", left: "" },
+  { by: "R0: a timeline value, outside its window at its one delivery", run: "send #1, deliver #1 late", words: "- rejected", left: "" },
+  { by: "dedup: a record has the answers of its port, and not those of another port with the same key", run: "send #1, deliver #1, lose #1, redeliver #1, deliver #1", words: "- received - - replayed", left: "Ack copy" },
+  { by: "the peer's side is where no Ack is taken: with the Ack the message is settled, and it is back at the start", run: "send #1, deliver #1, env_receive #1, lose #1, redeliver #1, deliver #1, env_receive #1", words: "- received received - - received ignored", left: "Ready", search: true },
+  { by: "the component speaks first, and a dup is left: the client has nothing to send again", run: "go", words: "- received", left: "Hello stale, Ack stale" },
+  // the message is not forgotten there: one that is new would find the peer's side elsewhere
+  { by: "a note, then a Nack that is lost: the peer's side stays at the note", run: "send #1, deliver #1, env_receive #1, lose #1", words: "- received received -", left: "Noted", search: true },
+  { by: "a note, then a Nack that is lost: the peer's side stays at the note", run: "send #1, deliver #1, env_receive #1, env_receive #1", words: "- received received received", left: "", search: true },
+  { by: "late Ack: the record of dedup answers", run: "send #1, lose #1, redeliver #1", words: "- - -", left: "Working", search: true }, // (forgotten whole, and back)
+];
+/** `only`: the runs of one program */
+export function words(Sem: typeof Semantics, only?: string): string | null {
+  for (const { by, run, words: want, left, search } of WORDS.filter((x) => only === undefined || x.by === only)) {
+    const p = ledgerPrograms.find((x) => x.name === by)!, { service, component: c } = load(by, p.svc.replace(/property p: never jobs~DeadLetter/, ""), p.comp), sem = new Sem(service, new DslComponent(c, service), { brokerSearch: !!search }), s0 = sem.initial();
+    if (s0.k !== "ok") return `${by}: no first state`;
+    let s = s0.state; const got: string[] = [], name = (a: Action) => short(a) + ((a as { late?: true }).late ? " late" : "");
+    for (const x of run.split(", ").flatMap((w) => (w === "go" ? ["ask to go", "go"] : [w]))) {
+      const list = sem.enabled(s, (t) => (t.k === "opaque" ? ["#1", "#2"] : [0])), act = list.find((a) => name(a) === x || name(a) === `${x} 0`), r = act && sem.step(s, { ...act, watch: [false] }, []);
+      if (r?.k !== "ok") return `${by}, '${run}': '${x}' ${r ? `gives ${r.k}` : `is not one of '${list.map(name).join(", ")}'`}`;
+      got.push(r.outcome ?? "-"); s = r.state;
+      for (const a of sem.enabled(s, (t) => (t.k === "opaque" ? ["#1", "#2"] : [0]))) try { sem.step(s, { ...a, watch: [false] }, []); } catch (e) { return `${by}, '${run}': after '${x}' '${name(a)}' is in the list, and is no step: ${(e as Error).message}`; }
+    }
+    const q = search ? s.cv![0].map((x) => x.ev).join(", ") : s.cv![0].flatMap((x) => [...x.ci, ...x.co]).map((m) => m.m + (m.id ?? "") + (m.d ? " copy" : "") + (m.g ? " stale" : "") + (m.l ? " late" : "")).join(", ");
+    if (got.join(" ") !== want || q !== left) return `${by}, '${run}': '${got.join(" ")}' and '${q}', not '${want}' and '${left}'`;
+  }
+  const names = [...opaqueIn({ a: ["#1", "Red", ["#2"], { b: "#1", c: 3 }], d: null })].join();
+  return names === "#1,#2" ? null : `the opaque values of a part of a state: '${names}', not '#1,#2'`;
+}
+
+/** What the search has of the messages it forgot, in each state of `p` as a step gives it: the key of one is noted only while no conversation of the port has it, and of
+ *  the messages kept without their keys that are alike there are at most `many` and one more. `need`: which of the two is to be met */
+/** the programs of `notes`, each with its `need` */
+export const NOTES = [["a key that the body of a waiting message names comes back before that message", "key"], ["late Ack: a later step", "alike"]] as const;
+export function notes(p: LedgerProgram, need: "key" | "alike"): string | null {
+  const x = new Explorer(load(p.name, p.svc, p.comp)), seen = new Set<string>(), todo = [x.initial()];
+  let met = false;
+  while (todo.length && seen.size < 3_000) {
+    const s = x.form(todo.shift()!);
+    if (seen.has(s.key)) continue;
+    seen.add(s.key);
+    for (const { a, out } of x.successors(JSON.parse(s.key) as State)) {
+      if (out.k !== "edge") continue;
+      const to = out.to;
+      for (const [i, cs] of (to.cv ?? []).entries()) {
+        if (need === "key" && to.wk?.[i].length) met = true;
+        const alike = new Map<string, number>();
+        for (const c of cs) {
+          if (c.k !== null && to.wk?.[i].includes(c.k)) return `after ${step(a)}: the key ${c.k} has a conversation, and is noted as forgotten`;
+          if (c.k !== null || !c.rd) continue;
+          const kind = JSON.stringify([c.ev, c.rd.m, c.rd.a, c.nk]), n = (alike.get(kind) ?? 0) + 1;
+          alike.set(kind, n);
+          if (need === "alike" && n > searchHooks.many) met = true;
+          if (n > searchHooks.many + 1) return `after ${step(a)}: ${n} messages alike are kept`;
+        }
+      }
+      todo.push(out.to);
+    }
+  }
+  return met ? null : `no state has ${need === "key" ? "the key of a forgotten message" : "enough messages alike"}`;
 }
 
 /** The bound of Lemma C, for each contract of a small family: none where the peer may send in a state from which answers alone lead to an end or back to the

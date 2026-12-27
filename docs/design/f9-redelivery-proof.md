@@ -237,7 +237,8 @@ there. Take a run of `E`. It is changed into another one with the same events, b
 1. *A message that is never handled.* If the run gives it up, all its other sends are made right after the first, each lost or rejected as it was: the first had a place, and it is free again. It waits then at its last count. If the run does not give it up it is left out.
 2. *A message handled at its first delivery, or after deliveries that were lost.* It is sent just before the delivery that is handled, whose place is free then, so its count is 1 there. Each loss that this saves pays for one more redelivery later.
 3. *A message rejected for free before it is handled:* an instant or a value of a timeline out of its window, or a new message of a key whose old one was given up while the component still works on it. If in between it waited with a key not named, then the job that the component
-   handles later need not be this one: it is a new message, sent just before, with another name for the key from there on, and the peer takes its last `Ack`. If the run gives the first one up, that one is rejected as often as its count allows, in the moment of its first rejection, and
+   handles later need not be this one: it is a new message, sent just before, with another name for the key from there on, and the peer takes its last `Ack`. That name is changed
+   everywhere it stands for this key after it, the bodies of other messages that wait included, as in Lemma S. A pure external that is asked of the new name gives what the run had for the old one: no answer for a new name is in the memo, so the run may choose it. If the run gives the first one up, that one is rejected as often as its count allows, in the moment of its first rejection, and
    waits at its last count; its dead letter has the same fields. If the run does not, it is left out. If its key was named all the while, it is no kind, and nothing is changed before the delivery that is handled.
 4. *After the handling.* A message that the run does not give up: the peer takes its answers, so one with an `Ack` is gone, and one with a free record waits, and has no other redelivery. One that the run gives up goes to its last count at once. If the component still works on it, the
    redeliveries are rejected for free, and a late `Ack` at the last count is lost for free (rule 9). Else each redelivery has the place that the component left. With a free record they cost nothing. With an `Ack` on record the handled delivery and
@@ -363,8 +364,10 @@ mark: the broker takes the first of the two that comes, and a run in which one i
 both ends of a late `Ack` are still to come; once it is lost, the dead letter is owed (rule 7), as after any last delivery. *Two states* that differ by the mark alone are two: the mark is in the canonical text, in the record of the store and in the
 signature of layer B. ∎
 
-*No verdict of the kind "never a dead letter" turns.* Take a run with a late `Ack`. Between the last delivery and the step that sends the `Ack` nothing of the conversation is on its way (but a copy, where a `dup` was spent), so there rule 2 lets the broker
-give the message up, and that run has a dead letter without rule 9. What rule 9 adds are the runs with the order `!Ack`, `~DeadLetter` of one message. A property can see this order only through what comes between the two.
+*What a verdict can turn on.* Not a plain `never p~DeadLetter`. Take a run with a late `Ack`. Between the last delivery and the step that sends the `Ack` nothing of the conversation is on its way (but a copy, where a `dup` was spent), so there rule 2 lets the broker
+give the message up, and that run has a dead letter without rule 9. What rule 9 adds are the runs with the order `!Ack`, `~DeadLetter` of one message, and a property that asks what came before the dead letter can see it. One does: a component takes its first job, and in a later step
+sends `Fin(0)` and `Ack`; it answers every other job at once. With `dead_letter 1`, `always last(jobs~DeadLetter(b): b) <= 2 * first(jobs~DeadLetter(b) or jobs!Fin(b): b)` is proved without rule 9, and the runtime breaks it: job, `Fin` and `Ack`, report. With the rule it is violated in 8 steps
+("an order: the Ack of a later step, and then the dead letter of its job" in `test/broker-ledger-programs.ts`).
 
 ## 5. The results that change
 
@@ -449,7 +452,7 @@ it; the search has more states. By (5) and (6) 13 programs pass the limit of 4,0
 `max 2`) from 17,239 to 21,263, and the most a random one, from 1,161 to 2,017 (native). Of the 114 with a `dup` 43 do, most of them to some times as many, and one from 1,373 to 35,253 (with the limit of 60,000); J7 has how to have that back. For (5), on two programs
 with `wk` left out of the states, the set of them is the one from before.
 
-(7) Rule 9 (an `Ack` of a later step may come after the time of the last delivery), against the version before it: 1,124 programs with a broker port (of the examples, the tests and the benchmarks, of this note, and random ones), in both modes. No verdict is another one where both searches end.
+(7) Rule 9 (an `Ack` of a later step may come after the time of the last delivery), against the version before it: 1,124 programs with a broker port (of the examples, the tests and the benchmarks, of this note, and random ones), in both modes. No verdict of these is another one where both searches end; the program above, written for it, has another one.
 In 14 programs a search has another number of states or another counterexample. Three counterexamples are shorter. The cost is where a dead letter is seen, the worker answers later, and the port has no `loss`: messages with a lost `Ack` wait there now. The most is a random one, from 2,291 to
 20,567 states (native: 1,378 to 5,970), which passes the limit of 4,000 and has the same result with a greater one. The new assumption (A11) is listed with 124 results `proved` (native: 134).
 
@@ -471,7 +474,11 @@ In 14 programs a search has another number of states or another counterexample. 
 - **A9, `one_id_per_message`.** Where the messages have ids, no two of them have the same one. The runtime knows by the id which message a delivery, an answer and a report are of. The broker of the model needs no ids.
 - **A10, `enqueue_identity`.** Where the broker gives each enqueue an identity of its own, the adapter hands it over with each delivery and each report. The runtime then never takes one enqueue for another (9.6). In the model there is nothing to confuse: a message that is sent again is a new one.
 - **A11, `answer_in_time`** (with `dead_letter`). An `Ack` sent in the step that takes a delivery reaches the broker before that delivery's time ends. The time counts from the broker's send: the hand-over, deferrals, the step, its commit, the
-  transport, retries and restarts are all in it. If it is false, a message that was done is given up, and a dead letter comes that the proof excludes. It is listed for a port where a handler of one of its messages can send `Ack` there
+  transport, retries and restarts are all in it. If it is false, a message that was done is given up, and a dead letter comes that the proof excludes.
+  This is so for each delivery, not only the last: an `Ack` sent with `nk < N` that
+  comes too late leaves the message at the broker, which sends it again. A component that refuses it then has a dead letter after its `Ack` (`Ack`, then `Nack`, with `dead_letter 2`), and `never p~DeadLetter` is proved of it.
+  The runtime tells the breach for an `Ack` of any delivery (9.4).
+  It is listed for a port where a handler of one of its messages can send `Ack` there
   (of a component that is not of the language nothing is known, so it is listed), and not where the port has `loss any` or `dup any`: with these the search has the dead letter past every `Ack`. With `loss n` it is listed: the search has no more
   than `n` of them.
 
@@ -482,7 +489,13 @@ That the broker keeps to its declaration is the assumption of docs/spec.md's tab
 ## 7. Open items
 
 - **J9, an `Ack` that comes too late with a delivery left.** With `nk < N`, or without `dead_letter`, the time of a delivery can end too while an `Ack` is on its way. The broker then sends the job again, and that delivery can reach the
-  component after its `Ack`. By rule 2 the model's broker does so only for a `dup`, so a proof does not cover the run on a port without one. Rule 9 does not either.
+  component after its `Ack`. By rule 2 the model's broker sends while an answer is on its way only for a `dup`. What is known, for an `Ack` of a later step on a port without one:
+  - *One further delivery is covered.* The model's broker may send it before the `Ack`, when nothing is on its way, and it reaches the component after it. That is another order of a send of the broker, which no event shows. With `dead_letter 2` its count is the
+    last, so the `Ack` is late by rule 9, and the dead letter after a `Nack` to that delivery is there too.
+  - *The second one is not.* It would leave with the `Ack` still on its way. With `dead_letter 3` a component that sends the `Ack` of delivery 1 in a later step, and refuses deliveries 2 and 3, has a dead letter in the runtime, and a property of one key that excludes it is proved
+    ("an order: two refusals after the Ack of a later step (J9)" in `test/broker-ledger-programs.ts`, which is to be a violation when this is closed). A program that reuses its state for other jobs often has the violation from another run.
+
+  For an `Ack` of the step that takes the delivery neither is there; that is A11.
 - **J10, the `dedup` record left out of a kind, on a port with a `dup`.** Lemma D is for ports without one. With a `dup` the three changes of `kindText` in `BROKER_ACCEPTED` are tested and not proved: 1,842 programs, with and without a `dup`, and no verdict differs. The checker
   keeps the record in the text and needs neither. Solution: the lemma with the copies in it, or a program that tells the difference, which then is a gate.
 - **J1, the time of a second search.** It keeps every waiting message, so its states grow, and the limit of states does not bound
@@ -571,7 +584,8 @@ where the second search does not end, which is so when jobs can be refused witho
   which has none of the search's shortcuts: each of its steps, and each place where it rests, is matched by the search, by steps that take or lose an answer in between, so that a step which Lemmas C, S or T
   leave out by mistake is missed there (a run whose answers on their way give too many states is left, and the test counts those); one state in which `viz run` must have the actions that Lemma T leaves out; the second model again,
   on setups with more keys, bodies that name keys, `order none`, `reorder` and copies; of the messages alike that wait, as many come back as there are, and no more (R3); each dead letter as the runtime takes it (`letter`) against the
-  step of the search; the runs of rule 9 (`ANSWERS` in `test/broker-gates.ts`), each with the answers that may be lost after it; and 80 mutations of the rules R0 to R7 and 9 and of Lemmas C, N, Q, R, T and X. By default it runs every case that was the first to catch a mutant in the sweep below; `--long` has more random programs of the
+  step of the search; the runs of rule 9 (`ANSWERS` in `test/broker-gates.ts`), each with the answers that may be lost after it; runs with what each step says of its message, which the texts of `viz run` read, and what is left on its way, each listed action made as a step (`WORDS`);
+  what the search notes of the messages it forgot, and how many alike it keeps (`NOTES`); and 87 mutations of the rules R0 to R7 and 9 and of Lemmas C, N, Q, R, T and X. By default it runs every case that was the first to catch a mutant in the sweep below; `--long` has more random programs of the
   same kinds, and the few checks that take seconds and catch none alone.
 - `test/brokers.ts` has the types, the properties and the counterexamples of a broker port, against the reference search.
   `test/brokers-native.ts` and `test/brokers-orbit.ts` have the native mode.
@@ -582,8 +596,12 @@ is on its way (that message may always come first).
 
 **To run whole before the pull request**, by hand and on a machine that is free for them: `test/differential/sweep-rules.ts` and `test/differential/sweep-broker.ts`. Both write the same mutants of
 `src/run/step.ts` (docs/design/item9-proof.md, 11.1). The programs of the first have no broker. The second runs the gates of `test/broker-ledger.ts` on each mutant that a broker's program reaches and the first
-does not hold. One that no gate stops is compared with the source on each call that the gates make, and gets a class: *no effect*; *cost* (only more actions: the search is larger); *loss*
+does not hold: caught there, or in its list. (A mutant that is neither fails the first sweep; and the second fails when its count of what those programs reach is not the one that the first checks, so none falls between the two.) One that no gate stops is compared with the source on each call that the gates make, by an instance that the mutant itself made, and gets a class: *no effect*; *cost* (only more actions: the search is larger); *loss*
 (an action is missing, so a proof could miss a run); *other*. `BROKER_ACCEPTED` in `test/differential/sweep-accepted.ts` has the reason of each, and says of some that nothing holds them.
+
+A mutant may also run past a limit: ten times what the source asks on the same program, or the heap. **A catch by the limit alone says that the mutant makes the search larger, and nothing more**: no gate saw a wrong step
+or a wrong verdict. So the sweep takes it as a catch only when the class is *cost*, or when a call of the step function does not end, which gives no verdict at all: such a mutant has every run of the source and more, so with more room a `proved` of it would still be right. One that does something else too
+(*loss* or *other*) is not caught by its limit: it needs a gate, or a reason in the list.
 
 ```
 npx tsx packages/vizlang/test/differential/sweep-broker.ts --part 1/2
@@ -750,7 +768,8 @@ Without an id (allowed with `redeliver` alone): the same name and fields.
 
   *When such a send is a breach.* An earlier text said: when its count is greater than the last. That told a breach of a sound broker, in
   a walk of `durable-l0.ts` (`inline/broker-crossing-on`): send 1 is taken, its `Ack` is on its way, the broker's time is over and send 2 leaves, the
-  broker takes the `Ack`, the runtime learns so, and send 2 arrives. The model has this run (`redeliver`, `env_receive` of the `Ack`, `deliver`), without `dup`. It has
+  broker takes the `Ack`, the runtime learns so, and send 2 arrives. The model has no such send without a `dup`: rule 2 lets its broker send
+  only when nothing of the conversation is on its way. (An earlier text said that it has this run. It has one with the send before the `Ack`, where a later step sent the `Ack`.) No step is made of send 2, so the events are those of the run without it, which the model has. A broker has
   one such send and no more: the next one leaves only after the port's queue has no other send of the message, and a broker that took the `Ack` makes none.
   So with `D`, the count of the last delivery that came before the `Ack` settled, a send with the count `d` is a breach, `acknowledged_again`,
   when the `d - D - 1` sends between them are more than the `loss` that the port has left. They are not taken off that budget, since no step is made.

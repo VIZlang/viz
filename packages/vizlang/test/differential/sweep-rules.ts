@@ -27,7 +27,7 @@ import { fileURLToPath } from "node:url";
 import type { Inspect, referenceTimed as Reference } from "./regions.js";
 import type { rulesOf as Rules } from "./frontend-rules.js";
 import type { PROGRAMS as Programs, generateFrontend as Generate } from "./generate-frontend.js";
-import { ACCEPTED } from "./sweep-accepted.js";
+import { ACCEPTED, twice } from "./sweep-accepted.js";
 import { workshop } from "./sweep-mutants.js";
 
 const args = process.argv.slice(2);
@@ -112,6 +112,7 @@ try {
   const reasons = new Map(ACCEPTED.flatMap((x) => x.names.map((n) => [n, "proof" in x ? { kind: "proof" as const, why: x.proof, renames: x.renames } : { kind: "open" as const, why: x.open }] as const)));
   // a name of the list that is no mutant, or whose place no program reaches, has no reason to be there
   if (part === 1) for (const n of reasons.keys()) if (!reached.some((i) => mutants[i].name === n)) { bad++; console.log(`  IN THE LIST, and not run: ${n}`); }
+  for (const n of twice(ACCEPTED)) { bad++; console.log(`  TWICE IN THE LIST: ${n}`); }
   if (!mine.length) { bad++; console.log("  no mutant is run: nothing here says that one is caught"); }
   for (const i of mine) {
     const { name, line } = mutants[i], known = reasons.get(name), renames = known?.kind === "proof" && known.renames, seeds = order.filter((k) => reach[k].hit[i]);
