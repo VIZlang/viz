@@ -105,8 +105,8 @@ export interface HttpOptions extends FrontendOptions {
   timeout?: number;
   /** a message sent that is lost: refused by its receiver (a 4xx that is no answer of the protocol, a 307 or 308), given up
    *  after `attempts`, with no peer URL for its port, or one that cannot be used, settled as lost by `settleMessage`, or not settled at `close` (then a try
-   *  of it may still arrive, as `why` says): called once it is settled, in a microtask after the call that sent it returns, so it may deliver to the same entity; nothing waits
-   *  for it, and its error goes to stderr */
+   *  of it may still arrive, as `why` says): called once it is settled, in a turn of the event loop after the call that sent it returns, so it may deliver to the same entity, and one
+   *  that sends again what is lost again keeps no request and no timer waiting; `idle` and `settled` do not wait for it, and its error goes to stderr */
   onLost?: (m: Outbound, why: string) => void;
   /** an error of a timer or timeout that the adapter fired (default: written to stderr); the process goes on. A clock that
    *  cannot be read (it throws, gives no whole ms, or went back at the firing) is one: the timer is kept, and tried again
@@ -139,7 +139,8 @@ export interface HttpRuntime {
   settleMessage(id: string, as: "taken" | "lost", reason: string): Promise<void>;
   /** stops the server, the timers and the waits for a next try, and makes no try more. A try in flight goes on to its answer, or
    *  to its `timeout`. This resolves once every message is settled, and `onLost` called for each one lost, those that waited
-   *  behind such a try included: a host may exit then. A promise that `onLost` returns is not waited for */
+   *  behind such a try included, and those that `onLost` itself sent meanwhile (so one that always sends again keeps it from resolving): a host
+   *  may exit then. A promise that `onLost` returns is not waited for */
   close(): Promise<void>;
 }
 
@@ -542,14 +543,18 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     try { runtime.settle(o.entity, o.port, own, end); } finally { advance(q); }
     if (end === "lost") lost(o, why);
   };
-  // onLost is called in a microtask of its own: after the call whose step sent the message has returned (with no peer
+  // onLost is called in a turn of the event loop of its own (as `onError` is, `hookGuard`: with no peer URL, one that steps the instance
+  // again is told of the next loss, and in microtasks nothing else would run between): after the call whose step sent the message has returned (with no peer
   // URL, `send` runs inside the runtime's `output`, where a delivery to the same entity is refused), and outside
   // `send`, so neither `settled` nor `idle` waits for it (an onLost that awaits them does not wait for itself). A
   // throw, or a promise it returns that rejects, goes to stderr and leaves no rejection behind. A fallback onLost
   // delivers is checked against the instance as it is then (its protocol, and the conversation on a keyed port), which
   // a delivery the host made in between may have moved on.
+  let untold = 0;
   const lost = (o: Outbound, why: string) => {
-    queueMicrotask(() => {
+    untold++;
+    setImmediate(() => {
+      untold--;
       try {
         hear(opts.onLost?.(o, why), (h) => { line(`viz runtime: onLost rejected with ${say(h)} for message '${o.id}'`); });
       } catch (h) { line(`viz runtime: onLost threw ${say(h)} for message '${o.id}'`); }
@@ -788,8 +793,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       closed = true; pauses.cut(); for (const h of timers.values()) clearTimeout(h); timers.clear();
       server.closeAllConnections();
       await new Promise<void>((resolve) => { server.close(() => { resolve(); }); });
-      // (a turn after the last one is settled, it is told; what onLost sent then is lost in its turn)
-      do { await idle(); await new Promise((r) => { setImmediate(r); }); } while (pending.size);
+      // (a turn after the last one is settled, it is told; what onLost sent then is lost in its turn, and told in the next)
+      do { await idle(); await new Promise((r) => { setImmediate(r); }); } while (pending.size || untold);
     },
   };
 }

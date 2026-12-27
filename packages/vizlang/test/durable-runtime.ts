@@ -856,8 +856,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["if (mine && !committed && h) this.guard(errs, () => this.opts.onUnknown?.(x, h));", "if (mine && !committed && h) this.guard(errs, () => (0, this.opts.onUnknown)?.(x, h));"]] },
   { name: "hook-lost-detached", what: "`onLost` called apart from the adapter's options", file: HTTP,
     edits: [["opts.onLost?.(o, why)", "(0, opts.onLost)?.(o, why)"]] },
-  { name: "hook-lost-tested-before", what: "`onLost` taken for there still at the microtask that calls it", file: HTTP,
-    edits: [["    queueMicrotask(() => {\n      try {\n        hear(opts.onLost?.(o, why),", "    if (opts.onLost) queueMicrotask(() => {\n      try {\n        hear(opts.onLost!(o, why),"]] },
+  { name: "hook-lost-tested-before", what: "`onLost` taken for there still at the turn that calls it", file: HTTP,
+    edits: [["    setImmediate(() => {\n      untold--;\n      try {\n        hear(opts.onLost?.(o, why),", "    if (!opts.onLost) untold--; else setImmediate(() => {\n      untold--;\n      try {\n        hear(opts.onLost!(o, why),"]] },
   { name: "hook-error-detached", what: "`onError` called apart from the options of either adapter", file: HTTP,
     edits: [["hear(tell.call(opts, err, t),", "hear(tell(err, t),"]] },
   { name: "hook-request-error-detached", what: "`onRequestError` called apart from the adapter's options", file: "runtime/http-frontend.ts",
@@ -1453,7 +1453,7 @@ const MUTATIONS: Mutation[] = [
   { name: "owed-zero-by-bits", what: "rule O: a clock that throws -0 not known by the 0 a set gives back for it", file: DUR,
     edits: [["same(this.owedValue.e, e)", "Object.is(this.owedValue.e, e)"]] },
   { name: "attempt-end-told-within", what: "the transport is told that its attempt is over within the entry that ended it (an entry it takes there hands the next unit, and so does the first)", file: DUR,
-    edits: [["if (h?.ended) queueMicrotask(() => {", "if (h?.ended) ((f: () => void) => { f(); })(() => {"]] },
+    edits: [["if (h?.ended) setImmediate(() => {", "if (h?.ended) ((f: () => void) => { f(); })(() => {"]] },
   { name: "attempt-end-error-thrown", what: "an error of the transport's own 'ended' goes to nobody", file: DUR,
     edits: [["giveNotice(this.opts, `a hand-off of '${h.entity}' on '${h.queue.port}': the transport's own 'ended' threw: ${describeThrown(e)}`);", "void e;"]] },
   { name: "attempt-end-rejection-lost", what: "a rejection of the transport's own 'ended', which is `async`, goes to nobody", file: DUR,
@@ -2173,7 +2173,7 @@ const MUTATIONS: Mutation[] = [
   { name: "deferral-bare-on-bound-port", what: "11.2: a deferral without fencing headers believed on a port bound to a VIZ peer", file: HTTP,
     edits: [["r.bare && !bound && isDeferral(", "r.bare && isDeferral("]] },
   { name: "http-close-never-ends", what: "serveHttp: the promise of a close never resolves when a message waited for its next try, though it is settled", file: HTTP,
-    edits: [["closed = true; pauses.cut(); for (const h of", "const held = pauses[\"held\"].size; closed = true; pauses.cut(); for (const h of"], ["setImmediate(r); }); } while (pending.size);", "setImmediate(r); }); } while (pending.size || held);"]] },
+    edits: [["closed = true; pauses.cut(); for (const h of", "const held = pauses[\"held\"].size; closed = true; pauses.cut(); for (const h of"], ["setImmediate(r); }); } while (pending.size || untold);", "setImmediate(r); }); } while (pending.size || untold || held);"]] },
   { name: "durable-close-never-ends", what: "serveDurable: the promise of a close never resolves when a message waited for its next try", file: HTTP,
     edits: [["      quiesce();\n      if (o.stop !== false)", "      if (pauses[\"held\"].size) return;\n      quiesce();\n      if (o.stop !== false)"]] },
   { name: "http-close-leaves-deferral", what: "a close of serveHttp leaves a deferred message to wait as long as its receiver asked", file: HTTP,
@@ -6852,7 +6852,7 @@ async function hooksTakenAway(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const { rt, close } = await madeAs(mod, "serveHttp", await generatedFor(mod, load("contract F {\n  message Go\n  message Ok\n  protocol { initial I  I ? Go -> W  W ! Ok -> I }\n}\nservice S { provides cli: F }\n", "component C for S { on cli?Go { send cli!Ok } }\n"), "hooks-lost"), {}, ad);
       try { rt.receive("e", "cli", "Go", []); delete ad.onLost; await new Promise((r) => setTimeout(r, 5)); } finally { await close(); }
     } finally { console.error = say; }
-    f.ok(!lines.length && !calls.length, `[${b}] serveHttp: an onLost taken away before its microtask is not called, and no error (${JSON.stringify(lines)})`);
+    f.ok(!lines.length && !calls.length, `[${b}] serveHttp: an onLost taken away before its turn is not called, and no error (${JSON.stringify(lines)})`);
   }
   // an onBreach that throws once it is gone: its breach was told, so the error is the host's own, not one that carries the breach
   {
@@ -17382,7 +17382,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "serveDurable, its options a literal: each hook called as a method of the host's object": ["hooks-of-the-durable-adapter"],
     "the 0.1 runtime, its options a class: each hook called as a method of the host's object": ["hooks-own-alone"],
     "the 0.1 runtime, its options getters: each hook called as a method of the host's object": ["hooks-getter-apart"],
-    "serveHttp: an onLost taken away before its microtask is not called, and no error": ["hook-lost-tested-before"],
+    "serveHttp: an onLost taken away before its turn is not called, and no error": ["hook-lost-tested-before"],
     "serveHttp: each hook is read each time it is called, so one that puts another in its place is called no more": [
       "hook-authenticate-read-once",
       "hooks-kept-over",

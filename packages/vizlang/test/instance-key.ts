@@ -588,6 +588,7 @@ async function overHttp({ R, H, D }: Mod) {
     const gone: string[] = [], m9 = await keep(H.serveHttp(teller, {}, { peers: { cli: `http://127.0.0.1:${(other.address() as { port: number }).port}` }, ...tries, onLost: (_o, why) => { gone.push(why); } }));
     m9.runtime.receive("#a", "top", "Do", []);
     await m9.idle();
+    await new Promise((r) => { setImmediate(r); }); // (a loss is told a turn after it)
     must(posts === 1 && !gone.length, `a message rejected with another 409 is sent ${posts} times, and lost: ${json(gone)}`);
     must(!sst.outbox("#a").some((x) => json(x).includes("unsettled")), "the refused unit is not settled");
     void D;

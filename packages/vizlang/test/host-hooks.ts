@@ -334,6 +334,35 @@ async function turns(mod: Mod, g: Any, must: (ok: boolean, what: string) => void
       must(calls === 1, `${mode}: a step whose ${by} is down, then close, in ${where}: onError is called ${calls} times when close resolves`);
     }
   }
+  // `onLost`: a message on a port with no peer URL is lost at once, and so is the one that a step taken there sends
+  for (const mode of ["serveHttp", "serveHttp, authenticated"] as Mode[]) {
+    let calls = 0, most = 50, k = 0;
+    const s: Any = await mod.H.serveHttp(g, { clock: () => 1000, counters: { L: () => 5 }, externals: { ok: () => true }, instanceKey: (e: string) => `#${e}`, fresh: () => "#f", onNotice: () => {}, onBreach: () => {}, onViolation: () => {} },
+      { peers: {}, onLost: () => { if (++calls < most) go(); }, ...(AUTH.includes(mode) ? { authenticate: () => "me" } : {}) } as Any);
+    const go = () => { s.runtime.receive("e", "u", "Go", [], { id: String(++k) }); };
+    go();
+    const at: number[] = [calls];
+    for (let i = 0; i < 3; i++) { await turn(); at.push(calls); }
+    must(at.join() === "0,1,2,3", `${mode}: an onLost that steps the instance again, whose message is lost again, is called ${at.join(", ")} times by the turns of the event loop`);
+    most = calls + 4;
+    await s.close();
+    must(calls === most && calls === k, `${mode}: close, while onLost sends again what is lost: ${k} messages are lost, and onLost was called ${calls} times when close resolves`);
+  }
+  // `ended` of a transport that asks, after an answer whose commit failed, whether its attempt goes on, while the store cannot be read: it wakes
+  // the instance, which hands the unit to an attempt that ends so too
+  {
+    let writes = true, reads = true, ended = 0;
+    const store = new Proxy(new mod.M.MemoryStore(), { get: (o, key) => { const f = Reflect.get(o, key) as unknown; return typeof f !== "function" ? f : (...a: unknown[]): unknown => { if (key === "commit" && !writes || key === "read" && !reads) throw new Error("EIO"); return (f as (...a: unknown[]) => unknown).apply(o, a); }; } });
+    const rt: Any = new mod.D.DurableRuntime(g, { store, generation: 1, clock: () => 1000, counters: { L: () => 5 }, externals: { ok: () => true }, instanceKey: (e) => `#${e}`, fresh: () => "#f", onNotice: () => {}, onUnknown: () => {}, onOwed: () => {}, transport: (h: Any) => {
+      h.ended = () => { if (++ended < 50) rt.wake("e"); };
+      queueMicrotask(() => { writes = false; try { h.done("taken"); } catch { /* the store's */ } writes = true; reads = false; h.live(); reads = true; });
+    } });
+    rt.start(); rt.receive("e", "u", "Go", [], { id: "1", key: "#e" });
+    const at: number[] = [ended];
+    for (let i = 0; i < 3; i++) { await turn(); at.push(ended); }
+    // (the first attempt ends in a microtask, once the first turn is asked for)
+    must(at.join() === "0,0,1,2", `DurableRuntime: a hand-off's ended that wakes the instance, whose next attempt ends too, is called ${at.join(", ")} times by the turns of the event loop`);
+  }
 }
 
 /** programs whose counter `H` goes back at every entry, a breach that has its `onBreach` called whatever becomes of the message */
@@ -569,6 +598,9 @@ const MUTATIONS: Mutation[] = [
   { name: "so is what the clock throws as a timer is armed", fails: "steps the instance again while its clock is down is called 0, 50, 50, 50 times", file: HTTP_TS, from: "setImmediate(() => { reportOf(opts, t, e); });", to: "queueMicrotask(() => { reportOf(opts, t, e); });", modes: [], parts: ["turns"] },
   { name: "what the clock throws as a timer is armed is told to nobody after close", fails: "a step whose clock is down, then close, in a timer's turn: onError is called 0 times", file: HTTP_TS, from: "setImmediate(() => { reportOf(opts, t, e); });", to: "setImmediate(() => { if (!closed) reportOf(opts, t, e); });", modes: [], parts: ["turns"] },
   { name: "close of serveDurable does not wait for the reports", fails: "serveDurable: a step whose schedule is down, then close, in a", file: HTTP_TS, from: "server.close(() => { setImmediate(resolve); });", to: "server.close(() => { resolve(); });", modes: [], parts: ["turns"] },
+  { name: "onLost is called with no turn between", fails: "whose message is lost again, is called 0, 50, 50, 50 times", file: HTTP_TS, from: "    setImmediate(() => {\n      untold--;", to: "    queueMicrotask(() => {\n      untold--;", modes: [], parts: ["turns"] },
+  { name: "close does not wait for the losses to be told", fails: "close, while onLost sends again what is lost: ", file: HTTP_TS, from: "while (pending.size || untold);", to: "while (pending.size);", modes: [], parts: ["turns"] },
+  { name: "ended is called with no turn between", fails: "whose next attempt ends too, is called 0, 50, 50, 50 times", file: DUR, from: "if (h?.ended) setImmediate(() => {", to: "if (h?.ended) queueMicrotask(() => {", modes: [], parts: ["turns"] },
   { name: "a function of a record that is put back is heard once more", fails: "put back, twice: a call that rejects is told 3 times", file: HOOKS_TS, from: "if (!told) hear(r, rejected(`${option}.", to: "hear(r, rejected(`${option}.", modes: [], parts: ["written"] },
   { name: "a function that its caller hears counts as heard elsewhere", fails: "put as an external: a call that rejects is told 0 times", file: HOOKS_TS, from: "if (!OWN.has(k) || heard.has(its)) heard.add(call);", to: "heard.add(call);", modes: [], parts: ["written"] },
   { name: "what a hook throws at a wake does not name the wake", fails: "a wake whose schedule throws, with no onError: told by", file: HTTP_TS, from: "line(`viz runtime: ${at}${err.message}`);", to: "line(`viz runtime: ${err.message}`);", modes: [], parts: ["alone"] },

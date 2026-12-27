@@ -1950,14 +1950,14 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   (an entity's port, and on a keyed port one conversation; a `key exchange` port is one queue) is sent one message at a time, in order: a message
   is POSTed once the one before it on its queue is settled, whatever its retries. `peers` that cannot be read (a getter
   that throws) is a try that failed. A message on a port
-  with no peer URL is settled at once, before the call that sent it returns. `onLost` is called in a microtask after
-  that call, so it may deliver a fallback to the same entity; the fallback is checked against the instance as it is
+  with no peer URL is settled at once, before the call that sent it returns. `onLost` is called in a turn of the event loop after
+  that call, so it may deliver a fallback to the same entity, and one whose fallback is lost too keeps no request waiting; the fallback is checked against the instance as it is
   then (a delivery the host made in between may have moved it on). Neither `idle` nor `settled` waits for `onLost`,
   and its error is written to stderr. After `close`, no timer is armed and no request is started: a step run then (an
   `onLost` queued before `close`, an in-process delivery) leaves its timers to the host, and a message it sends is
   lost (settled, and passed to `onLost`). A message that waits for its next try when the adapter closes is not kept waiting:
   it is settled as lost and passed to `onLost`, once, and so is each one behind it on its queue. One whose try is in
-  flight goes on until its answer or its `timeout`. The promise of `close` resolves once all of them are settled and `onLost` has been called for each lost one, so a host
+  flight goes on until its answer or its `timeout`. The promise of `close` resolves once all of them are settled and `onLost` has been called for each lost one, those that `onLost` sent meanwhile included, so a host
   may exit then. It does not wait for a promise that `onLost` returns: a host whose `onLost` has work to end waits for that itself; `why` says when a try of one may still be taken. (`serveDurable` ends its waits in the same way; it settles nothing at `close`, and the next run hands the units again.)
 
 In either mode, an adapter that cannot listen (its port taken, say) rejects, with nothing left running. Once it listens,

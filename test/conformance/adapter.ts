@@ -103,6 +103,7 @@ console.log("[retries]");
   const rt = await serveHttp(g, {}, { peers: { cli: p.url, acq: p.url }, attempts: 3, retryDelay: 10, onLost: (o) => lost.push(o.id) });
   await post(`${rt.url}/v0/o/cli/Authorize`, { amount: 3 });
   await rt.idle();
+  await new Promise((r) => { setImmediate(r); }); // (a loss is told a turn after it)
   line(p.got.length === 3 && new Set(p.got.map((x) => x.id)).size === 1 && lost.length === 0 && rt.runtime.snapshot("o").in_flight.acq.length === 0,
     `503, 503, then 200: three tries of the same message (one Message-Id), then settled (${p.got.length} tries)`);
   await rt.close();
@@ -112,6 +113,7 @@ console.log("[retries]");
   const rt2 = await serveHttp(g, {}, { peers: { cli: q.url, acq: q.url }, attempts: 3, retryDelay: 10, onLost: (o) => lost.push(o.id) });
   await post(`${rt2.url}/v0/o/cli/Authorize`, { amount: 3 });
   await rt2.idle();
+  await new Promise((r) => { setImmediate(r); }); // (a loss is told a turn after it)
   line(q.got.length === 3 && lost.length === 1 && rt2.runtime.snapshot("o").in_flight.acq.length === 0, "with `attempts`, 429 on every try, which says that it was not taken: the message is lost, reported, and no longer in flight");
   await rt2.close();
   await q.close();
@@ -214,6 +216,7 @@ service S { provides api: Api }
   const rt2 = await serveHttp(g, {}, { peers: { api: q.url }, retryDelay: 10, onLost: (o) => lost.push(o.msg) });
   await post(`${rt2.url}/v0/e/api/Go`, {});
   await rt2.idle();
+  await new Promise((r) => { setImmediate(r); }); // (a loss is told a turn after it)
   const order2 = q.got.map((x) => x.path.slice(x.path.lastIndexOf("/") + 1)).join(",");
   line(order2 === "A,B" && lost.join() === "A", `A refused at its first try, then B: the peer got ${order2}, lost ${lost.join()}`);
   await rt.close(); await rt2.close(); await p.close(); await q.close();
