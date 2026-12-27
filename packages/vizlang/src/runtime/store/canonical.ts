@@ -59,6 +59,9 @@ export function parsed(text: string): unknown {
   return v;
 }
 
+/** lets the texts of these records go, which nothing will ask for again: the records stay, and a text asked for all the same is made again */
+export function letGo(records: Iterable<object | null>): void { for (const r of records) if (r) kept.delete(r); }
+
 /** a piece of text of this length is handed on as it is, a shorter one with those around it */
 const LONG = 1024;
 /** a string is written in parts of this length at the most, so that what writes it out needs no room for it twice */

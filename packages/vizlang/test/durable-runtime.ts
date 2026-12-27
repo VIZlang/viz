@@ -99,6 +99,8 @@
 //             step taken, a timer goes off once for each payment, the calls are bounded, a cell in which what fails is never
 //             called says why, and once the failure ends all that is owed is given, by the committed state; another
 //             runtime's clock gone back;
+//   room      what a step with a large message holds each time it reads its instance again (both stores): after the commit, not
+//             what it wrote, nor the texts of what it read; at a hand-off, not the reads before it;
 //   nested    rules O and H as they are stated (both stores; durable-proof.md 3.9), on seeded random runs of three instances
 //             after a restart: every callback of the host takes entries on any of them, three deep at most, and lets their
 //             errors through or not, while the store, the clock and the callbacks throw at random; once the wakes asked for
@@ -1567,7 +1569,7 @@ const MUTATIONS: Mutation[] = [
   { name: "commit-fenced-goes-on", what: "K6: a commit answered fenced does not stop the run", file: DUR,
     edits: [["    if (res === \"fenced\") {\n", "    if (false) {\n"]] },
   { name: "publish-unchecked", what: "PUBLISH line 1: the store's snapshot not checked before a hand-off", file: DUR,
-    edits: [["      let D = D0;\n      this.checkX(x, D);\n", "      let D = D0;\n"]] },
+    edits: [["      let { D, r6 } = this.readFor(x);\n      this.checkX(x, D);\n      // a unit in flight", "      let { D, r6 } = this.readFor(x);\n      // a unit in flight"]] },
   { name: "settle-unchecked", what: "PUBLISH line 5: the store's snapshot not checked before a settlement", file: DUR,
     edits: [["      this.checkX(x, D);\n      s.at = m.expect;\n", "      s.at = m.expect;\n"]] },
   { name: "quarantine-ignored", what: "Q12: an entry taken on a quarantined instance", file: DUR,
@@ -1580,6 +1582,15 @@ const MUTATIONS: Mutation[] = [
     edits: [["if (this.held.has(x)) {\n      throw", "if (false) {\n      throw"]] },
   { name: "index-conversation-ignored", what: "3.7: a message whose id another conversation used answered from that conversation's entry, and never run", file: DUR,
     edits: [["filter((e) => canonical(e.conv) === canonical(inp.conv))", "slice()"]] },
+  // what a step lets go before it reads again: each fails the gate room
+  { name: "room-texts-held", what: "the texts of the snapshot a commit was computed from are held at the read after it", file: DUR,
+    edits: [["    letGo([D.state, ...D.records.values()]);\n", ""]] },
+  { name: "room-commit-held", what: "what a commit wrote is held at the read after it", file: DUR,
+    edits: [["    T = spec = payload = null as never;\n", ""]] },
+  { name: "room-handoff-held", what: "what a hand-off was made from is held at the read after it", file: DUR,
+    edits: [["      D = P = u = null as never;\n", ""]] },
+  { name: "room-queues-held", what: "the read that named the queues is held while their publishers run", file: DUR,
+    edits: [["    const qs = this.queuesNow(x);\n", "    const D = this.readOf(x);\n    this.checkX(x, D);\n    const qs = this.queuesOf(D);\n"]] },
   // M4c, retention by age (durable-proof.md 3.2, 3.7, L9a; durable-op6.md 11.7's capacity cases): each fails the gate
   // retention
   { name: "aged-drops-by-count", what: "Q10 amended: an aged port's ids dropped by count (the id horizon) in the 0.1 runtime's prune", file: "runtime/index.ts",
@@ -1995,7 +2006,7 @@ const MUTATIONS: Mutation[] = [
   { name: "copies-entry-unseen", what: "PUBLISH: a publisher goes on with its old read after the host took an entry from `copies` (a unit in flight handed again, or a commit in conflict)", file: DUR,
     edits: [["m.quarantined || p.token !== turn) return;\n      if (m.expect !== at) continue;\n", "m.quarantined) return;\n"]] },
   { name: "pump-unchecked", what: "rule O: the queues of an instance taken from a read that is not checked", file: DUR,
-    edits: [["    const D = this.readOf(x);\n    this.checkX(x, D);\n    const qs", "    const D = this.readOf(x);\n    const qs"]] },
+    edits: [["    this.checkX(x, D);\n    return this.queuesOf(D);", "    return this.queuesOf(D);"]] },
   { name: "restart-breach-let-through", what: "rule H: a store breach of an entry of the host, let through by a callback of the restart, taken for one of its own, and lost", file: DUR,
     edits: [["if (isA(e, StoreBreach) && this.frame!.own.has(e)) {", "if (isA(e, StoreBreach) && this.ownBreaches.has(e)) {"]] },
   { name: "tick-refusal-lost", what: "rule H: the error a tick is refused with lost when a store breach cuts the tick after it", file: DUR,
@@ -2071,7 +2082,7 @@ const MUTATIONS: Mutation[] = [
   { name: "copies-reread-counted", what: "3.9 (4), Q16: a no of `copies` is counted on the state read again", file: DUR,
     edits: [["      if (m.expect !== at) continue;\n", "      if (m.expect !== at) { asked = true; continue; }\n"]] },
   { name: "clock-asked-until-still", what: "3.9 (4): the clock is read again until no entry commits: one that takes an entry at every reading keeps the payment going", file: DUR,
-    edits: [["    const D = this.readOf(x);\n    this.checkX(x, D);\n    const qs", "    for (let v: unknown = 0; v !== m.expect;) { v = m.expect; this.now(); }\n    const D = this.readOf(x);\n    this.checkX(x, D);\n    const qs"]] },
+    edits: [["    const qs = this.queuesNow(x);\n", "    for (let v: unknown = 0; v !== m.expect;) { v = m.expect; this.now(); }\n    const qs = this.queuesNow(x);\n"]] },
   { name: "clock-cut-drains-nothing", what: "rule O: an entry the clock cuts leaves the answers that waited for its window", file: DUR,
     edits: [["yield* this.owing(x) && !failed ?", "if (!failed) yield* this.owing(x) ?"]] },
   { name: "answer-settled-twice", what: "3.9 (4): an answer given again for an attempt already settled is settled again, without end", file: DUR,
@@ -16007,6 +16018,62 @@ const RATE_ROUND: Record<string, number> = {
   // (each of the two, before its own work and before each queue's, while a record cannot be read; and the notice of it)
   stops: 2 * (1 + 2), stopRecord: 2 * (1 + 2), onNotice: 2 * (1 + 2),
 };
+/** the gate room: the heap a step with one message of this length has in use, after a collection, each time it is about to read its
+ *  instance again, in lengths of the message over the heap before the step. The checks are of the
+ *  difference between two reads of one step: by how the engine of JavaScript runs a function (compiled, or not yet), a frame may keep a
+ *  value it is done with, and this moves all the reads of a step alike */
+const ROOM = 4_000_000;
+const ROOM_SVC = `
+type K = opaque
+contract In { message V(a: K) protocol { initial I  I ? V -> I } }
+contract Out { message O(a: K) protocol { initial I  I ? O -> I } }
+service Pass { provides u: In requires b: Out }
+`;
+const ROOM_COMP = `component P for Pass { on u?V(a) { send b!O(a) } }`;
+async function gateRoom(mod: Mod, f: Fails, b: Backend): Promise<void> {
+  const gen = await generatedFor(mod, load(ROOM_SVC, ROOM_COMP), "room");
+  v8.setFlagsFromString("--expose-gc");
+  const gc = vm.runInNewContext("gc") as () => void, used = () => { gc(); return process.memoryUsage().heapUsed; };
+  const store = backendOf(mod, b).forRun(), hands: DurT.HandOff[] = [], steps: number[][] = [];
+  // the snapshot the step was computed from, and how many long strings are written out when the text of its state is asked for again
+  let on = false, base = 0, first: StoreT.Snapshot | undefined;
+  const anew: number[] = [], madeAgain = (D: StoreT.Snapshot): number => {
+    const real = JSON.stringify;
+    let n = 0;
+    JSON.stringify = ((...a: Parameters<typeof real>) => { if (typeof a[0] === "string" && a[0].length > 1000) n++; return real(...a); }) as typeof real;
+    try { mod.S.canonical(D.state); } finally { JSON.stringify = real; }
+    return n;
+  };
+  const seen = new Proxy(store, { get: (t, k) => {
+    const v = Reflect.get(t, k, t) as unknown;
+    if (typeof v !== "function") return v;
+    return (...a: unknown[]) => {
+      if (on && k === "read" && steps.at(-1)!.push((used() - base) / ROOM) === 2) anew.push(madeAgain(first!));
+      return Reflect.apply(v, t, a) as unknown;
+    };
+  } });
+  const dr = new mod.D.DurableRuntime(gen, { store: seen, generation: 1, clock: () => 1000, transport: (h) => { hands.push(h); }, observe: (e) => { if (on && e.t === "check") first ??= e.D; } });
+  dr.start();
+  const take = (x: string, k: number) => dr.receive(x, "u", "V", [`#${k}${"a".repeat(ROOM)}`], { id: `m${k}`, ack: () => {} });
+  for (const x of ["x", "y", "z"]) {
+    take(x, 1);
+    hands.shift()!.done("taken");
+    steps.push([]);
+    base = used();
+    on = true;
+    first = undefined;
+    take(x, 2);
+    on = false;
+    f.ok(steps.at(-1)!.length === 6 && hands.length === 1, `[${b}] a step with one message reads its instance six times, and hands it once (${steps.at(-1)!.length}; ${hands.length})`);
+    hands.shift()?.done("taken");
+  }
+  const least = (of: (s: number[]) => number) => Math.min(...steps.map(of)), at = steps.map((s) => s.map((h) => h.toFixed(1)).join(" ")).join("; ");
+  f.ok(least((s) => s[5]! - s[4]!) <= 1.5, `[${b}] at the read after a hand-off nothing holds the read it was made from (${at})`);
+  f.ok(least((s) => s[4]! - s[3]!) <= 0.5, `[${b}] at a publisher's first read nothing holds the read that named its queue (${at})`);
+  f.ok(least((s) => s[1]! - s[2]!) <= 5, `[${b}] at the read after its commit a step does not hold what it wrote (${at})`);
+  f.ok(anew.length === 3 && anew.every((n) => n > 0), `[${b}] at the read after its commit nothing holds the texts of what the step read (made again: ${anew.join(", ")})`);
+}
+
 /** (what else is called: by each of the two entries, for each queue or each timer) */
 const RATE_ELSE = 2 * 2;
 
@@ -17011,7 +17078,7 @@ export const c: "age" extends keyof NonNullable<RuntimeOptions["retention"]> ? 1
 type Gate = (mod: Mod, f: Fails) => Promise<void>;
 const GATES: [string, Gate][] = [
   ["scenario", gateScenario], ["publish", gatePublish], ["unit", gateUnit], ["restart", gateRestart], ["fence", gateFence], ["r6", gateR6], ["clock", gateClock], ["ack", gateAck],
-  ["stop", both(gateStop)], ["r3", both(gateR3)], ["ol", both(gateOL)], ["f3", both(gateF3)], ["copies", both(gateCopies)], ["settle", both(gateSettle)], ["operator", both(gateOperator)], ["stderr", both(gateStderr)], ["owes", both(gateOwes)], ["edges", both(gateEdges)], ["errors", both(gateErrors)], ["error-bounds", both(gateErrorBounds)], ["nested", both(gateNested)], ["identity", gateIdentity], ["http", both(gateHttp)], ["timers", both(gateTimers)], ["peer-auth", both(gatePeerAuth)], ["peer-handoffs", both(gatePeerHandoffs)], ["peer-waits", both(gatePeerWaits)], ["retention", both(gateRetention)], ["refused", gateRefused], ["order", gateOrder], ["g1x", gateG1x], ["f1", gateF1], ["owes-rate", both(gateOwesRate)], ["g1-engine", gateG1Engine], ["g1", gateG1],
+  ["stop", both(gateStop)], ["r3", both(gateR3)], ["ol", both(gateOL)], ["f3", both(gateF3)], ["copies", both(gateCopies)], ["settle", both(gateSettle)], ["operator", both(gateOperator)], ["stderr", both(gateStderr)], ["owes", both(gateOwes)], ["edges", both(gateEdges)], ["errors", both(gateErrors)], ["error-bounds", both(gateErrorBounds)], ["nested", both(gateNested)], ["identity", gateIdentity], ["http", both(gateHttp)], ["timers", both(gateTimers)], ["peer-auth", both(gatePeerAuth)], ["peer-handoffs", both(gatePeerHandoffs)], ["peer-waits", both(gatePeerWaits)], ["retention", both(gateRetention)], ["refused", gateRefused], ["order", gateOrder], ["g1x", gateG1x], ["f1", gateF1], ["owes-rate", both(gateOwesRate)], ["room", both(gateRoom)], ["g1-engine", gateG1Engine], ["g1", gateG1],
 ];
 
 
@@ -18553,6 +18620,12 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "a replay's copy has its original's id and an identity of its own": ["replay-shared-ref"],
     "copies made by two runtimes over one instance are settled apart": ["replay-ref-no-run"],
     "each replay sends its conversation's reply ids": ["replies-by-port-id"],
+  },
+  "room": {
+    "at the read after its commit a step does not hold what it wrote": ["room-commit-held"],
+    "at the read after its commit nothing holds the texts of what the step read": ["room-texts-held"],
+    "at a publisher's first read nothing holds the read that named its queue": ["room-queues-held"],
+    "at the read after a hand-off nothing holds the read it was made from": ["room-handoff-held"],
   },
   // (each check is made in every cell, a failure at an entry, and by how the machine runs a mutation fails it in one cell or another)
   "owes-rate": {
