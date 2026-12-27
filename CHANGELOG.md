@@ -1461,7 +1461,8 @@ breaking changes.
   (`one_state_per_key`); and, with `dead_letter`, it reports each message that the broker gave up (`dead_letter_reported`),
   and the `Ack` of the step that takes a delivery reaches the broker before that delivery's time ends (`answer_in_time`).
 
-  An `Ack` of the last delivery that a later step sends may come too late, so a dead letter can follow it in a counterexample, with no `loss`.
+  An `Ack` that a later step sends than the one that took the delivery may come too late, with no `loss`: the broker sends the message again, or gives it up after the last delivery, so a dead letter can follow the `Ack` in a counterexample.
+  The broker may still take that `Ack` afterwards, while the component has the message again. The next message of the key can then come and be rejected. This is so with `redeliver` alone too. In a trace these steps are `lose` of the `Ack`, and `env_receive` with `"late_ack": "taken"`.
 
   Every result that changes is of one of these kinds:
 
@@ -1470,6 +1471,7 @@ breaking changes.
   | `never p~DeadLetter`, and a counter in the component that is one for all the jobs | proved | violation | another job uses up the tries. Count by key, or in a component `per` key, as `examples/queue-worker` does now |
   | `never p~DeadLetter`, and: `loss` for every `Ack`; a `Nack` answered again from the `dedup` record; or a contract with `Nack -> Done` | proved | violation | those sends count |
   | `never p~DeadLetter`, and a worker that answers in a later step, or not at all | proved | violation | the broker does not wait for ever. Answer `Ack` in the step that takes the message (a `Nack` counts as a try), or leave the property out |
+  | A worker that sends `Ack` in a later step, and a property of the order of a job, its answers and the next job of its key, such as `for each k: after p[k]!Nack never p[k]?Note` | proved | may be a violation | the broker sent the job again before it took the `Ack`, and takes the `Ack` while the worker has the job again. Send the `Ack` in the step that takes the message |
   | `p?Job(b) precedes each p~DeadLetter(b)`, with no key | proved | may be a violation | another job with the same `b` comes in between. Say it by the key: `for each k: p[k]?Job(b) precedes each p[k]~DeadLetter(b)` |
   | `Ack` and then `Nack` for one delivery, or two `Nack`s; a property about `p~DeadLetter` | violation | proved, or a violation some steps later | they are one answer, the first that the broker takes |
   | `never p~Refused` | violation | proved, or a failure that comes later in the program, such as a `queue_full` | the broker sends only where the port has a place |

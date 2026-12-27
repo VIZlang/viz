@@ -172,7 +172,7 @@ console.log("[mutations of the rules in src/run/step.ts: each fails one of the r
     ["the last message kept for a copy is of the next one", "  if (c.last && !c.last.g) c.last = { ...c.last, g: 1 };", "", "the same from the record"],
     ["a copy of a stale message is not stale", "if (qu[a.index].g) qu.at(-1)!.g = 1;", "", "a copy of a job that the give-up overtook: its Ack says nothing"],
     ["a conversation the component opens is the broker's message", "      if (this.brokerOf(pj.name)) c.gu = 1;\n", "", "an Ack in a conversation that the component opened is not the broker's message's"],
-    ["the mark stays when the component handles the next message", "if (m.g) conv.gu = 1; else delete conv.gu;", "if (m.g) conv.gu = 1;", "the Ack of the next message in the conversation of one given up"],
+    ["the mark stays when the component handles the next message", "else { delete conv.gu; if (conv.rd?.g)", "else { if (conv.rd?.g)", "the Ack of the next message in the conversation of one given up"],
     ["a stale answer replayed from a record is not stale", "if (m.g) conv!.co.at(-1)!.g = 1;", "", "the same from the record"],
     ["back where a conversation starts, the component still takes a place of `max`", "if (x.o === 1 && x.mv === c.initial && this.brokerOf(this.ports[i].name)) { x.o = 0; delete x.gu; delete x.te; }", "", "the last Ack lost where the conversation goes on: its place of `max` is free after the dead letter"],
     ["a redelivery waits for no answer", "return !!c.rd && ((!c.ci.length && !c.co.length) ||", "return !!c.rd && ((!c.ci.length) ||", "no redelivery while the Nack is on its way"],

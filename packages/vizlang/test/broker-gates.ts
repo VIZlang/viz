@@ -111,9 +111,16 @@ export function coming(run: Check, Sem: typeof Semantics, p: { svc: string; comp
       if (a.type === "redeliver") { // the end of a message, after its last delivery
         const i = this.ports.findIndex((x) => x.name === a.port), c = a.from === undefined ? s.cv![i].find((x) => a.key === undefined || x.k === a.key) : s.cv![i][a.from], most = this.service.broker![a.port].deadLetter;
         if (!c || most === undefined || !(c.nk! > most || (c.nk! === most && !c.ci.length && !c.co.length))) continue;
-      } else if (isFault(a)) continue;
+      } else if (isFault(a) || lateAck(a)) continue; // (a late Ack that is still to come is no reason that something must happen: it gives room, below)
       free = true;
       if (a.type !== "env_send" || !this.ports.find((x) => x.name === a.port)!.provided) quiet = true;
+    }
+    // the client's next message, once the broker took each late Ack that may still come, by the step that takes it (one that the broker refused as well: rule 11)
+    if (s.cv?.some((cs) => cs.some((c) => c.rd?.l))) {
+      let t = { ...s, cv: s.cv.map((cs) => cs.filter((c) => !(c.rd?.l && c.o === 0 && !c.ci.length && !c.co.length)).map((c) => (c.rd?.l ? { ...c, rd: { ...c.rd, g: undefined }, ci: [...c.ci, { m: "last", a: [], d: 1 as const }] } : c))) } as State; // (a delivery on its way: the step is there also where an answer alone is left)
+      for (const [i, cs] of t.cv!.entries()) for (const c of cs) if (c.rd?.l) { const x = this.step(t, { type: "env_receive", port: this.ports[i].name, ...(this.kind[i] === "keyed" ? { key: c.k } : {}), late_ack: "taken" }); if (x.k !== "ok") throw new Error("a late Ack is not taken"); t = x.state; }
+      t = { ...t, cv: t.cv!.map((cs) => cs.map((c) => ({ ...c, ci: c.ci.filter((m) => m.m !== "last") }))) };
+      if (this.enabled(t, values).some((a) => a.type === "env_send")) free = true;
     }
     // the one difference: a message with no place is not delivered, and `checkState` counts it as to come (f9-redelivery-proof.md, "What is still to come" has why)
     if (s.cv?.some((cs, i) => cs.some((c) => c.ci.length && (this as unknown as { noPlace(s: State, i: number, c: unknown): boolean }).noPlace(s, i, c)))) { n.stuck++; free = quiet = true; }
@@ -141,6 +148,17 @@ export function named(n: number): { name: string; svc: string; comp: string } {
 service W { provides jobs: Deliver max ${1 + rnd(2)}${rnd(4) ? "" : " dedup"}  ${two ? "provides more: More max 1" : ""}  faults { ${faults.join(", ")} }  ${asks} }`,
     comp: `component C for W { var st: int[0..2] = 0  var last: K  var other: ${body}  on jobs[m]?Job(b) { ${block(3)}${hello} }  ${two ? `on more[m]?Go(b) { ${pick(["", "last = b", "last = m"])}  send more[m]!${pick(["Ack", "Nack"])} }` : ""} }` };
 }
+/** Programs whose answers come in a later step: rules 9 to 11, with what a broker may do with the job before it takes the `Ack`, or takes it after all */
+export function tardy(n: number): LedgerProgram {
+  const { rnd, pick } = random(n), dead = pick([0, 2, 3, 3]), note = rnd(3) === 0, fin = rnd(4) === 0, none = rnd(5) === 0, held = () => pick(["x = m", "x = m", "send jobs[m]!Nack", "send jobs[m]!Ack"]), to = () => rnd(3);
+  const job = `if n == 0 { n = ${1 + rnd(2)}  x = m } else if n == 1 { n = ${to()}  ${held()} } else { n = ${to()}  ${held()} }`, ack = `${fin ? "send jobs[x]!Fin  " : ""}send jobs[x]!Ack`;
+  const faults = ["redeliver on jobs", ...(dead ? [`dead_letter ${dead} on jobs`] : []), ...(rnd(4) ? [] : ["loss 1 on jobs"]), ...(rnd(4) ? [] : ["dup 1 on jobs"]), ...(none || rnd(4) ? [] : ["reorder 1 on jobs"])];
+  const asks = pick(["property p: for each k: after jobs[k]!Nack never jobs[k]!Ack", "property p: for each k: after jobs[k]!Ack never jobs[k]!Nack", "property p: at_most 2 jobs!Ack", "property p: at_most 3 jobs?Job", "goal g: reach jobs!Ack, jobs!Nack",
+    ...(dead ? ["property p: for each k: after jobs[k]!Ack never jobs[k]~DeadLetter", "property p: at_most 1 jobs~DeadLetter"] : []), ...(note ? ["property p: for each k: after jobs[k]!Nack never jobs[k]?Note"] : [])]);
+  return { name: `late answers, ${n}`, want: [], svc: `type K = opaque\n${deliver({ queue: fin ? 2 : 1, none, messages: `${note ? "message Note  " : ""}${fin ? "message Fin" : ""}`, more: `${note ? "Ready ? Note -> Working  " : ""}${fin ? "Working ! Fin -> Told  Told ! Ack -> Done" : ""}` })}contract Adm { message Go  queue 1  protocol { initial I  I ? Go -> I } }
+service W { provides jobs: Deliver max ${1 + rnd(2)}${rnd(5) ? "" : " dedup"}  provides adm: Adm  faults { ${faults.join(", ")} }  ${asks} }`,
+    comp: `component C for W { var n: int[0..2] = 0  var x: K  on jobs[m]?Job { ${job} }${note ? "  on jobs[m]?Note { send jobs[m]!Ack }" : ""}  on adm?Go { if x != none { ${rnd(4) ? ack : `if n == 1 { ${ack} } else { send jobs[x]!Nack }`}  x = none } } }` };
+}
 /** The program `named(n)` with an instant (n even) or a value of a timeline in each job, which the component keeps: rule R0 */
 export function dated(n: number): LedgerProgram {
   const p = named(n), at = n % 2 ? "H[0..2]" : "time[0s .. 2s]", type = n % 2 ? "H" : "time";
@@ -155,8 +173,9 @@ export function placed(service: RService, s: State, act: Action, rnd: (n: number
   const lines = types.flatMap((t) => (t.k === "timeline" && t.win ? [t.win.lo + rnd(t.win.hi - t.win.lo + 1)] : [])), times = types.flatMap((t) => (t.k === "time" ? [t.lo! + rnd(2) * (t.hi! - t.lo!)] : []));
   return { ...act, ...(lines.length ? { lines } : {}), ...(times.length ? { times } : {}) } as Action;
 }
+export const lateAck = (x: Action): boolean => x.type === "env_receive" && x.late_ack === "taken";
 /** An action as the lists of steps here have it */
-export const step = (x: Action): string => [x.type, x.port, x.key, ...("values" in x ? x.values ?? [] : []), ...((x as { index?: number }).index ? [`at ${(x as { index?: number }).index}`] : [])].filter((v) => v !== undefined && v !== null).join(" ");
+export const step = (x: Action): string => [x.type, x.port, x.key, ...("values" in x ? x.values ?? [] : []), ...((x as { index?: number }).index ? [`at ${(x as { index?: number }).index}`] : []), ...("late_ack" in x ? [x.late_ack === "taken" ? "late Ack" : "past the late Ack"] : [])].filter((v) => v !== undefined && v !== null).join(" ");
 /** A walk of the search (`A`) in which nothing returns, each step made by the step function of `viz run` too (`E`): it has the step, with the same events, and the
  *  component is in the same state. Null, or the step that is the search's alone. `n` counts the steps, and those that a return was left out of. */
 export function walk(Sem: typeof Semantics, p: { name: string; svc: string; comp: string }, seed0: number, n = { steps: 0, kept: 0 }, length = 24, script?: readonly string[]): string | null {
@@ -232,9 +251,9 @@ export function follow(Sem: typeof Semantics, p: { name: string; svc: string; co
     const has = [...new Set(JSON.stringify(t).match(/#\d+/g) ?? [])], fresh = new Map<string, string>();
     const only = (names: readonly string[]) => (x: RType): Value[] => (x.k !== "opaque" ? (x.k === "enum" ? x.values : x.k === "bool" ? [false, true] : x.k === "int" ? [x.lo, x.hi] : [null]) : names.filter((v) => type.get(v) === name(x)));
     const values = (x: RType): Value[] => { if (x.k === "opaque" && !fresh.has(name(x))) { const v = `#${++top}`; fresh.set(name(x), v); type.set(v, name(x)); } return only([...has, ...fresh.values()])(x); };
-    const all = e.enabled(t, values), takes = all.filter((x) => x.type === "env_receive"), own1 = all.filter((x) => x.type === "env_send" && has.includes(x.key as string)), rest = all.filter((x) => x.type !== "env_send");
+    const all = e.enabled(t, values), takes = all.filter((x) => x.type === "env_receive" && !lateAck(x)), lates = all.filter(lateAck), own1 = all.filter((x) => x.type === "env_send" && has.includes(x.key as string)), rest = all.filter((x) => x.type !== "env_send");
     // (an answer is taken first, as the search does it: Lemma T)
-    const others = all.filter((x) => !settles(x)), from = alone ? (others.length && (takes.length ? rnd(8) : 1) ? (rest.some((x) => !settles(x)) && rnd(5) < 3 ? rest.filter((x) => !settles(x)) : own1.length && rnd(2) ? own1 : others) : all) : takes.length ? takes : rest.length && rnd(5) < 3 ? rest : own1.length && rnd(2) ? own1 : all;
+    const others = all.filter((x) => !settles(x)), from = lates.length && !rnd(4) ? lates : alone ? (others.length && (takes.length ? rnd(8) : 1) ? (rest.some((x) => !settles(x)) && rnd(5) < 3 ? rest.filter((x) => !settles(x)) : own1.length && rnd(2) ? own1 : others) : all) : takes.length ? takes : rest.length && rnd(5) < 3 ? rest : own1.length && rnd(2) ? own1 : all;
     if (!from.length) break;
     const act = placed(service, t, from[rnd(from.length)], rnd), j = service.ports.findIndex((x) => x.name === act.port), was = t.cv?.[j]?.find((x) => x.k === act.key), picks = new Map<string, boolean>();
     const run = (sem: Semantics, s: State, x: Action): StepResult => { // the choices of a `for each` are those of the run
@@ -262,7 +281,7 @@ export function follow(Sem: typeof Semantics, p: { name: string; svc: string; co
     }
     for (const s of set) {
       if (alone && settles(act)) { next.set(JSON.stringify(s), s); continue; }
-      const back = (act.type === "redeliver" || act.type === "resend") && !s.cv?.[j].some((x) => x.k === act.key);
+      const back = !!service.broker?.[act.port!] && (act.type === "redeliver" || act.type === "resend") && !s.cv?.[j].some((x) => x.k === act.key);
       // (a step with a message that the search forgot, which nobody sees, may be none of it: also a redelivery that the `dedup` record answers,
       // and the copy of it that is still on its way before a new message of the key)
       if (act.type !== "env_send" && act.key !== undefined && (replay || !s.cv?.[j].some((x) => x.k === act.key)) && r.k === "ok" && told(r) === told({ k: "ok", state: s, events: [] }) && own(r.state) === own(s)) next.set(JSON.stringify(s), s);
@@ -384,12 +403,40 @@ export function replayed(Sem: typeof Semantics): string | null {
 }
 
 /** Rule 9, by runs: after `run` (each step as `step` writes it; a lost message is at "lose jobs #1"), the messages that may be lost are those of `lost`, with
- *  their number in the queue, in `viz run`, and in the search where
+ *  their number in the queue, and the late `Ack`s that may still come are those of `comes` (rules 10 and 11; "past": a message may be taken before it; "waits": it need not come while the message only waits; "refused": it does not come, and is no reason for a deadlock; "deadlock": nothing is to come), in `viz run`, and in the search where
  *  no message is lost before (it forgets a message that waits, and has its return under another name: "follows" is the gate of that) */
-export const ANSWERS: readonly { by: string; run: string; lost: string }[] = ([
+export const ANSWERS: readonly { by: string; run: string; lost: string; comes: string }[] = ([
   ["a later step", "send #1, deliver #1, go", "#1"],
+  ["a later step", "send #1, deliver #1, go, lose #1", "", "waits #1"], // (it waits: the late Ack need not come before the job is given up, Lemma L)
   ["a later step", "send #1, deliver #1, go, lose #1, redeliver #1, send #1", ""], // (and then the job is given up, and the key is free)
-  ["of two deliveries", "send #1, deliver #1, go", ""],
+  ["of two deliveries", "send #1, deliver #1, go", "#1"],
+  ["of two deliveries", "send #1, deliver #1, go, lose #1, redeliver #1", "", "late #1"],
+  ["of two deliveries", "send #1, deliver #1, go, lose #1, redeliver #1, late #1", ""],
+  ["of two deliveries", "send #1, deliver #1, go, lose #1, redeliver #1, deliver #1", "", "late #1"],
+  ["of two deliveries", "send #1, deliver #1, go, lose #1, redeliver #1, deliver #1, go", "#1", "waits #1"], // (only an answer is left of it: Lemma L)
+  ["of two deliveries", "send #1, deliver #1, go, lose #1, redeliver #1, deliver #1, late #1, go", ""], // (the second Ack is of a job that is over)
+  ["no dead letter", "send #1, deliver #1, go, lose #1, redeliver #1, deliver #1, go", "#1", "waits #1"],
+  ["no dead letter", "send #1, deliver #1, go, lose #1, redeliver #1, deliver #1", "", "late #1"],
+  ["no dead letter", "send #1, deliver #1, go, lose #1, redeliver #1, deliver #1, late #1, send #1", ""], // (the key is free while the component has the job)
+  ["no broker", "send #1, deliver #1, go", ""],
+  ["then refused", "send #1, deliver #1, go, lose #1, redeliver #1", "", "late #1"],
+  ["then refused", "send #1, deliver #1, go, lose #1, redeliver #1, deliver #1, env_receive #1, redeliver #1", ""], // in order: the Nack that the broker took was sent after the Ack
+  ["then refused, order none", "send #1, deliver #1, go, lose #1, redeliver #1, deliver #1, env_receive #1, redeliver #1", "", "late #1"],
+  ["then refused, order none", "send #1, deliver #1, go, lose #1, redeliver #1, deliver #1, env_receive #1, redeliver #1, deliver #1, env_receive #1", ""], // after the last Nack (Lemma N)
+  ["then refused, a reorder", "send #1, deliver #1, go", "#1"], // (the reorder is for a mark)
+  ["then refused, a reorder", "send #1, deliver #1, go, lose #1, redeliver #1, deliver #1", "", "past #1, waits #1"],
+  ["then refused, a reorder", "send #1, deliver #1, go, lose #1, redeliver #1, deliver #1, past #1, redeliver #1", "", "late #1"],
+  ["then refused, a reorder", "send #1, deliver #1, go, lose #1, redeliver #1, deliver #1, past #1, redeliver #1, deliver #1", "", "waits #1"], // (it was the only one)
+  ["then refused, a reorder", "send #1, deliver #1, go, lose #1, redeliver #1, deliver #1, env_receive #1, redeliver #1", ""],
+  ["beside a dup, with a delivery left", "send #1, deliver #1, go, redeliver #1", "#1"], // the job sent again does not take the mark away
+  ["beside a dup, with a delivery left", "send #1, deliver #1, go, dup #1, lose #1", "", "waits #1"], // the copy has no mark
+  // in order, behind a copy of the Nack that was sent after the Ack: the broker had refused the Ack, and says so until the component handles the next delivery
+  ["then refused by a copy", "send #1, deliver #1, go, redeliver #1, deliver #1, dup #1 at 1, lose #1, lose #1", "", "waits #1"],
+  ["then refused by a copy", "send #1, deliver #1, go, redeliver #1, deliver #1, dup #1 at 1, lose #1, lose #1, env_receive #1", "", "refused #1"],
+  ["then refused by a copy", "send #1, deliver #1, go, redeliver #1, deliver #1, dup #1 at 1, lose #1, lose #1, env_receive #1, redeliver #1", "", "refused #1"],
+  ["then refused by a copy", "send #1, deliver #1, go, redeliver #1, deliver #1, dup #1 at 1, lose #1, lose #1, env_receive #1, redeliver #1, deliver #1", ""],
+  ["then refused after another message, a reorder", "send #1, deliver #1, go, lose #1, redeliver #1, deliver #1, env_receive #1 at 1", "", "waits #1"], // (a message that passes others of its queue passes the late Ack too)
+  ["then refused by a copy, a reorder", "send #1, deliver #1, go, redeliver #1, deliver #1, dup #1 at 1, dup #1 at 1, lose #1, lose #1, env_receive #1", "", "refused #1"], // (and no reorder brings it back)
   ["of two deliveries", "send #1, deliver #1, redeliver #1, deliver #1, go", "#1"],
   ["none, the step of the delivery answers", "send #1, deliver #1", ""],
   ["the step of another job", "send #1, deliver #1, send #2, deliver #2", "#1"],
@@ -399,15 +446,25 @@ export const ANSWERS: readonly { by: string; run: string; lost: string }[] = ([
   ["a later step", "send #1, deliver #1, redeliver #1, send #1, go", ""],
   ["beside a loss", "send #1, deliver #1, go, lose #1, redeliver #1, send #1, deliver #1", "#1"], // the loss is still there
   ["beside a loss", "send #1, deliver #1, go, lose #1, redeliver #1, send #1, deliver #1, lose #1, redeliver #1, send #1, deliver #1", ""],
+  ["behind another message", "send #1, deliver #1, go", ""], // (the broker takes what is before it first)
+  ["behind another message", "send #1, deliver #1, go, env_receive #1", "#1"],
+  ["behind another message", "send #1, deliver #1, go, env_receive #1, lose #1, redeliver #1, deliver #1, go, env_receive #1", "#1", "refused #1"], // the broker took Fin, which was sent after the Ack
+  ["behind another message, order none", "send #1, deliver #1, go", "#1 at 1"], // (what is before it does not hold it back)
+  ["behind another message, order none", "send #1, deliver #1, go, lose #1 at 1", "", "waits #1"],
+  // with each marked Ack taken, what is still to come: the next job of the key, and a job for the place; and nothing for a job that has no mark
+  ["beside a job that is held for good", "send #1, deliver #1, go, lose #1", "", "waits #1"],
+  ["beside a job that is held for good", "send #1, deliver #1, go, lose #1, send #2, deliver #2", "", "waits #1, deadlock"],
+  ["beside a job that is held for good", "send #1, deliver #1, go, lose #1, redeliver #1, deliver #1", "", "late #1"],
+  ["the component still owes a message after it", "send #1, deliver #1, go, lose #1", "", "late #1, deadlock"],
   ["beside a dup", "send #1, deliver #1, go, redeliver #1", ""], // the give-up takes the mark away
   ["the record of dedup answers", "send #1, deliver #1, lose #1, redeliver #1, deliver #1", ""],
-] as const).map(([by, run, lost]) => ({ by: `late Ack: ${by}`, run, lost }));
+] as const).map(([by, run, lost, comes]) => ({ by: `late Ack: ${by}`, run, lost, comes: comes ?? "" }));
 /** An action of `ANSWERS`, short: the port `jobs` is not named */
-const short = (x: Action): string => (x.port === "adm" ? (x.type === "deliver" ? "go" : "ask to go") : step(x).replace(" jobs", "").replace("env_send #", "send #"));
+const short = (x: Action): string => (x.port === "adm" ? (x.type === "deliver" ? "go" : "ask to go") : step(x).replace(" jobs", "").replace("env_send #", "send #").replace(/env_receive (#\d+) past the late Ack/, "past $1").replace(/env_receive (#\d+) late Ack/, "late $1"));
 /** `only`: the runs of one program */
 export function answers(Sem: typeof Semantics, run: typeof runComponent, only?: string): string | null {
   const quiet = (p: LedgerProgram) => p.svc.replace(/property p: never jobs~DeadLetter/, "");
-  for (const { by, run: script, lost } of ANSWERS.filter((x) => only === undefined || x.by === only)) for (const brokerSearch of script.includes("lose") ? [false] : [false, true]) {
+  for (const { by, run: script, lost, comes } of ANSWERS.filter((x) => only === undefined || x.by === only)) for (const brokerSearch of script.includes("lose") ? [false] : [false, true]) {
     const p = ledgerPrograms.find((x) => x.name === by)!, { service, component: c } = load(by, quiet(p), p.comp), sem = new Sem(service, new DslComponent(c, service), { brokerSearch }), s0 = sem.initial(), at = `${by}, ${brokerSearch ? "the search" : "viz run"}, '${script}'`;
     if (s0.k !== "ok") return `${at}: no first state`;
     let s = s0.state;
@@ -419,15 +476,27 @@ export function answers(Sem: typeof Semantics, run: typeof runComponent, only?: 
     }
     const got = list().filter((a) => a.type === "lose").map((a) => short(a).replace("lose ", "")).join(", ");
     if (got !== lost) return `${at}: '${got}' may be lost, not '${lost}'`;
+    const may = [...list().filter((a) => "late_ack" in a).map(short), ...s.cv![0].filter((x) => x.rd?.l && (x.rd.g || (!x.o && !x.ci.length))).map((x) => `${x.rd!.g === 1 ? "refused" : x.rd!.g ? "?" : "waits"} ${x.k}`), ...(sem.checkState(s)?.kind === "deadlock" ? ["deadlock"] : [])].join(", ");
+    if (may !== comes) return `${at}: '${may}' may still come, not '${comes}'`;
     // (the step takes what the list has, and no more)
     for (const k of ["#1", "#2"]) if (s.cv![0].some((x) => x.k === k && x.co.length)) {
       let k2 = "ok"; try { k2 = sem.step(s, { type: "lose", port: "jobs", key: k, queue: "from_component", index: 0 }, []).k; } catch { k2 = "refused"; }
       if ((k2 === "ok") !== lost.split(", ").includes(k)) return `${at}: a lost answer of ${k} is ${k2}`;
     }
+    for (const [word, late_ack] of [["late", "taken"], ["past", "passed"]] as const) for (const k of ["#1", "#2"]) if (s.cv![0].some((x) => x.k === k)) {
+      let k2 = "ok"; try { k2 = sem.step(s, { type: "env_receive", port: "jobs", key: k, late_ack }, []).k; } catch { k2 = "refused"; }
+      if ((k2 === "ok") !== comes.split(", ").includes(`${word} ${k}`)) return `${at}: '${word} ${k}' is ${k2}`;
+    }
   }
   const t = ledgerPrograms.find((x) => x.name === "late Ack: a timer")!, at = { port: "jobs", key: "#1" };
   if (only !== undefined && only !== t.name) return null;
   const r = run(quiet(t), t.comp, { trace: [{ type: "env_send", ...at, msg: "Job", values: [] }, { type: "deliver", ...at }, { type: "advance", ms: 1000 }, { type: "timer", timer: "t" }, { type: "lose", ...at, queue: "from_component", index: 0 }].map((act) => ({ act })) as never }) as OracleResult;
+  // what a trace may say of a late `Ack`, and what it may not
+  const first = [{ type: "env_send", ...at, msg: "Job", values: [] }, { type: "deliver", ...at }, { type: "advance", ms: 1000 }, { type: "timer", timer: "t" }], take = { type: "env_receive", ...at };
+  for (const [last, want] of [[take, "stopped"], [{ ...take, late_ack: "taken" }, "error"], [{ ...take, late_ack: "passed" }, "error"], [{ ...take, late_ack: "no" }, "error"], [{ ...take, late_ack: "taken", index: 1 }, "error"], [{ type: "redeliver", ...at, late_ack: "taken" }, "error"]] as const) {
+    const { result } = run(quiet(t), t.comp, { trace: [...first, last].map((act) => ({ act })) as never });
+    if ((result as string) !== want) return `${t.name}: a trace that ends with ${JSON.stringify(last)} gives ${result}, not ${want}`;
+  }
   return (r.result as string) === "stopped" ? null : `${t.name}: ${r.result}${r.result === "error" ? `, ${(r as { message?: string }).message ?? r.errors?.[0]?.message}` : ""}`;
 }
 
@@ -589,6 +658,38 @@ export function returns(Sem: typeof Semantics): string | null {
   let s = (s0 as { state: State }).state;
   for (const a of [{ type: "env_send", port: "jobs", key: "#1", msg: "Job", values: ["#2"] }, { type: "deliver", port: "jobs", key: "#1" }, { type: "env_receive", port: "jobs", key: "#1" }, { type: "env_send", port: "jobs", key: "#2", msg: "Job", values: ["#1"] }, { type: "deliver", port: "jobs", key: "#2" }, { type: "dup", port: "adm", queue: "from_component", index: 0 }] as Action[]) { const r = sem.step(s, a, []); if (r.k !== "ok") return `a copy of Ask: ${a.type} gives ${r.k}`; s = r.state; }
   if (s.co[1].length !== 2 || s.co[1].some((m) => m.id !== undefined)) return `a copy of Ask: ${JSON.stringify(s.co[1])}`;
+  return null;
+}
+/** Runs of the search after which jobs wait, one of them with a late `Ack` that may still come: how they come back, each as its action, the count that it has then and whether it has the mark; the markers of the ports; and whether nothing is to come. (Forgotten whole, the job
+ *  comes back both ways; without `dead_letter` the way without the mark is a new job. Kept without its key, each comes back as it was.) */
+export const MARKS: readonly { by: string; run: string; back: string; seen?: true }[] = [
+  { by: "late Ack: then refused", run: "send #1, deliver #1, go, lose #1", back: "redeliver 2, redeliver 2 late, redeliver 3, redeliver 3 late [1,0]" },
+  { by: "late Ack: beside a dup, with a delivery left", run: "send #1, deliver #1, go, lose #1", back: "redeliver 2, redeliver 2 late, resend 1, resend 1 late, resend 2, resend 2 late, resend 3, resend 3 late [1,0]" },
+  { by: "late Ack: then refused, a reorder", run: "send #1, deliver #1, go, lose #1, redeliver #1 late, deliver #1, past #1", back: "redeliver 2, redeliver 2 late, redeliver 3, redeliver 3 late [1,0]" }, // (the first step of the search: the Nack, and before the late Ack at the cost of a reorder)
+  { by: "late Ack: no dead letter", run: "send #1, deliver #1, go, lose #1", back: "redeliver - late [1,0]" },
+  { by: "late Ack: no dead letter", run: "send #1, deliver #1, go, env_receive #1", back: "" },
+  { by: "late Ack: no dead letter", run: "send #1, deliver #1, go, lose #1, send #2", back: " [1,0]" }, // (A1: the port has no place)
+  { by: "the same, of a job that the search forgot", run: "send #1, deliver #1, go, lose #1, send #2", back: " [1,0,0]" }, // (the same, where the search has room for one more conversation)
+  { by: "late Ack: then refused by a copy", run: "send #1, lose #1", back: "redeliver 2, redeliver 3, resend 1, resend 2, resend 3, resend 4" }, // (a job that was lost has no Ack)
+  { by: "late Ack: then refused by a copy", run: "send #1, deliver #1, go, redeliver #1, deliver #1, dup #1 at 1, lose #1, lose #1, env_receive #1", back: "redeliver 2, redeliver 3" }, // (the broker had refused the Ack)
+  { by: "late Ack: then refused by a copy", run: "send #1, deliver #1, go, redeliver #1, deliver #1, dup #1 at 1, lose #1, lose #1, env_receive #1", back: "redeliver 3", seen: true }, // (the same in a kind)
+  { by: "the same, beside a job that waits alike and has no late Ack", run: "send #1 1, deliver #1, go, lose #1, send #2 1, deliver #2, lose #2", back: "redeliver 2, redeliver 2 late" },
+  { by: "the same, beside a job that waits alike and has no late Ack", run: "send #1 1, deliver #1, go, env_receive #1, send #2 1, deliver #2, lose #2", back: "redeliver 2" },
+];
+export function marks(Sem: typeof Semantics): string | null {
+  for (const { by, run, back, seen } of MARKS) {
+    const p = ledgerPrograms.find((x) => x.name === by)!, { service, component: c } = load(by, seen ? p.svc : p.svc.replace(/property p: never jobs~DeadLetter/, ""), p.comp), sem = new Sem(service, new DslComponent(c, service), { brokerSearch: true }), s0 = sem.initial();
+    if (s0.k !== "ok") return `${by}: no first state`;
+    let s = s0.state;
+    const list = () => sem.enabled(s, (t) => (t.k === "opaque" ? ["#1", "#2"] : [1]));
+    for (const x of run.split(", ").flatMap((w) => (w === "go" ? ["ask to go", "go"] : [w]))) {
+      const act = list().find((a) => short(a) + ("marked" in a ? " late" : "") === x), r = act && sem.step(s, { ...act, watch: [false] }, []);
+      if (r?.k !== "ok") return `${by}, '${run}': '${x}' ${r ? `gives ${r.k}` : `is not one of '${list().map(short).join(", ")}'`}`;
+      s = r.state;
+    }
+    const got = [...new Set(list().filter((a) => (a.type === "redeliver" || a.type === "resend") && a.from !== undefined).map((a) => { const r = sem.step(s, a, []), x = r.k === "ok" && r.state.cv![0].find((y) => y.k === a.key); return x ? `${a.type} ${x.nk ?? "-"}${x.rd?.g ? " refused" : x.rd?.l === 1 ? " late" : x.rd?.l ? " ?" : ""}` : `${a.type}: ${r.k}`; }))].sort().join(", ") + (s.wl ? ` [${s.wl}]` : "") + (sem.checkState(s)?.kind === "deadlock" ? " deadlock" : "");
+    if (got !== back) return `${by}, '${run}': '${got}' come back, not '${back}'`;
+  }
   return null;
 }
 /** Runs of the search in which only one place has the key #1 of a job that is forgotten whole: its new job is then a return (`from`), and is offered with that mark alone */

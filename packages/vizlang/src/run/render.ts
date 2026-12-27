@@ -216,8 +216,9 @@ export class Renderer {
       }
       case "env_send": return `${this.envName(i, k)} sends ${this.showMsg(p, { m: a.msg, a: a.values })}`;
       case "env_receive": {
+        if (a.late_ack === "taken") return `the broker of '${lab}' takes the late Ack to ${this.showMsg(p, c!.rd!)} after all: the time of its delivery had ended`;
         const m = (c ? c.co : s.co[i])[a.index ?? 0];
-        const late = this.order(i, a.index);
+        const late = a.late_ack ? " (FAULT: the network reorders: a late Ack still in flight)" : this.order(i, a.index);
         if (outcome === "discarded") return `${this.envName(i, k)} discards the copy of ${this.showMsg(p, m)} (${m.m} is idempotent)${late}`;
         return `${this.envName(i, k)} receives ${this.showMsg(p, m)}${outcome === "ignored" ? " (outside its protocol; ignored)" : ""}${late}`;
       }
@@ -241,7 +242,7 @@ export class Renderer {
       case "dup": {
         const m = (a.queue === "to_component" ? (c ? c.ci : s.ci[i]) : (c ? c.co : s.co[i]))[a.index];
         const where = a.queue === "to_component" ? "to the component" : "from the component";
-        if (a.type === "lose" && m.l) return `the time of the last delivery on '${lab}' ends before the broker takes ${this.showMsg(p, m)}, which a later step sent`;
+        if (a.type === "lose" && m.l) return `the time of the ${c!.nk !== undefined && c!.nk === this.sem.service.broker?.[p.name]?.deadLetter ? "last " : ""}delivery on '${lab}' ends before the broker takes ${this.showMsg(p, m)}, which a later step sent`;
         return `FAULT: the network ${a.type === "lose" ? "loses" : "duplicates"} ${this.showMsg(p, m)} (${where} on '${lab}')`;
       }
       case "resend":

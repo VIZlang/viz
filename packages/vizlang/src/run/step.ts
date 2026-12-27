@@ -23,8 +23,10 @@ import { compare, gaps, orderedIn } from "../lang/ordered.js";
  *  took a copy of it after that Ack. */
 export interface Msg {
   m: string; a: Value[]; d?: 1; id?: number; g?: 1;
-  /** On an `Ack` to a message that had its last delivery (`dead_letter N`), sent in a later step than one that took a delivery of it: the time of
-   *  the delivery may end before the broker takes it (f9-redelivery-proof.md, rule 9). Never beside `g` */
+  /** On an `Ack` to a message that the broker keeps, sent in a later step than one that took a delivery of it: the time of
+   *  the delivery may end before the broker takes it (f9-redelivery-proof.md, rule 9). Never beside `g`. On the message that the broker
+   *  keeps (`rd`): the time of such an `Ack` ended, and the broker may still take it (rule 10); with `g` there, it does not any more
+   *  (rule 11) */
   l?: 1;
 }
 
@@ -84,6 +86,9 @@ export interface State {
   /** by port, the keys of the messages of a broker that the search forgot, while something else in the state has their names (present only
    *  when there is one): a new message with such a key is a return (f9-redelivery-proof.md, R6 and R7) */
   wk?: Value[][];
+  /** by port, 1 when the search forgot whole a message whose late `Ack` may still come (present only when there is one, and then for good): a
+   *  message that comes back may be that one (f9-redelivery-proof.md, R2) */
+  wl?: (0 | 1)[];
   /** the opaque and ordered values forgotten with a used key or a memo entry, the ordered ones without their `~` (present
    *  only with `noteForgotten`, once there is one): no part of what the state is, so `canonical` leaves it out, and no new
    *  value takes a name in it */
@@ -119,8 +124,9 @@ export type Action = (
    *  forgot (`State.wk`), so it may be that one coming back, or one that the broker does not send */
   | { type: "env_send"; port: string; msg: string; values: Value[]; from?: -1 }
   /** rule 2: the peer of `port` takes the first message of the queue from the component (message `index`, out of
-   *  order: under `order none`, or with a `reorder` budget) */
-  | { type: "env_receive"; port: string; index?: number }
+   *  order: under `order none`, or with a `reorder` budget). `late_ack`, on a port with `redeliver` (f9-redelivery-proof.md, rules 10 and 11): the
+   *  broker takes a late `Ack` after the time of its delivery ended ("taken"), or the first message of the queue before it ("passed": a `reorder`) */
+  | { type: "env_receive"; port: string; index?: number; late_ack?: "taken" | "passed" }
   /** rules 3, 4 and 5: the first message of the queue to the component (or message `index`, as for env_receive) is
    *  discarded, rejected or received */
   | { type: "deliver"; port: string; index?: number }
@@ -129,15 +135,15 @@ export type Action = (
   /** rule 7: the network duplicates message `index` of a queue of `port` */
   | { type: "dup"; port: string; queue: Queue; index: number }
   /** rule 8: the client of `port` resends its last message */
-  | { type: "resend"; port: string; key?: Value; from?: number; msg?: string; values?: Value[]; more?: true; nk?: number; start?: true }
+  | { type: "resend"; port: string; key?: Value; from?: number; msg?: string; values?: Value[]; more?: true; nk?: number; start?: true; marked?: true }
   /** item 9: the client of `port` reads `read` with `values`, the read's parameters and on a port with `from` the
    *  sender: the event `port@read(…)`, with the read's value, happens, and nothing else changes */
   | { type: "read"; port: string; read: string; values: Value[] }
   /** F9, `redeliver on p`: the broker delivers again the message whose Ack it has not taken; with `dead_letter N` and N
    *  deliveries behind it, it gives the message up instead (`p~DeadLetter`) */
   /** `from`, in the search only: the message comes from what the broker keeps without its key (`Semantics.kinds`), with the
-   *  key `key` and the fields `values`; `more`: others like it are left */
-  | { type: "redeliver"; port: string; key?: Value; from?: number; msg?: string; values?: Value[]; nk?: number; more?: true }
+   *  key `key` and the fields `values`; `more`: others like it are left; `marked`: its late `Ack` may still come */
+  | { type: "redeliver"; port: string; key?: Value; from?: number; msg?: string; values?: Value[]; nk?: number; more?: true; marked?: true }
 ) & {
   key?: Value; watch?: boolean[]; order?: number[];
   /** with time, on a deliver of a message with instants: the offset of each after arrival, in ms (default: the
@@ -1086,13 +1092,17 @@ export class Semantics {
         c.ci.forEach((_m, index) => out.push({ type: "lose", port, ...this.keyProp(i, c.k), queue: "to_component", index }));
         c.co.forEach((_m, index) => out.push({ type: "lose", port, ...this.keyProp(i, c.k), queue: "from_component", index }));
       }
-    } else for (const c of cs) c.co.forEach((m, index) => { if (m.l) out.push({ type: "lose", port, ...this.keyProp(i, c.k), queue: "from_component", index }); });
+    } else for (const c of cs) c.co.forEach((_m, index) => { if (this.timeEnds(i, c.co, index)) out.push({ type: "lose", port, ...this.keyProp(i, c.k), queue: "from_component", index }); });
     if (this.budget(s, "dup", i) >= 0) {
       for (const c of cs) {
         c.ci.forEach((m, index) => { if (!m.d) out.push({ type: "dup", port, ...this.keyProp(i, c.k), queue: "to_component", index }); });
         c.co.forEach((m, index) => { if (!m.d) out.push({ type: "dup", port, ...this.keyProp(i, c.k), queue: "from_component", index }); });
         if (p.provided && c.last && !this.nameless(i, c)) out.push({ type: "resend", port, ...this.keyProp(i, c.k) });
       }
+    }
+    for (const c of cs) { // rules 10 and 11 of the broker
+      if (this.lateComes(c)) out.push({ type: "env_receive", port, ...this.keyProp(i, c.k), late_ack: "taken" });
+      if (this.passesLate(s, i, c)) out.push({ type: "env_receive", port, ...this.keyProp(i, c.k), late_ack: "passed" });
     }
     // F9': a redelivery of the message that the broker keeps, or the end of its deliveries: once nothing of the conversation is on
     // its way, or, at the cost of one `dup`, past what is
@@ -1183,6 +1193,16 @@ export class Semantics {
     return !!c.rd && ((!c.ci.length && !c.co.length) || this.due(this.ports[i].name, c) || this.budget(s, "dup", i) >= 0) && !this.held(s, i, c);
   }
 
+  /** Rule 9: whether the time of the late `Ack` at `index` of the queue `q` of port `i` may end: the broker took what is before it */
+  private timeEnds(i: number, q: Msg[], index: number): boolean { return !!q[index]?.l && (index === 0 || !!this.ports[i].contract.orderNone); }
+  /** Rule 10: whether the late `Ack` of the message that the broker keeps for `c` may come after its time ended. (While the message only waits it need
+   *  not: Lemma L) */
+  private lateComes(c: Conv): boolean { return !!c.rd?.l && !c.rd.g && (c.o === 1 || !!c.ci.length); }
+  /** Rule 11: whether the broker may take, at the cost of a `reorder`, the first message from the component before the late `Ack` that was sent before it. (A port with `order none` has no such budget) */
+  private passesLate(s: State, i: number, c: Conv): boolean {
+    return !!c.rd?.l && !c.rd.g && !!c.co.length && !c.co[0].g && this.budget(s, "reorder", i) >= 0;
+  }
+
   /** The search takes this settlement first, and alone, when nothing can tell when the broker takes it: every other action gives
    *  the same with it before or after (f9-redelivery-proof.md, Lemma T). With a `loss` left, first and alone whether the broker takes the
    *  answer or it is lost: no other action needs to come before. */
@@ -1193,7 +1213,8 @@ export class Semantics {
       // (every such conversation: a choice among them by their order would tell two orders apart, which layer B holds for one state)
       const all = s.cv![i].filter((x) => x.o === 0 && !x.ci.length && x.co.length === 1).flatMap((c): Action[] => {
         const at = { port: p.name, ...this.keyProp(i, c.k) }, take: Action = { type: "env_receive", ...at };
-        return c.co[0].l || (c.rd && !c.co[0].g && this.budget(s, "loss", i) >= 0) ? [take, { type: "lose", ...at, queue: "from_component", index: 0 }] : [take];
+        return [take, ...(this.passesLate(s, i, c) ? [{ ...take, late_ack: "passed" as const }] : []),
+          ...(c.co[0].l || (c.rd && !c.co[0].g && this.budget(s, "loss", i) >= 0) ? [{ type: "lose" as const, ...at, queue: "from_component" as const, index: 0 }] : [])];
       });
       if (all.length) return all;
     }
@@ -1212,7 +1233,7 @@ export class Semantics {
   private nameless(i: number, c: Conv): boolean { return this.kind[i] === "keyed" && c.k === null; }
   /** What tells two messages kept without their keys apart */
   private kindText(s: State, i: number, c: Conv): string {
-    return JSON.stringify([c.ev, c.rd!.m, c.rd!.a, c.nk ?? 0, !!c.last, s.dd?.find((r) => r.p === i && r.k === null && r.id === c.rd!.id)?.r.map((m) => m.m) ?? 0]);
+    return JSON.stringify([c.ev, c.rd!.m, c.rd!.a, c.rd!.l ?? 0, c.nk ?? 0, !!c.last, s.dd?.find((r) => r.p === i && r.k === null && r.id === c.rd!.id)?.r.map((m) => m.m) ?? 0]);
   }
   /** Whether a property or a goal has a dead letter of port `port` whose key it does not say. The dead letter of any other key than
    *  the one a `for each` watches is then seen; else nobody sees it. */
@@ -1231,7 +1252,7 @@ export class Semantics {
   /** Forgets, after a step, what a waiting message has that nothing else in the state names. When nobody sees its dead letter, the
    *  message itself: it comes back as a new message that has any count of deliveries behind it (`backs`). Else the key and the
    *  opaque and ordered fields: the broker's count stays. Of the messages that are then alike it keeps `many`, and one more for
-   *  "more than that". Whether it forgot anything. */
+   *  "more than that". Whether its late `Ack` may still come stays with it, or with the port (`State.wl`). Whether it forgot anything. */
   private kinds(s: State): boolean {
     let any = false;
     this.ports.forEach((p, i) => {
@@ -1248,10 +1269,13 @@ export class Semantics {
           any = true;
           if (this.opts.noteForgotten) this.note(s, [c.k, ...c.rd!.a]);
           (s.wk ??= this.ports.map(() => []))[i].push(c.k); // (`tidy` takes it out when nothing has its name)
-          if (!this.deadSeen(p.name) && (next(c.ev, c.rd!.m) ?? c.ev) === next(p.contract.initial, c.rd!.m)) continue;
+          if (!this.deadSeen(p.name) && (next(c.ev, c.rd!.m) ?? c.ev) === next(p.contract.initial, c.rd!.m)) {
+            if (c.rd!.l && !c.rd!.g) s.wl = this.ports.map((_p, j) => (j === i ? 1 : s.wl?.[j] ?? 0));
+            continue;
+          }
         }
         const blank = (m: Msg): Msg => ({ ...m, a: m.a.map((v, k) => (named1(fields[k].type) ? null : v)) });
-        const d: Conv = c.k === null ? c : { ...c, k: null, rd: blank(c.rd!), last: c.last && blank(c.last) };
+        const d: Conv = c.k === null ? c : { ...c, k: null, rd: blank(c.rd!.g ? body(c.rd!) : c.rd!), last: c.last && blank(c.last) };
         if (rec && c.k !== null) s.dd = s.dd!.map((r) => (r === rec ? { ...r, k: null, r: r.r.map((m) => ({ ...m, a: m.a.map(() => null) })) } : r));
         const id = this.kindText(s, i, d), n = count.get(id) ?? 0;
         if (n > searchHooks.many) continue;
@@ -1266,16 +1290,18 @@ export class Semantics {
   /** The returns of the messages forgotten whole, each the step of `viz run` with that message. The broker sends it again (`redeliver`; `nk` counts that
    *  delivery, so it is from 2 to `dead_letter N`; without `dead_letter` nothing tells it from a new message). Or, with a `dup`
    *  left, a late copy of it comes (`resend`), also while the port has no place: `nk` is then the count that it waited with, and one more than `N` when its last `Nack` was
-   *  taken; `start`: the peer's side was back at the start of the protocol, as after a `Nack`. */
+   *  taken; `start`: the peer's side was back at the start of the protocol, as after a `Nack`. Each of them also `marked`, when the late `Ack` of a message
+   *  forgotten may still come. */
   private backs(s: State, i: number, open: number, values: (t: RType) => Value[], out: Action[]): void {
     const p = this.ports[i], n = this.brokerOf(p.name)?.deadLetter;
     if (!this.forgetsAt(i) || this.deadSeen(p.name) || open >= this.room(i)) return;
-    const dup = this.budget(s, "dup", i) >= 0, to = (k: number) => Array.from({ length: k }, (_x, x) => ({ nk: x + 1 })), ways: { type: "redeliver" | "resend"; nk?: number; start?: true }[] = [];
+    const dup = this.budget(s, "dup", i) >= 0, to = (k: number) => Array.from({ length: k }, (_x, x) => ({ nk: x + 1 })), ways: { type: "redeliver" | "resend"; nk?: number; start?: true; marked?: true }[] = [];
     if (!this.held(s, i, null)) ways.push(...to(n ?? 0).slice(1).map((x) => ({ type: "redeliver" as const, ...x })));
     if (dup) for (const x of n !== undefined ? to(n + 1) : [{}]) {
       if (n === undefined || (x as { nk: number }).nk <= n) ways.push({ type: "resend", ...x });
       if (!isDeliver(p) || (n !== undefined && (x as { nk: number }).nk > n)) ways.push({ type: "resend", ...x, start: true });
     }
+    if (s.wl?.[i]) ways.push(...ways.map((w) => ({ ...w, marked: true as const })), ...(n === undefined && !this.held(s, i, null) ? [{ type: "redeliver" as const, marked: true as const }] : []));
     if (!ways.length) return;
     for (const dm of p.contract.trans.get(p.contract.initial)!.keys()) {
       if (dm[0] !== Semantics.peerSendDir(p)) continue;
@@ -1321,13 +1347,13 @@ export class Semantics {
   }
   /** A message kept without its key has its conversation again, with the key `key` and the fields `values`; one forgotten whole has it
    *  with its `nk`-th delivery on the way, or as it waited, before a late copy comes (`backs`). */
-  private recall(n: State, i: number, { type, key: k, from, msg, values: vs, nk, more, start }: Omit<Extract<Action, { type: "resend" }>, "type"> & { type: "redeliver" | "resend" }): void {
+  private recall(n: State, i: number, { type, key: k, from, msg, values: vs, nk, more, start, marked }: Omit<Extract<Action, { type: "resend" }>, "type"> & { type: "redeliver" | "resend" }): void {
     const key = k!, values = zeroed(vs!), p = this.ports[i];
     if (this.opts.noteForgotten) this.note(n, [key, ...values]); // (its name is that of a message sent before: no other gets it)
     if (from! < 0) {
       const m: Msg = { m: msg!, a: values, ...(p.dedup ? { id: this.freshId(n) } : {}) };
       const due = type === "resend" && nk !== undefined && nk > this.brokerOf(p.name)!.deadLetter!;
-      n.cv![i].push({ k: key, o: 0, mv: p.contract.initial, ev: start ? p.contract.initial : p.contract.trans.get(p.contract.initial)!.get(Semantics.peerSendDir(p) + msg!)!, ci: type === "redeliver" ? [copyOf(m)] : [], co: [], last: { ...m, a: [...m.a], ...(due ? { g: 1 as const } : {}) }, rd: body(m), ...(nk ? { nk } : {}) });
+      n.cv![i].push({ k: key, o: 0, mv: p.contract.initial, ev: start ? p.contract.initial : p.contract.trans.get(p.contract.initial)!.get(Semantics.peerSendDir(p) + msg!)!, ci: type === "redeliver" ? [copyOf(m)] : [], co: [], last: { ...m, a: [...m.a], ...(due ? { g: 1 as const } : {}) }, rd: { ...body(m), ...(marked ? { l: 1 as const } : {}) }, ...(nk ? { nk } : {}) });
       return;
     }
     const cs = n.cv![i], f = cs[from!], rec = n.dd?.find((r) => r.p === i && r.k === null && r.id === f.rd!.id);
@@ -1738,16 +1764,29 @@ export class Semantics {
         return { k: "ok", state: n, events: [] };
       }
       case "env_receive": { // rule 2
+        if (a.late_ack === "taken") { // rule 10 of the broker
+          if (!this.lateComes(c)) throw new Error(`env_receive ${a.port}: no late Ack may come`);
+          gone(c);
+          c.ev = p.contract.trans.get(c.ev)!.get(Semantics.peerRecvDir(p) + "Ack") ?? p.contract.initial;
+          return { k: "ok", state: n, events: [], outcome: "received" };
+        }
         if (!c.co.length) throw new Error(`env_receive ${a.port}: the queue from the component is empty`);
+        const past = a.late_ack === "passed";
+        if (past) {
+          if (!this.passesLate(n, i, c)) throw new Error(`env_receive ${a.port}: no late Ack is before the message`);
+          this.spend(n, this.budget(n, "reorder", i));
+        }
         const m = this.take(n, i, c.co, a.index, "env_receive");
         if (m.g) return { k: "ok", state: n, events: [], outcome: "ignored" };
+        // rule 11 of the broker: in order, the late Ack before this message does not come any more
+        if (c.rd?.l && !past && !a.index && !p.contract.orderNone) c.rd = settles(m.m) && !m.d ? body(c.rd) : { ...c.rd, g: 1 };
         if (c.rd && this.brokerOf(p.name)) {
           const nx = p.contract.trans.get(c.ev)!.get(Semantics.peerRecvDir(p) + m.m);
           if (m.m === "Ack") { gone(c); if (!nx) c.ev = p.contract.initial; }
           else if (m.m === "Nack" && this.spent(p.name, c)) { // F9': the last one: the broker gives up on the message, at any later time (`redeliver`)
             const { rd, nk } = c;
             gone(c);
-            Object.assign(c, { rd, nk: nk! + 1, ev: p.contract.initial });
+            Object.assign(c, { rd: body(rd), nk: nk! + 1, ev: p.contract.initial });
             return { k: "ok", state: n, events: [], outcome: "received" };
           }
         }
@@ -1760,7 +1799,8 @@ export class Semantics {
       case "deliver": return this.deliver(n, i, ci, a, externals, watch);
       case "lose": { // rule 6
         const qu = q(a.queue);
-        const late = !!qu[a.index]?.l; // rule 9 of the broker: it costs no `loss`
+        const late = this.timeEnds(i, qu, a.index); // rule 9 of the broker: it costs no `loss` (no message to the component has the mark)
+        if (late && c.rd) c.rd = { ...body(c.rd), l: 1 };
         const b = late ? -1 : this.budget(n, "loss", i);
         if ((b < 0 && !late) || a.index < 0 || a.index >= qu.length) throw new Error(`lose ${a.port} is not enabled`);
         orphan(qu, qu.splice(a.index, 1)[0], p.provided);
@@ -1891,7 +1931,7 @@ export class Semantics {
     if (conv) { conv.o = 1; this.enter(conv, i, to); } else n.mv[i] = to;
     // F9: the broker keeps the message until the component acknowledges it
     if (conv && bk) {
-      if (m.g) conv.gu = 1; else delete conv.gu;
+      if (m.g) conv.gu = 1; else { delete conv.gu; if (conv.rd?.g) conv.rd = body(conv.rd); }
     }
     const recv: Event = { port: p.name, dir: "?", msg: m.m, values: args, ...key };
     events.push(recv);
@@ -2118,7 +2158,7 @@ export class Semantics {
     if (isRR(pj) && pj.provided) { c.ev = this.taken(pj, c.ev, c.mv, snd.msg); c.mv = tj; return { k: "ok", ev }; }
     this.enter(c, j, tj);
     if (used(c.co) - (this.passed?.(j, key) ?? 0) >= pj.contract.queue && !(this.brokerOf(pj.name) && settles(snd.msg) && ![...pj.contract.trans.get(tj)!.keys()].some((m) => m[0] === "!"))) return { k: "queue_full", ev };
-    const late = snd.msg === "Ack" && this.spent(pj.name, c) && !(by && by.i === j && (kind === "exchange" || by.key === key));
+    const late = snd.msg === "Ack" && !!c.rd && !(by && by.i === j && (kind === "exchange" || by.key === key));
     c.co.push({ m: snd.msg, a: zeroed(snd.args), ...(c.gu ? { g: 1 as const } : late ? { l: 1 as const } : {}) });
     return { k: "ok", ev };
   }
@@ -2228,6 +2268,20 @@ export class Semantics {
     }
   }
 
+  /** `s` as it is once the broker took each late `Ack` of port `i` whose time ended: for a deadlock, that is still to come (f9-redelivery-proof.md, "Is anything to come?") */
+  private lateTaken(s: State, i: number): State {
+    if (!s.cv![i].some((x) => x.rd?.l)) return s;
+    const p = this.ports[i], c = p.contract, cv = s.cv![i].flatMap((x): Conv[] => {
+      if (!x.rd?.l) return [x];
+      if (awaits(x)) return [];
+      const y: Conv = { ...x }, to = c.trans.get(x.ev)!.get(Semantics.peerRecvDir(p) + "Ack") ?? c.initial;
+      delete y.rd;
+      y.ev = final(c, to) ? c.initial : to;
+      return [y];
+    });
+    return { ...s, cv: s.cv!.map((x, j) => (j === i ? cv : x)) };
+  }
+
   /** What is still to come in `s`. `free`: an action that is not a fault. `quiet`: one of those that is not a client's new message either (rule 1 on a
    *  `provides` port). A read changes no state, and a clock that moves is nothing by itself. */
   toCome(s: State): { free: boolean; quiet: boolean } {
@@ -2237,7 +2291,8 @@ export class Semantics {
       if (this.kind[i] !== "plain") {
         const cs = s.cv![i].filter((c) => !awaits(c));
         // (a keyed port has always a new key, which is free)
-        const can = (this.mayOpen(s, i) && (this.kind[i] === "keyed" || this.freeKey(s, i, this.kind[i] === "inst" ? s.ik! : null)) && peerSends(p, p.contract.initial)) || cs.some((c) => this.maySend(s, i, c) && peerSends(p, c.ev));
+        const t = this.lateTaken(s, i);
+        const can = (this.mayOpen(t, i) && (this.kind[i] === "keyed" || this.freeKey(t, i, this.kind[i] === "inst" ? s.ik! : null)) && peerSends(p, p.contract.initial)) || t.cv![i].some((c) => this.maySend(t, i, c) && peerSends(p, c.ev));
         if (can) { free = true; if (!p.provided) quiet = true; }
         // (F9': the end of a message that had its last delivery is still to come, as a message in flight. A message with no place, `noPlace`, counts too: f9-redelivery-proof.md, "What is still to come")
         if (cs.some((c) => c.ci.length || c.co.length) || s.cv![i].some((c) => this.ends(i, c))) free = quiet = true;

@@ -25,9 +25,15 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     ],
   },
   {
+    proof: "only a broker's port keeps a message, so only there is a late `Ack`, or one that may still come (rules 9 to 11 of docs/design/f9-redelivery-proof.md); no program that the rules read has a broker",
+    names: [
+      "lateTaken: !s.cv![i].some((x) => x.rd?.l) -> false",
+    ],
+  },
+  {
     proof: "without a broker a conversation in which the client may not send its message has a full queue or a used key, and is then kept only while one of its messages is in flight (tidy): the next line then says the same",
     names: [
-      "toCome: this.maySend(s, i, c) -> true",
+      "toCome: this.maySend(t, i, c) -> true",
     ],
   },
   {
@@ -380,7 +386,9 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
   {
     open: "no program here has a broker: the gates of sweep-broker.ts catch it",
     names: [
-      "enabledConv: c.co.forEach((m, index) => { if (m.l) out.push({ type: \"lose\", port, ...this.keyProp(i,... -> gone",
+      "passesLate: !!c.rd?.l && !c.rd.g && !!c.co.length && !c.co[0].g -> true",
+      "passesLate: !!c.rd?.l && !c.rd.g -> true",
+      "enabledConv: c.co.forEach((_m, index) => { if (this.timeEnds(i, c.co, index)) out.push({ type: \"lose... -> gone",
       "handle: timer -> true (5)",
       "sendConv: snd.msg === \"Ack\" -> true",
       "awaits: c.o === 0 -> 0 is 1",
@@ -452,6 +460,30 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
 export type Class = "no effect" | "cost" | "loss" | "other";
 /** The mutants of src/run/step.ts that no gate of sweep-broker.ts stops, each with its class and its reason */
 export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** no proof covers it whole */ proof?: "tested, not proved" }[] = [
+  {
+    class: "no effect", why: "the state is returned as it is when no late `Ack` may still come: what follows makes an equal one",
+    names: [
+      "lateTaken: !s.cv![i].some((x) => x.rd?.l) -> false",
+    ],
+  },
+  {
+    class: "no effect", why: "a waiting job whose `Ack` counts as taken is then a conversation at its start instead of none. With the contract `Deliver` its client may send there, where it may open one; with another contract the search has room for one conversation more than the places",
+    names: [
+      "lateTaken: awaits(x) -> false",
+    ],
+  },
+  {
+    class: "no effect", why: "of the state that `lateTaken` gives for a port, only the conversations of that port are read",
+    names: [
+      "lateTaken: j === i -> true",
+    ],
+  },
+  {
+    class: "cost", why: "the broker takes the stale first message past a late `Ack` at the cost of a `reorder`: a stale message settles nothing and leaves the mark when it is taken as it comes, so this only spends the budget",
+    names: [
+      "passesLate: !c.co[0].g -> true",
+    ],
+  },
   {
     class: "no effect", why: "`awaits`, `due` and `ends` ask of a conversation out of the component whether the broker keeps a message of it: one with nothing on its way, and no such message, is not in a state (tidy), and only a kept message has a count `nk`, where `dead_letter N` has N from 1",
     names: [

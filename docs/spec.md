@@ -199,6 +199,10 @@ answers that it takes. It is done with a message when it takes its `Ack`, or giv
     respond p[k]~DeadLetter` holds with `dead_letter 1`. Nothing says how soon, so with `within D` it is refused, whatever D is.
   - A worker that answers in a later step cannot have `never p~DeadLetter` proved, even if it always sends `Ack`: the broker's time may end first.
     It may end also when the `Ack` of the N-th delivery is on its way, so the dead letter can come after it. An `Ack` sent in the step that takes the delivery is assumed to come in time (`answer_in_time`, below).
+  - The same holds for each delivery, with `redeliver` alone too. The time of a delivery may end while the `Ack` of a later step is on its way, at no cost of a `loss`: the broker sends the message again. It may
+    still take that `Ack` afterwards, while the component has the message again. The key is then free, and the next message of it may come while the component works: its protocol may reject it.
+    On a port in order the `Ack` does not come any more once the broker took an answer that was sent after it, but at the cost of a `reorder`.
+  - An `Ack` that may still come is something that can happen: a state in which the client's next message only waits for it is no deadlock.
   - The end of the N-th delivery is still to come while the broker waits for its answer, so such a state is no deadlock, and no obligation is
     looked at there. With a delivery left the broker may send again and need not: a component that never answers, and has no place for
     another message, is then a deadlock, if no other port has a client that may still send.
@@ -1644,7 +1648,7 @@ the clock, so the same input gives the same output, byte for byte.
 | `act` | rule |
 |---|---|
 | `{"type": "env_send", "port", "msg", "values"}` | 1, the peer sends; `values` in field order, opaque values written `"#1"`, `"#2"`, … |
-| `{"type": "env_receive", "port"}` | 2, the peer receives; with `index` (0.1), message `index` instead of the first |
+| `{"type": "env_receive", "port"}` | 2, the peer receives; with `index` (0.1), message `index` instead of the first; on a port with `redeliver`, with `"late_ack": "taken"` the broker takes an `Ack` whose delivery's time had ended (`lose` of that `Ack`), and with `"late_ack": "passed"` the first message, past such an `Ack` (a `reorder`) |
 | `{"type": "deliver", "port"}` | 3, 4 and 5: the first message to the component is discarded, rejected or received; `index` as for rule 2 |
 | `{"type": "lose", "port", "queue", "index"}` | 6; `queue` is `to_component` or `from_component` |
 | `{"type": "dup", "port", "queue", "index"}` | 7 |
