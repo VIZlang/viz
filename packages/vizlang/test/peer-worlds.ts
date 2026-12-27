@@ -543,8 +543,8 @@ const START: Edit = { from: "const PEER_START_WORK = 120_000;", to: "const PEER_
 /** `real`: found with the runtime itself, not by the start alone */
 /** a receipt of all that is in flight, whatever the places of the peer, on the ports `where` says */
 const settles = (what: string, port: string, where: string, on = AHEAD) => ({ name: `every message in flight is taken for received, ${what}`, on, port, real: true as const,
-  edits: [{ from: "x.id !== undefined && after.every((c) => hasPassed(c, x.n)))", to: `x.id !== undefined && (${where} || after.every((c) => hasPassed(c, x.n))))` },
-    { from: "!after.some((c) => has(c.f, co[x].m))", to: `(${where} || !after.some((c) => has(c.f, co[x].m)))` }] });
+  edits: [{ from: "x.id !== undefined && cs.every((c) => hasPassed(c, x.n)))", to: `x.id !== undefined && (${where} || cs.every((c) => hasPassed(c, x.n))))` },
+    { from: "!cs.some((c) => has(c.f, co[x].m))", to: `(${where} || !cs.some((c) => has(c.f, co[x].m)))` }] });
 /** `given`: a bound of the runtime at its smallest, with which the world alone passes; `walk`: found by the walks through the contract that `random` makes of this seed, on `port` */
 export const MUTATIONS: { name: string; on: string; port?: string; given?: Edit[]; edits: Edit[]; real?: true; walk?: number }[] = [
   ...([
@@ -559,7 +559,7 @@ export const MUTATIONS: { name: string; on: string; port?: string; given?: Edit[
     ["a peer that starts again has nothing on its way, within a `loss` budget", 13, "loss, reorder", { from: "const queued = !loss && ", to: "const queued = " }],
     ["what was sent is counted once", 2, "plain, reorder", { from: ": free ? { ...c, f: this.peerMore(i)(c.f, x.m) } : c));", to: ": free ? { ...c, f: joined(c.f, [once(x.m)]) } : c));" }],
     ["what was sent is not to come", 2, "plain, reorder", { from: ": free ? { ...c, f: this.peerMore(i)(c.f, x.m) } : c));", to: ": c));" }],
-    ["one configuration is enough for a receipt out of order", 10, "plain, reorder", { from: "!after.some((c) => has(c.f, co[x].m))", to: "!after.every((c) => has(c.f, co[x].m))" }],
+    ["one configuration is enough for a receipt out of order", 10, "plain, reorder", { from: "!cs.some((c) => has(c.f, co[x].m))", to: "!cs.every((c) => has(c.f, co[x].m))" }],
     ["any number of a kind is taken for none", 10, "plain, reorder", { from: "Math.max(0, all - times(c.f, m))", to: "(c.f.includes(m) ? all : Math.max(0, all - times(c.f, m)))" }],
     ["what settled as lost within a `loss` budget is not to come", 2, "plain, loss, reorder", { from: "was.cfg.map(without(some)), fol", to: "was.cfg.map((c) => (how === \"lost\" ? { ...c, f: less(c.f, q[k].m) } : c)), fol" }],
     // (a bound that is soon passed, so that the widening is reached)

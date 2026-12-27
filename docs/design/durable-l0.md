@@ -303,7 +303,10 @@ replays, not late, not outside a window, and the protocol gate lets it in), it r
 3. the messages in flight that every configuration after `M` passed are taken off the step's copy of the queue
    (`apply` drops their ids once the step commits): on a queue kept in order, the first `j` originals in flight, `j`
    the least number of them an explanation passes before `M`; the client's message becomes `last` on a `provides`
-   port, and `cfg` becomes the configurations after `M` (`peerNorm` drops the messages all of them passed);
+   port, and `cfg` becomes the configurations after `M` (`peerNorm` drops the messages all of them passed). A message that no attempt
+   handed (in the durable runtime every one behind the first unit of its queue; with `serveHttp`, one whose turn has not come) reached nobody, so no `ρ` took it: a
+   configuration that passed it is none (`handed`; "Sent, or handed" in f9-redelivery-proof.md 9.4). If no other is left, the peer broke its contract (E1), or a broker ended the message: nothing is implied, and `cfg`
+   stays. A peer that is no broker shows all the same that it had what was handed, so that is settled as taken, and the rest stays;
 4. on a queue kept in order with no `dup` budget (`follows`), the same for the *followed* configurations `fol` (lemma
    F; an *exact* port is one that has no `loss` budget either, whose network the runtime sees whole): from those of
    step 1 over `fol`, each of a closed conversation that passed the whole log started again from the initial state

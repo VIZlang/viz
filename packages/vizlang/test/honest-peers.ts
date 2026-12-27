@@ -46,7 +46,8 @@ const WAITS = 64;
 /** the messages that a later one of their peer settled, all in all: fewer is a receipt that is no longer inferred, more is
  *  one that needs a proof. (21 are of the last two written contracts. 35 are of brokers: with an id on both, the next message of a key shows
  *  that the first `Ack` of the one before was taken, f9-redelivery-proof.md, 9.4, L3; without that row they are 3. Four are of a port with a
- *  `reorder` budget: durable-l0.md, 6.4b) */
+ *  `reorder` budget: durable-l0.md, 6.4b. Five are of a queue with no order whose second message was not handed yet: what shows that the peer had
+ *  one of the two shows that it had the first) */
 const SETTLED_BY_SEND = 235;
 const FORMS = ["", "late", "line", "date", "timeout", "dedup", "dup", "loss", "reorder", "redeliver", "dead_letter", "redeliver_dedup", "redeliver_loss"] as const;
 const KINDS = ["plain", "keyed", "instance"] as const;
@@ -513,7 +514,7 @@ function walk(code: Code, p: Program, gen: unknown, seed: number, how: "memory" 
     const k = act ? at?.trim() ?? keys[0] : keys[int(keys.length)], x = peers.get(k)!;
     const what = act ? { sends: 0, comes: 4, unit: 4, again: 8, tells: 9, takes: 11, settles: 12, day: 13, anew: 13, gives: 8 }[act]! : p.form === "timeout" && !int(8) ? 13 : int(14);
     if (what < 4) {
-      const can = act ? [which] : p.its.filter((m) => next(x.state, m) !== undefined);
+      const can = (act ? [which] : p.its).filter((m) => next(x.state, m) !== undefined); // (a written one too: with units the message before it may not have been handed yet)
       // (a broker holds one message of a key at a time)
       if (!can.length || x.way.length >= p.queue || (redelivers(p.form) && x.unacked)) continue;
       const m = can[int(can.length)], id = `m${++n}${int(2)}`;
