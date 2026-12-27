@@ -254,7 +254,7 @@ writes the adapter between the broker and the component. `viz check` lists them 
 | `one_id_per_message` | where the messages have ids, no two messages have the same one |
 | `enqueue_identity` | where the broker gives each enqueue of a message an identity of its own, it hands that over with each delivery and each report |
 | `dead_letter_reported` | with `dead_letter`: it reports each message that the broker gave up. `p~DeadLetter` is that report, and the runtime learns of it in no other way |
-| `answer_in_time` | where a handler of a message of the port can send its `Ack`: an `Ack` sent in the step that takes a delivery reaches the broker before that delivery's time ends. The time counts from the broker's send: hand-over, deferrals, step, commit, transport, retries and restarts. And the answer to one delivery does not end the time of another: the adapter names the delivery in each answer (its tag, receipt or lock token), and the broker does not take a late answer to an earlier delivery as the answer to the last |
+| `answer_in_time` | where a handler of a message of the port can send its `Ack`: an `Ack` sent in the step that takes a delivery reaches the broker before that delivery's time ends. The time counts from the broker's send: hand-over, deferrals, step, commit, the wait behind an earlier message of its queue that has not settled, transport, retries and restarts. And the answer to one delivery does not end the time of another: the adapter names the delivery in each answer (its tag, receipt or lock token), and the broker does not take a late answer to an earlier delivery as the answer to the last. Each message that a step sends to the broker's port before its `Ack` costs a request that has to settle first, so send the `Ack` first where the contract allows it |
 
 **The search.** Any number of refused messages may wait at the broker, so the search forgets what nothing else in the state can
 tell of a waiting message, and a proof still holds for all of them ([f9-redelivery-proof.md](design/f9-redelivery-proof.md)). When
@@ -293,7 +293,7 @@ are those of `serveHttp` and `serveDurable`, the names in brackets those in proc
 
 What a proof assumes of the broker, and what a delivery shows to be false, is a breach (`onBreach`): more sends that never arrived than `loss` allows, a message sent again though
 its `Ack` was taken, another message of a key while the broker holds one, a message without a free place, a send after the N-th, an `Ack` that was refused though the step sent it that took the delivery, an `Ack` of the last delivery that was taken though the `Nack` of that same delivery was refused, one id for two messages.
-One names an assumption, and not the broker: `answer_in_time`, for a dead letter of a message whose `Ack` was sent in the step that took a delivery of it. A proof assumes that such an `Ack` reaches the broker before that delivery's time ends, counted from the broker's send: hand-over, deferrals, step, commit, transport, retries and restarts. Give each
+One names an assumption, and not the broker: `answer_in_time`, for a dead letter of a message whose `Ack` was sent in the step that took a delivery of it. A proof assumes that such an `Ack` reaches the broker before that delivery's time ends, counted from the broker's send: hand-over, deferrals, step, commit, the wait behind an earlier message of its queue that has not settled, transport, retries and restarts. Give each
 delivery a longer time at the broker, or make the way shorter. It is told only where nothing else explains the dead letter: no `loss` and no `dup` on the port, no `Nack` of that delivery that the broker can have taken first, if it was the last one, and, for an id that was over once, a report with `Enqueue-Id`. For an `Ack` of a later step there is the dead letter, and no breach.
 
 The runtime remembers the last 256 messages of a port that ended with an `Ack`, and as many that ended without one. A proof supposes that no send and no report of an older one comes: its job would run again, or its dead letter be told again. It supposes also that the report of a message of which no send came is made
@@ -2169,7 +2169,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   `wake` once, later, each time: never at once, which loops with no pause while the store is down. For the pause after an unknown outcome it calls the hand-off's `hold(true)` in
   `onUnknown`, which keeps the unit from every hand-off but a step's until the function it returns is called, and then
   `wake`: without it, every wake hands the unit again. If it tries a unit again itself, it asks the hand-off's `live()` right
-  before each try, and gives up without an answer when that is false. A function it sets as the hand-off's `ended` is called
+  before each try, and gives up without an answer when that is false. When a try made no connection, so that nothing was sent, it can answer `unsent`: the unit waits as after `unknown`, and that try is no copy. A function it sets as the hand-off's `ended` is called
   once when that happens, so that it can end a pause: on its own, after the entry that ended the attempt, so it may call
   `wake` there; an error it throws goes to `onNotice`.) The adapter never tries a unit again after a try with no answer
   itself, since the receiver may have taken it: a unit handed again is a copy, which the runtime counts first (below).
@@ -2255,12 +2255,12 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   its step; a message the protocol rejected was not taken, so it is no copy when it comes again (on a `dedup` port
   too). Only a message taken for the first time becomes the last of its queue; a copy does not, so a message is the last
   of one queue at most, and the queues kept are at most the ids kept. A unit handed again (after a restart, or after an
-  attempt whose outcome is not known) to a receiver that may act on copies is counted, one `dup` of its port per
+  attempt whose outcome is not known; one that made no connection does not count) to a receiver that may act on copies is counted, one `dup` of its port per
   message, by a commit before it is handed; a copy beyond the budget is a breach, and the copies of one unit beyond it
   are one, with one id (`f-…`), reported once in a run. Which receivers may act on copies
   is the option `copies`; by default (decision Q16) every receiver but a VIZ peer, one that has answered a hand-off on
   the port with its fencing headers: a VIZ peer answers a copy of a unit it took from its response index and acts on
-  none. On a port with `redeliver` an `Ack` or a `Nack` is not counted, since the broker's adapter applies one that is sent again to nothing ("Brokers"). Another message is; and if it is handed again while a later message of its step waits, it is *a copy out of place*, a breach whatever the `dup` budget, unless the contract is `order none` or `copies` says that the adapter ignores a message that it has taken. A receiver not heard from yet is counted, and one that takes a unit without fencing headers is no longer
+  none. On a port with `redeliver` an `Ack` or a `Nack` is not counted, since the broker's adapter applies one that is sent again to nothing ("Brokers"). Another message is; and if it may have been handed before and is handed while a later message of its step waits, it is *a copy out of place*, a breach whatever the `dup` budget, unless the contract is `order none` or `copies` says that the adapter ignores a message that it has taken. A receiver not heard from yet is counted, and one that takes a unit without fencing headers is no longer
   taken for a VIZ peer. A unit goes uncounted only when every earlier attempt of it was handed by the same run and
   answered with the fencing headers of one VIZ peer (the one that last took a unit on the port, when there is one; a
   deferral of the first unit vouches for the store that gave it); what a reply settles in part leaves a unit handed

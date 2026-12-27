@@ -3404,7 +3404,7 @@ const MUTATIONS: { name: string; from: string; to: string; file?: string; also?:
     ["what the peer took, it may take again", "f: dup ? c.f : less(c.f, m)", "f: c.f"],
     ["a message that settled as lost is one less for the peer to take", "was.cfg.map(without(some)), fol", "was.cfg.map((c) => (how === \"lost\" && !this.inOrder(j) ? { ...c, f: less(c.f, q[k].m) } : without(some)(c))), fol"],
     ["what a step settles gives its room twice", "if (!q[x].d && !cut.has(id)) held", "if (!q[x].d) held"],
-    ["one configuration is enough for a receipt out of order", "!after.some((c) => has(c.f, co[x].m))", "!after.every((c) => has(c.f, co[x].m))"],
+    ["one configuration is enough for a receipt out of order", "!cs.some((c) => has(c.f, co[x].m))", "!cs.every((c) => has(c.f, co[x].m))"],
   ] as const).map(([name, from, to]) => ({ name: `${name} (L0-F23)`, from, to, first: (tmp: string, R: typeof Runtime): Promise<string | null> => roomShown(tmp, R) })),
   { name: "the points of a start at one state are one, out of order (L0-F23)", from: "return ordered || got.length > PEER_CONF_MAX ?", to: "return ordered || got.length ?", first: roomStarts },
   { name: "what the peer may send again and again is counted one by one (L0-F23)", from: "c = { ...c, u: joined(c.u, this.peerPumps(", to: "c = { ...c, u: joined(c.u, [] ?? this.peerPumps(", first: roomWork },

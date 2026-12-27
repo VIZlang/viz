@@ -94,7 +94,7 @@ import { causeOf, errorsOf } from "./errors.js";
 import { boundary, contentOf, frontendOf, keptAnswers, lastOf, namesOf, refusePairs, reportTo, type FrontendOptions, type Safe, type Taken } from "./http-frontend.js";
 import { HookError, breachOf, calledSafely, giveNotice, hear, heldBy, isA, line, optionsOver, plain, say, unkeyed } from "./hooks.js";
 import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
-import { leftOf, offEarly } from "./left.js";
+import { handedOf, leftOf, offEarly } from "./left.js";
 import { MAX_INSTANCE_BYTES, instanceTooLong } from "./store/types.js";
 export { contractHash, type AuthRequest, type FrontendOptions } from "./http-frontend.js";
 
@@ -430,7 +430,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
    *  told that it took this one off (./left.ts): "settled", since the host said so itself; "shown", for what the peer or a contract timeout
    *  did. It counts for nothing while `back`: the last state put in place has it in flight again. `look`, once it is being sent: looks
    *  whether it needs no try more, and ends its wait, or its try, then */
-  type Flight = { readonly entity: string; readonly id: string; left?: "shown" | "settled"; back?: boolean; look?: () => void };
+  type Flight = { readonly entity: string; readonly id: string; left?: "shown" | "settled"; back?: boolean; look?: () => void; /** its turn in its queue came, so a try of it may have been made */ begun?: true };
   const flights = new Map<string, Flight>();
   /** those that are `back`, by entity (none: no entry) */
   const again = new Map<string, Set<Flight>>();
@@ -466,6 +466,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     const body = JSON.stringify(Object.fromEntries(fields.map((f, k) => [f.name, o.values[k]])));
     // `open`: a try has no answer that proves it not taken, and may still be; `tries` so far, and `failed`, those that were not deferred
     let absent = false, end: "taken" | "lost" | "gone" = "lost", wait: number | undefined, open = false, tries = 0, failed = 0, told = 0, refused = false, unread = false, flying = false, cutting: ReturnType<typeof setTimeout> | undefined;
+    flight.begun = true;
     const turn = { cut: new AbortController() } as { word?: { as: "taken" | "lost"; why: string }; cut: AbortController; req?: Request; ended?: () => void };
     turns.set(o.id, turn);
     const own = o.ref ?? o.id;
@@ -665,6 +666,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     const h = timers.get(nameOf(t));
     if (h) { clearTimeout(h); timers.delete(nameOf(t)); }
   };
+  // (before the options, which read it: whatever reads all of them early finds no frontend yet, and no error)
+  let front: ReturnType<typeof frontendOf> = null;
   const given = optionsOver(rt, {
     // the host's hooks where it has them, and the adapter's own timers where it has none; its clock, as the timers read it
     clock,
@@ -709,6 +712,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   const lookAt = (flight: Flight) => {
     if (flight.look) queueMicrotask(() => { flight.look?.(); });
   };
+  // (a message whose turn has not come waits behind another of its queue: nobody has it)
+  handedOf.set(given, (entity, id) => { const flight = flights.get(id); return flight?.entity !== entity || flight.begun === true; });
   leftOf.set(given, {
     off(entity, ids, settled) {
       for (const id of ids) {
@@ -734,7 +739,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   runtime = new Runtime(generated, given);
 
   for (const p of runtime.service.ports) if (p.contract.exchange) oneQueue.add(p.name);
-  const front = frontendOf(runtime.service, opts, () => ({ runtime, closed: () => closed, maxBody, readBody, statusOf, keyTaken: (e, x) => (keyTaken(e, runtime, x) ? KEY_TAKEN_ANSWER : undefined), violation: peerViolation, told: (x) => told.has(x), refused: (v) => new RefusedStep(v), within }), "serveHttp");
+  front = frontendOf(runtime.service, opts, () => ({ runtime, closed: () => closed, maxBody, readBody, statusOf, keyTaken: (e, x) => (keyTaken(e, runtime, x) ? KEY_TAKEN_ANSWER : undefined), violation: peerViolation, told: (x) => told.has(x), refused: (v) => new RefusedStep(v), within }), "serveHttp");
   /** the responses kept for the names of requests, per entity and port */
   const kept = keptAnswers(true);
 
@@ -1364,7 +1369,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   /** one try of a hand-off: its answer, judged, or `null` when it got no answer, "stopped" when the run stopped (or the
    *  adapter closed) before its bytes left, or "unwritten" when its request could not be built (a peer URL that is not
    *  a URL, or of a scheme other than http and https): nothing was sent */
-  const post = (h: HandOff, base: string): Promise<Got | null | "stopped" | "unwritten"> => new Promise((resolve) => {
+  const post = (h: HandOff, base: string): Promise<Got | null | "stopped" | "unwritten" | "unsent"> => new Promise((resolve) => {
     const one = h.messages.length === 1, o = h.messages[0];
     const fieldsFor = (m: Outbound) => {
       const fields = runtime.inner.service.portByName.get(m.port)!.contract.messages.get(m.msg)!.fields;
@@ -1409,15 +1414,16 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     // user and a password, and what a receiver checks is what is sent
     const mq = requestString(req.method, req.path, headerOf(req.getHeaders()), bytes);
     if (auth.key) req.setHeader("viz-signature", signed(mq, auth.key));
-    let done = false;
+    let done = false, gone = false;
     // `timeout` bounds the whole try, the connection included (a socket's own timeout is armed only once it connects)
     const deadline = setTimeout(() => { req.destroy(new Error("timeout")); }, Math.min(MAX_WAIT, timeout));
-    const end = (r: Got | null | "stopped") => { if (!done) { done = true; clearTimeout(deadline); trying.delete(cancel); resolve(r); } };
+    const end = (r: Got | null | "stopped" | "unsent") => { if (!done) { done = true; clearTimeout(deadline); trying.delete(cancel); resolve(r); } };
     // rule S: the shutdown cancels the try: its deadline cleared, its request destroyed, the try ended "stopped" (it
     // settles nothing)
     const cancel = () => { end("stopped"); req.destroy(); };
     trying.add(cancel);
-    req.on("error", () => end(null));
+    // (before `go` nothing of the request was written: no connection was made, and nobody has it)
+    req.on("error", () => end(gone ? null : "unsent"));
     req.on("response", (res) => {
       // the body is kept up to answerCap (its signature covers it), then drained; a response cut before its end is no
       // answer
@@ -1456,6 +1462,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     // is written before `end`: the headers go with the body)
     const go = () => {
       if (closed || !h.live()) { end("stopped"); req.destroy(); return; }
+      gone = true;
       req.end(bytes);
     };
     req.on("socket", (sock) => { if ((sock as { connecting?: boolean }).connecting) sock.once("connect", go); else go(); });
@@ -1568,6 +1575,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         // publisher after `retryDelay` to hand the unit again; another try follows here only an answer that proves the
         // unit was not taken
         if (r === null) { done("unknown"); return; }
+        // (one that made no connection sent nothing, so it is no attempt that a later one copies. It does not count as a refusal either: an outage loses no message)
+        if (r === "unsent") { done("unsent"); return; }
         // 11.2: an answer whose fencing headers vouch for nothing, or, on a bound port, any answer not verified (one
         // without fencing headers, an early 404, 405 or 413 included), or verified with the key of another store than
         // the one `ports` names, is no answer: the outcome is unknown, nothing is raised, learned, forgotten or stopped,
@@ -1756,6 +1765,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   const toldNow = new WeakSet<object>();
   const named = opts.authenticate !== undefined, goOn = opts.unnamedCallers ?? false;
   if (typeof goOn !== "boolean") throw new TypeError("unnamedCallers is true or false");
+  // (before the options, which read it: whatever reads all of them early finds no frontend yet, and no error)
+  let front: ReturnType<typeof frontendOf> = null;
   const runtime: DurableRuntime = new DurableRuntime(generated, optionsOver(opts, {
     // PO11: the host's onBreach, or the adapter's own (see Breaches above); and the host's timers, or the adapter's
     onBreach: (x: string, breach: string[], d?: Delivery, id?: string) => { after("onBreach", [x, breach], () => { (opts.onBreach ?? breachToStderr).call(opts, x, breach, d, id); }); },
@@ -1792,7 +1803,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   }), internal);
   auth = authOf(opts.peerAuth, (p) => runtime.inner.service.portByName.has(p));
   // item 9 (item9-proof.md 3.11): the checks of the requests of a program with reads or senders, or whose host tells its callers apart
-  const front = frontendOf(runtime.inner.service, opts, () => ({ runtime: runtime.inner, closed: () => closed || runtime.isStopped, maxBody, readBody, statusOf, keyTaken: () => undefined, violation: peerViolation,
+  front = frontendOf(runtime.inner.service, opts, () => ({ runtime: runtime.inner, closed: () => closed || runtime.isStopped, maxBody, readBody, statusOf, keyTaken: () => undefined, violation: peerViolation,
     // (a breach always goes to onBreach, the host's or the adapter's own)
     told: (x) => Array.isArray(x) || told.has(x), refused: (v) => new RefusedStep(v), within }), "serveDurable");
   /**

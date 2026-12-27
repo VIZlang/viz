@@ -10,6 +10,9 @@ breaking changes.
 
 ### Fixed
 
+- **A message that was never sent could count as taken by the peer.** The next message of a peer shows that it took what was sent before, so the
+  runtime takes that off the queue. It did so also with messages that still waited behind one with no answer: they were never sent, and nothing said so. For example, a
+  worker that sends progress and then `Ack`, whose broker sent the next job while the progress was on its way. They stay on the queue now, and are sent.
 - **A violation on a program with a broker could end as `inconclusive`** when a job with a date or an `ordered` value came back from
   the broker, in a program with time or a timeline. The counterexample gave that value in the search's own form, so `viz run`
   did not find the violation, and a second search began.

@@ -480,7 +480,7 @@ PUBLISH(x, q)
      marked `alone`; if it is not, all of them (Q1)
   3  if u may have been handed before (it was at the head when the process last stopped, or an attempt of this run
      has no word): count the copies of the entries that are not absorbed (4.7), and if there is one and D has a later
-     entry of u's commit on q, and the contract is not `order none`, tell a copy out of place
+     entry of u's commit on q, and the contract is not `order none`, tell that it may be a copy out of place
   4  hand u to the transport                 π1 before; π2 after
   5  CHECK(x, read(x))                       the check after every send
   6  wait for the transport to settle u      taken by the peer, or lost after its tries (http.ts, send)
@@ -500,6 +500,16 @@ a contract timeout), and the operator settles the head alone. So no entry behind
 STEP marks an entry `alone` when it appends it to a queue of a port with `redeliver`. The entries of one commit on one
 queue have the mark all or none, since one contract made them. So a broker's adapter gets each message in a request of its
 own, with the names of the delivery that an answer is about.
+
+Line 3 speaks of what may have been: at a restart the run does not know whether the stopped one made the hand-off (a stop at π0 or π1),
+and it counts, and tells, what may be a copy (too many, never too few). In this run it knows of its own attempts. An answer `unsent` says that an attempt sent nothing
+to anybody, which a transport knows when no connection was made (the host refused it, or has no such name, or the time was over before). Then nothing is settled, `u` is handed again, and
+the attempt is as if it had not been made: when it was the first one that any run can have made of `u`, the next one is the first, and is not counted; else what was counted for it stands for the next one. So a receiver that is down for a while
+gives no copies and no breach.
+*Why that is safe.* A copy is a second message that a receiver can take, and an `unsent` attempt gave it none, so the copies are those of the attempts that are left, which line 3 counts as before. No rule reads such an attempt: line 7 is not reached, so `unsent` settles nothing, neither for Lemma U nor for the verdict on the answers to one message (L5 of f9-redelivery-proof.md 9.4), which goes by settlements alone. It does not put `u` in `unknown`, so a `lost` that comes later can settle `u`, rightly, since the
+earlier attempt reached nobody; and it takes nothing out of `unknown` either, where an attempt before it did reach somebody. The one rule that reads "handed" (the lazy receipt) takes every head unit for handed, so it has `u` also after an `unsent`: more than was sent, never less. A request that was written, in whole or in part, is never `unsent`: from the moment that the connection is there the answer is `unknown`.
+
+Line 8 is a loop, and not a call from inside the settlement: a transport that answers at once does not fill the stack with one call for each unit. If something throws out of a hand-off all the same (a full stack of the host's), the publisher is free at the next entry, and the unit's outcome is `unknown`.
 
 Line 6's answer may also be `unknown`: the transport gave up without knowing (roadmap-1.0.md D-FT-1). `u` then stays
 unsettled, its outcome unknown, and is handed again. A `lost` answer says only that that attempt was never written, so
@@ -540,7 +550,7 @@ answer proved not taken (the transport's contract, D-FT-1). It rests on no hold 
 *Proof.* Take an entry `e` settled lost by run `h`, and an attempt `a` of it that is not the one answered. (1) `a` is of
 run `h`. The publisher is sequential and an attempt keeps it busy until it is answered, so `a` was answered `lost`
 (not taken), `deferred` (a verified answer that takes nothing, 11.5 of durable-op6.md), `fenced` (the run stops: no
-settlement), `unknown` (an answer that is no answer, R3 or 11.2, included), `taken` with a settlement that did not
+settlement), `unsent` (nothing reached anybody), `unknown` (an answer that is no answer, R3 or 11.2, included), `taken` with a settlement that did not
 commit, or by an answer that the store or the clock cut before it was judged; the last three put `e` in `unknown`,
 which only `e`'s settlement empties. An `e` in `unknown` is not settled lost. (2) `a` is of an earlier run `g`. A run hands
 only the head unit of a queue, and the next one only once every entry of it is settled (Q9). Which entries make a unit is
@@ -1175,7 +1185,7 @@ of an input on a `provides` port without `dedup` that is not a copy of the clien
 (monitored).
 
 Where a commit's entries of a queue are one unit (decision Q1), (a) holds of it. On a port with `redeliver` each entry is a
-unit of its own, and (a) can fail: the runtime sees it, and tells a breach ("a copy out of place"), which ends the prefix
+unit of its own, and (a) can fail: the runtime sees where it may have failed, and tells a breach ("a copy out of place"), which ends the prefix
 that the theorem speaks of. A `reorder` budget does not cover such a copy: EA2 gives that budget to the network, whose use the
 runtime cannot see, and here the runtime itself would spend it. (b) is EA5, and holds of each unit of one entry.
 
