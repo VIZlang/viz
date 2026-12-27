@@ -87,7 +87,11 @@ const MUTATIONS: Mutation[] = [
   { name: "recovered-as-written", gate: "texts", what: "5.6 (CT): a record of the log is taken with the text the file has, canonical or not", file: "../memory.ts", from: "    recs.set(k, canonical(one));", to: "    recs.set(k, JSON.stringify(one));" },
   { name: "recovered-no-version", gate: "texts", what: "2.3: the register that recovery writes has no version beside it", file: "../memory.ts", from: "i.v = S.v; }", to: "}" },
   { name: "applied-from-caller", gate: "texts", what: "2.3: the index takes the caller's transaction, read again after its frame is durable", file: "engine.ts", from: "this.idx.apply(x, t);", to: "apply(this.idx, x, T);" },
+  { name: "engine-asked-once", gate: "texts", what: "2.3: a commit that an accessor of T made while T was read is not seen, and the log holds two on one version", file: "engine.ts", from: "    if (since) return since;\n", to: "" },
+  { name: "engine-key-again", gate: "texts", what: "2.3: a key that the store holds is not refused before its frame is written", file: "engine.ts", from: "    this.idx.checkNew(x, t);\n", to: "" },
   { name: "framed-from-caller", gate: "texts", what: "2.3: the frame takes the caller's transaction, read again after what the index takes", file: "engine.ts", from: "commitBody(x, expect, g, this.o.nonce, t)", to: "[canonical({ x, expect, g, nonce: this.o.nonce, T } as unknown as Json)]" },
+  { name: "pieces-as-arguments", gate: "texts", what: "2.3: the pieces of a frame are given to a function as arguments, whose number is bounded", file: "frame.ts",
+    from: "sha(head, bs)]);", to: "((...ps: Uint8Array[]) => sha(head, ps))(...bs)]);" },
   { name: "unlink-error-swallowed", gate: "edges", what: "an error of a deletion (a compaction's, a fence's) ignored, and the engine goes on (6.4)", file: "engine.ts",
     from: "catch (e) { if (codeOf(e) !== \"ENOENT\" && codeOf(e) !== \"EPERM\") throw e; }", to: "catch { /* any error */ }" },
   { name: "fence-after-close", gate: "edges", what: "a fence taken by a closed engine (it writes a segment to the log)", file: "engine.ts",
@@ -166,7 +170,7 @@ const MUTATIONS: Mutation[] = [
   { name: "recovery-base-unread", gate: "edges", what: "6.6: a snapshot that is not whole taken", file: "engine.ts",
     from: "if (bad !== buf.length || frames[0]?.type !== FT.SNAP || head!.M !== m || frames.length !== head!.count + 1 || frames.slice(1).some((f) => f.type !== FT.BASE))", to: "if (false)" },
   { name: "recovery-instance-unread", gate: "edges", what: "6.3: a COMMIT whose header names another instance than its body taken", file: "engine.ts", from: "if (b.x !== f.x) throw", to: "if (false) throw" },
-  { name: "key-twice-in-commit", gate: "edges", what: "2.3: a key repeated within one transaction not refused before its frame is written", file: "../memory.ts", from: " || recs.has(k)", to: "" },
+  { name: "key-twice-in-commit", gate: "edges", what: "2.3: a key repeated within one transaction not refused before its frame is written", file: "../memory.ts", from: "    const k = keyOf(r);\n    if (recs.has(k)) throw", to: "    const k = keyOf(r);\n    if (false) throw" },
   { name: "close-without-frame", gate: "edges", what: "6.5: a clean stop writes no CLOSE frame", file: "engine.ts", from: "if (!this.broken && this.F === this.g) { this.fs.append", to: "if (false) { this.fs.append" },
   { name: "lock-release-unmarked", gate: "edges", what: "section 7: a clean stop leaves no release mark (the next run judges a process that lives)", file: "lock.ts",
     from: "try { fs.create(`${lockName(g)}.released`, new Uint8Array(0)); } catch (e) { if (codeOf(e) !== \"EEXIST\") throw e; }", to: "" },
@@ -1338,6 +1342,11 @@ function rawFrame(type: number, x: string, text: string): Buffer {
 }
 
 function gateTexts(E: Eng, f: Fails): void {
+  {
+    // (a commit has no bound on its entries, and an argument list has one: 150,000 pieces are more than it takes)
+    const n = 150_000, f1 = E.frameOf(E.FT.COMMIT, "x", ["[1", ...Array.from({ length: n - 1 }, () => ",1"), "]"]);
+    f.ok(f1.equals(E.encodeFrame(E.FT.COMMIT, "x", Array.from({ length: n }, () => 1))), "a frame of 150,000 pieces is the one of their text");
+  }
   const x = "x", run = (emu: Emu, nonce: string, g: number) => { const e = new E.Engine(emu, { nonce, store: "S" }); if (e.fence(g) !== "ok") throw new Error("fenced"); return e; };
   /** the chain on the engine: three runs, a compaction, a stop record; `n` commits, the last in the log */
   const chain = (n: number, each: (emu: Emu, T: Txn, e: Real.Engine) => void = () => {}) => {

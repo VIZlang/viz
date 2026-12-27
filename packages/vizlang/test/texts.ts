@@ -52,8 +52,18 @@ const READ: [string, (T: Txn) => object, PropertyKey, unknown][] = [
   ["T.outbox", (T) => T, "outbox", []], ["T.del", (T) => T, "del", ["C:1:chain.1"]], ["the state's version", (T) => T.state, "v", 9], ["the state's payload", (T) => T.state, "payload", 1],
   ["the commit record's id", (T) => T.commit, "c", "zz.9"], ["the commit record's version", (T) => T.commit, "v", 9], ["an entry's id", (T) => T.outbox[0]!, "c", "zz.9"], ["an entry's number", (T) => T.outbox[0]!, "j", 7],
 ];
-/** what is wrong with a store to which a caller gives a transaction whose field throws, or is another, from its read `nth` on: a commit
- *  reads each field once, so that what it answers, holds, goes on from, and has in its log (`again`: the store recovered) are one */
+/** transactions whose keys, or versions, are not made of strings and whole numbers: each is refused whole */
+const NO_KEY: [string, (T: Record<string, any>) => void][] = [
+  ["a commit id that is an array whose element is another at each read", (T) => { let n = 0; T.commit.c = Object.defineProperty([0], 0, { enumerable: true, get: () => ++n }); }],
+  ["a commit id that is an object with a text of its own", (T) => { T.commit.c = { a: 1, [Symbol.toPrimitive]: () => "q" }; }],
+  ["a commit record that is an array with the fields of one", (T) => { T.commit = Object.assign([1], T.commit); }], ["a state record that is an array with the fields of one", (T) => { T.state = Object.assign([1], T.state); }],
+  ["a commit id that is a number", (T) => { T.commit.c = 7; }], ["an entry's commit id that is an array", (T) => { T.outbox[0].c = ["chain.5"]; }], ["a state's commit id that is none", (T) => { delete T.state.c; }],
+  ["a state's version that is a text", (T) => { T.state.v = "5"; }], ["a commit record's version that is an array", (T) => { T.commit.v = [5]; }], ["an entry's version that is none", (T) => { delete T.outbox[0].v; }],
+  ["an entry's number that is a text", (T) => { T.outbox[0].j = "1"; }], ["an entry's number that is an array", (T) => { T.outbox[0].j = [1]; }],
+  ["a key to delete that is undefined", (T) => { T.del = [undefined]; }], ["a key to delete that is 1.5", (T) => { T.del = [1.5]; }], ["a key to delete that is 1", (T) => { T.del = [1]; }], ["a key to delete that is an object", (T) => { T.del = [{ a: 1 }]; }], ["a hole for a key to delete", (T) => { T.del = [, "C:9:q"]; }],
+];
+/** what is wrong with a store to which a caller gives a transaction whose field throws, or is another, from its read `nth` on, whose keys are not plain, or which calls
+ *  the store while it is read: a commit reads each field once, refuses the second, and answers the third by what the store is then, so that what it answers, holds, goes on from, and has in its log (`again`: the store recovered) are one */
 export function readAgain(open: () => Store, again: (s: Store) => Store): string[] {
   const bad: string[] = [], x = "y", next = (s: Store, n: number) => { const D = s.read(x); return prepare({ ...chainSpec(D, n, 1), read: D }); };
   const put = (s: Store, T: Txn): string => { const v = s.read(x).state?.v ?? 0; try { return s.commit(x, v, 1, T); } catch (e) { return `throws ${(e as Error).message}`; } };
@@ -70,6 +80,31 @@ export function readAgain(open: () => Store, again: (s: Store) => Store): string
     try { log = has(again(s)); } catch (e) { log = `throws ${(e as Error).message}`; }
     const want = nth === 1 ? "throws read" : "ok";
     if (said !== want || held !== (nth === 1 ? none : whole) || went !== "ok" || log !== end) bad.push(`${what} ${how} from its read ${nth} on: the commit ${said}, the store holds ${held === none ? "none of it" : held === whole ? "it" : "another"}, the next commit ${went || "is not made"}, the log ${log === end ? "is the same" : log.slice(0, 120)}`);
+  }
+  const logOf = (s: Store) => { try { return has(again(s)); } catch (e) { return `throws ${(e as Error).message}`; } };
+  for (const [what, change] of NO_KEY) {
+    const s = upTo(4), T = next(s, 5);
+    change(T);
+    const said = put(s, T), held = has(s), went = held === none ? put(s, next(s, 5)) : "", end = has(s), log = logOf(s);
+    if (!said.startsWith("throws a transaction with") || held !== none || went !== "ok" || log !== end) bad.push(`${what}: the commit ${said}, the store holds ${held === none ? "none of it" : "another state"}, the next commit ${went || "is not made"}, the log ${log === end ? "is the same" : log.slice(0, 120)}`);
+  }
+  { // a key that the store holds
+    const s = upTo(4), T = next(s, 5);
+    Object.assign(T.commit, { v: 4, c: commitId("chain", 4) });
+    const said = put(s, T), held = has(s), log = logOf(s);
+    if (said !== `throws insert of an existing key ${keyOf(T.commit)} of ${x}` || held !== none || log !== none) bad.push(`a record under a key that the store holds: the commit ${said}, the store holds ${held === none ? "none of it" : "another state"}, the log ${log === held ? "is the same" : log.slice(0, 120)}`);
+  }
+  const other = (s: Store) => { const D = s.read(x); return prepare({ ...chainSpec(D, 5, 1), c: commitId("inner", 5), read: D }); }, s0 = upTo(4);
+  put(s0, other(s0));
+  const one = has(s0);
+  // an accessor of the transaction that calls the store: what it commits stands, and the commit that it is in does not
+  for (const [what, at] of [["T.state", (T) => [T, "state"]], ["T.del", (T) => [T, "del"]], ["a message's field", (T) => [T.outbox[0]!.message as object, "text"]]] as [string, (T: Txn) => [object, PropertyKey]][]) for (const does of ["commits", "fences"]) {
+    const s = upTo(4), T = next(s, 5), inner = other(s), [o, k] = at(T), was = Reflect.get(o, k) as unknown, said: string[] = [];
+    let n = 0;
+    Object.defineProperty(o, k, { enumerable: true, get: () => { if (!n++) said.push(does === "commits" ? put(s, inner) : s.fence(2)); return was; } });
+    said.push(put(s, T));
+    const held = has(s), log = does === "commits" ? logOf(s) : held;
+    if (said.join() !== (does === "commits" ? "ok,conflict" : "ok,fenced") || held !== (does === "commits" ? one : none) || log !== held) bad.push(`${what} ${does} as it is read: the inner call and the commit answer ${said.join(" and ")}, the store holds ${held === none ? "nothing new" : held === one ? "the inner commit" : "another state"}, the log ${log === held ? "is the same" : log.slice(0, 120)}`);
   }
   return bad;
 }

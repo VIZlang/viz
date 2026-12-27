@@ -12,7 +12,9 @@ breaking changes.
 
 - A commit of either store reads the caller's transaction once, before anything changes. The storage engine read it again after its frame was on disk: with one
   that gave something else then, or threw, the next commits went on from another state than the log's, and the next run could refuse the log. The runtime's own
-  transactions never change, so no instance served by `serveDurable` is touched by this.
+  transactions never change, so no instance served by `serveDurable` is touched by this. A transaction whose commit id or key to delete is not a string, or
+  whose version or entry number is not a safe integer, is now refused with an error by both stores, and nothing changes. A commit or a fence that the
+  transaction itself makes while it is read stands, and the commit it is in answers `conflict` or `fenced`: two commits on one version could both answer `ok`.
 - `serveHttp`: when the host's clock failed as a timer was armed, and `onError` took a step that arms it again, no request and no timer
   was served while the clock was down. Each such error is now told in a turn of the event loop of its own. One of a step taken just before
   `close` was told to nobody: `close` now resolves after it is told. So does it, of `serveDurable` with `stop: false` too, for what the host's

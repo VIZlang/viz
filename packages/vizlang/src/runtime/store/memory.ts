@@ -7,25 +7,42 @@
 // between a commit's application and its answer, so this store answers `fenced` only to a commit of a generation below
 // F; the fault-injecting store's `onApplied` makes the other case of durable-op6.md 3.1.
 import { canonical, parsed } from "./canonical.js";
-import { checkInstance, keyOf, newNonce, outboxOf, type CommitResult, type FenceResult, type Json, type RecordKey, type Snapshot, type StateRecord, type StopList, type Store, type StoredRecord, type Txn } from "./types.js";
+import { checkInstance, keyOf, newNonce, outboxOf, type CommitResult, type FenceResult, type Json, type OutboxEntry, type RecordKey, type Snapshot, type StateRecord, type StopList, type Store, type StoredRecord, type Txn } from "./types.js";
 
 /** the register (its text, and its version) and the records */
 interface Inst { reg: string | null; v: number; recs: Map<RecordKey, string> }
 
-/** `r` with each of its fields read once, so that its text and what is taken of it beside that (its key, its version) are of one value (one
- *  that is not plain is given back as it is: `canonical` refuses it) */
-const readOnce = <T extends object>(r: T): T => ([Object.prototype, null].includes(Object.getPrototypeOf(r) as null) ? { ...r } : r);
+/** `r` with each of its fields read once, so that its text and what is taken of it beside that (its key, its version) are of one value; throws
+ *  on one that is not a plain object (an array's text has no field) */
+function readOnce<T extends object>(r: T): T {
+  if (![Object.prototype, null].includes(Object.getPrototypeOf(r) as null)) throw new TypeError("a transaction with a record that is not a plain object");
+  return { ...r };
+}
 
 /** what a store takes of a transaction: the register (its text, and its version), each record's key and its text, and the keys to delete */
 export interface Taken { reg: string; v: number; recs: Map<RecordKey, string>; del: RecordKey[] }
-/** `T`, read once and encoded once, before a store changes anything: whatever the caller's `T` is or does later, what the store holds, what it
- *  compares and what its log has are of these texts. Throws if `T` is not JSON, or if a key of it is there twice or is one that `has` */
-export function takeTxn(x: string, T: Txn, has: (k: RecordKey) => boolean): Taken {
+/** throws unless what a key of `r` is made of, and the version compared by, are strings and whole numbers: a key made of anything else
+ *  could be another each time, and another than its text has */
+function plainKey(r: StateRecord | StoredRecord, entry: boolean): void {
+  const refused = (what: string, v: unknown) => new TypeError(`a transaction with ${what} of type ${v === null ? "null" : typeof v}${typeof v === "number" ? ` (${v})` : ""}`);
+  if (typeof r.c !== "string") throw refused("a commit id", r.c);
+  if (!Number.isSafeInteger(r.v)) throw refused("a version", r.v);
+  if (entry && (r as StoredRecord).kind !== "commit" && !Number.isSafeInteger((r as OutboxEntry).j)) throw refused("an entry's number", (r as OutboxEntry).j);
+}
+/** What a store takes of `T` before it changes anything. The four parts of `T`, the fields of its records and the keys to delete are each read
+ *  once, and each record is encoded once: what lies deeper in a record is read by that encoding alone. Throws if a record of `T` is not JSON, if
+ *  a key would not be made of plain values, or if one is there twice. This runs what the caller's `T` runs when it is read (an accessor, which
+ *  may call the store): so a store asks again after it whether the commit still stands */
+export function takeTxn(x: string, T: Txn): Taken {
   const { state, commit, outbox, del } = T, S = readOnce(state), recs = new Map<RecordKey, string>();
+  plainKey(S, false);
   const taken: Taken = { reg: canonical(S), v: S.v, recs, del: [...del] };
+  for (const k of taken.del) if (typeof k !== "string") throw new TypeError(`a transaction with a key to delete of type ${k === null ? "null" : typeof k}`);
   for (const one of [commit, ...outbox]) {
-    const r = readOnce(one), k = keyOf(r);
-    if (has(k) || recs.has(k)) throw new Error(`insert of an existing key ${k} of ${x}`);
+    const r = readOnce(one);
+    plainKey(r, true);
+    const k = keyOf(r);
+    if (recs.has(k)) throw new Error(`insert of an existing key ${k} of ${x}`);
     recs.set(k, canonical(r));
   }
   return taken;
@@ -65,14 +82,27 @@ export class MemoryStore implements Store {
   }
 
   commit(x: string, expect: number, g: number, T: Txn): CommitResult {
-    if (g < this.F) return "fenced";
-    if (this.version(x) !== expect || g !== this.F) return "conflict";
+    const no = this.refuses(x, expect, g);
+    if (no) return no;
     // T applies whole or not at all: every record is encoded and every key checked (against the store and within T)
     // before anything changes, so a commit that throws leaves the store as it was; so is the instance id (an id the
     // engine's frames cannot carry exactly is refused by both stores alike)
     checkInstance(x);
-    this.apply(x, takeTxn(x, T, (k) => this.has(x, k)));
+    const t = takeTxn(x, T), since = this.refuses(x, expect, g); // (a commit or a fence that an accessor of T made)
+    if (since) return since;
+    this.checkNew(x, t);
+    this.apply(x, t);
     return "ok";
+  }
+  /** the answer to a commit that does not stand: of a fenced generation, or on another version than the store's */
+  private refuses(x: string, expect: number, g: number): CommitResult | null {
+    if (g < this.F) return "fenced";
+    if (this.version(x) !== expect || g !== this.F) return "conflict";
+    return null;
+  }
+  /** throws if `x` holds a key that the transaction inserts */
+  checkNew(x: string, t: Taken): void {
+    for (const k of t.recs.keys()) if (this.has(x, k)) throw new Error(`insert of an existing key ${k} of ${x}`);
   }
 
   /** a transaction taken, at once: the register, the inserts, the deletes (2.3). It runs no code of the caller, and does not throw */

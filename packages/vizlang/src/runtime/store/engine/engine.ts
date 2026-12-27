@@ -355,13 +355,14 @@ export class Engine implements Store {
 
   /** 6.4: the version check, the frame, the append, `fdatasync`, the writer's check, the index */
   commit(x: string, expect: number, g: number, T: Txn): CommitResult {
-    this.usable();
-    if (g < this.F) return "fenced"; // R1: a generation below the store's
-    if (this.idx.version(x) !== expect || g !== this.F) return "conflict"; // step 1: the version check (SA2), with the generation
+    const no = this.refuses(x, expect, g); // step 1
+    if (no) return no;
     // step 2: the frame, checked whole before a byte is written: an instance id the header carries exactly, every key
     // new, every record canonical JSON
     checkInstance(x);
-    const t = takeTxn(x, T, (k) => this.idx.has(x, k)); // (the caller's T is not read after this)
+    const t = takeTxn(x, T), since = this.refuses(x, expect, g); // (T is not read after this; a commit or a fence that an accessor of T made)
+    if (since) return since;
+    this.idx.checkNew(x, t);
     const frame = placed(this.size, frameOf(FT.COMMIT, x, commitBody(x, expect, g, this.o.nonce, t)));
     const ok = this.guard(() => {
       this.fs.append(this.fd, frame); // step 3
@@ -372,6 +373,14 @@ export class Engine implements Store {
     if (!ok) return "fenced"; // the frame applied if and only if the fencing run's seal covers it (E2 (b))
     this.idx.apply(x, t); // step 6
     return "ok";
+  }
+
+  /** the answer to a commit that does not stand; throws if the engine is closed or broken */
+  private refuses(x: string, expect: number, g: number): CommitResult | null {
+    this.usable();
+    if (g < this.F) return "fenced"; // R1: a generation below the store's
+    if (this.idx.version(x) !== expect || g !== this.F) return "conflict"; // the version check (SA2), with the generation
+    return null;
   }
 
   /** durable-op6.md 4.3: the name of the next segment must not exist, then the open segment must still have a name
