@@ -69,16 +69,22 @@ export function faultBudgets(service: RService): FaultBudget[] {
 }
 
 /** What a proof assumes of the parts around the component that the program does not say */
-export interface Assumption { assumption: "broker_places" | "one_state_per_key" | "dead_letter_reported"; ports: string[]; text: string }
+export interface Assumption { assumption: "broker_places" | "one_state_per_key" | "one_request_per_key" | "answer_to_its_delivery" | "one_id_per_message" | "enqueue_identity" | "dead_letter_reported"; ports: string[]; text: string }
 
 /** F9' (docs/design/f9-redelivery-proof.md): on a port with a broker the search has no refusal for want of a place of `max` (A1), and
- *  each delivery of a message meets the state that the ones before it left (A5). With `dead_letter`, `p~DeadLetter` is the report of the
+ *  each delivery of a message meets the state that the ones before it left (A5). Its runs have no copy, and no answer to another message,
+ *  that the program does not declare: the adapter keeps the requests of a key apart (A7), applies an answer to the delivery that it names (A8), and
+ *  gives each message an id of its own (A9), and hands over the broker's identity of each enqueue (A10). With `dead_letter`, `p~DeadLetter` is the report of the
  *  broker's adapter that the message was given up (A6): the broker gives no other sign of it */
 export function assumptions(service: RService): Assumption[] {
   const has = (name: string) => (service.broker && Object.hasOwn(service.broker, name) ? service.broker[name] : undefined);
   const ports = service.ports.filter((p) => has(p.name)).map((p) => p.name), dead = ports.filter((p) => has(p)!.deadLetter !== undefined);
   return ports.length ? [{ assumption: "broker_places", ports, text: `the consumer of ${ports.join(", ")} takes from its broker no more messages than the port has places for (max), so none is refused for want of a place` },
     { assumption: "one_state_per_key", ports, text: `every delivery of a message on ${ports.join(", ")} meets the state that the deliveries before it left: with several instances of the component, they share the state of a key, or a key always goes to the same one` },
+    { assumption: "one_request_per_key", ports, text: `while a request of a key on ${ports.join(", ")} has no answer, the broker's adapter sends nothing else of that key, and no request that it gave up arrives later: one that did would be a copy of a message, or a message out of its order, which the program does not declare` },
+    { assumption: "answer_to_its_delivery", ports, text: `the broker's adapter on ${ports.join(", ")} applies each answer to exactly the delivery that it names, by the receipt that the broker gave with that delivery, and to no other when the broker does not have that one any more` },
+    { assumption: "one_id_per_message", ports, text: `where the messages on ${ports.join(", ")} have ids, no two messages have the same one` },
+    { assumption: "enqueue_identity", ports, text: `where the broker behind ${ports.join(", ")} gives each enqueue of a message an identity of its own, the adapter hands it over with each delivery and each report: a message that is sent again under its old id is then known from a late request` },
     ...(dead.length ? [{ assumption: "dead_letter_reported" as const, ports: dead, text: `the broker's adapter on ${dead.join(", ")} reports each message that the broker gave up (${dead.map((p) => `${p}~DeadLetter`).join(", ")}): the runtime learns of it in no other way` }] : [])] : [];
 }
 

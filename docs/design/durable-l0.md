@@ -3502,11 +3502,11 @@ whose record is gone (`startWalks`), and a port with a request and its reply (te
 kind of port: each message that comes to the runtime itself is also played as one of a unit, and must have the same
 outcome and leave the same instance.
 
-`npm test` has 2,382 contracts, 1,392,434 worlds and 324,370 comparisons, in about three minutes. In them are, over the
+`npm test` has 2,384 contracts, 1,393,070 worlds and 324,954 comparisons, in about three minutes. In them are, over the
 rules alone, all contracts of two states with one message each way on the six kinds without a budget, a broker,
 `dedup` or dates, and one of 37 on the others; seven of the 6,949 of three states and five of the 22,972 of four, on
-each kind; and 20 written ones, each the smallest that a mutation needs. On the runtime itself are, on each kind, one
-to three contracts of two states, and the written ones. `--mutations` breaks the runtime in 54 ways, each caught: among
+each kind; and 24 written ones, each the smallest that a mutation needs. On the runtime itself are, on each kind, one
+to three contracts of two states, and the written ones. `--mutations` breaks the runtime in 57 ways, each caught: among
 them, on each kind of port, a receipt of all that is in flight. Two rules are told apart from their absence by no
 contract that was tried: that what the component's transport gave up is in the start (564 contracts), where what the
 peer's gave up leads to the same places; and that the side of a broker after a timeout names no message, where rule 9
@@ -3514,10 +3514,10 @@ does.
 
 *The room of a queue* (L0-F23) is asked of the runtime itself, with a queue of one to three, on 13 kinds, eight of them new, out of order or
 with a `dup` budget: a step is taken only where the peer has passed so much that at most `queue` are left, in every world.
-It was taken 27,877 times, and refused 6,448 times for want of that room. *By chance:* small contracts in full do not reach what
+It was taken 27,862 times, and refused 6,663 times for want of that room. *By chance:* small contracts in full do not reach what
 two messages of a kind on their way do. So each port out of order has also contracts of two to five states, with up to
 three messages each way, made from a number (`random`), and in each 30 long walks in place of all worlds: three in
-`npm test`, 400 in `--wide`. 17 of the 54 mutations are found by such a walk, one for each part of the counts of `f` and
+`npm test`, 400 in `--wide`. 17 of the 57 mutations are found by such a walk, one for each part of the counts of `f` and
 `u`, with the number of the contract that finds it. *Its limit:* a walk is a sample. Mutations of the rule 9 of the start
 were tried on about 200 contracts each and changed no answer (6.4b, "What is wider than it need be").
 *A process that is killed* between the hand-off of a unit out of order and its settlement is in test/two-services.ts

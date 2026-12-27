@@ -125,7 +125,8 @@ export function documentOf(name: string, table: WireTable, adapter: AdapterName,
   const named = (p: WirePort, report: boolean): Obj[] => (p.broker ? [
     ...(report || p.broker.letters ? [header("Message-Id", true, { type: "string" }, "the id of the message at its broker, the same at each delivery")] : []),
     header("Delivery-Count", p.broker.letters && !report, { type: "string", pattern: "^[1-9][0-9]{0,14}$" }, "how many times the broker has sent the message, this one with it"),
-    header("Enqueue-Id", false, { type: "string" }, "the broker's identity of this enqueue, another one when an old message is put on its queue again"),
+    header("Enqueue-Id", false, { type: "string" }, "the broker's identity of this enqueue, another one when an old message is put on its queue again: required of a broker that has one"),
+    ...(report ? [] : [header("Delivery-Receipt", false, { type: "string" }, "the broker's receipt of this one delivery, which comes back in Answers-Receipt with the answer to it")]),
   ] : []);
   for (const p of table.values()) {
     for (const [msg, fields] of p.messages) {

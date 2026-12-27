@@ -5,21 +5,26 @@ import crypto from "node:crypto";
 import type { Conv } from "../run/step.js";
 
 /** What names a delivery (9.2): the message's id, the broker's identity of the enqueue, and the broker's count of its sends. `e`: the runtime's
- *  own number of the message, one for each that it took as new (none: from before it had them, or a message that was over) */
-export interface Named { id?: string; enq?: string; d: number; e?: number }
+ *  own number of the message, one for each that it took as new (none: from before it had them, or a message that was over). `rec`: the broker's
+ *  receipt of this one delivery, which its answer gives back */
+export interface Named { id?: string; enq?: string; d: number; e?: number; rec?: string }
 /** What the first delivery with a count was answered, for a retry of the request (L2) */
 export interface First { outcome: string; reason?: string; state?: string }
 /** The message that the broker holds for a conversation (`rd` of the state), as the broker names it. `d`: the count of its last
  *  delivery (none: the message is from before the ledger, and its next delivery says it); `s`: an answer to that delivery has settled; `c`:
- *  what the message is (`contentOf`) */
-export interface Kept { id?: string; enq?: string; e?: number; d?: number; s?: 1; first?: First; c?: string }
+ *  what the message is (`contentOf`); `late`: it came first with a later send than the first, so it may be one that ran before and was forgotten; `was`: a
+ *  message with its id was over before; `own`: the step that took its last delivery sent its `Ack` (1; 2: and a message with its id was over before, so a
+ *  report has to name the enqueue) */
+export interface Kept { id?: string; enq?: string; e?: number; d?: number; s?: 1; first?: First; c?: string; late?: 1; was?: 1; own?: 1 | 2 }
 /** How a message ended without an `Ack` that settled as taken: given up (`dead`), an `Ack` that the next message or the broker showed to
  *  have counted (`presumed`), another message of its key in its place (`replaced`), or dropped by the broker for another reason (`dropped`) */
 export type How = "dead" | "presumed" | "replaced" | "dropped";
 /** `d`: the count of its last delivery that came; `c`: what it is (`contentOf`); `q`: its queue, of one that is `presumed` while no other message of
  *  its key has come since: until then, a dead letter of it is in its place; `inferred`: the next message of its key made its dead letter, and its report
  *  has not come yet */
-export interface Over { how: How | "ack"; d: number; first?: First; c?: string; q?: string; inferred?: 1 }
+export interface Over { how: How | "ack"; d: number; first?: First; c?: string; q?: string; inferred?: 1; e?: number; own?: 1 | 2 }
+/** The end `how` of the message that was held */
+export const endOf = (k: Kept, how: Over["how"], d: number): Over => ({ how, d, ...(k.first ? { first: k.first } : {}), ...(k.c !== undefined ? { c: k.c } : {}), ...(k.e !== undefined ? { e: k.e } : {}), ...(k.own ? { own: k.own } : {}) });
 /** An answer on its way: the delivery that it answers. `off`: the queue that it left before it settled, at a contract timeout or since a later
  *  message of the peer, or a later answer that settled, says that the peer has passed it */
 export interface Answered extends Named { ack: boolean; off?: string }
@@ -31,7 +36,7 @@ export interface Ledger {
   work: Map<string, Named>;
   /** by the identity that the transport settles them by */
   ans: Map<string, Answered>;
-  /** the messages that are over, by port, id and enqueue: with an `Ack` that settled as taken, and in another way */
+  /** the messages that are over, by port, id, enqueue and content: with an `Ack` that settled as taken, and in another way */
   done: Map<string, Over>;
   dead: Map<string, Over>;
   /** the sends that reached no step, by the place of the `loss` budget that they spend */
@@ -63,34 +68,39 @@ export const ledgerOf = (d: LedgerData): Ledger => ({ kept: new Map(d.kept), wor
 /** What a message is, for the ledger to tell when its broker uses one id for two: its queue (the port and the key), its name and its fields */
 export const contentOf = (qk: string, msg: string, fields: readonly unknown[]): string => crypto.createHash("sha256").update(JSON.stringify([qk, msg, fields])).digest("base64").slice(0, 22);
 
-const overKey = (i: number, id: string, enq?: string) => `${i}|${JSON.stringify([id, enq ?? null])}`;
-/** The message `id` of port `i` among those that are over: with the same enqueue, where both have one */
-export function overOf(those: Map<string, Over>, i: number, id: string, enq?: string): Over | undefined {
-  const x = those.get(overKey(i, id, enq)) ?? (enq !== undefined ? those.get(overKey(i, id)) : undefined);
-  if (x || enq !== undefined) return x;
+const overKey = (i: number, id: string, enq?: string, c?: string) => `${i}|${JSON.stringify([id, enq ?? null, c ?? null])}`;
+/** The messages `id` of port `i` among those that are over, the last one first: with their enqueue and the message, which is `c` or not known to be another.
+ *  (A broker can use one id for two messages, which it is told of: each has its own place here) */
+function* namedSo(those: Map<string, Over>, i: number, id: string, c?: string): Generator<[key: string, enq: string | undefined, x: Over]> {
   const from = `${i}|[${JSON.stringify(id)},`;
-  return [...those].reverse().find(([k]) => k.startsWith(from))?.[1];
+  for (const [k, x] of [...those].reverse()) if (k.startsWith(from) && (c === undefined || x.c === undefined || x.c === c)) yield [k, (JSON.parse(k.slice(k.indexOf("|") + 1)) as (string | null)[])[1] ?? undefined, x];
+}
+/** The message `id` of port `i` among those that are over: with the same enqueue, where both have one, and the same content `c` */
+export function overOf(those: Map<string, Over>, i: number, id: string, enq?: string, c?: string): Over | undefined {
+  const all = [...namedSo(those, i, id, c)];
+  return (enq === undefined ? all[0] : all.find(([, e]) => e === enq) ?? all.find(([, e]) => e === undefined))?.[2];
 }
 /** Whether that is the same enqueue of it, and known to be */
-export const sameEnqueue = (those: Map<string, Over>, i: number, id: string, enq?: string): boolean => enq !== undefined && those.has(overKey(i, id, enq));
+export const sameEnqueue = (those: Map<string, Over>, i: number, id: string, enq?: string, c?: string): boolean => enq !== undefined && [...namedSo(those, i, id, c)].some(([, e]) => e === enq);
+/** Whether the ledger has the id `id` of port `i` for another message than `c` */
+export const anothers = (l: Ledger, i: number, id: string, c: string): boolean => [...l.kept].some(([k, x]) => k.startsWith(`${i}|`) && x.id === id && x.c !== undefined && x.c !== c)
+  || [l.done, l.dead].some((those) => [...namedSo(those, i, id)].some(([, , x]) => x.c !== undefined && x.c !== c));
 /** Another message has come on the queue `qk`: a dead letter of one that was presumed there has no place any more */
 export function passed(l: Ledger, qk: string): void {
   for (const [k, { q, ...x }] of l.dead) if (q === qk) l.dead.set(k, x);
 }
 /** The message is over (it is among the others no more) */
 export function isOver(l: Ledger, i: number, id: string, enq: string | undefined, x: Over): void {
-  const k = overKey(i, id, enq), those = x.how === "ack" ? l.done : l.dead;
-  l.done.delete(k);
-  l.dead.delete(k);
-  those.set(k, x);
+  notOver(l, i, id, enq, x.c);
+  const those = x.how === "ack" ? l.done : l.dead;
+  those.set(overKey(i, id, enq, x.c), x);
   let n = 0;
   for (const o of those.keys()) if (o.startsWith(`${i}|`)) n++;
   if (n > OVER_KEEP) for (const o of those.keys()) if (o.startsWith(`${i}|`)) { those.delete(o); break; }
 }
 /** The message `id` is new again: it is over no more */
-export function notOver(l: Ledger, i: number, id: string, enq?: string): void {
-  l.done.delete(overKey(i, id, enq));
-  l.dead.delete(overKey(i, id, enq));
+export function notOver(l: Ledger, i: number, id: string, enq?: string, c?: string): void {
+  for (const those of [l.done, l.dead]) for (const [k, e] of [...namedSo(those, i, id, c)]) if (e === enq) those.delete(k);
 }
 
 /** What the adapter says of a report (9.5) */
@@ -101,18 +111,18 @@ export interface Places { places: number; at: number }
 
 // ---- the same over HTTP (9.2, 9.5, 9.7), for both adapters
 
-/** What a delivery's headers say of it: `Delivery-Count`, from 1, and `Enqueue-Id`. It throws for a count that is none */
-export function sendOf(h: Record<string, string | string[] | undefined>): { delivery?: number; enqueued?: string } {
-  const n = h["delivery-count"], e = h["enqueue-id"];
+/** What a delivery's headers say of it: `Delivery-Count`, from 1, `Enqueue-Id` and `Delivery-Receipt`. It throws for a count that is none */
+export function sendOf(h: Record<string, string | string[] | undefined>): { delivery?: number; enqueued?: string; receipt?: string } {
+  const n = h["delivery-count"], e = h["enqueue-id"], r = h["delivery-receipt"];
   if (n !== undefined && !(typeof n === "string" && /^[1-9]\d{0,14}$/.test(n))) throw new Error("Delivery-Count is the broker's count of its sends of the message, a whole number from 1");
-  return { ...(n !== undefined ? { delivery: Number(n) } : {}), ...(typeof e === "string" ? { enqueued: e } : {}) };
+  return { ...(n !== undefined ? { delivery: Number(n) } : {}), ...(typeof e === "string" ? { enqueued: e } : {}), ...(typeof r === "string" ? { receipt: r } : {}) };
 }
 /** The free places as a header, of an answer to a delivery or a report and of a message to the broker */
 export const placesHeader = (p: Places | undefined): Record<string, string> => (p ? { places: `${p.places}; at=${p.at}` } : {});
 /** The headers of an `Ack` or a `Nack` to a broker: the delivery that it answers. `own`: the message's id as its adapter gave it */
-export const answersHeaders = (o: { answers?: { id?: string; enqueued?: string; delivery: number; stale: boolean }; places?: Places }, own: (id: string) => string): Record<string, string> => ({
+export const answersHeaders = (o: { answers?: { id?: string; enqueued?: string; receipt?: string; delivery: number; stale: boolean }; places?: Places }, own: (id: string) => string): Record<string, string> => ({
   ...(o.answers ? {
-    ...(o.answers.id !== undefined ? { "answers-id": own(o.answers.id) } : {}), ...(o.answers.enqueued !== undefined ? { "answers-enqueue": o.answers.enqueued } : {}),
+    ...(o.answers.id !== undefined ? { "answers-id": own(o.answers.id) } : {}), ...(o.answers.enqueued !== undefined ? { "answers-enqueue": o.answers.enqueued } : {}), ...(o.answers.receipt !== undefined ? { "answers-receipt": o.answers.receipt } : {}),
     "answers-delivery": String(o.answers.delivery), "answers-stale": String(o.answers.stale),
   } : {}), ...placesHeader(o.places) });
 /** Whether the broker's answer to an `Ack` or a `Nack` says that it does not have the message any more: a 2xx with `{"outcome":"unknown"}` */

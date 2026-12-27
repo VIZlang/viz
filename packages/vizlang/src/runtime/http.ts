@@ -21,12 +21,13 @@
 //                    the open exchange's is stale, and is discarded.
 // On a port with `redeliver` (docs/design/f9-redelivery-proof.md, section 9) the client is the broker's adapter:
 //   Delivery-Count   the broker's count of its sends of the message, from 1 (required with `dead_letter`, as Message-Id is)
-//   Enqueue-Id       the broker's identity of this enqueue, if it has one
+//   Enqueue-Id       the broker's identity of this enqueue, required of a broker that has one
+//   Delivery-Receipt the broker's receipt of this one delivery, which comes back with its answer
 //   POST {base}/v0/{entity}/{port}/{Msg}/~DeadLetter  reports that the broker ended the message without an `Ack`: the headers and the body of
 //                    the delivery, and Reason: limit (or none), expired, purged or rejected. 200 dead_letter, ended or ignored
 //   GET {base}/v0/{entity}/{port}/~places             {"places", "at"}: how many messages the adapter may ask for. Every answer to it, and
 //                    every message to the broker, has the header Places with the two
-// Its `Ack` and `Nack` go out with Answers-Id, Answers-Delivery, Answers-Enqueue and Answers-Stale. The broker answers 200, 200
+// Its `Ack` and `Nack` go out with Answers-Id, Answers-Delivery, Answers-Enqueue, Answers-Receipt and Answers-Stale. The broker answers 200, 200
 // {"outcome": "unknown"} for a message that it does not have, or 410 for an answer that it refuses: the message is still there.
 // For a `per` component, {entity} is the instance key ("#" is added in front unless it is there).
 // Responses: 200 {"outcome": "received" | "discarded" | "replayed", "events", "sent"}; 409 {"outcome": "rejected",
@@ -741,7 +742,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       // (a port whose conversation is not the caller's to name reads no Conversation-Key: it does not make a retry another request; a report is never answered from here)
       const { was, keep } = kept(JSON.stringify([entity, port]), report ? {} : names, runtime.needsKey(port) && typeof ckey === "string" ? ckey : null, content);
       // (F9', 9.8: a redelivery of a broker, a message sent again after its end, or another one with its id, is no retry of the request, and goes to the step)
-      if (was && !(broker && mid !== undefined && runtime.sentAgainNow(entity, port, { id: mid, ...(typeof ckey === "string" ? { key: ckey } : {}), ...send, what: { msg, values } }))) { reply(was.status, was.body, was.headers); return; }
+      if (was && !(broker && mid !== undefined && runtime.sentAgainNow(entity, port, { id: mid, ...(typeof ckey === "string" ? { key: ckey } : {}), ...send, what: { msg, values } }, was.other))) { reply(was.status, was.body, was.headers); return; }
       let d: Delivery;
       try {
         const of = { ...(mid !== undefined ? { id: mid } : {}), ...(typeof ckey === "string" ? { key: ckey } : {}), ...send };
@@ -1826,7 +1827,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     }
     runtime.receive(entity, port, m.msg, m.values, { ...asks, ...t.send, ...(bare.length ? { id: ids[0] } : {}), retry: bare.length > 0 && t.provided, ack: (d, replayed) => {
       if (!replayed) t.met(d);
-      ack(statusOf(d), t.body(d), headers(d, replayed));
+      ack(statusOf(d), t.body(d), headers(d, replayed || d.replayed));
     } });
   };
 
@@ -1926,7 +1927,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       const p = runtime.inner.service.portByName.get(port);
       if (!p) { reply(400, { error: `no port '${port}'` }); return; }
       // (a unit has no count of a broker's sends, which a port with `dead_letter` needs: f9-redelivery-proof.md 9.9)
-      if (unit && runtime.inner.service.broker?.[port]?.deadLetter !== undefined) { reply(404, { error: `not found: port '${port}' has 'dead_letter', and takes one delivery for each request: POST /v0/{entity}/${port}/{message}` }); return; }
+      if (unit && runtime.inner.service.broker?.[port]?.deadLetter !== undefined) { reply(404, { error: `not found: port '${port}' has 'dead_letter', and takes one delivery for each request: POST /v0/{entity}/{port}/{message}` }); return; }
       const sender = peerOf(mq);
       if (!sender) return;
       const ckey = req.headers["conversation-key"];

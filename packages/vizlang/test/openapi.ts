@@ -586,7 +586,7 @@ function operationsOf(doc: Doc, p: Program, adapter: Adapter): string | null {
     const broker = p.pair.service.broker?.[port.name], letters = broker?.deadLetter !== undefined, idem = port.provided ? ["header Idempotency-Key"] : [];
     for (const m of its) {
       const body = wireM.wireFields(port, m).length ? "a body" : "a body or none";
-      want[`post ${base}/${m.name}`] = says(body, [path, ...key, contract, `header Message-Id${letters ? "!" : ""}`, ...(broker ? [`header Delivery-Count${letters ? "!" : ""}`, "header Enqueue-Id"] : []), ...idem]);
+      want[`post ${base}/${m.name}`] = says(body, [path, ...key, contract, `header Message-Id${letters ? "!" : ""}`, ...(broker ? [`header Delivery-Count${letters ? "!" : ""}`, "header Enqueue-Id", "header Delivery-Receipt"] : []), ...idem]);
       if (broker) want[`post ${base}/${m.name}/~DeadLetter`] = says(body, [path, ...key, contract, "header Message-Id!", "header Delivery-Count", "header Enqueue-Id", `header Reason${letters ? "" : "!"}`, ...idem]);
     }
     if (broker) want[`get ${base}/~places`] = says("no body", [path, ...(own ? key : []), contract]);

@@ -78,7 +78,7 @@ export interface Taken {
   body: (d: Delivery) => Record<string, unknown>;
   met: (d: Delivery) => void;
   /** F9': what a broker's adapter says of the delivery; and, of a report that the message ended, why */
-  send?: { delivery?: number; enqueued?: string };
+  send?: { delivery?: number; enqueued?: string; receipt?: string };
   report?: { reason?: Reason };
 }
 /** What `serveDurable` does its own way with a request: its answers are signed, its peers known by their signature, its instances in
@@ -132,7 +132,7 @@ export function keptAnswers(keys: boolean) {
     const { idem, retry } = names, slot = retry === undefined ? null : hash([retry, conv]);
     const was = slot === null ? undefined : all.get(place)?.get(slot) ?? last.get(place)?.get(slot);
     return {
-      was: was && was.h !== h ? { status: 409, body: JSON.stringify({ outcome: "rejected", code: "runtime.id_reuse", error: `${idem === undefined ? "Message-Id" : "Idempotency-Key"} names another request` }), headers: {} as Record<string, string> }
+      was: was && was.h !== h ? { status: 409, body: JSON.stringify({ outcome: "rejected", code: "runtime.id_reuse", error: `${idem === undefined ? "Message-Id" : "Idempotency-Key"} names another request` }), other: true as const, headers: {} as Record<string, string> }
         : was && { status: was.status, body: was.body, headers: { "idempotent-replayed": "true" } as Record<string, string> },
       // only a step the runtime took is kept for a key. A refused step (a violation, runtime.reentrant_delivery included) and a deferred opening
       // changed nothing and recorded nothing, not even the message's id: like a thrown step, they are not kept, and the
@@ -394,7 +394,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
         const { was, keep } = kept(JSON.stringify([entity, port, ...by]), ended ? {} : { idem, retry }, runtime.needsKey(port) ? key ?? null : null, content);
         const named = id === undefined ? undefined : asks ? JSON.stringify([...by, id]) : id;
         // (F9', 9.8: a redelivery of a broker, a message sent again after its end, or another one with its id, is no retry of the request, and goes to the step)
-        if (was && !(send && named !== undefined && runtime.sentAgainNow(entity, port, { id: named, ...(key !== undefined ? { key } : {}), ...send, what: { msg: event, values } }))) { answer(was.status, was.body, was.headers); return; }
+        if (was && !(send && named !== undefined && runtime.sentAgainNow(entity, port, { id: named, ...(key !== undefined ? { key } : {}), ...send, what: { msg: event, values } }, was.other))) { answer(was.status, was.body, was.headers); return; }
         let d: Delivery;
         try {
           const of = { ...who, ...(named !== undefined ? { id: named } : {}), ...(key !== undefined ? { key } : {}), ...send };
