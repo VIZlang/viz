@@ -15,9 +15,9 @@
 //   tmp-G-NONCE-NAME    a temporary file of run G, made whole before it is linked to NAME
 import crypto from "node:crypto";
 import { canonical, type Json } from "../canonical.js";
-import { MemoryStore } from "../memory.js";
-import { checkInstance, keyOf, outboxOf, type CommitResult, type FenceResult, type Look, type RecordKey, type Snapshot, type StateRecord, type Store, type StoredRecord, type Txn } from "../types.js";
-import { FT, classify, encodeFrame, placed, scan, validAfter, type Frame } from "./frame.js";
+import { MemoryStore, takeTxn, type Taken } from "../memory.js";
+import { checkInstance, outboxOf, type CommitResult, type FenceResult, type Look, type RecordKey, type Snapshot, type StateRecord, type Store, type StoredRecord, type Txn } from "../types.js";
+import { FT, classify, encodeFrame, frameOf, placed, scan, validAfter, type Frame } from "./frame.js";
 import { CopyFS, codeOf, type EngineFS } from "./fs.js";
 
 const pad = (n: number): string => String(n).padStart(6, "0");
@@ -46,7 +46,14 @@ export interface Report { notices: string[]; quarantined: { x: string; file: str
 interface SegBody { g: number; nonce: string; store: string; seal?: number }
 interface Seg { n: number; buf: Uint8Array; frames: Frame[]; bad: number }
 
-/** apply a transaction to the index: the register, the inserts, the deletes (2.3) */
+/** the body of a COMMIT frame: the canonical text of `{ x, expect, g, nonce, T }` for the T that was taken, in pieces, none of which is
+ *  encoded again (the fields are in the order of their names) */
+function commitBody(x: string, expect: number, g: number, nonce: string, t: Taken): string[] {
+  const [commit, ...outbox] = t.recs.values();
+  return ['{"T":{"commit":', commit!, `,"del":${canonical(t.del)},"outbox":[`, ...outbox.flatMap((o, i) => (i ? [",", o] : [o])),
+    '],"state":', t.reg, `},"expect":${canonical(expect)},"g":${canonical(g)},"nonce":${canonical(nonce)},"x":${canonical(x)}}`];
+}
+/** apply a transaction of the log to the index: the register, the inserts, the deletes (2.3) */
 function apply(idx: MemoryStore, x: string, T: Txn): void {
   idx.write(x, T.state);
   for (const r of [T.commit, ...T.outbox]) idx.insert(x, r);
@@ -348,19 +355,15 @@ export class Engine implements Store {
 
   /** 6.4: the version check, the frame, the append, `fdatasync`, the writer's check, the index */
   commit(x: string, expect: number, g: number, T: Txn): CommitResult {
-    this.usable();
-    if (g < this.F) return "fenced"; // R1: a generation below the store's
-    if (this.idx.version(x) !== expect || g !== this.F) return "conflict"; // step 1: the version check (SA2), with the generation
+    const no = this.refuses(x, expect, g); // step 1
+    if (no) return no;
     // step 2: the frame, checked whole before a byte is written: an instance id the header carries exactly, every key
     // new, every record canonical JSON
     checkInstance(x);
-    const keys = new Set<RecordKey>();
-    for (const r of [T.commit, ...T.outbox]) {
-      const k = keyOf(r);
-      if (this.idx.has(x, k) || keys.has(k)) throw new Error(`insert of an existing key ${k} of ${x}`);
-      keys.add(k);
-    }
-    const frame = placed(this.size, encodeFrame(FT.COMMIT, x, { x, expect, g, nonce: this.o.nonce, T } as unknown as Json));
+    const t = takeTxn(x, T), since = this.refuses(x, expect, g); // (T is not read after this; a commit or a fence that an accessor of T made)
+    if (since) return since;
+    this.idx.checkNew(x, t);
+    const frame = placed(this.size, frameOf(FT.COMMIT, x, commitBody(x, expect, g, this.o.nonce, t)));
     const ok = this.guard(() => {
       this.fs.append(this.fd, frame); // step 3
       this.size += frame.length;
@@ -368,8 +371,16 @@ export class Engine implements Store {
       return this.writerCheck(); // step 5
     });
     if (!ok) return "fenced"; // the frame applied if and only if the fencing run's seal covers it (E2 (b))
-    apply(this.idx, x, T); // step 6
+    this.idx.apply(x, t); // step 6
     return "ok";
+  }
+
+  /** the answer to a commit that does not stand; throws if the engine is closed or broken */
+  private refuses(x: string, expect: number, g: number): CommitResult | null {
+    this.usable();
+    if (g < this.F) return "fenced"; // R1: a generation below the store's
+    if (this.idx.version(x) !== expect || g !== this.F) return "conflict"; // the version check (SA2), with the generation
+    return null;
   }
 
   /** durable-op6.md 4.3: the name of the next segment must not exist, then the open segment must still have a name

@@ -70,6 +70,7 @@ export class FaultyStore implements Store {
     }
     this.faults++;
     if (!this.allowed(g)) return p.kind === "stale" ? "ok" : p.answer; // SA2g: nothing of it applies
+    // (so T is read twice, for the `ops` a plan sees and for this copy, by design: only the copy is applied)
     // T encoded whole before any operation applies (a T that is not JSON throws and changes nothing; once encoded, no
     // operation throws, so `stale` applies whole), and its operations taken from that copy: a later change of the
     // caller's T changes no operation, applied now or kept for `land`
