@@ -33,8 +33,8 @@ const sleep = (ms: number) => new Promise<void>((r) => { setTimeout(r, ms); });
 const PATIENCE = 25_000;
 let patience = PATIENCE;
 const until = async (done: () => boolean) => { for (const t = performance.now(); !done();) { if (performance.now() - t > patience) return false; await sleep(2); } return true; };
-/** whether `p` resolves in that time; then a turn more, in which a loss is told (`onLost`) */
-const soon = (p: Promise<unknown>) => Promise.race([p.then(() => new Promise<boolean>((r) => { setImmediate(r, true); })), sleep(patience).then(() => false)]);
+/** whether `p` resolves in that time */
+const soon = (p: Promise<unknown>) => Promise.race([p.then(() => true), sleep(patience).then(() => false)]);
 /** A case ends in its time, well or not: one that stands still fails, and says which it is */
 const later = setTimeout;
 const inTime = async (what: () => string, s: number, run: Promise<unknown>) => {
@@ -342,7 +342,6 @@ async function operator(h: H) {
     try {
       s.runtime.receive("e", "cli", "Go", []);
       await s.idle();
-      await new Promise((r) => { setImmediate(r); }); // (a loss is told a turn after it)
       must(/^settled/.test(await said!) && p.got.filter((m) => m !== "Z").join("") === "B" && lost.length === (as === "lost" ? 1 : 0), `settleMessage as ${as} at the first try: ${await said}; the peer got ${p.got.join("")}; lost ${json(lost)}`);
     } finally { await s.close(); await p.close(); }
   }
@@ -935,7 +934,7 @@ const MUTANTS = [
   M("pace", "a refusal is told late", "(over && !refused) || tries", "tries"),
   M("pace", "a refusal is told at each try", "        refused ||= over;\n", ""),
   M("pace", "a close does not say that a try may be taken", "${open ? \" (a try", "${!open ? \" (a try"),
-  M("closing", "the close waits for no try", "do { await idle(); await new Promise((r) => { setImmediate(r); }); } while (pending.size || untold);", "await new Promise((r) => { setImmediate(r); });"),
+  M("closing", "the close waits for no try", "      await idle();\n    },", "      await apart.over();\n    },"),
   M("operator", "the operator's word does not end a wait", "      turn.cut.abort();\n      turn.ended?.();\n", "      turn.cut.abort();\n"),
   M("operator", "the operator's word does not end a try", "      turn.cut.abort();\n", ""),
   M("operator", "the operator's word while peers is read is not heard", "      if (turn.word) break;\n      if (settledBy(flight))", "      if (settledBy(flight))"),

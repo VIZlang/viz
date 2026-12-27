@@ -348,6 +348,48 @@ async function turns(mod: Mod, g: Any, must: (ok: boolean, what: string) => void
     await s.close();
     must(calls === most && calls === k, `${mode}: close, while onLost sends again what is lost: ${k} messages are lost, and onLost was called ${calls} times when close resolves`);
   }
+  // `idle`, `settled` and `settleMessage` resolve once `onLost` was called: what its fallback delivered is in the state that the host then
+  // exports, as docs/spec.md has a host take an instance out; and an onLost that awaits them does not wait for itself
+  const silent = net.createServer((c) => { c.on("error", () => {}); }).listen(0, "127.0.0.1");
+  await new Promise<void>((r) => { silent.once("listening", r); });
+  for (const mode of ["serveHttp", "serveHttp, authenticated"] as Mode[]) for (const by of ["idle", "settled", "settleMessage"] as const) {
+    let calls = 0, k = 0, within: Promise<unknown> | undefined;
+    const host: Any = { clock: () => 1000, counters: { L: () => 5 }, externals: { ok: () => true }, instanceKey: (e: string) => `#${e}`, fresh: () => "#f", onNotice: () => {}, onBreach: () => {}, onViolation: () => {}, schedule: () => { if (by === "idle") throw new Error(DOWN); }, unschedule: () => {} };
+    const step = (msg: string): Any => s.runtime.receive("e", "u", msg, [], { id: String(++k) });
+    let told = 0;
+    const s: Any = await mod.H.serveHttp(g, host, { peers: by === "settleMessage" ? { b: `http://127.0.0.1:${(silent.address() as net.AddressInfo).port}` } : {}, onError: () => { told++; }, ...(AUTH.includes(mode) ? { authenticate: () => "me" } : {}),
+      onLost: (o: Any) => { calls++; step("Arm"); within = Promise.all([s.idle(), s.settled(o.id)]); } } as Any);
+    const id = step("Go").sent[0].id as string;
+    if (by === "settleMessage") await turn();
+    await (by === "idle" ? s.idle() : by === "settled" ? s.settled(id) : s.settleMessage(id, "lost", "the operator's word"));
+    const at = calls, errors = told, state = s.runtime.exportInstance("e");
+    s.runtime.importInstance("e", null);
+    for (let i = 0; i < 3; i++) await turn();
+    s.runtime.importInstance("e", state);
+    const n = s.runtime.snapshot("e").variables.n;
+    must(at === 1 && n === 2, `${mode}: a message is lost, then ${by} resolves: onLost was called ${at} times, and once the instance is taken out and put back it has taken ${n} messages of 2`);
+    if (by === "idle") must(errors === 1, `${mode}: a fallback whose schedule is down, then idle resolves: onError was called ${errors} times`);
+    const ends = await Promise.race([Promise.resolve(within).then(() => true), wait(2000).then(() => false)]);
+    must(ends, `${mode}: an onLost that awaits idle and settled of its own message, by ${by}: they never resolve`);
+    await s.close();
+  }
+  silent.close();
+  // a step that the host takes while `close` waits, whose schedule throws: `onError` has it when close resolves
+  for (const mode of HTTP) {
+    let calls = 0, left = 0, lost = 0, k = 0, s: Any;
+    const step = (msg: string) => { s.runtime.receive("e", "u", msg, [], { id: String(++k) }); };
+    const host: Any = { clock: () => 1000 + k, counters: { L: () => 5 }, externals: { ok: () => true }, instanceKey: (e: string) => `#${e}`, fresh: () => "#f", onNotice: () => {}, onBreach: () => {}, onViolation: () => {}, schedule: () => { throw new Error(DOWN); } };
+    const o: Any = { peers: {}, onError: () => { calls++; if (left) { left--; step("Arm"); } }, onLost: () => { lost++; step("Arm"); }, ...(AUTH.includes(mode) ? { authenticate: () => "me" } : {}) };
+    s = DURABLE.includes(mode) ? await mod.H.serveDurable(g, { store: new mod.M.MemoryStore(), generation: 1, peerAuth: "none", ...host, ...o }) : await mod.H.serveHttp(g, host, o);
+    if (!DURABLE.includes(mode)) {
+      step("Go"); await s.close();
+      must(lost === 1 && calls === 1, `${mode}: close, while an onLost takes a step whose schedule is down: onLost is called ${lost} times and onError ${calls} when close resolves`);
+      s = await mod.H.serveHttp(g, host, o); calls = 0;
+    }
+    left = 3; step("Arm");
+    await s.close({ stop: false }); // (a run that has stopped takes no step)
+    must(calls === 4, `${mode}: close, while onError takes a step again whose schedule is down: onError is called ${calls} times of 4 when close resolves`);
+  }
   // `ended` of a transport that asks, after an answer whose commit failed, whether its attempt goes on, while the store cannot be read: it wakes
   // the instance, which hands the unit to an attempt that ends so too
   {
@@ -590,16 +632,22 @@ const MUTATIONS: Mutation[] = [
   { name: "the caller is not told that the step was taken", fails: "the delivery undefined", file: INDEX, from: "    if (d && hold.met) hold.taken = { e, d };\n", to: "", modes: [], parts: ["taken"] },
   { name: "any error has the delivery of the last step", fails: "another error, or another instance, has the delivery", file: INDEX, from: "return t && Object.is(t.e, e) ? t.d : undefined;", to: "return t ? t.d : undefined;", modes: [], parts: ["taken"] },
   { name: "the second error of a step is told to nobody", fails: "the second error of a step is told by []", file: INDEX, from: "for (const m of met.slice(1)) if (!work || m !== hook) line(", to: "for (const m of met.slice(1)) if (!work || m !== hook) void (", modes: [], parts: ["taken"] },
-  { name: "what onViolation throws is the answer of serveDurable", fails: "whose onViolation throws, is answered 500", file: HTTP_TS, from: "  const { guarded, within, during } = hookGuard(opts, (e) => isA(e, RunStopped) || isA(e, StoreBreach));", to: "  const { guarded, within, during } = hookGuard(opts, () => true);", modes: [], parts: ["rest"] },
+  { name: "what onViolation throws is the answer of serveDurable", fails: "whose onViolation throws, is answered 500", file: HTTP_TS, from: "  const { guarded, within, during } = hookGuard(opts, apart, (e) => isA(e, RunStopped) || isA(e, StoreBreach));", to: "  const { guarded, within, during } = hookGuard(opts, apart, () => true);", modes: [], parts: ["rest"] },
   { name: "a notice of the runtime over serveHttp is heard by two layers", fails: "a notice of the runtime whose onNotice rejects: ", file: HTTP_TS, from: "{ if (tell) tell.call(rt, text); else line(`viz runtime: ${text}`); }; }", to: "(tell ? tell.call(rt, text) : line(`viz runtime: ${text}`)); }", modes: [], parts: ["alone"] },
   { name: "what schedule throws at the host's own step is not given to onError", fails: "the host's own step whose schedule throws, with onError: told by []", file: HTTP_TS, from: "else if ((hook === \"schedule\" || hook === \"unschedule\") && heldBy(opts, \"onError\"))", to: "else if (!hook)", modes: [], parts: ["alone"] },
-  { name: "the same is given to onError within the step", fails: "the host's own step whose schedule throws, with onError: told by", file: HTTP_TS, from: "setImmediate(() => { reportOf(opts, args[0] as Scheduled, err); });", to: "reportOf(opts, args[0] as Scheduled, err);", modes: [], parts: ["alone"] },
-  { name: "what schedule throws is given to onError with no turn between", fails: "steps the instance again while its schedule is down is called 0, 50, 50, 50 times", file: HTTP_TS, from: "setImmediate(() => { reportOf(opts, args[0] as Scheduled, err); });", to: "queueMicrotask(() => { reportOf(opts, args[0] as Scheduled, err); });", modes: [], parts: ["turns"] },
-  { name: "so is what the clock throws as a timer is armed", fails: "steps the instance again while its clock is down is called 0, 50, 50, 50 times", file: HTTP_TS, from: "setImmediate(() => { reportOf(opts, t, e); });", to: "queueMicrotask(() => { reportOf(opts, t, e); });", modes: [], parts: ["turns"] },
-  { name: "what the clock throws as a timer is armed is told to nobody after close", fails: "a step whose clock is down, then close, in a timer's turn: onError is called 0 times", file: HTTP_TS, from: "setImmediate(() => { reportOf(opts, t, e); });", to: "setImmediate(() => { if (!closed) reportOf(opts, t, e); });", modes: [], parts: ["turns"] },
-  { name: "close of serveDurable does not wait for the reports", fails: "serveDurable: a step whose schedule is down, then close, in a", file: HTTP_TS, from: "server.close(() => { setImmediate(resolve); });", to: "server.close(() => { resolve(); });", modes: [], parts: ["turns"] },
-  { name: "onLost is called with no turn between", fails: "whose message is lost again, is called 0, 50, 50, 50 times", file: HTTP_TS, from: "    setImmediate(() => {\n      untold--;", to: "    queueMicrotask(() => {\n      untold--;", modes: [], parts: ["turns"] },
-  { name: "close does not wait for the losses to be told", fails: "close, while onLost sends again what is lost: ", file: HTTP_TS, from: "while (pending.size || untold);", to: "while (pending.size);", modes: [], parts: ["turns"] },
+  { name: "the same is given to onError within the step", fails: "the host's own step whose schedule throws, with onError: told by", file: HTTP_TS, from: "apart.soon(() => { reportOf(opts, args[0] as Scheduled, err); });", to: "reportOf(opts, args[0] as Scheduled, err);", modes: [], parts: ["alone"] },
+  { name: "what schedule throws is given to onError with no turn between", fails: "steps the instance again while its schedule is down is called 0, 50, 50, 50 times", file: HTTP_TS, from: "apart.soon(() => { reportOf(opts, args[0] as Scheduled, err); });", to: "queueMicrotask(() => { reportOf(opts, args[0] as Scheduled, err); });", modes: [], parts: ["turns"] },
+  { name: "so is what the clock throws as a timer is armed", fails: "steps the instance again while its clock is down is called 0, 50, 50, 50 times", file: HTTP_TS, from: "apart.soon(() => { reportOf(opts, t, e); });", to: "queueMicrotask(() => { reportOf(opts, t, e); });", modes: [], parts: ["turns"] },
+  { name: "what the clock throws as a timer is armed is told to nobody after close", fails: "a step whose clock is down, then close, in a timer's turn: onError is called 0 times", file: HTTP_TS, from: "apart.soon(() => { reportOf(opts, t, e); });", to: "apart.soon(() => { if (!closed) reportOf(opts, t, e); });", modes: [], parts: ["turns"] },
+  { name: "close of serveDurable does not wait for the reports", fails: "serveDurable: a step whose schedule is down, then close, in a", file: HTTP_TS, from: "server.close(() => { void apart.over().then(resolve); });", to: "server.close(() => { resolve(); });", modes: [], parts: ["turns"] },
+  { name: "onLost is called with no turn between", fails: "whose message is lost again, is called 0, 50, 50, 50 times", file: HTTP_TS, from: "    apart.soon(() => {\n      const n", to: "    queueMicrotask(() => {\n      const n", modes: [], parts: ["turns"] },
+  { name: "close does not wait for the losses to be told", fails: "close, while onLost sends again what is lost: ", file: HTTP_TS, from: "    apart.soon(() => {\n      const n =", to: "    setImmediate(() => {\n      const n =", modes: [], parts: ["turns"] },
+  { name: "idle does not wait for the losses to be told", fails: "a message is lost, then idle resolves: onLost was called 0 times", file: HTTP_TS, from: "    idle,\n    async settled", to: "    async idle() { while (pending.size) await Promise.allSettled([...pending.values()].flat()); },\n    async settled", modes: [], parts: ["turns"] },
+  { name: "settled does not wait for the loss to be told", fails: "a message is lost, then settled resolves: onLost was called 0 times", file: HTTP_TS, from: "await Promise.all(pending.get(id) ?? []); await lossTold(id);", to: "await Promise.all(pending.get(id) ?? []);", modes: [], parts: ["turns"] },
+  { name: "nor does settleMessage", fails: "a message is lost, then settleMessage resolves: onLost was called 0 times", file: HTTP_TS, from: "      await pending.get(id)?.[0];\n      await lossTold(id);", to: "      await pending.get(id)?.[0];", modes: [], parts: ["turns"] },
+  { name: "settled waits for the onLost that awaits it", fails: "an onLost that awaits idle and settled of its own message, by idle: they never resolve", file: HTTP_TS, from: "else untold.delete(o.id);", to: "else setTimeout(() => { untold.delete(o.id); }, 4000);", modes: [], parts: ["turns"] },
+  { name: "close of serveHttp does not wait for what is reported meanwhile", fails: "serveHttp: close, while an onLost takes a step whose schedule is down", file: HTTP_TS, from: "      await idle();\n    },", to: "      do { await Promise.allSettled([...pending.values()].flat()); await aTurn(); } while (pending.size || untold.size);\n    },", modes: [], parts: ["turns"] },
+  { name: "nor does that of serveDurable", fails: "serveDurable: close, while onError takes a step again", file: HTTP_TS, from: "server.close(() => { void apart.over().then(resolve); });", to: "server.close(() => { setImmediate(resolve); });", modes: [], parts: ["turns"] },
   { name: "ended is called with no turn between", fails: "whose next attempt ends too, is called 0, 50, 50, 50 times", file: DUR, from: "if (h?.ended) setImmediate(() => {", to: "if (h?.ended) queueMicrotask(() => {", modes: [], parts: ["turns"] },
   { name: "a function of a record that is put back is heard once more", fails: "put back, twice: a call that rejects is told 3 times", file: HOOKS_TS, from: "if (!told) hear(r, rejected(`${option}.", to: "hear(r, rejected(`${option}.", modes: [], parts: ["written"] },
   { name: "a function that its caller hears counts as heard elsewhere", fails: "put as an external: a call that rejects is told 0 times", file: HOOKS_TS, from: "if (!OWN.has(k) || heard.has(its)) heard.add(call);", to: "heard.add(call);", modes: [], parts: ["written"] },

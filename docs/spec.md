@@ -1660,7 +1660,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   - `serveHttp` answers from the delivery, and gives the error to `onRequestError` for a request, to `onError` for a timer. The error
     names the function and what it was called about, and has the one thrown as its `cause`. So also for an `onViolation` that throws. A call that the host makes itself on `server.runtime` has the
     delivery too: what `schedule` or `unschedule` throws at it goes to `onError`, with the timer it was called with, in a turn of the event loop after the
-    call, before `close` resolves: a host that takes a step there again, while its `schedule` is down, keeps no request waiting. What another function throws, and each of them for a host with no `onError`, goes to standard error.
+    call, before `close` resolves: a host that takes a step there again, while its `schedule` is down, keeps no request waiting. `close` waits for the reports of the steps that the host takes meanwhile too (in an `onLost` or in `onError` itself; `serveDurable` takes one after `close` only with `stop: false`), so a host that takes one at each report, for as long as its `schedule` is down, keeps `idle` and `close` waiting. What another function throws, and each of them for a host with no `onError`, goes to standard error.
   - The durable runtime throws the first error at the end, with the others, after it gave the delivery to `ack`.
   - `serveDurable` does as `serveHttp` for `schedule`, `unschedule`, `onBreach` and `onViolation`, with and without `authenticate` or `cors`: each error
     is told once, with the function and what it was called about, and a call on `server.runtime` returns the delivery. A wake of an instance that the adapter
@@ -1952,8 +1952,8 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   that throws) is a try that failed. A message on a port
   with no peer URL is settled at once, before the call that sent it returns. `onLost` is called in a turn of the event loop after
   that call, so it may deliver a fallback to the same entity, and one whose fallback is lost too keeps no request waiting; the fallback is checked against the instance as it is
-  then (a delivery the host made in between may have moved it on). Neither `idle` nor `settled` waits for `onLost`,
-  and its error is written to stderr. After `close`, no timer is armed and no request is started: a step run then (an
+  then (a delivery the host made in between may have moved it on). `idle`, `settled` and `settleMessage` resolve once `onLost` has been
+  called for the messages lost, so what such a fallback delivered has been taken then; they do not wait for a promise that it returns, and its error is written to stderr. After `close`, no timer is armed and no request is started: a step run then (an
   `onLost` queued before `close`, an in-process delivery) leaves its timers to the host, and a message it sends is
   lost (settled, and passed to `onLost`). A message that waits for its next try when the adapter closes is not kept waiting:
   it is settled as lost and passed to `onLost`, once, and so is each one behind it on its queue. One whose try is in

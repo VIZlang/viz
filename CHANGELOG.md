@@ -12,11 +12,11 @@ breaking changes.
 
 - `serveHttp`: when the host's clock failed as a timer was armed, and `onError` took a step that arms it again, no request and no timer
   was served while the clock was down. Each such error is now told in a turn of the event loop of its own. One of a step taken just before
-  `close` was told to nobody: `close` now resolves after it is told.
+  `close` was told to nobody: `close` now resolves after it is told. So does it, of `serveDurable` with `stop: false` too, for what the host's
+  `schedule` throws at a step that the host takes while `close` waits, in an `onLost` or in `onError` itself.
 - `serveHttp`: a message on a port with no peer URL is lost at once, and an `onLost` that took a step which sends another kept every request
-  and timer of the process waiting. `onLost` is now called in a turn of the event loop of its own, and no more in a microtask: when `idle` or
-  `settled` resolves, it may be yet to be called, as they never waited for it. `close` still resolves after each loss is told, those of messages that
-  `onLost` sent included. The same holds of the function that a transport of the durable runtime sets as a hand-off's `ended`, which could so
+  and timer of the process waiting. `onLost` is now called in a turn of the event loop of its own, and no more in a microtask. `idle`, `settled`
+  and `settleMessage` resolve after it was called, as before, and `close` after each loss is told, those of messages that `onLost` sent included. The same holds of the function that a transport of the durable runtime sets as a hand-off's `ended`, which could so
   wake its instance for ever while the store failed.
 - **A step of a proved program was refused with `queue_full` on a port out of order (L0-F23 of docs/design/durable-l0.md).** On a
   port with `order none` or a `reorder` budget, each message that the component had sent counted against `queue` until it was

@@ -128,18 +128,20 @@ export interface HttpRuntime {
   server: http.Server;
   /** the base URL the server listens on */
   url: string;
-  /** resolves when every message sent so far has settled */
+  /** resolves when every message sent so far has settled, and `onLost` was called for each one lost (and `onError` for what `schedule` threw at a step
+   *  that the host took itself), those that these calls sent included: what a fallback delivers has been taken then. A promise that they return is not waited for */
   idle(): Promise<void>;
   /** resolves when the message `id` has settled (at once if the adapter does not hold it; one that waits behind another of its queue once the queue comes to it), and every copy of it a `dedup`
-   *  replay sent with the same id (F1) */
+   *  replay sent with the same id (F1), and `onLost` was called for each one lost */
   settled(id: string): Promise<void>;
   /** the operator's word on the message `id`, the one of its queue being sent, whose outcome the adapter cannot learn: its
    *  receiver took it, or nothing of it is taken nor will be (`"lost"`). The adapter cannot check it. It ends the tries,
-   *  goes on with the queue, and is told to `onNotice` with its reason. Rejects when `id` is not being sent */
+   *  goes on with the queue, and is told to `onNotice` with its reason. Resolves once it is settled, and `onLost` called if it is lost. Rejects when `id` is not being sent */
   settleMessage(id: string, as: "taken" | "lost", reason: string): Promise<void>;
   /** stops the server, the timers and the waits for a next try, and makes no try more. A try in flight goes on to its answer, or
    *  to its `timeout`. This resolves once every message is settled, and `onLost` called for each one lost, those that waited
-   *  behind such a try included, and those that `onLost` itself sent meanwhile (so one that always sends again keeps it from resolving): a host
+   *  behind such a try included, and those that `onLost` itself sent meanwhile (so one that always sends again keeps it from resolving, as
+   *  an `onError` does that always takes a step whose `schedule` throws): a host
    *  may exit then. A promise that `onLost` returns is not waited for */
   close(): Promise<void>;
 }
@@ -162,16 +164,27 @@ const written = (err: unknown, room?: Room): string => {
   const breach = isA(err, StepError) && heldBy(err, "cause") === undefined ? breachOf(err) : undefined;
   return say(breach ? new StepError(breach.map(unkeyed)) : err, room);
 };
+const aTurn = () => new Promise<void>((r) => { setImmediate(r); });
+/** The calls of the host that come after a step, each in a turn of the event loop of its own (`setImmediate`): one that takes a step there
+ *  may meet the same again, and in microtasks no timer and no request would run between. An adapter's `idle` and `close` wait for those yet to be made (`over`) */
+class Apart {
+  private n = 0;
+  /** whether one is yet to be made */
+  get left(): boolean { return this.n > 0; }
+  /** `f` in its turn (one that has begun is not waited for: it may itself await `idle`) */
+  soon(f: () => void): void { this.n++; setImmediate(() => { this.n--; f(); }); }
+  async over(): Promise<void> { while (this.n) await aTurn(); }
+}
+
 /**
  * A hook of the host is told of a step, or is to arm a timer of one: what it throws changes nothing of the step, whose delivery is the
  * answer. `guarded` makes the call, `within` an entry that the adapter makes, whose hooks' errors go to `errors`: the adapter gives
  * them to `onRequestError` for a request, to `onError` for a timer. With no such entry (at a step the host takes itself on `runtime`,
  * or in an entry of the adapter's own, a wake or a settlement, which `during` names), an error of `schedule` or `unschedule` is given to
  * the host's `onError` (`opts`) with the timer it was called with, once the entry has returned, since a hook of a step may not call the
- * runtime, and in a turn of the event loop of its own (`setImmediate`): one that takes a step there meets the same error again, and in
- * microtasks no timer and no request would run between; that of another hook, and each for a host with no `onError`, is written to standard error. An error that is the runtime's own (`own`) is thrown on
+ * runtime, and in a turn of the event loop of its own (`apart`); that of another hook, and each for a host with no `onError`, is written to standard error. An error that is the runtime's own (`own`) is thrown on
  */
-function hookGuard(opts: { onError?: (error: Error, timer: Scheduled) => void }, own: (e: unknown) => boolean = () => false) {
+function hookGuard(opts: { onError?: (error: Error, timer: Scheduled) => void }, apart: Apart, own: (e: unknown) => boolean = () => false) {
   let met: unknown[] | undefined, at = "";
   const as = <T>(errors: unknown[] | undefined, where: string, entry: () => T): T => { const was = met, wasAt = at; met = errors; at = where; try { return entry(); } finally { met = was; at = wasAt; } };
   return {
@@ -180,7 +193,7 @@ function hookGuard(opts: { onError?: (error: Error, timer: Scheduled) => void },
         if (own(e)) throw e;
         const err = new HookError(hook, args, e, then);
         if (met) met.push(err);
-        else if ((hook === "schedule" || hook === "unschedule") && heldBy(opts, "onError")) setImmediate(() => { reportOf(opts, args[0] as Scheduled, err); });
+        else if ((hook === "schedule" || hook === "unschedule") && heldBy(opts, "onError")) apart.soon(() => { reportOf(opts, args[0] as Scheduled, err); });
         else line(`viz runtime: ${at}${err.message}`);
       }
     },
@@ -543,18 +556,22 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     try { runtime.settle(o.entity, o.port, own, end); } finally { advance(q); }
     if (end === "lost") lost(o, why);
   };
-  // onLost is called in a turn of the event loop of its own (as `onError` is, `hookGuard`: with no peer URL, one that steps the instance
-  // again is told of the next loss, and in microtasks nothing else would run between): after the call whose step sent the message has returned (with no peer
+  // onLost is called in a turn of the event loop of its own (`Apart`: with no peer URL, one that steps the instance again is told
+  // of the next loss): after the call whose step sent the message has returned (with no peer
   // URL, `send` runs inside the runtime's `output`, where a delivery to the same entity is refused), and outside
-  // `send`, so neither `settled` nor `idle` waits for it (an onLost that awaits them does not wait for itself). A
-  // throw, or a promise it returns that rejects, goes to stderr and leaves no rejection behind. A fallback onLost
+  // `send`. `idle`, `settled` and `settleMessage` resolve once it has been called, and wait for nothing of it (an onLost that awaits them
+  // does not wait for itself). A throw, or a promise it returns that rejects, goes to stderr and leaves no rejection behind. A fallback onLost
   // delivers is checked against the instance as it is then (its protocol, and the conversation on a keyed port), which
   // a delivery the host made in between may have moved on.
-  let untold = 0;
+  const apart = new Apart();
+  /** how many losses are yet to be told, by message id */
+  const untold = new Map<string, number>();
+  const lossTold = async (id: string) => { while (untold.has(id)) await aTurn(); };
   const lost = (o: Outbound, why: string) => {
-    untold++;
-    setImmediate(() => {
-      untold--;
+    untold.set(o.id, (untold.get(o.id) ?? 0) + 1);
+    apart.soon(() => {
+      const n = untold.get(o.id)! - 1;
+      if (n) untold.set(o.id, n); else untold.delete(o.id);
       try {
         hear(opts.onLost?.(o, why), (h) => { line(`viz runtime: onLost rejected with ${say(h)} for message '${o.id}'`); });
       } catch (h) { line(`viz runtime: onLost threw ${say(h)} for message '${o.id}'`); }
@@ -575,7 +592,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     if (!Number.isInteger(now)) throw new Error(`the runtime's clock gave ${now}, not whole ms`);
     return now;
   };
-  const { guarded, within } = hookGuard(opts);
+  const { guarded, within } = hookGuard(opts, apart);
   const told = new Told(guarded);
   const nameOf = scheduledName;
   const arm = (t: Scheduled) => {
@@ -588,7 +605,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     // (`hookGuard`), whatever arms or drops the timer meanwhile, and the clock is read again after a pause
     const a = armedNow();
     let wait = pause;
-    try { wait = partOf(a, t.at - clock(), pause); } catch (e) { if (!closed) setImmediate(() => { reportOf(opts, t, e); }); }
+    try { wait = partOf(a, t.at - clock(), pause); } catch (e) { if (!closed) apart.soon(() => { reportOf(opts, t, e); }); }
     hold(t, wait, a);
   };
   /** the one handle of `t`, whose callback comes after `wait` ms (none after close, nor once a step that the host took
@@ -769,13 +786,13 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     server.listen(opts.port ?? 0, opts.host ?? "127.0.0.1", () => { server.off("error", reject); resolve(); });
   });
   const addr = server.address() as { port: number; address: string };
-  const idle = async () => { while (pending.size) await Promise.allSettled([...pending.values()].flat()); };
+  const idle = async () => { while (pending.size || apart.left) await (pending.size ? Promise.allSettled([...pending.values()].flat()) : apart.over()); };
   return {
     runtime,
     server,
     url: `http://${opts.host ?? "127.0.0.1"}:${addr.port}`,
     idle,
-    async settled(id) { await Promise.all(pending.get(id) ?? []); },
+    async settled(id) { await Promise.all(pending.get(id) ?? []); await lossTold(id); },
     async settleMessage(id, as, reason) {
       if (as !== "taken" && as !== "lost") throw new Error(`settleMessage: a message is settled as 'taken' or 'lost', not ${String(as)}`);
       if (typeof reason !== "string" || !reason.trim()) throw new Error("settleMessage: a reason is required (it is told to onNotice)");
@@ -788,13 +805,14 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       // (said while `peers` is read for the first try: `output` has the promise once it goes on)
       if (!pending.has(id)) await Promise.resolve();
       await pending.get(id)?.[0];
+      await lossTold(id);
     },
     async close() {
       closed = true; pauses.cut(); for (const h of timers.values()) clearTimeout(h); timers.clear();
       server.closeAllConnections();
       await new Promise<void>((resolve) => { server.close(() => { resolve(); }); });
-      // (a turn after the last one is settled, it is told; what onLost sent then is lost in its turn, and told in the next)
-      do { await idle(); await new Promise((r) => { setImmediate(r); }); } while (pending.size || untold);
+      // (each loss is told, and so is what `schedule` threw at a step that the host took then; what onLost sent then is lost in its turn, and told)
+      await idle();
     },
   };
 }
@@ -1234,7 +1252,7 @@ export interface DurableHttp {
   /** the server, listening: an error of it from then on is the host's (with no `error` listener, Node throws it) */
   server: http.Server;
   url: string;
-  /** resolves when no hand-off is being tried */
+  /** resolves when no hand-off is being tried, and `onError` has what `schedule` threw at a step that the host took itself */
   idle(): Promise<void>;
   /** closes the server; with `stop` (the default) a clean stop of the run first (its stop record, R6); without it, as a
    *  crash: nothing more is sent, and no stop record is written */
@@ -1593,7 +1611,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     errorsOf(e).forEach((x, k) => { if ((k || own) && !(isA(x, RunStopped)) && !unarmed(x) && !(restarting && isA(x, StoreBreach) && toldNow.has(heldBy(x, "result") as object))) line(`viz runtime: ${where}${k ? ", another error with it" : ""}: ${say(x, room)}`); });
   };
   // (the durable runtime takes the errors of the other hooks after its commit, rule H, and tells them with the entry's)
-  const { guarded, within, during } = hookGuard(opts, (e) => isA(e, RunStopped) || isA(e, StoreBreach));
+  const apart = new Apart();
+  const { guarded, within, during } = hookGuard(opts, apart, (e) => isA(e, RunStopped) || isA(e, StoreBreach));
   const told = new Told(guarded);
   /** a hook called after the commit. The restart is no step: what one throws there ends it, or is told as its error */
   const after = (hook: string, args: unknown[], call: () => void, then?: string): void => { if (restarting) call(); else guarded(hook, args, call, then); };
@@ -2051,13 +2070,13 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   return {
     runtime, server,
     url: `http://${opts.host ?? "127.0.0.1"}:${addr.port}`,
-    async idle() { while (sending.size) await Promise.allSettled([...sending]); },
+    async idle() { while (sending.size || apart.left) await (sending.size ? Promise.allSettled([...sending]) : apart.over()); },
     close: (o = {}) => new Promise((resolve) => {
       quiesce();
       if (o.stop !== false) { try { runtime.stop(); } catch (e) { line(`viz runtime: the stop record could not be written: ${say(e)}`); } }
       server.closeAllConnections();
-      // (a turn after the server has closed: `onError` has what `schedule` threw before)
-      server.close(() => { setImmediate(resolve); });
+      // (`onError` has what `schedule` threw before, and what it threw at a step that the host took meanwhile, where the run goes on)
+      server.close(() => { void apart.over().then(resolve); });
     }),
   };
 }

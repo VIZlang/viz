@@ -857,7 +857,7 @@ const MUTATIONS: Mutation[] = [
   { name: "hook-lost-detached", what: "`onLost` called apart from the adapter's options", file: HTTP,
     edits: [["opts.onLost?.(o, why)", "(0, opts.onLost)?.(o, why)"]] },
   { name: "hook-lost-tested-before", what: "`onLost` taken for there still at the turn that calls it", file: HTTP,
-    edits: [["    setImmediate(() => {\n      untold--;\n      try {\n        hear(opts.onLost?.(o, why),", "    if (!opts.onLost) untold--; else setImmediate(() => {\n      untold--;\n      try {\n        hear(opts.onLost!(o, why),"]] },
+    edits: [["  const lost = (o: Outbound, why: string) => {\n", "  const lost = (o: Outbound, why: string) => {\n    if (!opts.onLost) return;\n"], ["opts.onLost?.(o, why)", "opts.onLost!(o, why)"]] },
   { name: "hook-error-detached", what: "`onError` called apart from the options of either adapter", file: HTTP,
     edits: [["hear(tell.call(opts, err, t),", "hear(tell(err, t),"]] },
   { name: "hook-request-error-detached", what: "`onRequestError` called apart from the adapter's options", file: "runtime/http-frontend.ts",
@@ -2111,7 +2111,7 @@ const MUTATIONS: Mutation[] = [
   { name: "timer-clock-back-lost", what: "a timer of serveHttp whose firing finds the clock back is not tried again", file: "runtime/index.ts",
     edits: [["throw this.cut(entity, new ClockWentBack(`the runtime's clock went", "throw (new ClockWentBack(`the runtime's clock went"]] },
   { name: "timer-clock-cuts-step", what: "a clock that throws when serveHttp arms a timer cuts the step, which is taken, and the timer is lost", file: HTTP,
-    edits: [["catch (e) { if (!closed) setImmediate(() => { reportOf(opts, t, e); }); }", "catch (e) { throw e; }"]] },
+    edits: [["catch (e) { if (!closed) apart.soon(() => { reportOf(opts, t, e); }); }", "catch (e) { throw e; }"]] },
   { name: "timer-clock-part-ms", what: "serveHttp's timers take a reading that is no whole ms", file: HTTP,
     edits: [["    if (!Number.isInteger(now)) throw new Error(`the runtime's clock gave ${now}, not whole ms`);\n    return now;", "    return now;"]] },
   { name: "timer-low-trusted", what: "a low reading of the clock in a timer's callback is trusted with the wait it asks for", file: HTTP,
@@ -2159,7 +2159,7 @@ const MUTATIONS: Mutation[] = [
   { name: "timer-reports-twice", what: "a clock's error that onError is given is written to standard error too", file: HTTP,
     edits: [["=> { if (closed) return; hold(t, pause, a); reportOf(opts, t, e); };", "=> { if (closed) return; hold(t, pause, a); console.error(say(e)); reportOf(opts, t, e); };"]] },
   { name: "timer-arming-error-dropped", what: "a clock's error met as a step arms a timer is lost when another step arms it again", file: HTTP,
-    edits: [["if (!closed) setImmediate(() => { reportOf(opts, t, e); });", "const at = a; setImmediate(() => { setImmediate(() => { if (!closed && armedAs.get(nameOf(t)) === at) reportOf(opts, t, e); }); });"], ["  const nameOf = scheduledName;\n", "  const nameOf = scheduledName, armedAs = new Map<string, Armed>();\n"], ["    const a = armedNow();\n    let wait = pause;", "    const a = armedNow();\n    armedAs.set(nameOf(t), a);\n    let wait = pause;"]] },
+    edits: [["if (!closed) apart.soon(() => { reportOf(opts, t, e); });", "const at = a; setImmediate(() => { setImmediate(() => { if (!closed && armedAs.get(nameOf(t)) === at) reportOf(opts, t, e); }); });"], ["  const nameOf = scheduledName;\n", "  const nameOf = scheduledName, armedAs = new Map<string, Armed>();\n"], ["    const a = armedNow();\n    let wait = pause;", "    const a = armedNow();\n    armedAs.set(nameOf(t), a);\n    let wait = pause;"]] },
   { name: "no-try-no-reason", what: "a message lost with no try made says nothing of why", file: HTTP,
     edits: [["why = `no try is made (attempts: ${attempts})`;", "why = \"\";"]] },
   { name: "deferral-is-a-try", what: "serveHttp gives up a message that its receiver defers after `attempts` tries, and sends the next one", file: HTTP,
@@ -2173,7 +2173,7 @@ const MUTATIONS: Mutation[] = [
   { name: "deferral-bare-on-bound-port", what: "11.2: a deferral without fencing headers believed on a port bound to a VIZ peer", file: HTTP,
     edits: [["r.bare && !bound && isDeferral(", "r.bare && isDeferral("]] },
   { name: "http-close-never-ends", what: "serveHttp: the promise of a close never resolves when a message waited for its next try, though it is settled", file: HTTP,
-    edits: [["closed = true; pauses.cut(); for (const h of", "const held = pauses[\"held\"].size; closed = true; pauses.cut(); for (const h of"], ["setImmediate(r); }); } while (pending.size || untold);", "setImmediate(r); }); } while (pending.size || untold || held);"]] },
+    edits: [["closed = true; pauses.cut(); for (const h of", "const held = pauses[\"held\"].size; closed = true; pauses.cut(); for (const h of"], ["      await idle();\n    },", "      await idle();\n      while (held) await aTurn();\n    },"]] },
   { name: "durable-close-never-ends", what: "serveDurable: the promise of a close never resolves when a message waited for its next try", file: HTTP,
     edits: [["      quiesce();\n      if (o.stop !== false)", "      if (pauses[\"held\"].size) return;\n      quiesce();\n      if (o.stop !== false)"]] },
   { name: "http-close-leaves-deferral", what: "a close of serveHttp leaves a deferred message to wait as long as its receiver asked", file: HTTP,
@@ -2504,13 +2504,13 @@ const MUTATIONS: Mutation[] = [
   { name: "timer-clock-four-pauses", what: "a clock that cannot be read is read again after four pauses", file: HTTP,
     edits: [["=> { if (closed) return; hold(t, pause, a); reportOf(opts, t, e); };", "=> { if (closed) return; hold(t, 4 * pause, a); reportOf(opts, t, e); };"]] },
   { name: "timer-arming-in-step", what: "the clock's error as a step arms a timer is reported within the step", file: HTTP,
-    edits: [["if (!closed) setImmediate(() => { reportOf(opts, t, e); });", "if (!closed) reportOf(opts, t, e);"]] },
+    edits: [["if (!closed) apart.soon(() => { reportOf(opts, t, e); });", "if (!closed) reportOf(opts, t, e);"]] },
   { name: "timer-arming-at-once", what: "a clock that cannot be read as a step arms a timer is read again at once", file: HTTP,
     edits: [["    let wait = pause;", "    let wait = 0;"]] },
   { name: "timer-pause-no-longest", what: "a retryDelay past setTimeout's longest wait has a clock that is down read at each ms", file: HTTP,
     edits: [["Math.min(MAX_WAIT, Math.max(1, retryDelay))", "Math.max(1, retryDelay)"]] },
   { name: "timer-arming-after-close", what: "serveHttp: the clock's error at an arming that closed the adapter is reported", file: HTTP,
-    edits: [["if (!closed) setImmediate(() => { reportOf(", "setImmediate(() => { reportOf("]] },
+    edits: [["if (!closed) apart.soon(() => { reportOf(", "apart.soon(() => { reportOf("]] },
   { name: "timer-callback-after-close", what: "serveHttp: the clock's error in a callback that closed the adapter is reported", file: HTTP,
     edits: [["=> { if (closed) return; hold(t, pause, a);", "=> { hold(t, pause, a);"]] },
   { name: "timer-callback-after-close-durable", what: "serveDurable: the clock's error in a callback that closed the adapter is reported", file: HTTP,
@@ -2641,7 +2641,7 @@ class Fails {
   ok(cond: boolean, what: string) {
     this.made++;
     if (cond) return cond;
-    for (const c of this.left) if (isOf(what, c)) this.left.delete(c);
+    for (const c of this.left) if (isOf(what, c) || (OR_BY[c] !== undefined && isOf(what, OR_BY[c]))) this.left.delete(c);
     if (!this.all) { if (this.list.length < 5) this.list.push(what); return cond; }
     const k = /^\S+/.exec(what)?.[0] ?? "";
     const n = (this.per.get(k) ?? 0) + 1;
@@ -17050,7 +17050,7 @@ type MutantResult = { n: string; fails: string[]; left: string[] } | null;
  *  A name that begins no text of this file or of the harness stops the suite at its start (test/check-texts.ts): what a check computes and
  *  no source writes, as a date, is `…` here, and so is what may differ from run to run or from year to year.
  *  A check's text is written here once, whatever the number of its mutations: who edits it edits one line here. A mutation under two checks
- *  of its gate must fail both: one that sees it on the way, and after it the one that is meant for it. */
+ *  of its gate must fail both: one that sees it on the way, and after it the one that is meant for it (`OR_BY`: a check that another may stand for). */
 const OWN_GATE: Record<string, Record<string, string[]>> = {
   "scenario": {
     "each queue's unit is handed (two messages each)": ["units-split"],
@@ -18810,6 +18810,11 @@ const G1_AT: Record<string, { pair: string; trace: string }> = {
   const under = Object.values(OWN_GATE["g1"] ?? {}).flat(), at = Object.keys(G1_AT), wrong = [...under.filter((n) => !G1_AT[n]), ...at.filter((n) => !under.includes(n) || !pairs().some((q) => q.name === G1_AT[n]!.pair))];
   if (wrong.length) throw new Error(`mutations of g1 that OWN_GATE and G1_AT do not both name, or on a pair that does not exist: ${wrong.join(", ")}`);
 }
+/** A check of a gate that waits for the clock, and another that finds its mutations too: on a machine under load fewer wakes come in the time
+ *  that the first one counts over, and each still comes before its pause is over. One of the two is enough */
+const OR_BY: Record<string, string> = {
+  "… for ever, at …: at most one wake in each retryDelay for the mark and for each queue": "… for ever, at …: the instance is tried again at most once per retryDelay for each cause",
+};
 /** a failure is of the check whose text starts so */
 function isOf(fail: string, check: string): boolean {
   const said = fail.replace(/^\[(memory|engine)\] /, ""), [first, ...rest] = check.split("…") as [string, ...string[]];
