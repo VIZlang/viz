@@ -27,7 +27,7 @@ type End = "ack" | "presumed" | "dead" | null;
 interface Said { ack: boolean; d: number; how?: How }
 interface Case { N: number; most: number; ordered: boolean }
 /** a part of the rule left out or changed, to show that the cases need it */
-type Without = "1" | "2" | "the condition of 2" | "3" | "4";
+type Without = "1" | "2" | "the condition of 2" | "3" | "4" | "the mark" | "the condition of the mark";
 
 /** L5, as the text has it: `k` settled last */
 function rule(c: Case, said: readonly Said[], k: number, without?: Without): End {
@@ -41,11 +41,15 @@ function rule(c: Case, said: readonly Said[], k: number, without?: Without): End
   if (c.ordered || without === "3") return open(left[0]) ? null : left[0].ack ? "presumed" : "dead";
   return left.some(open) ? null : left.some((x) => x.ack) ? "presumed" : "dead";
 }
+/** the same for a `Nack` before the last that the broker does not know, which settled last: the `Ack`s that can be why. While one of them has not settled, a further delivery does not run */
+const whys = (c: Case, said: readonly Said[], k: number, was: number[] | null): number[] | null => (said[k].ack || said[k].d >= c.N || said[k].how !== "unknown" ? was
+  : said.flatMap((x, j) => (x.ack && x.how === undefined && (!c.ordered || (j < k && !said.slice(j).some((y) => y.how === "lost" || (!y.ack && y.how === "taken")))) && (was?.includes(j) ?? true) ? [j] : [])));
+const isOut = (c: Case, s: { why: number[] | null; said: readonly Said[] }, without?: Without): boolean => without !== "the mark" && !!s.why && (without === "the condition of the mark" || s.why.some((k) => s.said[k].how === undefined && !(c.ordered && s.said.slice(k).some((y) => y.how === "lost" || (!y.ack && y.how === "taken")))));
 
 /** the broker as it is: `end`, how the message ended there; `n`, its sends, and those still to arrive; what it did with each answer (none: on its way; "-": and the runtime was told) */
 interface World { end: "" | "acked" | "dead"; n: number; road: number[]; did: (How | "-" | null)[] }
-interface Step { ev: { is: "D"; d: number } | { is: "say"; ack: boolean } | { is: "settle"; k: number; how: How }; end: End }
-interface Seen { v: End; last: number; said: Said[]; worlds: Map<string, World>; path: Step[] }
+interface Step { ev: { is: "D"; d: number } | { is: "say"; ack: boolean } | { is: "settle"; k: number; how: How }; end: End; ignored?: boolean }
+interface Seen { v: End; why: number[] | null; last: number; said: Said[]; worlds: Map<string, World>; path: Step[] }
 const key = (w: World) => JSON.stringify(w);
 /** every state that the broker can reach from these with no word to the runtime. It sends again when it likes, gives the message up after the last send, takes or refuses an answer, and its reply to one that it took can be lost: the
  *  next try finds nothing */
@@ -79,13 +83,13 @@ function histories(c: Case, without?: Without): Told {
   const got: Told = { histories: 0, worlds: 0, wrong: new Map(), missed: 0, paths: [] };
   const wrong = (what: string, s: Seen) => { const x = got.wrong.get(what); if (x) x[0]++; else got.wrong.set(what, [1, shown(s.path)]); };
   const begin = (said: Said[], ws: Iterable<World>): Map<string, World> => { const m = new Map([...ws].map((w) => [key(w), w])); answerOf.set(m, said); return closed(c, m); };
-  let front: Seen[] = [{ v: null, last: 0, said: [], worlds: begin([], [{ end: "", n: 1, road: [1], did: [] }]), path: [] }];
+  let front: Seen[] = [{ v: null, why: null, last: 0, said: [], worlds: begin([], [{ end: "", n: 1, road: [1], did: [] }]), path: [] }];
   while (front.length) {
     const next: Seen[] = [];
     for (const s of front) {
       got.histories++;
       got.worlds += s.worlds.size;
-      const ws = [...s.worlds.values()], every = (end: World["end"]) => ws.every((w) => w.end === end), step = s.path.at(-1), low = s.said.some((x) => !x.ack && x.d < c.N && x.how === "unknown");
+      const ws = [...s.worlds.values()], out = isOut(c, s, without), every = (end: World["end"]) => ws.every((w) => w.end === end), step = s.path.at(-1), low = s.said.some((x) => !x.ack && x.d < c.N && x.how === "unknown");
       if (s.v === "dead" && !every("dead")) wrong("a false dead letter", s);
       if (s.v === "ack" && !every("acked")) wrong("over with its Ack, and it is not", s);
       if (s.v === "presumed" && ws.some((w) => !w.end)) wrong("over, and the broker may still have it", s);
@@ -94,21 +98,23 @@ function histories(c: Case, without?: Without): Told {
         if (low || (!c.ordered && after(s.path))) got.missed++; else wrong("a dead letter is missed that the settlements show", s);
       }
       if (!s.v && !low && s.said.length && s.said.every((x) => x.how) && ws.every((w) => w.end)) wrong("all have settled and it is over, and the rule does not say so", s);
-      if (step?.ev.is === "D" && !low && ws.every((w) => w.end) && ws.some((w) => w.end === "acked")) wrong("a delivery runs, though the message is over and may have had its Ack", s);
+      if (step?.ev.is === "D" && step.ignored && !(ws.every((w) => w.end) && ws.some((w) => w.end === "acked"))) wrong("a delivery does not run, though no Ack can have ended the message", s);
+      if (step?.ev.is === "D" && !step.ignored && ws.every((w) => w.end) && ws.some((w) => w.end === "acked")) wrong("a delivery runs, though the message is over and may have had its Ack", s);
       const was = next.length;
-      const go = (ev: Step["ev"], said: Said[], move: (w: World) => World | null, more: Partial<Seen>) => {
+      const go = (ev: Step["ev"], said: Said[], move: (w: World) => World | null, more: Partial<Seen>, ignored?: boolean) => {
         const to = ws.flatMap((w) => move(w) ?? []);
-        if (to.length) next.push({ ...s, ...more, said, worlds: begin(said, to), path: [...s.path, { ev, end: more.v === undefined ? s.v : more.v }] });
+        if (to.length) next.push({ ...s, ...more, said, worlds: begin(said, to), path: [...s.path, { ev, end: more.v === undefined ? s.v : more.v, ...(ignored ? { ignored } : {}) }] });
       };
       if (!s.v) {
         const d = s.last + 1;
-        if (d <= c.N) go({ is: "D", d }, s.said, (w) => (w.road[0] === d ? { ...w, road: w.road.slice(1) } : null), { last: d });
+        if (d <= c.N) go({ is: "D", d }, s.said, (w) => (w.road[0] === d ? { ...w, road: w.road.slice(1) } : null), out ? {} : { last: d }, out);
+        // (one that did not run may be the last, so no later one is asked for)
         if (s.last && s.said.length < c.most) for (const ack of [true, false]) go({ is: "say", ack }, [...s.said, { ack, d: s.last }], (w) => ({ ...w, did: [...w.did, null] }), {});
       }
       if (!s.v || s.v === "presumed") s.said.forEach((x, k) => {
         if (!x.how) for (const how of ["taken", "lost", "unknown"] as const) {
           const said = s.said.map((y, j) => (j === k ? { ...y, how } : y));
-          go({ is: "settle", k, how }, said, (w) => (w.did[k] === how ? { ...w, did: w.did.map((y, j) => (j === k ? "-" : y)) } : null), { v: s.v ?? rule(c, said, k, without) });
+          go({ is: "settle", k, how }, said, (w) => (w.did[k] === how ? { ...w, did: w.did.map((y, j) => (j === k ? "-" : y)) } : null), { v: s.v ?? rule(c, said, k, without), why: whys(c, said, k, s.why) });
         }
       });
       if (next.length === was) got.paths.push(s.path);
@@ -138,16 +144,16 @@ async function generated(svc: string, comp: string): Promise<never> {
 async function follows(R: typeof Runtime, c: Case, paths: readonly Step[][], n: { paths: number; steps: number }): Promise<string | null> {
   const out: Outbound[] = [], rt = new R(await generated(answersSvc(c), ANSWERS), { output: (o: Outbound) => { if (o.port === "jobs") out.push(o); else rt.settle(o.entity, o.port, o.ref ?? o.id); }, onBreach: () => {}, onNotice: () => {}, clock: () => 1000, schedule: () => {} } as never);
   // (the component turns a delivery down while it owes an answer to the one before: the histories in which it does not)
-  const turned = (p: readonly Step[]): boolean => { let owes = false; for (const { ev } of p) if (ev.is === "say") owes = false; else if (ev.is === "D") { if (owes) return true; owes = true; } return false; };
+  const turned = (p: readonly Step[]): boolean => { let owes = false; for (const { ev, ignored } of p) if (ev.is === "say") owes = false; else if (ev.is === "D" && !ignored) { if (owes) return true; owes = true; } return false; };
   for (const [i, p] of paths.entries()) if (!turned(p)) {
     n.paths++;
     const e = `e${i}`, send = (id: string, delivery: number) => rt.receive(e, "jobs", "Job", [], { id, key: "#k", delivery });
     out.length = 0;
     let end: End = null;
-    for (const [j, { ev, end: want }] of p.entries()) {
+    for (const [j, { ev, end: want, ignored }] of p.entries()) {
       n.steps++;
       const so = (what: string) => `${named(c)}: ${shown(p.slice(0, j + 1))}: ${what}`;
-      if (ev.is === "D") { const g = send("j", ev.d).outcome; if (g !== "received") return so(`the delivery is ${g}`); }
+      if (ev.is === "D") { const g = send("j", ev.d).outcome; if (g !== (ignored ? "ignored" : "received")) return so(`the delivery is ${g}`); }
       else if (ev.is === "say") { rt.receive(e, "say", ev.ack ? "A" : "N", [], { key: "#k" }); }
       else rt.settle(e, "jobs", out[ev.k].id, ev.how);
       end = want;
@@ -429,6 +435,10 @@ const MUTATIONS: Mutation[] = ([
   ["a message that came again after its Ack is followed", "if (x.after || m === undefined) {", "if (m === undefined) {"],
   ["a conversation that ended is followed", "if (x.after && live.get(x.q!)?.o !== 1) {", "if (x.after && live.get(x.q!)?.o === 2) {"],
   ["the next message never shows it", "!arrival.late) ended = this.shown(", "!arrival.late && !key) ended = this.shown("],
+  ["a delivery runs, though the message is over and may have had its Ack", "kept!.out?.some((x) => L.ans.has(x) && !L.ans.get(x)!.had)", "!i && i > 0"],
+  ["a delivery does not run, though the broker gave the message up", "kept!.out?.some((x) => L.ans.has(x) && !L.ans.get(x)!.had)", "kept!.out"],
+  ["the same, by an Ack sent after that Nack", "this.inOrder(i) ? all.findIndex(([x]) => x === id) : all.length;", "all.length;"],
+  ["the same, by an Ack sent before an answer that was refused", "y.had = 1;", "y.had = undefined;"],
   ["L5, clause 1", "if (how === \"taken\") return a.ack ? \"ack\" : ends(a) ? \"dead\" : null;", "if (how === \"taken\" && a.ack && [...L.ans].some(([x, y]) => x !== id && !y.ack && this.isHeld(kept, y))) return null;\n    if (how === \"taken\") return a.ack ? \"ack\" : ends(a) ? \"dead\" : null;"],
   ["L5, clause 2", "if (how === \"unknown\") { a.h = 1;", "if (how === \"unknown\" && a.ack) return \"presumed\";\n    if (how === \"unknown\") { a.h = 1;"],
   ["L5, the condition of clause 2", "    if (all.some((x, n) => x.ack && x.h && !(this.inOrder(i) ? all.slice(0, n) : all).some((y) => !y.ack))) return \"presumed\";\n", ""],
@@ -441,7 +451,7 @@ try {
   if (!MUTATE) {
     console.log("[L5's rule, against every broker]");
     for (const { c, t } of told) { const [w] = t.wrong; line(!w, `${named(c)}: ${t.histories} histories of ${t.worlds} brokers: ${w ? `${w[0]}, ${w[1][0]} times: ${w[1][1]}` : `no false dead letter, and ${t.missed ? `${t.missed} that are missed in the two ways that L5 names` : "none missed"}`}`); }
-    for (const w of ["1", "2", "the condition of 2", "3", "4"] as Without[]) {
+    for (const w of ["1", "2", "the condition of 2", "3", "4", "the mark", "the condition of the mark"] as Without[]) {
       const found = CASES.slice(0, 4).flatMap((c) => [...histories(c, w).wrong].map(([what, [, p]]) => `${what}: ${named(c)}: ${p}`))[0];
       line(!!found, `${/^\d/.test(w) ? `without clause ${w}` : `without ${w}`}: ${found ?? "every case passes"}`);
     }
@@ -460,6 +470,8 @@ try {
     const { Runtime: R } = (await from(I)) as { Runtime: typeof Runtime };
     let w: string | null = null;
     for (const x of STRICT) w ??= await strict(R, x);
+    // (the broker refused the first Nack, so it still had the message after the Ack: what it does not know at the second is no Ack)
+    w ??= await follows(R, { N: 2, most: 3, ordered: true }, [([{ is: "D", d: 1 }, { is: "say", ack: true }, { is: "say", ack: false }, { is: "say", ack: false }, { is: "settle", k: 1, how: "lost" }, { is: "settle", k: 2, how: "unknown" }, { is: "D", d: 2 }] as Step["ev"][]).map((ev) => ({ ev, end: null }))], { paths: 0, steps: 0 });
     w ??= await shows(R, SHOWS[1], 1, "", 3, { inferred: 0, shown: 0, not: 0, example: "", odd: new Map() });
     for (const [N, later] of LATE.slice(0, 2)) w ??= await inTime(R, N, later, { told: 0, silent: 0, open: 0 });
     for (const { c, t } of told.slice(0, 4)) w ??= await follows(R, c, t.paths, { paths: 0, steps: 0 });

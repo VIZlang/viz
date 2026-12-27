@@ -2357,6 +2357,11 @@ export class Runtime {
           : "a message came with a smaller count than its last delivery, and is not run: it is a late send, or a new enqueue of it. With the broker's identity of the enqueue there is no doubt");
         if (!dup) return first(kept.first);
         arrival = { is: "copy", name, holes: 0 };
+      } else if (mine && !dup && kept!.out?.some((x) => L.ans.has(x) && !L.ans.get(x)!.had)) {
+        // (9.4, L5: the broker does not have it any more, and an `Ack` of it that has not settled may be why)
+        if (d !== undefined) kept!.came = Math.max(d, kept!.came ?? 0);
+        if (N !== undefined && (enq === undefined || kept!.enq === undefined) && !this.holes(L, i, Math.max(0, N - kept!.d!) + d! - 2, false)) this.note(inst, fresh, "message_not_run", i, key, { id, e: kept!.e }, "a message whose Ack was sent, and that the broker does not have any more, came again, and is not run: it is a late send, or a new enqueue of one that the broker had given up. With the broker's identity of the enqueue there is no doubt");
+        return answer({ outcome: "ignored", reason: "acknowledged" });
       } else arrival = { is: "again", name, holes: d !== undefined && kept?.d !== undefined ? d - kept.d - 1 : 0 };
     } else {
       const known = id !== undefined && !twice, done = known ? overOf(L.done, i, id, enq, what) : undefined, dead = known && !done ? overOf(L.dead, i, id, enq, what) : undefined;
@@ -2390,9 +2395,9 @@ export class Runtime {
     let ended: Ended | undefined;
     if (arrival.is === "new" && rd) {
       const ack = c.co.some((x) => x.m === "Ack" && !x.g) || [...L.ans.values()].some((a) => a.off === qk && a.ack && this.isHeld(kept, a)), old = { id: kept?.id, d: kept?.d };
-      if (ack && N !== undefined && (c.nk! >= N || this.hasFault(i, "loss"))) return answer({ outcome: "deferred", reason: "acknowledgement" });
+      if (ack && N !== undefined && (Math.max(c.nk!, kept?.came ?? 0) >= N || this.hasFault(i, "loss"))) return answer({ outcome: "deferred", reason: "acknowledgement" });
       // (the sends that did not come: were they lost, the broker gave the message up)
-      const lost = N === undefined ? 0 : Math.max(0, N - (kept?.d ?? c.nk!));
+      const lost = N === undefined ? 0 : Math.max(0, N - Math.max(kept?.d ?? c.nk!, kept?.came ?? 0));
       if (ack) arrival.end = "presumed";
       else if (N !== undefined && !this.holes(L, i, lost, false)) {
         const s = this.asOf(entity, inst, now, fresh);
@@ -2573,7 +2578,7 @@ export class Runtime {
         this.ledgerKept(entity, inst, i, hold);
         return answer({ outcome: "ended" });
       }
-      const n = kept?.d === undefined ? 0 : Math.max(0, N! - kept.d);
+      const n = kept?.d === undefined ? 0 : Math.max(0, N! - Math.max(kept.d, kept.came ?? 0));
       const s = this.asOf(entity, inst, null, fresh);
       this.tellHoles(inst, fresh, i, key, { id }, n);
       this.holes(L, i, n, true);
@@ -2633,6 +2638,8 @@ export class Runtime {
     if (!c.rd || !this.isHeld(kept, a)) return null;
     if (a.d === kept!.d) kept!.s = 1;
     if (how === "lost") this.refused(inst, i, qk, key, a, fresh);
+    if (how === "unknown" && !a.ack && (N === undefined || a.d < N)) this.isOut(L, i, kept!, id);
+    if ((how === "lost" || (how === "taken" && !a.ack)) && this.inOrder(i)) for (const [x, y] of L.ans) { if (x === id) break; if (this.isHeld(kept, y)) y.had = 1; }
     const is = this.verdict(L, i, kept!, id, a, how, N);
     if (is === null) return null;
     delete a.h;
@@ -2647,6 +2654,12 @@ export class Runtime {
     goneOf(c);
     L.kept.delete(qk);
     return "over";
+  }
+  /** L5: the broker did not know the `Nack` `id` of a delivery before the last, so it does not have the message any more. `out`: the `Ack`s that it can have taken before, which have not settled
+   *  (in order, those sent before that `Nack` and after every answer that it refused and every `Nack` that it took, since it had the message then). With none it gave the message up, and a delivery that crossed that is one of the model's sends before it, which runs */
+  private isOut(L: Ledger, i: number, kept: Kept, id: string): void {
+    const all = [...L.ans], at = this.inOrder(i) ? all.findIndex(([x]) => x === id) : all.length;
+    kept.out = all.slice(0, Math.max(0, at)).filter(([x, y]) => y.ack && !y.had && this.isHeld(kept, y) && (!kept.out || kept.out.includes(x))).map(([x]) => x);
   }
   /** L5, the rule: the end of the message `kept` that its answers show, of which `id` settled just now. One that was taken decides. Else the first one, in the order
    *  of the queue, that was not refused: an `Ack` that the broker does not know is presumed to have counted, and by a `Nack` it gave the message up. On a queue
