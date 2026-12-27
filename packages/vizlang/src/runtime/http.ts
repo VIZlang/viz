@@ -113,7 +113,9 @@ export interface HttpOptions extends FrontendOptions {
    *  after `retryDelay`, until it can be. Also, when the runtime has no `onBreach`, the breaches such a timer found, as a
    *  `StepError` without a `cause` (PO11), and when it has no `onViolation`, a step of such a timer that was refused, as
    *  a `RefusedStep`. And what the runtime's `schedule` or `unschedule` throws at a step that the host takes itself on `runtime`, with the
-   *  timer it was called with, in a microtask after the step (at a request, `onRequestError` has it) */
+   *  timer it was called with, in a turn of the event loop after the step (at a request, `onRequestError` has it): a host that takes
+   *  a step here again, while its `schedule` is down, keeps no request and no timer waiting. `close` resolves after the reports of what
+   *  was met before it */
   onError?: (e: Error, t: Scheduled) => void;
   /** the largest request body taken, in bytes (default `MAX_BODY`, 1 MiB): a larger one is answered 413 and not
    *  buffered */
@@ -165,7 +167,8 @@ const written = (err: unknown, room?: Room): string => {
  * them to `onRequestError` for a request, to `onError` for a timer. With no such entry (at a step the host takes itself on `runtime`,
  * or in an entry of the adapter's own, a wake or a settlement, which `during` names), an error of `schedule` or `unschedule` is given to
  * the host's `onError` (`opts`) with the timer it was called with, once the entry has returned, since a hook of a step may not call the
- * runtime; that of another hook, and each for a host with no `onError`, is written to standard error. An error that is the runtime's own (`own`) is thrown on
+ * runtime, and in a turn of the event loop of its own (`setImmediate`): one that takes a step there meets the same error again, and in
+ * microtasks no timer and no request would run between; that of another hook, and each for a host with no `onError`, is written to standard error. An error that is the runtime's own (`own`) is thrown on
  */
 function hookGuard(opts: { onError?: (error: Error, timer: Scheduled) => void }, own: (e: unknown) => boolean = () => false) {
   let met: unknown[] | undefined, at = "";
@@ -176,7 +179,7 @@ function hookGuard(opts: { onError?: (error: Error, timer: Scheduled) => void },
         if (own(e)) throw e;
         const err = new HookError(hook, args, e, then);
         if (met) met.push(err);
-        else if ((hook === "schedule" || hook === "unschedule") && heldBy(opts, "onError")) queueMicrotask(() => { reportOf(opts, args[0] as Scheduled, err); });
+        else if ((hook === "schedule" || hook === "unschedule") && heldBy(opts, "onError")) setImmediate(() => { reportOf(opts, args[0] as Scheduled, err); });
         else line(`viz runtime: ${at}${err.message}`);
       }
     },
@@ -576,11 +579,11 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     if (closed) return;
     unarm(t);
     // the wait is read first (the host's clock may close the adapter). A clock that cannot be read cuts nothing of the
-    // step, which is taken: the error is reported once the step has returned, whatever arms or drops the timer meanwhile, and
-    // the clock is read again after a pause
+    // step, which is taken: the error is reported once the step has returned, in a turn of its own as that of `schedule` is
+    // (`hookGuard`), whatever arms or drops the timer meanwhile, and the clock is read again after a pause
     const a = armedNow();
     let wait = pause;
-    try { wait = partOf(a, t.at - clock(), pause); } catch (e) { queueMicrotask(() => { if (!closed) reportOf(opts, t, e); }); }
+    try { wait = partOf(a, t.at - clock(), pause); } catch (e) { if (!closed) setImmediate(() => { reportOf(opts, t, e); }); }
     hold(t, wait, a);
   };
   /** the one handle of `t`, whose callback comes after `wait` ms (none after close, nor once a step that the host took
@@ -994,7 +997,7 @@ export interface DurableHttpOptions extends Omit<DurableOptions, "transport" | "
   timeout?: number;
   /** an error of a timer or timeout that the adapter fired (default: written to stderr); never a breach (`onBreach`). Also what
    *  `schedule` or `unschedule` throws at a step that the host takes itself on `runtime`, or as the adapter wakes an instance, with the timer it
-   *  was called with, in a microtask after it (at a request, `onRequestError` has it) */
+   *  was called with, in a turn of the event loop after it, before `close` resolves (at a request, `onRequestError` has it) */
   onError?: (e: Error, t: Scheduled) => void;
   /** the largest request body taken, in bytes (default `MAX_BODY`, 1 MiB): a larger one is answered 413 and not
    *  buffered */
@@ -2048,7 +2051,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       quiesce();
       if (o.stop !== false) { try { runtime.stop(); } catch (e) { line(`viz runtime: the stop record could not be written: ${say(e)}`); } }
       server.closeAllConnections();
-      server.close(() => resolve());
+      // (a turn after the server has closed: `onError` has what `schedule` threw before)
+      server.close(() => { setImmediate(resolve); });
     }),
   };
 }

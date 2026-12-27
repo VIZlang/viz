@@ -410,7 +410,8 @@ export interface DurableOptions extends Omit<RuntimeOptions, "output" | "onBreac
    *  The next entry on it that reads the store gives it, but not every one (a firing whose step is refused does not): so
    *  the host calls `wake(entity)` once, later, each time it is told (the HTTP adapter: after `retryDelay`). Called
    *  inside the entry that failed, whose error is thrown all the same; the error of one that throws is
-   *  written to standard error */
+   *  written to standard error. It must never call `wake` or `owe` at once, itself or in a microtask: `owe` is
+   *  told here again at once, and so is `wake` while the store is down, a loop with no pause */
   onOwed?: (entity: string) => void;
   /** a unit its receiver deferred (the transport's answer `deferred`, durable-op6.md 11.5): it stays in flight, and its
    *  publisher does not hand it again until `release` is called (the host calls it at the instant the receiver asked

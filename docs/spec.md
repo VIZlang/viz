@@ -1659,8 +1659,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
     again a message that was taken, without an id, runs its step twice.
   - `serveHttp` answers from the delivery, and gives the error to `onRequestError` for a request, to `onError` for a timer. The error
     names the function and what it was called about, and has the one thrown as its `cause`. So also for an `onViolation` that throws. A call that the host makes itself on `server.runtime` has the
-    delivery too: what `schedule` or `unschedule` throws at it goes to `onError`, with the timer it was called with, in a microtask after the
-    call, and what another function throws, or for a host with no `onError`, to standard error.
+    delivery too: what `schedule` or `unschedule` throws at it goes to `onError`, with the timer it was called with, in a turn of the event loop after the
+    call, before `close` resolves: a host that takes a step there again, while its `schedule` is down, keeps no request waiting. What another function throws, and each of them for a host with no `onError`, goes to standard error.
   - The durable runtime throws the first error at the end, with the others, after it gave the delivery to `ack`.
   - `serveDurable` does as `serveHttp` for `schedule`, `unschedule`, `onBreach` and `onViolation`, with and without `authenticate` or `cors`: each error
     is told once, with the function and what it was called about, and a call on `server.runtime` returns the delivery. A wake of an instance that the adapter
@@ -2029,7 +2029,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   `retryDelay`, again while the store goes on failing: its timers are then armed, its breaches reported and its units
   handed. The same wake follows a `copies` of the host that throws before a hand-off, and a timer whose step is refused
   meanwhile is armed again by that wake, not at once. (A host with its own transport is told by `onOwed`, and calls
-  `wake` once, later, each time. For the pause after an unknown outcome it calls the hand-off's `hold(true)` in
+  `wake` once, later, each time: never at once, which loops with no pause while the store is down. For the pause after an unknown outcome it calls the hand-off's `hold(true)` in
   `onUnknown`, which keeps the unit from every hand-off but a step's until the function it returns is called, and then
   `wake`: without it, every wake hands the unit again. If it tries a unit again itself, it asks the hand-off's `live()` right
   before each try, and gives up without an answer when that is false. A function it sets as the hand-off's `ended` is called

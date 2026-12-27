@@ -97,8 +97,9 @@ export function hear(r: unknown, failed: (e: unknown) => void): void {
 export const rejected = (name: string, args: readonly unknown[]) => (e: unknown): void => { line(`viz runtime: ${name} rejected with ${say(e)} ${aboutOf(name, args)}`); };
 /** the functions of a host whose promise its caller hears itself: what it answers is waited for, or its error is told with what it was to be given */
 const OWN = new Set<PropertyKey>(["authenticate", "onRequestError", "onError", "onLost"]);
-/** the functions that `calledSafely` made, and those bound to them (`optionsOver`): what one returns is heard as it is called, each call by
- *  itself (a host may return one promise again), so a layer of options over another tells nothing twice */
+/** the functions that `calledSafely` and `heldCalls` made (but one of `OWN`, which its caller hears), and those bound to them (`optionsOver`): what
+ *  one returns is heard as it is called, each call by itself (a host may return one promise again), so neither a layer of options over
+ *  another nor a function that the host reads there and puts back tells anything twice */
 const heard = new WeakSet<object>();
 /** `to`, which calls `from` and gives back what it returns: heard already when `from` is */
 export const heardAs = <T extends object>(from: object, to: T): T => { if (heard.has(from)) heard.add(to); return to; };
@@ -122,7 +123,7 @@ export function calledSafely<T extends object>(host: T): T {
       if (its !== null && (k === "counters" || k === "externals" ? typeof its === "object" || typeof its === "function" : k === "fresh" && typeof its === "object")) return heldCalls(its as object, k as string);
       if (typeof its !== "function" || HOLDERS.has(k)) return its;
       const told = OWN.has(k) || heard.has(its), call = function (this: unknown, ...args: unknown[]) { const r = Reflect.apply(its, this === safe ? host : this, args) as unknown; if (!told) hear(r, rejected(String(k), args)); return r; };
-      heard.add(call);
+      if (!OWN.has(k) || heard.has(its)) heard.add(call);
       return call;
     },
     has: (_o, k) => k in host,
@@ -132,11 +133,16 @@ export function calledSafely<T extends object>(host: T): T {
 }
 /** the functions that an option of the host holds by name (an external predicate, a counter), called so too */
 function heldCalls(given: object, option: string): object {
+  // (a layer over another: what it holds is heard there, function by function. It needs no layer more)
   if (heard.has(given)) return given;
   const held: object = new Proxy(Object.create(null) as object, {
     get: (_o, k) => {
       const f = Reflect.get(given, k) as unknown;
-      return typeof f !== "function" ? f : function (this: unknown, ...args: unknown[]) { const r = Reflect.apply(f, this === held ? given : this, args) as unknown; hear(r, rejected(`${option}.${String(k)}`, [])); return r; };
+      if (typeof f !== "function") return f;
+      // (one read here, and put back, is heard already)
+      const told = heard.has(f), call = function (this: unknown, ...args: unknown[]) { const r = Reflect.apply(f, this === held ? given : this, args) as unknown; if (!told) hear(r, rejected(`${option}.${String(k)}`, [])); return r; };
+      heard.add(call);
+      return call;
     },
     has: (_o, k) => k in given,
     ...writtenTo(given),

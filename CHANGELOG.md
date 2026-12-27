@@ -10,6 +10,9 @@ breaking changes.
 
 ### Fixed
 
+- `serveHttp`: when the host's clock failed as a timer was armed, and `onError` took a step that arms it again, no request and no timer
+  was served while the clock was down. Each such error is now told in a turn of the event loop of its own. One of a step taken just before
+  `close` was told to nobody: `close` now resolves after it is told.
 - **A step of a proved program was refused with `queue_full` on a port out of order (L0-F23 of docs/design/durable-l0.md).** On a
   port with `order none` or a `reorder` budget, each message that the component had sent counted against `queue` until it was
   settled, also when the peer's next message could be sent only after it. Two services that take turns could so stop at the
