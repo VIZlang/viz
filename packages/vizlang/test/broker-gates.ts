@@ -383,6 +383,54 @@ export function replayed(Sem: typeof Semantics): string | null {
   return last === "replayed, Ack" ? null : `a late copy of an answered job: '${last}', not 'replayed, Ack'`;
 }
 
+/** Rule 9, by runs: after `run` (each step as `step` writes it; a lost message is at "lose jobs #1"), the messages that may be lost are those of `lost`, with
+ *  their number in the queue, in `viz run`, and in the search where
+ *  no message is lost before (it forgets a message that waits, and has its return under another name: "follows" is the gate of that) */
+export const ANSWERS: readonly { by: string; run: string; lost: string }[] = ([
+  ["a later step", "send #1, deliver #1, go", "#1"],
+  ["a later step", "send #1, deliver #1, go, lose #1, redeliver #1, send #1", ""], // (and then the job is given up, and the key is free)
+  ["of two deliveries", "send #1, deliver #1, go", ""],
+  ["of two deliveries", "send #1, deliver #1, redeliver #1, deliver #1, go", "#1"],
+  ["none, the step of the delivery answers", "send #1, deliver #1", ""],
+  ["the step of another job", "send #1, deliver #1, send #2, deliver #2", "#1"],
+  ["another port with the key of the job", "send #1, deliver #1, env_receive ask #1, env_send ask #1, deliver ask #1", "#1"],
+  ["a Nack is none", "send #1, deliver #1, go", ""],
+  ["a later step", "send #1, deliver #1, redeliver #1, go", ""], // the Ack of a job that was given up settles nothing
+  ["a later step", "send #1, deliver #1, redeliver #1, send #1, go", ""],
+  ["beside a loss", "send #1, deliver #1, go, lose #1, redeliver #1, send #1, deliver #1", "#1"], // the loss is still there
+  ["beside a loss", "send #1, deliver #1, go, lose #1, redeliver #1, send #1, deliver #1, lose #1, redeliver #1, send #1, deliver #1", ""],
+  ["beside a dup", "send #1, deliver #1, go, redeliver #1", ""], // the give-up takes the mark away
+  ["the record of dedup answers", "send #1, deliver #1, lose #1, redeliver #1, deliver #1", ""],
+] as const).map(([by, run, lost]) => ({ by: `late Ack: ${by}`, run, lost }));
+/** An action of `ANSWERS`, short: the port `jobs` is not named */
+const short = (x: Action): string => (x.port === "adm" ? (x.type === "deliver" ? "go" : "ask to go") : step(x).replace(" jobs", "").replace("env_send #", "send #"));
+/** `only`: the runs of one program */
+export function answers(Sem: typeof Semantics, run: typeof runComponent, only?: string): string | null {
+  const quiet = (p: LedgerProgram) => p.svc.replace(/property p: never jobs~DeadLetter/, "");
+  for (const { by, run: script, lost } of ANSWERS.filter((x) => only === undefined || x.by === only)) for (const brokerSearch of script.includes("lose") ? [false] : [false, true]) {
+    const p = ledgerPrograms.find((x) => x.name === by)!, { service, component: c } = load(by, quiet(p), p.comp), sem = new Sem(service, new DslComponent(c, service), { brokerSearch }), s0 = sem.initial(), at = `${by}, ${brokerSearch ? "the search" : "viz run"}, '${script}'`;
+    if (s0.k !== "ok") return `${at}: no first state`;
+    let s = s0.state;
+    const list = () => sem.enabled(s, (t) => (t.k === "opaque" ? ["#1", "#2"] : [null]));
+    for (const x of script.split(", ").flatMap((w) => (w === "go" ? ["ask to go", "go"] : [w]))) {
+      const act = list().find((a) => short(a) === x), r = act && sem.step(s, { ...act, watch: [false] }, []);
+      if (r?.k !== "ok") return `${at}: '${x}' ${r ? `gives ${r.k}` : `is not one of '${list().map(short).join(", ")}'`}`;
+      s = r.state;
+    }
+    const got = list().filter((a) => a.type === "lose").map((a) => short(a).replace("lose ", "")).join(", ");
+    if (got !== lost) return `${at}: '${got}' may be lost, not '${lost}'`;
+    // (the step takes what the list has, and no more)
+    for (const k of ["#1", "#2"]) if (s.cv![0].some((x) => x.k === k && x.co.length)) {
+      let k2 = "ok"; try { k2 = sem.step(s, { type: "lose", port: "jobs", key: k, queue: "from_component", index: 0 }, []).k; } catch { k2 = "refused"; }
+      if ((k2 === "ok") !== lost.split(", ").includes(k)) return `${at}: a lost answer of ${k} is ${k2}`;
+    }
+  }
+  const t = ledgerPrograms.find((x) => x.name === "late Ack: a timer")!, at = { port: "jobs", key: "#1" };
+  if (only !== undefined && only !== t.name) return null;
+  const r = run(quiet(t), t.comp, { trace: [{ type: "env_send", ...at, msg: "Job", values: [] }, { type: "deliver", ...at }, { type: "advance", ms: 1000 }, { type: "timer", timer: "t" }, { type: "lose", ...at, queue: "from_component", index: 0 }].map((act) => ({ act })) as never }) as OracleResult;
+  return (r.result as string) === "stopped" ? null : `${t.name}: ${r.result}${r.result === "error" ? `, ${(r as { message?: string }).message ?? r.errors?.[0]?.message}` : ""}`;
+}
+
 /** The bound of Lemma C, for each contract of a small family: none where the peer may send in a state from which answers alone lead to an end or back to the
  *  start; else `max`, the `dup` of the port, and one more where the protocol is not that of `Deliver`. The paths are walked here one by one. No program
  *  is known whose result needs the first case: the proof asks for it */

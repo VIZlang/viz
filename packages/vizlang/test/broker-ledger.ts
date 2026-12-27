@@ -10,7 +10,7 @@ import { disposePools, parStats } from "../src/check/par.js";
 import { Renderer } from "../src/run/render.js";
 import { Semantics, searchHooks } from "../src/run/step.js";
 import { corpus } from "./broker-corpus.js";
-import { alike, belled, bounds, type Check, coming, dated, follow, follows, frontend, hooked, kind, letters, LETTERS, model, MODES, named, parallel, program, programs, replayed, spoken, SPOKEN, texts, told, twice, twoPorts, unhurried, walks, WHOLE, wide } from "./broker-gates.js";
+import { alike, ANSWERS, answers, belled, bounds, type Check, coming, dated, follow, follows, frontend, hooked, kind, letters, LETTERS, model, MODES, named, parallel, program, programs, replayed, spoken, SPOKEN, texts, told, twice, twoPorts, unhurried, walks, WHOLE, wide } from "./broker-gates.js";
 import { ledgerPrograms, type LedgerProgram } from "./broker-ledger-programs.js";
 import { generateBroker, generateReplies } from "./broker-random.js";
 import { eachMutant, type Mutation } from "./mutant.js";
@@ -68,6 +68,7 @@ if (!args.find) {
     line(!v && m.steps > ps.length * 20 && m.kept > ps.length, `the other way, runs of viz run: ${m.steps} steps, each one of the search too, ${m.kept} of them a return${v ? `; ${v.slice(0, 900)}` : ""}`);
   }
   { const w = unhurried(Semantics); line(!w, `with an Ack on its way, viz run has every action, and the search that one alone${w ? `; ${w}` : ""}`); }
+  { const w = answers(Semantics, runComponent); line(!w, `${ANSWERS.length} runs and a timer: the Ack of the last delivery may come too late when a later step sends it, and no other answer${w ? `; ${w}` : ""}`); }
   { const w = replayed(Semantics); line(!w, `a job that comes again too late is answered by its record${w ? `; ${w}` : ""}`); }
   { const n = { none: 0, some: 0 }, w = bounds(Semantics, n); line(!w && n.none > 100 && n.some > 100, `the bound of the conversations in progress: ${n.some} contracts have one, and ${n.none}, where a message may cross the last answers, none${w ? `; ${w}` : ""}`); }
   { const w = alike(Semantics); line(!w, `of the messages alike that wait, as many come back as there are, and no more${w ? `; ${w}` : ""}`); }
@@ -108,7 +109,7 @@ if (!args.find) {
 // ------------------------------------------------------------------ mutations
 {
   const S = "run/step.ts" as const, K = "check/keyed.ts" as const;
-  type Gate = "walk" | "alike" | "follow" | "coming" | "programs" | "bound" | "told" | "parallel" | "model" | "texts" | "twice";
+  type Gate = "walk" | "alike" | "follow" | "coming" | "programs" | "bound" | "told" | "parallel" | "model" | "texts" | "twice" | "answers";
   const M: (Mutation & { gate?: Gate; by: string | number })[] = [
     { name: "rule 0: a message with an instant is kept whole", file: S, from: "if (!awaits(c) || (c.k !== null && named.has(c.k as string)))", to: "if (!awaits(c) || (c.k !== null && (named.has(c.k as string) || fields.some((f) => f.type.k === \"time\"))))", by: "R0: an instant, always Ack" },
     { name: "rule 0: a message with a timeline value does not come back", file: S, from: "      const bodies = product(this.offered(p, `?${dm.slice(1)}`, fields, values));\n      for (const key of this.unwatched", to: "      if (fields.some((f) => f.type.k === \"timeline\")) continue;\n      const bodies = product(this.offered(p, `?${dm.slice(1)}`, fields, values));\n      for (const key of this.unwatched", gate: "follow", by: "a dated job, 7" },
@@ -156,7 +157,7 @@ if (!args.find) {
     { name: "the last Nack: its end is not to come (obligation)", file: S, from: " || s.cv![i].some((c) => this.ends(i, c))) free", to: " ) free", by: "the end is still to come: an obligation" },
     { name: "the end of a message needs a place", file: S, from: "(c.o === 0 && !this.spent(p, c))", to: "c.o === 0", by: "an answered job given up at the cost of a dup, while another has the place" },
     { name: "the bound: max + 1 also with dup", file: S, from: "(n, f) => n + (f.kind === \"dup\"", to: "(n, f) => n + (false && f.kind === \"dup\"", by: "an answered job given up at the cost of a dup, while another has the place" },
-    { name: "first: the settlement alone, with a loss left", file: S, from: "return c.rd && !c.co[0].g && this.budget(s, \"loss\", i) >= 0 ?", to: "return false ?", by: "a lost Ack after a refusal" },
+    { name: "first: the settlement alone, with a loss left", file: S, from: "return c.co[0].l || (c.rd && !c.co[0].g && this.budget(s, \"loss\", i) >= 0) ?", to: "return false ?", by: "a lost Ack after a refusal" },
     { name: "first: only the loss of the answer", file: S, from: "? [take, {", to: "? [{", by: "a lost Ack after a refusal" },
     { name: "first: also with a dup left", file: S, from: " || this.budget(s, \"dup\", i) >= 0) continue;", to: ") continue;", by: "an answered job given up at the cost of a dup, while another has the place" },
     { name: "a violation with a message that comes back is given as the search has it", file: K, from: "if (r.steps.some((x) => comesBack(x.act))) return real(", to: "if (false) return real(", by: "2 jobs refused, at most 1 dead letters" },
@@ -177,15 +178,27 @@ if (!args.find) {
     { name: "a date of a message that comes back is written as the search has it", file: K, from: "a.type === \"env_send\" || comesBack(a) ?", to: "a.type === \"env_send\" ?", by: "a message that comes back has a date" },
     { name: "the ends are given to viz run and not shown", file: K, from: "return { ...r, steps: ran.steps };", to: "return r;", by: "the ends of unseen messages: one message" },
     { name: "the bound: one less", file: S, from: "this.max(i) + (isDeliver(p) ? 0 : 1)", to: "this.max(i) + (isDeliver(p) ? 0 : 1) - 1", gate: "bound", by: 33 },
+    { name: "rule 9: of a Nack too", file: S, from: "const late = snd.msg === \"Ack\" && ", to: "const late = ", gate: "answers", by: "late Ack: a Nack is none" },
+    { name: "rule 9: of each delivery", file: S, from: "this.spent(pj.name, c) && !(by", to: "!(by", gate: "answers", by: "late Ack: of two deliveries" },
+    { name: "rule 9: of the step of the delivery too", file: S, from: " && !(by && by.i === j && (kind === \"exchange\" || by.key === key));", to: ";", gate: "answers", by: "late Ack: none, the step of the delivery answers" },
+    { name: "rule 9: the step of another key is that of the delivery", file: S, from: "(kind === \"exchange\" || by.key === key)", to: "true", gate: "answers", by: "late Ack: the step of another job" },
+    { name: "rule 9: the step of another port is that of the delivery", file: S, from: "by.i === j && (kind", to: "(kind", gate: "answers", by: "late Ack: another port with the key of the job" },
+    { name: "rule 9: a timer's step is that of the delivery", file: S, from: "!(by && by.i === j", to: "!(!by || by.i === j", gate: "answers", by: "late Ack: a timer" },
+    { name: "rule 9: it costs a loss", file: S, from: "const b = late ? -1 : this.budget(n, \"loss\", i);", to: "const b = this.budget(n, \"loss\", i);", gate: "answers", by: "late Ack: beside a loss" },
+    { name: "rule 9: the Ack of a job that was given up too", file: S, from: "c.gu ? { g: 1 as const } : late ? { l: 1 as const } : {}", to: "late ? { l: 1 as const } : c.gu ? { g: 1 as const } : {}", gate: "answers", by: "late Ack: a later step" },
+    { name: "rule 9: the give-up leaves the mark", file: S, from: "const { l: _l, ...x } = m; q[k] = { ...x, g: 1 };", to: "q[k] = { ...m, g: 1 };", gate: "answers", by: "late Ack: beside a dup" },
+    { name: "rule 9: only with a loss, in the search's first step", file: S, from: "return c.co[0].l || (c.rd && !c.co[0].g && this.budget(s, \"loss\", i) >= 0) ?", to: "return (c.rd && !c.co[0].g && this.budget(s, \"loss\", i) >= 0) ?", gate: "answers", by: "late Ack: a later step" },
+    { name: "rule 9: not listed", file: S, from: "if (m.l) out.push({ type: \"lose\"", to: "if (false) out.push({ type: \"lose\"", gate: "answers", by: "late Ack: a later step" },
     { name: "parallel: a violation of a worker is not looked at again", file: K, from: "redo: store.inlined !== inl || (!!f && !!service.broker),", to: "redo: store.inlined !== inl,", gate: "parallel", workers: true, by: "a violation that only a wrong name gives: the second search proves" },
     { name: "the states told are those of the second search alone", file: K, from: "{ states: spent + r.states }", to: "{ states: r.states }", gate: "told", by: "the key named after it was forgotten" },
   ];
-  const fails = (gate: Gate, by: string | number, run: Check, Sem?: typeof Semantics, hooks?: typeof searchHooks, stats?: typeof parStats, Show?: typeof Renderer): string | null => {
+  const fails = (gate: Gate, by: string | number, run: Check, Sem?: typeof Semantics, hooks?: typeof searchHooks, stats?: typeof parStats, Show?: typeof Renderer, viz?: typeof runComponent): string | null => {
     const p = typeof by === "string" && by.startsWith("a dated job") ? dated(Number(/\d+$/.exec(by)![0])) : ledgerPrograms.find((x) => x.name === by);
     if (gate === "follow") { if (typeof by === "number") return follows(Sem!, named(by)); for (let k = 1; k <= 200; k++) { const w = follow(Sem!, p!, k); if (w) return w; } return null; }
     if (gate === "walk") return by === SPOKEN[0] ? spoken(Sem!) : walks(Sem!, typeof by === "number" ? named(by) : p!);
     if (gate === "coming") return coming(run, Sem!, typeof by === "number" ? twoPorts(by) : p ?? frontend(Number(/\d+$/.exec(by)![0])));
     if (gate === "alike") return alike(Sem!);
+    if (gate === "answers") return answers(Sem!, viz!, by as string);
     if (gate === "model") return model(by as number, Sem, hooks);
     if (gate === "bound") { const b = belled(by as number), f = () => kind(run(b.svc, b.comp, { maxStates: 2_500 }) as OracleResult), w = hooked({ room: Infinity }, () => kind(check(b.svc, b.comp, { maxStates: 2_500 }) as OracleResult)), a = f(); return a === w || [a, w].includes("limit") ? null : `${a}, and ${w} with no bound`; }
     if (!p) throw new Error(`no program named ${by}`);
@@ -194,8 +207,8 @@ if (!args.find) {
   };
   console.log("[mutations; each must fail on the program that it names]");
   await eachMutant(M, async (m, run, loadFile) => {
-    const { gate = "programs", by } = m as (typeof M)[number], step = (await loadFile(S)) as { Semantics: typeof Semantics; searchHooks: typeof searchHooks }, { Renderer: Show } = (await loadFile("run/render.ts")) as { Renderer: typeof Renderer }, par = (await loadFile("check/par.ts")) as { parStats: typeof parStats; disposePools(): void };
-    const bad = (x: string | number) => { try { return fails(gate, x, run, step.Semantics, step.searchHooks, par.parStats, Show); } catch (e) { return (e as Error).message.slice(0, 150); } };
+    const { gate = "programs", by } = m as (typeof M)[number], { runComponent: viz } = (await loadFile("check/oracle.ts")) as { runComponent: typeof runComponent }, step = (await loadFile(S)) as { Semantics: typeof Semantics; searchHooks: typeof searchHooks }, { Renderer: Show } = (await loadFile("run/render.ts")) as { Renderer: typeof Renderer }, par = (await loadFile("check/par.ts")) as { parStats: typeof parStats; disposePools(): void };
+    const bad = (x: string | number) => { try { return fails(gate, x, run, step.Semantics, step.searchHooks, par.parStats, Show, viz); } catch (e) { return (e as Error).message.slice(0, 150); } };
     if (args.find) {
       const hits: [number, string | number][] = [];
       for (const x of gate === "model" || gate === "bound" ? seeds : gate === "coming" || gate === "walk" || gate === "follow" ? Array.from({ length: count * 6 }, (_x, i) => seed + i) : (gate === "parallel" ? WIDE : ledgerPrograms).map((p) => p.name)) { const t = Date.now(); if (hits.length < 5 && bad(x)) hits.push([Date.now() - t, x]); }

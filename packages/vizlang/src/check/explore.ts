@@ -4,7 +4,7 @@ import { RPort, RService, RType, Value, answeredName, newForms, typeName } from 
 import { exploreKeyed } from "./keyed.js";
 import { exploreBdd } from "./e4.js";
 import { OrbitBound } from "./broker-orbit.js";
-import { type BrokersMode, type SearchInfo, searchInfo } from "./brokers.js";
+import { answersInStep, type BrokersMode, type SearchInfo, searchInfo } from "./brokers.js";
 import { Domains, Fresh, TraceFresh, searchFresh } from "./domains.js";
 import { ComponentImpl, NeedChoice, RuntimeErr, Send, Vars } from "./impl.js";
 import { Codec, GState, MonitorLayout, Msg, cloneState } from "./state.js";
@@ -69,17 +69,20 @@ export function faultBudgets(service: RService): FaultBudget[] {
 }
 
 /** What a proof assumes of the parts around the component that the program does not say */
-export interface Assumption { assumption: "broker_places" | "one_state_per_key" | "dead_letter_reported"; ports: string[]; text: string }
+export interface Assumption { assumption: "broker_places" | "one_state_per_key" | "dead_letter_reported" | "answer_in_time"; ports: string[]; text: string }
 
 /** F9' (docs/design/f9-redelivery-proof.md): on a port with a broker the search has no refusal for want of a place of `max` (A1), and
  *  each delivery of a message meets the state that the ones before it left (A5). With `dead_letter`, `p~DeadLetter` is the report of the
- *  broker's adapter that the message was given up (A6): the broker gives no other sign of it */
-export function assumptions(service: RService): Assumption[] {
+ *  broker's adapter that the message was given up (A6): the broker gives no other sign of it. And the `Ack` of the step that takes a delivery
+ *  comes in time (A7), where that can turn a result: with `loss any` or `dup any` the search has the dead letter past such an `Ack` too */
+export function assumptions(service: RService, impl: ComponentImpl): Assumption[] {
   const has = (name: string) => (service.broker && Object.hasOwn(service.broker, name) ? service.broker[name] : undefined);
   const ports = service.ports.filter((p) => has(p.name)).map((p) => p.name), dead = ports.filter((p) => has(p)!.deadLetter !== undefined);
+  const any = (p: string) => service.faults.list.some((f) => f.kind !== "reorder" && f.n === "any" && f.ports.includes(p)), timely = dead.filter((p) => !any(p) && answersInStep(impl, p));
   return ports.length ? [{ assumption: "broker_places", ports, text: `the consumer of ${ports.join(", ")} takes from its broker no more messages than the port has places for (max), so none is refused for want of a place` },
     { assumption: "one_state_per_key", ports, text: `every delivery of a message on ${ports.join(", ")} meets the state that the deliveries before it left: with several instances of the component, they share the state of a key, or a key always goes to the same one` },
-    ...(dead.length ? [{ assumption: "dead_letter_reported" as const, ports: dead, text: `the broker's adapter on ${dead.join(", ")} reports each message that the broker gave up (${dead.map((p) => `${p}~DeadLetter`).join(", ")}): the runtime learns of it in no other way` }] : [])] : [];
+    ...(dead.length ? [{ assumption: "dead_letter_reported" as const, ports: dead, text: `the broker's adapter on ${dead.join(", ")} reports each message that the broker gave up (${dead.map((p) => `${p}~DeadLetter`).join(", ")}): the runtime learns of it in no other way` }] : []),
+    ...(timely.length ? [{ assumption: "answer_in_time" as const, ports: timely, text: `on ${timely.join(", ")}, an Ack sent in the step that takes a delivery reaches the broker before that delivery's time ends, counted from the broker's send: hand-over, deferrals, step, commit, transport, retries and restarts` }] : [])] : [];
 }
 
 /** Item 7: what `accelerate` did, when the search met a periodic timer:
@@ -211,7 +214,7 @@ export function explore(service: RService, impl: ComponentImpl, opts: CheckOptio
     if (r.ms !== undefined) r.ms = Date.now() - t0;
   }
   // a proof holds for the fault budgets declared: the result says which (an additive key)
-  const budgets = faultBudgets(service), assumes = assumptions(service);
+  const budgets = faultBudgets(service), assumes = assumptions(service, impl);
   const out: CheckResult & Warned & Searched = r.result === "proved" ? { ...r, ...(budgets.length ? { faults: budgets } : {}), ...(assumes.length ? { assumes } : {}), ...(service.tz ? { tz: service.tz } : {}), ...frontendFacts(service) } : r;
   const warnings = durableWarnings(service);
   // item 10: the code of each warning, in the same order (`warnings` stays a list of texts)

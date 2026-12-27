@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import v8 from "node:v8";
 import ts from "typescript";
 
 export interface Mutant { name: string; line: number }
@@ -124,8 +125,13 @@ export function workshop(dirs: string[]): { mutants: Mutant[]; run: { on: number
     const step = path.join(tmp, "src", "run", "step.ts"), { text, mutants } = schemata(fs.readFileSync(step, "utf8").replace(/\r\n/g, "\n"));
     fs.writeFileSync(step, `// @ts-nocheck\n${text}`);
     const run = { on: -1, hit: new Uint8Array(mutants.length), n: 0, most: Infinity };
-    // a mutant may loop for ever, or open choices without end: it is stopped at ten times what the source asks
-    const asked = () => { if (++run.n > run.most) throw new Error("the search does not end"); };
+    // a mutant may loop for ever, or open choices without end: it is stopped at ten times what the source asks; and before a list that grows fills the heap,
+    // which would end the process and the mutants after it. Both count as the limit (`run.n > run.most`)
+    const full = 0.6 * v8.getHeapStatistics().heap_size_limit;
+    const asked = () => {
+      if (run.on >= 0 && (run.n & 1023) === 0 && v8.getHeapStatistics().used_heap_size > full) run.n = Infinity;
+      if (++run.n > run.most) throw new Error("the search does not end");
+    };
     Object.assign(globalThis, {
       vizMutant: (i: number) => { run.hit[i] = 1; asked(); return run.on === i; },
       // a mutant that gives the value the source has changes nothing here: it is reached when it gives another one

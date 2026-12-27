@@ -1458,7 +1458,10 @@ breaking changes.
 
   A result `proved` on such a port has the new key `assumes`, with the duties of the adapter: it asks the broker only when the
   port has a place (`broker_places`); every delivery of a message meets the state that the ones before it left
-  (`one_state_per_key`); and, with `dead_letter`, it reports each message that the broker gave up (`dead_letter_reported`).
+  (`one_state_per_key`); and, with `dead_letter`, it reports each message that the broker gave up (`dead_letter_reported`),
+  and the `Ack` of the step that takes a delivery reaches the broker before that delivery's time ends (`answer_in_time`).
+
+  An `Ack` of the last delivery that a later step sends may come too late, so a dead letter can follow it in a counterexample, with no `loss`.
 
   Every result that changes is of one of these kinds:
 

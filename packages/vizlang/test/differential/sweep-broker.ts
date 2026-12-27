@@ -50,7 +50,7 @@ const t0 = Date.now(), minutes = () => `~${((Date.now() - t0) / 60_000).toFixed(
 try {
   const G = await at("test/broker-gates.ts") as typeof Gates, { ledgerPrograms } = await at("test/broker-ledger-programs.ts") as { ledgerPrograms: LedgerProgram[] };
   const { generateBroker, generateReplies } = await at("test/broker-random.ts") as typeof import("../broker-random.js"), { load } = await at("test/broker-corpus.ts") as typeof import("../broker-corpus.js");
-  const { Semantics } = await at("src/run/step.ts") as typeof Step, { check } = await at("src/check/oracle.ts") as typeof import("../../src/check/oracle.js"), { Explorer, onGraph } = await at("test/broker-explorer.ts") as typeof import("../broker-explorer.js");
+  const { Semantics } = await at("src/run/step.ts") as typeof Step, { check, runComponent } = await at("src/check/oracle.ts") as typeof import("../../src/check/oracle.js"), { Explorer, onGraph } = await at("test/broker-explorer.ts") as typeof import("../broker-explorer.js");
   const { referenceTimed } = await at("test/differential/regions.ts") as typeof import("./regions.js"), frontends = await at("test/differential/generate-frontend.ts") as typeof import("./generate-frontend.js");
   Error.stackTraceLimit = 0;
 
@@ -66,14 +66,14 @@ try {
     { gate: "queues", name: "random queues", f: () => textsOfQueues(3_000).firstWrong || null },
     ...upTo(count, (n) => ({ gate: "model", name: `setup ${n}`, f: () => G.model(n) })),
     ...[...upTo(5 * count, (n) => n), 3091].map((n) => ({ gate: "wide", name: `setup ${n}`, f: () => G.wide(n) })),
-    { gate: "walks", name: "spoken", f: () => G.spoken(Semantics) }, { gate: "walks", name: "unhurried", f: () => G.unhurried(Semantics) }, { gate: "walks", name: "replayed", f: () => G.replayed(Semantics) }, { gate: "walks", name: "alike", f: () => G.alike(Semantics) }, { gate: "bound", name: "contracts", f: () => G.bounds(Semantics) },
+    { gate: "walks", name: "spoken", f: () => G.spoken(Semantics) }, { gate: "walks", name: "unhurried", f: () => G.unhurried(Semantics) }, { gate: "walks", name: "replayed", f: () => G.replayed(Semantics) }, { gate: "walks", name: "answers", f: () => G.answers(Semantics, runComponent) }, { gate: "walks", name: "alike", f: () => G.alike(Semantics) }, { gate: "bound", name: "contracts", f: () => G.bounds(Semantics) },
     ...[...G.LETTERS, ...ledgerPrograms, ...seeds(count, G.twoPorts), ...seeds(count, G.dated)].map((p) => ({ gate: "letters", name: p.name, f: () => G.letters(Semantics, p) })),
     ...steps.flatMap((p) => [{ gate: "walks", name: p.name, f: () => G.walks(Semantics, p) }, { gate: "follows", name: p.name, f: () => G.follows(Semantics, p) }]),
     ...[...steps, ...seeds(2 * count, G.belled), ...seeds(2 * count, G.twoPorts)].map((p) => ({ gate: "alone", name: p.name, f: () => G.follows(Semantics, p, undefined, true) })),
     ...[...corpus().filter((p) => p.service.broker), ...ledgerPrograms, ...seeds(2 * count, G.twoPorts), ...generated].map((p, i) => ({ gate: "coming", name: p.name, f: () => G.coming(check, Semantics, p, undefined, 400, G.MODES[i % 2]) })),
     ...[...seeds(count, G.program), ...seeds(count, G.named), ...seeds(count, G.dated)].map((p, i) => ({ gate: "whole", name: p.name, f: () => G.twice(check, Semantics, p, G.WHOLE, 1_000, G.MODES[i % 2]).wrong })),
     ...seeds(count, G.belled).map((p, i) => ({ gate: "bound", name: p.name, f: () => G.twice(check, Semantics, p, { room: Infinity }, 1_000, G.MODES[i % 2]).wrong })),
-    ...[...ledgerPrograms, ...generated].map((p) => ({ gate: "orbit", name: p.name, f: () => { const q = load(p.name, p.svc, p.comp); return q.service.time || q.component.clocks?.length || q.component.lines?.length || !new Explorer(q).hasB ? null : onGraph(q, 60)?.bad ?? null; } })),
+    ...[...ledgerPrograms, ...generated].map((p) => ({ gate: "orbit", name: p.name, f: () => { const q = load(p.name, p.svc, p.comp); return q.service.time || q.component.clocks?.length || q.component.lines?.length || !q.service.ports.some((x) => x.contract.key) || !new Explorer(q).hasB ? null : onGraph(q, 60)?.bad ?? null; } })),
   ];
 
   // ---------------------------------------------------------------- the source
@@ -143,6 +143,7 @@ try {
   for (const i of mine) {
     const { name, line } = mutants[i], known = reasons.get(name), ks = order.filter((k) => reach[k].hit[i] && reach[k].n <= LONG && (!gates || gates.includes(cases[k].gate)));
     let gate = "", why = "";
+    fs.writeSync(2, `> ${line} ${name}\n`); // (before it runs: when a mutant ends the process, this is its name)
     // (a mutant that runs past the limit of asks is run on, on the shorter cases, for a gate that says what is wrong: else its only sign is the limit, and its name is told)
     let past = "", slow = 0;
     if (!args.includes("--class")) for (const k of ks) {
@@ -165,7 +166,7 @@ try {
     let asked = 0;
     const { found, where } = looked(i, ks.filter((k, n) => (asked += reach[k].n) <= LOOK || n < 3));
     add(left, `${found}${known ? ", in the list" : ""}`);
-    if (known?.class === found) { if (verbose) console.log(`  known ${line} ${name} | ${found}: ${known.why}`); continue; }
+    if (known?.class === found) { if (verbose) console.log(`  known ${line} ${name} | ${found}${known.proof ? `, ${known.proof}` : ""}: ${known.why}`); continue; }
     bad++;
     console.log(`  ${known ? `ANOTHER CLASS than ${known.class}, ` : ""}${found.toUpperCase()} ${line} ${name} | ${ks.length} cases${where && `, ${where}`}`);
   }

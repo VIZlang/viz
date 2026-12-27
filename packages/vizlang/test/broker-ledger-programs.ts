@@ -299,4 +299,21 @@ const later: LedgerProgram[] = [
   { name: "dedup: three refused jobs are given up, and no more", svc: plain + service(DL(2), "property p: at_most 3 jobs~DeadLetter", { dedup: true }), comp: first(3), want: ["proved"], second: true },
 ];
 
-export const ledgerPrograms: LedgerProgram[] = [...forgets, ...keyAlone, ...oneName, ...crossing, ...bound, ...ends, ...written, ...waits, ...respond, ...orders, ...leftovers, ...told, ...others, ...unordered, ...later];
+// Rule 9: the Ack of the last delivery, when a later step sends it than the one that took the delivery. No verdict here needs the rule (where such a worker may
+// be late, the broker may give the job up before that step too): the runs of ANSWERS in test/broker-gates.ts hold it, and these programs are walked
+const HOLD = "x = m", AT_GO = "on adm?Go { if x != none { send jobs[x]!Ack  x = none } }", GO_IN = { ports: "provides adm: Adm" }, GOES = plain + ADM.replace("I ? Go -> E", "I ? Go -> I");
+const NONE_DEAD = "property p: never jobs~DeadLetter", held = component("var x: K", HOLD, AT_GO), heldOnce = component("var x: K  var n: bool = false", `if n { ${ACK} } else { n = true  ${HOLD} }`, AT_GO);
+const late: LedgerProgram[] = [
+  { name: "late Ack: a later step", svc: GOES + service(DL(1), NONE_DEAD, GO_IN), comp: held, want: ["property"] },
+  { name: "late Ack: of two deliveries", svc: GOES + service(DL(2), NONE_DEAD, GO_IN), comp: held, want: ["property"] },
+  { name: "late Ack: none, the step of the delivery answers", svc: GOES + service(DL(1), NONE_DEAD, GO_IN), comp: component("", ACK, "on adm?Go { }"), want: ["proved"] },
+  { name: "late Ack: the step of another job", svc: plain + service(DL(1), NONE_DEAD, { max: 2 }), comp: component("var x: K", `if x == none { ${HOLD} } else { send jobs[x]!Ack  x = none  ${ACK} }`), want: ["property"] },
+  { name: "late Ack: another port with the key of the job", svc: `${plain}contract Ask { key k: K  message Q  message R  queue 1  protocol { initial I  I ? Q -> W  W ! R -> E } }\n${service(DL(1), NONE_DEAD, { ports: "requires ask: Ask max 1" })}`, comp: component("", "send ask[m]!Q", "on ask[k]?R { send jobs[k]!Ack }"), want: ["property"] },
+  { name: "late Ack: a timer", svc: plain + service(DL(1), NONE_DEAD, { time: LAG }), comp: component("var x: K  timer t", `if x == none { ${HOLD}  start t after 1s }`, "on t { send jobs[x]!Ack  x = none }"), want: ["property"] },
+  { name: "late Ack: a Nack is none", svc: GOES + service(DL(1), NONE_DEAD, GO_IN), comp: held.replace("!Ack", "!Nack"), want: ["property"] },
+  { name: "late Ack: beside a loss", svc: GOES + service(`${DL(1)}, loss 1 on jobs`, NONE_DEAD, GO_IN), comp: heldOnce, want: ["property"] },
+  { name: "late Ack: beside a dup", svc: GOES + service(`${DL(1)}, dup 1 on jobs`, NONE_DEAD, GO_IN), comp: held, want: ["property"] },
+  { name: "late Ack: the record of dedup answers", svc: plain + service(`${DL(2)}, loss 1 on jobs`, NONE_DEAD, { dedup: true }), comp: component("", ACK), want: ["proved", "property"] },
+];
+
+export const ledgerPrograms: LedgerProgram[] = [...forgets, ...keyAlone, ...oneName, ...crossing, ...bound, ...ends, ...written, ...waits, ...respond, ...orders, ...leftovers, ...told, ...others, ...unordered, ...later, ...late];

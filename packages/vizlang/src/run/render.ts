@@ -241,6 +241,7 @@ export class Renderer {
       case "dup": {
         const m = (a.queue === "to_component" ? (c ? c.ci : s.ci[i]) : (c ? c.co : s.co[i]))[a.index];
         const where = a.queue === "to_component" ? "to the component" : "from the component";
+        if (a.type === "lose" && m.l) return `the time of the last delivery on '${lab}' ends before the broker takes ${this.showMsg(p, m)}, which a later step sent`;
         return `FAULT: the network ${a.type === "lose" ? "loses" : "duplicates"} ${this.showMsg(p, m)} (${where} on '${lab}')`;
       }
       case "resend":

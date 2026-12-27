@@ -198,6 +198,7 @@ answers that it takes. It is done with a message when it takes its `Ack`, or giv
   - The dead letter may come later than the last `Nack`, and other jobs in between. It always comes: `for each k: after p[k]!Nack
     respond p[k]~DeadLetter` holds with `dead_letter 1`. Nothing says how soon, so with `within D` it is refused, whatever D is.
   - A worker that answers in a later step cannot have `never p~DeadLetter` proved, even if it always sends `Ack`: the broker's time may end first.
+    It may end also when the `Ack` of the N-th delivery is on its way, so the dead letter can come after it. An `Ack` sent in the step that takes the delivery is assumed to come in time (`answer_in_time`, below).
   - The end of the N-th delivery is still to come while the broker waits for its answer, so such a state is no deadlock, and no obligation is
     looked at there. With a delivery left the broker may send again and need not: a component that never answers, and has no place for
     another message, is then a deadlock, if no other port has a client that may still send.
@@ -236,7 +237,7 @@ has its `Ack`, and use `dedup`, or a handler that may run twice (item D-MSG-4 of
 for 0.4 as `rewind`). A queue that lets a consumer hold several messages fits its row when each message has a key of its own, and
 a group of messages when the consumer holds one of a group at a time.
 
-That the real broker behaves like its row is an assumption, which no proof covers. Three more things are the duty of whoever
+That the real broker behaves like its row is an assumption, which no proof covers. Four more things are the duty of whoever
 writes the adapter between the broker and the component. `viz check` lists them with `proved`, in `assumes`:
 
 | `assumption` | What the adapter does |
@@ -244,6 +245,7 @@ writes the adapter between the broker and the component. `viz check` lists them 
 | `broker_places` | it takes from the broker no more messages than the port has places for (`max`): with none free, it does not ask |
 | `one_state_per_key` | every delivery of a message meets the state that the deliveries before it left: several instances of the component share the state of a key, or a key always goes to the same one |
 | `dead_letter_reported` | with `dead_letter`: it reports each message that the broker gave up. `p~DeadLetter` is that report, and the runtime learns of it in no other way |
+| `answer_in_time` | with `dead_letter`, where a handler of a message of the port can send its `Ack`: an `Ack` sent in the step that takes a delivery reaches the broker before that delivery's time ends. The time counts from the broker's send: hand-over, deferrals, step, commit, transport, retries and restarts. Not listed with `loss any` or `dup any`, where the proof has the dead letter anyway |
 
 **The search.** Any number of refused messages may wait at the broker, so the search forgets what nothing else in the state can
 tell of a waiting message, and a proof still holds for all of them ([f9-redelivery-proof.md](design/f9-redelivery-proof.md)). When

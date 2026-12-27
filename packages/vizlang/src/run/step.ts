@@ -21,7 +21,12 @@ import { compare, gaps, orderedIn } from "../lang/ordered.js";
  *  of a `dedup` port: a copy keeps it. `g`, on a port with `dead_letter`, while an Ack of the broker's message is on its way:
  *  on a Nack, that the broker gives up if it takes this before that Ack; on the message it keeps (`rd`), that the component
  *  took a copy of it after that Ack. */
-export interface Msg { m: string; a: Value[]; d?: 1; id?: number; g?: 1 }
+export interface Msg {
+  m: string; a: Value[]; d?: 1; id?: number; g?: 1;
+  /** On an `Ack` to a message that had its last delivery (`dead_letter N`), sent in a later step than one that took a delivery of it: the time of
+   *  the delivery may end before the broker takes it (f9-redelivery-proof.md, rule 9). Never beside `g` */
+  l?: 1;
+}
 
 /** A conversation of a keyed port (docs/design/0.1-language.md, F1): the protocol run of one key. `k` is the key
  *  (null for `key exchange`, whose key is hidden). `o` is 1 while the component takes part in it (from the first
@@ -1081,7 +1086,7 @@ export class Semantics {
         c.ci.forEach((_m, index) => out.push({ type: "lose", port, ...this.keyProp(i, c.k), queue: "to_component", index }));
         c.co.forEach((_m, index) => out.push({ type: "lose", port, ...this.keyProp(i, c.k), queue: "from_component", index }));
       }
-    }
+    } else for (const c of cs) c.co.forEach((m, index) => { if (m.l) out.push({ type: "lose", port, ...this.keyProp(i, c.k), queue: "from_component", index }); });
     if (this.budget(s, "dup", i) >= 0) {
       for (const c of cs) {
         c.ci.forEach((m, index) => { if (!m.d) out.push({ type: "dup", port, ...this.keyProp(i, c.k), queue: "to_component", index }); });
@@ -1188,7 +1193,7 @@ export class Semantics {
       // (every such conversation: a choice among them by their order would tell two orders apart, which layer B holds for one state)
       const all = s.cv![i].filter((x) => x.o === 0 && !x.ci.length && x.co.length === 1).flatMap((c): Action[] => {
         const at = { port: p.name, ...this.keyProp(i, c.k) }, take: Action = { type: "env_receive", ...at };
-        return c.rd && !c.co[0].g && this.budget(s, "loss", i) >= 0 ? [take, { type: "lose", ...at, queue: "from_component", index: 0 }] : [take];
+        return c.co[0].l || (c.rd && !c.co[0].g && this.budget(s, "loss", i) >= 0) ? [take, { type: "lose", ...at, queue: "from_component", index: 0 }] : [take];
       });
       if (all.length) return all;
     }
@@ -1755,8 +1760,9 @@ export class Semantics {
       case "deliver": return this.deliver(n, i, ci, a, externals, watch);
       case "lose": { // rule 6
         const qu = q(a.queue);
-        const b = this.budget(n, "loss", i);
-        if (b < 0 || a.index < 0 || a.index >= qu.length) throw new Error(`lose ${a.port} is not enabled`);
+        const late = !!qu[a.index]?.l; // rule 9 of the broker: it costs no `loss`
+        const b = late ? -1 : this.budget(n, "loss", i);
+        if ((b < 0 && !late) || a.index < 0 || a.index >= qu.length) throw new Error(`lose ${a.port} is not enabled`);
         orphan(qu, qu.splice(a.index, 1)[0], p.provided);
         this.spend(n, b);
         return { k: "ok", state: n, events: [] };
@@ -2022,7 +2028,7 @@ export class Semantics {
       const vo = outcomes(k);
       if (vo) return { k: "violation", kind: "property", property: vo, state: done, events, calls };
       const j = this.ports.findIndex((x) => x.name === snd.port);
-      const r = this.kind[j] === "plain" ? this.sendPlain(done, j, snd) : this.sendConv(done, j, snd);
+      const r = this.kind[j] === "plain" ? this.sendPlain(done, j, snd) : this.sendConv(done, j, snd, timer ? null : what);
       if (r.k !== "ok") return { k: "violation", kind: r.k, state: done, events, calls, attempted: r.ev };
       events.push(r.ev);
       if (rec && j === i && (this.kind[i] !== "keyed" || r.ev.key === rec.conv!.k)) if (!isRR(this.ports[i])) replies.push({ m: snd.msg, a: zeroed(snd.args) });
@@ -2093,8 +2099,9 @@ export class Semantics {
   }
 
   /** A send of the handler on keyed port `j`: in the conversation of its key, which it opens if there is none. The
-   *  component opening a conversation beyond the port's `max` is a violation. */
-  private sendConv(done: State, j: number, snd: Send): { k: "ok" | "send_outside_protocol" | "queue_full" | "too_many_conversations"; ev: Event } {
+   *  component opening a conversation beyond the port's `max` is a violation. `by`: the port and the conversation of the message that this step
+   *  delivers, or null when a timer runs. */
+  private sendConv(done: State, j: number, snd: Send, by: { i: number; key?: Value } | null): { k: "ok" | "send_outside_protocol" | "queue_full" | "too_many_conversations"; ev: Event } {
     const pj = this.ports[j], kind = this.kind[j];
     const key = kind === "exchange" ? null : kind === "inst" ? done.ik! : snd.key!;
     const ev: Event = { port: snd.port, dir: "!", msg: snd.msg, values: zeroed(snd.args), ...this.keyProp(j, key) };
@@ -2111,7 +2118,8 @@ export class Semantics {
     if (isRR(pj) && pj.provided) { c.ev = this.taken(pj, c.ev, c.mv, snd.msg); c.mv = tj; return { k: "ok", ev }; }
     this.enter(c, j, tj);
     if (used(c.co) - (this.passed?.(j, key) ?? 0) >= pj.contract.queue && !(this.brokerOf(pj.name) && settles(snd.msg) && ![...pj.contract.trans.get(tj)!.keys()].some((m) => m[0] === "!"))) return { k: "queue_full", ev };
-    c.co.push({ m: snd.msg, a: zeroed(snd.args), ...(c.gu ? { g: 1 as const } : {}) });
+    const late = snd.msg === "Ack" && this.spent(pj.name, c) && !(by && by.i === j && (kind === "exchange" || by.key === key));
+    c.co.push({ m: snd.msg, a: zeroed(snd.args), ...(c.gu ? { g: 1 as const } : late ? { l: 1 as const } : {}) });
     return { k: "ok", ev };
   }
 
@@ -2634,7 +2642,7 @@ export const body = (m: Msg): Msg => (m.id === undefined ? { m: m.m, a: [...m.a]
  *  may keep next (`g`, `gu`) */
 export const gone = (c: Conv): void => {
   delete c.rd; delete c.nk;
-  for (const q of [c.ci, c.co]) q.forEach((m, k) => { if (!m.g) q[k] = { ...m, g: 1 }; });
+  for (const q of [c.ci, c.co]) q.forEach((m, k) => { if (!m.g) { const { l: _l, ...x } = m; q[k] = { ...x, g: 1 }; } });
   if (c.last && !c.last.g) c.last = { ...c.last, g: 1 };
   if (c.o === 1) c.gu = 1;
 };
