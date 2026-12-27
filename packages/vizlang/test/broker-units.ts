@@ -29,9 +29,9 @@ interface Case { sends: string[]; dup?: number; reorder?: number; loose?: true; 
 const nameOf = (c: Case) => `${c.sends.join(", ")}${c.dup ? `, dup ${c.dup}` : ""}${c.reorder ? `, reorder ${c.reorder}` : ""}${c.loose ? ", order none" : ""}${c.ignores ? ", copies ignored" : ""}${c.plain ? ", no broker" : ""}`;
 const pairs = new Map<string, Promise<never>>();
 let made = 0;
-/** the generated module; `model`: the same with no broker on the port, for the search of the orders */
-function generated(c: Case, model = false): Promise<never> {
-  const faults = [...(c.plain || model ? [] : ["redeliver on jobs"]), ...(c.dup ? [`dup ${c.dup} on jobs`] : []), ...(c.reorder ? [`reorder ${c.reorder} on jobs`] : [])];
+/** the generated module, whose model is also the one that is searched for the orders */
+function generated(c: Case): Promise<never> {
+  const faults = [...(c.plain ? [] : ["redeliver on jobs"]), ...(c.dup ? [`dup ${c.dup} on jobs`] : []), ...(c.reorder ? [`reorder ${c.reorder} on jobs`] : [])];
   const svc = `type K = opaque
 contract D { key m: K message Job ${["More(n: int[0..3])", "Ack", "Nack"].filter((x) => c.sends.some((y) => y.split("(")[0] === x.split("(")[0])).map((x) => `message ${x}`).join(" ")} queue 9 ${c.loose ? "order none " : ""}protocol { initial I I ? Job -> W0 ${c.sends.map((x, i) => `W${i} ! ${x.split("(")[0]} -> ${i + 1 < c.sends.length ? `W${i + 1}` : "I"}`).join(" ")} } }
 service S { provides jobs: D max 2${faults.length ? ` faults { ${faults.join(", ")} }` : ""} }`, comp = `component C for S { on jobs[m]?Job { ${c.sends.map((s) => `send jobs[m]!${s}`).join(" ")} } }`, k = svc + comp;
@@ -44,7 +44,7 @@ const known = new Map<string, boolean>();
 async function possible(mod: Mod, c: Case, steps: number, want: string[]): Promise<boolean> {
   const key = `${nameOf(c)}|${steps}|${want.join()}`;
   if (known.has(key)) return known.get(key)!;
-  const sem = new mod.R.Runtime(await generated(c, true), { output: () => {} }).sem;
+  const sem = new mod.R.Runtime(await generated(c), { output: () => {} }).sem;
   let found = false;
   const seen = new Set<string>();
   // (the messages of the queue by their place, beside the state: a `dup` puts a copy at the end)
@@ -81,6 +81,8 @@ const stopping = (e: unknown): boolean => { for (let x = e as { cause?: unknown;
 
 /** Two Jobs, the step of each sends `c.sends`. The first run is stopped at its point `stops[0]`, the second at `stops[1]`; the attempts whose numbers are in `unheard` get no word. `then`: the program of the
  *  runs after the first one. `lose`: the operator says that the first run is over, and the answer of a later run to a message of that place is `lost` */
+type Start = { p: unknown; f: unknown; u: unknown };
+const shared = new Map<Mod, Map<string, Start[]>>();
 async function play(mod: Mod, c: Case, engine: boolean, stops: number[], unheard: number[] = [], then: Case = c, lose?: string): Promise<Seen> {
   const seen: Seen = { took: [], told: [], lost: [], heads: new Set(), whole: [], points: 0, tomb: [], left: 0 };
   const emu = new Emu(), mem = new mod.S.MemoryStore(), place = new Map<string, string>(), steps = new Map<string, number>();
@@ -113,6 +115,12 @@ async function play(mod: Mod, c: Case, engine: boolean, stops: number[], unheard
         h.done(how as never);
       },
     } as never);
+    // (where a peer may be when a conversation starts depends on the contract alone, and each runtime computes it once: three quarters of the time of this file. So the
+    // runs of one program share it, frozen)
+    const inner = rt.inner as unknown as { starts: Start[][]; peerStarts(i: number): Start[] }, tables = shared.get(mod) ?? new Map<string, Start[]>(), of1 = nameOf(of);
+    shared.set(mod, tables);
+    if (tables.has(of1)) inner.starts[0] = tables.get(of1)!;
+    else tables.set(of1, Object.freeze(inner.peerStarts(0).map((x) => { for (const l of [x.p, x.f, x.u]) Object.freeze(l); return Object.freeze(x); })) as Start[]);
     rt.start();
     seen.tomb.push(-1);
   };
@@ -177,21 +185,9 @@ const CASES: Case[] = [
 ];
 /** what is wrong, or null */
 async function all(mod: Mod, deep: boolean): Promise<string | null> {
-  for (const c of CASES) for (const engine of [false, true]) {
-    const at = (how: string) => `${nameOf(c)}, on ${engine ? "the engine" : "the reference store"}, ${how}: `;
-    const one = async (how: string, stops: number[], unheard: number[] = [], quiet = false) => { const s = await play(mod, c, engine, stops, unheard), w = await judge(mod, c, s, quiet); return { s, w: w && at(how) + w }; };
-    const { s: whole, w } = await one("no stop", [], [], true);
-    if (w) return w;
-    if (whole.took.map((t) => t.at).join() !== [0, 1].flatMap((j) => c.sends.map((_x, i) => `${j}.${i}`)).join()) return `${at("no stop")}the order is ${whole.took.map((t) => t.at).join()}`;
-    for (let k = 1; k <= whole.points; k++) {
-      const { s, w: x } = await one(`a stop at the point ${k}`, [k]);
-      if (x) return x;
-      // (R6, durable-op6.md 6.2: the message that the stopped run may still hand, and no other of its queue)
-      if (s.tomb[1] > 1) return `${at(`a stop at the point ${k}`)}${s.tomb[1]} messages of the queue are marked as those that the stopped run may hand`;
-      if (deep && !engine && c.sends.length === 2) for (let j = 1; j <= whole.points; j += 4 + (k % 3)) { const { w: y } = await one(`a stop at the point ${k}, and one at the point ${j} of the next run`, [k, j]); if (y) return y; }
-    }
-    for (let a = 0; a < whole.took.length; a++) for (const more of [[], [a + 1]]) { const { w: x } = await one(`no word of the attempt${more.length ? "s" : ""} ${[a, ...more].join(" and ")}`, [], [a, ...more]); if (x) return x; }
-  }
+  // (the shortest parts first: a mutation that one of them finds needs no more)
+  const later = await laterStep(mod);
+  if (later) return later;
   // the units of a stored commit are the same under a version that has no broker there, and under one that gains it
   for (const engine of [false, true]) for (const [from, to] of [[{ sends: ["Nack", "Ack"], dup: 3 }, { sends: ["Nack", "Ack"], dup: 3, plain: true }], [{ sends: ["Nack", "Ack"], dup: 3, plain: true }, { sends: ["Nack", "Ack"], dup: 3 }]] as [Case, Case][]) {
     const { points } = await play(mod, from, engine, []), at = `${from.plain ? "the port gains" : "the port loses"} its broker, on ${engine ? "the engine" : "the reference store"}, a stop at the point `;
@@ -210,8 +206,6 @@ async function all(mod: Mod, deep: boolean): Promise<string | null> {
     }
     if (!shared) return `${at}: no message came again`;
   }
-  const later = await laterStep(mod);
-  if (later) return later;
   // Lemma U: the message that an earlier run may have handed is not settled as lost, and the next one of its step, which none handed, is
   for (const [lose, want] of [["0.0", 0], ["0.1", 1]] as const) {
     const c: Case = { sends: [...M, "Ack"], dup: 3, ignores: true }, { points } = await play(mod, c, false, []);
@@ -225,6 +219,21 @@ async function all(mod: Mod, deep: boolean): Promise<string | null> {
       if ((s.lost.length > 0) !== (want === 1)) return `a stop at the point ${k}, and ${lose} is answered as lost: the host is told ${s.lost.length} times that a message is lost, and not ${want}`;
     }
     if (!found) return `no stop is between the two messages of a step`;
+  }
+  for (const c of CASES) for (const engine of [false, true]) {
+    const at = (how: string) => `${nameOf(c)}, on ${engine ? "the engine" : "the reference store"}, ${how}: `;
+    const one = async (how: string, stops: number[], unheard: number[] = [], quiet = false) => { const s = await play(mod, c, engine, stops, unheard), w = await judge(mod, c, s, quiet); return { s, w: w && at(how) + w }; };
+    const { s: whole, w } = await one("no stop", [], [], true);
+    if (w) return w;
+    if (whole.took.map((t) => t.at).join() !== [0, 1].flatMap((j) => c.sends.map((_x, i) => `${j}.${i}`)).join()) return `${at("no stop")}the order is ${whole.took.map((t) => t.at).join()}`;
+    for (let k = 1; k <= whole.points; k++) {
+      const { s, w: x } = await one(`a stop at the point ${k}`, [k]);
+      if (x) return x;
+      // (R6, durable-op6.md 6.2: the message that the stopped run may still hand, and no other of its queue)
+      if (s.tomb[1] > 1) return `${at(`a stop at the point ${k}`)}${s.tomb[1]} messages of the queue are marked as those that the stopped run may hand`;
+      if (deep && !engine && c.sends.length === 2) for (let j = 1; j <= whole.points; j += 4 + (k % 3)) { const { w: y } = await one(`a stop at the point ${k}, and one at the point ${j} of the next run`, [k, j]); if (y) return y; }
+    }
+    for (let a = 0; a < whole.took.length; a++) for (const more of [[], [a + 1]]) { const { w: x } = await one(`no word of the attempt${more.length ? "s" : ""} ${[a, ...more].join(" and ")}`, [], [a, ...more]); if (x) return x; }
   }
   return null;
 }

@@ -1151,6 +1151,17 @@ const scripts: Script[] = [
     is(apply(h.answers[0]), byReceipt ? "unknown" : "taken", "the old Ack");
     is(!!there, byReceipt, byReceipt ? "the second one is there" : "the second one is gone, and did not run");
   } })),
+  ...([true, false] as const).map((byReceipt): Script => ({ name: `9.7: the check of an adapter's author: the Nack of the first delivery comes again while the second is out, to an adapter that goes by ${byReceipt ? "the receipt" : "the message's id, which gives the second back"}`, p: { faults: N2 }, async run(h, is) {
+    if (!h.data) return;
+    let there: { id: string; n: number; rec: string } | null = null, back = 0;
+    const apply = (a: Answer): How => { if (!there || there.id !== a.of) return "unknown"; if (byReceipt && there.rec !== a.rec) return "lost"; there = null; back++; return "taken"; };
+    next = "nack"; there = { id: "j", n: 1, rec: "a1" }; await h.send("j", { n: 1, rec: "a1" });
+    const nack = { ...h.answers[0] };
+    is(apply(nack), "taken", "the first time"); await h.settle();
+    next = "later"; there = { id: "j", n: 2, rec: "a2" }; is(say(await h.send("j", { n: 2, rec: "a2" })), "received", "the second delivery");
+    is([apply(nack), back], byReceipt ? ["lost", 1] : ["taken", 2], "the same Nack again");
+    is(there, byReceipt ? { id: "j", n: 2, rec: "a2" } : null, "the second delivery");
+  } })),
   { name: "9.6: with the identity of the enqueue there is no doubt", p: { faults: N1 }, async run(h, is) {
     next = "ack";
     await h.send("j", { n: 1, enq: "e1" });

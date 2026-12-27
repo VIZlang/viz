@@ -880,7 +880,7 @@ and `env_receive` in between), are closed by the closure c2 the owner chose and 
   Until L0-F23 `peerPassed` gave no room at all on the ports of the second point, and every message in flight there
   counted until it settled. This section then said that the host meets C4f by settling a message as soon as the peer
   takes it. No host can: over HTTP the peer's next message and its answer to the POST race each other, and the durable
-  runtime settles the messages of one commit together, as one unit.
+  runtime settles the messages of one commit together, as one unit (to the broker of a port with `redeliver`, each by itself).
 - **C4r (races), closed by c2.** Where the explanation `ρ` follows has the peer take a message the runtime settled
   before a send of the peer arrived, and make that send before the take (section 3), `ρ` takes the send's `env_send`
   at the latest at the settlement, earlier than the late send, and the message waits in `ρ`'s queue to the component
@@ -3308,9 +3308,10 @@ the same messages one after the other.
 
 **Another peer.** EA5 of durable-proof.md says what a peer outside VIZ does with a unit: it takes it in one commit,
 each message as its contract says and a rejected one for itself alone, and answers 2xx; any other answer says that
-none of it was taken. That is enough, and *the sender has no second way to hand a unit*: one message at a time would
-show the peer a part of a step, which L5 excludes, and would not help a peer that turns a message away without its
-contract. A peer that refuses a unit whole for one message loses the others: that is a breach of E2, and the sender's
+none of it was taken. That is enough, and *the sender has no second way to hand a unit*: with one message at a time a
+copy could come before a later message of its step, which L5 has only where that copy changes nothing or is the last of its step, and it would not help a peer
+that turns a message away without its contract. (On a port with `redeliver` each message is a unit of its own, Q1 of durable-proof.md as amended: a broker may have a part of a step,
+which the model allows, since its peer takes the messages of a step one by one.) A peer that refuses a unit whole for one message loses the others: that is a breach of E2, and the sender's
 host has a notice that the unit is settled `lost`. A sender of a version before units hands one message at a time,
 with no fencing headers, and nothing changes for it.
 

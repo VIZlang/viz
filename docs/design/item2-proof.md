@@ -48,7 +48,7 @@ says so; section 9 lists the dependency as an open item.
   each is replayed by `viz run`); on the small examples, enumerated exhaustively (decision Q6), they are exactly the
   runs of the model up to a bound, so exactly the fault behaviors the verdict covered (no fewer: they are enumerated
   from the step function), and on every other program they take every fault edge of the state graph within the bound.
-  Over real HTTP, the transport hands each commit's messages of a queue as one unit and one unit at a time (decisions Q1
+  Over real HTTP, the transport hands each commit's messages of a queue as one unit (on a port with `redeliver`, each message as one) and one unit at a time (decisions Q1
   and Q9 of durable-proof.md), so a peer can take the component's messages only in their queue's order and a unit only
   whole: the HTTP injector plays exactly the runs whose departures from the component's queues respect that (the
   *realizable* runs), and Lemma U proves that every run of the runtime is explained by a realizable run. On the small
@@ -241,7 +241,7 @@ and the entry; it says the log or the store is damaged, not that the run left th
 - **W5, replays (F1).** The `sent` of a `replayed` step are copies (`copy: true`, each with its `ref`) with the ids
   the record's replies were first sent with.
 - **W6, settlements.** A settlement names messages sent before and not settled, a unit whole (the messages one commit
-  appended to one queue: Q1), and a copy by its `ref`.
+  appended to one queue, or one message on a port with `redeliver`: Q1), and a copy by its `ref`.
 - **W7, invisible steps** (Q9). A `rejected`, `discarded` or `replayed` step has no event and its `after` equals the
   previous component part but for the instant; a `rejected` message is one the component's protocol state in the
   previous `after` does not allow (the gate of rule 4 reads only the component part, lemma P of durable-l0.md), or one

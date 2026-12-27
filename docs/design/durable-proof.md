@@ -492,6 +492,11 @@ PUBLISH(x, q)
 The next unit of a queue is handed only after the previous one's settlement is committed. Section 4.7 shows why
 Theorem 1' needs this; Theorem 1 does not.
 
+Line 3 looks for a later *unsettled* entry of the commit, and the condition (a) of Theorem 1' speaks of a later unit of it.
+On a queue that keeps its order the two are the same while `u` is unsettled, as it is at line 3. A later entry is handed only
+after `u` is settled. What settles an entry without an answer to it settles the earlier ones of its queue with it (a lazy receipt,
+a contract timeout), and the operator settles the head alone. So no entry behind an unsettled one is settled, and `D` is enough to decide (a).
+
 STEP marks an entry `alone` when it appends it to a queue of a port with `redeliver`. The entries of one commit on one
 queue have the mark all or none, since one contract made them. So a broker's adapter gets each message in a request of its
 own, with the names of the delivery that an answer is about.
@@ -1105,7 +1110,12 @@ The runtime runs with real peers and a real network. The theorems hold for every
 - **EA2, the network** (0.1's "network beyond the declared faults"): each queue is delivered in the order it was
   sent, unless the contract is `order none` or has a `reorder` budget; losses stay within the `loss` budgets.
   Under a `reorder` budget the overtakings stay within it too: this is assumed, not monitored (the runtime sees an
-  arrival, not what it overtook; OP-8).
+  arrival, not what it overtook; OP-8). It is said of every request, also of one that the runtime gave up (its time ran out, or
+  its connection broke, or its run ended): it takes effect, if at all, before a later one of its queue. The adapters keep a part of this themselves.
+  They hand the next message only once the one before is settled, and settle none as lost while a try of it may still come.
+  So a request that comes after a later one is a copy of a message that was taken, unless the operator or the host settled that message by its own word, or a contract timeout discarded it. A
+  receiver that ignores a message it has taken (EA4), a VIZ receiver in durable mode while the id is on record, and a broker's adapter for
+  an answer (A8) are not touched by it. For a receiver that acts on copies it is assumed: no sender can call back a request that a proxy, or the receiver, still holds.
 - **EA3, stop and wait.** A sender does not send the next message of a queue before the previous one is
   acknowledged, unless the contract is `order none` or has a `reorder` budget. 0.1 needs it already (a step that
   throws leaves the input unrecorded, and a pipelined sender's next message overtakes the retry); a crash makes it
@@ -1152,7 +1162,7 @@ property of `P`, no step of `E` before such a breach violates it.
 **Theorem 1' (PO1, copies acted upon).** As Theorem 1, but where some receiver may act on a copy (a peer without
 EA4, or a `provides` port without `dedup`). An outbox entry is *absorbed* when a copy of it changes nothing at its
 receiver: each entry to a peer with EA4, and an `Ack` or `Nack` that names the delivery it answers, to the broker of a port
-with `redeliver` (A8 of f9-redelivery-proof.md). A unit is handed *again* when an attempt of it was made before, in this run
+that has `redeliver` in the version that runs (A8 of f9-redelivery-proof.md). A unit is handed *again* when an attempt of it was made before, in this run
 or in an earlier one. Suppose that each unit that is handed again and has an entry that is not absorbed
 
 - (a) is the last unit that its commit put on its queue, or is on a queue whose contract has `order none`; and
@@ -1166,7 +1176,8 @@ of an input on a `provides` port without `dedup` that is not a copy of the clien
 
 Where a commit's entries of a queue are one unit (decision Q1), (a) holds of it. On a port with `redeliver` each entry is a
 unit of its own, and (a) can fail: the runtime sees it, and tells a breach ("a copy out of place"), which ends the prefix
-that the theorem speaks of. (b) is EA5, and holds of each unit of one entry.
+that the theorem speaks of. A `reorder` budget does not cover such a copy: EA2 gives that budget to the network, whose use the
+runtime cannot see, and here the runtime itself would spend it. (b) is EA5, and holds of each unit of one entry.
 
 **Corollary (F10's reduction).** F10 states the reduction for the model with delays, `dup` on outputs and `dedup` on
 inputs. Theorem 1 says more for the durable profile: the copies a crash makes are absorbed by the receivers and need
@@ -1294,8 +1305,9 @@ crash. That is the whole reason a crash is a delay.
   was dropped while its id is kept, and, on a keyed `dedup` port, a copy of an id taken in another conversation (its
   record there, kept or dropped) that finds no record in its own (the 0.1 runtime runs it as a new record).
 - **L5 (where a copy goes, for Theorem 1').** Let a commit append the unit `u = e1..em` to queue `q`, and no entry
-  after `em`, and let the publisher be sequential (3.5). If `u` is handed again after a restart, it is handed after `u`'s first hand-off and
-  before any later unit of `q`. In the model, `dup(e1) ... dup(em)` taken right after the step that appended `u`
+  after `em`, and let the publisher be sequential (3.5). If `u` is handed again, after a restart or after an attempt with no
+  word, it is handed after `u`'s first hand-off and before any later unit of `q`. *It also arrives before any later unit, by EA2:*
+  a request that the runtime gave up does not take effect after a later one of the same queue. In the model, `dup(e1) ... dup(em)` taken right after the step that appended `u`
   places the copies after `em` and before any later unit, the same place, provided the peer took `u` in one commit (a
   copy of a message that the peer rejected there is answered as rejected, and moves nothing). If
   the peer took only `e1..ei` (`i < m`) before the unit was handed again, the copies of `e1..ei` reach the peer
@@ -2488,15 +2500,15 @@ M4c needs M4b-2, and item 9's M3 needs M4c.
 - **OP-1, copies out of place (Theorem 1' only).** A commit that puts two or more messages on one queue, handed one by
   one, then a crash after the peer took some of them: the copies reach the peer where no run of the model puts them
   (L5). The same happens when the unit is handed at once but the receiver takes its messages in separate steps and
-  crashes in the middle: one POST and one answer do not make the receipt atomic. Closures: (a) the publisher hands
+  crashes in the middle: one POST and one answer do not make the receipt atomic. Closure (a): the publisher hands
   each commit's messages of a queue as one unit, settled as one (the HTTP adapter then sends one POST with the
   messages in order), and a VIZ receiver takes the unit in one commit, all or none, and answers once (3.7), while a
-  peer outside VIZ that acts on copies must do the same (EA5, named); (b) a static condition, checked by `viz check`
-  with a warning, that a handler sends at most one message per queue on ports whose receivers act on copies; (c) a
+  peer outside VIZ that acts on copies must do the same (EA5, named); closure (b): a static condition, checked by `viz check`
+  with a warning, that a handler sends at most one message per queue on ports whose receivers act on copies; closure (c): a
   model in which a copy may be delivered later than rule 7 allows, which changes the semantics (O5: a regression
-  update a human reviews) and needs its own proof that verdicts do not change. Recommended: (a) (decision Q1). With
-  (a), Theorem 1' closes given EA5, which is proved for VIZ receivers and named for the others. Theorem 1 is not
-  affected. On a port with `redeliver` the messages go one by one, so (a) does not apply. There OP-1 is closed for answers by
+  update a human reviews) and needs its own proof that verdicts do not change. Recommended: the closure (a) (decision Q1). With
+  it, Theorem 1' closes given EA5, which is proved for VIZ receivers and named for the others. Theorem 1 is not
+  affected. On a port with `redeliver` the messages go one by one, so the closure (a) does not apply. There OP-1 is closed for answers by
   A8 of f9-redelivery-proof.md, and for a commit's last message by L5; for another message it is monitored: such a copy is told.
 - **OP-2, the engine's crash refinement (EO) is gated, not proved, in 0.2** (6.7), as the roadmap decided. Not open
   in the sense of a proof that failed; listed so that the owner confirms the split (Q15).
@@ -2838,17 +2850,19 @@ or commit: made at the reading, it refused a retry the index answers (a unit com
 for its window (one its `onNotice` answered) waiting, and the publisher busy; they now run once the window is released,
 before the refusal (3.7).
 
-- **Q1. OP-1: copies of several messages of one commit on one queue.** (a) A unit hand-off per commit and queue;
-  (b) a static restriction with a warning; (c) a semantics in which copies may arrive late. **Recommended: (a)**: it
-  changes the transport only, not the language, and closes L5. It matters only for Theorem 1'. *Amended:* (a) also
+- **Q1. OP-1: copies of several messages of one commit on one queue.** Option (a): a unit hand-off per commit and queue;
+  option (b): a static restriction with a warning; option (c): a semantics in which copies may arrive late. **Recommended: option (a)**: it
+  changes the transport only, not the language, and closes L5. It matters only for Theorem 1'. *Amended:* option (a) also
   needs the receiver to take a unit in one commit (EA5): VIZ receivers take it in one commit (3.7), and EA5 is named for
   peers outside VIZ. A unit hand-off with a receipt in separate steps does not close L5. *Amended (R14 of f9-redelivery-proof.md):* on a port
   with `redeliver` each message is a unit of its own. An answer has to reach the adapter with the names of its delivery, and
   the model's broker takes a step's messages one by one. A copy of an answer is absorbed (A8). A copy of another message is
-  counted, as on every port, and one that comes while a later message of its commit is unsettled is told, since (a) does not
+  counted, as on every port, and one that comes while a later message of its commit is unsettled is told, since option (a) does not
   close L5 there. What goes alone is a mark of the entry (`alone`), so the units of a commit are the same in every run. An
-  entry without it is of a store written before the mark: it goes with the others of its commit, as the run that wrote it
-  would have handed it.
+  entry on such a port without the mark was written by a version of the runtime before the mark, or by a version of the program whose
+  contract had no `redeliver` there. It goes with the others of its commit, as the run that wrote it
+  would have handed it: in one request, and an answer in it without the names of its delivery. It is not absorbed, so a copy of
+  it is counted, and EA5 is asked of the adapter for that unit. A host that lets the queue run empty before the new version starts has none.
 - **Q2. The form of PO1.** Adopt Theorem 1 (copies absorbed, crashes are delays, no budget) as PO1's main statement
   for the durable profile, with EA4 named, and Theorem 1' for the rest. **Recommended: yes.** It is stronger than F10's
   sentence and needs less of the program.
