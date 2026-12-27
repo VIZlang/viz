@@ -2097,9 +2097,10 @@ service S { provides jobs: Deliver max 1  faults { redeliver on jobs } }`, "comp
   const say = (n: number) => rt.receive("e", "jobs", "Job", [], { id: "j", key: "#a", delivery: n }).outcome;
   if (say(1) !== "received" || say(2) !== "received") return "the job is not taken twice";
   const now = rt.exportInstance("e")!, first = now.peer[0][1].log[0]?.n, peer = now.peer.map(([k, x]) => [k, { ...x, cfg: x.cfg.filter((c) => c.p.includes(first)) }] as Stored["peer"][number]);
-  if (!peer[0][1].cfg.length || peer[0][1].cfg.length === now.peer[0][1].cfg.length) return "the broker is not at two places";
   const { broker: _ledger, ...before } = now;
-  for (const [what, d, want] of [["these rules", now, 3], ["these rules, whose broker passed the first Nack", { ...now, peer }, 2], ["the rules before", { ...now, peer, sides: now.sides! - 1 }, 3],
+  // (with every side bounded at once the two places are one that has both answers still to come, so no side has only the later place: the side as it is keeps them all)
+  if (narrow ? now.peer[0][1].cfg.length !== 1 || now.peer[0][1].w === undefined : !peer[0][1].cfg.length || peer[0][1].cfg.length === now.peer[0][1].cfg.length) return `the broker is not at ${narrow ? "one place for all" : "two places"}`;
+  for (const [what, d, want] of narrow ? [["these rules, bounded", now, 3], ["the rules before, bounded", { ...now, sides: now.sides! - 1 }, 3], ["the rules before, bounded, with no ledger", { ...before, sides: now.sides! - 1 }, 3]] as [string, Stored, number][] : [["these rules", now, 3], ["these rules, whose broker passed the first Nack", { ...now, peer }, 2], ["the rules before", { ...now, peer, sides: now.sides! - 1 }, 3],
     ["the rules before, with no ledger", { ...before, peer, sides: now.sides! - 1 }, 3], ["the first ones that had a ledger", { ...now, peer, sides: now.sides! - 2 }, 3]] as [string, Stored, number][]) {
     rt.importInstance("e", d);
     const got = say(3), left = rt.snapshot("e").in_flight["jobs[#a]"]?.length;
