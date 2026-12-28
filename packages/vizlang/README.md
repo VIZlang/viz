@@ -1,31 +1,168 @@
 # vizlang
 
-The checker and the `viz` command line for VIZ, a contract and verification language for components
-written by coding agents. **Preview, 0.x.**
+**VIZ checks the components that AI agents write.** You declare how a service may talk: its messages, its protocols,
+the rules it must keep and the network faults it must survive. An agent writes the component. `viz check` then explores
+every state that the component can reach, and gives a proof or the exact steps that break a rule.
+
+This package has the checker, the `viz` command and the runtime for the generated TypeScript. It has no dependencies.
+**Preview, 0.x**: the language and the output may still change, and every change is in the
+[changelog](https://github.com/VIZlang/viz/blob/main/CHANGELOG.md).
+
+## The problem
+
+Agents write code faster than anyone can review it. Tests sample a few runs, and the bugs that matter between services
+(a message out of order, a lost reply, a retry that charges twice) hide in the runs that nobody sampled. VIZ looks at
+all of them.
+
+## Install
+
+Node.js 20 or later:
+
+```sh
+npm install -g vizlang
+viz --version
+```
+
+Or with Docker, in the folder of your `.viz` files:
+
+```sh
+docker run --rm -v "$PWD:/work" vizlang/viz check service.viz component.viz
+```
+
+## An example
+
+A payment service: it may say `Authorized` to the client only after the acquirer said `Approved`, and it must keep that
+rule when a message is lost or comes twice.
+
+`service.viz`, what must hold:
 
 ```
-npm install -g vizlang          # once published
-viz check service.viz component.viz
+type Amount = int[1..500]
+
+contract Payment {
+  message Authorize(amount: Amount)
+  message Authorized
+  message Declined
+  protocol {
+    initial Idle
+    Idle    ? Authorize  -> Pending
+    Pending ! Authorized -> Idle
+    Pending ! Declined   -> Idle
+  }
+}
+
+contract Acquirer {
+  message Request(amount: Amount)
+  message Approved
+  message Rejected
+  protocol {
+    initial Ready
+    Ready ? Request  -> Busy
+    Busy  ! Approved -> Ready
+    Busy  ! Rejected -> Ready
+  }
+}
+
+service Payments {
+  provides cli: Payment
+  requires acq: Acquirer
+  property approved_first: acq?Approved precedes each cli!Authorized
+  property same_amount:    cli?Authorize(a) precedes each acq!Request(a)
+  goal authorize: reach cli!Authorized
+  goal decline:   reach cli!Declined
+  faults { loss 1, dup 1 }
+}
 ```
 
-`viz check` explores every state of the component against its service and prints a JSON proof or
-counterexample. Exit codes: 0 proved, 1 violation, 2 error
-(syntax, type, unreadable file or usage), 3 state budget exhausted, 4 internal error
-(a bug in the checker; `"result": "internal_error"`).
+`component.viz`, what the agent writes. This one has a bug: it lets small amounts pass without asking.
 
-`viz run --trace counterexample.json service.viz component.viz` replays a counterexample one action at a
-time; without `--trace` it starts from the initial state, and `--seed S` lets it choose the actions. See
-"Running a component" in the language reference.
+```
+component PaymentImpl for Payments {
+  on cli?Authorize(amount) {
+    if amount <= 2 { send cli!Authorized } else { send acq!Request(amount) }
+  }
+  on acq?Approved { send cli!Authorized }
+  on acq?Rejected { send cli!Declined }
+}
+```
 
-`viz gen service.viz component.viz --out component.ts` writes the component as a TypeScript module for the
-runtime, `vizlang/runtime` (and its HTTP adapter, `vizlang/runtime/http`). See "Generating code and running
-it" in the language reference.
+`viz check service.viz component.viz` finds it. This is the output, shortened to the rule and the actions:
 
-Documentation, examples and the known limits of this preview are in the repository:
-<https://github.com/VIZlang/viz>
+```
+"result": "violation",
+"detail": "property 'approved_first' (acq?Approved precedes each cli!Authorized) was violated: there was no acq?Approved since the previous Authorized"
+
+step 0: initial state
+step 1: client of 'cli' sends Authorize(amount=1)
+step 2: delivers cli?Authorize(amount=1) to the component   (events: cli?Authorize, cli!Authorized)
+```
+
+The agent reads the steps and corrects the handler:
+
+```
+  on cli?Authorize(amount) { send acq!Request(amount) }
+```
+
+Now the answer is a proof, over every amount, every order of messages, one loss and one copy:
+
+```
+"result": "proved",
+"states": 537,
+"transitions": 1276
+```
+
+## The answers
+
+| `result` | Exit code | Meaning |
+|---|---|---|
+| `proved` | 0 | every reachable state was explored, and each rule holds |
+| `violation` | 1 | a rule is broken; `steps` has the run, and `viz run --trace` replays it |
+| `error` | 2 | the files or the command are not right |
+| `inconclusive` | 3 | a limit was met first; this says nothing about the component |
+| `internal_error` | 4 | a bug in the checker; please report it |
+
+The output is one JSON object, the same on every run and every machine, so an agent can read it and try again.
+
+## Run what you checked
+
+`viz gen` writes the component as a TypeScript module, and `serveHttp` serves it:
+
+```sh
+viz gen service.viz component.viz --out payment.ts
+```
+
+```ts
+// server.ts
+import { serveHttp } from "vizlang/runtime/http";
+import { generated } from "./payment.js";
+
+const { url } = await serveHttp(generated, {}, {
+  port: 8080,
+  peers: { cli: "http://localhost:9001", acq: "http://localhost:9002" }, // where the messages to each port go
+});
+console.log(`listening on ${url}`);
+```
+
+A message is `POST /v0/{entity}/{port}/{Message}`, with one JSON key for each field:
+
+```sh
+curl -X POST http://localhost:8080/v0/order-1/cli/Authorize -H "Idempotency-Key: 1" -d '{"amount": 20}'
+```
+
+A message that the protocol does not allow gets a 409, and a body over 1 MiB a 413. In 0.1 the runtime keeps its state in
+memory: it does not outlive the process. A runtime that stores it is the work of 0.2.
+
+## What it does not promise
+
+A proof is about the model: the component, against peers that keep their contracts, with the faults that you declare.
+What the language does not cover yet is in the
+[known limitations](https://github.com/VIZlang/viz/blob/main/docs/limitations.md).
+
+## Links
 
 - [Getting started](https://github.com/VIZlang/viz/blob/main/docs/guide/getting-started.md)
 - [Language reference](https://github.com/VIZlang/viz/blob/main/docs/spec.md)
-- [Known limitations](https://github.com/VIZlang/viz/blob/main/docs/limitations.md)
+- [Examples](https://github.com/VIZlang/viz/tree/main/examples): deadlines, retries, queues, calendar dates, bookings
+- [Issues](https://github.com/VIZlang/viz/issues)
 
 License: Apache-2.0.
