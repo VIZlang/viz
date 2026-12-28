@@ -546,7 +546,7 @@ counterexample is rebuilt as a run of `R`:
 
 A run of `R` exists, but `R`'s listing may not reach it. Until OI-7 (iii) is built, a cut drops the other runs of its
 action at that node (D6, spec rule 5.3; `stack.length = 0` in `expand`), and the runs of an action come in an order that
-depends on the order of the entries of a map or a set (a `for` whose body does not commute is explored in every order,
+depends on the order of the entries of a map or a set (a `for` or an aggregate whose body does not commute is explored in every order,
 the collection's order first). The concrete `x` keeps its collections in insertion order, where the stored node has them
 sorted by the canonical names of their values, which `ρ`'s permutation also changes; so at `x` another run of the action
 can be cut first and drop the run that gives the edge, or the violation, the native search took. `keyed.ts` meets this
@@ -601,7 +601,7 @@ place that the form gives it, are those of r' one by one, and the names of the f
 state is not used: with time its clocks would be numbered again, and two entries that differ by their clocks alone could change places; item11-timed.md, 3.4.) x' has the same entries, in another order. (ii) The step
 function reads names by equality alone, so y, a renaming of r with the same order of entries, has the successors of r in
 their order, y' among them. x is y up to the order of the entries, which changes nothing that can happen: an aggregate
-reads every entry, a `for` whose body commutes gives the same state, and any other is listed in every order (9, step 2). So the
+and a `for` whose bodies commute give the same result, and any other is listed in every order (9, step 2). So the
 run of y' is one of x, with the same values, since both make their new values of the same names; its state x' is y' up
 to the order of the entries, and in the order of y' it is y', which has the stored form of r'. ∎
 

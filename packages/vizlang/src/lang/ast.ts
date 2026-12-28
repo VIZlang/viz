@@ -221,8 +221,9 @@ export type Expr =
   | { k: "in"; e: Expr; coll: string; loc: Loc }
   /** `size(c)` (F3). The parser writes a call; the typechecker turns it into this when `c` is a collection */
   | { k: "size"; coll: string; loc: Loc }
-  /** `exists x in c: e`, `all x in c: e`, `count x in c: e`, `sum x in c: e [where w]` (F3) */
-  | { k: "agg"; op: "exists" | "all" | "count" | "sum"; x: string; coll: string; e: Expr; where?: Expr; loc: Loc };
+  /** `exists x in c: e`, `all x in c: e`, `count x in c: e`, `sum x in c: e [where w]` (F3): every entry, in any order.
+   *  `commutes`, set by the typechecker: the body calls no external that a property names and makes no fresh value, so one order is explored */
+  | { k: "agg"; op: "exists" | "all" | "count" | "sum"; x: string; coll: string; e: Expr; where?: Expr; loc: Loc; commutes?: boolean };
 
 export type Stmt =
   | { k: "assign"; name: string; e: Expr; loc: Loc }
