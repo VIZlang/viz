@@ -273,6 +273,54 @@ async function refusedTimer(mod: Mod, host: (typeof HOSTS)[number], by: "settlem
     return `${at}and the timer never fires`;
   } finally { await srv?.close(); if (broker) { broker.closeAllConnections(); await new Promise((done) => { broker.close(done); }); } }
 }
+/** Two timers wait for a settlement, in process, and the host's `schedule` throws at the first of them: the next settlement asks for that one, and not for the other, which the host has */
+async function oneRefused(mod: Mod, by: "settlement" | "step", tmp: string): Promise<string | null> {
+  const at = `two timers that wait, schedule throws at the first, at a ${by}: `, w = WAYS[0], k = "two timers";
+  if (!gens.has(k)) {
+    const [svc, comp] = texts("timer", true, w), swap = (s: string, a: string, b: string) => { if (s.split(a).length !== 2) throw new Error(`${at}${a}`); return s.replace(a, () => b); };
+    gens.set(k, loadGenerated(load(svc, swap(swap(comp, "timer t ", "timer t timer u "), "start t after 10ms", "start t after 10ms start u after 10ms").replace(/on t (\{.*?\} \})/, "on t $1 on u $1")), tmp, `room${made++}`) as Promise<never>);
+  }
+  let now = 1_000, refuses = false; const arms: (RunT.Scheduled & { timer: string })[] = [], hands: Out[] = [], asked: string[] = [];
+  const rt: RunT.Runtime = new mod.R.Runtime(await gens.get(k)!, { clock: () => now, unschedule: () => {}, onBreach: () => {}, onNotice: () => {}, onViolation: () => {}, output: (o: Out) => { hands.push(o); },
+    schedule: (t: RunT.Scheduled & { timer: string }) => { asked.push(t.timer); if (refuses) { refuses = false; throw new Error("no timer is free"); } arms.push(t); } } as never);
+  const job = (j: number) => rt.receive(E, "jobs", "Job", [], { id: `j${j >> 1}`, delivery: 1 + (j % 2), key: E } as never).outcome;
+  const fire = () => arms.splice(0).map((t) => { now = Math.max(now, t.at); return rt.fire(E, t.timer, t.generation, t.key).outcome; }).join();
+  // (each job arms both, and the one that fires first answers it: until neither finds room)
+  let last = "";
+  for (let j = 0; j < 4; j++) { job(j); last = fire(); }
+  if (last !== "deferred,deferred") return `${at}the timers of the fourth job are ${last}`;
+  asked.length = 0; refuses = true;
+  const settle = () => { const o = hands.shift()!; rt.settle(E, o.port, o.id); };
+  let threw = "";
+  try { if (by === "step") rt.receive(E, "idle", "Step", [], { id: "i", key: E } as never); else settle(); } catch (e) { threw = (e as Error).message; }
+  const first = asked.splice(0).join();
+  settle();
+  return threw === "no timer is free" && first === "t,u" && asked.join() === "t" ? null : `${at}it asks for ${first} (${threw || "nothing thrown"}), and the next settlement for ${asked.join() || "none"}, and not for t`;
+}
+/** An error of the runtime itself (a full stack, say) at the end of an entry's window, in the durable runtime, while a timer waits for a settlement: it waits still, and the next settlement asks for it */
+async function cutEnd(mod: Mod, by: "settlement" | "operator" | "step" | "kept step", tmp: string): Promise<string | null> {
+  const at = `a timer that waits, the end of the window throws at a ${by}: `, arms: (RunT.Scheduled & { timer: string })[] = [], hands: DurT.HandOff[] = [];
+  let now = 1_000, cut = false, cuts = 0;
+  const rt = new mod.D.DurableRuntime(await program("timer", WAYS[0], tmp), { clock: () => now, unschedule: () => {}, onBreach: () => {}, onNotice: () => {}, onViolation: () => {}, onUnknown: () => {}, onError: () => {}, schedule: (t: never) => { arms.push(t); }, store: new mod.S.MemoryStore(), generation: 1, outside: () => true, copies: () => false, transport: (h: DurT.HandOff) => { hands.push(h); } } as never);
+  const own = rt as unknown as { endKey(x: string): void }, end = own.endKey.bind(rt), quiet = (f: () => void) => { try { f(); } catch { /* the host is told */ } };
+  own.endKey = (x) => { if (cut) { cut = false; cuts++; throw new RangeError("Maximum call stack size exceeded"); } end(x); };
+  rt.start();
+  const fire = () => { const t = arms.shift()!; now = Math.max(now, t.at); return rt.fire(E, t.timer, t.generation, t.key).outcome; };
+  let last = "";
+  for (let j = 0; j < 4; j++) { rt.receive(E, "jobs", "Job", [], { id: `j${j >> 1}`, delivery: 1 + (j % 2), key: E } as never); last = fire(); }
+  if (last !== "deferred" || arms.length) return `${at}the fourth step is ${last}`;
+  cut = true;
+  if (by === "settlement") { const h = hands.shift()!; quiet(() => { h.done("taken"); }); }
+  else if (by === "operator") { const h = hands.shift()!; quiet(() => { rt.settleUnit(E, { unit: h.unit, as: "taken", reason: "seen there", log: () => {} }); }); }
+  // (the step is committed, and the end of its window throws before the host is asked for the timer)
+  else if (by === "kept step") quiet(() => { rt.receive(E, "idle", "Step", [], { id: "i", key: E } as never); });
+  // (the step is cut once it has asked for the timer, so nothing of it is kept)
+  else { const on = rt.inner as unknown as { absEvents: unknown }; on.absEvents = () => { delete on.absEvents; throw new RangeError("Maximum call stack size exceeded"); }; quiet(() => { rt.receive(E, "idle", "Step", [], { id: "i", key: E } as never); }); }
+  if (cuts !== 1) return `${at}${cuts} errors`;
+  cut = false;
+  for (let n = 0; n < 6 && !arms.length; n++) { quiet(() => { rt.wake(E); }); const h = hands.shift(); if (h) quiet(() => { h.done("taken"); }); }
+  return arms.length === 1 ? null : `${at}${arms.length} timers are asked for by the settlements that come`;
+}
 /** A client gives up its message B, which waited for room at the broker, and goes on with C (L0-F11 of durable-l0.md): it has sent both, so C does not say that it took the component's `More` */
 async function gaveUp(mod: Mod, durable: boolean, tmp: string): Promise<string | null> {
   const svc = `type K = opaque ${DELIVER("Deliver", 5)}
@@ -403,6 +451,8 @@ export async function brokerRoom(mod: Mod, tmp: string): Promise<{ bad: string |
   for (const by of ["settlement", "step", "error"] as const) { runs++; const bad = await notStored(mod, by, tmp); if (bad) return { bad, runs }; }
   for (const [by, durable] of [["log", true], ["unit", true], ["cut", true], ["cut", false], ["schedule", true], ["schedule", false]] as const) { runs++; const bad = await notLost(mod, by, durable, tmp); if (bad) return { bad, runs }; }
   for (const host of HOSTS) for (const by of ["settlement", "step"] as const) { runs++; const bad = await refusedTimer(mod, host, by, tmp); if (bad) return { bad, runs }; }
+  for (const by of ["settlement", "step"] as const) { runs++; const bad = await oneRefused(mod, by, tmp); if (bad) return { bad, runs }; }
+  for (const by of ["settlement", "operator", "step", "kept step"] as const) { runs++; const bad = await cutEnd(mod, by, tmp); if (bad) return { bad, runs }; }
   for (const durable of [false, true]) { runs++; const bad = await gaveUp(mod, durable, tmp); if (bad) return { bad, runs }; }
   for (const kind of ["say", "front", "timer"] as const) for (const durable of [false, true]) {
     runs += 2;

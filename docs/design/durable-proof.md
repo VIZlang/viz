@@ -292,8 +292,8 @@ rebuild it (lemma L2):
   commit's entry) stays but is outside the count, since the take that replaces the model's record is what lets it
   leave, and is bounded by the model's own state (on a plain port the client's last message, one commit; per
   conversation its `last` and `rd`, two commits). Ids and index are each counted, since either may be the fuller. Under
-  the option they are equal: an id on record is answered or refused, so one entry has it, a commit adds each id of its
-  entry to `seen` or `turned`, and they leave together. But a run without the option drops by count, with a horizon for
+  the option they are equal, but on a port whose broker redelivers: an id on record is answered or refused, so one entry has it, a commit adds each id of its
+  entry to `seen` or `turned`, and they leave together. A broker's next delivery of an id is a commit of its own, so several entries can have the id there; it leaves, with its record, with the last of them (L9a), and the index is the fuller. But a run without the option drops by count, with a horizon for
   each: it may leave more ids in the index (an id horizon of 1 and `R` = 3: two commits have their entries, and one id
   is left; so too a rejection of a store written before `turned`, whose id is in its entry alone), or fewer (`R` the
   shorter). The records are at most the ids, a record being found by its id: they are counted as a check of that.
@@ -1364,11 +1364,11 @@ crash. That is the whole reason a crash is a delay.
   the reading `τ` of its step, in a run of expiry `E_c` and skew `σ_c`, let `σ̂_c ≥ σ_c` be `σ̂` at `c`, and
   `ξ_c = τ + E_c + σ̂_c` its expiry instant, stored with its entries. Then: (i) at every later entry on the instance
   whose reading is at most `ξ_c`, `c`'s entry is in `p`'s response index and its commit record is in the store, each
-  id of `I` that `c` took is in `p`'s `seen`, and, on a `dedup` port, each record `c` made is in the payload; so a
+  id of `I` that `c` took is in `p`'s `seen`, and, on a `dedup` port, each record `c` made is in the payload, or, where the broker of `p` sent an id again after its end, the record of the commit that ran it last; so a
   retry of any id of `I` is answered from `c`'s record (3.7), never run again and never reported by Q10, whatever the
   capacity of the run that reads it (the index is read before the capacity is applied, 3.7), and a copy of
   it is told by `seen` (4.7) and, on a `dedup` port, answered from its record as the model answers it; past that
-  reading they stay together while the model keeps a record `c` made, and leave together; (ii) after every commit,
+  reading they stay together while the model keeps a record `c` made, and leave together, but for an id that another commit not past its own instant took too (or that the stamp of 3.2 names), which stays with its record until the last such commit leaves; (ii) after every commit,
   `p`'s `seen` holds at most `C` ids, its index at most `C` ids in all its entries, and, on a `dedup` port, the
   payload at most `C` records of `p`, counting the entries whose commit's stored `ξ` the reading has not passed, in
   every run whatever its `E`, with `C` the capacity of the run, or, after a restart that lowered it, the larger
@@ -1391,7 +1391,9 @@ crash. That is the whole reason a crash is a delay.
   records changes only with the payload, that is, only by a commit (SA1, SA3), and a restart reads the payload as it
   was written, the instants `τ` and `ξ`, the mark, `σ̂` and `B` with it (L2; a takeover reads the same state record,
   R5). On an aged port a commit removes what `c` added for one reason only: its reading is past `ξ_c`, read from the
-  payload, and the model keeps none of `c`'s records (3.2); and it removes all of it at once. Not by count: a new id
+  payload, and the model keeps none of `c`'s records (3.2); and it removes all of it at once, less the ids that a commit within its own instant took too (`ownIds`). An id belongs to one commit on every port but one whose broker redelivers: there each delivery of a message
+  is a commit, which answers from the record that an earlier one made or, for a new enqueue, makes the id's record anew. (An earlier text took an id to belong to one commit everywhere: when the older commit expired, the id and the record
+  of the newer one went with it, and the job ran again within its age. Shown.) So at a reading at most `ξ_c`, no expiry of another commit took an id of `c`. Not by count: a new id
   is taken only when, the entries past their stored `ξ` set aside (gone, or kept for the model outside the count,
   3.2), `seen`, the index and (on a `dedup` port) the records all have room for its ids, one slot per id in each, and
   is deferred otherwise with nothing committed (3.7); so no admission needs a drop, and (ii) holds by induction over
@@ -1420,7 +1422,7 @@ crash. That is the whole reason a crash is a delay.
   entry is in the index: the deletion rule releases a commit record with an input only after its entry has left the
   index (3.4), and D2 only
   delays a release; so the record is in the read (K2) and the retry is answered from it. Since what `c` added leaves
-  together, an id in `seen` with no entry, or with its `dedup` record gone, never arises from the port's own commits,
+  together, and an id that several commits took with the last of them, an id in `seen` with no entry, or with its `dedup` record gone, never arises from the port's own commits,
   which is why Q10's reports of both are L9a's monitor on an aged port (3.7). For the corollary: the check lets an
   attempt of `r` through only when its timestamp `t0` is at least `now(p) − E`, so only when `now(p) ≤ t0 + E`; the
   first attempt of `r` was sent before any attempt of it arrived, so `t0` is at most the server's reading at that

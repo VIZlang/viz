@@ -614,6 +614,18 @@ const scripts: Script[] = [
     // (the id has one record, that of the enqueue that came last)
     is(say(await h.send("j", { n: 4, rec: "j4", enq: "e1" })), "received", "the first enqueue is not answered from the record of the second");
   } })),
+  { name: "a late copy of a job that is done is answered from its record while the component is at another one, on a port with dup and dedup", p: { faults: "redeliver on jobs, dup 1 on jobs", dedup: true }, async run(h, is) {
+    next = "ack";
+    await h.send("j", { n: 1, rec: "j1" }); await h.settle();
+    next = "later";
+    is(say(await h.send("k", { n: 1, rec: "k1" })), "received", "the next job, whose answer comes later");
+    is(say(await h.send("j", { n: 2, rec: "j2", again: h.http ? 0 : 1 })), h.http ? "received again" : "replayed", "the late copy");
+    // (over HTTP the record of the answer is before the step, and sends nothing)
+    if (!h.http) { is(h.answers.map((a) => [a.msg, a.of, a.rec, a.stale]), [["Ack", "j", "j2", "true"]], "its answer"); await h.settle(); }
+    next = "ack";
+    await h.go();
+    is(h.answers.map((a) => [a.msg, a.of, a.rec, a.stale]), [["Ack", "k", "k1", "false"]], "the Ack of k names k");
+  } },
   ...(["the record is there", "the record left with the retention", "the entry has no number"] as const).map((how): Script => ({ name: `9.6: a job that another one replaced comes again, in an instance that was stored before: ${how}`, p: { faults: "redeliver on jobs", dedup: true }, async run(h, is) {
     if (!h.put) return;
     next = "nack";
@@ -2054,6 +2066,7 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("9.6: a log runs a job again that another one replaced", "dead?.how === \"replaced\" && this.answered(", "dead?.how === \"replaced\" && !this && this.answered(", undefined, "9.6: a log reads its batch"),
   m("9.6: the Ack of a job that came again, and is not done, is stale", "    if (a.same === 2) delete c.gu;\n", "", undefined, "9.6: a log reads its batch"),
   m("9.6: after an answer from the record the component's next answer is about that message", "if (work && work.id !== att!.arrival!.name.id)", "if (work && !this.sem)", undefined, "9.6: a job that another one replaced comes again, on a port with dedup, no name and then no name"),
+  m("after a late copy that its record answers, the component's next answer is about that message", "if (work && work.id !== att!.arrival!.name.id)", "if (work && att!.arrival!.is !== \"stale\" && work.id !== att!.arrival!.name.id)", undefined, "a late copy of a job that is done"),
   m("9.6: the record of an enqueue answers the one before it", "lastOf(L, i, id) <= (x.e ?? 0) && ", "", undefined, "9.6: a job that another one replaced comes again, on a port with dedup, e1 and then e2"),
   m("9.6: a job that another one replaced is answered from the record that it does not have", " && inst.state.dd!.some((r) => r.p === i && strictSame(r.k, k) && r.id === n);", " && (k, true);", undefined, "9.6: a job that another one replaced comes again, in an instance that was stored before: the record left"),
   m("9.6: a message sent again after its end keeps its number, and the record under it", "if (arrival?.is === \"new\" && !arrival.same && opts.id !== undefined && inst.seen[i].has(opts.id)) had =", "if (false) had =", undefined, "9.6: on a port with dedup a dead"),

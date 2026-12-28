@@ -10,6 +10,10 @@ breaking changes.
 
 ### Fixed
 
+- **An `Ack` could name another job, on a port with `dup` and `dedup`.** When a late copy of a job that was done came while the next one was worked on,
+  the `Ack` of that next one named the late copy. It names its own job now. Only `Runtime` and `DurableRuntime` called directly were concerned.
+- Where the host's `schedule` threw for one of several timers that waited for a broker's settlement, the next settlement asked again for those that the
+  host had too. It asks only for the one refused. An error of the runtime itself at the end of an entry no longer makes the durable runtime forget such a timer.
 - **`viz check --brokers native` could stop with an internal error on a program that has a violation.** On a `dedup` port with `redeliver`, `dead_letter` and
   `max` above 1, when four or more jobs that are alike wait at the broker and another one was refused among them, the search found the violation
   and could not rebuild its counterexample ("the replayed state at step ... differs from the state found by the search"). It does now. No verdict was wrong,
@@ -2073,6 +2077,133 @@ breaking changes.
     the timers it fires itself: to `onBreach`, or else to `onError` (a `StepError` with no `cause`), or else to
     standard error; a timer's error still goes to `onError` or standard error.
 
+## [0.1.3] - 2026-12-28
+
+**Update if you rely on `proved`.** In all releases before this one `viz check` could say `proved` of a program with a violation, in three
+cases: a port with a `reorder` budget; a message with a timeline value; and an external called inside `exists`, `all`, `count` or `sum`.
+Check such programs again with this version. A program with none of the three keeps its verdict, its states and its transitions, but for the new limit
+on the runs of one step, below.
+
+### Fixed
+
+- **`viz check` could say `proved` of a program with a violation, when an external is called inside `exists`, `all`, `count` or `sum`.** Each
+  call is an event, and the calls come in the order of the entries of the map or set. The search explored every order of a `for`, but took an
+  aggregate in the one order in which it stores the entries, sorted. So a property of the outcomes, such as `after ok(_) is true never
+  non(_) is true`, could be broken by a run that was never looked at; in some programs the check ended in an internal error instead ("the
+  replay does not reproduce the violation"). Now an aggregate whose body calls an external that a property names, `pure` or
+  not, or makes a `new`, is explored in every order, as a `for` whose body does not commute, and `order` in a trace's `act` has its choices, in the
+  order in which the handler runs the loops. A program is touched only with such an aggregate over a collection that can hold two
+  entries; when no property names the external and the body makes no `new`, nothing sees the order, and the counts are what they were. Its verdict can change
+  from `proved` to a violation, or a violation to a shorter one. **It costs time:** n entries have n! orders, times 2 for each
+  call, inside one step, which `--max-states` does not count: with one call for each entry, 48 runs for three entries, 3,840 for
+  five, 645,120 for seven (about a minute). A smaller `max` helps, or the answer kept in
+  a field of the entry when it is put in, so that the aggregate calls nothing. A trace saved with an `order` for a `for` that runs
+  after such an aggregate, or that contains one, needs the choices of the aggregate too, in their place. All releases since
+  0.1.0 have the fault. The spec said that an aggregate has no side effect; it is corrected.
+  **Not repaired here:** a few other programs with a map or a set, also with a plain `for` and no such aggregate, can still end in an internal
+  error of the replay ("the replayed state at step 8 differs from the state found by the search", or "the counterexample cannot be
+  replayed"). The search has then found a violation, which it cannot write out: it is never a `proved`. All releases since 0.1.0
+  can do so; the 0.2 line has the repair.
+- **A step with too many runs ends the search instead of holding it for hours.** One step (one action in one state) lists at most
+  1,000,000 runs, each an order of the entries of its loops and aggregates with a result for each call, or `--max-states` when
+  that is given and larger. Past it the result is `inconclusive`, and the reason names the action, and the violation when one was found and only its trace
+  could not be rebuilt within the limit. A `for` whose body does
+  not commute is bounded too: a program with a loop over ten entries, or
+  over eight with a call each, that ended after many minutes may need a larger `--max-states`.
+- **`viz check` could say `proved` of a program with a violation, on a port with a `reorder` budget.** Of the messages that may be taken before older
+  ones, the search left out each whose text was that of any earlier one in its queue. With another message between the two, taking one or
+  the other leaves the rest in another order: from `M N M N`, one leaves `M M N` and the other `M N M`. Runs were so not looked at, and a violation that only
+  they reach was missed, or found later than its shortest run. Now a message is left out only when the one just before it is equal to it. A program is touched only with
+  `reorder N`, a queue with three or more messages of which two equal ones stand apart, and such a run; `order none` was right, and
+  so was every program without either form. A verdict can change from `proved` to a violation and from a violation to a shorter one, and `states` and
+  `transitions` of such a program can change: with more of them, a search near `--max-states` can end `inconclusive`. `viz run` now accepts such a take in a trace, and `--seed` draws from the longer list. All releases since 0.1.0 have the fault.
+- **`viz check` could say `proved` of a program whose reply the runtime rejects for its timeline value.** The runtime checks a value of a
+  field `H[A..B]` when the message arrives, and rejects it when the counter has moved out of its window since it was sent. The
+  model had no such delivery. It has one now for every message with a timeline value, as it has for an instant
+  (`"late": true` in a trace). A program that needs a reply with a timeline value to arrive is no longer proved: the peer
+  has no more to say after a rejected reply, so the check gives an `obligation` or a `deadlock`. Let the peer
+  send a message without the value after the reply, and answer on that one (docs/spec.md, "Timelines").
+  A program can also fail with `queue_full` now: a client that goes on after its rejected message, with an answer still on its way
+  to it, can make the component send one more than the queue holds. The check looks at more states, so one near its limit of states can end
+  `inconclusive`, and a program that failed before can show another violation first. Only programs with a timeline value in a message
+  are touched. All releases since 0.1.0 have the fault.
+- The runtime treats a message rejected for its timeline value as it treats one rejected for an instant or a date: on a `requires` port it keeps the id. A
+  network copy of the message, or a retry with the same id, is `discarded`, as `viz check` has it. Before, the id was forgotten, and what came
+  with it later could be taken, once the counter was back or for a value in the window then, also after a later message: a run that `viz check` did not have.
+  Over HTTP the retry is a 200 with outcome `discarded`, where it was a 409, or a 200 with `received`: a sender that wants the message taken sends it with a new id. Only senders
+  outside VIZ are concerned: a component cannot send a timeline value in 0.1. The `events` of such a rejection are empty now, as those of every other.
+- The spec said that reordering changes no verdict. That is false: `queue_full`, `obligation` and `deadlock` can come from it alone (docs/spec.md, "Faults"). The
+  checker already found them; the text and the test that asked for the contrary are corrected.
+- The spec said that a copy that arrives before its original is the message, and the original becomes the copy. That is so only where the two can be told apart: on a `requires`
+  port, and for the messages to the component on a `dedup` port. Elsewhere the original keeps its place in the queue, as the checker and the runtime have it. The text is corrected.
+
+### Documentation
+
+- The README of the npm package says what VIZ is for, and has a whole example, the answers of `viz check` and how to serve a component over HTTP.
+
+## [0.1.2] - 2026-12-26
+
+**Security: update if you use `serveHttp`.** One request could stop the server of 0.1.1, or keep it from answering anybody.
+No verdict of `viz check` changes.
+
+### Fixed
+
+- **`serveHttp` took a request body of any size.** It kept the whole body in memory and then parsed it, before it
+  looked at the message, so anybody who could reach the server could end the process or block it with one large
+  request: 60 MB ended a process with a heap of 512 MB, and 480 MB kept one with Node's default heap from answering for
+  more than two minutes. A body over 1 MiB (`MAX_BODY`) is now answered 413 as soon as that much has come: it is not kept
+  or delivered, and the connection is closed (a client that is still sending may see that before the 413). If you cannot update, put a proxy with a limit on the body in front of the
+  server. Tested by `test/http-body.ts`, with five mutations.
+
+### Added
+
+- The option `maxBody` of `serveHttp`: the largest request body, in bytes. **A host whose clients send bodies over
+  1 MiB must set it**, or they are now answered 413.
+
+## [0.1.1] - 2026-12-23
+
+**Three false proofs of 0.1.0 are fixed: check again, with this version, what 0.1.0 proved** of a program that uses
+`--engine bdd` with computed arguments of externals, that asks a pure external about a value that may be `none`, or that
+applies a calendar function to a date very far from its range. Each is described below. The results of these programs
+change, and of no other.
+
+### Fixed
+
+- **`viz check --engine bdd` could prove a program that fails.** Engine E4 did not check that an integer passed to an
+  external is within the exact integers (2^53 - 1 in absolute value), as `viz run` and the default engine do. A program with `e(a + 1)`, `a` up to 9007199254740991, was `proved` with `--engine bdd`; it is now the violation
+  `runtime_error`, as without the option. The same gap could name another failure than the default engine's, or stop
+  with an internal error. **Check again, without `--engine` or with this version, any proof made with `--engine bdd` of
+  a program that passes to an external a computed integer that can be beyond 2^53 - 1.** Tested at both ends of the
+  exact integers by `test/e4.ts`, with seven mutations, and on random programs by
+  `test/differential/run-e4.ts --edge`.
+- **A pure external asked about `none` was asked again.** The checker forgot the answer about a variable that is not set
+  after each step, so a second answer could differ from the first: `viz check` reported a violation that is not one of
+  the program, ended in an internal error with time, or proved a goal that only two different answers reach. The answer
+  now stays, in `viz run` and in the runtime too, which asks the host once. Tested by `test/externals.ts`, with two
+  mutations.
+- **A calendar function of a date the calendar does not cover could make a false proof.** `add_months`, `month_start` and
+  `weekday` of an intermediate date far outside the calendar (`d + 100000000` days, for example) gave no number, and a
+  comparison with it was silently false, so a program could be `proved`, or refuted, on a value that is no date. The
+  calendar now has one domain for all four functions, from -271821-05-21 up to, not including, +275760-09-13, and any
+  of them of a date outside it is a runtime error, in `viz check`, `viz run`, the runtime and the generated code. That
+  includes calls that 0.1.0 answered rightly: `day_start`, and the others of a date at most 31 days before the domain
+  or at the first instant after it. Tested at both ends of the calendar by `test/dates.ts`, with 12 mutations; the
+  conformance case `calendar-domain` compares `viz run` with the generated code there.
+- `viz gen` writes every literal of the generated module with `<`, `>`, U+2028 and U+2029 as escapes, so the
+  module stays the same value wherever it is embedded (an HTML script, an engine before ES2019). The values are
+  unchanged; a test reads 4,019 literals back and compares them.
+- The release workflow: the Docker image of a version npm recorded no commit for is built from a commit given by
+  hand, only if the package built there has the same files as npm's; the image's labels no longer need a branch at
+  the checked-out commit, and the smoke test checks the revision label on each platform.
+
+### Changed
+
+- CodeRabbit reviews only the pull requests a maintainer labels `coderabbit`, and a pull request into a release
+  branch needs that label (the check `selected by a maintainer`). A pull request into `main` must come from a
+  release branch of this repository (the check `main takes release branches only`, which the rules of `main` already
+  required but no workflow produced). Both checks run from the protected branch's copy of
+  `.github/workflows/selected.yml`, so a pull request cannot change them.
+
 ## [0.1.0] - 2026-12-11
 
 First public preview.
@@ -2291,4 +2422,7 @@ First public preview.
   the component could be the same type, so a component could compare or assign values across them. Every
   place that writes an anonymous type is now its own type; such programs are rejected with a type error.
 
+[0.1.3]: https://github.com/VIZlang/viz/releases/tag/v0.1.3
+[0.1.2]: https://github.com/VIZlang/viz/releases/tag/v0.1.2
+[0.1.1]: https://github.com/VIZlang/viz/releases/tag/v0.1.1
 [0.1.0]: https://github.com/VIZlang/viz/releases/tag/v0.1.0

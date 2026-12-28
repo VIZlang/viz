@@ -1628,7 +1628,7 @@ const MUTATIONS: Mutation[] = [
   { name: "aged-count-run-e", what: "3.2: the count computed from the reading run's E in place of the stored ξ", file: DUR,
     edits: [["...es.map((e) => ({ ids: e.ids, x: e.x ?? fresh, entry: true })),", "...es.map((e) => ({ ids: e.ids, x: e.t !== undefined ? e.t + a.E + e.s! : fresh, entry: true })),"]] },
   { name: "aged-drop-run-e", what: "3.2: the drop computed from the reading run's E in place of the stored ξ", file: DUR,
-    edits: [["...es.filter((e) => past(r, e.x!)).map((e) => ({ ids: e.ids, t: e.t!, s: e.s!, key: e.key })),", "...es.filter((e) => past(r, e.t! + a.E + e.s!)).map((e) => ({ ids: e.ids, t: e.t!, s: e.s!, key: e.key })),"]] },
+    edits: [["...es.filter((e) => past(r, e.x!)).map((e) => ({ ids: leaving(e.ids), t: e.t!, s: e.s!, key: e.key })),", "...es.filter((e) => past(r, e.t! + a.E + e.s!)).map((e) => ({ ids: leaving(e.ids), t: e.t!, s: e.s!, key: e.key })),"]] },
   { name: "aged-bound-skew-at-drop", what: "L9a: B taken with the σ̂ at the drop in place of the commit's σ̂_c (a raise of σ alone defers new ids)", file: DUR,
     edits: [["for (const g of gone) st.B = Math.max(st.B ?? -Infinity, g.t + g.s);", "for (const g of gone) st.B = Math.max(st.B ?? -Infinity, g.t + st.sh);"]] },
   { name: "aged-bound-not-kept", what: "L9a: the drop bound B not kept in the payload", file: DUR,
@@ -1651,6 +1651,16 @@ const MUTATIONS: Mutation[] = [
     edits: [["      if (s.dd) s.dd = s.dd.filter((r) => !(r.p === p && nums.has(r.id)));\n", ""]] },
   { name: "aged-id-left", what: "3.2: an id left behind by its record", file: "runtime/index.ts",
     edits: [["      for (const id of g) seen.delete(id);\n", ""]] },
+  { name: "aged-newer-loses-id", what: "3.2, L9a: the ids of an expired commit dropped though a commit within its age took one of them too (its job runs again)", file: DUR,
+    edits: [["return (ids) => ids.filter((id) => !live.has(id));", "return (ids) => ids;"]] },
+  { name: "aged-newer-loses-id-commit", what: "3.2, L9a: the same, at the commit alone", file: DUR,
+    edits: [["ids: leaving(e.ids), t: e.t!, s: e.s!, key", "ids: e.ids, t: e.t!, s: e.s!, key"]] },
+  { name: "aged-newer-loses-id-stamp", what: "3.2, L9a: the same, of the ids stamped as one commit", file: DUR,
+    edits: [["ids: leaving(st.pre.ids), t: st.pre.t", "ids: st.pre.ids, t: st.pre.t"]] },
+  { name: "aged-stamp-loses-id", what: "3.2, L9a: an id of the stamp, within its age, dropped with a commit that took it later and expired before", file: DUR,
+    edits: [["...(pre && !past(r, pre.x) ? pre.ids : [])", ""]] },
+  { name: "aged-newer-loses-id-step", what: "3.2, L9a: the same, at the step alone", file: DUR,
+    edits: [["ids: leaving(e.ids), t: e.t!, s: e.s! })", "ids: e.ids, t: e.t!, s: e.s! })"]] },
   { name: "aged-kept-record-counted", what: "3.2: a record the model keeps past its expiry counted against the capacity (the capacity-1 dedup port stalls)", file: DUR,
     edits: [["const counted = every.filter((g) => !past(r, g.x));", "const counted = every.filter((g) => !past(r, g.x) || g.ids.some((id) => seen.has(id)));"]] },
   { name: "aged-public-option", what: "3.2: aged reachable from the public options before item 9's M3 (a field of DurableOptions)", file: DUR,
@@ -1896,7 +1906,7 @@ const MUTATIONS: Mutation[] = [
   { name: "entry-own-error-lost", what: "rule H: the error of a refused step lost when the store or a store breach cuts the entry after it", file: DUR,
     edits: [["      if (!isA(e, RecordGone)) this.frame?.kept.push(e);\n", ""]] },
   { name: "entry-refusal-lost", what: "rule H: the error of a request refused before its step lost when the store or a store breach cuts the entry after it", file: DUR,
-    edits: [["      this.frame?.kept.push(e);\n      refusal = { e };\n    } finally {\n      this.cap.delete(x);\n      failed = release();\n      // (no step is kept: a timer that waited for a settlement waits still)\n      if (!committed || thrown !== undefined || refused(answer)) this.inner.toWaiting(x, waited);\n    }\n    if (refusal) {", "      refusal = { e };\n    } finally {\n      this.cap.delete(x);\n      failed = release();\n      // (no step is kept: a timer that waited for a settlement waits still)\n      if (!committed || thrown !== undefined || refused(answer)) this.inner.toWaiting(x, waited);\n    }\n    if (refusal) {"]] },
+    edits: [["      this.frame?.kept.push(e);\n      refusal = { e };\n    } finally {\n      this.cap.delete(x);\n      // (no step is kept, or an error here keeps the host from being asked: a timer that waited for a settlement waits still)\n      let ended = false;\n      try { failed = release(); ended = true; } finally { if (!ended || !committed || thrown !== undefined || refused(answer)) this.inner.toWaiting(x, waited); }\n    }\n    if (refusal) {", "      refusal = { e };\n    } finally {\n      this.cap.delete(x);\n      // (no step is kept, or an error here keeps the host from being asked: a timer that waited for a settlement waits still)\n      let ended = false;\n      try { failed = release(); ended = true; } finally { if (!ended || !committed || thrown !== undefined || refused(answer)) this.inner.toWaiting(x, waited); }\n    }\n    if (refusal) {"]] },
   { name: "steperror-first-hook-only", what: "rule H: of several errors that go with a StepError, the first only", file: ERRORS,
     edits: [["const hook = one(others);", "const hook = others[0];"]] },
   { name: "steperror-hook-full", what: "rule H: the errors that go with a StepError that has a hookError lost", file: ERRORS,
@@ -17161,6 +17171,38 @@ async function gateRetention(mod: Mod, f: Fails, b: Backend): Promise<void> {
       await cli.close(); await fake.close();
     }
   }
+  // ---- a broker's id in two commits (a new enqueue of a job that is done, each delivery a commit): the older one's expiry leaves the id and the record to the one within its age,
+  // whose redelivery is answered from the record. The same where the older one is what a run without the option left (the stamp), and where the stamp is the younger one
+  for (const old of ["entry", "stamp", "entry, the stamp within its age"] as const) {
+    const jobs = await generatedFor(mod, load("type K = opaque contract D { key m: K message Job message Ack queue 2 protocol { initial R R ? Job -> W W ! Ack -> R } } contract G { message Go protocol { initial I I ? Go -> I } } service S { provides a: D max 1 dedup provides g: G faults { redeliver on a } }",
+      "component C for S { on a[k]?Job { send a[k]!Ack } on g?Go { } }"), "aged-jobs");
+    const be = backendOf(mod, b), age = (expiry: number) => ({ a: { expiry, skew: 0 } }), stamp = old !== "entry";
+    now = 0;
+    let r: Run;
+    const job = (id: string, delivery: number, enqueued: string) => outOf(r.dr.receive("x", "a", "Job", [], { id, key: "#k", delivery, enqueued, receipt: `${id}${delivery}` }), false);
+    const done = (how: "taken" | "lost") => { for (const h of r.handed.splice(0)) h.done(how); };
+    const other = () => { r.dr.receive("x", "g", "Go", [], { id: `g${now}` }); };
+    if (stamp) { r = mk(jobs, be, 1, {}, { horizon: 1 }); job("A", 1, "e1"); done("taken"); job("B", 1, "e0"); done("taken"); r = mk(jobs, be, 2, age(1000), { ev0: 1 }); other(); }
+    else { r = mk(jobs, be, 1, age(1000)); job("A", 1, "e1"); done("taken"); }
+    // (the second enqueue: it runs, its Ack is lost, and another job comes)
+    const within = old === "entry, the stamp within its age";
+    if (within) r = mk(jobs, be, 3, age(10), { ev0: 1 });
+    now = within ? 100 : 900;
+    const second = job("A", 1, "e2"); done("lost");
+    now = within ? 101 : 950;
+    job("C", 1, "e3"); done("taken");
+    now = within ? 200 : 1100;
+    other();
+    const runs = handlerRuns(r), again = job("A", 2, "e2"), P = r.dr.payload("x"), has = JSON.stringify(P?.inst?.seen[0].map(([id]) => id));
+    f.ok(second.out === "received" && again.out === "replayed" && runs() === 1 && !!P?.inst?.seen[0].some(([id]) => id === "A"), `${tag} an id that a commit within its age took too stays with its record where the older commit expires, ${old}: its redelivery is replayed (${show(second)}, ${show(again)}; seen ${has})`);
+    f.ok(!r.bad.length, `${tag} an id in two commits, ${old}: the payload after every commit (${r.bad[0]})`);
+    // (and it leaves with the last one, once the broker has its Ack)
+    done("taken");
+    now = 5000;
+    other(); other();
+    const left = r.dr.payload("x"), of = JSON.stringify([left?.inst?.seen[0], left?.inst?.state.dd, left?.index.a, left?.aged.a?.pre]);
+    f.ok(of === "[[],[],[],null]", `${tag} an id in two commits, ${old}: past the age of both nothing of it is left (${of})`);
+  }
   // ---- the option is internal until item 9's M3: serveDurable refuses it, and the public option types have no `aged`
   if (b === "memory") {
     const sink = await sinkGen(mod);
@@ -18653,6 +18695,13 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     ],
     "an id turned away by a run without the option is stamped at the first commit under it, has its answer, and leaves": ["turned-unstamped"],
     "the notice of a clock below the port's floor that throws cuts no request": ["floor-notice-cuts"],
+    "an id that a commit within its age took too stays with its record where the older commit expires, entry: its redelivery is replayed": [
+      "aged-newer-loses-id",
+      "aged-newer-loses-id-commit",
+      "aged-newer-loses-id-step",
+    ],
+    "an id that a commit within its age took too stays with its record where the older commit expires, stamp: its redelivery is replayed": ["aged-newer-loses-id-stamp"],
+    "an id that a commit within its age took too stays with its record where the older commit expires, entry, the stamp within its age: its redelivery is replayed": ["aged-stamp-loses-id"],
     "a dedup port of capacity 4: three records kept (recordHorizon 1 and idHorizon 1 not applied), a copy replayed from its record, a committed rejection taking a slot (a new id deferred), the first two commits left at the first reading past their ξ with their ids": [
       "aged-drops-by-count",
       "aged-records-by-count",
