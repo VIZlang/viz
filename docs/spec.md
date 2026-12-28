@@ -548,6 +548,10 @@ on holds[h].ttl { remove holds[h] }
   first), and it has the same terms, the same value and the same state after it (the results kept for `pure` externals are
   a table, whose order nothing reads). If some entry gives a runtime error, there is a run that ends in one in every
   order, a violation of the same kind; its text and code can be those of another entry, and the calls listed before it others.
+  This holds of the search's runs when no run is cut (D6, 12 external results): a run without an error makes as many calls in
+  every order, but one with an error can pass the 12 in one order and not in another. If the order explored is the one that is
+  cut, the result is `inconclusive`, never `proved`; if it meets the error first, the violation is one of the program, and its
+  trace has the longer run, in the order of insertion, with every call that `viz run` makes.
 - `test/differential/run-collections.ts` compares the checker with a concrete explorer that neither sorts nor
   renames and explores every order of every loop and aggregate, and the checker with itself exploring every order: the same
   verdicts, and with itself the same number of states and the same counterexamples. With `--calls`, the programs have aggregates that call
@@ -1382,7 +1386,9 @@ These apply to every reachable state, after its successors are computed.
   it and names the variables whose values keep growing. The budget can run out in the middle of the
   successors of one state; the search then keeps no more states, but still checks that state, and a
   violation it shows is the result, the same one a larger budget gives. There is no time limit, and no result
-  depends on the machine.
+  depends on the machine. The budget does not count the runs of one step: past 1,000,000 of them, or N when it is given
+  and larger, the search stops as `inconclusive` with the code `limit.step_runs` ("What the checker explores with
+  collections").
 - **Parallel search.** `viz check --workers N` (`workers: N` in the library, off by default) expands the states of the
   search without time on N worker threads, and merges what they find in the order of the serial search: the result,
   the counts, the counterexample and the output are the serial ones, byte for byte; only the time and the memory
@@ -1466,7 +1472,7 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
 
 `viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--accelerate] [--brokers MODE] <service> <component>` prints one JSON object on stdout. The exit
 code is 0 for `proved`, 1 for a violation, 2 for an error (a syntax or type error, an unreadable file, a
-usage error), 3 for `inconclusive` (the state budget was exhausted, or a handler run was cut) and 4 for an internal error (a bug in
+usage error), 3 for `inconclusive` (a limit was met, which `reason` and `code` name: the state budget, the runs of one step, a handler run that was cut, …) and 4 for an internal error (a bug in
 the checker, never a verdict on the component). The output is the same, byte for
 byte, on every run and every machine; `--timing` adds `ms`, the time the check took, after `transitions`
 (proof), `states` (violation) or `max_states` (inconclusive).
@@ -1492,8 +1498,10 @@ byte, on every run and every machine; `--timing` adds `ms`, the time the check t
   exhausted after `states` states. When a handler run needed more than 12 external results (see
   "Semantics", rule 5.3), the result also has `cut`, the first such run (its action and its call), and no
   violation was found: a violation found anywhere is reported instead. Its trace is rebuilt from the initial state;
-  when that needs more runs past a cut than the state budget, the result is `inconclusive`, and its `reason` names
-  the violation found.
+  when that needs more runs past a cut than the state budget, or a step with more runs than the search lists, the
+  result is `inconclusive` (`limit.trace_rebuild`), and its `reason` names the violation found. The last step of a
+  trace can have more than 12 external results: the search meets a runtime error in one entry of a collection first, and
+  the run that `viz run` takes, in the order of insertion, makes the calls of other entries before it.
 - Every result except an error has `external_call_bound` when some handler calls an external predicate (0.2): for
   each such handler (`port?Msg`, or `Timer?`), the most external calls one run of it can make, the sum over its call
   sites of the product of the capacities (`max N`) of the loops and aggregates around each site, an `if` counting

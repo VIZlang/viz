@@ -351,6 +351,17 @@ if (!find) {
   line(!both.length, `with the self-check of the encoding at once, the same output: ${some.length} programs${both.length ? `; ${both[0]}` : ""}`);
 }
 
+{
+  // a step past the limit of runs: the self-check lists each state before the search does, and the search gives the limit
+  const two = load("two conversations, an aggregate with two calls", sub(worker(R, "  property p: at_most 9 ok(_) is true\n", "", MAX2), ["type Body = opaque", "type Body = int[0..0]"], ["external ok(b: Body): bool", "external ok(k: MsgKey): bool"]),
+    handler("if size(held) < 2 or m in held { held[m] = { n: 0 } }  if exists x in held: (ok(x) and false) { }", "  var held: map MsgKey -> { n: int[0..1] } max 2\n"));
+  const got = (["0", "1"] as const).map((self) => {
+    if (self === "1") process.env.VIZ_SELFCHECK_BROKERS = "1";
+    try { const r = check(two.svc, two.comp, { brokers: "native", stepRuns: 3 }); return JSON.stringify(r); } catch (e) { return (e as Error).message; } finally { delete process.env.VIZ_SELFCHECK_BROKERS; }
+  });
+  line(got[0] === got[1] && got[0].includes('"limit.step_runs"'), `a step past the limit of runs, with the self-check and without: ${got[0] === got[1] ? "one result" : got[1].slice(0, 160)}`);
+}
+
 // ------------------------------------------------------------------ G5
 /** The native output with two workers and without, or null when it is one and the workers did expand states. */
 function byWorkers(run: Check, p: Program, stats: typeof parStats): string | null {
@@ -398,7 +409,7 @@ console.log("[mutations; each must fail on the program that it names]");
     { name: "natively, a program with a timeline is proved at once", file: K, from: "  if (!timed) internState(stands(init), -1, 0);\n", to: "  if (orbit && lined) return { result: \"proved\", states: 0, transitions: 0 } as never;\n  if (!timed) internState(stands(init), -1, 0);\n", gate: "modes", by: "a timeline, two Nacks" },
     { name: "natively, a program with a date clock is proved at once", file: K, from: "  if (!timed) internState(stands(init), -1, 0);\n", to: "  if (orbit && sem.clocks) return { result: \"proved\", states: 0, transitions: 0 } as never;\n  if (!timed) internState(stands(init), -1, 0);\n", gate: "modes", by: "a date clock, two Nacks" },
     { name: "natively, a program with time stops at once", file: K, from: "  if (!timed) internState(stands(init), -1, 0);\n", to: "  if (orbit && timed) return budgetResult();\n  if (!timed) internState(stands(init), -1, 0);\n", gate: "modes", by: "a timer beside the port" },
-    { name: "natively, everyOrder is not read", file: K, from: "everyOrder: !!opts.everyOrder, asked,", to: "everyOrder: !!opts.everyOrder && !opts.brokers, asked,", gate: "everyOrder", by: "a loop whose order does not matter" },
+    { name: "natively, everyOrder is not read", file: K, from: "let everyOrder = !!opts.everyOrder;", to: "let everyOrder = !!opts.everyOrder && !opts.brokers;", gate: "everyOrder", by: "a loop whose order does not matter" },
     { name: "a rule that reads the place of a conversation, with workers", file: S, from: "for (const c of cs) if (c.rd && !c.ci.length", to: "for (const c of cs.slice(0, 1)) if (c.rd && !c.ci.length", workers: true, gate: "self, with workers", by: "table: case broker, max 2" },
     { name: "2: the signature names the values as the stored order does", file: O, from: 'x[0] === "#" ? "#"', to: 'x[0] === "#" ? x', also: [["return JSON.stringify([c.mv,", "return JSON.stringify([c.k, c.mv,"]], gate: "graph", by: "examples/queue-worker/component-always-nack.viz" },
     { name: "7: the rebuild takes any edge", file: K, from: FIND, to: "          if (!got && mine) got = x;", gate: "modes", by: "a state's violation and a step's at one level (9 then 10)" },
