@@ -1107,6 +1107,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["entity: x, queue: u.queue, messages", "entity: x, queue: again && u.queue.conv != null ? { ...u.queue, conv: \"#9\" } as Queue : u.queue, messages"]] },
   { name: "g1x-equal-texts", what: "G1''s run ρ' delivers a message by the index of a later one of the same text, which viz run does not list", file: HARNESS,
     edits: [["if (first >= 0 && first < x) {", "if (first < 0) {"]] },
+  { name: "g1x-equal-texts-apart", what: "G1''s run ρ' delivers a message of a queue in order as the first of its text, also when another one is between them: another state", file: HARNESS,
+    edits: [["let first = ports[i].contract.orderNone ? ", "let first = true ? "]] },
   { name: "g1x-count-twice", what: "4.7: two counts are committed for one hand-off, so that a `dup` is spent that no copy used", file: DUR,
     edits: [["else try { yield* this.countSteps(n, x, D, r6, p, u); } catch", "else try { yield* this.countSteps({}, x, D, r6, p, u); yield* this.countSteps(n, x, this.readFor(x).D, r6, p, u); } catch"]] },
   { name: "g1x-names-unknown", what: "4.7: the count's commit names messages that do not exist", file: DUR,
@@ -2757,6 +2759,13 @@ service S { provides cli: Q  provides adm: Adm  faults { dup 1 } }`, "component 
 contract L { message A  message E  order none  queue 2  protocol { initial I  I ? E -> I  I ! A -> I } }
 service S { provides adm: Adm  requires log: L  faults { dup 2 } }`, "component C for S { on log?A { } on adm?H { send log!E } }",
       [send("adm", "H"), deliver("adm"), send("log", "A"), send("log", "A"), act({ type: "dup", port: "log", queue: "to_component", index: 1 }), deliver("log", undefined, undefined, 1), take("log")]),
+    // the same on a queue in order with a budget, and no copy to the component: B A B A, and the last is taken first, for the one `reorder`; the
+    // rest come in order. Taking the first A in its place leaves B B A, where the A taken next is behind a B, and there is no budget left. (Without
+    // the B in front the first A is free, and the budget is left for the other: such a run is one of the model too.)
+    long("equal-texts-apart", `contract Adm { message H  protocol { initial I  I ? H -> I } }
+contract L { message A  message B  message E  queue 4  protocol { initial I  I ? E -> I  I ! A -> I  I ! B -> I } }
+service S { provides adm: Adm  requires log: L  faults { dup 1, reorder 1 on log } }`, "component C for S { on log?A { } on log?B { } on adm?H { send log!E } }",
+      [send("adm", "H"), deliver("adm"), send("log", "B"), send("log", "A"), send("log", "B"), send("log", "A"), deliver("log", undefined, undefined, 3), deliver("log"), deliver("log"), deliver("log"), take("log")]),
     // as last-again, with a broker on another port: Lemma S is not shown there, and the runs that need it are not compared
     long("broker-elsewhere", `type K = opaque
 contract Q { message X  message E  message F  queue 3  protocol { initial I  I ! E -> Q0  Q0 ! F -> Q1  Q1 ! F -> P  Q1 ? X -> R } }
@@ -18686,6 +18695,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "last-again \"long\" crashed at …: the count before the unit … is handed again on 'cli' is of the port '": ["g1x-count-of-another-port"],
     "cases/keyed-max \"…\" crashed at …: the unit handed on {…} is not the first of that queue not yet settled: ": ["g1x-another-conversation"],
     "equal-texts \"long\" crashed at …: ρ' is not a run of the model (refused: ": ["g1x-equal-texts"],
+    "equal-texts-apart \"long\" crashed at …: ρ' is not a run of the model (refused: ": ["g1x-equal-texts-apart"],
     "dedup-reply \"…\" crashed at …: two counts of copies with no hand-off between them: ": ["g1x-count-twice"],
     "dedup-reply \"…\" crashed at …: the count before the unit … is handed again on '…' names ": ["g1x-names-unknown"],
     "dedup-reply \"…\": a store breach on the honest store (G2's converse): ": ["no-R5"],
@@ -18875,6 +18885,7 @@ const G1_AT: Record<string, { pair: string; trace: string }> = {
   "g1x-count-of-another-port": { pair: "last-again", trace: "long" },
   "g1x-another-conversation": { pair: "cases/keyed-max", trace: "deliver cli Open (copy): received" },
   "g1x-equal-texts": { pair: "equal-texts", trace: "long" },
+  "g1x-equal-texts-apart": { pair: "equal-texts-apart", trace: "long" },
   "g1x-count-twice": { pair: "dedup-reply", trace: "deliver cli Req: received" },
   "g1x-names-unknown": { pair: "dedup-reply", trace: "deliver cli Req: received" },
   "no-R5": { pair: "dedup-reply", trace: "deliver cli Req: received" },

@@ -18,7 +18,7 @@ import { parse } from "../src/lang/parser.js";
 import { buildModel } from "../src/lang/typecheck.js";
 import { ComponentImpl, DslComponent } from "../src/check/impl.js";
 import { exploreKeyed } from "../src/check/keyed.js";
-import { Action, Conv, Msg, NEW_TEXTS_PAIRWISE, Semantics, State, newTexts, shareHooks } from "../src/run/step.js";
+import { Action, Conv, Msg, NEW_TEXTS_PAIRWISE, Semantics, State, apart, newTexts, shareHooks } from "../src/run/step.js";
 import { eachMutant } from "./mutant.js";
 
 let failed = 0, passed = 0;
@@ -254,7 +254,7 @@ service X { provides p: C  external pure ok(x: int[0..1]): bool  external other(
     }
     return m as unknown as Msg;
   };
-  let queues = 0, wrong = 0, firstWrong = "";
+  let queues = 0, wrong = 0, wrongApart = 0, firstWrong = "";
   const B = NEW_TEXTS_PAIRWISE, lengths = [B - 1, B, B + 1, B + 2, 2 * B];
   let longQueues = 0;
   for (let i = 0; i < 22500; i++) {
@@ -269,9 +269,17 @@ service X { provides p: C  external pure ok(x: int[0..1]): bool  external other(
     const got: number[] = [];
     newTexts(qu, (k) => got.push(k));
     queues++;
+    // `apart`, of a queue in order: an index left out is one whose take leaves the queue that the take before it leaves, and no other is
+    // left out; with `head`, index 1 is there too
+    const texts = qu.map((m) => JSON.stringify(m)), left = (k: number) => JSON.stringify(texts.filter((_t, j) => j !== k));
+    const all = texts.map((_t, k) => k).slice(1), one: number[] = [], two: number[] = [];
+    apart(qu, false, (k) => one.push(k));
+    apart(qu, true, (k) => two.push(k));
+    if (JSON.stringify(one) !== JSON.stringify(all.filter((k) => left(k) !== left(k - 1))) || JSON.stringify(two) !== JSON.stringify(all.filter((k) => k === 1 || left(k) !== left(k - 1)))) wrongApart++;
     if (JSON.stringify(got) !== JSON.stringify(want)) { wrong++; firstWrong ||= `${JSON.stringify(qu)}: ${JSON.stringify(got)} for ${JSON.stringify(want)}`; }
   }
   line(wrong === 0 && longQueues === 1500, `newTexts lists what a set of texts lists, on ${queues} random queues, ${longQueues} longer than ${B} (${wrong} differ${firstWrong ? `; the first: ${firstWrong}` : ""})`);
+  line(wrongApart === 0, `apart leaves out the takes that leave the queue of the take before, and no other, on the same queues (${wrongApart} differ)`);
 }
 
 line(runs > 100, `the corpus: ${runs} runs`);

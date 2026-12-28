@@ -25,13 +25,17 @@
 // itself, with and without `accelerate` (item 7, gate G1 of docs/design/item7-proof.md; differential/periodic.ts),
 // and one program in four with small budgets too (its Proposition D).
 //
-//   tsx packages/vizlang/test/differential/run-timed.ts [--count N] [--from SEED] [--entries | --periodic | --frontend | --zones] [--verbose]
+// With --reorder, the programs take messages out of order (generate-timed-reorder.ts): the reference lists each message of the queue
+// itself, and each with its instant outside its window (takes.ts), and not those that the checker leaves out (docs/design/reorder-takes.md).
+//
+//   tsx packages/vizlang/test/differential/run-timed.ts [--count N] [--from SEED] [--entries | --periodic | --frontend | --zones | --reorder] [--verbose]
 import { check } from "../../src/check/oracle.js";
 import { generateTimed } from "./generate-timed.js";
 import { generateEntryTime } from "./generate-entry-time.js";
 import { BESIDE as BESIDES, generateInTurn, generatePeriodic } from "./generate-periodic.js";
 import { PROGRAMS, generateFrontend } from "./generate-frontend.js";
 import { generateZones } from "./generate-zones.js";
+import { generateTimedReorder } from "./generate-timed-reorder.js";
 import { compareZones } from "./zones.js";
 import { compareBudgets, comparePeriodic } from "./periodic.js";
 import { handlesOf, renameHandles } from "../../src/check/timed.js";
@@ -53,8 +57,8 @@ if (!(count >= 1)) { console.log(`timed differential test FAILED: --count is ${o
 const from = Number(opt("--from") ?? 1);
 const sh = shardOf(args, from, count);
 const verbose = args.includes("--verbose");
-const entries = args.includes("--entries"), periodic = args.includes("--periodic"), frontend = args.includes("--frontend"), zones = args.includes("--zones");
-if (+entries + +periodic + +frontend + +zones > 1) throw new Error("--entries, --periodic, --frontend and --zones exclude each other");
+const entries = args.includes("--entries"), periodic = args.includes("--periodic"), frontend = args.includes("--frontend"), zones = args.includes("--zones"), reorder = args.includes("--reorder");
+if (+entries + +periodic + +frontend + +zones + +reorder > 1) throw new Error("--entries, --periodic, --frontend, --zones and --reorder exclude each other");
 /** a discrete state (canon form) with the entries of map `m` sorted by key (int keys) and its handles numbered again */
 const SLOTS = { vars: [], maps: [{ name: "m", fields: ["at"], timers: ["t"] }] };
 const sorted = (k: string) => {
@@ -73,6 +77,7 @@ const kindOf = (g: { service: string; component: string }) => (/ max \d/.test(g.
 const FORMS: [string, RegExp][] = [["a period in a variable", /start hb after per /], ["a period in an entry of a map", /start hb after m\[0\]\.per /], ["a request clause", / request Req /]];
 const SAVED = "a small budget that stops the accelerated search alone: the other's result";
 const TURN = "two skips, one after the other, whose counterexample is built by the pairs";
+const OUT = "a violation whose counterexample takes a message out of order";
 const tally = new Map<string, number>();
 const bump = (k: string) => tally.set(k, (tally.get(k) ?? 0) + 1);
 let disagreements = 0;
@@ -117,7 +122,7 @@ if (frontend && sh.first) for (const p of PROGRAMS) {
   console.log(`DISAGREE '${p.what}': ${why}`);
 }
 for (const seed of sh.seeds) {
-  const g = periodic ? generatePeriodic(seed, true) : entries ? generateEntryTime(seed) : frontend ? generateFrontend(seed) : zones ? generateZones(seed) : generateTimed(seed);
+  const g = periodic ? generatePeriodic(seed, true) : entries ? generateEntryTime(seed) : frontend ? generateFrontend(seed) : zones ? generateZones(seed) : reorder ? generateTimedReorder(seed) : generateTimed(seed);
   const fail = (why: string) => {
     disagreements++;
     console.log(`DISAGREE seed ${seed}: ${why}`);
@@ -212,10 +217,12 @@ for (const seed of sh.seeds) {
     }
     const a = new Set([...mine].map(form)), b = new Set([...theirs].map(form));
     const only = [...a].filter((x) => !b.has(x)), missing = [...b].filter((x) => !a.has(x));
-    if (ok && (only.length || missing.length)) { fail(`the discrete states differ: ${only.length} only in the checker, ${missing.length} only in the reference${verbose ? `
+    // (with --reorder the reference takes more: what the checker leaves out leads to nothing new, but it is stored)
+    if (ok && reorder && missing.length) bump("the reference has states of what the checker leaves out");
+    if (ok && (only.length || (missing.length && !reorder))) { fail(`the discrete states differ: ${only.length} only in the checker, ${missing.length} only in the reference${verbose ? `
   checker: ${only[0] ?? ""}
   reference: ${missing[0] ?? ""}` : ""}`); continue; }
-    if (ok && a.size) bump("same reachable discrete states");
+    if (ok && a.size) bump(missing.length ? "every discrete state of the checker is one of the reference" : "same reachable discrete states");
   }
   else if (main.kind === "unreachable_goal") ok = ref.result === "unreachable_goal";
   else {
@@ -235,6 +242,7 @@ for (const seed of sh.seeds) {
   const verdict = main.result === "proved" ? "proved" : `${main.kind}${main.property ? "/" + main.property : ""}`;
   if (!ok) { fail(`checker ${verdict}; reference ${JSON.stringify(ref)}`); continue; }
   bump(`agree: ${main.result === "proved" ? "proved" : `violation/${main.kind}`}`);
+  if (reorder && main.result === "violation" && main.steps!.some((x) => (x.act as { index?: number } | undefined)?.index)) bump(OUT);
 }
 for (const cells of reached) for (const c of cells) bump(`rule ${c}`);
 for (const c of byHand) if (BACKEND_CELLS.includes(c) || COPY_CELLS.includes(c)) bump(`by hand: ${c}`);
@@ -270,6 +278,7 @@ if (frontend) {
   const keyed = tally.get("proved: keyed") ?? 0, opaque = tally.get("proved with opaque values") ?? 0;
   if (keyed < Math.floor(count / 50) || opaque < Math.floor(count / 20)) { console.log(`timed differential test FAILED: too few proofs of keyed programs (${keyed}) or with opaque values (${opaque})`); process.exit(1); }
 }
+if (reorder && (tally.get(OUT) ?? 0) < count / 20) { console.log(`timed differential test FAILED: too few counterexamples take a message out of order (${tally.get(OUT) ?? 0})`); process.exit(1); }
 if (zones) {
   // the gate is about units that a transition empties or makes longer, compared: enough of each, or the programs are
   // those of fixed offsets

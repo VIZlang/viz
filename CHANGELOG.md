@@ -10,6 +10,17 @@ breaking changes.
 
 ### Fixed
 
+- **`viz check` could say `proved` of a program with a violation, on a port with a `reorder` budget.** Of the messages that may be taken before older
+  ones, the search left out each whose text was that of any earlier one in its queue. With another message between the two, taking one or
+  the other leaves the rest in another order: from `M N M N`, one leaves `M M N` and the other `M N M`. Runs were so not looked at, and a violation that only
+  they reach was missed, or found later than its shortest run. Now a message is left out only when the one just before it is equal to it. A program is touched only with
+  `reorder N`, a queue with three or more messages of which two equal ones stand apart, and such a run; `order none` was right, and
+  so was every program without either form. A verdict can change from `proved` to a violation and from a violation to a shorter one, and `states` and
+  `transitions` of such a program can change: with more of them, a search near `--max-states` can end `inconclusive`. `viz run` now accepts such a take in a trace, and `--seed` draws from the longer list. All releases since 0.1.0 have the fault.
+- The spec said that reordering changes no verdict. That is false: `queue_full`, `obligation` and `deadlock` can come from it alone (docs/spec.md, "Faults"). The
+  checker already found them; the text and the test that asked for the contrary are corrected.
+- The spec said that a copy that arrives before its original is the message, and the original becomes the copy. That is so only where the two can be told apart: on a `requires`
+  port, and for the messages to the component on a `dedup` port. Elsewhere the original keeps its place in the queue, as the checker and the runtime have it. The text is corrected.
 - A commit of either store reads the caller's transaction once, before anything changes. The storage engine read it again after its frame was on disk: with one
   that gave something else then, or threw, the next commits went on from another state than the log's, and the next run could refuse the log. The runtime's own
   transactions never change, so no instance served by `serveDurable` is touched by this. A transaction whose commit id or key to delete is not a string, or

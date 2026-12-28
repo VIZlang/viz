@@ -2205,8 +2205,8 @@ changes the state it is given:
 | `zeroed` | the copy of a message's values, with 0 for -0, which no program of the sweep makes (OI-16) |
 | `shareHooks`, `deepFreeze`, `freezeLeaves`, `sameCopy` | the check of the copies itself: they freeze what is shared, and compare the copy by a literal with the one key by key, only in a test |
 
-`newTexts`, with the comparisons of values it uses, is not one of them: it picks the messages that may be taken out of
-order, so its mutants are made. No program of the sweep has such a port, so they are counted as not reached (OI-16);
+`newTexts`, with the comparisons of values it uses, and `apart` are not of them: they pick the messages that may be taken out of
+order, so their mutants are made. No program of the sweep has such a port, so they are counted as not reached (OI-16);
 `test/share.ts` compares its list with the plain one, on random queues.
 
 A check that the sweep cannot need, because the states before were held to the others, is the next one.
@@ -2491,7 +2491,7 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   for …: at_most`, and `always` over a sum or a first have one written by hand, and no cell for their sender. (2)
   *Forms of a program that the rules refuse or no program has*, so what `step.ts` does for them is not held here:
   dates, timelines, externals and brokers, collections and the order of a loop, `new`, a timer at a stored instant, a
-  contract's timeouts, `reorder` and `order none` (so `newTexts` too), and a `provides` port without request clauses.
+  contract's timeouts, `reorder` and `order none` (so `newTexts` and `apart` too), and a `provides` port without request clauses.
   (3) *What the interpreter computes*: the value of a read, and what a handler returns from what it is given. (4)
   *Around the verdict*: the text of a message (the amount beyond its bound; and no program has an error with values),
   the resource limit on the arguments of the reads, a step that runs inside another one, -0 and an instant given by a
