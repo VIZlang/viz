@@ -3396,7 +3396,7 @@ const MUTATIONS: { name: string; from: string; to: string; file?: string; also?:
   { name: "the notice of the conversations comes twice", from: "held.some((c) => !was.has(c.k))) this.entriesNotice(i, held.length);", to: "held.some((c) => !was.has(c.k))) for (const _twice of [1, 2]) this.entriesNotice(i, held.length);", first: entriesHeld },
   { name: "the exchange that a timeout's handler opens has the id of the one that closed (L0-F17)", from: "      if (this.sem.kind[i] === \"exchange\") inst.exch[i] = null;\n", to: "", first: timedOut },
   ...([
-    ["a queue out of order has the room that it shows, and no more", "const cs = side?.fol ?? side?.cfg;", "const cs = side?.fol;"],
+    ["a queue out of order has the room that it shows, and no more", "const cs = side?.fol ?? side?.cfg ?? [];", "const cs = side?.fol ?? [];"],
     ["out of order there is the room of the explanation that passed the most", "passed = Math.min(...cs.map((c) => [...held]", "passed = Math.max(...cs.map((c) => [...held]"],
     ["a message of the peer that came may still come again", "joined(u, [m]) : this.peerMore(i, most);", "joined(u, [m]) : this.inOrder(i) ? more : (u, m) => joined(u, [m]);"],
     ["what was sent may be taken any number of times", ": free ? { ...c, f: this.peerMore(i)(c.f, x.m) } : c));", ": free ? { ...c, f: joined(c.f, [x.m]) } : c));"],
@@ -3519,7 +3519,7 @@ const MUTATIONS: { name: string; from: string; to: string; file?: string; also?:
   { name: "nothing is turned away in the start (L0-F14)", from: "...(this.peerTurns(i, e, y[0]) ? [[e, n.g] as const] : []), ", to: "" },
   { name: "the component has the room of the run that passed the most", from: "passed = Math.min(...cs.map((c) => held", to: "passed = Math.max(...cs.map((c) => held" },
   { name: "the room is the one before the message", from: "side = mine ? now.side : inst.peer.get(qk);", to: "side = inst.peer.get(qk);" },
-  { name: "no message in flight leaves its room", from: "if (!side || !cs?.length) return 0;", to: "if (!side || !cs?.length || side.log) return 0;" },
+  { name: "no message in flight leaves its room", from: "if (!side || !cs.length) return 0;", to: "if (!side || !cs.length || side.log) return 0;" },
   { name: "a timer has the room of all that is in flight", from: "(act.type === \"timeout\" && this.qkey(j, k!)", to: "(act.type === \"timer\" || act.type === \"timeout\" && this.qkey(j, k!)" },
   { name: "a timeout has the room of the messages it drops", from: "act.type === \"timeout\" && this.qkey(j, k!) === this.qkey(i, key) ? 0 : this.peerPassed(", to: "this.peerPassed(" },
   { name: "the requires end holds an opening back too (L0-F13)", from: "if (p.provided && this.opensPast(inst, i)) return", to: "if (this.opensPast(inst, i)) return" },

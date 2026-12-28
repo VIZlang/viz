@@ -218,7 +218,7 @@ answers that it takes. It is done with a message when it takes its `Ack`, or giv
     the key, `p?Job(b) precedes each p~DeadLetter(b)`, another job with the same `b` can come in between and violate it.
 - **One answer for a delivery, and none for a message that is over.** Two `Nack`s of one delivery are one. When the broker is done
   with a message, what is still on its way of it says nothing: a late `Ack` or `Nack` has no effect on the next message of its
-  key.
+  key. So a step that sends a `Nack` and then an `Ack` for the same delivery can be proved, with the `Ack` taken by a broker that still has the message. Do not write it for a broker that ends the delivery when it takes the `Nack`: that one refuses the `Ack`, sends the message again, and the breach `ack_refused` or `answer_in_time` says so.
 - **One message of a conversation at a time.** With `redeliver` or `dead_letter`, the contract takes no message of the client while an earlier one of the
   conversation has no `Ack` or `Nack`: no path of the protocol takes a message, sends neither, and then takes another. Else it is the error
   `type.broker_second_message`, at the transition that takes the second one. A real broker delivers *each* message that has no `Ack` again, and
@@ -247,11 +247,11 @@ writes the adapter between the broker and the component. `viz check` lists them 
 
 | `assumption` | What the adapter does |
 |---|---|
-| `broker_places` | it takes from the broker no more messages than the port has places for (`max`): with none free, it does not ask |
+| `broker_places` | it takes from the broker no more messages than the port has places for (`max`): with none free, it does not ask. Where the component opens conversations on the port itself, one can take the place that was free when the adapter asked: the message is refused and comes again |
 | `one_state_per_key` | every delivery of a message meets the state that the deliveries before it left: several instances of the component share the state of a key, or a key always goes to the same one |
 | `one_request_per_key` | while a request of a key has no answer, it sends nothing else of that key, and no request that it gave up arrives later |
 | `answer_to_its_delivery` | it applies each answer to exactly the delivery that the answer names, by the receipt that the broker gave with that delivery, and to no other when the broker does not have that one any more |
-| `one_id_per_message` | where the messages have ids, no two messages have the same one |
+| `one_id_per_message` | where the messages have ids, no two messages have the same one, and a message keeps its id at each delivery |
 | `enqueue_identity` | where the broker gives each enqueue of a message an identity of its own, it hands that over with each delivery and each report |
 | `dead_letter_reported` | with `dead_letter`: it reports each message that the broker gave up. `p~DeadLetter` is that report, and the runtime learns of it in no other way |
 | `answer_in_time` | where a handler of a message of the port can send its `Ack`: an `Ack` sent in the step that takes a delivery reaches the broker before that delivery's time ends. The time counts from the broker's send: hand-over, deferrals, step, commit, the wait behind an earlier message of its queue that has not settled, transport, retries and restarts. And the answer to one delivery does not end the time of another: the adapter names the delivery in each answer (its tag, receipt or lock token), and the broker does not take a late answer to an earlier delivery as the answer to the last. Each message that a step sends to the broker's port before its `Ack` costs a request that has to settle first, so send the `Ack` first where the contract allows it |
@@ -270,7 +270,7 @@ are those of `serveHttp` and `serveDurable`, the names in brackets those in proc
   required on a port with `dead_letter`, 400 without them. `Enqueue-Id` (`enqueued`) is the broker's identity of this one enqueue, which differs when an operator sends an
   old message again: **hand it over wherever the broker has one.** With it, a smaller count of the same enqueue is a late request, answered as before; an enqueue that ended does not come back (200 `ignored`); and another enqueue is new work. Without it, a message that was given up, reported and comes again is taken as new work, on a port with `dup` as a copy; and one
   that the broker still holds for the runtime, and that comes with a smaller count, is answered as before and does not run, with the notice `message_not_run`: no dead letter is made from it. `Delivery-Receipt` (`receipt`) is what the broker gave to answer this one delivery by: a receipt, a tag, a token. The runtime does not read it. **While a request of a key has no answer, the adapter sends nothing further of that key**: no later delivery, no next message and no report. An id that comes with
-  another key, name or fields is a breach, and is taken as a new message. The answers are those of any message, and one more: 200 `ignored` with the reason
+  another key, name or fields is a breach, and is taken as a new message. An instant and a value of a timeline are such fields, compared as they are on the wire: hand them over as they came, the same at each delivery. The answers are those of any message, and one more: 200 `ignored` with the reason
   `acknowledged`, for a message whose `Ack` the broker has taken, or that it does not have any more by its answer to a `Nack` (`unknown`) while an `Ack` that is on its way can be the reason: the adapter acknowledges it again. A 503 with the reason `acknowledgement` says that the message waits until the
   `Ack` of the one before it has settled.
 - *It passes on the answers.* `Ack` and `Nack` name the delivery that they answer, in `Answers-Id`, `Answers-Delivery`, `Answers-Enqueue` and `Answers-Receipt` (`answers`), and `Answers-Stale` when the message was
@@ -709,7 +709,7 @@ component C for S {
 - **Contract timeouts.** `S after D ! M -> F` (or `?`), on a keyed contract (`key k: K` or `key exchange`), with
   `F` final. When the conversation has stayed `D` in `S`, the runtime of the side that receives `M` delivers it,
   within the lag, and the conversation closes: what is still in flight on it is discarded, and the peer is not
-  told. `M` has no fields. On the side that sends `M`, the timeout is ignored: there it is only the peer's
+  told. *On a port with `redeliver`* only the component's part closes: the broker keeps the message and may send it again, and what is in flight still arrives, in both directions. `M` has no fields. On the side that sends `M`, the timeout is ignored: there it is only the peer's
   freedom to stop sending, which the peer already has.
 - **Timed properties**, on the component's clock; `within D` includes D:
   - `after A respond B within D`: once an A has no B after it, a B within D of the oldest such A. It is a safety
@@ -727,7 +727,7 @@ component C for S {
 - Actions, besides those of "Actions": time passes (`advance`, any amount, but never beyond the deadline plus
   the lag of an armed timer or timeout; passing the bound of an owed `respond … within` is a violation of that
   property); a timer fires (once due: its deadline is disarmed and its handler runs, as rule 5.3 to 5.5); a
-  timeout fires (once due: the conversation is dropped, then the event `port?M` happens and its handler runs).
+  timeout fires (once due: the conversation is dropped, or on a port with `redeliver` only the component leaves it and the queues stay, then the event `port?M` happens and its handler runs).
   A delivery of a message with instants chooses each in its window after arrival, or chooses one outside it,
   and the message is rejected (`late`), unless it is a copy that a `dedup` record answers, which is replayed.
 - A copy of a message with an instant (rule 7 or 8) chooses its instant again at its own arrival.
@@ -1844,7 +1844,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   in flight less what the explanation that took the fewest has taken, also where the queue is out of order (there, a peer that
   acts only after it took the component's messages needs none of them settled first). With a `dup` budget a copy may stand for any message, so what is
   in flight counts until it settles. On a port with a `dup` budget, or out of order, the explanations are more than the runs that `viz check` tries, so a
-  step that it takes may there still be refused as `queue_full` while messages are not settled (docs/design/durable-l0.md, lemma G, says when, and is open): nothing
+  step that it takes may there still be refused as `queue_full` while messages are not settled (docs/design/durable-l0.md, lemma G, says when, and is open; on a port with `redeliver` it is `deferred` with the reason `receipt` instead): nothing
   is changed by it, and once they settled the queue no longer stands in the way of the peer's message, sent again: the other checks, of the protocol and of the windows of time and timeline values, are made anew. On the other ports more than `queue` messages can wait for their
   settlement, up to a bound: with more than `queue + max(queue, 64)` in flight on the queue, the peer's message is not
   taken (outcome `deferred` with `reason` `"receipt"`, no event, its id not recorded; the sender delivers it again

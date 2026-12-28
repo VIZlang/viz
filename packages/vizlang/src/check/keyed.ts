@@ -1272,9 +1272,9 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     stepper = new Semantics(service, impl, { ...sem.opts, noteForgotten: true });
     return checked();
   };
-  /** Whether the violation is that nothing is still to come (a deadlock is not one: a keyed port of a broker can always take a new message). The search forgets a message whose end nobody sees, and
-   *  `viz run` does not: its run has these ends too, after the search's last step (Lemma S) */
-  const atRest = (f: { kind: string }): boolean => f.kind === "obligation";
+  /** Whether the violation is that nothing is still to come: an open obligation, or a deadlock (where every place is held, no new message is to come either). The others are of a step, and need no end. The search forgets a message whose end nobody sees, and
+   *  `viz run` does not: its run has these ends too, after the search's last step (Lemma Q) */
+  const atRest = (f: { kind: string }): boolean => f.kind === "obligation" || f.kind === "deadlock";
   /** A counterexample in which a message comes back that the search kept without its key: `made` of the steps of a run in which it
    *  is a message sent before. The search may give a violation that no such run has (it does not say which message it is): then
    *  nothing is claimed. */

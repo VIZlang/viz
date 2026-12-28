@@ -320,6 +320,15 @@ component C for S {
   h = 97; const stale = te.receive("x", "orc", "Yes", [], { key: "not-the-exchange" });
   line(stale.outcome === "discarded" && /moved back by 3/.test(stale.breach?.join() ?? "") && seenBreach.length === 1,
     `a stale reply at 97 after 100: ${stale.outcome}, ${stale.breach?.join() ?? "no breach"} (onBreach: ${seenBreach.length})`);
+  // the hook is given the delivery as the caller gets it, with the reason of a rejection
+  const byHook: string[] = [];
+  const tr = new Runtime(await loadGenerated(load(`type H = timeline back 2 max 1
+contract Cl { message Put(h: H[0..2])  message Ok  protocol { initial I  I ? Put -> W  W ! Ok -> I } }
+service S { provides cli: Cl  goal g: reach cli?Put }`, "component C for S { on cli?Put(h) { send cli!Ok } }"), dir, "hook"), { counters: { H: () => h }, onBreach: (_e, _b, d) => { byHook.push(JSON.stringify(d)); } });
+  h = 100; tr.receive("x", "cli", "Put", [100]);
+  h = 90; const back = tr.receive("x", "cli", "Put", [100]);
+  line(back.outcome === "rejected" && back.reason === "window" && byHook.length === 1 && JSON.stringify(JSON.parse(byHook[0]), Object.keys(back).sort()) === JSON.stringify(back, Object.keys(back).sort()),
+    `onBreach is given a rejection with its reason: ${byHook.join()}`);
   // a stale timer is no step: it is discarded without reading the counters (here, a counter that throws)
   const tmSvc = `
 type H = timeline

@@ -138,6 +138,15 @@ const ends: LedgerProgram[] = ([
   ["with a timeline", line(calls + service(DL(1), OWED, { ports: desk })), lined(refuseAll)],
   ["with a timeline, after a message of another port came back", line(twoPorts(2, RET)), lined(back())],
 ] as const).map(([name, svc, comp]) => ({ name: `the ends of unseen messages: ${name}`, svc, comp, want: ["obligation"] }));
+// the same for a deadlock: the first job is refused each time, and a later one keeps the only place for good
+const holds = component("var n: int[0..2] = 0  var first: K", `if n == 0 { n = 1  first = m  ${NACK} } else if n == 1 { if first == m { n = 2  first = none }  ${NACK} }`);
+const stuck: LedgerProgram[] = ([
+  ["one message", plain + service(DL(2), "property p: never jobs!Ack"), holds],
+  ["with a loss", plain + service(`${DL(2)}, loss 1 on jobs`, "property p: never jobs!Ack"), holds],
+  // (one instant and no more: else a message of the clock is always to come)
+  ["with time", plain + CLOCK.replace("? Tick -> I", "? Tick -> E") + service(DL(2), "property p: never jobs!Ack", { ports: "provides clk: Clk", time: LAG }), holds.replace(/\}$/, `${tick} }`)],
+  ["with a timeline", line(plain + service(DL(2), "property p: never jobs!Ack")), lined(holds)],
+] as const).map(([name, svc, comp]) => ({ name: `a deadlock after the ends of unseen messages: ${name}`, svc, comp, want: ["deadlock"] }));
 
 // a message that comes back has a date or an ordered value, which the counterexample writes as `viz run` reads it: the body of the program
 // "a new body after a dead letter that nobody saw", in each of the builders that write one
@@ -417,4 +426,4 @@ const inTime: LedgerProgram[] = [
     comp: "component C for W { var n: int[0..3] = 0 var x: K var y: K on jobs[m]?Job { if n == 0 { n = 1 x = m } else if n == 1 and x == none { n = 2 send jobs[m]!Ack } else if n == 2 { n = 3 y = m send jobs[m]!Nack } else { send jobs[m]!Nack } } on jobs[m]?Note { if n == 3 and y == m { y = none send bell!Bad } } on adm?Go { if x != none { send jobs[x]!Nack x = none } } }", want: ["proved"] },
 ];
 
-export const ledgerPrograms: LedgerProgram[] = [...forgets, ...keyAlone, ...oneName, ...crossing, ...bound, ...ends, ...written, ...waits, ...respond, ...orders, ...leftovers, ...told, ...others, ...unordered, ...later, ...late, ...comes, ...lateOrders, ...sides, ...inTime];
+export const ledgerPrograms: LedgerProgram[] = [...forgets, ...keyAlone, ...oneName, ...crossing, ...bound, ...ends, ...stuck, ...written, ...waits, ...respond, ...orders, ...leftovers, ...told, ...others, ...unordered, ...later, ...late, ...comes, ...lateOrders, ...sides, ...inTime];

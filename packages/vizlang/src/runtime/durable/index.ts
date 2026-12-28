@@ -664,12 +664,12 @@ interface Pub {
   /** the hand-off in flight is of a unit that no attempt before it can have sent */
   first?: true;
   /** something threw out of the whole attempt, or out of its answer (the stack was full, say): its outcome is unknown, and the next turn of the publisher says so and frees it. (Set by
-   *  an assignment alone, which needs no stack) */
+   *  an assignment alone, which needs no stack.) It is for what no `catch` within the attempt has ended: those free it at once, and know more, that nothing was handed, or that the host is told now */
   cut?: true;
 }
 
 /** One turn of a publisher: whether it handed its unit, or another says for it; its attempt; and `more`, whether the queue goes on after it (`step`: `publishUnit`'s) */
-interface Publishing { handed: boolean; token?: number; more?: { step?: number } }
+interface Publishing { handed: boolean; token?: number; /** the unit is on its way, and its answer is still to come */ waits?: true; more?: { step?: number } }
 
 /** How far a settlement went, for an error that cuts it: the commit its check read, and whether its answer was judged
  *  to be one that settles the unit. */
@@ -1277,6 +1277,12 @@ export class DurableRuntime {
     };
   }
 
+  /** The window of `x`, with what the entry is to tell. (What throws between the two, a full stack, gives the window back: else no entry on `x` is taken any more) */
+  private entered(x: string): [release: () => boolean, cap: Capture] {
+    const release = this.enter(x);
+    try { return [release, this.capture(x)]; } catch (e) { release(); throw e; }
+  }
+
   /** R6: lists the stop records (and the generations that fenced the store) */
   private listStops(): void {
     const s = this.store.stops();
@@ -1778,7 +1784,7 @@ export class DurableRuntime {
     shape: (a: Delivery | UnitAnswer, entryIds: string[] | null) => T, ack: ((a: T, replayed?: boolean) => void) | undefined, unit: boolean): Gen<T> {
     this.alive(x);
     const m = this.mem(x);
-    const release = this.enter(x);
+    const [release, cap] = this.entered(x);
     let answer!: Delivery | UnitAnswer;
     let shaped!: T;
     let committed: Committed | null = null;
@@ -1801,7 +1807,6 @@ export class DurableRuntime {
     const errs: HostErrors = { first: null, x };
     /** the acknowledgement, whose error is kept for the end (rule H); `replayed`: an answer from the response index */
     const tell = (a: T, replayed = false) => () => { this.guard(errs, () => ack!(json(a), replayed)); };
-    const cap = this.capture(x);
     try {
       // lines 1 and 2: read, and check before acting
       let { D, r6 } = this.readFor(x);
@@ -2756,8 +2761,7 @@ export class DurableRuntime {
   /** `tick` (3.7): time passes; a commit only when a ledger of PO11 changed (an observation commit) */
   private *tickSteps(x: string): Gen<{ late: string[]; breach: string[] }> {
     this.alive(x);
-    const release = this.enter(x);
-    const cap = this.capture(x);
+    const [release, cap] = this.entered(x);
     let out: { late: string[]; breach: string[] } = { late: [], breach: [] };
     let c: CommitId | null = null;
     let occ: string[] = [];
@@ -2909,7 +2913,8 @@ export class DurableRuntime {
     for (let next: Publishing["more"] = { step }; next;) {
       const s: Publishing = { handed: false };
       try { yield* this.publishUnit(s, x, qk, next.step); } catch (e) {
-        if (s.token === p.token && p.handing) p.cut = true;
+        // (its unit is in flight and no answer is to come: an error of a host, told once the attempt is made, cuts nothing)
+        if (s.token === p.token && p.busy && !s.waits) p.cut = true;
         if (!s.handed && !this.cuts(e, x) && this.mem(x).owes !== "all") this.owe(x);
         if (!s.more) { if (errs.first) this.keep(errs, e); else throw e; }
         else this.keep(errs, e);
@@ -3063,10 +3068,12 @@ export class DurableRuntime {
       // unit stays in flight, the publisher is freed, and the unit is handed again at the next wake); its error is
       // thrown once the attempt is settled (rule H: the transport's error is the first of this attempt, before an
       // onUnknown's; a peer's own stop or store breach thrown through a transport is a host error, not this run's)
-      let threw = false;
+      let threw = false, back = false;
       const keys = u.keys;
       s.handed = true;
-      this.guard(errs, () => this.effect(x, "handoff", keys, () => { try { this.opts.transport?.(h); } catch (e) { threw = true; throw e; } }));
+      this.guard(errs, () => this.effect(x, "handoff", keys, () => { try { this.opts.transport?.(h); back = true; } catch (e) { threw = true; throw e; } }));
+      // (something was thrown before the transport was called: no answer comes. A stop and a quarantine hand nothing on purpose)
+      if (!back && !this.stopped && !m.quarantined) threw = true;
       for (const k of keys) { m.handed.add(k); m.effects.push(k); }
       yield "pi2";
       // line 5: the check after every send. (OU: once a command given from the hand-off itself has settled the unit, the
@@ -3084,7 +3091,7 @@ export class DurableRuntime {
           for (const k of keys) m.unknown.add(k);
           this.hear(p, p.from, p.bare ?? p.from === undefined);
           this.free(p);
-        }
+        } else s.waits = true;
         this.keep(errs, e);
         if (over) this.guard(errs, () => this.opts.onUnknown?.(x, h));
         this.rethrow(errs);
@@ -3098,6 +3105,7 @@ export class DurableRuntime {
       }
       const how = p.answer ?? (threw ? "unknown" : undefined), from = p.from, seen = p.seen, bare = p.bare;
       if (how === undefined) { // line 6: wait for the transport
+        s.waits = true;
         this.rethrow(errs);
         return;
       }
@@ -3214,7 +3222,7 @@ export class DurableRuntime {
     if (as !== "taken" && as !== "lost") throw new Error(`settleUnit: a unit is settled as 'taken' or 'lost', not ${String(as)}`);
     if (typeof reason !== "string" || !reason.trim()) throw new Error("settleUnit: a reason is required (it is logged and kept in the settlement's trace)");
     this.alive(x);
-    const release = this.enter(x), cap = this.capture(x), errs: HostErrors = { first: null, x };
+    const [release, cap] = this.entered(x), errs: HostErrors = { first: null, x };
     const m = this.mem(x);
     let c: CommitId | null = null, qk = "", checked = false, failed = false, refusal: { e: unknown } | null = null, before: Mem["expect"] = null, of: { p: Pub; its: boolean } | undefined;
     try {
@@ -3392,8 +3400,7 @@ export class DurableRuntime {
       if (p.h) this.opts.onUnknown?.(x, p.h);
       return;
     }
-    const release = this.enter(x);
-    const cap = this.capture(x);
+    const [release, cap] = this.entered(x);
     let c: CommitId | null = null;
     let unknown = false;
     let late: string | undefined;

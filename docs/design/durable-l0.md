@@ -118,7 +118,7 @@ carries a statement on one instance to many. Everything below is about one entit
 only by `keepMemo: true` and by where a run with date clocks starts (`dateStart`); section 8 checks both.
 
 States are `State`s. The **component part** of a state is: `v`; `mv`; for each conversation of `cv`, its key `k`, `o`,
-`mv`, `te`, `rd`, `nk`; the queues from the component (`co`, and each conversation's `co`); `mon`; `goal`; `ik`; `dd`;
+`mv`, `te`, `rd`, `nk`, `gu` with the marks `g` and `l` of the messages (a broker's port); the queues from the component (`co`, and each conversation's `co`); `mon`; `goal`; `ik`; `dd`;
 `px`; `now`, `tm`, `tc`, `dk`, `tl`. The **environment part** is: `ev` (the peers' protocol states, also each
 conversation's), the queues to the component (`ci`, each conversation's), `last` (also each conversation's), `fb`.
 
@@ -137,7 +137,7 @@ returns (or throws), by induction over the entries of section 2.3.
   `c.ci = []` for every conversation. Base: `Semantics.initial`. Step: only `receiveIn` puts a message there, into the
   copy `s` it passes to `apply`; `Semantics.deliver` takes it first thing (`take`, index 0, since the runtime's action
   has no `index`), whatever the outcome (discarded, replayed, rejected, refused or received); a refused step commits
-  nothing; `brokerReply` only filters `c.ci`. `fireIn`, `timeoutIn`, `tickIn` and `settleIn` push nothing.
+  nothing; on a broker's port, `gone` marks the messages of `c.ci` and removes none, and `arrived` puts back the one message that it takes. `fireIn`, `timeoutIn`, `tickIn` and `settleIn` push nothing.
 - **I2 (the environment part).** `ev[i]` and each `c.ev` are the contract's initial state and `fb` is the declared
   budgets; `last[i]` and each `c.last` are, on a `provides` port, the last message the runtime took from the client
   in a committed step (`lazyReceipt` writes it into the step's copy `s`, as `env_send` writes it; with the message's
@@ -153,16 +153,17 @@ returns (or throws), by induction over the entries of section 2.3.
   the end; a replay's copies are the queue's new tail, counted by `fresh`); `settleIn` removes the id at index `k` and
   the message at the same index of the same queue; `lazyReceipt` removes messages at some indexes of the queue of
   the step's copy, and `apply`, once the step commits, the ids at the same indexes, before `emit`; a `timeout` drops both (`inflight.delete`, and `Semantics.timeout`
-  splices the conversation); `tidy` drops a conversation only when its `co` is empty; `brokerReply` leaves `co` alone.
+  splices the conversation; on a port with `redeliver` the step keeps it with its `co`, and `apply` takes the same messages off that queue: f9-redelivery-proof.md 9.3); `tidy` drops a conversation
+  only when its `co` is empty; `gone` (a broker's port) sets marks on the messages of `co` and leaves their number and order.
 - **I4 (ids).** `seen[i]` holds, for a `requires` port and a `dedup` port, every id the port took in a committed step
   (or in an attempt still going on), each with a distinct number. `receiveIn` records a new id with `seen.size + 1`
   (with the durable runtime's retention, Q10, one past the highest number kept, found by a loop over them: a spread
   of them as call arguments would throw with many ids kept) and `forget` removes it again unless the step commits
   (`att.committed`); since no other entry runs on the instance in between (`exclusive`), the removed id is the last
   numbered, and the numbers stay distinct.
-- **I5 (conversations).** Every conversation of `state` has `o = 1` or a non-empty `co`. `tidy` (called by
-  `Semantics.step` after every `ok` step and by `settleIn`) keeps exactly those with `o = 1` or `ci` or `co`
-  non-empty, and `ci` is empty (I1).
+- **I5 (conversations).** Every conversation of `state` has `o = 1` or a non-empty `co`, or on a port with `redeliver` a message `rd` that its broker keeps. `tidy` (called by
+  `Semantics.step` after every `ok` step and by `settleIn`) keeps exactly those with `o = 1`, or `ci` or `co`
+  non-empty, or such an `rd`, and `ci` is empty (I1).
 - **I6 (the peer's side, L0-F1).** For each queue from the component (`qkey`), `peer` holds a `PeerSide` while its
   conversation lives (`prune` drops it with the conversation; none stands for the start: an empty log and the
   configurations of `Start(i)`, section 3, which are the contract's initial state alone on a port without
@@ -983,7 +984,9 @@ The last sentence needs the first breach and violation cut: after a violation th
 reported and the step still commits, `passTime`; a refused step leaves the instance as it was), where the model's run
 ends. A proved program has no violation in any run of the model, so for it the cut at a violation is never reached.
 
-**Status.** The theorem is proved under E1 to E5, and C4f for the refusals it names (section 6). Items 1 and 2, and the
+**A port with `redeliver`.** What the ledger of such a port does (a delivery, a settlement, a report) is not proved here: that each of its steps is one of the model's broker is the argument of f9-redelivery-proof.md 9.4, which is tested, under the assumptions of its section 6 (its open item B16 is the proof).
+
+**Status.** But for that, the theorem is proved under E1 to E5, and C4f for the refusals it names (section 6). Items 1 and 2, and the
 statement on the events that the runtime reports, need no C4f (lemma G, (1)): they hold up to such a refusal, and also
 after one that no run of the model has, which changes nothing. Before c2 it was false for the runtime (CX1, a
 peer with more than `queue` messages in flight), and before lemma F its proof did not hold (CX2). The rules of section
@@ -1007,12 +1010,11 @@ its swap of a copy with its original reads the rest of the same queue, empty in 
 clock (`now`), `tl.h`, the count of conversations with `o = 1` (the `max` refusal), and then `enter` (writes `mv`,
 `te`), `rd`, `observe` (`mon`, `goal`, `tc`, and `seenC`, which is the step's own), `hasHandler` and `handle`. `fire`
 and `fireEntry` read `tm`, the entry in `v`, the clock; `timeout` reads `cv` (the conversation with a deadline, its
-`mv`, `te`) and splices the conversation, `observe`, `hasHandler`. `handle` reads `v`, `px` (memo hits), `mon`
+`mv`, `te`) and splices the conversation (on a broker's port it sets `o`, `mv`, `te` and `gu` of it), `observe`, `hasHandler`. `handle` reads `v`, `px` (memo hits), `mon`
 (watching), `ik`, `dk`, `tl`, the clock, and `fresh`, which with the model's default reads every opaque value of the
 whole state (`freshValue`; lemma R makes the two choices equivalent); the sends read `mv` or the conversation
 (`convIndex`, `o`, `mv`) and the queue's count of messages that are not copies (`used`), and write the end of the
-queue; `brokerReply` reads and writes `rd`, `nk`, and filters the conversation's `ci` (environment, written, not
-read); the record is pushed to `dd`. `tidy`, after the step, is lemma T. None of these reads `ev`, `last`, `fb`, or a
+queue; on a broker's port `deliver` reads the mark `g` of the head and writes `gu` and the marks of `rd`, and `sendConv` reads `rd` and `gu` and marks what it sends: `rd`, `gu` and the marks are of the component part, and the head's mark is given with the head; the record is pushed to `dd`. `tidy`, after the step, is lemma T. None of these reads `ev`, `last`, `fb`, or a
 queue to the component other than the head taken. ∎
 
 The model's environment rules read and write the environment part, and `env_receive`, `lose` and `dup` also the queues
@@ -2940,7 +2942,7 @@ an earlier one still be on their way. That section has the design that would clo
 **Checks.** `roomShown`, `roomStarts`, `roomWork` (a count of the work, with a `queue` of 100 and of 1,000), `sentAgain` and `sentEarly` in `test/durable-l0.ts` (`--findings`, `--mutations`); the rounds of two services,
 in memory, durable and over HTTP with late answers, and a restart between a hand-off and its settlement in `test/two-services.ts`; the worlds
 with a small queue in `test/peer-worlds.ts`, where a step is taken only with fewer than `queue` messages that the peer has not
-taken, by enumeration and by walks through larger contracts.
+taken (on a broker's port, less those that a message sent again shows as passed: f9-redelivery-proof.md 9.4, "The room"), by enumeration and by walks through larger contracts.
 
 ### L0-F24. A reply that was turned away does not get its answer again (open)
 
@@ -3172,7 +3174,8 @@ it reads such a store or refuses it is to be decided with the format of the stor
 
 **Brokers and other transports.** The name is a field of the outbound message and an option of `receive`, as the key is,
 so a host that carries messages itself passes it on as one more property. A broker that delivers a message again
-delivers the same name and id. A port with `broker` has no contract timeout, so there the ends do not part this way.
+delivers the same name and id. A port with a broker can have a contract timeout too. The ends do not part by it: the broker is not told, it keeps the message, and what it sends next is that message again, or the next one of the key, by its own ledger (f9-redelivery-proof.md, sections 1 and 9.3). So a name must not turn such a redelivery away with
+*ended*, though the component has left the conversation: on a port with `redeliver` the option has to leave the judgement to the ledger.
 `key exchange` already has half of this: the end that opens names the exchange, and discards a reply with another name,
 but the end that provides neither compares the name nor sends it back. With (c) it does both.
 
@@ -3662,7 +3665,7 @@ These are the places of durable-proof.md that L0's proof changes; the document i
 ## 10. For the reviewer
 
 1. Check lemma P's list of reads against `Semantics.deliver`, `handle`, `fire`, `fireEntry`, `timeout`, `sendPlain`,
-   `sendConv`, `brokerReply` and `observe`: nothing of `ev`, `last`, `fb` or a queue to the component other than the
+   `sendConv` and `observe`: nothing of `ev`, `last`, `fb` or a queue to the component other than the
    taken head.
 2. Check I1 to I6 against every writer of `Instance` in `runtime/index.ts`, in particular I3 against `emit` (the
    `replayed` branch), `settleIn` and the lazy receipts' cut in `apply`.

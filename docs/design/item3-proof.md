@@ -701,7 +701,7 @@ The rows item 3 adds to the design's ledger, and how they change existing ones:
 | the code of the native search follows sections 3 and 9 | proven for the design; the code checked by G1 to G5 | as for every change under PO18: the theorem is about the algorithm, the gates tie the code to it (section 14) |
 | a real broker behaves like its row of the spec | assumed, named | unchanged from 0.1 (F9); 0.4's N5 makes it a theorem for VIZ's own queue |
 | a real broker's redelivery after a lost `Ack` | in the model (F9', Q8 (b)) | `rd` lives until the broker takes the `Ack`, so the redelivery is a run of `R` |
-| the adapter asks only for messages that have a place, keeps one state for each key, and reports the dead letters | assumed, named in `assumes` of the result | section 6 of f9-redelivery-proof.md (A1, A5, A6) |
+| the adapter keeps its eight duties (it asks only for messages that have a place, keeps one state for each key, reports the dead letters, and so on) | assumed, named in `assumes` of the result where the port needs them | section 6 of f9-redelivery-proof.md (A1, A5 to A11) |
 | the broker's take of a reply is observed by no property | proven | Lemma C1 (iii): `env_receive` has no event |
 
 Every verdict in native mode carries these rows; the reference mode carries only the third and the fourth, as 0.1.
@@ -1176,7 +1176,7 @@ section 5 of f9-redelivery-proof.md lists the changes.
 time (F9'-8, solution (a)); and the spec's row of a partitioned log is an approximation. Several messages without an `Ack`, and
 `rewind`, are for 0.4 (D-MSG-4). Then, the same day, the ledger that the broker alone writes, which replaces the first form of
 F9': a send counts and not a delivery, the place of `max` is free at the `Nack`, `dead_letter` needs `redeliver`, the dead letter
-may come later than the last `Nack`, and the adapter has the three duties of section 6 of that note.
+may come later than the last `Nack`, and the adapter has the three duties of section 6 of that note (A1, A5 and A6; there are eight now).
 
 **Decided by the owner (2026-12-20):** OI-7 as recommended: (a) with (i), with M3b: the two simulations of (a), and
 D6 counting every result of a run, memo answers included (a change of `R`: spec rule 5.3, the count in `step.ts` and

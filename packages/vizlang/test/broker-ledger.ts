@@ -188,6 +188,7 @@ if (!args.find) {
     { name: "no ends in a plain counterexample", file: K, from: "{ trace: r.steps, maxStates, ends: atRest(r) }", to: "{ trace: r.steps, maxStates }", by: "the ends of unseen messages: one message" },
     { name: "no ends after a return", file: K, from: "{ ...how, maxStates, ends: atRest(f) }, (x)", to: "{ ...how, maxStates }, (x)", by: "the ends of unseen messages: after a message of another port came back" },
     { name: "no ends with time", file: K, from: "{ trace: acts, maxStates, ...how, ends: atRest(f) }", to: "{ trace: acts, maxStates, ...how }", by: "the ends of unseen messages: with time" },
+    { name: "no ends for a deadlock", file: K, from: "f.kind === \"obligation\" || f.kind === \"deadlock\"", to: "f.kind === \"obligation\"", by: "a deadlock after the ends of unseen messages: one message" },
     { name: "no ends with a timeline", file: K, from: "{ trace: acts, maxStates, ends: atRest(f) }", to: "{ trace: acts, maxStates }", by: "the ends of unseen messages: with a timeline" },
     { name: "a date of a message that comes back is written as the search has it", file: K, from: "a.type === \"env_send\" || comesBack(a) ?", to: "a.type === \"env_send\" ?", by: "a message that comes back has a date" },
     { name: "the ends are given to viz run and not shown", file: K, from: "return { ...r, steps: ran.steps };", to: "return r;", by: "the ends of unseen messages: one message" },

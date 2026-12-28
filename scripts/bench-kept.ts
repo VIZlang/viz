@@ -1,4 +1,4 @@
-// What a job costs while other jobs wait at the broker (docs/design/f9-redelivery-proof.md, 9.3 and R5). It measures and checks nothing,
+// What a job costs while other jobs wait at the broker (docs/design/f9-redelivery-proof.md, 9.3 and B5). It measures and checks nothing,
 // so it is no gate: the numbers are of the machine. For each number of waiting keys it prints the time of a job, in process and in the
 // durable runtime over the memory store; `kept`: the broker has those jobs still (a `Nack`), `acknowledged`: it has them no more.
 //   npx tsx scripts/bench-kept.ts [0,300,600]

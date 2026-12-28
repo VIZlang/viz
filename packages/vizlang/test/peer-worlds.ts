@@ -59,7 +59,10 @@ type Due = Stray & { last: boolean };
  *  `copies`: what the network may bring a second time; `up`: the messages that the component's transport gave up, and has
  *  not told yet, `gone` all of them; `took`: the message the component took last in its conversation; `due`: those that a broker may deliver
  *  again, `last` the one it sent last: each until it takes its `Ack` */
-interface World { m: number; out: Out[]; in: In[]; base: Place[]; lost: Stray[]; copies: Stray[]; sent: number[]; d?: Data; left: [number, number, number, number, number]; x: number; own: boolean; read: number[]; up: number[]; gone: number[]; took?: string; /** the count of that delivery */ tookN?: number; due: Due[] }
+interface World { m: number; out: Out[]; in: In[]; base: Place[]; lost: Stray[]; copies: Stray[]; sent: number[]; d?: Data; left: [number, number, number, number, number]; x: number; own: boolean; read: number[]; up: number[]; gone: number[]; took?: string; /** the count of that delivery */ tookN?: number; due: Due[];
+  /** of a broker's port out of order, the delivery that came last: its message, how many the component had sent when its step ended, and how many
+   *  of those the broker has passed by the model's rules, which send a message again with nothing on its way (f9-redelivery-proof.md, rule 2 and "The room") */
+  shows?: { id: string; upto: number; passed: number } }
 
 /** the steps to a world, the last first */
 type Path = [Path, string] | null;
@@ -117,17 +120,17 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
     const s = sideOf(w.d!), from = s ? w.sent.length - s.n : 0;
     // (what the ledger of a broker's port says of its messages; not the numbers of the steps, nor the breaches told)
     const b = w.d!.inst?.broker, id = (x: { id?: string }) => (x.id === undefined ? "" : same(x.id)), over = (l: [string, { how: string; d: number }][]) => l.map(([k, x]) => [same((JSON.parse(k.slice(k.indexOf("|") + 1)) as [string])[0]), x.how, x.d]);
-    const brokers = b && [b.kept.map(([, k]) => [id(k), k.d, k.s, k.first?.outcome]), b.ans.map(([, a]) => [id(a), a.d, a.ack, a.off !== undefined, b.kept.some(([, k]) => k.e === a.e)]), over(b.done), over(b.dead), b.work.map(([, a]) => [id(a), a.d, b.kept.some(([, k]) => k.e === a.e)]),
+    const brokers = b && [b.kept.map(([, k]) => [id(k), k.d, k.s, k.first?.outcome]), b.ans.map(([, a]) => [id(a), a.d, a.ack, a.off !== undefined, b.kept.some(([, k]) => k.e === a.e)]), over(b.done), over(b.dead), b.kept.map(([, k]) => (k as { upto?: string[] }).upto?.map((x) => num(Number(x)))), (b as { past?: [string, string[]][] }).past?.map(([, l]) => l.map((x) => num(Number(x)))), b.work.map(([, a]) => [id(a), a.d, b.kept.some(([, k]) => k.e === a.e)]),
       [...w.d!.inst!.state.cv[0], ...b.rest.map(([, c]) => c)].map((c) => { const { nk, gu, rd, co } = c as { nk?: number; gu?: 1; rd?: { m: string }; co?: { g?: 1 }[] }; return [nk, gu, rd?.m, co?.map((m) => m.g)]; })];
-    return JSON.stringify([brokers, flight(w.d!).map((x) => num(Number(x))), s && [s.log.map((x) => [num(from + x.n - 1), x.id === undefined]), s.w !== undefined, s.rd && [s.rd.m, s.rd.id !== undefined && same(s.rd.id)], [s.cfg, (s as { fol?: Conf[] }).fol].map((l) => l?.map((q) => [q.e, q.p.length, q.f, q.u]))]]);
+    return JSON.stringify([brokers, flight(w.d!).map((x) => num(Number(x))), s && [s.log.map((x) => [num(from + x.n - 1), x.id === undefined, (x as { skip?: boolean }).skip]), s.w !== undefined, s.rd && [s.rd.m, s.rd.id !== undefined && same(s.rd.id)], [s.cfg, (s as { fol?: Conf[] }).fol].map((l) => l?.map((q) => [q.e, q.p.length, q.f, q.u]))]]);
   };
   /** the same worlds with other numbers are one */
   const text = (w: World) => {
     const ids = new Map<string, number>(), same = (id: string) => { if (!p.broker && !p.dedup) return 0; if (!ids.has(id)) ids.set(id, ids.size); return ids.get(id)!; };
     const strays = (l: Stray[]) => l.map((i) => `${i.m}${i.re ? "r" : ""}${i.old === false ? "a" : ""}${same(i.id)}${i.nth && p.broker?.deadLetter !== undefined ? `#${i.nth}` : ""}`).sort();
     const at = new Map<number, number>(), num = (n: number) => { if (!at.has(n)) at.set(n, at.size); return `${at.get(n)}:${w.sent[n]}`; };
-    const places = (ps: Place[]) => ps.map((q) => `${q.e}(${q.un.map(num)})`).join();
-    return `${w.d ? stored(w, num, same) : ""}${w.m}|${w.took === undefined || !p.broker ? "" : `${same(w.took)}${w.tookN! >= (p.broker.deadLetter ?? Infinity) ? "!" : ""}`}|${w.due.map((i) => `${strays([i])}${i.last ? "l" : ""}`)}|${w.d && p.dedup ? w.d.inst?.seen[0].map(([id]) => same(id)) : ""}|${w.up.map(num)}|${w.gone.filter((n) => w.base.some((q) => q.un.includes(n)) || w.in.some((i) => i.at.some((q) => q.un.includes(n)))).map(num)}|${strays(w.copies)}|${w.out.map((o) => `${num(o.n)}${o.old ? "-" : ""}${p.echo ? w.x - o.x : ""}${o.of === undefined ? "" : `a${same(o.of)}`}`)}|${places(w.base)}|${w.in.map((i) => `${i.m}${i.nth && p.broker?.deadLetter !== undefined ? `#${i.nth}` : ""}${i.old ? "-" : ""}${i.re ? "r" : ""}${i.still ? "s" : ""}${same(i.id)}${p.echo ? (i.x ? w.x - i.x : "none") : ""}[${places(i.at)}]`)}|${strays(w.lost)}|${w.left}|${p.echo ? `${w.m !== -1 && w.own}${w.read.map((x) => w.x - x)}` : ""}`;
+    const places = (ps: Place[]) => ps.map((q) => `${q.e}(${q.un.map(num)})`).join(), sh = w.shows, un = w.in.length ? w.in[w.in.length - 1].at.at(-1)!.un : w.base.at(-1)!.un;
+    return `${w.d ? stored(w, num, same) : ""}${sh ? `${same(sh.id)}:${un.filter((n) => n < sh.upto).map(num)}:${un.filter((n) => n < sh.passed).map(num)}|` : ""}${w.m}|${w.took === undefined || !p.broker ? "" : `${same(w.took)}${w.tookN! >= (p.broker.deadLetter ?? Infinity) ? "!" : ""}`}|${w.due.map((i) => `${strays([i])}${i.last ? "l" : ""}`)}|${w.d && p.dedup ? w.d.inst?.seen[0].map(([id]) => same(id)) : ""}|${w.up.map(num)}|${w.gone.filter((n) => w.base.some((q) => q.un.includes(n)) || w.in.some((i) => i.at.some((q) => q.un.includes(n)))).map(num)}|${strays(w.copies)}|${w.out.map((o) => `${num(o.n)}${o.old ? "-" : ""}${p.echo ? w.x - o.x : ""}${o.of === undefined ? "" : `a${same(o.of)}`}`)}|${places(w.base)}|${w.in.map((i) => `${i.m}${i.nth && p.broker?.deadLetter !== undefined ? `#${i.nth}` : ""}${i.old ? "-" : ""}${i.re ? "r" : ""}${i.still ? "s" : ""}${same(i.id)}${p.echo ? (i.x ? w.x - i.x : "none") : ""}[${places(i.at)}]`)}|${strays(w.lost)}|${w.left}|${p.echo ? `${w.m !== -1 && w.own}${w.read.map((x) => w.x - x)}` : ""}`;
   };
   /** the places from which the next message that comes is explained: after each send that a timeout discarded and that has
    *  not come, the peer went on. So it did after a redelivery that moved nothing: it asks for no place, and the runtime
@@ -250,7 +253,7 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
         const { d, got } = on(w, (r) => { const a = r.receive("e", "adm", `T${name(m)}`, [...(p.kind === "keyed" ? [KEY] : []), ...day], { id: `t${n}` }); id = a.sent[0]?.id ?? ""; return a; });
         // the messages that the peer has not passed: with `queue` of them there is no room, whatever has settled
         const held = w.out.filter((o) => !o.old && now.un.includes(o.n)).length, room = c.queue === undefined || held < c.queue || closes(c, p, m, t);
-        if (c.queue !== undefined && !room && got === "received") { count.early = (count.early ?? 0) + 1; if (!follows) return says(w, [...steps(how), `the component sends ${name(m)}`], `it is taken with ${held} messages that the peer has not taken, and the queue is ${c.queue}`); }
+        if (c.queue !== undefined && !room && got === "received") { count.early = (count.early ?? 0) + 1; if (!follows && w.out.filter((o) => !o.old && now.un.includes(o.n) && o.n >= (w.shows?.passed ?? 0)).length >= c.queue) return says(w, [...steps(how), `the component sends ${name(m)}`], `it is taken with ${held} messages that the peer has not taken, and the queue is ${c.queue}`); }
         if (c.queue !== undefined && got === "violation queue_full") { if (room) { count.tight = (count.tight ?? 0) + 1; count.how ??= `${shape(c)}: ${[...steps(how), `!${name(m)}`].join(", ")}`; } else count.full = (count.full ?? 0) + 1; continue; }
         if (c.queue !== undefined && room) count.fits = (count.fits ?? 0) + 1;
         if (got !== "received") return says(w, [...steps(how), `the component sends ${name(m)}`], `it is ${got}`);
@@ -329,6 +332,8 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
         // (nor does a send with a count that is not greater than the last make a step)
         if (p.broker && !p.bare && got.endsWith(", as before") && !can("dup")) { todo.push({ w: { ...to, d }, how: [how, `${name(m)} comes, sent before the last one`] }); return null; }
         if (p.broker && got === "deferred/acknowledgement" && w.sent.some((x, n) => x === 0 && (flight(w.d!).includes(`${n}`) || w.d!.inst!.broker!.ans.some(([k, a]) => k === `${n}` && a.off !== undefined)))) return null;
+        // (a second definition of what a message that a broker sends again shows: what was sent before the step of its last delivery ended is passed)
+        if (p.broker && can("reorder") && !can("dup")) { const l = w.shows, n = w.sent.length; to.shows = { id: i.id, upto: n, passed: l && l.id === i.id ? Math.max(l.passed, l.upto) : l?.passed ?? 0 }; }
         const want = closed || (!p.provided && w.copies.length > to.copies.length) ? "discarded" : t < 0 ? "rejected/protocol" : "received";
         if (got !== want && !(p.dedup && got === "replayed")) return says(w, [...steps(how), `${name(m)} comes`], `it is ${got}, and not ${want}`);
         todo.push({ w: { ...to, d, m: state(d), ...(got === "received" ? { ...kept(state(d) === -1 ? undefined : i.id, i.nth), ...(w.m === -1 ? { own: false } : {}) } : {}) }, how: [how, `${name(m)} comes, ${got}`] });
@@ -549,6 +554,7 @@ const settles = (what: string, port: string, where: string, on = AHEAD) => ({ na
 export const MUTATIONS: { name: string; on: string; port?: string; given?: Edit[]; edits: Edit[]; real?: true; walk?: number }[] = [
   ...([
     ["out of order there is the room of the explanation that passed the most", 10, "plain, reorder", { from: "passed = Math.min(...cs.map((c) => [...held]", to: "passed = Math.max(...cs.map((c) => [...held]" }],
+    ["a message that a broker sends again shows that it passed what was sent since, too", 800009, "broker, reorder", { from: 'if (is === "again") return upto;', to: 'if (is === "again") return ids;' }],
     ["a count stops at the bound", 2, "plain, reorder", { from: "n < most ? n + 1 : Infinity", to: "Math.min(n + 1, most)" }],
     ["the take of one is the take of all of its kind", 10, "plain, reorder", { from: "setTo(l, m, n - 1)", to: "setTo(l, m, 0)" }],
     ["a list holds another of a larger count", 4, "plain, reorder", { from: " >= countIn(x)); };", to: " > 0); };" }],
@@ -594,6 +600,7 @@ export const MUTATIONS: { name: string; on: string; port?: string; given?: Edit[
   { name: "a late send of a message that is forgotten shows a receipt of the Ack of the next one", on: AGAIN, real: true, given: NONE_OVER, edits: [{ from: "!arrival.was && !arrival.late && id !== undefined", to: "!arrival.was && id !== undefined" }] },
   { name: "a message shows a receipt of the Ack of one that ran again since it was forgotten", on: AGAIN, real: true, given: NONE_OVER, edits: [{ from: " && !held.late", to: "" }] },
   { name: "what a broker delivered again never comes after a later message", on: AGAIN, real: true, given: NONE_OVER, edits: [{ from: "strays = again && (", to: "strays = !gone && (" }, { from: "this.peerDrops(i).size) ? cs.map(", to: "this.peerDrops(i).size) && !cs ? cs.map(" }] },
+  { name: "an answer that settled behind an `Ack` with no word yet moved the broker for certain", on: STALE, real: true, edits: [{ from: "[id, !!q[k]?.g || before(k)]", to: "[id, !!q[k]?.g]" }] },
   { name: "an answer that is stale moves the broker as any other", on: STALE, real: true, edits: [{ from: "        if (!c.co.some((x) => x.g)) continue;", to: "        if (c) continue;" }] },
   { name: "the dead letter does not close", on: LAST_NACK, edits: [{ from: ", ...(letter && dm.slice(1) === \"Nack\" ? [CLOSED] : [])", to: "" }] },
   { name: "the state keeps what a contract timeout took off", on: TAKEN_OFF, real: true, edits: [{ from: "      if (this.redelivers(i)) this.outQueue(r.state, i, key).splice(0, gone.length);\n", to: "" }] },

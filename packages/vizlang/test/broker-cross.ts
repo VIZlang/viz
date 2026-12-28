@@ -9,6 +9,7 @@
 //   e. where the broker and its adapter kept to their duties, no breach is told, and the events are those of a run of the model: the step
 //      function of `viz check` is searched for one, over every action of its own (and not over the list that the search takes them from).
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
+import { check } from "../src/check/oracle.js";
 import type * as DurT from "../src/runtime/durable/index.js";
 import type * as StoreT from "../src/runtime/store/index.js";
 import type * as RunT from "../src/runtime/index.js";
@@ -16,7 +17,7 @@ import type * as RunT from "../src/runtime/index.js";
 export interface CrossMod { D: typeof DurT; S: typeof StoreT; R: typeof RunT }
 type Msg = "More" | "Ack" | "Nack";
 /** what the component sends in the step of a job, and in a later one; `again`: its contract takes the job again while the later step is to come */
-export interface Shape { now: Msg[]; later: Msg[]; letter?: number; fault?: "dup" | "loss"; loose?: true; again?: true }
+export interface Shape { now: Msg[]; later: Msg[]; letter?: number; fault?: "dup" | "loss"; loose?: true; again?: true; /** the room of the contract's queue: 60 without, which no run here fills */ queue?: number }
 /** what happens at a point, in the place of a settlement or before it (see `play`) */
 export const MOVES = ["next", "nextFails", "again", "againFails", "same", "ends", "report", "reportTwice", "purge", "stop", "late", "slow", "cut", "none", "unsent", "expired", "op", "opFails", "back"] as const;
 export type Move = (typeof MOVES)[number];
@@ -24,25 +25,30 @@ export type Move = (typeof MOVES)[number];
  *  over, where it still has the message */
 export interface Run { shape: Shape; host: "durable" | "process"; named?: true; takes?: true; at: [point: number, move: Move][] }
 export const sayRun = (r: Run): string => `${sayShape(r.shape)}, ${r.host}${r.named ? ", enqueues named" : ""}${r.takes ? ", takes a late Ack" : ""}: ${r.at.map(([p, m]) => `${p}:${m}`).join(" ") || "nothing"}`;
-const sayShape = (s: Shape) => `[${s.now.join(" ")}${s.later.length ? ` | ${s.later.join(" ")}` : ""}]${s.letter ? ` letter ${s.letter}` : ""}${s.fault ? ` ${s.fault}` : ""}${s.loose ? " loose" : ""}${s.again ? " again" : ""}`;
+const sayShape = (s: Shape) => `[${s.now.join(" ")}${s.later.length ? ` | ${s.later.join(" ")}` : ""}]${s.letter ? ` letter ${s.letter}` : ""}${s.fault ? ` ${s.fault}` : ""}${s.loose ? " loose" : ""}${s.again ? " again" : ""}${s.queue ? ` queue ${s.queue}` : ""}`;
 
 const KEY = "#k", VALUE: Record<string, number> = { j: 1, k: 2, l: 3, m: 4, z: 5 };
 const pairs = new Map<string, Promise<never>>();
+/** `one`: the same program with the one key and the one value that a run needs, which the checker can go through: a run here has one key, and no handler reads the value */
+function texts(s: Shape, one = false): [svc: string, comp: string] {
+  const all = [...s.now, ...s.later], rest = s.later.length ? s.now.length : -1, state = (n: number) => (n === all.length ? "I" : `W${n}`), send = (l: Msg[]) => l.map((x) => `send jobs[m]!${x}`).join(" ");
+  // (the contract of a broker has both answers, sent or not; and room for all that any of these runs leaves on its way)
+  const svc = `type K = opaque
+contract D { key m: K message Job(n: int[0..${one ? 0 : 5}]) ${all.includes("More") ? "message More " : ""}message Ack message Nack queue ${s.queue ?? 60} ${s.loose ? "order none " : ""}protocol { initial I I ? Job -> W0 ${all.map((x, n) => `W${n} ! ${x} -> ${state(n + 1)}`).join(" ")}${(["Ack", "Nack"] as const).filter((x) => !all.includes(x)).map((x) => ` W0 ! ${x} -> I`).join("")}${s.again && rest >= 0 ? ` W${rest} ? Job -> W0` : ""} } }
+contract C { message Go(m: K) queue ${one ? 1 : 2} protocol { initial I I ? Go -> I } }
+service S { provides jobs: D max ${one ? 1 : 4} provides ctl: C external up(): bool faults { redeliver on jobs${s.letter ? `, dead_letter ${s.letter} on jobs` : ""}${s.fault ? `, ${s.fault} 1 on jobs` : ""} } }`;
+  // (with nothing in the step, W0 is where the later one begins)
+  const comp = `component C for S { ${one ? "" : "var a: bool = false "}var owes: set K max ${one ? 1 : 4} on jobs[m]?Job(n) { ${one ? "" : "a = up() "}${s.later.length ? "add m to owes " : ""}${send(s.now)} } on ctl?Go(m) { if m in owes { remove m from owes ${send(s.later)} } } }`;
+  return [svc, comp];
+}
 function program(s: Shape, tmp: string): Promise<never> {
   const k = JSON.stringify(s);
-  if (!pairs.has(k)) {
-    const all = [...s.now, ...s.later], rest = s.later.length ? s.now.length : -1, state = (n: number) => (n === all.length ? "I" : `W${n}`), send = (l: Msg[]) => l.map((x) => `send jobs[m]!${x}`).join(" ");
-    // (the contract of a broker has both answers, sent or not; and room for all that any of these runs leaves on its way)
-    const svc = `type K = opaque
-contract D { key m: K message Job(n: int[0..5]) ${all.includes("More") ? "message More " : ""}message Ack message Nack queue 60 ${s.loose ? "order none " : ""}protocol { initial I I ? Job -> W0 ${all.map((x, n) => `W${n} ! ${x} -> ${state(n + 1)}`).join(" ")}${(["Ack", "Nack"] as const).filter((x) => !all.includes(x)).map((x) => ` W0 ! ${x} -> I`).join("")}${s.again && rest >= 0 ? ` W${rest} ? Job -> W0` : ""} } }
-contract C { message Go(m: K) queue 2 protocol { initial I I ? Go -> I } }
-service S { provides jobs: D max 4 provides ctl: C external up(): bool faults { redeliver on jobs${s.letter ? `, dead_letter ${s.letter} on jobs` : ""}${s.fault ? `, ${s.fault} 1 on jobs` : ""} } }`;
-    // (with nothing in the step, W0 is where the later one begins)
-    const comp = `component C for S { var a: bool = false var owes: set K max 4 on jobs[m]?Job(n) { a = up() ${s.later.length ? "add m to owes " : ""}${send(s.now)} } on ctl?Go(m) { if m in owes { remove m from owes ${send(s.later)} } } }`;
-    pairs.set(k, loadGenerated(load(svc, comp), tmp, `cross${pairs.size}`) as Promise<never>);
-  }
+  if (!pairs.has(k)) pairs.set(k, loadGenerated(load(...texts(s)), tmp, `cross${pairs.size}`) as Promise<never>);
   return pairs.get(k)!;
 }
+/** whether `viz check` proves the program within `most` states: then no broker that keeps its duties fills a queue of it */
+export const proved = (s: Shape, most = 100_000): boolean => { const k = JSON.stringify(s); if (!proofs.has(k)) proofs.set(k, check(...texts(s, true), { maxStates: most }).result === "proved"); return proofs.get(k)!; };
+const proofs = new Map<string, boolean>();
 
 /** one enqueue of a message, as the broker has it. `ran`: its deliveries that made a step; `empty`: its sends that made none, or were given up before they came; `own`: a step that took a delivery sent its `Ack`, which has not come */
 interface Enq { id: string; no: number; sends: number; over: boolean; /** it took an `Ack` after which the contract has more of the component to come */ mid?: boolean; nacked?: number; end: "" | "acked" | "dead" | "purged" | "told"; free: boolean; reported: boolean; ran: number; came: number; empty: number; /** those of `empty` that a later send, by its count, or the report has shown */ shown: number; failed?: number; /** the last one that had a step: once more, it is a copy, which `dup` counts */ took?: number; own: boolean; /** its dead letter was made */ event?: true; from: number }
@@ -87,7 +93,7 @@ export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
   const { shape } = run, N = shape.letter, gen = await program(shape, tmp);
   const log: string[] = [], told: string[] = [], hands: Hand[] = [], made = new Map<string, { msg: Msg; tries: number; came: number; inStep: boolean; mid: boolean; job: string; flew?: true }>(), enqs: Enq[] = [], trace: Ev[] = [], store = new mod.S.MemoryStore();
   const r: Told = { late: new Set(), refused: new Set(), notRun: new Set(), twice: new Set(), back: new Set(), later: new Set() }, events = new Map<string, number>();
-  let cur: Enq | null = null, endless = false, copies = 0, before = new Set<string>(), up = true, g = 0, kept = true, bad: string | null = null, law = "", loss = shape.fault === "loss" ? 1 : 0, waits: (() => boolean) | null = null;
+  let cur: Enq | null = null, endless = false, noticed = false, copies = 0, before = new Set<string>(), up = true, g = 0, kept = true, bad: string | null = null, law = "", loss = shape.fault === "loss" ? 1 : 0, waits: (() => boolean) | null = null;
   const fail = (l: string, what: string) => { if (!bad) { bad = what; law = l; } };
   const about = (o: { msg: string; answers?: { receipt?: string } }) => { const [no, d] = (o.answers?.receipt ?? "").split(".").map(Number); return o.answers?.receipt ? { about: { no, d } } : {}; };
   const push = (o: { id: string; msg: string; answers?: { receipt?: string } }, done: Hand["done"], first = false) => { const h: Hand = { id: o.id, msg: o.msg as Msg, ...about(o), done, open: true }, m = made.get(o.id); if (m) m.tries++; if (first) hands.unshift(h); else hands.push(h); };
@@ -103,7 +109,8 @@ export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
     log.push(`told ${x.slice(0, 90)}`);
     // (the step of the delivery that showed the end of the one before threw: the notice is where its event is told, 9.5)
     // (told at least once: a run after a stop can tell it again)
-    if (/(?:^|: )dead_letter_inferred: /.test(x) && !before.delete(x)) letter({ values: [VALUE[/, id "(\w+)"/.exec(x)![1]]] });
+    // (an answer that is no step has the event as well, 9.5: it is the same one)
+    if (/(?:^|: )dead_letter_inferred: /.test(x) && !before.delete(x)) noticed = true, letter({ values: [VALUE[/, id "(\w+)"/.exec(x)![1]]] });
   };
   const common = { externals: { up: () => { if (!up) throw new Error("down"); return true; } }, clock: () => 1000, schedule: () => {}, onBreach: (_e: string, b: string[]) => { for (const x of b) tell(x); }, onNotice: (x: string) => { tell(x); }, onViolation: () => { tell("violation"); } };
   let rt!: { receive(...a: unknown[]): RunT.Delivery; deadLetter(...a: unknown[]): RunT.Delivery; wake(): void; left(): number };
@@ -162,7 +169,8 @@ export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
   // (it sends a new job only where the contract lets it)
   const put = (id: string): Enq => { if (enqs.at(-1)?.mid || enqs.at(-1)?.end === "told") kept = false; const e: Enq = { id, no: enqs.length, sends: 0, over: false, end: "", free: true, reported: false, ran: 0, came: 0, empty: 0, shown: 0, own: false, from: told.length }; enqs.push(e); cur = e; return e; };
   const steps = (port: string, d: RunT.Delivery | null, n?: number): void => {
-    if (d?.inferred) letter(d.inferred.event);
+    if (d?.inferred && !noticed) letter(d.inferred.event);
+    noticed = false;
     let n1 = port === "jobs" ? shape.now.length + shape.later.length : shape.later.length;
     for (const o of d?.sent ?? []) if (o.port === "jobs") made.set(o.id, { msg: o.msg as Msg, tries: hands.filter((h) => h.id === o.id).length, came: 0, inStep: port === "jobs", mid: --n1 > 0, job: enqs[Number((o.answers?.receipt ?? "").split(".")[0] || enqs.length - 1)].id });
     if (d?.outcome === "received" && !d.replayed) trace.push({ by: port === "jobs" ? "job" : "go", ...(n !== undefined ? { n } : {}), sends: d.sent.filter((o) => o.port === "jobs").map((o) => o.msg) });
@@ -187,6 +195,8 @@ export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
       log.push(`${e.id}${e.no}#${d}${fails ? " (fails)" : ""}: ${x ? `${x.outcome}${x.reason ? ` ${x.reason}` : ""}${x.replayed ? " again" : ""}${x.inferred ? ", with the event" : ""}` : "an error"}`);
       steps("jobs", x, VALUE[e.id]);
       if (x?.outcome === "deferred") return false;
+      // (refused, so it made no step: judged by what is told of it)
+      if (x?.outcome === "violation") { e.empty++; loss--; }
       if (x?.outcome === "refused") fail("c", `${e.id} is refused for want of a place`);
       // (the adapter can hand one whose step failed over once more: then it is no send that made none)
       if (!x) { if (e.failed !== d) { e.empty++; loss--; } e.failed = d; return true; }
@@ -322,6 +332,8 @@ export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
       }
       for (const x of told) {
         const kind = /(?:^|: )(\w+): /.exec(x)?.[1] ?? "", id = /, id "(\w+)"/.exec(x)?.[1], of = enqs.filter((e) => e.id === id), test = TRUE[kind];
+        // (the room of a proved program is that of a broker that keeps its duties: after a breach the queue may be full until its answers settle)
+        if (x === "violation" && !kept && told.slice(0, told.indexOf(x)).some((y) => /^(answer_in_time|ack_refused|nack_refused|broker_sends_lost|message_replaced|message_dropped|acknowledged_again): /.test(y))) continue;
         if (/is settled lost/.test(x)) { if (!r.refused.size) fail("c", `"${x.slice(0, 160)}", and the broker refused nothing`); } else if (!test) fail("c", `"${x.slice(0, 200)}" is of a kind that no broker here gives cause for`);
         else if (!test({ x, id, of, r })) fail("c", `"${x.slice(0, 260)}" is not so`);
       }
@@ -332,7 +344,7 @@ export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
       if (kept) {
         const breach = told.find((x) => !/^viz runtime:/.test(x) && /^(answer_in_time|ack_refused|nack_refused|broker_\w+|message_replaced|message_dropped|acknowledged_again|acknowledged_dead): /.test(x));
         if (breach) fail("e", `the broker kept its duties, and "${breach.slice(0, 200)}" is told`);
-        // (the two that 9.4 leaves open, R13 and HR8: the event has no place left, and the host is told so)
+        // (the two that 9.4 leaves open, B13 and HR8: the event has no place left, and the host is told so)
         else if (!told.some((x) => /'e': dead_letter_(after_ack|out_of_order): /.test(x)) && !modelHas(await semOf(mod, shape, tmp), shape, trace)) fail("e", `the broker kept its duties, and no run of the model has ${sayTrace(trace)}`);
       }
     }
@@ -398,11 +410,21 @@ export function* stopped(most: number): Generator<Run> {
     for (const then of [["next"], ["again"], ["ends", "report"], ["ends", "op"], ["ends", "next", "report"]] as Move[][]) for (const down of how === "unsent" ? [false, true] : [false])
       if (letter ? named || !then.includes("op") : then.length === 1) yield { shape: { ...b, ...(letter ? { letter } : {}) }, host: "durable", ...(named ? { named: true as const } : {}), at: [[p, how], ...(["stop", ...(down ? [how] : []), ...then] as Move[]).map((m): [number, Move] => [p + 1, m])] };
 }
-/** one of the larger ones: up to three messages and three moves, with a fault, no order, a contract that takes the job again */
-export function draw(rnd: () => number): Run {
+/** The room of the queue (docs/design/f9-redelivery-proof.md 9.4, "The room"): contracts of one or two messages with a `queue` of 1 and of 2 that the checker proves. A word is late, or does not come, while the broker goes on: with the next message, the same one, its report. No step may be refused */
+export function* rooms(most: number): Generator<Run> {
+  for (const b of shapes(most)) for (const queue of [1, 2]) for (const letter of [1, 2]) for (const more of [{}, { loose: true }, { fault: "dup" }, { fault: "loss" }] as Partial<Shape>[]) {
+    const shape: Shape = { ...b, letter, ...more, queue };
+    // (a queue that no run fills has nothing to show, and with a fault or no order one size does. With a `loss` the last send may be the one that made no step)
+    if (b.now.length + b.later.length < queue || (Object.keys(more).length && (letter > (more.fault === "loss" ? 2 : 1) || queue > 1)) || !proved(shape, most > 2 ? 100_000 : 3_000)) continue;
+    for (const host of ["durable", "process"] as const) for (let p = 0; p <= b.now.length + b.later.length; p++) for (const how of most > 2 ? ["slow", "none"] as const : ["slow"] as const) for (const then of [...(letter > 1 ? [["again", "report", "next", "again"], ["again", "next", "again"]] : []), ["next", "again"], ["report", "next", "again"], ...(host === "durable" ? [["report", "stop", "next", "again"]] : [])] as Move[][])
+      yield { shape, host, at: [[p, how], ...then.map((m): [number, Move] => [p + 1, m])] };
+  }
+}
+/** one of the larger ones: up to three messages and three moves, with a fault, no order, a contract that takes the job again; `of`: on this contract */
+export function draw(rnd: () => number, of?: Shape): Run {
   const int = (n: number) => Math.floor(rnd() * n), pick = <T>(l: readonly T[]): T => l[int(l.length)], b = pick(shapes(3));
   const shape: Shape = { ...b, ...(rnd() < 0.8 ? { letter: 1 + int(3) } : {}), ...(rnd() < 0.25 ? { fault: pick(["dup", "loss"] as const) } : {}), ...(rnd() < 0.25 ? { loose: true as const } : {}), ...(mayTake(b) && rnd() < 0.5 ? { again: true as const } : {}) };
-  return { shape, host: pick(["durable", "process"] as const), ...(rnd() < 0.3 ? { named: true as const } : {}), ...(rnd() < 0.5 ? { takes: true as const } : {}), at: Array.from({ length: 1 + int(3) }, (): [number, Move] => [int(5), pick(MOVES)]).sort((x, y) => x[0] - y[0]) };
+  return { shape: of ?? shape, host: pick(["durable", "process"] as const), ...(rnd() < 0.3 ? { named: true as const } : {}), ...(rnd() < 0.5 ? { takes: true as const } : {}), at: Array.from({ length: 1 + int(3) }, (): [number, Move] => [int(5), pick(MOVES)]).sort((x, y) => x[0] - y[0]) };
 }
 /** the runs next to `r` that are smaller, for one that fails */
 export function* smaller(r: Run): Generator<Run> {

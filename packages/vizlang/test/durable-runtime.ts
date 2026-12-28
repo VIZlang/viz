@@ -517,9 +517,9 @@ const MUTATIONS: Mutation[] = [
     edits: [["for (const qk of qs) try { yield* this.publishSteps(x, qk, since); } catch (e) { keep(e); }", "for (const qk of qs) yield* this.publishSteps(x, qk, since);"]] },
   { name: "steperror-no-id", what: "PO11: the StepError of a step whose breach reached no onBreach lacks its commit's id", file: DUR,
     edits: [["      se.id = done.id;\n",""]] },
-  { name: "peer-stop-lifecycle", what: "rule H: a peer's RunStopped thrown through a transport taken for this run's stop (the publisher left busy)", file: DUR,
+  { name: "peer-stop-lifecycle", what: "rule H: a peer's RunStopped thrown through a transport taken for this run's stop (the host is not told of the attempt)", file: DUR,
     edits: [["(this.stopped && isA(e, RunStopped))","(isA(e, RunStopped))"]] },
-  { name: "peer-breach-lifecycle", what: "rule H: a peer's StoreBreach thrown through a transport taken for this run's (the publisher left busy)", file: DUR,
+  { name: "peer-breach-lifecycle", what: "rule H: a peer's StoreBreach thrown through a transport taken for this run's (the host is not told of the attempt)", file: DUR,
     edits: [["|| (isA(e, StoreBreach) && this.ownBreaches.has(e) && e.entity === x); }", "|| (isA(e, StoreBreach)); }"]] },
   { name: "unknown-error-replaces-transport", what: "rule H: an onUnknown that throws at the unknown settlement replaces the transport's error", file: DUR,
     edits: [["      yield* this.guardSteps(errs, this.settleSteps(x, qk, token, how, from, seen, bare, s));","      yield* this.settleSteps(x, qk, token, how, from, seen, bare, s);"]] },
@@ -968,9 +968,9 @@ const MUTATIONS: Mutation[] = [
     edits: [["const rest = p.unit.some((k) => u.keys.includes(k));", "const rest = p.unit.length > 0 && p.unit.join() === u.keys.join();"]] },
   { name: "heard-dropped-in-part", what: "Q16: what was heard of a unit's attempts forgotten once a part of it settled (its rest counted to the VIZ peer)", file: DUR,
     edits: [["      if (rest && p.heard?.unit === p.unit.join()) p.heard.unit = u.keys.join();\n", ""]] },
-  { name: "count-error-wedges", what: "a store that throws at the count commit leaves the publisher busy for the rest of the run", file: DUR,
+  { name: "count-error-wedges", what: "after a store that throws at the count commit the unit counts as handed once more: a later loss does not settle it", file: DUR,
     edits: [["          this.free(p);\n          throw e;", "          throw e;"]] },
-  { name: "settlement-error-wedges", what: "a store or a clock that throws at a settlement leaves the publisher busy for the rest of the run", file: DUR,
+  { name: "settlement-error-wedges", what: "a store or a clock that throws at a settlement leaves the publisher busy while the host is told: a wake from onUnknown hands nothing", file: DUR,
     edits: [["        this.free(p);\n      }\n      this.keep(errs, e);", "      }\n      this.keep(errs, e);"]] },
   { name: "settlement-error-forgotten", what: "D-FT-1: an answer taken whose settlement did not commit is forgotten: a later attempt answered lost settles the unit", file: DUR,
     edits: [["        if (!committed && !(how === \"lost\" && s.judged)) for (const k of p.unit) m.unknown.add(k);\n", ""]] },
@@ -1024,7 +1024,7 @@ const MUTATIONS: Mutation[] = [
     edits: [["if (had && u.keys.every((k) => had.keys.includes(k))) n.done = null;", "if (false) n.done = null;"]] },
   { name: "count-uncommitted-kept", what: "Q16: a count the store refused taken as made (a copy uncounted)", file: DUR,
     edits: [["p.counted = n.done === undefined ? undefined : { keys: [...u.keys] };", "p.counted = { keys: [...u.keys] };"]] },
-  { name: "count-reread-wedges", what: "a store that throws at the read after a count's report leaves the publisher busy for the rest of the run", file: DUR,
+  { name: "count-reread-wedges", what: "after a store that throws at the read after a count's report the unit counts as handed once more: a later loss does not settle it", file: DUR,
     edits: [["} catch (e) { this.free(p); this.keep(errs, e); this.rethrow(errs); return; }", "} catch (e) { this.keep(errs, e); this.rethrow(errs); return; }"]] },
   { name: "report-echo-stale", what: "R3: the hand-off after a count's report echoes the fence read before it", file: DUR,
     edits: [["{ D = this.readFor(x).D; this.checkX(x, D); u = this.headUnit(D, qk)!; }", "{ const D2 = this.readFor(x).D; this.checkX(x, D2); u = this.headUnit(D2, qk)!; }"]] },
@@ -1493,7 +1493,7 @@ const MUTATIONS: Mutation[] = [
   { name: "operator-taken-undrained", what: "OU: an answer on another queue that came during a command that settles is left waiting", file: DUR,
     edits: [["    yield* this.guardSteps(errs, this.restSteps(x, failed));\n    const cut =", "    if (!c) yield* this.guardSteps(errs, this.restSteps(x, failed));\n    const cut ="]] },
   { name: "operator-not-alive", what: "OU: a command given after the stop, or before the restart, is logged", file: DUR,
-    edits: [["    this.alive(x);\n    const release = this.enter(x), cap = this.capture(x), errs: HostErrors = { first: null, x };\n    const m = this.mem(x);\n    let c:", "    const release = this.enter(x), cap = this.capture(x), errs: HostErrors = { first: null, x };\n    const m = this.mem(x);\n    let c:"]] },
+    edits: [["    this.alive(x);\n    const [release, cap] = this.entered(x), errs: HostErrors = { first: null, x };\n    const m = this.mem(x);\n    let c:", "    const [release, cap] = this.entered(x), errs: HostErrors = { first: null, x };\n    const m = this.mem(x);\n    let c:"]] },
   { name: "operator-no-instant", what: "OU: a command that gives no instant logged and recorded with none", file: DUR,
     edits: [["reason } = o, at = o.at ?? new Date().toISOString();", "reason } = o, at = o.at;"]] },
   { name: "operator-count-under-way", what: "OU: the log line says that a hand-off is under way when only its copies are counted", file: DUR,
@@ -1907,6 +1907,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["filter((k) => !same(k, e) && !(", "filter((k) => !("]] },
   { name: "restart-cut-unowed", what: "rule O: a publisher a copies of the host cuts at the restart leaves its unit owed to nobody", file: DUR,
     edits: [["if (!s.handed && !this.cuts(e, x) &&", "if (!s.handed && !this.cuts(e, x) && !this.starting &&"], ["  private frame: Frame | null = null;\n", "  private frame: Frame | null = null;\n  private starting = false;\n"], ["    for (const x of healthy) try { yield* this.pumpAll(x, kept); } catch (e) { kept(e); }\n", "    this.starting = true;\n    for (const x of healthy) try { yield* this.pumpAll(x, kept); } catch (e) { kept(e); }\n    this.starting = false;\n"]] },
+  { name: "check-error-cuts-attempt", what: "a check after a hand-off that cannot read ends an attempt whose answer is still to come: the unit is handed twice", file: DUR,
+    edits: [["        } else s.waits = true;\n", "        }\n"]] },
   { name: "count-handed-owed", what: "rule O: a publisher that goes on after its count's report threw, and hands the next unit, owed as well", file: DUR,
     edits: [["            s.handed = true; // (the publisher that goes on says for itself)\n", ""]] },
   { name: "http-several-first", what: "rule H: of several errors that go with one, the adapter writes the first", file: ERRORS,
@@ -2316,7 +2318,7 @@ const MUTATIONS: Mutation[] = [
     edits: [["(typeof (v as { [Symbol.toPrimitive]?: unknown })[Symbol.toPrimitive] === \"function\" || (", "(false || ("]] },
   { name: "text-realm-object", what: "rule H: a message that is a plain object of another realm written as [object Object]", file: "runtime/index.ts",
     edits: [["if (own !== Object.prototype.toString.call(of)) return own;", "return own;"]] },
-  { name: "binds-cuts-reserved", what: "rule O: a binds that throws at a hand-off leaves the publisher reserved for the run", file: DUR,
+  { name: "binds-cuts-reserved", what: "rule O: a binds that throws at a hand-off is asked with the attempt begun: a unit never handed counts as handed", file: DUR,
     edits: [["...(this.binding(P, u.queue.port, binds) ? {", "...(this.binding(P, u.queue.port) ? {"], ["      binds ??= this.opts.binds?.(u.queue.port) === true;\n", ""]] },
   { name: "binds-hand-off-unseen", what: "a unit that an entry taken from binds handed is handed again (binds asked after the last look at the publisher)", file: DUR,
     edits: [["      binds ??= this.opts.binds?.(u.queue.port) === true;\n", ""], ["      if (count && this.held.has(x)) return;\n", "      if (count && this.held.has(x)) return;\n      binds ??= this.opts.binds?.(u.queue.port) === true;\n"]] },
@@ -8166,6 +8168,17 @@ service S { provides cli: Cli max 1  provides adm: Admin }`, `component C for S 
     f.ok(JSON.stringify(h) === '[["A,B",false],["B",true]]' && r.breaches.length === (viz ? 0 : 1),
       `[${b}] what a lazy receipt leaves of a unit is handed marked again, ${viz ? "uncounted to the VIZ store that answered it" : "its copy counted"} (${JSON.stringify(h)}; ${JSON.stringify(r.breaches)})`);
   }
+  // the publisher is free before the host is told `unknown`, and not at its next turn alone: a wake taken from `onUnknown` hands the unit
+  for (const where of ["taken", "lost"] as const) {
+    let wakes = 1;
+    const r: ReturnType<typeof runOf> = runOf(roomy, backendOf(mod, b), 1, { onUnknown: () => { if (wakes-- > 0) r.dr.wake("x"); } });
+    r.dr.start();
+    go(r.dr, "a1");
+    const st = r.st as unknown as Record<"commit", (...a: unknown[]) => unknown>, real = st.commit.bind(r.st);
+    st.commit = () => { st.commit = real; throw new Error("EIO once"); };
+    const e = tryIt(() => r.handed[0].done(where));
+    f.ok(/EIO once/.test(String(e)) && r.handed.length === 2, `[${b}] ${where}, the store throws once: a wake taken from the onUnknown that tells it hands the unit (${String(e)}; ${r.handed.length} hand-offs)`);
+  }
   // a store, or a clock, that throws once in the count or in the settlement: the publisher is free
   for (const where of ["count", "taken", "lost", "read"] as const) {
     const be = backendOf(mod, b);
@@ -8400,6 +8413,21 @@ async function settleErrors(mod: Mod, f: Fails, b: Backend): Promise<void> {
     tryIt(() => r.dr.wake("x"));
     r.dr.wake("x");
     f.ok(r.handed.length === 2 && r.dr.payload("x")?.mon.dup[1] === 1, `[${b}] a count whose commit threw is made at the next wake (${r.handed.length} hand-offs; ${JSON.stringify(r.dr.payload("x")?.mon.dup)})`);
+  }
+  // an error before the hand-off is one of an attempt that sent nothing: of a unit that its receiver only deferred, a loss still settles it (an attempt whose outcome is not known would keep it)
+  for (const where of ["the count", "the read after the report of a count"]) {
+    let arm = false;
+    const r: Run = runOf(gen, backendOf(mod, b), 1, { copies: () => true, onDeferred: (_x, _h, free) => { free(); }, onBreach: () => { if (arm) { arm = false; failNext(r, "read"); } } });
+    r.dr.start();
+    go(r.dr, "a1");
+    r.handed[0].done("deferred");
+    if (where === "the count") failNext(r, "commit");
+    else { r.dr.wake("x"); r.handed[1]?.done("deferred"); arm = true; }
+    const e = tryIt(() => r.dr.wake("x")), n = r.handed.length;
+    r.dr.wake("x");
+    r.handed[n]?.done("lost");
+    const open = (r.st.read("x").state?.man.live ?? []).filter((y) => y.kind === "outbox" && y.status === "unsettled").length;
+    f.ok(/EIO once/.test(String(e)) && r.handed.length === n + 1 && open === 0, `[${b}] ${where} throws, and nothing was handed: a loss settles a unit that was only deferred (${String(e)}; ${n}, then ${r.handed.length} hand-offs; ${open} unsettled)`);
   }
   // the re-read after the count's report throws: the publisher is free, and the unit is not counted twice; a host that
   // stops the run from that report has nothing handed after it
@@ -9259,17 +9287,19 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
       // is freed; and when the unknown settlement's onUnknown throws too, the transport's error is the one thrown
       const breachOf = (): StoreT.CheckResult & { verdict: "breach" } => ({ verdict: "breach", failed: ["a peer's"], named: { outbox: [], inputs: [], missing: [], extra: [], tombs: [], effects: [], operator: [] } });
       for (const [what, peerError] of [["stop", () => new mod.D.RunStopped("the peer stopped")], ["store breach", () => new mod.D.StoreBreach("e", breachOf())]] as const) { // (the peer's instance has the same name)
-        let throwing = true;
+        let throwing = true, unknown6 = 0;
         const sent6: DurT.HandOff[] = [];
         const be6 = backendOf(mod, b);
         const P6 = new mod.D.DurableRuntime(sendLate, { store: be6.forRun(), generation: 1, clock: () => 1000, transport: (h) => { sent6.push(h); if (throwing) throw peerError(); },
-          onUnknown: () => { throw new Error("the host's unknown sink is down"); } });
+          onUnknown: () => { unknown6++; throw new Error("the host's unknown sink is down"); } });
         P6.start();
         P6.receive("e", "cli", "Go", [], { id: "pg1", ack: () => {} });
         let err6: unknown;
         try { P6.receive("e", "cli", "Beat", [], { id: "pb1", ack: () => {} }); } catch (e) { err6 = e; }
+        const told6 = unknown6;
         throwing = false;
         P6.wake("e");
+        f.ok(told6 === 1, `[${b}] a peer's ${what} thrown through a transport: the host is told at once that the outcome is unknown (${told6})`);
         f.ok(sent6.length === 2 && !P6.quarantined("e") && (err6 instanceof mod.D.RunStopped ? /the peer stopped/ : err6 instanceof mod.D.StoreBreach ? /a peer's/ : /^$/).test(String(err6)),
           `[${b}] a peer's ${what} thrown through a transport is a host error: the transport's error is thrown (not the onUnknown's), and the publisher is freed (${String(err6)}; ${sent6.length} handed)`);
       }
@@ -15183,6 +15213,7 @@ async function gateEdges(mod: Mod, f: Fails, b: Backend): Promise<void> {
     if (then === "a wake") tryIt(() => r.dr.wake("x")); else tryIt(() => send(r, "Beat", "g2"));
     const units = new Set(r.handed.map((h) => h.keys.join())).size;
     f.ok(says(e) === "binds is down" && first === at - 1 && units === (then === "a wake" ? 1 : 2) && r.handed.length === units + at - 1 && !r.dr.owing("x"), `[${b}] a binds that throws at ${at === 1 ? "a hand-off" : "a settlement"}, once, then ${then}: every unit handed (${units}; ${r.handed.length} hand-offs, ${first} before; thrown: ${says(e)})`);
+    if (at === 1) f.ok(r.handed[0]?.again === false, `[${b}] a binds that throws at a hand-off, once, then ${then}: the unit was never handed, and its hand-off says so (again ${r.handed[0]?.again})`);
   }
   {
     let inside = false;
@@ -17679,8 +17710,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
       "heard-dropped-in-part",
       "copies-first-deferral-counted",
     ],
-    "count: the store throws once: its error thrown, nothing handed, and the next wake hands the unit again": ["count-error-wedges"],
-    "taken: the store throws once: its error thrown, the unit reported unknown, and the next wake hands the unit again": ["settlement-error-wedges"],
+    "taken, the store throws once: a wake taken from the onUnknown that tells it hands the unit": ["settlement-error-wedges"],
     "taken: a later attempt answered lost does not settle it": ["settlement-error-forgotten"],
     "a stale run's lost, the store throwing before it is judged: a later loss does not settle the unit": ["settlement-error-unjudged"],
     "an earlier deferral does not vouch for that attempt": ["check-error-unheard"],
@@ -17697,7 +17727,8 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "a read that throws after the checks of a restart cuts no other instance": ["restart-read-cuts-all"],
     "a count committed whose check cannot read is the count of the next hand-off: 1 copy, no breach": ["count-committed-again"],
     "a count whose commit threw is made at the next wake": ["count-uncommitted-kept"],
-    "the read after the report of a count throws: the publisher is free, the unit handed at the next wake on the same count": ["count-reread-wedges"],
+    "the count throws, and nothing was handed: a loss settles a unit that was only deferred": ["count-error-wedges"],
+    "the read after the report of a count throws, and nothing was handed: a loss settles a unit that was only deferred": ["count-reread-wedges"],
     "a hand-off after the report of its count echoes the fence of the step taken from it": ["report-echo-stale"],
     "a unit deferred, partly settled by a lazy receipt: what is left waits for the release": [
       "hold-whole-unit",
@@ -17916,6 +17947,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "a message, the clock throwing at operation …, then a wake: the next entry gives the host what is owed": ["owes-clock-unmarked"],
     "a message, the store throwing at operation …, then a retry from the index: the next entry gives the host what is owed, and the host gets what the run without the error gives": ["owes-rest-drains"],
     "a message, the store throwing at operation …, then a tick: the next entry gives the host what is owed": ["owes-tick-unpaid"],
+    "a timeout, the store throwing at operation …, then a wake: the next entry gives the host what is owed, and the host gets what the run without the error gives": ["check-error-cuts-attempt"],
     "the restart, the store throwing at operation …, then a wake: the next entry gives the host what is owed, and the host gets what the run without the error gives": ["owes-dropped-before-read"],
     "a message, the store throwing at operation …, then a step refused by throwing: the next entry gives the host what is owed, and the host gets what the run without the error gives": ["owes-refused-unpaid"],
     "a restart whose store goes back on one instance at its read 2: that one is quarantined, the other's timer armed and unit handed": ["restart-breach-cuts"],
@@ -18060,7 +18092,7 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     "an entry taken from onBreach in a payment quarantines the instance: that call is the last": ["quarantine-reports-the-rest"],
     "an entry taken from schedule in a payment quarantines the instance: that call is the last": ["quarantine-arms-the-rest"],
     "a store breach whose listing of the stop records throws undefined is reported and thrown": ["breach-listing-no-error"],
-    "a binds that throws at a hand-off, once, then a wake: every unit handed": ["binds-cuts-reserved"],
+    "a binds that throws at a hand-off, once, then a wake: the unit was never handed, and its hand-off says so": ["binds-cuts-reserved"],
     "a binds that takes a wake, which hands the unit: it is handed once": [
       "binds-hand-off-unseen",
       "copies-hand-off-unseen",
@@ -18227,11 +18259,9 @@ const OWN_GATE: Record<string, Record<string, string[]>> = {
     ],
     "a server whose port is refused at once leaves no timer armed": ["http-listen-throw-leaves-timers"],
     "the StepError carries the id of the commit that recorded the breach, the one a later run reports it with": ["steperror-no-id"],
-    "a peer's stop thrown through a transport is a host error: the transport's error is thrown (not the onUnknown's), and the publisher is freed": [
-      "peer-stop-lifecycle",
-      "unknown-error-replaces-transport",
-    ],
-    "a peer's store breach thrown through a transport is a host error: the transport's error is thrown (not the onUnknown's), and the publisher is freed": ["peer-breach-lifecycle"],
+    "a peer's stop thrown through a transport is a host error: the transport's error is thrown (not the onUnknown's), and the publisher is freed": ["unknown-error-replaces-transport"],
+    "a peer's stop thrown through a transport: the host is told at once that the outcome is unknown": ["peer-stop-lifecycle"],
+    "a peer's store breach thrown through a transport: the host is told at once that the outcome is unknown": ["peer-breach-lifecycle"],
     "after a close from onBreach, a hand-off with no peer URL is not settled lost": ["http-no-peer-after-close"],
     "serveDurable: a body over 1048576 bytes is answered 413": ["http-body-uncapped"],
     "a breach the adapter's onBreach reported does not also go to onError": ["http-timer-delivery-no-id"],

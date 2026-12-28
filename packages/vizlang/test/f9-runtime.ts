@@ -682,7 +682,7 @@ const scripts: Script[] = [
     is([say(await h.report("j")), kinds(h).includes("broker_sends_lost"), h.notices.length], ["ignored acknowledged", why.includes("did not come") || n === 2, 1], "the report, which is told of");
   } })),
   { name: "9.4, L3: the broker took the Ack, and gave up on the message after it, whose step failed: the one that had its Ack has no dead letter", p: { faults: N1, max: 4, two: "fin" }, async run(h, is) {
-    next = "later"; await h.send("j", { n: 1 }); // (an Ack in this step would show nothing by itself: R15)
+    next = "later"; await h.send("j", { n: 1 }); // (an Ack in this step would show nothing by itself: B15)
     next = "ack"; await h.go(); await h.settle("unknown");
     next = "throw"; is((await h.send("f", { n: 1, msg: "Fin" })).outcome, "error", "the step of the message after it");
     next = "ack"; is([short(await h.send("j2", { n: 1 })), h.breaches], ["rejected", []], "the next message");
@@ -1847,6 +1847,84 @@ service S { provides jobs: Deliver max 1  faults { redeliver on jobs } }`, "comp
     return null;
   } finally { broker.closeAllConnections(); broker.close(); }
 }
+// ---- messages that differ in an instant or a value of a timeline alone (9.6), in process and over HTTP
+
+/** what is wrong, or null. The clock and the counter are at 100 and go on by one before each move; a message has its instant or its value as the wire has it */
+async function moved(U: Under): Promise<string | null> {
+  const L3 = ", dead_letter 3 on jobs";
+  for (const field of ["time[0ms..1h]", "Height[0..2000]"]) for (const letter of [true, false]) {
+    const name = `moved ${field} ${letter}`;
+    if (!made.has(name)) made.set(name, await loadGenerated(load(`type K = opaque
+type Height = timeline
+contract Deliver { key m: K  message Job(h: ${field})  message Ack  message Nack  queue 9  protocol { initial R  R ? Job -> W  W ! Ack -> R  W ! Nack -> R } }
+service S { provides jobs: Deliver max 2  external ack(m: K): bool  ${field[0] === "t" ? "time { timer lag 50ms }" : ""} faults { redeliver on jobs${letter ? L3 : ""} } }`, "component C for S { on jobs[m]?Job(h) { if ack(m) { send jobs[m]!Ack } else { send jobs[m]!Nack } } }"), tmp, `moved${made.size}`));
+    const gen = made.get(name) as never;
+    for (const way of ["in process", "stored", "serveHttp", "serveDurable"] as const) {
+      let at = 100;
+      const told: string[] = [], answers: { of?: string; stale?: string; done: (how: How) => void | Promise<void> }[] = [];
+      const hooks = { clock: () => at, ...(field[0] === "t" ? {} : { counters: { Height: () => at } }), externals, onBreach: (_e: string, b: string[]) => { told.push(...b); }, onNotice: (x: string) => { if (ABOUT.test(x)) told.push(x); } };
+      let send: (id: string, h: number, n?: number, report?: boolean) => Promise<string>, close = async (): Promise<void> => {};
+      const wait = async (f: () => boolean) => { for (const t = Date.now(); !f(); await new Promise((r) => setTimeout(r, 2))) if (Date.now() - t > 5000) throw new Error("waited 5 s for the broker"); };
+      if (way === "in process" || way === "stored") {
+        const opts = { ...hooks, schedule: () => {}, output: (o: Outbound) => { answers.push({ of: o.answers?.id, stale: String(o.answers?.stale), done: (how) => { rt.settle("e", "jobs", o.ref ?? o.id, how as never); } }); } };
+        let rt = new U.Runtime(gen, opts as never);
+        send = async (id, h, n, report) => {
+          if (way === "stored" && rt.exportInstance("e")) { const d = JSON.parse(JSON.stringify(rt.exportInstance("e"))); rt = new U.Runtime(gen, opts as never); rt.importInstance("e", d); }
+          const o = { key: "#k", ...(id ? { id } : {}), ...(n !== undefined ? { delivery: n } : {}) };
+          try { const d = report ? rt.deadLetter("e", "jobs", "Job", [h], o as never) : rt.receive("e", "jobs", "Job", [h], o); return `${d.outcome}${d.reason ? ` ${d.reason}` : ""}${d.replayed ? " again" : ""}`; } catch (e) { if (/BadMessage/.test(String((e as Error).constructor.name))) return "bad"; throw e; }
+        };
+      } else {
+        const broker = http.createServer((q, a) => { q.resume(); q.on("end", () => { answers.push({ of: q.headers["answers-id"] as string, stale: q.headers["answers-stale"] as string, done: async (how) => { a.writeHead(how === "lost" ? 410 : 200, { "content-type": "application/json" }).end(how === "unknown" ? '{"outcome":"unknown"}' : "{}"); await wait(() => settled(s, q.headers["message-id"] as string)); } }); }); });
+        await new Promise<void>((r) => broker.listen(0, "127.0.0.1", r));
+        const more = { peers: { jobs: `http://127.0.0.1:${(broker.address() as AddressInfo).port}` } };
+        const s = (way === "serveHttp" ? await U.serveHttp(gen, hooks as never, more as never) : await U.serveDurable(gen, { ...hooks, ...more, store: new U.MemoryStore(), generation: 1, peerAuth: "none" } as never)) as { url: string; close(o?: { stop?: boolean }): Promise<void> };
+        send = async (id, h, n, report) => {
+          const r = await fetch(`${s.url}/v0/e/jobs/Job${report ? "/~DeadLetter" : ""}`, { method: "POST", headers: { "content-type": "application/json", "conversation-key": "#k", ...(id ? { "message-id": id } : {}), ...(n !== undefined ? { "delivery-count": String(n) } : {}) }, body: JSON.stringify({ h }) });
+          const d = await r.json() as { outcome?: string; reason?: string };
+          return r.status === 400 ? "bad" : `${d.outcome ?? r.status}${d.reason ? ` ${d.reason}` : ""}${r.headers.get("idempotent-replayed") ? " again" : ""}`;
+        };
+        close = async () => { broker.closeAllConnections(); await s.close({ stop: true }); broker.close(); };
+      }
+      try {
+        /** the kinds told since the last move */
+        const kinds = () => told.splice(0).map((x) => /(?:^|: )(\w+): /.exec(x)?.[1]).join();
+        const is = async (does: typeof next, id: string, h: number, n: number | undefined, want: string, report = false): Promise<string | null> => {
+          at++; next = does;
+          const had = answers.length, got = [await send(id, h, n, report), kinds()].filter(Boolean).join(": ");
+          made0.checks++;
+          if (got !== want) return `${way}, ${name}: ${report ? "the report of " : ""}${id || "a job"} with ${h}${n ? `, send ${n}` : ""}, at ${at}: ${got}, and not ${want}`;
+          // (over HTTP an answer waits behind the one of the job before it)
+          if (/^received(:|$)/.test(want) && !(id === "" && h === 1005)) await wait(() => answers.length > had);
+          return null;
+        };
+        const settle = async (how: How = "taken") => { await answers.at(-1)!.done(how); };
+        let w: string | null;
+        if (letter) {
+          // (the broker sends the message again with the value that it has, whatever the clock says by then)
+          if ((w = await is("nack", "j", 1001, 1, "received"))) return w; await settle();
+          if ((w = await is("ack", "j", 1001, 2, "received"))) return w;
+          if ((w = await is("ack", "j", 1001, 2, "received again"))) return w; await settle();
+          if ((w = await is("ack", "j", 1005, 1, "received: message_id_reused"))) return w; await settle();
+          if ((w = await is("ack", "j", 1005, 1, "ignored acknowledged"))) return w;
+          if ((w = await is("nack", "k", 1001, 3, "received: broker_sends_lost"))) return w; await settle();
+          if ((w = await is("ack", "k", 1002, 3, "bad", true))) return w;
+          if ((w = await is("ack", "k", 1001, 3, "dead_letter", true))) return w;
+          if ((w = await is("ack", "k", 1002, 3, "dead_letter: message_id_reused,broker_sends_lost", true))) return w;
+        } else {
+          // (without ids: the next job of the key, whose Ack is its own, and not a send of the first one again)
+          if ((w = await is("nack", "", 1001, undefined, "received"))) return w; await settle();
+          if ((w = await is("ack", "", 1001, undefined, "received"))) return w;
+          if ((w = await is("ack", "", 1005, undefined, "received"))) return w;
+          const [second] = answers.slice(1);
+          await second.done("taken");
+          await wait(() => answers.length === 3);
+          if (answers.at(-1)!.stale !== "false") return `${way}, ${name}: the answer to the second job is stale`;
+        }
+      } finally { await close(); }
+    }
+  }
+  return null;
+}
 const made0 = { checks: 0 };
 
 // ---- the mutations
@@ -1866,6 +1944,10 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("L3: the next message waits only where all the sends came", "(Math.max(c.nk!, kept?.came ?? 0) >= N || this.hasFault(i, \"loss\"))) return", "Math.max(c.nk!, kept?.came ?? 0) >= N) return"),
   m("L3: an Ack that is off its queue is forgotten", " || [...L.ans.values()].some((a) => a.off === qk && a.ack && this.isHeld(kept, a)), old", ", old"),
   m("L3: the next message shows a receipt on any port", "held?.id !== undefined && !held.late && this.exact(i)", "held?.id !== undefined && !held.late"),
+  m("9.6: an instant is no part of what a message is", "map((_f, k) => (vals[k] === 0 ? 0 : vals[k])));", "map((f, k) => (f.type.k === \"time\" ? null : vals[k] === 0 ? 0 : vals[k])));"),
+  m("9.6: a value of a timeline is no part of what a message is", "map((_f, k) => (vals[k] === 0 ? 0 : vals[k])));", "map((f, k) => (f.type.k === \"timeline\" ? null : vals[k] === 0 ? 0 : vals[k])));"),
+  m("9.6: a message without an id that has another instant is the one that is held", "JSON.stringify(rd.a) === JSON.stringify(m.a) && (kept?.c === undefined || kept.c === what);", "JSON.stringify(rd.a) === JSON.stringify(m.a);"),
+  m("9.6: a report with another instant is one of the message that is held", "JSON.stringify(rd.a) === JSON.stringify(a) && (kept?.c === undefined || kept.c === what);", "JSON.stringify(rd.a) === JSON.stringify(a);"),
   m("L4 runs the job again without dup", "      if (done && !dup) return answer({ outcome: \"ignored\", reason: \"acknowledged\" });\n", ""),
   m("L4 tells a breach of a send that crossed the Ack", "this.holes(L, i, d - done.d - 1, false))", "this.holes(L, i, d - done.d, false))"),
   m("L4 tells no false count", "this.holes(L, i, d - done.d - 1, false))", "this.holes(L, i, 0, false))"),
@@ -2069,6 +2151,9 @@ try {
     const names = ONLY && !"one name for two requests".includes(ONLY) ? null : await oneName(OURS);
     if (names) failures++;
     if (names !== null || !ONLY || "one name for two requests".includes(ONLY)) console.log(`  ${names ? "FAIL" : "ok  "} one name for two requests, over HTTP${names ? `\n       ${names}` : ""}`);
+    const DIFFER = "messages that differ in an instant or a value of a timeline alone", differ = ONLY && !DIFFER.includes(ONLY) ? null : await moved(OURS);
+    if (differ) failures++;
+    if (differ !== null || !ONLY || DIFFER.includes(ONLY)) console.log(`  ${differ ? "FAIL" : "ok  "} ${DIFFER}${differ ? `\n       ${differ}` : ""}`);
   } else {
     // (a script that fails without a mutation would say that each one is found)
     for (const x of scripts) for (const host of HOSTS) { const [w] = await play(OURS, x, host); if (w) throw new Error(`without a mutation, ${x.name}, ${host}: ${w}`); }
@@ -2088,13 +2173,14 @@ try {
       await scriptsOn(HOSTS.slice(0, 2));
       why ||= (await durableAlone(U)) ?? "";
       why ||= (await oneName(U)) ?? "";
+      why ||= (await moved(U)) ?? "";
       await scriptsOn(HOSTS.slice(2));
       for (const c of WALKS) for (let k = 1; !why && k <= RUNS; k++) why = (await walk(U, c, k)) ?? "";
       if (!why) failures++;
       console.log(`  ${why ? "ok  " : "FAIL"} mutation "${m.name}": ${why.slice(0, 260) || "every script passes"}`);
     }, true, false);
   }
-  if (!list.length && !["durable alone", "one name for two requests", "without the receipt a walk goes wrong"].includes(ONLY) && !WALKS.some((x) => `walk: ${x.name}`.includes(ONLY))) { failures++; console.log(`  FAIL no script is named ${ONLY}`); }
+  if (!list.length && !["durable alone", "one name for two requests", "messages that differ in an instant or a value of a timeline alone", "without the receipt a walk goes wrong"].includes(ONLY) && !WALKS.some((x) => `walk: ${x.name}`.includes(ONLY))) { failures++; console.log(`  FAIL no script is named ${ONLY}`); }
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 console.log(failures ? `\n${failures} FAILED` : MUTATE ? `\n${MUTATIONS.filter((m) => !ONLY || m.name.includes(ONLY)).length} mutations each fail a script` : `\nthe runtime answers its broker by section 9: ${list.length} scripts, ${made0.checks} checks`);
 process.exit(failures ? 1 : 0);

@@ -161,7 +161,7 @@ suggests. The language reference is [spec.md](spec.md).
     message that was given up may still arrive, but the room of the queue is that of the ports below. Open: on a port with
     a `dup` budget, or whose queue to the component may be reordered, the explanations count the network's faults
     without their budget, and more messages of the peer on their way than its `queue` allows. So while messages are not settled a step that
-    the checker takes can still be refused as `queue_full`: with a `dup` budget wherever the room needs a message that is not settled, and out of
+    the checker takes can still be refused as `queue_full` (a broker's message waits instead, as `deferred`): with a `dup` budget wherever the room needs a message that is not settled, and out of
     order where the peer could have sent more than `queue` messages at once, or where messages of an earlier conversation of the key could still be on
     their way by the contract (docs/design/durable-l0.md, lemma G, has the measure, and the design that would close it). The
     step changes nothing, and once they settled the queue no longer stands in the way of the peer's message, sent again: the
@@ -220,9 +220,9 @@ suggests. The language reference is [spec.md](spec.md).
     with `redeliver` when it has to search a second time (docs/spec.md, "Brokers"), and for a contract in which the broker may send a message while the last answers of a conversation are on
     their way (docs/design/f9-redelivery-proof.md, J2 and J3, with their solutions). The same holds for jobs with the keys of other jobs in
     their bodies, when only a job that the broker does not send would reach a goal or break a property (J6 there).
-  - The broker's adapter has three duties, which `viz check` lists with `proved` (docs/spec.md, "Brokers").
+  - The broker's adapter has eight duties, which `viz check` lists with `proved` (docs/spec.md, "Brokers").
   - In durable mode the time of a step grows with the messages of the instance that wait at the broker after a refusal; no result depends on it. This and what
-    else is open in the runtime's part (R1 to R7), with the solutions, is in docs/design/f9-redelivery-proof.md, 9.12.
+    else is open in the runtime's part (B1 to B16), with the solutions, is in docs/design/f9-redelivery-proof.md, 9.12.
   - That a real broker behaves like its declared variant is an assumption, which no proof covers; the runtime has no
     adapter to a real broker in 0.1. A broker may deliver a message again before the component's replies have reached
     it: no reply is then taken for received, and each stays in flight until the transport settles it

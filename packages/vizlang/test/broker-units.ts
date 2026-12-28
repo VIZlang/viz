@@ -1,4 +1,4 @@
-// What one step sends to a broker goes one message at a time (R14 of docs/design/f9-redelivery-proof.md 9.12; durable-proof.md: decision Q1 as
+// What one step sends to a broker goes one message at a time (B14 of docs/design/f9-redelivery-proof.md 9.12; durable-proof.md: decision Q1 as
 // amended, Theorem 1' with its conditions (a) and (b), L5). A component sends several messages in one step, on a port with `redeliver`. The run is
 // stopped at every point, and the attempts are answered as unknown, on the reference store and on the engine. Asked of each run:
 //   - every hand-off has one message, an answer has the names of its delivery, and a message has the same unit in every run;
@@ -25,7 +25,7 @@ import type * as RunT from "../src/runtime/index.js";
 import type * as HttpT from "../src/runtime/http.js";
 import { Emu } from "./durable-engine-fs.js";
 import { type Mutation, eachMutant } from "./mutant.js";
-import { MOVES, draw, modelHas, play as crossRun, sayRun, semOf, singles, stopped, type Ev, type Run } from "./broker-cross.js";
+import { MOVES, draw, modelHas, play as crossRun, proved, sayRun, semOf, rooms, singles, stopped, type Ev, type Run } from "./broker-cross.js";
 
 const MUTATE = process.argv.includes("--mutations"), LONG = process.argv.includes("--long"), ONLY = process.argv.slice(2).find((x) => !x.startsWith("--")), SEED = LONG ? Number(ONLY ?? 1) : 1;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-broker-units-"));
@@ -389,8 +389,33 @@ service S { provides jobs: D max 2 faults { redeliver on jobs } }`, `component C
     if (deep.length !== n || x.left() || x.told.length) return `a step of ${n} messages whose transport answers at once: ${deep.length} were handed, ${x.left()} are left; ${x.told.join(" | ")}`;
     if (Math.max(...deep) > deep[1] + 2) return `a step of ${n} messages whose transport answers at once: ${deep[1]} calls are open at the second hand-off, and ${Math.max(...deep)} at a later one`;
   }
-  // the stack is full somewhere in an answer or in the next hand-off: the queue goes on at the next wakes
-  let cut = 0;
+  // an error is thrown at each call that the runtime makes of a method of its own while an answer settles and the rest of the queue is handed, one run for each call: a full stack can throw at any of
+  // them, and this finds them on every machine. The queue goes on at the next wakes, and the next job is taken. Both places that mark the publisher (`cut`) have to be seen
+  const seen = new Set<string>();
+  for (let n = 1; ; n++) {
+    checks++;
+    let open = false, calls = 0, on = false, where = "", cut: true | undefined;
+    const hands: DurT.HandOff[] = [], x = await run(4, (h) => { if (open) h.done("taken"); else hands.push(h); });
+    x.job();
+    const inner = x.rt as unknown as Record<string, unknown> & { pubs: Map<string, { cut?: true; handing: boolean }> }, [pub] = inner.pubs.values(), own = Object.getPrototypeOf(x.rt) as object;
+    Object.defineProperty(pub, "cut", { get: () => cut, set: (y: true | undefined) => { if (y) seen.add(pub.handing ? "a hand-off" : "an answer"); cut = y; } });
+    for (const [f, { value }] of Object.entries(Object.getOwnPropertyDescriptors(own))) if (f !== "constructor" && typeof value === "function")
+      inner[f] = function (this: unknown, ...a: unknown[]) { if (on && ++calls === n) { on = false; where = f; throw new RangeError("here"); } return (value as (...a: unknown[]) => unknown).apply(this, a); };
+    open = on = true;
+    let told = false;
+    try { hands[0].done("taken"); } catch { told = true; }
+    if (on) { if (n < 100) return `only ${n} calls are made while a queue is handed`; break; }
+    const at = `an error at call ${n} of the runtime while a queue is handed, ${where}`;
+    if (!told) return `${at}: nobody is told of it`;
+    try {
+      for (let i = 0; i < 8; i++) x.rt.wake("e");
+      if (x.left()) return `${at}: ${x.left()} messages of the queue are never handed again; ${x.told.join(" | ")}`;
+      const next = x.rt.receive("e", "jobs", "Job", [], { id: "j2", key: "#k", delivery: 1, ack: () => {} } as never).outcome;
+      if (next !== "received" || x.left()) return `${at}: the next job is ${next}, and ${x.left()} of its messages are left`;
+    } catch (e) { return `${at}: the next entry throws ${String(e)}`; }
+  }
+  if (seen.size < 2) return `the publisher was marked as cut in ${[...seen].join() || "no place"} only`;
+  // more places: the stack is full somewhere in an answer or in the next hand-off. Which ones it finds depends on the machine, so nothing rests on it but that no queue stops
   for (let k = 0; k < (LONG ? 400 : 60); k++) {
     checks++;
     let open = false, lost = false;
@@ -404,12 +429,12 @@ service S { provides jobs: D max 2 faults { redeliver on jobs } }`, `component C
     let came = false;
     const { done } = hands[0], inner = x.rt as unknown as { answered(...a: unknown[]): void }, real = inner.answered.bind(x.rt);
     inner.answered = (...a) => { came = true; real(...a); };
-    try { from(most - 40 - (LONG ? k * 6 : k * 40), () => { done("taken"); }); } catch { cut++; lost = !came; }
+    try { from(most - 40 - (LONG ? k * 6 : k * 40), () => { done("taken"); }); } catch { lost = !came; }
     if (lost) continue;
     for (let i = 0; i < 8; i++) x.rt.wake("e");
     if (x.left()) return `a full stack in the settlement of a message: ${x.left()} of its queue are never handed again; ${x.told.join(" | ")}`;
   }
-  return cut ? null : "no stack was full";
+  return null;
 }
 
 // ---- over HTTP: a broker that is down for a while, an answer that is cut, and a unit that the operator settles
@@ -535,16 +560,26 @@ async function crossedRuns(mod: Mod): Promise<string | null> {
   for (const { run } of CROSSED) { const w = await one(run); if (w) return w; }
   for (const run of stopped(LONG ? 2 : 1)) { const w = await one(run); if (w) return w; }
   for (const run of singles(LONG ? 2 : 1)) { const w = await one(run); if (w) return w; }
+  let small = 0;
+  for (const run of rooms(LONG ? 3 : 2)) { small++; const w = await one(run); if (w) return w; }
+  // (and a queue that is full in each run of the model is refused: behind the last Nack one message is left, which the broker need not have taken)
+  for (const now of [["Nack", "More"], ["Nack", "More", "More"]] as Run["shape"]["now"][]) {
+    const full: Run = { shape: { now, later: [], letter: 1, queue: now.length }, host: "process", at: [[0, "slow"], [1, "report"], [1, "next"]] }, o = await crossRun(mod, full, tmp);
+    if (proved(full.shape) || !o.log.some((x) => x.startsWith("told violation"))) return `crossed, ${sayRun(full)}: a step with no room is taken: ${o.log.join("; ")}`;
+  }
+  if (small < 300) return `crossed: only ${small} runs have a queue that a step can fill`;
   let a = SEED;
   const rnd = () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-  for (let i = 0; i < (LONG ? 60_000 : 500); i++) { const w = await one(draw(rnd)); if (w) return `seed ${SEED}: ${w}`; }
+  // (most of the time of a run goes into its program: without `--long` four runs share one)
+  let of: Run["shape"] | undefined;
+  for (let i = 0; i < (LONG ? 60_000 : 500); i++) { const run = draw(rnd, LONG || i % 4 === 0 ? undefined : of); of = run.shape; const w = await one(run); if (w) return `seed ${SEED}: ${w}`; }
   const never = MOVES.filter((m) => (seen.get(m) ?? 0) < 20);
   if (never.length || n.judged < n.runs / 10 || n.events < n.runs / 10 || n.told < n.runs / 10) return `crossed: of ${n.runs} runs ${n.judged} were compared with the model, ${n.events} had a dead letter and ${n.told} a word${never.length ? `, and hardly any had ${never.join(", ")}` : ""}`;
   console.log(`  crossed: ${n.runs} runs, ${n.judged} compared with the model, ${n.events} with a dead letter, ${n.told} with a word`);
   return null;
 }
 
-const DU = "runtime/durable/index.ts" as Mutation["file"], RU = "runtime/store/rule.ts" as Mutation["file"], IX = "runtime/index.ts" as Mutation["file"], HT = "runtime/http.ts" as Mutation["file"];
+const DU = "runtime/durable/index.ts" as Mutation["file"], RU = "runtime/store/rule.ts" as Mutation["file"], IX = "runtime/index.ts" as Mutation["file"], HT = "runtime/http.ts" as Mutation["file"], BR = "runtime/broker.ts" as Mutation["file"];
 const m = (name: string, from: string, to: string, file = DU): Mutation => ({ name, file, from, to });
 const MUTATIONS: Mutation[] = [
   m("the mark is not written", "...(this.fromBroker(s.port) ? { alone: true as const } : {}) })),", "})),"),
@@ -576,12 +611,18 @@ const MUTATIONS: Mutation[] = [
   m("the breach does not say that the Ack waits", 'c.co.some((x) => x.m === "Ack" && !x.g) ? " that anybody', 'c.co.some((x) => x.m === "" && !x.g) ? " that anybody', IX),
   m("each hand-off is made inside the settlement of the one before", "else if (on) on.more = {};", "else if (on) yield* this.publishSteps(x, qk);"),
   m("a publisher that something was thrown out of stays taken", "      if (p.cut) {\n", "      if (p.cut && p.unit.length < 0) {\n"),
+  m("an answer that something was thrown out of does not mark the publisher", "if (p.token === token && p.busy && !p.handing) p.cut = true; throw e;", "throw e;"),
+  m("a hand-off that something was thrown out of does not mark the publisher", "        if (s.token === p.token && p.busy && !s.waits) p.cut = true;\n", ""),
+  m("a hand-off is marked only until the transport was called", "p.busy && !s.waits) p.cut", "p.handing) p.cut"),
+  m("a hand-off cut before the transport is called waits for its answer", "if (!back && !this.stopped && !m.quarantined) threw = true;", "void back;"),
+  m("an error between the window and what it tells keeps the window", "return [release, this.capture(x)]; } catch (e) { release(); throw e; }", "return [release, this.capture(x)]; } catch (e) { throw e; }"),
   m("a hand-off that made no connection counts as an attempt", 'end(gone ? null : "unsent")', "end(null)", HT),
   m("one that made no connection counts as a refusal", 'if (r === "unsent") { done("unsent"); return; }', 'if (r === "unsent") continue;', HT),
   m("one that may have been written counts as none", 'end(gone ? null : "unsent")', 'end("unsent")', HT),
   m("what a run before may have handed counts as handed to nobody", "(this.mem(x).unknown.has(h.key) || ", "("),
   m("a try that made no connection counts as one that may have reached the broker", "if (neverLeft(e)) flight.begun = had; else open = true;", "if (!neverLeft(e)) open = true;", HT),
   m("a try with no word counts as one that reached nobody", "if (neverLeft(e)) flight.begun = had; else open = true;", "flight.begun = had; if (!neverLeft(e)) open = true;", HT),
+  m("the end of a message shows that the broker passed what comes after its last answer too", "this.inOrder(i) ? ids.slice(0, n + 1)", "this.inOrder(i) ? ids", IX),
   m("the runtime takes a hand-off that sent nothing for an attempt", "if (p.first) { p.unit = []; p.heard = undefined; }", "if (p.first) p.heard = undefined;"),
 ];
 /** the faults that reviews found one by one, each with a run of the crossing that finds it: a mutant is judged by that run alone, and the runtime passes it */
@@ -598,6 +639,12 @@ const CROSSED: { mutation: Mutation; run: Run }[] = ([
   ["a send after an Ack that may have been taken is no breach, by the count", "this.holes(L, i, d - dead!.d - 1, false)) this.tell(", "this.holes(L, i, d - dead!.d - 1, false) < 0) this.tell(", { shape: { now: ["Ack"], later: [], letter: 5 }, host: "process", at: [[0, "cut"], [2, "back"]] }],
   ["the same, for the message that is held", "this.holes(L, i, d - kept!.d - 1, false)) this.tell(", "this.holes(L, i, d - kept!.d - 1, false) < 0) this.tell(", { shape: { now: ["Ack", "Nack"], later: [], letter: 5 }, host: "process", at: [[0, "slow"], [2, "back"]] }],
   ["a breach that was told before says nothing", "      if (!own) this.adds(fresh, this.textOf(kind", "      if (!own && !of) this.adds(fresh, this.textOf(kind", { shape: { now: ["Nack"], later: [], letter: 2 }, host: "process", named: true, at: [[1, "purge"], [1, "opFails"], [1, "purge"]] }],
+  ["what the broker sent or reported since says nothing of its room", "    if (past.size) return this.peerPast(", "    if (past.size < 0) return this.peerPast(", { shape: { now: ["More", "Nack"], later: [], letter: 1, queue: 1 }, host: "process", at: [[1, "slow"], [2, "report"], [2, "next"]] }],
+  ["a dead letter does not say that the last Nack was taken", "nack.length && nack.length < upto.length ? nack : upto", "nack.length < 0 ? nack : []", { shape: { now: ["More", "Nack"], later: [], letter: 1, queue: 1 }, host: "process", at: [[1, "slow"], [2, "report"], [2, "next"]] }],
+  ["a delivery that comes again does not say that the queue was empty", 'if (is === "again") return upto;', 'if (is === "again") return [];', { shape: { now: ["More", "Nack"], later: [], letter: 2, queue: 1 }, host: "durable", at: [[0, "slow"], [1, "again"], [1, "next"], [1, "again"]] }],
+  ["a message given up with no answer to it does not say that the queue was empty", "nack.length && nack.length < upto.length ? nack : upto", "nack", { shape: { now: ["More", "Nack"], later: [], letter: 2, fault: "loss", queue: 1 }, host: "process", at: [[0, "slow"], [1, "report"], [1, "next"]] }],
+  ["the store does not keep what the broker has passed", "...(l.past.size ? { past: [...l.past] } : {}), ", "", { shape: { now: ["More", "Nack"], later: [], letter: 1, queue: 1 }, host: "durable", at: [[1, "slow"], [2, "report"], [2, "stop"], [2, "next"]] }, BR],
+  ["out of order a step with no room is refused", "!this.showsRoom(i) && r.events", "!this.sem && r.events", { shape: { now: ["Ack"], later: ["Ack"], loose: true, queue: 1 }, host: "process", at: [[1, "slow"], [2, "next"]] }],
   ["a dead letter that was inferred is not told where the step threw", 'if (ended) this.note(fresh, "dead_letter_inferred"', 'if (ended && !how) this.note(fresh, "dead_letter_inferred"', { shape: { now: ["Nack"], later: [], letter: 1, fault: "loss" }, host: "process", at: [[1, "nextFails"]] }],
 ] as [string, string, string, Run, Mutation["file"]?][]).map(([name, from, to, run, file = IX]) => ({ mutation: m(`crossed: ${name}`, from, to, file), run }));
 let failures = 0;
