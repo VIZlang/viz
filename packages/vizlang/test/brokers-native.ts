@@ -38,22 +38,24 @@ const ACK = handler("send jobs[m]!Ack");
 const R = "redeliver on jobs";
 /** the worker with a changed contract, or another port and its handler */
 const contract = (...pairs: [string, string][]) => sub(worker(R), ...pairs);
+/** the same with a property that the first reply violates: for the programs whose search does not end (f9-redelivery-proof.md, J2 and J3) */
+const violated = (...pairs: [string, string][]) => sub(worker(R, "  property p: never jobs!Ack\n"), ...pairs);
 const DELIVER = "contract Deliver {";
 const TICK = `contract Tick { message Go  message Ok  queue 1  protocol { initial I  I ? Go -> I  I ! Ok -> I } }\n`;
 const beside = (decl: string, port: string, rest = "") => sub(worker(R, "", `  ${port}\n${rest}`), ["service Worker {", `${decl}service Worker {`]);
 const CLI = beside(TICK, "provides cli: Tick");
 const cases: Case[] = [
   { name: "the std contract, a reply in its handler", svc: worker(R), comp: ACK, fails: [] },
-  { name: "dead_letter alone, replies nested in an if", svc: worker("dead_letter 2 on jobs"), comp: handler("if ok(b) { send jobs[m]!Ack } else { send jobs[m]!Nack }"), fails: [] },
+  { name: "dead_letter too, replies nested in an if", svc: worker(`${R}, dead_letter 2 on jobs`), comp: handler("if ok(b) { send jobs[m]!Ack } else { send jobs[m]!Nack }"), fails: [] },
   { name: "other fields of Job, another name for it, queue 2", svc: contract(["message Job(b: Body)", "message Task(b: Body, n: int[0..1])"], ["? Job ", "? Task "], ["queue 1\n  protocol {\n    initial Ready", "queue 2\n  protocol {\n    initial Ready"]), comp: "component W for Worker { on jobs[m]?Task(b, n) { send jobs[m]!Ack } }", fails: [] },
   { name: "a per component", svc: worker(R, "", "", "provides jobs: Deliver"), comp: "component W for Worker per m: MsgKey { on jobs?Job(b) { send jobs!Ack } }", fails: [] },
   // NB, which NC needs: a timeout or an instant is time as well (c4), and a contract with a timeout is not Deliver
   { name: "NB: a timeout in the contract", svc: `${sub(STD, ["Ready   ? Job  -> Working", "Ready   ? Job  -> Working\n    Working after 10ms ! Nack -> Done"])}service Worker { provides jobs: Deliver max 1  time { timer lag 1ms }  faults { ${R} } }`, comp: ACK, fails: ["NB", "c4"] },
-  { name: "NB: an instant in a message", svc: contract(["message Job(b: Body)", "message Job(b: Body, t: time[0ms..5ms])"], ["  external", "  time { timer lag 1ms }\n  external"]), comp: "component W for Worker { on jobs[m]?Job(b, t) { send jobs[m]!Ack } }", fails: ["NB", "c4"] },
+  { name: "NB: an instant in a message", svc: violated(["message Job(b: Body)", "message Job(b: Body, t: time[0ms..5ms])"], ["  external", "  time { timer lag 1ms }\n  external"]), comp: "component W for Worker { on jobs[m]?Job(b, t) { send jobs[m]!Ack } }", fails: ["NB", "c4"] },
   { name: "NB: a timeline value in a message", svc: contract(["message Job(b: Body)", "message Job(b: Body, h: H[0..1])"], ["type Body = opaque", "type Body = opaque\ntype H = timeline"]), comp: "component W for Worker { on jobs[m]?Job(b, h) { send jobs[m]!Ack } }", fails: ["NB", "c4"] },
   // c1
   { name: "c1: another state name", svc: contract(["Working", "Busy"]), comp: ACK, fails: ["c1"] },
-  { name: "c1: a second Nack", svc: contract(["Working ! Nack -> Ready", "Working ! Nack -> Ready\n    Ready ! Nack -> Ready"]), comp: ACK, fails: ["c1"] },
+  { name: "c1: a second Nack", svc: violated(["Working ! Nack -> Ready", "Working ! Nack -> Ready\n    Ready ! Nack -> Ready"]), comp: ACK, fails: ["c1"] },
   { name: "c1: Nack ends the conversation", svc: contract(["Working ! Nack -> Ready", "Working ! Nack -> Done"]), comp: ACK, fails: ["c1"] },
   { name: "c1: no Nack", svc: contract(["  message Ack\n  message Nack\n", "  message Ack\n"], ["\n    Working ! Nack -> Ready", ""]), comp: ACK, fails: ["c1"] },
   { name: "c1: a second message of the broker", svc: contract(["message Ack\n", "message Stop\n  message Ack\n"], ["Ready   ? Job  -> Working", "Ready   ? Job  -> Working\n    Ready   ? Stop -> Done"]), comp: ACK.replace(/\}\n$/, "  on jobs[m]?Stop { }\n}\n"), fails: ["c1"] },
@@ -62,7 +64,7 @@ const cases: Case[] = [
   { name: "c1: a conversation that opens again", svc: contract(["Working ! Nack -> Ready", "Working ! Nack -> Ready\n    Done ? Job -> Working"]), comp: ACK, fails: ["c1"] },
   // c2: each fault, a default budget, a budget of 0 and one on another port
   { name: "c2: loss on the port", svc: worker(`${R}, loss 1 on jobs`), comp: ACK, fails: ["c2"] },
-  { name: "c2: loss any on the port", svc: worker(`${R}, loss any on jobs`), comp: ACK, fails: ["c2"] },
+  { name: "c2: loss any on the port", svc: sub(worker(`${R}, loss any on jobs`), ["type Body = opaque", "type Body = int[0..0]"]), comp: ACK, fails: ["c2"] },
   { name: "c2: dup on every port", svc: worker(`${R}, dup 1`), comp: ACK, fails: ["c2"] },
   { name: "c2: reorder on the port", svc: worker(`${R}, reorder 1 on jobs`), comp: ACK, fails: ["c2"] },
   { name: "c2: order none", svc: contract(["queue 1\n  protocol {\n    initial Ready", "queue 1\n  order none\n  protocol {\n    initial Ready"]), comp: ACK, fails: ["c2"] },
@@ -274,7 +276,7 @@ function checkerLists(x: Explorer): (key: string) => { edges: string[]; failure:
 const own: Program[] = [
   load("own: a cut", sub(worker(R), ["external ok(b: Body): bool", "external ok(b: Body, n: int[0..12]): bool"]), handler(`if ${Array.from({ length: 13 }, (_x, i) => `ok(b, ${i})`).join(" or ")} { send jobs[m]!Ack } else { send jobs[m]!Nack }`)),
   load("own: an obligation", worker(R, "  property answered: after jobs?Job respond jobs!Ack\n"), handler("if ok(b) { send jobs[m]!Ack }")),
-  load("own: a deadlock", worker("dead_letter 2 on jobs", "", "", "provides jobs: Deliver"), "component W for Worker per m: MsgKey { on jobs?Job(b) { if ok(b) { send jobs!Ack } } }"),
+  load("own: a deadlock", worker(`${R}, dead_letter 2 on jobs`, "", "", "provides jobs: Deliver"), "component W for Worker per m: MsgKey { on jobs?Job(b) { if ok(b) { send jobs!Ack } } }"),
   load("own: goals", worker(`${R}, dead_letter 2 on jobs`, "  goal done: reach jobs!Ack\n  goal dead: reach jobs!Nack, jobs~DeadLetter\n"), handler("if ok(b) { send jobs[m]!Ack } else { send jobs[m]!Nack }")),
   load("own: for each", worker(R, "  property once: for each k: at_most 1 jobs[k]?Job\n"), ACK),
   load("own: a loop whose order matters", worker(R), handler("add m to s  for x in s { last = x }  if size(s) == 2 { remove last from s }  send jobs[m]!Ack", "  var s: set MsgKey max 2\n  var last: MsgKey\n")),

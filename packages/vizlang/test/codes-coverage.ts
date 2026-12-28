@@ -365,9 +365,11 @@ err("type.goal_outcome", svc("  external ok(): bool\n  goal g: reach ok() is tru
 err("type.goal_key", ksvc("  goal g: reach cli[k]!Done"));
 err("type.negative_fault_budget", svc("  faults { loss -1 on cli }"));
 err("type.dead_letter_below_one", broker("  faults { dead_letter 0 on jobs }"));
+err("type.dead_letter_needs_redeliver", broker("  faults { dead_letter 1 on jobs }"));
 err("type.broker_port_not_provided", broker("  faults { redeliver on out }", "  provides jobs: Deliver max 1\n  requires out: Publish max 1"));
 err("type.broker_port_needs_key", svc("  faults { redeliver on cli }"));
 err("type.broker_port_needs_message", ksvc("  faults { redeliver on cli }"));
+err("type.broker_second_message", broker("  faults { dead_letter 2 on jobs }").replace(/Ready +\? Job +-> Working/, "$&\n    Working ? Job -> Working"));
 err("type.duplicate_broker_fault", broker("  faults { redeliver on jobs, redeliver on jobs }"));
 err("type.duplicate_fault_port", svc("  faults { loss 1 on cli, cli }"));
 err("type.reorder_on_order_none", svc("  faults { reorder 1 on cli }", "", echo({ extra: "  order none" })));

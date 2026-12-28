@@ -49,7 +49,10 @@ suggests. The language reference is [spec.md](spec.md).
   forever on such a provider violates neither `respond` nor the deadlock check.
 - **`respond` has no exceptions** ("respond B unless C"), and it opens at every occurrence of A.
 - **`respond` on a `provides` port** whose protocol state only allows sends adds nothing to the deadlock
-  check, which already reports that case.
+  check, which already reports that case. A port with `dead_letter` is the exception. A component that never answers may not be a
+  deadlock there: the broker gives the message up and sends the next one, without end. With `dead_letter 1` such a component is proved
+  if it has no property. Ask for the answer: `for each k: after jobs[k]?Job respond jobs[k]!Ack or jobs[k]!Nack` gives the
+  violation (`after jobs?Job respond jobs!Ack or jobs!Nack` in a component `per` key).
 - **An old A can justify a late B.** In `A precedes each B`, an A stays available until a B consumes it,
   however much later that B comes.
 - **Scopes judge the opening event.** In `after S until T: never E`, if S itself matches E, the property is
@@ -158,7 +161,7 @@ suggests. The language reference is [spec.md](spec.md).
     message that was given up may still arrive, but the room of the queue is that of the ports below. Open: on a port with
     a `dup` budget, or whose queue to the component may be reordered, the explanations count the network's faults
     without their budget, and more messages of the peer on their way than its `queue` allows. So while messages are not settled a step that
-    the checker takes can still be refused as `queue_full`: with a `dup` budget wherever the room needs a message that is not settled, and out of
+    the checker takes can still be refused as `queue_full` (on each port with `redeliver`, in order or not, a step that finds no room waits instead, as `deferred`, until what was sent before it has settled): with a `dup` budget wherever the room needs a message that is not settled, and out of
     order where the peer could have sent more than `queue` messages at once, or where messages of an earlier conversation of the key could still be on
     their way by the contract (docs/design/durable-l0.md, lemma G, has the measure, and the design that would close it). The
     step changes nothing, and once they settled the queue no longer stands in the way of the peer's message, sent again: the
@@ -211,6 +214,15 @@ suggests. The language reference is [spec.md](spec.md).
 - **Brokers (0.1).**
   - `redeliver` and `dead_letter` apply to a keyed `provides` port. The contracts of `std/broker.viz` are copied
     into a service file: VIZ 0.1 has no imports.
+  - The contract takes one message of a conversation at a time (`type.broker_second_message`). A partitioned log that is read again from
+    its last committed offset, across keys, is not in the model (docs/spec.md, "Brokers"; planned for 0.4).
+  - The search may reach the limit of states, whatever it is, for a message with an instant or a value of a timeline on a port
+    with `redeliver` when it has to search a second time (docs/spec.md, "Brokers"), and for a contract in which the broker may send a message while the last answers of a conversation are on
+    their way (docs/design/f9-redelivery-proof.md, J2 and J3, with their solutions). The same holds for jobs with the keys of other jobs in
+    their bodies, when only a job that the broker does not send would reach a goal or break a property (J6 there).
+  - The broker's adapter has eight duties, which `viz check` lists with `proved` (docs/spec.md, "Brokers").
+  - In durable mode the time of a step grows with the messages of the instance that wait at the broker after a refusal; no result depends on it. This and what
+    else is open in the runtime's part (B1 to B16), with the solutions, is in docs/design/f9-redelivery-proof.md, 9.12.
   - That a real broker behaves like its declared variant is an assumption, which no proof covers; the runtime has no
     adapter to a real broker in 0.1. A broker may deliver a message again before the component's replies have reached
     it: no reply is then taken for received, and each stays in flight until the transport settles it

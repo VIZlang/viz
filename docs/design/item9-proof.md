@@ -1036,7 +1036,7 @@ owner's veto.
 
 1. *The member.* The payload of an instance may have one more optional member, `needs`: a list of names, those of the members that a reader must know. A version writes a name in the same commit as the member that it names, and keeps it as long as the member is there. The name may be of
    something else, such as a field of a commit record or of an outbox entry: every commit writes the payload, so the name is there from that commit on. A member that only informs is not named, and an older version passes over it as before.
-   This version writes no `needs`, so every store of 0.2 has the bytes that it had. It knows the names of the members that it reads (`MEMBERS`, durable-proof.md 3.2); one whose names it all knows is served, and its next commit leaves the list out: it writes those members itself.
+   This version writes `needs` in one case: `["inst.broker"]`, for an instance that has a ledger of its broker's messages (f9-redelivery-proof.md, 9.9). The payload of any other instance has none, and the bytes that it had. It knows the names of the members that it reads (`MEMBERS`, durable-proof.md 3.2); one whose names it all knows is served, and its next commit writes the list anew: only the names of what this version itself writes.
    **The form of a name**, a rule for the versions that come, since the first release fixes how a name is read: a member of the payload is named by its name alone (`callers`); any other field is named by its path, with a dot between its parts: from the payload for a field inside one of its members
    (`mon.limits`), and from `outbox` or `commit` for a field of an outbox entry or of a commit record (`outbox.fence`). No member of the payload has a dot in its name, or the name `outbox` or `commit`. A name is compared whole, so a version refuses a path of a later one whatever its parts are, and never takes it
    for the member that its last part names: `fence` and `lost` are members of the payload, and an outbox entry may get a field of either name. This version knows no path. (Rejected: bare names for every field, with the rule that no two fields of the store ever have one name: a version that broke it would have its list dropped in silence.)
@@ -1940,7 +1940,7 @@ A payload is *foreign* to a version when it has a member `needs` that is no list
 (3) No start is refused so on a store that only versions wrote whose names this one knows; so on none of 0.2.
 
 *Proof.* (1) The look comes before the fence, the start's first write, and reads the payload of every instance until one is foreign; one that throws found nothing, and is made again, so what the start is refused by is one look. Three looks that throw (or a store that is read only once it is fenced), or one that misses what is written since, leave it to the restart, which tests the payload of each instance as it reads it, before its check, its
-key, its publishers and any callback of the host; every step, answer and hand-off comes after the restart. (2) A start that goes on read no foreign payload after its fence. Every payload the run commits has no `needs`: the commit builds it from the members it knows, and that is not among those it writes. So a
+key, its publishers and any callback of the host; every step, answer and hand-off comes after the restart. (2) A start that goes on read no foreign payload after its fence. Every payload the run commits has no `needs`, or one with `inst.broker` alone, which the version knows: the commit builds it from the members it knows. So a
 foreign payload that is there later was committed by another run, after this run's fence (SA3), so at a generation above `g` (SA2). From then on the store's generation is above `g`: every commit of this run answers `fenced` and changes nothing, and a check of what it reads is fenced (K6). A payload read without a
 check, in an entry on another name, stops the run in the same way. (3) By the test itself: what is refused has a name that this version does not know, or no list. A version writes a list or nothing. ∎
 
@@ -2174,15 +2174,20 @@ that takes or loses its equal case; + for -; a number one more or one less, that
 outcome or a violation that is another of its kind; a result with a field less, or with one of another kind of
 result, or with no events; an error with another code, place, read or arguments; an event with a field that no event
 has), and runs the reference under the rules, on the programs written by hand and the first 95 random ones, with each
-mutant that some program reaches. A mutant must be caught, by a rule or by a crash, or be in `sweep-accepted.ts` with a
+mutant that some program reaches. A mutant must be caught, by a rule, by a crash or by a step that does not end, or be in `sweep-accepted.ts` with a
 proof that it changes nothing for any program the rules read, or with what is not held (OI-16). The run fails otherwise;
 when a mutant of that list is caught, or no program reaches it; when one with a proof has another search on some program
 (where the proof is that only names differ, the two are compared with their identities and opaque values numbered as
 they come); when no random program has a fault on the way to a backend; when no mutant is run; and when the numbers of
-the next sentence are not its own. As of this version it makes 3253 mutants, and 1778 are in a place that a program
-reaches: all are caught but 86 that have a proof and 86 that are not held. The others are in a place that no program of
+the next sentence are not its own. As of this version it makes 4268 mutants, and 1934 are in a place that a program
+reaches: all are caught but 89 that have a proof and 142 that are not held. (55 of these are in the rules of a broker, which no program
+of it has: `sweep-broker.ts` runs them, docs/design/f9-redelivery-proof.md, section 8.) The others are in a place that no program of
 it reaches (`--unreached` lists them): forms that the rules do not read or no program has (OI-16), tests of an action
 that no search asks for, what an earlier check stops first, and conditions that have one value in all of these programs.
+A mutant that asks ten times what the source asks on the same program is stopped there, and that is no verdict. *One step does not end* is one: a call of
+the step function (with the calls that make the same action of the same state again, because it asked for a choice) that asks more than a hundred times the most that one asks in the source on any of these programs, or takes a hundred times as many calls.
+Seven mutants are caught by that alone. Each is a loop that comes back to where it was (`freshId`, `checkReads`: the counter stands still, or every name is taken; `next`, and the catch of `NeedWatch` in `step`: the same choice is asked for again), or has no last value (`everyValue`).
+
 **So 11.1 claims the rules above for the mutants of those operators on those programs, and nothing of the places not
 reached.** It is not in `npm test`; run it when `step.ts` or the rules change, in two processes, about fifteen minutes:
 

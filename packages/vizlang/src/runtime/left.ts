@@ -15,5 +15,12 @@ export type Left = { off: (entity: string, ids: readonly string[], settled: bool
  *  can take one off there: the runtime refuses a step and an import of that instance until the last is handed over */
 export const offEarly = new WeakSet<object>();
 
+/** Whether the message `id` of an entity (a replay's copy: its `ref`), which is in flight, may have been handed to its peer: an adapter keeps the order of a
+ *  queue, so what waits there behind another has reached nobody, and no message of the peer can show that it was taken. Given by the durable
+ *  runtime and by `serveHttp`; without it each message may have been */
+export type Handed = (entity: string, id: string) => boolean;
+/** that of a runtime, keyed by the options object it is made with */
+export const handedOf = new WeakMap<object, Handed>();
+
 /** the listener of a runtime, keyed by the options object it is made with */
 export const leftOf = new WeakMap<object, Left>();

@@ -276,8 +276,13 @@ export function allTransitions(service: RService): string[] {
     [...m].map(([dm, to]) => `transition ${p.name}: ${from} ${dm} -> ${to}`)));
 }
 
+/** The states that the search of `traces` keeps, by service, where 20,000 are not enough. examples/htlc-deadline: the late deliveries of a timeline
+ *  value take the place of some states of the last level, and 42 targets that the search had before them (a handler with a value of its
+ *  message and of the variables) are beyond the bound; at 20,400 it has them all */
+const MORE_STATES: Record<string, number> = { Htlcs: 20_400 };
+
 /** Breadth-first search over the step function; the shortest trace to each target. */
-export function traces(pair: Pair, maxStates = 20_000): { traces: Trace[]; states: number; complete: boolean } {
+export function traces(pair: Pair, maxStates = Object.hasOwn(MORE_STATES, pair.service.name) ? MORE_STATES[pair.service.name] : 20_000): { traces: Trace[]; states: number; complete: boolean } {
   // without `fork`, the `for each` monitors watch no key: the runtime does not monitor `for each` properties
   // the values are a fixed few, which come again, so a used key and an answer of a pure external are kept: the checker
   // forgets them with their value, which it never brings again, and viz run would refuse the trace
@@ -369,7 +374,9 @@ export interface Transport {
   /** delivers a message to the runtime, whose external predicates answer `externals` in order, and returns what
    *  the runtime reports. `key`: the conversation's key on a keyed port, the exchange id on a requires port with
    *  `key exchange`. */
-  deliver(port: string, msg: string, values: Value[], id: string, externals: boolean[], key?: Value, sender?: Value): Promise<Did>;
+  deliver(port: string, msg: string, values: Value[], id: string, externals: boolean[], key?: Value, sender?: Value, delivery?: number): Promise<Did>;
+  /** F9': the broker gave up on the message `id`, which it sent for the `delivery`-th time last */
+  dead(port: string, msg: string, values: Value[], id: string, delivery: number, key?: Value, sender?: Value): Promise<Did>;
   /** item 9: the value of a read, as the runtime gives it */
   read?(port: string, read: string, args: unknown[], sender?: Value): Promise<Value>;
   /** the peer took the message, or the network lost it: either way the runtime settles it. `id`: what the runtime settles it
@@ -506,7 +513,7 @@ const exchanged = (d: Delivery): Partial<Did> => {
     answer: d.reply ? JSON.stringify(d.reply) : d.outcome === "pending" || d.outcome === "received" ? "pending" : JSON.stringify([d.outcome, d.reason, d.state]) };
 };
 /** What the harness compares of a delivery, a firing or a timeout. */
-export const observed = (d: Delivery): Did => ({ outcome: d.outcome, ...exchanged(d), events: d.events.map(eventName), ...(d.violation ? { violation: `${d.violation.kind}${d.violation.property ? " " + d.violation.property : ""}`, detail: detailOf(d.violation) } : {}) });
+export const observed = (d: Delivery): Did => ({ outcome: d.outcome, ...exchanged(d), events: d.events.map(eventName), ...(d.violated ? { violation: `property ${d.violated[0]}` } : {}), ...(d.violation ? { violation: `${d.violation.kind}${d.violation.property ? " " + d.violation.property : ""}`, detail: detailOf(d.violation) } : {}) });
 /** The runtime's report of a runtime_error, in this process: every key, present or not (G6). */
 export const detailOf = (v: NonNullable<Delivery["violation"]>): ErrorDetail | undefined =>
   (v.kind === "runtime_error" ? { message: v.message, where: v.where, code: v.code, values: v.values } : undefined);
@@ -531,9 +538,10 @@ export function inProcess(generated: Generated, service: RService, entity: strin
     base: () => dateBase(generated.component.clocks),
     async move(line, delta) { vt.line.set(line, (vt.line.get(line) ?? 0) + delta); },
     async read(port, read, args, sender) { return rt.read(entity, port, read, args, sender === undefined ? {} : { sender }); },
-    async deliver(port, msg, values, id, externals, key, sender) {
+    async dead(port, msg, values, id, delivery, key, sender) { return observed(rt.deadLetter(entity, port, msg, values, { id, delivery, ...(typeof key === "string" ? { key } : {}), ...(sender === undefined ? {} : { sender }) })); },
+    async deliver(port, msg, values, id, externals, key, sender, delivery) {
       ext.answers.splice(0, ext.answers.length, ...externals);
-      const d = rt.receive(entity, port, msg, values, { id, ...(typeof key === "string" ? { key } : {}), ...(sender === undefined ? {} : { sender }) });
+      const d = rt.receive(entity, port, msg, values, { id, ...(delivery === undefined ? {} : { delivery }), ...(typeof key === "string" ? { key } : {}), ...(sender === undefined ? {} : { sender }) });
       if (ext.answers.length) throw new Error(`the runtime made fewer external calls than the trace`);
       return observed(d);
     },
@@ -544,8 +552,8 @@ export function inProcess(generated: Generated, service: RService, entity: strin
   };
 }
 
-/** `ref`: what the transport settles a message from the component by, where its id is another's too (F1) */
-interface Flying { m: string; a: Value[]; id: string; ref?: string; d?: 1; key?: Value }
+/** `ref`: what the transport settles a message from the component by, where its id is another's too (F1); `nth`, F9': the broker's count of its sends of it */
+interface Flying { m: string; a: Value[]; id: string; ref?: string; d?: 1; key?: Value; nth?: number }
 
 /** A message as viz run shows it in `in_flight` (an instant in flight has no value yet: it is chosen at arrival). */
 const show = (port: RService["ports"][number], f: Flying) => {
@@ -605,21 +613,8 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
   // what the harness holds in flight, per port and conversation (see `slot`): to the component, and from it
   const toComp = new Map<string, Flying[]>(), fromComp = new Map<string, Flying[]>();
   const last = new Map<string, Flying>();
-  // F9: the message last delivered on each slot, which the broker may deliver again (redeliver)
-  const delivered = new Map<string, Flying>();
-  // F9: a dead letter ends its conversation on the component's side: its copies in flight to the component go, as in
-  // the step function (the originals stay)
-  const deadLetters = (got: { events: string[] }) => {
-    for (const e of got.events) {
-      const m = /^(\w+)(?:\[(.*)\])?~DeadLetter$/.exec(e);
-      if (!m) continue;
-      const j = ports.findIndex((p) => p.name === m[1]);
-      const ds = slot(j, m[2]);
-      delivered.delete(ds);
-      const qu = toComp.get(ds);
-      if (qu) toComp.set(ds, qu.filter((x) => !x.d));
-    }
-  };
+  // F9: the message that the broker holds for each slot, which it may deliver again (redeliver), with the count of its sends
+  const holds = new Map<string, Flying>(), brokers = new Set(Object.keys(pair.service.broker ?? {}));
   const q = (m: Map<string, Flying[]>, k: string) => { if (!m.has(k)) m.set(k, []); return m.get(k)!; };
   /** the conversation of a keyed port by its key; every other port has one queue each way */
   const slot = (i: number, key: Value | undefined) => (sem.kind[i] === "keyed" ? `${i}|${JSON.stringify(key)}` : `${i}|`);
@@ -705,7 +700,7 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
         if (r.late.length) got = { events: [], violation: `property ${r.late[0]}` };
         break;
       }
-      case "timer": got = await net.fire(act.timer, trace.steps[k].externals, act.key); await take(); deadLetters(got); break;
+      case "timer": got = await net.fire(act.timer, trace.steps[k].externals, act.key); await take(); break;
       case "move": counter.set(act.line, (counter.get(act.line) ?? 0) + act.delta); await net.move(act.line, act.delta); break;
       case "timeout": {
         // the conversation closes on the component's side: what is in flight on it is discarded
@@ -713,11 +708,11 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
         fromComp.delete(sl);
         got = await net.timeout(act.port, act.msg, trace.steps[k].externals, sem.kind[i] === "keyed" ? act.key : undefined);
         await take();
-        deadLetters(got);
         break;
       }
       case "env_send": {
         const f: Flying = { m: act.msg, a: act.values, id: `peer:${++ids}`, ...(sem.kind[i] === "exchange" && !ports[i].provided && exch[i] !== undefined ? { key: exch[i] } : {}) };
+        if (brokers.has(act.port)) holds.set(sl, Object.assign(f, { nth: 1 }));
         q(toComp, sl).push(f);
         if (ports[i].provided) last.set(sl, f);
         break;
@@ -733,7 +728,7 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
         let t = 0, l = 0;
         const values = fields.map((x, j) => {
           // a timeline value arrives as the counter plus the offset the trace chose (F6b)
-          if (x.type.k === "timeline") return (counter.get(x.type.name) ?? 0) + (act.lines?.[l++] ?? x.type.win!.lo);
+          if (x.type.k === "timeline") return (counter.get(x.type.name) ?? 0) + (act.late ? x.type.win!.lo - 1 : act.lines?.[l++] ?? x.type.win!.lo);
           if (x.type.k !== "time") return f.a[j];
           const off = act.late ? x.type.hi! + 1 : act.times?.[t] ?? x.type.lo!;
           t++;
@@ -741,12 +736,9 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
         });
         // item 9: the sender is not one of the message's fields
         const from = ports[i].from ? values.pop() as Value : undefined;
-        got = await net.deliver(act.port, f.m, datesOf(from === undefined ? fields : fields.slice(0, -1), values, "out") as Value[], f.id, trace.steps[k].externals, key, from);
+        got = await net.deliver(act.port, f.m, datesOf(from === undefined ? fields : fields.slice(0, -1), values, "out") as Value[], f.id, trace.steps[k].externals, key, from, f.nth);
         request = f.id;
         await take();
-        // the broker keeps a message for redelivery once the component took it (not a rejected one)
-        if (got.outcome === "received") delivered.set(sl, f);
-        deadLetters(got);
         break;
       }
       case "env_receive": {
@@ -773,7 +765,18 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
         break;
       }
       case "resend": q(toComp, sl).push({ ...last.get(sl)!, d: 1 }); break;
-      case "redeliver": q(toComp, sl).push({ ...delivered.get(sl)!, d: 1 }); break;
+      case "redeliver": {
+        // F9': past the last delivery of `dead_letter N` the broker gives the message up, and its adapter reports it
+        const f = holds.get(sl)!;
+        if (want?.events?.some((e) => e.endsWith("~DeadLetter"))) {
+          const fields = ports[i].contract.messages.get(f.m)!.fields, vs = datesOf(fields, f.a, "out") as Value[], from = ports[i].from ? vs.pop() : undefined;
+          got = await net.dead(act.port, f.m, vs, f.id, f.nth!, sem.kind[i] === "keyed" ? act.key : undefined, from);
+        } else {
+          holds.set(sl, { ...f, nth: f.nth! + 1 });
+          q(toComp, sl).push({ ...f, d: 1, nth: f.nth! + 1 });
+        }
+        break;
+      }
     }
     if (!want) return `step ${k + 1}: viz run stopped before it (${ir.result})`;
     const replied = modelReplies(trace.steps[k]);
@@ -904,7 +907,8 @@ export type Extended =
  * `lose`. That trace holds the original in its queue until the delivery, where the copy held no place, so it may not
  * be a run of the model (`extendedRun` tries it, and keeps it only when it is). A copy the network made whose delivery
  * changed nothing (`noop(k)` of its delivery's step: rejected, or refused for a violation) is left out with that
- * delivery and the `dup` or `resend` that made it (Lemma N of durable-proof.md 4.7). A message is delivered as the one that viz run
+ * delivery and the `dup` or `resend` that made it (Lemma N of durable-proof.md 4.7). `noop(k)` of a `redeliver`: the broker
+ * gave the message up, and put no copy in the queue. A message is delivered as the one that viz run
  * lists for it, whose take gives the same state: under `order none` the first of its text in its reduced queue, and else the first of
  * the messages of its text that stand together with it (docs/design/reorder-takes.md). A copy left out may have been what told the two apart. `acts[k]`: step k as it is in the
  * reduced trace, or null when it is left out; a string when an index cannot be mapped.
@@ -927,6 +931,7 @@ export function withoutUnseen(trace: Trace, ports: RService["ports"], slot: (i: 
     const sk = slot(i, a.key), t = q(sk);
     const push = (e: E) => { t.push(e); made[k] = e; };
     const dedup = !!ports[i].dedup;
+    if (a.type === "redeliver" && noop(k)) return; // the broker gave the message up, and put nothing in the queue
     if (a.type === "env_send" || a.type === "redeliver") { const o = orig++; push({ o, d: false, id: dedup, made: k, copy: false }); if (a.type === "env_send") last.set(sk, o); }
     else if (a.type === "resend") { const o = last.get(sk); if (o !== undefined) push({ o, d: true, id: dedup, made: k, copy: true }); }
     else if (a.type === "dup" && a.queue === "to_component") {
@@ -1119,8 +1124,8 @@ function extendedOnce(pair: Pair, trace: Trace, plan: CopyPlan, lost: boolean): 
   // refusal beyond `max` is not one: its event `~Refused` is observed by the properties
   const ofTrace = run(pair.service, new DslComponent(pair.component, pair.service), { trace: trace.steps.map((s) => ({ act: writtenOf(pair, s.act), externals: s.externals.map((result) => ({ result })) })) });
   const refusedAt = ofTrace.result === "violation" && ofTrace.kind !== "obligation" && ofTrace.kind !== "deadlock" ? trace.steps.length - 1 : -1;
-  const noop = (k: number) => trace.steps[k].act.type === "deliver"
-    && (k === refusedAt || /^runtime rejects /.test(ofTrace.steps?.[k + 1]?.action ?? ""));
+  const noop = (k: number) => trace.steps[k].act.type === "redeliver" ? !!ofTrace.steps?.[k + 1]?.events?.some((e) => e.endsWith("~DeadLetter"))
+    : trace.steps[k].act.type === "deliver" && (k === refusedAt || /^runtime rejects /.test(ofTrace.steps?.[k + 1]?.action ?? ""));
   // the copies to the component the runtime never saw (lost, discarded, or in flight at the end) are left out of ρ'
   const seenOnly = withoutUnseen(trace, ports, slot, lost, noop);
   if (typeof seenOnly === "string") return { verdict: "refused", replayed: 0, injected: 0, message: seenOnly, networkDups: { component: [], unseen: 0, budgets: [] } };

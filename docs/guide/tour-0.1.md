@@ -149,8 +149,8 @@ service Worker {
 }
 ```
 
-The broker redelivers a job until the worker sends `Ack`, and at the third `Nack` of a job it moves it to its
-dead-letter queue: the event `jobs~DeadLetter`. `component.viz` retries a failing job twice and then parks it, and
+The broker sends a job until it has the worker's `Ack`, three times at most: a `Nack` of the third, or no answer to it, moves the job
+to its dead-letter queue, the event `jobs~DeadLetter`. `component.viz` has one instance for each job. It retries a failing job twice and then parks it, and
 proves. `component-always-nack.viz` refuses every failing job, and `handled` fails.
 
 ## Timelines

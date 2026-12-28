@@ -6,6 +6,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type http from "node:http";
 import { frontendPort, type RPort, type RService, type RType, type Value } from "../lang/typecheck.js";
+import { REASONS, noStep, placesHeader, sendOf, type Reason } from "./broker.js";
 import { causeOf, errorsOf } from "./errors.js";
 import { pairsReplies } from "./frontend.js";
 import { breachOf, hear, isA, line } from "./hooks.js";
@@ -79,6 +80,9 @@ export interface Taken {
   /** what a caller is told of a delivery; and what the host is told of one that no hook was */
   body: (d: Delivery) => Record<string, unknown>;
   met: (d: Delivery) => void;
+  /** F9': what a broker's adapter says of the delivery; and, of a report that the message ended, why */
+  send?: { delivery?: number; enqueued?: string; receipt?: string };
+  report?: { reason?: Reason };
 }
 /** What `serveDurable` does its own way with a request: its answers are signed, its peers known by their signature, its instances in
  *  the store */
@@ -92,6 +96,7 @@ export interface Wire {
   ownConversation: Runtime["ownConversation"];
   read: Runtime["read"];
   version: Runtime["version"];
+  places: Runtime["places"];
   /** the answer to an error of the runtime that has one of its own; "stopped": the run is over, and answers nothing */
   failed: (e: unknown, entity: string) => { status: number; body: Record<string, unknown>; headers?: Record<string, string>; own?: boolean } | "stopped" | undefined;
   take: (t: Taken) => void;
@@ -130,7 +135,7 @@ export function keptAnswers(keys: boolean) {
     const { idem, retry } = names, slot = retry === undefined ? null : hash([retry, conv]);
     const was = slot === null ? undefined : all.get(place)?.get(slot) ?? last.get(place)?.get(slot);
     return {
-      was: was && was.h !== h ? { status: 409, body: JSON.stringify({ outcome: "rejected", code: "runtime.id_reuse", error: `${idem === undefined ? "Message-Id" : "Idempotency-Key"} names another request` }), headers: {} as Record<string, string> }
+      was: was && was.h !== h ? { status: 409, body: JSON.stringify({ outcome: "rejected", code: "runtime.id_reuse", error: `${idem === undefined ? "Message-Id" : "Idempotency-Key"} names another request` }), other: true as const, headers: {} as Record<string, string> }
         : was && { status: was.status, body: was.body, headers: { "idempotent-replayed": "true" } as Record<string, string> },
       // only a step the runtime took is kept for a key. A refused step (a violation, runtime.reentrant_delivery included) and a deferred opening
       // changed nothing and recorded nothing, not even the message's id: like a thrown step, they are not kept, and the
@@ -250,7 +255,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
   const from = service.ports.find((p) => p.from);
   if (from && !opts.authenticate) throw new Error(`port '${from.name}' has senders ('from'): give ${who} the option authenticate, which says who sends each request`);
   /** what the checks 1, 3 and 4 interpret, and `viz openapi` prints (6.8) */
-  const table = tableOf(service.ports, adapter().runtime.generated.component.per !== undefined, contractHash);
+  const table = tableOf(service.ports, adapter().runtime.generated.component.per !== undefined, contractHash, service.broker);
   /** this run: what the versions of its instances are counted in */
   const store = randomUUID();
   const kept = keptAnswers(false);
@@ -274,15 +279,18 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
     // check 1: the path names a message that the component receives, or a read; and the method is its own
     const url = req.url ?? "", q = url.indexOf("?"), path = q < 0 ? url : url.slice(0, q);
     if (!TARGET.test(url)) { refuse(400, { error: "the target of the request has a character that is not visible ASCII: it is percent-encoded" }); return; }
-    const m = /^\/v0\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(path);
-    let entity = "", port = "", event = "";
-    try { if (m) [entity, port, event] = [m[1], m[2], m[3]].map(decodeURIComponent); } catch { refuse(400, { error: "the path is not percent-encoded UTF-8" }); return; }
+    // (F9': and with `/~DeadLetter` after it, the report of a message that its broker ended)
+    const m = /^\/v0\/([^/]+)\/([^/]+)\/([^/]+?)(?:\/([^/]+))?$/.exec(path);
+    let after: string | undefined, entity = "", port = "", event = "";
+    try { if (m) { [entity, port, event] = [m[1], m[2], m[3]].map(decodeURIComponent); after = m[4] && decodeURIComponent(m[4]); } } catch { refuse(400, { error: "the path is not percent-encoded UTF-8" }); return; }
     // a unit of messages, in `serveDurable`
     const u = wire && !m ? /^\/v0\/([^/]+)\/([^/]+)$/.exec(path) : null;
     try { if (u) [entity, port] = [u[1], u[2]].map(decodeURIComponent); } catch { refuse(400, { error: "the path is not percent-encoded UTF-8" }); return; }
     const p = service.portByName.get(port), its = table.get(port), read = its?.reads.get(event);
-    if (!p || !its || !(u || read || its.messages.has(event))) { refuse(404, { error: `not found: POST /v0/{entity}/{port}/{message}, or GET /v0/{entity}/{port}/{read}?{parameters}${wire ? ", or a unit: POST /v0/{entity}/{port}" : ""}` }); return; }
-    const method = read ? "GET" : "POST", preflight = req.method === "OPTIONS" && origin !== undefined && req.headers["access-control-request-method"] !== undefined;
+    const broker = its?.broker, ended = after !== undefined, places = !!broker && event === "~places" && !ended;
+    // (a unit has no count of a broker's sends, which a port with `dead_letter` needs)
+    if (!p || !its || !(u ? !broker?.letters : read ? !ended : places || (its.messages.has(event) && (!ended || (broker && after === "~DeadLetter"))))) { refuse(404, { error: `not found: POST /v0/{entity}/{port}/{message}, or GET /v0/{entity}/{port}/{read}?{parameters}${wire ? ", or a unit: POST /v0/{entity}/{port}" : ""}` }); return; }
+    const method = read || places ? "GET" : "POST", preflight = req.method === "OPTIONS" && origin !== undefined && req.headers["access-control-request-method"] !== undefined;
     if (req.method !== method && !preflight) { refuse(405, { error: `only ${method}` }, { allow: method }); return; }
     // (the store of `serveDurable` keeps no longer name: OI-30)
     if (wire && instanceTooLong(entity)) { refuse(400, { error: `the name of the instance is longer than ${MAX_INSTANCE_BYTES} bytes of UTF-8` }); return; }
@@ -316,8 +324,8 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
       return true;
     };
 
-    readBody(req, read ? 0 : maxBody, safe, () => {
-      if (read) answer(400, { error: "a read has no body" }, { connection: "close" });
+    readBody(req, read || places ? 0 : maxBody, safe, () => {
+      if (read || places) answer(400, { error: "a read has no body" }, { connection: "close" });
       else answer(413, { error: `the body is larger than ${maxBody} bytes` }, { connection: "close" });
     }, (raw) => {
       // a run that stopped answers nothing; and check 7 (a), before the body is looked at
@@ -326,18 +334,26 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
       if (wire && !peer) return;
       const fenced = peer?.sender.from !== undefined;
       // check 3: the shape of the request, by the contract alone
-      let values: Value[] = [], msgs: Taken["msgs"] = [], content = "";
+      let send: Taken["send"], values: Value[] = [], msgs: Taken["msgs"] = [], content = "";
       const header = (h: string) => (typeof req.headers[h] === "string" ? req.headers[h] as string : undefined);
       const key = header("conversation-key");
       let id: string | undefined, idem: string | undefined, retry: string | undefined;
       try {
         if (read) values = argumentsOf(event, read.params, q < 0 ? "" : url.slice(q + 1));
-        else {
+        else if (!places) {
           const body = jsonOf(raw);
+          if (!u) ({ id, idem, retry } = namesOf(req.headers, p.provided, !wire && runtime.comesOnce(port)));
+          if (broker && !u) send = sendOf(req.headers);
+          if (broker?.letters && (id === undefined || (send!.delivery === undefined && !ended))) throw new Malformed(`port '${port}' has 'dead_letter': a delivery needs its id, in Message-Id, and the broker's count of its sends, in Delivery-Count`);
+          if (send?.enqueued !== undefined && (id ?? idem) === undefined) throw new Malformed("Enqueue-Id needs the message's id too");
+          if (ended) {
+            const why = header("reason") ?? "limit";
+            if (id === undefined) throw new Malformed("the report of a message needs its id, in Message-Id");
+            if (!REASONS.includes(why) || (why === "limit" && !broker!.letters)) throw new Malformed(`Reason is one of ${REASONS.filter((x) => x !== "limit" || broker!.letters).join(", ")}`);
+          }
           if (u) msgs = unitOf(its, body);
           else {
             values = valuesOf(event, its.messages.get(event)!, body.value, body.rounded.own);
-            ({ id, idem, retry } = namesOf(req.headers, p.provided, !wire && runtime.comesOnce(port)));
             msgs = [{ msg: event, values, ...(id ?? idem) !== undefined ? { id: id ?? idem } : {} }];
           }
           if (msgs.some((x) => x.id?.startsWith("\n"))) throw new Malformed("a message's id does not begin with a line feed");
@@ -352,7 +368,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
       /** a name with no instance whose key is another's (3.12): the answer, which tells nothing of the other */
       const other = (e: unknown): boolean => { const a = keyTaken(e, entity); if (a) answer(409, a); return a !== undefined; };
       /** what a caller is told of a step (3.9, 3) */
-      const bodyOf = (d: Delivery): Record<string, unknown> => ({ outcome: d.outcome, ...(d.reason ? { reason: d.reason } : {}), ...(d.code ? { code: d.code } : {}), ...(d.reason === "retention" ? { retry_in: d.retryIn } : {}), ...(d.violation ? { violation: violation(d.violation) } : {}) });
+      const bodyOf = (d: Delivery): Record<string, unknown> => ({ outcome: d.outcome, ...(d.reason ? { reason: d.reason } : {}), ...(d.code ? { code: d.code } : {}), ...(d.reason === "retention" ? { retry_in: d.retryIn } : {}), ...(d.violated ? { violated: d.violated } : {}), ...(d.violation ? { violation: violation(d.violation) } : {}) });
       /** a host that cannot say who a VIZ peer is: "not taken yet", so that the peer keeps its unit (3.11, 3) */
       const unsaid: [number, Record<string, string>] = fenced ? [503, { "retry-after": "1" }] : [500, {}];
       /** from here on one synchronous turn: check 6, and the instance */
@@ -365,7 +381,11 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
         const who = p.from ? { sender } : {}, on = wire ?? runtime;
         if (p.from) {
           let ev = event;
-          try { for (ev of u ? new Set(msgs.map((x) => x.msg)) : [event]) on.authorize(entity, port, ev, sender); } catch (e) {
+          try {
+            // (F9': the free places are for a sender that may send one of the port's messages)
+            const may = (m: string): boolean => { try { on.authorize(entity, port, m, sender); return true; } catch (e) { if (isA(e, RuntimeError) && e.code === "runtime.sender_refused") return false; throw e; } };
+            for (ev of places ? [[...its.messages.keys()].find(may) ?? [...its.messages.keys()][0]] : u ? new Set(msgs.map((x) => x.msg)) : [event]) on.authorize(entity, port, ev, sender);
+          } catch (e) {
             if (refusal(e)) return;
             if (isA(e, RuntimeError) && e.code === "runtime.sender_refused") { answer(403, { code: "runtime.sender_refused", error: `the sender may not use ${port}/${ev}` }); return; }
             fault(e, "the sender could not be established", false, unsaid);
@@ -379,37 +399,43 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
           try { own = on.ownConversation(entity, port); } catch (e) { if (refusal(e)) return; failed(e, "the instance's key could not be established"); return; }
           if (own !== null && key !== own) { answer(400, { error: `the conversation of '${port}' is the instance's: Conversation-Key is its key, or is not given` }); return; }
         }
-        if (read) {
+        if (read || places) {
           let value: Value, version: number;
-          try { value = on.read(entity, port, event, values, who); version = on.version(entity); } catch (e) { if (!refusal(e) && !other(e)) failed(e, "the read failed"); return; }
+          try { if (places) { answer(200, { ...on.places(entity, port) }); return; } value = on.read(entity, port, event, values, who); version = on.version(entity); } catch (e) { if (!refusal(e) && !other(e)) failed(e, "the read failed"); return; }
           answer(200, { read: event, value, version }, wire ? {} : { "viz-store": store, "viz-generation": "1" });
           return;
         }
+        const why = typeof req.headers.reason === "string" ? { reason: req.headers.reason as Reason } : {};
+        /** (F9': a report that is none, or names a message otherwise than its delivery did) */
+        const unfit = (e: unknown): boolean => { const c = causeOf(e); if (!broker || !isA(c, BadMessage)) return false; answer(400, { error: clip(describeThrown(c)) }); return true; };
         const told2 = (d: Delivery) => {
           if (d.breach?.length && !told(d.breach)) report(new StepError(d.breach));
           if (d.violation && !told(d.violation)) report(refused(d.violation));
         };
         if (wire) {
           try {
-            wire.take({ entity, port, msgs, unit: u !== null, ...(key !== undefined ? { key } : {}), ...(asks ? { by: [sender!] as [Value] } : {}), from: !!p.from, provided: p.provided, sender: peer!.sender, body: bodyOf, met: told2 });
-          } catch (e) { if (!refusal(e)) fault(e, "the step failed"); }
+            wire.take({ entity, port, msgs, unit: u !== null, ...(key !== undefined ? { key } : {}), ...(asks ? { by: [sender!] as [Value] } : {}), from: !!p.from, provided: p.provided, sender: peer!.sender, body: bodyOf, met: told2, ...(send ? { send } : {}), ...(ended ? { report: why } : {}) });
+          } catch (e) { if (!unfit(e) && !refusal(e)) fault(e, "the step failed"); }
           return;
         }
         // the response kept for the same request of the same sender: what `authenticate` gave, on a port without `from` too
         const by = asks ? [sender] : [];
-        const { was, keep } = kept(JSON.stringify([entity, port, ...by]), { idem, retry }, runtime.needsKey(port) ? key ?? null : null, content);
-        if (was) { answer(was.status, was.body, was.headers); return; }
+        const { was, keep } = kept(JSON.stringify([entity, port, ...by]), ended ? {} : { idem, retry }, runtime.needsKey(port) ? key ?? null : null, content);
+        const named = id === undefined ? undefined : asks ? JSON.stringify([...by, id]) : id;
+        // (F9', 9.8: a redelivery of a broker, a message sent again after its end, or another one with its id, is no retry of the request, and goes to the step)
+        if (was && !(send && named !== undefined && runtime.sentAgainNow(entity, port, { id: named, ...(key !== undefined ? { key } : {}), ...send, what: { msg: event, values } }, was.other))) { answer(was.status, was.body, was.headers); return; }
         let d: Delivery;
         try {
-          d = runtime.receive(entity, port, event, values, { ...who, ...(id !== undefined ? { id: asks ? JSON.stringify([...by, id]) : id } : {}), ...(key !== undefined ? { key } : {}) });
+          const of = { ...who, ...(named !== undefined ? { id: named } : {}), ...(key !== undefined ? { key } : {}), ...send };
+          d = ended ? runtime.deadLetter(entity, port, event, values, { ...of, ...why } as Parameters<Runtime["deadLetter"]>[4]) : runtime.receive(entity, port, event, values, of);
         } catch (e) {
-          if (!other(e)) fault(e, "the step failed");
+          if (!unfit(e) && !other(e)) fault(e, "the step failed");
           return;
         }
         told2(d);
         const status = statusOf(d);
-        const text = answer(status, bodyOf(d), d.outcome === "deferred" ? { "retry-after": "1" } : {});
-        keep(d, status, text);
+        const text = answer(status, bodyOf(d), { ...(d.outcome === "deferred" ? { "retry-after": "1" } : {}), ...(d.replayed ? { "idempotent-replayed": "true" } : {}), ...placesHeader(d.places) });
+        if (!(send && noStep(d))) keep(d, status, text);
       };
       // check 5: who sends; nothing of the runtime is entered while the host is asked, or once the adapter is closed
       if (!asks) { run(undefined); return; }

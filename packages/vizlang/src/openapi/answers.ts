@@ -3,14 +3,17 @@
 // gives today. Those of a port with request clauses (a reply, 202 `pending`, `runtime.key_reuse`) come with M3-3, which gives them;
 // those of retention by age (a deferral with `retry_in`, `runtime.unit_over_capacity`) with M3-5, until when no host can turn it on.
 export type AdapterName = "serveHttp" | "serveDurable";
-/** What is asked for: a message, a read, a unit of messages (`serveDurable`); `path`: a request that names none of them */
-export type Asked = "message" | "read" | "unit" | "path";
+/** What is asked for: a message, a read, a unit of messages (`serveDurable`); of a broker's port (F9', docs/design/f9-redelivery-proof.md,
+ *  section 9) the report of a message that it ended, and the places that are free; `path`: a request that names none of them */
+export type Asked = "message" | "read" | "unit" | "report" | "places" | "path";
 /** What a client may conclude (3.6). `definite`: this request was taken, or it was not, as the row says; `transient`: it was not taken yet,
  *  and is asked again with the same id; `unknown`: it may have been taken, by an attempt before this one or by this one */
 export type Class = "definite" | "transient" | "unknown";
 export interface AnswerRow {
   status: number;
   to: readonly Asked[];
+  /** only on a port whose broker redelivers */
+  broker?: true;
   /** the adapter that gives it, when only one does */
   only?: AdapterName;
   /** the members of the body that have one value */
@@ -25,7 +28,7 @@ export interface AnswerRow {
   retry: Class;
 }
 
-const POSTS = ["message", "unit"] as const, ALL = ["message", "read", "unit"] as const;
+const POSTS = ["message", "unit"] as const, ALL = ["message", "read", "unit", "report", "places"] as const;
 const ERROR = { error: "always" } as const, D = { first: "definite", retry: "definite" } as const, BEFORE = { first: "definite", retry: "unknown" } as const;
 const LATER = { first: "transient", retry: "transient" } as const, NOBODY = { first: "unknown", retry: "unknown" } as const;
 const DURABLE = { only: "serveDurable" } as const;
@@ -47,6 +50,14 @@ export const DELIVERIES: readonly AnswerRow[] = [
 const OF_PEERS: readonly AnswerRow[] = DELIVERIES.filter((r) => r.status === 409 || r.status === 429).map((r) => ({ ...r, ...DURABLE, status: 200, when: `to a VIZ peer, ${r.when}` }));
 export const ANSWERS: readonly AnswerRow[] = [
   ...DELIVERIES, ...OF_PEERS,
+  // (F9': a message that is over at its broker, and what a report of the end of one is answered)
+  { status: 200, to: ["message", "report"], broker: true, outcome: "ignored", reason: "acknowledged", when: "nothing ran: the broker took the acknowledgement of this message before, so it is acknowledged again there", ...D },
+  { status: 503, to: ["message"], broker: true, outcome: "deferred", reason: "acknowledgement", when: "not taken yet: the broker may have taken the acknowledgement of the message of this key before it, or have given that one up; the same delivery is sent again", ...LATER },
+  { status: 200, to: ["report"], broker: true, outcome: "dead_letter", more: { violated: "sometimes" }, when: "the message is over: its broker gave it up. violated has the names of the properties that this broke", ...D },
+  { status: 200, to: ["report"], broker: true, outcome: "ended", when: "the message is over: its broker dropped it for another reason", ...D },
+  { status: 200, to: ["report"], broker: true, outcome: "ignored", reason: "told", when: "nothing changed: the end of this message was known", ...D },
+  { status: 200, to: ["report"], broker: true, outcome: "ignored", reason: "before_upgrade", when: "nothing changed: whether the end of this message was told before the service was upgraded cannot be known, and its host is told of the report", ...D },
+  { status: 200, to: ["places"], broker: true, more: { places: "always", at: "always" }, when: "how many messages the port has places for, and the number of the instance's step that this is after: of two answers the one with the greater at counts", ...D },
   { status: 200, to: ["read"], more: { read: "always", value: "always", version: "always" }, when: "the value of the read, and the version of the state it is of", ...D },
   { status: 200, to: ["unit"], ...DURABLE, outcome: "taken", more: { deliveries: "always" }, when: "the unit is answered: each of its messages has its own outcome in deliveries, in their order, and one or all of them may not have been taken", ...D },
   { status: 500, to: ["unit"], ...DURABLE, outcome: "refused", more: { deliveries: "always" }, when: "no message of the unit was taken: the step of the last one in deliveries was refused, and the state is as before", ...D },
@@ -60,7 +71,7 @@ export const ANSWERS: readonly AnswerRow[] = [
   { status: 404, to: ["path"], more: ERROR, when: "the path names no message that the component receives and no read", ...BEFORE },
   { status: 405, to: ["path"], more: ERROR, when: "a message is a POST, and a read a GET", ...BEFORE },
   { status: 409, to: ALL, outcome: "rejected", code: "runtime.contract_mismatch", more: ERROR, when: "the client was made for another version of the contract", ...BEFORE },
-  { status: 413, to: POSTS, more: ERROR, when: "the body is larger than the server takes", ...BEFORE },
+  { status: 413, to: [...POSTS, "report"], more: ERROR, when: "the body is larger than the server takes", ...BEFORE },
   // checks 7 (b) and 8, and errors
   { status: 409, to: POSTS, outcome: "rejected", code: "runtime.id_reuse", more: ERROR, when: "the id of the request is on record for another request", ...BEFORE },
   { status: 409, to: ALL, outcome: "rejected", code: "runtime.instance_key_taken", more: ERROR, when: "nothing ran: the instance key of this name is another instance's", ...D },

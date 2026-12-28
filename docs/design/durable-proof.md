@@ -59,11 +59,12 @@ design's "How 0.2 is built", point 4). Section 10 lists what does not close.
   crash at any point is a delay only. The runtime's behavior is then a behavior of the checked model with no fault
   spent on any crash, at any number of crashes.
 - **PO1 in F10's own form** (Theorem 1', section 4.7: crash copies spent as `dup` on outputs, when a receiver may act
-  on a copy) closes only if each commit hands the messages it puts on one queue to the transport as one unit, or puts
-  at most one there, and each receiver that acts on copies takes a unit in one commit or not at all (EA5). Otherwise a
-  crash can deliver a copy at a place in its queue where the model's rule 7 cannot put it (OP-1). Closure: a batch
-  hand-off (decision Q1), and a unit receipt in one commit on VIZ receivers (section 3.7); EA5 is named for peers
-  outside VIZ.
+  on a copy) closes only if each unit that is handed again, and that its receiver may act on, is the last that its commit
+  put on its queue, and is taken in one commit or not at all (EA5). Otherwise a
+  crash can deliver a copy at a place in its queue where the model's rule 7 cannot put it (OP-1). Closure: the messages of
+  a commit on one queue are one unit (decision Q1), with a unit receipt in one commit on VIZ receivers (section 3.7); EA5 is
+  named for peers outside VIZ. On a port with `redeliver` each message is a unit of its own: a copy of an answer changes
+  nothing (A8 of f9-redelivery-proof.md), and a copy of another message at such a place is told.
 - **Closed (with C4f): L0, the thin runtime of 0.1 refines the model** without crashes (routing, the protocol gate,
   copies, `dedup`, the parts of the state that belong to the environment). PO17 proves the step; 0.1 tested the rest
   with the conformance suite and did not prove it. durable-l0.md proves it (Theorem L0, milestone M2) in an environment
@@ -119,10 +120,10 @@ The rows item 1 adds to the assumption ledger (the design's "The closed loop"):
 
 | Item | Side | Monitor or reason |
 |---|---|---|
-| a step of the durable runtime is a step of the model | proven, with L0's residue C4f | PO17 (the step) and L0 (the thin runtime around it; proved in durable-l0.md under E1 to E5, section 4.5); the conditions C1 to C5 were removed by the fixes of L0-F1, L0-F3 to L0-F5 and L0-F7, and C4f remains on the ports whose network faults the runtime cannot see |
+| a step of the durable runtime is a step of the model | proven, with L0's residue C4f; on a port with `redeliver` the step of the ledger is argued and tested, not proved (f9-redelivery-proof.md 9.4, under the assumptions of its section 6, and HR1 and HR8 of 9.4; B16 there) | PO17 (the step) and L0 (the thin runtime around it; proved in durable-l0.md under E1 to E5, section 4.5); the conditions C1 to C5 were removed by the fixes of L0-F1, L0-F3 to L0-F5 and L0-F7, and C4f remains on the ports whose network faults the runtime cannot see |
 | EA1, peers follow their contracts | assumed, named | E1 of durable-l0.md (section 4.2); a peer that does not is rejected or taken as one that took what it had not (harmless, L0-F3) |
 | a crash, at any point and any number of times, is a delay (with absorbed copies) | proven | Theorem 1 (section 4.6) |
-| copies a receiver acts on are the model's `dup` | proven, given Q1, EA5 and EA6 | Theorem 1' (section 4.7); OP-1 otherwise |
+| copies a receiver acts on are the model's `dup` | proven, given EA5, EA6 and, on a port with `redeliver`, A8; a copy out of place is monitored | Theorem 1' (section 4.7); OP-1 otherwise |
 | SA1, a commit lands whole or not at all | monitored | PO2: the check (section 3.4) |
 | SA2, the version check is honored | monitored | PO2 |
 | SA2g, no commit of generation `g` applies once the store is fenced above `g` (SA2's generation part, durable-op6.md 3.2) | by construction in VIZ's engine (the seal, durable-op6.md 4); monitored by K0 of the fencing run until its first commit; assumed for P4 | P5 and Theorem 2 (a), (b) do not need it; P4F does, and so Theorem 2 (c) under fencing |
@@ -142,10 +143,10 @@ The rows item 1 adds to the assumption ledger (the design's "The closed loop"):
 | NU, two runs draw different nonces | assumed, named | 128 random bits from `node:crypto`; probability of a clash below n²/2^129 for n runs (section 5.6) |
 | EA2, the network delivers each queue in order, within the declared losses | assumed, named | unchanged from 0.1 ("the network beyond the declared faults"); sequence numbers later (0.4, N6) |
 | EA3, a sender does not send the next message of a queue before the previous one is acknowledged, unless the contract is `order none` or has a `reorder` budget | assumed, named | new in item 1 (section 4.2); a sequence number per queue would make it monitored (0.4, N6) |
-| EA4, a peer ignores a message whose id it has already taken | assumed, named for peers outside VIZ; proven for VIZ peers in durable mode | Theorem 1 rests on it; without it, Theorem 1' |
+| EA4, a peer ignores a message whose id it has already taken | assumed, named for peers outside VIZ; proven for VIZ peers in durable mode | Theorem 1 rests on it; without it, Theorem 1'; of an answer to the broker of a port with `redeliver`, A8 of f9-redelivery-proof.md says it |
 | EA5, a receiver that acts on copies takes a unit of several messages in one commit, a message that its contract rejects turned away for itself alone, or not at all | assumed, named for peers outside VIZ; proven for VIZ receivers | Theorem 1' only; VIZ receivers take a unit in one commit (section 3.7) |
 | EA6, on a port whose `dup` budget is also a port's where the runtime hands copies, the network does not duplicate the component's messages: the runtime is the only source of their copies | assumed, named; by construction for the HTTP adapter | Theorem 1' only (section 4.2); the host's with any other transport |
-| the fault budgets, for copies that receivers act on | monitored | Theorem 1' only: copies counted, conservatively (section 4.7) |
+| the fault budgets, for copies that receivers act on | monitored | Theorem 1' only: the copies of entries that are not absorbed counted, conservatively (section 4.7) |
 | the `dedup`, seen-id and response retention covers every copy and every retry | monitored within the horizon, assumed beyond it; on a port with retention by age (Q10 amended, built with M4c), proven for every arrival up to its commit's expiry instant `ξ`, the commit's instant plus the `E` of the run that made it and `σ` (L9a; on a `dedup` port the `dedup` records too; `σ` the largest skew any run used on the port; `ξ` stored with the entries, so no later run's `E` moves it, and a new id deferred after a restart that raised `E` until no id an earlier run dropped can pass the check), and a full port (counting the entries not past their stored `ξ`) defers a new id instead of dropping an entry, while a unit none of whose ids is recorded, with more ids than the capacity, is refused (422, 3.7) at a reading past the drop bound, never deferred, and a recorded unit is answered from its record whatever the capacity | a copy whose id was seen but has no record, and a retry whose response left the horizon, are breaches (Q10, section 3.4); on an aged port both are the monitor of L9a, and an arrival after `E + σ` is refused by item 9's expiry check (item9-proof.md OI-11); until that check is built the option is internal, set by the gate alone and by no host (3.2), and item 9's M3 turns it on only together with the check, so the case of such an arrival run as new arises in the gate only, never in a deployment |
 | on a port with retention by age, the clock's readings do not go back | by construction | the reading is the larger of `runtime.now()` and the port's floor: the newest reading the payload holds for the port (every commit's, and every refusal's of item 9's expiry check, stored by an observation commit before it is answered) and, within the run, the newest reading taken on it (L9a); a step back is reported (`onNotice`), not honored; on an instance with no record, a refusal's reading is kept for the run only (3.7) |
 | a timer fires within its lag, also after a restart | monitored | A1 of PO11, unchanged |
@@ -359,8 +360,8 @@ rebuild it (lemma L2):
   taken on the port (at a commit, a deferral, or an expiry check that passes), its **floor** with the mark; and beside
   the mark `σ̂` and the drop bound `B` (above), which survive a restart and a change of `E` or `σ` in the same way;
 - `lost`, optional: the units settled `lost` that the host was not told of yet (item9-proof.md 3.12); `callers`, optional: that an id was
-  recorded under its caller (3.13 there); and `needs`, optional, which this version reads and never writes: the names of what a reader must know
-  (3.14 there).
+  recorded under its caller (3.13 there); and `needs`, optional: the names of what a reader must know. This version writes one name, `inst.broker`, in an
+  instance with a port with `redeliver` (3.14 there).
 
 The names of these members in the store are the keys of `MEMBERS` (`runtime/durable/index.ts`), which the type of the stored payload keeps
 complete. A later version gives a new member a name that is not among them, with no dot in it, and not `outbox` or `commit` (item9-proof.md 3.14, 1).
@@ -475,9 +476,11 @@ One publisher per queue (a port, and a conversation on a keyed port), sequential
 ```
 PUBLISH(x, q)
   1  D := read(x); CHECK(x, D) or stop
-  2  u := the first unit of q in D: the unsettled entries of q of the oldest commit that has one (Q1: the unit is
-     all of them; without Q1, the first one)
-  3  if u may have been handed before (it was at the head when the process last stopped): count the copies (4.7)
+  2  u := the first unit of q in D: of the oldest commit that has an unsettled entry on q, the first one, if it is
+     marked `alone`; if it is not, all of them (Q1)
+  3  if u may have been handed before (it was at the head when the process last stopped, or an attempt of this run
+     has no word): count the copies of the entries that are not absorbed (4.7), and if there is one and D has a later
+     entry of u's commit on q, and the contract is not `order none`, tell that it may be a copy out of place
   4  hand u to the transport                 π1 before; π2 after
   5  CHECK(x, read(x))                       the check after every send
   6  wait for the transport to settle u      taken by the peer, or lost after its tries (http.ts, send)
@@ -488,6 +491,25 @@ PUBLISH(x, q)
 
 The next unit of a queue is handed only after the previous one's settlement is committed. Section 4.7 shows why
 Theorem 1' needs this; Theorem 1 does not.
+
+Line 3 looks for a later *unsettled* entry of the commit, and the condition (a) of Theorem 1' speaks of a later unit of it.
+On a queue that keeps its order the two are the same while `u` is unsettled, as it is at line 3. A later entry is handed only
+after `u` is settled. What settles an entry without an answer to it settles the earlier ones of its queue with it (a lazy receipt,
+a contract timeout), and the operator settles the head alone. So no entry behind an unsettled one is settled, and `D` is enough to decide (a).
+
+STEP marks an entry `alone` when it appends it to a queue of a port with `redeliver`. The entries of one commit on one
+queue have the mark all or none, since one contract made them. So a broker's adapter gets each message in a request of its
+own, with the names of the delivery that an answer is about.
+
+Line 3 speaks of what may have been: at a restart the run does not know whether the stopped one made the hand-off (a stop at π0 or π1),
+and it counts, and tells, what may be a copy (too many, never too few). In this run it knows of its own attempts. An answer `unsent` says that an attempt sent nothing
+to anybody, which a transport knows when no connection was made (the host refused it, or has no such name, or the time was over before). Then nothing is settled, `u` is handed again, and
+the attempt is as if it had not been made: when it was the first one that any run can have made of `u`, the next one is the first, and is not counted; else what was counted for it stands for the next one. So a receiver that is down for a while
+gives no copies and no breach.
+*Why that is safe.* A copy is a second message that a receiver can take, and an `unsent` attempt gave it none, so the copies are those of the attempts that are left, which line 3 counts as before. No rule reads such an attempt: line 7 is not reached, so `unsent` settles nothing, neither for Lemma U nor for the verdict on the answers to one message (L5 of f9-redelivery-proof.md 9.4), which goes by settlements alone. It does not put `u` in `unknown`, so a `lost` that comes later can settle `u`, rightly, since the
+earlier attempt reached nobody; and it takes nothing out of `unknown` either, where an attempt before it did reach somebody. The rules that read "handed" (the lazy receipt, and those of f9-redelivery-proof.md 9.4) leave `u` out while each attempt of it was `unsent`, in this run. That is exact: such an attempt reached nobody, so no peer has `u`, and no run of the model in which the peer took it has these inputs. A message of the peer that would show its receipt all the same is one of a peer that broke its contract. After a restart the first unit counts as handed, since what the stopped run did is not known. A request that was written, in whole or in part, is never `unsent`: from the moment that the connection is there the answer is `unknown`.
+
+Line 8 is a loop, and not a call from inside the settlement: a transport that answers at once does not fill the stack with one call for each unit. If something throws out of a hand-off all the same (a full stack of the host's), the publisher is free at the next entry, and the unit's outcome is `unknown`.
 
 Line 6's answer may also be `unknown`: the transport gave up without knowing (roadmap-1.0.md D-FT-1). `u` then stays
 unsettled, its outcome unknown, and is handed again. A `lost` answer says only that that attempt was never written, so
@@ -528,10 +550,12 @@ answer proved not taken (the transport's contract, D-FT-1). It rests on no hold 
 *Proof.* Take an entry `e` settled lost by run `h`, and an attempt `a` of it that is not the one answered. (1) `a` is of
 run `h`. The publisher is sequential and an attempt keeps it busy until it is answered, so `a` was answered `lost`
 (not taken), `deferred` (a verified answer that takes nothing, 11.5 of durable-op6.md), `fenced` (the run stops: no
-settlement), `unknown` (an answer that is no answer, R3 or 11.2, included), `taken` with a settlement that did not
+settlement), `unsent` (nothing reached anybody), `unknown` (an answer that is no answer, R3 or 11.2, included), `taken` with a settlement that did not
 commit, or by an answer that the store or the clock cut before it was judged; the last three put `e` in `unknown`,
 which only `e`'s settlement empties. An `e` in `unknown` is not settled lost. (2) `a` is of an earlier run `g`. A run hands
-only the head unit of a queue, and the next one only once every entry of it is settled (Q9). `e` is unsettled in the
+only the head unit of a queue, and the next one only once every entry of it is settled (Q9). Which entries make a unit is
+read from the entries alone: their commit, their queue and the mark `alone`, which no commit changes. So it is the same in
+every run, also under another version of the program. `e` is unsettled in the
 state `h` read at its restart: that read follows `fence(h)`, `e` was committed when `a` was made, and nothing unsettles
 an entry. Each entry before `e`'s unit in its queue was settled when `g` handed `e`, in a commit that `h`'s read
 descends from (P5 (b)), so `e` is in the head unit there, and `h` put it in `unknown` before it handed anything. An
@@ -1096,7 +1120,12 @@ The runtime runs with real peers and a real network. The theorems hold for every
 - **EA2, the network** (0.1's "network beyond the declared faults"): each queue is delivered in the order it was
   sent, unless the contract is `order none` or has a `reorder` budget; losses stay within the `loss` budgets.
   Under a `reorder` budget the overtakings stay within it too: this is assumed, not monitored (the runtime sees an
-  arrival, not what it overtook; OP-8).
+  arrival, not what it overtook; OP-8). It is said of every request, also of one that the runtime gave up (its time ran out, or
+  its connection broke, or its run ended): it takes effect, if at all, before a later one of its queue. The adapters keep a part of this themselves.
+  They hand the next message only once the one before is settled, and settle none as lost while a try of it may still come.
+  So a request that comes after a later one is a copy of a message that was taken, unless the operator or the host settled that message by its own word, or a contract timeout discarded it. A
+  receiver that ignores a message it has taken (EA4), a VIZ receiver in durable mode while the id is on record, and a broker's adapter for
+  an answer (A8) are not touched by it. For a receiver that acts on copies it is assumed: no sender can call back a request that a proxy, or the receiver, still holds.
 - **EA3, stop and wait.** A sender does not send the next message of a queue before the previous one is
   acknowledged, unless the contract is `order none` or has a `reorder` budget. 0.1 needs it already (a step that
   throws leaves the input unrecorded, and a pipelined sender's next message overtakes the retry); a crash makes it
@@ -1106,7 +1135,8 @@ The runtime runs with real peers and a real network. The theorems hold for every
   `requires` port rule 3 discards a copy, a `dedup` port replays it, and the HTTP adapter answers a repeated
   `Idempotency-Key` from its cache (`http.ts`, `replies`; in durable mode, `serveDurable`, from the commit record:
   F4, fixed with M4b-1). For a peer outside VIZ it is
-  named. Without it, Theorem 1' applies.
+  named. Without it, Theorem 1' applies. Of an `Ack` or a `Nack` to the broker of a port with `redeliver`, A8 of
+  f9-redelivery-proof.md says it.
 - **EA5, whole-unit receipt.** A receiver that acts on copies and is handed a unit of several
   messages of one queue (decision Q1) takes them in one commit, in order, or none: a crash of the receiver never leaves
   some of a unit taken and the rest not. Each message has the outcome that its contract gives it in the state it meets,
@@ -1137,19 +1167,31 @@ times, in an environment that satisfies EA1 to EA4 and L0's environment, under L
 the first breach of a monitored assumption on an instance, the observation of `E` on that instance is the observation
 of a run of `M(P)` in which no fault action stands for a crash: the run's fault actions are exactly the network's,
 its losses and its out-of-order deliveries where the contract allows them. In particular, if `viz check` proved a
-property of `P`, no step of `E` before such a breach violates it.
+property of `P`, no step of `E` before such a breach violates it. On a port with `redeliver` the step of the ledger is not proved but argued and tested: f9-redelivery-proof.md 9.4, under the assumptions of its section 6, and HR1 and HR8 of 9.4 (B16 there).
 
 **Theorem 1' (PO1, copies acted upon).** As Theorem 1, but where some receiver may act on a copy (a peer without
-EA4, or a `provides` port without `dedup`). If the publisher hands each commit's entries of a queue as one unit
-(decision Q1) and every receiver that acts on copies satisfies EA5, or each commit puts at most one entry on each such
-queue, the network makes no copy of the component's messages on a port whose `dup` budget the runtime's copies spend (EA6), and the
-runtime's copies counted as in 4.7 stay within the declared `dup` budgets, then the observation of `E` is the observation of a run of `M(P)` whose `dup` and
-`resend` actions are those copies. A copy of an input on a `provides` port without `dedup` that is not a copy of the
-client's last message on its queue is a breach (monitored).
+EA4, or a `provides` port without `dedup`). An outbox entry is *absorbed* when a copy of it changes nothing at its
+receiver: each entry to a peer with EA4, and an `Ack` or `Nack` that names the delivery it answers, to the broker of a port
+that has `redeliver` in the version that runs (A8 of f9-redelivery-proof.md). A unit is handed *again* when an attempt of it was made before, in this run
+or in an earlier one. Suppose that each unit that is handed again and has an entry that is not absorbed
+
+- (a) is the last unit that its commit put on its queue, or is on a queue whose contract has `order none`; and
+- (b) has one entry, or goes to a receiver that satisfies EA5;
+
+that the network makes no copy of the component's messages on a port whose `dup` budget the runtime's copies spend (EA6);
+and that the runtime's copies of entries that are not absorbed, counted as in 4.7, stay within the declared `dup` budgets.
+Then the observation of `E` is the observation of a run of `M(P)` whose `dup` and `resend` actions are those copies. A copy
+of an input on a `provides` port without `dedup` that is not a copy of the client's last message on its queue is a breach
+(monitored). Of the ledger of a port with `redeliver` the sentence at the end of Theorem 1 holds here too.
+
+Where a commit's entries of a queue are one unit (decision Q1), (a) holds of it. On a port with `redeliver` each entry is a
+unit of its own, and (a) can fail: the runtime sees where it may have failed, and tells a breach ("a copy out of place"), which ends the prefix
+that the theorem speaks of. A `reorder` budget does not cover such a copy: EA2 gives that budget to the network, whose use the
+runtime cannot see, and here the runtime itself would spend it. (b) is EA5, and holds of each unit of one entry.
 
 **Corollary (F10's reduction).** F10 states the reduction for the model with delays, `dup` on outputs and `dedup` on
 inputs. Theorem 1 says more for the durable profile: the copies a crash makes are absorbed by the receivers and need
-no budget. Theorem 1' is F10's own form, with the conditions of Q1 and EA5 that F10 does not state.
+no budget. Theorem 1' is F10's own form, with the conditions (a) and (b) that F10 does not state.
 
 ### 4.4 The abstraction
 
@@ -1272,9 +1314,10 @@ crash. That is the whole reason a crash is a delay.
   runs a handler unseen. In the durable runtime both are reported before any step and not run: a copy whose record
   was dropped while its id is kept, and, on a keyed `dedup` port, a copy of an id taken in another conversation (its
   record there, kept or dropped) that finds no record in its own (the 0.1 runtime runs it as a new record).
-- **L5 (where a copy goes, for Theorem 1').** Let a commit append the unit `u = e1..em` to queue `q`, and let the
-  publisher be sequential (3.5). If `u` is handed again after a restart, it is handed after `u`'s first hand-off and
-  before any later unit of `q`. In the model, `dup(e1) ... dup(em)` taken right after the step that appended `u`
+- **L5 (where a copy goes, for Theorem 1').** Let a commit append the unit `u = e1..em` to queue `q`, and no entry
+  after `em`, and let the publisher be sequential (3.5). If `u` is handed again, after a restart or after an attempt with no
+  word, it is handed after `u`'s first hand-off and before any later unit of `q`. *It also arrives before any later unit, by EA2:*
+  a request that the runtime gave up does not take effect after a later one of the same queue. In the model, `dup(e1) ... dup(em)` taken right after the step that appended `u`
   places the copies after `em` and before any later unit, the same place, provided the peer took `u` in one commit (a
   copy of a message that the peer rejected there is answered as rejected, and moves nothing). If
   the peer took only `e1..ei` (`i < m`) before the unit was handed again, the copies of `e1..ei` reach the peer
@@ -1284,6 +1327,18 @@ crash. That is the whole reason a crash is a delay.
   after `ei` (the unit is then not settled, and is handed again whole). This is OP-1. Q1's unit hand-off closes the
   first, EA5 the second: with both, the peer has taken all of `u` or none of it when `u` is handed again, and in
   the second case the hand-off is `u`'s first arrival, not a copy.
+  *Several units of one commit.* On a port with `redeliver` a commit's entries `e1..em` of a queue are units `u1..um` of
+  one entry each. The publisher hands `u(j+1)` only once the settlement of `uj` is committed, so a copy of `uj` arrives
+  after `uj` and before `u(j+1)`.
+  - `j = m`: the copy is after all that the commit put there and before any later unit, where `dup(em)`, taken right after
+    the step, has it.
+  - `j < m`, and `uj` absorbed: the copy changes nothing at the broker, and `ρ` has no action for it. (What the broker
+    answers to it settles the entry, and is read by the rules of 9.4 of f9-redelivery-proof.md, which hold of any true
+    answer.)
+  - `j < m`, not absorbed, and `order none`: `ρ` takes `dup(ej)` right after the step, and the peer receives the copy
+    before `e(j+1)`, which that contract allows at no cost.
+  - `j < m` otherwise: no run of the model has it there, since rule 7 puts it after `em`. It is the case that (a) of
+    Theorem 1' leaves out.
 - **L6 (timers).** After a restart, `reschedule` arms the same timers and timeouts, with the same deadlines, as were
   armed before the crash: both are functions of the committed state and `gen` (L2). A firing delayed by the crash is
   `advance` then `timer` (or `timeout`) in the model while it is within the lag; beyond it, the invariant of the
@@ -1495,7 +1550,9 @@ are refused (`fenced`, a case 1; one answered `fenced` that applied before the f
 hand-offs are refused by a VIZ receiver that took a higher generation or come before it (a first arrival or a copy in
 place), and no breach ends the prefix because of a second executor (Lemma D); so Theorem 1'
 holds too, for receivers that can be fenced and satisfy EA5, and a breach names every effect (P4F) outside the window
-W-ext (and W-peer), and with R6 in it as well (durable-op6.md section 6).
+W-ext (and W-peer), and with R6 in it as well (durable-op6.md section 6). The broker of a port with `redeliver` cannot be
+fenced: a paused run may hand a unit after a later one of the same commit was taken. For an answer that changes nothing (A8).
+For another message it is W-peer, as for every peer outside VIZ.
 
 **Redelivery by a broker** (F9, `redeliver on p`). A broker's redelivery carries the message's id, so the runtime
 sees it as a copy. Under the durable profile the port has `dedup`, the copy is replayed (L4), and the crash adds
@@ -1508,8 +1565,8 @@ F9's assumption, unchanged, but a crash that keeps an `Ack` in the outbox makes 
 
 Where EA4 fails for a peer, or a `provides` port without `dedup` receives copies, a copy is visible and must be a
 model action:
-- **An output copy** (a unit handed again after a restart) is `dup` of each of its messages (rule 7), taken in `ρ`
-  right after the step that appended the unit. By L5 with Q1 and EA5 (or with one entry per commit on that queue) and
+- **An output copy** (a unit handed again) is `dup` of each of its messages that is not absorbed (rule 7), taken in `ρ`
+  right after the step that appended the unit. By L5, with (a) and (b) of Theorem 1' and
   the sequential publisher, the copies are where the runtime puts them. That the peer reacts to a copy as the model's
   rule 2 says (it moves if its protocol takes the message, and ignores it otherwise) is the same assumption on peers
   that 0.1 makes for every message. The run is constructed after the fact, so `ρ` may take the `dup` before the
@@ -1531,7 +1588,9 @@ model action:
   conversation. An index entry alone does not show it: copies and committed rejections have entries too. A commit record
   stays as long as its entry is in the index (3.4), so the evidence is bounded by `R`; a copy whose first take left the
   index is not shown to be of its queue, and is reported.
-- **The budgets.** Each copy spends one `dup` of its port's budget. The runtime cannot know whether the peer took a
+- **The budgets.** An answer to a broker is not counted (A8). Each other message on its port is, as on every port. A host
+  whose adapter ignores a repeated `Message-Id` says so with the option `copies`: that is EA4 for that port, and then
+  nothing is counted or out of place there. Each copy spends one `dup` of its port's budget. The runtime cannot know whether the peer took a
   unit before a crash, so it counts every unit it hands again after a restart, and every retry of the transport, as
   copies, to every receiver but a VIZ peer (decision Q16, the owner's choice: "learn VIZ peers"). A VIZ peer is a
   receiver that has answered a hand-off on the port with its fencing headers (the instance's `peers`, 2.2 of
@@ -1638,8 +1697,8 @@ that peer sent after them.
 
 The proof is the proof of 4.6 with case 6 replaced: a copy's hand-off is the `dup` already in `ρ`, and its delivery to
 the peer is `env_receive`; a copy to the component whose delivery changes nothing is left out of `ρ`, with the step
-that made it, by Lemma N. ∎ (given L0 with its conditions, L5 with Q1 and EA5, Lemma N, and the counting, which EA6
-makes the count of every copy on the port).
+that made it, by Lemma N. ∎ (given L0 with its conditions, L5 with (a) and (b), A8 for the absorbed answers, Lemma N, and
+the counting, which EA6 makes the count of every copy on the port that is not absorbed).
 
 *As built (M4b-2).* The input monitors follow only an input the step takes (received, replayed or discarded): a
 committed rejection is no receipt, and its id is no copy's (on a `dedup` port, where the 0.1 instance keeps the id of
@@ -1651,7 +1710,7 @@ the delivery of the message whose copy it is (a single delivery's, a unit's memb
 recorded, so the answer, its acknowledgement and a retry's answer carry it. The count is made by an observation commit
 before the hand-off, whose commit record names the copies it counted; a copy the runtime tells on a `dedup` port (answered from its record) or a requires port
 (discarded) spends a `dup` too, since the model's copy that reached it did (a broker's redelivery, F9, spends none, on
-any port whose broker redelivers, one that may act on copies included; a `dead_letter` alone redelivers nothing, and
+any port whose broker redelivers, one that may act on copies included; `dead_letter` needs `redeliver`, and
 the ids of such a port are kept as on any other, for Q10).
 G1' replays the construction: for each run of G1, `ρ'` is the trace with each counted copy as `dup` right after the
 step that appended its message and its delivery as `env_receive` once it is first in its queue, run in `viz run`
@@ -1682,7 +1741,7 @@ does until the delivery, so the trace without them is tried, and kept only when 
 want of budget). So is a copy whose delivery changes nothing, with the `dup` or `resend` that made it (Lemma N): its
 delivery rejected, as `viz run` runs the trace, or the trace's last step refused for a violation. A refusal beyond
 `max` is not one (its event `~Refused` is observed by the properties). Without the copies left out, two messages of a queue
-may have the same text where `ρ` told them apart: `ρ'` delivers the one that the model lists, and the state is the same. That is the first of them under
+may have the same text where `ρ` told them apart: `ρ'` delivers the one that the model lists, and the state is the same (from index 1 to index 0, but for one more `reorder` left: Lemma R2 of reorder-takes.md). That is the first of them under
 `order none`, and with a `reorder` budget the first of those that stand together with it (reorder-takes.md, Lemmas R1 to R3). A run whose network duplicates a message
 of the component (a `dup` on a queue from the component) on a port whose budget the runtime's copies spend is outside
 EA6, and is excused only then: any other refusal in a run without such a copy fails G1', with what `viz run` said, and
@@ -2451,15 +2510,16 @@ M4c needs M4b-2, and item 9's M3 needs M4c.
 - **OP-1, copies out of place (Theorem 1' only).** A commit that puts two or more messages on one queue, handed one by
   one, then a crash after the peer took some of them: the copies reach the peer where no run of the model puts them
   (L5). The same happens when the unit is handed at once but the receiver takes its messages in separate steps and
-  crashes in the middle: one POST and one answer do not make the receipt atomic. Closures: (a) the publisher hands
+  crashes in the middle: one POST and one answer do not make the receipt atomic. Closure (a): the publisher hands
   each commit's messages of a queue as one unit, settled as one (the HTTP adapter then sends one POST with the
   messages in order), and a VIZ receiver takes the unit in one commit, all or none, and answers once (3.7), while a
-  peer outside VIZ that acts on copies must do the same (EA5, named); (b) a static condition, checked by `viz check`
-  with a warning, that a handler sends at most one message per queue on ports whose receivers act on copies; (c) a
+  peer outside VIZ that acts on copies must do the same (EA5, named); closure (b): a static condition, checked by `viz check`
+  with a warning, that a handler sends at most one message per queue on ports whose receivers act on copies; closure (c): a
   model in which a copy may be delivered later than rule 7 allows, which changes the semantics (O5: a regression
-  update a human reviews) and needs its own proof that verdicts do not change. Recommended: (a) (decision Q1). With
-  (a), Theorem 1' closes given EA5, which is proved for VIZ receivers and named for the others. Theorem 1 is not
-  affected.
+  update a human reviews) and needs its own proof that verdicts do not change. Recommended: the closure (a) (decision Q1). With
+  it, Theorem 1' closes given EA5, which is proved for VIZ receivers and named for the others. Theorem 1 is not
+  affected. On a port with `redeliver` the messages go one by one, so the closure (a) does not apply. There OP-1 is closed for answers by
+  A8 of f9-redelivery-proof.md, and for a commit's last message by L5; for another message it is monitored: such a copy is told.
 - **OP-2, the engine's crash refinement (EO) is gated, not proved, in 0.2** (6.7), as the roadmap decided. Not open
   in the sense of a proof that failed; listed so that the owner confirms the split (Q15).
 - **OP-3, PO11 across a crash.** PO11 promises each breach exactly once through `onBreach`. A crash after a step's
@@ -2567,6 +2627,10 @@ M4c needs M4b-2, and item 9's M3 needs M4c.
   the durable runtime is exported, then (b). A run that continues the store of another program must not use `peerWiden`
   as it is for the sides of its peers: that first looks for an exact side (`peerMet`), by pairs of states that are of
   one contract at both ends, where only the widest side is right (durable-l0.md, section 3, "A contract that changed").
+  Of a port with a broker, a conversation that the old program left at rest (f9-redelivery-proof.md 9.3) stays there when the new
+  program lets the component open conversations on that port: it opens a second one of the same key, beside the one at rest,
+  and the next delivery of the message is judged with the new one (shown). So (b) also brings the conversations at rest of such a port
+  back into the state, before the first step.
 - **OP-13, an entity's name is written whole.** The name of an instance is in every line the adapters write of it, in the
   ids of the messages it sends (`<entity>:<run>:<n>`) and in the URLs; for a `per k` component it is the key without its
   `#`. docs/spec.md ("Routing") says that it is an address and must not be personal data, which nothing checks. Solution:
@@ -2796,11 +2860,19 @@ or commit: made at the reading, it refused a retry the index answers (a unit com
 for its window (one its `onNotice` answered) waiting, and the publisher busy; they now run once the window is released,
 before the refusal (3.7).
 
-- **Q1. OP-1: copies of several messages of one commit on one queue.** (a) A unit hand-off per commit and queue;
-  (b) a static restriction with a warning; (c) a semantics in which copies may arrive late. **Recommended: (a)**: it
-  changes the transport only, not the language, and closes L5. It matters only for Theorem 1'. *Amended:* (a) also
+- **Q1. OP-1: copies of several messages of one commit on one queue.** Option (a): a unit hand-off per commit and queue;
+  option (b): a static restriction with a warning; option (c): a semantics in which copies may arrive late. **Recommended: option (a)**: it
+  changes the transport only, not the language, and closes L5. It matters only for Theorem 1'. *Amended:* option (a) also
   needs the receiver to take a unit in one commit (EA5): VIZ receivers take it in one commit (3.7), and EA5 is named for
-  peers outside VIZ. A unit hand-off with a receipt in separate steps does not close L5.
+  peers outside VIZ. A unit hand-off with a receipt in separate steps does not close L5. *Amended (B14 of f9-redelivery-proof.md):* on a port
+  with `redeliver` each message is a unit of its own. An answer has to reach the adapter with the names of its delivery, and
+  the model's broker takes a step's messages one by one. A copy of an answer is absorbed (A8). A copy of another message is
+  counted, as on every port, and one that comes while a later message of its commit is unsettled is told, since option (a) does not
+  close L5 there. What goes alone is a mark of the entry (`alone`), so the units of a commit are the same in every run. An
+  entry on such a port without the mark was written by a version of the runtime before the mark, or by a version of the program whose
+  contract had no `redeliver` there. It goes with the others of its commit, as the run that wrote it
+  would have handed it: in one request, and an answer in it without the names of its delivery. It is not absorbed, so a copy of
+  it is counted, and EA5 is asked of the adapter for that unit. A host that lets the queue run empty before the new version starts has none.
 - **Q2. The form of PO1.** Adopt Theorem 1 (copies absorbed, crashes are delays, no budget) as PO1's main statement
   for the durable profile, with EA4 named, and Theorem 1' for the rest. **Recommended: yes.** It is stronger than F10's
   sentence and needs less of the program.

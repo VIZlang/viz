@@ -22,7 +22,7 @@ export function describe(serviceSrc: string, componentSrc: string, given?: Adapt
           : "has request clauses, and serveDurable does not serve them yet";
       throw new LangError("type", `viz openapi does not describe this service: ${adapter} does not start it (port '${not.name}' ${why}), so no request to it would be answered; viz check and viz run take it`, loc, "service", { code: "gen.openapi_not_served", values: { port: not.name, adapter } });
     }
-    return { result: "described", adapter, document: textOf(documentOf(service.name, tableOf(service.ports, component!.per !== undefined, contractHash), adapter, frontendPort(service) !== null)) };
+    return { result: "described", adapter, document: textOf(documentOf(service.name, tableOf(service.ports, component!.per !== undefined, contractHash, service.broker), adapter, frontendPort(service) !== null)) };
   } catch (e) {
     if (e instanceof LangError) return { result: "error", errors: [e.toJSON()] };
     throw e;

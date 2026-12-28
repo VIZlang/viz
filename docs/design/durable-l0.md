@@ -118,7 +118,7 @@ carries a statement on one instance to many. Everything below is about one entit
 only by `keepMemo: true` and by where a run with date clocks starts (`dateStart`); section 8 checks both.
 
 States are `State`s. The **component part** of a state is: `v`; `mv`; for each conversation of `cv`, its key `k`, `o`,
-`mv`, `te`, `rd`, `nk`; the queues from the component (`co`, and each conversation's `co`); `mon`; `goal`; `ik`; `dd`;
+`mv`, `te`, `rd`, `nk`, `gu` with the marks `g` and `l` of the messages (a broker's port); the queues from the component (`co`, and each conversation's `co`); `mon`; `goal`; `ik`; `dd`;
 `px`; `now`, `tm`, `tc`, `dk`, `tl`. The **environment part** is: `ev` (the peers' protocol states, also each
 conversation's), the queues to the component (`ci`, each conversation's), `last` (also each conversation's), `fb`.
 
@@ -137,7 +137,7 @@ returns (or throws), by induction over the entries of section 2.3.
   `c.ci = []` for every conversation. Base: `Semantics.initial`. Step: only `receiveIn` puts a message there, into the
   copy `s` it passes to `apply`; `Semantics.deliver` takes it first thing (`take`, index 0, since the runtime's action
   has no `index`), whatever the outcome (discarded, replayed, rejected, refused or received); a refused step commits
-  nothing; `brokerReply` only filters `c.ci`. `fireIn`, `timeoutIn`, `tickIn` and `settleIn` push nothing.
+  nothing; on a broker's port, `gone` marks the messages of `c.ci` and removes none, and `arrived` puts back the one message that it takes. `fireIn`, `timeoutIn`, `tickIn` and `settleIn` push nothing.
 - **I2 (the environment part).** `ev[i]` and each `c.ev` are the contract's initial state and `fb` is the declared
   budgets; `last[i]` and each `c.last` are, on a `provides` port, the last message the runtime took from the client
   in a committed step (`lazyReceipt` writes it into the step's copy `s`, as `env_send` writes it; with the message's
@@ -153,16 +153,17 @@ returns (or throws), by induction over the entries of section 2.3.
   the end; a replay's copies are the queue's new tail, counted by `fresh`); `settleIn` removes the id at index `k` and
   the message at the same index of the same queue; `lazyReceipt` removes messages at some indexes of the queue of
   the step's copy, and `apply`, once the step commits, the ids at the same indexes, before `emit`; a `timeout` drops both (`inflight.delete`, and `Semantics.timeout`
-  splices the conversation); `tidy` drops a conversation only when its `co` is empty; `brokerReply` leaves `co` alone.
+  splices the conversation; on a port with `redeliver` the step keeps it with its `co`, and `apply` takes the same messages off that queue: f9-redelivery-proof.md 9.3); `tidy` drops a conversation
+  only when its `co` is empty; `gone` (a broker's port) sets marks on the messages of `co` and leaves their number and order.
 - **I4 (ids).** `seen[i]` holds, for a `requires` port and a `dedup` port, every id the port took in a committed step
-  (or in an attempt still going on), each with a distinct number. `receiveIn` records a new id with `seen.size + 1`
-  (with the durable runtime's retention, Q10, one past the highest number kept, found by a loop over them: a spread
-  of them as call arguments would throw with many ids kept) and `forget` removes it again unless the step commits
+  (or in an attempt still going on), each with a distinct number. `receiveIn` records a new id with one past the highest number there (`number`: not the count of
+  the ids, since ids leave with the retention, Q10, and a message sent again after its end leaves the number that it had, f9-redelivery-proof.md 9.6; found by a loop over them: a spread
+  of them as call arguments would throw with many ids kept) and `forget` puts back what was there unless the step commits
   (`att.committed`); since no other entry runs on the instance in between (`exclusive`), the removed id is the last
-  numbered, and the numbers stay distinct.
-- **I5 (conversations).** Every conversation of `state` has `o = 1` or a non-empty `co`. `tidy` (called by
-  `Semantics.step` after every `ok` step and by `settleIn`) keeps exactly those with `o = 1` or `ci` or `co`
-  non-empty, and `ci` is empty (I1).
+  numbered, and the numbers stay distinct. (An instance stored by an earlier version may have two ids with one number. Each new number is past both, and a message sent again after its end leaves the one that it shares.)
+- **I5 (conversations).** Every conversation of `state` has `o = 1` or a non-empty `co`, or on a port with `redeliver` a message `rd` that its broker keeps. `tidy` (called by
+  `Semantics.step` after every `ok` step and by `settleIn`) keeps exactly those with `o = 1`, or `ci` or `co`
+  non-empty, or such an `rd`, and `ci` is empty (I1).
 - **I6 (the peer's side, L0-F1).** For each queue from the component (`qkey`), `peer` holds a `PeerSide` while its
   conversation lives (`prune` drops it with the conversation; none stands for the start: an empty log and the
   configurations of `Start(i)`, section 3, which are the contract's initial state alone on a port without
@@ -234,7 +235,7 @@ that changes nothing). The cases of each entry, by the code that decides them:
 | T1 | `receive`: unknown port or message, a value outside its type, no key on a keyed port | `message`, `receiveIn` | nothing | BadMessage (thrown) |
 | T2 | `receive`: a reply of a closed exchange (`opts.key` is not `exch[i]`; with no exchange open, `opts.key` has the form of an id that the runtime gave) | `receiveIn` | the counters' reading | discarded |
 | T3 | `receive`: the clock outside the date clocks' ranges | `outsideDates`, `receiveIn`, `apply` | the ledger `outside` | refused, a breach of A3 |
-| T4 | `receive`: a timeline value outside its window | `receiveIn` | the counters' reading; `cfg` (L0-F8) | rejected, no event |
+| T4 | `receive`, on a port with request clauses: a timeline value outside its window (on any other port it is a case of T5, the model's `late`) | `receiveIn` | the counters' reading; the refusal's record | rejected, no event |
 | T4' | `receive`: an opening on a keyed port that the component provides, with `max + 1 + 64` conversation entries (`cap`; section 6.7, rule 4) | `receiveIn` | the counters' reading | deferred (L0-F3, L0-F13) |
 | T4'' | `receive`: on a port that keeps `fol` (section 3, step 4), more than `queue + max(queue, 64)` messages in flight on the queue (section 6.7, rule 3) | `apply`, `peerFull` | the counters' reading; `cfg` (L0-F11) | deferred, reason `receipt` |
 | T5 | `receive`: the step function's `deliver` | `receiveIn`, then `apply` (`lazyReceipt`) | see T9 to T12 | |
@@ -303,7 +304,10 @@ replays, not late, not outside a window, and the protocol gate lets it in), it r
 3. the messages in flight that every configuration after `M` passed are taken off the step's copy of the queue
    (`apply` drops their ids once the step commits): on a queue kept in order, the first `j` originals in flight, `j`
    the least number of them an explanation passes before `M`; the client's message becomes `last` on a `provides`
-   port, and `cfg` becomes the configurations after `M` (`peerNorm` drops the messages all of them passed);
+   port, and `cfg` becomes the configurations after `M` (`peerNorm` drops the messages all of them passed). A message that no attempt
+   handed (in the durable runtime every one behind the first unit of its queue; with `serveHttp`, one whose turn has not come) reached nobody, so no `ρ` took it: a
+   configuration that passed it is none (`handed`; "Sent, or handed" in f9-redelivery-proof.md 9.4). If no other is left, the peer broke its contract (E1), or a broker ended the message: nothing is implied, and `cfg`
+   stays. A peer that is no broker shows all the same that it had what was handed, so that is settled as taken, and the rest stays;
 4. on a queue kept in order with no `dup` budget (`follows`), the same for the *followed* configurations `fol` (lemma
    F; an *exact* port is one that has no `loss` budget either, whose network the runtime sees whole): from those of
    step 1 over `fol`, each of a closed conversation that passed the whole log started again from the initial state
@@ -382,8 +386,8 @@ whose id the port has seen (a `requires` port, or one with `dedup`): its first a
 rejection does not, also when its timeline value has left the window since. On a port with `redeliver` a message whose
 id was seen may be the broker's redelivery, which moves the broker as a send does, if its state sends it: there the
 function adds the moved configurations for it too, also when the record answers it (`dedup` with `redeliver`), and
-those before stay for a copy or a broker that did not move. On a `provides` port without `dedup` no id is kept, and a
-message rejected for its window keeps none anywhere, so there a retry cannot be told from another send: it adds the
+those before stay for a copy or a broker that did not move. On a `provides` port without `dedup` no id is kept,
+so there a retry cannot be told from another send: it adds the
 configurations of a second send. That is safe: at most it implies fewer receipts. It may also keep a message in flight
 that the peer took, so that a later step of the component is refused with `queue_full`: that is the step of the model's
 run with two sends, so it is within L0, and a program that `viz check` proves has no such run. On a request port nothing
@@ -397,12 +401,11 @@ take a message that a peer may have sent. Each path ends in `peerNotTaken`, or h
 
 | Path | What the side does |
 |---|---|
-| `receive`: the gate, `late`, a date outside its window | `peerNotTaken`, rejected: `cfg` and `fol` |
+| `receive`: the gate, `late`, a date or a timeline value outside its window | `peerNotTaken`, rejected: `cfg` and `fol` |
 | `receive`: an opening past `max` (`refused`) | `peerNotTaken`, refused: `cfg`, and `fol` by the moved ones alone. Where no side is kept, the start counts it, below |
 | `receive`: a redelivery that a `dedup` record answers (`replayed`), on a port with `redeliver` | `peerNotTaken`: `cfg` alone |
-| `receive`: a timeline value outside its window (T4) | `turnAway`, which writes what `peerNotTaken` gives: `cfg` alone |
 | `receiveUnit`: a member rejected, or an opening past `max` | that of the same message alone, above: the unit goes on (L0-F16) |
-| `receive` and `receiveUnit`: deferred past the bound of the queue (T4'') | `turnAway`, for each message of the unit (`turnedAway`): `cfg` alone. By E2 the message comes again; if its sender gives it up, `cfg` has its send (L0-F11) |
+| `receive` and `receiveUnit`: deferred past the bound of the queue (T4'') | `turnAway`, for each message of the unit (`turnedAway`): `cfg` alone. By E2 the message comes again; if its sender gives it up, `cfg` has its send (L0-F11). The same where the step finds no room at a broker's port, which its message need not be of (f9-redelivery-proof.md 9.4, "The room") |
 | `receive` and `receiveUnit`: deferred for the entries (T4') or for retention by age, a violation, a throw, more ids than the capacity | nothing is written: by E2 the message is still at its sender, which sends it again before any later one of the conversation. For the explanations its send is the one that arrives then |
 | a request turned away early (a key used again, a window; item 9) | none: a request port has no reply in flight (RR-S), and RR-R returns the client |
 | a reply of a closed exchange (T2) | as a message that is not taken: the peer of a `key exchange` port may have one state for all its exchanges (6.7, rule 6), and has moved by it |
@@ -422,10 +425,9 @@ unit, or of a part of it, is explained too. `fol` stays.
 *The start again.* The model forgets a conversation once the component's side is closed and nothing of it is in its
 queues (`tidy`), and its peer starts again from the initial state, wherever it was: a client whose opening was refused
 and that then took the last message of the conversation before is one. The runtime does not see when: it may still hold
-messages that the peer has taken. `fol` had that move (`peerRestart`) and `cfg` had not, so an explanation with it had
-no configuration (6 points of 51,996 in the walks of a review; no message was lost there). Now, at the end of each step
-and settlement that leaves a closed conversation with a side, `cfg` gets the configuration `(initial, log, {}, {})`
-(`peerAnew`). *This is I6.* When an explanation starts again both queues are empty in it: it has passed every message
+messages that the peer has taken. `fol` has that move (`peerRestart`). `cfg` needs none: at the end of each step
+and settlement that leaves a closed conversation with a side, it can come to the configuration `(initial, log, {}, {})` by
+what it still takes, as shown below. *This is I6.* When an explanation starts again both queues are empty in it: it has passed every message
 of `log`, those dropped from it included, and nothing it sent is in its queue. So its point there is that
 configuration, exactly, when nothing was discarded or given up. What was is in no queue: it does not keep the peer from
 starting again, and may still come then. For that explanation `cfg` holds another configuration at the same place: the
@@ -435,24 +437,33 @@ from one conversation to the next, and the peer that starts again is one of them
 since every configuration may pass the rest of `log`. While the conversation is closed the component sends nothing on
 it, so `log` is the same from the last step or settlement to the moment it starts again; and when the component opens
 the conversation anew, the configuration is there before the first message of it joins `log`. On a side that was
-bounded ("The size of a side") `log` is the part of it that `cfg` tells apart. It only adds a member to `cfg`: at most
-fewer receipts. A message that is not taken keeps the configurations before it, so `cfg` also holds the component's own
-run, which is at the initial state by itself once it passed `log`. The point is then a new one only where the contract
-goes on after the conversation ended, which is after a dead letter: in the walks of test/honest-peers.ts no other side
-lacked it. It is added in every case, since the argument above does not need the difference.
+bounded ("The size of a side") `log` is the part of it that `cfg` tells apart.
+
+*Why `cfg` comes there.* It always has a configuration of the component's own run: one that, once it passes the rest of `log` in order, is where the
+component is. By induction over what changes a side. A new side has the initial state (`Start(i)`). A message that the component sends joins `log`, and that
+run takes it, since the contract has the move. A message of the peer that the component takes is a move of that run too, from the place where it passed `log`. One
+that is not taken keeps the configurations before it, and so does one refused past `max`. A message settled as taken is passed by it. A bounded side
+keeps its state and may take each message of `log`. A contract timeout of the component drops the side. A dead letter, or a broker that took the last `Nack`, adds the
+initial state itself (`atStart`), with the messages of `log` still to take; out of order, where there is no log, with the most of each kind that a configuration has in `f`. When the conversation is closed the component is in a final state, or a broker's is back at the initial one, and `peerMove` takes a final state for the
+initial one: so that run is at the point. The one exception is a message settled as lost on a port without a `loss` budget: that run cannot take it. It breaks the
+assumption on the network, and then the next opening shows no receipt, and what is in flight waits for its settlement.
+
+An earlier version added the point (`peerAnew`). It was needed when nothing told the runtime of a dead letter. Before it was removed, each of the
+13,822 times that it added the point in test/peer-worlds.ts, test/honest-peers.ts and test/durable-l0.ts was checked, and `cfg` came there without it each time.
 
 *A broker's redelivery.* What a broker does is defined first, since each earlier form of this rule was read off the
 model's row and was too narrow. *A broker delivers again the message it sent last, or the one that the component took
-last, at any time and any number of times, until it takes, in a state that has it, an `Ack` that the component sent
+last, at any time and any number of times, until it takes an `Ack` that the component sent
 after it took that message.* (The model repeats the second, `conv.rd`; the two differ where a later message came and was
 not taken.) A redelivery moves the broker as a send does where its state sends the message, and moves nothing elsewhere.
-An `Ack` that the broker turns away, or that its state does not have, is not taken, and a contract timeout of either end
+An `Ack` that its state does not have is taken too, and the broker is then at its start (f9-redelivery-proof.md, the model's `env_receive`). One that it
+refuses is not taken, and settles as lost. A contract timeout of either end
 changes nothing of this: the broker is not told of one, and its own does not give it the `Ack`. A redelivery is a
 message on its queue as any other. It may be discarded, given up or overtaken, and then comes after newer ones. A broker
 that repeats an older message too, as a partitioned log does that is read again from the last committed offset, is in
 this definition only while at most one message of a key is without its `Ack`. On a port with `dedup` that condition is
 not needed: the port keeps the ids that it took, a message with one of them may be such a copy, and the configurations
-from before it are kept, with those that it moves. Without `dedup` it is open (L0-F21).
+from before it are kept, with those that it moves. A message with a new id may be one too, which was turned away before, so on such a port they are kept at every message, and none shows a receipt (L0-F25). Without `dedup` it is open (L0-F21).
 
 So when a message arrives that may be such a redelivery, step 2 keeps each configuration of step 1: moved where the
 broker's state sends the message, and as it is elsewhere. Of what the broker has passed the arrival says nothing
@@ -873,7 +884,7 @@ and `env_receive` in between), are closed by the closure c2 the owner chose and 
   Until L0-F23 `peerPassed` gave no room at all on the ports of the second point, and every message in flight there
   counted until it settled. This section then said that the host meets C4f by settling a message as soon as the peer
   takes it. No host can: over HTTP the peer's next message and its answer to the POST race each other, and the durable
-  runtime settles the messages of one commit together, as one unit.
+  runtime settles the messages of one commit together, as one unit (to the broker of a port with `redeliver`, each by itself).
 - **C4r (races), closed by c2.** Where the explanation `ρ` follows has the peer take a message the runtime settled
   before a send of the peer arrived, and make that send before the take (section 3), `ρ` takes the send's `env_send`
   at the latest at the settlement, earlier than the late send, and the message waits in `ρ`'s queue to the component
@@ -973,7 +984,9 @@ The last sentence needs the first breach and violation cut: after a violation th
 reported and the step still commits, `passTime`; a refused step leaves the instance as it was), where the model's run
 ends. A proved program has no violation in any run of the model, so for it the cut at a violation is never reached.
 
-**Status.** The theorem is proved under E1 to E5, and C4f for the refusals it names (section 6). Items 1 and 2, and the
+**A port with `redeliver`.** What the ledger of such a port does (a delivery, a settlement, a report) is not proved here: that each of its steps is one of the model's broker is the argument of f9-redelivery-proof.md 9.4, which is tested, under the assumptions of its section 6, and HR1 and HR8 of 9.4 (its open item B16 is the proof).
+
+**Status.** But for that, the theorem is proved under E1 to E5, and C4f for the refusals it names (section 6). Items 1 and 2, and the
 statement on the events that the runtime reports, need no C4f (lemma G, (1)): they hold up to such a refusal, and also
 after one that no run of the model has, which changes nothing. Before c2 it was false for the runtime (CX1, a
 peer with more than `queue` messages in flight), and before lemma F its proof did not hold (CX2). The rules of section
@@ -997,12 +1010,11 @@ its swap of a copy with its original reads the rest of the same queue, empty in 
 clock (`now`), `tl.h`, the count of conversations with `o = 1` (the `max` refusal), and then `enter` (writes `mv`,
 `te`), `rd`, `observe` (`mon`, `goal`, `tc`, and `seenC`, which is the step's own), `hasHandler` and `handle`. `fire`
 and `fireEntry` read `tm`, the entry in `v`, the clock; `timeout` reads `cv` (the conversation with a deadline, its
-`mv`, `te`) and splices the conversation, `observe`, `hasHandler`. `handle` reads `v`, `px` (memo hits), `mon`
+`mv`, `te`) and splices the conversation (on a broker's port it sets `o`, `mv`, `te` and `gu` of it), `observe`, `hasHandler`. `handle` reads `v`, `px` (memo hits), `mon`
 (watching), `ik`, `dk`, `tl`, the clock, and `fresh`, which with the model's default reads every opaque value of the
 whole state (`freshValue`; lemma R makes the two choices equivalent); the sends read `mv` or the conversation
 (`convIndex`, `o`, `mv`) and the queue's count of messages that are not copies (`used`), and write the end of the
-queue; `brokerReply` reads and writes `rd`, `nk`, and filters the conversation's `ci` (environment, written, not
-read); the record is pushed to `dd`. `tidy`, after the step, is lemma T. None of these reads `ev`, `last`, `fb`, or a
+queue; on a broker's port `deliver` reads the mark `g` of the head and writes `gu` and the marks of `rd`, and `sendConv` reads `rd` and `gu` and marks what it sends: `rd`, `gu` and the marks are of the component part, and the head's mark is given with the head; the record is pushed to `dd`. `tidy`, after the step, is lemma T. None of these reads `ev`, `last`, `fb`, or a
 queue to the component other than the head taken. ∎
 
 The model's environment rules read and write the environment part, and `env_receive`, `lose` and `dup` also the queues
@@ -1250,7 +1262,8 @@ and needs neither C4f nor E1.*
 
 *(2) The room is real. Under E1 to E4, after each step that the runtime commits, at most `queue` of the originals in
 flight on `q` are messages that the peer has not passed.* So a peer that has not taken a message is never the one for
-whom room is made: with `queue` messages that it has not passed, a step that sends is refused.
+whom room is made: with `queue` messages that it has not passed, a step that sends is refused. (One message asks for no room, in the model
+and here: the last answer to a broker, an `Ack` or a `Nack` that leaves the component nothing to send. A broker may send a job again and again, and each send can have its answer on its way.)
 
 *(3) A refusal under C4f is the model's.* If there is a run of the model that has the committed steps of the runtime, and
 whose peer has taken at most `g` of the messages in flight when the step is refused, then the refusal is a `queue_full`
@@ -1353,7 +1366,7 @@ implies are right for the same reason: with `f_c(m) = 0` the peer passed every o
   configuration passed. That is the program with two messages in a step of L0-F23. A unit that arrives is a sequence of
   steps, each with the side after the one before;
 - *a restart:* `cfg` and what is in flight are stored in the transaction of the step. A hand-off made again is a copy,
-  which (0) covers. A side stored by another version is widened as it is read (`SIDES`, now 3, since the form of `f` and
+  which (0) covers. A side stored by another version is widened as it is read (`SIDES`; since 3 the form of `f` and
   `u` is another): every kind is ∞, and `g` is 0 until its conversation ends, and for good on a port without
   conversations. Section 6.7 says why such a side is not made new;
 - *timers and timeouts:* the side that is kept is used as it is. The messages of a conversation that a timeout of the
@@ -1454,7 +1467,7 @@ next transition `t`:
   once no conversation of the port has `o = 1`; a reply with another exchange id is a reply to an earlier exchange).
   With no exchange open, a reply that names one that the runtime gave is discarded too: that exchange is closed, and
   in the model its key opens no other. A key that the runtime did not give is read as none.
-  T4: a message the model's peer cannot send (its window is relative to the reading: E1); reported, as every
+  T4, a request: `ρ` leaves the message out. It is reported, as every
   rejection, with no event (before the fix of L0-F6 it had a receive event). Its real peer may have sent it all the
   same: `cfg` counts it (section 3, "The message that is not taken"), which `α` does not hold.
 - **T4'.** An opening on a keyed port that the component provides, whose conversation entries, as `α` counts them (`o =
@@ -1477,7 +1490,7 @@ next transition `t`:
   `dedup` port the message's `d` is 1 exactly when its id is in `seen` (I4: a message of that id was taken in a
   committed step), and on a `dedup` port its `id` is the number; on a `provides` port without `dedup` neither is set.
   For time fields the action carries their offsets (`times`, or `late` when one is outside its window), for timeline
-  fields their offsets (`lines`); the step function computes the same instants and values from them
+  fields their offsets (`lines`, or `late` as well); the step function computes the same instants and values from them
   (`ConcreteClock.window`, `deliver`). `apply` then runs `passTime` (`now`, `dk`) and `Semantics.step(s, deliver)`.
   - **The message is an original** (`d` absent). `ρ` takes the lazy receipts `lazyReceipt` settled (section 3: the
     peer took them in every explanation; on a queue kept in order they are the first originals of the queue from the
@@ -1903,9 +1916,10 @@ U+0005 is one message, and as many times as it is there is how many there are at
   It does not show the first, nor the second where the timeout discarded nothing. So an instance that has a side also
   has `sides`, the number of the rules that made its sides: 1 for the rules of this section up to L0-F22, 2 for the first
   form of L0-F23, which wrote a name once for each message and kept no log out of order, and 3 since the form with a count
-  (6.4b). Under one number for both, n entries of a kind would be read as one, and a message that the peer still has to
+  (6.4b), and 4 since the places of a broker's side (f9-redelivery-proof.md, 9.4). Where no port has a broker with `redeliver`, the rules 3 are the rules 4,
+  so there a side of 3 is read as it is; on a program with one, the sides of 3 are made again as those of any other number (`storedBroker`). Under one number for the first two forms, n entries of a kind would be read as one, and a message that the peer still has to
   take would be settled (`storedCounts`). None is in a release so far, and another correction of the same release that
-  comes after a store was written with 3 takes the next one. A version that corrects
+  comes after a store was written with 4 takes the next one. A version that corrects
   the rules of the sides after that takes the next number. The number alone says it: that the side of a port with a `loss` budget has no `fol`, or that a
   name has no U+0005, tells nothing once versions wrote the store in turn.
   *An instance is read with sides of these rules, always* (`stored`, by which every instance is made from data: at the
@@ -2195,7 +2209,7 @@ then never smaller than the model's: C2 is no longer needed for L0.
 
 **What.** `receiveIn` rejects a message whose timeline value is outside its window before the step, with `events:
 [{dir: "?", ...}]` and `reason: "window"`. The model has no such delivery (the window is the environment's choice,
-`Disabled`), and its rejections (rule 4, a late instant, a date outside its window) have no events. In `ρ` the message
+`Disabled`: so it was when this was found), and its rejections (rule 4, a late instant, a date outside its window) have no events. In `ρ` the message
 is not sent (T4), so L0 holds; the report differs, and a consumer of `Delivery.events` can take the event for a
 received message. The same holds of the refusal outside the date ranges (T3), which reports a `?` event.
 
@@ -2204,6 +2218,8 @@ events [?Offer]`; `Beat` in `Idle` gives `rejected (protocol) events []`.
 
 **Fix (proposed).** Report these with `events: []` like every other rejection, or document the difference in
 `Delivery`. No proof depends on it.
+
+Since then the model has such a delivery (`late: true`, f6b-proof.md, "A rejected message"), also with no event.
 
 **Fixed** (the first). The rejection of a timeline value outside its window has `events: []`. The refusal outside the
 date ranges (T3) still reports its `?` event: it is a violation report (a breach of A3), not a rejection, and its
@@ -2293,7 +2309,7 @@ and configurations that differ in `f` alone are joined. **What the second fix le
 this section and the review of the code). (1) A broker's redelivery that crosses the component's Nack settled it, and
 one that crosses the Ack opens a conversation, which the start did not have (`inline/broker-crossing`). (2) The dead
 letter closes a conversation whose contract goes on, which rule 1 of the start did not have
-(`inline/broker-dead-letter`). (3) Rule 2 lost nodes of a joined one. (4) A message rejected in a unit moved nothing,
+(`inline/broker-dead-letter`, and contract 278 of the start's walks). (3) Rule 2 lost nodes of a joined one. (4) A message rejected in a unit moved nothing,
 so L0-F8 was still there for every hand-off of a VIZ sender. (5) A retry of a message on record, outside its window by
 then, moved its peer. (6) Rejected messages made a side of megabytes with a large `queue`. All are fixed in section 3,
 each with its case. **What the third fix left out** (found by the review of the code). (1) A unit refused whole turned
@@ -2765,7 +2781,8 @@ runtime reads it as a new send.
 
 **Reproduction.** S0 ? P -> S1, S1 ? Q -> S1, S1 ! Ack -> S0. P comes and is taken, P comes again and is rejected, and Q
 is taken. The broker delivers P once more, and the component sends `Ack`. The P that comes then is taken for a send from
-S0, where only a broker that took the `Ack` is: the `Ack` is settled, and the broker has not got it. On random walks in
+S0, where only a broker that took the `Ack` is: the `Ack` is settled, and the broker has not got it. By L3 of f9-redelivery-proof.md, 9.4, the next message of the key can settle it too,
+with no message that comes again (the first trace of L0-F25, on a port without `dedup`). On random walks in
 which a broker repeats any message without its `Ack`, 40 of 3,575 end so, and none where it repeats the last one sent or
 the last one taken, nor any with `dedup`.
 
@@ -2773,7 +2790,7 @@ the last one taken, nor any with `dedup`.
 
 **Where it does not come.** Where a component sends the `Ack` of each message of a key before it takes the next one, as
 the contract `Deliver` asks, and on a port with `dedup` (a log that is read again is one of the kinds of port of
-test/peer-worlds.ts, with a contract and a mutation for this).
+test/peer-worlds.ts, with contracts and mutations for this; L0-F25).
 
 **Solutions.** None is chosen here.
 
@@ -2783,6 +2800,52 @@ test/peer-worlds.ts, with a contract and a mutation for this).
   contract bounds; past a bound every message would have to be read so.
 - (c) *Every message on such a port may be a redelivery.* It is right, and nothing is stored. *Costs:* no message of a
   broker implies a receipt any more: a new Job does not settle the `Ack` of the one before.
+
+### L0-F25. A log that is read again, on a port with `dedup` (closed)
+
+**What.** On such a port the next message of a key took the `Ack` of the one before off the queue, though the broker had not
+passed it. The rule is the second row of L3 (f9-redelivery-proof.md, 9.4): a broker sends the next message of a key once it took the first
+`Ack` of the one before. That holds for a broker that has one message of a key at a time. A log holds several, and sends the next one
+before it has that `Ack`. Section 3 alone does not lose the place there; the row was added to it with the ledger of the broker.
+
+**Reproduction.** S0 ? A -> S1, S1 ! Ack -> S2, with a timeout of the broker in S1: A comes and is taken, the timeout fires, the broker sends
+a new A, the component sends `Ack`, and the new A is taken. The `Ack` was settled then. No message has to come again, and no timeout is needed: S0 ? A -> S2, S0 ! X -> S1,
+S1 ? A -> S2, S2 ! Ack -> S1, S2 ! X -> S1, where the broker goes on by an X. Eight contracts by chance showed it first
+(`--seed` 70042, 70064, 70066, 70173, 70228, 70260, 80092 and 80129 of test/peer-worlds.ts, on "a log read again, dedup").
+
+**Consequence.** As in L0-F21: a receipt that is not so. In durable mode the `Ack` was not handed again when an attempt of it had no word. The job did not run again: the ledger has its message as over, and answers `ignored` when it comes again.
+
+**Fixed.** On a port with `dedup`, the one that docs/spec.md asks of such a log, the row takes nothing off the queue. The enumeration then showed three more faults of the peer's side for a log. In each the side had no place where the broker is, on which a later receipt can go wrong:
+
+- *A message that the ledger answers `ignored`, `acknowledged`.* It did not move the broker in the side, as every message that is not taken does. But a log that has not got the `Ack` yet
+  sends the message again, and moves by it: S0 ? A -> S1, S1 ! Ack -> S2, S2 ? A -> S1, with a timeout of each end in S2, where the timeout of the component took the first `Ack` off. On a port with `dedup` it now moves the side as a message answered from its record.
+- *An `Ack` that the broker's state does not have.* The broker takes it and is then at its start (above). A broker that has one message of a key at a time is there in the component's own run too. A log may have moved
+  by the `Ack` of an older message first: S0 ? A -> S1, S0 ? B -> S1, S1 ! Ack -> S2, S2 ? B -> S1, with a timeout of the component in S2. On a port with `dedup` the side now has the start after such an `Ack`.
+- *A message that was turned away, and comes again after another one.* No record names it, so it was read as a new send of the broker's state: S0 ! Ack -> S0, S0 ? A -> S1, S0 ? B -> S2, S2 ! Ack -> S1. On a port with `dedup` each configuration
+  from before a message is now kept, whichever message it is.
+
+By the last of these no message of the peer settles anything on a port with `redeliver` and `dedup`: a configuration that passed nothing stays, so only the transport does. That is right by its form for any log. *Costs:* the runtime cannot tell a log from another
+broker, so each such port has no lazy receipts. Its messages are in flight until the transport has their word, and in durable mode an answer of the key is handed once the one before it has its word. The room of the queue is as before, in order and out of order: what a message shows is counted, though nothing of it is settled (f9-redelivery-proof.md, 9.4, "The room"),
+and in durable mode a message that is answered `ignored` commits where the side changes. A broker that takes a message and never says so holds the later answers of that key: before, its next message freed them. Its transport sends that message again without end, and the
+operator's `settle` ends it. Each of the four faults has a written contract in test/peer-worlds.ts, and a mutation that brings it back.
+
+### L0-F26. A log, whose next message comes before the `Ack` of the last (open)
+
+**What.** L0-F25 is of what is taken for received. Three more rows of 9.4 (f9-redelivery-proof.md) rest on a broker that has one message of a key at a
+time, and are not so for a log, which holds several:
+
+- *The breach `message_replaced`.* A job is taken, the next one of its key comes before the first has its `Ack`, and the breach is told of a log that did
+  nothing wrong, with `dedup` and without. The later `Ack` names the last delivery of its own job. With `dedup` nothing else goes wrong: a job that comes again is answered from its record while that is there, and does not run twice (f9-redelivery-proof.md, 9.6). Without it the job
+  runs again, as such a port allows, and a log that sends both again before each `Ack` can keep the second one waiting.
+- *An inferred dead letter, on a port with `dead_letter` and `dedup`.* The first job had its last delivery and is still worked on, the next one comes, and the
+  event `p~DeadLetter` is made of the first, whose `Ack` is sent later. docs/spec.md has no `dead_letter` for a log, but nothing refuses the pair.
+- *The room* (`shownPast`). The next message counts the `Ack` of the one before as passed, and a message that comes again all that was on its way, which a log need not have. It affects the room of the queue only: a step can be taken with more on its way than
+  `queue`, and nothing is settled by it.
+
+**Solutions.** None is chosen here; each changes what a user sees, so it is the owner's.
+
+- (a) *The port says that its broker is a log.* Then neither is told or made there, and a log with `dead_letter` is a type error. *Costs:* a word in the language.
+- (b) *On a port with `dedup` the first is a notice, and nothing is inferred.* *Costs:* a broker with one message of a key at a time, and `dedup`, says less.
 
 ### L0-F22. A late copy of a rejected message, once its answer has left the index (closed)
 
@@ -2926,7 +2989,33 @@ an earlier one still be on their way. That section has the design that would clo
 **Checks.** `roomShown`, `roomStarts`, `roomWork` (a count of the work, with a `queue` of 100 and of 1,000), `sentAgain` and `sentEarly` in `test/durable-l0.ts` (`--findings`, `--mutations`); the rounds of two services,
 in memory, durable and over HTTP with late answers, and a restart between a hand-off and its settlement in `test/two-services.ts`; the worlds
 with a small queue in `test/peer-worlds.ts`, where a step is taken only with fewer than `queue` messages that the peer has not
-taken, by enumeration and by walks through larger contracts.
+taken (on a broker's port, less those that a message sent again shows as passed: f9-redelivery-proof.md 9.4, "The room"), by enumeration and by walks through larger contracts.
+
+### L0-F24. A reply that was turned away does not get its answer again (open)
+
+**What.** The receiver keeps what became of a message that it turned away, on every port (L0-F22, rule 2). A request that is marked
+as a retry gets that answer again: a unit, and over HTTP a request with an id on a `provides` port. On a port that the component
+requires the adapter marks none (Q8: a copy of a reply is discarded by the step). So a sender that
+lost the 409 of its reply, for an instant or a timeline value outside its window or for the protocol, and sends it again alone with
+the same id, gets 200
+`discarded`, with the breach "a copy ... beyond the port's dup budget" where the port declares no `dup`. It is not told that
+the reply was rejected.
+
+**Consequence.** No step differs from the model's, and nothing is taken that should not be. The sender can take the 200 for
+"it was taken before", and the host is told of a breach for an honest retry.
+
+**Solution (not built).** A request on such a port whose ids are all on the list of rule 2 gets the answer of the list, before the
+step: 409 `rejected` with its reason and `Idempotent-Replayed: true`. It must ask that list alone. To mark the request as a retry
+is not enough: a copy of a reply that was *taken* would then be answered from the response index too, and Theorem 1' counts it as a
+copy.
+
+**What it costs.**
+- `serveDurable`: a condition where `turnedBefore` is asked, one look at a list of at most `idHorizon` ids for each reply with an
+  id, no change of the stored form (the list is there), and no write but the one that raises a fence.
+- durable-proof.md 4.7: that such a request is no copy and spends no `dup`, as said there for a `provides` port. The expectations of gate
+  `r3` for `requires` ports change, with a mutation for "the list alone".
+- `serveHttp` and the runtime in memory have no such list: there it is a new record with a bound for each port, and a new stand
+  beside the ids that the instance keeps. Without it the two adapters answer that retry differently.
 
 ### L0-F15. Two loops of a contract, once the two ends part: both directions of one key grow, and then wait (open)
 
@@ -3132,7 +3221,8 @@ it reads such a store or refuses it is to be decided with the format of the stor
 
 **Brokers and other transports.** The name is a field of the outbound message and an option of `receive`, as the key is,
 so a host that carries messages itself passes it on as one more property. A broker that delivers a message again
-delivers the same name and id. A port with `broker` has no contract timeout, so there the ends do not part this way.
+delivers the same name and id. A port with a broker can have a contract timeout too. The ends do not part by it: the broker is not told, it keeps the message, and what it sends next is that message again, or the next one of the key, by its own ledger (f9-redelivery-proof.md, sections 1 and 9.3). So a name must not turn such a redelivery away with
+*ended*, though the component has left the conversation: on a port with `redeliver` the option has to leave the judgement to the ledger.
 `key exchange` already has half of this: the end that opens names the exchange, and discards a reply with another name,
 but the end that provides neither compares the name nor sends it back. With (c) it does both.
 
@@ -3271,9 +3361,10 @@ the same messages one after the other.
 
 **Another peer.** EA5 of durable-proof.md says what a peer outside VIZ does with a unit: it takes it in one commit,
 each message as its contract says and a rejected one for itself alone, and answers 2xx; any other answer says that
-none of it was taken. That is enough, and *the sender has no second way to hand a unit*: one message at a time would
-show the peer a part of a step, which L5 excludes, and would not help a peer that turns a message away without its
-contract. A peer that refuses a unit whole for one message loses the others: that is a breach of E2, and the sender's
+none of it was taken. That is enough, and *the sender has no second way to hand a unit*: with one message at a time a
+copy could come before a later message of its step, which L5 has only where that copy changes nothing or is the last of its step, and it would not help a peer
+that turns a message away without its contract. (On a port with `redeliver` each message is a unit of its own, Q1 of durable-proof.md as amended: a broker may have a part of a step,
+which the model allows, since its peer takes the messages of a step one by one.) A peer that refuses a unit whole for one message loses the others: that is a breach of E2, and the sender's
 host has a notice that the unit is settled `lost`. A sender of a version before units hands one message at a time,
 with no fencing headers, and nothing changes for it.
 
@@ -3390,7 +3481,7 @@ from `cfg`: that `fol` reaches it does not count. With `--late-settle`, `α` is 
 with `G` not empty. The clause that some followed configuration holds every message in flight is gone, as rule 1 needs
 none; that the mirror is followed is checked.
 
-`--findings` has the checks for which the model has no run: a timeline value outside its window, also when the message
+`--findings` has the checks that the walks do not make: a timeline value outside its window, also when the message
 was deferred; a retry on record, alone and in a unit deferred; the bounds of lemma F on a rejected message sent early
 (`queue`, and an opaque value); a broker's redelivery before and after the answer, also once the instance was stored and
 read again; the closed conversation played to its end, in memory and over HTTP, where the client's 503 is a 200 once
@@ -3465,11 +3556,11 @@ whose record is gone (`startWalks`), and a port with a request and its reply (te
 kind of port: each message that comes to the runtime itself is also played as one of a unit, and must have the same
 outcome and leave the same instance.
 
-`npm test` has 2,360 contracts, 1,598,757 worlds and 396,031 comparisons, in about three minutes. In them are, over the
+`npm test` has 2,384 contracts, 1,393,070 worlds and 324,954 comparisons, in about three minutes. In them are, over the
 rules alone, all contracts of two states with one message each way on the six kinds without a budget, a broker,
 `dedup` or dates, and one of 37 on the others; seven of the 6,949 of three states and five of the 22,972 of four, on
-each kind; and 20 written ones, each the smallest that a mutation needs. On the runtime itself are, on each kind, one
-to three contracts of two states, and the written ones. `--mutations` breaks the runtime in 52 ways, each caught: among
+each kind; and 24 written ones, each the smallest that a mutation needs. On the runtime itself are, on each kind, one
+to three contracts of two states, and the written ones. `--mutations` breaks the runtime in 57 ways, each caught: among
 them, on each kind of port, a receipt of all that is in flight. Two rules are told apart from their absence by no
 contract that was tried: that what the component's transport gave up is in the start (564 contracts), where what the
 peer's gave up leads to the same places; and that the side of a broker after a timeout names no message, where rule 9
@@ -3477,10 +3568,10 @@ does.
 
 *The room of a queue* (L0-F23) is asked of the runtime itself, with a queue of one to three, on 13 kinds, eight of them new, out of order or
 with a `dup` budget: a step is taken only where the peer has passed so much that at most `queue` are left, in every world.
-It was taken 31,774 times, and refused 8,246 times for want of that room. *By chance:* small contracts in full do not reach what
+It was taken 27,862 times, and refused 6,663 times for want of that room. *By chance:* small contracts in full do not reach what
 two messages of a kind on their way do. So each port out of order has also contracts of two to five states, with up to
 three messages each way, made from a number (`random`), and in each 30 long walks in place of all worlds: three in
-`npm test`, 400 in `--wide`. 17 of the 52 mutations are found by such a walk, one for each part of the counts of `f` and
+`npm test`, 400 in `--wide`. 17 of the 57 mutations are found by such a walk, one for each part of the counts of `f` and
 `u`, with the number of the contract that finds it. *Its limit:* a walk is a sample. Mutations of the rule 9 of the start
 were tried on about 200 contracts each and changed no answer (6.4b, "What is wider than it need be").
 *A process that is killed* between the hand-off of a unit out of order and its settlement is in test/two-services.ts
@@ -3536,10 +3627,10 @@ programs, 77,184 walks, and no failure. The first run with that many had one, of
 counted one send for a message turned away and handed again on a port that keeps no id of it, where the model also has
 the run with two (section 3, "Where nothing is added"; `viz run` gives the same violation for it).
 
-With `--mutations` the test runs against the runtime with a defect put in it, 17 of them: those that an earlier form
+With `--mutations` the test runs against the runtime with a defect put in it, 16 of them: those that an earlier form
 of this test let pass (the bound of a side that keeps one state, a message past `PEER_KEEP` forgotten, no date in rule
 4, no contract timeout in the start, a redelivery without an id not recognised, a required port that starts from the
-initial state alone, no start again), and those of the messages not taken (a refused opening that drops the
+initial state alone), and those of the messages not taken (a refused opening that drops the
 configurations before it, a redelivery answered from its record that is not counted, a unit refused whole for a message
 rejected in it, one that stops at that message, and a false violation), a followed run that starts again before it takes
 the last message, and a side that goes on past the component's timeout, or begins there with the peer at the start
@@ -3621,7 +3712,7 @@ These are the places of durable-proof.md that L0's proof changes; the document i
 ## 10. For the reviewer
 
 1. Check lemma P's list of reads against `Semantics.deliver`, `handle`, `fire`, `fireEntry`, `timeout`, `sendPlain`,
-   `sendConv`, `brokerReply` and `observe`: nothing of `ev`, `last`, `fb` or a queue to the component other than the
+   `sendConv` and `observe`: nothing of `ev`, `last`, `fb` or a queue to the component other than the
    taken head.
 2. Check I1 to I6 against every writer of `Instance` in `runtime/index.ts`, in particular I3 against `emit` (the
    `replayed` branch), `settleIn` and the lazy receipts' cut in `apply`.

@@ -540,18 +540,18 @@ ${time}}
   const bad = wrong(check);
   line(!bad, bad || "viz run gives each counterexample, name by name, and the text of the violation has the same names");
   await eachMutant([
-    { name: "the counterexample keeps the names of the search", file: "check/keyed.ts", from: "{ ...sem.opts, noteForgotten: true }", to: "{ ...sem.opts }" },
+    { name: "the counterexample keeps the names of the search", file: "check/keyed.ts", from: "{ ...sem.opts, noteForgotten: true });\n    return checked();", to: "{ ...sem.opts });\n    return checked();" },
     { name: "the runs past a cut of the first build are counted in the second", file: "check/keyed.ts", from: "not the second one's\n      cutRuns = 0;", to: "not the second one's" },
     { name: "the names of a build with time or a timeline are not compared", file: "check/keyed.ts", from: "    if (!forgets) return;\n", to: "    return;\n" },
     { name: "only the names of the variables are compared", file: "check/keyed.ts", from: "JSON.stringify([x.variables, x.protocol, x.timers, x.events, x.externals, x.in_flight])", to: "JSON.stringify([x.variables])" },
-    { name: "only what is broken is compared, not the steps", file: "check/keyed.ts", from: " && ran.steps.length === r.steps.length && ran.steps.every((x, i) => JSON.stringify(x) === JSON.stringify(r.steps[i]))) return r;", to: ") return r;" },
+    { name: "only what is broken is compared, not the steps", file: "check/keyed.ts", from: " && r.steps.every((x, i) => JSON.stringify(x) === JSON.stringify(ran.steps[i])) && (ran.steps.length", to: " && (ran.steps.length" },
     { name: "the environment brings the name of a value that was dropped", file: "check/keyed.ts", from: "(s.fg ?? []).slice(k).filter((x) => x[0] === \"#\");", to: "[];" },
     { name: "the values forgotten at a step take the place of those before", file: "run/step.ts", from: "[...new Set([...(s.fg ?? []), ...own])]", to: "[...new Set(own)]" },
     { name: "a build with a timeline that viz run does not give ends the check", file: "check/keyed.ts", from: "throw new NotReproduced(`internal error: viz run does not reproduce the counterexample on the timelines", to: "throw new Error(`internal error: viz run does not reproduce the counterexample on the timelines" },
     { name: "every counterexample is built again", file: "check/keyed.ts", from: "try { return checked(); }", to: "try { if (forgets) throw new NotReproduced(); return checked(); }" },
   ], (m, mutated) => { const why = wrong(mutated); line(!!why, `the mutation '${m.name}' fails: ${why || "nothing fails"}`); });
   // a second build that has wrong names (here one that notes nothing) is an internal error, never a counterexample
-  const unnoted = { name: "the second build notes nothing", file: "check/keyed.ts" as const, from: "{ ...sem.opts, noteForgotten: true }", to: "{ ...sem.opts }" };
+  const unnoted = { name: "the second build notes nothing", file: "check/keyed.ts" as const, from: "{ ...sem.opts, noteForgotten: true });\n    return checked();", to: "{ ...sem.opts });\n    return checked();" };
   await eachMutant([unnoted, { ...unnoted, name: "and is given as it is", also: [["    return checked();\n  };", "    return build(id, f, count);\n  };"]] }], (m, mutated) => {
     let said: string;
     try { const r = mutated(TOKEN[0], TOKEN[1]); said = r.result === "violation" ? `a counterexample, for which viz run gives ${runComponent(TOKEN[0], TOKEN[1], { trace: r.steps }).result}` : show(r); } catch (e) { said = (e as Error).message; }

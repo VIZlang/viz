@@ -26,6 +26,7 @@ import { Clocks, datesOf, format, startBefore } from "../lang/dates.js";
 import { gaps, ordOut, orderedIn } from "../lang/ordered.js";
 import { Renderer } from "../run/render.js";
 import { Action, Conv, Ded, MAX_EXTERNAL_CALLS, Memo, Msg, Semantics, State, StepResult, entryTimersOf, opaqueIn, readLimitText, termText } from "../run/step.js";
+import { comesBack, MISSES, realRun } from "./waiting.js";
 import { run as runTrace } from "../run/run.js";
 import { Zone, ZoneTable, le } from "./dbm.js";
 import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, handlesOf, normalize, renameHandles, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
@@ -72,6 +73,8 @@ export function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow =
     const o: Msg = { m: m.m, a: m.a.map(rv) as Value[] };
     if (m.d) o.d = 1;
     if (m.id !== undefined) o.id = rid(m.id);
+    if (m.g) o.g = 1;
+    if (m.l) o.l = 1;
     return o;
   };
   const v: Record<string, unknown> = {};
@@ -99,6 +102,7 @@ export function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow =
       ...(c.te !== undefined ? { te: c.te } : {}),
       ...(c.rd ? { rd: rm(c.rd)! } : {}),
       ...(c.nk !== undefined ? { nk: c.nk } : {}),
+      ...(c.gu ? { gu: 1 as const } : {}),
     })));
   }
   if (s.ik !== undefined) out.ik = rv(s.ik) as Value;
@@ -117,7 +121,17 @@ export function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow =
   }
   // item 9, RR-K: the used keys, each elsewhere in the state (the memo included), so named already, and sorted: their order changes nothing
   if (s.uk) out.uk = s.uk.map((ks) => (ks.map(rv) as Value[]).sort());
+  if (s.wk) out.wk = s.wk.map((ks) => (ks.map(rv) as Value[]).sort());
+  if (s.wl) out.wl = s.wl;
   return { key: JSON.stringify(out), values: [...vmap.keys()] };
+}
+
+/** `s` with its `dedup` records in the order of the canonical names of their message ids, for the comparison of two states up to the order of those records. Each
+ *  id has its name before the records are read: a record is kept only while its conversation, or its port, has a message of that id. */
+function recordsInOrder(s: State, colls: ReadonlySet<string>, ow: number): State {
+  if (!s.dd || s.dd.length < 2) return s;
+  const named = (JSON.parse(canonical(s, colls, ow).key) as State).dd!;
+  return { ...s, dd: s.dd.map((_r, i) => i).sort((a, b) => named[a].p - named[b].p || named[a].id - named[b].id).map((i) => s.dd![i]) };
 }
 
 /** The canonical name of the `k`-th opaque value, `#k` (k ≥ 1): the same text as the template. The names up to
@@ -209,9 +223,9 @@ const byText = (a: unknown, b: unknown) => { const x = JSON.stringify(a), y = JS
 
 /** The keys of a state in the stored form, and those of each kind of record in it (a conversation, a message, a record of a
  *  `dedup` port, an entry of the memo), in the order `canonical` writes them. */
-const STATE_KEYS = ["v", "mv", "ev", "ci", "co", "last", "fb", "mon", "goal", "cv", "ik", "now", "tm", "tc", "dk", "tl", "dd", "px", "uk"];
-const CONV_KEYS = ["k", "o", "mv", "ev", "ci", "co", "last", "te", "rd", "nk"];
-const MSG_KEYS = ["m", "a", "d", "id"];
+const STATE_KEYS = ["v", "mv", "ev", "ci", "co", "last", "fb", "mon", "goal", "cv", "ik", "now", "tm", "tc", "dk", "tl", "dd", "px", "uk", "wk", "wl"];
+const CONV_KEYS = ["k", "o", "mv", "ev", "ci", "co", "last", "te", "rd", "nk", "gu"];
+const MSG_KEYS = ["m", "a", "d", "id", "g", "l"];
 const DED_KEYS = ["p", "k", "id", "r"];
 const MEMO_KEYS = ["n", "a", "r"];
 /** For the self-check: a key of a state, or of a record in it, that its stored form does not keep, or undefined. The rest of
@@ -272,17 +286,19 @@ export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: numb
     return opaqueName(vn.name(x));
   };
   const rid = (id: number) => idn.name(id);
-  // rm: { m, a: renamed, d: 1 when m.d, id: renamed when m.id is defined }, or null
+  // rm: { m, a: renamed, d: 1 when m.d, id: renamed when m.id is defined, g: 1 when m.g, l: 1 when m.l }, or null
   const rm = (m: Msg | null): void => {
     if (!m) { w.nul(); return; }
     const hasId = m.id !== undefined;
-    w.obj(msg((omitted(m.m) ? 0 : 1) | 2 | (m.d ? 4 : 0) | (hasId ? 8 : 0)));
+    w.obj(msg((omitted(m.m) ? 0 : 1) | 2 | (m.d ? 4 : 0) | (hasId ? 8 : 0) | (m.g ? 16 : 0) | (m.l ? 32 : 0)));
     if (!omitted(m.m)) w.json(m.m);
     const a = m.a;
     w.arr(a.length);
     for (let i = 0; i < a.length; i++) w.json(rv(a[i]));
     if (m.d) w.num(1);
     if (hasId) w.num(rid(m.id!));
+    if (m.g) w.num(1);
+    if (m.l) w.num(1);
   };
   const list = (ms: (Msg | null)[]) => { w.arr(ms.length); for (const m of ms) rm(m); };
   const queues = (qs: Msg[][]) => { w.arr(qs.length); for (const q of qs) list(q); };
@@ -298,7 +314,7 @@ export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: numb
       1 | (omitted(s.mv) ? 0 : 2) | (omitted(s.ev) ? 0 : 4) | 8 | 16 | 32 | (omitted(s.fb) ? 0 : 64) | 128 | (omitted(s.goal) ? 0 : 256) |
       (s.cv ? 1 << 9 : 0) | (s.ik !== undefined && !omitted(s.ik) ? 1 << 10 : 0) |
       (timedNow && !omitted(s.now) ? 1 << 11 : 0) | (timedNow && !omitted(s.tm) ? 1 << 12 : 0) | (timedNow && !omitted(s.tc) ? 1 << 13 : 0) |
-      (s.dk && !omitted(s.dk) ? 1 << 14 : 0) | (s.tl && !omitted(s.tl) ? 1 << 15 : 0) | (s.dd ? 1 << 16 : 0) | (s.px ? 1 << 17 : 0) | (s.uk ? 1 << 18 : 0)));
+      (s.dk && !omitted(s.dk) ? 1 << 14 : 0) | (s.tl && !omitted(s.tl) ? 1 << 15 : 0) | (s.dd ? 1 << 16 : 0) | (s.px ? 1 << 17 : 0) | (s.uk ? 1 << 18 : 0) | (s.wk ? 1 << 19 : 0) | (s.wl ? 1 << 20 : 0)));
     // v: canonical keeps every own key, '__proto__' as data, so the encoder writes each as it is
     const vs = s.v as Record<string, unknown>;
     const ks = Object.keys(vs);
@@ -341,7 +357,7 @@ export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: numb
         for (const c of cs) {
           const ca = w.mark();
           w.obj(conv((omitted(c.k) ? 0 : 1) | (omitted(c.o) ? 0 : 2) | (omitted(c.mv) ? 0 : 4) | (omitted(c.ev) ? 0 : 8) | 16 | 32 | 64 |
-            (!omitted(c.te) ? 128 : 0) | (c.rd ? 256 : 0) | (!omitted(c.nk) ? 512 : 0)));
+            (!omitted(c.te) ? 128 : 0) | (c.rd ? 256 : 0) | (!omitted(c.nk) ? 512 : 0) | (c.gu ? 1024 : 0)));
           const k = rv(c.k);
           if (!omitted(k)) w.json(k);
           if (!omitted(c.o)) w.json(c.o);
@@ -353,6 +369,7 @@ export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: numb
           if (!omitted(c.te)) w.json(c.te);
           if (c.rd) rm(c.rd);
           if (!omitted(c.nk)) w.json(c.nk);
+          if (c.gu) w.num(1);
           w.share(T_CONV, ca);
         }
       }
@@ -387,6 +404,8 @@ export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: numb
       w.field(17, a);
     }
     if (s.uk) { a = w.mark(); w.json(s.uk.map((ks) => (ks.map(rv) as Value[]).sort())); w.field(18, a); }
+    if (s.wk) { a = w.mark(); w.json(s.wk.map((ks) => (ks.map(rv) as Value[]).sort())); w.field(19, a); }
+    if (s.wl) { a = w.mark(); w.json(s.wl); w.field(20, a); }
     return vn.size;
   };
 }
@@ -499,8 +518,8 @@ export function stretchesLimit(clocks: Clocks, maxStates: number) {
 type Inconclusive = Extract<CheckResult, { result: "inconclusive" }>;
 
 /** The search. `worker`: internal, for a worker of the parallel search (par-worker.ts): the search is not run, and
- *  `worker` receives the store and the expansion of one state instead. */
-export function exploreKeyed(service: RService, impl: ComponentImpl, opts: CheckOptions = {}, worker?: (api: ParWorkerApi) => void): CheckResult {
+ *  `worker` receives the store and the expansion of one state instead. `keepWaiting`: internal, the second search of `again`. */
+export function exploreKeyed(service: RService, impl: ComponentImpl, opts: CheckOptions = {}, worker?: (api: ParWorkerApi) => void, keepWaiting = false): CheckResult {
   const maxStates = opts.maxStates ?? DEFAULT_MAX_STATES;
   const stepRuns = opts.stepRuns ?? Math.max(MAX_STEP_RUNS, opts.maxStates ?? 0);
   const runsReason = (e: StepRuns) => `one step (${e.message}) has more than ${stepRuns} runs, each an order of the entries of its loops and aggregates with a result for each call; ` +
@@ -511,7 +530,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   const per = decl.per;
   // F6b: in the checker a move is symbolic: forward by any whole amount, or back by 1 to R, on the timeline's zone
   const lined = !!decl.lines?.length;
-  const sem = new Semantics(service, impl, { ...(per ? { per: per.type } : {}), timers: decl.timers ?? [], entryTimers: entryTimersOf(impl.variables()), ...(lined ? { moves: { forward: [1], back: [1] } } : {}) });
+  const sem = new Semantics(service, impl, { ...(per ? { per: per.type } : {}), timers: decl.timers ?? [], entryTimers: entryTimersOf(impl.variables()), ...(lined ? { moves: { forward: [1], back: [1] } } : {}), brokerSearch: true, keepWaiting });
   /** what makes the steps of `expand`: `sem`, or in the replay of a counterexample with `key fresh` the same semantics
    *  noting what it forgets (item9-proof.md, 6.12) */
   let stepper = sem;
@@ -577,7 +596,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
    *  left out of the rebuild of a counterexample: `viz run` takes no choice for those bodies, and in the collection's order
    *  the same results would go to other entries. The order that it takes is one of those listed */
   let everyOrder = !!opts.everyOrder;
-  const others = (): ((f: Failure) => boolean) | undefined => (pruneCuts ? undefined : () => false);
+  const others = (): ((f: Failure) => boolean) | undefined => (pruneCuts && !unsures ? undefined : () => false); // (`unsures`: the search went on past a violation)
   let cutHere: string | null = null;
   const cutText = (s: State, a: Action, r: Extract<StepResult, { k: "cut" }>) =>
     `${view.actionText(s, a, r)}: the call ${r.name}(${r.args.map((v) => JSON.stringify(v)).join(", ")}) needs a result beyond the ${MAX_EXTERNAL_CALLS}th of the run`;
@@ -632,7 +651,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
    *  entries, which it then sorted (docs/design/item11-timed.md, 3.3). With at most one such value it is the last one named,
    *  so `canonical` is not needed to know the order. */
   const presentIn = (s: State, n: number): string[] =>
-    host || (timed && n > 1 && s.px && s.px.length > 1 && opaqueIn({ ...s, px: null, uk: null }).size < n - 1) ? canonical(s, colls, owidth).values : opaqueNames1(n);
+    host || (timed && n > 1 && s.px && s.px.length > 1 && opaqueIn({ ...s, px: null, uk: null, wk: null }).size < n - 1) ? canonical(s, colls, owidth).values : opaqueNames1(n);
 
   /** The successors of `s` (with zone `z`, with time) in a fixed order, through `sink`; or the first violation. Every
    *  combination of external results, of `for each` choices and of the sides of a guard on time is a separate
@@ -656,10 +675,10 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         }
       }
     } else if (sem.reads.size) {
-      // item 9: a state whose reads have no value ends the run on arrival, as in `viz run`, so that no read action
-      // fails
-      const c = sem.checkState(s);
-      if (c?.kind === "runtime_error") return stateFailure(s);
+      // item 9: with reads a state is checked on arrival too, as in `viz run`: a read is an action with an event, so it could
+      // break a property where the run has already ended (and a read that has no value would fail)
+      const c = stateFailure(s);
+      if (c) return c;
     }
     for (const a of sem.enabled(s, values)) {
       const stack: { ext: boolean[]; watch: boolean[]; tests: boolean[]; order: number[] }[] = [{ ext: [], watch: [], tests: [], order: [] }];
@@ -969,6 +988,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const r: CheckResult = opts.ownTrace ? { result: "inconclusive", reason: "not run (ownTrace)", states: 0, max_states: maxStates }
       : exploreKeyed(service, impl, { ...opts, accelerate: false, brokers: undefined, discrete: undefined, stats: undefined });
     if (r.result === "violation" && r.kind !== "unreachable_goal") return opts.timing ? { ...r, ...ms() } : r;
+    if (r.result !== "inconclusive" && mayMiss) return opts.timing ? { ...r, ...ms() } : r; // (no run gives the one of the accelerated search)
     if (r.result !== "inconclusive") throw new Error(`internal error: the accelerated search finds a violation (${f.kind}${f.property !== undefined ? ` of ${f.property}` : ""}) that the search without acceleration does not`);
     let why = "";
     try {
@@ -995,16 +1015,19 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   /** The result when the search stops at a limit (`own`). After a jump or a tail, the search without acceleration may
    *  conclude with the same budget, so it runs then, and the result is its own; when it is `inconclusive` too,
    *  `acceleration` says what this search did and why it stopped (item7-proof.md, section 8, Proposition D). */
-  const stopped = (own: Inconclusive): CheckResult => {
-    if (!jumps && !tails) return own;
-    if (opts.stats) opts.stats.again = true;
-    // the search is over: its tables are not kept beside those of the next one
+  /** The search is over: its tables are not kept beside those of the next one */
+  const letGo = (): void => {
     const lists = [disc, zones, parent, how, byRecord, selfKeys], maps = [skips, selfIndex, selfStates, selfDiscrete];
     for (const x of lists) x.length = 0;
     for (const x of maps) x.clear();
     store.release();
     exact.release();
     if (opts.stats) opts.stats.kept = lists.reduce((a, x) => a + x.length, 0) + maps.reduce((a, x) => a + x.size, 0) + store.held() + exact.held();
+  };
+  const stopped = (own: Inconclusive): CheckResult => {
+    if (!jumps && !tails) return own;
+    if (opts.stats) opts.stats.again = true;
+    letGo();
     const r: CheckResult = exploreKeyed(service, impl, { ...opts, accelerate: false, brokers: undefined, stats: undefined });
     const plain = opts.timing ? { ...r, ...ms() } : r;
     if (plain.result !== "inconclusive") return plain;
@@ -1013,6 +1036,26 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     return { ...plain, acceleration: { ...a, note: a.note === undefined ? note : `${note}; ${a.note}` } };
   };
   const goalReached = service.goals.map(() => false);
+  /** the first states with each goal reached */
+  const goalAt: number[][] = service.goals.map(() => []);
+  /** with time, the states whose way from the initial one has a message that comes back without its key */
+  const byReturn = new Set<number>();
+  /** how many violations no run gave (`real`): the search goes on past them, and claims no proof (`again`) */
+  let unsures = 0;
+  /** Where the search found a violation or a goal that no run gives (a broker delivers again a message whose key the search had forgotten):
+   *  the search that forgets no such message, with the states left. What it finds is a run, and when it ends, it has seen every one. */
+  const again = (): CheckResult => {
+    const spent = count(), budget = budgetResult();
+    if (spent >= maxStates) return budget;
+    letGo();
+    const r = exploreKeyed(service, impl, { ...opts, maxStates: maxStates - spent, workers: undefined }, undefined, true);
+    if (opts.stats) opts.stats.second = [spent, r.states];
+    // the states of both: with their number as the limit the result is the same
+    if (r.result !== "inconclusive") return { ...r, ...("states" in r ? { states: spent + r.states } : {}), ...ms() };
+    return r.code === "limit.state_budget" ? { ...budget, states: spent + r.states, ...ms() } : { ...r, max_states: maxStates, ...ms() };
+  };
+  /** whether a trace may have a return: a port with a broker forgets messages (without `dead_letter` too: R7) */
+  const mayMiss = Object.values(service.broker ?? {}).some((b) => b.redeliver || b.deadLetter !== undefined);
 
   /** The chain of states from the initial one to `id`. */
   const chainTo = (id: number) => {
@@ -1093,6 +1136,12 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
    *  name yet in the order they have, which in the run may not be the search's: the forms of the two then differ. `paired`
    *  keeps beside `cur` its `mate`, the same state with the entries in the search's order, whose successors are the search's */
   const follower = () => {
+    /** `n`, a successor of `s` up to the order of the conversations, with those in the order of `s`: each is found by its key, or by the id
+     *  of its message when the step took its key away, and a new one comes last, as a step puts it */
+    const inOrderOf = (n: State, s: State): State => ({ ...n, cv: n.cv!.map((cs, i) => {
+      const place = new Map(cs.map((c) => { const j = s.cv![i].findIndex((o) => (c.k !== null && o.k === c.k) || (!!c.rd && o.rd?.id === c.rd.id)); return [c, j < 0 ? s.cv![i].length : j]; }));
+      return [...cs].sort((a, b) => place.get(a)! - place.get(b)!);
+    }) });
     let cur = init, raw = init, mate = init;
     /** The replay stands at state `id` of the chain, in `n`, a state as its steps left it (`beside`: with its entries in the order of
      *  the search's successor, for the mate). This is the only place where the states that it goes on from are given, so that they
@@ -1105,7 +1154,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       if (selfCheck && !inPlaces(paired ? mate : cur, id)) selfFail("the places of the replay", id);
     };
     stand(0, init, { zone: new Zone() });
-    const follow = (zone: Zone | null, id: number, values: (t: RType) => Value[], ids?: () => number): { got: Succ | null; fl: Failure | null; pair: { from: State; to: State } } => {
+    type Followed = { got: Succ | null; fl: Failure | null; pair: { from: State; to: State } };
+    const once = (zone: Zone | null, id: number, values: (t: RType) => Value[], ids?: () => number): Followed => {
       const want = howOf(id);
       const find = (s: State, is: (x: Succ) => boolean, others?: (f: Failure) => boolean) => {
         let k = 0, got: Succ | null = null;
@@ -1137,6 +1187,24 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       const r = find(cur, (x) => { const y = orderedAs(x.n, to.n); if (!y || !reaches({ ...x, n: y }, id, from)) return false; n = y; return true; }, others());
       if (n && r.got) stand(id, r.got.n, r.got, n);
       return { ...r, pair: { from, to: n ?? from } };
+    };
+    /** With layer B the run has its conversations in another order than the stored state. When a step forgets the fourth message of a kind, that order
+     *  says which one goes, and so which `dedup` records are left and in what order; the stored form has that order, so no successor may have it. The
+     *  conversations then take the order of the stored state for that one step, and the successors are the search's. After it they go back to the
+     *  order that the run had, which its later steps show as `viz run` does (docs/design/item3-proof.md, 9.2) */
+    const follow: typeof once = (...at) => {
+      const r = once(...at);
+      if (r.got || !orbit || !cur.dd?.length) return r;
+      if (opts.stats) opts.stats.looks = (opts.stats.looks ?? 0) + 1; // (for the tests: a step that is wrong in one order of the conversations would be taken in the other)
+      const [ran, beside] = [cur, mate];
+      cur = stands(cur);
+      if (paired) mate = stands(mate);
+      const s = once(...at);
+      if (!s.got) { [cur, mate] = [ran, beside]; return s; }
+      cur = inOrderOf(cur, ran);
+      raw = inOrderOf(raw, ran);
+      if (paired) mate = inOrderOf(mate, beside);
+      return { ...s, got: { ...s.got, n: inOrderOf(s.got.n, ran) } };
     };
     return {
       follow, stand,
@@ -1257,8 +1325,9 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const checked = (): CheckResult => {
       const r = build(id, f, count);
       if (timed || lined || r.result !== "violation") return r;
-      const ran = runTrace(service, impl, { trace: r.steps, maxStates });
-      if (ran.result === "violation" && ran.kind === r.kind && ran.property === r.property && ran.steps.length === r.steps.length && ran.steps.every((x, i) => JSON.stringify(x) === JSON.stringify(r.steps[i]))) return r;
+      if (r.steps.some((x) => comesBack(x.act))) return real(r, r.steps, {}, (steps, named) => ({ ...r, detail: named(r.detail), steps }));
+      const ran = runTrace(service, impl, { trace: r.steps, maxStates, ends: atRest(r) });
+      if (ran.result === "violation" && ran.kind === r.kind && ran.property === r.property && r.steps.every((x, i) => JSON.stringify(x) === JSON.stringify(ran.steps[i])) && (ran.steps.length === r.steps.length || atRest(r))) return { ...r, steps: ran.steps };
       throw new NotReproduced(`internal error: viz run does not reproduce the counterexample step for step (${ran.result === "violation" ? `${ran.kind} ${ran.property ?? ""}` : ran.result === "error" ? ran.message : ran.reason}) ${JSON.stringify(r.steps.map((x) => x.act))}`);
     };
     if (!ports.some((p) => p.contract.key?.fresh)) {
@@ -1270,8 +1339,29 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     stepper = new Semantics(service, impl, { ...sem.opts, noteForgotten: true });
     return checked();
   };
+  /** Whether the violation is that nothing is still to come: an open obligation, or a deadlock (where every place is held, no new message is to come either). The others are of a step, and need no end. The search forgets a message whose end nobody sees, and
+   *  `viz run` does not: its run has these ends too, after the search's last step (Lemma Q) */
+  const atRest = (f: { kind: string }): boolean => f.kind === "obligation" || f.kind === "deadlock";
+  /** A counterexample in which a message comes back that the search kept without its key: `made` of the steps of a run in which it
+   *  is a message sent before. The search may give a violation that no such run has (it does not say which message it is): then
+   *  nothing is claimed. */
+  const real = (f: { kind: string; property?: string }, acts: readonly unknown[], how: object, made: (steps: Step[], named: (text: string) => string) => CheckResult): CheckResult => {
+    // (with the names of the forgotten messages noted, a new one never takes the name of one that the run still has)
+    if (!stepper.opts.noteForgotten) throw new NotReproduced("a message comes back that the search kept without its key");
+    const ran = realRun(service, impl, acts, { ...how, maxStates, ends: atRest(f) }, (x) => x.result === "violation" && x.kind === f.kind && x.property === f.property);
+    if (ran) return made(ran.steps, ran.named);
+    unsures++;
+    return budgetResult(); // (nobody reads it: `stepSerial` goes on, or `again` searches)
+  };
+  /** The action with its dates and ordered values as `viz run` reads them (F5b, F6): those of a new message, of a read, and of a
+   *  message of a broker that comes back with the values that the search gave it (`comesBack`) */
+  const written = (a: Action): Action => {
+    const fs = a.type === "read" ? sem.readSent(service.portByName.get(a.port)!, a.read)
+      : a.type === "env_send" || comesBack(a) ? service.portByName.get(a.port)!.contract.messages.get(a.msg!)!.fields : [];
+    return fs.some((f) => f.type.k === "date" || f.type.k === "ordered") ? { ...a, values: datesOf(fs, (a as { values: Value[] }).values, "out") as Value[] } as Action : a;
+  };
   /** whether the search forgets a value that `viz run` keeps: a used key, or an answer of a pure external */
-  const forgets = sem.pure.size > 0 || ports.some((p) => p.contract.key?.fresh);
+  const forgets = sem.pure.size > 0 || ports.some((p) => p.contract.key?.fresh) || !!service.broker;
   /** The numbered names of a step, in its order. The steps of a counterexample with time are `viz run`'s, and the text of
    *  what it breaks is the build's: the two must name each value alike */
   const numbered = (x: Step): string => (JSON.stringify([x.variables, x.protocol, x.timers, x.events, x.externals, x.in_flight]).match(/#\d+/g) ?? []).join();
@@ -1320,14 +1410,11 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         const li = sem.lines.findIndex((l) => l.name === (act as { line: string }).line);
         act = { ...act, delta: sol[j].delta[li]! };
       } else if (act.type === "deliver" && sol[j].lines.length) act = { ...act, lines: sol[j].lines } as Action;
-      else if (act.type === "env_send") {
-        // a date or an ordered value as viz run reads it (F5b, F6)
-        const fs = service.portByName.get(act.port)!.contract.messages.get(act.msg)!.fields;
-        if (fs.some((x) => x.type.k === "date" || x.type.k === "ordered")) act = { ...act, values: datesOf(fs, act.values, "out") as Value[] };
-      } else if (act.type === "read") act = { ...act, values: datesOf(sem.readSent(service.portByName.get(act.port)!, act.read), act.values, "out") as Value[] };
+      else act = written(act);
       return { act, externals: p.ext.map((result) => ({ result })) };
     });
-    const r = runTrace(service, impl, { trace: acts, maxStates });
+    if (acts.some((x) => comesBack(x.act))) return real({ ...f }, acts, {}, (steps, named) => ({ result: "violation", kind: g.kind, detail: named(g.detail), ...(g.property !== undefined ? { property: g.property } : {}), steps, states: count, ...ms(), ...stepCode(g) }));
+    const r = runTrace(service, impl, { trace: acts, maxStates, ends: atRest(f) });
     const kindOk = r.result === "violation" && r.kind === g.kind && (r.property ?? undefined) === (g.property ?? undefined);
     if (!kindOk) throw new NotReproduced(`internal error: viz run does not reproduce the counterexample on the timelines (${r.result === "violation" ? `${r.kind} ${r.property ?? ""}` : r.result === "error" ? r.message : r.reason}) ${JSON.stringify(acts)}`);
     sameNames(r.steps, path.map((p) => p.names));
@@ -1536,19 +1623,15 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       const d = T[j + 1] - T[j];
       if (d > 0) names.push(null), acts.push({ act: { type: "advance", ms: ms2(d) } });
       if (x.act.type === "tick") return;
-      // a date in a message as viz run reads it (F5b)
-      if (x.act.type === "env_send") {
-        const fs = service.portByName.get(x.act.port)!.contract.messages.get(x.act.msg)!.fields;
-        // and an ordered value (F6)
-        const vals = datesOf(fs, x.act.values, "out") as Value[];
-        if (fs.some((f) => f.type.k === "date" || f.type.k === "ordered")) x = { ...x, act: { ...x.act, values: vals } };
-      } else if (x.act.type === "read") x = { ...x, act: { ...x.act, values: datesOf(sem.readSent(service.portByName.get(x.act.port)!, x.act.read), x.act.values, "out") as Value[] } };
+      x = { ...x, act: written(x.act) };
       const act: Action = x.windows.length ? { ...x.act, times: x.windows.map((h) => ms2(sol.clock.get(h)! - T[j + 1])) } as Action : x.act;
       names.push(x.names);
       acts.push({ act, externals: x.ext.map((result) => ({ result })) });
     });
     if (last) acts.push({ act: { type: "advance", ms: ms2(T[T.length - 1] - T[T.length - 2]) } });
-    const r = runTrace(service, impl, { trace: acts, maxStates, scale: sol.scale, ...(start !== undefined ? { start } : {}) });
+    const how = { scale: sol.scale, ...(start !== undefined ? { start } : {}) };
+    if (acts.some((x) => comesBack((x as { act: Action }).act))) return real({ ...f }, acts, how, (steps, named) => ({ result: "violation", kind: g.kind, detail: named(g.detail), ...(g.property !== undefined ? { property: g.property } : {}), steps, states: count, ...ms(), ...stepCode(g) }));
+    const r = runTrace(service, impl, { trace: acts, maxStates, ...how, ends: atRest(f) });
     // in the periods of a tail the bound of a property may pass before the violation that the search found: the run then
     // ends there, at a violation of the program too (section 8, "The alarms")
     if (at.length && r.result === "violation" && r.kind === "property" && r.steps[r.steps.length - 1].act?.type === "advance") {
@@ -1620,8 +1703,9 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         if (lim) return { goals, limit: lim, failure: null, cut: null, redo: false };
         const inl = store.inlined;
         const f = expand(s, null, values, (x) => { const n = stands(x.n); store.begin(); emit(enc(n)); });
+        // (a violation that no run gives does not end the search: `stepSerial` knows how to go on past it, `merge` does not)
         return {
-          goals, limit: null, cut: cutHere, redo: store.inlined !== inl,
+          goals, limit: null, cut: cutHere, redo: store.inlined !== inl || (!!f && !!service.broker),
           failure: f ? { kind: f.kind, ...(f.property !== undefined ? { property: f.property } : {}) } : null,
         };
       },
@@ -1636,7 +1720,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   const stepSerial = (id: number): CheckResult | null => {
     const r = recordOf(id), s = stored(r);
     const keepCut: string | null = firstCut;
-    service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goalReached[i] = true; });
+    service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) { goalReached[i] = true; if (goalAt[i].length < MISSES) goalAt[i].push(id); } });
     const before = count();
     // #1 … #n in some order: the state is in canonical form, and n is the count stored with it (4.5)
     const present = presentIn(s, host ? 0 : store.count(r));
@@ -1656,7 +1740,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         const out: string[] = [];
         const g = expand(t, timed ? zones[id] : null, valuesOf(t, fresh(present.length)), (x) => {
           const c = timed ? formOf(x.n, x.zone!, x.atoms) : null; // (a form, and no record: the store has the search's only)
-          out.push(c ? `${canonical(c.state, colls, owidth).key}|${c.zone.encode()}` : canonical(stands(x.n), colls, owidth).key);
+          const text = (n: State) => canonical(recordsInOrder(n, colls, owidth), colls, owidth).key;
+          out.push(c ? `${text(c.state)}|${c.zone.encode()}` : text(stands(x.n)));
         }, undefined, undefined,
           (h) => { out.push(`step ${h.kind} ${h.property}`); return false; });
         return [...out, `state ${g?.kind} ${g?.property}`, `cut ${cutHere !== null}`];
@@ -1667,25 +1752,37 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       if (d) throw new Error(`internal error: two orders of the conversations of state ${id} have other futures: ${d}`);
     }
     let k = 0, over = false;
-    const listed = (): Failure | null | StepRuns => {
-      try { return expandAll(); } catch (e) { if (e instanceof StepRuns) return e; throw e; }
+    const listed = (f: () => Failure | null): Failure | null | StepRuns => {
+      try { return f(); } catch (e) { if (e instanceof StepRuns) return e; throw e; }
     };
-    const expandAll = () => expand(s, timed ? zones[id] : null, values, (x) => {
+    const add1 = (x: Succ): void => {
       transitions++;
       if (over) { k++; return; }
       if (!timed) internState(stands(x.n), id, k++);
       else {
         const own = keyOf(x.n, x.zone!, x.atoms);
+        const known = count();
         for (const next of accelerate ? accelerated(id, s, values, x, own) : [own]) add(next, id, k);
+        if (mayMiss && (byReturn.has(id) || comesBack(x.a))) for (let j = known; j < count(); j++) byReturn.add(j);
         k++;
       }
       if (count() > maxStates) over = true;
-    }, undefined, () => over);
-    const f = listed();
+    };
+    const was = transitions, f = listed(() => expand(s, timed ? zones[id] : null, values, add1, undefined, () => over));
     firstCut = keepCut ?? cutHere;
-    if (f instanceof StepRuns) return stopped({ result: "inconclusive", reason: runsReason(f), states: before, max_states: maxStates, code: "limit.step_runs" as const, ...ms() });
+    const tooMany = (e: StepRuns) => stopped({ result: "inconclusive", reason: runsReason(e), states: before, max_states: maxStates, code: "limit.step_runs" as const, ...ms() });
+    if (f instanceof StepRuns) return tooMany(f);
     if (opts.stats) { opts.stats.jumps = jumps; opts.stats.tails = tails; opts.stats.stepped = stepped; if (timed) opts.stats.compared = scanned + exact.compared; }
-    if (f) return jumps || tails ? plainViolation(id, f, before) : violation(id, f, before);
+    if (f) {
+      const known = unsures, r = jumps || tails ? plainViolation(id, f, before) : violation(id, f, before);
+      if (unsures === known) return r;
+      if (unsures >= MISSES) return again();
+      // on with the other steps of the state
+      transitions = was; k = 0; everyOrder = !!opts.everyOrder;
+      const rest = listed(() => expand(s, timed ? zones[id] : null, values, add1, undefined, () => over, () => false));
+      firstCut = keepCut ?? cutHere;
+      if (rest instanceof StepRuns) return tooMany(rest);
+    }
     if (over) return stopped(budgetResult());
     return null;
   };
@@ -1704,7 +1801,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       count,
       /** what `stepSerial(id)` does with the outcome of a worker's expansion of state `id` */
       merge: (id: number, o: ParMerged): CheckResult | null => {
-        for (const g of o.goals) goalReached[g] = true;
+        for (const g of o.goals) { goalReached[g] = true; if (goalAt[g].length < MISSES) goalAt[g].push(id); }
         if (o.limit) return limitResult(o.limit);
         const before = count();
         let over = false;
@@ -1730,6 +1827,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     }
   }
 
+  if (unsures) return again();
   // D6 (PO9): past a cut, neither a proof nor an unreachable goal is claimed
   if (firstCut) return { ...cutResult(firstCut, count(), maxStates, ms()), ...acceleration() };
   const missing = service.goals.filter((_, i) => !goalReached[i]);
@@ -1744,6 +1842,19 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       ...ms(),
       ...acceleration(),
     };
+  }
+  // a goal that the search reached where a message came back without its key: some run reaches it, or nothing is claimed
+  for (const [i, g] of service.goals.entries()) {
+    if (!mayMiss) break;
+    if (timed) { if (goalAt[i].every((id) => byReturn.has(id))) return again(); continue; }
+    let got = false;
+    stepper = new Semantics(service, impl, { ...sem.opts, noteForgotten: true });
+    const sure = goalAt[i].some((id) => {
+      const { steps } = replay(id);
+      return !steps.some((x) => comesBack(x.act)) ||
+        !!realRun(service, impl, steps, { maxStates, atEnd: (s) => { got = s.goal[i] >= g.seq.length; } }, (x) => x.result === "stopped" && got);
+    });
+    if (!sure) return again();
   }
   return {
     result: "proved",

@@ -88,12 +88,25 @@ async function served(generated: Generated, service: RService): Promise<OverHttp
     async timeout(port, msg, externals, key) { return local(externals, () => rt.runtime.timeout(entity, port, msg, vt.timeoutGen(entity, port, msg, key), key)); },
     base: () => start,
     async move(line, delta) { vt.line.set(line, (vt.line.get(line) ?? 0) + delta); },
-    async deliver(port, msg, values, id, externals, key) {
+    // F9': the broker's adapter reports the message that the broker gave up
+    async dead(port, msg, values, id, delivery, key) {
+      const fields = service.portByName.get(port)!.contract.messages.get(msg)!.fields;
+      const res = await fetch(`${rt.url}/v0/${encodeURIComponent(entity)}/${encodeURIComponent(port)}/${encodeURIComponent(msg)}/~DeadLetter`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "message-id": id, "delivery-count": String(delivery), reason: "limit", ...(typeof key === "string" ? { "conversation-key": key } : {}) },
+        body: JSON.stringify(Object.fromEntries(fields.map((f, k) => [f.name, values[k]]))),
+      });
+      const body = (await res.json()) as { outcome: string; events?: { port: string; dir: string; msg: string; key?: Value }[]; sent?: string[]; violated?: string[]; error?: string };
+      if (res.status !== 200) throw new Error(`HTTP ${res.status}: ${body.error ?? JSON.stringify(body)}`);
+      sent = body.sent ?? [];
+      return { outcome: body.outcome, events: (body.events ?? []).map(eventName), ...(body.violated ? { violation: `property ${body.violated[0]}` } : {}) };
+    },
+    async deliver(port, msg, values, id, externals, key, _sender, delivery) {
       ext.answers.splice(0, ext.answers.length, ...externals);
       const fields = service.portByName.get(port)!.contract.messages.get(msg)!.fields;
       const res = await fetch(`${rt.url}/v0/${encodeURIComponent(entity)}/${encodeURIComponent(port)}/${encodeURIComponent(msg)}`, {
         method: "POST",
-        headers: { "content-type": "application/json", "message-id": id, ...(typeof key === "string" ? { "conversation-key": key } : {}) },
+        headers: { "content-type": "application/json", "message-id": id, ...(typeof key === "string" ? { "conversation-key": key } : {}), ...(delivery === undefined ? {} : { "delivery-count": String(delivery) }) },
         body: JSON.stringify(Object.fromEntries(fields.map((f, k) => [f.name, values[k]]))),
       });
       const body = (await res.json()) as { outcome: string; events?: { port: string; dir: string; msg: string; key?: Value }[]; sent?: string[]; violation?: { kind: string; property?: string; code?: string }; error?: string };

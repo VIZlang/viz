@@ -4,7 +4,7 @@ import { RPort, RService, RType, Value, answeredName, newForms, typeName } from 
 import { exploreKeyed } from "./keyed.js";
 import { exploreBdd } from "./e4.js";
 import { OrbitBound } from "./broker-orbit.js";
-import { type BrokersMode, type SearchInfo, searchInfo } from "./brokers.js";
+import { answersInStep, type BrokersMode, type SearchInfo, searchInfo } from "./brokers.js";
 import { Domains, Fresh, TraceFresh, searchFresh } from "./domains.js";
 import { ComponentImpl, NeedChoice, RuntimeErr, Send, Vars } from "./impl.js";
 import { Codec, GState, MonitorLayout, Msg, cloneState } from "./state.js";
@@ -68,6 +68,29 @@ export function faultBudgets(service: RService): FaultBudget[] {
   });
 }
 
+/** What a proof assumes of the parts around the component that the program does not say */
+export interface Assumption { assumption: "broker_places" | "one_state_per_key" | "one_request_per_key" | "answer_to_its_delivery" | "one_id_per_message" | "enqueue_identity" | "dead_letter_reported" | "answer_in_time"; ports: string[]; text: string }
+
+/** F9' (docs/design/f9-redelivery-proof.md): on a port with a broker the search has no refusal for want of a place of `max` (A1), and
+ *  each delivery of a message meets the state that the ones before it left (A5). Its runs have no copy, and no answer to another message,
+ *  that the program does not declare: the adapter keeps the requests of a key apart (A7), applies an answer to the delivery that it names (A8), and
+ *  gives each message an id of its own (A9), and hands over the broker's identity of each enqueue (A10). With `dead_letter`, `p~DeadLetter` is the report of the
+ *  broker's adapter that the message was given up (A6): the broker gives no other sign of it. And the `Ack` of the step that takes a delivery
+ *  comes in time (A11), with `dead_letter` or without: else the key is free while the component has the job again, or the broker never takes that `Ack` */
+export function assumptions(service: RService, impl: ComponentImpl): Assumption[] {
+  const has = (name: string) => (service.broker && Object.hasOwn(service.broker, name) ? service.broker[name] : undefined);
+  const ports = service.ports.filter((p) => has(p.name)).map((p) => p.name), dead = ports.filter((p) => has(p)!.deadLetter !== undefined);
+  const timely = ports.filter((p) => answersInStep(impl, p));
+  return ports.length ? [{ assumption: "broker_places", ports, text: `the consumer of ${ports.join(", ")} takes from its broker no more messages than the port has places for (max), so none is refused for want of a place` },
+    { assumption: "one_state_per_key", ports, text: `every delivery of a message on ${ports.join(", ")} meets the state that the deliveries before it left: with several instances of the component, they share the state of a key, or a key always goes to the same one` },
+    { assumption: "one_request_per_key", ports, text: `while a request of a key on ${ports.join(", ")} has no answer, the broker's adapter sends nothing else of that key, and no request that it gave up arrives later: one that did would be a copy of a message, or a message out of its order, which the program does not declare` },
+    { assumption: "answer_to_its_delivery", ports, text: `the broker's adapter on ${ports.join(", ")} applies each answer to exactly the delivery that it names, by the receipt that the broker gave with that delivery, and to no other when the broker does not have that one any more` },
+    { assumption: "one_id_per_message", ports, text: `where the messages on ${ports.join(", ")} have ids, no two messages have the same one` },
+    { assumption: "enqueue_identity", ports, text: `where the broker behind ${ports.join(", ")} gives each enqueue of a message an identity of its own, the adapter hands it over with each delivery and each report: a message that is sent again under its old id is then known from a late request` },
+    ...(dead.length ? [{ assumption: "dead_letter_reported" as const, ports: dead, text: `the broker's adapter on ${dead.join(", ")} reports each message that the broker gave up (${dead.map((p) => `${p}~DeadLetter`).join(", ")}): the runtime learns of it in no other way` }] : []),
+    ...(timely.length ? [{ assumption: "answer_in_time" as const, ports: timely, text: `on ${timely.join(", ")}, an Ack sent in the step that takes a delivery reaches the broker before that delivery's time ends, counted from the broker's send: hand-over, deferrals, step, commit, the wait behind an earlier message of its queue that has not settled, transport, retries and restarts; and the answer to one delivery does not end the time of another` }] : [])] : [];
+}
+
 /** Item 7: what `accelerate` did, when the search met a periodic timer:
  *  `jumps`, the chains of whole periods it skipped, in which nothing else could happen; `tails`, the firings, with
  *  something else possible in the period, whose later periods it took as one zone from the ceil(P / lag)-th on; `stepped`,
@@ -81,7 +104,7 @@ export interface Acceleration { jumps: number; tails: number; stepped: number; c
 /** `ms` (the time the check took) is only present when the `timing` option is set: without it, the result is the
  *  same, byte for byte, on every run and every machine. */
 export type CheckResult =
-  | { result: "proved"; states: number; transitions: number; ms?: number; properties: string[]; goals: string[]; faults?: FaultBudget[]; range?: string; tz?: RService["tz"]; acceleration?: Acceleration } & FrontendFacts
+  | { result: "proved"; states: number; transitions: number; ms?: number; properties: string[]; goals: string[]; faults?: FaultBudget[]; assumes?: Assumption[]; range?: string; tz?: RService["tz"]; acceleration?: Acceleration } & FrontendFacts
   | {
       result: "violation";
       kind: "property" | "send_outside_protocol" | "queue_full" | "missing_handler" | "runtime_error" | "deadlock" | "obligation" | "unreachable_goal" | "too_many_conversations";
@@ -134,7 +157,7 @@ export interface CheckOptions {
   /** add `ms`, the time the check took, to the result */
   timing?: boolean;
   /** filled with internal statistics of the search (for measurements; not part of the result) */
-  stats?: { states?: number; storeBytes?: number; payloadBytes?: number; jumps?: number; tails?: number; stepped?: number; periods?: number; /** item 7: its own counterexample was built by the pairs of Lemma R */ pairs?: boolean; /** item 7: the accelerated search stopped at a limit, and the one without acceleration ran */ again?: boolean; /** and what its tables still held then */ kept?: number; /** item 11, with time: the zones compared to find whether a successor is new */ compared?: number };
+  stats?: { /** `--brokers native`: how many steps of the rebuilt counterexample had to be looked for in the stored order (item3-proof.md, 9.2) */ looks?: number; /** the states of the first search and of the second, where the second ran (f9-redelivery-proof.md, "What the search forgets") */ second?: [number, number]; states?: number; storeBytes?: number; payloadBytes?: number; jumps?: number; tails?: number; stepped?: number; periods?: number; /** item 7: its own counterexample was built by the pairs of Lemma R */ pairs?: boolean; /** item 7: the accelerated search stopped at a limit, and the one without acceleration ran */ again?: boolean; /** and what its tables still held then */ kept?: number; /** item 11, with time: the zones compared to find whether a successor is new */ compared?: number };
   /** E4 (step 15): "bdd" checks with the BDD engine, for wide integer ranges (a subset of the language; see e4.ts) */
   engine?: "bdd";
   /** item 3 (docs/design/item3-proof.md): how the search treats brokers. Given, the result has `search`: the mode and,
@@ -204,8 +227,8 @@ export function explore(service: RService, impl: ComponentImpl, opts: CheckOptio
     if (r.ms !== undefined) r.ms = Date.now() - t0;
   }
   // a proof holds for the fault budgets declared: the result says which (an additive key)
-  const budgets = faultBudgets(service);
-  const out: CheckResult & Warned & Searched = r.result === "proved" ? { ...r, ...(budgets.length ? { faults: budgets } : {}), ...(service.tz ? { tz: service.tz } : {}), ...frontendFacts(service) } : r;
+  const budgets = faultBudgets(service), assumes = assumptions(service, impl);
+  const out: CheckResult & Warned & Searched = r.result === "proved" ? { ...r, ...(budgets.length ? { faults: budgets } : {}), ...(assumes.length ? { assumes } : {}), ...(service.tz ? { tz: service.tz } : {}), ...frontendFacts(service) } : r;
   const warnings = durableWarnings(service);
   // item 10: the code of each warning, in the same order (`warnings` stays a list of texts)
   if (warnings.length) { out.warnings = warnings.map((w) => w.text); out.warning_codes = warnings.map(({ code, values }) => ({ code, values })); }

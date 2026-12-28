@@ -10,6 +10,39 @@ breaking changes.
 
 ### Fixed
 
+- **`viz check --brokers native` could stop with an internal error on a program that has a violation.** On a `dedup` port with `redeliver`, `dead_letter` and
+  `max` above 1, when four or more jobs that are alike wait at the broker and another one was refused among them, the search found the violation
+  and could not rebuild its counterexample ("the replayed state at step ... differs from the state found by the search"). It does now. No verdict was wrong,
+  and the default mode was not concerned.
+- **A message that was never sent could count as taken by the peer.** The next message of a peer shows that it took what was sent before, so the
+  runtime takes that off the queue. It did so also with messages that still waited behind one with no answer: they were never sent, and nothing said so. For example, a
+  worker that sends progress and then `Ack`, whose broker sent the next job while the progress was on its way. They stay on the queue now, and are sent.
+- **The durable runtime could store a part of a step.** An error inside the runtime while it wrote a step (a full stack or no memory, say) left the instance stored as it was then,
+  or the whole step without the messages that it sent, so that the `Ack` of a job was never sent. Now nothing of such a step is stored but what it observed, and the same message runs again.
+  In process, without a store, it is open (B17 of docs/design/f9-redelivery-proof.md).
+- **A violation on a program with a broker could end as `inconclusive`** when a job with a date or an `ordered` value came back from
+  the broker, in a program with time or a timeline. The counterexample gave that value in the search's own form, so `viz run`
+  did not find the violation, and a second search began.
+- **`viz check` of a job with an instant or a timeline value on a port with `redeliver`** ends. Before, it ended in
+  `limit.state_budget` whatever the limit, also for a worker that always says `Ack`: any number of jobs that came late wait at the
+  broker, and the search kept each. It forgets them now as it forgets the others, since a waiting message has no instant of its own
+  (R0 of docs/design/f9-redelivery-proof.md). The number of states of such a program can differ.
+- **`viz check` could prove a program whose reply the runtime rejects for its timeline value.** The runtime checks a value of a
+  field `H[A..B]` when the message arrives, and rejects it when the counter has moved out of its window since it was sent. The
+  model had no such delivery. It has one now for every message with a timeline value, as it has for an instant
+  (`"late": true` in a trace). A program that needs a reply with a timeline value to arrive is no longer proved: the peer
+  has no more to say after a rejected reply, so the check gives an `obligation` or a `deadlock`. Let the peer
+  send a message without the value after the reply, and answer on that one (docs/spec.md, "Timelines").
+  A program can also fail with `queue_full` now: a client that goes on after its rejected message, with an answer still on its way
+  to it, can make the component send one more than the queue holds. A larger `queue` is enough if the client can go on a bounded
+  number of times; else let it wait for the answer. The check looks at more states, so one near its limit of states can end
+  `inconclusive`, and a program that failed before can show another violation first.
+  The runtime now treats such a rejection as it treats one for an instant: it keeps the id of the message where it keeps ids, so on a
+  `requires` port a retry with the same id is `discarded`. Before, the retry was `rejected` or, with its value in the window again, taken.
+  Over `serveDurable` that is a 200 in place of a 409, with the breach "a copy ... beyond the port's dup budget" where the port declares
+  no `dup`: a sender that wants the message taken sends it with a new id. Only senders outside VIZ are concerned: a component cannot send a
+  timeline value in 0.1.
+  The runtime holds no message past the queue any more after such a rejection: the step that would send it is refused with `queue_full`.
 - **`viz check` could say `proved` of a program with a violation, when an external is called inside `exists`, `all`, `count` or `sum`.** Each
   call is an event, and the calls come in the order of the entries of the map or set. The search explored every order of a `for`, but took an
   aggregate in the one order in which it stores the entries, sorted. So a property of the outcomes, such as `after ok(_) is true never
@@ -230,7 +263,10 @@ breaking changes.
   it. The same loss came where a redelivery was discarded by a timeout of the broker, given up or overtaken, and arrived
   after a later message. Both are played by `test/peer-worlds.ts`, which now has brokers, and ports with several budgets
   at once. A log that is read again repeats older messages too: with more than one message of a key without its `Ack`,
-  such a port needs `dedup` (L0-F21, open; docs/spec.md).
+  such a port needs `dedup` (L0-F21, open; docs/spec.md). On such a port no message of the
+  broker settles an `Ack` any more, which a log may not have taken yet: only the transport does (L0-F25). A log that reads its batch again
+  before a job is done sends that job once more after another one of its key: the job is answered from its record, and does not run twice. An operator who
+  sends such a job again under its old id has to give another `Enqueue-Id`, else it gets the old answer (docs/spec.md, "Brokers").
 - **A late message of a conversation that a contract timeout closed could settle a new one, with a peer that starts
   again.** A peer that is not a VIZ service may forget a conversation that ended and begin anew while the message that
   the timeout discarded is still on its way. The runtime now expects that message in the new conversation too.
@@ -478,6 +514,29 @@ breaking changes.
 
 ### Added
 
+- **The runtime plays the broker's part on a port with `redeliver`** (docs/spec.md, "Brokers"; docs/design/f9-redelivery-proof.md, section 9). Before, it never saw a dead letter, and could keep a
+  conversation for each key that it had seen. Now:
+  - a delivery has the message's id and the broker's count of its sends (`delivery`, `Delivery-Count`), and `enqueued`, `Enqueue-Id`, if the broker has one. **Id and count are required on a port with
+    `dead_letter`**: a delivery without them is refused with 400;
+  - `Ack` and `Nack` name the delivery that they answer (`answers` of `output`; `Answers-Id`, `Answers-Delivery`, `Answers-Enqueue`, `Answers-Stale`), and may be settled as `unknown` (200 with
+    `{"outcome": "unknown"}`) or refused (410);
+  - `deadLetter`, over HTTP `POST .../{Msg}/~DeadLetter`, reports a message that the broker ended. `p~DeadLetter` goes to the monitors, to the goals and to the trace;
+  - `places`, over HTTP `GET .../~places` and the header `Places`, says how many messages the adapter may ask for;
+  - what a broker does against its declaration is a breach: sends that never arrived past `loss`, a message sent again after its `Ack`, two messages of one key, one without a free place, one id for two messages;
+  - what a sound broker can do and the runtime cannot decide is told by `onNotice`: a message that came again after its `Ack` and did not run, for example;
+  - a delivery does not run where the broker does not have the message any more, by its answer to a `Nack`, and an `Ack` that is on its way can be the reason;
+  - where the next message of a key shows that the broker gave up the one before it, the event `p~DeadLetter` is made before that message is handled, and the later report is `ignored`; when the step of that message throws or is refused, a notice tells of the event;
+  - a timer that waits for room on a broker's queue is no longer lost where the settlement that asks for it again is not kept, or where the host's `schedule` throws at a settlement or at a step, in process, stored and over HTTP: the next settlement asks for it;
+  - a step that finds no room on the broker's queue while messages there are not settled is `deferred` with the reason `receipt` (503), and not refused as `queue_full`: a message of any port is to be sent again,
+    and a timer is asked for again once something settles;
+  - a dead letter that breaks a property is told by `onViolation`, and by `onNotice` or on the standard error where the host has none;
+  - **the adapter sends nothing further of a key while a request of it has no answer**, and applies an answer to exactly the delivery that it names (docs/spec.md has a check for that);
+  - **each message that a step sends to a broker is a request of its own**, also with `serveDurable`, which sent those of one step as one unit, whose `Ack` and `Nack` had no `Answers-*` headers. An `Ack` or a `Nack` that is handed again counts as no copy. Another message does, and one that is handed again
+    while a later one of its step waits is a new breach, "a copy out of place": no run of the model has it there. The option `copies` says that the adapter ignores a message that it has taken. The name of such a unit, for `settleUnit`, has the number of the message at its end;
+  - an `Ack` that the broker refuses is the breach `ack_refused` only if the step sent it that took the delivery: the time of the delivery may be over before the `Ack` of a later step comes;
+  - a breach that was told before under the same name (kind, port, key, id) is told as a notice, since it can be of another enqueue; and `dead_letter_inferred` is told too where the answer has no events (`authenticate`, `cors`, reads);
+  - a store with such an instance is refused at the start by a version that does not know the ledger (`runtime.stored_needs`), and an instance from before is converted when it is read;
+  - `viz openapi` describes all of this for a service with such a port.
 - **A violation says when it may come from a copy.** In the durable mode the violation of a refused step has `copy`, the message's id, when that id was taken before and no `dup` of the port is left.
 - **`viz openapi` (item 9, M4).** It prints the OpenAPI 3.1 description of a service over HTTP: the messages and reads that a
   client may send, the exact form of each value (dates included), the headers and the answers. The adapters' checks of a request's form and
@@ -650,9 +709,6 @@ breaking changes.
   program with time. Only `--brokers native` changes: without the option, and with `reference`, every output is the same,
   byte for byte. New test: `test/brokers-orbit.ts`. The document claimed counterexamples of the same length; they can differ
   by one step, and it now says when.
-- **F9', off and for review: a broker that redelivers until it takes the `Ack`, and `dead_letter N` as a count of deliveries
-  (docs/design/f9-redelivery-proof.md).** The step function has both rules, and no program can turn them on, so no output
-  changes. `test/f9-prime.ts` holds the rules, the proof's two statements and the list of the outputs that they would change.
 - **Acceleration of periodic timers: `viz check --accelerate` (item 7 of 0.2, milestones M1 to M5;
   docs/design/item7-proof.md).** Off by default; without it every output is as before, byte for byte. With it
   (`accelerate: true` in the library), the search with time skips the whole periods of a timer that re-arms itself in
@@ -1478,6 +1534,70 @@ breaking changes.
 
 ### Changed
 
+- **Broker ports: a program proved before may now be refused (F9'; docs/design/f9-redelivery-proof.md).** The broker of a port
+  with `redeliver` has a ledger that it alone writes, from what it sends and the answers that it takes, as an at-least-once broker
+  does:
+  - *It sends a message again until it takes the `Ack`*, and not only until the component sends it: after a lost `Ack`, after a
+    contract's `Nack -> Done`, and when no answer comes in its time. For one `dup` it does so past a job or an answer on its way
+    too.
+  - *`dead_letter N` counts the broker's sends of a message*, and not the `Nack`s of its handlers. A send that is lost, not
+    answered, rejected or answered from a `dedup` record counts; a copy that the network makes does not.
+  - *A refused message leaves the component free.* The place of `max` is free when the component sends the `Nack`, so it may have
+    other jobs before the same one comes again, and any number of refused jobs may wait. The broker sends only where there is a
+    place, so nothing is refused on such a port.
+  - *The dead letter is told by the broker's adapter*, and may come later than the last `Nack`, with other jobs in between.
+  - *A message has one answer for each delivery, and none when the broker is done with it.* A late `Ack` or `Nack` has no effect
+    on the next message of its key. While the broker has a message it sends no other with that key.
+
+  Two new errors: `type.dead_letter_needs_redeliver`, for `dead_letter` without `redeliver` on the port (add it: a broker that
+  gives a message up has sent it again before); and `type.broker_second_message`, for a contract that takes a message while an
+  earlier one of the conversation has no `Ack` or `Nack` (remove the transition: a copy needs none; for jobs worked on together,
+  give each a key of its own).
+
+  A result `proved` on such a port has the new key `assumes`, with the duties of the adapter: it asks the broker only when the
+  port has a place (`broker_places`); every delivery of a message meets the state that the ones before it left
+  (`one_state_per_key`); it has one request of a key at a time (`one_request_per_key`); it applies an answer to the delivery that
+  it names, and to no other (`answer_to_its_delivery`); no two messages have one id (`one_id_per_message`); it hands over
+  the broker's identity of each enqueue, where there is one (`enqueue_identity`); with
+  `dead_letter`, it reports each message that the broker gave up (`dead_letter_reported`);
+  and the `Ack` of the step that takes a delivery reaches the broker before that delivery's time ends, where the answer to one delivery does not end the time of another (`answer_in_time`).
+
+  An `Ack` that a later step sends than the one that took the delivery may come too late, with no `loss`: the broker sends the message again, or gives it up after the last delivery, so a dead letter can follow the `Ack` in a counterexample.
+  The broker may still take that `Ack` afterwards, while the component has the message again. The next message of the key can then come and be rejected. This is so with `redeliver` alone too. In a trace these steps are `lose` of the `Ack`, and `env_receive` with `"late_ack": "taken"`.
+
+  Every result that changes is of one of these kinds:
+
+  | Your program | Before | After | Why, and what to do |
+  |---|---|---|---|
+  | `never p~DeadLetter`, and a counter in the component that is one for all the jobs | proved | violation | another job uses up the tries. Count by key, or in a component `per` key, as `examples/queue-worker` does now |
+  | `never p~DeadLetter`, and: `loss` for every `Ack`; a `Nack` answered again from the `dedup` record; or a contract with `Nack -> Done` | proved | violation | those sends count |
+  | `never p~DeadLetter`, and a worker that answers in a later step, or not at all | proved | violation | the broker does not wait for ever. Answer `Ack` in the step that takes the message (a `Nack` counts as a try), or leave the property out |
+  | A worker that sends `Ack` in a later step, and a property of the order of a job, its answers and the next job of its key, such as `for each k: after p[k]!Nack never p[k]?Note` | proved | may be a violation | the broker sent the job again before it took the `Ack`, and takes the `Ack` while the worker has the job again. Send the `Ack` in the step that takes the message |
+  | `p?Job(b) precedes each p~DeadLetter(b)`, with no key | proved | may be a violation | another job with the same `b` comes in between. Say it by the key: `for each k: p[k]?Job(b) precedes each p[k]~DeadLetter(b)` |
+  | `Ack` and then `Nack` for one delivery, or two `Nack`s; a property about `p~DeadLetter` | violation | proved, or a violation some steps later | they are one answer, the first that the broker takes |
+  | `never p~Refused` | violation | proved, or a failure that comes later in the program, such as a `queue_full` | the broker sends only where the port has a place |
+  | `for each k: p[k]?Job(b) precedes each p[k]~DeadLetter(b)`, and a worker that answers in a later step | proved | violation | the broker gives a job up, and sends the next of its key while the component still works |
+  | a component that never answers, with `dead_letter 1` | deadlock, or an obligation not met | proved, or a violation some steps later | the broker still has the job to give up, and then sends the next. To have the warning back, ask for the answer: `for each k: after p[k]?Job respond p[k]!Ack or p[k]!Nack` (in a component `per` key, without the `for each`) |
+  | a component of all the keys that keeps a job without an answer, with `redeliver` alone or with a delivery left; or, also with `dead_letter 1`, one that does not send a second answer that the contract has after the `Ack` | proved, or `inconclusive` | deadlock | its places of `max` stay taken, and the broker sends only where there is one, if no other port has a client that may still send. Answer each job |
+  | a component `per` key that answers `Nack`, with `redeliver` alone or with a delivery left, and a client of another port that waits for an answer | proved | deadlock | the broker keeps the message, so no new one of that key comes, and it need not send the old one again. Answer the client |
+  | a worker that sends `Ack` in a later step, with `redeliver` alone, on a contract in which the client has another message after the `Ack`, and a worker that waits for it and does not take the job again | proved | deadlock | the broker may never take that `Ack`: it sends the job again, the worker rejects it, and the client's next message never comes. Send the `Ack` in the step that takes the job, or let the contract and the worker take the job again there |
+  | a `goal` that only a lost `Ack` reaches | `unreachable_goal` | proved | the `Ack` can be lost |
+  | a `queue_full` that came from a redelivery past the `Ack` | violation | another result | the broker is done with the message |
+  | a property that a dead letter broke, in a program that also answers outside the protocol | violation | `send_outside_protocol`, some steps later | that dead letter is gone, and the other fault shows |
+  | a second answer outside the protocol, with `loss` | `send_outside_protocol` | violation of the property | both are true; the other one shows when you correct the first |
+  | a message with a field of type `time`, or a contract in which the broker may send while the last answers are on their way | any result | may be `inconclusive` | the search may not end (docs/limitations.md) |
+  | jobs with the keys of other jobs in their bodies, and a goal or a property that only a job which the broker does not send would reach or break | `unreachable_goal`, or proved | may be `inconclusive` | such a step is not taken for a real one, and the search that looks for a real one may not end (docs/limitations.md) |
+
+  A program whose states ran out may now have a result, and one with many jobs that wait for an answer may run out. Of 46 broker
+  programs of the examples, tests and benchmarks 30 have the same result (29 in the native mode), and of 420 random ones that
+  both take 263 (264 in the native mode; section 5 of the document has the tables of both). A program without `redeliver` or `dead_letter` has the same output, byte for byte, but for one kind: a contract with
+  `read`, in a program without `time`, where a read broke a property in a state that is already a deadlock, or in which a `respond` is owed. `viz check` now
+  names the deadlock or the obligation, one step earlier, as `viz run` did. Correct that one, and the property is looked at again. A
+  counterexample on a broker port can be longer than the shortest one. New tests: `test/f9-prime.ts`, `test/broker-ledger.ts`.
+
+  The generated code has the broker's part too (section 9 of the document).
+- **The spec's row of a partitioned log is an approximation, and says so** (docs/spec.md, "Brokers"). A consumer that starts again from its last committed
+  offset gets every message after it again, of every key, acknowledged ones too. That rewind across keys is not in the model; it is planned for 0.4.
 - **A step of `serveDurable` with a large message takes about two thirds of the time and of the memory.** The canonical text of a record
   that was read is the store's own, while the record is not changed, where each hash and each check made it again; and a text is written and hashed
   in pieces. For a message of 5 MB that is taken and sent on, over the engine, a step takes 1.2 s instead of 2.0 and allocates 0.8 GB instead of 1.3;

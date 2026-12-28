@@ -60,7 +60,9 @@ export interface CommitRecord {
   hstate: string; // the SHA-256 of the state record it wrote (see `prepare` for the one field it leaves out)
 }
 /** `O(x, v, c, j)`, j = 1..n (2.1) */
-export interface OutboxEntry { kind: "outbox"; v: number; c: CommitId; j: number; queue: Queue; message: Json }
+/** `alone`: the message is a unit of its own (Q1 of durable-proof.md, on a port with `redeliver`), and not one unit with the others that its commit put
+ *  on its queue. It is a fact of the entry, so every run hands the same units, under any version of the program */
+export interface OutboxEntry { kind: "outbox"; v: number; c: CommitId; j: number; queue: Queue; message: Json; alone?: true }
 export type StoredRecord = CommitRecord | OutboxEntry;
 export const keyOf = (r: StoredRecord): RecordKey => (r.kind === "commit" ? commitKey(r.v, r.c) : outboxKey(r.v, r.c, r.j));
 

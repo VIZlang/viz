@@ -29,9 +29,9 @@ export class OrbitBound extends Error {
  *  one by its rank in the whole state: raw, their text order is not their rank order, and two states of one canonical form
  *  would get two representatives. */
 export function signature(c: Conv, rank: (y: string) => number): string {
-  const msg = (m: Msg | null | undefined) => (m ? [m.m, m.d ?? 0, m.id === undefined ? 0 : 1,
+  const msg = (m: Msg | null | undefined) => (m ? [m.m, m.d ?? 0, m.g ?? 0, m.l ?? 0, m.id === undefined ? 0 : 1,
     m.a.map((x) => (typeof x !== "string" ? x : x[0] === "#" ? "#" : x[0] === "~" ? `~${rank(x)}` : x))] : 0);
-  return JSON.stringify([c.mv, c.ev, c.o, c.ci.map(msg), c.co.map(msg), msg(c.last), msg(c.rd), c.nk ?? -1]);
+  return JSON.stringify([c.mv, c.ev, c.o, c.ci.map(msg), c.co.map(msg), msg(c.last), msg(c.rd), c.nk ?? -1, c.gu ?? 0]);
 }
 
 /** A name the signature leaves out: an opaque value, or a message id (a number). */
@@ -81,7 +81,8 @@ class Rest {
     };
     return same(all, (e) => e.names, (e, f) => [e.color, e.names.map(f)])
       && same(this.s.px ?? [], (m) => opaqueIn(m.a), (m, f) => [m.n, m.r, m.a.map((x) => (isOpaque(x) ? f(x) : x))])
-      && (this.s.uk ?? []).every((ks) => same(ks, (k) => opaqueIn(k), (k, f) => (isOpaque(k) ? f(k) : k)));
+      && (this.s.uk ?? []).every((ks) => same(ks, (k) => opaqueIn(k), (k, f) => (isOpaque(k) ? f(k) : k)))
+      && (this.s.wk ?? []).every((ks) => same(ks, (k) => opaqueIn(k), (k, f) => (isOpaque(k) ? f(k) : k)));
   }
 
   /** What tells the names apart before the conversations do: where in the rest of the state each is. `values`: the opaque
@@ -95,6 +96,7 @@ class Rest {
     if (isOpaque(s.ik)) put(s.ik, "instance");
     s.dd?.forEach((r, i) => { if (isOpaque(r.k)) put(r.k, `record ${i}`); put(r.id, `record ${i}`); r.r.forEach((m, j) => namesOf(m).forEach((x, k) => put(x, `record ${i} ${j} ${k}`))); });
     s.uk?.forEach((ks, i) => ks.forEach((k) => { if (isOpaque(k)) put(k, `used ${i}`); }));
+    s.wk?.forEach((ks, i) => ks.forEach((k) => { if (isOpaque(k)) put(k, `forgotten ${i}`); }));
     s.px?.forEach((m) => m.a.forEach((x, i) => { if (isOpaque(x)) put(x, `memo ${m.n} ${m.r} ${i}`); }));
     return new Map([...at].map(([x, what]) => [x, what.sort().join("; ")]));
   }

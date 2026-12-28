@@ -1547,7 +1547,8 @@ lazy receipt made, and a pending finding as any other.
 **A unit's name.** It is the version and the id of the commit that sent the unit, with the unit's queue, its port and, on a
 keyed port, its conversation: `U:v:port:h:c`, where `h` is the SHA-256, in hexadecimal, of the canonical JSON of
 `[S, queue]`, `S` the id of the store. A unit is what one commit wrote on one queue (durable-proof.md 3.5), and no more
-than what is left of it once a step has settled a part.
+than what is left of it once a step has settled a part. On a port with `redeliver` each message is a unit of its own (Q1 of
+durable-proof.md, as amended), so the name has the number of the entry too: `U:v:port:h:c:j`.
 
 - *It is the same whatever is left, in every run.* Each outbox entry `O(x, v, c, j)` of the unit holds `v`, `c` and its
   queue, and no commit changes an entry: a settlement changes its status in the manifest alone (durable-proof.md 2.2). So
@@ -1558,7 +1559,8 @@ than what is left of it once a step has settled a part.
 - *It is the unit's own, unless two hashes collide.* Take two units of the store, of any instances and at any two times.
   If two commits sent them, their ids differ, a run using each value of its counter once and two runs drawing different
   nonces (NU), and so do their names: the version, the port and the hash hold no `:` and the commit id is all the rest. If
-  one commit sent both, their queues differ, since what one commit wrote on one queue is one unit, and canonical JSON
+  one commit sent both, their queues differ, since what one commit wrote on one queue is one unit, or, where each message
+  goes alone, units with different `j` (the commit id has no `:`, so a name with `j` is none without it); and canonical JSON
   writes two different queues in two ways; if they are of two ports, the names differ by the port. There remain two
   conversations of one port, in one commit: their names differ unless SHA-256 collides on the two texts. So what is
   assumed is that it does not, between the queues of one commit only. The runtime checks the part of it that it can: a
@@ -1598,7 +1600,8 @@ than what is left of it once a step has settled a part.
 
 Nothing is stored for it: the entries have held these since the first form of the store.
 
-**One finding per unit.** The copies of one unit handed again beyond the port's `dup` budget are one finding, with an id
+**One finding per unit.** (An answer to a broker is no copy, and a copy *out of place* on a broker's port has an id of its
+own, by its kind: durable-proof.md, Theorem 1'.) The copies of one unit handed again beyond the port's `dup` budget are one finding, with an id
 computed from the instance, the port, the conversation and the unit's name (`f-…`, as Q10's findings have it from the
 ids of a request: PO11 (ii) of po11-proof.md), so with the same id and the same text at every count and in every run, and
 another for a replay's copy, which is another unit. It is recorded by the count that first goes

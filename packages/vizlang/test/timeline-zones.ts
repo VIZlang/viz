@@ -34,7 +34,7 @@ function reference(svcSrc: string, compSrc: string, top = 10): { found: string |
     const s = queue[q];
     const acts: Action[] = [];
     for (const a of sem.enabled(s, ints)) {
-      if (a.type === "deliver") {
+      if (a.type === "deliver" && !a.late) {
         // the window fields of the head of the queue: every offset
         const pi = service.ports.findIndex((p) => p.name === a.port);
         const head = s.ci[pi][a.index ?? 0];
@@ -222,6 +222,9 @@ console.log("[an HTLC-style program]");
   const trace = back.result === "violation" ? back.steps.map((s) => s.action) : [];
   line(back.result === "violation" && back.kind === "send_outside_protocol" && trace.some((t) => /moves back/.test(t)),
     `back 6 max 1 catches the program that assumes growth: ${brief(back)}${trace.length ? `\n      ${trace.join("\n      ")}` : ""}`);
+  // the smallest move back, which is all that this line has
+  const one = check(htlcSvc(" back 1 max 1"), htlcComp);
+  line(one.result === "violation" && one.kind === "send_outside_protocol" && one.steps.some((s) => /moves back/.test(s.action)), `back 1 max 1 catches it too: ${brief(one)}`);
 }
 
 

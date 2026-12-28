@@ -66,7 +66,8 @@ function aboutOf(name: string, args: readonly unknown[]): string {
     const [a, b] = args, of = `of '${String(a)}'`, ids = (h: unknown) => (h as { messages: { id: string }[] }).messages.map((m) => `'${m.id}'`).join(", ");
     switch (name) {
       case "onBreach": return `on a breach ${of}: ${(b as string[]).map(unkeyed).join("; ")}`;
-      case "onViolation": { const v = b as { kind: string; property?: string; code?: string }; return `on a refusal ${of}: ${v.kind}${v.property ? ` of '${v.property}'` : ""}${v.code ? ` [${v.code}]` : ""}`; }
+      case "onViolation": case "onBroken": { const v = b as { kind: string; property?: string; code?: string }; return `on a refusal ${of}: ${v.kind}${v.property ? ` of '${v.property}'` : ""}${v.code ? ` [${v.code}]` : ""}`; }
+      case "onNoted": return `on the notice ${of}: ${String(b)}`;
       case "onNotice": return `on the notice: ${String(a)}`;
       case "onUnknown": case "onDeferred": return `on the messages ${ids(b)} ${of}`;
       case "transport": return `on the messages ${ids(a)} of '${(a as { entity: string }).entity}'`;
@@ -150,6 +151,9 @@ function heldCalls(given: object, option: string): object {
   heard.add(held);
   return held;
 }
+
+/** F9': what a host without `onViolation` is told of a dead letter that broke a property */
+export const brokenBy = (entity: string, v: { property?: string; message?: string }): string => `a dead letter of '${entity}' broke the property '${v.property}': ${v.message}`;
 
 /** gives a notice to the host's `onNotice`: a notice only, so one that throws cuts nothing: its error is written to standard
  *  error, with the notice, which the host may not have. (`host` is one of `calledSafely`, which hears a promise that rejects) */

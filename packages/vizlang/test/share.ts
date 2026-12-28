@@ -18,8 +18,9 @@ import { parse } from "../src/lang/parser.js";
 import { buildModel } from "../src/lang/typecheck.js";
 import { ComponentImpl, DslComponent } from "../src/check/impl.js";
 import { exploreKeyed } from "../src/check/keyed.js";
-import { Action, Conv, Msg, NEW_TEXTS_PAIRWISE, Semantics, State, apart, newTexts, shareHooks } from "../src/run/step.js";
+import { Action, Conv, Msg, NEW_TEXTS_PAIRWISE, Semantics, State, shareHooks } from "../src/run/step.js";
 import { eachMutant } from "./mutant.js";
+import { textsOfQueues } from "./new-texts.js";
 
 let failed = 0, passed = 0;
 const line = (ok: boolean, what: string) => { if (ok) passed++; else { failed++; console.log(`  FAIL ${what}`); } };
@@ -35,10 +36,10 @@ const wrongCopy = (copy: typeof shareHooks.copy): string => {
   const s = { v: { n: 1 }, mv: ["S"], ev: ["T"], ci: [[m]], co: [[]], last: [m], fb: [1], mon: [0, ["#1"]], goal: [2] };
   // (each optional key of State and of Conv: a key added to either and not to these does not compile)
   const parts: Required<Omit<State, keyof typeof s>> = {
-    cv: [[c as Conv]], ik: "#1", dd: [{ p: 0, k: "#1", id: 1, r: [m] }], uk: [["#1"]], fg: ["x"], px: [["f"]] as unknown as Required<State>["px"], now: 3, tm: [null, 1], tc: [[2]],
+    cv: [[c as Conv]], ik: "#1", dd: [{ p: 0, k: "#1", id: 1, r: [m] }], uk: [["#1"]], wk: [["#1"]], wl: [1], fg: ["x"], px: [["f"]] as unknown as Required<State>["px"], now: 3, tm: [null, 1], tc: [[2]],
     dk: { t: [1], h: [null], ta: [null] }, tl: { h: [1], r: [2] },
   };
-  const own: Required<Omit<Conv, keyof typeof c>> = { te: 4, rd: m, nk: 2 };
+  const own: Required<Omit<Conv, keyof typeof c>> = { te: 4, rd: m, nk: 2, gu: 1 };
   const states: [string, unknown][] = [["a plain state", s], ["a keyed state", { ...s, cv: [[c, c]] }],
     ["a keyed state with a conversation that is not open", { ...s, cv: [[{ ...c, o: 0, k: "#2", mv: "T", ev: "S", ci: [], last: null }, c], []] }]];
   for (const [k, x] of Object.entries(parts)) states.push([k, { ...s, [k]: x }], [`${k}, keyed`, { ...s, cv: [[c]], [k]: x }]);
@@ -232,53 +233,10 @@ service X { provides p: C  external pure ok(x: int[0..1]): bool  external other(
     line(ok, `an external answered with -0 (${how}): the handler, the calls, the memo, the state and the events see 0 (${r.k}; answers ${seen.map((x) => (Object.is(x, -0) ? "-0" : String(x))).join()}; state ${r.k === "ok" && negZero(r.state) ? "holds -0" : "clean"}; calls ${r.k === "ok" && negZero(r.calls) ? "hold -0" : "clean"})`);
   }
 }
-// item 11 (docs/design/item11-target.md, 2.2): `newTexts` lists the indexes a set of the texts seen so far lists, on
-// random queues of messages built as the semantics builds them and as a host's component may fill them: the same
-// names and values often (so that texts repeat), keys in other orders, undefined and missing keys, -0, NaN,
-// infinities, nested arrays and objects, a Date, a toJSON. Short queues take the comparison pair by pair; queues
-// about the bound `NEW_TEXTS_PAIRWISE` (both sides of it) and longer ones the set of texts.
+// the messages that may be taken out of order: `newTexts` (new-texts.ts)
 {
-  let seed = 0x7e475;
-  const rnd = () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-  const pick = <T,>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)];
-  const vals: unknown[] = ["#1", "#2", "x", "", 0, -0, 1, 2.5, true, false, null, undefined, NaN, Infinity, [1], [], { a: 1 }, new Date(0), { toJSON: () => "#1" }];
-  const arg = () => (rnd() < 0.8 ? pick(vals.slice(0, 11)) : pick(vals));
-  const msg = (): Msg => {
-    const m: Record<string, unknown> = {};
-    const keys = rnd() < 0.85 ? ["m", "a", "d", "id"] : pick([["a", "m", "d", "id"], ["m", "id", "a", "d"], ["m", "a"], ["id", "m", "a"]]);
-    for (const k of keys) {
-      if (k === "m") m.m = pick(["A", "B"]);
-      else if (k === "a") m.a = Array.from({ length: Math.floor(rnd() * 3) }, arg);
-      else if (k === "d") { if (rnd() < 0.3) m.d = 1; else if (rnd() < 0.1) m.d = undefined; }
-      else if (rnd() < 0.3) m.id = pick([1, 2, -0, 0]); else if (rnd() < 0.05) m.id = undefined;
-    }
-    return m as unknown as Msg;
-  };
-  let queues = 0, wrong = 0, wrongApart = 0, firstWrong = "";
-  const B = NEW_TEXTS_PAIRWISE, lengths = [B - 1, B, B + 1, B + 2, 2 * B];
-  let longQueues = 0;
-  for (let i = 0; i < 22500; i++) {
-    const long = i >= 20000;
-    const qu = Array.from({ length: long ? lengths[i % lengths.length] : Math.floor(rnd() * 6) }, msg);
-    if (qu.length > B) longQueues++;
-    const want: number[] = [];
-    if (qu.length) {
-      const seen = new Set([JSON.stringify(qu[0])]);
-      for (let k = 1; k < qu.length; k++) { const t = JSON.stringify(qu[k]); if (!seen.has(t)) { seen.add(t); want.push(k); } }
-    }
-    const got: number[] = [];
-    newTexts(qu, (k) => got.push(k));
-    queues++;
-    // `apart`, of a queue in order: an index left out is one whose take leaves the queue that the take before it leaves, and no other is
-    // left out; with `head`, index 1 is there too
-    const texts = qu.map((m) => JSON.stringify(m)), left = (k: number) => JSON.stringify(texts.filter((_t, j) => j !== k));
-    const all = texts.map((_t, k) => k).slice(1), one: number[] = [], two: number[] = [];
-    apart(qu, false, (k) => one.push(k));
-    apart(qu, true, (k) => two.push(k));
-    if (JSON.stringify(one) !== JSON.stringify(all.filter((k) => left(k) !== left(k - 1))) || JSON.stringify(two) !== JSON.stringify(all.filter((k) => k === 1 || left(k) !== left(k - 1)))) wrongApart++;
-    if (JSON.stringify(got) !== JSON.stringify(want)) { wrong++; firstWrong ||= `${JSON.stringify(qu)}: ${JSON.stringify(got)} for ${JSON.stringify(want)}`; }
-  }
-  line(wrong === 0 && longQueues === 1500, `newTexts lists what a set of texts lists, on ${queues} random queues, ${longQueues} longer than ${B} (${wrong} differ${firstWrong ? `; the first: ${firstWrong}` : ""})`);
+  const { queues, longQueues, wrong, firstWrong, wrongApart } = textsOfQueues(22500);
+  line(wrong === 0 && longQueues === 1500, `newTexts lists what a set of texts lists, on ${queues} random queues, ${longQueues} longer than ${NEW_TEXTS_PAIRWISE} (${wrong} differ${firstWrong ? `; the first: ${firstWrong}` : ""})`);
   line(wrongApart === 0, `apart leaves out the takes that leave the queue of the take before, and no other, on the same queues (${wrongApart} differ)`);
 }
 

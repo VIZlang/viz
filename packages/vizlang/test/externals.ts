@@ -224,6 +224,8 @@ function agreePure(name: string, s: string, c: string, want: "proved" | "violati
   const renamed = pureComp("if y == none { y = r } else if x == none { if ok(r) { x = r }  y = none }", "if x != none and r == x and not ok(r) { send up!Bad }", "", "  var x: Res\n  var y: Res\n");
   agreePure("a value renamed between its two calls (pure)", pureSvc(true), renamed, "proved", 7);
   agreePure("the same, not pure", pureSvc(false), renamed, "violation", 7);
+  // a property sees the outcome of each call, also after one that the memo answered in the same handler
+  agreePure("the outcome of a call after one that the memo answered (pure)", pureSvc(true, "  property sure: never big(_) is false\n"), pureComp("if ok(r) and ok(r) { if big(1) { } }"), "violation");
   // the trace marks a call answered from the memo, and viz run takes no result for it
   const r = check(pureSvc(true), pureComp("if ok(r) { x = r }", "if r == x and ok(r) { send up!Bad }", "", "  var x: Res\n"));
   const steps = r.result === "violation" ? r.steps : [];
