@@ -1963,9 +1963,8 @@ export class DurableRuntime {
       refusal = { e };
     } finally {
       this.cap.delete(x);
-      failed = release();
       // (no step is kept: a timer that waited for a settlement waits still)
-      if (!committed || thrown !== undefined || refused(answer)) this.inner.toWaiting(x, waited);
+      try { failed = release(); } finally { if (!committed || thrown !== undefined || refused(answer)) this.inner.toWaiting(x, waited); }
     }
     if (refusal) {
       // no step, nothing committed: what x owes, or the settlements that waited for the window (one a notice answered,
@@ -2218,10 +2217,16 @@ export class DurableRuntime {
   /** what each commit on the aged port `port` past its stored ξ at the reading `r` added (its ids), with its τ and σ̂_c:
    *  the groups that leave once the model keeps none of their records (3.2) */
   private expired(P: Payload, port: string, r: number): { ids: string[]; t: number; s: number }[] {
-    const out = entriesOf(P.index, port).filter((e) => e.x !== undefined && past(r, e.x)).map((e) => ({ ids: e.ids, t: e.t!, s: e.s! }));
-    const pre = own(P.aged, port)?.pre;
-    if (pre && past(r, pre.x)) out.push({ ids: pre.ids, t: pre.t, s: pre.s });
+    const es = entriesOf(P.index, port), pre = own(P.aged, port)?.pre, leaving = this.ownIds(es, pre, r);
+    const out = es.filter((e) => e.x !== undefined && past(r, e.x)).map((e) => ({ ids: leaving(e.ids), t: e.t!, s: e.s! }));
+    if (pre && past(r, pre.x)) out.push({ ids: leaving(pre.ids), t: pre.t, s: pre.s });
     return out;
+  }
+  /** of the ids of an expired group, those that leave with it at the reading `r`: not one that a commit within its own age took too (a broker sends an id again, and
+   *  each delivery is a commit). Such an id, and its record, leave with the last commit that names it (L9a) */
+  private ownIds(es: IndexEntry[], pre: AgedState["pre"], r: number): (ids: string[]) => string[] {
+    const live = new Set([...es.filter((e) => e.x === undefined || !past(r, e.x)).flatMap((e) => e.ids), ...(pre && !past(r, pre.x) ? pre.ids : [])]);
+    return (ids) => ids.filter((id) => !live.has(id));
   }
   /** whether the aged port `port` holds what a run without the option left: an entry of the index with no stored ξ, or
    *  an id seen with no entry that no stamp holds (3.2) */
@@ -2593,9 +2598,10 @@ export class DurableRuntime {
         const inEntries = new Set(es.flatMap((e) => e.ids));
         const loose = [...this.seenIds(inst, mon, port, a.pi)].filter((id) => !inEntries.has(id) && !(st.pre?.ids.includes(id) ?? false));
         if (loose.length) st.pre = st.pre ? { ids: [...st.pre.ids, ...loose], t: Math.max(st.pre.t, r), x: Math.max(st.pre.x, xi), s: Math.max(st.pre.s, st.sh) } : { ids: loose, t: r, x: xi, s: st.sh };
+        const leaving = this.ownIds(es, st.pre, r);
         const groups: { ids: string[]; t: number; s: number; key?: RecordKey }[] = [
-          ...es.filter((e) => past(r, e.x!)).map((e) => ({ ids: e.ids, t: e.t!, s: e.s!, key: e.key })),
-          ...(st.pre && past(r, st.pre.x) ? [{ ids: st.pre.ids, t: st.pre.t, s: st.pre.s }] : []),
+          ...es.filter((e) => past(r, e.x!)).map((e) => ({ ids: leaving(e.ids), t: e.t!, s: e.s!, key: e.key })),
+          ...(st.pre && past(r, st.pre.x) ? [{ ids: leaving(st.pre.ids), t: st.pre.t, s: st.pre.s }] : []),
         ];
         if (!groups.length) { setEntries(index, port, es); setEntries(aged, port, st); continue; }
         // the 0.1 instance's ids and records (a `dedup` port), dropped as its prune drops them
@@ -3268,8 +3274,7 @@ export class DurableRuntime {
       refusal = { e };
     } finally {
       this.cap.delete(x);
-      failed = release();
-      this.inner.toWaiting(x, waited); // (until the host is asked for them, below)
+      try { failed = release(); } finally { this.inner.toWaiting(x, waited); } // (until the host is asked for them, below)
       // (the expectation moved: the settlement is committed, whatever threw after it)
       if (of && m.expect !== before) {
         this.operatorUnits[as]++;
@@ -3475,8 +3480,7 @@ export class DurableRuntime {
       }
     } finally {
       this.cap.delete(x);
-      release();
-      this.inner.toWaiting(x, waited); // (until the host is asked for them, below)
+      try { release(); } finally { this.inner.toWaiting(x, waited); } // (until the host is asked for them, below)
     }
     if (unknown) {
       // the attempt reported is this one: a host's wake from the notice may hand the unit again (a new `p.h`)

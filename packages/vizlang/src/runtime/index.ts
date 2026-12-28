@@ -708,7 +708,7 @@ type Entry = "receive" | "fire" | "timeout" | "tick" | "settle" | "read";
  *  `onBreach`). `outer`: the entry this one is nested in (a `tick` or `settle` taken from `output`), whose
  *  restriction still holds while this one runs and after it is done (`exclusive`). `met`: what the host's functions
  *  called after the commit threw; `taken`: the delivery, and the error thrown all the same (`Runtime.takenDespite`) */
-interface Hold { p: "step" | "out" | null; /** the step writes the instance, or has, and what it made is not handed over: an error now leaves it half made */ half?: boolean; outer?: Hold; cut?: { e: unknown }; met?: Met[]; taken?: { e: unknown; d: Delivery } }
+interface Hold { p: "step" | "out" | null; /** the step writes the instance, or has, and what it made is not handed over: an error now leaves it half made */ half?: boolean; /** the timers, by their names, that this entry gave the host */ handed?: Set<string>; outer?: Hold; cut?: { e: unknown }; met?: Met[]; taken?: { e: unknown; d: Delivery } }
 /** an error, `e`, of the host's function `hook`, called with `args` once the step was taken: it cuts nothing of the work that is left */
 interface Met { hook: string; args: unknown[]; e: unknown }
 
@@ -1264,8 +1264,8 @@ export class Runtime {
       if (hold.half) this.halves.add(entity); else this.halves.delete(entity);
       if (hold.cut) this.cuts.set(entity, hold.cut); else this.cuts.delete(entity);
       if (hold.taken) this.despite.set(entity, hold.taken); else this.despite.delete(entity);
-      // (an entry that threw may have asked for the timers that wait in a step that is not kept)
-      if (!ended) this.toWaiting(entity, waits);
+      // (an entry that threw may have taken the timers that wait from their list, and asked the host for none of them, or for some)
+      if (!ended) this.toWaiting(entity, waits.filter((name) => !hold.handed?.has(name)));
     }
   }
 
@@ -2604,6 +2604,8 @@ export class Runtime {
     if (w && !w.size) this.waits.delete(t.entity);
     this.giving = { t, waited: waited || had };
     try { call(); } catch (e) { this.unarmed(t); throw e; } finally { this.giving = was; }
+    // (it had its turn: the host has it, or `unarmed` put it back. An entry that throws after this leaves it so)
+    for (let h = this.holds.get(t.entity); h; h = h.outer) (h.handed ??= new Set()).add(this.nameOf(t));
   }
   /** whether `t`, which the host is given now, waited for a settlement until then */
   waited(t: Scheduled): boolean { const h = this.giving; return !!h?.waited && h.t.entity === t.entity && h.t.generation === t.generation && this.nameOf(h.t) === this.nameOf(t); }

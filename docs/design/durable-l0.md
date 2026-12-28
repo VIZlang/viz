@@ -160,7 +160,7 @@ returns (or throws), by induction over the entries of section 2.3.
   the ids, since ids leave with the retention, Q10, and a message sent again after its end leaves the number that it had, f9-redelivery-proof.md 9.6; found by a loop over them: a spread
   of them as call arguments would throw with many ids kept) and `forget` puts back what was there unless the step commits
   (`att.committed`); since no other entry runs on the instance in between (`exclusive`), the removed id is the last
-  numbered, and the numbers stay distinct. (An instance stored by an earlier version may have two ids with one number. Each new number is past both, and a message sent again after its end leaves the one that it shares.)
+  numbered, and the numbers stay distinct. (An instance stored by an earlier version may have two ids with one number. Each new number is past both, and a message sent again after its end leaves the one that it shares. The record under that number goes with it, and it can be the record of the other id: a redelivery of that one then finds none, and its job runs again. Such an instance does not say whose record it is.)
 - **I5 (conversations).** Every conversation of `state` has `o = 1` or a non-empty `co`, or on a port with `redeliver` a message `rd` that its broker keeps. `tidy` (called by
   `Semantics.step` after every `ok` step and by `settleIn`) keeps exactly those with `o = 1`, or `ci` or `co`
   non-empty, or such an `rd`, and `ci` is empty (I1).
@@ -2836,7 +2836,8 @@ time, and are not so for a log, which holds several:
 
 - *The breach `message_replaced`.* A job is taken, the next one of its key comes before the first has its `Ack`, and the breach is told of a log that did
   nothing wrong, with `dedup` and without. The later `Ack` names the last delivery of its own job. With `dedup` nothing else goes wrong: a job that comes again is answered from its record while that is there, and does not run twice (f9-redelivery-proof.md, 9.6). Without it the job
-  runs again, as such a port allows, and a log that sends both again before each `Ack` can keep the second one waiting.
+  runs again, as such a port allows, and a log that sends both again before each `Ack` can keep the second one waiting. (With `dedup` too, a job whose `Ack` was made in a later step and refused by the broker comes again without end, whether another one came or not: B18 of f9-redelivery-proof.md.
+  A log that commits offsets refuses none.)
 - *An inferred dead letter, on a port with `dead_letter` and `dedup`.* The first job had its last delivery and is still worked on, the next one comes, and the
   event `p~DeadLetter` is made of the first, whose `Ack` is sent later. docs/spec.md has no `dead_letter` for a log, but nothing refuses the pair.
 - *The room* (`shownPast`). The next message counts the `Ack` of the one before as passed, and a message that comes again all that was on its way, which a log need not have. It affects the room of the queue only: a step can be taken with more on its way than
