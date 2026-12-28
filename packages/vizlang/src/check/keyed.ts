@@ -570,7 +570,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   /** The rebuild follows runs past the 12 results of a search: the last attempt, when the others met a cut. An aggregate whose
    *  body commutes is explored in one order, that of the stored state, where an entry's runtime error can come before the
    *  13th call; in the order of insertion, which `viz run` takes, the calls of the other entries can come first. `viz run`
-   *  answers every call, so the violation is there, in a longer run. Those runs count in `cutRuns`. */
+   *  answers every call, so the violation is there, in a longer run. Those runs count in `cutRuns`. Only the violating step
+   *  needs it (`follow`). */
   let uncut = false, metCut = false;
   /** Whether the search explores also the orders of the bodies that commute (`everyOrder`, for tests). A run in such an order is
    *  left out of the rebuild of a counterexample: `viz run` takes no choice for those bodies, and in the collection's order
@@ -1108,11 +1109,19 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       const want = howOf(id);
       const find = (s: State, is: (x: Succ) => boolean, others?: (f: Failure) => boolean) => {
         let k = 0, got: Succ | null = null;
-        const fl = expand(s, zone, values, (x) => {
-          const mine = k++ === want;
-          if (!got && (mine || colls.size || orbit) && is(x)) got = x;
-        }, ids, lined ? () => got !== null : undefined, others); // (the pieces after the one taken are not made)
-        return { got: got as Succ | null, fl };
+        // a step before the last comes from a run without an error, which the search listed with at most 12 results. It makes
+        // as many in every order: a body that commutes makes no `new`, each of its entries the calls that it made there (of a
+        // `pure` external, the same lists of arguments ask), and of the other bodies the search tried every order. So the runs
+        // past the 12 are not looked at here: they lead elsewhere, and could take the whole budget
+        const was = uncut;
+        uncut = false;
+        try {
+          const fl = expand(s, zone, values, (x) => {
+            const mine = k++ === want;
+            if (!got && (mine || colls.size || orbit) && is(x)) got = x;
+          }, ids, lined ? () => got !== null : undefined, others); // (the pieces after the one taken are not made)
+          return { got: got as Succ | null, fl };
+        } finally { uncut = was; }
       };
       if (!paired) {
         const from = cur, r = find(from, (x) => reaches(x, id, from), others());
@@ -1197,6 +1206,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   };
   const violationAs = (id: number, f: Failure, count: number, last: boolean): CheckResult => {
     metCut = false;
+    cutRuns = 0;
     pruneCuts = true;
     paired = false;
     let cut = false;

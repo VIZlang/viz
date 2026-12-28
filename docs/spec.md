@@ -550,7 +550,7 @@ on holds[h].ttl { remove holds[h] }
   order, a violation of the same kind; its text and code can be those of another entry, and the calls listed before it others.
   This holds of the search's runs when no run is cut (D6, 12 external results): a run without an error makes as many calls in
   every order, but one with an error can pass the 12 in one order and not in another. If the order explored is the one that is
-  cut, the result is `inconclusive`, never `proved`; if it meets the error first, the violation is one of the program, and its
+  cut, the result is `inconclusive`, never `proved`, unless a violation is found elsewhere; if it meets the error first, the violation is one of the program, and its
   trace has the longer run, in the order of insertion, with every call that `viz run` makes.
 - `test/differential/run-collections.ts` compares the checker with a concrete explorer that neither sorts nor
   renames and explores every order of every loop and aggregate, and the checker with itself exploring every order: the same
@@ -1500,7 +1500,7 @@ byte, on every run and every machine; `--timing` adds `ms`, the time the check t
   violation was found: a violation found anywhere is reported instead. Its trace is rebuilt from the initial state;
   when that needs more runs past a cut than the state budget, or a step with more runs than the search lists, the
   result is `inconclusive` (`limit.trace_rebuild`), and its `reason` names the violation found. The last step of a
-  trace can have more than 12 external results: the search meets a runtime error in one entry of a collection first, and
+  trace, and no other, can have more than 12 external results (those of a memo, marked `memo`, not counted): the search meets a runtime error in one entry of a collection first, and
   the run that `viz run` takes, in the order of insertion, makes the calls of other entries before it.
 - Every result except an error has `external_call_bound` when some handler calls an external predicate (0.2): for
   each such handler (`port?Msg`, or `Timer?`), the most external calls one run of it can make, the sum over its call
