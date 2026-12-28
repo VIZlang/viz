@@ -178,7 +178,7 @@ export function apart(n: number): LedgerProgram {
 export function dated(n: number): LedgerProgram {
   const p = named(n), at = n % 2 ? "H[0..2]" : "time[0s .. 2s]", type = n % 2 ? "H" : "time";
   return { name: `a dated job, ${n}`, want: [], svc: `${n % 2 ? "type H = timeline back 1 max 1\n" : ""}${p.svc.replace(/message Job\(([^)]*)\)/, `message Job($1, t: ${at})`).replace("faults {", n % 2 ? "faults {" : "time { timer lag 1s }  faults {")}`,
-    comp: p.comp.replace(/\{/, `{ var at: ${type} `).replace(/\?Job\(b\) \{/, "?Job(b, t) { at = t ") };
+    comp: p.comp.replace(/^([^{]*)\{/, `$1{ var at: ${type} `).replace(/\?Job\(b\) \{/, "?Job(b, t) { at = t ") };
 }
 /** `act` with a value for each timeline field and each instant of the message that it delivers: the start of the window, its end, or between */
 export function placed(service: RService, s: State, act: Action, rnd: (n: number) => number): Action {

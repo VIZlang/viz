@@ -4,6 +4,7 @@
 // two adapters with `authenticate`, whose requests ../src/runtime/http-frontend.ts checks and answers.
 //   tsx test/f9-runtime.ts [part of a script's name]
 //   tsx test/f9-runtime.ts --mutations [name]      each on every host, until one finds it
+//   --shard K/N    with either: the K-th of N parts of the scripts, or of the mutations; what is no script (the walks, the durable runtime alone) is in the first
 // The walks of a broker against the model's states are those of durable-l0.ts, peer-worlds.ts and honest-peers.ts.
 import fs from "node:fs";
 import http from "node:http";
@@ -16,10 +17,15 @@ import { Engine } from "../src/runtime/store/engine/index.js";
 import { DurableRuntime } from "../src/runtime/durable/index.js";
 import { serveDurable, serveHttp } from "../src/runtime/http.js";
 import { type InstanceData, type Outbound, Runtime } from "../src/runtime/index.js";
+import { partOf } from "./durable-args.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 import { Emu } from "./durable-engine-fs.js";
 
-const MUTATE = process.argv[2] === "--mutations", ONLY = process.argv[MUTATE ? 3 : 2];
+const args = process.argv.slice(2), sharded = args.indexOf("--shard"), SHARD = sharded < 0 ? null : args.splice(sharded, 2)[1] ?? "";
+const MUTATE = args[0] === "--mutations", ONLY = args[MUTATE ? 1 : 0];
+if (SHARD !== null && ONLY) throw new Error("--shard takes a part of all the scripts, or of all the mutations, and no name");
+/** the part `--shard K/N` of a list, or all of it */
+const part = <T>(all: T[]): T[] => (SHARD === null ? all : partOf(all, SHARD).list);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-f9rt-"));
 
 // ---- the programs
@@ -2123,7 +2129,8 @@ const RUNS = 150;
 /** runs past the first `RUNS` that found a fault: each is played with its walk */
 const FOUND: Record<string, number[]> = { "a Nack and then an Ack, dead_letter 1": [193], "a Nack and then an Ack, with copies": [161] };
 let failures = 0;
-const list = scripts.filter((x) => MUTATE || !ONLY || x.name.includes(ONLY));
+const list = MUTATE ? scripts : part(scripts.filter((x) => !ONLY || x.name.includes(ONLY)));
+const mutations = part(MUTATIONS.filter((m) => !ONLY || m.name.includes(ONLY)));
 try {
   if (!MUTATE) {
    for (const x of list) {
@@ -2132,6 +2139,7 @@ try {
     if (bad.length) failures++;
     console.log(`  ${bad.length ? "FAIL" : "ok  "} ${x.name}${bad.length ? `\n${bad.join("\n")}` : ""}`);
    }
+   if (SHARD === null || SHARD.startsWith("1/")) {
     for (const c of WALKS.filter((x) => !ONLY || `walk: ${x.name}`.includes(ONLY))) {
       const all: string[] = [];
       const runs = [...Array.from({ length: RUNS }, (_, k) => k + 1), ...FOUND[c.name] ?? []];
@@ -2157,10 +2165,11 @@ try {
     const DIFFER = "messages that differ in an instant or a value of a timeline alone", differ = ONLY && !DIFFER.includes(ONLY) ? null : await moved(OURS);
     if (differ) failures++;
     if (differ !== null || !ONLY || DIFFER.includes(ONLY)) console.log(`  ${differ ? "FAIL" : "ok  "} ${DIFFER}${differ ? `\n       ${differ}` : ""}`);
+   }
   } else {
-    // (a script that fails without a mutation would say that each one is found)
-    for (const x of scripts) for (const host of HOSTS) { const [w] = await play(OURS, x, host); if (w) throw new Error(`without a mutation, ${x.name}, ${host}: ${w}`); }
-    await eachMutant(MUTATIONS.filter((m) => !ONLY || m.name.includes(ONLY)), async (mu, _c, loadFile) => {
+    // (a script that fails without a mutation would say that each one is found; the parts together play each script)
+    for (const x of part(scripts)) for (const host of HOSTS) { const [w] = await play(OURS, x, host); if (w) throw new Error(`without a mutation, ${x.name}, ${host}: ${w}`); }
+    await eachMutant(mutations, async (mu, _c, loadFile) => {
       const m: Mutation & { by?: string } = mu;
       const from = async (f: string) => (await loadFile(f)) as Under, U: Under = { ...(await from("runtime/http.ts")), ...(await from("runtime/store/memory.ts")), ...(await from("runtime/store/engine/index.ts")), ...(await from("runtime/durable/index.ts")), ...(await from(I)) };
       watched(U);
@@ -2185,5 +2194,5 @@ try {
   }
   if (!list.length && !["durable alone", "one name for two requests", "messages that differ in an instant or a value of a timeline alone", "without the receipt a walk goes wrong"].includes(ONLY) && !WALKS.some((x) => `walk: ${x.name}`.includes(ONLY))) { failures++; console.log(`  FAIL no script is named ${ONLY}`); }
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
-console.log(failures ? `\n${failures} FAILED` : MUTATE ? `\n${MUTATIONS.filter((m) => !ONLY || m.name.includes(ONLY)).length} mutations each fail a script` : `\nthe runtime answers its broker by section 9: ${list.length} scripts, ${made0.checks} checks`);
+console.log(failures ? `\n${failures} FAILED` : MUTATE ? `\n${mutations.length} mutations${SHARD === null ? "" : ` (part ${SHARD} of ${MUTATIONS.length})`} each fail a script` : `\nthe runtime answers its broker by section 9: ${list.length} scripts${SHARD === null ? "" : ` (part ${SHARD} of ${scripts.length})`}, ${made0.checks} checks`);
 process.exit(failures ? 1 : 0);
