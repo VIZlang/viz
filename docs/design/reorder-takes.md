@@ -141,6 +141,7 @@ Now:
   rule one message too wide, and the rule at one queue only each fail it.
 - With time, `test/differential/run-timed.ts --reorder` compares the checker with the region-graph explorer on random programs with instants, timers, copies and a `reorder` budget or `order none`,
   on either side of the port: the verdicts, and that every discrete state of a proof is one of the explorer's, which takes more. One program in eight is that of section 1 with time, and the old rule fails on 34 of the first 50 of those.
+  Its limits: `dup 1` at most, plain ports only (no keyed port and no `key exchange`), no `loss`, and no timeout of a contract.
 - `referenceCheck`, `referenceKeyed` and `referenceTimed` list every index themselves (`test/differential/takes.ts`). The explorers of `test/frontend.ts`, `test/ordered.ts`, `test/timeline-zones.ts`,
   `test/broker-explorer.ts` and `test/po17-lemmas.ts` have no program that reorders; `test/durable-l0.ts` replays the runs of the model as it lists them, and compares no search.
 - `test/share.ts` holds `apart` to what it is for: an index is left out exactly when what its take leaves is what the take before leaves.

@@ -281,7 +281,7 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
       "Order: this.list.length > 0 || this.fork -> false",
       "Order: this.list.length > 0 || this.fork || !!this.follow -> false",
       "entryTimersOf: v.type.k === \"map\" -> true",
-      "step: this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder, opts.follow); -> gone",
+      "step: this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder, opts.follow, opts.a... -> gone",
       "step: !opts.fork -> true (2)",
       "step: !opts.everyOrder -> true",
       "step: !!opts.fork -> false (2)",

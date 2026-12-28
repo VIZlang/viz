@@ -114,6 +114,12 @@
       "summary": "The search found more states than its budget (--max-states)."
     },
     {
+      "code": "limit.step_runs",
+      "area": "limit",
+      "rule": "spec.md#what-the-checker-explores-with-collections",
+      "summary": "One step has more runs (orders of the entries of its loops and aggregates, with the results of the calls) than the search lists: 1,000,000, or --max-states when that is given and larger."
+    },
+    {
       "code": "limit.timeline_zones",
       "area": "limit",
       "rule": "spec.md#timelines-01",

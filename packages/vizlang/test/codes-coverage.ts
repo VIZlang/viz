@@ -732,6 +732,7 @@ const limit = (code: string, s: string, c: string, opts: CheckOptions = {}) => {
   expect(code, "check", r.result === "inconclusive" ? r : { code: r.result }, r.reason?.slice(0, 100) ?? (r.result === "error" ? (r as unknown as { errors: ErrJSON[] }).errors[0].message : ""));
 };
 limit("limit.state_budget", svc(), comp(h("x = n"), "  var x: int[0..3]"), { maxStates: 1 });
+limit("limit.step_runs", svc(), comp(h("for k in m { remove m[k] }  m[n] = { f: true }"), "  var m: map int[0..3] -> { f: bool } max 4\n  var x: int[0..3]"), { stepRuns: 0 });
 {
   // D6 (test/d6.ts): more than 12 external results in one run
   const d6svc = `

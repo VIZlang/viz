@@ -10,6 +10,25 @@ breaking changes.
 
 ### Fixed
 
+- **`viz check` could say `proved` of a program with a violation, when an external is called inside `exists`, `all`, `count` or `sum`.** Each
+  call is an event, and the calls come in the order of the entries of the map or set. The search explored every order of a `for`, but took an
+  aggregate in the one order in which it stores the entries, sorted. So a property of the outcomes, such as `after ok(_) is true never
+  non(_) is true`, could be broken by a run that was never looked at; in some programs the check ended in an internal error instead ("the
+  replay does not reproduce the violation"). Now an aggregate whose body calls an external that a property names, `pure` or
+  not, is explored in every order, as a `for` whose body does not commute, and `order` in a trace's `act` has its choices, in the
+  order in which the handler runs the loops. A program is touched only with such an aggregate over a collection that can hold two
+  entries; when no property names the external, nothing sees the order, and the counts are what they were. Its verdict can change
+  from `proved` to a violation, or a violation to a shorter one. **It costs time:** n entries have n! orders, times 2 for each
+  call, inside one step, which `--max-states` does not count: with one call for each entry, 48 runs for three entries, 3,840 for
+  five, 645,120 for seven (about a minute). A smaller `max` helps, or the answer kept in
+  a field of the entry when it is put in, so that the aggregate calls nothing. A trace saved with an `order` for a `for` that runs
+  after such an aggregate, or that contains one, needs the choices of the aggregate too, in their place. All releases since
+  0.1.0 have the fault. The spec said that an aggregate has no side effect; it is corrected.
+- **A step with too many runs ends the search instead of holding it for hours.** One step (one action in one state) lists at most
+  1,000,000 runs, each an order of the entries of its loops and aggregates with a result for each call, or `--max-states` when
+  that is given and larger. Past it the result is `inconclusive` with the code `limit.step_runs`, and the reason names the action. A `for` whose body does
+  not commute is bounded too: a program with a loop over ten entries, or
+  over eight with a call each, that ended after many minutes may need a larger `--max-states`.
 - **`viz check` could say `proved` of a program with a violation, on a port with a `reorder` budget.** Of the messages that may be taken before older
   ones, the search left out each whose text was that of any earlier one in its queue. With another message between the two, taking one or
   the other leaves the rest in another order: from `M N M N`, one leaves `M M N` and the other `M N M`. Runs were so not looked at, and a violation that only

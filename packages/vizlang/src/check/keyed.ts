@@ -29,7 +29,7 @@ import { Action, Conv, Ded, MAX_EXTERNAL_CALLS, Memo, Msg, Semantics, State, Ste
 import { run as runTrace } from "../run/run.js";
 import { Zone, ZoneTable, le } from "./dbm.js";
 import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, handlesOf, normalize, renameHandles, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
-import { Acceleration, CheckOptions, CheckResult, DEFAULT_MAX_STATES, Step, cutResult } from "./explore.js";
+import { Acceleration, CheckOptions, CheckResult, DEFAULT_MAX_STATES, MAX_STEP_RUNS, Step, cutResult } from "./explore.js";
 import { ComponentImpl, isOwnComponent } from "./impl.js";
 import { layerB } from "./brokers.js";
 import { Skip, cycleOf, delayOf, jump, periodsOf, sameRun, skipped, tail, worthATail } from "./accelerate.js";
@@ -46,7 +46,8 @@ const ranksOf = (s: State, ow: number) => new Map(orderedIn(s.fg ? { ...s, fg: n
  *  original values in that order. The entries of a map or a set (F3, `colls`: the names of those variables) are
  *  sorted first, by their content with each opaque value replaced by its canonical name if it has one already, else
  *  by "unnamed"; ties keep their place. The order of a collection changes nothing that can happen next (a `for`
- *  whose body does not commute is explored in every order, an aggregate reads every entry), so a sorted state is
+ *  or an aggregate whose body does not commute is explored in every order, and any other
+ *  gives the same result in each: docs/spec.md, "What the checker explores with collections"), so a sorted state is
  *  equivalent; ties make the form partial, which costs states and never exactness. */
 export function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow = 0, order?: ListOrder): { key: string; values: string[] } {
   const vmap = new Map<string, string>();
@@ -433,6 +434,8 @@ function stepCode(g: Failure): ReturnType<typeof errorCode> {
 }
 /** The replay that lists every run past a cut met more cut runs than the state budget. */
 class ReplayBudget extends ReplayMiss {}
+/** A step has more runs than the search lists (MAX_STEP_RUNS); the message is the action. */
+class StepRuns extends ReplayBudget {}
 /** Item 7: ends the expansion that asks whether a state is pass-through, at the first other run. */
 class OtherRun extends Error {}
 /** Item 7: the expansion of the accelerated search's counterexample is past its bound. */
@@ -499,6 +502,9 @@ type Inconclusive = Extract<CheckResult, { result: "inconclusive" }>;
  *  `worker` receives the store and the expansion of one state instead. */
 export function exploreKeyed(service: RService, impl: ComponentImpl, opts: CheckOptions = {}, worker?: (api: ParWorkerApi) => void): CheckResult {
   const maxStates = opts.maxStates ?? DEFAULT_MAX_STATES;
+  const stepRuns = opts.stepRuns ?? Math.max(MAX_STEP_RUNS, opts.maxStates ?? 0);
+  const runsReason = (e: StepRuns) => `one step (${e.message}) has more than ${stepRuns} runs, each an order of the entries of its loops and aggregates with a result for each call; ` +
+    `this is a resource limit, not a verdict: give the collection a smaller max, or raise it with --max-states <N> above ${stepRuns} (command line) or the maxStates option (API)`;
   const t0 = Date.now();
   const ms = (): { ms?: number } => (opts.timing ? { ms: Date.now() - t0 } : {});
   const decl = impl.declaration();
@@ -625,7 +631,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
    *  (others are skipped), for the replay of a counterexample (see `violation`). */
   // the options of a step without a clock or timelines: one object for every step (Semantics.step only reads them)
   const lateText = (property: string) => `property '${property}' (${describe(property)}) was violated: the time passed without the response`;
-  const plainStep = { fork: true, ...(opts.everyOrder ? { everyOrder: true } : {}) } as const;
+  const plainStep = { fork: true } as const;
   const expand = (s: State, z: Zone | null, values: (t: RType) => Value[], sink: (x: Succ) => void, ids?: () => number, stop?: () => boolean, want?: (f: Failure) => boolean): Failure | null => {
     cutHere = null;
     let ze: Zone | null = null;
@@ -647,6 +653,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     }
     for (const a of sem.enabled(s, values)) {
       const stack: { ext: boolean[]; watch: boolean[]; tests: boolean[]; order: number[] }[] = [{ ext: [], watch: [], tests: [], order: [] }];
+      let runs = 0;
       while (stack.length) {
         const { ext, watch, tests, order } = stack.pop()!;
         // the choices, without the trailing false ones (a choice not listed is false) and the trailing 0 orders (a
@@ -656,7 +663,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         let o = order.length;
         while (o > 0 && order[o - 1] === 0) o--;
         // (with no choice listed, a plain copy: spreading an empty object adds nothing; item 11)
-        const act: Action = w || o ? { ...a, ...(w ? { watch: watch.slice(0, w) } : {}), ...(o ? { order: order.slice(0, o) } : {}) } : { ...a };
+        let act: Action = w || o ? { ...a, ...(w ? { watch: watch.slice(0, w) } : {}), ...(o ? { order: order.slice(0, o) } : {}) } : { ...a };
         let clk: ZoneClock | null = null;
         const clock = timed ? (_n: State) => (clk = new ZoneClock(ze!.copy(), tests, ids ?? (() => clk!.zone.freshId()))) : undefined;
         // F6b: the symbolic counter of each timeline, on the zones of the state
@@ -673,7 +680,14 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         // (the options as one literal, of one shape: Semantics.step reads each by its name, and one that is undefined or
         // false as one left out)
         const given = watch.length || order.length ? { ...a, watch, order } : a;
-        const r = stepper.step(s, given, ext, !clock && !lines ? plainStep : { fork: true, everyOrder: !!opts.everyOrder, clock, lines });
+        const asked: number[] | undefined = opts.everyOrder ? [] : undefined;
+        const r = stepper.step(s, given, ext, !clock && !lines && !asked ? plainStep : { fork: true, everyOrder: !!opts.everyOrder, asked, clock, lines });
+        // the trace has the choices that `viz run` reads, which are not those of the bodies that commute
+        if (asked && o) {
+          while (asked.length && asked[asked.length - 1] === 0) asked.pop();
+          const { order: _all, ...bare } = act;
+          act = asked.length ? { ...bare, order: asked } : bare;
+        }
         if (r.k === "need_external") { stack.push({ ext: [...ext, true], watch, tests, order }, { ext: [...ext, false], watch, tests, order }); continue; }
         // D6 (PO9): a run that needs a 13th result is cut, and no other run of this action at this state is listed
         if (r.k === "cut") {
@@ -686,6 +700,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         if (r.k === "need_test") { stack.push({ ext, watch, tests: [...tests, true], order }, { ext, watch, tests: [...tests, false], order }); continue; }
         // every order of a `for` whose body does not commute; the collection's order first
         if (r.k === "need_order") { for (let i = r.n - 1; i >= 0; i--) stack.push({ ext, watch, tests, order: [...order, i] }); continue; }
+        if (++runs > stepRuns) throw new StepRuns(a.type === "timer" ? `timer '${a.timer}' fires` : `${a.type}${"port" in a ? ` on '${a.port}'` : ""}`);
         if (r.k === "disabled") continue;
         // `a`: the action for the trace (a choice not listed is false); `full`: with every choice, for a forked rerun
         if (r.k === "violation") {
@@ -1199,8 +1214,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         // the violation is one of the program, but its trace is not rebuilt within the budget: a resource limit
         return {
           result: "inconclusive",
-          reason: `the search found a violation (${f.kind}${f.property !== undefined ? ` of ${f.property}` : ""}), and rebuilding its trace lists more than ${maxStates} runs past a cut (D6); ` +
-            `this is a resource limit, not a verdict: raise it with --max-states <N> (command line) or the maxStates option (API)`,
+          reason: `the search found a violation (${f.kind}${f.property !== undefined ? ` of ${f.property}` : ""}), and rebuilding its trace stops at a limit: ${e2 instanceof StepRuns ? runsReason(e2) : `it lists more than ${maxStates} runs past a cut (D6); this is a resource limit, not a verdict: raise it with --max-states <N> (command line) or the maxStates option (API)`}`,
           states: count,
           max_states: maxStates, code: "limit.trace_rebuild" as const,
           ...ms(),
@@ -1631,7 +1645,10 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       if (d) throw new Error(`internal error: two orders of the conversations of state ${id} have other futures: ${d}`);
     }
     let k = 0, over = false;
-    const f = expand(s, timed ? zones[id] : null, values, (x) => {
+    const listed = (): Failure | null | StepRuns => {
+      try { return expandAll(); } catch (e) { if (e instanceof StepRuns) return e; throw e; }
+    };
+    const expandAll = () => expand(s, timed ? zones[id] : null, values, (x) => {
       transitions++;
       if (over) { k++; return; }
       if (!timed) internState(stands(x.n), id, k++);
@@ -1642,7 +1659,9 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       }
       if (count() > maxStates) over = true;
     }, undefined, () => over);
+    const f = listed();
     firstCut = keepCut ?? cutHere;
+    if (f instanceof StepRuns) return stopped({ result: "inconclusive", reason: runsReason(f), states: before, max_states: maxStates, code: "limit.step_runs" as const, ...ms() });
     if (opts.stats) { opts.stats.jumps = jumps; opts.stats.tails = tails; opts.stats.stepped = stepped; if (timed) opts.stats.compared = scanned + exact.compared; }
     if (f) return jumps || tails ? plainViolation(id, f, before) : violation(id, f, before);
     if (over) return stopped(budgetResult());

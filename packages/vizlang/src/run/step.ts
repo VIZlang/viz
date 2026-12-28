@@ -1080,14 +1080,15 @@ export class Semantics {
   /** Applies `a` to `s`, which is not changed. `externals` are the results of the handler's external calls, in call
    *  order (only a `deliver` that runs a handler reads them). With `fork`, a `for each` choice beyond `a.watch` gives
    *  need_watch (a search tries both); without, it is false. `follow` chooses the orders in the place of `a.order`.
+   *  `asked` (with `everyOrder`) gets the choices of the bodies that do not commute: the `order` that a step without it reads.
    *  `passed` (the runtime's alone): how many of the messages waiting on a queue from the component its peer has taken
    *  already, which leaves their room to the handler's sends. Throws if `a` is not enabled in `s`. */
-  step(s: State, a: Action, externals: Answers = [], opts: { fork?: boolean; clock?: (n: State) => StepClock; everyOrder?: boolean; lines?: (n: State) => Record<string, LineSym>; follow?: Follow; passed?: (j: number, key: Value | null) => number } = {}): StepResult {
+  step(s: State, a: Action, externals: Answers = [], opts: { fork?: boolean; clock?: (n: State) => StepClock; everyOrder?: boolean; asked?: number[]; lines?: (n: State) => Record<string, LineSym>; follow?: Follow; passed?: (j: number, key: Value | null) => number } = {}): StepResult {
     // the context of an enclosing step, restored at the end: an answering function (PO9) may run another step on this
     // instance, as a runtime adapter that delivers to another entity does
     const outer = { ck: this.ck, lsym: this.lsym, ord: this.ord, seenC: this.seenC, passed: this.passed };
     const watch = new Watch(a.watch ?? [], !!opts.fork);
-    this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder, opts.follow);
+    this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder, opts.follow, opts.asked);
     // F7: `only if` looks back within the step only
     if (this.onlyIf) this.seenC = this.service.properties.map(() => []);
     const n = share(s, this.ownVars);
@@ -1735,7 +1736,7 @@ export class Semantics {
       return v;
     };
     try {
-      const ctx = { ...(what.key !== undefined ? { key: what.key } : {}), ...(n.ik !== undefined ? { inst: n.ik } : {}), fresh, ...(this.ck ? { clock: this.ck } : {}), ...(ord && ord.chooses ? { pick: (k: number, left: readonly Value[]) => ord.next(k, left), everyOrder: ord.every } : {}), ...(n.dk ? { today: Object.fromEntries(this.dclocks.map((c, i) => [c.name, n.dk!.t[i]])) } : {}), ...(n.tl ? { lines: this.lineClocks(n) } : {}) };
+      const ctx = { ...(what.key !== undefined ? { key: what.key } : {}), ...(n.ik !== undefined ? { inst: n.ik } : {}), fresh, ...(this.ck ? { clock: this.ck } : {}), ...(ord && ord.chooses ? { pick: (k: number, left: readonly Value[], extra: boolean) => ord.next(k, left, extra), everyOrder: ord.every } : {}), ...(n.dk ? { today: Object.fromEntries(this.dclocks.map((c, i) => [c.name, n.dk!.t[i]])) } : {}), ...(n.tl ? { lines: this.lineClocks(n) } : {}) };
       out = this.impl.run(n.v, timer ? what.timer : what.port, timer ? "" : what.msg, timer ? [] : what.args, (name, args, at) => {
         const pure = this.pure.has(name);
         if (pure && !index) {
@@ -2339,19 +2340,24 @@ class Watch {
 }
 
 /** What a step asks and tells while it runs again as another state's step did (item 7, item7-proof.md, section 8): the
- *  index of the next entry of a `for` among the keys of those left, and each value that `new` made. */
+ *  index of the next entry of a loop (a `for` or an aggregate) among the keys of those left, and each value that `new` made. */
 export interface Follow { order(left: readonly Value[]): number; made(v: Value): void }
 
-/** The `for` order choices of one step (F3): read in order from the action's list; past its end, 0 (the collection's
+/** The order choices of one step (F3), of its `for` loops and of its aggregates: read in order from the action's list; past its end, 0 (the collection's
  *  order), or with `fork` a NeedOrder for the caller to try each. */
 class Order {
   private k = 0;
   /** `every`: every order, also of a body that commutes (the reference explorer); `follow`: it chooses, and not the list */
-  constructor(private list: readonly number[], private fork: boolean, readonly every = false, readonly follow?: Follow) {}
+  constructor(private list: readonly number[], private fork: boolean, readonly every = false, readonly follow?: Follow, private asked?: number[]) {}
   /** PO9, Q2: whether there is an order to follow (a list) or to choose (a search); without, every loop takes the
    *  collection's order, which the run walks forward */
   get chooses(): boolean { return this.list.length > 0 || this.fork || !!this.follow; }
-  next(n: number, left: readonly Value[]): number {
+  next(n: number, left: readonly Value[], extra: boolean): number {
+    const i = this.choice(n, left);
+    if (!extra) this.asked?.push(i);
+    return i;
+  }
+  private choice(n: number, left: readonly Value[]): number {
     if (this.follow) return this.follow.order(left);
     if (this.k < this.list.length) {
       const i = this.list[this.k++];

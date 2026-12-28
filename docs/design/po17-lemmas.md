@@ -459,11 +459,12 @@ the collection's order): bind x, evaluate the body, `any = true; n++` if it is t
 circuit; restore x's previous binding; return `any`, `every` or `n`. G: `(() => { let n = 0, any = false, every =
 true; for (const l<i>_x of collKeys(v[q(c)] as any, isMap)) { if (body) { any = true; n++; } else every = false; }
 return any|every|n; })()`. The same keys in the same order (SH), the same binding (V8), the same body evaluations
-(IH, once per key), the same truth test; an error in the body ends both loops at the same key. ∎
+(IH, once per key), the same truth test; an error in the body ends both loops at the same key. With `pick` I may visit
+in another order when the body does not commute: outside the statement (Q2). ∎
 
 **R29 (`sum … where`).** I: for each key, if there is a `where` and it is false, skip; else push the term; then
 `sumOf(terms)`. G: `const terms = []; for (…) { if (!(where)) continue; terms.push((term) as number); } return
-sumOf(terms);`. As R28; `sumOf` is exact and order-free (SH). ∎ *Checks:* `coll.read`, `coll.aggregates` (a term that
+sumOf(terms);`. As R28, `pick` included; `sumOf` is exact and order-free (SH). ∎ *Checks:* `coll.read`, `coll.aggregates` (a term that
 divides by zero, so that the order of errors shows), `bounds.size, count and sum`.
 
 ### The interval analysis (V7)

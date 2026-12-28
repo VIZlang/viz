@@ -9,7 +9,7 @@ is reviewed, and the changed verdicts go to a human (section 6).
 
 In the semantics (docs/spec.md, "Events", rule 3), each call to an external predicate returns `true` or `false`, and
 every combination of results is a separate successor. A handler run is finite (a handler has no unbounded loop), so
-a run with k calls has at most 2^k successors for one order of its loops; a `for` whose body does not commute
+a run with k calls has at most 2^k successors for one order of its loops; a `for` or an aggregate whose body does not commute
 multiplies that by the orders the checker lists (up to n! for n entries), even with no external call. The checker lists them by trying every sequence of results. It stops
 at 12: a run that needs a 13th result is a violation of kind `runtime_error` ("more than 12 external calls"), with
 a counterexample that ends there. The cap is in two places that the three engines share:

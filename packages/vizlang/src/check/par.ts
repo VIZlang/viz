@@ -331,7 +331,7 @@ export function parallelSearch(n: number, sources: { service: string; component:
       const giveProgram = (p: Pool, i: number) => {
         p.ports[i].postMessage({
           t: "load", service: sources.service, component: sources.component, initKey: ctx.initKey, programKey: ctx.programKey,
-          opts: { maxStates: opts.maxStates, everyOrder: opts.everyOrder, noSplit: opts.noSplit, brokers: opts.brokers },
+          opts: { maxStates: opts.maxStates, everyOrder: opts.everyOrder, stepRuns: opts.stepRuns, noSplit: opts.noSplit, brokers: opts.brokers },
         });
         p.sent[i] = empty(); // its replica of the tables starts empty
         loaded[i] = true;
