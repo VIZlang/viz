@@ -22,9 +22,9 @@ on the runs of one step, below.
   aggregate in the one order in which it stores the entries, sorted. So a property of the outcomes, such as `after ok(_) is true never
   non(_) is true`, could be broken by a run that was never looked at; in some programs the check ended in an internal error instead ("the
   replay does not reproduce the violation"). Now an aggregate whose body calls an external that a property names, `pure` or
-  not, is explored in every order, as a `for` whose body does not commute, and `order` in a trace's `act` has its choices, in the
+  not, or makes a `new`, is explored in every order, as a `for` whose body does not commute, and `order` in a trace's `act` has its choices, in the
   order in which the handler runs the loops. A program is touched only with such an aggregate over a collection that can hold two
-  entries; when no property names the external, nothing sees the order, and the counts are what they were. Its verdict can change
+  entries; when no property names the external and the body makes no `new`, nothing sees the order, and the counts are what they were. Its verdict can change
   from `proved` to a violation, or a violation to a shorter one. **It costs time:** n entries have n! orders, times 2 for each
   call, inside one step, which `--max-states` does not count: with one call for each entry, 48 runs for three entries, 3,840 for
   five, 645,120 for seven (about a minute). A smaller `max` helps, or the answer kept in
