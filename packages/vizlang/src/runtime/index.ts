@@ -321,7 +321,7 @@ export interface Delivery {
    *  nothing is recorded, not even its id, and the sender delivers it again later (HTTP 503 with Retry-After); or,
    *  with `reason` "receipt", a message on a queue with more than `queue + max(queue, 64)` messages of the component in
    *  flight, those that it settles aside: it waits for settlements, and is taken once they come. So does each step, a timer's
-   *  too, that finds no room on the queue of a broker's port with a `dup` or out of order while messages from before it are not settled there (f9-redelivery-proof.md 9.4, "The room"): a timer stays due, and `schedule` is given it again;
+   *  too, that finds no room on the queue of a broker's port while messages from before it are not settled there (f9-redelivery-proof.md 9.4, "The room"): a timer stays due, and `schedule` is given it again;
    *  pending: on a port with request clauses (item 9), a request taken before that has no reply yet */
   outcome: "received" | "discarded" | "rejected" | "refused" | "replayed" | "violation" | "deferred" | "pending" | "ignored" | "dead_letter" | "ended";
   /** item 9, on a port with request clauses: the reply to this request, when it has been sent (by this step, or by the
@@ -1982,7 +1982,7 @@ export class Runtime {
       if (act.type === "deliver" || !(now < (inst.due.get(this.firedName(act)!)?.at ?? now))) throw new Error(`${what} is not one the model can take here (${r.why})`);
       throw this.cut(entity, new ClockWentBack(`the host fired ${what} before it was due (${r.why})`));
     }
-    // (9.4, "The room": no room on a broker's queue, while messages from before this step have not settled and nothing shows whether the broker has passed them. Whatever the
+    // (9.4, "The room": no room on a broker's queue, while messages from before this step have not settled. The runtime counts the fewest that the broker can have passed, so it may have passed them. Whatever the
     // step is: a delivery there, a message of another port, a timer)
     if (r.k === "violation" && r.kind === "queue_full" && this.mayHaveRoom(inst, r.attempted!, peer, passed)) {
       att?.refused();
@@ -1990,7 +1990,7 @@ export class Runtime {
       if (m && !att?.arrival) this.turnAway(inst, i, key, [{ msg: m.msg, copy: copied }]);
       // (a timer is still due, and nobody sends it again: it is asked for once more when something settles)
       const name = this.firedName(act);
-      if (name !== null) { let w = this.waits.get(entity); if (!w) this.waits.set(entity, w = new Set()); w.add(name); }
+      if (name !== null) this.toWaiting(entity, [name]);
       hold.p = null;
       return { outcome: "deferred", reason: "receipt", events: [], sent: [] };
     }
@@ -2541,20 +2541,35 @@ export class Runtime {
     const kept = inst.broker!.kept.get(qk), ids = inst.inflight.get(qk);
     if (kept && ids?.length && this.showsRoom(i)) kept.upto = [...ids]; else if (kept) delete kept.upto;
   }
-  /** Whether the room that the runtime counts on the broker's port `i` is that of a run of the model: out of order, or with a `dup`, nothing says which of them it passed */
+  /** Whether what the broker sends on port `i` shows what it has passed: out of order, or with a `dup`, nothing says which */
   private showsRoom(i: number): boolean { return this.inOrder(i) && !this.hasFault(i, "dup"); }
-  /** Whether the send `ev`, which found its queue full, may have room there for all that the runtime knows: the queue is a broker's, nothing shows what the broker has passed,
-   *  and messages from before the step take room in it. `passed`: as the step counted them */
+  /** Whether the send `ev`, which found its queue full, may have room there for all that the runtime knows: the queue is a broker's, and messages from before the step
+   *  take room in it. What is counted as passed is the least, and can be less than the least of the model's runs, so a full queue is one only once nothing of before is counted. `passed`: as the step counted them */
   private mayHaveRoom(inst: Instance, ev: Event, now: { qk: string; cut: number[] } | null, passed: (j: number, k: Value | null) => number): boolean {
     const j = this.port(ev.port);
-    if (!this.redelivers(j) || this.showsRoom(j)) return false;
+    if (!this.redelivers(j)) return false;
     const k = this.sem.kind[j] === "keyed" ? ev.key! : inst.state.ik ?? null, all = this.convOn(inst.state, j, k as Value)?.co.filter((x) => !x.d).length ?? 0;
     return all - (now?.qk === this.qkey(j, k as Value) ? now.cut.length : 0) - passed(j, k) > 0;
   }
   /** The timers and timeouts, by their names in `due`, whose step was deferred for want of room on a broker's queue: due still, and armed by nobody.
    *  Not of the instance: the durable runtime takes it from the store at each entry. A run that starts arms every timer that is due */
   private readonly waits = new Map<string, Set<string>>();
-  /** Something settled: asks the host for the timers of `waits` again, each once, as they were scheduled */
+  /** the timers that wait at `entity`, by their names, and (`toWaiting`) puts names back: those of an entry that ended well here, and of which the durable runtime kept nothing in its store */
+  waiting(entity: string): string[] { return [...this.waits.get(entity) ?? []]; }
+  toWaiting(entity: string, names: Iterable<string>): void {
+    for (const name of names) { let w = this.waits.get(entity); if (!w) this.waits.set(entity, w = new Set()); w.add(name); }
+  }
+  /** The host is given the timer `t`, so it waits no more. Whether it did */
+  notWaiting(t: Scheduled): boolean {
+    const w = this.waits.get(t.entity), had = !!w?.delete(this.nameOf(t));
+    if (w && !w.size) this.waits.delete(t.entity);
+    return had;
+  }
+  /** the name in `due` of what the host was asked for */
+  nameOf(t: Scheduled): string {
+    return this.firedName("timer" in t ? { type: "timer", timer: t.timer, ...(t.key !== undefined ? { key: t.key } : {}) } as Action : { type: "timeout", port: t.port, msg: t.msg, ...(t.key !== undefined ? { key: t.key } : {}) } as Action)!;
+  }
+  /** Something settled: asks the host for the timers of `waits` again, each once, as they were scheduled. Where `schedule` throws the entry does, so all of them wait still (`exclusive`), for the next settlement or step */
   private askAgain(entity: string, hold: Hold): void {
     const names = this.waits.get(entity);
     if (!names) return;

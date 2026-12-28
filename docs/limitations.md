@@ -161,7 +161,7 @@ suggests. The language reference is [spec.md](spec.md).
     message that was given up may still arrive, but the room of the queue is that of the ports below. Open: on a port with
     a `dup` budget, or whose queue to the component may be reordered, the explanations count the network's faults
     without their budget, and more messages of the peer on their way than its `queue` allows. So while messages are not settled a step that
-    the checker takes can still be refused as `queue_full` (a step that finds no room at a broker waits instead, as `deferred`): with a `dup` budget wherever the room needs a message that is not settled, and out of
+    the checker takes can still be refused as `queue_full` (on each port with `redeliver`, in order or not, a step that finds no room waits instead, as `deferred`, until what was sent before it has settled): with a `dup` budget wherever the room needs a message that is not settled, and out of
     order where the peer could have sent more than `queue` messages at once, or where messages of an earlier conversation of the key could still be on
     their way by the contract (docs/design/durable-l0.md, lemma G, has the measure, and the design that would close it). The
     step changes nothing, and once they settled the queue no longer stands in the way of the peer's message, sent again: the

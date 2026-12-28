@@ -1,6 +1,6 @@
 // The room of a broker's queue for a step that is no delivery on it (docs/design/f9-redelivery-proof.md 9.4, "The room"): a part of
 // test/broker-units.ts. Each program is one that the checker proves, with a `dup` or no order on the broker's port, so nothing says which of the
-// answers with no word yet the broker has passed. A step that finds no room for them is not refused: it waits, `deferred` with the reason
+// answers with no word yet the broker has passed. (In order, without a `dup`: broker-small.ts.) A step that finds no room for them is not refused: it waits, `deferred` with the reason
 // `receipt`, and is taken once they settle. Asked for each kind of step that can send there, in process and stored.
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -201,6 +201,43 @@ async function notStored(mod: Mod, by: "settlement" | "step" | "error", tmp: str
   }
   return `${at}and the timer never fires`;
 }
+/** A function of the host fails, or a step is not kept, while the timer waits: the log of the operator's settlement throws, a unit is refused whole at its second message, an error of the runtime cuts a settlement, and the host's `schedule` throws where a
+ *  settlement asks for the timer again. No process ends and nothing is handed again: the next settlement asks for it */
+async function notLost(mod: Mod, by: "log" | "unit" | "cut" | "schedule", durable: boolean, tmp: string): Promise<string | null> {
+  const at = `the room of a broker, timer, ${durable ? "durable" : "process"}, ${by}: `, clock = { now: 1_000 }, arms: RunT.Scheduled[] = [], hands: { unit: string; done: () => void }[] = [];
+  let refuses = false;
+  const gen = await program("timer", WAYS[0], tmp), hooks = { clock: () => clock.now, unschedule: () => {}, onBreach: () => {}, onNotice: () => {}, onViolation: () => {}, onUnknown: () => {},
+    schedule: (t: RunT.Scheduled) => { if (refuses) { refuses = false; throw new Error("no timer is free"); } arms.push(t); } };
+  const D = durable ? new mod.D.DurableRuntime(gen, { ...hooks, store: new mod.S.MemoryStore(), generation: 1, outside: () => true, copies: () => false, transport: (h: DurT.HandOff) => { if (h.queue.port === "jobs") hands.push({ unit: h.unit, done: () => { h.done("taken"); } }); else h.done("taken"); } } as never) : null;
+  const R: RunT.Runtime | null = D ? null : new mod.R.Runtime(gen, { ...hooks, output: (o: Out) => { hands.push({ unit: "", done: () => { R!.settle(E, o.port, o.id); } }); } } as never), rt = (D ?? R)!;
+  D?.start();
+  const fire = () => { const t = arms.pop() as RunT.Scheduled & { timer: string }; clock.now = Math.max(clock.now, t.at); return rt.fire(E, t.timer, t.generation, t.key).outcome; };
+  let last = "";
+  for (let j = 0; j < 4; j++) { rt.receive(E, "jobs", "Job", [], { id: `j${j >> 1}`, delivery: 1 + (j % 2), key: E } as never); last = fire(); }
+  if (last !== "deferred" || arms.length) return `${at}the fourth step is ${last}`;
+  let threw = "";
+  try {
+    if (by === "log") D!.settleUnit(E, { unit: hands[0].unit, as: "taken", reason: "seen at the broker", log: () => { throw new Error("the disk is full"); } });
+    // (the first makes a step, the second is no message of the port: nothing of the unit is kept)
+    else if (by === "unit") { const a = D!.receiveUnit(E, "idle", [{ msg: "Step", values: [], id: "a" }, { msg: "Step", values: [1], id: "b" }] as never, { key: E } as never); threw = a.outcome; }
+    else if (by === "cut") {
+      const on = mod.R.Runtime.prototype as unknown as { exportInstance: unknown }, was = on.exportInstance;
+      on.exportInstance = () => { on.exportInstance = was; throw new RangeError("Maximum call stack size exceeded"); };
+      try { hands.shift()!.done(); } finally { on.exportInstance = was; D!.wake(E); }
+    }
+    else { refuses = true; hands.shift()!.done(); }
+  } catch (e) { threw = (e as Error).message; }
+  if (!threw || threw === "taken" || refuses) return `${at}it did not fail: ${threw}`;
+  if (arms.length) return `${at}the timer is asked for by what failed`;
+  for (let n = 0; n < 8 && hands.length; n++) {
+    hands.shift()!.done();
+    // (the host has it now: the settlement after that does not ask again)
+    if (arms.length && hands.length) hands.shift()!.done();
+    if (arms.length > 1) return `${at}the timer is asked for ${arms.length} times`;
+    if (arms.length && fire() === "received") return null;
+  }
+  return `${at}and the timer never fires (${threw})`;
+}
 /** A client gives up its message B, which waited for room at the broker, and goes on with C (L0-F11 of durable-l0.md): it has sent both, so C does not say that it took the component's `More` */
 async function gaveUp(mod: Mod, durable: boolean, tmp: string): Promise<string | null> {
   const svc = `type K = opaque ${DELIVER("Deliver", 5)}
@@ -304,6 +341,7 @@ export async function brokerRoom(mod: Mod, tmp: string): Promise<{ bad: string |
   }
   for (const x of ["Ack", "Nack"] as const) for (const way of WAYS.slice(1, 3)) for (const durable of [false, true]) { runs++; const bad = await oneOfTwo(mod, x, way, durable, tmp); if (bad) return { bad, runs }; }
   for (const by of ["settlement", "step", "error"] as const) { runs++; const bad = await notStored(mod, by, tmp); if (bad) return { bad, runs }; }
+  for (const [by, durable] of [["log", true], ["unit", true], ["cut", true], ["schedule", true], ["schedule", false]] as const) { runs++; const bad = await notLost(mod, by, durable, tmp); if (bad) return { bad, runs }; }
   for (const durable of [false, true]) { runs++; const bad = await gaveUp(mod, durable, tmp); if (bad) return { bad, runs }; }
   for (const kind of ["say", "front", "timer"] as const) for (const durable of [false, true]) {
     runs += 2;

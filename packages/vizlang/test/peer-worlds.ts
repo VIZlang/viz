@@ -252,9 +252,9 @@ export function explore(R: typeof Runtime, c: Small, p: Port, left = LIMITS, cou
         // the messages that the peer has not passed: with `queue` of them there is no room, whatever has settled
         const held = w.out.filter((o) => !o.old && now.un.includes(o.n)).length, room = c.queue === undefined || held < c.queue || closes(c, p, m, t);
         if (c.queue !== undefined && !room && got === "received") { count.early = (count.early ?? 0) + 1; if (!follows) return says(w, [...steps(how), `the component sends ${name(m)}`], `it is taken with ${held} messages that the peer has not taken, and the queue is ${c.queue}`); }
-        // (F9': of a broker that nothing shows to have passed what is on its way, the step waits for its settlement: f9-redelivery-proof.md, 9.4, "The room". It is refused only
+        // (F9': of a broker the step waits for the settlement of what is on its way: f9-redelivery-proof.md, 9.4, "The room". It is refused only
         // where nothing is on its way, and then one message always has room)
-        const waits = !!p.broker && !follows;
+        const waits = !!p.broker;
         if (waits && (got === "violation queue_full" || (got === "deferred/receipt" && !flight(w.d).length))) return says(w, [...steps(how), `the component sends ${name(m)}`], `it is ${got}, with ${flight(w.d).length} messages on their way`);
         if (c.queue !== undefined && got === (waits ? "deferred/receipt" : "violation queue_full")) { if (room) { count.tight = (count.tight ?? 0) + 1; count.how ??= `${shape(c)}: ${[...steps(how), `!${name(m)}`].join(", ")}`; } else count.full = (count.full ?? 0) + 1; continue; }
         if (c.queue !== undefined && room) count.fits = (count.fits ?? 0) + 1;

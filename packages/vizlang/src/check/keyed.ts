@@ -1195,6 +1195,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const follow: typeof once = (...at) => {
       const r = once(...at);
       if (r.got || !orbit || !cur.dd?.length) return r;
+      if (opts.stats) opts.stats.looks = (opts.stats.looks ?? 0) + 1; // (for the tests: a step that is wrong in one order of the conversations would be taken in the other)
       const [ran, beside] = [cur, mate];
       cur = stands(cur);
       if (paired) mate = stands(mate);

@@ -81,7 +81,7 @@ if (!args.find) {
   { const w = replayed(Semantics); line(!w, `a job that comes again too late is answered by its record${w ? `; ${w}` : ""}`); }
   { const n = { none: 0, some: 0 }, w = bounds(Semantics, n); line(!w && n.none > 100 && n.some > 100, `the bound of the conversations in progress: ${n.some} contracts have one, and ${n.none}, where a message may cross the last answers, none${w ? `; ${w}` : ""}`); }
   { const w = alike(Semantics); line(!w, `of the messages alike that wait, as many come back as there are, and no more${w ? `; ${w}` : ""}`); }
-  { const w = returns(Semantics); line(!w, `a message forgotten whole comes back only where there is room, and its key is known in each place${w ? `; ${w}` : ""}`); }
+  { const w = returns(Semantics); line(!w, `a message forgotten whole comes back only where there is room, and its key is known in each place; one kept without its key leaves those beside it as they were${w ? `; ${w}` : ""}`); }
   { const w = days(runComponent); line(!w, `a run with a date clock: its first unit, and the end of it${w ? `; ${w}` : ""}`); }
   { const n = { all: 0, broke: 0 }, w = timed("letters", () => first([...LETTERS, ...ledgerPrograms, ...seeds.map(twoPorts), ...seeds.map(dated)] as readonly { name: string; svc: string; comp: string }[], (p) => letters(Semantics, p, n)));
     line(!w && n.broke > 100, `${n.all} dead letters as the runtime takes them, ${n.broke} of them break a property: the event, the state and the monitors of the search's own step${w ? `; ${w.slice(0, 900)}` : ""}`); }
@@ -253,6 +253,8 @@ if (!args.find) {
     { name: "one forgotten message more than the bound", file: S, from: "open >= this.room(i)) return;", to: "open > this.room(i)) return;", gate: "returns", by: "a worker that refuses each job" },
     { name: "a forgotten message is sent again with no place", file: S, from: "if (!this.held(s, i, null)) ways.push(", to: "ways.push(", gate: "returns", by: "a worker that refuses each job" },
     { name: "the key that a set has is not known", file: S, from: "(typeof v !== \"string\" || mine(", to: "(false || mine(", gate: "returns", by: "a key that only a set names" },
+    { name: "a job that comes back takes the record of one that waits", file: S, from: ".filter((r) => more || r !== rec)", to: ".filter((r) => r !== rec)", gate: "returns", by: "dedup: three refused jobs are given up, and no more" },
+    { name: "a job that comes back has the id of one that waits", file: S, from: "const own = more && f.rd!.id !== undefined ?", to: "const own = false ?", gate: "returns", by: "dedup: three refused jobs are given up, and no more" },
     { name: "one delivery more than the last", file: S, from: "if (this.spent(p.name, c)) { // F9'", to: "if (false) { // F9'", gate: "words", by: "late Ack: beside a dup" },
     { name: "an external is never asked", file: S, from: "if (hit !== undefined) {", to: "if (true) {", by: "an external decides what is refused: its answer is asked for, and may be yes" },
     { name: "a resend of a job that is over marks the copy before it", file: S, from: "if (c.last.g) c.ci.at(-1)!.g = 1;", to: "if (c.last.g) c.ci[0].g = 1;", gate: "words", by: "the redelivery overtakes the job" },

@@ -460,7 +460,7 @@ every send on `p` in that run goes to `c`, and by `Deliver`'s protocol at most o
 run with a violation in `R` and in `N` alike). So the run ends in *replied* or, with no send, in *handling*. On a
 `dedup` port, a delivery from *offered* of a copy whose id has a record is replayed instead (`deliver`, before the
 protocol gate): every redelivered copy has one, since its message was handled and `tidy` keeps the record while `rd` is
-set. No handler runs and `gone` is not called, so `mv` and `rd` are unchanged, `nk` is one more, `ci` is empty,
+set. No handler runs and `brokerReply` (the function of that version; `gone` took its place) is not called, so `mv` and `rd` are unchanged, `nk` is one more, `ci` is empty,
 `ev = Working` (the redelivery moved it), and `co` receives the recorded replies: `[Nack]` when the handler sent `Nack`
 (the copy was redelivered from *ready*), so the entry is in *replied*, with the dead letter and `o = 0` when `nk` is now `N`; none
 when the handler sent nothing (the copy was
@@ -635,6 +635,9 @@ The state still has the stored form of `r_i`: `ρ` does not depend on the order 
 (`max 3`), ended with "viz run does not reproduce the counterexample step for step".
 
 A counterexample that was found without it is the same as before. `test/brokers-orbit.ts` has the programs, and two mutations: without the second look, and without the way back.
+
+*What the second look must not hide.* The first look also told of a step function that treats two alike conversations differently: no successor had the stored form. The second one finds it in the other order. So the number of steps that needed it is told to the tests (`stats.looks`). It is none in every program of `test/broker-ledger-programs.ts`, and `test/brokers-orbit.ts` has the number of each program of this section and none in any other;
+another number fails. (Two changes of `recall` were told by the first look alone. One takes the record of a message that waits, the other gives its id to a second message. The gate `returns` of `test/broker-gates.ts` now holds both on the states, with no replay.)
 
 ## 10. The effect on the search
 
@@ -1122,12 +1125,12 @@ first table with the rules as they are.)
 - **OI-8, a message that always fails, on a `dedup` broker port (closed by F9', solution (b): `nk` counts the broker's sends;
   rule 2 of [f9-redelivery-proof.md](f9-redelivery-proof.md) is the bound asked for, and its section 8 has the gates and the
   mutations).** What follows is F9's behavior. A copy of a message whose `dedup` record holds the
-  handler's `Nack` is replayed (section 1.1): no handler runs, `gone` is not called, and the replayed `Nack` does
+  handler's `Nack` is replayed (section 1.1): no handler runs, `brokerReply` is not called, and the replayed `Nack` does
   not count toward `dead_letter` (`nk` unchanged). Two moves deliver such a copy, each keeping the message's id:
   `redeliver` (a copy of `rd` into `ci`) and `dup` (rule 7: a copy of the `Job` while it waits in `ci`, within the
   port's `dup` budget). Either needs `dedup` and `dead_letter N` with `N` at least 2 on the port. With `dead_letter 1`
   there is none: the first delivery of a message has no record, its handler runs, and its first `Nack` brings `nk` to
-  1, which emits `p~DeadLetter`, clears `rd` and drops the copies in `ci` (`gone`). Without `dead_letter`, a
+  1, which emits `p~DeadLetter`, clears `rd` and drops the copies in `ci` (`brokerReply`). Without `dead_letter`, a
   message whose handler always sends `Nack` is redelivered without end on any port with `redeliver`, with or without
   `dedup`: no bound was declared, so that loop is the declared semantics, not this gap. With `dup` and without
   `redeliver`, the gap is bounded: a copy made while the `Job` waited is delivered after the handler's `Nack` and
@@ -1296,7 +1299,7 @@ since the runs of one action at one node are finite and new states fall under th
 1. Check Lemma B1's audit against every reader of `cv` in `step.ts` and `keyed.ts`: no rule may read an entry's
    position (`enabled`'s order is allowed: it only orders the list).
 2. Check Lemma C0's induction against `deliver` (its `dedup` replay before the protocol gate, which calls no
-   `gone`), `sendConv` (the protocol before the queue), `gone` and `tidy`, in particular the dead
+   `brokerReply`), `sendConv` (the protocol before the queue), `brokerReply` and `tidy`, in particular the dead
    letter's `co = [Nack]` with `o = 0` and a replayed `Nack` reaching *replied* with `nk` unchanged.
 3. Check Lemma C1's case of a value that the take removes from the state: the opening with it, then the take, against
    the take, then the opening with a new value and the `for each` choice false.

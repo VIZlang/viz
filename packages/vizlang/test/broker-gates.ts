@@ -31,6 +31,8 @@ export function programs(run: Check, p: LedgerProgram): string | null {
   for (const brokers of MODES) {
     const stats: Stats = {}, r = run(p.svc, p.comp, { maxStates: LIMIT, brokers, stats }) as OracleResult, at = `${brokers ?? "reference"}: `;
     if (!(p.want as string[]).includes(kind(r))) return `${at}${kind(r)}${r.result === "inconclusive" ? ` (${r.code})` : ""}, not ${p.want.join(" or ")}`;
+    // (a step of the source is found at once; one that treats alike conversations differently was told by this before the rebuild had a second look: item3-proof.md, 9.2)
+    if (stats.looks) return `${at}${stats.looks} steps of a counterexample are found in the stored order of the conversations only`;
     if (!!stats.second !== !!p.second) return `${at}${p.second ? "no" : "a"} second search`;
     if (r.result !== "violation" || r.kind === "unreachable_goal") continue;
     if (r.steps.some((x) => (x.act as { from?: number } | undefined)?.from !== undefined)) return `${at}a step that is only the search's`;
@@ -642,6 +644,30 @@ export function alike(Sem: typeof Semantics): string | null {
   }
   return null;
 }
+/** A message kept without its key comes back with a record of its own, if it had one, and with an id that nothing else has; and the others that wait stay as they were, each with its id and its
+ *  record: every return in the states of the search on a `dedup` port. (Without its record a job that waits is given to the handler again, as a new job would be: only more states. With one id for two jobs the records grow with no end, so a search ends at its limit.) */
+function beside(Sem: typeof Semantics): string | null {
+  const p = ledgerPrograms.find((x) => x.name === "dedup: three refused jobs are given up, and no more")!, x = new Explorer(load(p.name, p.svc, p.comp), Sem), first = x.form(x.initial()).key, seen = new Set([first]);
+  const texts = (xs: readonly unknown[]) => xs.map((y) => JSON.stringify(y)).sort().join(" ");
+  let more = 0, all = 0;
+  for (const text of seen) {
+    const s = JSON.parse(text) as State;
+    for (const { a, out: o } of x.successors(s)) {
+      if (o.k !== "edge") continue;
+      if (seen.size < 1_000) seen.add(x.form(o.to).key);
+      const back = a as { from?: number; more?: true; key?: Value };
+      if (a.type !== "redeliver" || (back.from ?? -1) < 0) continue;
+      const f = s.cv![0][back.from!], rec = s.dd!.find((r) => r.k === null && r.id === f.rd!.id), c = o.to.cv![0].find((y) => y.k === back.key), own = o.to.dd!.filter((r) => r.k === back.key);
+      const wrong = (why: string) => `'${step(a)}'${back.more ? ", with others like it" : ""}: ${why} in ${text}`;
+      const stay = [s.cv![0].filter((y) => back.more || y !== f), s.dd!.filter((r) => back.more || r !== rec)], left = [o.to.cv![0].filter((y) => y !== c), o.to.dd!.filter((r) => r.k !== back.key)];
+      if (stay.some((y, i) => texts(y) !== texts(left[i]))) return wrong(`beside it stay ${JSON.stringify(left)}, not ${JSON.stringify(stay)}`);
+      if (c && (own.length !== (rec ? 1 : 0) || own.some((r) => r.id !== c.rd!.id || r.r.length !== rec!.r.length))) return wrong(`its records are ${JSON.stringify(own)}`);
+      if (c && [...left[0] as { rd?: { id?: number } }[]].some((y) => y.rd?.id === c.rd!.id)) return wrong("its id is that of another message");
+      if (c) { all++; if (back.more && rec) more++; }
+    }
+  }
+  return more ? null : `${all} returns, none of them of a job with a record and with others like it`;
+}
 /** A message forgotten whole comes back only where there is room (Lemma C): with `max 1` and `dup` copies left at the start, while fewer than `1 + dup` conversations are in progress, and by the broker only
  *  while the place is free (A1). Each state of the search on a worker that refuses each job */
 export function returns(Sem: typeof Semantics): string | null {
@@ -674,6 +700,8 @@ export function returns(Sem: typeof Semantics): string | null {
     const jobs = list().filter((a) => a.type === "env_send" && a.port === "jobs" && a.key === "#1") as { from?: number }[];
     if (!jobs.length || jobs.some((a) => (a.from ?? 0) >= 0)) return `${by}: the job of the forgotten key is ${jobs.length ? "not a return" : "not offered"}`;
   }
+  const other = beside(Sem);
+  if (other) return other;
   // (a copy on a port that the component provides has no id: the client's messages have none)
   const t = ledgerPrograms.find((x) => x.name === BACK[2][0])!, { service, component: c } = load(t.name, t.svc, t.comp), sem = new Sem(service, new DslComponent(c, service), {}), s0 = sem.initial();
   let s = (s0 as { state: State }).state;

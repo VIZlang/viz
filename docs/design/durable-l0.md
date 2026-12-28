@@ -463,7 +463,7 @@ message on its queue as any other. It may be discarded, given up or overtaken, a
 that repeats an older message too, as a partitioned log does that is read again from the last committed offset, is in
 this definition only while at most one message of a key is without its `Ack`. On a port with `dedup` that condition is
 not needed: the port keeps the ids that it took, a message with one of them may be such a copy, and the configurations
-from before it are kept, with those that it moves. Without `dedup` it is open (L0-F21).
+from before it are kept, with those that it moves. That is not enough for each contract (L0-F25, open). Without `dedup` it is open (L0-F21).
 
 So when a message arrives that may be such a redelivery, step 2 keeps each configuration of step 1: moved where the
 broker's state sends the message, and as it is elsewhere. Of what the broker has passed the arrival says nothing
@@ -2789,7 +2789,7 @@ the last one taken, nor any with `dedup`.
 
 **Where it does not come.** Where a component sends the `Ack` of each message of a key before it takes the next one, as
 the contract `Deliver` asks, and on a port with `dedup` (a log that is read again is one of the kinds of port of
-test/peer-worlds.ts, with a contract and a mutation for this).
+test/peer-worlds.ts, with a contract and a mutation for this), but for the few contracts of L0-F25.
 
 **Solutions.** None is chosen here.
 
@@ -2799,6 +2799,31 @@ test/peer-worlds.ts, with a contract and a mutation for this).
   contract bounds; past a bound every message would have to be read so.
 - (c) *Every message on such a port may be a redelivery.* It is right, and nothing is stored. *Costs:* no message of a
   broker implies a receipt any more: a new Job does not settle the `Ack` of the one before.
+
+### L0-F25. A log that is read again, on a port with `dedup` (open)
+
+**What.** Section 3 keeps the configurations from before a copy on such a port, and those that it moves. For some
+contracts the place where the broker is gets lost all the same: a message of the component is settled as taken, and the
+broker has not passed it.
+
+**Reproduction.** `test/peer-worlds.ts`, the port "a log read again, dedup", with the runtime itself and contracts by
+chance: the seeds 70042, 70064, 70066, 80092 and 80129, and three more of 38 contracts in the seeds 70001 to 70268
+(70173, 70228 and 70260). `npm test` does not play them. The smallest trace known (80129) is on S0 ! Ack -> S3, S0 ? A -> S2, S1 ? A -> S2,
+S2 ! Ack -> S4, S3 ! Ack -> S2, S3 ? A -> S4. In the two traces that were read, the broker delivers older copies of A
+again, the port answers them from its record, and then a new A is taken. The fault is older than the rule for the room
+of a broker's queue. Which rule loses the place is not known yet.
+
+**Consequence.** As in L0-F21: a receipt that is not so. The message is not sent again, although the broker may never
+get it. Only a broker that repeats older messages than the last one is concerned, with several of a key without their `Ack`.
+
+**Solutions.** None is chosen here. The first step for each is to make the traces smaller, and to find the rule.
+
+- (a) *The rule that loses the place is made exact*, if it is one of those for a copy answered from the record. *Costs:*
+  none known in the stored form. The seeds above become contracts that `npm test` plays, with a mutation.
+- (b) *On a port with `redeliver` and `dedup` no arrival settles a message once a copy of an older one came*: only the answer
+  of the transport does. It is right by its form. *Costs:* messages stay in flight longer, and more steps are deferred.
+- (c) *The declaration leaves such a log out*: at most one message of a key without its `Ack`, with `dedup` or without. *Costs:* a
+  consumer of a log that takes several of a key before it commits has no proof. It changes what docs/spec.md says, so it is the owner's.
 
 ### L0-F22. A late copy of a rejected message, once its answer has left the index (closed)
 

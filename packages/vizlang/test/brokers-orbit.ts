@@ -144,9 +144,13 @@ const levelOf = (r: Extract<Result, { result: "violation" }>) => r.steps.length 
 const MORE = 8;
 /** The external at whose call a run was cut. (The conversation may be another one: the modes meet the cuts in their own orders.) */
 const cutAt = (x: string | undefined): string => { const m = /the call (\w+)\(/.exec(x ?? ""); if (!m) throw new Error(`a cut that names no call: ${x}`); return m[1]; };
+/** The steps of the native counterexample that are found in the stored order of the conversations only (item3-proof.md, 9.2): one in each program of that section, and none in
+ *  any other. Another number fails: the second look would also hide a step function that treats alike conversations differently */
+const LOOKS = new Map(["records: jobs refused in the order ffftf", "records: jobs refused in the order fftff", "records: jobs refused in the order ftfff", "records: a job kept, and five refused in the order ftfff"].map((name) => [name, 1]));
 /** What differs between the modes that must not, or null; and what was met. "compared": both searches ended by themselves. */
 function modes(run: Check, p: Program, opts: CheckOptions, met?: (what: string) => void): string | null {
-  const both = (o: CheckOptions) => [o, { ...o, brokers: "native" as const }].map((x) => run(p.svc, p.comp, x) as Result);
+  let stats: NonNullable<CheckOptions["stats"]> = {};
+  const both = (o: CheckOptions) => [o, { ...o, brokers: "native" as const, stats: (stats = {}) }].map((x) => run(p.svc, p.comp, x) as Result);
   let max = opts.maxStates, [r, b] = both(opts);
   if (r.result === "error" || b.result === "error") return `an error: ${JSON.stringify(r.result === "error" ? r.errors : b)}`;
   if (!b.search!.ports!.some((x) => x.layers.includes("B"))) { met?.("no layer"); return JSON.stringify({ ...b, search: undefined }) === JSON.stringify(r) ? null : "no layer, and another output"; }
@@ -158,6 +162,8 @@ function modes(run: Check, p: Program, opts: CheckOptions, met?: (what: string) 
     max *= MORE;
     [r, b] = both({ ...opts, maxStates: max });
   }
+  const looks = b.result === "violation" ? LOOKS.get(p.name) ?? 0 : 0;
+  if ((stats.looks ?? 0) !== looks) return `${stats.looks ?? 0} steps of the native counterexample are found in the stored order only, not ${looks}`;
   if (b.result === "violation" && !isGoal(b)) {
     const w = runComponent(p.svc, p.comp, { trace: b.steps }) as Result;
     if (w.result !== "violation" || w.kind !== b.kind || w.property !== b.property) return `viz run does not replay the native counterexample of ${b.kind} (${w.result})`;

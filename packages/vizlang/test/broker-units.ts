@@ -579,6 +579,8 @@ async function crossedRuns(mod: Mod): Promise<string | null> {
     for (const [, m] of run.at) seen.set(m, (seen.get(m) ?? 0) + 1);
     const apart = o.bad ? null : await unlike(mod, run, o, tmp);
     if (apart) return `crossed, ${apart}`;
+    const waits = waited(run, o);
+    if (waits) return `crossed, ${sayRun(run)}: ${waits}`;
     return o.bad && `crossed, ${sayRun(run)}: law ${o.law}: ${o.bad}\n    ${o.log.join("\n    ")}\n    ${JSON.stringify(run)}`;
   };
   // (the search for a run of the model refuses what no run has)
@@ -597,10 +599,10 @@ async function crossedRuns(mod: Mod): Promise<string | null> {
   for (const run of singles(LONG ? 2 : 1)) { const w = await one(run); if (w) return w; }
   let small = 0;
   for (const run of rooms(LONG ? 3 : 2)) { small++; const w = await one(run); if (w) return w; }
-  // (and a queue that is full in each run of the model is refused: behind the last Nack one message is left, which the broker need not have taken)
+  // (and with a queue that is full in each run of the model the step waits: behind the last Nack one message is left, which the broker need not have taken)
   for (const now of [["Nack", "More"], ["Nack", "More", "More"]] as Run["shape"]["now"][]) {
     const full: Run = { shape: { now, later: [], letter: 1, queue: now.length }, host: "process", at: [[0, "slow"], [1, "report"], [1, "next"]] }, o = await crossRun(mod, full, tmp);
-    if (proved(full.shape) || !o.log.some((x) => x.startsWith("told violation"))) return `crossed, ${sayRun(full)}: a step with no room is taken: ${o.log.join("; ")}`;
+    if (proved(full.shape) || !o.log.some((x) => / deferred receipt/.test(x))) return `crossed, ${sayRun(full)}: a step with no room is taken: ${o.log.join("; ")}`;
   }
   if (small < 300) return `crossed: only ${small} runs have a queue that a step can fill`;
   let a = SEED;
@@ -662,6 +664,10 @@ const MUTATIONS: Mutation[] = [
   m("the end of a message shows that the broker passed what comes after its last answer too", "(n < 0 ? [] : ids.slice(0, n + 1))", "(n < 0 ? [] : ids)", IX),
   m("the runtime takes a hand-off that sent nothing for an attempt", "if (p.first) { p.unit = []; p.heard = undefined; }", "if (p.first) p.heard = undefined;"),
 ];
+/** In order, with no `dup`, what comes from the broker shows what it has passed, and in the runs here that is room enough: a step that waits is one too many. What is wrong, or null */
+function waited(run: Run, o: { bad: string | null; kept: boolean; log: string[] }): string | null {
+  return !o.bad && o.kept && run.shape.queue && !run.shape.loose && (run.shape.fault ?? "loss") === "loss" && o.log.some((x) => / deferred receipt/.test(x)) ? `a step waits for room that the broker has shown: ${o.log.join("; ")}` : null;
+}
 /** the faults that reviews found one by one, each with a run of the crossing that finds it: a mutant is judged by that run alone, and the runtime passes it */
 const CROSSED: { mutation: Mutation; run: Run }[] = ([
   ["a message that waits behind another counts as handed", "this.handed = handedOf.get(opts) ?? (() => true);", "this.handed = () => true;", { shape: { now: ["Nack", "Ack"], later: [], letter: 2 }, host: "durable", at: [[0, "next"]] }],
@@ -681,7 +687,7 @@ const CROSSED: { mutation: Mutation; run: Run }[] = ([
   ["a delivery that comes again does not say that the queue was empty", 'if (is === "again") return upto;', 'if (is === "again") return [];', { shape: { now: ["More", "Nack"], later: [], letter: 2, queue: 1 }, host: "durable", at: [[0, "slow"], [1, "again"], [1, "next"], [1, "again"]] }],
   ["a message given up with no answer to it does not say that the queue was empty", "nack.length && nack.length < upto.length ? nack : upto", "nack", { shape: { now: ["More", "Nack"], later: [], letter: 2, fault: "loss", queue: 1 }, host: "process", at: [[0, "slow"], [1, "report"], [1, "next"]] }],
   ["the store does not keep what the broker has passed", "...(l.past.size ? { past: [...l.past] } : {}), ", "", { shape: { now: ["More", "Nack"], later: [], letter: 1, queue: 1 }, host: "durable", at: [[1, "slow"], [2, "report"], [2, "stop"], [2, "next"]] }, BR],
-  ["out of order a step with no room is refused", "if (!this.redelivers(j) || this.showsRoom(j)) return false;", "if (!this.redelivers(j) || this.sem) return false;", { shape: { now: ["Ack"], later: ["Ack"], loose: true, queue: 1 }, host: "process", at: [[1, "slow"], [2, "next"]] }],
+  ["out of order a step with no room is refused", "if (!this.redelivers(j)) return false;", "if (!this.redelivers(j) || this.sem) return false;", { shape: { now: ["Ack"], later: ["Ack"], loose: true, queue: 1 }, host: "process", at: [[1, "slow"], [2, "next"]] }],
   ["a dead letter that was inferred is not told where the step threw", 'if (ended) this.note(fresh, "dead_letter_inferred"', 'if (ended && !how) this.note(fresh, "dead_letter_inferred"', { shape: { now: ["Nack"], later: [], letter: 1, fault: "loss" }, host: "process", at: [[1, "nextFails"]] }],
 ] as [string, string, string, Run, Mutation["file"]?][]).map(([name, from, to, run, file = IX]) => ({ mutation: m(`crossed: ${name}`, from, to, file), run }));
 /** the steps that wait for room at a broker, one for each kind: judged by test/broker-room.ts alone */
@@ -698,7 +704,12 @@ const FULL = "this.mayHaveRoom(inst, r.attempted!, peer, passed)", ROOM: Mutatio
   ["a step with no room waits where nothing is on its way", "? now.cut.length : 0) - passed(j, k) > 0;", "? now.cut.length : 0) - passed(j, k) >= 0;"],
   ["a client that gives up a message which waited for room has not sent it", "if (m && !att?.arrival) this.turnAway(", "if (m && !this.sem) this.turnAway("],
   ["a timer that waits is asked for by no settlement", "this.settleIn(entity, port, id, how, fresh); this.askAgain(entity, hold);", "this.settleIn(entity, port, id, how, fresh);"],
-  ["a timer that waits is asked for at once", "w.add(name); }\n", "w.add(name); this.askAgain(entity, hold); }\n"],
+  ["a timer that waits is asked for at once", "if (name !== null) this.toWaiting(entity, [name]);", "if (name !== null) { this.toWaiting(entity, [name]); this.askAgain(entity, hold); }"],
+  ["a timer that waits is forgotten where the operator's settlement is not kept", "        if (of.its) this.over(of.p);\n      }\n      this.inner.toWaiting(x, waited);", "        if (of.its) this.over(of.p);\n      }", DU],
+  ["a timer that waits is forgotten where an error cuts the settlement", "    } finally {\n      this.inner.toWaiting(x, waited);", "    } finally {", DU],
+  ["a timer that waits is forgotten where a unit is refused whole", "      if (!committed || thrown !== undefined || refused(answer)) this.inner.toWaiting(x, waited);\n", "", DU],
+  ["a timer that waits is forgotten where the host's schedule throws, stored", "if (waited) this.inner.toWaiting(x, [this.inner.nameOf(s.t)]); kept(e);", "kept(e);", DU],
+  ["a timer that the host has is asked for by the next settlement too", "const waited = !s.un && this.inner.notWaiting(s.t);", "const waited = !s.un;", DU],
   ["a timer that waits is forgotten where the step that asked for it is cut", "if (!ended && waits && !this.waits.has(entity)) this.waits.set(entity, waits);", ""],
   ["a timer that waits is asked for by no other step", " && !waits?.has(name)) continue;", ") continue;"],
   ["out of order the first of two answers is taken for the one that the broker took", "    if (!this.inOrder(i)) return [];\n    const L", "    const L"],
@@ -718,7 +729,7 @@ try {
     if (w) { failures++; console.log(`  FAIL ${w}`); }
   } else await eachMutant([...MUTATIONS, ...CROSSED.map((x) => x.mutation), ...ROOM, ...TORN].filter((x) => !ONLY || x.name.includes(ONLY)), async (x, _c, from) => {
     const alone = CROSSED.find((y) => y.mutation === x)?.run, mod = { D: await from("runtime/durable/index.ts"), S: await from("runtime/store/index.ts"), E: await from("runtime/store/engine/index.ts"), R: await from("runtime/index.ts"), H: await from("runtime/http.ts") } as Mod;
-    const w = alone ? (await crossRun(mod, alone, tmp)).bad : ROOM.includes(x) ? (await brokerRoom(mod, tmp)).bad : TORN.includes(x) ? (await brokerTorn(mod, tmp, 1)).bad : await all(mod, false);
+    const w = alone ? await crossRun(mod, alone, tmp).then((o) => o.bad ?? waited(alone, o)) : ROOM.includes(x) ? (await brokerRoom(mod, tmp)).bad : TORN.includes(x) ? (await brokerTorn(mod, tmp, 1)).bad : await all(mod, false);
     if (!w) failures++;
     console.log(`  ${w ? "ok  " : "FAIL"} mutation "${x.name}": ${w?.slice(0, 330) ?? "every run passes"}`);
   }, false, false);

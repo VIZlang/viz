@@ -283,6 +283,21 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     ],
   },
   {
+    open: "no program has a run of more than 12 external results: test/collections.ts and test/d6.ts catch both ways (the rebuild of a counterexample past the cut, and the cut)",
+    names: [
+      "step: this.uncut = !!opts.uncut; -> gone",
+      "step: !!opts.uncut -> true",
+      "step: !opts.uncut -> false",
+    ],
+  },
+  {
+    proof: "`step` sets `uncut` before anything reads it, so its value at the start, and what the step before left, are never read; none of these programs has a host whose answer takes a step inside one",
+    names: [
+      "Semantics: private uncut = false; -> false is true",
+      "step: this.uncut = outer.uncut; -> gone",
+    ],
+  },
+  {
     open: "no program has a memo of 64 answers, from which on what it holds is read from an index",
     names: [
       "pastOf: this.opts.keepMemo -> true",

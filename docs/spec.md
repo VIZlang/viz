@@ -1845,7 +1845,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   - A notice at which `onNotice` threw, or whose promise it rejected, is on standard error with its error, and is not told again: one that the durable runtime
     stored with its step counts as told, as a breach does whose `onBreach` threw. Only a run that ended before the next commit of the instance has it told again, by the next run.
   - A timer at which `schedule` threw is due in the runtime, and may be armed by nobody. In process and over `serveHttp` the next step
-    of the instance asks `schedule` for it again, with a new generation; in the durable runtime the next restart does. Until then the
+    of the instance asks `schedule` for it again, with a new generation; in the durable runtime the next restart does. One whose step waits for room at a
+    broker (`deferred`, `receipt`) is asked for by the next settlement there too. Until then the
     host, which has the error, may arm it itself: the timer is what `schedule` was called with, and the error of `serveHttp` and of `serveDurable` names it and says who asks again.
 
   A function called before the commit (`clock`, `counters`, `fresh`, an external, or `onViolation` for a late response) that throws in
@@ -1885,7 +1886,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   in flight less what the explanation that took the fewest has taken, also where the queue is out of order (there, a peer that
   acts only after it took the component's messages needs none of them settled first). With a `dup` budget a copy may stand for any message, so what is
   in flight counts until it settles. On a port with a `dup` budget, or out of order, the explanations are more than the runs that `viz check` tries, so a
-  step that it takes may there still be refused as `queue_full` while messages are not settled (docs/design/durable-l0.md, lemma G, says when, and is open; a step that finds no room on a port with `redeliver` is `deferred` with the reason `receipt` instead, whatever made it: a message of any port is sent again, and a timer stays due and is asked for again once something settles): nothing
+  step that it takes may there still be refused as `queue_full` while messages are not settled (docs/design/durable-l0.md, lemma G, says when, and is open; a step that finds no room on a port with `redeliver`, in order or not, is `deferred` with the reason `receipt` instead while a message from before it is not settled there, whatever made it: a message of any port is sent again, and a timer stays due and is asked for again once something settles. It is refused as `queue_full` only where what it sends is too much by itself): nothing
   is changed by it, and once they settled the queue no longer stands in the way of the peer's message, sent again: the other checks, of the protocol and of the windows of time and timeline values, are made anew. On the other ports more than `queue` messages can wait for their
   settlement, up to a bound: with more than `queue + max(queue, 64)` in flight on the queue, the peer's message is not
   taken (outcome `deferred` with `reason` `"receipt"`, no event, its id not recorded; the sender delivers it again

@@ -263,7 +263,7 @@ breaking changes.
   it. The same loss came where a redelivery was discarded by a timeout of the broker, given up or overtaken, and arrived
   after a later message. Both are played by `test/peer-worlds.ts`, which now has brokers, and ports with several budgets
   at once. A log that is read again repeats older messages too: with more than one message of a key without its `Ack`,
-  such a port needs `dedup` (L0-F21, open; docs/spec.md).
+  such a port needs `dedup` (L0-F21, open; docs/spec.md), and for some contracts that is not enough (L0-F25, open).
 - **A late message of a conversation that a contract timeout closed could settle a new one, with a peer that starts
   again.** A peer that is not a VIZ service may forget a conversation that ended and begin anew while the message that
   the timeout discarded is still on its way. The runtime now expects that message in the new conversation too.
@@ -523,7 +523,8 @@ breaking changes.
   - what a sound broker can do and the runtime cannot decide is told by `onNotice`: a message that came again after its `Ack` and did not run, for example;
   - a delivery does not run where the broker does not have the message any more, by its answer to a `Nack`, and an `Ack` that is on its way can be the reason;
   - where the next message of a key shows that the broker gave up the one before it, the event `p~DeadLetter` is made before that message is handled, and the later report is `ignored`; when the step of that message throws or is refused, a notice tells of the event;
-  - on a port with a `dup`, a `reorder` or `order none`, a step that finds no room on the broker's queue while messages there are not settled is `deferred` with the reason `receipt` (503), and not refused as `queue_full`: a message of any port is to be sent again,
+  - a timer that waits for room on a broker's queue is no longer lost where the settlement that asks for it again is not kept, or the host's `schedule` throws there: the next settlement asks for it;
+  - a step that finds no room on the broker's queue while messages there are not settled is `deferred` with the reason `receipt` (503), and not refused as `queue_full`: a message of any port is to be sent again,
     and a timer is asked for again once something settles;
   - a dead letter that breaks a property is told by `onViolation`, and by `onNotice` or on the standard error where the host has none;
   - **the adapter sends nothing further of a key while a request of it has no answer**, and applies an answer to exactly the delivery that it names (docs/spec.md has a check for that);

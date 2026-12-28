@@ -673,7 +673,7 @@ interface Publishing { handed: boolean; token?: number; /** the unit is on its w
 
 /** How far a settlement went, for an error that cuts it: the commit its check read, and whether its answer was judged
  *  to be one that settles the unit. */
-interface Settling { at?: CommitId | null; judged?: boolean }
+interface Settling { at?: CommitId | null; judged?: boolean; errs: HostErrors }
 
 /** A step's commit: its id, the breaches it records with the id of their report (`PendingBreach`), and (a delivery's)
  *  its delivery. */
@@ -1649,7 +1649,9 @@ export class DurableRuntime {
         this.arm(x, m, list.slice(i).filter((o) => (o.un ? !names.has(name(o.t)) : still.has(canonical(o.t as unknown as Json)))), kept);
         return;
       }
-      try { if (s.un) this.opts.unschedule?.(s.t); else this.opts.schedule?.(s.t); } catch (e) { kept(e); }
+      // (one that waited for a settlement, 9.4 of f9-redelivery-proof.md, waits until the host has it)
+      const waited = !s.un && this.inner.notWaiting(s.t);
+      try { if (s.un) this.opts.unschedule?.(s.t); else this.opts.schedule?.(s.t); } catch (e) { if (waited) this.inner.toWaiting(x, [this.inner.nameOf(s.t)]); kept(e); }
     }
   }
   /** rule O, the pause: a firing (no input) whose step is refused leaves what `x` owes to the wake the host was asked for
@@ -1784,7 +1786,7 @@ export class DurableRuntime {
     shape: (a: Delivery | UnitAnswer, entryIds: string[] | null) => T, ack: ((a: T, replayed?: boolean) => void) | undefined, unit: boolean): Gen<T> {
     this.alive(x);
     const m = this.mem(x);
-    const [release, cap] = this.entered(x);
+    const [release, cap] = this.entered(x), waited = this.inner.waiting(x);
     let answer!: Delivery | UnitAnswer;
     let shaped!: T;
     let committed: Committed | null = null;
@@ -1958,6 +1960,8 @@ export class DurableRuntime {
       this.frame?.kept.push(e);
       refusal = { e };
     } finally {
+      // (no step is kept: a timer that waited for a settlement waits still)
+      if (!committed || thrown !== undefined || refused(answer)) this.inner.toWaiting(x, waited);
       this.cap.delete(x);
       failed = release();
     }
@@ -3224,7 +3228,7 @@ export class DurableRuntime {
     if (as !== "taken" && as !== "lost") throw new Error(`settleUnit: a unit is settled as 'taken' or 'lost', not ${String(as)}`);
     if (typeof reason !== "string" || !reason.trim()) throw new Error("settleUnit: a reason is required (it is logged and kept in the settlement's trace)");
     this.alive(x);
-    const [release, cap] = this.entered(x), errs: HostErrors = { first: null, x };
+    const [release, cap] = this.entered(x), errs: HostErrors = { first: null, x }, waited = this.inner.waiting(x);
     const m = this.mem(x);
     let c: CommitId | null = null, qk = "", checked = false, failed = false, refusal: { e: unknown } | null = null, before: Mem["expect"] = null, of: { p: Pub; its: boolean } | undefined;
     try {
@@ -3268,11 +3272,12 @@ export class DurableRuntime {
         // and an answer to it is one of an earlier attempt
         if (of.its) this.over(of.p);
       }
+      this.inner.toWaiting(x, waited); // (until the host is asked for them, below)
       this.cap.delete(x);
       failed = release();
     }
     if (c) this.guard(errs, () => {
-      for (const s of cap.sched) if (s.un) this.opts.unschedule?.(s.t); else this.opts.schedule?.(s.t);
+      this.arm(x, m, cap.sched, (e) => { this.keep(errs, e); });
       if (cap.breach.length) this.reportCommitted(x, { id: c!, breach: cap.breach });
     });
     // the next unit; then, as after any entry, what x owes and the settlements that waited for the window
@@ -3321,8 +3326,7 @@ export class DurableRuntime {
    * the answer of a stale run, which is no answer). The error is thrown then (rule H).
    */
   private *settleSteps(x: string, qk: string, token: number, how: Answer, from?: Peer, seen: Peer[] = [], bare = from === undefined, on?: Publishing): Gen<void> {
-    const p = this.pub(x, qk), h = p.h, m = this.mem(x), s: Settling = {};
-    const errs: HostErrors = { first: null, x };
+    const p = this.pub(x, qk), h = p.h, m = this.mem(x), errs: HostErrors = { first: null, x }, s: Settling = { errs };
     try { yield* this.settlement(s, x, qk, token, how, from, seen, bare, on); } catch (e) {
       const mine = p.token === token && p.busy;
       // (the expectation moved from the commit its check read: the settlement was committed, and what threw came after)
@@ -3402,7 +3406,7 @@ export class DurableRuntime {
       if (p.h) this.opts.onUnknown?.(x, p.h);
       return;
     }
-    const [release, cap] = this.entered(x);
+    const [release, cap] = this.entered(x), waited = this.inner.waiting(x);
     let c: CommitId | null = null;
     let unknown = false;
     let late: string | undefined;
@@ -3468,6 +3472,7 @@ export class DurableRuntime {
         });
       }
     } finally {
+      this.inner.toWaiting(x, waited); // (until the host is asked for them, below)
       this.cap.delete(x);
       release();
     }
@@ -3480,11 +3485,10 @@ export class DurableRuntime {
       return;
     }
     if (c) this.tellLost(x, m);
-    // as STEP lines 12 and 13: the timers of the committed state, and the reports (the 0.1 settle runs no monitor and
-    // starts no timer, so neither list is filled today and no host callback is called here; one that ever is must free
-    // the publisher, as STEP does, before its error is thrown)
+    // as STEP lines 12 and 13: the timers that waited for a settlement, and the reports (the 0.1 settle runs no monitor,
+    // so that list is not filled today). An error of the host's `schedule` is kept, and thrown once the queue went on
     if (c) {
-      for (const s of cap.sched) if (s.un) this.opts.unschedule?.(s.t); else this.opts.schedule?.(s.t);
+      this.arm(x, m, cap.sched, (e) => { this.keep(s.errs, e); });
       if (cap.breach.length) this.reportCommitted(x, { id: c, breach: cap.breach });
     }
     yield "pi3";
