@@ -567,6 +567,16 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
    *  the steps before the last (`others`); the cut runs it lists are bounded by the state budget (`cutRuns`). */
   let pruneCuts = true;
   let cutRuns = 0;
+  /** The rebuild follows runs past the 12 results of a search: the last attempt, when the others met a cut. An aggregate whose
+   *  body commutes is explored in one order, that of the stored state, where an entry's runtime error can come before the
+   *  13th call; in the order of insertion, which `viz run` takes, the calls of the other entries can come first. `viz run`
+   *  answers every call, so the violation is there, in a longer run. Those runs count in `cutRuns`. Only the violating step
+   *  needs it (`follow`). */
+  let uncut = false, metCut = false;
+  /** Whether the search explores also the orders of the bodies that commute (`everyOrder`, for tests). A run in such an order is
+   *  left out of the rebuild of a counterexample: `viz run` takes no choice for those bodies, and in the collection's order
+   *  the same results would go to other entries. The order that it takes is one of those listed */
+  let everyOrder = !!opts.everyOrder;
   const others = (): ((f: Failure) => boolean) | undefined => (pruneCuts ? undefined : () => false);
   let cutHere: string | null = null;
   const cutText = (s: State, a: Action, r: Extract<StepResult, { k: "cut" }>) =>
@@ -663,7 +673,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         let o = order.length;
         while (o > 0 && order[o - 1] === 0) o--;
         // (with no choice listed, a plain copy: spreading an empty object adds nothing; item 11)
-        let act: Action = w || o ? { ...a, ...(w ? { watch: watch.slice(0, w) } : {}), ...(o ? { order: order.slice(0, o) } : {}) } : { ...a };
+        const act: Action = w || o ? { ...a, ...(w ? { watch: watch.slice(0, w) } : {}), ...(o ? { order: order.slice(0, o) } : {}) } : { ...a };
         let clk: ZoneClock | null = null;
         const clock = timed ? (_n: State) => (clk = new ZoneClock(ze!.copy(), tests, ids ?? (() => clk!.zone.freshId()))) : undefined;
         // F6b: the symbolic counter of each timeline, on the zones of the state
@@ -680,18 +690,12 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         // (the options as one literal, of one shape: Semantics.step reads each by its name, and one that is undefined or
         // false as one left out)
         const given = watch.length || order.length ? { ...a, watch, order } : a;
-        const asked: number[] | undefined = opts.everyOrder ? [] : undefined;
-        const r = stepper.step(s, given, ext, !clock && !lines && !asked ? plainStep : { fork: true, everyOrder: !!opts.everyOrder, asked, clock, lines });
-        // the trace has the choices that `viz run` reads, which are not those of the bodies that commute
-        if (asked && o) {
-          while (asked.length && asked[asked.length - 1] === 0) asked.pop();
-          const { order: _all, ...bare } = act;
-          act = asked.length ? { ...bare, order: asked } : bare;
-        }
+        const r = stepper.step(s, given, ext, !clock && !lines && !everyOrder && !uncut ? plainStep : { fork: true, everyOrder, clock, lines, uncut });
         if (r.k === "need_external") { stack.push({ ext: [...ext, true], watch, tests, order }, { ext: [...ext, false], watch, tests, order }); continue; }
         // D6 (PO9): a run that needs a 13th result is cut, and no other run of this action at this state is listed
         if (r.k === "cut") {
           cutHere ??= cutText(s, a, r);
+          metCut = true;
           if (pruneCuts) stack.length = 0;
           else if (++cutRuns > maxStates) throw new ReplayBudget(`rebuilding the counterexample past a cut lists more than ${maxStates} cut runs`);
           continue;
@@ -700,6 +704,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         if (r.k === "need_test") { stack.push({ ext, watch, tests: [...tests, true], order }, { ext, watch, tests: [...tests, false], order }); continue; }
         // every order of a `for` whose body does not commute; the collection's order first
         if (r.k === "need_order") { for (let i = r.n - 1; i >= 0; i--) stack.push({ ext, watch, tests, order: [...order, i] }); continue; }
+        if (uncut && ext.length > MAX_EXTERNAL_CALLS && ++cutRuns > maxStates) throw new ReplayBudget(`rebuilding the counterexample past a cut lists more than ${maxStates} runs`);
         if (++runs > stepRuns) throw new StepRuns(a.type === "timer" ? `timer '${a.timer}' fires` : `${a.type}${"port" in a ? ` on '${a.port}'` : ""}`);
         if (r.k === "disabled") continue;
         // `a`: the action for the trace (a choice not listed is false); `full`: with every choice, for a forked rerun
@@ -1104,11 +1109,19 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       const want = howOf(id);
       const find = (s: State, is: (x: Succ) => boolean, others?: (f: Failure) => boolean) => {
         let k = 0, got: Succ | null = null;
-        const fl = expand(s, zone, values, (x) => {
-          const mine = k++ === want;
-          if (!got && (mine || colls.size || orbit) && is(x)) got = x;
-        }, ids, lined ? () => got !== null : undefined, others); // (the pieces after the one taken are not made)
-        return { got: got as Succ | null, fl };
+        // a step before the last comes from a run without an error, which the search listed with at most 12 results. It makes
+        // as many in every order: a body that commutes makes no `new`, each of its entries the calls that it made there (of a
+        // `pure` external, the same lists of arguments ask), and of the other bodies the search tried every order. So the runs
+        // past the 12 are not looked at here: they lead elsewhere, and could take the whole budget
+        const was = uncut;
+        uncut = false;
+        try {
+          const fl = expand(s, zone, values, (x) => {
+            const mine = k++ === want;
+            if (!got && (mine || colls.size || orbit) && is(x)) got = x;
+          }, ids, lined ? () => got !== null : undefined, others); // (the pieces after the one taken are not made)
+          return { got: got as Succ | null, fl };
+        } finally { uncut = was; }
       };
       if (!paired) {
         const from = cur, r = find(from, (x) => reaches(x, id, from), others());
@@ -1178,8 +1191,9 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
    *  equivalence of the two states guarantees. */
   const same = (f: Failure) => (g: Failure) => g.kind === f.kind && g.property === f.property;
   const violation = (id: number, f: Failure, count: number): CheckResult => {
+    everyOrder = false;
     try {
-      return violationAs(id, f, count);
+      return violationAs(id, f, count, !sem.pure.size);
     } catch (e) {
       // two values that the memo alone holds: the run's memo has its entries in the order of the calls, the search's sorted,
       // so the replay may have taken another successor. It follows the search's order now, and not at once, so that a
@@ -1188,9 +1202,11 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     }
     memoAsStored = true;
     cutRuns = 0;
-    try { return violationAs(id, f, count); } finally { memoAsStored = false; }
+    try { return violationAs(id, f, count, true); } finally { memoAsStored = false; }
   };
-  const violationAs = (id: number, f: Failure, count: number): CheckResult => {
+  const violationAs = (id: number, f: Failure, count: number, last: boolean): CheckResult => {
+    metCut = false;
+    cutRuns = 0;
     pruneCuts = true;
     paired = false;
     let cut = false;
@@ -1210,6 +1226,10 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         return r;
       } catch (e2) {
         if (cut && e2 instanceof ReplayMiss && !(e2 instanceof ReplayBudget)) { cut = false; continue; }
+        if (last && metCut && !uncut && e2 instanceof ReplayMiss && !(e2 instanceof ReplayBudget)) {
+          uncut = true;
+          try { return violationAs(id, f, count, false); } finally { uncut = false; }
+        }
         if (!(e2 instanceof ReplayBudget)) throw e2;
         // the violation is one of the program, but its trace is not rebuilt within the budget: a resource limit
         return {
@@ -1641,7 +1661,9 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
           (h) => { out.push(`step ${h.kind} ${h.property}`); return false; });
         return [...out, `state ${g?.kind} ${g?.property}`, `cut ${cutHere !== null}`];
       };
-      const d = orbit!.selfCheck(s, list);
+      let d: string | null = null;
+      // (a step past the limit of runs: this state is not compared, and the search meets the limit in it below)
+      try { d = orbit!.selfCheck(s, list); } catch (e) { if (!(e instanceof StepRuns)) throw e; }
       if (d) throw new Error(`internal error: two orders of the conversations of state ${id} have other futures: ${d}`);
     }
     let k = 0, over = false;

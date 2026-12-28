@@ -624,6 +624,8 @@ export class Semantics {
   private lsym: Record<string, LineSym> | null = null;
   /** the `for` order choices of the current step (F3) */
   private ord: Order | null = null;
+  /** D6: the step asks for a 13th result too, and every later one (the rebuild of a counterexample, keyed.ts) */
+  private uncut = false;
   /** item 9: the reads the component defines */
   readonly reads: Map<string, RReadDef>;
   /** item 9: the reads a property or a goal names, by port: the only ones `enabled` lists. A read changes no state, so
@@ -1080,21 +1082,21 @@ export class Semantics {
   /** Applies `a` to `s`, which is not changed. `externals` are the results of the handler's external calls, in call
    *  order (only a `deliver` that runs a handler reads them). With `fork`, a `for each` choice beyond `a.watch` gives
    *  need_watch (a search tries both); without, it is false. `follow` chooses the orders in the place of `a.order`.
-   *  `asked` (with `everyOrder`) gets the choices of the bodies that do not commute: the `order` that a step without it reads.
    *  `passed` (the runtime's alone): how many of the messages waiting on a queue from the component its peer has taken
    *  already, which leaves their room to the handler's sends. Throws if `a` is not enabled in `s`. */
-  step(s: State, a: Action, externals: Answers = [], opts: { fork?: boolean; clock?: (n: State) => StepClock; everyOrder?: boolean; asked?: number[]; lines?: (n: State) => Record<string, LineSym>; follow?: Follow; passed?: (j: number, key: Value | null) => number } = {}): StepResult {
+  step(s: State, a: Action, externals: Answers = [], opts: { fork?: boolean; clock?: (n: State) => StepClock; everyOrder?: boolean; lines?: (n: State) => Record<string, LineSym>; follow?: Follow; passed?: (j: number, key: Value | null) => number; uncut?: boolean } = {}): StepResult {
     // the context of an enclosing step, restored at the end: an answering function (PO9) may run another step on this
     // instance, as a runtime adapter that delivers to another entity does
-    const outer = { ck: this.ck, lsym: this.lsym, ord: this.ord, seenC: this.seenC, passed: this.passed };
+    const outer = { ck: this.ck, lsym: this.lsym, ord: this.ord, seenC: this.seenC, passed: this.passed, uncut: this.uncut };
     const watch = new Watch(a.watch ?? [], !!opts.fork);
-    this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder, opts.follow, opts.asked);
+    this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder, opts.follow);
     // F7: `only if` looks back within the step only
     if (this.onlyIf) this.seenC = this.service.properties.map(() => []);
     const n = share(s, this.ownVars);
     this.ck = this.timed ? this.clockFor(n, opts.clock) : null;
     this.lsym = n.tl && opts.lines ? opts.lines(n) : null;
     this.passed = opts.passed;
+    this.uncut = !!opts.uncut;
     try {
       let r: StepResult;
       // F5b: the end of a unit comes first: any other step happens before it (u < G); in the last unit, before the end
@@ -1143,6 +1145,7 @@ export class Semantics {
       this.ord = outer.ord;
       this.seenC = outer.seenC;
       this.passed = outer.passed;
+      this.uncut = outer.uncut;
     }
   }
 
@@ -1736,7 +1739,7 @@ export class Semantics {
       return v;
     };
     try {
-      const ctx = { ...(what.key !== undefined ? { key: what.key } : {}), ...(n.ik !== undefined ? { inst: n.ik } : {}), fresh, ...(this.ck ? { clock: this.ck } : {}), ...(ord && ord.chooses ? { pick: (k: number, left: readonly Value[], extra: boolean) => ord.next(k, left, extra), everyOrder: ord.every } : {}), ...(n.dk ? { today: Object.fromEntries(this.dclocks.map((c, i) => [c.name, n.dk!.t[i]])) } : {}), ...(n.tl ? { lines: this.lineClocks(n) } : {}) };
+      const ctx = { ...(what.key !== undefined ? { key: what.key } : {}), ...(n.ik !== undefined ? { inst: n.ik } : {}), fresh, ...(this.ck ? { clock: this.ck } : {}), ...(ord && ord.chooses ? { pick: (k: number, left: readonly Value[]) => ord.next(k, left), everyOrder: ord.every } : {}), ...(n.dk ? { today: Object.fromEntries(this.dclocks.map((c, i) => [c.name, n.dk!.t[i]])) } : {}), ...(n.tl ? { lines: this.lineClocks(n) } : {}) };
       out = this.impl.run(n.v, timer ? what.timer : what.port, timer ? "" : what.msg, timer ? [] : what.args, (name, args, at) => {
         const pure = this.pure.has(name);
         if (pure && !index) {
@@ -1765,7 +1768,7 @@ export class Semantics {
         }
         need = { name, args };
         // D6 (PO9): a search lists at most 12 results of one run; the run that needs a 13th is cut
-        if (externals.length >= MAX_EXTERNAL_CALLS) cut = true;
+        if (externals.length >= MAX_EXTERNAL_CALLS && !this.uncut) cut = true;
         throw new NeedChoice();
       }, ctx);
     } catch (e) {
@@ -2348,16 +2351,11 @@ export interface Follow { order(left: readonly Value[]): number; made(v: Value):
 class Order {
   private k = 0;
   /** `every`: every order, also of a body that commutes (the reference explorer); `follow`: it chooses, and not the list */
-  constructor(private list: readonly number[], private fork: boolean, readonly every = false, readonly follow?: Follow, private asked?: number[]) {}
+  constructor(private list: readonly number[], private fork: boolean, readonly every = false, readonly follow?: Follow) {}
   /** PO9, Q2: whether there is an order to follow (a list) or to choose (a search); without, every loop takes the
    *  collection's order, which the run walks forward */
   get chooses(): boolean { return this.list.length > 0 || this.fork || !!this.follow; }
-  next(n: number, left: readonly Value[], extra: boolean): number {
-    const i = this.choice(n, left);
-    if (!extra) this.asked?.push(i);
-    return i;
-  }
-  private choice(n: number, left: readonly Value[]): number {
+  next(n: number, left: readonly Value[]): number {
     if (this.follow) return this.follow.order(left);
     if (this.k < this.list.length) {
       const i = this.list[this.k++];
