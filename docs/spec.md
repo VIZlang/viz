@@ -1879,7 +1879,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   component sent and the points every explanation may have reached (docs/design/durable-l0.md, I6): the ways of the
   contract, and what a peer that keeps it may do and the contract does not show, such as its own contract timeout or
   its own `max`. With a `loss` budget the explanations include a message that its sender gave up and that arrives
-  later, or never. On a port with a `dup` budget, or whose queue to the component may be reordered, they include the
+  later, or never. On a port with both `redeliver` and `dedup`, whose broker may be a log that repeats any message without
+  its `Ack`, no message settles anything: only the transport does. On a port with a `dup` budget, or whose queue to the component may be reordered, they include the
   network's faults it cannot see (C4f). On every port, a peer's message that some explanation could send only after taking a message still in flight, while another
   explanation sent it without, is taken, and settles nothing that the explanations do not agree on. What stays in
   flight then does not count against the component where the peer may have taken it: `queue` is compared with what is

@@ -44,11 +44,11 @@ const DEFERRED = 0;
  *  (f9-redelivery-proof.md, 9.4, L3) */
 const WAITS = 64;
 /** the messages that a later one of their peer settled, all in all: fewer is a receipt that is no longer inferred, more is
- *  one that needs a proof. (21 are of the last two written contracts. 35 are of brokers: with an id on both, the next message of a key shows
- *  that the first `Ack` of the one before was taken, f9-redelivery-proof.md, 9.4, L3; without that row they are 3. Four are of a port with a
+ *  one that needs a proof. (21 are of the last two written contracts. 26 are of brokers, most since with an id on both the next message of a key shows
+ *  that the first `Ack` of the one before was taken, f9-redelivery-proof.md, 9.4, L3; with `dedup` there is none: durable-l0.md, L0-F25. Four are of a port with a
  *  `reorder` budget: durable-l0.md, 6.4b. Five are of a queue with no order whose second message was not handed yet: what shows that the peer had
  *  one of the two shows that it had the first) */
-const SETTLED_BY_SEND = 235;
+const SETTLED_BY_SEND = 226;
 const FORMS = ["", "late", "line", "date", "timeout", "dedup", "dup", "loss", "reorder", "redeliver", "dead_letter", "redeliver_dedup", "redeliver_loss"] as const;
 const KINDS = ["plain", "keyed", "instance"] as const;
 type Form = (typeof FORMS)[number];

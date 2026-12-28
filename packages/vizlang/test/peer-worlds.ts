@@ -522,6 +522,16 @@ const WRITTEN: Record<string, { c: Small; left: World["left"]; on?: string }> = 
     c: { states: 3, mine: 2, its: 1, to: [[-1, -1, 1], [2, 2, -1], [-1, -1, 1]], ends: -1, late: 2 } },
   "a log is read again from before the message that the component took last": { left: [1, 4, 0, 0, 0], on: "a log read again, dedup",
     c: { states: 3, mine: 1, its: 2, to: [[-1, -1, 1], [0, 2, -1], [0, -1, 0]], ends: -1, late: -1 } },
+  "a log sends the next message before it has the Ack of the last one": { left: [1, 2, 0, 1, 0], on: "a log read again, dedup",
+    c: { states: 3, mine: 1, its: 1, to: [[-1, 1], [2, -1], [-1, -1]], ends: -1, late: 1 } },
+  "a log goes on by another message, and sends the next one before it has the Ack of the last": { left: [2, 2, 0, 0, 0], on: "a log read again, dedup",
+    c: { states: 3, mine: 2, its: 1, to: [[-1, 1, 2], [-1, -1, 2], [1, 1, -1]], ends: -1, late: -1 } },
+  "a log sends a message again whose Ack a timeout of the component took off": { left: [2, 3, 1, 0, 0], on: "a log read again, dedup",
+    c: { states: 3, mine: 1, its: 1, to: [[-1, 1], [2, -1], [-1, 1]], ends: 2, late: 2 } },
+  "a log takes an Ack of an older message, and then one that its state does not have": { left: [2, 3, 1, 0, 0], on: "a log read again, dedup",
+    c: { states: 3, mine: 1, its: 2, to: [[-1, 1, 1], [2, -1, -1], [-1, -1, 1]], ends: 2, late: -1 } },
+  "a log sends a message again that was turned away before": { left: [2, 4, 0, 0, 0], on: "a log read again, dedup",
+    c: { states: 3, mine: 1, its: 2, to: [[0, 1, 2], [-1, -1, -1], [1, -1, -1]], ends: -1, late: -1, queue: 1 } },
   "the broker takes the last Nack, which leads to another state than the start, and may send that message no more": { left: [2, 3, 0, 0, 0], on: "broker, dead letter",
     c: { states: 3, mine: 2, its: 1, to: [[-1, -1, 1], [-1, 2, -1], [1, -1, -1]], ends: -1, late: -1 } },
   // (no conversation ends here, so the broker is never at the start again, whose places would hold what this shows)
@@ -544,7 +554,7 @@ const WRITTEN: Record<string, { c: Small; left: World["left"]; on?: string }> = 
   "the peer's message is given up, and the conversation ends before it comes": { left: [2, 4, 0, 0, 1], on: "loss",
     c: { states: 5, mine: 1, its: 2, to: [[-1, 1, 3], [-1, -1, 2], [4, -1, -1], [4, -1, -1], [-1, -1, -1]], ends: -1, late: -1 } },
 };
-const [NEVER, LATER, OPENED, OPENS, NAMED, GOES_ON, ONE_STATE, ONE_PLACE, REOPENED, ANEW, AHEAD, DATED, AFTER, CROSSES, AGAIN, _READ_AGAIN, LAST_NACK, STALE, _REOPENED_THERE, BEHIND, TAKEN_OFF, NO_RECORD, GIVEN_UP, SETTLED_LOST, OPENS_LATE, ITS_OWN] = Object.keys(WRITTEN);
+const [NEVER, LATER, OPENED, OPENS, NAMED, GOES_ON, ONE_STATE, ONE_PLACE, REOPENED, ANEW, AHEAD, DATED, AFTER, CROSSES, AGAIN, _READ_AGAIN, LOG_ENDS, LOG_GOES_ON, LOG_AGAIN, LOG_ACKS, LOG_AWAY, LAST_NACK, STALE, _REOPENED_THERE, BEHIND, TAKEN_OFF, NO_RECORD, GIVEN_UP, SETTLED_LOST, OPENS_LATE, ITS_OWN] = Object.keys(WRITTEN);
 const writtenOn = (p: Port) => Object.values(WRITTEN).filter((x) => x.on === undefined || x.on === p.name);
 
 type Edit = { from: string; to: string; file?: "broker" };
@@ -604,9 +614,13 @@ export const MUTATIONS: { name: string; on: string; port?: string; given?: Edit[
   settles("`dedup`", "dedup", "!!p.dedup"), settles("`loss`", "loss", "this.hasFault(i, \"loss\")"), settles("`dup`", "dup", "this.hasFault(i, \"dup\")"),
   settles("`reorder`", "reorder", "!ordered"), settles("a broker", "broker", "again", CROSSES), settles("dates", "dates", "p.contract.messages.get(head.m)!.fields.length > 0"),
   // (the peer that starts again and is told all that a timeout discarded comes to the same places, so that rule goes with it)
-  { name: "a side made after a timeout takes no redelivery", on: AFTER, real: true, edits: [ONCE_MORE, { from: "again && (!mark || (mark.id", to: "again && !!mark && ((mark.id" }] },
+  { name: "a side made after a timeout takes no redelivery", on: AFTER, real: true, edits: [ONCE_MORE, { from: "again && (p.dedup || !mark || (mark.id", to: "again && !!mark && ((mark.id" }] },
   { name: "a redelivery tells that the broker passed what was sent", on: CROSSES, real: true, edits: [{ from: "else if (owed) after.push(c);", to: "else if (owed && its.every((x) => hasPassed(c, x.n))) after.push(c);" }] },
   { name: "the next message shows a receipt of an `Ack` though an earlier one left the queue with no word", on: "", walk: 641, port: "broker", real: true, edits: [{ from: "&& this.exact(i) && !this.ackOff(inst, qk, held)", to: "&& this.exact(i)" }] },
+  ...[LOG_ENDS, LOG_GOES_ON].map((on) => ({ name: `the next message of a log shows a receipt of the \`Ack\` of the last one: ${on}`, on, real: true as const, edits: [{ from: 'const over = !p.dedup && arrival?.end === "presumed"', to: 'const over = arrival?.end === "presumed"' }] })),
+  { name: "a log that sends a message again, which is not run since its Ack was made, does not move", on: LOG_AGAIN, real: true, edits: [{ from: "if (this.sem.ports[i].dedup) this.turnAway(", to: "if (false) this.turnAway(" }] },
+  { name: "an `Ack` that its state does not have moves a log nowhere", on: LOG_ACKS, real: true, edits: [{ from: "const aLog = !run && !!port.dedup && this.redelivers(i),", to: "const aLog = false," }] },
+  { name: "a message of a log is a send of its state, if it is not the one that was taken last", on: LOG_AWAY, real: true, edits: [{ from: "owed = again && (p.dedup || !mark ||", to: "owed = again && (!mark ||" }] },
   { name: "an answer that settles with a later one moved the broker, though an `Ack` before it has no word", on: BEHIND, port: "broker", real: true, edits: [{ from: "|| !!q[x].g || before(x)] as const", to: "|| !!q[x].g] as const" }] },
   { name: "a late send of a message that is forgotten shows a receipt of the Ack of the next one", on: AGAIN, real: true, given: NONE_OVER, edits: [{ from: "!arrival.was && !arrival.late && id !== undefined", to: "!arrival.was && id !== undefined" }] },
   { name: "a message shows a receipt of the Ack of one that ran again since it was forgotten", on: AGAIN, real: true, given: NONE_OVER, edits: [{ from: " && !held.late", to: "" }] },

@@ -999,6 +999,8 @@ Without an id (allowed with `redeliver` alone): the same name and fields. An ins
   - *the row for each new id, one that was over too.* Refused on `broker` with `S0 ? A0 -> S1, S1 ! X0 -> S2, S1 ! X1 -> S2, S2 ? A0 -> S1` and a timeout of the broker in S2: after the timeout the next message comes before the
     redelivery of the old one, which is then taken for one sent again (9.6) and would take off the `Ack` of the next message.
 
+  And only on a port without `dedup`. With it the broker may be a log, for which docs/spec.md asks that port: it holds several messages of a key, and sends the next one before it has the `Ack` of the last. There no message of the broker shows a receipt at all, and the transport settles each answer (durable-l0.md, L0-F25).
+
   Where a condition is not met, the `Ack` stays on its way until its transport settles it, or until a later message shows its receipt by the peer's side. That can cost room, or a refusal of the component's next send, never a receipt that is not there.
 
   *The fourth row* (B13 of 9.12, approved by the owner). `unknown` says that the message is over at the broker, by its `Ack` or since its time was over. The next message can tell which: with `W ! Ack -> F, F ! More -> H`, a broker that took the `Ack` is in `F` and sends nothing until a `More` comes, and one that gave the message up is at the start and sends a `Job`.
@@ -1035,7 +1037,7 @@ Without an id (allowed with `redeliver` alone): the same name and fields. An ins
   model (rule 7), and that one waits as the new `rd`: it comes again, or is given up without having been received.
 - **L4, a message that is over.** *In `done`:* the broker took its `Ack`. With a `dup` budget it is delivered with the stale mark, as the
   model does. Without one, no step is made: the answer is 200 `ignored`, reason `acknowledged`, on which the adapter
-  acknowledges that delivery at the broker. (The first version ran the job again, three times in the reader's program, with no breach.)
+  acknowledges that delivery at the broker. On a port with `dedup` the peer's side moves by it, as for a message answered from its record (durable-l0.md, L0-F25). (The first version ran the job again, three times in the reader's program, with no breach.)
   *In `dead`:* see 9.6, a message sent again.
 
   *When such a send is a breach.* An earlier text said: when its count is greater than the last. That told a breach of a sound broker, in

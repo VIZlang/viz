@@ -2403,6 +2403,8 @@ export class Runtime {
     const same = !!rd && (id !== undefined && kept?.id !== undefined ? mine && !twice : alike);
     const name: Named = { ...(id !== undefined ? { id } : {}), ...(enq !== undefined ? { enq } : {}), d: d ?? (same ? (kept?.d ?? 0) + 1 : 1), ...(same && kept?.e !== undefined ? { e: kept.e } : {}), ...(o.receipt !== undefined ? { rec: o.receipt } : {}) }, of = { id, d };
     if (twice) this.tell(inst, fresh, "message_id_reused", i, key, { id }, "the broker gave the id of another message, with another key, name or fields: this one is taken as a new message");
+    // (with `dedup` the broker may be a log, which sends the message again until it has that `Ack`: it moved by the send, as for a message answered from its record. L0-F25)
+    const ignored = (): Delivery => { if (this.sem.ports[i].dedup) this.turnAway(inst, i, key, [{ msg: m.m, copy: true }]); return answer({ outcome: "ignored", reason: "acknowledged" }); };
     let arrival: Arrival, over: Over | undefined;
     if (same) {
       if (d !== undefined && kept?.d !== undefined && d <= kept.d) {
@@ -2416,13 +2418,13 @@ export class Runtime {
         if (N !== undefined && (enq === undefined || kept!.enq === undefined)) this.note(fresh, "message_not_run", i, key, { id }, "a message whose Ack may have reached the broker, and that the broker does not have any more, came again, and is not run: it is a late send, or a new enqueue of one that the broker had given up. With the broker's identity of the enqueue there is no doubt");
         if (d !== undefined && kept!.d !== undefined && this.holes(L, i, d - kept!.d - 1, false)) this.tell(inst, fresh, "acknowledged_again", i, key, of, "the component made the Ack of the message, which may have reached the broker, the broker does not have it any more, and sent it again after that, or a send before that reached no step");
         if (d !== undefined) kept!.came = Math.max(d, kept!.came ?? 0);
-        return answer({ outcome: "ignored", reason: "acknowledged" });
+        return ignored();
       } else arrival = { is: "again", name, holes: d !== undefined && kept?.d !== undefined ? d - kept.d - 1 : 0 };
     } else {
       const known = id !== undefined && !twice, done = known && !sameEnqueue(L.dead, i, id, enq, what) ? overOf(L.done, i, id, enq, what) : undefined, dead = known && !done ? overOf(L.dead, i, id, enq, what) : undefined;
       // (one more send may have been on its way when the broker took the Ack; and more, with `dup`)
       if (done && !dup && d !== undefined && this.holes(L, i, d - done.d - 1, false)) this.tell(inst, fresh, "acknowledged_again", i, key, of, "the broker took the Ack of the message, and sent it again after that, or a send before that reached no step");
-      if (done && !dup) return answer({ outcome: "ignored", reason: "acknowledged" });
+      if (done && !dup) return ignored();
       // (an identity of the broker's that ended does not come back. One in whose place another came, which the broker still holds, may)
       if (dead && !dup && (dead.how === "dead" || dead.how === "dropped") && sameEnqueue(L.dead, i, id!, enq, what)) return answer({ outcome: "ignored", reason: "told" });
       const is = dead?.how === "presumed" ? this.presumed(L, i, dead, id!, enq, d, what) : undefined;
@@ -2431,7 +2433,7 @@ export class Runtime {
       if (is && is !== "new" && !dup) {
         if (d !== undefined && this.holes(L, i, d - dead!.d - 1, false)) this.tell(inst, fresh, "acknowledged_again", i, key, of, "the component made the Ack of the message, which may have reached the broker, the broker does not have it any more, and sent it again after that, or a send before that reached no step");
         if (d !== undefined && d > dead!.d) dead!.came = Math.max(d, dead!.came ?? 0);
-        return answer({ outcome: "ignored", reason: "acknowledged" });
+        return ignored();
       }
       // (9.6: where the network makes copies, a late one of a message that ended cannot be told from a new enqueue: it is run, as a copy)
       const copy = !!dead && dup && is !== "new";
@@ -3354,6 +3356,9 @@ export class Runtime {
       seen.set(k, { ...c, f, u });
       todo.push(k);
     };
+    // (a broker takes an `Ack` that its state does not have, and is then at its start. One that has one message of a key at a time is there in the component's own run too; a log
+    // may be by the `Ack` of an older message: L0-F25)
+    const aLog = !run && !!port.dedup && this.redelivers(i), ends = (c: Hidden, m: string) => aLog && m === "Ack" && this.peerMove(i, c.e, takeDir, m) === undefined;
     const place = new Map(log.map((x, k) => [x.n, k]));
     const begin: number[][] = [];
     from.forEach(add);
@@ -3375,11 +3380,13 @@ export class Runtime {
         // (the configurations of one place share its list)
         const p = begin[at] ??= [...c.p, x.n];
         add({ ...c, e: this.peerTakes(i, c.e, x.m), p });
+        if (ends(c, x.m)) add({ ...c, e: ct.initial, p });
         // (one that the network lost was given up, and may still come)
         if (!run && x.skip) add({ ...c, p, f: more(c.f, x.m) });
         if (!run && this.peerTurns(i, c.e, x.m)) add({ ...c, p });
       }
       if (!run && this.peerEnds(i, c.e)) add({ e: ct.initial, p: c.p, f: c.f, u: c.u });
+      if (ends(c, "Ack") && mayTake(c, "Ack")) add({ ...c, e: ct.initial, f: less(c.f, "Ack") });
       for (const [dm] of ct.trans.get(c.e) ?? []) {
         const d = dm[0], m = dm.slice(1);
         if (d === sendDir && drops.has(this.peerMove(i, c.e, d, m)!)) add({ ...c, e: this.peerMove(i, c.e, d, m)!, u: gone(c.u, m), h: true });
@@ -3610,7 +3617,8 @@ export class Runtime {
     // without it, made after a timeout or by an older version, says nothing of it. (One that came last and was not taken
     // needs no name: the configurations before it are kept, and send it now)
     const again = this.redelivers(i), held = inst.broker?.kept.get(qk), rd = again && !!conv?.rd && (id === undefined || held?.id === undefined || held.id === id) && conv.rd.m === head.m && JSON.stringify(conv.rd.a) === JSON.stringify(head.a);
-    const mark = was.rd, owed = again && (!mark || (mark.id === undefined || id === undefined ? mark.m === head.m : mark.id === id));
+    // (with `dedup` the broker may be a log, which may send again any message that has no `Ack`, one that was turned away too, which no record names: so no message shows a receipt there. L0-F25)
+    const mark = was.rd, owed = again && (p.dedup || !mark || (mark.id === undefined || id === undefined ? mark.m === head.m : mark.id === id));
     const its = logOf(was);
     // (with no side, the points themselves: what the peer takes before it sends leads to another of them)
     const all = this.exact(i) && !inst.peer.has(qk) ? was.cfg : this.peerClosure(i, its, was.cfg);
@@ -3642,7 +3650,8 @@ export class Runtime {
     // have an id, and this one was never over: else it may be a redelivery that left before the `Ack` came. Nor did either
     // come first with a later send than the first by the broker's count, which can be a redelivery of a message that the ledger has forgotten.
     // (Where an earlier `Ack` of it left the queue without a word of its own, that one can be the one that was taken, and it shows nothing of what is left)
-    const over = arrival?.end === "presumed" && !arrival.was && !arrival.late && id !== undefined && held?.id !== undefined && !held.late && this.exact(i) && !this.ackOff(inst, qk, held)
+    // With `dedup` the broker may be a log, which holds several messages of a key: it sends the next one before it has the `Ack` (L0-F25)
+    const over = !p.dedup && arrival?.end === "presumed" && !arrival.was && !arrival.late && id !== undefined && held?.id !== undefined && !held.late && this.exact(i) && !this.ackOff(inst, qk, held)
       ? was.log.find((x) => { const a = x.id === undefined ? undefined : inst.broker!.ans.get(x.id); return !!a?.ack && this.isHeld(held, a); })?.n : undefined;
     if (over !== undefined) after.splice(0, after.length, ...after.map((c) => (hasPassed(c, over) ? c : { ...c, p: was.log.filter((x) => x.n <= over).map((x) => x.n) })));
     const taken = takenBy(after);
