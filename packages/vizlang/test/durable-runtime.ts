@@ -2759,11 +2759,13 @@ service S { provides cli: Q  provides adm: Adm  faults { dup 1 } }`, "component 
 contract L { message A  message E  order none  queue 2  protocol { initial I  I ? E -> I  I ! A -> I } }
 service S { provides adm: Adm  requires log: L  faults { dup 2 } }`, "component C for S { on log?A { } on adm?H { send log!E } }",
       [send("adm", "H"), deliver("adm"), send("log", "A"), send("log", "A"), act({ type: "dup", port: "log", queue: "to_component", index: 1 }), deliver("log", undefined, undefined, 1), take("log")]),
-    // the same on a queue in order with a budget: another message is between the two equal ones, so the second is no longer the first
+    // the same on a queue in order with a budget, and no copy to the component: B A B A, and the last is taken first, for the one `reorder`; the
+    // rest come in order. Taking the first A in its place leaves B B A, where the A taken next is behind a B, and there is no budget left. (Without
+    // the B in front the first A is free, and the budget is left for the other: such a run is one of the model too.)
     long("equal-texts-apart", `contract Adm { message H  protocol { initial I  I ? H -> I } }
-contract L { message A  message B  message E  queue 3  protocol { initial I  I ? E -> I  I ! A -> I  I ! B -> I } }
-service S { provides adm: Adm  requires log: L  faults { dup 2, reorder 1 on log } }`, "component C for S { on log?A { } on log?B { } on adm?H { send log!E } }",
-      [send("adm", "H"), deliver("adm"), send("log", "A"), send("log", "B"), send("log", "A"), act({ type: "dup", port: "log", queue: "to_component", index: 2 }), deliver("log", undefined, undefined, 3), deliver("log"), deliver("log"), take("log")]),
+contract L { message A  message B  message E  queue 4  protocol { initial I  I ? E -> I  I ! A -> I  I ! B -> I } }
+service S { provides adm: Adm  requires log: L  faults { dup 1, reorder 1 on log } }`, "component C for S { on log?A { } on log?B { } on adm?H { send log!E } }",
+      [send("adm", "H"), deliver("adm"), send("log", "B"), send("log", "A"), send("log", "B"), send("log", "A"), deliver("log", undefined, undefined, 3), deliver("log"), deliver("log"), deliver("log"), take("log")]),
     // as last-again, with a broker on another port: Lemma S is not shown there, and the runs that need it are not compared
     long("broker-elsewhere", `type K = opaque
 contract Q { message X  message E  message F  queue 3  protocol { initial I  I ! E -> Q0  Q0 ! F -> Q1  Q1 ! F -> P  Q1 ? X -> R } }
