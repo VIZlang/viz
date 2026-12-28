@@ -40,23 +40,15 @@ which is the same sequence of texts. Where the message taken is a copy that over
 by its id: the same place. The step function reads the index in `take` alone, to find the message and to spend the fault. So the state before the
 handler is the same, and all that follows from it. ∎
 
-**Lemma R2 (the text of the first).** Let the port have no broker and a `reorder` budget, and let `qj`, `j ≥ 1`, have the text of `q0`. Then a violation, or a
-goal, that is reached in `n` more actions after taking index `j` is reached in at most `n` more after taking index 0.
-*Proof.* Let `B` be the state after taking `j`, and `A` the one after taking 0. In `A` the queue is that of `B` with its first message, `x`, moved
-to place `j-1`; and `A` has one `reorder` more. Say that `A` *covers* `B` when they are equal but for that: one queue of the port may have its first message moved
-to a later place, and then `A` has at least one `reorder` more; or no message is moved, and `A` has at least as many. Let `B` take an action. `A` takes the same one, on
-the same message, and covers the result:
-- `B` takes `x`, its first, for free. In `A` it is at a place above 0, and taking it spends one, which `A` has. Nothing is moved after that, and `A` has as many as `B`.
-- `B` takes another message out of order. `B` spends one. `A` spends one or, if the message is now its first, none.
-- A loss or a copy names a message, and `A` names it at its own place. A new message, or a copy, goes to the end in both.
-- Every other action does not read the order of a queue. How many messages wait, and how many originals, is the same in both.
+**Lemma R2 (the second with the text of the first).** Let the port have no broker and a `reorder` budget, and let `q1` have the text of `q0`. Then a violation,
+or a goal, that is reached in `n` more actions after taking index 1 is reached in at most `n` more after taking index 0.
+*Proof.* Taking 0 and taking 1 leave the same sequence of texts, and give the same message: as in R1, a copy looks for its original in what is left, by its id. So the two states are equal,
+but that the one after taking 0 has one more `reorder` (or, with `reorder any`, equal). A state with one more `reorder` offers every action that the other offers, and each leads to two
+states that again differ by that, or not at all: the budget only says whether an index above 0 may be taken. No check on a state, no event and no outcome reads it. ∎
 
-A take gives the same message in both, with the same original if it is a copy (by its id), so the handler, the events and the outcome are the same.
-The checks on a state read whether a queue is empty and whether a message can be sent, and no `reorder` budget. ∎
-
-So every index with the text of the first could be left out. The rule does it for index 1 only, where it is one with R1: what is
-left out is a run of equal neighbors, one comparison each. With a broker the lemma is not claimed: what the broker keeps of a message may depend on whether
-an answer came in its turn. There index 1 is listed, and R1 alone is used.
+Of a later `qj` with the text of the first, and other messages between them, nothing is claimed, and the rule lists it. (On a `requires` port, when an original is lost the first of its copies
+in the queue becomes the message. So with several copies of one id the place of a message can decide which copy is the message, and an argument on the places would have to follow that.)
+With a broker R2 is not claimed: what the broker keeps of a message may depend on whether an answer came in its turn. There index 1 is listed, and R1 alone is used.
 
 **Lemma R3 (`order none`).** Under `order none` the messages of one text stand for each other, wherever they are.
 *Proof.* Say that two states are alike when they are equal but for the order of the messages in the queues of ports with `order none`, and for the names of the message ids.
@@ -72,7 +64,22 @@ So a violation is reached from one of two alike states iff it is from the other,
 
 The text that identifies a state keeps the order of the queues also under `order none`, so alike states may both be stored. That costs states and loses nothing.
 
-**What must be looked at again.** The three lemmas read the step function: that only `take` reads the index, that no check on a state reads a
+**An instant outside its window.** With time, a message that carries an instant is listed twice: as it is, and `late`, with the instant outside its window. The runtime rejects a
+late message and nothing else happens. For a copy on a `requires` port `late` is not listed. Mostly the component discards the copy anyway. But a copy that is taken before its
+original is the message (spec.md, "Out of order"), and could be late too.
+
+**Lemma R5 (a late copy).** On a `requires` port let `qj` be a copy whose original is `qi`, `i < j`. Then what is reached in `n` more actions after taking `qj` late is reached in at most `n`
+more after taking `qi` late.
+*Proof.* `qi` may be taken: it is the first, which is free, or it costs one `reorder`, as `qj` does. Both takes reject one message, with the same outcome. After taking `qj` the original is
+left at place `i`, as the copy. After taking `qi` the copy is left, further back, where `qj` was. All else is equal, and the second state has no less of the budget. A copy
+whose original is gone does three things only: it takes a place in the order, it can be taken, and is then discarded with nothing else, and the queue is not empty while it is there. It does not count for the
+room, it is not copied again, and a loss takes it at either place. Follow the run after `qj` from the second state, but for the discard of that copy,
+where that is not possible yet for free: leave the discard for when it is. A message behind place `i` is then no further from the front than in the first state, so it costs no more. When the first state has an empty queue, the second has this copy alone, and discards it for free: so a
+state that is checked with nothing in flight is reached in no more actions. ∎
+
+`test/differential/takes.ts` lists this take all the same, so the reference does not rest on R5.
+
+**What must be looked at again.** The lemmas read the step function: that only `take` reads the index, that no check on a state reads a
 `reorder` budget, and that nothing of `order none` reads a place. A change to `take`, to the brokers or to the checks on a state has to keep them.
 
 ## 3. What reordering does to a verdict
@@ -82,12 +89,18 @@ for it. A peer that has not taken them may be at another state of the protocol, 
 sequence that the component's side accepts. The component is then where it could be without reordering, and the peer and the queues are not.
 
 **Lemma R4.** Take a service without `broker`.
-1. Every run in order is a run with reordering. So `proved` with reordering is `proved` in order, and a violation in order is one with it, in no more actions.
+1. Every run in order is a run with reordering. So a violation in order is one with it, in no more actions, and a goal reached in order is reached with it.
 2. If no run in order has a violation, a violation with reordering is `queue_full`, `obligation` (an `after … respond …` without `within`) or `deadlock`.
+3. A goal that is reached with reordering is reached in order, or some run in order has a violation.
+
+So `proved` with reordering is `proved` in order. `unreachable_goal`, which is a result of its own and not a violation of a run, is there with reordering only if it is there in order; and if it is
+there in order, the result with reordering is it, or one of the three kinds of 2. All this is of searches that end: R4 says nothing of `inconclusive`. With reordering there are more states, so a
+budget of states may stop that search alone.
 
 *Proof.* (1) Index 0 is always listed. (2) Take a run with reordering up to its violation, and suppose it is of another kind. No step of it was refused for
 `queue_full`. By Lemma S of durable-proof.md (4.7) there is a run without faults with the same events, outcomes and instants, and the same component's part after each
-of its steps: there each peer sends a message right before it is taken, and takes each answer at once. The other kinds are read from those. ∎
+of its steps: there each peer sends a message right before it is taken, and takes each answer at once. The other kinds are read from those.
+(3) A goal is an event too. Take the run up to the step that reaches it: no violation is on it, so no step was refused for `queue_full`, and Lemma S gives a run without faults with the same events. ∎
 
 Each of the three kinds does come:
 - `queue_full`: the program of section 1.
@@ -126,6 +139,8 @@ Now:
 - `test/reorder.ts` compares the checker with `test/reorder-model.ts`, an explorer with its own rules, handlers and queues, which shares no code with the checker and leaves
   nothing out: the verdict, the level, and the kind among those of that level. Its families `crossed` and `burst` are contracts with two ways, for each of the two queues. The old rule, a
   rule one message too wide, and the rule at one queue only each fail it.
+- With time, `test/differential/run-timed.ts --reorder` compares the checker with the region-graph explorer on random programs with instants, timers, copies and a `reorder` budget or `order none`,
+  on either side of the port: the verdicts, and that every discrete state of a proof is one of the explorer's, which takes more. One program in eight is that of section 1 with time, and the old rule fails on 34 of the first 50 of those.
 - `referenceCheck`, `referenceKeyed` and `referenceTimed` list every index themselves (`test/differential/takes.ts`). The explorers of `test/frontend.ts`, `test/ordered.ts`, `test/timeline-zones.ts`,
   `test/broker-explorer.ts` and `test/po17-lemmas.ts` have no program that reorders; `test/durable-l0.ts` replays the runs of the model as it lists them, and compares no search.
 - `test/share.ts` holds `apart` to what it is for: an index is left out exactly when what its take leaves is what the take before leaves.

@@ -689,7 +689,8 @@ component C for S {
   such comparisons). A program without such comparisons is not split, and its counts are those it had before. The argument that this is exact is docs/design/at14-proof.md.
 - `test/differential/run-timed.ts` compares the checker with a region-graph explorer on random timed programs
   with constants up to 3 ms, about half of them comparing two stored instants: the same verdicts, and on proved
-  programs the same reachable discrete states.
+  programs the same reachable discrete states. With `--reorder` the programs take messages out of order: the same
+  verdicts, with an explorer that lists every message of a queue.
 
 ## Dates (0.1)
 
@@ -1314,8 +1315,10 @@ Each rule applies to one port at a time, for every port of the service.
 With the 0.1 faults (see "Faults"), rules 6 to 8 use the budget of their kind that covers the port, and:
 - **Out of order.** Rules 2 to 5 may take any message of the queue, not only the first, under `order none`, or
   with a `reorder` budget left on the port: taking one that is not first spends one fault. The step's `act` has
-  `index`, the message's position (1 for the second). A copy that arrives before its original is the message,
-  and the original, still in flight, becomes the copy.
+  `index`, the message's position (1 for the second). On a `requires` port and, for the messages to the component,
+  on a `dedup` port, a copy can be told apart: one that arrives before its original is the message, and the
+  original, still in flight, becomes the copy. Elsewhere nothing tells the two apart: the copy is one more message,
+  and the original keeps its place among the `queue` messages until it arrives.
 - **Requests, reads and senders (0.1).** A port with a request/response contract changes rules 4 and 5.4, and the client
   of a contract with reads has one more action (`{"type": "read", "port", "read", "values"}`): see "Requests, reads and
   senders".

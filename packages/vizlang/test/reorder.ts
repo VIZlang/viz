@@ -57,6 +57,12 @@ service S { provides api: Api  requires store: Store  property answered: after a
 `;
 const ASKED = "property answered: after api?Ask respond api!Answer";
 const RELAY = "component W for S { on api?Ask { send store!Get() } on store?Part { } on store?End { send api!Answer() } }\n";
+/** The client takes a copy of the first Q and goes on. On a `provides` port nothing tells it from the original, which keeps its place in
+ *  the queue: the next Q finds none (docs/spec.md, "Out of order"). */
+const COPY_FIRST = (faults: string) => `contract C { message K  message N  message Q  queue 1  protocol { initial A  A ? K -> B  B ! Q -> D  D ? N -> E  E ! Q -> F } }
+service S { provides c: C  ${faults}  goal start: reach c?K }
+`;
+const EACH_Q = "component W for S { on c?K { send c!Q() } on c?N { send c!Q() } }\n";
 interface Directed { name: string; service: string; component: string; want: string; index?: number }
 const directed: Directed[] = [
   { name: "two ways, in order", service: TWO_WAYS(""), component: ANSWERS(), want: "proved, 57 states, 92 transitions" },
@@ -68,6 +74,8 @@ const directed: Directed[] = [
   { name: "two answers of a store, order none", service: PARTS("", "  order none"), component: RELAY, want: "violation/obligation, 12 states, 8 steps", index: 1 },
   { name: "two answers of a store, in order, with no property", service: PARTS("").replace(ASKED, ""), component: RELAY, want: "proved, 10 states, 11 transitions" },
   { name: "two answers of a store, reorder 1, with no property", service: PARTS("faults { reorder 1 on store }").replace(ASKED, ""), component: RELAY, want: "violation/deadlock, 12 states, 8 steps", index: 1 },
+  { name: "a copy taken before its original, in order", service: COPY_FIRST("faults { dup 1 on c }"), component: EACH_Q, want: "proved, 27 states, 40 transitions" },
+  { name: "a copy taken before its original, reorder 1", service: COPY_FIRST("faults { dup 1 on c, reorder 1 on c }"), component: EACH_Q, want: "violation/queue_full, 30 states, 7 steps", index: 1 },
   // the same for the answers of the component: the store takes the second Q or R first (seed 127 of `burst`)
   { name: "a burst of answers that the peer takes out of order", ...write(burst(127)), want: "violation/obligation, 40 states, 8 steps" },
 ];
@@ -125,7 +133,8 @@ for (const [name, of] of Object.entries(families)) {
 
 // ---- 3. mutations
 const FILE = "run/step.ts" as const, SKIP = "text !== (was ?? JSON.stringify(qu[j - 1]))", PICK = "const takes = this.ports[i].contract.orderNone ? newTexts :";
-// (To leave out every message with the text of the FIRST one would be right too, and is no mutation: Lemma R2.)
+// (To leave out every message with the text of the FIRST one is no mutation here: no program is known where it changes a verdict, and docs/design/reorder-takes.md
+// does not claim that there is none. Lemma R2 is of index 1 alone.)
 const mutations: (Mutation & { by: Record<string, number[]> })[] = [
   { name: "the rule until 0.1.2: a message with the text of any one before it", file: FILE, from: PICK, to: "const takes = true ? newTexts :", by: { crossed: [29, 449, 463], burst: [127, 406, 1193] } },
   { name: "one message too wide: the text of one of the two before it", file: FILE, from: SKIP, to: `${SKIP} && !(j > 1 && text === JSON.stringify(qu[j - 2]))`, by: { crossed: [29, 449, 463], burst: [406, 1193, 1212] } },

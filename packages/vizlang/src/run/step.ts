@@ -1012,7 +1012,8 @@ export class Semantics {
   }
 
   /** A delivery of `m` (the action `a`), and with time, when `m` carries instants, the same message arriving with an
-   *  instant outside its window (`late`). */
+   *  instant outside its window (`late`). Not for a copy on a `requires` port, which is discarded; where it comes before its original it is
+   *  the message, and the original taken late gives as much (docs/design/reorder-takes.md, Lemma R5). */
   private delivers(i: number, m: Msg, a: Action, out: Action[]) {
     out.push(a);
     if (this.timed && !(m.d && !this.ports[i].provided) && this.ports[i].contract.messages.get(m.m)!.fields.some((f) => f.type.k === "time")) out.push({ ...a, late: true } as Action);

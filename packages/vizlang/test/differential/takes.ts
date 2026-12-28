@@ -13,8 +13,10 @@ export function everyTake(sem: Semantics, s: State, acts: Action[]): Action[] {
       for (let index = 1; index < ci.length; index++) {
         const a = { type: "deliver", port: p.name, ...key, index } as Action, m = ci[index];
         out.push(a);
-        // with time, an instant may come outside its window (`late`); a copy that the component discards has none
-        if (sem.timed && !(m.d && !p.provided) && p.contract.messages.get(m.m)!.fields.some((f) => f.type.k === "time")) out.push({ ...a, late: true } as Action);
+        // with time, an instant may come outside its window (`late`). A copy on a `requires` port is discarded, and has none, but where
+        // it comes before its original: it is the message then. `Semantics.enabled` leaves that one out (Lemma R5 there), and this does not
+        const discarded = m.d && !p.provided && !ci.some((x) => !x.d && x.id === m.id);
+        if (sem.timed && !discarded && p.contract.messages.get(m.m)!.fields.some((f) => f.type.k === "time")) out.push({ ...a, late: true } as Action);
       }
     };
     if (sem.kind[i] === "plain") pair(s.ci[i], s.co[i], {});
