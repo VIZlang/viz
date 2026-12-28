@@ -430,6 +430,18 @@ export const newTexts = (qu: Msg[], f: (index: number) => void): void => {
     if (!dup) f(j);
   }
 };
+/** Calls `f` on each index from 1 of queue `qu`, in order, but those whose message has the text of the message just before it: taking
+ *  either of two such neighbors leaves the same queue. One further back does not do: from M N M N, taking the first N leaves M M N, and
+ *  taking the second leaves M N M. Of the messages that begin the queue with the text of the first, taking the first leaves the same queue
+ *  too, but costs no `reorder` and is not out of order; `head` lists index 1 also then (docs/design/reorder-takes.md, Lemmas R1 and R2). */
+export const apart = (qu: Msg[], head: boolean, f: (index: number) => void): void => {
+  let was: string | undefined;
+  for (let j = 1; j < qu.length; j++) {
+    const text = JSON.stringify(qu[j]);
+    if ((j === 1 && head) || text !== (was ?? JSON.stringify(qu[j - 1]))) f(j);
+    was = text;
+  }
+};
 /** The messages of a queue, in a new array: the Msg objects are shared (never written in place, see `share`). */
 const queue = (q: Msg[]): Msg[] => { const n = q.length, a = new Array<Msg>(n); for (let i = 0; i < n; i++) a[i] = q[i]; return a; };
 /** The queues of every port, each in a new array (`queue`). */
@@ -1006,14 +1018,17 @@ export class Semantics {
     if (this.timed && !(m.d && !this.ports[i].provided) && this.ports[i].contract.messages.get(m.m)!.fields.some((f) => f.type.k === "time")) out.push({ ...a, late: true } as Action);
   }
 
-  /** The out-of-order takes of a queue pair: each message but the first, to the peer and to the component. A message
-   *  equal to an earlier one in its queue gives the same state, and is skipped. */
+  /** The out-of-order takes of a queue pair: each message but the first, to the peer and to the component, without those that lead to
+   *  nothing new. Under `order none` the order of a queue is read by nothing, so of the messages with one text the first stands for
+   *  all (`newTexts`; docs/design/reorder-takes.md, Lemma R3). With a `reorder` budget the order counts: only a message with the text
+   *  of the one just before it is left out (`apart`). On a port with a broker index 1 is always listed: what its broker keeps may
+   *  depend on whether an answer came in its turn. */
   private unordered(s: State, i: number, toComp: Msg[], fromComp: Msg[], key: { key?: Value }, out: Action[]) {
     if (!this.outOfOrder(s, i)) return;
     const port = this.ports[i].name;
-    // a message whose text is that of an earlier one in its queue gives the same state: skipped (newTexts)
-    newTexts(fromComp, (index) => out.push({ type: "env_receive", port, ...key, index }));
-    newTexts(toComp, (index) => this.delivers(i, toComp[index], { type: "deliver", port, ...key, index }, out));
+    const takes = this.ports[i].contract.orderNone ? newTexts : (qu: Msg[], f: (index: number) => void) => apart(qu, !!this.brokerOf(port), f);
+    takes(fromComp, (index) => out.push({ type: "env_receive", port, ...key, index }));
+    takes(toComp, (index) => this.delivers(i, toComp[index], { type: "deliver", port, ...key, index }, out));
   }
 
   /** The actions of a keyed port: the peer's sends in each open conversation, then its openings (on a keyed port,

@@ -141,10 +141,13 @@ faults { loss any on be, dup 1 on cli, reorder 2 } // 0.1
 - Each port has at most one budget of each kind. Writing a 0.x fault twice keeps the last one, as in 0.x.
 - A proof holds for the budgets declared, and says so: `proved` gains the key `faults`, one entry per budget,
   such as `{"fault": "loss", "budget": "any", "ports": ["be"], "text": "any number of losses on be"}`.
-- **Reordering changes no verdict.** A message that the protocol gate accepts out of order makes a sequence that
-  the peer, which follows the same contract, could also have sent in order; one the gate rejects changes nothing
-  (the sender gets an error). So `reorder` and `order none` give the same verdict as the queue in order. They are
-  there for time (F5), where the order of arrival will matter, and for the runtime, which must then not conclude from a
+- **What reordering changes.** A message that the protocol gate accepts out of order makes a sequence that a peer that had
+  taken every answer could have sent in order. So, in a service without a `broker`, what the component does with reordering it also
+  does without: the same events, sends, errors and values, and a program that is proved in order can fail with reordering in three ways only.
+  `queue_full`: the peer has not taken the answers that wait for it. `obligation` (`after … respond …` without `within`) and
+  `deadlock`: a message rejected because it came too early never comes again, as if it were lost, and a peer ignores an answer that it
+  takes too early. A failure in order is one with reordering too. The proof is in
+  [design/reorder-takes.md](design/reorder-takes.md) (Lemma R4). The runtime must not conclude from a
   message that the peer took what was sent before another one: it counts, of each kind, how many the peer may still have to
   take ("In flight", under "The runtime").
 - A lost request or reply on a `requires` port leaves the component waiting: `after A respond B` fails with

@@ -135,8 +135,8 @@ suggests. The language reference is [spec.md](spec.md).
   - An instant cannot be sent, passed to an external or bound in a property.
   - The runtime checks the timed responses (`within`) when time passes (`tick`) and at each step, not between.
 - **Faults (0.1).**
-  - `reorder` and `order none` change no verdict today: the protocol gate rejects what arrives out of turn, and
-    what it accepts the peer could have sent in order (see "Faults" in the spec). They will matter with time.
+  - A message that comes too early under `reorder` or `order none` is rejected, or ignored by the peer, and does not come again:
+    there is no form for a receiver that keeps it until its turn (see "What reordering changes" in the spec).
   - There is no `dup any`.
   - A lost message on a `requires` port without a timeout leaves the component waiting. A contract timeout
     (`S after D ! M -> F`, see "Time" in the spec) is the way out; it needs a keyed contract (`key k: K` or

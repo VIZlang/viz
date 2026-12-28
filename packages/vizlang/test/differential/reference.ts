@@ -6,13 +6,14 @@
 //     no renaming of opaque values and no symmetry reduction;
 //   - instead of stopping at the first violation, it finishes the breadth-first level where the first violation was
 //     found and returns every (kind, property) found in that level, with the level.
-// It shares only the parser, the typechecker, the handler interpreter and the step function with the checker. It
-// builds no trace.
+// It shares only the parser, the typechecker, the handler interpreter and the step function with the checker, and with the step
+// function the list of the actions of a state, but for the messages taken out of order (takes.ts). It builds no trace.
 import { Dir } from "../../src/lang/ast.js";
 import { parse } from "../../src/lang/parser.js";
 import { RComponent, RService, RType, Value, buildModel } from "../../src/lang/typecheck.js";
 import { DslComponent } from "../../src/check/impl.js";
 import { Semantics, State } from "../../src/run/step.js";
+import { everyTake } from "./takes.js";
 
 export type RefResult =
   | { result: "proved"; states: number }
@@ -103,7 +104,7 @@ export function referenceCheck(serviceSrc: string, componentSrc: string, maxStat
       // a run starts between two boundaries; a boundary is one step, and another step comes before the next one is due
       if (clock && p === undefined) clock.starts.forEach((yes, q) => { if (yes) succ.push(placed(s, q)); });
       else if (clock && p! + 1 < clock.units.length) succ.push(placed(s, p! + 1));
-      const actions = clock ? (p !== undefined && clock.starts[p] ? sem.enabled(s, domain).filter((a) => a.type !== "tick") : []) : sem.enabled(s, domain);
+      const actions = clock ? (p !== undefined && clock.starts[p] ? everyTake(sem, s, sem.enabled(s, domain)).filter((a) => a.type !== "tick") : []) : everyTake(sem, s, sem.enabled(s, domain));
       let failed = false;
       expand: for (const a of actions) {
         // every combination of external results is a separate successor (rule 5.3)
@@ -266,7 +267,7 @@ export function referenceKeyed(serviceSrc: string, componentSrc: string, opts: {
       const fail = (kind: string, property?: string) => { failures.push(property === undefined ? { kind } : { kind, property }); failed = true; };
       inst: for (let j = 0; j < n; j++) {
         const s = xs[j];
-        for (const a of sem.enabled(s, domainAt(s, depth))) {
+        for (const a of everyTake(sem, s, sem.enabled(s, domainAt(s, depth)))) {
           const stack: { ext: boolean[]; watch: boolean[]; order: number[] }[] = [{ ext: [], watch: [], order: [] }];
           while (stack.length) {
             const { ext, watch, order } = stack.pop()!;
