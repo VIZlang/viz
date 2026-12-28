@@ -153,6 +153,79 @@ component PainterImpl for Painter {
     `another violation first in the replayed order: the search's one is reported (${r2 ? show(r2) : err})`);
 }
 
+// ---- an aggregate whose body calls an external: the calls are events, in the order of the entries
+{
+  console.log("aggregates that call externals: every order");
+  const svc = (p: string, pure = "", more = "") => `type T = opaque
+contract C { message Put(k: T, hi: bool) message Go message R queue 1 protocol { initial A A ? Put -> A A ? Go -> B B ! R -> Z } }
+service S { provides c: C external ${pure}ok(k: T): bool external ${pure}non(k: T): bool property p: ${p} ${more} }`;
+  const comp = (body: string, put = "size(m) < 2", max = 2) => `component X for S { var m: map T -> { hi: bool } max ${max} var n: int[0..3] = 0
+  on c?Put(k, h) { if ${put} { m[k] = { hi: h } } } on c?Go { ${body} send c!R } }`;
+  const OK = "after ok(_) is true never non(_) is true", NON = "after non(_) is true never ok(_) is true";
+  const B = "(m[x].hi and ok(x)) or (not m[x].hi and non(x))", LOOP = "for x in m { if m[x].hi { if ok(x) { } } else { if non(x) { } } }";
+  // the entry with hi first, and the entry without it first: the order that violates is then one the runtime does not take
+  const HI = "(size(m) == 0 and h) or (size(m) == 1 and not h)", LO = "(size(m) == 0 and not h) or (size(m) == 1 and h)";
+  const orderOf = (r: R) => (r.result === "violation" ? r.steps.map((s) => (s.act as { order?: number[] } | undefined)?.order).find((o) => o) : undefined);
+  const forms: [string, string][] = [
+    ["exists", `if exists x in m: (${B}) { }`], ["all", `if all x in m: (${B}) { }`], ["count", `n = count x in m: (${B})`],
+    ["sum", `n = sum x in m: 1 where (${B})`],
+    ["one inside another, where the order of the outer one decides", `if exists y in m: (exists x in m: (x == y and (${B}))) { }`],
+    ["one in the condition of a loop", `for y in m { if exists x in m: (x == y and (${B})) { } }`],
+  ];
+  for (const pure of ["", "pure "]) for (const [p, put] of [[OK, HI], [NON, LO]]) {
+    const loop = check(svc(p, pure), comp(LOOP, put));
+    const all = forms.map(([, body]) => check(svc(p, pure), comp(body, put)));
+    line(loop.result === "violation" && all.every((r, i) => r.result === "violation" && r.kind === "property" && r.steps.length === loop.steps.length && replays(svc(p, pure), comp(forms[i][1], put), r)),
+      `${pure}${p}: ${forms.map((f) => f[0]).join(", ")}, each a violation as the same loop, replayed by viz run (${all.map((r) => show(r)).join("; ")})`);
+    const [a, b] = [check(svc(p, pure), comp(forms[0][1], put === HI ? LO : HI)), check(svc(p, pure), comp(forms[0][1], put))];
+    // the order of insertion is the one that violates in one of the two, and the other needs a choice
+    line([a, b].filter((r) => orderOf(r)).length === 1, `${pure}${p}: the trace has the order (${JSON.stringify([orderOf(a), orderOf(b)])})`);
+  }
+  // two aggregates of one step, and one inside another: a choice for each
+  const two = check(svc("after ok(_) is true never non(_) is true"), comp(`if exists x in m: (m[x].hi and ok(x)) { } if exists y in m: (not m[y].hi and non(y)) { }`));
+  line(two.result === "violation" && replays(svc(OK), comp(`if exists x in m: (m[x].hi and ok(x)) { } if exists y in m: (not m[y].hi and non(y)) { }`), two), `two aggregates in one step: ${show(two)}`);
+  const inner = "if all y in m: (exists x in m: (x != y and m[y].hi and m[x].hi == false and (non(x) and ok(y)))) { }", s3 = svc(OK), r3 = check(s3, comp(inner, "size(m) < 3", 3));
+  const outer = "for y in m { for x in m { if x != y and m[y].hi and m[x].hi == false { if non(x) { if ok(y) { } } } } }", l3 = check(s3, comp(outer, "size(m) < 3", 3));
+  line(r3.result === "violation" && l3.result === "violation" && r3.steps.length === l3.steps.length && replays(s3, comp(inner, "size(m) < 3", 3), r3), `one aggregate inside another, three entries: as the two loops (${show(r3)}, ${show(l3)})`);
+  // the calls take a field of the entry, and not its key
+  const sf = svc(OK).replaceAll("(k: T): bool", "(h: bool): bool"), cf = comp(`if exists x in m: (${B.replace("ok(x)", "ok(m[x].hi)").replace("non(x)", "non(m[x].hi)")}) { }`, HI), rf = check(sf, cf);
+  line(rf.result === "violation" && orderOf(check(sf, cf.replace(HI, LO))) !== undefined && replays(sf, cf, rf), `calls that take a field of the entry (${show(rf)})`);
+  // three entries: the six orders, counted. A property of two events cannot tell them from three of the six
+  const s6 = svc("at_most 3 ok(_) is true"), tr = (r: R) => (r as { transitions: number }).transitions;
+  const [a6, l6] = ["if all x in m: (ok(x) or true) { }", "for x in m { if ok(x) { } }"].map((b) => check(s6, comp(b, "size(m) < 3", 3)));
+  line(a6.result === "proved" && l6.result === "proved" && a6.states === l6.states && tr(a6) === tr(l6), `three entries: as many orders as the loop (${tr(a6)} and ${tr(l6)} transitions)`);
+  // no call: one order, the search is the one it was
+  const plain = comp("if exists x in m: m[x].hi { n = count x in m: m[x].hi }", "size(m) < 3", 3);
+  const one = check(svc(OK), plain), every = check(svc(OK), plain, { everyOrder: true });
+  const strip = (x: R) => JSON.stringify({ ...x, transitions: undefined, ms: undefined });
+  line(one.result === "proved" && every.result === "proved" && strip(one) === strip(every) && (one as { transitions: number }).transitions < (every as { transitions: number }).transitions,
+    `an aggregate without a call: one order, the result of every order (${(one as { transitions: number }).transitions} and ${(every as { transitions: number }).transitions} transitions)`);
+  // calls that no property names: nothing sees the order, so one order, the result of every order, and no `order` in the trace
+  const quiet = svc("at_most 0 c!R", "pure ").replace("external pure non", "external non"), q1 = quiet.replace("at_most 0", "at_most 1");
+  const cq = comp("if exists x in m: ((ok(x) and non(x)) or (m[x].hi and ok(x))) { n = 1 }", "size(m) < 3", 3);
+  const [q, qe, p1, pe] = [quiet, q1].flatMap((s) => [check(s, cq), check(s, cq, { everyOrder: true })]);
+  line(q.result === "violation" && strip(q) === strip(qe) && orderOf(q) === undefined && replays(quiet, cq, q) && p1.result === "proved" && strip(p1) === strip(pe) && tr(p1) < tr(pe),
+    `calls that no property names: one order, the result of every order (${tr(p1)} and ${tr(pe)} transitions)`);
+  // a call that a property names, inside the argument of one that none names
+  const sa = svc(OK).replace("external ok", "external w(b: bool): bool external ok"), ca = comp(`if exists x in m: w(${B}) { }`, HI), ra = check(sa, ca);
+  line(ra.result === "violation" && check(sa, ca.replace(HI, LO)).result === "violation" && replays(sa, ca, ra), `a call inside the argument of another (${show(ra)})`);
+  // a step with more runs than the search lists ends it, with the reason
+  const many = comp("if exists x in m: ok(x) { }", "size(m) < 3", 3), [l47, l48] = [47, 48].map((stepRuns) => check(svc(OK), many, { stepRuns }));
+  line(l47.result === "inconclusive" && l47.reason.startsWith("one step (deliver on 'c') has more than 47 runs") && l48.result === "proved", `48 runs of one step: ${show(l47)} with a limit of 47, ${show(l48)} with 48`);
+  // the violation is among the first runs of the search, and further in the order of insertion: the rebuild of its trace
+  // meets the limit, and the reason says that a violation was found
+  const deep = comp(`if size(m) == 4 { if exists x in m: (${B}) { } }`, "size(m) < 4 and h == (size(m) == 0)", 4), [d10, dAll] = [{ stepRuns: 10 }, {}].map((o) => check(svc(OK), deep, o));
+  line(d10.result === "inconclusive" && d10.reason.startsWith("the search found a violation (property of p), and rebuilding its trace stops at a limit: one step (deliver on 'c') has more than 10 runs")
+    && dAll.result === "violation" && replays(svc(OK), deep, dAll), `the limit in the rebuild of a trace: the reason names the violation found (${show(dAll)} without it)`);
+  // entries with timers; engine E4 refuses maps
+  const timed = (body: string) => `component X for S { timer t var on2: bool = false var m: map T -> { hi: bool, u: timer } max 2
+  on c?Put(k, h) { if size(m) < 2 { m[k] = { hi: h }  start m[k].u after 3s } if not on2 { on2 = true  start t after 1s } } on m[k].u { ${body} } on t { start t after 1s  ${body} } on c?Go { send c!R } }`;
+  const ts = svc(OK, "", "time { timer lag 50ms }"), at = check(ts, timed(forms[0][1])), lt = check(ts, timed(LOOP));
+  line([at, lt].every((r) => r.result === "violation" && r.steps.length === (at as { steps: unknown[] }).steps.length) && replays(ts, timed(forms[0][1]), at), `timers: as the loop (${show(at)}, ${show(lt)})`);
+  const e4 = check(svc(OK), comp(forms[0][1]), { engine: "bdd" });
+  line(e4.result === "error" && /maps and sets/.test(e4.errors[0].message), "--engine bdd refuses maps and sets");
+}
+
 // ---- the commuting-loop optimization against full exploration
 {
   console.log("commuting loops: one order against every order");

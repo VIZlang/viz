@@ -71,6 +71,11 @@ export type Warned = { warnings?: string[] };
  *  about 40 seconds. Time per state depends on the service, so the budget bounds memory, not time. */
 export const DEFAULT_MAX_STATES = 10_000_000;
 
+/** The most runs of one step (one action in one state) that the search lists, unless `maxStates` is given and larger. A run
+ *  is one order of the entries with one result for each call, and a step of n entries can have n! orders: without a
+ *  bound the search could stay in one step for hours, where the state budget counts nothing. */
+export const MAX_STEP_RUNS = 1_000_000;
+
 export interface CheckOptions {
   /** state budget: the search stops with `inconclusive` once it has found more than this many states */
   maxStates?: number;
@@ -89,9 +94,11 @@ export interface CheckOptions {
   /** for tests of time (D2): do not split zones on comparisons of two instants, as classical extrapolation does
    *  (unsound with diagonal constraints, Bouyer 2004); never set outside the tests */
   noSplit?: boolean;
-  /** for tests of collections (F3): explore every order of every `for`, also of a body that commutes (keyed search
+  /** for tests of collections (F3): explore every order of every `for` and every aggregate, also of a body that commutes (keyed search
    *  only) */
   everyOrder?: boolean;
+  /** for tests: the runs of one step past which the search stops, in the place of MAX_STEP_RUNS */
+  stepRuns?: number;
 }
 
 type Kind = Extract<CheckResult, { result: "violation" }>["kind"];

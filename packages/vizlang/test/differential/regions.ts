@@ -11,6 +11,7 @@ import { parse } from "../../src/lang/parser.js";
 import { RService, RType, Value, buildModel } from "../../src/lang/typecheck.js";
 import { DslComponent, TimeRef } from "../../src/check/impl.js";
 import { NeedTest, Semantics, State, StepClock, entryTimersOf } from "../../src/run/step.js";
+import { everyTake } from "./takes.js";
 import { handlesOf, renameHandles, timeConstants, timeSlots } from "../../src/check/timed.js";
 import { RefResult, canon, keyedPool } from "./reference.js";
 
@@ -255,7 +256,7 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
       if (d && sem.invariants(s).every((x) => holds(d, x.h, "<=", x.b))) succ.push({ s, reg: d });
       let top = Math.max(0, ...reg.cl.keys());
       const ids = () => ++top;
-      outer: for (const a of sem.enabled(s, domain)) {
+      outer: for (const a of everyTake(sem, s, sem.enabled(s, domain))) {
         const stack: { ext: boolean[]; watch: boolean[]; tests: boolean[]; order: number[] }[] = [{ ext: [], watch: [], tests: [], order: [] }];
         while (stack.length) {
           const { ext, watch, tests, order } = stack.pop()!;

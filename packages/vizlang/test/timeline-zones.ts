@@ -34,7 +34,7 @@ function reference(svcSrc: string, compSrc: string, top = 10): { found: string |
     const s = queue[q];
     const acts: Action[] = [];
     for (const a of sem.enabled(s, ints)) {
-      if (a.type === "deliver") {
+      if (a.type === "deliver" && !a.late) {
         // the window fields of the head of the queue: every offset
         const pi = service.ports.findIndex((p) => p.name === a.port);
         const head = s.ci[pi][a.index ?? 0];

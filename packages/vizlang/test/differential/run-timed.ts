@@ -12,10 +12,14 @@
 // --entries the discrete states of both are compared with their entries sorted by key and their handles numbered
 // again in that order, which keeps which instants are the same handle.
 //
-//   tsx packages/vizlang/test/differential/run-timed.ts [--count N] [--from SEED] [--entries] [--verbose]
+// With --reorder, the programs take messages out of order (generate-timed-reorder.ts): the reference lists each message of the queue
+// itself, and each with its instant outside its window (takes.ts), and not those that the checker leaves out (docs/design/reorder-takes.md).
+//
+//   tsx packages/vizlang/test/differential/run-timed.ts [--count N] [--from SEED] [--entries | --reorder] [--verbose]
 import { check } from "../../src/check/oracle.js";
 import { generateTimed } from "./generate-timed.js";
 import { generateEntryTime } from "./generate-entry-time.js";
+import { generateTimedReorder } from "./generate-timed-reorder.js";
 import { handlesOf, renameHandles } from "../../src/check/timed.js";
 import type { State } from "../../src/run/step.js";
 import type { Value } from "../../src/lang/typecheck.js";
@@ -27,7 +31,8 @@ const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? ar
 const count = Number(opt("--count") ?? 200);
 const from = Number(opt("--from") ?? 1);
 const verbose = args.includes("--verbose");
-const entries = args.includes("--entries");
+const entries = args.includes("--entries"), reorder = args.includes("--reorder");
+if (entries && reorder) throw new Error("--entries and --reorder exclude each other");
 /** a discrete state (canon form) with the entries of map `m` sorted by key (int keys) and its handles numbered again */
 const SLOTS = { vars: [], maps: [{ name: "m", fields: ["at"], timers: ["t"] }] };
 const sorted = (k: string) => {
@@ -39,12 +44,13 @@ const sorted = (k: string) => {
 };
 const BUDGET = 100_000;
 
+const OUT = "a violation whose counterexample takes a message out of order";
 const tally = new Map<string, number>();
 const bump = (k: string) => tally.set(k, (tally.get(k) ?? 0) + 1);
 let disagreements = 0;
 const t0 = Date.now();
 for (let seed = from; seed < from + count; seed++) {
-  const g = entries ? generateEntryTime(seed) : generateTimed(seed);
+  const g = entries ? generateEntryTime(seed) : reorder ? generateTimedReorder(seed) : generateTimed(seed);
   const fail = (why: string) => {
     disagreements++;
     console.log(`DISAGREE seed ${seed}: ${why}`);
@@ -65,10 +71,12 @@ for (let seed = from; seed < from + count; seed++) {
     // the reachable discrete states must be the same (AT14): the checker's, in the reference's form
     const a = new Set([...mine].map(sorted)), b = new Set([...theirs].map(sorted));
     const only = [...a].filter((x) => !b.has(x)), missing = [...b].filter((x) => !a.has(x));
-    if (ok && (only.length || missing.length)) { fail(`the discrete states differ: ${only.length} only in the checker, ${missing.length} only in the reference${verbose ? `
+    // (with --reorder the reference takes more: what the checker leaves out leads to nothing new, but it is stored)
+    if (ok && reorder && missing.length) bump("the reference has states of what the checker leaves out");
+    if (ok && (only.length || (missing.length && !reorder))) { fail(`the discrete states differ: ${only.length} only in the checker, ${missing.length} only in the reference${verbose ? `
   checker: ${only[0] ?? ""}
   reference: ${missing[0] ?? ""}` : ""}`); continue; }
-    if (ok) bump("same reachable discrete states");
+    if (ok) bump(missing.length ? "every discrete state of the checker is one of the reference" : "same reachable discrete states");
   }
   else if (main.kind === "unreachable_goal") ok = ref.result === "unreachable_goal";
   else {
@@ -84,6 +92,7 @@ for (let seed = from; seed < from + count; seed++) {
   const verdict = main.result === "proved" ? "proved" : `${main.kind}${main.property ? "/" + main.property : ""}`;
   if (!ok) { fail(`checker ${verdict}; reference ${JSON.stringify(ref)}`); continue; }
   bump(`agree: ${main.result === "proved" ? "proved" : `violation/${main.kind}`}`);
+  if (reorder && main.result === "violation" && main.steps!.some((x) => (x.act as { index?: number } | undefined)?.index)) bump(OUT);
 }
 console.log(`timed differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) console.log(`  ${k}: ${v}`);
@@ -93,4 +102,5 @@ const violated = [...tally].filter(([k]) => k.startsWith("agree: violation")).re
 if (disagreements) { console.log(`timed differential test FAILED: ${disagreements} disagreement(s)`); process.exit(1); }
 if (skipped > count / 5) { console.log(`timed differential test FAILED: too many skipped (${skipped})`); process.exit(1); }
 if (proved < count / 10 || violated < count / 10) { console.log(`timed differential test FAILED: too few proofs (${proved}) or violations (${violated})`); process.exit(1); }
+if (reorder && (tally.get(OUT) ?? 0) < count / 20) { console.log(`timed differential test FAILED: too few counterexamples take a message out of order (${tally.get(OUT) ?? 0})`); process.exit(1); }
 console.log("timed differential test PASSED: the zone checker and the region-graph reference agree on every program");

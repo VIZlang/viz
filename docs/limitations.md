@@ -82,8 +82,8 @@ suggests. The language reference is [spec.md](spec.md).
   - An instant cannot be sent, passed to an external or bound in a property.
   - The runtime checks the timed responses (`within`) when time passes (`tick`) and at each step, not between.
 - **Faults (0.1).**
-  - `reorder` and `order none` change no verdict today: the protocol gate rejects what arrives out of turn, and
-    what it accepts the peer could have sent in order (see "Faults" in the spec). They will matter with time.
+  - A message that comes too early under `reorder` or `order none` is rejected, or ignored by the peer, and does not come again:
+    there is no form for a receiver that keeps it until its turn (see "What reordering changes" in the spec).
   - There is no `dup any`.
   - A lost message on a `requires` port without a timeout leaves the component waiting. A contract timeout
     (`S after D ! M -> F`, see "Time" in the spec) is the way out; it needs a keyed contract (`key k: K` or
@@ -126,6 +126,10 @@ suggests. The language reference is [spec.md](spec.md).
   - Each entry's instants and timers are clocks of the zone: a map of N entries with an instant and a timer each
     adds 2N clocks, and comparing the instants of two entries splits the zone on each pair.
   - Maps do not nest, and a collection cannot be sent, passed to an external or written in a property.
-  - A loop whose body does not commute costs up to n! orders for n entries; the commuting test is syntactic, so a
-    body that commutes for a reason the syntax does not show (two writes that happen to agree) is explored in
-    every order.
+  - A loop or an aggregate whose body does not commute costs up to n! orders for n entries, times 2 for each call to an
+    external, inside one step, which `--max-states` does not count: 7 entries with a call each are 645,120 runs, about a
+    minute. Past 1,000,000 runs of one step (or `--max-states`, when that is
+    given and larger) the result is `inconclusive`. Give the collection a smaller `max`, or, for an aggregate, keep the
+    answer in a field of the entry. The commuting test is syntactic, so a `for` that commutes for a reason the syntax does
+    not show (two writes that happen to agree, a call that no property names) is explored in every order; an aggregate is
+    when it calls an external that a property names, also when that property does not depend on the order.

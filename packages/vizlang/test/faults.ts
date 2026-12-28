@@ -134,8 +134,8 @@ component W for S {
     `under 'order none', any message may come next, with no budget (${c.steps[5]?.action ?? c.message})`);
   const d = run(svc(""), comp, [...sends, { type: "deliver", port: "cli", index: 1 }]);
   line(d.result === "error" && /step 4: .* is not enabled/.test(d.message ?? ""), `without either, the queue is FIFO (${d.message})`);
-  // a message the gate accepts out of order makes a sequence the client could have sent in order; one it rejects
-  // changes nothing: so reordering changes no verdict
+  // here the client waits for the answer before it sends again, so each sequence that the gate accepts is one it could have sent
+  // in order, and it is proved with reordering too (where that is not so: test/reorder.ts)
   for (const [what, s] of [["reorder 2", svc("faults { reorder 2 }")], ["order none", svc("", "  order none\n")]] as const) {
     const r = check(s, comp), f = check(svc(""), comp);
     line(r.result === f.result && r.result === "proved", `${what}: the same verdict as in order (${show(r)}; in order ${show(f)})`);

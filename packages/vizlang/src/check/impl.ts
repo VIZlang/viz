@@ -11,9 +11,10 @@ export interface RunContext {
   key?: Value; inst?: Value; fresh?: (type: string) => Value; clock?: HandlerClock;
   /** the unit of the step's instant of each date type with a clock (F5b), by type */
   today?: Record<string, number>;
-  /** the order of a `for` whose body does not commute (F3): of the `n` entries (n >= 2) not visited yet, in the
-   *  collection's order, the index of the next one. Without it, the collection's order */
-  pick?: (n: number) => number;
+  /** the order of a `for` or of an aggregate whose body does not commute (F3): of the `n`
+   *  entries (n >= 2) not visited yet, in the collection's order, the index of the next one; `extra`: the body commutes (asked
+   *  with `everyOrder` only). Without it, the collection's order */
+  pick?: (n: number, extra: boolean) => number;
   /** ask `pick` also for a body that commutes (the reference explorer explores every order) */
   everyOrder?: boolean;
   /** the counter of each timeline (F6b), by type: `now` in a TimeRef is now(H), and offsets are integers */
@@ -441,7 +442,7 @@ export class DslComponent implements ComponentImpl {
       const t = this.varType.get(s.coll)!;
       const left = collKeys(st[s.coll] as MapValue | SetValue, t.k === "map");
       while (left.length) {
-        const i = left.length > 1 && (!s.commutes || this.ctx.everyOrder) && this.ctx.pick ? this.ctx.pick(left.length) : 0;
+        const i = left.length > 1 && (!s.commutes || this.ctx.everyOrder) && this.ctx.pick ? this.ctx.pick(left.length, !!s.commutes) : 0;
         const [k] = left.splice(i, 1);
         env.set(s.x, k);
         this.exec(s.body, st, env, sends, choose);
@@ -527,11 +528,15 @@ export class DslComponent implements ComponentImpl {
       }
       case "size": return this.keys(e.coll, st).length;
       case "agg": {
-        // every entry is evaluated, in the collection's order, so that the result and the errors do not depend on it
+        // every entry is evaluated, so the result does not depend on the order. The calls to an external that a property names
+        // are events, and their order is seen: the entries then come in the order the run chooses, as those of a `for` whose
+        // body does not commute
         const had = env.has(e.x), old = env.get(e.x);
         let n = 0, any = false, every = true;
         const terms: Int[] = [];
-        for (const k of this.keys(e.coll, st)) {
+        const left = this.keys(e.coll, st).slice(), pick = e.commutes && !this.ctx.everyOrder ? undefined : this.ctx.pick;
+        for (let m = left.length; m > 0; m--) {
+          const k = left.splice(pick && m > 1 ? pick(m, !!e.commutes) : 0, 1)[0];
           env.set(e.x, k);
           if (e.op === "sum") {
             if (e.where && !this.eval(e.where, st, env, choose)) continue;

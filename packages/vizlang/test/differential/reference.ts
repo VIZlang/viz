@@ -13,6 +13,7 @@ import { parse } from "../../src/lang/parser.js";
 import { RService, RType, Value, buildModel } from "../../src/lang/typecheck.js";
 import { DslComponent } from "../../src/check/impl.js";
 import { Semantics, State } from "../../src/run/step.js";
+import { everyTake } from "./takes.js";
 
 export type RefResult =
   | { result: "proved"; states: number }
@@ -95,7 +96,7 @@ export function referenceCheck(serviceSrc: string, componentSrc: string, maxStat
       service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goalReached[i] = true; });
       const succ: State[] = [];
       const fail = (kind: string, property?: string) => { failures.push(property === undefined ? { kind } : { kind, property }); };
-      const actions = sem.enabled(s, domain);
+      const actions = everyTake(sem, s, sem.enabled(s, domain));
       let failed = false;
       expand: for (const a of actions) {
         // every combination of external results is a separate successor (rule 5.3)
@@ -255,7 +256,7 @@ export function referenceKeyed(serviceSrc: string, componentSrc: string, opts: {
       const fail = (kind: string, property?: string) => { failures.push(property === undefined ? { kind } : { kind, property }); failed = true; };
       inst: for (let j = 0; j < n; j++) {
         const s = xs[j];
-        for (const a of sem.enabled(s, domainAt(s, depth))) {
+        for (const a of everyTake(sem, s, sem.enabled(s, domainAt(s, depth)))) {
           const stack: { ext: boolean[]; watch: boolean[]; order: number[] }[] = [{ ext: [], watch: [], order: [] }];
           while (stack.length) {
             const { ext, watch, order } = stack.pop()!;

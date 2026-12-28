@@ -111,7 +111,7 @@ export type Action = (
 ) & {
   key?: Value; watch?: boolean[]; order?: number[];
   /** with time, on a deliver of a message with instants: the offset of each after arrival, in ms (default: the
-   *  start of its window); `late`: an instant is outside its window, and the runtime rejects the message */
+   *  start of its window); `late`: an instant, or a timeline value (F6b), is outside its window, and the runtime rejects the message */
   times?: number[]; late?: true;
   /** F6b, on a deliver of a message with timeline values: the offset of each from now(H), in its window (default: the
    *  start of the window) */
@@ -632,22 +632,28 @@ export class Semantics {
   }
 
   /** A delivery of `m` (the action `a`), and with time, when `m` carries instants, the same message arriving with an
-   *  instant outside its window (`late`). */
+   *  instant outside its window (`late`). A timeline value may be outside at any delivery too (f6b-proof.md, "A rejected
+   *  message"): the counter moved while the message was on its way, or the sender read another node. */
   private delivers(i: number, m: Msg, a: Action, out: Action[]) {
     out.push(a);
-    if (this.timed && !(m.d && !this.ports[i].provided) && this.ports[i].contract.messages.get(m.m)!.fields.some((f) => f.type.k === "time")) out.push({ ...a, late: true } as Action);
+    if (!(m.d && !this.ports[i].provided) && this.ports[i].contract.messages.get(m.m)!.fields.some((f) => (f.type.k === "time" && this.timed) || f.type.k === "timeline")) out.push({ ...a, late: true } as Action);
   }
 
-  /** The out-of-order takes of a queue pair: each message but the first, to the peer and to the component. A message
-   *  equal to an earlier one in its queue gives the same state, and is skipped. */
+  /** The out-of-order takes of a queue pair: each message but the first, to the peer and to the component, without those that lead to
+   *  nothing new. Under `order none` the order of a queue is read by nothing, so of the messages with one text the first stands for all.
+   *  With a `reorder` budget the order counts, and only a message with the text of the one just before it is left out: from M N M N, taking the
+   *  first N leaves M M N, and taking the second leaves M N M (docs/design/reorder-takes.md). On a port with a broker index 1 is always listed. */
   private unordered(s: State, i: number, toComp: Msg[], fromComp: Msg[], key: { key?: Value }, out: Action[]) {
     if (!this.outOfOrder(s, i)) return;
     const port = this.ports[i].name;
+    const none = !!this.ports[i].contract.orderNone, first = !!this.brokerOf(port);
     const each = (qu: Msg[], f: (index: number) => void) => {
       const seen = new Set([JSON.stringify(qu[0])]);
       for (let index = 1; index < qu.length; index++) {
         const t = JSON.stringify(qu[index]);
-        if (!seen.has(t)) { seen.add(t); f(index); }
+        if (!seen.has(t) || (index === 1 && first && !none)) f(index);
+        if (!none) seen.clear();
+        seen.add(t);
       }
     };
     each(fromComp, (index) => out.push({ type: "env_receive", port, ...key, index }));
@@ -700,9 +706,9 @@ export class Semantics {
   /** Applies `a` to `s`, which is not changed. `externals` are the results of the handler's external calls, in call
    *  order (only a `deliver` that runs a handler reads them). With `fork`, a `for each` choice beyond `a.watch` gives
    *  need_watch (a search tries both); without, it is false. Throws if `a` is not enabled in `s`. */
-  step(s: State, a: Action, externals: readonly boolean[] = [], opts: { fork?: boolean; clock?: (n: State) => StepClock; everyOrder?: boolean; lines?: (n: State) => Record<string, LineSym> } = {}): StepResult {
+  step(s: State, a: Action, externals: readonly boolean[] = [], opts: { fork?: boolean; clock?: (n: State) => StepClock; everyOrder?: boolean; asked?: number[]; lines?: (n: State) => Record<string, LineSym> } = {}): StepResult {
     const watch = new Watch(a.watch ?? [], !!opts.fork);
-    this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder);
+    this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder, opts.asked);
     // F7: `only if` looks back within the step only
     if (this.onlyIf) this.seenC = this.service.properties.map(() => []);
     const n = clone(s);
@@ -1098,6 +1104,9 @@ export class Semantics {
     if (head.d && !p.provided) { // rule 3
       return { k: "ok", state: n, events: [], outcome: "discarded" };
     }
+    const fields = p.contract.messages.get(m.m)!.fields, lineFields = fields.some((f) => f.type.k === "timeline");
+    // F6b: the runtime checks a timeline value before it looks for a record
+    if (a.late && lineFields) return { k: "ok", state: n, events: [], outcome: "rejected" };
     if (p.dedup && head.id !== undefined) {
       const rec = n.dd!.find((r) => r.p === i && r.k === (conv ? conv.k : null) && r.id === head.id);
       if (rec) {
@@ -1106,10 +1115,9 @@ export class Semantics {
       }
     }
     // with time: the runtime checks each instant against its window after arrival, and rejects the message otherwise
-    const fields = p.contract.messages.get(m.m)!.fields;
     const timeFields = this.timed && fields.some((f) => f.type.k === "time");
     if (a.late) {
-      if (!timeFields) throw new Error(`deliver ${p.name} late: ${m.m} has no instant`);
+      if (!timeFields) throw new Error(`deliver ${p.name} late: ${m.m} has no instant and no timeline value`);
       return { k: "ok", state: n, events: [], outcome: "rejected" };
     }
     // F5b: the runtime checks each date against its window when the message arrives, and rejects the message otherwise
@@ -1193,7 +1201,7 @@ export class Semantics {
     };
     try {
       const ord = this.ord;
-      const ctx = { ...(what.key !== undefined ? { key: what.key } : {}), ...(n.ik !== undefined ? { inst: n.ik } : {}), fresh, ...(this.ck ? { clock: this.ck } : {}), ...(ord ? { pick: (k: number) => ord.next(k), everyOrder: ord.every } : {}), ...(n.dk ? { today: Object.fromEntries(this.dclocks.map((c, i) => [c.name, n.dk!.t[i]])) } : {}), ...(n.tl ? { lines: this.lineClocks(n) } : {}) };
+      const ctx = { ...(what.key !== undefined ? { key: what.key } : {}), ...(n.ik !== undefined ? { inst: n.ik } : {}), fresh, ...(this.ck ? { clock: this.ck } : {}), ...(ord ? { pick: (k: number, extra: boolean) => ord.next(k, extra), everyOrder: ord.every } : {}), ...(n.dk ? { today: Object.fromEntries(this.dclocks.map((c, i) => [c.name, n.dk!.t[i]])) } : {}), ...(n.tl ? { lines: this.lineClocks(n) } : {}) };
       out = this.impl.run(n.v, timer ? what.timer : what.port, timer ? "" : what.msg, timer ? [] : what.args, (name, args, at) => {
         const pure = this.pure.has(name);
         const key = pure ? JSON.stringify(args) : "";
@@ -1684,13 +1692,19 @@ class Watch {
   }
 }
 
-/** The `for` order choices of one step (F3): read in order from the action's list; past its end, 0 (the collection's
+/** The order choices of one step (F3), of its `for` loops and of its aggregates: read in order from the action's list; past its end, 0 (the collection's
  *  order), or with `fork` a NeedOrder for the caller to try each. */
 class Order {
   private k = 0;
-  /** `every`: every order, also of a body that commutes (the reference explorer) */
-  constructor(private list: readonly number[], private fork: boolean, readonly every = false) {}
-  next(n: number): number {
+  /** `every`: every order, also of a body that commutes (the reference explorer); `asked` gets the choices of the
+   *  bodies that do not commute: the `order` that a step without `every` reads */
+  constructor(private list: readonly number[], private fork: boolean, readonly every = false, private asked?: number[]) {}
+  next(n: number, extra: boolean): number {
+    const i = this.choice(n);
+    if (!extra) this.asked?.push(i);
+    return i;
+  }
+  private choice(n: number): number {
     if (this.k < this.list.length) {
       const i = this.list[this.k++];
       // an action of the input (viz run): it is not enabled, as any other action that cannot happen
