@@ -68,6 +68,10 @@ on the runs of one step, below.
 - The spec said that a copy that arrives before its original is the message, and the original becomes the copy. That is so only where the two can be told apart: on a `requires`
   port, and for the messages to the component on a `dedup` port. Elsewhere the original keeps its place in the queue, as the checker and the runtime have it. The text is corrected.
 
+### Documentation
+
+- The README of the npm package says what VIZ is for, and has a whole example, the answers of `viz check` and how to serve a component over HTTP.
+
 ## [0.1.2] - 2026-12-26
 
 **Security: update if you use `serveHttp`.** One request could stop the server of 0.1.1, or keep it from answering anybody.
