@@ -365,6 +365,25 @@ async function overHttp(mod: Mod, kind: "say" | "front" | "timer", durable: bool
     return null;
   } finally { await srv.close(); broker.closeAllConnections(); await new Promise((done) => { broker.close(done); }); }
 }
+/** Out of order, with `dedup`: what a message of the broker shows settles nothing (durable-l0.md, L0-F25), and takes no room all the same: `Pay` needs the `Ack` and the `Bill` of the message before it.
+ *  The k-th list of `settled` has the places, of all that was sent, that settle after the k-th message; `want`, what each one is answered. Stored and read again after each move */
+async function shownOutOfOrder(mod: Mod, order: "order none" | "reorder", queue: number, settled: number[][], want: string, tmp: string): Promise<string | null> {
+  const k = `shown ${order} ${queue}`;
+  if (!gens.has(k)) gens.set(k, loadGenerated(load(`type K = opaque contract D { key m: K message Job message Pay message Ack message Bill ${order === "reorder" ? "" : order} queue ${queue} protocol { initial R R ? Job -> W W ! Ack -> F F ! Bill -> H H ? Pay -> P P ! Ack -> F } }
+service S { provides a: D max 1 dedup faults { redeliver on a ${order === "reorder" ? ", reorder 1 on a" : ""} } }`, "component C for S { on a[k]?Job { send a[k]!Ack send a[k]!Bill } on a[k]?Pay { send a[k]!Ack send a[k]!Bill } }"), tmp, `room${made++}`) as Promise<never>);
+  const sent: string[] = [], told: string[] = [], got: string[] = [], gen = await gens.get(k)!;
+  const open = () => new mod.R.Runtime(gen, { output: (o: { id: string }) => { sent.push(o.id); }, onBreach: (_e: string, b: string[]) => { told.push(...b); }, onViolation: (_e: string, v: { kind: string }) => { told.push(v.kind); }, onNotice: () => {} } as never);
+  let rt = open();
+  for (const [n, list] of settled.entries()) {
+    const d = rt.receive(E, "a", n ? "Pay" : "Job", [], { id: `m${n}`, key: E, delivery: 1, receipt: `m${n}` });
+    got.push(d.outcome === "deferred" ? `${d.outcome} ${d.reason}` : d.outcome);
+    for (const x of list) rt.settle(E, "a", sent[x]);
+    const stored = JSON.parse(JSON.stringify(rt.exportInstance(E)));
+    rt = open();
+    rt.importInstance(E, stored);
+  }
+  return got.join() === want && !told.length ? null : `the room on a port with dedup, ${order}, queue ${queue}, settled ${JSON.stringify(settled)}: ${got.join()}, and not ${want}; told ${told.join(" | ") || "nothing"}`;
+}
 /** every program, in each way to run it. What is wrong, or null, and how many were run */
 export async function brokerRoom(mod: Mod, tmp: string): Promise<{ bad: string | null; runs: number }> {
   let runs = 0;
@@ -375,6 +394,12 @@ export async function brokerRoom(mod: Mod, tmp: string): Promise<{ bad: string |
     if (bad) return { bad, runs };
   }
   for (const x of ["Ack", "Nack"] as const) for (const way of WAYS.slice(1, 3)) for (const durable of [false, true]) { runs++; const bad = await oneOfTwo(mod, x, way, durable, tmp); if (bad) return { bad, runs }; }
+  // (the answers to the message before take no room; those to the message before that may be the ones that were passed again, so they do)
+  for (const order of ["order none", "reorder"] as const) for (const [queue, settled, want] of [
+    [2, [[], []], "received,received"], [2, [[], [], []], "received,received,deferred receipt"], [2, [[], [0, 1], []], "received,received,deferred receipt"], [2, [[], [0, 1, 2, 3], []], "received,received,received"], [3, [[], []], "received,received"], [4, [[], [], []], "received,received,received"],
+    // (what settles can be what was passed, and then what is left was not)
+    [4, [[], [], [5, 4], []], "received,received,received,deferred receipt"], [4, [[], [], [0, 1], []], "received,received,received,deferred receipt"], [4, [[], [], [0, 1, 2, 3], []], "received,received,received,received"],
+  ] as [number, number[][], string][]) { runs++; const bad = await shownOutOfOrder(mod, order, queue, settled, want, tmp); if (bad) return { bad, runs }; }
   for (const by of ["settlement", "step", "error"] as const) { runs++; const bad = await notStored(mod, by, tmp); if (bad) return { bad, runs }; }
   for (const [by, durable] of [["log", true], ["unit", true], ["cut", true], ["cut", false], ["schedule", true], ["schedule", false]] as const) { runs++; const bad = await notLost(mod, by, durable, tmp); if (bad) return { bad, runs }; }
   for (const host of HOSTS) for (const by of ["settlement", "step"] as const) { runs++; const bad = await refusedTimer(mod, host, by, tmp); if (bad) return { bad, runs }; }

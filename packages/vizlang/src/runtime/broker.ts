@@ -92,6 +92,8 @@ export function overOf(those: Map<string, Over>, i: number, id: string, enq?: st
 }
 /** Whether that is the same enqueue of it, and known to be */
 export const sameEnqueue = (those: Map<string, Over>, i: number, id: string, enq?: string, c?: string): boolean => enq !== undefined && [...namedSo(those, i, id, c)].some(([, e]) => e === enq);
+/** The number (`Named.e`) of the message with the id `id` of port `i` that came last, of those that the ledger has */
+export const lastOf = (l: Ledger, i: number, id: string): number => Math.max(0, ...[...l.kept].filter(([k, x]) => k.startsWith(`${i}|`) && x.id === id).map(([, x]) => x.e ?? 0), ...[l.done, l.dead].flatMap((those) => [...namedSo(those, i, id)].map(([, , x]) => x.e ?? 0)));
 /** Whether the ledger has the id `id` of port `i` for another message than `c` */
 export const anothers = (l: Ledger, i: number, id: string, c: string): boolean => [...l.kept].some(([k, x]) => k.startsWith(`${i}|`) && x.id === id && x.c !== undefined && x.c !== c)
   || [l.done, l.dead].some((those) => [...namedSo(those, i, id)].some(([, , x]) => x.c !== undefined && x.c !== c));

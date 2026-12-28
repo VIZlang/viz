@@ -571,7 +571,7 @@ const settles = (what: string, port: string, where: string, on = AHEAD) => ({ na
 /** `given`: a bound of the runtime at its smallest, with which the world alone passes; `walk`: found by the walks through the contract that `random` makes of this seed, on `port` */
 export const MUTATIONS: { name: string; on: string; port?: string; given?: Edit[]; edits: Edit[]; real?: true; walk?: number }[] = [
   ...([
-    ["out of order there is the room of the explanation that passed the most", 10, "plain, reorder", { from: "passed = Math.min(...cs.map((c) => [...held]", to: "passed = Math.max(...cs.map((c) => [...held]" }],
+    ["out of order there is the room of the explanation that passed the most", 10, "plain, reorder", { from: "passed = Math.min(...(cs.length ? cs : [null]).map((c) => [...held]", to: "passed = Math.max(...(cs.length ? cs : [null]).map((c) => [...held]" }],
     ["what a broker sends out of order shows that it took the first `Ack` on its way", 1637, "broker, reorder", { from: "    if (!this.inOrder(i)) return [];\n    const L", to: "    const L" }],
     ["what a broker sends out of order shows what it passed", 10001, "broker, reorder", { from: "    if (!this.inOrder(i)) return [];\n    const L", to: "    const L" }, { from: "ids?.length && this.showsRoom(i)) kept.upto", to: "ids?.length) kept.upto" }],
     ["a count stops at the bound", 2, "plain, reorder", { from: "n < most ? n + 1 : Infinity", to: "Math.min(n + 1, most)" }],
@@ -585,7 +585,7 @@ export const MUTATIONS: { name: string; on: string; port?: string; given?: Edit[
     ["what was sent is counted once", 2, "plain, reorder", { from: ": free ? { ...c, f: this.peerMore(i)(c.f, x.m) } : c));", to: ": free ? { ...c, f: joined(c.f, [once(x.m)]) } : c));" }],
     ["what was sent is not to come", 2, "plain, reorder", { from: ": free ? { ...c, f: this.peerMore(i)(c.f, x.m) } : c));", to: ": c));" }],
     ["one configuration is enough for a receipt out of order", 10, "plain, reorder", { from: "!cs.some((c) => has(c.f, co[x].m))", to: "!cs.every((c) => has(c.f, co[x].m))" }],
-    ["any number of a kind is taken for none", 10, "plain, reorder", { from: "Math.max(0, all - times(c.f, m))", to: "(c.f.includes(m) ? all : Math.max(0, all - times(c.f, m)))" }],
+    ["any number of a kind is taken for none", 10, "plain, reorder", { from: "c ? all - times(c.f, m) : 0", to: "c ? c.f.includes(m) ? all : all - times(c.f, m) : 0" }],
     ["what settled as lost within a `loss` budget is not to come", 2, "plain, loss, reorder", { from: "was.cfg.map(without(some)), fol", to: "was.cfg.map((c) => (how === \"lost\" ? { ...c, f: less(c.f, q[k].m) } : c)), fol" }],
     // (a bound that is soon passed, so that the widening is reached)
     ["widened, what is on its way to the peer is forgotten", 2, "plain, reorder", { from: "const PEER_CONF_MAX = 256;", to: "const PEER_CONF_MAX = 1;" }, { from: "wide > 1 ? all : joined([], c.f.map(nameOf))", to: "[]" }],
@@ -614,13 +614,13 @@ export const MUTATIONS: { name: string; on: string; port?: string; given?: Edit[
   settles("`dedup`", "dedup", "!!p.dedup"), settles("`loss`", "loss", "this.hasFault(i, \"loss\")"), settles("`dup`", "dup", "this.hasFault(i, \"dup\")"),
   settles("`reorder`", "reorder", "!ordered"), settles("a broker", "broker", "again", CROSSES), settles("dates", "dates", "p.contract.messages.get(head.m)!.fields.length > 0"),
   // (the peer that starts again and is told all that a timeout discarded comes to the same places, so that rule goes with it)
-  { name: "a side made after a timeout takes no redelivery", on: AFTER, real: true, edits: [ONCE_MORE, { from: "again && (p.dedup || !mark || (mark.id", to: "again && !!mark && ((mark.id" }] },
-  { name: "a redelivery tells that the broker passed what was sent", on: CROSSES, real: true, edits: [{ from: "else if (owed) after.push(c);", to: "else if (owed && its.every((x) => hasPassed(c, x.n))) after.push(c);" }] },
+  { name: "a side made after a timeout takes no redelivery", on: AFTER, real: true, edits: [ONCE_MORE, { from: "again && (!mark || (mark.id", to: "again && !!mark && ((mark.id" }, { from: "|| (again && !!p.dedup);", to: "|| (again && !!mark && !!p.dedup);" }] },
+  { name: "a redelivery tells that the broker passed what was sent", on: CROSSES, real: true, edits: [{ from: "else if (stays) to.push(c);", to: "else if (stays && its.every((x) => hasPassed(c, x.n))) to.push(c);" }] },
   { name: "the next message shows a receipt of an `Ack` though an earlier one left the queue with no word", on: "", walk: 641, port: "broker", real: true, edits: [{ from: "&& this.exact(i) && !this.ackOff(inst, qk, held)", to: "&& this.exact(i)" }] },
   ...[LOG_ENDS, LOG_GOES_ON].map((on) => ({ name: `the next message of a log shows a receipt of the \`Ack\` of the last one: ${on}`, on, real: true as const, edits: [{ from: 'const over = !p.dedup && arrival?.end === "presumed"', to: 'const over = arrival?.end === "presumed"' }] })),
   { name: "a log that sends a message again, which is not run since its Ack was made, does not move", on: LOG_AGAIN, real: true, edits: [{ from: "if (this.sem.ports[i].dedup) this.turnAway(", to: "if (false) this.turnAway(" }] },
   { name: "an `Ack` that its state does not have moves a log nowhere", on: LOG_ACKS, real: true, edits: [{ from: "const aLog = !run && !!port.dedup && this.redelivers(i),", to: "const aLog = false," }] },
-  { name: "a message of a log is a send of its state, if it is not the one that was taken last", on: LOG_AWAY, real: true, edits: [{ from: "owed = again && (p.dedup || !mark ||", to: "owed = again && (!mark ||" }] },
+  { name: "a message of a log is a send of its state, if it is not the one that was taken last", on: LOG_AWAY, real: true, edits: [{ from: "owed = marked || (again && !!p.dedup);", to: "owed = marked;" }] },
   { name: "an answer that settles with a later one moved the broker, though an `Ack` before it has no word", on: BEHIND, port: "broker", real: true, edits: [{ from: "|| !!q[x].g || before(x)] as const", to: "|| !!q[x].g] as const" }] },
   { name: "a late send of a message that is forgotten shows a receipt of the Ack of the next one", on: AGAIN, real: true, given: NONE_OVER, edits: [{ from: "!arrival.was && !arrival.late && id !== undefined", to: "!arrival.was && id !== undefined" }] },
   { name: "a message shows a receipt of the Ack of one that ran again since it was forgotten", on: AGAIN, real: true, given: NONE_OVER, edits: [{ from: " && !held.late", to: "" }] },
@@ -629,7 +629,7 @@ export const MUTATIONS: { name: string; on: string; port?: string; given?: Edit[
   { name: "an answer that is stale moves the broker as any other", on: STALE, real: true, edits: [{ from: "        if (!c.co.some((x) => x.g)) continue;", to: "        if (c) continue;" }] },
   { name: "the dead letter does not close", on: LAST_NACK, edits: [{ from: ", ...(letter && dm.slice(1) === \"Nack\" ? [CLOSED] : [])", to: "" }] },
   { name: "the state keeps what a contract timeout took off", on: TAKEN_OFF, real: true, edits: [{ from: "      if (this.redelivers(i)) this.outQueue(r.state, i, key).splice(0, gone.length);\n", to: "" }] },
-  { name: "a copy whose record is gone says that the peer sent something new", on: NO_RECORD, real: true, given: [{ from: "const DEDUP_KEEP = 64;", to: "const DEDUP_KEEP = 0;" }], edits: [{ from: "|| (p.dedup && head.d === 1)) after.push(...was.cfg);", to: ") after.push(...was.cfg);" }] },
+  { name: "a copy whose record is gone says that the peer sent something new", on: NO_RECORD, real: true, given: [{ from: "const DEDUP_KEEP = 64;", to: "const DEDUP_KEEP = 0;" }], edits: [{ from: "|| (p.dedup && head.d === 1)) to.push(...was.cfg);", to: ") to.push(...was.cfg);" }] },
   { name: "what the component's transport gave up never comes", on: GIVEN_UP, real: true, edits: [{ from: "add({ ...c, p, f: more(c.f, x.m) });", to: "add({ ...c, p });" }] },
   { name: "what settled as lost never comes", on: SETTLED_LOST, real: true, edits: [{ from: ": late ? { ...c, f: more(c.f, lost.m) } : c);", to: ": c);" }] },
   { name: "what the peer's transport gave up is not in the start", on: OPENS_LATE, real: true, edits: [{ from: "u: loss ? gone(u, msg) : u });", to: "u });" }] },
@@ -702,11 +702,12 @@ export async function playReal(tmp: string, R: typeof Runtime, c: Small, p: Port
   const [svc, comp] = sources(c, p), k = `${svc}\n${comp}`;
   if (!programs.has(k)) {
     let pair: ReturnType<typeof load> | null = null;
-    try { pair = load(svc, comp); } catch (e) { if (!(e instanceof LangError)) throw e; count.left = (count.left ?? 0) + 1; }
+    try { pair = load(svc, comp); } catch (e) { if (!(e instanceof LangError)) throw e; }
     programs.set(k, pair && (await loadGenerated(pair, tmp, `worlds-${++made}`)));
   }
   const gen = programs.get(k), clock = { now: 0 };
-  if (!gen) return null;
+  // (one that was refused before is left out here too: another port can have the same text)
+  if (!gen) { count.left = (count.left ?? 0) + 1; return null; }
   const rt = new R(gen as never, { output: () => {}, clock: () => clock.now, schedule: () => {}, onNotice: () => {}, instanceKey: () => KEY } as never);
   return explore(R, c, p, left, count, { rt, clock }, walks);
 }
@@ -716,9 +717,9 @@ async function leftOut(tmp: string): Promise<string | null> {
   const file = path.join(tmp, "a-file"), count = { worlds: 0, checks: 0, left: 0 }, port = PORTS[0]!, one: Small = { states: 1, mine: 1, its: 1, to: [[0, 0]], ends: -1, late: -1 };
   fs.writeFileSync(file, "");
   const play = async (c: Small): Promise<string> => { try { return String(await playReal(file, Runtime, c, port, [0, 0, 0, 0, 0], count)); } catch (e) { return (e as { code?: string }).code ?? String(e); } };
-  // (the first has a queue of 0, which no contract may have)
-  const got = [`${await play({ ...one, queue: 0 })}, ${count.left} left out`, `${await play(one)}, ${count.left} left out`].join("; ");
-  return got === "null, 1 left out; EEXIST, 1 left out" ? null : `a contract refused, then a module that cannot be made: ${got}`;
+  // (the first two have a queue of 0, which no contract may have: the second is known to be refused, as on a port with the text of the one before it)
+  const got = [`${await play({ ...one, queue: 0 })}, ${count.left} left out`, `${await play({ ...one, queue: 0 })}, ${count.left} left out`, `${await play(one)}, ${count.left} left out`].join("; ");
+  return got === "null, 1 left out; null, 2 left out; EEXIST, 2 left out" ? null : `a contract refused, twice, then a module that cannot be made: ${got}`;
 }
 
 /** the contract by chance of one seed, as the walks of `main` play it */

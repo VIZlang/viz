@@ -53,7 +53,7 @@ import { type InModule, datesOf, offsetText, parseUnit } from "../lang/dates.js"
 import { namedZone, tzRelease, zoneRef } from "../lang/zones.js";
 import { hostOffset } from "./host-zone.js";
 import { Action, AnswerStop, Conv, Ded, Event, Msg, Semantics, State, StepResult, awaits, body, entryTimersOf, gone as goneOf, opaqueIn } from "../run/step.js";
-import { anothers, type Answered, endOf, type First, type How, type Kept, type Ledger, type LedgerData, type Named, type Over, type Placed, type Places, type Reason, REASONS, TOLD_KEEP, contentOf, isOver, passed, sameEnqueue, ledgerData, ledgerOf, newLedger, notOver, overOf } from "./broker.js";
+import { anothers, type Answered, endOf, type First, type How, type Kept, type Ledger, type LedgerData, type Named, type Over, type Placed, type Places, type Reason, REASONS, TOLD_KEEP, contentOf, isOver, lastOf, passed, sameEnqueue, ledgerData, ledgerOf, newLedger, notOver, overOf } from "./broker.js";
 import { SENDER, frontendPort, isFinal, isRR, type RPort } from "../lang/typecheck.js";
 import { type Exchanges, type ExchangesData, type Refusal, type Reply, type SentReply, pairsReplies, exchangeKey, exchangesData, exchangesOf, noExchanges, wasTaken } from "./frontend.js";
 import { Renderer } from "../run/render.js";
@@ -801,7 +801,7 @@ interface Ended { inferred: NonNullable<Delivery["inferred"]>; of: { id?: string
 /** F9' (f9-redelivery-proof.md, 9.4): what a delivery of a broker is. "new": a message; "again": another send of the one that the broker
  *  holds; "copy": the same send once more, which the port's `dup` allows; "stale": a copy of one that is over. `d`: its count; `holes`:
  *  the sends before it that reached no step; `end`: how the message of the key that was there before ended */
-interface Arrival { /** what this delivery shows that the broker has passed, of its queue (9.4, "The room") */ past?: string[]; is: "new" | "again" | "copy" | "stale"; name: Named; holes: number; end?: How; /** (of one that is new) it was over once: sent again, or a send that comes late */ was?: true; /** (of one that is new) by the broker's count it is no first send: those before it were lost, or it is a late one of a message that the ledger has forgotten */ late?: true; /** what the message is */ c?: string }
+interface Arrival { /** what this delivery shows that the broker has passed, of its queue (9.4, "The room") */ past?: string[]; is: "new" | "again" | "copy" | "stale"; name: Named; holes: number; end?: How; /** (of one that is new) it was over once: sent again, or a send that comes late */ was?: true; /** (of one that is new) it was `replaced`, and its record answers it; 2: the component is still at it */ same?: 1 | 2; /** (of one that is new) by the broker's count it is no first send: those before it were lost, or it is a late one of a message that the ledger has forgotten */ late?: true; /** what the message is */ c?: string }
 
 /** PO11: the monitors that count their observations (A1's occurrences are placed by their arming, A4's by their
  *  attempt) */
@@ -884,6 +884,25 @@ function highest(seen: Map<string, number>): number {
   let top = 0;
   for (const n of seen.values()) if (n > top) top = n;
   return top;
+}
+
+/** the highest number of each map of ids seen, not to read the whole map for each new id: an entry goes when ids leave
+ *  its map. It is not persisted, and what it holds is what `highest` gives */
+const tops = new WeakMap<Map<string, number>, number>();
+function highestOf(seen: Map<string, number>): number {
+  let top = tops.get(seen);
+  if (top === undefined) tops.set(seen, (top = highest(seen)));
+  return top;
+}
+
+/** The message `id`, new to its port, is seen: it gets its number, one past the highest there, and is the last of the map `seen`, since the
+ *  ids leave in its order. No number comes back while something has it: a record's id is kept as long as the record. (The count of the ids is
+ *  not that number: a message sent again after its end, 9.6, leaves the one that it had, and other ids leave with the retention) */
+function number(seen: Map<string, number>, id: string): void {
+  const n = highestOf(seen) + 1;
+  seen.delete(id);
+  seen.set(id, n);
+  tops.set(seen, n);
 }
 
 /** Q10 (durable-proof.md 3.7): whether the `dedup` record of the message `id` on port `i`, in the conversation of key
@@ -1279,7 +1298,7 @@ export class Runtime {
   }
   /** Item 9: the same before any step: the id is seen, as the step has it seen on the gate's refusals. */
   private refuseEarly(entity: string, inst: Instance, i: number, id: string, k: Value | null, h: string, ref: Refusal, fresh: string[]) {
-    inst.seen[i].set(id, this.opts.retention ? highest(inst.seen[i]) + 1 : inst.seen[i].size + 1);
+    number(inst.seen[i], id);
     this.refuse(inst, i, id, k, h, ref, fresh);
     this.prune(inst, entity);
   }
@@ -1416,10 +1435,10 @@ export class Runtime {
     const m: Msg = { m: msg, a: fields.map((f, k) => (f.type.k === "time" || f.type.k === "timeline" ? null : vals[k] === 0 ? 0 : vals[k])) };
     // the id this attempt records, if any: a step refused (a violation) or that throws before it commits leaves
     // nothing, so its id is forgotten again (`forget`), and a retry of the message is delivered as the message, not
-    // discarded as a copy. An id new to the port gets the next number (`seen.size + 1`). No other entry on this
-    // instance runs between the record and `forget` (`exclusive`), so the id is still the last one numbered when it is
-    // forgotten, and its number, which no committed state holds (only a delivery with the id puts it in a message,
-    // and a requires port puts none), goes to the next new id. `apply` calls `forget` before it tells
+    // discarded as a copy. An id new to the port gets the next number (`number`). No other entry on this
+    // instance runs between the record and `forget` (`exclusive`), so `forget` puts back the ids as they were, and the
+    // number, which no committed state holds (only a delivery with the id puts it in a message, and a requires port puts
+    // none), goes to the next new id. `apply` calls `forget` before it tells
     // `onViolation` of a refusal, so a delivery the callback makes finds the id forgotten.
     let arrival: Arrival | undefined, inferred: Delivery["inferred"], ended: Ended | undefined;
     if (broker) {
@@ -1429,20 +1448,22 @@ export class Runtime {
       ended = got.ended;
       inferred = ended?.inferred;
     }
-    let recorded: string | undefined, had: number | undefined;
-    // (9.6: a message sent again after its end is new, also where its id is on record)
-    if (arrival?.is === "new" && opts.id !== undefined && inst.seen[i].has(opts.id)) { had = inst.seen[i].get(opts.id); inst.seen[i].delete(opts.id); }
+    let recorded: string | undefined, had: { ids: Map<string, number>; n: number } | undefined, topWas = 0;
+    // (9.6: a message sent again after its end is new, also where its id is on record: it gets a number of its own, and
+    // the record under the number that it had goes with that number, or it would answer the new message)
+    if (arrival?.is === "new" && !arrival.same && opts.id !== undefined && inst.seen[i].has(opts.id)) had = { ids: new Map(inst.seen[i]), n: inst.seen[i].get(opts.id)! };
     if (opts.id !== undefined && (!p.provided || p.dedup)) {
       const seen = inst.seen[i];
-      // Q10: with the retention, the oldest ids go, so the next number is one past the highest kept (without it, the
-      // two are the same: the ids are numbered 1, 2, … and only the last one numbered is ever forgotten)
-      if (!seen.has(opts.id)) { seen.set(opts.id, this.opts.retention ? highest(seen) + 1 : seen.size + 1); recorded = opts.id; }
-      else m.d = 1;
+      if (had || !seen.has(opts.id)) {
+        topWas = highestOf(seen);
+        number(seen, opts.id);
+        recorded = opts.id;
+      } else m.d = 1;
       if (p.dedup) m.id = seen.get(opts.id)!;
     }
     const forget = () => {
-      if (recorded !== undefined) inst.seen[i].delete(recorded);
-      if (had !== undefined) inst.seen[i].set(opts.id!, had);
+      if (had) inst.seen[i] = had.ids;
+      else if (recorded !== undefined) { inst.seen[i].delete(recorded); tops.set(inst.seen[i], topWas); }
       recorded = had = undefined;
     };
     // (9.5: the dead letter that the message showed is made all the same where the step of that message is not)
@@ -1452,6 +1473,7 @@ export class Runtime {
     const att = { committed: false, refused: forget, window: outside, ...(arrival ? { arrival } : {}), ...(rr ? { request: { id: opts.id!, h, k: rk } } : {}) };
     // the message arrives: in its conversation's queue, which it opens if there is none
     const s: State = JSON.parse(JSON.stringify(inst.state));
+    if (had && s.dd) { const { n } = had; s.dd = s.dd.filter((r) => r.p !== i || r.id !== n); }
     if (kind === "plain") s.ci[i].push(m);
     else {
       let c: Conv | undefined = s.cv![i][this.sem.convIndex(s, i, key)];
@@ -1894,7 +1916,7 @@ export class Runtime {
     // F5b: a date outside its window, checked when the message arrives
     let win: string | null = null;
     // L0-F1: the peer's side after this message, and the messages it implies the peer took first, if it is taken
-    let peer: { qk: string; cut: number[]; side: PeerSide } | null = null;
+    let peer: { qk: string; cut: number[]; side: PeerSide; past?: string[] } | null = null;
     // F1: the `dedup` id of the message delivered and its conversation's key, the identity of its record (with the
     // port), to find the record's reply ids
     let dedId: number | undefined;
@@ -1927,6 +1949,7 @@ export class Runtime {
         return { outcome: "deferred", reason: "receipt", events: [], sent: [] };
       }
       peer = got;
+      if (peer?.past?.length) att!.arrival!.past = [...(att!.arrival!.past ?? []), ...peer.past];
       if (head && conv && att?.arrival) this.arrived(conv, i, head, att.arrival);
     }
     // an adapter may deliver to another entity while this step runs (PO9: calls are answered inside the step): that
@@ -2009,6 +2032,7 @@ export class Runtime {
     this.absoluteLines(inst, r.state);
     hold.half = true;
     // F9': from here on nothing of the step is refused: the ledger moves, before the answers of the step name what they are about
+    const work = att?.arrival && inst.broker!.work.get(this.qkey(i, key));
     if (att?.arrival) this.ledgerMoves(inst, i, this.qkey(i, key), att.arrival, r.outcome === "received" || r.outcome === "replayed", this.convOn(r.state, i, key)?.rd?.m, peer?.cut.length ?? 0);
     // the step is accepted: keep its state, and hand each new message to the transport. The `!` events give the
     // sends in order; in each queue they are the new messages at its end. A replay sends the recorded replies.
@@ -2084,6 +2108,8 @@ export class Runtime {
       // F1: the copies go with the ids the record's replies were sent with
       const given = this.replyIds(inst, i, dedK, dedId, fresh);
       for (let x = 0; x < fresh; x++) emit(i, key, given?.[x]);
+      // (the component took nothing: where it is at work on another message, its next answer is about that one)
+      if (work && work.id !== att!.arrival!.name.id) inst.broker!.work.set(this.qkey(i, key), work);
     } else {
       for (const e of r.events) {
         if (e.dir !== "!") continue;
@@ -2362,6 +2388,12 @@ export class Runtime {
     for (const [k, x] of L.kept) if (x.c !== undefined && x.c !== c && (k === qk || k.startsWith(`${i}|`)) && this.isHeld(x, { id, enq, d: 0 })) return true;
     return false;
   }
+  /** 9.6: whether the record of the message `id`, which ended as `x` in the conversation of `key`, is there: on a port with `dedup` one that was `replaced` is then the same one, and not a new enqueue, since the
+   *  broker, which may be a log, held both messages. (An id has one record: that of the enqueue that came last) */
+  private answered(inst: Instance, i: number, key: Value | undefined, id: string, x: Over): boolean {
+    const L = inst.broker!, k = this.sem.kind[i] === "keyed" ? key! : this.sem.kind[i] === "inst" ? inst.state.ik ?? null : null, n = inst.seen[i].get(id);
+    return !!this.sem.ports[i].dedup && n !== undefined && lastOf(L, i, id) <= (x.e ?? 0) && inst.state.dd!.some((r) => r.p === i && strictSame(r.k, k) && r.id === n);
+  }
   /** 9.4, L4: what a delivery with the count `d` of the message `x` is, whose `Ack` was sent and is presumed to have counted. "new": a new enqueue, since the
    *  adapter hands over nothing of a key while an earlier request of it has no answer, so no send or retry of before has a smaller count; "maybe": one of
    *  before, or a new enqueue, since `x` can have been given up. (No count of the sends that are missing speaks against it: one whose step failed came, and left nothing here); "over": one of before */
@@ -2439,7 +2471,7 @@ export class Runtime {
       const copy = !!dead && dup && is !== "new";
       if (copy && is === undefined && !sameEnqueue(L.dead, i, id!, enq, what)) this.note(fresh, "message_run_as_copy", i, key, { id }, "a message that had ended without an Ack came again: it is run as a copy, which the port's 'dup' allows, and if it is a new enqueue its dead letter would not be told. With the broker's identity of the enqueue there is no doubt");
       if (copy) over = dead;
-      arrival = done || copy ? { is: "stale", name, holes: 0 } : { is: "new", name, holes: d !== undefined && !dead && L.from === undefined ? d - 1 : 0, ...(dead ? { was: true as const } : {}), ...(d !== undefined && d > 1 ? { late: true as const } : {}) };
+      arrival = done || copy ? { is: "stale", name, holes: 0 } : { is: "new", name, holes: d !== undefined && !dead && L.from === undefined ? d - 1 : 0, ...(dead ? { was: true as const } : {}), ...(dead?.how === "replaced" && this.answered(inst, i, key, id!, dead) ? { same: L.work.get(qk)?.id === id ? 2 as const : 1 as const } : {}), ...(d !== undefined && d > 1 ? { late: true as const } : {}) };
     }
     // A1: a place is taken until the component's part of a conversation is over
     if ((!c || c.o === 0) && ct.trans.get(ct.initial)!.has(`?${m.m}`) && this.placesOf(inst, i).places === 0) {
@@ -2517,6 +2549,8 @@ export class Runtime {
     if (a.is === "again" && N !== undefined) c.nk = Math.min(a.name.d, N);
     if (a.is !== "new") return;
     if (c.rd) { c.ci.pop(); goneOf(c); c.ci.push(head); }
+    // (its answer, still to come, is to a message that the broker holds)
+    if (a.same === 2) delete c.gu;
     c.rd = body(head);
     if (N !== undefined) c.nk = Math.min(a.name.d, N);
   }
@@ -3263,25 +3297,42 @@ export class Runtime {
     const cs = side?.fol ?? side?.cfg ?? [];
     // (9.4, "The room": those that the broker has passed, by what it sent or reported since)
     const past = new Set([...(inst.broker?.past.get(qk) ?? []), ...(shown ?? [])].filter((x) => ids.includes(x) && !cut.has(x)));
-    if (past.size) return this.peerPast(inst, j, k, side, cs, ids, cut, past);
-    if (!side || !cs.length) return 0;
+    if (past.size && ordered) return this.peerPast(inst, j, k, side, cs, ids, cut, past);
+    if ((!side || !cs.length) && !past.size) return 0;
     let passed: number;
     if (ordered) {
-      const held = (side.fol ? side.log : logOf(side)).filter((x) => x.id !== undefined && !cut.has(x.id));
+      const held = (side!.fol ? side!.log : logOf(side!)).filter((x) => x.id !== undefined && !cut.has(x.id));
       passed = Math.min(...cs.map((c) => held.filter((x) => hasPassed(c, x.n)).length));
     } else {
-      // (L0-F23: of each kind, those in flight past the most that the peer may still take)
-      const q = this.outQueue(inst.state, j, this.sem.kind[j] === "keyed" ? k! : inst.state.ik ?? null), held = new Map<string, number>();
-      for (const [x, id] of ids.entries()) if (!q[x].d && !cut.has(id)) held.set(q[x].m, (held.get(q[x].m) ?? 0) + 1);
-      passed = Math.min(...cs.map((c) => [...held].reduce((n, [m, all]) => n + Math.max(0, all - times(c.f, m)), 0)));
+      // (L0-F23: of each kind, those in flight past the most that the peer may still take, or that the broker passed)
+      const q = this.outQueue(inst.state, j, this.sem.kind[j] === "keyed" ? k! : inst.state.ik ?? null), held = new Map<string, [all: number, past: number]>();
+      for (const [x, id] of ids.entries()) if (!q[x].d && !cut.has(id)) { const [all, n] = held.get(q[x].m) ?? [0, 0]; held.set(q[x].m, [all + 1, n + (past.has(id) ? 1 : 0)]); }
+      passed = Math.min(...(cs.length ? cs : [null]).map((c) => [...held].reduce((n, [m, [all, had]]) => n + Math.max(had, c ? all - times(c.f, m) : 0), 0)));
     }
-    return side.fol ? passed : Math.min(passed, Math.max(this.sem.ports[j].contract.queue, PEER_AHEAD));
+    return side?.fol ? passed : Math.min(passed, Math.max(this.sem.ports[j].contract.queue, PEER_AHEAD));
   }
   /** The same on a broker's queue in order, of which `past` are passed: each run that is followed, or each configuration, passed these too */
   private peerPast(inst: Instance, j: number, k: Value | undefined, side: PeerSide | undefined, cs: PeerConf[], ids: string[], cut: Set<string>, past: Set<string>): number {
     const q = this.outQueue(inst.state, j, this.sem.kind[j] === "keyed" ? k! : inst.state.ik ?? null), held = ids.map((id, x) => ({ id, m: q[x] })).filter(({ id, m }) => !m.d && !cut.has(id));
     const at = new Map((side ? side.fol ? side.log : logOf(side) : []).flatMap((x) => (x.id !== undefined ? [[x.id, x.n] as const] : [])));
     return Math.min(...(cs.length ? cs : [{ e: "", p: [], f: [], u: [] }]).map((c) => held.filter(({ id }) => past.has(id) || (at.has(id) && hasPassed(c, at.get(id)!))).length));
+  }
+  /** 9.4, "The room", out of order: of the messages `co` (`ids`) on their way on the queue `qk`, less those of `cut`, as many of each kind as every one of `cs` passed. Which of
+   *  a kind they are is not known, and only their number is used (`peerPassed`): those that were counted before, and then the oldest */
+  private pastOf(inst: Instance, qk: string, co: Msg[], ids: string[], cut: number[], cs: PeerConf[]): string[] {
+    const was = inst.broker!.past.get(qk) ?? [], held = ids.flatMap((id, x) => (co[x].d || cut.includes(x) ? [] : [{ id, m: co[x].m }])), out: string[] = [];
+    if (cs.length) for (const m of new Set(held.map((x) => x.m))) {
+      const its = held.filter((x) => x.m === m).map((x) => x.id), n = Math.min(...cs.map((c) => Math.max(0, its.length - times(c.f, m))));
+      out.push(...[...its.filter((x) => was.includes(x)), ...its.filter((x) => !was.includes(x))].slice(0, n));
+    }
+    return out;
+  }
+  /** The message `id` of the kind `m` leaves the queue `qk` of port `j`, where `q` (`ids`) was on its way. Out of order it can be the one that was counted as passed under the name of another of its kind */
+  private leaves(inst: Instance, j: number, qk: string, q: Msg[], ids: string[], id: string): void {
+    const past = inst.broker?.past.get(qk);
+    if (!past || this.inOrder(j) || past.includes(id)) return;
+    const m = q[ids.indexOf(id)]?.m, x = past.findIndex((y) => q[ids.indexOf(y)]?.m === m);
+    if (x >= 0) inst.broker!.past.set(qk, past.filter((_y, n) => n !== x));
   }
   /** Rule 3 of the same: whether a message that comes on the queue waits, `taken` being what it settles: there are too
    *  many messages in flight to go on (those from before its unit, if it came in one: `Instance.unit`). */
@@ -3591,7 +3642,7 @@ export class Runtime {
    *  message in flight implies no receipt of it. A message the step does not take implies none (`peerNotTaken`). Null
    *  when the side stays as it is. */
   private lazyReceipt(inst: Instance, s: State, i: number, key: Value | undefined, head: Msg, refused: boolean, id?: string, arrival?: Arrival, handed: (id: string) => boolean = () => true):
-    { qk: string; cut: number[]; side: PeerSide } | "defer" | null {
+    { qk: string; cut: number[]; side: PeerSide; past?: string[] } | "defer" | null {
     const p = this.sem.ports[i], kind = this.sem.kind[i], ct = p.contract;
     const conv = kind === "plain" ? null : s.cv![i][this.sem.convIndex(s, i, kind === "inst" ? s.ik : key)];
     // the step does not take a copy on a requires port (rule 3) or a copy answered from a record: the peer sent nothing
@@ -3618,22 +3669,25 @@ export class Runtime {
     // needs no name: the configurations before it are kept, and send it now)
     const again = this.redelivers(i), held = inst.broker?.kept.get(qk), rd = again && !!conv?.rd && (id === undefined || held?.id === undefined || held.id === id) && conv.rd.m === head.m && JSON.stringify(conv.rd.a) === JSON.stringify(head.a);
     // (with `dedup` the broker may be a log, which may send again any message that has no `Ack`, one that was turned away too, which no record names: so no message shows a receipt there. L0-F25)
-    const mark = was.rd, owed = again && (p.dedup || !mark || (mark.id === undefined || id === undefined ? mark.m === head.m : mark.id === id));
+    const mark = was.rd, marked = again && (!mark || (mark.id === undefined || id === undefined ? mark.m === head.m : mark.id === id)), owed = marked || (again && !!p.dedup);
     const its = logOf(was);
     // (with no side, the points themselves: what the peer takes before it sends leads to another of them)
     const all = this.exact(i) && !inst.peer.has(qk) ? was.cfg : this.peerClosure(i, its, was.cfg);
-    const after: PeerConf[] = [];
-    for (const c of all) {
-      const t = this.peerMove(i, c.e, Semantics.peerSendDir(p), head.m);
-      if (t !== undefined) after.push({ ...c, e: t });
-      else if (owed) after.push(c);
-      // on a queue to the component that may be reordered, the peer may have sent it before
-      if (mayHaveSent(c, head.m)) after.push({ ...c, u: less(c.u, head.m) });
-    }
-    // a message the runtime cannot tell from a copy (a provides port without `dedup` and with a `dup` budget), or a
-    // copy of one whose record is gone (a `dedup` port): the peer may have sent nothing new
-    if ((p.provided && !p.dedup && this.hasFault(i, "dup")) || (p.dedup && head.d === 1)) after.push(...was.cfg);
-    after.splice(0, after.length, ...this.mayRepeat(i, after, head.m));
+    const reached = (stays: boolean) => {
+      const to: PeerConf[] = [];
+      for (const c of all) {
+        const t = this.peerMove(i, c.e, Semantics.peerSendDir(p), head.m);
+        if (t !== undefined) to.push({ ...c, e: t });
+        else if (stays) to.push(c);
+        // on a queue to the component that may be reordered, the peer may have sent it before
+        if (mayHaveSent(c, head.m)) to.push({ ...c, u: less(c.u, head.m) });
+      }
+      // a message the runtime cannot tell from a copy (a provides port without `dedup` and with a `dup` budget), or a
+      // copy of one whose record is gone (a `dedup` port): the peer may have sent nothing new
+      if ((p.provided && !p.dedup && this.hasFault(i, "dup")) || (p.dedup && head.d === 1)) to.push(...was.cfg);
+      return this.mayRepeat(i, to, head.m);
+    };
+    const after = [...reached(owed)];
     // the messages in flight that each of `cs` passed (none: nothing is implied), in the log and by their places. (L0-F23: out of order, those of a kind of which none leaves one to take)
     const ids = inst.inflight.get(qk) ?? [];
     const takenBy = (cs: PeerConf[]) => (!cs.length ? [] : was.log.filter((x) => x.id !== undefined && cs.every((c) => hasPassed(c, x.n))));
@@ -3642,7 +3696,8 @@ export class Runtime {
     // (what no attempt handed reached nobody, so an explanation in which the peer took it is none. When no other is left, the peer broke its contract, or a
     // broker ended the message. A peer shows all the same that it had an answer to what was handed, so that is taken off, and the rest stays)
     const waits = ids.flatMap((x, n) => (co[n].d || handed(x) ? [] : [{ m: co[n].m, n: was.log.find((y) => y.id === x)?.n }]));
-    const real = !waits.length ? after : after.filter((c) => !waits.some((x) => (ordered ? x.n !== undefined && hasPassed(c, x.n) : !has(c.f, x.m))));
+    const handedOnly = (cs: PeerConf[]) => (!waits.length ? cs : cs.filter((c) => !waits.some((x) => (ordered ? x.n !== undefined && hasPassed(c, x.n) : !has(c.f, x.m)))));
+    const real = handedOnly(after);
     const shown = !real.length && after.length && !again ? cutBy(after).filter((k) => co[k].d || handed(ids[k])) : [], off = new Set(shown.map((k) => ids[k]));
     after.splice(0, after.length, ...real);
     // no explanation: the peer broke its contract (E1); nothing is implied
@@ -3688,9 +3743,11 @@ export class Runtime {
         side = this.peerNorm(i, { ...was, log }, after.length ? after : was.cfg, ok);
       }
     }
+    // (what a broker that is no log passed before it sent this takes no room, though none of it is settled: in order `fol` has it, L0-F25)
+    const past = owed && !marked && !ordered ? this.pastOf(inst, qk, co, ids, cut, handedOnly(reached(false))) : undefined;
     for (const k of [...cut].reverse()) co.splice(k, 1);
     this.lastSent(s, i, conv, head);
-    return { qk, cut, side };
+    return { qk, cut, side, ...(past ? { past } : {}) };
   }
   /** L0-F4, L0-F5: the client's last message, as the model keeps it (`last`): its `dedup` record and the memo entries
    *  of its values stay while it does */
@@ -3736,7 +3793,7 @@ export class Runtime {
         // (item 9: that keeps the id of a request with no reply yet: it is its conversation's last message, whose record
         // the model keeps; docs/design/item9-proof.md 3.8)
         let over = seen.size - keep.ids;
-        for (const [id, n] of seen) { if (over <= 0) break; if (!recs.has(n)) { seen.delete(id); over--; } }
+        for (const [id, n] of seen) { if (over <= 0) break; if (!recs.has(n)) { seen.delete(id); tops.delete(seen); over--; } }
       });
       // the numbers each port keeps, a set built once per port (not an array of them per dropped record)
       const kept = new Map<number, Set<number>>();
@@ -3790,6 +3847,7 @@ export class Runtime {
       if (!nums.size) continue;
       if ((s.dd ?? []).some((r) => r.p === p && nums.has(r.id) && this.modelKeeps(inst, r))) continue;
       for (const id of g) seen.delete(id);
+      tops.delete(seen);
       if (s.dd) s.dd = s.dd.filter((r) => !(r.p === p && nums.has(r.id)));
       for (const k of [...inst.replies.keys()]) {
         const kp = Number(k.slice(0, k.indexOf("|"))), n = Number(k.slice(k.lastIndexOf("|") + 1));
@@ -3855,7 +3913,7 @@ export class Runtime {
       }
       const last = !!inst.broker && this.redelivers(j) && this.answerSettles(entity, inst, s, j, qk, conv, ids, k, how, fresh);
       const gone: string[] = [];
-      for (const x of [k, ...earlier].sort((a, b) => b - a)) { q.splice(x, 1); gone.push(...ids.splice(x, 1)); }
+      for (const x of [k, ...earlier].sort((a, b) => b - a)) { this.leaves(inst, j, qk, q, ids, ids[x]); q.splice(x, 1); gone.push(...ids.splice(x, 1)); }
       // (an earlier answer leaves the queue, and its own settlement says what the broker did with it: it can have been refused)
       for (const x of gone) { const a = inst.broker?.ans.get(x); if (a && (x !== id || a.h)) a.off = qk; else inst.broker?.ans.delete(x); }
       if (last) this.atStart(inst, j, qk);

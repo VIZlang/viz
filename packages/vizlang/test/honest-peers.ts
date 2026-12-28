@@ -642,7 +642,7 @@ const MUTATIONS: { name: string; edits: Edit[]; tight?: 0 | 1 | 2; at?: number; 
   { name: "an opening refused past max moves the configurations before it, and keeps none", edits: [{ from: "cfg = [...was.cfg, ...moved];", to: "cfg = conv?.o === 0 && moved.length ? moved : [...was.cfg, ...moved];" }], at: 6 },
   { name: "a redelivery that a record answers moves nothing", edits: [{ from: "(copy && !this.redelivers(i))", to: "copy" }], at: 7 },
   { name: "the followed runs start again before they take the last message (W3)", edits: [{ from: "this.peerRestart(i, side, this.peerClosure(i, side.log, side.fol!, true), closed)", to: "this.peerClosure(i, side.log, this.peerRestart(i, side, side.fol!, closed), true)" }], at: 15 },
-  { name: "a redelivery tells that the broker took what was sent before (L0-F10)", edits: [{ from: "else if (owed) after.push(c);", to: "else if (owed && (!was.rd || its.every((x) => x.n > was.rd!.n || hasPassed(c, x.n)))) after.push(c);" }], at: 16 },
+  { name: "a redelivery tells that the broker took what was sent before (L0-F10)", edits: [{ from: "else if (stays) to.push(c);", to: "else if (stays && (!was.rd || its.every((x) => x.n > was.rd!.n || hasPassed(c, x.n)))) to.push(c);" }], at: 16 },
 ];
 
 const t0 = performance.now();

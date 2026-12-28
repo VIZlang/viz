@@ -156,11 +156,11 @@ returns (or throws), by induction over the entries of section 2.3.
   splices the conversation; on a port with `redeliver` the step keeps it with its `co`, and `apply` takes the same messages off that queue: f9-redelivery-proof.md 9.3); `tidy` drops a conversation
   only when its `co` is empty; `gone` (a broker's port) sets marks on the messages of `co` and leaves their number and order.
 - **I4 (ids).** `seen[i]` holds, for a `requires` port and a `dedup` port, every id the port took in a committed step
-  (or in an attempt still going on), each with a distinct number. `receiveIn` records a new id with `seen.size + 1`
-  (with the durable runtime's retention, Q10, one past the highest number kept, found by a loop over them: a spread
-  of them as call arguments would throw with many ids kept) and `forget` removes it again unless the step commits
+  (or in an attempt still going on), each with a distinct number. `receiveIn` records a new id with one past the highest number there (`number`: not the count of
+  the ids, since ids leave with the retention, Q10, and a message sent again after its end leaves the number that it had, f9-redelivery-proof.md 9.6; found by a loop over them: a spread
+  of them as call arguments would throw with many ids kept) and `forget` puts back what was there unless the step commits
   (`att.committed`); since no other entry runs on the instance in between (`exclusive`), the removed id is the last
-  numbered, and the numbers stay distinct.
+  numbered, and the numbers stay distinct. (An instance stored by an earlier version may have two ids with one number. Each new number is past both, and a message sent again after its end leaves the one that it shares.)
 - **I5 (conversations).** Every conversation of `state` has `o = 1` or a non-empty `co`, or on a port with `redeliver` a message `rd` that its broker keeps. `tidy` (called by
   `Semantics.step` after every `ok` step and by `settleIn`) keeps exactly those with `o = 1`, or `ci` or `co`
   non-empty, or such an `rd`, and `ci` is empty (I1).
@@ -2825,18 +2825,22 @@ S1 ? A -> S2, S2 ! Ack -> S1, S2 ! X -> S1, where the broker goes on by an X. Ei
   from before a message is now kept, whichever message it is.
 
 By the last of these no message of the peer settles anything on a port with `redeliver` and `dedup`: a configuration that passed nothing stays, so only the transport does. That is right by its form for any log. *Costs:* the runtime cannot tell a log from another
-broker, so each such port has no lazy receipts. Its messages are in flight until the transport has their word, and in durable mode an answer of the key is handed once the one before it has its word. The room of the queue is as before (f9-redelivery-proof.md, 9.4, "The room"),
-and in durable mode a message that is answered `ignored` commits where the side changes. Each of the four faults has a written contract in test/peer-worlds.ts, and a mutation that brings it back.
+broker, so each such port has no lazy receipts. Its messages are in flight until the transport has their word, and in durable mode an answer of the key is handed once the one before it has its word. The room of the queue is as before, in order and out of order: what a message shows is counted, though nothing of it is settled (f9-redelivery-proof.md, 9.4, "The room"),
+and in durable mode a message that is answered `ignored` commits where the side changes. A broker that takes a message and never says so holds the later answers of that key: before, its next message freed them. Its transport sends that message again without end, and the
+operator's `settle` ends it. Each of the four faults has a written contract in test/peer-worlds.ts, and a mutation that brings it back.
 
 ### L0-F26. A log, whose next message comes before the `Ack` of the last (open)
 
-**What.** L0-F25 is of what is taken for received. Two more rows of L3 (f9-redelivery-proof.md, 9.4) rest on a broker that has one message of a key at a
+**What.** L0-F25 is of what is taken for received. Three more rows of 9.4 (f9-redelivery-proof.md) rest on a broker that has one message of a key at a
 time, and are not so for a log, which holds several:
 
 - *The breach `message_replaced`.* A job is taken, the next one of its key comes before the first has its `Ack`, and the breach is told of a log that did
-  nothing wrong, with `dedup` and without. Nothing else goes wrong: the later `Ack` names its own delivery.
+  nothing wrong, with `dedup` and without. The later `Ack` names the last delivery of its own job. With `dedup` nothing else goes wrong: a job that comes again is answered from its record while that is there, and does not run twice (f9-redelivery-proof.md, 9.6). Without it the job
+  runs again, as such a port allows, and a log that sends both again before each `Ack` can keep the second one waiting.
 - *An inferred dead letter, on a port with `dead_letter` and `dedup`.* The first job had its last delivery and is still worked on, the next one comes, and the
   event `p~DeadLetter` is made of the first, whose `Ack` is sent later. docs/spec.md has no `dead_letter` for a log, but nothing refuses the pair.
+- *The room* (`shownPast`). The next message counts the `Ack` of the one before as passed, and a message that comes again all that was on its way, which a log need not have. It affects the room of the queue only: a step can be taken with more on its way than
+  `queue`, and nothing is settled by it.
 
 **Solutions.** None is chosen here; each changes what a user sees, so it is the owner's.
 

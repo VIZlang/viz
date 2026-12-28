@@ -956,7 +956,7 @@ const MUTATIONS: Mutation[] = [
   // review of M4b-2: the retention's numbering, the queues' bound, the hold's listing, a rejected id on a dedup port,
   // an exchange port's record, the memory of occurrences reported
   { name: "ids-max-spread", what: "Q10: a new id numbered by a spread of every id seen as call arguments (a RangeError with many ids kept)", file: "runtime/index.ts",
-    edits: [["this.opts.retention ? highest(seen) + 1 : seen.size + 1", "this.opts.retention ? Math.max(0, ...seen.values()) + 1 : seen.size + 1"]] },
+    edits: [["const n = highestOf(seen) + 1;", "const n = Math.max(0, ...seen.values()) + 1;"]] },
   { name: "queues-per-id-unbounded", what: "Q10: a message the last of several queues (one id in many conversations keeps a queue each)", file: DUR,
     edits: [["      // a redelivery (`redelivers`): no copy\n      else if (!redelivers) {", "      else if (!redelivers) {\n        const last = own(mon.last, q);\n        setEntries(mon.last, q, id);"], ["        if (own(mon.last, q) !== id && ", "        if (last !== id && "]] },
   // the publisher and the monitors past one hand-off and one run (gate `settle`)

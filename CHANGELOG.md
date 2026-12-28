@@ -264,7 +264,9 @@ breaking changes.
   after a later message. Both are played by `test/peer-worlds.ts`, which now has brokers, and ports with several budgets
   at once. A log that is read again repeats older messages too: with more than one message of a key without its `Ack`,
   such a port needs `dedup` (L0-F21, open; docs/spec.md). On such a port no message of the
-  broker settles an `Ack` any more, which a log may not have taken yet: only the transport does (L0-F25).
+  broker settles an `Ack` any more, which a log may not have taken yet: only the transport does (L0-F25). A log that reads its batch again
+  before a job is done sends that job once more after another one of its key: the job is answered from its record, and does not run twice. An operator who
+  sends such a job again under its old id has to give another `Enqueue-Id`, else it gets the old answer (docs/spec.md, "Brokers").
 - **A late message of a conversation that a contract timeout closed could settle a new one, with a peer that starts
   again.** A peer that is not a VIZ service may forget a conversation that ended and begin anew while the message that
   the timeout discarded is still on its way. The runtime now expects that message in the new conversation too.
