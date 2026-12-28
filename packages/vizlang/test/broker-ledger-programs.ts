@@ -339,6 +339,9 @@ const late: LedgerProgram[] = [
   // the component may speak first, so the port forgets nothing (R1), and the marked job that waits stays in the state; and where it alone speaks first, no client opens, and there is no job
   { name: "late Ack: the component may speak first", svc: KEYS + deliver(SPEAKS) + ADM + START + service(DL(2), "", { ports: "provides adm: Adm  provides start: Start" }), comp: speaks, want: ["proved"] },
   { name: "the component alone speaks first: no job comes", svc: KEYS + deliver(SPEAKS).replace("Ready ? Job -> Working  ", "") + ADM + START + service(DL(2), "goal g: reach jobs?Job", { ports: "provides adm: Adm  provides start: Start" }), comp: speaks, want: ["unreachable_goal"] },
+  // with this contract the client sends nothing: it is not the one of `Deliver`, though it has the same answers, and a full queue is a run of it (Lemma T is not for it)
+  { name: "the component alone speaks first, and gives the answer too", svc: KEYS + deliver({ queue: 2, messages: "message Hello", more: "Ready ! Hello -> Working" }).replace("Ready ? Job -> Working  ", "").replace("  message Job", "") + START.replace("I ? Go -> E", "I ? Go -> I") + service(RD, "", { ports: "provides start: Start" }),
+    comp: component("", "send jobs[k]!Hello  send jobs[k]!Nack", "", "on start?Go(k)"), want: ["queue_full"] },
   { name: "late Ack: no broker", svc: GOES + service("", "", GO_IN), comp: held, want: ["proved"] },
   { name: "late Ack: the record of dedup answers", svc: plain + service(`${DL(2)}, loss 1 on jobs`, NONE_DEAD, { dedup: true }), comp: component("", ACK), want: ["proved", "property"] },
 ];

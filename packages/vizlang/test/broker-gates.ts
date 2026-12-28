@@ -504,7 +504,7 @@ export function answers(Sem: typeof Semantics, run: typeof runComponent, only?: 
       if ((k2 === "ok") !== lost.split(", ").includes(k)) return `${at}: a lost answer of ${k} is ${k2}`;
     }
     for (const [word, late_ack] of [["late", "taken"], ["past", "passed"]] as const) for (const k of ["#1", "#2"]) if (s.cv![0].some((x) => x.k === k)) {
-      let k2 = "ok"; try { k2 = sem.step(s, { type: "env_receive", port: "jobs", key: k, late_ack }, []).k; } catch { k2 = "refused"; }
+      let k2 = "ok"; try { k2 = sem.step(s, { type: "env_receive", port: "jobs", key: k, late_ack }, []).k; } catch (e) { k2 = "refused"; if (word === "past" && !s.cv![0].find((x) => x.k === k)!.co.length && !(e as Error).message.includes("the queue from the component is empty")) return `${at}: '${word} ${k}' of an empty queue says ${(e as Error).message}`; }
       if ((k2 === "ok") !== comes.split(", ").includes(`${word} ${k}`)) return `${at}: '${word} ${k}' is ${k2}`;
     }
   }
@@ -528,6 +528,7 @@ export const WORDS: readonly { by: string; run: string; words: string; left: str
   { by: "late Ack: a later step", run: "send #1, deliver #1, go, env_receive #1", words: "- received - received received", left: "" },
   { by: "late Ack: a later step", run: "send #1, deliver #1, redeliver #1, go, env_receive #1", words: "- received - - received ignored", left: "" }, // the Ack of a job that was given up
   { by: "late Ack: of two deliveries", run: "send #1, deliver #1, redeliver #1, deliver #1", words: "- received - rejected", left: "" },
+  { by: "late Ack: of two deliveries", run: "send #1, deliver #1, go, lose #1, redeliver #1, late #1", words: "- received - received - - received", left: "Job copy stale" }, // (the late Ack is received after all)
   { by: "late Ack: beside a loss", run: "send #1, lose #1", words: "- -", left: "" },
   { by: "late Ack: beside a dup", run: "send #1, dup #1", words: "- -", left: "Job, Job copy" }, // (the broker's port without `dedup`: no id)
   { by: "the redelivery overtakes the job", run: "send #1, redeliver #1", words: "- -", left: "Job, Job copy" }, // (it uses the place of the message on its way: A1)

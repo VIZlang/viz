@@ -577,15 +577,15 @@ That the broker keeps to its declaration is the assumption of docs/spec.md's tab
   monitors and goals at that place. So no wrong `proved` is known of it; that the runs go on alike from there is not measured, and is what is to be proved. Solutions: (a) Lemma S by order, as Lemma C does, on the
   three kinds: the message that has the place can go on its way after the copy, since its sending has no event. Then the rule before, with its states, is right; (b) offer the copy as its own step only while the port has no
   place, which still needs a proof for the other two kinds. Recommended: (a). It has to say what the queue counts, what of a message that was given up is still on its way, and what the `dedup` record answers.
-- **J8, seven changes of `src/run/step.ts` that no gate sees** (section 8; `BROKER_ACCEPTED` in `test/differential/sweep-accepted.ts` has their names, as "not held"). Each takes an action from the search, so if the
+- **J8, six changes of `src/run/step.ts` that no gate sees** (section 8; `BROKER_ACCEPTED` in `test/differential/sweep-accepted.ts` has their names, as "not held"). Each takes an action from the search, so if the
   action is needed a proof could miss a run; if it is not, the code can be simpler. No wrong result is known of any. For each family, what settles it:
-  - *A late copy of a message forgotten whole* (5: the conditions of `resend` in `backs`). A proof: Lemma S by order, J7 (a): the same events come from a new message, or from one sent again. Then these steps can go,
+  - *A late copy of a message forgotten whole* (4: the conditions of `resend` in `backs`). A proof: Lemma S by order, J7 (a): the same events come from a new message, or from one sent again. Then these steps can go,
     and the search has fewer states. A program: a run of `viz run` that ends on such a copy and that `follow` does not find; none in 800 random programs with a `dup`.
   - *Lemma T not with time* (1: `this.timed` in `settleFirst`). A proof: taking an answer reads and starts no clock, and no state is quiet, or late for a `respond … within`, only because the answer is still on its way.
     Then the condition goes. A program: with time, a violation that is reached only while an answer waits.
   - *A name that only places of another type have* (1: `wk` in `unwatched`). A proof: Lemma U for a return, that such a key and a new one give the same runs up to the names. A program: two opaque types, and a rule that
     compares a returned key with a name of the other type; the types refuse to compare them, so a proof is the more likely.
-  Recommended: J7 (a) first, since it settles five and makes the search smaller; then the two of one change.
+  Recommended: J7 (a) first, since it settles four and makes the search smaller; then the two of one change.
   (Where the answers cross, the search has no bound: that is now held by a test of the bound itself, `bounds` in `test/broker-gates.ts`, for each contract of a small family. Whether a program needs it is open
   with J3: 474 random programs of such contracts give the same with the bound and without, where both end.)
 - **F9'-5, a redelivery over HTTP that has the id of a request on record.** The adapters tell a client's retry by its
@@ -632,7 +632,7 @@ where the second search does not end, which is so when jobs can be refused witho
   leave out by mistake is missed there (a run whose answers on their way give too many states is left, and the test counts those); one state in which `viz run` must have the actions that Lemma T leaves out; the second model again,
   on setups with more keys, bodies that name keys, `order none`, `reorder` and copies; of the messages alike that wait, as many come back as there are, and no more (R3); each dead letter as the runtime takes it (`letter`) against the
   step of the search; the runs of rules 9 to 11 (`ANSWERS` in `test/broker-gates.ts`), each with the answers that may be lost after it and the late `Ack`s that may still come; what comes back of the jobs that wait, with the mark and without it (`MARKS`); runs with what each step says of its message, which the texts of `viz run` read, and what is left on its way, each listed action made as a step (`WORDS`);
-  what the search notes of the messages it forgot, and how many alike it keeps (`NOTES`); and 128 mutations of the rules R0 to R7 and 9 to 11 and of Lemmas C, N, Q, R, T and X. By default it runs every case that was the first to catch a mutant in the sweep below; `--long` has more random programs of the
+  what the search notes of the messages it forgot, and how many alike it keeps (`NOTES`); and 129 mutations of the rules R0 to R7 and 9 to 11 and of Lemmas C, N, Q, R, T and X. By default it runs every case that was the first to catch a mutant in the sweep below; `--long` has more random programs of the
   same kinds, and the few checks that take seconds and catch none alone.
 - `test/brokers.ts` has the types, the properties and the counterexamples of a broker port, against the reference search.
   `test/brokers-native.ts` and `test/brokers-orbit.ts` have the native mode.

@@ -606,7 +606,6 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
     class: "loss", why: "not held: a late copy of a message forgotten whole. No run of 800 random programs with a `dup` lacks one: a new message, or one sent again, is seen to do the same. That it always is has no proof",
     names: [
       "backs: !isDeliver(p) -> false",
-      "backs: (x as { nk: number }).nk <= n -> <",
       "backs: n !== undefined -> true",
       "backs: n === undefined -> false",
       "backs: start: true -> true is false",
@@ -650,8 +649,6 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
     class: "cost", why: "more returns (each has the mark `from`): a violation or a goal that needs one is given only when a run of `viz run` has it, and the second search, which forgets nothing, decides otherwise (Lemma R; Lemma U for a name of another type). Whether a state is quiet is not read from this list of actions (`toCome`)",
     names: [
       "enabledConv: this.hasKey(s, i, k) -> true",
-      "backs: to(n ?? 0).slice(1) -> 1 is 0",
-      "backs: n + 1 -> 1 is 2",
       "backs: n === undefined || (x as { nk: number }).nk <= n -> true",
       "backs: !isDeliver(p) || (n !== undefined && (x as { nk: number }).nk > n) -> true",
       "backs: (x as { nk: number }).nk > n -> >=",
@@ -727,7 +724,7 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
     ],
   },
   {
-    class: "no effect", why: "a mark (`d`, `g`, `l`, `gu`) is there or not: each place that asks for it asks that alone, and never its number",
+    class: "other", why: "a mark (`d`, `g`, `l`, `gu`) is there or not: each place that asks for it asks that alone, and never its number. The number is in the text of the state alone, so the search may look at one state twice",
     names: [
       "recall: 1 as const -> 1 is 2",
     ],
@@ -751,9 +748,11 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
     class: "no effect", why: "an id is of one message in the whole state (`freshId`), so it finds the record alone, and a record is a list of answers, which no number is equal to",
     names: [
       "kindText: r.k === null -> true",
+      "kindText: r.p === i -> true",
       "kindText: r.p === i && r.k === null -> true",
       "kindText: s.dd?.find((r) => r.p === i && r.k === null && r.id === c.rd!.id)?.r.map((m) => m.m) ?? 0 -> 0 is 1",
       "recall: r.k === null -> true",
+      "recall: r.p === i -> true",
       "recall: r.p === i && r.k === null -> true",
     ],
   },
@@ -988,13 +987,12 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
     ],
   },
   {
-    class: "other", why: "a count, a mark or a list whose value nothing asks for: `due` asks only whether `nk` is over N; with no `dedup` the list of records stays empty; with no `dup` left nothing sends `last` again; `gu` is written again by each way in; `max` of a port that is not keyed is compared with other conversations of the port, and it has none",
+    class: "other", why: "a count, a mark or a list whose value nothing asks for: `due` asks only whether `nk` is over N; with no `dedup` the list of records stays empty; with no `dup` left nothing sends `last` again; `max` of a port that is not keyed is compared with other conversations of the port, and it has none",
     names: [
       "max: this.kind[i] === \"keyed\" -> true",
       "max: this.kind[i] === \"keyed\" ? this.ports[i].max! : 1 -> 1 is 2",
       "initial: this.dedup -> true",
       "stepConv: nk! + 1 -> 1 is 2",
-      "deliver: delete conv.gu; -> gone",
       "tidy: bk && this.opts.brokerSearch && this.budget(s, \"dup\", i) < 0 -> false",
       "tidy: x.last = null; -> gone",
     ],
@@ -1037,15 +1035,10 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
     ],
   },
   {
-    class: "other", why: "the dead letters of a port count as seen when only those of another port are: fewer messages are forgotten whole, as in the entry on `key` of the same line",
-    names: [
-      "deadSeen: (x as EventRef).port === port -> true",
-    ],
-  },
-  {
-    class: "loss", why: "the dead letters of a port with a key count as seen when a property names those of one key only, or names any event of the port: more dead letters count as seen, so fewer messages are forgotten whole: `kinds` keeps each with its count, and `backs`, which has the returns of the ones forgotten, has none to give back. Rule 2 allows that always: the search is larger, and misses nothing",
+    class: "loss", why: "the dead letters of a port with a key count as seen when a property names those of one key only, or those of another port, or any event of the port: more dead letters count as seen, so fewer messages are forgotten whole: `kinds` keeps each with its count, and `backs`, which has the returns of the ones forgotten, has none to give back. Rule 2 allows that always: the search is larger, and misses nothing (the message is in the state as its kind, R3, and comes back from there; no case of R3 in Lemma S asks that its dead letter is seen). The returns that a state lacks here are those of a message that the state of this search still has, or of none: `backs` offers them from the first state on",
     names: [
       "deadSeen: (x as EventRef).key === undefined -> true",
+      "deadSeen: (x as EventRef).port === port -> true",
       "deadSeen: (x as EventRef).msg === \"DeadLetter\" -> true",
     ],
   },
@@ -1158,6 +1151,7 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
     class: "no effect", why: "an identity is used once in a state (`freshId`), and a conversation has one record at most of the message that it keeps: each part of the test finds the record alone",
     names: [
       "kinds: r.id === c.rd!.id -> true",
+      "kinds: r.p === i -> true",
       "kinds: r.k === c.k -> true",
       "kinds: r.p === i && r.k === c.k -> true",
       "deliver: r.k === (conv ? conv.k : null) -> true",
