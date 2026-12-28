@@ -415,7 +415,7 @@ export class Runtime {
       times = ok ? { times: offs } : { late: true };
     }
     // F6b: each timeline value of the message as its offset from the step's reading, checked against its window
-    let lines: { lines?: number[] } = {};
+    let lines: { lines?: number[] } = {}, outside = false;
     if (reading && fields.some((f) => f.type.k === "timeline")) {
       const offs: number[] = [];
       for (let k = 0; k < fields.length; k++) {
@@ -423,11 +423,14 @@ export class Runtime {
         if (t.k !== "timeline") continue;
         const o = BigInt(vals[k] as number) - BigInt(reading[this.sem.lines.findIndex((l) => l.name === t.name)]);
         if (!t.win || o < BigInt(t.win.lo) || o > BigInt(t.win.hi)) {
-          return this.lineReport(entity, { outcome: "rejected", reason: "window", events: [{ port, dir: "?", msg, values: vals, ...(kind === "keyed" ? { key: key! } : {}) }], sent: [] }, lineBreach);
+          // the model's `late` (f6b-proof.md, "A rejected message"): the step rejects it, as it does for an instant, and the id is kept
+          // where ids are: what comes with it later is a copy (rule 3)
+          outside = true;
+          break;
         }
         offs.push(Number(o));
       }
-      lines = { lines: offs };
+      if (outside) times = { late: true }; else lines = { lines: offs };
     }
     const m: Msg = { m: msg, a: fields.map((f, k) => (f.type.k === "time" || f.type.k === "timeline" ? null : vals[k])) };
     if (opts.id !== undefined && (!p.provided || p.dedup)) {
@@ -446,7 +449,7 @@ export class Runtime {
     }
     const before = kind === "plain" ? s.mv[i] : s.cv![i][this.sem.convIndex(s, i, key)].mv;
     const act: Action = { type: "deliver", port, ...(kind === "keyed" ? { key } : {}), ...times, ...lines };
-    return this.apply(entity, inst, s, act, now, { port, msg, values: vals, key: kind === "keyed" ? key : undefined }, before, lineBreach);
+    return this.apply(entity, inst, s, act, now, { port, msg, values: vals, key: kind === "keyed" ? key : undefined }, before, lineBreach, outside);
   }
 
   /** F5b: why a step at `now` is refused, when it is outside the ranges of the date clocks; else null. */
@@ -567,7 +570,7 @@ export class Runtime {
   }
 
   /** Runs one step on the instance: the message `m` (for its violation report) or a timer or timeout. */
-  private apply(entity: string, inst: Instance, s: State, act: Action, now: number, m: { port: string; msg: string; values: Value[]; key?: Value } | null, before: string | undefined, lineBreach: string[] = []): Delivery {
+  private apply(entity: string, inst: Instance, s: State, act: Action, now: number, m: { port: string; msg: string; values: Value[]; key?: Value } | null, before: string | undefined, lineBreach: string[] = [], outside = false): Delivery {
     // F6b: the moves back beyond the budget, found when the counters were read (see `observeLines`)
     const breach: string[] = [...lineBreach];
     const withBreach = (d0: Delivery): Delivery => {
@@ -661,11 +664,13 @@ export class Runtime {
     this.prune(inst);
     this.reschedule(entity, inst, act);
     const outcome = (r.outcome ?? "received") as Delivery["outcome"];
-    const d: Delivery = withBreach({ outcome, events: r.events, sent });
+    const d0: Delivery = { outcome, events: r.events, sent };
     if (r.outcome === "rejected") {
-      d.reason = act.type === "deliver" && act.late ? "late" : act.type === "deliver" && win ? "window" : "protocol";
-      if (d.reason === "protocol") d.state = before;
+      d0.reason = act.type === "deliver" && act.late ? (outside ? "window" : "late") : act.type === "deliver" && win ? "window" : "protocol";
+      if (d0.reason === "protocol") d0.state = before;
     }
+    // (with its reason: `onBreach` is given the delivery as the caller gets it)
+    const d = withBreach(d0);
     for (const o of sent) this.opts.output?.(o);
     return d;
   }

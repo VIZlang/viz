@@ -161,7 +161,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
     tick: [],
     move: ["line", "delta"],
   };
-  /** `order` (F3): the choices of the `for` loops whose body does not commute, whole numbers 0 or more */
+  /** `order` (F3): the choices of the loops and the aggregates whose body does not commute, whole numbers 0 or more */
   const readAction = (x: unknown): Action => {
     const a = readAction0(x);
     const o = x as Record<string, unknown>;
@@ -428,7 +428,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
       if (!choices.length) return { result: "stopped", reason: "no action enabled", steps, enabled: [] };
       let a = choices[below(choices.length)];
       // F6b: a message with timeline values takes each in its window, drawn at random
-      if (a.type === "deliver" && s.tl && sem.kind[portOf(a.port)[1]] === "plain") {
+      if (a.type === "deliver" && !a.late && s.tl && sem.kind[portOf(a.port)[1]] === "plain") {
         const [p, i] = portOf(a.port);
         const head = s.ci[i][a.index ?? 0];
         const ws = head ? p.contract.messages.get(head.m)!.fields.flatMap((f) => (f.type.k === "timeline" ? [f.type.win!] : [])) : [];

@@ -28,7 +28,7 @@ import { Action, Conv, Ded, Msg, Semantics, State, StepResult, entryTimersOf, te
 import { run as runTrace } from "../run/run.js";
 import { Zone } from "./dbm.js";
 import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, normalize, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
-import { CheckOptions, CheckResult, DEFAULT_MAX_STATES, Step } from "./explore.js";
+import { CheckOptions, CheckResult, DEFAULT_MAX_STATES, MAX_STEP_RUNS, Step } from "./explore.js";
 import { ComponentImpl } from "./impl.js";
 import { Choices, LineOp, LineZoneClock, PathStep, canonical as lineCanonical, emptyZones, lineConstants, solveLines, storeZone, zoneOf } from "./lines.js";
 
@@ -38,7 +38,8 @@ type Kind = Extract<CheckResult, { result: "violation" }>["kind"];
  *  original values in that order. The entries of a map or a set (F3, `colls`: the names of those variables) are
  *  sorted first, by their content with each opaque value replaced by its canonical name if it has one already, else
  *  by "unnamed"; ties keep their place. The order of a collection changes nothing that can happen next (a `for`
- *  whose body does not commute is explored in every order, an aggregate reads every entry), so a sorted state is
+ *  or an aggregate whose body does not commute is explored in every order, and any other
+ *  gives the same result in each: docs/spec.md, "What the checker explores with collections"), so a sorted state is
  *  equivalent; ties make the form partial, which costs states and never exactness. */
 function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow = 0): { key: string; values: string[] } {
   const vmap = new Map<string, string>();
@@ -168,8 +169,14 @@ interface Failure {
 /** A successor: the state, the action and choices that make it, and with time its zone and clock operations. */
 interface Succ { n: State; a: Action; ext: boolean[]; r: Extract<StepResult, { k: "ok" }>; zone?: Zone; ops?: ClockOp[]; atoms?: Atom[]; lp?: PathStep }
 
+/** A step has more runs than the search lists (MAX_STEP_RUNS); the message is the action. */
+class StepRuns extends Error {}
+
 export function exploreKeyed(service: RService, impl: ComponentImpl, opts: CheckOptions = {}): CheckResult {
   const maxStates = opts.maxStates ?? DEFAULT_MAX_STATES;
+  const stepRuns = opts.stepRuns ?? Math.max(MAX_STEP_RUNS, opts.maxStates ?? 0);
+  const runsReason = (e: StepRuns) => `one step (${e.message}) has more than ${stepRuns} runs, each an order of the entries of its loops and aggregates with a result for each call; ` +
+    `this is a resource limit, not a verdict: give the collection a smaller max, or raise it with --max-states <N> above ${stepRuns} (command line) or the maxStates option (API)`;
   const t0 = Date.now();
   const ms = (): { ms?: number } => (opts.timing ? { ms: Date.now() - t0 } : {});
   const decl = impl.declaration();
@@ -283,6 +290,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     }
     for (const a of sem.enabled(s, values)) {
       const stack: { ext: boolean[]; watch: boolean[]; tests: boolean[]; order: number[] }[] = [{ ext: [], watch: [], tests: [], order: [] }];
+      let runs = 0;
       while (stack.length) {
         const { ext, watch, tests, order } = stack.pop()!;
         // the choices, without the trailing false ones (a choice not listed is false) and the trailing 0 orders (a
@@ -291,7 +299,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         while (w > 0 && !watch[w - 1]) w--;
         let o = order.length;
         while (o > 0 && order[o - 1] === 0) o--;
-        const act: Action = { ...a, ...(w ? { watch: watch.slice(0, w) } : {}), ...(o ? { order: order.slice(0, o) } : {}) };
+        let act: Action = { ...a, ...(w ? { watch: watch.slice(0, w) } : {}), ...(o ? { order: order.slice(0, o) } : {}) };
         let clk: ZoneClock | null = null;
         const clock = timed ? (_n: State) => (clk = new ZoneClock(ze!.copy(), tests, ids ?? (() => clk!.zone.freshId()))) : undefined;
         // F6b: the symbolic counter of each timeline, on the zones of the state
@@ -301,12 +309,20 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
           lc.clocks = sem.lines.map((_l, i) => new LineZoneClock(zoneOf(n, i), ch));
           return Object.fromEntries(sem.lines.map((l, i) => [l.name, lc.clocks[i]]));
         } : undefined;
-        const r = sem.step(s, { ...a, watch, order }, ext, { fork: true, ...(opts.everyOrder ? { everyOrder: true } : {}), ...(clock ? { clock } : {}), ...(lines ? { lines } : {}) });
+        const asked: number[] | undefined = opts.everyOrder ? [] : undefined;
+        const r = sem.step(s, { ...a, watch, order }, ext, { fork: true, ...(asked ? { everyOrder: true, asked } : {}), ...(clock ? { clock } : {}), ...(lines ? { lines } : {}) });
+        // the trace has the choices that `viz run` reads, which are not those of the bodies that commute
+        if (asked && o) {
+          while (asked.length && asked[asked.length - 1] === 0) asked.pop();
+          const { order: _all, ...bare } = act;
+          act = asked.length ? { ...bare, order: asked } : bare;
+        }
         if (r.k === "need_external") { stack.push({ ext: [...ext, true], watch, tests, order }, { ext: [...ext, false], watch, tests, order }); continue; }
         if (r.k === "need_watch") { stack.push({ ext, watch: [...watch, true], tests, order }, { ext, watch: [...watch, false], tests, order }); continue; }
         if (r.k === "need_test") { stack.push({ ext, watch, tests: [...tests, true], order }, { ext, watch, tests: [...tests, false], order }); continue; }
         // every order of a `for` whose body does not commute; the collection's order first
         if (r.k === "need_order") { for (let i = r.n - 1; i >= 0; i--) stack.push({ ext, watch, tests, order: [...order, i] }); continue; }
+        if (++runs > stepRuns) throw new StepRuns(a.type === "timer" ? `timer '${a.timer}' fires` : `${a.type}${"port" in a ? ` on '${a.port}'` : ""}`);
         if (r.k === "disabled") continue;
         // `a`: the action for the trace (a choice not listed is false); `full`: with every choice, for a forked rerun
         if (r.k === "violation") {
@@ -625,13 +641,20 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       }
     }
     let k = 0, over = false;
-    const f = expand(s, zones[id], valuesOf(s, fresh(present.length)), (x) => {
+    // `found`: a violation was found, and the limit was met in the rebuild of its trace
+    const stopped = (e: unknown, found: Failure | null): CheckResult => {
+      if (!(e instanceof StepRuns)) throw e;
+      const why = found ? `the search found a violation (${found.kind}${found.property !== undefined ? ` of ${found.property}` : ""}), and rebuilding its trace stops at a limit: ` : "";
+      return { result: "inconclusive", reason: why + runsReason(e), states: before, max_states: maxStates, ...ms() };
+    };
+    let f: Failure | null;
+    try { f = expand(s, zones[id], valuesOf(s, fresh(present.length)), (x) => {
       transitions++;
       if (over) { k++; return; }
       add(keyOf(x.n, x.zone, x.atoms), id, k++);
       if (states.length > maxStates) over = true;
-    }, undefined, () => over);
-    if (f) return violation(id, f, before);
+    }, undefined, () => over); } catch (e) { return stopped(e, null); }
+    if (f) try { return violation(id, f, before); } catch (e) { return stopped(e, f); }
     if (over) {
       return {
         result: "inconclusive",

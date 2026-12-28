@@ -7,16 +7,17 @@
 //     state count and counterexample;
 //   - each counterexample replayed by `viz run`, which must print the same steps (AT12).
 //
-//   tsx packages/vizlang/test/differential/run-collections.ts [--count N] [--from SEED] [--verbose]
+//   tsx packages/vizlang/test/differential/run-collections.ts [--calls] [--count N] [--from SEED] [--verbose]
+// `--calls`: programs whose aggregates call externals
 import { check, runComponent } from "../../src/check/oracle.js";
-import { generateCollections } from "./generate-collections.js";
+import { generateCalls, generateCollections } from "./generate-collections.js";
 import { referenceKeyed } from "./reference.js";
 
 const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 const count = Number(opt("--count") ?? 100);
 const from = Number(opt("--from") ?? 1);
-const verbose = args.includes("--verbose");
+const verbose = args.includes("--verbose"), calls = args.includes("--calls");
 const MAIN_BUDGET = 200_000, REF_BUDGET = 200_000;
 
 const tally = new Map<string, number>();
@@ -25,20 +26,26 @@ let disagreements = 0;
 const t0 = Date.now();
 
 for (let seed = from; seed < from + count; seed++) {
-  const g = generateCollections(seed);
+  const g = calls ? generateCalls(seed) : generateCollections(seed);
   const fail = (why: string) => {
     disagreements++;
     console.log(`DISAGREE seed ${seed}: ${why}`);
     if (verbose) console.log(`--- service\n${g.service}--- component\n${g.component}`);
   };
-  const main = check(g.service, g.component, { maxStates: MAIN_BUDGET });
+  // a check that throws is a finding of this program, and the others still run
+  const checked = (everyOrder: boolean) => {
+    try { return check(g.service, g.component, { maxStates: MAIN_BUDGET, everyOrder }); } catch (e) { fail(`the check${everyOrder ? " of every order" : ""} throws: ${(e as Error).message.slice(0, 200)}`); return null; }
+  };
+  const main = checked(false);
+  if (!main) continue;
   if (main.result === "error") { fail(`does not typecheck: ${JSON.stringify(main.errors)}`); continue; }
   if (main.result === "inconclusive") { bump("skipped: checker budget exhausted"); continue; }
   const verdict = main.result === "proved" ? "proved" : `${main.kind}${main.property ? "/" + main.property : ""}`;
   bump(`checker: ${main.result === "proved" ? "proved" : `violation/${main.kind}`}`);
 
   // one order for a commuting loop against every order
-  const every = check(g.service, g.component, { maxStates: MAIN_BUDGET, everyOrder: true });
+  const every = checked(true);
+  if (!every) continue;
   const strip = (x: object) => JSON.stringify({ ...x, transitions: undefined, ms: undefined });
   if (strip(main) !== strip(every)) fail(`every order gives another result: ${verdict} against ${every.result === "violation" ? `${every.kind}/${every.property ?? ""}` : every.result}`);
   else bump("one order = every order");

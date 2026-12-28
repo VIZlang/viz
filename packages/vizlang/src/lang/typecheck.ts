@@ -771,10 +771,11 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
   }
 
   const handlers = new Map<string, Handler>();
+  const outcomes: ReadonlySet<string> = new Set(service.properties.flatMap((x) => propEvents(x.p)).filter((e) => e.dir === "is").map((e) => e.port));
   const clock = new Map<string, Extract<RType, { k: "date" }>>();
   const lineUse = new Map<string, Extract<RType, { k: "timeline" }>>();
   const block = (h: Handler, scope: Map<string, RType>, params: Set<string>, fixed: Map<string, string>) =>
-    checkBlock(h.body, { scope, params, fixed, inst: instPort, varTypes, enumLits, externals, portByName, timers, timed: !!s.time, types, clock, lines: lineUse, err: cerr });
+    checkBlock(h.body, { scope, params, fixed, inst: instPort, varTypes, enumLits, externals, named: outcomes, portByName, timers, timed: !!s.time, types, clock, lines: lineUse, err: cerr });
   for (const h of c.handlers) {
     if (h.timer && h.field !== undefined) {
       // `on m[k].t { … }` (F3): the timer `t` of the entries of map `m`, `k` the entry's key
@@ -972,6 +973,8 @@ interface Ctx {
   varTypes: Map<string, RType>;
   enumLits: Map<string, RType>;
   externals: Map<string, RType[]>;
+  /** the externals that a property names (`p(_) is true`) */
+  named: ReadonlySet<string>;
   portByName: Map<string, RPort>;
   /** the component's timers */
   timers: string[];
@@ -1169,6 +1172,23 @@ function commutes(body: Stmt[], coll: string, x: string, cx: Ctx): boolean {
   return body.every(stmt);
 }
 
+/** Whether the order of the entries can be seen in an aggregate with `e` (already typechecked) in its body: `e` calls an
+ *  external that a property names (its calls are events that the property reads), or makes a fresh value. With neither, one
+ *  order stands for all (docs/spec.md, "Why the order can be forgotten"); else the search explores every order, as that
+ *  of a `for` whose body does not commute. */
+function asks(e: Expr, cx: Ctx): boolean {
+  switch (e.k) {
+    case "new": return true;
+    case "call": return cx.named.has(e.name) || e.args.some((x) => asks(x, cx));
+    case "un": case "in": return asks(e.e, cx);
+    case "bin": return asks(e.l, cx) || asks(e.r, cx);
+    case "field": return asks(e.key, cx);
+    case "agg": return asks(e.e, cx) || (!!e.where && asks(e.where, cx));
+    case "fn": return e.args.some((x) => asks(x, cx));
+    case "int": case "bool": case "none": case "dur": case "now": case "datelit": case "today": case "linenow": case "id": case "size": return false;
+  }
+}
+
 function exprType(e: Expr, cx: Ctx): ET {
   switch (e.k) {
     case "linenow": return { k: "line", name: e.type, now: true };
@@ -1225,10 +1245,12 @@ function exprType(e: Expr, cx: Ctx): ET {
       scope.set(e.x, t.key);
       const inner = { ...cx, scope };
       const et = exprType(e.e, inner);
+      e.commutes = !asks(e.e, inner);
       if (e.op === "sum") {
         if (et.k !== "int") cx.err(`'sum' adds integers; the expression is ${etName(et)}`, e.e.loc);
         if (e.where) {
           const wt = exprType(e.where, inner);
+          e.commutes &&= !asks(e.where, inner);
           if (wt.k !== "bool") cx.err(`'where' takes a condition, it is ${etName(wt)}`, e.where.loc);
         }
         return { k: "int" };

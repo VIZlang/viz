@@ -8,6 +8,66 @@ breaking changes.
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-28
+
+**Update if you rely on `proved`.** In all releases before this one `viz check` could say `proved` of a program with a violation, in three
+cases: a port with a `reorder` budget; a message with a timeline value; and an external called inside `exists`, `all`, `count` or `sum`.
+Check such programs again with this version. A program with none of the three keeps its verdict, its states and its transitions, but for the new limit
+on the runs of one step, below.
+
+### Fixed
+
+- **`viz check` could say `proved` of a program with a violation, when an external is called inside `exists`, `all`, `count` or `sum`.** Each
+  call is an event, and the calls come in the order of the entries of the map or set. The search explored every order of a `for`, but took an
+  aggregate in the one order in which it stores the entries, sorted. So a property of the outcomes, such as `after ok(_) is true never
+  non(_) is true`, could be broken by a run that was never looked at; in some programs the check ended in an internal error instead ("the
+  replay does not reproduce the violation"). Now an aggregate whose body calls an external that a property names, `pure` or
+  not, or makes a `new`, is explored in every order, as a `for` whose body does not commute, and `order` in a trace's `act` has its choices, in the
+  order in which the handler runs the loops. A program is touched only with such an aggregate over a collection that can hold two
+  entries; when no property names the external and the body makes no `new`, nothing sees the order, and the counts are what they were. Its verdict can change
+  from `proved` to a violation, or a violation to a shorter one. **It costs time:** n entries have n! orders, times 2 for each
+  call, inside one step, which `--max-states` does not count: with one call for each entry, 48 runs for three entries, 3,840 for
+  five, 645,120 for seven (about a minute). A smaller `max` helps, or the answer kept in
+  a field of the entry when it is put in, so that the aggregate calls nothing. A trace saved with an `order` for a `for` that runs
+  after such an aggregate, or that contains one, needs the choices of the aggregate too, in their place. All releases since
+  0.1.0 have the fault. The spec said that an aggregate has no side effect; it is corrected.
+  **Not repaired here:** a few other programs with a map or a set, also with a plain `for` and no such aggregate, can still end in an internal
+  error of the replay ("the replayed state at step 8 differs from the state found by the search", or "the counterexample cannot be
+  replayed"). The search has then found a violation, which it cannot write out: it is never a `proved`. All releases since 0.1.0
+  can do so; the 0.2 line has the repair.
+- **A step with too many runs ends the search instead of holding it for hours.** One step (one action in one state) lists at most
+  1,000,000 runs, each an order of the entries of its loops and aggregates with a result for each call, or `--max-states` when
+  that is given and larger. Past it the result is `inconclusive`, and the reason names the action, and the violation when one was found and only its trace
+  could not be rebuilt within the limit. A `for` whose body does
+  not commute is bounded too: a program with a loop over ten entries, or
+  over eight with a call each, that ended after many minutes may need a larger `--max-states`.
+- **`viz check` could say `proved` of a program with a violation, on a port with a `reorder` budget.** Of the messages that may be taken before older
+  ones, the search left out each whose text was that of any earlier one in its queue. With another message between the two, taking one or
+  the other leaves the rest in another order: from `M N M N`, one leaves `M M N` and the other `M N M`. Runs were so not looked at, and a violation that only
+  they reach was missed, or found later than its shortest run. Now a message is left out only when the one just before it is equal to it. A program is touched only with
+  `reorder N`, a queue with three or more messages of which two equal ones stand apart, and such a run; `order none` was right, and
+  so was every program without either form. A verdict can change from `proved` to a violation and from a violation to a shorter one, and `states` and
+  `transitions` of such a program can change: with more of them, a search near `--max-states` can end `inconclusive`. `viz run` now accepts such a take in a trace, and `--seed` draws from the longer list. All releases since 0.1.0 have the fault.
+- **`viz check` could say `proved` of a program whose reply the runtime rejects for its timeline value.** The runtime checks a value of a
+  field `H[A..B]` when the message arrives, and rejects it when the counter has moved out of its window since it was sent. The
+  model had no such delivery. It has one now for every message with a timeline value, as it has for an instant
+  (`"late": true` in a trace). A program that needs a reply with a timeline value to arrive is no longer proved: the peer
+  has no more to say after a rejected reply, so the check gives an `obligation` or a `deadlock`. Let the peer
+  send a message without the value after the reply, and answer on that one (docs/spec.md, "Timelines").
+  A program can also fail with `queue_full` now: a client that goes on after its rejected message, with an answer still on its way
+  to it, can make the component send one more than the queue holds. The check looks at more states, so one near its limit of states can end
+  `inconclusive`, and a program that failed before can show another violation first. Only programs with a timeline value in a message
+  are touched. All releases since 0.1.0 have the fault.
+- The runtime treats a message rejected for its timeline value as it treats one rejected for an instant or a date: on a `requires` port it keeps the id. A
+  network copy of the message, or a retry with the same id, is `discarded`, as `viz check` has it. Before, the id was forgotten, and what came
+  with it later could be taken, once the counter was back or for a value in the window then, also after a later message: a run that `viz check` did not have.
+  Over HTTP the retry is a 200 with outcome `discarded`, where it was a 409, or a 200 with `received`: a sender that wants the message taken sends it with a new id. Only senders
+  outside VIZ are concerned: a component cannot send a timeline value in 0.1. The `events` of such a rejection are empty now, as those of every other.
+- The spec said that reordering changes no verdict. That is false: `queue_full`, `obligation` and `deadlock` can come from it alone (docs/spec.md, "Faults"). The
+  checker already found them; the text and the test that asked for the contrary are corrected.
+- The spec said that a copy that arrives before its original is the message, and the original becomes the copy. That is so only where the two can be told apart: on a `requires`
+  port, and for the messages to the component on a `dedup` port. Elsewhere the original keeps its place in the queue, as the checker and the runtime have it. The text is corrected.
+
 ## [0.1.2] - 2026-12-26
 
 **Security: update if you use `serveHttp`.** One request could stop the server of 0.1.1, or keep it from answering anybody.
@@ -289,5 +349,7 @@ First public preview.
   the component could be the same type, so a component could compare or assign values across them. Every
   place that writes an anonymous type is now its own type; such programs are rejected with a type error.
 
+[0.1.3]: https://github.com/VIZlang/viz/releases/tag/v0.1.3
+[0.1.2]: https://github.com/VIZlang/viz/releases/tag/v0.1.2
 [0.1.1]: https://github.com/VIZlang/viz/releases/tag/v0.1.1
 [0.1.0]: https://github.com/VIZlang/viz/releases/tag/v0.1.0
