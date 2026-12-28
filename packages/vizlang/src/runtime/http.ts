@@ -1780,7 +1780,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       return restarting ? (x: string, b: StoreBreach["result"]) => { toldNow.add(b); line(`viz runtime: the restart: ${new StoreBreach(x, b).message}`); } : undefined;
     },
     // (an error of the clock, as the adapter arms a timer itself, is the entry's: the instance then owes the timer)
-    schedule: (t: Scheduled) => { const arms = opts.schedule; if (arms) after("schedule", [t], () => { arms.call(opts, t); }, UNARMED_KEPT); else arm(t); },
+    schedule: (t: Scheduled) => { const arms = opts.schedule; if (arms) after("schedule", [t], () => { try { arms.call(opts, t); } catch (e) { runtime.notTaken(t); throw e; } }, UNARMED_KEPT); else arm(t); },
     unschedule: (t: Scheduled) => { const drops = opts.unschedule; if (drops) after("unschedule", [t], () => { drops.call(opts, t); }); else unarm(t); },
     transport,
     // 11.5: a unit held is not woken; one that goes on being refused is held between its rounds, a step's hand-off

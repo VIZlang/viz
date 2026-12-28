@@ -1232,22 +1232,21 @@ export class Runtime {
           undefined, { code: "runtime.reentrant_delivery", values: { entity, entry } });
       }
     }
-    const hold: Hold = was ? { p: "step", outer: was } : { p: "step" };
+    const hold: Hold = was ? { p: "step", outer: was } : { p: "step" }, waits = this.waiting(entity);
     this.holds.set(entity, hold);
-    const waits = this.waits.get(entity);
     let ended = false;
     try {
       const r = run(hold);
       ended = true;
       return r;
     } finally {
-      // (an entry that threw may have asked for the timers that wait in a step that is not kept)
-      if (!ended && waits && !this.waits.has(entity)) this.waits.set(entity, waits);
       if (was) this.holds.set(entity, was); else this.holds.delete(entity);
       // (the entry that ended last: one within this one, taken from `onBreach`, has written its own before)
       if (hold.half) this.halves.add(entity); else this.halves.delete(entity);
       if (hold.cut) this.cuts.set(entity, hold.cut); else this.cuts.delete(entity);
       if (hold.taken) this.despite.set(entity, hold.taken); else this.despite.delete(entity);
+      // (an entry that threw may have asked for the timers that wait in a step that is not kept)
+      if (!ended) this.toWaiting(entity, waits);
     }
   }
 
@@ -1533,8 +1532,9 @@ export class Runtime {
     throw e;
   }
   /** The host could not arm `t`, which `schedule` gave it: it is due all the same, and the next step of its instance asks for it again, with
-   *  another generation. One that `schedule` throws at is noted so by itself */
+   *  another generation. One that `schedule` throws at is noted so by itself. One that waited for a settlement (`waits`) waits still, for that step or the next settlement */
   unarmed(t: Scheduled): void {
+    if (this.stillWaits(t)) return;
     const inst = this.instances.get(t.entity);
     for (const [name, x] of inst?.due ?? []) if (x.generation === t.generation && JSON.stringify(x) === JSON.stringify(t)) (inst!.unasked ??= new Set()).add(name);
   }
@@ -2194,17 +2194,17 @@ export class Runtime {
     // a timer that fired, or whose deadline changed, is armed anew; one no longer armed is forgotten
     // a timer or timeout that fired: armed again with the same deadline (an `after 0ms` reopened), it needs a new
     // generation all the same
-    const fired = this.firedName(act), waits = this.waits.get(entity);
+    const fired = this.firedName(act), waits = new Set(this.waiting(entity));
     this.waits.delete(entity);
     for (const [name, w] of want) {
-      if (inst.due.get(name)?.at === w.at && name !== fired && !inst.unasked?.has(name) && !waits?.has(name)) continue; // still scheduled, as it was
+      if (inst.due.get(name)?.at === w.at && name !== fired && !inst.unasked?.has(name) && !waits.has(name)) continue; // still scheduled, as it was
       const g = (inst.gen.get(name) ?? 0) + 1;
       inst.gen.set(name, g);
       const t = { ...w.t, generation: g };
       inst.due.set(name, t);
       // (one that the host's `schedule` refused by throwing is due and may be armed by nobody: each step of the instance asks again)
       inst.unasked?.delete(name);
-      try { this.opts.schedule?.(t); } catch (e) { this.unarmed(t); met.push({ hook: "schedule", args: [t], e }); }
+      try { this.hand(t, waits.has(name) && name !== fired, () => { this.opts.schedule?.(t); }); } catch (e) { met.push({ hook: "schedule", args: [t], e }); }
     }
     for (const name of [...inst.due.keys()]) {
       if (want.has(name)) continue;
@@ -2559,24 +2559,35 @@ export class Runtime {
   toWaiting(entity: string, names: Iterable<string>): void {
     for (const name of names) { let w = this.waits.get(entity); if (!w) this.waits.set(entity, w = new Set()); w.add(name); }
   }
-  /** The host is given the timer `t`, so it waits no more. Whether it did */
-  notWaiting(t: Scheduled): boolean {
-    const w = this.waits.get(t.entity), had = !!w?.delete(this.nameOf(t));
+  /** the timer that the host is given now, and whether it waited for a settlement */
+  private giving: { t: Scheduled; waited: boolean } | null = null;
+  /** Each way to give the host the timer `t` goes through here: `call` gives it. One that waited for a settlement (`waited`, or its name is in `waits`) waits no more, and waits again where `call` throws, or says
+   *  within it that the host did not take it (`unarmed`, from an adapter that keeps the error) */
+  hand(t: Scheduled, waited: boolean, call: () => void): void {
+    const was = this.giving, w = this.waits.get(t.entity), had = !!w?.delete(this.nameOf(t));
     if (w && !w.size) this.waits.delete(t.entity);
-    return had;
+    this.giving = { t, waited: waited || had };
+    try { call(); } catch (e) { this.unarmed(t); throw e; } finally { this.giving = was; }
+  }
+  /** whether `t`, which the host is given now, waited for a settlement until then */
+  waited(t: Scheduled): boolean { const h = this.giving; return !!h?.waited && h.t.entity === t.entity && h.t.generation === t.generation && this.nameOf(h.t) === this.nameOf(t); }
+  /** The host did not take `t`: whether it waited, and so waits still */
+  stillWaits(t: Scheduled): boolean {
+    const is = this.waited(t);
+    if (is) this.toWaiting(t.entity, [this.nameOf(t)]);
+    return is;
   }
   /** the name in `due` of what the host was asked for */
   nameOf(t: Scheduled): string {
     return this.firedName("timer" in t ? { type: "timer", timer: t.timer, ...(t.key !== undefined ? { key: t.key } : {}) } as Action : { type: "timeout", port: t.port, msg: t.msg, ...(t.key !== undefined ? { key: t.key } : {}) } as Action)!;
   }
-  /** Something settled: asks the host for the timers of `waits` again, each once, as they were scheduled. Where `schedule` throws the entry does, so all of them wait still (`exclusive`), for the next settlement or step */
+  /** Something settled: asks the host for the timers of `waits` again, each once, as they were scheduled */
   private askAgain(entity: string, hold: Hold): void {
-    const names = this.waits.get(entity);
-    if (!names) return;
+    const names = this.waiting(entity);
     this.waits.delete(entity);
     for (const name of names) {
       const t = this.instances.get(entity)?.due.get(name);
-      if (t) try { this.opts.schedule?.(t); } catch (e) { this.unarmed(t); (hold.met ??= []).push({ hook: "schedule", args: [t], e }); }
+      if (t) try { this.hand(t, true, () => { this.opts.schedule?.(t); }); } catch (e) { (hold.met ??= []).push({ hook: "schedule", args: [t], e }); }
     }
   }
   /** The step of the delivery `a` is taken; `took`: the component's next answer is about it */

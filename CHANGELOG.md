@@ -523,7 +523,7 @@ breaking changes.
   - what a sound broker can do and the runtime cannot decide is told by `onNotice`: a message that came again after its `Ack` and did not run, for example;
   - a delivery does not run where the broker does not have the message any more, by its answer to a `Nack`, and an `Ack` that is on its way can be the reason;
   - where the next message of a key shows that the broker gave up the one before it, the event `p~DeadLetter` is made before that message is handled, and the later report is `ignored`; when the step of that message throws or is refused, a notice tells of the event;
-  - a timer that waits for room on a broker's queue is no longer lost where the settlement that asks for it again is not kept, or the host's `schedule` throws there: the next settlement asks for it;
+  - a timer that waits for room on a broker's queue is no longer lost where the settlement that asks for it again is not kept, or where the host's `schedule` throws at a settlement or at a step, in process, stored and over HTTP: the next settlement asks for it;
   - a step that finds no room on the broker's queue while messages there are not settled is `deferred` with the reason `receipt` (503), and not refused as `queue_full`: a message of any port is to be sent again,
     and a timer is asked for again once something settles;
   - a dead letter that breaks a property is told by `onViolation`, and by `onNotice` or on the standard error where the host has none;

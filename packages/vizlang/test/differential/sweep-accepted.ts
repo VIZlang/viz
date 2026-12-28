@@ -544,6 +544,16 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
     ],
   },
   {
+    class: "no effect", why: "no program of the gates has a run of more than 12 external results: test/collections.ts and test/d6.ts catch both ways; and `step` sets `uncut` before anything reads it",
+    names: [
+      "Semantics: private uncut = false; -> false is true",
+      "step: this.uncut = !!opts.uncut; -> gone",
+      "step: !!opts.uncut -> true",
+      "step: !opts.uncut -> false",
+      "step: this.uncut = outer.uncut; -> gone",
+    ],
+  },
+  {
     class: "no effect", why: "what is put back is read by a step that another one runs inside, and here none does: no gate has a host whose answer takes a step, and the runtime takes none in `letter`",
     names: [
       "step: this.passed = outer.passed; -> gone",

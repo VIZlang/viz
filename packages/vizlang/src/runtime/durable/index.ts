@@ -683,7 +683,7 @@ interface Committed { c: CommitId; id: string; breach: string[]; occ?: string[];
  *  breach's occurrence (PO11), and where each list of breaches it reported begins in `breach` (`at`, by the list
  *  itself: an attempt that throws reports the very list its StepError holds); and `copy`, what a refusal
  *  says of the input's message (`refusedCopy`) */
-interface Capture { told: Told[]; copy?: () => string | undefined; out: Outbound[]; sched: { t: Scheduled; un: boolean }[]; breach: string[]; occ: (string | null)[]; at: Map<readonly string[], number> }
+interface Capture { told: Told[]; copy?: () => string | undefined; out: Outbound[]; sched: { t: Scheduled; un: boolean; /** it waited for a settlement at a broker's port until this entry asked for it (9.4 of f9-redelivery-proof.md) */ waited?: boolean }[]; breach: string[]; occ: (string | null)[]; at: Map<readonly string[], number> }
 
 /** item 9 (item9-proof.md 3.13): whether the stored instance has an id on record under its caller */
 const marked = (D: Snapshot): boolean => (D.state?.payload as StoredPayload | undefined)?.callers === true;
@@ -845,7 +845,7 @@ export class DurableRuntime {
     const capOf = (e: string) => { let c = this.cap.get(e); if (!c) this.cap.set(e, (c = { told: [], out: [], sched: [], breach: [], occ: [], at: new Map() })); return c; };
     this.inner = this.runtimeOf(this.innerOptions({
       output: (o) => { capOf(o.entity).out.push(o); },
-      schedule: (t) => { capOf(t.entity).sched.push({ t, un: false }); },
+      schedule: (t) => { capOf(t.entity).sched.push({ t, un: false, waited: this.inner.waited(t) }); },
       unschedule: (t) => { capOf(t.entity).sched.push({ t, un: true }); },
       onBreach: (e, b) => { const c = capOf(e); c.at.set(b, c.breach.length); c.breach.push(...b); },
       onOccurrences: (e, ids) => { capOf(e).occ.push(...ids); },
@@ -1073,6 +1073,8 @@ export class DurableRuntime {
    *  that armed it. A clock may throw one object at every reading, and a store the same: what tells them is what threw it in that
    *  entry (`whole`), so it is asked before another entry is taken */
   isArmingError(e: unknown): boolean { return this.owedOf(e) === "arming"; }
+  /** The host did not take the timer `t`, which `schedule` gives it now, and an adapter keeps the error: one that waited for a settlement at a broker's port waits still */
+  notTaken(t: Scheduled): void { this.inner.stillWaits(t); }
   /** rule O (3.9): whether an error of the store or of the clock left `entity` with something its committed state owes the
    *  host (a timer, a breach, a unit), which the next entry on it that reads the store gives */
   owing(entity: string): boolean { return (this.mems.get(entity)?.owes ?? "nothing") !== "nothing"; }
@@ -1277,10 +1279,11 @@ export class DurableRuntime {
     };
   }
 
-  /** The window of `x`, with what the entry is to tell. (What throws between the two, a full stack, gives the window back: else no entry on `x` is taken any more) */
-  private entered(x: string): [release: () => boolean, cap: Capture] {
-    const release = this.enter(x);
-    try { return [release, this.capture(x)]; } catch (e) { release(); throw e; }
+  /** The window of `x`, with what the entry is to tell, and the timers that waited for a settlement before it. (What throws once the window is taken, a full stack, gives it back: else no entry on `x` is taken any more.
+   *  So nothing is called between this and the `try` whose `finally` releases it, and in that `finally` nothing before the release) */
+  private entered(x: string): [release: () => boolean, cap: Capture, waited: string[]] {
+    const waited = this.inner.waiting(x), release = this.enter(x);
+    try { return [release, this.capture(x), waited]; } catch (e) { release(); throw e; }
   }
 
   /** R6: lists the stop records (and the generations that fenced the store) */
@@ -1636,7 +1639,7 @@ export class DurableRuntime {
    *  took from one of these calls (a late timer fired at once, say) has armed what it started: of the others, only those
    *  still due at the same generation are armed then, and only a timer no longer due at all is disarmed (a host whose timers
    *  go by name would lose the new one) */
-  private arm(x: string, m: Mem, list: { t: Scheduled; un: boolean }[], kept: (e: unknown) => void): void {
+  private arm(x: string, m: Mem, list: Capture["sched"], kept: (e: unknown) => void): void {
     const name = (t: Scheduled) => canonical({ ...t, generation: 0, at: 0 } as unknown as Json);
     const at = m.expect;
     for (const [i, s] of list.entries()) {
@@ -1650,8 +1653,7 @@ export class DurableRuntime {
         return;
       }
       // (one that waited for a settlement, 9.4 of f9-redelivery-proof.md, waits until the host has it)
-      const waited = !s.un && this.inner.notWaiting(s.t);
-      try { if (s.un) this.opts.unschedule?.(s.t); else this.opts.schedule?.(s.t); } catch (e) { if (waited) this.inner.toWaiting(x, [this.inner.nameOf(s.t)]); kept(e); }
+      try { if (s.un) this.opts.unschedule?.(s.t); else this.inner.hand(s.t, !!s.waited, () => { this.opts.schedule?.(s.t); }); } catch (e) { kept(e); }
     }
   }
   /** rule O, the pause: a firing (no input) whose step is refused leaves what `x` owes to the wake the host was asked for
@@ -1786,7 +1788,7 @@ export class DurableRuntime {
     shape: (a: Delivery | UnitAnswer, entryIds: string[] | null) => T, ack: ((a: T, replayed?: boolean) => void) | undefined, unit: boolean): Gen<T> {
     this.alive(x);
     const m = this.mem(x);
-    const [release, cap] = this.entered(x), waited = this.inner.waiting(x);
+    const [release, cap, waited] = this.entered(x);
     let answer!: Delivery | UnitAnswer;
     let shaped!: T;
     let committed: Committed | null = null;
@@ -1960,10 +1962,10 @@ export class DurableRuntime {
       this.frame?.kept.push(e);
       refusal = { e };
     } finally {
-      // (no step is kept: a timer that waited for a settlement waits still)
-      if (!committed || thrown !== undefined || refused(answer)) this.inner.toWaiting(x, waited);
       this.cap.delete(x);
       failed = release();
+      // (no step is kept: a timer that waited for a settlement waits still)
+      if (!committed || thrown !== undefined || refused(answer)) this.inner.toWaiting(x, waited);
     }
     if (refusal) {
       // no step, nothing committed: what x owes, or the settlements that waited for the window (one a notice answered,
@@ -3228,8 +3230,8 @@ export class DurableRuntime {
     if (as !== "taken" && as !== "lost") throw new Error(`settleUnit: a unit is settled as 'taken' or 'lost', not ${String(as)}`);
     if (typeof reason !== "string" || !reason.trim()) throw new Error("settleUnit: a reason is required (it is logged and kept in the settlement's trace)");
     this.alive(x);
-    const [release, cap] = this.entered(x), errs: HostErrors = { first: null, x }, waited = this.inner.waiting(x);
-    const m = this.mem(x);
+    const m = this.mem(x), errs: HostErrors = { first: null, x };
+    const [release, cap, waited] = this.entered(x);
     let c: CommitId | null = null, qk = "", checked = false, failed = false, refusal: { e: unknown } | null = null, before: Mem["expect"] = null, of: { p: Pub; its: boolean } | undefined;
     try {
       // (a stop record the operator wrote just before, listed whatever the store was asked before)
@@ -3265,6 +3267,9 @@ export class DurableRuntime {
       this.frame?.kept.push(e);
       refusal = { e };
     } finally {
+      this.cap.delete(x);
+      failed = release();
+      this.inner.toWaiting(x, waited); // (until the host is asked for them, below)
       // (the expectation moved: the settlement is committed, whatever threw after it)
       if (of && m.expect !== before) {
         this.operatorUnits[as]++;
@@ -3272,9 +3277,6 @@ export class DurableRuntime {
         // and an answer to it is one of an earlier attempt
         if (of.its) this.over(of.p);
       }
-      this.inner.toWaiting(x, waited); // (until the host is asked for them, below)
-      this.cap.delete(x);
-      failed = release();
     }
     if (c) this.guard(errs, () => {
       this.arm(x, m, cap.sched, (e) => { this.keep(errs, e); });
@@ -3406,7 +3408,7 @@ export class DurableRuntime {
       if (p.h) this.opts.onUnknown?.(x, p.h);
       return;
     }
-    const [release, cap] = this.entered(x), waited = this.inner.waiting(x);
+    const [release, cap, waited] = this.entered(x);
     let c: CommitId | null = null;
     let unknown = false;
     let late: string | undefined;
@@ -3472,9 +3474,9 @@ export class DurableRuntime {
         });
       }
     } finally {
-      this.inner.toWaiting(x, waited); // (until the host is asked for them, below)
       this.cap.delete(x);
       release();
+      this.inner.toWaiting(x, waited); // (until the host is asked for them, below)
     }
     if (unknown) {
       // the attempt reported is this one: a host's wake from the notice may hand the unit again (a new `p.h`)

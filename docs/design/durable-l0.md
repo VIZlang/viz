@@ -2806,15 +2806,15 @@ test/peer-worlds.ts, with a contract and a mutation for this), but for the few c
 contracts the place where the broker is gets lost all the same: a message of the component is settled as taken, and the
 broker has not passed it.
 
-**Reproduction.** `test/peer-worlds.ts`, the port "a log read again, dedup", with the runtime itself and contracts by
-chance: the seeds 70042, 70064, 70066, 80092 and 80129, and three more of 38 contracts in the seeds 70001 to 70268
-(70173, 70228 and 70260). `npm test` does not play them. The smallest trace known (80129) is on S0 ! Ack -> S3, S0 ? A -> S2, S1 ? A -> S2,
-S2 ! Ack -> S4, S3 ! Ack -> S2, S3 ? A -> S4. In the two traces that were read, the broker delivers older copies of A
-again, the port answers them from its record, and then a new A is taken. The fault is older than the rule for the room
-of a broker's queue. Which rule loses the place is not known yet.
+**Reproduction.** `tsx test/peer-worlds.ts --seed 70228 "a log read again, dedup"`, from `packages/vizlang`: the contract by
+chance of that seed, with the runtime itself. The seeds known are 70042, 70064, 70066, 80092 and 80129, and three more of 38 contracts in the seeds 70001 to 70268
+(70173, 70228 and 70260). `npm test` does not play them. The shortest trace known (70228) is on S0 ? A -> S1, S1 ! Ack -> S2, with a timeout of each end in S1: A comes and is
+taken, the broker sends it again, the component sends `Ack`, the timeout of the broker fires, it sends a new A, and that one is taken.
+The `Ack` is settled then, and the broker has not passed it. On the ports "broker, dedup", "broker" and "dedup" none of the eight
+seeds fails. The fault is older than the rule for the room of a broker's queue. Which rule loses the place is not known yet.
 
 **Consequence.** As in L0-F21: a receipt that is not so. The message is not sent again, although the broker may never
-get it. Only a broker that repeats older messages than the last one is concerned, with several of a key without their `Ack`.
+get it. It was seen only for a broker that may repeat older messages than the last one; that no other one is concerned is not shown.
 
 **Solutions.** None is chosen here. The first step for each is to make the traces smaller, and to find the rule.
 

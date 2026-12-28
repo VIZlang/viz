@@ -9,6 +9,8 @@
 //   - no step is a violation, and each message that the model takes is taken: at once, or once more has settled (`deferred`), and that only while something is on its way;
 //   - a deferral makes no event of the step and sends nothing;
 //   - the host is told of no breach.
+// Not covered: a program over the limit of places is not visited whole. Each program is a component `per` key with one key and always a `dead_letter`, and has deliveries of the broker only: no
+// `dup`, `loss`, `reorder` or `dedup`, no timer, no unit, no message of another port. (The steps that are no delivery, and the faults: broker-room.ts and broker-cross.ts, over fewer programs.)
 //   tsx test/broker-small.ts                     (a part, for `npm test`: one of each 120 contracts, and those of `FOUND`)
 //   tsx test/broker-small.ts --long [K/N] [--queues]   (all of it, or the K-th of N parts)
 //   tsx test/broker-small.ts --mutations         (the runtime with each defect: each must fail)

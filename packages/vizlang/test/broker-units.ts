@@ -199,7 +199,7 @@ const ON_ENGINE = CASES[1];
 /** what is wrong, or null */
 const room = async (mod: Mod): Promise<string | null> => { const { bad, runs } = await brokerRoom(mod, tmp); checks += runs; return bad; };
 /** a step that an error of the runtime cuts: every third call by default, and each with `--long` */
-const torn = async (mod: Mod): Promise<string | null> => { const { bad, runs } = await brokerTorn(mod, tmp, LONG ? 1 : 3); checks += runs; return bad; };
+const torn = async (mod: Mod): Promise<string | null> => { const { bad, runs } = await brokerTorn(mod, tmp, 1); checks += runs; return bad; };
 async function all(mod: Mod, deep: boolean): Promise<string | null> {
   // (the shortest parts first: a mutation that one of them finds needs no more)
   for (const part of [laterStep, byOperator, crossed, behind, early, longQueue, overHttp, restarted, unsent, room, torn, crossedRuns]) { const w = await part(mod); if (w) return w; }
@@ -652,7 +652,7 @@ const MUTATIONS: Mutation[] = [
   m("a hand-off that something was thrown out of does not mark the publisher", "        if (s.token === p.token && p.busy && !s.waits) p.cut = true;\n", ""),
   m("a hand-off is marked only until the transport was called", "p.busy && !s.waits) p.cut", "p.handing) p.cut"),
   m("a hand-off cut before the transport is called waits for its answer", "if (!back && !this.stopped && !m.quarantined) threw = true;", "void back;"),
-  m("an error between the window and what it tells keeps the window", "return [release, this.capture(x)]; } catch (e) { release(); throw e; }", "return [release, this.capture(x)]; } catch (e) { throw e; }"),
+  m("an error between the window and what it tells keeps the window", "return [release, this.capture(x), waited]; } catch (e) { release(); throw e; }", "return [release, this.capture(x), waited]; } catch (e) { throw e; }"),
   m("a hand-off that made no connection counts as an attempt", 'end(gone ? null : "unsent")', "end(null)", HT),
   m("one that made no connection counts as a refusal", 'if (r === "unsent") { done("unsent"); return; }', 'if (r === "unsent") continue;', HT),
   m("one that may have been written counts as none", 'end(gone ? null : "unsent")', 'end("unsent")', HT),
@@ -705,13 +705,16 @@ const FULL = "this.mayHaveRoom(inst, r.attempted!, peer, passed)", ROOM: Mutatio
   ["a client that gives up a message which waited for room has not sent it", "if (m && !att?.arrival) this.turnAway(", "if (m && !this.sem) this.turnAway("],
   ["a timer that waits is asked for by no settlement", "this.settleIn(entity, port, id, how, fresh); this.askAgain(entity, hold);", "this.settleIn(entity, port, id, how, fresh);"],
   ["a timer that waits is asked for at once", "if (name !== null) this.toWaiting(entity, [name]);", "if (name !== null) { this.toWaiting(entity, [name]); this.askAgain(entity, hold); }"],
-  ["a timer that waits is forgotten where the operator's settlement is not kept", "        if (of.its) this.over(of.p);\n      }\n      this.inner.toWaiting(x, waited);", "        if (of.its) this.over(of.p);\n      }", DU],
-  ["a timer that waits is forgotten where an error cuts the settlement", "    } finally {\n      this.inner.toWaiting(x, waited);", "    } finally {", DU],
+  ["a timer that waits is forgotten where the operator's settlement is not kept", "      failed = release();\n      this.inner.toWaiting(x, waited);", "      failed = release();", DU],
+  ["a timer that waits is forgotten where an error cuts the settlement", "      this.cap.delete(x);\n      release();\n      this.inner.toWaiting(x, waited);", "      this.cap.delete(x);\n      release();", DU],
   ["a timer that waits is forgotten where a unit is refused whole", "      if (!committed || thrown !== undefined || refused(answer)) this.inner.toWaiting(x, waited);\n", "", DU],
-  ["a timer that waits is forgotten where the host's schedule throws, stored", "if (waited) this.inner.toWaiting(x, [this.inner.nameOf(s.t)]); kept(e);", "kept(e);", DU],
-  ["a timer that the host has is asked for by the next settlement too", "const waited = !s.un && this.inner.notWaiting(s.t);", "const waited = !s.un;", DU],
-  ["a timer that waits is forgotten where the step that asked for it is cut", "if (!ended && waits && !this.waits.has(entity)) this.waits.set(entity, waits);", ""],
-  ["a timer that waits is asked for by no other step", " && !waits?.has(name)) continue;", ") continue;"],
+  ["a timer that waits is forgotten where the host's schedule throws", "    if (this.stillWaits(t)) return;\n", ""],
+  ["a timer that waits is forgotten where the host's schedule throws at a step, stored", "this.inner.hand(s.t, !!s.waited,", "this.inner.hand(s.t, false,", DU],
+  ["a timer that waits is forgotten where the host's schedule throws at a step", "this.hand(t, waits.has(name) && name !== fired,", "this.hand(t, false,"],
+  ["a timer that waits is forgotten where the adapter of the durable runtime keeps the error of schedule", "runtime.notTaken(t); throw e;", "throw e;", HT],
+  ["a timer that the host has is asked for by the next settlement too", "had = !!w?.delete(this.nameOf(t));", "had = !!w?.has(this.nameOf(t));"],
+  ["a timer that waits is forgotten where the step that asked for it is cut", "      if (!ended) this.toWaiting(entity, waits);\n", ""],
+  ["a timer that waits is asked for by no other step", " && !waits.has(name)) continue;", ") continue;"],
   ["out of order the first of two answers is taken for the one that the broker took", "    if (!this.inOrder(i)) return [];\n    const L", "    const L"],
   ["the client of a port with reads is not told to come again", 'd.outcome === "deferred" ? { "retry-after": "1" }', 'd.outcome === "deferred" ? {}', "runtime/http-frontend.ts" as Mutation["file"]],
   ["a client is not told to come again", '? String(Math.floor((d.retryIn ?? 0) / 1000)) : "1" };', '? String(Math.floor((d.retryIn ?? 0) / 1000)) : "" };', HT],
@@ -719,6 +722,9 @@ const FULL = "this.mayHaveRoom(inst, r.attempted!, peer, passed)", ROOM: Mutatio
 /** judged by test/broker-torn.ts alone */
 const TORN: Mutation[] = [
   m("torn: what a step had written when it threw is committed", "const whole = (unit && !still) || half;", "const whole = unit && !still;"),
+  m("torn: an error between the window of an entry and its end leaves the instance locked", "const waited = this.inner.waiting(x), release = this.enter(x);", "const release = this.enter(x), waited = this.inner.waiting(x);"),
+  m("torn: an error before the release leaves the instance locked", "      this.cap.delete(x);\n      release();\n      this.inner.toWaiting(x, waited);", "      this.inner.toWaiting(x, waited);\n      this.cap.delete(x);\n      release();"),
+  m("torn: the same, in process and stored, for the hold of an instance", "{ p: \"step\" }, waits = this.waiting(entity);\n    this.holds.set(entity, hold);", "{ p: \"step\" };\n    this.holds.set(entity, hold);\n    const waits = this.waiting(entity);", IX),
   m("torn: a step that threw after it was written, and before its answer, counts as whole", "    hold.p = null;\n    return d;\n  }\n\n  /** Item 9, rule 1", "    hold.p = null;\n    hold.half = false;\n    return d;\n  }\n\n  /** Item 9, rule 1", IX),
 ];
 let failures = 0;

@@ -221,9 +221,10 @@ async function notLost(mod: Mod, by: "log" | "unit" | "cut" | "schedule", durabl
     // (the first makes a step, the second is no message of the port: nothing of the unit is kept)
     else if (by === "unit") { const a = D!.receiveUnit(E, "idle", [{ msg: "Step", values: [], id: "a" }, { msg: "Step", values: [1], id: "b" }] as never, { key: E } as never); threw = a.outcome; }
     else if (by === "cut") {
-      const on = mod.R.Runtime.prototype as unknown as { exportInstance: unknown }, was = on.exportInstance;
-      on.exportInstance = () => { on.exportInstance = was; throw new RangeError("Maximum call stack size exceeded"); };
-      try { hands.shift()!.done(); } finally { on.exportInstance = was; D!.wake(E); }
+      // (in process: as the timer is to be given to the host, which does not get it)
+      const f = durable ? "exportInstance" : "hand", on = mod.R.Runtime.prototype as unknown as Record<string, unknown>, was = on[f];
+      on[f] = () => { on[f] = was; throw new RangeError("Maximum call stack size exceeded"); };
+      try { hands.shift()!.done(); } finally { on[f] = was; D?.wake(E); }
     }
     else { refuses = true; hands.shift()!.done(); }
   } catch (e) { threw = (e as Error).message; }
@@ -237,6 +238,40 @@ async function notLost(mod: Mod, by: "log" | "unit" | "cut" | "schedule", durabl
     if (arms.length && fire() === "received") return null;
   }
   return `${at}and the timer never fires (${threw})`;
+}
+/** The host's `schedule` throws once where the timer that waits is asked for again, by a settlement or by a step of another port, in each of the four hosts: it waits still, and the next settlement asks */
+const HOSTS = ["process", "durable", "serveHttp", "serveDurable"] as const;
+async function refusedTimer(mod: Mod, host: (typeof HOSTS)[number], by: "settlement" | "step", tmp: string): Promise<string | null> {
+  const at = `the room of a broker, timer, ${host}, schedule throws at a ${by}: `, clock = { now: 1_000 }, arms: (RunT.Scheduled & { timer: string })[] = [], hands: (() => void)[] = [], wait = (ms: number) => new Promise((done) => { setTimeout(done, ms); });
+  let refuses = false, refused = 0, said = 0;
+  const gen = await program("timer", WAYS[0], tmp), hooks = { clock: () => clock.now, unschedule: () => {}, onBreach: () => {}, onNotice: () => {}, onViolation: () => {}, onUnknown: () => {}, onError: () => { said++; },
+    schedule: (t: RunT.Scheduled) => { if (refuses) { refuses = false; refused++; throw new Error("no timer is free"); } arms.push(t as never); } };
+  const broker = host.startsWith("serve") ? http.createServer((q, r) => { q.resume(); q.on("end", () => { hands.push(() => { r.writeHead(200).end("{}"); }); }); }) : null;
+  if (broker) await new Promise<void>((done) => { broker.listen(0, "127.0.0.1", done); });
+  const over = broker && { peers: { jobs: `http://127.0.0.1:${(broker.address() as AddressInfo).port}` }, retryDelay: 15 };
+  const srv = host === "serveHttp" ? await mod.H.serveHttp(gen, hooks as never, { ...over, onError: hooks.onError } as never) : host === "serveDurable" ? await mod.H.serveDurable(gen, { ...hooks, ...over, store: new mod.S.MemoryStore(), generation: 1, peerAuth: "none" } as never) : null;
+  const D = host === "durable" ? new mod.D.DurableRuntime(gen, { ...hooks, store: new mod.S.MemoryStore(), generation: 1, outside: () => true, copies: () => false, transport: (h: DurT.HandOff) => { hands.push(() => { h.done("taken"); }); } } as never) : null;
+  const R: RunT.Runtime | null = host === "process" ? new mod.R.Runtime(gen, { ...hooks, output: (o: Out) => { hands.push(() => { R!.settle(E, o.port, o.id); }); } } as never) : null;
+  D?.start();
+  const rt = (srv?.runtime ?? D ?? R)!, quiet = (f: () => void) => { try { f(); } catch { said++; } };
+  const fire = () => { const t = arms.shift()!; clock.now = Math.max(clock.now, t.at); return rt.fire(E, t.timer, t.generation, t.key).outcome; };
+  const settle = async (until: () => boolean) => { for (let k = 0; k < 200 && !hands.length; k++) await wait(5); const h = hands.shift(); if (!h) return; quiet(h); if (srv) for (let k = 0; k < 100 && !until(); k++) await wait(5); };
+  try {
+    let last = "";
+    for (let j = 0; j < 4; j++) { rt.receive(E, "jobs", "Job", [], { id: `j${j >> 1}`, delivery: 1 + (j % 2), key: E } as never); last = fire(); }
+    if (last !== "deferred" || arms.length) return `${at}the fourth step is ${last}`;
+    refuses = true;
+    if (by === "step") quiet(() => { rt.receive(E, "idle", "Step", [], { id: "i", key: E } as never); }); else await settle(() => refused > 0);
+    if (srv) await wait(20);
+    if (refused !== 1 || arms.length || !said) return `${at}it is asked for ${refused + arms.length} times, and the host is told ${said} errors`;
+    await settle(() => arms.length > 0);
+    if (arms.length !== 1) return `${at}the next settlement asks for ${arms.length} timers`;
+    // (the host has it now: the settlement after that does not ask again)
+    await settle(() => arms.length > 1 || hands.length > 0);
+    if (arms.length !== 1) return `${at}one more settlement, and ${arms.length} timers were asked for`;
+    for (let n = 0; n < 6; n++) { if (arms.length && fire() === "received") return null; await settle(() => arms.length > 0); }
+    return `${at}and the timer never fires`;
+  } finally { await srv?.close(); if (broker) { broker.closeAllConnections(); await new Promise((done) => { broker.close(done); }); } }
 }
 /** A client gives up its message B, which waited for room at the broker, and goes on with C (L0-F11 of durable-l0.md): it has sent both, so C does not say that it took the component's `More` */
 async function gaveUp(mod: Mod, durable: boolean, tmp: string): Promise<string | null> {
@@ -341,7 +376,8 @@ export async function brokerRoom(mod: Mod, tmp: string): Promise<{ bad: string |
   }
   for (const x of ["Ack", "Nack"] as const) for (const way of WAYS.slice(1, 3)) for (const durable of [false, true]) { runs++; const bad = await oneOfTwo(mod, x, way, durable, tmp); if (bad) return { bad, runs }; }
   for (const by of ["settlement", "step", "error"] as const) { runs++; const bad = await notStored(mod, by, tmp); if (bad) return { bad, runs }; }
-  for (const [by, durable] of [["log", true], ["unit", true], ["cut", true], ["schedule", true], ["schedule", false]] as const) { runs++; const bad = await notLost(mod, by, durable, tmp); if (bad) return { bad, runs }; }
+  for (const [by, durable] of [["log", true], ["unit", true], ["cut", true], ["cut", false], ["schedule", true], ["schedule", false]] as const) { runs++; const bad = await notLost(mod, by, durable, tmp); if (bad) return { bad, runs }; }
+  for (const host of HOSTS) for (const by of ["settlement", "step"] as const) { runs++; const bad = await refusedTimer(mod, host, by, tmp); if (bad) return { bad, runs }; }
   for (const durable of [false, true]) { runs++; const bad = await gaveUp(mod, durable, tmp); if (bad) return { bad, runs }; }
   for (const kind of ["say", "front", "timer"] as const) for (const durable of [false, true]) {
     runs += 2;

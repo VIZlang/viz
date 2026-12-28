@@ -1845,8 +1845,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   - A notice at which `onNotice` threw, or whose promise it rejected, is on standard error with its error, and is not told again: one that the durable runtime
     stored with its step counts as told, as a breach does whose `onBreach` threw. Only a run that ended before the next commit of the instance has it told again, by the next run.
   - A timer at which `schedule` threw is due in the runtime, and may be armed by nobody. In process and over `serveHttp` the next step
-    of the instance asks `schedule` for it again, with a new generation; in the durable runtime the next restart does. One whose step waits for room at a
-    broker (`deferred`, `receipt`) is asked for by the next settlement there too. Until then the
+    of the instance asks `schedule` for it again, with a new generation; in the durable runtime the next restart does. One whose step waited for room at a
+    broker (`deferred`, `receipt`) is asked for by the next settlement on a port with a broker and by the next step too, in each of them. Until then the
     host, which has the error, may arm it itself: the timer is what `schedule` was called with, and the error of `serveHttp` and of `serveDurable` names it and says who asks again.
 
   A function called before the commit (`clock`, `counters`, `fresh`, an external, or `onViolation` for a late response) that throws in

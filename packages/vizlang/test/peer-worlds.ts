@@ -14,6 +14,7 @@
 //   - a message that comes in a unit does what it does alone.
 //   tsx test/peer-worlds.ts               (the contracts of the size that `npm test` plays)
 //   tsx test/peer-worlds.ts --wide        (larger ones; `--wide 1/5` a fifth of them, `--wide 1/5 18` from the 18th row on: the rows out of order)
+//   tsx test/peer-worlds.ts --seed N [PORT]   (the contract by chance of the seed N, with the runtime itself, on the port of that name, else on each)
 //   tsx test/peer-worlds.ts --mutations   (the runtime with each defect: each must fail)
 import type { LedgerData } from "../src/runtime/broker.js";
 import fs from "node:fs";
@@ -706,9 +707,27 @@ async function leftOut(tmp: string): Promise<string | null> {
   return got === "null, 1 left out; EEXIST, 1 left out" ? null : `a contract refused, then a module that cannot be made: ${got}`;
 }
 
+/** the contract by chance of one seed, as the walks of `main` play it */
+async function bySeed(seed: number, port: string): Promise<number> {
+  const ports = [...PORTS, ...ROOM].filter((p, i, all) => (!port || p.name === port) && all.findIndex((q) => q.name === p.name) === i);
+  if (!(Number.isInteger(seed) && seed > 0) || !ports.length) { console.error(`usage: tsx test/peer-worlds.ts --seed N [PORT], a port of: ${[...new Set([...PORTS, ...ROOM].map((p) => p.name))].join("; ")}`); return 2; }
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-worlds-"));
+  let bad = 0, worlds = 0;
+  try {
+    for (const p of ports) {
+      const count: Count = { worlds: 0, checks: 0 }, timed = p.kind !== "plain" && seed % 2 === 0, d = await playReal(tmp, Runtime, random(chance(seed), timed), p, timed ? TIMED : FAR, count, { n: WALKS, next: chance(seed + 7) });
+      if (d) bad++;
+      worlds += count.worlds;
+      console.log(`  ${d ? "FAIL" : "ok  "} ${p.name}, seed ${seed}: ${d ?? (count.worlds ? `${count.worlds} worlds` : "it makes no program")}`);
+    }
+    if (!worlds) console.error("no program was made");
+    return bad || !worlds ? 1 : 0;
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+}
 async function main(argv: string[]): Promise<number> {
+  if (argv[0] === "--seed") return bySeed(Number(argv[1]), argv.slice(2).join(" "));
   const mode = argv[0] ?? "", part = argv[1]?.split("/").map(Number), from = argv[2] === undefined ? 1 : Number(argv[2]);
-  if (!["", "--wide", "--mutations"].includes(mode) || argv.length > (mode === "--wide" ? 3 : mode ? 1 : 0) || !(from >= 1 && from <= WIDE.length && Number.isInteger(from)) || (part && !(part.length === 2 && part[0] >= 1 && part[0] <= part[1]))) { console.error("usage: tsx test/peer-worlds.ts [--wide [PART/PARTS [ROW]] | --mutations]"); return 2; }
+  if (!["", "--wide", "--mutations"].includes(mode) || argv.length > (mode === "--wide" ? 3 : mode ? 1 : 0) || !(from >= 1 && from <= WIDE.length && Number.isInteger(from)) || (part && !(part.length === 2 && part[0] >= 1 && part[0] <= part[1]))) { console.error("usage: tsx test/peer-worlds.ts [--wide [PART/PARTS [ROW]] | --seed N [PORT] | --mutations]"); return 2; }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-worlds-"));
   let bad = 0;
   try {
