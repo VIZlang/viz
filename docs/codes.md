@@ -348,6 +348,7 @@ In `"result": "inconclusive"`: a bound of the search, never a verdict.
 | `limit.ordered_combinations` | The orders of a message's ordered fields against the values present are more than the state budget. |  | [ordered-values-01](spec.md#ordered-values-01) |
 | `limit.read_arguments` | The arguments a read, or together the reads that properties and goals name, may take in one state are more than the state budget: every reachable state evaluates the read for each. |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `limit.state_budget` | The search found more states than its budget (--max-states). |  | [search](spec.md#search) |
+| `limit.step_runs` | One step has more runs (orders of the entries of its loops and aggregates, with the results of the calls) than the search lists: 1,000,000, or --max-states when that is given and larger. |  | [what-the-checker-explores-with-collections](spec.md#what-the-checker-explores-with-collections) |
 | `limit.timeline_zones` | A limit of the timeline zones of 0.1. |  | [timelines-01](spec.md#timelines-01) |
 | `limit.trace_rebuild` | A violation was found, and rebuilding its trace past a cut needs more runs than the state budget. |  | [checker-output](spec.md#checker-output) |
 

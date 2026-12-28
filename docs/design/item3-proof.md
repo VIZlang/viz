@@ -217,7 +217,7 @@ is in the orbit of `s` under the permutations and the renamings, and equal for e
 name a number; it is a *refinement* of another when it keeps every strict order between two numbers.
 1. At first an entry's color is its port, then its signature (on a port whose entries keep their order: its place). A name's
    color is where the rest of the state holds it: its number in `κ` if the variables, the queues of the ports without keys,
-   their last messages or the monitors hold it; the instance; the `dedup` records by their places; the sets of used keys;
+   their last messages or the monitors hold it; the instance; the `dedup` records by their places; the sets of used keys and those of forgotten keys (`wk`);
    the memo entries, by external, result and argument.
 2. *Refining*: a name's color is made finer by the colors of the entries that hold it and the places where they do, and an
    entry's by the colors of the names it holds, until neither changes.
@@ -225,8 +225,8 @@ name a number; it is a *refinement* of another when it keeps every strict order 
    entries of the least color that two of them have. For **each** entry of `T`: it alone gets a color just before the others
    of `T`, and 2 and 3 go on from there.
 4. Two entries `a`, `b` of `T` are *exchanged by the state* when the map that exchanges their held names place by place is
-   well defined, moves no name that the rest of the state holds in a fixed place (all of 1 but the used keys and the memo),
-   and takes the entries, with their colors, the used keys and the memo to themselves, each as a set. Then 3 needs only one
+   well defined, moves no name that the rest of the state holds in a fixed place (all of 1 but the used keys, `wk` and the memo),
+   and takes the entries, with their colors, the used keys, `wk` and the memo to themselves, each as a set. Then 3 needs only one
    of `a` and `b`; and when each entry of `T` is exchanged with the next, by a map that moves no name of the other entries
    of `T`, any one order of `T` (Lemma B3).
 
@@ -344,7 +344,7 @@ This is PO18's own argument (item11-encoding.md section 4) with one more field l
 ## 6. Proof of Theorem B
 
 **Lemma B1 (equivariance).** Under NB, for every state `s`, every permutation `π` and every action `a` enabled at
-`s`, `a` is enabled at `π·s` and its runs there give, in the same order, the same observations and successors `π'·t`,
+`s`, `a` is enabled at `π·s` and its runs there give, in the same order, the same observations and successors `π'·t`, **up to the order of the `dedup` records**,
 where `t` are the successors at `s` and `π'` is `π` on the entries that remain, with a new entry at the end in both;
 and `checkState(π·s) = checkState(s)`, with the same goal positions.
 
@@ -357,8 +357,12 @@ and `checkState(π·s) = checkState(s)`, with the same goal positions.
 - `freshId`, `freshValue` and the values the search offers are sets of the values present; `introduce` (the
   `for each` choices) reads the action's values and the set of values present;
 - a waiting message that the search keeps without its key (F9') is one of a kind: each step sorts them by their text, a return is
-  offered once for each kind, and names the first of it; and the answers that the search takes first are offered for every
+  offered once for each kind, and names the first of it. Which one is the first differs in `π·s`, and the message does not (Lemma M6 of f9-redelivery-proof.md); and the answers that the search takes first are offered for every
   conversation that has one, not for the first (section 4 of f9-redelivery-proof.md, Lemma T);
+- **the fourth of a kind.** Of the messages of one text the first three of the list stay, so `s` and `π·s` may keep different ones. By Lemma M6 they are equal but for ids. But their *records* may stand at other places of the list of records, which the stored form keeps as it is. That is the exception in the lemma. That order is read by nothing (Lemma M8 there);
+- *the keys of forgotten messages, `wk`.* Whether a message is forgotten is asked of the *set* of the names in the rest of the state and of its own fields, so the same keys go in, and one stays while that set has it and no conversation of the port does. It is read by membership in three places: the marked step for a new message, the refusal of the unmarked one, and the keys that a
+  return may have. The stored form sorts it, by names given before: a key stays in it only while something else has its name;
+- *the marker of a forgotten mark, `wl`,* is one bit for a port, set whichever message left it. It holds no name;
 - the `dedup` records are found by port, key and id; the monitors and the goals read events, which name keys by
   value;
 - a handler sees no conversation, only the key it is bound to;
@@ -373,12 +377,12 @@ depend on other entries. ∎
 The proof is an audit of `step.ts` and `keyed.ts`; the reviewer checks it (section 18), and G4 checks it on every
 state of the corpus.
 
-**Lemma B2.** `ρ(s) = ρ(π·s)` for every `π`; `ρ(s) = ρ(s')` for every renaming `s'` of `s` (opaque values and message ids by
+**Lemma B2.** Take the list of the `dedup` records as a part of the state with its order. `ρ(s) = ρ(π·s)` for every `π`; `ρ(s) = ρ(s')` for every renaming `s'` of `s` (opaque values and message ids by
 any one-to-one map, ordered values by one that preserves their order: the states with `κ(s') = κ(s)`); and `ρ(s) = κ(σ·s)`
 for some `σ`, so `ρ(s)` is a state of `R` in the orbit of `s`. *Proof.* The signature of an entry does not depend on its
 position or on the names of values: it leaves out opaque values and message ids, and writes each ordered value as its rank
 name, and the ranks are those of the set of ordered values of the whole state, which neither a permutation of entries nor an
-order-preserving renaming changes. The same holds of the colors of 3.2: step 1 reads the places of a name in what neither
+order-preserving renaming changes. (An entry of a waiting message without its key has "none" for the key and for its opaque and ordered fields, so it holds no name but its message's id; the mark of the kept message is in the signature.) The same holds of the colors of 3.2: step 1 reads the places of a name in what neither
 changes, and in a number of `κ` that comes before `cv`; step 2 reads multisets of colors; and every choice of step 3 (the
 least color with two entries, then each of its entries) is by colors alone. Take step 4 away for now. Then an isomorphism of
 two states (a permutation of the entries with a renaming) takes the colors at each step for the one to those for the other,
@@ -396,8 +400,8 @@ reaches from `C` with `a` first and those with `b` first have the same `κ`. If 
 the next one, and no name of another entry of `T` moves, all the orders of `T` give the same `κ`s in the end. *Proof.* Let
 `θ` be the exchange of the names. It is one to one, it moves no name in a fixed place, and it maps the set of the entries
 with their colors to itself, so it gives a permutation `σ` of the entries with `θ(e) = σ(e)` that keeps `C`, with `σ(a) = b`
-(their names are exchanged place by place, and the rest of them is one signature), and `θ` maps the used keys and the memo
-to themselves. So `θ` with `σ` is an automorphism of the state that keeps `C`: it takes the arrangements reached with `a`
+(their names are exchanged place by place, and the rest of them is one signature), and `θ` maps the used keys, `wk` of each port and the memo
+to themselves (`wl` holds no name). So `θ` with `σ` is an automorphism of the state that keeps `C`: it takes the arrangements reached with `a`
 first to those reached with `b` first (the steps read colors only), and an arrangement and its image differ by the renaming
 `θ` alone, which `κ` does not see. For the second part, the automorphisms that keep `C` form a group, whose action on `T`
 has the exchange of each neighbor pair, which leaves the rest of `T` in place, so every permutation of `T`: any order of `T`
@@ -416,11 +420,17 @@ lemma, every sorted arrangement has one `κ`, so the colors of 1 and 2 are not c
   `s` with `o` to `t = σ''·u`, and `ρ(t) = ρ(u)`.
 - Node observations are equal by Lemma B1.
 The relation contains the pair of initial nodes. ∎
+*With `dedup`,* B1 gives the successors up to the order of the records. So relate `κ(s)` and `ρ(s″)` where `s″` is `s` up to that order: two states that differ in it alone have the same observations, and successors that again differ in it alone (Lemma M8 of f9-redelivery-proof.md, in both directions), so the wider relation is a bisimulation too.
+
+**Theorem NB for `--brokers native`.** The three statements of Theorem NB (f9-redelivery-proof.md, 4.1) hold for a search with layer B, on ports with `order none` too (that turns off layer C alone). *Proof.* The layer compares the search with itself, one state for each orbit, so Theorem B is applied to the search with all that it forgets. Bisimilar searches meet the same kinds of failure and the same goals. The trace of a native
+search is rebuilt as a trace of the search without the layer (section 9), so Lemmas X, M2, Q and R speak of it as of any other, and `viz run` replays it. A failure without a run sends the native search on, and to its second search, as it does the reference; there nothing is forgotten, `wk` and `wl` are empty, and Theorem B is applied as it is. When a state passes the bound of the orders the reference
+searches from the start, so nothing is concluded from the native search. ∎ (Which failure is named first, and which 20 without a run are tried, may differ in the two modes. No statement depends on it.)
 
 **Corollary B.** Bisimilar nodes have paths of the same lengths to the same observations, so the first level at
 which each violation, cut, obligation, deadlock or completed goal is met is the same in both graphs. `G_N` has one
 node per orbit of reachable states, so `|G_N| ≤ |G_R|`, with equality iff no two reachable states are in one orbit.
 A search that stops at a violation stores a prefix of each order; the bound is on the whole graphs (PO5 item 3).
+**On a port with `dedup` this is up to the order of the records:** two reachable states of one orbit may be stored as two when that order differs, so `|G_N| ≤ |G_R|` is not proved there (OI-13). It is a cost and no verdict, and no program was found with more native states.
 
 **The level is not the length of the counterexample** (corrected with M2; this document said "the same length"). A check on a
 state reports at the node itself, a step violation one step after it, and both can be first met at one level. Which of
@@ -548,7 +558,7 @@ counterexample is rebuilt as a run of `R`:
 
 A run of `R` exists, but `R`'s listing may not reach it. Until OI-7 (iii) is built, a cut drops the other runs of its
 action at that node (D6, spec rule 5.3; `stack.length = 0` in `expand`), and the runs of an action come in an order that
-depends on the order of the entries of a map or a set (a `for` whose body does not commute is explored in every order,
+depends on the order of the entries of a map or a set (a `for` or an aggregate whose body does not commute is explored in every order,
 the collection's order first). The concrete `x` keeps its collections in insertion order, where the stored node has them
 sorted by the canonical names of their values, which `ρ`'s permutation also changes; so at `x` another run of the action
 can be cut first and drop the run that gives the edge, or the violation, the native search took. `keyed.ts` meets this
@@ -603,7 +613,7 @@ place that the form gives it, are those of r' one by one, and the names of the f
 state is not used: with time its clocks would be numbered again, and two entries that differ by their clocks alone could change places; item11-timed.md, 3.4.) x' has the same entries, in another order. (ii) The step
 function reads names by equality alone, so y, a renaming of r with the same order of entries, has the successors of r in
 their order, y' among them. x is y up to the order of the entries, which changes nothing that can happen: an aggregate
-reads every entry, a `for` whose body commutes gives the same state, and any other is listed in every order (9, step 2). So the
+and a `for` whose bodies commute give the same result, and any other is listed in every order (9, step 2). So the
 run of y' is one of x, with the same values, since both make their new values of the same names; its state x' is y' up
 to the order of the entries, and in the order of y' it is y', which has the stored form of r'. ∎
 
@@ -611,6 +621,20 @@ The steps are those of x, a run of the program, and with time or timelines `viz 
 the replays before them, which go by the stored forms alone, find no successor, so every counterexample found without
 them is the same. The cut runs of 2 count against the budget as above. `test/keyed.ts` has the programs, one for each of the
 builds, with mutations.
+
+### 9.2 The order of the records
+
+Step 2 of section 9 takes a successor of `x` that has the stored form of `r_i`, order of the records included. Lemma B1 does not give one when the step forgets the fourth message of a kind: `x` has its conversations in the order in which they came and the stored state in another, so another one of the four may go, and the records that are left stand in another order. It was found with the review of the ledger's lemmas. The program: `dedup`, `max 2`,
+`dead_letter 2`, dead letters that a property sees, and jobs refused in the order alike, alike, alike, other, alike. The reference reports the violation, and the native search ended with "internal error: the replayed state at step 15 differs from the state found by the search". Four of six such orders of five or six jobs did.
+
+When it finds no successor, the rebuild now puts the conversations of `x` in the order of the stored state for this one step, and looks once more. *Why there is one then.* Before the step, `x` has the stored form of the state `r` before `r_i`: that is how it was taken. So `ρ` picks an arrangement `σ·x` whose canonical text is that of `r`, and `σ·x` is `r` with its values and ids renamed, conversation by conversation and record by record (its collections and its memo are the matter of 9.1). The step function commutes with a renaming, so the successors of `σ·x`
+are those of `r` in the same order, and the one that the search took is among them with its stored form. `σ·x` is a state of the same run: it differs from `x` in the order of the conversations alone, which the step function reads only for which of the alike stay (Lemma B1). ∎
+
+*The order goes back after the step.* The steps of a counterexample show `protocol` and `in_flight`, which list the conversations in the order of the state, and `viz run`, whose steps they must equal, has the order in which they came. So the successor that was found gets its conversations in the order that `x` had: each is found by its key, or by the id of its message when the step took its key away, and a new one comes last, as a step puts it.
+The state still has the stored form of `r_i`: `ρ` does not depend on the order it is given (Lemma B2), and the records stay as the step left them. So the next step of the rebuild starts as this one did. Applying the step to `x` in its own order would not do: another of the alike goes there, and the records are not those of `r_i`. Without the way back, a job that was refused and then kept, before five refused in the order alike, other, alike, alike, alike
+(`max 3`), ended with "viz run does not reproduce the counterexample step for step".
+
+A counterexample that was found without it is the same as before. `test/brokers-orbit.ts` has the programs, and two mutations: without the second look, and without the way back.
 
 ## 10. The effect on the search
 
@@ -739,6 +763,7 @@ Every verdict in native mode carries these rows; the reference mode carries only
   expanded state, the successors of `s` and of its reversed conversations agree as Lemma B1 says; at every state with a
   pending reply, each enabled action and the take commute as Lemma C1 says, and Lemma C0's situation holds. Run in
   `npm test` on a reduced corpus, in full in CI.
+  The two lists are compared up to the order of the `dedup` records, as Lemma B1 says: each text is made with the records in the order of the names of their ids. Before that the check stopped on 69 of 318 programs with `dedup` whose verdicts are right.
 - **G5, determinism.** The native output twice, with the entries of each port fed to `ρ` in another order and with
   `--workers 2`, is byte-identical; PO16's fresh, cached, incremental and parallel runs agree in native mode.
 - **G6, measurement.** The broker family of `scripts/bench.ts` and `bench-scale` report both modes; the numbers are
@@ -1143,6 +1168,8 @@ first table with the rules as they are.)
   search. No program of the corpus and no random one passes 6. Solutions: (a) use the automorphisms that two arrangements of
   one `κ` show to leave others out, as the tools that compare graphs do; (b) keep the layer for the other states and store
   that state as it is, with a proof of the count. Recommended: (a), when a program needs it.
+- **OI-13, the order of the `dedup` records in the stored form.** It is kept as it is and read by nothing, so states that differ in it alone are stored apart, in both modes, and Corollary B is weaker for it. Solutions: (a) sort the records in the canonical form and in the encoding of the store, by the names of their ids, with item 11's proof made again for that place; the counts of programs with `dedup`
+  change, and a human looks at them; the second look of 9.2 and the sort in the self-check then go; (b) leave it. Recommended: (a), with the next change of the encoding.
 - **OI-10, the count with time.** `states(N) ≤ states(R)` is not proved for a program with time on another port (Corollary
   B). No test met a larger native count (the gates ask for it: a larger one is a failure to look at). Solutions: (a) store
   zones so that the stored set does not depend on the order (remove a stored zone that a new one includes), which changes

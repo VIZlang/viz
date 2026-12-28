@@ -1,13 +1,13 @@
 // The messages of a queue that may be taken out of order (`newTexts` of src/run/step.ts), against the plain rule: for test/share.ts and for the
 // sweep of a broker's rules (test/differential/sweep-broker.ts).
-import { type Msg, NEW_TEXTS_PAIRWISE, newTexts } from "../src/run/step.js";
+import { type Msg, NEW_TEXTS_PAIRWISE, apart, newTexts } from "../src/run/step.js";
 
 // item 11 (docs/design/item11-target.md, 2.2): `newTexts` lists the indexes a set of the texts seen so far lists, on
 // random queues of messages built as the semantics builds them and as a host's component may fill them: the same
 // names and values often (so that texts repeat), keys in other orders, undefined and missing keys, -0, NaN,
 // infinities, nested arrays and objects, a Date, a toJSON. Short queues take the comparison pair by pair; queues
 // about the bound `NEW_TEXTS_PAIRWISE` (both sides of it) and longer ones the set of texts.
-export function textsOfQueues(count: number): { queues: number; longQueues: number; wrong: number; firstWrong: string } {
+export function textsOfQueues(count: number): { queues: number; longQueues: number; wrong: number; firstWrong: string; wrongApart: number } {
   let seed = 0x7e475;
   const rnd = () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   const pick = <T,>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)];
@@ -24,7 +24,7 @@ export function textsOfQueues(count: number): { queues: number; longQueues: numb
     }
     return m as unknown as Msg;
   };
-  let queues = 0, wrong = 0, firstWrong = "";
+  let queues = 0, wrong = 0, wrongApart = 0, firstWrong = "";
   const B = NEW_TEXTS_PAIRWISE, lengths = [B - 1, B, B + 1, B + 2, 2 * B];
   let longQueues = 0;
   for (let i = 0; i < count; i++) {
@@ -39,7 +39,14 @@ export function textsOfQueues(count: number): { queues: number; longQueues: numb
     const got: number[] = [];
     newTexts(qu, (k) => got.push(k));
     queues++;
+    // `apart`, of a queue in order: an index left out is one whose take leaves the queue that the take before it leaves, and no other is
+    // left out; with `head`, index 1 is there too
+    const texts = qu.map((m) => JSON.stringify(m)), left = (k: number) => JSON.stringify(texts.filter((_t, j) => j !== k));
+    const all = texts.map((_t, k) => k).slice(1), one: number[] = [], two: number[] = [];
+    apart(qu, false, (k) => one.push(k));
+    apart(qu, true, (k) => two.push(k));
+    if (JSON.stringify(one) !== JSON.stringify(all.filter((k) => left(k) !== left(k - 1))) || JSON.stringify(two) !== JSON.stringify(all.filter((k) => k === 1 || left(k) !== left(k - 1)))) wrongApart++;
     if (JSON.stringify(got) !== JSON.stringify(want)) { wrong++; firstWrong ||= `${JSON.stringify(qu)}: ${JSON.stringify(got)} for ${JSON.stringify(want)}`; }
   }
-  return { queues, longQueues, wrong, firstWrong };
+  return { queues, longQueues, wrong, firstWrong, wrongApart };
 }

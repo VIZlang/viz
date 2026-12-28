@@ -458,6 +458,18 @@ export const newTexts = (qu: Msg[], f: (index: number) => void): void => {
     if (!dup) f(j);
   }
 };
+/** Calls `f` on each index from 1 of queue `qu`, in order, but those whose message has the text of the message just before it: taking
+ *  either of two such neighbors leaves the same queue. One further back does not do: from M N M N, taking the first N leaves M M N, and
+ *  taking the second leaves M N M. Of the messages that begin the queue with the text of the first, taking the first leaves the same queue
+ *  too, but costs no `reorder` and is not out of order; `head` lists index 1 also then (docs/design/reorder-takes.md, Lemmas R1 and R2). */
+export const apart = (qu: Msg[], head: boolean, f: (index: number) => void): void => {
+  let was: string | undefined;
+  for (let j = 1; j < qu.length; j++) {
+    const text = JSON.stringify(qu[j]);
+    if ((j === 1 && head) || text !== (was ?? JSON.stringify(qu[j - 1]))) f(j);
+    was = text;
+  }
+};
 /** The messages of a queue, in a new array: the Msg objects are shared (never written in place, see `share`). */
 const queue = (q: Msg[]): Msg[] => { const n = q.length, a = new Array<Msg>(n); for (let i = 0; i < n; i++) a[i] = q[i]; return a; };
 /** The queues of every port, each in a new array (`queue`). */
@@ -1044,20 +1056,24 @@ export class Semantics {
 
   /** A delivery of `m` (the action `a`), and with time, when `m` carries instants, the same message arriving with an
    *  instant outside its window (`late`). A timeline value may be outside at any delivery too (f6b-proof.md, "A rejected
-   *  message"): the counter moved while the message was on its way, or the sender read another node. */
+   *  message"): the counter moved while the message was on its way, or the sender read another node. Not for a copy on a `requires` port, which is
+   *  discarded; where it comes before its original it is the message, and the original taken late gives as much (docs/design/reorder-takes.md, Lemma R5). */
   private delivers(i: number, m: Msg, a: Action, out: Action[]) {
     out.push(a);
     if (!(m.d && !this.ports[i].provided) && this.ports[i].contract.messages.get(m.m)!.fields.some((f) => (f.type.k === "time" && this.timed) || f.type.k === "timeline")) out.push({ ...a, late: true } as Action);
   }
 
-  /** The out-of-order takes of a queue pair: each message but the first, to the peer and to the component. A message
-   *  equal to an earlier one in its queue gives the same state, and is skipped. */
+  /** The out-of-order takes of a queue pair: each message but the first, to the peer and to the component, without those that lead to
+   *  nothing new. Under `order none` the order of a queue is read by nothing, so of the messages with one text the first stands for
+   *  all (`newTexts`; docs/design/reorder-takes.md, Lemma R3). With a `reorder` budget the order counts: only a message with the text
+   *  of the one just before it is left out (`apart`). On a port with a broker index 1 is always listed: what its broker keeps may
+   *  depend on whether an answer came in its turn. */
   private unordered(s: State, i: number, toComp: Msg[], fromComp: Msg[], key: { key?: Value }, out: Action[]) {
     if (!this.outOfOrder(s, i)) return;
     const port = this.ports[i].name;
-    // a message whose text is that of an earlier one in its queue gives the same state: skipped (newTexts)
-    newTexts(fromComp, (index) => out.push({ type: "env_receive", port, ...key, index }));
-    newTexts(toComp, (index) => this.delivers(i, toComp[index], { type: "deliver", port, ...key, index }, out));
+    const takes = this.ports[i].contract.orderNone ? newTexts : (qu: Msg[], f: (index: number) => void) => apart(qu, !!this.brokerOf(port), f);
+    takes(fromComp, (index) => out.push({ type: "env_receive", port, ...key, index }));
+    takes(toComp, (index) => this.delivers(i, toComp[index], { type: "deliver", port, ...key, index }, out));
   }
 
   /** The actions of a keyed port: the peer's sends in each open conversation, then its openings (on a keyed port,
@@ -1114,14 +1130,15 @@ export class Semantics {
   /** Applies `a` to `s`, which is not changed. `externals` are the results of the handler's external calls, in call
    *  order (only a `deliver` that runs a handler reads them). With `fork`, a `for each` choice beyond `a.watch` gives
    *  need_watch (a search tries both); without, it is false. `follow` chooses the orders in the place of `a.order`.
+   *  `asked` (with `everyOrder`) gets the choices of the bodies that do not commute: the `order` that a step without it reads.
    *  `passed` (the runtime's alone): how many of the messages waiting on a queue from the component its peer has taken
    *  already, which leaves their room to the handler's sends. Throws if `a` is not enabled in `s`. */
-  step(s: State, a: Action, externals: Answers = [], opts: { fork?: boolean; clock?: (n: State) => StepClock; everyOrder?: boolean; lines?: (n: State) => Record<string, LineSym>; follow?: Follow; passed?: (j: number, key: Value | null) => number } = {}): StepResult {
+  step(s: State, a: Action, externals: Answers = [], opts: { fork?: boolean; clock?: (n: State) => StepClock; everyOrder?: boolean; asked?: number[]; lines?: (n: State) => Record<string, LineSym>; follow?: Follow; passed?: (j: number, key: Value | null) => number } = {}): StepResult {
     // the context of an enclosing step, restored at the end: an answering function (PO9) may run another step on this
     // instance, as a runtime adapter that delivers to another entity does
     const outer = { ck: this.ck, lsym: this.lsym, ord: this.ord, seenC: this.seenC, passed: this.passed };
     const watch = new Watch(a.watch ?? [], !!opts.fork);
-    this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder, opts.follow);
+    this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder, opts.follow, opts.asked);
     // F7: `only if` looks back within the step only
     if (this.onlyIf) this.seenC = this.service.properties.map(() => []);
     const n = share(s, this.ownVars);
@@ -1989,7 +2006,7 @@ export class Semantics {
       return v;
     };
     try {
-      const ctx = { ...(what.key !== undefined ? { key: what.key } : {}), ...(n.ik !== undefined ? { inst: n.ik } : {}), fresh, ...(this.ck ? { clock: this.ck } : {}), ...(ord && ord.chooses ? { pick: (k: number, left: readonly Value[]) => ord.next(k, left), everyOrder: ord.every } : {}), ...(n.dk ? { today: Object.fromEntries(this.dclocks.map((c, i) => [c.name, n.dk!.t[i]])) } : {}), ...(n.tl ? { lines: this.lineClocks(n) } : {}) };
+      const ctx = { ...(what.key !== undefined ? { key: what.key } : {}), ...(n.ik !== undefined ? { inst: n.ik } : {}), fresh, ...(this.ck ? { clock: this.ck } : {}), ...(ord && ord.chooses ? { pick: (k: number, left: readonly Value[], extra: boolean) => ord.next(k, left, extra), everyOrder: ord.every } : {}), ...(n.dk ? { today: Object.fromEntries(this.dclocks.map((c, i) => [c.name, n.dk!.t[i]])) } : {}), ...(n.tl ? { lines: this.lineClocks(n) } : {}) };
       out = this.impl.run(n.v, timer ? what.timer : what.port, timer ? "" : what.msg, timer ? [] : what.args, (name, args, at) => {
         const pure = this.pure.has(name);
         if (pure && !index) {
@@ -2626,19 +2643,24 @@ class Watch {
 }
 
 /** What a step asks and tells while it runs again as another state's step did (item 7, item7-proof.md, section 8): the
- *  index of the next entry of a `for` among the keys of those left, and each value that `new` made. */
+ *  index of the next entry of a loop (a `for` or an aggregate) among the keys of those left, and each value that `new` made. */
 export interface Follow { order(left: readonly Value[]): number; made(v: Value): void }
 
-/** The `for` order choices of one step (F3): read in order from the action's list; past its end, 0 (the collection's
+/** The order choices of one step (F3), of its `for` loops and of its aggregates: read in order from the action's list; past its end, 0 (the collection's
  *  order), or with `fork` a NeedOrder for the caller to try each. */
 class Order {
   private k = 0;
   /** `every`: every order, also of a body that commutes (the reference explorer); `follow`: it chooses, and not the list */
-  constructor(private list: readonly number[], private fork: boolean, readonly every = false, readonly follow?: Follow) {}
+  constructor(private list: readonly number[], private fork: boolean, readonly every = false, readonly follow?: Follow, private asked?: number[]) {}
   /** PO9, Q2: whether there is an order to follow (a list) or to choose (a search); without, every loop takes the
    *  collection's order, which the run walks forward */
   get chooses(): boolean { return this.list.length > 0 || this.fork || !!this.follow; }
-  next(n: number, left: readonly Value[]): number {
+  next(n: number, left: readonly Value[], extra: boolean): number {
+    const i = this.choice(n, left);
+    if (!extra) this.asked?.push(i);
+    return i;
+  }
+  private choice(n: number, left: readonly Value[]): number {
     if (this.follow) return this.follow.order(left);
     if (this.k < this.list.length) {
       const i = this.list[this.k++];

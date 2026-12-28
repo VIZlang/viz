@@ -18,6 +18,7 @@ import { parse } from "../../src/lang/parser.js";
 import { RComponent, RService, RType, Value, buildModel } from "../../src/lang/typecheck.js";
 import { Chooser, DslComponent, RunContext, Send, TimeRef, TimerOp, Vars } from "../../src/check/impl.js";
 import { Action, NeedTest, Semantics, State, StepClock, StepResult, entryTimersOf } from "../../src/run/step.js";
+import { everyTake } from "./takes.js";
 import { handlesOf, renameHandles, timeConstants, timeSlots } from "../../src/check/timed.js";
 import type { Beside } from "./beside.js";
 import { RefResult, RefUnit, canon, gcd, gridOf, keyedPool, refUnits, timeLiterals } from "./reference.js";
@@ -396,7 +397,7 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
       const ids = () => ++top;
       if (s.dk) succ.push(...(s.dk.t[0] < 0 ? starts(s, reg) : boundaries(s, reg)));
       // the step function lists its own starts and boundary steps: not taken
-      const actions = s.dk && s.dk.t[0] < 0 ? [] : sem.enabled(s, domain).filter((x) => x.type !== "tick");
+      const actions = s.dk && s.dk.t[0] < 0 ? [] : everyTake(sem, s, sem.enabled(s, domain)).filter((x) => x.type !== "tick");
       obeyed(rules?.listed(s, actions));
       outer: for (const a of actions) {
         const stack: { ext: boolean[]; watch: NonNullable<Taken["watch"]>; tests: boolean[]; order: number[] }[] = [{ ext: [], watch: [], tests: [], order: [] }];

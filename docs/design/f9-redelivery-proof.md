@@ -127,18 +127,24 @@ the order written.
 component is out of its conversation, nothing of it is on its way, and the broker keeps it. Since the place is free at the `Nack`,
 any number of messages may wait at once, so the graph of `E` can be infinite. `A` is the step function of the search: `E` with the
 messages that wait forgotten in part (section 3), with a bound of the other conversations (Lemma C), and with some answers taken
-first (Lemma T).
+first (Lemma T). It also drops entries of the memo and used keys. That all of this together misses nothing and adds nothing is section 4.1 (Lemmas M1 to M3).
+
+**The index of a take.** `E` may take every index of a queue where the order allows it. The search and `viz run` list fewer. With a `reorder`, on a broker's port, they list index 1 always, and an index `j ≥ 2` unless its text, marks included, is that of `j-1`: such a take leaves the same state, at the same cost and with the same event, as the one before it
+(Lemma R1 of [reorder-takes.md](reorder-takes.md)). Under `order none` they list one index for each text (Lemma R3 there, and Lemma M4). Lemmas C, L, N, S and W move a take, or leave out steps before it, so its message may then stand at another index. It has some index there, and a listed one with the same text leads to the same state (under `order none`, to one that is alike).
 
 **Lemma N (the last `Nack`).** Compare rule 6 with the rule in which the take of the last `Nack` is the dead letter itself.
 (a) Every run of that rule is a run of this one: take the `Nack` and let the give-up follow at once; the events and the state after the two are the same.
 (b) The runs that are new are those with other steps between the two: the broker has the refusal, and moves the message to its dead letters later.
 (c) Nothing that is on its way in between can change what will come: all of it is stale. (d) The key stays taken until the dead
 letter, as for any message that the broker keeps. ∎
-*With rule 10.* A marked `Ack` could come between the last `Nack` and the dead letter, on a port with `order none`. The run in which it comes just before that `Nack` has the same events and the same state after the two: the `Nack` is stale there, and what (c) calls stale is so already. So the mark may go with the last `Nack`, and (a) to (d) stand as they are.
+*With rule 10.* A marked `Ack` could come between the last `Nack` and the dead letter, on a port with `order none`. The run in which it comes just before that `Nack` has the same events and the same state after the two: the `Nack` is stale there (at the index that section 2 gives it), and what (c) calls stale is so already. So the mark may go with the last `Nack`, and (a) to (d) stand as they are.
 
 **Lemma L (when a late `Ack` can come).** Rule 10 leaves out the late `Ack` that comes while the message waits, or while only answers of it are on their way. No events are lost by that. *Proof.* Take the last step before the `Ack` comes in which the component was in the conversation or a delivery was on its way (there is one, since the message was delivered). After that step nothing of the message has happened but
 that its answers were taken or lost, with no event. Let the `Ack` come just before that step; or, if it was itself sent in that step or later, let the broker take it from the queue in the place of ending its time. What was taken or lost after it is then stale, and is taken or lost as before. If that step is a delivery, it is a delivery of a stale job, with the same events. If a `reorder` was spent to pass the `Ack` it is
 saved. Between the two moments the first run has a message that takes no place and sends nothing, so no other step asked for it, and the new run has at least the steps of the first. ∎
+*The second part.* For every run of `E` there is one with the same events and the same end in which each late `Ack` that comes after all comes while the component is in the conversation or a delivery *of that same message* is on its way. Rule 10 asks for less: on a `dedup` port that is out of order, or has a `reorder` left, a copy of an *earlier* message of the key can still be on its way to the component while the new message only waits,
+and the rule lets the late `Ack` of the new one come then. *Proof.* The same argument, with "a delivery of the message" in the place of "a delivery": take the last step before the `Ack` comes in which the component was in the conversation or that left a delivery of its message on its way, and let the `Ack` come just before that step, or let the broker take it from the queue. After that step nothing of the message has happened but that its answers were taken or lost.
+The broker keeps the message until its `Ack`, so no new message of the key was sent. What else happened in the conversation is of earlier messages: their copies were delivered and answered by the record, with no handler and no event (one that a handler takes puts the component in the conversation), and their answers were ignored. All of these are stale, and read nothing of the message. Each time one `Ack` less comes so; do it for each. ∎
 
 **What is still to come.** A state is not quiet, and is no deadlock (`checkState`), while the end of a message is to come: it is due, or it had its
 `N` sends and nothing of it is on its way (rule 7; it needs no place). The broker's time for the answer ends, as a message in flight
@@ -200,7 +206,7 @@ entry or a timer that keeps one is the component's. No answer has such a field (
 with an instant differs from another in its delivery alone, which has more branches.
 
 **Lemma S (`A` misses nothing).** It is for each port with `redeliver`, with `dead_letter`, `dup`, `loss` and `dedup` or without them, the record of a `dedup` being in the text of a kind (R3); on a port without `redeliver` nothing is forgotten. Let `E` reach `s`. Then `A` reaches a `t` that is `s` but for waiting messages forgotten under
-R2 or R3, for names, for the word "refused" at messages that wait or are on their way to the component, and for the markers; for each message with a mark that is in `s` and forgotten whole in `t`, the port has its marker in `t`; and the monitors and goals of `t` are those of `s`, and its budgets are those of `s` or more. *Proof.* By
+R2 or R3, for the copies of such a message, and their recorded answers, that are still on their way (a `dedup` port; the leftovers of section 4.1), for names, for the word "refused" at messages that wait or are on their way to the component, and for the markers; for each message with a mark that is in `s` and forgotten whole in `t`, the port has its marker in `t`; and the monitors and goals of `t` are those of `s`, and its budgets are those of `s` or more. *Proof.* By
 Lemma U, take a run of `E` in which no name serves two types. Then by induction on it, by the cases of a step of `E`.
 - *A step that touches no forgotten message.* The guards of `E` read the waiting messages at three places: a new message of a key
   that the broker keeps; the bound of the conversations; the places of `max` (A1). The last two count the others alone, and the
@@ -208,7 +214,7 @@ Lemma U, take a run of `E` in which no name serves two types. Then by induction 
   message that `A` forgot is over in `E`, and `A` has the marked step, with the same choices of a `for each`. (In `t` too the name is then at a place of the key's
   type, so R7 offers it.) A key that is not in `wk` is as before. So `A` has the step, with the same event. A value that
   `E` finds only in a forgotten message is new to `A`. `E` then asks no `for each` choice for it, and does not watch it (a watched key is in the monitor, so
-  named: R1); `A` asks, and has the branch "not watched".
+  named: R1); `A` asks, and has the branch "not watched". A take at an index that is not listed: section 2.
 - *A redelivery, or a late copy, of a forgotten message.* If its key is in `t`, R4 offers it: it is not watched, and has no
   other conversation on the port. Else the new key is offered, and names do not count (symmetry of opaque values). The fields: R4
   offers any, or the kind has them. The count: the kind has it (R3), or every number is offered (R2). What `E` knows of a waiting message besides is where the peer's
@@ -227,7 +233,8 @@ Lemma U, take a run of `E` in which no name serves two types. Then by induction 
   A return of a message forgotten whole (`redeliver` or `resend` by R2) has "none" in such a field, as the message had: that is the one value that R2 has to offer.
 - *A redelivery that the `dedup` record answers.* R3: the record comes back with the message. R2: no handler runs and there is no
   event, so `t` stays; after the replies the message waits again, is given up, or is acknowledged, and `t` has each. What `E` has on its way of it are copies, or their replies,
-  on a `dedup` port: no queue counts them, and one before a new message of the key only delays that one in `E`.
+  on a `dedup` port: no queue counts them. One before a new message of the key delays that one in `E`, or is passed for a `reorder`, or freely with `order none`; `t` has nothing to pass. One that is passed, or lies beside the new message, does one thing more: it lets the late `Ack` of the new message come in `E` while that message only waits (rule 10), and `t` has no such step.
+  By the second part of Lemma L such steps are taken out of the run first, so this induction is on a run without them (Lemma M3).
 - *A redelivery of a forgotten message without `dead_letter`.* `A` has no step of its own for it: the message comes back as a new one (R2). When its key is in
   `wk`, that is the marked step of R7, so R7 may not be left out on a port without `dead_letter`. The key alone is kept, and not the body, so `A`
   offers every body, and `E` has one of them. In `E` the redelivery is a copy, which the queue does not count, and in `A` it is not. No step tells: a message that waits has nothing on its way, so this one is
@@ -240,7 +247,7 @@ Lemma U, take a run of `E` in which no name serves two types. Then by induction 
   Where the component may speak first (`Ready ! Hello`), a free place alone would not say that a client may open. But such a port forgets nothing (R1): `t` has the marked message as `s` has it, and the answer is the same. And where the component alone speaks first (`I ! Hello -> H`, `H ? Job -> W`), no client ever opens, so the broker has no message to keep.
 - *A message becomes one that is forgotten.* `t` forgets it too, by the rules, which read nothing but `t`; its key goes to `wk` if it is in `t`. ∎
 
-So `proved` holds for the properties, and `unreachable_goal` holds. That a goal is reached is Lemma X, or Lemma R.
+So `proved` holds for the properties, and `unreachable_goal` holds, once the memo, the bound and the answers taken first are added: Lemmas M1 and M3, and Theorem NB (section 4.1). That a goal is reached is Lemma X, or Lemma R.
 
 **Where a name can be, and what each place does.**
 
@@ -301,7 +308,7 @@ What the search *concludes* from a name being in the state must ask for the type
 nothing else. For `wk` see R7.
 
 **Lemma X (a trace without a return is a run).** Let a trace of `A` have no return: no message of R4 comes back, and no new message has a key of `wk`. Then
-it is a run of `E`, up to names. *Proof.* By induction, with this invariant: `E` is in a state that is `t` and some waiting messages more, and *each of them
+it is a run of `E`, up to names. (That `E` keeps its whole memo and all used keys is Lemma M2.) *Proof.* By induction, with this invariant: `E` is in a state that is `t` and some waiting messages more, and *each of them
 whose key is in the state `t` has its key in `wk`*. It holds at the start.
 - *A message is forgotten.* Its key goes to `wk` if it is in the state (R6).
 - *A key leaves `wk`.* Either its name left the state: then the invariant asks nothing of it, and a later value of `t` that has the same name is another value,
@@ -315,7 +322,7 @@ whose key is in the state `t` has its key in `wk`*. It holds at the start.
   runs end with the same `send_outside_protocol`. Without that condition the component would open a conversation of a key of `wk` in `t`, and end it; the key would leave `wk`, and the next
   message with it would have no mark, while `E` still keeps the first.
 - *The marks of rule 9.* The steps of rules 9 to 11 read the conversation of their message alone, and `t` has it. The marker is read where a return is offered, and nowhere else; the trace has none.
-- *Any other step* reads nothing of the messages that `t` does not have. ∎
+- *Any other step* reads nothing of the messages that `t` does not have, but for the memo and the used keys, which are Lemma M2. ∎
 The messages that `E` still keeps are never sent again there, or given up: nobody obliges the broker, and an unbounded wait is no violation. Where the end of one of them is
 owed, Lemma Q adds it. The old form of this lemma had no `wk`, and took every key of a new message for one that `E` does not keep. That is false for a
 key that only the body of a kept message still names: `A` offered it, `E` keeps a message of it, and a goal that only this step reached was `proved`.
@@ -328,7 +335,7 @@ sent before on that port with the same name, latest first (under R2 and R7 also 
 broker still has of that key); it makes the two names one in the whole trace and runs it with `viz run`, which is `E`. The violation is reported only when `E` gives the same one, and the steps reported
 are those of `E`. When no choice gives a run, the search goes on past it, at most 20 times. At its end, if there was such a
 violation, or a goal that only such a state reached, **the search runs again and forgets nothing**, with the states that are left.
-That second search is `E` with Lemmas C and T alone, so what it finds is a run, and when it ends it has seen every run. When the
+That second search is `E` with Lemmas C and T alone, so what it finds is a run, and when it ends it has seen every run (C and T on one run: Lemma M3, with nothing forgotten). When the
 states run out, the result is the plain state limit. By Lemma X a trace without a return needs no such search, on any port. With time a goal has no trace to try, so a goal that no state without a
 return reached asks for the second search too. ∎ The number of states told after a second search is that of both. As the limit it
 gives the same result, and one less does not. With `--workers` a violation that a worker meets on such a program is looked at
@@ -362,7 +369,7 @@ from a step that spent a `dup` on it until it waits or is gone. Take an answer `
 charged and where the component's part is over. `x` is taken by the broker, or lost, or the run ends first. Move that step, for
 all such answers of `c` in their order, to just after the step in which the component's part ended.
 1. *It is allowed there.* A take needs `x` in its queue, and perhaps a `reorder`; a loss needs a `loss`, or that `x` is late (rule 9), which no step after its sending changes but the end of its message. (Whether a send is left does not matter here: a lost `x` leaves the message waiting, or at its end.) The budgets are for the
-   whole port, and the total is the same.
+   whole port, and the total is the same. A port has at most one budget of each kind, so a step that moves spends the same one as before. The index of a take: section 2.
 2. *The steps passed over do not touch `c`.* There is no other delivery without a `dup` while `x` is there, and no new message of
    its key while the broker has this one. When the entry is gone already (`x` stale) a new message of the key may be passed over,
    which asks nothing of the queue of `x`. (It may also have come before `x` was sent, while the component was still in `c`: it is then on its way in `c`, and
@@ -374,7 +381,7 @@ all such answers of `c` in their order, to just after the step in which the comp
 One event can depend on `x` staying: `queue_full`, when a later answer of `c` finds the queue full. It ends the run, so it is of
 one conversation: the `+ 1`. With `Deliver` the `Ack` and the `Nack` end the component's part and are not counted against the
 queue, so there is none. In the run so made a conversation that does not wait has a place of `max` (rule 3), or is charged, or is
-that one. ∎ Lemma S then maps the run to one of `A`, which has the same conversations that do not wait.
+that one. ∎ Lemma S then maps the run to one of `A`, in which at most those conversations do not wait (Lemma M3).
 
 Where the answers cross there is no bound, and the search may not end (J3). `viz run` has no bound. A port without a broker keeps
 its `max + 1`, where the runtime itself puts off an opening.
@@ -382,7 +389,7 @@ its `max + 1`, where the runtime itself puts off an opening.
 **Lemma T (some answers first).** On a port with the protocol of `Deliver`, in order, with no `dup` left and no time: when the
 component is out of `c`, nothing is on its way to it and one answer `x` is on its way, the search takes "the broker takes `x`"
 alone; with a `loss` left and `x` not stale, that and "`x` is lost"; with `x` late, that and "its time ends" (rule 9); and with a `reorder` left and a mark on the message, also "the broker takes `x` past the marked `Ack`", which spends it: these alone. *Proof.* By steps 1 to 3 of Lemma C whatever
-happens to `x` may happen now, and these are all that can. A run in which `x` stays for ever is a prefix of one in which it is
+happens to `x` may happen now, and these are all that can. (A port has at most one budget of each kind, so a loss or a `reorder` that is moved spends the one it spent before.) A run in which `x` stays for ever is a prefix of one in which it is
 taken. Each such step leaves one answer less on its way, so no cycle has them alone. With a timeline it holds too: such a step
 reads no counter and no value of the timeline and changes none, so it may come before a move or after it. "In order" is that the
 contract does not say `order none`; a `reorder` budget may be left, and changes nothing. A `reorder` takes a message past an older one of its queue, and
@@ -399,7 +406,7 @@ For the same reason, and because it stops at a limit of states, the search may e
 **What is the same, and what is new.** *Two states* that differ by a mark alone are two: it is in the canonical text, in the record of the store and in the signature of layer B. *A copy* that `dup` makes of a late `Ack` has no mark, and the broker takes the first of the two that comes. The search and `viz run` make the marks by the same lines of the step function.
 
 **Lemma W (without `dead_letter`).** On a port with `redeliver` and no `dead_letter`, take a run in which no late `Ack` comes after all (rule 10). There is a run without rules 9 to 11 that has the same events at the same instants, and spends no more of any budget; and an obligation in the last state of the first run is one in the last state of the second. A deadlock in the last state of the first run is one in the last state of the second too, or it is one of a broker that never takes a late `Ack`, where sending the message again does nothing ("Is anything to come?"). So on such a port rule 9 alone gives no new violation but this deadlock, and what else is new are the runs of rule 10.
-*Proof.* Take the first late `Ack` that rule 9 loses, of a job `J` of key `k`. In the new run the broker takes it, so `J` is over there, and the client may send under `k` again. What the first run does with `J` after that is changed as follows; the rest stays.
+*Proof.* (The index of a take: section 2.) Take the first late `Ack` that rule 9 loses, of a job `J` of key `k`. In the new run the broker takes it, so `J` is over there, and the client may send under `k` again. What the first run does with `J` after that is changed as follows; the rest stays.
 1. *A copy of `J` that the component does not handle* (rejected by its protocol, answered from a `dedup` record, or lost) has no event. It is left out, with what was spent on it. On a `dedup` port each later delivery is one of these, since the step that took `J` left a record.
 2. *A copy of `J` that the component handles.* The copies are left out, and just before the delivery the client sends a new message with the fields of `J`, where the message before it of this key is over in the new run; where that one is still kept (it had a `Nack`, or its answer was lost by a `loss`), the broker sends that
    one again, and it has the same fields. The send is possible. The component's side takes the job there, and the client's side is in the same state once it has taken the answers on their way; taking them has no event, needs no budget, and leaves nothing else to wait for, since no contract with a broker lets the client send
@@ -418,6 +425,142 @@ and 600 setups of each kind have been compared since, and 2,400 random programs 
 
 *With a send left (`nk < N`)* rule 9 also adds the runs in which the job comes again more than once after its `Ack`, and at `nk = N` those with the order `!Ack`, `~DeadLetter` of one message.
 
+
+### 4.1 The search as a whole
+
+Lemma S speaks of a run of `E` and of what `A` forgets, Lemmas C and T of runs of `E` alone. The search does all of it at once, and it also drops entries of the memo of the pure externals and used keys, leaves out takes
+(section 2), and stores one state for each canonical form. This section puts them together. "Without a cut" is: no run of a handler asks for a 13th external result. Lemmas N1, N2 and N3 are those of
+[search-forms.md](search-forms.md): a one-to-one renaming commutes with the step; lists without an order may stand in any (with the rule R-agg there, for an aggregate that calls an external that a property names); a dropped entry of the memo changes nothing that can be reached.
+
+**The memo and the used keys.** After each step `A` drops an entry of the memo when an opaque or ordered argument of it is *absent*: nowhere in the state but in the used keys, `wk` and the memo itself. When a message is
+forgotten the test is made once more, so its key and body are gone by then. A used key goes by the same test. `none` and arguments of finite types drop nothing.
+
+**Lemma M1 (Lemma S with the memo).** Without a cut, Lemma S stands for `E` with its whole memo and its whole list of used keys, when "`t` is `s` but for" is read with two clauses more: each memo entry of `t` is one of `s`, and
+each used key of `t` is one of `s`, by the names that relate the two states.
+*Proof.* Those names are one to one on the values that `t` has, and an entry of `t` has only such values. The clauses hold at the start.
+- *A call of a handler.* `s` and `t` run the same handler with the same values. If `t` answers from its memo, `s` has that entry, and the answer is the same. If `t` does not, the answer is free there: take the branch with the
+  answer that `s` has or gets. The entry that `t` adds is then one of `s`.
+- *Which values the memo and the used keys have* is read by the choices of a `for each` and by `new`. For a value that `s` has only there, or in a forgotten message, `t` offers one choice more, and its answer "not watched" is
+  the step of `s`. What is new for `s` is new for `t`.
+- *A message comes back.* It may have a new name in `t` for a value that `s` had all the time. That value was absent in `t`, or its name would have been offered, so no entry and no used key of `t` has the old name.
+- *An entry or a used key is dropped in `t`:* the clauses ask nothing then.
+- *A used key* is read by one guard: a key that closed opens no other conversation, and gets no further message of the client. `t` has fewer of them, so it has each such step that `s` has. `checkState` reads the same guard. The key of a
+  conversation of `t` is present, so it is a used key in `t` exactly when in `s`; and for a new conversation a new key does, in both. (`key fresh` and a broker are never on one port: `type.rr_port_side`.) ∎
+
+**Lemma M2 (Lemma X with the memo).** Without a cut, a trace of `A` without a return is a run of `E` with its whole memo and its whole list of used keys, up to names.
+*Proof.* Add to the invariant of Lemma X: *each memo entry, and each used key, that `E` has and `t` has not has a value that no name of `t` stands for.* As there, a name that comes into `t` anew stands in `E` for a value that `E` never had
+(an ordered one in the same gap: there is room in every gap).
+- *An entry is dropped:* one of its values is absent from `t`, which is the invariant. A value that no name of `t` stands for stays so: what comes into `t` is new to `E` or was in `t`, and nothing takes a value from a forgotten message, since nothing returns.
+- *The choices of a `for each`, and `new`,* ask whether a value is in the state. One that is in `t` is in `E`, and one that comes into `t` anew is new to `E`. So the choices are the same.
+- *A call.* Its arguments are values of `t`, or are made in the step and new to `E`. So an entry of `E` that answers it is one of `t`, and `E` and `t` answer alike or are both free.
+- *A new conversation on a port with `key fresh`:* its key is a value of `t`, so it is a used key of `E` exactly when of `t`. ∎
+
+With a return Lemma R stands as it is: what is reported is what `viz run`, with its whole memo, gives. An answer of the trace that is not the one that `E` remembers refuses that choice of the message, and if none fits the second search decides. That
+search keeps every waiting message, so its values are present, and by Lemma N3 it may drop the entries that it drops.
+
+**What the search leaves on its way.** On a `dedup` port the record can answer a redelivery of a message that `A` has forgotten whole; no handler runs, and `t` stays (Lemma S). `s` then has on its way copies of that message, or their recorded answers, that `t` has not. Call
+them *leftovers*. While the broker has that message, the key is one that `t` has forgotten too, and nothing of it is read in `t`. When it is over, a new message of the key may come, and `t` gets a conversation in which `s` has the leftovers as well. By then all of them are stale. So this is part of the relation of
+Lemma S: *a conversation of `t` is that of `s` without its leftovers*; and a message waits in `t` when in `s` it would without them. What reads a leftover in `s`:
+
+| What reads it | What it does |
+|---|---|
+| the room of a queue, `queue_full` | nothing: a copy is not counted, and a recorded answer is a copy |
+| a redelivery, the give-up, the places of `max` | `s` pays a `dup`, or waits for a place, where `t` does not. So `s` has fewer of these steps, and `t` has as much left of each budget, or more |
+| the order of a queue; the end of the time of a late `Ack` (rule 9); rule 11 | in `s` a leftover may have to go first, or a `reorder` is spent to pass it. In `t` the message behind it is as far in front or further. A stale answer is ignored before rule 11 is asked |
+| its delivery, its take, its loss, its copy | no event and no handler. The record answers, the broker ignores it, and `t` stays |
+| the checks on a state at rest | nothing: with a leftover on its way `s` is not at rest |
+| **a late `Ack` (rule 10)** | **`s` may have it because a leftover is on its way to the component, while in `t` the message waits.** The key is then free in `s` and not in `t` |
+
+The last row is why Lemma L has its second part, and why that part comes first below. A run of 13 steps has it, with `reorder 1` and with `order none`: the search follows that run and has no step for its last one (`test/broker-lemmas.ts`).
+
+**Lemma M3 (C, T and S on one run).** Let a run of `E` have an end: a violation in its last step, a last state in which `checkState` finds a failure, or a goal that is reached. Then `A`, with its bound and with Lemma T, has a run with the same events, but for the give-ups that nobody sees, and the same kind of end.
+*Proof.* (For a state at rest "the same end" is up to the give-ups of Lemma Q.)
+*First* apply the second part of Lemma L. In the run `ρ` so made each late `Ack` that comes after all comes while the component is in the conversation or a delivery of that same message is on its way.
+*Then* apply Lemma C, for one port after the other. At every moment, on each port where the answers do not cross, at most `room` conversations do not wait. (For the second port it only settles answers earlier, which leaves no more conversations on the first.) `ρ` keeps what Lemma L gave it: Lemma C
+moves takes, losses and ends of time of answers, and a late `Ack` only to a moment before the step that sent an answer, or before the delivery that this step took (its point 4).
+*Now* build the run of `A` along `ρ`, and change `ρ` on the way. Let `s` be the state of `E` and `t` that of `A`, related by Lemma S, with the clauses of M1 and with leftovers. In each round one of these happens.
+1. *Lemma T lists nothing in `t`.* Take the next step of `ρ`. Lemma S names the step of `A` for it, or lets `t` stay. The bound does not take that step away: the conversations of `t` that do not wait are such conversations of `s`, and after an opening or a return there are at most `room` in `s`, so `t` had fewer before.
+2. *Lemma T lists steps in `t`,* of the port `p`. No `dup` is left there in `t`, so none in `s`. The conversations of the listed steps do not wait, so `s` has them too, and they are the same but for leftovers. (The word "refused" can differ only at a message that waits or is on its way to the component.) Take among their answers the
+   one, `x` in `c`, that is settled first in the rest of `ρ`: taken, lost, or its time ended; or any one if none is. If leftovers stand before `x` in its queue, the broker takes them now, in their turn. They are stale, so nothing else changes and `t` stays; where `ρ` settles them later, that step goes.
+   - *`x` is settled later in `ρ`.* Move that step to now. Between the two moments nothing touches `c` or needs `x`, which is the proof of Lemma T; and no late `Ack` of `c` comes between them, since by the first part it would need a delivery of its message, and with no `dup` left the broker sends none while `x` is on its way, or `x` is stale and its take
+     changes no mark. The step is one that Lemma T lists in `t`, which has as many `loss` and `reorder` left as `s`, or more; or it is the loss of a stale `x`, and then "the broker takes `x`" does the same and spends nothing.
+   - *`x` is not settled in `ρ`.* Add "the broker takes `x`" now. The rest of `ρ` stays possible, by the same argument, and has the same end: a state with `x` on its way is not at rest, so the end was in the last step or in a read that has no value, and no such end asks for `x`. (`queue_full` does not count an answer that ends the
+     component's part on a port with the protocol of `Deliver`; `too_many_conversations` counts the conversations that the component is in.)
+
+   In both cases the bound still holds in the changed `ρ`: a settled answer leaves `c` waiting or gone, so at each moment no more conversations do not wait than before.
+
+Each round makes one step of `ρ`, which gets longer only by the takes added, at most one for each answer sent. So it ends, with the end of `ρ`. ∎
+
+The choice in 2 is by what `t` lists and not by what `s` would. The two can differ: `t` may have a `dup` left that `s` spent on a message that `t` forgot, and Lemma T then looks at another port in `t` than in `s`. A proof that first gives `ρ` the form of Lemma T and then maps it by Lemma S would fail there.
+
+*The last message of a conversation.* With no `dup` left `A` also drops the last message that is kept for a copy. It is read by `resend` alone, which needs a `dup`; by the choice of a message id, which is a name; and by the rule that keeps a `dedup` record, which keeps it also for the message at the broker and for a copy on its way. So nothing is lost.
+
+**The takes left out under `order none`.** Say that two states are *alike* when they are equal but for the order of the messages in the queues of ports with `order none`, in each conversation and each direction, and for the names of message ids. Lemma R3 of [reorder-takes.md](reorder-takes.md) says that alike states offer alike actions with
+alike results. It reads the rules of the spec without a broker. A port with a broker is one that the component provides, so a copy is not discarded unread, Lemma R5 is not about it, and a message has an id only with `dedup`, on the way to the component. A `reorder` never covers a port with `order none` (`type.reorder_on_order_none`).
+
+**Lemma M4.** Lemma R3 stands for a port with a broker. *Proof.* By what each rule of section 1 reads of a queue.
+
+| Rule | What it reads of a queue | Its place? |
+|---|---|---|
+| 1, a new message | the number of originals, against the contract's `queue` | no |
+| 2, a redelivery | whether both queues are empty, else a `dup` | no |
+| 3, the places of `max` | whether the queue to the component is empty | no |
+| 4 and 6, the `Ack` and the last `Nack` | the message taken; *every* message left becomes stale, and none has its mark any more | no |
+| 5, a `Nack` | the message taken | no |
+| 7, the dead letter | as rule 2; every message left becomes stale | no |
+| 8, a stale message | its own mark, which goes to the conversation when it is a job | no |
+| 9, the time of a late `Ack` ends | the message's own mark. In order it has to be the first; under `order none` any index will do, and it is listed for each | no |
+| 10, the late `Ack` comes | the marks of the kept message, whether the component is in the conversation, whether the queue to it is empty | no |
+| 11, refused, or passed for a `reorder` | the first place, but only on a port in order | not under `order none` |
+
+- *A copy that is taken before its original* (only with `dedup`) is taken as the message, and the original becomes the copy. The two have one text but for the mark of a copy: one id has one body; a message to the component is no late `Ack`; and all of them become stale in one step, after which nothing more is sent of that message but copies of the
+  last message, which is stale too. So taking either gives the same message and leaves the same messages.
+- *The answers.* Two answers of one name in a queue may differ by their marks (a copy, stale, late). All three are in the text, so one index is listed for each.
+- *What a handler sends* goes to the end of a queue, and its mark is read from the conversation, the kept message and the message that the step delivers. `queue_full` counts originals.
+- *A timeout of the contract* takes the component out of the conversation and leaves both queues as they are. *The checks on a state* ask whether a queue is empty, and count originals. ∎
+
+**Lemma M5 (alike states, and what is forgotten).** States that are alike before `A` forgets are alike after. *Proof.* A message waits only when both queues of its conversation are empty, so the same ones wait in both. A key is named or not, and a value present or absent, by the *set* of the values in the state. The text of a kind has no queue: it has
+the names of the answers on record, in the order in which one step sent them. The list of conversations keeps its order, since only messages inside a conversation have moved, and which of several of one kind stay is decided by that list. A `dedup` record stays by a set of ids. ∎
+
+**Corollary (M3 with the takes left out).** Lemma M3 stands for `A` with the list of takes of section 2. *Proof.* With a `reorder`, and where only a text beside its equal is left out, the listed take leaves the same state (Lemma R1). Under `order none` relate `s` and `t` by the relation of M3 *up to alike*: no clause of it reads a place there. A step of `ρ` that takes a
+message at some index has in `t` one that takes a message of the same text, at the index that is listed; by M4 the results are alike, and by M5 they are after forgetting.
+- *Lemma L, second part,* takes an `Ack` from its queue, at whatever index it is. No `reorder` is asked for under `order none`. The relation has leftovers there as in order, and only rule 10 reads them.
+- *Lemma C.* The conversations that do not wait are the same in alike states, so the bound says the same. The step that it moves settles an answer that is in its queue, at whatever index.
+- *Lemma T* looks only at ports in order. Its steps change nothing in the queues of the others, so in alike states it lists the same ones.
+- *Lemma Q and the end:* the checks on a state are alike by M4. ∎
+
+From `A` to `E` nothing is needed: a take that `A` lists is one that `E` lists. (One cost and no fault: an original that became a copy has its keys in another order than a copy that `dup` made, so the step function, which compares texts, may list two takes that are one. The stored form writes the keys in one order, so no state is stored twice for it.)
+
+**What only the search has: kinds, names, lists.**
+
+**Lemma M6 (one text, one message).** Let two conversations of a port wait without a key and have one text of a kind. Then they are equal but for message ids, and no step tells them apart. *Proof.* The text has the peer's side, the message's name, its fields, its mark, its count, whether a last message is kept, and the names of the answers on record. It leaves out:
+- the component's side, the clock of a timeout and both queues: the component is out of the conversation and nothing is on its way, so they are the same in both;
+- *the last message:* it is the one that the broker keeps, since a new one is sent only when the broker keeps none; so its fields are those of the text. It is stale exactly when the last `Nack` was taken, that is, when the count is above `N`;
+- *the word "refused"* and the opaque and ordered fields: taken out before the text is made; *the fields of the answers on record:* made "none" (Lemma D: nothing reads them);
+- *the ids:* only compared, within one conversation and its record. ∎
+
+So it does not matter which of several alike stay, which of them returns, or in what order they are listed. (Which of them stay does decide the order of the records that are left: Lemma M8, and [item3-proof.md](item3-proof.md), section 6.)
+
+**Lemma M7 (names).** Lemma N1 holds for the search's list of actions and for what it forgets, up to which new name is taken. *Proof.* R1 to R7 and Lemma T ask one of three things of a name: whether it is in some part of the state; whether it equals a key or a watched value; whether it is new. A renaming keeps the three. R7 asks for the type of a place too, which a
+renaming keeps. The kinds are sorted and counted by a text with no opaque and no ordered value. The marker of R2 is one bit for a port. Lemma T reads whether queues are empty, marks and budgets. Of the new names a return takes the first for the key; its fields then take any name, that one and other new ones included, so each pattern of equal and different names is
+there once. ∎
+
+**Lemma M8 (lists).** Lemma N2 holds for the list of the conversations of a port, for `wk` and for the list of the `dedup` records. *Proof.* A conversation is found by its key, and one without a key by Lemma M6; `wk` is asked for membership; a record is found by port, key and id. Lemma T lists every conversation that it may, and not the first. ∎
+
+**Theorem NB (the whole search; serial, without `--accelerate`, no limit, no cut).** Let the search of a program with a broker port and without time end.
+1. If it says `proved`, no run of `E` has a failure, and each goal is reached by a run of `E`.
+2. If it reports a failure, a run of `E` has a failure of that kind and property, and the steps given are such a run.
+3. If it says that a goal is not reached, no run of `E` reaches it, and no run of `E` has a failure.
+
+*Proof.* *It says something of the whole search, and there was no second one* (1 and 3). Then every failure that was met had a run, or there was none: with one that had no run the second search follows before a proof, or an unreached goal, is given. Let `E` have a run to a failure. By Lemma M3 with its corollary, and by M6 to M8 for one stored state for each
+canonical form, `A` has a run with the same end, or, for a check on a state at rest, an end that Lemma Q relates. The search would have met it, and has met none. That a goal is reached is Lemma X with M2, or Lemma R. That one is not is Lemma M3 again.
+*It reports a failure in the first search* (2). Earlier failures may have had no run; this one has: without a return Lemmas X and M2 give it, and Lemma Q the give-ups at its end; with a return `viz run` gave it. Nothing is said of the earlier ones, and nothing has to be.
+*A second search runs.* It starts when a failure or a goal has no run, at the end or after 20 such failures. After the first failure without a run in a state the other failing steps of that state are passed over; nothing is concluded from that, since the second search follows. It forgets no waiting message, so it is `E` with the bound of Lemma C, the order of Lemma T and
+the takes left out: Lemma M3 with the identity in the place of Lemma S. No trace of it has a return, so what it reports is a run. ∎
+
+For `--brokers native` the theorem is in item3-proof.md, section 6. The theorem does not say at which level the failure is found (Lemma T takes answers early), and says nothing where the search does not end (J3). What it leaves out is J11.
+
+**What must be looked at again** when it changes: `take`, `timeEnds`, `lateComes`, `passesLate`, the line of rule 11, `gone`, whatever marks one message of a queue and not all (M4); `kindText` (M6); `unwatched`, `hasKey`, `settleFirst` (M7, M8); what a delivery that the record answers leaves on its way (M3).
 
 ## 5. The results that change
 
@@ -618,8 +761,14 @@ property was not affected (Lemma S). R6 keeps the key alone, and by R7 a message
 A again there. The programs are in `test/broker-ledger-programs.ts` ("a key that only a body names" and those after it). Such a goal is now `inconclusive`
 where the second search does not end, which is so when jobs can be refused without a limit.
 
+- **J11, what Theorem NB leaves out** (section 4.1). (1) *Time, dates and timelines.* Lemmas S, X and Q are proved with them, and M1 to M8 not. A goal that only a return reaches asks for the second search there. Solution: to add the clocks to the relation of M3 (Lemma I: no waiting message holds one) and to the renaming of M7. (2) *`--workers`.* Solution: to prove that the
+  parallel search has the output of the serial one, which `test/parallel.ts` and the gate of the workers in `test/broker-ledger.ts` check. (3) *`--accelerate`.* A port with a broker is then searched with item 7's skips, whose theorem does not speak of messages that are forgotten. Solution: the relation of M3 at the state where a period closes. Recommended: (1) first, since the programs with a
+  broker and time are many; then (2). For each of the three the gates of section 8 are what there is, and none has shown a failure.
+
 ## 8. Gates and mutations
 
+- `test/broker-lemmas.ts` holds section 4.1 to the step function. *M4, M5:* states of random walks on ports with `order none`, each beside the same state with its queues in another order; and one run by hand to a stale answer beside a fresh one while the late `Ack` may come, which no walk met. *M7, M8:* states beside the same state with other names and with the search's lists in another order. In both the
+  outcomes of every step are the same. *M3:* on small programs, every state and violation that `viz run` can show, up to a limit, is one that the search shows; and the run of 13 steps that has a late `Ack` where the search has none (Lemma L, second part). With four mutations.
 - `test/f9-prime.ts`: a run for each rule of section 1, step by step; the table of section 5; and 17 mutations of the rules in
   `src/run/step.ts`, each of which fails a run that it names.
 - `test/broker-model.ts` is a second model of the broker, written apart: it gives each message a number, and an answer has the

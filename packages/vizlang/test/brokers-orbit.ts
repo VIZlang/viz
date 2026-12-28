@@ -8,7 +8,7 @@
 //           mode replayed by `viz run`; a violation found at the reference's level; no more states when the graph is whole
 //   orders  the representative itself: on states made at random, and at max 7 to 12 against the reference; its bound
 //   G5      the same output from any order of the conversations, twice, and with two workers
-//   builds  the counterexample's rebuild past a cut and by the pairs of 9.1
+//   builds  the counterexample's rebuild past a cut, by the pairs of 9.1, and in the stored order of 9.2
 //   mutations 1, 2, 7, 13 and 15 of section 14, and more, each on the program that shows it (10 is in brokers-native.ts: G0)
 //   tsx test/brokers-orbit.ts [--from N] [--count N] [--max-states N] [--nodes N]
 import { arranger, orbitHooks, orbitStats } from "../src/check/broker-orbit.js";
@@ -42,6 +42,17 @@ const alive = (p: Program, name = p.name): Program => load(name, sub(p.svc, ["se
 const level = (p: number, q: number) => alive(load(`a state's violation and a step's at one level (${p} then ${q})`,
   sub(worker(R, "  property c: after jobs!Nack never jobs@Inv\n", "", MAX2), ["type Body = opaque", "type Body = int[9..10]"], ["  message Job(b: Body)", "  read Inv: int[0..9]\n  message Job(b: Body)"]),
   handler(`if c == 0 { c = 1  f = b } else { if c == 1 { c = 2  if f == ${p} and b == ${q} { send jobs[m]!Nack }  if f == ${q} and b == ${p} { n = 0 } } }`, "  var n: int[0..1] = 1\n  var c: int[0..2] = 0\n  var f: Body = 9\n  read Inv = 1 / n\n")));
+const REFUSES = "  protocol { initial Ready  Ready ? Job -> Working  Working ! Ack -> Done  Working ! Nack -> Ready } }\ncontract Adm { message Go  queue 1  protocol { initial I  I ? Go -> I } }\n";
+/** jobs refused one by one, each with the body that `w` says (`t` or `f`), and then a message that a property forbids */
+const records = (w: string): Program => load(`records: jobs refused in the order ${w}`, `type K = opaque\ncontract Deliver { key m: K  message Job(b: bool)  message Ack  message Nack  queue 1${REFUSES}contract Bell { message Gone  queue 1  protocol { initial I  I ! Gone -> E } }
+service W { provides jobs: Deliver max 2 dedup  provides bell: Bell  provides adm: Adm  faults { redeliver on jobs, dead_letter 2 on jobs }  property p: never bell!Gone  property z: at_most 9 jobs~DeadLetter }`,
+  `component C for W { var n: int[0..${w.length}] = 0  on jobs[m]?Job(b) { ${[...w].map((c, i) => `if n == ${i} { if ${c === "t" ? "b" : "not b"} { n = ${i + 1}  send jobs[m]!Nack } } else {`).join(" ")} ${"}".repeat(w.length)} }  on adm?Go { if n == ${w.length} { send bell!Gone } } }`);
+/** a job refused, delivered again and kept without an answer; then five refused, all alike but the second; then the message that a property forbids */
+const keptFirst = load("records: a job kept, and five refused in the order ftfff", `type K = opaque\ncontract Deliver { key m: K  message Job(b: bool)  message Ack  message Nack  queue 1${REFUSES}contract Bell { message Gone  queue 1  protocol { initial I  I ! Gone -> E } }
+service W { provides jobs: Deliver max 3 dedup  provides bell: Bell  faults { redeliver on jobs, dead_letter 2 on jobs }  property p: never bell!Gone  property z: at_most 9 jobs~DeadLetter }`,
+  `component C for W { var n: int[0..8] = 0  var held: K  on jobs[m]?Job(b) { ${[..."rRftfff"].map((c, i) => `if n == ${i} { if ${c === "t" ? "b" : "not b"}${c === "R" ? " and m == held" : ""} { n = ${i + 1}  ${c === "r" ? "held = m  " : ""}${c === "R" ? "" : "send jobs[m]!Nack "}} else { n = 8  send jobs[m]!Ack } } else {`).join(" ")} if n == 7 { n = 8  send bell!Gone } else { send jobs[m]!Ack } ${"}".repeat(7)} } }`);
+const answersTwo = load("Ack and Nack: one step answers two jobs", `type K = opaque\ncontract Deliver { key m: K  message Job  message Ack  message Nack  queue 1${REFUSES}service W { provides jobs: Deliver max 2  provides adm: Adm  faults { redeliver on jobs }  goal g: reach jobs!Ack }`,
+  "component C for W { var n: int[0..2] = 0  var held: K  on jobs[m]?Job { if n < 2 { n = n + 1  if held == none { held = m } else { send jobs[held]!Ack  send jobs[m]!Nack  held = none } } }  on adm?Go { } }");
 const directed: Program[] = [
   load("two entries of a set with no name", worker(R, "", "", MAX2), handler("if size(held) == 0 { add m to held  last = m } else { if size(held) == 1 { if m in held { } else { add m to held  last = m  send jobs[m]!Nack } } else { if last != none { last = none  send jobs[m]!Nack } else { send jobs[m]!Nack  send jobs[m]!Nack } } }", "  var last: MsgKey\n  var held: set MsgKey max 2\n")),
   load("a run cut in one order of a set", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = int[2..5]"], ["external ok(b: Body): bool", "external ok(n: int[0..12]): bool"]),
@@ -71,6 +82,12 @@ const directed: Program[] = [
   load("a loop whose order does not matter", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = int[0..0]"]), handler("if size(held) < 2 or m in held { held[m] = { n: 0 } }  for x in held { held[x].n = 1 }  send jobs[m]!Ack", "  var held: map MsgKey -> { n: int[0..1] } max 2\n")),
   load("no reply, max 3, with a timer", sub(worker(R, "", "", "provides jobs: Deliver max 3"), ["  external", "  time { timer lag 1ms }\n  external"]), "component W for Worker { timer T  on T { }  on jobs[m]?Job(b) { start T after 5ms } }"),
   alive(load("no reply, max 2, with a timer", sub(worker(R, "", "", "provides jobs: Deliver max 2"), ["  external", "  time { timer lag 1ms }\n  external"]), "component W for Worker { timer T  on T { }  on jobs[m]?Job(b) { start T after 5ms } }"), "no reply, max 2, with a timer, and another client"),
+  // the order of the conversations decides which one of four alike messages stays, and so the order of the `dedup` records (item3-proof.md, 9.2)
+  ...["ffftf", "fftff", "ftfff"].map((w) => records(w)),
+  // ... and the steps after that one show the conversations in the order in which they came
+  keptFirst,
+  // one step answers two conversations: the search takes first the answer of each, and not only of one
+  answersTwo,
   load("a timeout in the contract", sub(worker(R, "", "", MAX2), ["type Body = opaque", "type Body = int[0..0]"], ["Ready   ? Job  -> Working", "Ready   ? Job  -> Working\n    Working after 10ms ! Nack -> Done"], ["  external", "  time { timer lag 1ms }\n  external"]), handler("")),
 ];
 const extra: Program[] = []; // the programs of the sections below
@@ -387,7 +404,7 @@ console.log("[mutations; each must fail on the program that it names]");
     { name: "natively, a program with a timeline is proved at once", file: K, from: "  if (!timed) internState(stands(init), -1, 0);\n", to: "  if (orbit && lined) return { result: \"proved\", states: 0, transitions: 0 } as never;\n  if (!timed) internState(stands(init), -1, 0);\n", gate: "modes", by: "a timeline, two Nacks" },
     { name: "natively, a program with a date clock is proved at once", file: K, from: "  if (!timed) internState(stands(init), -1, 0);\n", to: "  if (orbit && sem.clocks) return { result: \"proved\", states: 0, transitions: 0 } as never;\n  if (!timed) internState(stands(init), -1, 0);\n", gate: "modes", by: "a date clock, two Nacks" },
     { name: "natively, a program with time stops at once", file: K, from: "  if (!timed) internState(stands(init), -1, 0);\n", to: "  if (orbit && timed) return budgetResult();\n  if (!timed) internState(stands(init), -1, 0);\n", gate: "modes", by: "a timer beside the port" },
-    { name: "natively, everyOrder is not read", file: K, from: "...(opts.everyOrder ? {", to: "...(opts.everyOrder && !opts.brokers ? {", gate: "everyOrder", by: "a loop whose order does not matter" },
+    { name: "natively, everyOrder is not read", file: K, from: "everyOrder: !!opts.everyOrder, asked,", to: "everyOrder: !!opts.everyOrder && !opts.brokers, asked,", gate: "everyOrder", by: "a loop whose order does not matter" },
     { name: "a rule that reads the place of a conversation, with workers", file: S, from: "for (const c of cs) if (!this.nameless(i, c) && this.again(", to: "for (const c of cs.slice(0, 1)) if (!this.nameless(i, c) && this.again(", workers: true, gate: "self, with workers", by: "table: case broker, max 2" },
     { name: "2: the signature names the values as the stored order does", file: O, from: 'x[0] === "#" ? "#"', to: 'x[0] === "#" ? x', also: [["return JSON.stringify([c.mv,", "return JSON.stringify([c.k, c.mv,"]], gate: "graph", by: "no reply, max 2" },
     { name: "the signature without the mark of a message given up", file: O, from: ", c.gu ?? 0]", to: "]", gate: "synthetic", by: "no reply, max 2" },
@@ -402,6 +419,10 @@ console.log("[mutations; each must fail on the program that it names]");
     { name: "none (the control, with workers)", file: P, from: KEY, to: KEY, workers: true, gate: "workers", by: "table: case broker, max 2" },
     { name: "13: the workers' key and options without the mode", file: P, from: KEY, to: "JSON.stringify([service, component],", also: [[OPTS, "noSplit: opts.noSplit }"]], workers: true, gate: "workers", by: "table: case broker, max 2" },
     { name: "the workers' options without the mode, which the key refuses", file: P, from: OPTS, to: "noSplit: opts.noSplit }", workers: true, gate: "workers", by: "table: case broker, max 2" },
+    { name: "only the first of the answers taken first is offered", file: S, from: "if (all.length) return all;", to: "if (all.length) return all.filter((x) => (x as { key?: unknown }).key === (all[0] as { key?: unknown }).key);", gate: "self", by: "Ack and Nack: one step answers two jobs" },
+    { name: "the rebuild does not look again in the stored order", file: K, from: "if (r.got || !orbit || !cur.dd?.length) return r;", to: "return r;", gate: "modes", max: 20_000, by: "records: jobs refused in the order ftfff" },
+    { name: "the rebuild leaves the conversations in the stored order", file: K, from: "return { ...s, got: { ...s.got, n: inOrderOf(s.got.n, ran) } };", to: "return s;", also: [["cur = inOrderOf(cur, ran);", ""], ["raw = inOrderOf(raw, ran);", ""]], gate: "modes", max: 20_000, by: "records: a job kept, and five refused in the order ftfff" },
+    { name: "the self-check reads the order of the records", file: K, from: "canonical(recordsInOrder(n, colls, owidth), colls, owidth).key", to: "canonical(n, colls, owidth).key", gate: "self", by: "records: jobs refused in the order ffftf" },
     { name: "15: raw ordered values in the signature", file: O, from: '? `~${rank(x)}`', to: "? x", gate: "graph", by: "two ordered bodies held" },
     { name: "a rule that reads the place of a conversation", file: S, from: "for (const c of cs) if (!this.nameless(i, c) && this.again(", to: "for (const c of cs.slice(0, 1)) if (!this.nameless(i, c) && this.again(", gate: "self", by: "table: case broker, max 2" },
   ];

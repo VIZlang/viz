@@ -141,11 +141,14 @@ faults { loss any on be, dup 1 on cli, reorder 2 } // 0.1
 - Each port has at most one budget of each kind. Writing a 0.x fault twice keeps the last one, as in 0.x.
 - A proof holds for the budgets declared, and says so: `proved` gains the key `faults`, one entry per budget,
   such as `{"fault": "loss", "budget": "any", "ports": ["be"], "text": "any number of losses on be"}`.
-- **Reordering changes no verdict,** but on a port with `dead_letter` whose contract takes a `Nack` after an `Ack`: there
-  the reply that the broker takes first decides ("Brokers"). Elsewhere, a message that the protocol gate accepts out of order makes a sequence that
-  the peer, which follows the same contract, could also have sent in order; one the gate rejects changes nothing
-  (the sender gets an error). So `reorder` and `order none` give the same verdict as the queue in order. They are
-  there for time (F5), where the order of arrival will matter, and for the runtime, which must then not conclude from a
+- **What reordering changes.** A message that the protocol gate accepts out of order makes a sequence that a peer that had
+  taken every answer could have sent in order. So, in a service without a `broker`, what the component does with reordering it also
+  does without: the same events, sends, errors and values, and a program that is proved in order can fail with reordering in three ways only.
+  `queue_full`: the peer has not taken the answers that wait for it. `obligation` (`after … respond …` without `within`) and
+  `deadlock`: a message rejected because it came too early never comes again, as if it were lost, and a peer ignores an answer that it
+  takes too early. A failure in order is one with reordering too. The proof is in
+  [design/reorder-takes.md](design/reorder-takes.md) (Lemma R4). With a `broker` that is not claimed. On a port with `dead_letter` whose
+  contract takes a `Nack` after an `Ack`, the reply that the broker takes first decides ("Brokers"). The runtime must not conclude from a
   message that the peer took what was sent before another one: it counts, of each kind, how many the peer may still have to
   take ("In flight", under "The runtime").
 - A lost request or reply on a `requires` port leaves the component waiting: `after A respond B` fails with
@@ -568,21 +571,27 @@ var used:  set K max 16
   - `for x in c { … }` runs its body once per key (or element) present when the loop starts; `x` cannot be
     assigned.
 - **Expressions.** `m[k].f`; `e in c`; `size(c)`; `exists x in c: e`, `all x in c: e`, `count x in c: e`, and
-  `sum x in c: e where w` (the sum of `e` over the entries where `w` holds; `where` is optional). An aggregate has
-  no side effect and reads every entry, in any order: its value and its errors do not depend on the order. A sum is
+  `sum x in c: e where w` (the sum of `e` over the entries where `w` holds; `where` is optional). An aggregate changes
+  no variable and reads every entry, also when the first ones decide the result, so its value does not depend on the order
+  of the entries, nor does whether it has an error (which of two errors comes first may). An external called in its body is
+  another matter: each call is an event, and the calls come in the order of the entries, which a property of the outcomes can
+  see. A sum is
   exact: its terms are added as whole numbers of any size and the total is rounded once to a number (exact up to
   2^53), so that values beyond 2^53 do not make it depend on the order of the entries.
 - **Runtime errors.** Reading or changing a field of an absent key (`'m' has no entry for key "#1"`); a key that
   is none; a value outside its field's type; and inserting into a full map or set, `capacity_exceeded: 'm' is
   full (max N)`. Each is a `runtime_error` with its line, as a range error is.
 - **Order.** A collection keeps the order its entries were inserted in (a replaced entry keeps its place); the
-  runtime's `for` follows it. The language does not promise it: the checker explores every order of a `for`, so a
-  program whose result depends on the order has its violation found. One order is enough when the body commutes,
-  which the typechecker decides on the syntax: it only writes fields of `c[x]`, reads `c` only as `c[x].f`, sends
-  nothing, calls no external, makes no `new` and starts no timer.
+  runtime's `for` and aggregates follow it. The language does not promise it: the checker explores every order of a `for`
+  and of an aggregate, so a program whose result depends on the order has its violation found. One order is enough when
+  the body commutes, which the typechecker decides on the syntax. That of a `for` commutes when it only writes fields of
+  `c[x]`, reads `c` only as `c[x].f`, sends nothing, calls no external, makes no `new` and starts no timer; that of an
+  aggregate (its `where` included) when it calls no external that a property names and makes no `new`.
 - `act` gains `order` (`{"type": "deliver", "port": "cli", "order": [1]}`): for each loop of the step whose body does
-  not commute, the index, among the entries not visited yet (in the collection's order), of the next one; an index
-  not listed is 0. Collections show in `variables` as lists: a map as `[[key, {field: value, …}], …]`, a set as
+  not commute (a `for` or an aggregate; in the order in which the handler runs them, one inside another
+  once for each time it runs), the index, among the entries not visited yet (in the collection's order), of the next one; an index
+  not listed is 0, the collection's order. `viz run --seed` chooses no order: its random steps take the collection's, as the runtime.
+  Collections show in `variables` as lists: a map as `[[key, {field: value, …}], …]`, a set as
   `[element, …]`.
 
 ### Instants and timers in entries
@@ -623,14 +632,34 @@ on holds[h].ttl { remove holds[h] }
 
 - A program with a collection is checked by the search over the step function (as programs with keys are). The
   canonical form of a state sorts the entries of each collection by their content, each opaque value replaced by
-  its canonical name if it has one already, else by "unnamed"; ties keep their place. Since every order of a loop
-  is explored and aggregates read every entry, a sorted state has the same futures. The form is partial (two
-  symmetric states may stay apart), which costs states, never exactness.
-- Cost: the product of the entries' states, divided by the symmetry the sort recovers; a loop whose body does not
-  commute costs up to n! orders for n entries.
+  its canonical name if it has one already, else by "unnamed"; ties keep their place. A sorted state
+  has the same futures, since the order of the entries is seen by nothing that is not explored in every order: see
+  below. The form is partial (two symmetric states may stay apart), which costs states, never exactness.
+- Cost: the product of the entries' states, divided by the symmetry the sort recovers. A loop or an aggregate whose
+  body does not commute costs up to n! orders for n entries, times 2 for each call to an external (its two results),
+  inside one step; one loop inside another multiplies them. With one call for each entry, that is 48 runs for three
+  entries, 3,840 for five and 645,120 for seven; a run has at most 12 external results.
+  `--max-states` counts states, and not these runs. One step lists at most 1,000,000 runs, or `--max-states` when that is given and larger; past it the result is
+  `inconclusive`, with the code `limit.step_runs`, and the reason names the action. To have fewer: a smaller `max`; or, for an aggregate, the
+  calls made elsewhere, one entry at a time (when the entry is put in, its answer kept in a field, so that the aggregate
+  reads the field and calls nothing).
+- **Why the order can be forgotten.** What reads a collection is a lookup (`m[k].f`, `e in c`), `size`, an insertion or a
+  removal, which depend on the keys and their number; the timers of the entries, each an action of its own, so that those due at
+  one instant fire in every order; a `for`; and an aggregate. A collection is not a value: it is not sent, compared, or given to
+  an external or a property. A `for` or an aggregate whose body does not commute is explored in every order. In a `for` whose
+  body commutes, each round reads and writes the entry of its own key and nothing that another round writes, so the state after
+  it is the same. In an aggregate whose body commutes, the term of an entry is a function of the entry, of what the handler does
+  not change meanwhile, and of the results of the calls made for that entry; `exists`, `all`, `count` and the exact sum do not
+  depend on the order of the terms. Its calls are to externals that no property names, so no property, goal or `only if` reads
+  them. Take a run with one order, and give each entry the same results in another order: that is a run too, since the
+  search lists every result of every call (of a `pure` external, one result for each list of arguments, whichever entry asks
+  first), and it has the same terms, the same value and the same state after it (the results kept for `pure` externals are
+  a table, whose order nothing reads). If some entry gives a runtime error, there is a run that ends in one in every
+  order, a violation of the same kind; its text and code can be those of another entry, and the calls listed before it others.
 - `test/differential/run-collections.ts` compares the checker with a concrete explorer that neither sorts nor
-  renames and explores every order of every loop, and the checker with itself exploring every order: the same
-  verdicts, and with itself the same counts and counterexamples.
+  renames and explores every order of every loop and aggregate, and the checker with itself exploring every order: the same
+  verdicts, and with itself the same number of states and the same counterexamples. With `--calls`, the programs have aggregates that call
+  externals, and properties of the outcomes.
 
 ## Arithmetic (0.1)
 
@@ -794,7 +823,8 @@ component C for S {
   such comparisons). A program without such comparisons is not split, and its counts are those it had before. The argument that this is exact is docs/design/at14-proof.md.
 - `test/differential/run-timed.ts` compares the checker with a region-graph explorer on random timed programs
   with constants up to 3 ms, about half of them comparing two stored instants: the same verdicts, and on proved
-  programs the same reachable discrete states.
+  programs the same reachable discrete states. With `--reorder` the programs take messages out of order: the same
+  verdicts, with an explorer that lists every message of a queue.
 
 ## Dates (0.1)
 
@@ -1435,8 +1465,10 @@ Each rule applies to one port at a time, for every port of the service.
 With the 0.1 faults (see "Faults"), rules 6 to 8 use the budget of their kind that covers the port, and:
 - **Out of order.** Rules 2 to 5 may take any message of the queue, not only the first, under `order none`, or
   with a `reorder` budget left on the port: taking one that is not first spends one fault. The step's `act` has
-  `index`, the message's position (1 for the second). A copy that arrives before its original is the message,
-  and the original, still in flight, becomes the copy.
+  `index`, the message's position (1 for the second). On a `requires` port and, for the messages to the component,
+  on a `dedup` port, a copy can be told apart: one that arrives before its original is the message, and the
+  original, still in flight, becomes the copy. Elsewhere nothing tells the two apart: the copy is one more message,
+  and the original keeps its place among the `queue` messages until it arrives.
 - **Requests, reads and senders (0.1).** A port with a request/response contract changes rules 4 and 5.4, and the client
   of a contract with reads has one more action (`{"type": "read", "port", "read", "values"}`): see "Requests, reads and
   senders".
@@ -1709,10 +1741,11 @@ or reads (on a `requires` port) is refused (see "Requests, reads and senders").
   `RuntimeError` with the code `runtime.module_version` (`values`: `module`, `runtime`). The generated code calls the
   runtime's helpers as the generator of its version wrote them, so after an upgrade of vizlang generate the module
   again (`viz gen`) from the same sources.
-- **The order of a `for`.** The generated code visits the entries of a collection in the collection's order (the
+- **The order of a `for` and of an aggregate.** The generated code visits the entries of a collection in the collection's order (the
   order of insertion), the canonical order: it is one of the orders `viz check` explores, so every run of the code is
   a run of the model. It does not take `viz run`'s `order` (the `order` of `act`, "Maps, sets and loops"); a trace
-  that picks another order for a loop whose body does not commute is a run of the model, not of the generated code.
+  that picks another order for a loop or an aggregate whose body does not commute is a run of the model, not of the
+  generated code.
   The statement that the generated code computes `viz run`'s step function (PO17) is made for the canonical order.
 - **Agreement with the checker** (0.2, PO17). Each handler of the module gives what the interpreter gives on the same
   variables, message, external answers and clock: the same variables (compared strictly: never `-0` for `0`), the

@@ -10,6 +10,10 @@ breaking changes.
 
 ### Fixed
 
+- **`viz check --brokers native` could stop with an internal error on a program that has a violation.** On a `dedup` port with `redeliver`, `dead_letter` and
+  `max` above 1, when four or more jobs that are alike wait at the broker and another one was refused among them, the search found the violation
+  and could not rebuild its counterexample ("the replayed state at step ... differs from the state found by the search"). It does now. No verdict was wrong,
+  and the default mode was not concerned.
 - **A message that was never sent could count as taken by the peer.** The next message of a peer shows that it took what was sent before, so the
   runtime takes that off the queue. It did so also with messages that still waited behind one with no answer: they were never sent, and nothing said so. For example, a
   worker that sends progress and then `Ack`, whose broker sent the next job while the progress was on its way. They stay on the queue now, and are sent.
@@ -36,6 +40,36 @@ breaking changes.
   no `dup`: a sender that wants the message taken sends it with a new id. Only senders outside VIZ are concerned: a component cannot send a
   timeline value in 0.1.
   The runtime holds no message past the queue any more after such a rejection: the step that would send it is refused with `queue_full`.
+- **`viz check` could say `proved` of a program with a violation, when an external is called inside `exists`, `all`, `count` or `sum`.** Each
+  call is an event, and the calls come in the order of the entries of the map or set. The search explored every order of a `for`, but took an
+  aggregate in the one order in which it stores the entries, sorted. So a property of the outcomes, such as `after ok(_) is true never
+  non(_) is true`, could be broken by a run that was never looked at; in some programs the check ended in an internal error instead ("the
+  replay does not reproduce the violation"). Now an aggregate whose body calls an external that a property names, `pure` or
+  not, is explored in every order, as a `for` whose body does not commute, and `order` in a trace's `act` has its choices, in the
+  order in which the handler runs the loops. A program is touched only with such an aggregate over a collection that can hold two
+  entries; when no property names the external, nothing sees the order, and the counts are what they were. Its verdict can change
+  from `proved` to a violation, or a violation to a shorter one. **It costs time:** n entries have n! orders, times 2 for each
+  call, inside one step, which `--max-states` does not count: with one call for each entry, 48 runs for three entries, 3,840 for
+  five, 645,120 for seven (about a minute). A smaller `max` helps, or the answer kept in
+  a field of the entry when it is put in, so that the aggregate calls nothing. A trace saved with an `order` for a `for` that runs
+  after such an aggregate, or that contains one, needs the choices of the aggregate too, in their place. All releases since
+  0.1.0 have the fault. The spec said that an aggregate has no side effect; it is corrected.
+- **A step with too many runs ends the search instead of holding it for hours.** One step (one action in one state) lists at most
+  1,000,000 runs, each an order of the entries of its loops and aggregates with a result for each call, or `--max-states` when
+  that is given and larger. Past it the result is `inconclusive` with the code `limit.step_runs`, and the reason names the action. A `for` whose body does
+  not commute is bounded too: a program with a loop over ten entries, or
+  over eight with a call each, that ended after many minutes may need a larger `--max-states`.
+- **`viz check` could say `proved` of a program with a violation, on a port with a `reorder` budget.** Of the messages that may be taken before older
+  ones, the search left out each whose text was that of any earlier one in its queue. With another message between the two, taking one or
+  the other leaves the rest in another order: from `M N M N`, one leaves `M M N` and the other `M N M`. Runs were so not looked at, and a violation that only
+  they reach was missed, or found later than its shortest run. Now a message is left out only when the one just before it is equal to it. A program is touched only with
+  `reorder N`, a queue with three or more messages of which two equal ones stand apart, and such a run; `order none` was right, and
+  so was every program without either form. A verdict can change from `proved` to a violation and from a violation to a shorter one, and `states` and
+  `transitions` of such a program can change: with more of them, a search near `--max-states` can end `inconclusive`. `viz run` now accepts such a take in a trace, and `--seed` draws from the longer list. All releases since 0.1.0 have the fault.
+- The spec said that reordering changes no verdict. That is false: `queue_full`, `obligation` and `deadlock` can come from it alone (docs/spec.md, "Faults"). The
+  checker already found them; the text and the test that asked for the contrary are corrected.
+- The spec said that a copy that arrives before its original is the message, and the original becomes the copy. That is so only where the two can be told apart: on a `requires`
+  port, and for the messages to the component on a `dedup` port. Elsewhere the original keeps its place in the queue, as the checker and the runtime have it. The text is corrected.
 - A commit of either store reads the caller's transaction once, before anything changes. The storage engine read it again after its frame was on disk: with one
   that gave something else then, or threw, the next commits went on from another state than the log's, and the next run could refuse the log. The runtime's own
   transactions never change, so no instance served by `serveDurable` is touched by this. A transaction whose commit id or key to delete is not a string, or

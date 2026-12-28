@@ -554,8 +554,8 @@ models a user's component can be checked against, not infrastructure VIZ runs (D
   writes to two stores can be stated and their races found; both are corpus examples. Check: ES (N8). Target 0.4.
   P0. Deps: N8. Status: gap.
 - **D-CON-4, causality.** The trace checker computes happens-before; a property can state causal delivery; a causal
-  delivery mode, if offered, is proved. The spec's "Reordering changes no verdict" is stated as a fact about one queue,
-  not about messages that travel by different paths. Check: ES + WP. Target 0.4 (property), 1.0 (mode). P1. Deps:
+  delivery mode, if offered, is proved. The spec's "What reordering changes" is stated of one queue,
+  not of messages that travel by different paths. Check: ES + WP. Target 0.4 (property), 1.0 (mode). P1. Deps:
   N8. Status: gap.
 - **D-CON-5, ordering scope declared.** Each native service's contract states its ordering scope (per queue, per group
   key, per partition) and its consistency model as fields; a property that needs an order beyond the scope is refused

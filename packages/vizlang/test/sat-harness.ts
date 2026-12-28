@@ -26,7 +26,8 @@ import { random } from "./sat-cnf.js";
 import { checks } from "./sat-lib.js";
 
 const { line, end } = checks();
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-harness-"));
+// (the real path: on macOS the folder is behind a link, and a process that has gone into it is told the real one)
+const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "viz-harness-")));
 process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
 const problems = gate();
 // a script as a process, on a folder without a file; it is looked at with the other command lines

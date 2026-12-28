@@ -835,11 +835,37 @@ export function rests(n: number, Sem: typeof Semantics = Semantics, hooks = sear
 export function wide(n: number, Sem: typeof Semantics = Semantics, hooks = searchHooks): string | null {
   const { p: q, contract } = setup(n + 10_000), { rnd } = random(n + 77), kind = n % 4;
   const p: Setup = kind === 0 ? { ...q, keys: 2 + rnd(2), max: 1, bodies: 1, dup: rnd(2), loss: rnd(2), orderNone: false, queue: 1, dedup: false } : kind === 3 ? { ...q, limit: 1 + rnd(2), orderNone: false, reorder: 1, dup: 1, loss: 0, queue: 2, keys: 1, bodies: 1, dedup: false } : { ...q, orderNone: true, bodies: 2, keys: 1, loss: 0, ...(kind === 1 ? { queue: 2, dup: rnd(2), dedup: rnd(4) === 0 } : { queue: 1, dup: 1, dedup: true }) };
+  return traces(p, `${contract}, wide ${n}`, Sem, hooks);
+}
+/** The same with a `reorder` of one, a queue of four places and jobs of two texts: the search leaves out a take whose message has the text of the one
+ *  just before it (`apart`), but never the second of the queue, which shows the broker whether an answer came in its turn. */
+export function ordered(n: number, Sem: typeof Semantics = Semantics, hooks = searchHooks): string | null {
+  const { p: q, contract } = setup(n + 20_000), { rnd } = random(n + 99);
+  return traces({ ...q, orderNone: false, reorder: 1, queue: 4, bodies: 2, keys: 1, dup: rnd(2), loss: 0, dedup: rnd(3) === 0 }, `${contract}, ordered ${n}`, Sem, hooks);
+}
+/** In those setups, wherever the first two messages of a queue have the same text and a `reorder` is left, the second is listed too; but not where the search takes an answer first and alone (Lemma T). */
+export function seconds(n: number, Sem: typeof Semantics = Semantics, met = { n: 0 }): string | null {
+  const s = source({ ...setup(n + 20_000).p, orderNone: false, reorder: 1, queue: 4, bodies: 1, keys: 1, dup: 1, loss: 0, dedup: false }), x = new Explorer(load("a setup", s.svc, s.comp), Sem), seen = new Set<string>(), todo = [x.initial()];
+  while (todo.length && seen.size < 1_500) {
+    const f = x.form(todo.shift()!), at = JSON.parse(f.key) as State;
+    if (seen.has(f.key)) continue;
+    seen.add(f.key);
+    const next = x.successors(at), i = x.sem.ports.findIndex((q) => q.name === "jobs");
+    if (next.length === 1 && next[0].a.type === "env_receive") { if (next[0].out.k === "edge") todo.push(next[0].out.to); continue; }
+    for (const c of (x.sem as unknown as { budget(s: State, n: string, i: number): number }).budget(at, "reorder", i) >= 0 ? at.cv![i] : []) for (const [type, q] of [["env_receive", c.co], ["deliver", c.ci]] as const) if (q.length > 1 && JSON.stringify(q[0]) === JSON.stringify(q[1])) {
+      met.n++;
+      if (!next.some(({ a }) => a.type === type && "index" in a && a.index === 1)) return `seconds ${n}: ${type} of the second of ${JSON.stringify(q)} is not listed`;
+    }
+    for (const { out } of next) if (out.k === "edge") todo.push(out.to);
+  }
+  return null;
+}
+function traces(p: Setup, name: string, Sem: typeof Semantics, hooks: typeof searchHooks): string | null {
   const s = source(p), was = hooks.forget;
   hooks.forget = false;
   try {
     const a = new Broker(p), b = new Steps(p, new Explorer(load("a setup", s.svc, s.comp), Sem)), quiet = <S>(xs: { to: S | null; events: string[] }[]) => xs.filter((x) => !x.events.includes("deadlock"));
     const d = compare({ initial: () => a.initial(), key: (x) => a.key(x), steps: (x) => quiet(a.steps(x)) }, { initial: () => b.initial(), key: (x) => b.key(x), steps: (x) => quiet(b.steps(x)) }, 9, 250, 8_000);
-    return d === null || d === "a limit" ? null : `${contract}, wide ${n}: '${d.trace}' of the ${d.only === "first" ? "model" : "step function"} only`;
+    return d === null || d === "a limit" ? null : `${name}: '${d.trace}' of the ${d.only === "first" ? "model" : "step function"} only`;
   } finally { hooks.forget = was; }
 }

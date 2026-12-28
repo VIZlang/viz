@@ -1741,8 +1741,8 @@ does until the delivery, so the trace without them is tried, and kept only when 
 want of budget). So is a copy whose delivery changes nothing, with the `dup` or `resend` that made it (Lemma N): its
 delivery rejected, as `viz run` runs the trace, or the trace's last step refused for a violation. A refusal beyond
 `max` is not one (its event `~Refused` is observed by the properties). Without the copies left out, two messages of a queue
-may have the same text where `ρ` told them apart: `ρ'` delivers the first of them, the one that the model lists, and the
-state is the same. A run whose network duplicates a message
+may have the same text where `ρ` told them apart: `ρ'` delivers the one that the model lists, and the state is the same. That is the first of them under
+`order none`, and with a `reorder` budget the first of those that stand together with it (reorder-takes.md, Lemmas R1 to R3). A run whose network duplicates a message
 of the component (a `dup` on a queue from the component) on a port whose budget the runtime's copies spend is outside
 EA6, and is excused only then: any other refusal in a run without such a copy fails G1', with what `viz run` said, and
 where `σ` was tried, with what differs in it. A replay counts only when it reaches the end of `ρ'`:

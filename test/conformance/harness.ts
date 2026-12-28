@@ -908,9 +908,9 @@ export type Extended =
  * be a run of the model (`extendedRun` tries it, and keeps it only when it is). A copy the network made whose delivery
  * changed nothing (`noop(k)` of its delivery's step: rejected, or refused for a violation) is left out with that
  * delivery and the `dup` or `resend` that made it (Lemma N of durable-proof.md 4.7). `noop(k)` of a `redeliver`: the broker
- * gave the message up, and put no copy in the queue. A message whose text is that of an
- * earlier one in its reduced queue is delivered as the first of them, the one that viz run lists: a copy left out may have
- * been what told the two apart, and the state is the same. `acts[k]`: step k as it is in the
+ * gave the message up, and put no copy in the queue. A message is delivered as the one that viz run
+ * lists for it, whose take gives the same state: under `order none` the first of its text in its reduced queue, and else the first of
+ * the messages of its text that stand together with it (docs/design/reorder-takes.md). A copy left out may have been what told the two apart. `acts[k]`: step k as it is in the
  * reduced trace, or null when it is left out; a string when an index cannot be mapped.
  */
 export function withoutUnseen(trace: Trace, ports: RService["ports"], slot: (i: number, key: Value | undefined) => string, lost = false,
@@ -1003,7 +1003,9 @@ export function withoutUnseen(trace: Trace, ports: RService["ports"], slot: (i: 
       let x = at(target[k]);
       if (x < 0) return `a ${a.type} on '${a.port}' of a message not in the reduced queue (step ${k + 1})`;
       if (a.type === "deliver") {
-        const y = t[x], h = held.get(y)!, first = t.findIndex((z) => same(z, y));
+        const y = t[x], h = held.get(y)!;
+        let first = ports[i].contract.orderNone ? t.findIndex((z) => same(z, y)) : x;
+        if (!ports[i].contract.orderNone) while (first > 0 && same(t[first - 1], y)) first--;
         if (first >= 0 && first < x) { t[x] = t[first]; x = first; }
         // (rule 2: a copy taken before its original leaves the original as the copy)
         if (h.d && h.id !== undefined) { const o = t.find((z) => held.get(z)!.id === h.id && !held.get(z)!.d); if (o) held.get(o)!.d = true; }

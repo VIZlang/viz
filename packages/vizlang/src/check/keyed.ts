@@ -30,7 +30,7 @@ import { comesBack, MISSES, realRun } from "./waiting.js";
 import { run as runTrace } from "../run/run.js";
 import { Zone, ZoneTable, le } from "./dbm.js";
 import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, handlesOf, normalize, renameHandles, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
-import { Acceleration, CheckOptions, CheckResult, DEFAULT_MAX_STATES, Step, cutResult } from "./explore.js";
+import { Acceleration, CheckOptions, CheckResult, DEFAULT_MAX_STATES, MAX_STEP_RUNS, Step, cutResult } from "./explore.js";
 import { ComponentImpl, isOwnComponent } from "./impl.js";
 import { layerB } from "./brokers.js";
 import { Skip, cycleOf, delayOf, jump, periodsOf, sameRun, skipped, tail, worthATail } from "./accelerate.js";
@@ -47,7 +47,8 @@ const ranksOf = (s: State, ow: number) => new Map(orderedIn(s.fg ? { ...s, fg: n
  *  original values in that order. The entries of a map or a set (F3, `colls`: the names of those variables) are
  *  sorted first, by their content with each opaque value replaced by its canonical name if it has one already, else
  *  by "unnamed"; ties keep their place. The order of a collection changes nothing that can happen next (a `for`
- *  whose body does not commute is explored in every order, an aggregate reads every entry), so a sorted state is
+ *  or an aggregate whose body does not commute is explored in every order, and any other
+ *  gives the same result in each: docs/spec.md, "What the checker explores with collections"), so a sorted state is
  *  equivalent; ties make the form partial, which costs states and never exactness. */
 export function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow = 0, order?: ListOrder): { key: string; values: string[] } {
   const vmap = new Map<string, string>();
@@ -123,6 +124,14 @@ export function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow =
   if (s.wk) out.wk = s.wk.map((ks) => (ks.map(rv) as Value[]).sort());
   if (s.wl) out.wl = s.wl;
   return { key: JSON.stringify(out), values: [...vmap.keys()] };
+}
+
+/** `s` with its `dedup` records in the order of the canonical names of their message ids, for the comparison of two states up to the order of those records. Each
+ *  id has its name before the records are read: a record is kept only while its conversation, or its port, has a message of that id. */
+function recordsInOrder(s: State, colls: ReadonlySet<string>, ow: number): State {
+  if (!s.dd || s.dd.length < 2) return s;
+  const named = (JSON.parse(canonical(s, colls, ow).key) as State).dd!;
+  return { ...s, dd: s.dd.map((_r, i) => i).sort((a, b) => named[a].p - named[b].p || named[a].id - named[b].id).map((i) => s.dd![i]) };
 }
 
 /** The canonical name of the `k`-th opaque value, `#k` (k ≥ 1): the same text as the template. The names up to
@@ -444,6 +453,8 @@ function stepCode(g: Failure): ReturnType<typeof errorCode> {
 }
 /** The replay that lists every run past a cut met more cut runs than the state budget. */
 class ReplayBudget extends ReplayMiss {}
+/** A step has more runs than the search lists (MAX_STEP_RUNS); the message is the action. */
+class StepRuns extends ReplayBudget {}
 /** Item 7: ends the expansion that asks whether a state is pass-through, at the first other run. */
 class OtherRun extends Error {}
 /** Item 7: the expansion of the accelerated search's counterexample is past its bound. */
@@ -510,6 +521,9 @@ type Inconclusive = Extract<CheckResult, { result: "inconclusive" }>;
  *  `worker` receives the store and the expansion of one state instead. `keepWaiting`: internal, the second search of `again`. */
 export function exploreKeyed(service: RService, impl: ComponentImpl, opts: CheckOptions = {}, worker?: (api: ParWorkerApi) => void, keepWaiting = false): CheckResult {
   const maxStates = opts.maxStates ?? DEFAULT_MAX_STATES;
+  const stepRuns = opts.stepRuns ?? Math.max(MAX_STEP_RUNS, opts.maxStates ?? 0);
+  const runsReason = (e: StepRuns) => `one step (${e.message}) has more than ${stepRuns} runs, each an order of the entries of its loops and aggregates with a result for each call; ` +
+    `this is a resource limit, not a verdict: give the collection a smaller max, or raise it with --max-states <N> above ${stepRuns} (command line) or the maxStates option (API)`;
   const t0 = Date.now();
   const ms = (): { ms?: number } => (opts.timing ? { ms: Date.now() - t0 } : {});
   const decl = impl.declaration();
@@ -636,7 +650,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
    *  (others are skipped), for the replay of a counterexample (see `violation`). */
   // the options of a step without a clock or timelines: one object for every step (Semantics.step only reads them)
   const lateText = (property: string) => `property '${property}' (${describe(property)}) was violated: the time passed without the response`;
-  const plainStep = { fork: true, ...(opts.everyOrder ? { everyOrder: true } : {}) } as const;
+  const plainStep = { fork: true } as const;
   const expand = (s: State, z: Zone | null, values: (t: RType) => Value[], sink: (x: Succ) => void, ids?: () => number, stop?: () => boolean, want?: (f: Failure) => boolean): Failure | null => {
     cutHere = null;
     let ze: Zone | null = null;
@@ -658,6 +672,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     }
     for (const a of sem.enabled(s, values)) {
       const stack: { ext: boolean[]; watch: boolean[]; tests: boolean[]; order: number[] }[] = [{ ext: [], watch: [], tests: [], order: [] }];
+      let runs = 0;
       while (stack.length) {
         const { ext, watch, tests, order } = stack.pop()!;
         // the choices, without the trailing false ones (a choice not listed is false) and the trailing 0 orders (a
@@ -667,7 +682,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         let o = order.length;
         while (o > 0 && order[o - 1] === 0) o--;
         // (with no choice listed, a plain copy: spreading an empty object adds nothing; item 11)
-        const act: Action = w || o ? { ...a, ...(w ? { watch: watch.slice(0, w) } : {}), ...(o ? { order: order.slice(0, o) } : {}) } : { ...a };
+        let act: Action = w || o ? { ...a, ...(w ? { watch: watch.slice(0, w) } : {}), ...(o ? { order: order.slice(0, o) } : {}) } : { ...a };
         let clk: ZoneClock | null = null;
         const clock = timed ? (_n: State) => (clk = new ZoneClock(ze!.copy(), tests, ids ?? (() => clk!.zone.freshId()))) : undefined;
         // F6b: the symbolic counter of each timeline, on the zones of the state
@@ -684,7 +699,14 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         // (the options as one literal, of one shape: Semantics.step reads each by its name, and one that is undefined or
         // false as one left out)
         const given = watch.length || order.length ? { ...a, watch, order } : a;
-        const r = stepper.step(s, given, ext, !clock && !lines ? plainStep : { fork: true, everyOrder: !!opts.everyOrder, clock, lines });
+        const asked: number[] | undefined = opts.everyOrder ? [] : undefined;
+        const r = stepper.step(s, given, ext, !clock && !lines && !asked ? plainStep : { fork: true, everyOrder: !!opts.everyOrder, asked, clock, lines });
+        // the trace has the choices that `viz run` reads, which are not those of the bodies that commute
+        if (asked && o) {
+          while (asked.length && asked[asked.length - 1] === 0) asked.pop();
+          const { order: _all, ...bare } = act;
+          act = asked.length ? { ...bare, order: asked } : bare;
+        }
         if (r.k === "need_external") { stack.push({ ext: [...ext, true], watch, tests, order }, { ext: [...ext, false], watch, tests, order }); continue; }
         // D6 (PO9): a run that needs a 13th result is cut, and no other run of this action at this state is listed
         if (r.k === "cut") {
@@ -697,6 +719,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         if (r.k === "need_test") { stack.push({ ext, watch, tests: [...tests, true], order }, { ext, watch, tests: [...tests, false], order }); continue; }
         // every order of a `for` whose body does not commute; the collection's order first
         if (r.k === "need_order") { for (let i = r.n - 1; i >= 0; i--) stack.push({ ext, watch, tests, order: [...order, i] }); continue; }
+        if (++runs > stepRuns) throw new StepRuns(a.type === "timer" ? `timer '${a.timer}' fires` : `${a.type}${"port" in a ? ` on '${a.port}'` : ""}`);
         if (r.k === "disabled") continue;
         // `a`: the action for the trace (a choice not listed is false); `full`: with every choice, for a forked rerun
         if (r.k === "violation") {
@@ -1108,6 +1131,12 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
    *  name yet in the order they have, which in the run may not be the search's: the forms of the two then differ. `paired`
    *  keeps beside `cur` its `mate`, the same state with the entries in the search's order, whose successors are the search's */
   const follower = () => {
+    /** `n`, a successor of `s` up to the order of the conversations, with those in the order of `s`: each is found by its key, or by the id
+     *  of its message when the step took its key away, and a new one comes last, as a step puts it */
+    const inOrderOf = (n: State, s: State): State => ({ ...n, cv: n.cv!.map((cs, i) => {
+      const place = new Map(cs.map((c) => { const j = s.cv![i].findIndex((o) => (c.k !== null && o.k === c.k) || (!!c.rd && o.rd?.id === c.rd.id)); return [c, j < 0 ? s.cv![i].length : j]; }));
+      return [...cs].sort((a, b) => place.get(a)! - place.get(b)!);
+    }) });
     let cur = init, raw = init, mate = init;
     /** The replay stands at state `id` of the chain, in `n`, a state as its steps left it (`beside`: with its entries in the order of
      *  the search's successor, for the mate). This is the only place where the states that it goes on from are given, so that they
@@ -1120,7 +1149,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       if (selfCheck && !inPlaces(paired ? mate : cur, id)) selfFail("the places of the replay", id);
     };
     stand(0, init, { zone: new Zone() });
-    const follow = (zone: Zone | null, id: number, values: (t: RType) => Value[], ids?: () => number): { got: Succ | null; fl: Failure | null; pair: { from: State; to: State } } => {
+    type Followed = { got: Succ | null; fl: Failure | null; pair: { from: State; to: State } };
+    const once = (zone: Zone | null, id: number, values: (t: RType) => Value[], ids?: () => number): Followed => {
       const want = howOf(id);
       const find = (s: State, is: (x: Succ) => boolean, others?: (f: Failure) => boolean) => {
         let k = 0, got: Succ | null = null;
@@ -1144,6 +1174,23 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       const r = find(cur, (x) => { const y = orderedAs(x.n, to.n); if (!y || !reaches({ ...x, n: y }, id, from)) return false; n = y; return true; }, others());
       if (n && r.got) stand(id, r.got.n, r.got, n);
       return { ...r, pair: { from, to: n ?? from } };
+    };
+    /** With layer B the run has its conversations in another order than the stored state. When a step forgets the fourth message of a kind, that order
+     *  says which one goes, and so which `dedup` records are left and in what order; the stored form has that order, so no successor may have it. The
+     *  conversations then take the order of the stored state for that one step, and the successors are the search's. After it they go back to the
+     *  order that the run had, which its later steps show as `viz run` does (docs/design/item3-proof.md, 9.2) */
+    const follow: typeof once = (...at) => {
+      const r = once(...at);
+      if (r.got || !orbit || !cur.dd?.length) return r;
+      const [ran, beside] = [cur, mate];
+      cur = stands(cur);
+      if (paired) mate = stands(mate);
+      const s = once(...at);
+      if (!s.got) { [cur, mate] = [ran, beside]; return s; }
+      cur = inOrderOf(cur, ran);
+      raw = inOrderOf(raw, ran);
+      if (paired) mate = inOrderOf(mate, beside);
+      return { ...s, got: { ...s.got, n: inOrderOf(s.got.n, ran) } };
     };
     return {
       follow, stand,
@@ -1234,8 +1281,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         // the violation is one of the program, but its trace is not rebuilt within the budget: a resource limit
         return {
           result: "inconclusive",
-          reason: `the search found a violation (${f.kind}${f.property !== undefined ? ` of ${f.property}` : ""}), and rebuilding its trace lists more than ${maxStates} runs past a cut (D6); ` +
-            `this is a resource limit, not a verdict: raise it with --max-states <N> (command line) or the maxStates option (API)`,
+          reason: `the search found a violation (${f.kind}${f.property !== undefined ? ` of ${f.property}` : ""}), and rebuilding its trace stops at a limit: ${e2 instanceof StepRuns ? runsReason(e2) : `it lists more than ${maxStates} runs past a cut (D6); this is a resource limit, not a verdict: raise it with --max-states <N> (command line) or the maxStates option (API)`}`,
           states: count,
           max_states: maxStates, code: "limit.trace_rebuild" as const,
           ...ms(),
@@ -1673,7 +1719,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         const out: string[] = [];
         const g = expand(t, timed ? zones[id] : null, valuesOf(t, fresh(present.length)), (x) => {
           const c = timed ? formOf(x.n, x.zone!, x.atoms) : null; // (a form, and no record: the store has the search's only)
-          out.push(c ? `${canonical(c.state, colls, owidth).key}|${c.zone.encode()}` : canonical(stands(x.n), colls, owidth).key);
+          const text = (n: State) => canonical(recordsInOrder(n, colls, owidth), colls, owidth).key;
+          out.push(c ? `${text(c.state)}|${c.zone.encode()}` : text(stands(x.n)));
         }, undefined, undefined,
           (h) => { out.push(`step ${h.kind} ${h.property}`); return false; });
         return [...out, `state ${g?.kind} ${g?.property}`, `cut ${cutHere !== null}`];
@@ -1682,6 +1729,9 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       if (d) throw new Error(`internal error: two orders of the conversations of state ${id} have other futures: ${d}`);
     }
     let k = 0, over = false;
+    const listed = (f: () => Failure | null): Failure | null | StepRuns => {
+      try { return f(); } catch (e) { if (e instanceof StepRuns) return e; throw e; }
+    };
     const add1 = (x: Succ): void => {
       transitions++;
       if (over) { k++; return; }
@@ -1695,8 +1745,10 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       }
       if (count() > maxStates) over = true;
     };
-    const was = transitions, f = expand(s, timed ? zones[id] : null, values, add1, undefined, () => over);
+    const was = transitions, f = listed(() => expand(s, timed ? zones[id] : null, values, add1, undefined, () => over));
     firstCut = keepCut ?? cutHere;
+    const tooMany = (e: StepRuns) => stopped({ result: "inconclusive", reason: runsReason(e), states: before, max_states: maxStates, code: "limit.step_runs" as const, ...ms() });
+    if (f instanceof StepRuns) return tooMany(f);
     if (opts.stats) { opts.stats.jumps = jumps; opts.stats.tails = tails; opts.stats.stepped = stepped; if (timed) opts.stats.compared = scanned + exact.compared; }
     if (f) {
       const known = unsures, r = jumps || tails ? plainViolation(id, f, before) : violation(id, f, before);
@@ -1704,8 +1756,9 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       if (unsures >= MISSES) return again();
       // on with the other steps of the state
       transitions = was; k = 0;
-      expand(s, timed ? zones[id] : null, values, add1, undefined, () => over, () => false);
+      const rest = listed(() => expand(s, timed ? zones[id] : null, values, add1, undefined, () => over, () => false));
       firstCut = keepCut ?? cutHere;
+      if (rest instanceof StepRuns) return tooMany(rest);
     }
     if (over) return stopped(budgetResult());
     return null;

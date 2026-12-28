@@ -203,7 +203,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
     move: ["line", "delta"],
     read: ["port", "read", "values"],
   };
-  /** `order` (F3): the choices of the `for` loops whose body does not commute, whole numbers 0 or more */
+  /** `order` (F3): the choices of the loops and the aggregates whose body does not commute, whole numbers 0 or more */
   const readAction = (x: unknown): Action => {
     const a = readAction0(x);
     const o = x as Record<string, unknown>;

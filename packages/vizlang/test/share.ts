@@ -235,8 +235,9 @@ service X { provides p: C  external pure ok(x: int[0..1]): bool  external other(
 }
 // the messages that may be taken out of order: `newTexts` (new-texts.ts)
 {
-  const { queues, longQueues, wrong, firstWrong } = textsOfQueues(22500);
+  const { queues, longQueues, wrong, firstWrong, wrongApart } = textsOfQueues(22500);
   line(wrong === 0 && longQueues === 1500, `newTexts lists what a set of texts lists, on ${queues} random queues, ${longQueues} longer than ${NEW_TEXTS_PAIRWISE} (${wrong} differ${firstWrong ? `; the first: ${firstWrong}` : ""})`);
+  line(wrongApart === 0, `apart leaves out the takes that leave the queue of the take before, and no other, on the same queues (${wrongApart} differ)`);
 }
 
 line(runs > 100, `the corpus: ${runs} runs`);

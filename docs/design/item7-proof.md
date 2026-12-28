@@ -299,7 +299,7 @@ and every other value to itself. It is a bijection, since both forms have as man
 ordered values, and β(x) is y but for the order of the entries of maps and sets.
 
 The firing is (T, κ, V, W, E): the timer; the key κ of its entry, when it is an entry's; the keys V of the entries that
-the `for` loops visit, in the order visited; the answers W to whether a `for each` starts to watch each value made; and
+the `for` loops and the aggregates whose body does not commute visit, in the order visited; the answers W to whether a `for each` starts to watch each value made; and
 the results E of the externals, in the order of the calls. The firing carried by β is (T, β(κ), β⁺(V), W, E), where β⁺
 is β with the k-th value that `new` makes in the first firing sent to the k-th made in y. A trace writes a choice of
 `for` as an index among the entries not visited yet, in the state's own order; so each index is computed in y, from the
@@ -310,7 +310,8 @@ key.
 
 *Proof.* By induction on the steps of the handler. An expression reads an opaque value only by equality with others, and
 an ordered one by its order, and β⁺ keeps both; a value made by `new` is different from every one in its state, on both
-sides, so β⁺ stays a bijection. The order of the entries is read by nothing but a loop: an aggregate reads every entry,
+sides, so β⁺ stays a bijection. The order of the entries is read by nothing but a loop: an aggregate whose body commutes
+has the same value in every order, and any other counts as a loop whose body does not commute,
 and a lookup, an insertion, a removal and the test of the capacity read keys and their number. A loop whose body
 commutes makes no call and no value and gives the same result in every order, so nothing is recorded for it; any other
 loop asks for each next entry, and the carried firing visits the images in the same order. An external gives E at the

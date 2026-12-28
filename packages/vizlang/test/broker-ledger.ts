@@ -10,7 +10,7 @@ import { disposePools, parStats } from "../src/check/par.js";
 import { Renderer } from "../src/run/render.js";
 import { Semantics, searchHooks } from "../src/run/step.js";
 import { corpus } from "./broker-corpus.js";
-import { alike, apart, returns, days, ANSWERS, answers, belled, bounds, type Check, coming, dated, follow, follows, frontend, hooked, kind, letters, LETTERS, marks, MARKS, model, rests, MODES, named, notes, NOTES, parallel, program, programs, replayed, spoken, SPOKEN, tardy, texts, told, twice, twoPorts, unhurried, walks, WHOLE, wide, words, WORDS } from "./broker-gates.js";
+import { alike, apart, returns, days, ANSWERS, answers, belled, bounds, type Check, coming, dated, follow, follows, frontend, hooked, kind, letters, LETTERS, marks, MARKS, model, rests, MODES, named, notes, NOTES, ordered, parallel, program, programs, replayed, seconds, spoken, SPOKEN, tardy, texts, told, twice, twoPorts, unhurried, walks, WHOLE, wide, words, WORDS } from "./broker-gates.js";
 import { ledgerPrograms, type LedgerProgram } from "./broker-ledger-programs.js";
 import { generateBroker, generateReplies } from "./broker-random.js";
 import { eachMutant, type Mutation } from "./mutant.js";
@@ -97,6 +97,10 @@ if (!args.find) {
   {
     const ns = upTo(long ? count : 2, KNOWN.wide), w = timed("wide", () => first(ns, (n) => wide(n)));
     line(!w, `${ns.length} setups with more keys, copies and answers out of order: the model and the step function have the same traces${w ? `; ${w.slice(0, 900)}` : ""}`);
+    const os = upTo(long ? count : 6), v = timed("ordered", () => first(os, (n) => ordered(n)));
+    line(!v, `${os.length} setups with a reorder and jobs of two texts in a queue of four: the same${v ? `; ${v.slice(0, 900)}` : ""}`);
+    const met = { n: 0 }, u = timed("seconds", () => first(upTo(12), (n) => seconds(n, Semantics, met)));
+    line(!u && met.n > 50, `in ${met.n} queues whose first two messages have the same text, the second may be taken too${u ? `; ${u.slice(0, 900)}` : ""}`);
   }
   console.log("[the search, and one that forgets nothing, takes nothing first and has no bound]");
   // (the search that forgets nothing often has no end: then a proof is compared with the states it had, and a violation there is the failure)
@@ -122,7 +126,7 @@ if (!args.find) {
 // ------------------------------------------------------------------ mutations
 {
   const S = "run/step.ts" as const, K = "check/keyed.ts" as const;
-  type Gate = "walk" | "alike" | "returns" | "follow" | "coming" | "programs" | "bound" | "told" | "parallel" | "model" | "rests" | "days" | "texts" | "twice" | "answers" | "words" | "marks";
+  type Gate = "walk" | "alike" | "returns" | "follow" | "coming" | "programs" | "bound" | "told" | "parallel" | "model" | "rests" | "days" | "texts" | "twice" | "answers" | "words" | "marks" | "seconds";
   const M: (Mutation & { gate?: Gate; by: string | number })[] = [
     { name: "rule 0: a message with an instant is kept whole", file: S, from: "if (!awaits(c) || (c.k !== null && named.has(c.k as string)))", to: "if (!awaits(c) || (c.k !== null && (named.has(c.k as string) || fields.some((f) => f.type.k === \"time\"))))", by: "R0: an instant, always Ack" },
     { name: "rule 0: a message with a timeline value does not come back", file: S, from: "      const bodies = product(this.offered(p, `?${dm.slice(1)}`, fields, values));\n      for (const key of this.unwatched", to: "      if (fields.some((f) => f.type.k === \"timeline\")) continue;\n      const bodies = product(this.offered(p, `?${dm.slice(1)}`, fields, values));\n      for (const key of this.unwatched", gate: "follow", by: "a dated job, 7" },
@@ -205,6 +209,7 @@ if (!args.find) {
     { name: "rule 9: a timer's step is that of the delivery", file: S, from: "!(by && by.i === j", to: "!(!by || by.i === j", gate: "answers", by: "late Ack: a timer" },
     { name: "rule 9: a lost answer that is not late may still come", file: S, from: "if (late && c.rd) c.rd =", to: "if (c.rd) c.rd =", gate: "answers", by: "late Ack: the record of dedup answers" },
     { name: "the same, by the model", file: S, from: "if (late && c.rd) c.rd =", to: "if (c.rd) c.rd =", gate: "model", by: 9 },
+    { name: "the second of two alike messages left out on a port with a broker", file: S, from: "apart(qu, !!this.brokerOf(port), f)", to: "apart(qu, false, f)", gate: "seconds", by: 2 },
     { name: "rule 9: it costs a loss", file: S, from: "const b = late ? -1 : this.budget(n, \"loss\", i);", to: "const b = this.budget(n, \"loss\", i);", gate: "answers", by: "late Ack: beside a loss" },
     { name: "rule 9: the Ack of a job that was given up too", file: S, from: "c.gu ? { g: 1 as const } : late ? { l: 1 as const } : {}", to: "late ? { l: 1 as const } : c.gu ? { g: 1 as const } : {}", gate: "answers", by: "late Ack: a later step" },
     { name: "rule 9: the give-up leaves the mark", file: S, from: "const { l: _l, ...x } = m; q[k] = { ...x, g: 1 };", to: "q[k] = { ...m, g: 1 };", gate: "answers", by: "late Ack: beside a dup" },
@@ -267,6 +272,7 @@ if (!args.find) {
     if (gate === "words") return words(Sem!, by as string);
     if (gate === "days") return days(viz!);
     if (gate === "rests") return rests(by as number, Sem, hooks);
+    if (gate === "seconds") return seconds(by as number, Sem);
     if (gate === "model") return model(by as number, Sem, hooks);
     if (gate === "bound") { const b = belled(by as number), f = () => kind(run(b.svc, b.comp, { maxStates: 2_500 }) as OracleResult), w = hooked({ room: Infinity }, () => kind(check(b.svc, b.comp, { maxStates: 2_500 }) as OracleResult)), a = f(); return a === w || [a, w].includes("limit") ? null : `${a}, and ${w} with no bound`; }
     if (!p) throw new Error(`no program named ${by}`);
