@@ -8,6 +8,7 @@
 //   d. once the broker answers, everything ends: nothing is left, and the next job of the key has its step and its answers;
 //   e. where the broker and its adapter kept to their duties, no breach is told, and the events are those of a run of the model: the step
 //      function of `viz check` is searched for one, over every action of its own (and not over the list that the search takes them from).
+// And a component `per` key does and says what its keyed twin does.
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { check } from "../src/check/oracle.js";
 import type * as DurT from "../src/runtime/durable/index.js";
@@ -17,7 +18,7 @@ import type * as RunT from "../src/runtime/index.js";
 export interface CrossMod { D: typeof DurT; S: typeof StoreT; R: typeof RunT }
 type Msg = "More" | "Ack" | "Nack";
 /** what the component sends in the step of a job, and in a later one; `again`: its contract takes the job again while the later step is to come */
-export interface Shape { now: Msg[]; later: Msg[]; letter?: number; fault?: "dup" | "loss"; loose?: true; again?: true; /** the room of the contract's queue: 60 without, which no run here fills */ queue?: number }
+export interface Shape { now: Msg[]; later: Msg[]; letter?: number; fault?: "dup" | "loss" | "reorder"; loose?: true; again?: true; /** a component `per` key, whose port has the one conversation of its instance */ per?: true; /** the room of the contract's queue: 60 without, which no run here fills */ queue?: number }
 /** what happens at a point, in the place of a settlement or before it (see `play`) */
 export const MOVES = ["next", "nextFails", "again", "againFails", "same", "ends", "report", "reportTwice", "purge", "stop", "late", "slow", "cut", "none", "unsent", "expired", "op", "opFails", "back"] as const;
 export type Move = (typeof MOVES)[number];
@@ -25,20 +26,21 @@ export type Move = (typeof MOVES)[number];
  *  over, where it still has the message */
 export interface Run { shape: Shape; host: "durable" | "process"; named?: true; takes?: true; at: [point: number, move: Move][] }
 export const sayRun = (r: Run): string => `${sayShape(r.shape)}, ${r.host}${r.named ? ", enqueues named" : ""}${r.takes ? ", takes a late Ack" : ""}: ${r.at.map(([p, m]) => `${p}:${m}`).join(" ") || "nothing"}`;
-const sayShape = (s: Shape) => `[${s.now.join(" ")}${s.later.length ? ` | ${s.later.join(" ")}` : ""}]${s.letter ? ` letter ${s.letter}` : ""}${s.fault ? ` ${s.fault}` : ""}${s.loose ? " loose" : ""}${s.again ? " again" : ""}${s.queue ? ` queue ${s.queue}` : ""}`;
+const sayShape = (s: Shape) => `[${s.now.join(" ")}${s.later.length ? ` | ${s.later.join(" ")}` : ""}]${s.letter ? ` letter ${s.letter}` : ""}${s.fault ? ` ${s.fault}` : ""}${s.loose ? " loose" : ""}${s.again ? " again" : ""}${s.per ? " per" : ""}${s.queue ? ` queue ${s.queue}` : ""}`;
 
 const KEY = "#k", VALUE: Record<string, number> = { j: 1, k: 2, l: 3, m: 4, z: 5 };
 const pairs = new Map<string, Promise<never>>();
 /** `one`: the same program with the one key and the one value that a run needs, which the checker can go through: a run here has one key, and no handler reads the value */
 function texts(s: Shape, one = false): [svc: string, comp: string] {
-  const all = [...s.now, ...s.later], rest = s.later.length ? s.now.length : -1, state = (n: number) => (n === all.length ? "I" : `W${n}`), send = (l: Msg[]) => l.map((x) => `send jobs[m]!${x}`).join(" ");
+  const all = [...s.now, ...s.later], rest = s.later.length ? s.now.length : -1, state = (n: number) => (n === all.length ? "I" : `W${n}`), send = (l: Msg[]) => l.map((x) => `send jobs${s.per ? "" : "[m]"}!${x}`).join(" ");
   // (the contract of a broker has both answers, sent or not; and room for all that any of these runs leaves on its way)
   const svc = `type K = opaque
 contract D { key m: K message Job(n: int[0..${one ? 0 : 5}]) ${all.includes("More") ? "message More " : ""}message Ack message Nack queue ${s.queue ?? 60} ${s.loose ? "order none " : ""}protocol { initial I I ? Job -> W0 ${all.map((x, n) => `W${n} ! ${x} -> ${state(n + 1)}`).join(" ")}${(["Ack", "Nack"] as const).filter((x) => !all.includes(x)).map((x) => ` W0 ! ${x} -> I`).join("")}${s.again && rest >= 0 ? ` W${rest} ? Job -> W0` : ""} } }
-contract C { message Go(m: K) queue ${one ? 1 : 2} protocol { initial I I ? Go -> I } }
+contract C { ${s.per ? "key m: K message Go" : "message Go(m: K)"} queue ${one ? 1 : 2} protocol { initial I I ? Go -> I } }
 service S { provides jobs: D max ${one ? 1 : 4} provides ctl: C external up(): bool faults { redeliver on jobs${s.letter ? `, dead_letter ${s.letter} on jobs` : ""}${s.fault ? `, ${s.fault} 1 on jobs` : ""} } }`;
   // (with nothing in the step, W0 is where the later one begins)
   const comp = `component C for S { ${one ? "" : "var a: bool = false "}var owes: set K max ${one ? 1 : 4} on jobs[m]?Job(n) { ${one ? "" : "a = up() "}${s.later.length ? "add m to owes " : ""}${send(s.now)} } on ctl?Go(m) { if m in owes { remove m from owes ${send(s.later)} } } }`;
+  if (s.per) return [svc.replace("provides ctl: C ", `provides ctl: C max ${one ? 1 : 4} `), `component C for S per m: K { ${one ? "" : "var a: bool = false "}var owes: bool = false on jobs?Job(n) { ${one ? "" : "a = up() "}${s.later.length ? "owes = true " : ""}${send(s.now)} } on ctl?Go { if owes { owes = false ${send(s.later)} } } }`];
   return [svc, comp];
 }
 function program(s: Shape, tmp: string): Promise<never> {
@@ -112,7 +114,7 @@ export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
     // (an answer that is no step has the event as well, 9.5: it is the same one)
     if (/(?:^|: )dead_letter_inferred: /.test(x) && !before.delete(x)) noticed = true, letter({ values: [VALUE[/, id "(\w+)"/.exec(x)![1]]] });
   };
-  const common = { externals: { up: () => { if (!up) throw new Error("down"); return true; } }, clock: () => 1000, schedule: () => {}, onBreach: (_e: string, b: string[]) => { for (const x of b) tell(x); }, onNotice: (x: string) => { tell(x); }, onViolation: () => { tell("violation"); } };
+  const common = { externals: { up: () => { if (!up) throw new Error("down"); return true; } }, clock: () => 1000, schedule: () => {}, instanceKey: () => KEY, onBreach: (_e: string, b: string[]) => { for (const x of b) tell(x); }, onNotice: (x: string) => { tell(x); }, onViolation: () => { tell("violation"); } };
   let rt!: { receive(...a: unknown[]): RunT.Delivery; deadLetter(...a: unknown[]): RunT.Delivery; wake(): void; left(): number };
   const start = (): void => {
     const mine = ++g;
@@ -256,7 +258,7 @@ export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
   start();
   sends(put("j"), false);
   let went = !shape.later.length, point = 0;
-  const go = () => { went = true; const d = rt.receive("ctl", "Go", [KEY], {}); log.push(`Go: ${d.outcome}`); steps("ctl", d); };
+  const go = () => { went = true; const d = shape.per ? rt.receive("ctl", "Go", [], { key: KEY }) : rt.receive("ctl", "Go", [KEY], {}); log.push(`Go: ${d.outcome}`); steps("ctl", d); };
   /** whether the settlement of this point is taken by it */
   const does = (m: Move): boolean => {
     switch (m) {
@@ -354,12 +356,12 @@ export async function play(mod: CrossMod, run: Run, tmp: string): Promise<Out> {
 
 const sayTrace = (t: Ev[]) => t.map((x) => (x.by === "letter" ? `~DeadLetter(${x.n})` : `${x.by === "job" ? `?Job(${x.n})` : "?Go"}${x.sends.map((s) => ` !${s}`).join("")}`)).join(", ");
 type Step = { k: string; state: unknown; events: { port: string; dir: string; msg: string; values: unknown[] }[]; outcome?: string };
-interface Sem { initial(): { k: string; state: unknown }; step(s: unknown, a: unknown, ext?: () => boolean): Step }
+interface Sem { initial(o?: { key?: string }): { k: string; state: unknown }; step(s: unknown, a: unknown, ext?: () => boolean): Step }
 const models = new Map<string, boolean>(), sems = new Map<string, Sem>();
 /** the step function of the program, that of the mutant for a mutant */
 export async function semOf(mod: CrossMod, shape: Shape, tmp: string): Promise<Sem> {
   const k = JSON.stringify(shape);
-  if (!sems.has(k)) sems.set(k, new mod.R.Runtime(await program(shape, tmp), { output: () => {} } as never).sem as unknown as Sem);
+  if (!sems.has(k)) sems.set(k, new mod.R.Runtime(await program(shape, tmp), { output: () => {}, instanceKey: () => KEY } as never).sem as unknown as Sem);
   return sems.get(k)!;
 }
 /** whether a run of the model has these events: every action is tried, and the step function says whether it can be */
@@ -368,7 +370,7 @@ export function modelHas(sem: Sem, shape: Shape, trace: Ev[]): boolean {
   if (was !== undefined) return was;
   const want = trace.map((x) => JSON.stringify(x.by === "letter" ? ["~", x.n] : [x.by, ...(x.by === "job" ? [x.n] : []), ...x.sends]));
   const as = (events: Step["events"]): string | null => (!events.length ? null : JSON.stringify(events[0].msg === "DeadLetter" ? ["~", events[0].values[0]] : [events[0].port === "jobs" ? "job" : "go", ...(events[0].port === "jobs" ? [events[0].values[0]] : []), ...events.slice(1).map((e) => e.msg)]));
-  const seen = new Set<string>(), todo: [s: unknown, at: number][] = [[sem.initial().state, 0]], on = { port: "jobs", key: KEY };
+  const seen = new Set<string>(), todo: [s: unknown, at: number][] = [[sem.initial(shape.per ? { key: KEY } : {}).state, 0]], on = { port: "jobs", key: KEY };
   let found = false;
   while (todo.length && !found) {
     const [s, at] = todo.pop()!, h = JSON.stringify([s, at]);
@@ -384,7 +386,7 @@ export function modelHas(sem: Sem, shape: Shape, trace: Ev[]): boolean {
       const x = go(s, a), e = x && as(x.events);
       if (x && (e === null || e === want[at])) todo.push([x.state, e === null ? at : at + 1]);
     }
-    if (want[at].startsWith('["go"')) { const x = go(s, { type: "env_send", port: "ctl", msg: "Go", values: [KEY] }), y = x && go(x.state, { type: "deliver", port: "ctl" }); if (y && as(y.events) === want[at]) todo.push([y.state, at + 1]); }
+    if (want[at].startsWith('["go"')) { const x = go(s, { type: "env_send", port: "ctl", msg: "Go", values: shape.per ? [] : [KEY] }), y = x && go(x.state, { type: "deliver", port: "ctl" }); if (y && as(y.events) === want[at]) todo.push([y.state, at + 1]); }
   }
   models.set(k, found);
   return found;
@@ -398,22 +400,28 @@ export const shapes = (most: number): Shape[] => SENDS.filter((l) => l.length <=
 const mayTake = (s: Shape) => s.later.length > 0 && s.now.some((x) => x !== "More");
 /** each contract of one or two messages, with each `dead_letter`, on each host, with each move at each point: small, so all of them */
 export function* singles(most: number): Generator<Run> {
-  for (const b of shapes(most)) for (const letter of [undefined, 1, 2, 3]) for (const host of ["durable", "process"] as const) for (const takes of b.now.includes("Ack") || b.later.includes("Ack") ? [false, true] : [false]) {
-    const base = { shape: { ...b, ...(letter ? { letter } : {}) }, host, ...(takes ? { takes: true as const } : {}) };
+  for (const b of shapes(most)) for (const letter of [undefined, 1, 2, 3]) for (const host of ["durable", "process"] as const) for (const takes of b.now.includes("Ack") || b.later.includes("Ack") ? [false, true] : [false]) for (const per of !letter || letter === 1 ? [false, true] : [false]) {
+    const base = { shape: { ...b, ...(letter ? { letter } : {}), ...(per ? { per: true as const } : {}) }, host, ...(takes ? { takes: true as const } : {}) };
     yield { ...base, at: [] };
     for (const m of MOVES) if (host === "durable" || m !== "stop") for (let p = 0; p <= b.now.length + b.later.length; p++) yield { ...base, at: [[p, m]] };
   }
 }
 /** The attempts of a run made no connection, all of them or those from one point on, and then it stops; or it had no word of them, taken or not (`down`: the first attempt of the next run makes none either). The next run does not know which it was, and first has the next message, a send of the same one, or its report */
 export function* stopped(most: number): Generator<Run> {
-  for (const b of shapes(most)) for (const letter of [undefined, 1, 2]) for (const named of [false, true]) for (const how of ["unsent", "cut", "none"] as const) for (let p = 0; p <= b.now.length + b.later.length; p++)
+  for (const b of shapes(most)) for (const letter of [undefined, 1, 2]) for (const named of [false, true]) for (const per of named ? [false] : [false, true]) for (const how of ["unsent", "cut", "none"] as const) for (let p = 0; p <= b.now.length + b.later.length; p++)
     for (const then of [["next"], ["again"], ["ends", "report"], ["ends", "op"], ["ends", "next", "report"]] as Move[][]) for (const down of how === "unsent" ? [false, true] : [false])
-      if (letter ? named || !then.includes("op") : then.length === 1) yield { shape: { ...b, ...(letter ? { letter } : {}) }, host: "durable", ...(named ? { named: true as const } : {}), at: [[p, how], ...(["stop", ...(down ? [how] : []), ...then] as Move[]).map((m): [number, Move] => [p + 1, m])] };
+      if (letter ? named || !then.includes("op") : then.length === 1) yield { shape: { ...b, ...(letter ? { letter } : {}), ...(per ? { per: true as const } : {}) }, host: "durable", ...(named ? { named: true as const } : {}), at: [[p, how], ...(["stop", ...(down ? [how] : []), ...then] as Move[]).map((m): [number, Move] => [p + 1, m])] };
 }
 /** The room of the queue (docs/design/f9-redelivery-proof.md 9.4, "The room"): contracts of one or two messages with a `queue` of 1 and of 2 that the checker proves. A word is late, or does not come, while the broker goes on: with the next message, the same one, its report. No step may be refused */
 export function* rooms(most: number): Generator<Run> {
-  for (const b of shapes(most)) for (const queue of [1, 2]) for (const letter of [1, 2]) for (const more of [{}, { loose: true }, { fault: "dup" }, { fault: "loss" }] as Partial<Shape>[]) {
-    const shape: Shape = { ...b, letter, ...more, queue };
+  // (the smallest queue that the checker proves with a `dup`, and with a `reorder`: the third delivery comes while the answers of two have no word)
+  for (const per of [{}, { per: true as const }]) for (const host of ["durable", "process"] as const) for (const [more, then] of [[{ fault: "dup", queue: 3 }, "again"], [{ fault: "reorder", letter: 1, queue: 2 }, "next"]] as [Partial<Shape>, Move][]) for (const how of ["slow", "none"] as const) {
+    const shape: Shape = { now: ["More", "Nack"], later: [], ...more, ...per };
+    if (!proved(shape)) throw new Error(`the checker does not prove ${sayShape(shape)}`);
+    yield { shape, host, at: [[0, how], [1, then], [1, then], [1, then]] };
+  }
+  for (const b of shapes(most)) for (const queue of [1, 2]) for (const letter of [1, 2]) for (const more of [{}, { loose: true }, { fault: "dup" }, { fault: "loss" }] as Partial<Shape>[]) for (const per of most > 2 || (letter === 1 && queue === 1) ? [false, true] : [false]) {
+    const shape: Shape = { ...b, letter, ...more, ...(per ? { per: true as const } : {}), queue };
     // (a queue that no run fills has nothing to show, and with a fault or no order one size does. With a `loss` the last send may be the one that made no step)
     if (b.now.length + b.later.length < queue || (Object.keys(more).length && (letter > (more.fault === "loss" ? 2 : 1) || queue > 1)) || !proved(shape, most > 2 ? 100_000 : 3_000)) continue;
     for (const host of ["durable", "process"] as const) for (let p = 0; p <= b.now.length + b.later.length; p++) for (const how of most > 2 ? ["slow", "none"] as const : ["slow"] as const) for (const then of [...(letter > 1 ? [["again", "report", "next", "again"], ["again", "next", "again"]] : []), ["next", "again"], ["report", "next", "again"], ...(host === "durable" ? [["report", "stop", "next", "again"]] : [])] as Move[][])
@@ -423,14 +431,28 @@ export function* rooms(most: number): Generator<Run> {
 /** one of the larger ones: up to three messages and three moves, with a fault, no order, a contract that takes the job again; `of`: on this contract */
 export function draw(rnd: () => number, of?: Shape): Run {
   const int = (n: number) => Math.floor(rnd() * n), pick = <T>(l: readonly T[]): T => l[int(l.length)], b = pick(shapes(3));
-  const shape: Shape = { ...b, ...(rnd() < 0.8 ? { letter: 1 + int(3) } : {}), ...(rnd() < 0.25 ? { fault: pick(["dup", "loss"] as const) } : {}), ...(rnd() < 0.25 ? { loose: true as const } : {}), ...(mayTake(b) && rnd() < 0.5 ? { again: true as const } : {}) };
+  const shape: Shape = { ...b, ...(rnd() < 0.8 ? { letter: 1 + int(3) } : {}), ...(rnd() < 0.25 ? { fault: pick(["dup", "loss"] as const) } : {}), ...(rnd() < 0.25 ? { loose: true as const } : {}), ...(mayTake(b) && rnd() < 0.5 ? { again: true as const } : {}), ...(rnd() < 0.3 ? { per: true as const } : {}) };
   return { shape: of ?? shape, host: pick(["durable", "process"] as const), ...(rnd() < 0.3 ? { named: true as const } : {}), ...(rnd() < 0.5 ? { takes: true as const } : {}), at: Array.from({ length: 1 + int(3) }, (): [number, Move] => [int(5), pick(MOVES)]).sort((x, y) => x[0] - y[0]) };
 }
 /** the runs next to `r` that are smaller, for one that fails */
 export function* smaller(r: Run): Generator<Run> {
   for (let i = 0; i < r.at.length; i++) yield { ...r, at: r.at.filter((_, k) => k !== i) };
   for (const list of ["now", "later"] as const) for (let i = 0; i < r.shape[list].length; i++) { const shape = { ...r.shape, [list]: r.shape[list].filter((_, k) => k !== i) }; if ([...shape.now, ...shape.later].some((x) => x !== "More") && (!shape.again || mayTake(shape))) yield { ...r, shape }; }
-  for (const f of ["fault", "loose", "again", "letter"] as const) if (r.shape[f]) { const shape = { ...r.shape }; delete shape[f]; yield { ...r, shape }; }
+  for (const f of ["per", "fault", "loose", "again", "letter"] as const) if (r.shape[f]) { const shape = { ...r.shape }; delete shape[f]; yield { ...r, shape }; }
   for (const f of ["named", "takes"] as const) if (r[f]) { const x = { ...r }; delete x[f]; yield x; }
   for (let i = 0; i < r.at.length; i++) if (r.at[i][0] > 0) yield { ...r, at: r.at.map(([p, m], k): [number, Move] => [k === i ? p - 1 : p, m]) };
+}
+
+/** `run` on a component `per` key, whose port has the one conversation that its keyed twin has of the key: it does and says the same. What differs, or null; `of`: what the run itself gave */
+const twins = new Map<CrossMod, Map<string, string[]>>();
+export async function unlike(mod: CrossMod, run: Run, of: Out, tmp: string): Promise<string | null> {
+  const { per, ...shape } = run.shape, k = JSON.stringify({ ...run, shape }), had = twins.get(mod) ?? new Map<string, string[]>();
+  twins.set(mod, had);
+  // (the ids of messages and units are new in each run, and the words name no key on the port of a `per` component)
+  const plain = (l: string[]) => l.map((x) => x.replace(/e:[0-9a-f-]+:/g, "e:"));
+  // (a keyed run is kept for its twin)
+  if (!per) { had.set(k, plain(of.log)); return null; }
+  if (!had.has(k)) had.set(k, plain((await play(mod, { ...run, shape }, tmp)).log));
+  const want = had.get(k)!, got = plain(of.log), at = got.findIndex((x, n) => x !== want[n]);
+  return at < 0 && got.length === want.length ? null : `${sayRun(run)}: with a key for each conversation it is "${want[at < 0 ? got.length : at] ?? "nothing"}", and per component "${got[at] ?? "nothing"}"`;
 }

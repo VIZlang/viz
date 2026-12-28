@@ -600,12 +600,12 @@ Three more follow from the place that is free at the `Nack`:
 | | 46 broker programs of the examples, the tests and the benchmarks | 457 random programs |
 |---|---|---|
 | refused by the types | 0 | 37 |
-| the same result | 30 (29) | 263 (264) |
-| proved, and a violation now | 7 | 22 |
-| proved, and `inconclusive` now | 0 | 21 (17) |
+| the same result | 30 (29) | 263 (262) |
+| proved, and a violation now | 7 | 21 |
+| proved, and `inconclusive` now | 0 | 22 (19) |
 | a violation, and proved now (a `queue_full`, or a property) | 1 | 7 (10) |
 | a violation, and another one now | 3 | 31 |
-| a violation, and `inconclusive` now | 1 | 39 (34) |
+| a violation, and `inconclusive` now | 1 | 39 (35) |
 | `inconclusive`, and a result now | 4 (5) | 35 (40) |
 | `unreachable_goal`, and proved now | 0 | 1 |
 | `unreachable_goal`, and a violation now | 0 | 1 |
@@ -1143,6 +1143,9 @@ is refused after them is refused with a queue that is counted whole. After a bre
 
 *A broker that sends ahead.* Some brokers send a message again while the send before has not been taken yet. The model has no such run: rule 2 sends with nothing on its way. Read as sends of the model, the later one shows that what was sent before the step of the earlier one is passed, and the broker may still have it on its way. There a step can be taken with more than `queue` messages on their way in fact.
 Nothing is lost by it, and the state is that of a run of the model. `test/peer-worlds.ts` has this broker, and out of order it allows the room that this rule gives, written down a second time there, and no more.
+
+*A component `per` key.* All of this section holds for its port too, whose one conversation is that of the instance's key. Two parts did not: no step was deferred there, so a program that is proved was refused with `queue_full`, and the next message never showed a dead letter by the fourth row of L3 (the report then gave the notice
+`dead_letter_after_ack`, and no event). The crossing of `test/broker-units.ts` had no such component. It has one in each group now, and such a run has to do and say what its twin on a keyed port does.
 
 **Why this is right (an argument, not a proof).** Theorem L0 is extended by `rd`, `nk`, `g` and `gu`. The state after each input is that of a run of the model
 which has made these actions before it.

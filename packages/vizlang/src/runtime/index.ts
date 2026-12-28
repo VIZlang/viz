@@ -2357,8 +2357,8 @@ export class Runtime {
   /** 9.4, L5: whether the broker took the last `Nack` that it waits for, so it has given up on the message of `c`, and its report is still to come */
   private gaveUp(i: number, c: Conv | undefined): boolean { const N = this.brokerOf(i)!.deadLetter; return N !== undefined && !!c?.rd && c.nk! > N; }
   private convIsOpen(s: State, i: number, qk: string): boolean { return s.cv![i].some((c) => this.qkey(i, c.k) === qk && c.o === 1); }
-  /** The conversation of `key` on port `i`, its key as the state has it */
-  private convOn(s: State, i: number, key: Value | undefined): Conv | undefined { return s.cv![i][this.sem.convIndex(s, i, key)]; }
+  /** The conversation of `key` on port `i`, its key as the state has it. On the port of a `per` component it is that of the instance's own key, whatever `key` is: a step's action names none there */
+  private convOn(s: State, i: number, key: Value | undefined): Conv | undefined { return s.cv![i][this.sem.convIndex(s, i, this.sem.kind[i] === "inst" ? s.ik : key)]; }
   /** Whether `a` names the message that the broker holds (`kept`, `rd`). An answer was made for one message, and the runtime's own number says for
    *  which: without an id, and for an id that is sent again, the names alone are the same for two */
   private isHeld(kept: Kept | undefined, a: Named): boolean {
