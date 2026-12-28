@@ -2810,7 +2810,7 @@ broker has not passed it.
 chance of that seed, with the runtime itself. The seeds known are 70042, 70064, 70066, 80092 and 80129, and three more of 38 contracts in the seeds 70001 to 70268
 (70173, 70228 and 70260). `npm test` does not play them. The shortest trace known (70228) is on S0 ? A -> S1, S1 ! Ack -> S2, with a timeout of each end in S1: A comes and is
 taken, the broker sends it again, the component sends `Ack`, the timeout of the broker fires, it sends a new A, and that one is taken.
-The `Ack` is settled then, and the broker has not passed it. On the ports "broker, dedup", "broker" and "dedup" none of the eight
+The `Ack` is settled then, and the broker has not passed it. In 70066 no message comes again at all: the component answers, sends a message of its own, takes the next one, and the second `Ack` is settled in the same way. On the ports "broker, dedup", "broker" and "dedup" none of the eight
 seeds fails. The fault is older than the rule for the room of a broker's queue. Which rule loses the place is not known yet.
 
 **Consequence.** As in L0-F21: a receipt that is not so. The message is not sent again, although the broker may never
