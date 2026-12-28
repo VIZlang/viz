@@ -13,14 +13,22 @@ export function everyTake(sem: Semantics, s: State, acts: Action[]): Action[] {
       for (let index = 1; index < ci.length; index++) {
         const a = { type: "deliver", port: p.name, ...key, index } as Action, m = ci[index];
         out.push(a);
-        // with time, an instant may come outside its window (`late`). A copy on a `requires` port is discarded, and has none, but where
+        // with time, an instant, and at any time a value of a timeline, may come outside its window (`late`). A copy on a `requires` port is discarded, and has none, but where
         // it comes before its original: it is the message then. `Semantics.enabled` leaves that one out (Lemma R5 there), and this does not
         const discarded = m.d && !p.provided && !ci.some((x) => !x.d && x.id === m.id);
-        if (sem.timed && !discarded && p.contract.messages.get(m.m)!.fields.some((f) => f.type.k === "time")) out.push({ ...a, late: true } as Action);
+        if (!discarded && p.contract.messages.get(m.m)!.fields.some((f) => (f.type.k === "time" && sem.timed) || f.type.k === "timeline")) out.push({ ...a, late: true } as Action);
       }
     };
     if (sem.kind[i] === "plain") pair(s.ci[i], s.co[i], {});
     else for (const c of s.cv![i]) pair(c.ci, c.co, sem.kind[i] === "keyed" ? { key: c.k as string } : {});
   });
   return out;
+}
+
+/** The first take out of order that `offered` (the list of `Semantics.enabled`) has and `all` (that of `everyTake`) has not: there is no such message, or
+ *  nothing lets it pass the older ones. */
+export function notATake(offered: Action[], all: Action[]): string | undefined {
+  const there = new Set(all.map((a) => JSON.stringify(a)));
+  const a = offered.find((x) => (x.type === "deliver" || x.type === "env_receive") && x.index !== undefined && !there.has(JSON.stringify(x)));
+  return a && `${JSON.stringify(a)} is offered, and it is not possible`;
 }

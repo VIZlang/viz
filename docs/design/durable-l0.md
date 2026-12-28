@@ -405,7 +405,7 @@ take a message that a peer may have sent. Each path ends in `peerNotTaken`, or h
 | `receive`: an opening past `max` (`refused`) | `peerNotTaken`, refused: `cfg`, and `fol` by the moved ones alone. Where no side is kept, the start counts it, below |
 | `receive`: a redelivery that a `dedup` record answers (`replayed`), on a port with `redeliver` | `peerNotTaken`: `cfg` alone |
 | `receiveUnit`: a member rejected, or an opening past `max` | that of the same message alone, above: the unit goes on (L0-F16) |
-| `receive` and `receiveUnit`: deferred past the bound of the queue (T4'') | `turnAway`, for each message of the unit (`turnedAway`): `cfg` alone. By E2 the message comes again; if its sender gives it up, `cfg` has its send (L0-F11) |
+| `receive` and `receiveUnit`: deferred past the bound of the queue (T4'') | `turnAway`, for each message of the unit (`turnedAway`): `cfg` alone. By E2 the message comes again; if its sender gives it up, `cfg` has its send (L0-F11). The same where the step finds no room at a broker's port, which its message need not be of (f9-redelivery-proof.md 9.4, "The room") |
 | `receive` and `receiveUnit`: deferred for the entries (T4') or for retention by age, a violation, a throw, more ids than the capacity | nothing is written: by E2 the message is still at its sender, which sends it again before any later one of the conversation. For the explanations its send is the one that arrives then |
 | a request turned away early (a key used again, a window; item 9) | none: a request port has no reply in flight (RR-S), and RR-R returns the client |
 | a reply of a closed exchange (T2) | as a message that is not taken: the peer of a `key exchange` port may have one state for all its exchanges (6.7, rule 6), and has moved by it |
@@ -984,7 +984,7 @@ The last sentence needs the first breach and violation cut: after a violation th
 reported and the step still commits, `passTime`; a refused step leaves the instance as it was), where the model's run
 ends. A proved program has no violation in any run of the model, so for it the cut at a violation is never reached.
 
-**A port with `redeliver`.** What the ledger of such a port does (a delivery, a settlement, a report) is not proved here: that each of its steps is one of the model's broker is the argument of f9-redelivery-proof.md 9.4, which is tested, under the assumptions of its section 6 (its open item B16 is the proof).
+**A port with `redeliver`.** What the ledger of such a port does (a delivery, a settlement, a report) is not proved here: that each of its steps is one of the model's broker is the argument of f9-redelivery-proof.md 9.4, which is tested, under the assumptions of its section 6, and HR1 and HR8 of 9.4 (its open item B16 is the proof).
 
 **Status.** But for that, the theorem is proved under E1 to E5, and C4f for the refusals it names (section 6). Items 1 and 2, and the
 statement on the events that the runtime reports, need no C4f (lemma G, (1)): they hold up to such a refusal, and also

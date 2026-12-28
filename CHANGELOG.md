@@ -17,6 +17,9 @@ breaking changes.
 - **A message that was never sent could count as taken by the peer.** The next message of a peer shows that it took what was sent before, so the
   runtime takes that off the queue. It did so also with messages that still waited behind one with no answer: they were never sent, and nothing said so. For example, a
   worker that sends progress and then `Ack`, whose broker sent the next job while the progress was on its way. They stay on the queue now, and are sent.
+- **The durable runtime could store a part of a step.** An error inside the runtime while it wrote a step (a full stack or no memory, say) left the instance stored as it was then,
+  or the whole step without the messages that it sent, so that the `Ack` of a job was never sent. Now nothing of such a step is stored but what it observed, and the same message runs again.
+  In process, without a store, it is open (B17 of docs/design/f9-redelivery-proof.md).
 - **A violation on a program with a broker could end as `inconclusive`** when a job with a date or an `ordered` value came back from
   the broker, in a program with time or a timeline. The counterexample gave that value in the search's own form, so `viz run`
   did not find the violation, and a second search began.
@@ -514,6 +517,8 @@ breaking changes.
   - what a sound broker can do and the runtime cannot decide is told by `onNotice`: a message that came again after its `Ack` and did not run, for example;
   - a delivery does not run where the broker does not have the message any more, by its answer to a `Nack`, and an `Ack` that is on its way can be the reason;
   - where the next message of a key shows that the broker gave up the one before it, the event `p~DeadLetter` is made before that message is handled, and the later report is `ignored`; when the step of that message throws or is refused, a notice tells of the event;
+  - on a port with a `dup`, a `reorder` or `order none`, a step that finds no room on the broker's queue while messages there are not settled is `deferred` with the reason `receipt` (503), and not refused as `queue_full`: a message of any port is to be sent again,
+    and a timer is asked for again once something settles;
   - a dead letter that breaks a property is told by `onViolation`, and by `onNotice` or on the standard error where the host has none;
   - **the adapter sends nothing further of a key while a request of it has no answer**, and applies an answer to exactly the delivery that it names (docs/spec.md has a check for that);
   - **each message that a step sends to a broker is a request of its own**, also with `serveDurable`, which sent those of one step as one unit, whose `Ack` and `Nack` had no `Answers-*` headers. An `Ack` or a `Nack` that is handed again counts as no copy. Another message does, and one that is handed again

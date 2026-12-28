@@ -578,6 +578,39 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
     ],
   },
   {
+    class: "loss", why: "the second of two messages with one text, on a port with a broker. No run is known that has another end without it, and there is no proof that there is none (docs/design/reorder-takes.md, after Lemma R2), so it is listed: test/broker-ledger.ts holds that it is (`seconds`)",
+    names: [
+      "apart: j === 1 -> 1 is 0",
+      "apart: j === 1 -> 1 is 2",
+      "apart: (j === 1 && head) -> false",
+      "unordered: !this.brokerOf(port) -> true",
+    ],
+  },
+  {
+    class: "loss", why: "no program of this sweep needs a take from the third place on a port with a broker: test/share.ts holds which takes `apart` lists, and test/reorder.ts what they are needed for on other ports",
+    names: [
+      "apart: text !== (was ?? JSON.stringify(qu[j - 1])) -> false",
+    ],
+  },
+  {
+    class: "no effect", why: "which text a message is compared with, and whether index 1 is listed on a port with no broker: held by test/share.ts, which compares the takes that `apart` leaves out with the queues that they leave",
+    names: [
+      "apart: j - 1 -> 1 is 0",
+      "apart: j - 1 -> +",
+      "apart: j - 1 -> 1 is 2",
+      "apart: was = text; -> gone",
+      "apart: head -> true",
+    ],
+  },
+  {
+    class: "cost", why: "a take listed whose queue is that of the take before it, or index 0 once more: test/share.ts holds that neither is",
+    names: [
+      "apart: j = 1 -> 1 is 0",
+      "apart: j === 1 -> true",
+      "apart: (j === 1 && head) || text !== (was ?? JSON.stringify(qu[j - 1])) -> true",
+    ],
+  },
+  {
     class: "loss", why: "the same step under another number: `from` is only asked whether it is there, and whether it is below 0",
     names: [
       "enabledConv: -1 -> 1 is 2",

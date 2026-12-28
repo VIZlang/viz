@@ -2073,7 +2073,9 @@ export class DurableRuntime {
     // that is deferred, or whose step is refused, and is then refused whole
     // (F9': nor does a message of a broker that made no step, or a report that says nothing new, commit anything; nor a unit of such messages, whose answer is that it was
     //  taken, and none on record: the record of the step that a message did make is the one that answers for it)
-    const still = !!inp && !!last && this.redelivers(inp) && ds.every(noStep), whole = unit && !still;
+    const still = !!inp && !!last && this.redelivers(inp) && ds.every(noStep), half = thrown !== undefined && this.inner.halfMade(x);
+    // (a step that threw while it wrote the instance leaves it half made: nothing of it is kept but what it observed, as of a unit refused whole, and the same message runs again)
+    const whole = (unit && !still) || half;
     const refused = still || thrown !== undefined || !last || last.outcome === "violation" || last.outcome === "deferred" || (!inp && last.outcome === "discarded");
     // nothing of a refused unit is committed; what its attempt observed of the world is, as a single refused step's
     // (PO11 (i), `Runtime.observed`)

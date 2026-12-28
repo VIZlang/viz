@@ -10,6 +10,8 @@
 //   tsx test/broker-units.ts
 //   - a message that no attempt handed is taken for none that the peer has, a long queue needs no more of the stack than a short one, and a hand-off that made no connection is no attempt.
 //   - and test/broker-cross.ts: the sending of a step crossed with all that a broker, its adapter and the host do meanwhile, judged by five laws.
+//   - and test/broker-room.ts: a step of any kind that finds no room on the broker's queue, for all that the runtime knows, waits.
+//   - and test/broker-torn.ts: a step that an error of the runtime cuts while it is written loses nothing, and leaves nothing stuck.
 //   tsx test/broker-units.ts --mutations [name]
 //   tsx test/broker-units.ts --long [seed]  every program on the engine too, two stops, queues of 1,000 and 2,000 messages, and many more crossed runs (an hour)
 import fs from "node:fs";
@@ -26,6 +28,8 @@ import type * as HttpT from "../src/runtime/http.js";
 import { Emu } from "./durable-engine-fs.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 import { MOVES, draw, modelHas, play as crossRun, proved, sayRun, semOf, rooms, singles, stopped, unlike, type Ev, type Run } from "./broker-cross.js";
+import { brokerRoom } from "./broker-room.js";
+import { brokerTorn } from "./broker-torn.js";
 
 const MUTATE = process.argv.includes("--mutations"), LONG = process.argv.includes("--long"), ONLY = process.argv.slice(2).find((x) => !x.startsWith("--")), SEED = LONG ? Number(ONLY ?? 1) : 1;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-broker-units-"));
@@ -193,9 +197,12 @@ const CASES: Case[] = [
 /** the program that goes on the engine without `--long`: a message and an answer, with a copy out of place and one in it */
 const ON_ENGINE = CASES[1];
 /** what is wrong, or null */
+const room = async (mod: Mod): Promise<string | null> => { const { bad, runs } = await brokerRoom(mod, tmp); checks += runs; return bad; };
+/** a step that an error of the runtime cuts: every third call by default, and each with `--long` */
+const torn = async (mod: Mod): Promise<string | null> => { const { bad, runs } = await brokerTorn(mod, tmp, LONG ? 1 : 3); checks += runs; return bad; };
 async function all(mod: Mod, deep: boolean): Promise<string | null> {
   // (the shortest parts first: a mutation that one of them finds needs no more)
-  for (const part of [laterStep, byOperator, crossed, behind, early, longQueue, overHttp, restarted, unsent, crossedRuns]) { const w = await part(mod); if (w) return w; }
+  for (const part of [laterStep, byOperator, crossed, behind, early, longQueue, overHttp, restarted, unsent, room, torn, crossedRuns]) { const w = await part(mod); if (w) return w; }
   // the units of a stored commit are the same under a version that has no broker there, and under one that gains it
   for (const engine of LONG ? [false, true] : [false]) for (const [from, to] of [[{ sends: ["Nack", "Ack"], dup: 3 }, { sends: ["Nack", "Ack"], dup: 3, plain: true }], [{ sends: ["Nack", "Ack"], dup: 3, plain: true }, { sends: ["Nack", "Ack"], dup: 3 }]] as [Case, Case][]) {
     const { points } = await play(mod, from, engine, []), at = `${from.plain ? "the port gains" : "the port loses"} its broker, on ${engine ? "the engine" : "the reference store"}, a stop at the point `;
@@ -651,7 +658,8 @@ const MUTATIONS: Mutation[] = [
   m("a try that made no connection counts as one that may have reached the broker", "if (neverLeft(e)) flight.begun = had; else open = true;", "if (!neverLeft(e)) open = true;", HT),
   m("a try with no word counts as one that reached nobody", "if (neverLeft(e)) flight.begun = had; else open = true;", "flight.begun = had; if (!neverLeft(e)) open = true;", HT),
   m("the place of the broker is not kept on the port of a component per key", "att.arrival, r.outcome === \"received\" || r.outcome === \"replayed\", this.convOn(r.state, i, key)?.rd?.m,", "att.arrival, r.outcome === \"received\" || r.outcome === \"replayed\", this.sem.kind[i] === \"inst\" ? undefined : this.convOn(r.state, i, key)?.rd?.m,", IX),
-  m("the end of a message shows that the broker passed what comes after its last answer too", "this.inOrder(i) ? ids.slice(0, n + 1)", "this.inOrder(i) ? ids", IX),
+  m("on the port of a component per key a step has the conversation of the key that its action names, which is none", 'this.sem.convIndex(s, i, this.sem.kind[i] === "inst" ? s.ik : key)]; }', "this.sem.convIndex(s, i, key)]; }", IX),
+  m("the end of a message shows that the broker passed what comes after its last answer too", "(n < 0 ? [] : ids.slice(0, n + 1))", "(n < 0 ? [] : ids)", IX),
   m("the runtime takes a hand-off that sent nothing for an attempt", "if (p.first) { p.unit = []; p.heard = undefined; }", "if (p.first) p.heard = undefined;"),
 ];
 /** the faults that reviews found one by one, each with a run of the crossing that finds it: a mutant is judged by that run alone, and the runtime passes it */
@@ -673,19 +681,44 @@ const CROSSED: { mutation: Mutation; run: Run }[] = ([
   ["a delivery that comes again does not say that the queue was empty", 'if (is === "again") return upto;', 'if (is === "again") return [];', { shape: { now: ["More", "Nack"], later: [], letter: 2, queue: 1 }, host: "durable", at: [[0, "slow"], [1, "again"], [1, "next"], [1, "again"]] }],
   ["a message given up with no answer to it does not say that the queue was empty", "nack.length && nack.length < upto.length ? nack : upto", "nack", { shape: { now: ["More", "Nack"], later: [], letter: 2, fault: "loss", queue: 1 }, host: "process", at: [[0, "slow"], [1, "report"], [1, "next"]] }],
   ["the store does not keep what the broker has passed", "...(l.past.size ? { past: [...l.past] } : {}), ", "", { shape: { now: ["More", "Nack"], later: [], letter: 1, queue: 1 }, host: "durable", at: [[1, "slow"], [2, "report"], [2, "stop"], [2, "next"]] }, BR],
-  ["on the port of a component per key a step has the conversation of the key that its action names, which is none", 'this.sem.convIndex(s, i, this.sem.kind[i] === "inst" ? s.ik : key)]; }', "this.sem.convIndex(s, i, key)]; }", { shape: { now: ["More", "Nack"], later: [], fault: "dup", per: true, queue: 3 }, host: "process", at: [[0, "slow"], [1, "again"], [1, "again"], [1, "again"]] }],
-  ["out of order a step with no room is refused", "!this.showsRoom(i) && r.events", "!this.sem && r.events", { shape: { now: ["Ack"], later: ["Ack"], loose: true, queue: 1 }, host: "process", at: [[1, "slow"], [2, "next"]] }],
+  ["out of order a step with no room is refused", "if (!this.redelivers(j) || this.showsRoom(j)) return false;", "if (!this.redelivers(j) || this.sem) return false;", { shape: { now: ["Ack"], later: ["Ack"], loose: true, queue: 1 }, host: "process", at: [[1, "slow"], [2, "next"]] }],
   ["a dead letter that was inferred is not told where the step threw", 'if (ended) this.note(fresh, "dead_letter_inferred"', 'if (ended && !how) this.note(fresh, "dead_letter_inferred"', { shape: { now: ["Nack"], later: [], letter: 1, fault: "loss" }, host: "process", at: [[1, "nextFails"]] }],
 ] as [string, string, string, Run, Mutation["file"]?][]).map(([name, from, to, run, file = IX]) => ({ mutation: m(`crossed: ${name}`, from, to, file), run }));
+/** the steps that wait for room at a broker, one for each kind: judged by test/broker-room.ts alone */
+const FULL = "this.mayHaveRoom(inst, r.attempted!, peer, passed)", ROOM: Mutation[] = ([
+  ["a message of another port is refused", FULL, `(act.type !== "deliver" || !!att?.arrival) && ${FULL}`],
+  ["a reply to the component is refused", FULL, `(act.type !== "deliver" || this.sem.ports[i].provided) && ${FULL}`],
+  ["a request is refused", FULL, `!att?.request && ${FULL}`],
+  ["a unit is refused", FULL, `!inst.unit && ${FULL}`],
+  ["a timer is refused", FULL, `(act.type !== "timer" || act.key !== undefined) && ${FULL}`],
+  ["the timer of an entry is refused", FULL, `(act.type !== "timer" || act.key === undefined) && ${FULL}`],
+  ["a contract timeout is refused", FULL, `act.type !== "timeout" && ${FULL}`],
+  ["a delivery of another broker is refused", FULL, `(!att?.arrival || r.attempted!.port === this.sem.ports[i].name) && ${FULL}`],
+  ["the port of the last event is taken for the one with no room", FULL, FULL.replace("r.attempted!", "r.events.at(-1) ?? r.attempted!")],
+  ["a step with no room waits where nothing is on its way", "? now.cut.length : 0) - passed(j, k) > 0;", "? now.cut.length : 0) - passed(j, k) >= 0;"],
+  ["a client that gives up a message which waited for room has not sent it", "if (m && !att?.arrival) this.turnAway(", "if (m && !this.sem) this.turnAway("],
+  ["a timer that waits is asked for by no settlement", "this.settleIn(entity, port, id, how, fresh); this.askAgain(entity, hold);", "this.settleIn(entity, port, id, how, fresh);"],
+  ["a timer that waits is asked for at once", "w.add(name); }\n", "w.add(name); this.askAgain(entity, hold); }\n"],
+  ["a timer that waits is forgotten where the step that asked for it is cut", "if (!ended && waits && !this.waits.has(entity)) this.waits.set(entity, waits);", ""],
+  ["a timer that waits is asked for by no other step", " && !waits?.has(name)) continue;", ") continue;"],
+  ["out of order the first of two answers is taken for the one that the broker took", "    if (!this.inOrder(i)) return [];\n    const L", "    const L"],
+  ["the client of a port with reads is not told to come again", 'd.outcome === "deferred" ? { "retry-after": "1" }', 'd.outcome === "deferred" ? {}', "runtime/http-frontend.ts" as Mutation["file"]],
+  ["a client is not told to come again", '? String(Math.floor((d.retryIn ?? 0) / 1000)) : "1" };', '? String(Math.floor((d.retryIn ?? 0) / 1000)) : "" };', HT],
+] as [string, string, string, Mutation["file"]?][]).map(([name, from, to, file = IX]) => m(`room: ${name}`, from, to, file));
+/** judged by test/broker-torn.ts alone */
+const TORN: Mutation[] = [
+  m("torn: what a step had written when it threw is committed", "const whole = (unit && !still) || half;", "const whole = unit && !still;"),
+  m("torn: a step that threw after it was written, and before its answer, counts as whole", "    hold.p = null;\n    return d;\n  }\n\n  /** Item 9, rule 1", "    hold.p = null;\n    hold.half = false;\n    return d;\n  }\n\n  /** Item 9, rule 1", IX),
+];
 let failures = 0;
 try {
   const ours: Mod = { D: await import("../src/runtime/durable/index.js"), S: await import("../src/runtime/store/index.js"), E: await import("../src/runtime/store/engine/index.js"), R: await import("../src/runtime/index.js"), H: await import("../src/runtime/http.js") };
   if (!MUTATE) {
     const w = await all(ours, LONG);
     if (w) { failures++; console.log(`  FAIL ${w}`); }
-  } else await eachMutant([...MUTATIONS, ...CROSSED.map((x) => x.mutation)].filter((x) => !ONLY || x.name.includes(ONLY)), async (x, _c, from) => {
+  } else await eachMutant([...MUTATIONS, ...CROSSED.map((x) => x.mutation), ...ROOM, ...TORN].filter((x) => !ONLY || x.name.includes(ONLY)), async (x, _c, from) => {
     const alone = CROSSED.find((y) => y.mutation === x)?.run, mod = { D: await from("runtime/durable/index.ts"), S: await from("runtime/store/index.ts"), E: await from("runtime/store/engine/index.ts"), R: await from("runtime/index.ts"), H: await from("runtime/http.ts") } as Mod;
-    const w = alone ? (await crossRun(mod, alone, tmp)).bad : await all(mod, false);
+    const w = alone ? (await crossRun(mod, alone, tmp)).bad : ROOM.includes(x) ? (await brokerRoom(mod, tmp)).bad : TORN.includes(x) ? (await brokerTorn(mod, tmp, 1)).bad : await all(mod, false);
     if (!w) failures++;
     console.log(`  ${w ? "ok  " : "FAIL"} mutation "${x.name}": ${w?.slice(0, 330) ?? "every run passes"}`);
   }, false, false);

@@ -120,7 +120,7 @@ The rows item 1 adds to the assumption ledger (the design's "The closed loop"):
 
 | Item | Side | Monitor or reason |
 |---|---|---|
-| a step of the durable runtime is a step of the model | proven, with L0's residue C4f; on a port with `redeliver` the step of the ledger is argued and tested, not proved (f9-redelivery-proof.md 9.4, under its assumptions; B16 there) | PO17 (the step) and L0 (the thin runtime around it; proved in durable-l0.md under E1 to E5, section 4.5); the conditions C1 to C5 were removed by the fixes of L0-F1, L0-F3 to L0-F5 and L0-F7, and C4f remains on the ports whose network faults the runtime cannot see |
+| a step of the durable runtime is a step of the model | proven, with L0's residue C4f; on a port with `redeliver` the step of the ledger is argued and tested, not proved (f9-redelivery-proof.md 9.4, under the assumptions of its section 6, and HR1 and HR8 of 9.4; B16 there) | PO17 (the step) and L0 (the thin runtime around it; proved in durable-l0.md under E1 to E5, section 4.5); the conditions C1 to C5 were removed by the fixes of L0-F1, L0-F3 to L0-F5 and L0-F7, and C4f remains on the ports whose network faults the runtime cannot see |
 | EA1, peers follow their contracts | assumed, named | E1 of durable-l0.md (section 4.2); a peer that does not is rejected or taken as one that took what it had not (harmless, L0-F3) |
 | a crash, at any point and any number of times, is a delay (with absorbed copies) | proven | Theorem 1 (section 4.6) |
 | copies a receiver acts on are the model's `dup` | proven, given EA5, EA6 and, on a port with `redeliver`, A8; a copy out of place is monitored | Theorem 1' (section 4.7); OP-1 otherwise |
@@ -1167,7 +1167,7 @@ times, in an environment that satisfies EA1 to EA4 and L0's environment, under L
 the first breach of a monitored assumption on an instance, the observation of `E` on that instance is the observation
 of a run of `M(P)` in which no fault action stands for a crash: the run's fault actions are exactly the network's,
 its losses and its out-of-order deliveries where the contract allows them. In particular, if `viz check` proved a
-property of `P`, no step of `E` before such a breach violates it. On a port with `redeliver` the step of the ledger is not proved but argued and tested: f9-redelivery-proof.md 9.4, under its assumptions (B16 there).
+property of `P`, no step of `E` before such a breach violates it. On a port with `redeliver` the step of the ledger is not proved but argued and tested: f9-redelivery-proof.md 9.4, under the assumptions of its section 6, and HR1 and HR8 of 9.4 (B16 there).
 
 **Theorem 1' (PO1, copies acted upon).** As Theorem 1, but where some receiver may act on a copy (a peer without
 EA4, or a `provides` port without `dedup`). An outbox entry is *absorbed* when a copy of it changes nothing at its
@@ -1741,7 +1741,7 @@ does until the delivery, so the trace without them is tried, and kept only when 
 want of budget). So is a copy whose delivery changes nothing, with the `dup` or `resend` that made it (Lemma N): its
 delivery rejected, as `viz run` runs the trace, or the trace's last step refused for a violation. A refusal beyond
 `max` is not one (its event `~Refused` is observed by the properties). Without the copies left out, two messages of a queue
-may have the same text where `ρ` told them apart: `ρ'` delivers the one that the model lists, and the state is the same. That is the first of them under
+may have the same text where `ρ` told them apart: `ρ'` delivers the one that the model lists, and the state is the same (from index 1 to index 0, but for one more `reorder` left: Lemma R2 of reorder-takes.md). That is the first of them under
 `order none`, and with a `reorder` budget the first of those that stand together with it (reorder-takes.md, Lemmas R1 to R3). A run whose network duplicates a message
 of the component (a `dup` on a queue from the component) on a port whose budget the runtime's copies spend is outside
 EA6, and is excused only then: any other refusal in a run without such a copy fails G1', with what `viz run` said, and

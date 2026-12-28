@@ -148,7 +148,7 @@ faults { loss any on be, dup 1 on cli, reorder 2 } // 0.1
   `deadlock`: a message rejected because it came too early never comes again, as if it were lost, and a peer ignores an answer that it
   takes too early. A failure in order is one with reordering too. The proof is in
   [design/reorder-takes.md](design/reorder-takes.md) (Lemma R4). With a `broker` that is not claimed. On a port with `dead_letter` whose
-  contract takes a `Nack` after an `Ack`, the reply that the broker takes first decides ("Brokers"). The runtime must not conclude from a
+  contract lets the component send both an `Ack` and a `Nack` for one delivery, in either order, the reply that the broker takes first decides ("Brokers"). The runtime must not conclude from a
   message that the peer took what was sent before another one: it counts, of each kind, how many the peer may still have to
   take ("In flight", under "The runtime").
 - A lost request or reply on a `requires` port leaves the component waiting: `after A respond B` fails with
@@ -1877,7 +1877,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   in flight less what the explanation that took the fewest has taken, also where the queue is out of order (there, a peer that
   acts only after it took the component's messages needs none of them settled first). With a `dup` budget a copy may stand for any message, so what is
   in flight counts until it settles. On a port with a `dup` budget, or out of order, the explanations are more than the runs that `viz check` tries, so a
-  step that it takes may there still be refused as `queue_full` while messages are not settled (docs/design/durable-l0.md, lemma G, says when, and is open; on a port with `redeliver` it is `deferred` with the reason `receipt` instead): nothing
+  step that it takes may there still be refused as `queue_full` while messages are not settled (docs/design/durable-l0.md, lemma G, says when, and is open; a step that finds no room on a port with `redeliver` is `deferred` with the reason `receipt` instead, whatever made it: a message of any port is sent again, and a timer stays due and is asked for again once something settles): nothing
   is changed by it, and once they settled the queue no longer stands in the way of the peer's message, sent again: the other checks, of the protocol and of the windows of time and timeline values, are made anew. On the other ports more than `queue` messages can wait for their
   settlement, up to a bound: with more than `queue + max(queue, 64)` in flight on the queue, the peer's message is not
   taken (outcome `deferred` with `reason` `"receipt"`, no event, its id not recorded; the sender delivers it again
@@ -2036,7 +2036,7 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
 - Responses: 200 (`received`, `discarded` or `replayed`, with the `events` and the ids `sent`), 409
   (`rejected`, with the protocol `state`), 429 (`refused`: an opening beyond the port's `max`), 503 with
   `Retry-After: 1` (`deferred`: an opening that finds `max + 65` conversations on the port, or, with `"reason":
-  "receipt"`, a message on whose queue too many messages of the component are not settled; not taken: send the same
+  "receipt"`, a message whose step finds too many messages of the component not settled, on its own queue or, of a broker's port, on one that it sends on; not taken: send the same
   message again,
   with the same `Message-Id`, after that time, and nothing later of that conversation before it is taken. A client that
   gives it up and goes on has lost a message, and its port must declare `loss`), 500

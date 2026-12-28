@@ -35,7 +35,8 @@
 // date or a timeline value of it is outside its window, which "error" says; 429 {"outcome": "refused"}: an opening
 // beyond the port's `max`; 503 {"outcome": "deferred"} with Retry-After: an opening while a port that the component
 // provides has `max + 65` conversation entries (closed ones whose replies are still in flight), or, with "reason":
-// "receipt", a peer's message on whose queue too many messages of the component are in flight (C4r), not taken: the
+// "receipt", a peer's message on whose queue too many messages of the component are in flight (C4r), or whose step finds no room
+// on a broker's queue while messages there are not settled (f9-redelivery-proof.md 9.4), not taken: the
 // sender sends the same message again, before any later one of its conversation (durable-l0.md, 5.1, E2); 500
 // {"outcome": "violation", "violation"}: the step broke a property or hit a runtime error and was
 // refused, nothing changed (the id of the message is not recorded either, nor is the response kept for its
@@ -909,7 +910,7 @@ function deliveryBody(d: Delivery, port: string, msg: string): Record<string, un
     ...(d.reason === "window" ? { error: `${port}?${msg}: ${NOT_TAKEN.get("window")}` } : {}),
     ...(d.outcome === "deferred" && d.reason === "receipt" ? {
       reason: "receipt",
-      error: `${port}?${msg}: too many messages of the component on the same queue are not settled yet; `
+      error: `${port}?${msg}: too many messages of the component are not settled yet, on its own queue or on one that its step sends on; `
         + "send it again later, before any other of its conversation",
     } : {}),
     ...(d.outcome === "deferred" && d.reason === "retention" ? {

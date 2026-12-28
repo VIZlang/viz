@@ -843,7 +843,7 @@ export function ordered(n: number, Sem: typeof Semantics = Semantics, hooks = se
   const { p: q, contract } = setup(n + 20_000), { rnd } = random(n + 99);
   return traces({ ...q, orderNone: false, reorder: 1, queue: 4, bodies: 2, keys: 1, dup: rnd(2), loss: 0, dedup: rnd(3) === 0 }, `${contract}, ordered ${n}`, Sem, hooks);
 }
-/** In those setups, wherever the first two messages of a queue have the same text and a `reorder` is left, the second is listed too; but not where the search takes an answer first and alone (Lemma T). */
+/** In those setups, wherever the first two messages of a queue have the same text, the first may be taken and a `reorder` is left, the second is listed too; but not where the search takes only the answers that come first (Lemma T). */
 export function seconds(n: number, Sem: typeof Semantics = Semantics, met = { n: 0 }): string | null {
   const s = source({ ...setup(n + 20_000).p, orderNone: false, reorder: 1, queue: 4, bodies: 1, keys: 1, dup: 1, loss: 0, dedup: false }), x = new Explorer(load("a setup", s.svc, s.comp), Sem), seen = new Set<string>(), todo = [x.initial()];
   while (todo.length && seen.size < 1_500) {
@@ -851,10 +851,12 @@ export function seconds(n: number, Sem: typeof Semantics = Semantics, met = { n:
     if (seen.has(f.key)) continue;
     seen.add(f.key);
     const next = x.successors(at), i = x.sem.ports.findIndex((q) => q.name === "jobs");
-    if (next.length === 1 && next[0].a.type === "env_receive") { if (next[0].out.k === "edge") todo.push(next[0].out.to); continue; }
+    if (next.every(({ a }) => a.type === "env_receive" && a.port === "jobs" && !a.index)) { for (const { out } of next) if (out.k === "edge") todo.push(out.to); continue; }
     for (const c of (x.sem as unknown as { budget(s: State, n: string, i: number): number }).budget(at, "reorder", i) >= 0 ? at.cv![i] : []) for (const [type, q] of [["env_receive", c.co], ["deliver", c.ci]] as const) if (q.length > 1 && JSON.stringify(q[0]) === JSON.stringify(q[1])) {
+      const of = next.filter(({ a }) => a.type === type && a.port === "jobs" && a.key === c.k).map(({ a }) => (a as { index?: number }).index ?? 0);
+      if (!of.includes(0)) continue;
       met.n++;
-      if (!next.some(({ a }) => a.type === type && "index" in a && a.index === 1)) return `seconds ${n}: ${type} of the second of ${JSON.stringify(q)} is not listed`;
+      if (!of.includes(1)) return `seconds ${n}: ${type} of the second of ${JSON.stringify(q)} is not listed`;
     }
     for (const { out } of next) if (out.k === "edge") todo.push(out.to);
   }

@@ -1861,12 +1861,12 @@ service S { provides jobs: Deliver max 2  external ack(m: K): bool  ${field[0] =
     const gen = made.get(name) as never;
     for (const way of ["in process", "stored", "serveHttp", "serveDurable"] as const) {
       let at = 100;
-      const told: string[] = [], answers: { of?: string; stale?: string; done: (how: How) => void | Promise<void> }[] = [];
+      const told: string[] = [], answers: { of?: string; stale?: string; nth?: string; done: (how: How) => void | Promise<void> }[] = [];
       const hooks = { clock: () => at, ...(field[0] === "t" ? {} : { counters: { Height: () => at } }), externals, onBreach: (_e: string, b: string[]) => { told.push(...b); }, onNotice: (x: string) => { if (ABOUT.test(x)) told.push(x); } };
       let send: (id: string, h: number, n?: number, report?: boolean) => Promise<string>, close = async (): Promise<void> => {};
       const wait = async (f: () => boolean) => { for (const t = Date.now(); !f(); await new Promise((r) => setTimeout(r, 2))) if (Date.now() - t > 5000) throw new Error("waited 5 s for the broker"); };
       if (way === "in process" || way === "stored") {
-        const opts = { ...hooks, schedule: () => {}, output: (o: Outbound) => { answers.push({ of: o.answers?.id, stale: String(o.answers?.stale), done: (how) => { rt.settle("e", "jobs", o.ref ?? o.id, how as never); } }); } };
+        const opts = { ...hooks, schedule: () => {}, output: (o: Outbound) => { answers.push({ of: o.answers?.id, stale: String(o.answers?.stale), nth: String(o.answers?.delivery), done: (how) => { rt.settle("e", "jobs", o.ref ?? o.id, how as never); } }); } };
         let rt = new U.Runtime(gen, opts as never);
         send = async (id, h, n, report) => {
           if (way === "stored" && rt.exportInstance("e")) { const d = JSON.parse(JSON.stringify(rt.exportInstance("e"))); rt = new U.Runtime(gen, opts as never); rt.importInstance("e", d); }
@@ -1874,7 +1874,7 @@ service S { provides jobs: Deliver max 2  external ack(m: K): bool  ${field[0] =
           try { const d = report ? rt.deadLetter("e", "jobs", "Job", [h], o as never) : rt.receive("e", "jobs", "Job", [h], o); return `${d.outcome}${d.reason ? ` ${d.reason}` : ""}${d.replayed ? " again" : ""}`; } catch (e) { if (/BadMessage/.test(String((e as Error).constructor.name))) return "bad"; throw e; }
         };
       } else {
-        const broker = http.createServer((q, a) => { q.resume(); q.on("end", () => { answers.push({ of: q.headers["answers-id"] as string, stale: q.headers["answers-stale"] as string, done: async (how) => { a.writeHead(how === "lost" ? 410 : 200, { "content-type": "application/json" }).end(how === "unknown" ? '{"outcome":"unknown"}' : "{}"); await wait(() => settled(s, q.headers["message-id"] as string)); } }); }); });
+        const broker = http.createServer((q, a) => { q.resume(); q.on("end", () => { answers.push({ of: q.headers["answers-id"] as string, stale: q.headers["answers-stale"] as string, nth: q.headers["answers-delivery"] as string, done: async (how) => { a.writeHead(how === "lost" ? 410 : 200, { "content-type": "application/json" }).end(how === "unknown" ? '{"outcome":"unknown"}' : "{}"); await wait(() => settled(s, q.headers["message-id"] as string)); } }); }); });
         await new Promise<void>((r) => broker.listen(0, "127.0.0.1", r));
         const more = { peers: { jobs: `http://127.0.0.1:${(broker.address() as AddressInfo).port}` } };
         const s = (way === "serveHttp" ? await U.serveHttp(gen, hooks as never, more as never) : await U.serveDurable(gen, { ...hooks, ...more, store: new U.MemoryStore(), generation: 1, peerAuth: "none" } as never)) as { url: string; close(o?: { stop?: boolean }): Promise<void> };
@@ -1919,6 +1919,9 @@ service S { provides jobs: Deliver max 2  external ack(m: K): bool  ${field[0] =
           await second.done("taken");
           await wait(() => answers.length === 3);
           if (answers.at(-1)!.stale !== "false") return `${way}, ${name}: the answer to the second job is stale`;
+          // (the first job came twice, and the second one is another: its answer is about its first delivery)
+          const nth = answers.map((x) => x.nth).join();
+          if (nth !== "1,2,1") return `${way}, ${name}: the answers are about the deliveries ${nth}, and not 1,2,1`;
         }
       } finally { await close(); }
     }
@@ -1942,7 +1945,7 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("L3 infers no dead letter", "      else if (N !== undefined && !this.holes(L, i, lost, false)) {", "      else if (N !== undefined && c.nk! > N + 1) {"),
   m("L3: the sends that were lost before a dead letter spend no loss", "        this.holes(L, i, lost, true);\n        this.tellLate", "        this.tellLate"),
   m("L3: the next message waits only where all the sends came", "(Math.max(c.nk!, kept?.came ?? 0) >= N || this.hasFault(i, \"loss\"))) return", "Math.max(c.nk!, kept?.came ?? 0) >= N) return"),
-  m("L3: an Ack that is off its queue is forgotten", " || [...L.ans.values()].some((a) => a.off === qk && a.ack && this.isHeld(kept, a)), old", ", old"),
+  m("L3: an Ack that is off its queue is forgotten", " || this.ackOff(inst, qk, kept), old", ", old"),
   m("L3: the next message shows a receipt on any port", "held?.id !== undefined && !held.late && this.exact(i)", "held?.id !== undefined && !held.late"),
   m("9.6: an instant is no part of what a message is", "map((_f, k) => (vals[k] === 0 ? 0 : vals[k])));", "map((f, k) => (f.type.k === \"time\" ? null : vals[k] === 0 ? 0 : vals[k])));"),
   m("9.6: a value of a timeline is no part of what a message is", "map((_f, k) => (vals[k] === 0 ? 0 : vals[k])));", "map((f, k) => (f.type.k === \"timeline\" ? null : vals[k] === 0 ? 0 : vals[k])));"),
@@ -2100,7 +2103,7 @@ const MUTATIONS: (Mutation & { by?: string })[] = [
   m("9.8: one name for two jobs: the response index refuses the second", "      if (!again && !itself) { if (inp?.content)", "      if (inp) { if (inp.content)", DU),
   m("9.8: a report is answered from the record of the delivery, over serveHttp", "kept(JSON.stringify([entity, port]), report ? {} : names,", "kept(JSON.stringify([entity, port]), names,", "runtime/http.ts"),
   m("9.8: a report is answered from the record of the delivery, with authenticate", "ended ? {} : { idem, retry }", "{ idem, retry }", "runtime/http-frontend.ts"),
-  m("9.8: the answer of a unit whose message made no step is kept", "this.redelivers(inp) && ds.every(noStep), whole", "this.redelivers(inp) && !unit && ds.every(noStep), whole", DU, "9.8: a signed delivery"),
+  m("9.8: the answer of a unit whose message made no step is kept", "this.redelivers(inp) && ds.every(noStep), half", "this.redelivers(inp) && !unit && ds.every(noStep), half", DU, "9.8: a signed delivery"),
   m("9.8: a unit whose message made no step is answered as refused", 'answer = !unit ? last : still ? { outcome: "taken", deliveries: ds }', 'answer = !unit ? last : still && !inp ? { outcome: "taken", deliveries: ds }', DU, "9.8: a signed delivery"),
   m("9.8: the record of a unit answers for a message in it that made no step", " && !this.stood(D, e, inp));", ");", DU),
   m("9.8: the notice of a unit whose message made no step is not told", "broke: whole ? [] : brokenIn(c, cap.told) };", "broke: unit ? [] : brokenIn(c, cap.told) };", DU, "9.8: a signed delivery"),
