@@ -50,7 +50,9 @@ breaking changes.
   replay does not reproduce the violation"). Now an aggregate whose body calls an external that a property names, `pure` or
   not, is explored in every order, as a `for` whose body does not commute, and `order` in a trace's `act` has its choices, in the
   order in which the handler runs the loops. A program is touched only with such an aggregate over a collection that can hold two
-  entries; when no property names the external, nothing sees the order, and the counts are what they were. Its verdict can change
+  entries. When no property names the external and the body makes no `new`, nothing sees the order, and the counts are what they
+  were; a body that calls with a `new`, as `count x in m: ok(new)`, is explored in every order whatever the properties name, since the
+  value made is another one in each, so its counts can grow and a step can meet the limit of runs. Its verdict can change
   from `proved` to a violation, or a violation to a shorter one. **It costs time:** n entries have n! orders, times 2 for each
   call, inside one step, which `--max-states` does not count: with one call for each entry, 48 runs for three entries, 3,840 for
   five, 645,120 for seven (about a minute). A smaller `max` helps, or the answer kept in
@@ -62,6 +64,10 @@ breaking changes.
   that is given and larger. Past it the result is `inconclusive` with the code `limit.step_runs`, and the reason names the action. A `for` whose body does
   not commute is bounded too: a program with a loop over ten entries, or
   over eight with a call each, that ended after many minutes may need a larger `--max-states`.
+- **An internal error, "the replay does not reproduce the violation", past 12 external results.** With an aggregate over a collection whose
+  entries together make more than 12 calls, and a runtime error in one of them, the search could meet the error before the 13th call, and
+  the rebuild of the trace, in the order of insertion, the 13th call first. The trace is now written, with every call of its last step, and
+  `viz run` replays it; when the rebuild needs too many runs the result is `inconclusive` (`limit.trace_rebuild`), and its reason names the violation.
 - **`viz check` could say `proved` of a program with a violation, on a port with a `reorder` budget.** Of the messages that may be taken before older
   ones, the search left out each whose text was that of any earlier one in its queue. With another message between the two, taking one or
   the other leaves the rest in another order: from `M N M N`, one leaves `M M N` and the other `M N M`. Runs were so not looked at, and a violation that only

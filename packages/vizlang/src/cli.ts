@@ -32,6 +32,10 @@ Options:
   --max-states N   state budget (default ${DEFAULT_MAX_STATES}). A search that finds more
                    states stops with "result": "inconclusive": the budget was too
                    small for this check, which is not a verdict on the component.
+                   It does not count the runs of one step (the orders of the
+                   entries of its loops and aggregates, with the results of the
+                   calls): past 1000000 of them, or N when it is given and
+                   larger, the search stops "inconclusive" too.
   --timing         add "ms", the time the check took. Without it the output is the
                    same, byte for byte, on every run and every machine.
   --engine bdd     check with engine E4: the integers as sets, in BDDs, for wide
@@ -100,8 +104,9 @@ serveDurable for a service declared 'durable', else serveHttp); a service that
 the adapter does not start is an error ("code": "gen.openapi_not_served").
 
 Exit codes: 0 proved (check) or stopped (run), 1 violation, 2 error (syntax or type
-error, unreadable file, bad trace, usage), 3 inconclusive (the state budget was
-exhausted), 4 internal error (a bug in the checker: "result": "internal_error" on
+error, unreadable file, bad trace, usage), 3 inconclusive (a limit was met: the
+state budget, the runs of one step, the 12 external results of a run, or another
+that "reason" names), 4 internal error (a bug in the checker: "result": "internal_error" on
 stdout, details on stderr; or viz gen refusing a module its validator rejects:
 "result": "refused", nothing written).
 Every JSON output has "version", the version of viz that printed it, and every

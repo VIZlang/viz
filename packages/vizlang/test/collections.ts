@@ -206,12 +206,49 @@ service S { provides c: C external ${pure}ok(k: T): bool external ${pure}non(k: 
   const [q, qe, p1, pe] = [quiet, q1].flatMap((s) => [check(s, cq), check(s, cq, { everyOrder: true })]);
   line(q.result === "violation" && strip(q) === strip(qe) && orderOf(q) === undefined && replays(quiet, cq, q) && p1.result === "proved" && strip(p1) === strip(pe) && tr(p1) < tr(pe),
     `calls that no property names: one order, the result of every order (${tr(p1)} and ${tr(pe)} transitions)`);
+  // with `new` in the body every order is explored, although no property names the external: the value made is another
+  const sn = svc("at_most 1 c!R"), [n0, n1, ne] = ([["ok(x)", false], ["ok(new)", false], ["ok(new)", true]] as const).map(([e, everyOrder]) => check(sn, comp(`n = count x in m: ${e}`, "size(m) < 3", 3), { everyOrder }));
+  line([n0, n1, ne].every((x) => x.result === "proved") && tr(n1) === tr(ne) && tr(n0) < tr(n1), `a call with \`new\` that no property names: every order (${tr(n0)} transitions without \`new\`, ${tr(n1)} with it)`);
   // a call that a property names, inside the argument of one that none names
   const sa = svc(OK).replace("external ok", "external w(b: bool): bool external ok"), ca = comp(`if exists x in m: w(${B}) { }`, HI), ra = check(sa, ca);
   line(ra.result === "violation" && check(sa, ca.replace(HI, LO)).result === "violation" && replays(sa, ca, ra), `a call inside the argument of another (${show(ra)})`);
   // a step with more runs than the search lists ends it, with the reason
   const many = comp("if exists x in m: ok(x) { }", "size(m) < 3", 3), [l47, l48] = [47, 48].map((stepRuns) => check(svc(OK), many, { stepRuns }));
   line(l47.result === "inconclusive" && l47.reason.startsWith("one step (deliver on 'c') has more than 47 runs") && l48.result === "proved", `48 runs of one step: ${show(l47)} with a limit of 47, ${show(l48)} with 48`);
+  // past the cut of D6: the stored order meets the error of one entry first, the order of insertion the 13th call. The rebuild
+  // of the trace follows the longer run, which `viz run` takes; with a small budget the reason names the violation
+  const seven = "(" + Array.from({ length: 7 }, (_, i) => `(lots(x, ${i}) and false)`).join(" or ") + ")";
+  for (const pure of ["", "pure "]) for (const time of ["", "time { timer lag 50ms }"]) {
+    const sc = svc("at_most 5 c!R", pure, time).replace("(k: T, hi: bool)", "(k: T, n: int[0..2])").replace("provides c: C", `provides c: C external ${pure}lots(k: T, i: int[0..15]): bool`);
+    const cc = `component X for S { ${time ? "timer t " : ""}var z: int[0..1] = 0 var m: map T -> { n: int[0..2] } max 3 on c?Put(k, n) { if size(m) < 3 and n == 2 - size(m) { m[k] = { n: n } } }
+  on c?Go { if size(m) == 3 { if exists x in m: ((m[x].n > 0 and ${seven}) or (m[x].n == 0 and 1 / z == 1)) { } } ${time ? "start t after 1s } on t { " : ""}send c!R } }`;
+    const r = check(sc, cc), w = check(sc, cc, { workers: 2 }), few = check(sc, cc, { maxStates: 200 });
+    line(r.result === "violation" && r.kind === "runtime_error" && r.steps.at(-1)!.externals?.length === 14 && replays(sc, cc, r) && strip(w) === strip(r), `${pure}${time ? "timed, " : ""}an error past the cut in the order of insertion: a trace with its 14 calls (${show(r)})`);
+    // (the search of every order takes a run in another order; the trace is of the order that `viz run` takes)
+    const each = [cc, cc.replace(/if (exists x in m: .*) \{ \} \}/, "if not ($1) { } }")].map((c) => { try { const y = check(sc, c, { everyOrder: true }); return y.result === "violation" && replays(sc, c, y) ? "" : show(y); } catch (e) { return (e as Error).message; } });
+    line(!each.join(""), `  exploring every order: the trace replays${each.join("") ? ` (${each.join("; ")})` : ""}`);
+    line(few.result === "inconclusive" && few.code === "limit.trace_rebuild" && few.reason.startsWith("the search found a violation (runtime_error)"), `  with a budget of 200: ${show(few)}`);
+  }
+  // a step before the last comes from a run that the search listed, with at most 12 results in every order: the long runs of a
+  // handler that the trace passes, which lead elsewhere, are not followed (they took the whole budget)
+  const D2 = "contract C { message Put(k: T, n: int[0..2]) message Go message R message Go2 message R2 queue 1 protocol { initial A A ? Put -> A A ? Go -> B B ! R -> D D ? Go2 -> E E ! R2 -> Z } }";
+  const calls = (r: R) => (r.result === "violation" ? r.steps.map((x) => x.externals?.filter((y) => !(y as { memo?: boolean }).memo).length ?? 0) : []); // (an answer of a memo is none of the 12)
+  const PUT = "component X for S { var z: int[0..1] = 0 var g: bool = false var s: int[0..3] = 0 var m: map T -> { n: int[0..2] } max 3 on c?Put(k, n) { if size(m) < 3 and n == 2 - size(m) { m[k] = { n: n } } }";
+  const GO2 = `on c?Go2 { if g { if exists x in m: ((m[x].n == 0 and 1 / z == 1) or (m[x].n > 0 and ${seven})) { } } send c!R2 } }`;
+  const fourteen = "(" + Array.from({ length: 14 }, (_, i) => `(lots(x, ${i}) and false)`).join(" or ") + ")", six = "(" + Array.from({ length: 6 }, (_, i) => `(lots(x, ${i}) and false)`).join(" or ") + ")";
+  const middle = `on c?Go { if size(m) == 3 { s = (sum x in m: m[x].n where m[x].n > 0 and b(x)) if s == 1 { if exists x in m: ${fourteen} { } } if s == 2 { g = true } s = 0 } send c!R }`;
+  const natural = `on c?Go { if size(m) == 3 { g = true if exists y in m: b(y) { if exists x in m: ${six} { } } } send c!R }`;
+  for (const pure of ["", "pure "]) for (const [name, go] of [["a middle step with long runs elsewhere", middle], ["the same, the other sum", middle.replace("s == 1", "s == 9").replace("s == 2", "s == 1").replace("s == 9", "s == 2")], ["a check only after a yes", natural]]) {
+    const sm = svc("at_most 5 c!R", pure).replace(/contract C [^]*?\} \}/, D2).replace("provides c: C", `provides c: C external ${pure}lots(k: T, i: int[0..15]): bool external b(k: T): bool`), cm = `${PUT} ${go} ${GO2}`;
+    const r = check(sm, cm, { maxStates: 20_000 }), n = calls(r), max = Math.max(0, ...n.slice(0, -1));
+    line(r.result === "violation" && r.kind === "runtime_error" && replays(sm, cm, r) && n.at(-1)! > 12 && max <= 12, `${pure}${name}: the trace, of which only the last step has more than 12 results ([${n}], ${show(r).slice(0, 120)})`);
+  }
+  // and the runs past the 12 results are bounded by the budget: in the violating step itself, 2^16 runs without the error come first
+  const sg = svc("at_most 5 c!R").replace(/contract C [^]*?\} \}/, "contract C { message Put(k: T, n: int[0..2]) message Go message R queue 1 protocol { initial A A ? Put -> A A ? Go -> B B ! R -> Z } }").replace("provides c: C", "provides c: C external lots(k: T, i: int[0..15]): bool");
+  const cg = `component X for S { var z: int[0..1] = 0 var seen: bool var first: int[0..2] = 0 var m: map T -> { n: int[0..2] } max 3 on c?Put(k, n) { if size(m) < 3 and n == 2 - size(m) { m[k] = { n: n } } }
+  on c?Go { if size(m) == 3 { for x in m { if not seen { first = m[x].n seen = true } } if exists x in m: ((m[x].n > 0 and ${seven}) or (m[x].n == 0 and first == 0 and 1 / z == 1)) { } } send c!R } }`;
+  const [low, high] = [40_000, 80_000].map((maxStates) => check(sg, cg, { maxStates }));
+  line(low.result === "inconclusive" && low.code === "limit.trace_rebuild" && high.result === "violation" && replays(sg, cg, high), `the runs of the rebuild past the cut are bounded by the budget: 40,000 ${show(low)}; 80,000 ${show(high)}`);
   // --workers, --accelerate, entries with timers; engine E4 refuses maps
   const par = check(svc(OK), comp(forms[0][1], HI), { workers: 2 });
   line(strip(par) === strip(check(svc(OK), comp(forms[0][1], HI))), `two workers give the same result (${show(par)})`);

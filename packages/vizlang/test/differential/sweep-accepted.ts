@@ -294,7 +294,7 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
       "Order: this.list.length > 0 || this.fork -> false",
       "Order: this.list.length > 0 || this.fork || !!this.follow -> false",
       "entryTimersOf: v.type.k === \"map\" -> true",
-      "step: this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder, opts.follow, opts.a... -> gone",
+      "step: this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder, opts.follow); -> gone",
       "step: !opts.fork -> true (2)",
       "step: !opts.everyOrder -> true",
       "step: !!opts.fork -> false (2)",
@@ -584,6 +584,13 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
       "apart: j === 1 -> 1 is 2",
       "apart: (j === 1 && head) -> false",
       "unordered: !this.brokerOf(port) -> true",
+      "unordered: !!this.brokerOf(port) -> false",
+    ],
+  },
+  {
+    class: "loss", why: "the rule of a queue without order, where the order counts: test/reorder.ts catches it (`the rule until 0.1.2`)",
+    names: [
+      "unordered: this.ports[i].contract.orderNone -> true",
     ],
   },
   {
@@ -607,6 +614,7 @@ export const BROKER_ACCEPTED: { class: Class; why: string; names: string[]; /** 
     names: [
       "apart: j = 1 -> 1 is 0",
       "apart: j === 1 -> true",
+      "unordered: this.ports[i].contract.orderNone -> false",
       "apart: (j === 1 && head) || text !== (was ?? JSON.stringify(qu[j - 1])) -> true",
     ],
   },
