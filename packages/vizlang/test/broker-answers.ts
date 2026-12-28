@@ -206,7 +206,10 @@ async function inTime(R: typeof Runtime, N: number, later: boolean, n: { told: n
     got.push(rt.deadLetter("e", "jobs", "Job", [], { id: "j", key: "#k" }).outcome);
     const so = `dead_letter ${N}${order && ", with no order"}, the answers ${rows.map(([a, b], i) => `of ${i + 1}: ${a || "none"}${b && `, later ${b}`}`).join("; ")}`;
     if (got.pop() !== "dead_letter" || got.some((x) => x !== "received")) return `${so}: ${got.join()}`;
-    const told = breaches.some((b) => b.startsWith("answer_in_time:"));
+    const told = breaches.some((b) => b.startsWith("answer_in_time: the broker gave"));
+    // (and at a delivery that comes after one whose step sent its `Ack`: no run of the model has that delivery, whatever else the component sent. Once)
+    const early = rows.findIndex(([a]) => a.includes("A")), again = breaches.filter((b) => b.startsWith("answer_in_time: the broker sent"));
+    if (again.length !== (early >= 0 && early < N - 1 ? 1 : 0) || (again.length && !again[0].includes(`delivery ${early + 2})`))) return `${so}: at the deliveries the host is told ${again.join(" | ") || "nothing"}`;
     if (!dies(N, order, rows)) { n.told++; if (!told) return `${so}: a proof excludes the dead letter, and nothing is told`; continue; }
     // (a later answer need not come, and with two deliveries it can be of another message: the checker's run has this one's events for certain only with one delivery, and none without that answer)
     if ((N > 1 && later) || rows.some((r, i) => r[1] && (!r[0] || dies(N, order, rows.map((x, j): Row => (j === i ? [x[0], ""] : x)))))) { n.open++; continue; }
@@ -473,12 +476,12 @@ service S { provides jobs: D max 2  provides adm: A  external up(): bool  faults
 const I = "runtime/index.ts";
 const MUTATIONS: Mutation[] = ([
   ["an answer that is stale leaves its queue as one that counts", " || this.gaveUp(Number(a.off.slice(0, a.off.indexOf(\"|\"))), L.rest.get(a.off) ?? live.get(a.off))", ""],
-  ["a Nack before the last excuses the assumption, in the step", "if (kept.own || (a.d >= N && [...", "if (kept.own || ([..."],
-  ["a Nack before the last excuses the assumption, with no order", "&& a.d >= N && kept.on === a.d) {", "&& kept.on === a.d) {"],
-  ["the last Nack excuses the Ack of an earlier delivery, with no order", "&& a.d >= N && kept.on === a.d) {", "&& a.d >= N) {"],
-  ["the last Nack does not excuse the assumption, in the step", "if (kept.own || (a.d >= N && [...L.ans.values()].some((x) => !x.ack && x.d === a.d && this.isHeld(kept, x)))) return;", "if (kept.own) return;"],
-  ["the last Nack does not excuse the assumption, with no order", "if (!this.inOrder(j) && a.d >= N && kept.on === a.d) { delete kept.own; delete kept.on; } return;", "return;"],
-  ["in order, a Nack after the Ack excuses the assumption", "if (!this.inOrder(j) && a.d >= N", "if (a.d >= N"],
+  ["a Nack before the last excuses the assumption, in the step", "if (kept.own || (last && [...", "if (kept.own || ([..."],
+  ["a Nack before the last excuses the assumption, with no order", "&& last && kept.on === a.d) {", "&& kept.on === a.d) {"],
+  ["the last Nack excuses the Ack of an earlier delivery, with no order", "&& last && kept.on === a.d) {", "&& last) {"],
+  ["the last Nack does not excuse the assumption, in the step", "if (kept.own || (last && [...L.ans.values()].some((x) => !x.ack && x.d === a.d && this.isHeld(kept, x)))) return;", "if (kept.own) return;"],
+  ["the last Nack does not excuse the assumption, with no order", "if (!this.inOrder(j) && last && kept.on === a.d) { delete kept.own; delete kept.on; } return;", "return;"],
+  ["in order, a Nack after the Ack excuses the assumption", "if (!this.inOrder(j) && last", "if (last"],
   ["the next message shows an end wherever the runtime knows the places", "if (after!.some((e) => [...this.sem.ports[i].contract.trans.get(e)?.keys() ?? []].some((dm) => dm[0] === S)) || ", "if ("],
   ["another message that the broker can send after the Ack is not looked at", "some((dm) => dm[0] === S)) || ", "some((dm) => dm === S + m)) || "],
   ["what the component sent after the Ack is not counted", "if (ack || x.after) x.after =", "if (ack) x.after ="],

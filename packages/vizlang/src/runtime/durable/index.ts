@@ -909,9 +909,15 @@ export class DurableRuntime {
     const ctx = this.ageCtx.get(e);
     return ctx ? this.expired(ctx.P, port, ctx.at.get(port)!).map((g) => g.ids) : [];
   };
-  /** by instance, while an entry has it: the messages of the first unit of each queue, as the entry read them. Only these can any attempt have handed, of this
-   *  run or of one before (Q9: the next unit is handed once each entry of the first is settled) */
-  private readonly heads = new Map<string, ReadonlySet<string>>();
+  /** by instance, while an entry has it: the messages of the first unit of each queue, as the entry read them, each with its entry's key and its queue. Only these can any
+   *  attempt have handed, of this run or of one before (Q9: the next unit is handed once each entry of the first is settled). `mayHave` asks by the key whether one did, so the rest of a
+   *  long queue is left out for its cost alone: with it the answers are the same */
+  private readonly heads = new Map<string, ReadonlyMap<string, { key: string; q: string }>>();
+  /** whether an attempt may have handed the message `id` of `x`: one of this run did, or one of an earlier run may have. Not one that answered `unsent` and was the first: nobody has it */
+  private mayHave(x: string, id: string): boolean {
+    const heads = this.heads.get(x), h = heads?.get(id);
+    return !heads || (!!h && (this.mem(x).unknown.has(h.key) || (this.pubs.get(`${x}\u0000${h.q}`)?.unit.includes(h.key) ?? false)));
+  }
   /** the instance `x` as the store has it in `D`, for an entry that may take messages off or settle them */
   private importFrom(x: string, D: Snapshot, P: Payload, still = false): void {
     const qs = new Map<string, OutboxEntry[]>();
@@ -921,14 +927,14 @@ export class DurableRuntime {
       const q = queueKey(r.queue), es = qs.get(q);
       if (es) es.push(r); else qs.set(q, [r]);
     }
-    this.heads.set(x, new Set([...qs.values()].flatMap((es) => firstUnit(es).map((e) => { const o = messageOf(e); return o.ref ?? o.id; }))));
+    this.heads.set(x, new Map([...qs].flatMap(([q, es]) => firstUnit(es).map((e) => { const o = messageOf(e); return [o.ref ?? o.id, { key: outboxKey(e.v, e.c, e.j), q }] as const; }))));
     this.inner.importInstance(x, P.inst, still);
   }
   /** a 0.1 runtime over `opts`, with retention by age's rule, and what a refusal says of its message, registered for it */
   private runtimeOf(opts: RuntimeOptions): Runtime {
     ageOf.set(opts, this.ageRule);
     copyOf.set(opts, (x) => this.cap.get(x)?.copy?.());
-    handedOf.set(opts, (x, id) => this.heads.get(x)?.has(id) ?? true);
+    handedOf.set(opts, (x, id) => this.mayHave(x, id));
     return new Runtime(this.generated, opts);
   }
 

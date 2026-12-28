@@ -9,8 +9,9 @@
 //   - the units stay as they were stored where the program gains or loses `redeliver` between two runs.
 //   tsx test/broker-units.ts
 //   - a message that no attempt handed is taken for none that the peer has, a long queue needs no more of the stack than a short one, and a hand-off that made no connection is no attempt.
+//   - and test/broker-cross.ts: the sending of a step crossed with all that a broker, its adapter and the host do meanwhile, judged by five laws.
 //   tsx test/broker-units.ts --mutations [name]
-//   tsx test/broker-units.ts --long        every program on the engine too, two stops, and queues of 1,000 and 2,000 messages (minutes)
+//   tsx test/broker-units.ts --long [seed]  every program on the engine too, two stops, queues of 1,000 and 2,000 messages, and many more crossed runs (an hour)
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -24,8 +25,9 @@ import type * as RunT from "../src/runtime/index.js";
 import type * as HttpT from "../src/runtime/http.js";
 import { Emu } from "./durable-engine-fs.js";
 import { type Mutation, eachMutant } from "./mutant.js";
+import { MOVES, draw, modelHas, play as crossRun, sayRun, semOf, singles, stopped, type Ev, type Run } from "./broker-cross.js";
 
-const MUTATE = process.argv.includes("--mutations"), LONG = process.argv.includes("--long"), ONLY = process.argv.slice(2).find((x) => !x.startsWith("--"));
+const MUTATE = process.argv.includes("--mutations"), LONG = process.argv.includes("--long"), ONLY = process.argv.slice(2).find((x) => !x.startsWith("--")), SEED = LONG ? Number(ONLY ?? 1) : 1;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-broker-units-"));
 interface Mod { D: typeof DurT; S: typeof StoreT; E: typeof EngT; R: typeof RunT; H: typeof HttpT }
 
@@ -193,7 +195,7 @@ const ON_ENGINE = CASES[1];
 /** what is wrong, or null */
 async function all(mod: Mod, deep: boolean): Promise<string | null> {
   // (the shortest parts first: a mutation that one of them finds needs no more)
-  for (const part of [laterStep, byOperator, crossed, behind, early, longQueue, overHttp]) { const w = await part(mod); if (w) return w; }
+  for (const part of [laterStep, byOperator, crossed, behind, early, longQueue, overHttp, restarted, unsent, crossedRuns]) { const w = await part(mod); if (w) return w; }
   // the units of a stored commit are the same under a version that has no broker there, and under one that gains it
   for (const engine of LONG ? [false, true] : [false]) for (const [from, to] of [[{ sends: ["Nack", "Ack"], dup: 3 }, { sends: ["Nack", "Ack"], dup: 3, plain: true }], [{ sends: ["Nack", "Ack"], dup: 3, plain: true }, { sends: ["Nack", "Ack"], dup: 3 }]] as [Case, Case][]) {
     const { points } = await play(mod, from, engine, []), at = `${from.plain ? "the port gains" : "the port loses"} its broker, on ${engine ? "the engine" : "the reference store"}, a stop at the point `;
@@ -467,6 +469,81 @@ async function byOperator(mod: Mod): Promise<string | null> {
   return null;
 }
 
+/** What a run before may have handed, asked before this run has handed it: the runs hand the queue of #a first, and the next job of #b comes inside that hand-off. What is wrong, or null */
+async function restarted(mod: Mod): Promise<string | null> {
+  checks++;
+  const store = new mod.S.MemoryStore(), gen = await crossing({ sends: ["Ack"], letter: 1 }), job = (rt: DurT.DurableRuntime, id: string, key: string) => rt.receive("e", "jobs", "Job", [], { id, key, delivery: 1, ack: () => {} } as never).outcome;
+  let got = "", inside: (() => void) | undefined;
+  const run = (generation: number) => { const rt = new mod.D.DurableRuntime(gen, { store, generation, outside: () => true, onUnknown: () => {}, onBreach: () => {}, onNotice: () => {}, transport: () => { const f = inside; inside = undefined; f?.(); } } as never); return rt; };
+  const one = run(1);
+  one.start();
+  job(one, "j1", "#a"); job(one, "j2", "#b");
+  const two = run(2);
+  inside = () => { got = job(two, "k", "#b"); };
+  two.start();
+  two.wake("e");
+  return got === "deferred" ? null : `the Ack of a run before may be at the broker, and the next job comes before this run has handed it: it is ${got || "not taken"}, and it has to wait`;
+}
+/** An `Ack` whose tries make no connection, over HTTP: nobody has it, so the next job shows that the broker gave up the one before, and the `Ack` still goes. With one that was cut nobody knows, and the next job waits */
+async function unsent(mod: Mod): Promise<string | null> {
+  for (const durable of [false, true]) for (const how of ["down", "cut"]) {
+    checks++;
+    const got: string[] = [], told: string[] = [], at = `over HTTP${durable ? ", durable" : ""}, a broker that ${how === "down" ? "is down" : "takes the Ack and gives no word"}: `;
+    const broker = http.createServer((q, r) => { q.resume(); q.on("end", () => { got.push(q.url!.split("/").pop()!); if (how === "cut") q.socket.destroy(); else r.writeHead(200).end("{}"); }); });
+    const listen = (port: number) => new Promise<void>((done) => { broker.listen(port, "127.0.0.1", done); });
+    await listen(0);
+    const { port } = broker.address() as AddressInfo;
+    if (how === "down") await new Promise((done) => { broker.close(done); });
+    const gen = await crossing({ sends: ["Ack"], letter: 1 }), opts = { peers: { jobs: `http://127.0.0.1:${port}` }, retryDelay: 400, attempts: 9, onBreach: (_e: string, b: string[]) => { told.push(...b); }, onNotice: (t: string) => { told.push(t); }, onLost: () => {} };
+    const srv = durable ? await mod.H.serveDurable(gen, { ...opts, store: new mod.S.MemoryStore(), generation: 1, peerAuth: "none" } as never) : await mod.H.serveHttp(gen, { onBreach: opts.onBreach, onNotice: opts.onNotice } as never, opts as never);
+    const job = async (id: string) => { const res = await fetch(`${srv.url}/v0/e/jobs/Job`, { method: "POST", headers: { "content-type": "application/json", "message-id": id, "conversation-key": "#k", "delivery-count": "1" }, body: "{}" }); await res.text(); return res.status; };
+    try {
+      if ((await job("j")) !== 200) return `${at}the job is not taken`;
+      await new Promise((done) => { setTimeout(done, 150); });
+      const status = await job("k");
+      if (status !== (how === "down" ? 200 : 503)) return `${at}the next job is answered ${status}`;
+      if (how === "cut") continue;
+      if (!told.some((x) => x.startsWith("answer_in_time:") && x.includes("not handed over yet"))) return `${at}the host is told ${told.join(" | ") || "nothing"}`;
+      await listen(port);
+      for (const t = Date.now(); got.length < 2; await new Promise((done) => { setTimeout(done, 10); })) if (Date.now() - t > 10_000) return `${at}of the two Acks the broker got ${got.length}`;
+    } finally { await srv.close(); broker.closeAllConnections(); await new Promise((done) => { broker.close(done); }); }
+  }
+  return null;
+}
+
+/** The crossing of test/broker-cross.ts: every single move on the contracts of one message (of two with `--long`), and drawn runs of the larger ones. What is wrong with one, or null */
+async function crossedRuns(mod: Mod): Promise<string | null> {
+  const seen = new Map<string, number>(), n = { runs: 0, judged: 0, events: 0, told: 0 };
+  const one = async (run: Run): Promise<string | null> => {
+    const o = await crossRun(mod, run, tmp);
+    checks++; n.runs++;
+    if (o.kept) n.judged++;
+    if (o.trace.some((x) => x.by === "letter")) n.events++;
+    if (o.log.some((x) => x.startsWith("told "))) n.told++;
+    for (const [, m] of run.at) seen.set(m, (seen.get(m) ?? 0) + 1);
+    return o.bad && `crossed, ${sayRun(run)}: law ${o.law}: ${o.bad}\n    ${o.log.join("\n    ")}\n    ${JSON.stringify(run)}`;
+  };
+  // (the search for a run of the model refuses what no run has)
+  const sem = await semOf(mod, { now: ["Ack"], later: [], letter: 1 }, tmp), job: Ev = { by: "job", n: 1, sends: ["Ack"] }, dead: Ev = { by: "letter", n: 1, sends: [] };
+  for (const [trace, want] of [[[job], true], [[dead], false], [[job, dead, dead], false], [[{ ...job, sends: ["Nack"] }], false]] as [Ev[], boolean][])
+    if (modelHas(sem, { now: ["Ack"], later: [], letter: 1 }, trace) !== want) return `crossed: the search says that ${want ? "no" : "a"} run of the model has ${JSON.stringify(trace)}`;
+  // (rule 9: a message is given up over an Ack of a later step that came too late, with the sends that are left. Over one of the step itself it is not: A11)
+  for (const letter of [1, 3]) for (const late of [true, false]) {
+    const shape = { now: late ? [] : ["Ack" as const], later: late ? ["Ack" as const] : [], letter }, step = (n: number): Ev[] => [{ by: "job", n, sends: late ? [] : ["Ack"] }, ...(late ? [{ by: "go" as const, sends: ["Ack"] }] : [])];
+    if (modelHas(await semOf(mod, shape, tmp), shape, [...step(1), ...(letter > 1 ? step(1) : []), ...(letter > 2 ? step(1) : []), dead, ...step(2)]) !== late) return `crossed: the model ${late ? "has no run" : "has a run"} in which the message is given up over the Ack of ${late ? "a later step" : "its own step"}, dead_letter ${letter}`;
+  }
+  for (const { run } of CROSSED) { const w = await one(run); if (w) return w; }
+  for (const run of stopped(LONG ? 2 : 1)) { const w = await one(run); if (w) return w; }
+  for (const run of singles(LONG ? 2 : 1)) { const w = await one(run); if (w) return w; }
+  let a = SEED;
+  const rnd = () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  for (let i = 0; i < (LONG ? 60_000 : 500); i++) { const w = await one(draw(rnd)); if (w) return `seed ${SEED}: ${w}`; }
+  const never = MOVES.filter((m) => (seen.get(m) ?? 0) < 20);
+  if (never.length || n.judged < n.runs / 10 || n.events < n.runs / 10 || n.told < n.runs / 10) return `crossed: of ${n.runs} runs ${n.judged} were compared with the model, ${n.events} had a dead letter and ${n.told} a word${never.length ? `, and hardly any had ${never.join(", ")}` : ""}`;
+  console.log(`  crossed: ${n.runs} runs, ${n.judged} compared with the model, ${n.events} with a dead letter, ${n.told} with a word`);
+  return null;
+}
+
 const DU = "runtime/durable/index.ts" as Mutation["file"], RU = "runtime/store/rule.ts" as Mutation["file"], IX = "runtime/index.ts" as Mutation["file"], HT = "runtime/http.ts" as Mutation["file"];
 const m = (name: string, from: string, to: string, file = DU): Mutation => ({ name, file, from, to });
 const MUTATIONS: Mutation[] = [
@@ -488,7 +565,6 @@ const MUTATIONS: Mutation[] = [
   m("a restart marks nothing", "for (const k of this.headUnit(D, q)!.keys) m.unknown.add(k);", "void q;"),
   m("R6 marks every message of the step", "firstUnit(es).map((r) => outboxKey(r.v, r.c, r.j))", "es.filter((r) => r.c === firstUnit(es)[0].c).map((r) => outboxKey(r.v, r.c, r.j))", RU),
   m("a message that waits behind another counts as one that its peer may have", "this.handed = handedOf.get(opts) ?? (() => true);", "this.handed = () => true;", IX),
-  m("each message of a queue counts as its first unit", "firstUnit(es).map((e) => { const o = messageOf(e)", "es.map((e) => { const o = messageOf(e)"),
   m("the peer's side takes off a message that nobody has", "const real = !waits.length ? after", "const real = waits.length >= 0 ? after", IX),
   m("the same, on a queue with no order", ": !has(c.f, x.m))));", ": false)));", IX),
   m("a peer that broke its contract takes off what nobody has", "cutBy(after).filter((k) => co[k].d || handed(ids[k])) : []", "cutBy(after) : []", IX),
@@ -503,16 +579,36 @@ const MUTATIONS: Mutation[] = [
   m("a hand-off that made no connection counts as an attempt", 'end(gone ? null : "unsent")', "end(null)", HT),
   m("one that made no connection counts as a refusal", 'if (r === "unsent") { done("unsent"); return; }', 'if (r === "unsent") continue;', HT),
   m("one that may have been written counts as none", 'end(gone ? null : "unsent")', 'end("unsent")', HT),
+  m("what a run before may have handed counts as handed to nobody", "(this.mem(x).unknown.has(h.key) || ", "("),
+  m("a try that made no connection counts as one that may have reached the broker", "if (neverLeft(e)) flight.begun = had; else open = true;", "if (!neverLeft(e)) open = true;", HT),
+  m("a try with no word counts as one that reached nobody", "if (neverLeft(e)) flight.begun = had; else open = true;", "flight.begun = had; if (!neverLeft(e)) open = true;", HT),
   m("the runtime takes a hand-off that sent nothing for an attempt", "if (p.first) { p.unit = []; p.heard = undefined; }", "if (p.first) p.heard = undefined;"),
 ];
+/** the faults that reviews found one by one, each with a run of the crossing that finds it: a mutant is judged by that run alone, and the runtime passes it */
+const CROSSED: { mutation: Mutation; run: Run }[] = ([
+  ["a message that waits behind another counts as handed", "this.handed = handedOf.get(opts) ?? (() => true);", "this.handed = () => true;", { shape: { now: ["Nack", "Ack"], later: [], letter: 2 }, host: "durable", at: [[0, "next"]] }],
+  ["an Ack that nobody has ended the message", '"Ack" && !x.g && this.handed(entity, its[n]))', '"Ack" && !x.g)', { shape: { now: ["Nack", "Ack"], later: [], letter: 2 }, host: "durable", at: [[0, "next"]] }],
+  ["an attempt that made no connection counts as one", "return !heads || (!!h && (this.mem(x)", "return !heads || !!h || (!!h && (this.mem(x)", { shape: { now: [], later: ["Ack"], letter: 2 }, host: "durable", named: true, at: [[1, "unsent"], [1, "op"]] }, DU],
+  ["the Ack is said to be sent, after a stop that leaves it unknown", "whose Ack the component had made, and which may have taken that Ack, and", "whose Ack the component had sent, and", { shape: { now: [], later: ["Ack"], letter: 2 }, host: "durable", at: [[1, "unsent"], [2, "stop"], [2, "unsent"], [2, "ends"], [2, "next"], [2, "report"]] }],
+  ["the broker is said to hold a later message", "while another message of the same key has not ended for the runtime.", "while it holds a later message of the same key.", { shape: { now: ["Ack"], later: [], letter: 2 }, host: "process", at: [[0, "slow"], [0, "nextFails"], [0, "next"]] }],
+  ["the sends that a report after an Ack shows as missing take nothing off the loss", "      this.holes(L, i, lost, true);\n      if (!this.tellLate(", "      if (!this.tellLate(", { shape: { now: ["Ack"], later: ["Nack"], letter: 2, fault: "loss" }, host: "process", at: [[0, "next"], [2, "ends"]] }],
+  ["a held message sent again is told only where the sends that made no step fit the loss", "(enq === undefined || kept!.enq === undefined)) this.note", "(enq === undefined || kept!.enq === undefined) && !this.holes(L, i, Math.max(0, N - kept!.d!) + d! - 2, false)) this.note", { shape: { now: [], later: ["Ack", "Nack"], letter: 2 }, host: "process", at: [[1, "againFails"], [1, "ends"], [1, "slow"], [3, "op"], [3, "again"]] }],
+  ["the same, for one whose Ack was not known", 'N !== undefined ? "maybe"', 'N !== undefined && !this.holes(L, i, Math.max(0, N - x.d) + d - 1 - (x.d < d ? 1 : 0), false) ? "maybe"', { shape: { now: [], later: ["Ack", "Nack"], letter: 2 }, host: "process", at: [[1, "againFails"], [1, "ends"], [1, "slow"], [3, "op"]] }],
+  ["a notice is told once", "    this.adds(fresh, this.textOf(kind, i, key, { id: of.id }, what));\n", "    const seen = ((this as { seen?: Set<string> }).seen ??= new Set<string>()), text = this.textOf(kind, i, key, { id: of.id }, what);\n    if (seen.has(text)) return;\n    seen.add(text);\n    this.adds(fresh, text);\n", { shape: { now: [], later: ["Nack"], letter: 1 }, host: "process", at: [[1, "report"], [1, "reportTwice"], [1, "opFails"]] }],
+  ["a send after an Ack that may have been taken is no breach, by the count", "this.holes(L, i, d - dead!.d - 1, false)) this.tell(", "this.holes(L, i, d - dead!.d - 1, false) < 0) this.tell(", { shape: { now: ["Ack"], later: [], letter: 5 }, host: "process", at: [[0, "cut"], [2, "back"]] }],
+  ["the same, for the message that is held", "this.holes(L, i, d - kept!.d - 1, false)) this.tell(", "this.holes(L, i, d - kept!.d - 1, false) < 0) this.tell(", { shape: { now: ["Ack", "Nack"], later: [], letter: 5 }, host: "process", at: [[0, "slow"], [2, "back"]] }],
+  ["a breach that was told before says nothing", "      if (!own) this.adds(fresh, this.textOf(kind", "      if (!own && !of) this.adds(fresh, this.textOf(kind", { shape: { now: ["Nack"], later: [], letter: 2 }, host: "process", named: true, at: [[1, "purge"], [1, "opFails"], [1, "purge"]] }],
+  ["a dead letter that was inferred is not told where the step threw", 'if (ended) this.note(fresh, "dead_letter_inferred"', 'if (ended && !how) this.note(fresh, "dead_letter_inferred"', { shape: { now: ["Nack"], later: [], letter: 1, fault: "loss" }, host: "process", at: [[1, "nextFails"]] }],
+] as [string, string, string, Run, Mutation["file"]?][]).map(([name, from, to, run, file = IX]) => ({ mutation: m(`crossed: ${name}`, from, to, file), run }));
 let failures = 0;
 try {
   const ours: Mod = { D: await import("../src/runtime/durable/index.js"), S: await import("../src/runtime/store/index.js"), E: await import("../src/runtime/store/engine/index.js"), R: await import("../src/runtime/index.js"), H: await import("../src/runtime/http.js") };
   if (!MUTATE) {
     const w = await all(ours, LONG);
     if (w) { failures++; console.log(`  FAIL ${w}`); }
-  } else await eachMutant(MUTATIONS.filter((x) => !ONLY || x.name.includes(ONLY)), async (x, _c, from) => {
-    const w = await all({ D: await from("runtime/durable/index.ts"), S: await from("runtime/store/index.ts"), E: await from("runtime/store/engine/index.ts"), R: await from("runtime/index.ts"), H: await from("runtime/http.ts") } as Mod, false);
+  } else await eachMutant([...MUTATIONS, ...CROSSED.map((x) => x.mutation)].filter((x) => !ONLY || x.name.includes(ONLY)), async (x, _c, from) => {
+    const alone = CROSSED.find((y) => y.mutation === x)?.run, mod = { D: await from("runtime/durable/index.ts"), S: await from("runtime/store/index.ts"), E: await from("runtime/store/engine/index.ts"), R: await from("runtime/index.ts"), H: await from("runtime/http.ts") } as Mod;
+    const w = alone ? (await crossRun(mod, alone, tmp)).bad : await all(mod, false);
     if (!w) failures++;
     console.log(`  ${w ? "ok  " : "FAIL"} mutation "${x.name}": ${w?.slice(0, 330) ?? "every run passes"}`);
   }, false, false);

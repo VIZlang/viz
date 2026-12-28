@@ -532,7 +532,7 @@ And A11 is listed for each port where a step can answer `Ack` at once, not for t
   With `redeliver` alone, or before the last delivery, two more things can happen that a proof excludes: the broker takes the `Ack` while the component has the message again, and the next message of the key comes (as in rule 10); or it refuses the `Ack` each time, and the client's next message never comes (a deadlock). `loss any` covers the second, and not the first: an `Ack` that is lost is not taken afterwards.
   This is so for each delivery, not only the last: an `Ack` sent with `nk < N` that
   comes too late leaves the message at the broker, which sends it again. A component that refuses it then has a dead letter after its `Ack` (`Ack`, then `Nack`, with `dead_letter 2`), and `never p~DeadLetter` is proved of it.
-  The runtime tells the breach for an `Ack` of any delivery (9.4). A `Nack` of the same delivery excuses the dead letter only at the last delivery or a later one, since only such a one gives the message up.
+  The runtime tells the breach for an `Ack` of any delivery: at the dead letter, and at the first delivery that comes after such an `Ack`, also with `redeliver` alone, where the delivery has a count (9.4 has what is told in each case, and what is not). A `Nack` of the same delivery excuses the dead letter only at the last delivery or a later one, since only such a one gives the message up.
   It is listed for a port where a handler of one of its messages can send `Ack` there
   (of a component that is not of the language nothing is known, so it is listed), with any budget of `loss` and `dup`. It was first listed with `dead_letter` alone, and not with `loss any`; four programs whose proof rests on it, and did not say so, are in `test/broker-ledger-programs.ts` ("answer_in_time: ...").
   With a budget of `loss` the runtime names no breach of it: a dead letter may be the work of that budget, and the runtime cannot tell. So on such a port a dead letter that the proof excludes is told as the property that it breaks, and the assumption is not named beside it.
@@ -813,7 +813,7 @@ Without an id (allowed with `redeliver` alone): the same name and fields.
   | Rule | Goes by | Why |
   |---|---|---|
   | L3, the first and the second row, `presumed`, and what the second takes off the queue | handed | only an `Ack` that the broker may have can have ended the message there |
-  | L3, the third and the fifth row | an `Ack` that nobody was handed counts as none | the broker ended the message by itself. The breach says that the component had made its `Ack`, and that it was not handed over yet |
+  | L3, the third and the fifth row | an `Ack` that nobody was handed counts as none | the broker ended the message by itself. The breach says that the component had made its `Ack`, and that it was not handed over yet: it waits, or no connection was made |
   | L3, the fourth row | handed | it needs an `Ack` that settled |
   | L5 | handed | an answer settles only by an attempt. The rule still waits for one that was not handed, since it will be |
   | what the peer's side takes off a queue (the lazy receipt, durable-l0.md section 3) | handed | nobody can have taken what nobody was handed. A peer whose message shows it all the same broke its contract; what was handed is taken off then, as before, and the rest stays |
@@ -823,7 +823,18 @@ Without an id (allowed with `redeliver` alone): the same name and fields.
 
   Against the model: there an `Ack` is on its way as soon as the step made it, so a queue that waits is a run in which it travels for a long time. A next message that comes meanwhile is from a broker that ended the old one before it took the `Ack`: the dead letter of the third row, with that `Ack` lost by rule 9, or, for an `Ack` of the step that took the delivery, a run that A11 excludes, which is told as `answer_in_time`.
   Where the sends do not fit there is no such run, and `message_replaced` says so. What waits stays on the queue and is handed, stale as every answer to a message that is over; the adapter applies it by its receipt to nothing.
-  *Handed* means that some attempt may have reached the peer. In durable mode these are the messages of the first unit of each queue, which is more than those that an attempt was made of, never fewer (Q9); with `serveHttp` those whose request was begun; in process all of them, since the host has them all from the step. `test/broker-units.ts` has the next message at each point of a queue that waits, with a mutation for each of these conditions.
+  *Handed* means that some attempt may have reached the peer. One function answers that for every rule above (`Handed` in `src/runtime/left.ts`), and it says no only where the runtime knows it:
+
+  | The message | Handed |
+  |---|---|
+  | waits behind another one of its queue | no (Q9: in durable mode the next unit is handed once the first is settled; `serveHttp` begins its request in its turn) |
+  | is the first, and no attempt of it was made | no |
+  | is the first, and each attempt made no connection (`unsent`) | no. It counted as handed before: the broker gave `j` up, the next message took the `Ack` off the queue, nobody ever had it, and the report said that it had been sent (shown) |
+  | an attempt of it is on its way, had no word, or had an answer that does not settle it | yes |
+  | was the first when the run before stopped | yes: what that run did is not known |
+  | in process, where the host has all of them from the step | yes, each |
+
+  Where it is "yes" the runtime does not know that the broker has the message, so what it tells says that the `Ack` was made, and may have reached the broker. `test/broker-units.ts` has the next message at each point of a queue that waits, with a mutation for each of these conditions.
 
   In the second row the `Ack` that is taken off is the first one of the old message, with what was sent before it; a later one, to a redelivery, stays until it settles. The
   peer's side cannot show this alone, since the start of a conversation has places with an earlier `Ack` still to come. So the ledger says it, and only where it knows it: on an
@@ -876,8 +887,8 @@ Without an id (allowed with `redeliver` alone): the same name and fields.
 
   *When such a send is a breach.* An earlier text said: when its count is greater than the last. That told a breach of a sound broker, in
   a walk of `durable-l0.ts` (`inline/broker-crossing-on`): send 1 is taken, its `Ack` is on its way, the broker's time is over and send 2 leaves, the
-  broker takes the `Ack`, the runtime learns so, and send 2 arrives. The model has no such send without a `dup`: rule 2 lets its broker send
-  only when nothing of the conversation is on its way. (An earlier text said that it has this run. It has one with the send before the `Ack`, where a later step sent the `Ack`.) No step is made of send 2, so the events are those of the run without it, which the model has. A broker has
+  broker takes the `Ack`, the runtime learns so, and send 2 arrives. *For an `Ack` of a later step the model has this run* (rules 9 and 10): the time of the delivery ends (`lose` of the `Ack`), rule 2 sends the message again, the broker takes the late `Ack`, and that send is stale. *For an `Ack` of the step that took the delivery* it has none without a `dup`, by A11.
+  No step is made of send 2 in either, so the events are those of the run without it, which the model has. A broker has
   one such send and no more: the next one leaves only after the port's queue has no other send of the message, and a broker that took the `Ack` makes none.
   So with `D`, the count of the last delivery that came before the `Ack` settled, a send with the count `d` is a breach, `acknowledged_again`,
   when the `d - D - 1` sends between them are more than the `loss` that the port has left. They are not taken off that budget, since no step is made.
@@ -965,40 +976,55 @@ which has made these actions before it.
 *It supposes* what `assumes` lists (section 6), and two things more, which are open items:
 - **HR1, the ledger's memory.** No send and no report of a message comes after 256 later messages of its port have ended the same way. Else it is taken for a message that never came: the job runs again, or its dead letter is told again, with a breach where the sends that are missing are more than the `loss` left.
   Where the deliveries have counts, no answer of another message is taken off by it (L3); without counts, which only a port without `dead_letter` allows, that is supposed too;
-- **HR8, the order of a report.** The report of a message of which no send came is made before the next message of its key comes. Else its event is made while the broker holds the next one, where no run of the model has it: the host is told by the notice `dead_letter_out_of_order` (9.5).
+- **HR8, the order of a report.** The report of a message of which no send came is made before the next message of its key comes. Else its event is made while the broker holds the next one, where no run of the model has it: the host is told by the notice `dead_letter_out_of_order` (9.5). The notice comes also where the message that is held is the one *before*, whose `Ack` the broker took and whose word is late. The runtime cannot tell the two, so it says that another message has not ended for the runtime, and not that the broker holds a later one (it said that, and it was false: shown).
 
-*Two kinds of runs are not covered,* though they break none of these:
-- **J9 (section 7),** an `Ack` of a later step with a delivery left, which comes too late, and two further deliveries after it. The runtime can then make a dead letter that no run of the model has;
-- **R13, what is left of it (9.12):** a next message that only a broker that gave the one before it up can have sent, on a port where L3 does not make the event: with `loss` or `dup`, with no order, with a timeout of the broker's side, or where what the component sent after the `Ack` may have moved the broker. The run of the model has a dead letter there, and the runtime has the notice `dead_letter_after_ack` when the report comes.
+*One kind of run is not covered,* though it breaks none of these: **R13, what is left of it (9.12):** a next message that only a broker that gave the one before it up can have sent, on a port where L3 does not make the event: with `loss` or `dup`, with no order, with a timeout of the broker's side, or where what the component sent after the `Ack` may have moved the broker. The run of the model has a dead letter there, and the runtime has the notice `dead_letter_after_ack` when the report comes.
 
-*What it rests on.* `test/broker-answers.ts`: L5 and the runtime against each broker, and L3's fourth row against each run of the model, within the bounds that it names. `test/f9-runtime.ts`: each row of this section on the hosts, and random walks of a broker of its own against the model's states. `test/durable-l0.ts`: each step of the runtime beside the step of the model, under the relations (a) and (b) below. `test/honest-peers.ts` and `test/peer-worlds.ts`: the peer's side, against honest brokers and every world of small contracts. Each has mutations that must fail. None of them is a proof for all programs and all runs.
+(A late `Ack` with a delivery left, and further deliveries after it, was a second kind. The model has those runs since rules 9 to 11.)
+
+*What it rests on.* `test/broker-answers.ts`: L5 and the runtime against each broker, and L3's fourth row against each run of the model, within the bounds that it names. `test/f9-runtime.ts`: each row of this section on the hosts, and random walks of a broker of its own against the model's states. `test/durable-l0.ts`: each step of the runtime beside the step of the model, under the relations (a) and (b) below. `test/honest-peers.ts` and `test/peer-worlds.ts`: the peer's side, against honest brokers and every world of small contracts. `test/broker-units.ts` with `test/broker-cross.ts`: what a step sends, crossed with all that a broker, its adapter, an operator and the host do meanwhile (9.10). Each has mutations that must fail. None of them is a proof for all programs and all runs.
 
 
 | Input | Actions of the model |
 |---|---|
 | L1 | `env_send`, `deliver`; for a hole, `env_send`, `lose`, then `redeliver`, and `lose` for each send but the last |
 | L2 | `redeliver`, `deliver`; for each send of a hole `redeliver`, `lose`; a copy: `dup`'s |
-| L3, `presumed` | `env_receive` of the `Ack`, then L1's |
+| L2, while an `Ack` of a later step is on its way | `lose` of that `Ack` by rule 9, which marks the message; then `redeliver`, `deliver` |
+| L3, `presumed` | `env_receive` of the `Ack`, then L1's. For one whose message came again after it: the late `Ack` is taken (`env_receive` with `late_ack: "taken"`, rule 10), then L1's |
 | L3, inferred, by a last `Nack` or by the next message | L6's, the `Ack` that settled as `unknown` lost by rule 9, or stale; then L1's |
 | L4 with `dup` | `deliver` of a copy that `dup` made before the end |
-| L5 | `env_receive`; `lose` for one that is lost |
+| L5 | `env_receive`; `lose` for one that is lost, which for an `Ack` of a later step costs no `loss` (rule 9). An `Ack` that settles as `taken` after its message came again: the late `Ack` is taken (rule 10). In order, what settles as `taken` after an `Ack` that the broker refused shows that this `Ack` comes no more (rule 11) |
 | L6 | `env_receive` of the last `Nack` if it is on its way, or `lose` of it; then `redeliver` past `N` |
 
 **A dead letter after an `Ack`.** The broker gives a message up while its `Ack` is on the way, or before the component sends it, and the report comes after. The trace is then `!Ack`, `~DeadLetter`. For an `Ack` of a later step than that of the delivery it is a run
-of the model, by rule 9: `lose` of the `Ack`, then L6's. For an `Ack` of the step that took the last delivery it is one only with a `loss` or a `dup` left; else A11 says that it does not happen. When it does, the event is true, it is made once, and a property that it breaks is told as
+of the model, by rule 9: `lose` of the `Ack`, then L6's. With sends left the model's broker sends the message again in between, and each send that did not come is a hole, as anywhere. For an `Ack` of the step that took a delivery it is one only with a `loss` or a `dup` left; else A11 says that it does not happen. When it does, the event is true, it is made once, and a property that it breaks is told as
 every dead letter that breaks one.
 
 *A smaller one, of the counts.* The model compares `nk` with `N` when it takes a `Nack`, and L5 the delivery that the `Nack` names. With `N = 2`, where delivery 2 was rejected by the contract while the answer to delivery 1 was still to come, the model's broker is at its last
 `Nack` and the runtime waits for the report. The event and what follows it are the same, since no send is left; until then the runtime's `nk` is `N` where the model has `N + 1`.
 
 **The breach `answer_in_time`.** The model's broker takes an `Ack` that is sent in the step of the last delivery before it gives the message up, so `never p~DeadLetter` can be proved of such a component, and a dead letter after that `Ack` is in no run of the model. So a proof assumes **`answer_in_time`**: an `Ack` sent in the step that takes a delivery reaches the broker before that delivery's time ends, counted from the
-broker's send: hand-over, deferrals, step, commit, the wait behind an earlier message of its queue that has not settled, transport, retries and restarts. The runtime marks the message in the ledger when it sends such an `Ack`, of the last delivery or of one before it, in the commit of the step; the mark stays with the message when it comes again, when the `Ack` settles as `unknown` and when the next message of the key comes. A dead letter of a message with the mark, reported, or inferred by the third row of L3, is the breach
-`answer_in_time`. After the next message no event is made, as for every such report, and the breach comes in the place of the notice. The mark has the number of the first delivery whose step sent its `Ack`. It is made only where nothing else explains the dead letter:
+broker's send: hand-over, deferrals, step, commit, the wait behind an earlier message of its queue that has not settled, transport, retries and restarts. The runtime marks the message in the ledger when it sends such an `Ack`, of the last delivery or of one before it, in the commit of the step; the mark stays with the message when it comes again, when the `Ack` settles as `unknown` and when the next message of the key comes. The mark has the number of the first delivery whose step sent its `Ack`.
+
+A11 excludes three things (section 6). What the runtime tells of each:
+
+| What the broker does with an `Ack` of the step that took delivery `a` | What the runtime sees | What it tells |
+|---|---|---|
+| it gives the message up (with `dead_letter`) | the report, or the third row of L3 | the breach `answer_in_time`. After the next message no event is made, as for every such report, and the breach comes in the place of the notice |
+| its time ends, and it sends the message again; then it takes the `Ack` while the component has the message again, and the next message of the key comes | the first delivery that comes after `a`, by its count | the breach `answer_in_time` at that delivery, with its count, and before the `Ack` settles: in no run of the model does the message come again after such an `Ack` |
+| it refuses the `Ack` each time | each `Ack` settles as `lost`, and the message comes again | `ack_refused` at the settlement, and `answer_in_time` at the first delivery after it. What a proof excludes then is a client that waits for ever, and that is no event which could be told |
+
+The second and the third are told with `redeliver` alone too, and once for a message: further deliveries say nothing new. A dead letter that follows is told by itself, since it is another thing that the proof excludes. *Not told:*
+- *a delivery without a count,* which only a port without `dead_letter` allows: it looks as a retry of the request does. An adapter whose broker counts its sends gives the count (9.7);
+- *a send that crossed the `Ack`* and comes after it settled: it makes no step (L4), so what happened is a run that the proof has. More of them are the breach `acknowledged_again`;
+- *a message that the broker sends no more:* then nothing comes that could show it.
+
+It is made only where nothing else explains the dead letter or the delivery:
 - the port has no `loss` (the `Ack` may be lost) and no `dup` (the broker may give up past what is on its way);
 - no `Nack` of the same delivery explains it, sent before the `Ack`, or after it where the queue has no order; and only one of the last delivery does. (With `dead_letter 2` a `Nack` and an `Ack` of delivery 1, and then a `Nack` of delivery 2: the model takes that `Ack`, so the proof excludes the dead letter. The first form let the `Nack` of delivery 1 excuse it, and the broken property was told with no breach beside it: shown.)
 - the id was not over before, or the enqueue is named, in the delivery and in the report. Else the report can be of the first enqueue.
 
-An `Ack` that settled as `lost` is no exception: the broker refused it, since the time of the delivery was over (9.2). That refusal has its own breach (`ack_refused`) when it settles; the one of the assumption follows if the message is given up.
+An `Ack` that settled as `lost` is no exception: the broker refused it, since the time of the delivery was over (9.2). That refusal has its own breach (`ack_refused`) when it settles; the one of the assumption follows at the next delivery, or if the message is given up.
 
 Two relations are not equalities, and the test has to say so. (a) The model sets `rd` and `nk` at the send and the runtime at the
 arrival, so the model's `nk` is the greater one while a send is on its way or was lost. (b) An answer that the model's broker took
@@ -1025,10 +1051,10 @@ compared with `rd` first and with `dead` and `done` after:
 | while an answer is on its way, `Ack` or `Nack` | the same | L6. The answer goes on, stale; its settlement changes nothing |
 | the component is still in the conversation | the same | L6. The component stays there, and its next answer is stale |
 | early: fewer than `N` sends are known | the same | L6. The missing sends are a hole: they spend `loss`, and past it a breach |
-| of a message that never came | the same, with the report's fields | the event, and the id goes into `dead`. All its sends are a hole. If the broker holds a later message of the key, the event is out of its order: the notice `dead_letter_out_of_order`, stored with it and told (HR8) |
+| of a message that never came | the same, with the report's fields | the event, and the id goes into `dead`. All its sends are a hole. If another message of the key has not ended for the runtime, the event can be out of its order: the notice `dead_letter_out_of_order`, stored with it and told (HR8) |
 | repeated, or after an event that was inferred (`dead`) | 200 `ignored`, reason `told` | nothing, or the notice `dead_letter_again` (9.6) |
 | of a message that ended as `presumed`, with no other message of its key since | 200 `dead_letter` | the event |
-| of one that ended as `presumed`, after another message of its key | 200 `ignored`, reason `acknowledged` | no event, since no run of the model has it there. A sound broker can do this, so it is a stored notice, `dead_letter_after_ack`, with the message's fields. Where the message cannot have been given up (its other sends are more than the `loss` left) it is the breach `broker_sends_lost` |
+| of one that ended as `presumed`, after another message of its key | 200 `ignored`, reason `acknowledged` | no event, since no run of the model has it there. A sound broker can do this, so it is a stored notice, `dead_letter_after_ack`, with the message's fields. Where its other sends are more than the `loss` left there is the breach `broker_sends_lost` too, and those sends are taken off the `loss`: the broker did give it up |
 | with the id of a message that has another key, name or fields | as one of a message that never came | a breach, `message_id_reused` |
 | of a message that ended as `replaced` | the same | the event, and no second breach |
 | false: the broker took the `Ack` (`done`) | 200 `ignored`, reason `acknowledged` | no event, and a breach |
@@ -1292,6 +1318,11 @@ host has then said that the broker has it. L6 takes nothing off: a stale answer 
   And the last move of a run made once, with a stop at each point of it and no request after it, on both stores: what its commit has to tell (a notice, a breach, a broken property) is told by the next run from the store. A retry would tell a notice a second time, and hide that the stored one was lost.
 - `test/broker-answers.ts`: the answers to one message, every case within bounds: L5's rule against every broker, the runtime against that rule, `answer_in_time` against the checker, and L3's fourth row against every run of the model, with a history and a mutation for each of its conditions; and a message that is sent again before its report, which is told where it does not run.
 - `test/broker-units.ts`: the units of what one step sends to a broker (R14): two jobs, a stop of the durable runtime at every point, and attempts with no word, on the memory store and the engine, against the orders that the model can take; the next message of a key at each point of a queue that waits; a long queue whose transport answers at once, and an attempt that a full stack cuts; a broker that is down, over HTTP; and a unit that goes alone, settled by the operator. With a mutation for each condition of Theorem 1', for the mark `alone`, and for each of the others. With `--long`, all programs on the engine too, a stop twice, and 1,000 messages over HTTP.
+- `test/broker-cross.ts`, a part of `test/broker-units.ts`: what one step sends, **crossed** with all that can happen at each point of its sending. A case of the lists above is one that somebody thought of; reviews kept finding the one beside it. Here a contract has one to three messages of the component with an answer among them, in the step of the job or in a later one, with `dead_letter` 1 to 3 or none, a `dup` or a `loss`, with and without
+  an order. Before each settlement can come: the next message of the key, the same one again, each with a step that is made or fails, the request once more, the end at the broker, its report, once or twice, a purge, an operator's new enqueue, a stop with a new run, the end of the delivery's time, a broker that has again what it ended; and the answer can be late, without a word, taken with no word, or of an attempt that made no connection. The broker is one of its own and keeps the truth: what came to it, and how each message ended.
+  No output is written down. Five laws judge each run: (a) each message that a step made comes to the broker, or the host is told of it; (b) each job has a step, its event, or a word; (c) nothing is told that the broker's truth denies, and no dead letter is made that the broker did not give; (d) once the broker answers, nothing is left, and the next job of the key has its step; (e) where the broker and its adapter kept to their duties, no breach is told and the events are those of a run of the model, for which every action is tried on the step function (and not the list that the search takes them from); and more lost sends than the `loss` allows
+  are told. Not judged by (e): a run after a removal, which the model does not have, and one with the notice `dead_letter_after_ack` or `dead_letter_out_of_order` (R13 and HR8 of 9.4). Each single move on the contracts of one message is played; so is an attempt that made no connection, or had no word, then a stop, and then the next message, the same one or the report; and 500 runs with up to three moves are drawn; with `--long` those of two messages, and 60,000 drawn, by a seed that can be given. Thirteen faults that were found one by one before, or by this test, are its mutations, each with the run that finds it.
+  It found three when it was new: an `Ack` whose attempts made no connection counted as handed (9.4, "Sent, or handed"); the notice `dead_letter_out_of_order` said that the broker holds a later message where it holds none; and the sends that a report after the next message shows as missing were not taken off the `loss`, so later ones past the budget were not told.
 - `test/durable-l0.ts`: the waiting conversations are compared **on both sides**: `rd`, `nk`, `g`, `gu` and how each ended, under
   relations (a) and (b). The trial's version took them out of the comparison, which hides a message that stays for good. Its settlements were
   immediate; they have to come late too, or it says nothing of L5.

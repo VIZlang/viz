@@ -88,7 +88,7 @@ export function assumptions(service: RService, impl: ComponentImpl): Assumption[
     { assumption: "one_id_per_message", ports, text: `where the messages on ${ports.join(", ")} have ids, no two messages have the same one` },
     { assumption: "enqueue_identity", ports, text: `where the broker behind ${ports.join(", ")} gives each enqueue of a message an identity of its own, the adapter hands it over with each delivery and each report: a message that is sent again under its old id is then known from a late request` },
     ...(dead.length ? [{ assumption: "dead_letter_reported" as const, ports: dead, text: `the broker's adapter on ${dead.join(", ")} reports each message that the broker gave up (${dead.map((p) => `${p}~DeadLetter`).join(", ")}): the runtime learns of it in no other way` }] : []),
-    ...(timely.length ? [{ assumption: "answer_in_time" as const, ports: timely, text: `on ${timely.join(", ")}, an Ack sent in the step that takes a delivery reaches the broker before that delivery's time ends, counted from the broker's send: hand-over, deferrals, step, commit, transport, retries and restarts; and the answer to one delivery does not end the time of another` }] : [])] : [];
+    ...(timely.length ? [{ assumption: "answer_in_time" as const, ports: timely, text: `on ${timely.join(", ")}, an Ack sent in the step that takes a delivery reaches the broker before that delivery's time ends, counted from the broker's send: hand-over, deferrals, step, commit, the wait behind an earlier message of its queue that has not settled, transport, retries and restarts; and the answer to one delivery does not end the time of another` }] : [])] : [];
 }
 
 /** Item 7: what `accelerate` did, when the search met a periodic timer:

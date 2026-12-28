@@ -430,7 +430,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
    *  told that it took this one off (./left.ts): "settled", since the host said so itself; "shown", for what the peer or a contract timeout
    *  did. It counts for nothing while `back`: the last state put in place has it in flight again. `look`, once it is being sent: looks
    *  whether it needs no try more, and ends its wait, or its try, then */
-  type Flight = { readonly entity: string; readonly id: string; left?: "shown" | "settled"; back?: boolean; look?: () => void; /** its turn in its queue came, so a try of it may have been made */ begun?: true };
+  type Flight = { readonly entity: string; readonly id: string; left?: "shown" | "settled"; back?: boolean; look?: () => void; /** a try of it may have reached its peer: one was begun, and was not one that made no connection */ begun?: boolean };
   const flights = new Map<string, Flight>();
   /** those that are `back`, by entity (none: no entry) */
   const again = new Map<string, Set<Flight>>();
@@ -466,7 +466,6 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     const body = JSON.stringify(Object.fromEntries(fields.map((f, k) => [f.name, o.values[k]])));
     // `open`: a try has no answer that proves it not taken, and may still be; `tries` so far, and `failed`, those that were not deferred
     let absent = false, end: "taken" | "lost" | "gone" = "lost", wait: number | undefined, open = false, tries = 0, failed = 0, told = 0, refused = false, unread = false, flying = false, cutting: ReturnType<typeof setTimeout> | undefined;
-    flight.begun = true;
     const turn = { cut: new AbortController() } as { word?: { as: "taken" | "lost"; why: string }; cut: AbortController; req?: Request; ended?: () => void };
     turns.set(o.id, turn);
     const own = o.ref ?? o.id;
@@ -515,10 +514,11 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       if (over && !open) break;
       if (closed) { why = `the HTTP adapter is closed${open ? " (a try of the message had no answer: it may have been taken, or be taken yet)" : ""}`; break; }
       if (turn.req) {
+        const had = flight.begun;
         const late = setTimeout(() => turn.cut.abort(new DOMException("the try had no answer in time", "TimeoutError")), Math.min(timeout, MAX_WAIT));
         late.unref();
         try {
-          flying = true;
+          flying = flight.begun = true;
           const { res, text } = await answerTo(turn.req, turn.cut.signal);
           // a message that its receiver defers is no try that failed: it is sent again, with its id, when the receiver asks,
           // for as long as it is deferred, and those behind it on its queue wait. Given up here, it would be a message that
@@ -540,7 +540,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
           if (turn.word) break;
           if (badPort(e)) { over = true; why = `the peer URL of port '${o.port}' cannot be used: fetch connects to no such port`; if (!open) break; }
           else {
-            if (!neverLeft(e)) open = true;
+            if (neverLeft(e)) flight.begun = had; else open = true;
             why = failureOf(e);
           }
         } finally {
@@ -712,7 +712,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   const lookAt = (flight: Flight) => {
     if (flight.look) queueMicrotask(() => { flight.look?.(); });
   };
-  // (a message whose turn has not come waits behind another of its queue: nobody has it)
+  // (a message whose turn has not come waits behind another of its queue, and one of which no try made a connection waits for the next: nobody has it)
   handedOf.set(given, (entity, id) => { const flight = flights.get(id); return flight?.entity !== entity || flight.begun === true; });
   leftOf.set(given, {
     off(entity, ids, settled) {
