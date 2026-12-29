@@ -124,7 +124,8 @@ export function coming(run: Check, Sem: typeof Semantics, p: { svc: string; comp
       const sent = this.step(t, again);
       if (sent.k !== "ok" || sent.events.length) { free = true; break; }
       const got = this.step(sent.state, { type: "deliver", port, ...(this.kind[i] === "keyed" ? { key: c.k } : {}) });
-      if (got.k !== "ok" || got.events.length) { free = true; break; }
+      // (a record that has the Ack gives it again, and the broker takes it: rule 12)
+      if (got.k !== "ok" || got.events.length || got.state.cv![i].some((x) => x.k === c.k && x.co.some((m) => m.m === "Ack" && !m.g))) { free = true; break; }
       t = got.state;
     }
     // the one difference: a message with no place is not delivered, and `checkState` counts it as to come (f9-redelivery-proof.md, "What is still to come" has why)
@@ -476,7 +477,7 @@ export const ANSWERS: readonly { by: string; run: string; lost: string; comes: s
   ["it handles the job again", "send #2, deliver #2, send #1, deliver #1, go, lose #1", "", "late #1"],
   ["it handles the job again, beside a port with records", "env_send other #1, deliver other #1, send #2, deliver #2, send #1, deliver #1, go, lose #1", "", "late #1"], // (a record of another port's job)
   ["the component may speak first", "send #1, deliver #1, go, lose #1", "", "waits #1"],
-  ["it has a record of the job", "send #2, deliver #2, send #1, deliver #1, go, lose #1", "", "late #1, deadlock"],
+  ["it has a record of the job", "send #2, deliver #2, send #1, deliver #1, go, lose #1", "", "late #1"], // (the record has the Ack)
   ["refused, and it handles the job again", "send #2, deliver #2, send #1, deliver #1, go, lose #1, env_receive #1", "", "refused #1"],
   ["beside a dup", "send #1, deliver #1, go, redeliver #1", ""], // the give-up takes the mark away
   ["the record of dedup answers", "send #1, deliver #1, lose #1, redeliver #1, deliver #1", ""],

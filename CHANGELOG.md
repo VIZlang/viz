@@ -10,6 +10,11 @@ breaking changes.
 
 ### Fixed
 
+- **A job could come again without end, though its work was done.** On a port with `redeliver` and `dedup`, an `Ack` that the component sends in a later step is now kept with the
+  record of the message. If the broker did not take it and sends the message again, it gets that `Ack` again. A program that `viz check` gave a `deadlock` for this
+  can be proved now. `answer_in_time` is listed in `assumes` for such ports, and the runtime tells that breach also where the broker sends a message once more
+  after its record gave the `Ack` again; its text says "by the step that took a delivery of it". On a contract where the component sends other messages
+  around its `Ack`, a property that was proved can have a real counterexample now. The number of states of such programs can differ.
 - **An `Ack` could name another job, on a port with `dup` and `dedup`.** When a late copy of a job that was done came while the next one was worked on,
   the `Ack` of that next one named the late copy. It names its own job now. Only `Runtime` and `DurableRuntime` called directly were concerned.
 - Where the host's `schedule` threw for one of several timers that waited for a broker's settlement, the next settlement asked again for those that the
