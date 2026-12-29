@@ -209,7 +209,7 @@ function hookGuard(opts: { onError?: (error: Error, timer: Scheduled) => void },
         const err = new HookError(hook, args, e, then);
         if (met) met.push(err);
         else if ((hook === "schedule" || hook === "unschedule") && heldBy(opts, "onError")) apart.soon(() => { reportOf(opts, args[0] as Scheduled, err); });
-        else line(() => `viz runtime: ${at}${err.message}`);
+        else line(() => `viz runtime: ${at}${say(err)}`);
       }
     },
     within: <T>(errors: unknown[], entry: () => T): T => as(errors, "", entry),

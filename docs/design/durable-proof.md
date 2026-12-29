@@ -2432,6 +2432,9 @@ longer has to prove that an owner is dead.
    store is the creator of the lock file with the highest `g`. At start: list the directory; with no lock file,
    create `LOCK-1`; otherwise let `g` be the highest. If `LOCK-g` is released (a clean stop creates
    `LOCK-g.released` beside it) or its pid is not alive, create `LOCK-(g+1)`; if its pid is alive, refuse to start.
+   A start that an error ends after its link marks its own lock released, and does not delete it: it may have deleted
+   lower ones, and the highest is what tells a slow starter that it is late. A mark with no lock file (a loss of power
+   may leave one) counts as a generation that was given.
    If the creation fails with `EEXIST`, another starter took generation `g+1` first: refuse. After a creation that
    succeeds, list the directory again: if a higher generation exists, delete the new file and refuse (a slow starter
    can find generation `g+1` free only after a faster one deleted it, and the faster one's file is then higher). The

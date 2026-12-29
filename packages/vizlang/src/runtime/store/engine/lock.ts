@@ -54,7 +54,8 @@ export function acquire(fs: EngineFS, o: LockOptions): Acquired {
       if (o.alive(owner.pid, owner, top)) return { ok: false, why: `generation ${top} is held by a live process (${owner.pid})` };
     }
     // a generation is never taken over: the next one is created (no rename, section 7)
-    const g = Math.max(top, o.above ?? 0) + 1;
+    // (nor one that has a mark and no lock, as a loss of power may leave it: the mark would say of the new lock that it is released)
+    const g = Math.max(top, o.above ?? 0, ...names.map((n) => (n.endsWith(".released") ? leftover(n) : 0))) + 1;
     const tmp = `${lockName(g)}.${o.nonce}.tmp`;
     fs.create(tmp, Buffer.from(JSON.stringify({ pid: o.pid, nonce: o.nonce, start: o.start ?? 0, ...(o.proc !== undefined ? { proc: o.proc } : {}), ...(o.pipe ? { pipe: true } : {}) }), "utf8"));
     try { fs.link(tmp, lockName(g)); }
@@ -64,15 +65,22 @@ export function acquire(fs: EngineFS, o: LockOptions): Acquired {
       if (codeOf(e) === "ENOENT") return { ok: false, why: `generation ${g}: its temporary file was removed by a higher owner` };
       throw e;
     }
-    unlinkQuiet(fs, tmp);
-    // the second listing: a slow starter can find generation g free only after a faster one deleted it, and the
-    // faster one's file is then higher
-    if (highest(fs.list()) > g) { unlinkQuiet(fs, lockName(g)); return { ok: false, why: `a generation above ${g} exists` }; }
-    fs.syncDir(); // the lock file durable: a later starter takes a generation above every one that fenced the store
-    // the lock files below its own, their release marks and leftover temporary files; never its own
-    for (const n of fs.list()) {
-      const k = genOf(n) || leftover(n);
-      if (k > 0 && k < g) unlinkQuiet(fs, n);
+    try {
+      unlinkQuiet(fs, tmp);
+      // the second listing: a slow starter can find generation g free only after a faster one deleted it, and the
+      // faster one's file is then higher
+      if (highest(fs.list()) > g) { unlinkQuiet(fs, lockName(g)); return { ok: false, why: `a generation above ${g} exists` }; }
+      fs.syncDir(); // the lock file durable: a later starter takes a generation above every one that fenced the store
+      // the lock files below its own, their release marks and leftover temporary files; never its own
+      for (const n of fs.list()) {
+        const k = genOf(n) || leftover(n);
+        if (k > 0 && k < g) unlinkQuiet(fs, n);
+      }
+    } catch (e) {
+      // (no run has the generation: with no mark the lock would name a process that lives, and refuse each start until it ends. It is marked, not deleted: this start may have
+      // deleted lower ones already, and a slow starter that makes one of them again finds by the highest that it is late: Lemma G0)
+      try { release(fs, g, o.nonce); } catch { /* the first error is the one to tell */ }
+      throw e;
     }
     return { ok: true, g };
   }

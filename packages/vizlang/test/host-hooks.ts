@@ -481,6 +481,20 @@ async function ends(mod: Mod, tmp: string, must: (ok: boolean, what: string) => 
 }
 
 /** what is written to the options of a runtime, or to a record they hold, goes to the host's own object, where it is read from */
+/** the error of a function of the host: its own text, which a host prints, has no control character, of what it was called about or of what it threw; and a line of standard error with it is escaped once, with one word of how */
+async function names(mod: Mod, must: (ok: boolean, what: string) => void): Promise<void> {
+  const K = await import(pathToFileURL(path.join(mod.src, HOOKS_TS)).href) as typeof import("../src/runtime/hooks.js"), odd = "a\u001b[2J\\u0041\"\u202e", NOTE = " (written as in a JSON string:";
+  const told = (make: () => string): string => { const at = lines.length; K.line(make); return lines.slice(at).join("\n"); }, count = (l: string) => l.split(NOTE).length - 1, back = (l: string): string => { try { return JSON.parse(`"${l.slice(0, l.indexOf(NOTE))}"`) as string; } catch { return ""; } };
+  const inner = new K.HookError("onOwed", [odd], new Error("down"));
+  for (const [what, e, raw] of [["what it was called about", new K.HookError("onNotice", [odd], new Error("down")), `onNotice threw down on the notice: ${odd}`], ["what it threw", new K.HookError("onNotice", ["n"], new Error(odd)), `onNotice threw ${odd} on the notice: n`],
+    ["both", new K.HookError("onNotice", [odd], new Error(odd)), `onNotice threw ${odd} on the notice: ${odd}`], ["an error of the same kind", new K.HookError("onNotice", [odd], inner), `onNotice threw onOwed threw down on '${odd}' on the notice: ${odd}`]] as [string, Error, string][]) {
+    must(!/[\p{Cc}\p{Bidi_Control}]/u.test(e.message) && count(e.message) === 1 && back(e.message) === raw, `a HookError, an odd name in ${what}: its text is ${JSON.stringify(e.message)}`);
+    for (const [at, make, whole] of [["its text", () => `viz runtime: ${e.message}`, `viz runtime: ${raw}`], ["it, after an odd name", () => `viz runtime: ${odd}: ${K.say(e)}`, `viz runtime: ${odd}: ${raw}`]] as [string, () => string, string][]) {
+      const l = told(make);
+      must(count(l) === 1 && back(l) === whole, `a HookError, an odd name in ${what}: a line with ${at} is ${JSON.stringify(l)}`);
+    }
+  }
+}
 async function written(mod: Mod, small: Any, must: (ok: boolean, what: string) => void): Promise<void> {
   for (const mode of ["Runtime", "DurableRuntime"] as Mode[]) {
     const externals: Any = { ok: () => true }, host: Any = { clock: () => 0, externals, onNotice: () => {}, onBreach: () => {} }, asked: string[] = [];
@@ -907,7 +921,7 @@ async function brokers(mod: Mod, tmp: string, must: (ok: boolean, what: string) 
 }
 
 /** everything; gives what is wrong. `modes`, `hooks`: those to play, for a mutation */
-async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] = Object.keys(HOOKS), parts = ["own", "taken", "kept", "ends", "written", "alone", "turns", "rest", "brokers", "unread", "shape"]): Promise<string[]> {
+async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] = Object.keys(HOOKS), parts = ["own", "taken", "kept", "ends", "written", "alone", "turns", "rest", "brokers", "unread", "names", "shape"]): Promise<string[]> {
   const wrong: string[] = [], must = (ok: boolean, what: string) => { if (!ok) wrong.push(what); };
   const g = await loadGenerated(load(...PROGRAM), tmp, "hooks"), small = await loadGenerated(load(...SMALL), tmp, "small");
   for (const mode of modes) {
@@ -950,6 +964,7 @@ async function all(mod: Mod, tmp: string, modes: Mode[] = ALL, hooks: string[] =
   if (parts.includes("rest")) await rest(mod, small, await loadGenerated(load(...OWED), tmp, "owed"), must);
   if (parts.includes("brokers")) await brokers(mod, tmp, must);
   if (parts.includes("unread")) await unread(mod, small, must);
+  if (parts.includes("names")) await names(mod, must);
   if (parts.includes("shape")) {
     for (const at of shapeOf(mod.src)) must(false, `the text of an error is made outside the guard: ${at}`);
     // (what it must find, and what it must not)
@@ -972,6 +987,8 @@ const HEAR = "if (!told) hear(r, rejected(String(k), args)); return r;";
 const MUTATIONS: Mutation[] = [
   { name: "the durable runtime keeps a report whose timers it has not got", fails: "a report of a dead letter whose timer an error of the engine cuts", file: INDEX, from: "(!!h.half || h.done !== undefined)", to: "!!h.half", modes: [], parts: ["brokers"] },
   { name: "the durable runtime keeps a dead letter whose timers it has not got", fails: "a dead letter whose timer an error of the engine cuts", file: INDEX, from: "if (ownError(m.e)) hold.half = true;", to: "", modes: [], parts: ["brokers"] },
+  { name: "the error of a hook escapes a part of its text", fails: "a line with it, after an odd name", file: HOOKS_TS, from: "${aboutOf(hook, args)}${then}`);\n    super(plain(its));", to: "${plain(aboutOf(hook, args))}${then}`);\n    super(its);", modes: [], parts: ["names"] },
+  { name: "the error of a hook is escaped again in the line that tells it", fails: "a line with it, after an odd name", file: HOOKS_TS, from: "    unescaped.set(this, its);\n", to: "", modes: [], parts: ["names"] },
   { name: "a diagnostic is a text made before its call", fails: "made outside the guard: http.ts", file: HTTP_TS, from: "if (!tell) { line(() => `${where}: ${written(err, room)}`); return; }", to: "if (!tell) { const text = `${where}: ${written(err, room)}`; line(() => text); return; }", modes: [], parts: ["shape"] },
   { name: "the message of a host's error is read with no guard", fails: "made outside the guard: http.ts", file: HTTP_TS, from: "over = true; why = say(e); }", to: "over = true; why = (e as Error).message; }", modes: [], parts: ["shape"] },
   { name: "the adapter makes an error of the host's own list of breaches", fails: "ends the process", file: HTTP_TS, from: "report(new StepError(textsOf(breach) ?? []));", to: "report(new StepError(breach));", modes: [], parts: ["unread"] },
@@ -1030,7 +1047,7 @@ const MUTATIONS: Mutation[] = [
   { name: "ended is called with no turn between", fails: "whose next attempt ends too, is called 0, 50, 50, 50 times", file: DUR, from: "if (h?.ended) setImmediate(() => {", to: "if (h?.ended) queueMicrotask(() => {", modes: [], parts: ["turns"] },
   { name: "a function of a record that is put back is heard once more", fails: "put back, twice: a call that rejects is told 3 times", file: HOOKS_TS, from: "if (!told) hear(r, rejected(`${option}.", to: "hear(r, rejected(`${option}.", modes: [], parts: ["written"] },
   { name: "a function that its caller hears counts as heard elsewhere", fails: "put as an external: a call that rejects is told 0 times", file: HOOKS_TS, from: "if (!OWN.has(k) || heard.has(its)) heard.add(call);", to: "heard.add(call);", modes: [], parts: ["written"] },
-  { name: "what a hook throws at a wake does not name the wake", fails: "a wake whose schedule throws, with no onError: told by", file: HTTP_TS, from: "line(() => `viz runtime: ${at}${err.message}`);", to: "line(() => `viz runtime: ${err.message}`);", modes: [], parts: ["alone"] },
+  { name: "what a hook throws at a wake does not name the wake", fails: "a wake whose schedule throws, with no onError: told by", file: HTTP_TS, from: "line(() => `viz runtime: ${at}${say(err)}`);", to: "line(() => `viz runtime: ${say(err)}`);", modes: [], parts: ["alone"] },
   { name: "an entry with no step has a delivery", fails: "takenDespite of an entry that ends discarded, a reply of a closed exchange: the delivery", file: INDEX, from: "if (d && hold.met) hold.taken", to: "if (d) hold.taken", modes: [], parts: ["ends"] },
   { name: "a step that rejects its message has no delivery", fails: "takenDespite of an entry that ends rejected", file: INDEX, from: "if (d && hold.met) hold.taken", to: "if (d?.outcome === \"received\") hold.taken", modes: [], parts: ["ends"] },
   { name: "what is set on a record of the options is lost", fails: "an external set on the runtime's options is not the host's", file: HOOKS_TS, from: "    has: (_o, k) => k in given,\n    ...writtenTo(given),\n", to: "    has: (_o, k) => k in given,\n", modes: [], parts: ["written"] },

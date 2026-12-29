@@ -15,6 +15,7 @@ import ts from "typescript";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import type { Generated } from "../src/runtime/index.js";
+import type { Store } from "../src/runtime/store/types.js";
 
 const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."), ROOT = path.resolve(PKG, "../..");
 interface Code {
@@ -91,7 +92,7 @@ const UNCHOSEN: Record<string, string[]> = {
   "durable/index.ts": ["quoted(entity)", "needs.slice(0, 8).map(quoted).join(\", \")", "needs.length", "String(g)", "name", "min", "String(v)", "port", "k", "AGED_MAX", "a.expiry + a.skew", "not", "not === this.g ? \"this run, which has not ended\" : \"above this run's\"", "t", "String(as)"],
   "errors.ts": ["CHAIN"],
   "frontend.ts": ["p.name"],
-  "hooks.ts": ["hook", "say(cause)", "plain(aboutOf(hook, args))", "then"],
+  "hooks.ts": ["hook", "say(cause)", "aboutOf(hook, args)", "then"],
   "http-frontend.ts": ["p.name", "JSON.stringify(o)", "JSON.stringify(is)", "String(cors.maxAge)", "from.name", "who", "AUTH_WAIT"],
   "http.ts": ["say(e, room)", "String(maxBody)", "now", "String(as)", "violation.kind", "violation.property", "violation.code", "describeThrown(e)", "Object.prototype.toString.call(pa)", "extra", "what", "type", "port", "JSON.stringify(v)", "k", "say(x, room)", "JSON.stringify(runtime.storeId)", "untravelled(runtime.storeId)"],
   "index.ts": ["v", "VERSION", "zone", "why", "name", "x", "op", "timer", "type", "describeThrown(cause)", "fp.name", "shownValue(sender!)", "p.name", "ev", "l.name", "reading[i]", "o[i]", "x.name", "a", "(x.type as { name: string }).name", "t", "s.now", "now", "describeThrown(got)", "got", "describeThrown(again)", "r.k", "rec.r.length", "ids.length", "e.msg", "fresh"],
@@ -853,6 +854,21 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
         error = (await Promise.race([c.ended, wait(3000)]) as { error?: unknown } | undefined)?.error;
       });
       same((error as { code?: unknown } | undefined)?.code, "runtime.store_moved", "how a run whose folder is another ends");
+      // seen by whatever the runtime asks of the store, not by a commit alone: the run is over from then on, though the path names its folder again
+      for (const [what, ask] of [["stops", (s) => { s.stops(); }], ["stopRecord", (s) => { s.stopRecord(1); }], ["read", (s) => { s.read("e"); }], ["stop", (s) => { s.stop(77, {}); }]] as [string, (s: Store) => void][]) for (const next of [true, false]) {
+        const at = fresh(), h = await w.serve(at);
+        await add(h.url, "e", "1"); await h.idle();
+        let thrown: unknown, later: unknown;
+        const { store } = h.runtime as unknown as { store: Store };
+        let away = true;
+        await patched("statSync", () => ((f: string, o?: { bigint?: boolean }) => { const s = real(f, o as never) as unknown as fs.BigIntStats; return o?.bigint && away ? Object.assign(s, { ino: s.ino + 1n }) : s; }) as unknown as typeof fs.statSync, async () => {
+          try { ask(store); } catch (e) { thrown = (e as { code?: string }).code; }
+          // (at once, before the end of the run has its turn)
+          away = false;
+          if (next) try { h.runtime.receive("e", "cli", "Add", [1], { id: "2" }); later = "answered"; } catch (e) { later = (e as { code?: string }).code; }
+        });
+        same([thrown, later, ((await Promise.race([h.ended, wait(3000)])) as { error?: { code?: unknown } } | undefined)?.error?.code], ["runtime.store_moved", next ? "runtime.store_moved" : undefined, "runtime.store_moved"], `the folder is another as ${what} asks: what it throws, a message after it${next ? "" : " (none)"}, the end`);
+      }
       // moved away while it is served: Windows refuses it; elsewhere the run ends, and the folder that is put there is not touched
       const D = fresh(), d = await w.serve(D);
       await add(d.url, "e", "d1");
@@ -876,6 +892,18 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
       for (const f of [() => { its.create("tmp-9-x", Buffer.from("x")); }, () => { its.link(log, "BASE-000009"); }, () => { its.unlink(log); }]) try { f(); said.push("done"); } catch (e) { said.push((e as Error).message); }
       same([said[0], files(B)], ["another", seen], "the operations on a path that names another folder");
       its.shut();
+    } finally { w.code.folder.COMPACT.floor = before; }
+  },
+  /** what bounds the size of the folder, and what does not: a compaction takes a turn of its own, so steps with no turn between them grow the log past the size that makes it due; the turn after them brings it back */
+  grows: async (w) => {
+    const before = w.code.folder.COMPACT.floor, dir = fresh(), size = () => fs.readdirSync(dir).reduce((a, n) => { try { return a + fs.statSync(path.join(dir, n)).size; } catch { return a; } }, 0); // (Windows lists a name that was deleted while its file is open)
+    w.code.folder.COMPACT.floor = 20_000;
+    try {
+      const s = await w.serve(dir, { horizon: 2 }), sizes: number[] = [];
+      for (let i = 1; i <= 300; i++) { s.runtime.receive("e", "cli", "Add", [1], { id: `m${i}` }); sizes.push(size()); }
+      await until(() => size() < sizes.at(-1)! / 10, `the folder has ${size()} bytes once there was a turn`, 5000);
+      must(sizes.at(-1)! > 100_000 && sizes.every((n, i) => !i || n > sizes[i - 1]), `300 steps in one turn leave ${sizes.at(-1)} bytes: is the log bounded within a turn now? Then docs/spec.md, "The size", has to say so`);
+      same(await add(s.url, "e", "m300"), got(300, true), "the last of them, sent again");
     } finally { w.code.folder.COMPACT.floor = before; }
   },
   /** no room for a compaction: told, tried again as the log grows, and the service goes on; what a run left takes no room at the next start */
@@ -1039,6 +1067,23 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     for (let i = 0; i < 3; i++) await (await w.serve(dir)).close();
     for (const n of fs.readdirSync(dir)) if (n.startsWith("LOCK-")) fs.rmSync(path.join(dir, n));
     same((await w.serve(dir)).runtime.g, 4, "the generation after the lock files are gone");
+    // an error at each operation of a start after its lock has its name: the lock is given back, so the process may start again
+    for (let n = 1, on = true; on; n++) {
+      const at = fresh();
+      let k = 0, armed = false, code: unknown;
+      const cut = (real: unknown) => ((...a: unknown[]) => { if (armed && ++k === n) throw Object.assign(new Error("EIO: i/o error"), { code: "EIO", syscall: "x" }); return (real as (...a: unknown[]) => unknown)(...a); }) as never;
+      await patched("linkSync", (real) => ((a: string, b: string) => { real(a, b); if (/^LOCK-\d+$/.test(path.basename(b))) armed = true; }) as typeof fs.linkSync, () => patched("readdirSync", cut, () => patched("unlinkSync", cut, () => patched("openSync", cut, () => patched("statSync", cut, async () => {
+        const files = w.code.folder.HeldFolder.open((fs.mkdirSync(at), fs.realpathSync(at)), () => new Error("another"));
+        try { w.code.engine.acquire(files, { pid: process.pid, nonce: "a".repeat(32), alive: () => true }); } catch (e) { code = (e as { code?: string }).code; } finally { armed = false; files.shut(); }
+      })))));
+      if (code === undefined) { on = false; must(n > 3, `a lock is taken with ${n} operations after its name`); break; }
+      const again = w.code.engine.acquire(new w.code.engine.RealFS(at), { pid: process.pid, nonce: "b".repeat(32), alive: () => true });
+      same([code, again.ok], ["EIO", true], `the operation ${n} after the lock has its name fails: its error, and the next start of the process`);
+    }
+    // a release mark whose lock a loss of power took away says nothing of the next lock
+    const marked = fresh(); fs.mkdirSync(marked); fs.writeFileSync(path.join(marked, "LOCK-1.released"), "");
+    const real = new w.code.engine.RealFS(marked), one = w.code.engine.acquire(real, { pid: process.pid, nonce: "c".repeat(32), alive: () => true });
+    same([one.ok, w.code.engine.acquire(real, { pid: process.pid, nonce: "d".repeat(32), alive: () => true }).ok], [true, false], "a start beside a mark with no lock, and another while the first one lives");
     // the lock of a start that has not fenced yet is deleted by hand: another start has the same generation, and serves. What the first one leaves
     // as it is refused says nothing of that run: no stop record, and no release mark, which would let a third one in
     const two = fresh(), g = await program();
@@ -1068,6 +1113,49 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     must(!a.server.listening && w.notices.some((n) => n.includes("ended by itself (fenced)")), "a fenced run keeps its port, or does not say that it ended");
     await a.close();
     taker.close();
+  },
+  /** a compaction that finds a later run ends this one too, though no message comes any more */
+  idle: async (w) => {
+    const dir = fresh(), a = await w.serve(dir);
+    same(await add(a.url, "e", "1"), got(1), "a step");
+    await a.idle();
+    const taker = await w.code.folder.openFolder(dir, await program(), {}, async () => false);
+    same(taker.store.fence(taker.generation), "ok", "the fence of the later run");
+    // (as the turn of a compaction that is due does it)
+    (a.runtime as unknown as { store: { compact(): void } }).store.compact();
+    same((await Promise.race([a.ended, wait(3000)]) as { why?: string } | undefined)?.why, "fenced", "how a run ends whose compaction was fenced");
+    must(!a.server.listening, "a run whose compaction was fenced keeps its port");
+    taker.close();
+  },
+  /** FS3, one level up: the entry of a new folder is durable once the folder that it is in was synced. A loss of power before that takes the store away whole, with what it answered.
+   *  (The emulated file system of durable-engine.ts has one directory; here that of the folder is followed by the calls of node:fs. Windows syncs no directory) */
+  parent: async (w) => {
+    if (process.platform === "win32") return;
+    /** the entries of the folders that are made here, by their paths: whether each is durable; and the calls that an error comes to */
+    const durable = new Map<string, boolean>(), dirs = new Map<number, string>();
+    let fails: { call: string; code: string } | undefined, before: boolean | undefined;
+    const fail = (call: string, at: string) => { if (fails?.call === call && [...durable.keys()].some((d) => path.dirname(d) === at)) throw Object.assign(new Error(`${fails.code}: ${call} '${at}'`), { code: fails.code, syscall: call }); };
+    const under = <T>(f: () => Promise<T>): Promise<T> =>
+      patched("mkdirSync", (real) => ((f: string, ...o: unknown[]) => { const r = (real as (...a: unknown[]) => unknown)(f, ...o); durable.set(String(f), false); return r; }) as typeof fs.mkdirSync,
+        () => patched("openSync", (real) => ((f: string, ...o: unknown[]) => { fail("open", String(f)); const fd = (real as (...a: unknown[]) => number)(f, ...o); dirs.set(fd, String(f)); return fd; }) as typeof fs.openSync,
+          () => patched("linkSync", (real) => ((a: string, b: string) => { if (/^log-/.test(path.basename(b))) before ??= [...durable.values()].every(Boolean); real(a, b); }) as typeof fs.linkSync,
+            () => patched("fsyncSync", (real) => ((fd: number) => { fail("fsync", dirs.get(fd)!); real(fd); for (const d of durable.keys()) if (path.dirname(d) === dirs.get(fd)) durable.set(d, true); }) as typeof fs.fsyncSync, f))));
+    const start = async (d: string): Promise<unknown> => { try { const s = await w.serve(d, { create: true }); return (await add(s.url, "e", "1")).total; } catch (e) { return (e as { code?: string }).code ?? String(e); } };
+    // made by the start; and by another before it, which ended (or by the host)
+    for (const there of [false, true]) {
+      const d = fresh(), at = fs.realpathSync(path.dirname(d));
+      durable.clear(); before = undefined;
+      const r = await under(() => { if (there) fs.mkdirSync(d); return start(d); });
+      if (!durable.get(d)) fs.renameSync(d, `${d}-lost`); // (the loss of power)
+      same([at, r, fs.existsSync(d), before], [path.dirname(d), "1", true, true], `a store whose folder ${there ? "was there" : "the start made"}, after a loss of power: its parent, the answer, whether it is there, whether it was so before the first file of its log`);
+    }
+    // a parent that cannot be synced: no new folder is left there, and none is served; one that may not be read, over a folder that was there, is told
+    for (const [call, code, there, want] of [["open", "EACCES", false, "runtime.store_unusable"], ["fsync", "EIO", false, "runtime.store_unusable"], ["open", "EACCES", true, "1"], ["fsync", "EIO", true, "runtime.store_unusable"]] as [string, string, boolean, string][]) {
+      const d = fresh(), told = w.notices.length;
+      durable.clear();
+      const r = await under(() => { if (there) fs.mkdirSync(d); durable.set(d, false); fails = { call, code }; return start(d).finally(() => { fails = undefined; }); });
+      same([r, fs.existsSync(d), w.notices.slice(told).filter((n) => n.includes("loss of power")).length], [want, there, want === "1" ? 1 : 0], `${code} at ${call} of the parent of a folder ${there ? "that was there" : "that the start made"}: the start, whether the folder is there, the notices`);
+    }
   },
   /** 6.4: an error of the disk ends the run; the next one has all that was answered */
   disk: async (w) => {
@@ -1214,6 +1302,18 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a mark of an earlier run is one of a lost file", gate: "heldover", edits: [{ file: "store/engine/engine.ts", from: "if (top(names, re) > last) return", to: "if (top(names, re) >= 2) return" }] },
   { name: "a date that is none is shown as it is", gate: "said", edits: [{ file: "../lang/dates.ts", from: "`${shownValue(text)} is not a date: write", to: "`'${text}' is not a date: write" }] },
   { name: "the names of a malformed request are as they are", gate: "said", edits: [{ file: "wire.ts", from: "{ constructor(message: string) { super(plain(message)); } }", to: "{}" }] },
+  ...(process.platform === "win32" ? [] : [
+  { name: "the entry of a new folder is not made durable", gate: "parent", edits: [{ from: "if (!had) { const told = rooted(", to: "if (had) { const told = rooted(" }] },
+  { name: "the entry of a folder that was there is taken for durable", gate: "parent", edits: [{ from: "if (!had) { const told = rooted(", to: "if (made) { const told = rooted(" }] },
+  { name: "a folder whose entry could not be made durable stays", gate: "parent", edits: [{ from: "if (made) try { fs.rmdirSync(real); }", to: "if (made) try { void real; }" }] },
+  { name: "a new folder whose entry is not known to be durable is served", gate: "parent", edits: [{ from: "if (made) throw unusable(folder, `${why}, and", to: "if (made && !closed) throw unusable(folder, `${why}, and" }] },
+  { name: "a disk that fails at the entry of the folder is only told", gate: "parent", edits: [{ from: "if (!closed) throw e;", to: "" }] }]),
+  { name: "a question of the runtime that finds another folder ends nothing", gate: "moved", edits: [{ from: "stops() { return this.on(() => this.engine.stops()); }", to: "stops() { return this.engine.stops(); }" }] },
+  { name: "a name that another folder has not is taken for not there", gate: "moved", edits: [{ from: "catch (e) { this.same(); throw e; } this.same(); return v;", to: "catch (e) { throw e; } this.same(); return v;" }] },
+  { name: "a folder that was seen to be another is forgotten", gate: "moved", edits: [{ from: "if (lost) { this.over(\"failed\", lost); throw lost; }", to: "" }] },
+  { name: "a compaction that a later run fenced ends nothing", gate: "idle", edits: [{ from: "if (r === \"fenced\") this.over(", to: "if (r === \"later\") this.over(" }] },
+  { name: "a start that fails after its lock keeps it", gate: "locks", edits: [{ file: "store/engine/lock.ts", from: "try { release(fs, g, o.nonce); }", to: "try { /* kept */ }" }] },
+  { name: "a mark with no lock is of the next lock", gate: "locks", edits: [{ file: "store/engine/lock.ts", from: "(n.endsWith(\".released\") ? leftover(n) : 0)", to: "0 * n.length" }] },
   { name: "the index of a commit that is on the disk is made outside the panic", gate: "cut", edits: [{ file: "store/engine/engine.ts", from: "      this.idx.apply(x, t); // step 6\n", to: "" }, { file: "store/engine/engine.ts", from: "    return ok ? \"ok\" : \"fenced\";", to: "    if (ok) this.idx.apply(x, t);\n    return ok ? \"ok\" : \"fenced\";" }] },
   { name: "the segment of a compaction is this run's before its size", gate: "cut", edits: [{ file: "store/engine/engine.ts", from: "this.fd = fd; this.n = n + 1; this.size = this.acked = size;", to: "this.fd = fd; this.n = n + 1; this.size = this.acked = encodeFrame(FT.SEG, \"\", head).length;" }] },
   { name: "a compaction that stops leaves its segment open", gate: "cut", edits: [{ file: "store/engine/engine.ts", from: "if (this.made >= 0 && this.made !== this.fd) try", to: "if (this.made >= 0 && this.g === 0) try" }] },
@@ -1257,7 +1357,7 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "no compaction", gate: "compact", edits: [{ from: 'if (this.due === undefined && log >', to: 'if (this.due !== undefined && log >' }] },
   { name: "the log after a compaction counts as before it", gate: "compact", edits: [{ file: "store/engine/engine.ts", from: "this.based = snap.length; this.logged = this.size;", to: "this.based = this.logged;" }] },
   { name: "the generation is the lock's alone", gate: "locks", edits: [{ from: "above: engine.last()", to: "above: 0" }] },
-  { name: "a fenced run goes on in silence", gate: "fenced", edits: [{ from: 'if (g === this.g) this.over("fenced"', to: 'if (g < 0) this.over("fenced"' }] },
+  { name: "a fenced run goes on in silence", gate: "fenced", edits: [{ from: 'if (lost) this.over("failed", lost); else this.over("fenced"', to: 'if (lost) this.over("failed", lost); else if (g < 0) this.over("fenced"' }] },
   { name: "a run whose disk failed goes on", gate: "disk", edits: [{ from: 'this.over("failed", its', to: 'if (this.g < 0) this.over("failed", its' }] },
   { name: "a link is followed again at each use", gate: "moved", edits: [{ from: "const real = fs.realpathSync.native(folder);", to: "const real = folder;" }, { from: "if (idOf(this.real) === this.id) return;", to: "if (this.real) return;" }] },
   { name: "a folder that is another is not seen", gate: "moved", edits: [{ from: "if (idOf(this.real) === this.id) return;", to: "if (this.real) return;" }] },
