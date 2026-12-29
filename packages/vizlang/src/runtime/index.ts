@@ -438,8 +438,8 @@ export interface RuntimeOptions {
 }
 
 /** A message the runtime cannot take: unknown port or message, a value outside its type, or no key on a keyed
- *  port. */
-export class BadMessage extends Error {}
+ *  port. A client chose what it names: the text has it as `plain` writes it */
+export class BadMessage extends Error { constructor(message: string) { super(plain(message)); } }
 /** A step refused because the clock reads less than the instance's last instant, or than the deadline of the timer or timeout
  *  that is fired (the host read it as due). Whose clock it is, `Runtime.cutByClock` says */
 export class ClockWentBack extends Error {}
@@ -1091,7 +1091,7 @@ export class Runtime {
   message(port: string, msg: string, values: unknown[]): Value[] {
     const p = this.sem.ports[this.port(port)];
     const m = p.contract.messages.get(msg);
-    if (!m) throw new BadMessage(plain(`port '${port}' has no message '${msg}'`));
+    if (!m) throw new BadMessage(`port '${port}' has no message '${msg}'`);
     // item 9: the sender of a message received is not one of its fields (`receive` takes it apart, and adds it as the last).
     // A message sent has none: a field of it may be named `from`
     const fields = p.from && p.contract.msgDir.get(msg) === "?" ? m.fields.slice(0, -1) : m.fields;
@@ -2738,7 +2738,7 @@ export class Runtime {
     const dropped = () => this.tell(inst, fresh, "message_dropped", i, key, { id }, `the broker ended the message without an Ack and without its last delivery: ${reason}`);
     // (with other fields than the message that is held it is one of another message that had the id, where the ledger knows that one)
     if (rd && (kept?.id !== undefined ? this.isHeld(kept, { id, enq, d: 0 }) && (alike || !(overOf(L.done, i, id, enq, what) ?? overOf(L.dead, i, id, enq, what))) : alike)) {
-      if (!alike) throw new BadMessage(plain(`the report has other fields than the message ${JSON.stringify(id)} that came on port '${port}'`));
+      if (!alike) throw new BadMessage(`the report has other fields than the message ${JSON.stringify(id)} that came on port '${port}'`);
       if (reason !== "limit") {
         const s: State = JSON.parse(JSON.stringify(inst.state));
         this.nowPast(L, qk, this.shownPast(entity, inst, i, qk, c!, kept, "over"));

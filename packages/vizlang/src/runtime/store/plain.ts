@@ -4,7 +4,8 @@
  * begin a line that looks like another report. So where a line has one (an invisible one that orders the text, or half of a
  * surrogate pair, included), the line is written as the text between the quotes of a JSON string, and says so: what is between
  * them, a double quote included, can be given to a command as such a string. A hook is given its texts as they are. The text of an error that
- * names an instance, a message or a key is made so too, since a host prints it; what the error holds (its `values`, its `entity`) is the name as it is.
+ * names an instance, a message or a key is made so too, since a host prints it; what an error holds beside its text is the name as it is: the `values` of one with a code, the
+ * `entity` of a StoreBreach. The others (what `settleUnit` throws, Quarantined, an EngineError) have their text alone: their caller gave the name, or reads it back from the text.
  */
 export const plain = (line: string): string => {
   const odd = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}\p{Cs}]/u;

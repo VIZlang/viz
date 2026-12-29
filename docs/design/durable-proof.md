@@ -2055,9 +2055,31 @@ a fixed order, no spaces, integers only: a state has no float; decision Q4). Fra
 **The number of the format.** The fourth character of the magic number is the number of the format, 1 now. This much stays in every later
 format, whatever else changes: the files of the log are named `log-N.viz` and the snapshots `BASE-N`, the newest file of the store is one of
 the version that wrote last, and each of these files begins with `VIZ` and the number of its format (the digits, then the small letters). So a
-version tells the store of a later one from a damaged one by four bytes (`formatOf`), and stops before it writes anything, its lock included
-(`runtime.store_format`). A file of format 1 whose number alone is damaged is not taken for another's: its first header holds with the 1 put back.
+version tells the store of a later one from a damaged one by four bytes (`formatOf`), and a start that finds the folder taken by a later version stops
+before it writes anything, its lock included (`runtime.store_format`). A file of format 1 whose number alone is damaged is not taken for another's: its first header holds with the 1 put back.
 The program that a `SEG` names has a number of its own form too (`format` of `Program`), told the same way.
+
+*What a run of an earlier version can still write there.* A later version may take the folder while a run of an earlier one lives, or is held still
+between two of its operations. That run changes no file of the later one: it creates every name exclusively, and appends only to its own segment. But when it
+goes on it can leave names of its own. Let `g` be its generation, and let the later run have fenced with `G`, so `G > g` (by the locks, and Lemma E1).
+- `STOP-g`, which it writes when it finds itself fenced, and `RUN-g`, when it was held between its fence and its mark. They say that run `g` stopped, or
+  that it had fenced the store; both are true. `Engine.lost` takes a mark for a sign of a lost file only when its generation is above that of the newest
+  file, which is `G` or later: these are below it.
+- `log-N.viz`, when it was held before the link of its fence, and the later version's compaction has freed that name since. A name is freed only by a base
+  that covers it, so `N ≤ M` for the highest `BASE-M`. Recovery reads that base and the segments above `M` alone. The run reads the log after the link,
+  finds itself fenced (or the other format), and answers nothing.
+- `BASE-N`, when it was held in its compaction after the link of `log-(N+1)`. The later run's segment is above `N+1`. If the later one compacted, its base is above
+  `N`, and only the highest base is read. If it did not, `BASE-N` is what it would be without the hold: the snapshot of the log up to its seal, which
+  `log-(N+1)` goes on from. The segments up to `N` that the run then deletes are covered by it.
+- `tmp-…`, which nothing reads, and `LOCK-n`, made late by a start that was held: `n` is at most the number of the later run's lock, so its link fails, or it is
+  not the highest, which alone is asked.
+
+So these names are harmless, because of five rules, and **every later format keeps them**: (1) the names `log-N.viz`, `BASE-N`, `RUN-g`, `STOP-g`, `tail-K-L.viz`,
+`tmp-…` and `LOCK-…` keep their meaning, and each of the first four is made by an exclusive link or creation; (2) a run takes the store by the link of the next segment, and the
+numbers of segments and generations only grow, over all formats; (3) a segment is deleted only when a base that covers it has its name; (4) recovery
+reads the highest base and the segments above it, and nothing of a segment or a base below, whatever its format; (5) a mark or a stop record of a generation
+below that of the newest file says nothing but that. A version that goes on from a store of format 1 reads its files as format 1. The gate `heldover` of
+`test/store-folder.ts` holds a run at three of these places, puts a later version's store there, and lets both go on.
 
 **A commit is one frame.** That is what makes it atomic: recovery takes a frame whole, with a valid hash, or not at
 all.

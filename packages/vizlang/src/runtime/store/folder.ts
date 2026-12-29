@@ -42,7 +42,7 @@ const damaged = (folder: string, why: string): RuntimeError =>
   refused("runtime.store_damaged", folder, `holds a damaged store, and nothing is run: ${why}. What is there is kept as it is: keep this folder, whatever is done next. A copy of the whole folder that was made before can be served in its place, and it lacks each step that was answered after it was made`, { why });
 /** another version of vizlang wrote it, in a form that this one does not know: no damage, and nothing for this version to write to */
 const ofFormat = (folder: string, stored: string, known: string): RuntimeError =>
-  refused("runtime.store_format", folder, `holds a store that a later version of vizlang wrote: its files are of the format ${stored}, and this version knows ${known}. Nothing is run, and nothing was written there: run it with that version. An older copy of the folder lacks each step that was answered after it was made`, { stored, known });
+  refused("runtime.store_format", folder, `holds a store that a later version of vizlang wrote: its files are of the format ${stored}, and this version knows ${known}. Nothing is run, and no file of it was changed: run it with that version. An older copy of the folder lacks each step that was answered after it was made`, { stored, known });
 /** what the engine refuses a store for */
 const broken = (folder: string, e: EngineError): RuntimeError => (e.kind === "format" ? ofFormat(folder, e.format!, FORMAT) : damaged(folder, e.message));
 /** a lock file is of no step: the store without it is whole, and its log has the generation */

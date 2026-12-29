@@ -1865,7 +1865,7 @@ export class DurableRuntime {
           this.takes++; // the take point: the input was committed before (`takesBegun`)
           if (hit) {
             const rec = D.records.get(hit.key);
-            if (rec?.kind !== "commit") throw new Error(`internal error: the response index names ${hit.key}, which the read lacks`);
+            if (rec?.kind !== "commit") throw new Error(plain(`internal error: the response index names ${hit.key}, which the read lacks`));
             answer = responseOf(rec)!;
           } else answer = { outcome: "taken", deliveries: away! };
           shaped = shape(answer, hit ? entryIds! : inp.ids);
@@ -2781,7 +2781,7 @@ export class DurableRuntime {
         if (p < old.length && old[p] === e.id) p++;
         else gone.push(e.key);
       }
-      if (p !== old.length) throw new Error(`internal error: the messages in flight on ${q} are not the unsettled entries of the store in order`);
+      if (p !== old.length) throw new Error(plain(`internal error: the messages in flight on ${q} are not the unsettled entries of the store in order`));
     }
     return gone;
   }

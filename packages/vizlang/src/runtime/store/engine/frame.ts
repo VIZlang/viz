@@ -7,7 +7,7 @@
 //
 // The magic number is "VIZ" and the number of the format, one character. Whatever a later format changes, this stays: its files keep the names
 // `log-N.viz` and `BASE-N`, and each begins with "VIZ" and another number (the digits, then the small letters). So each version tells the files of
-// another from damaged ones by their first four bytes (`formatOf`), and the engine reads no more of them, and writes nothing beside them.
+// another from damaged ones by their first four bytes (`formatOf`), and the engine reads no more of them, and a start writes nothing beside them.
 //
 // The type is the one byte of a frame below 0x20: every other byte is of a text that has no control character, whatever a
 // client chose (its instances' names, the messages in a body) and whatever a hash is. So the magic number with a type after

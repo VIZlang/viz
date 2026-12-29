@@ -386,7 +386,7 @@
       "code": "runtime.store_format",
       "area": "runtime",
       "rule": "spec.md#a-service-that-keeps-its-state-in-a-folder",
-      "summary": "serveDurable was given a folder whose store a later version of vizlang wrote: 'stored' is the format of its files, and 'known' the one that this version knows. It is not damaged. Nothing is run, and nothing is written there: the version that wrote it runs it.",
+      "summary": "serveDurable was given a folder whose store a later version of vizlang wrote: 'stored' is the format of its files, and 'known' the one that this version knows. It is not damaged. Nothing is run, and no file of that version is changed: it runs it.",
       "values": [
         "folder",
         "stored",

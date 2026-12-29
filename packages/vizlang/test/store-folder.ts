@@ -11,6 +11,7 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import ts from "typescript";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import type { Generated } from "../src/runtime/index.js";
@@ -81,6 +82,28 @@ const MADE_NAMES: [string, string][] = [
   ["a whole frame", "aVIZF\u0002\u0000\u0000\u0000\u000e\u0000\fxb0maffckfaa'ZO\u0005c\u00a7c\u0017o\u001bj\ud8d6\udfa91]lpe\u000f\u000fG\u000b~I\u01ccI)X\"xb0boiikncaa\"rW)QR~/&ci.Y\u001c}\u001b\u001e)\u0018\"`XzK\u0017\u000fb>\u0005F/#Z"],
 ];
 
+/** the errors whose constructor escapes their text; and those that are the text of an HTTP answer alone, which is JSON */
+const ESCAPES = new Set(["BadMessage", "EngineError", "RunStopped", "Malformed"]);
+/** what the errors of each file of the runtime hold as it is: of the program, of the host's options, or a number */
+const UNCHOSEN: Record<string, string[]> = {
+  "durable/index.ts": ["quoted(entity)", "needs.slice(0, 8).map(quoted).join(\", \")", "needs.length", "String(g)", "name", "min", "String(v)", "port", "k", "AGED_MAX", "a.expiry + a.skew", "not", "not === this.g ? \"this run, which has not ended\" : \"above this run's\"", "t", "String(as)"],
+  "errors.ts": ["CHAIN"],
+  "frontend.ts": ["p.name"],
+  "hooks.ts": ["hook", "say(cause)", "plain(aboutOf(hook, args))", "then"],
+  "http-frontend.ts": ["p.name", "JSON.stringify(o)", "JSON.stringify(is)", "String(cors.maxAge)", "from.name", "who", "AUTH_WAIT"],
+  "http.ts": ["say(e, room)", "String(maxBody)", "now", "String(as)", "violation.kind", "violation.property", "violation.code", "(e as Error).message", "Object.prototype.toString.call(pa)", "extra", "what", "type", "port", "JSON.stringify(v)", "k", "say(x, room)", "JSON.stringify(runtime.storeId)", "untravelled(runtime.storeId)"],
+  "index.ts": ["v", "VERSION", "zone", "why", "name", "x", "op", "timer", "type", "describeThrown(cause)", "fp.name", "shownValue(sender!)", "p.name", "ev", "l.name", "reading[i]", "o[i]", "x.name", "a", "(x.type as { name: string }).name", "t", "s.now", "now", "describeThrown(got)", "got", "describeThrown(again)", "r.k", "rec.r.length", "ids.length", "e.msg", "fresh"],
+  "store/canonical.ts": ["u", "i", "proto?.constructor?.name ?? \"unknown\"", "typeof u"],
+  "store/engine/engine.ts": ["h"],
+  "store/engine/frame.ts": ["len", "0xffffffff", "MAX_INSTANCE_BYTES"],
+  "store/engine/fs.ts": ["code", "what"],
+  "store/faulty.ts": ["id"],
+  "store/folder.ts": ["JSON.stringify(folder)", "text"],
+  "store/memory.ts": ["what", "v === null ? \"null\" : typeof v", "v", "k === null ? \"null\" : typeof k"],
+  "store/rule.ts": ["k"],
+  "store/types.ts": ["typeof x", "MAX_INSTANCE_BYTES", "k"],
+  "wire.ts": ["what"],
+};
 const GATES: Record<string, (w: World) => Promise<void>> = {
   /** 6.3, 6.5: a client names the instances, and no name makes a file read otherwise: a store killed in the middle of the commit of any is served */
   names: async (w) => {
@@ -462,10 +485,24 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     const store = new M.MemoryStore(), rec = { kind: "commit", v: 1, c: "n.1" };
     store.insert(odd, rec as never);
     await thrown("a record that is there", () => store.insert(odd, rec as never));
-    // (every other one, by the text of the source: a name of an instance, of a message or of a key within the text of an error)
-    const from = path.join(PKG, "src", "runtime"), bare: string[] = [];
-    for (const n of fs.readdirSync(from, { recursive: true }) as string[]) if (n.endsWith(".ts")) for (const [k, l] of fs.readFileSync(path.join(from, n), "utf8").split("\n").entries())
-      if (/(throw|new \w+(Error|Breach|Rules|Back|Quarantined|Message)\(|super\()/.test(l) && /'\$\{(x|entity|id|String\(id\))\}'|of \$\{x\}/.test(l) && !/plain\(|new Malformed\(|peerAuth|giveNotice|console\.|\bquoted\(/.test(l) && !/new RunStopped\(|new Quarantined\(/.test(l)) bare.push(`${n}:${k + 1}`);
+    // (a value that a client sent, shown as JSON shows it: a key that a map has not, a sender)
+    const { shownValue } = await import(w.code.at("../lang/ordered.ts")) as typeof import("../src/lang/ordered.js");
+    must(!raw.test(shownValue(odd)) && JSON.parse(shownValue(odd)) === odd, `a value is shown as ${shownValue(odd)}`);
+    for (const [what, f] of [["a port that is not", () => rt.receive("first", odd, "Add", [1], { id: "2" })], ["a read that the port has not", () => rt.read("first", "cli", odd)], ["the arguments of such a read", () => rt.readArguments("cli", odd, [])]] as [string, () => unknown][])
+      must(await thrown(what, f) instanceof R.BadMessage, what);
+    // every other one, by the source: in the text of an error, what is neither escaped nor of a class whose constructor escapes its text is one of these, which no client chooses
+    const from = path.dirname(fileURLToPath(w.code.at("index.ts"))), bare: string[] = [];
+    for (const n of (fs.readdirSync(from, { recursive: true }) as string[]).map((x) => x.replaceAll("\\", "/")).filter((x) => x.endsWith(".ts"))) {
+      const its = ts.createSourceFile(n, fs.readFileSync(path.join(from, n), "utf8"), ts.ScriptTarget.Latest, true);
+      const go = (x: ts.Node, inside: boolean): void => {
+        const of = ts.isNewExpression(x) || ts.isCallExpression(x) ? x.expression.getText() : "";
+        if (/^(plain|quoted|shownValue)$/.test(of) || (ts.isNewExpression(x) && ESCAPES.has(of))) return;
+        const text = ts.isTemplateSpan(x) ? (x as ts.TemplateSpan).expression.getText() : "";
+        if (inside && text && !text.includes("`") && !UNCHOSEN[n]?.includes(text)) bare.push(`${n}:${its.getLineAndCharacterOfPosition(x.getStart()).line + 1}: ${text}`);
+        ts.forEachChild(x, (c) => go(c, inside || of === "super" || (ts.isNewExpression(x) && /(Error|Err|Rules|Back|Quarantined)$/.test(of))));
+      };
+      go(its, false);
+    }
     same(bare, [], "the errors with a name as it is");
   },
   /** the format of the files: what a later version of vizlang wrote is told as that, whatever its files are after their first four bytes, and nothing is written there */
@@ -505,7 +542,7 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     let text = "";
     fs.writeFileSync(path.join(killed, "log-000002.viz"), later);
     try { await w.serve(killed); } catch (e) { text = (e as Error).message; }
-    must(/a later version/.test(text) && !/damaged|can be served/.test(text) && /older copy/.test(text), `what is said of a later format: ${text}`);
+    must(/a later version/.test(text) && /no file of it was changed/.test(text) && !/damaged|can be served/.test(text) && /older copy/.test(text), `what is said of a later format: ${text}`);
     // the engine alone says so too, and a run of this version that a later one takes the folder from ends, and writes nothing to its file
     let kind: unknown;
     try { new E.Engine(new E.RealFS(killed), { nonce: "n" }).fence(9); } catch (e) { kind = (e as { kind?: unknown }).kind; }
@@ -514,6 +551,45 @@ const GATES: Record<string, (w: World) => Promise<void>> = {
     const r = await add(a.url, "e", "9").catch(() => null); // (the run ends, and its server with it)
     must(r?.status !== 200, "a step is answered once a later version has the folder");
     same([(await a.ended).why, fs.readFileSync(path.join(whole, "log-000002.viz")).equals(later)], ["fenced", true], "the run of this version");
+  },
+  /** a run of this version that is held still while a later one takes the folder leaves names there: they are no harm to the later one (durable-proof.md 6.3) */
+  heldover: async (w) => {
+    // the later version: this one, whose files say 2
+    const code = path.join(tmp, `later-${++copies}`), E = w.code.engine;
+    fs.cpSync(path.dirname(fileURLToPath(w.code.at("store/engine/index.ts"))).replace(/engine$/, ""), code, { recursive: true });
+    const its = path.join(code, "engine", "frame.ts"), text = fs.readFileSync(its, "utf8");
+    must(text.split('FORMAT = "1"').length === 2, "the number of the format");
+    fs.writeFileSync(its, text.replace('FORMAT = "1"', 'FORMAT = "2"'));
+    const L = await import(pathToFileURL(path.join(code, "engine", "index.ts")).href) as typeof E;
+    const put = (e: InstanceType<typeof E.Engine>, v: number, want = "ok") => { same(e.commit("a", v, e.generation(), { state: { v: v + 1, c: `n.${v + 1}`, payload: v }, commit: { kind: "commit", v: v + 1, c: `n.${v + 1}`, gen: e.generation(), step: "timer", input: null, response: null, trace: null, hprev: null, hstate: "h" }, outbox: [], del: [] } as never), want, "a commit"); };
+    // a store of the later version, two runs and a compaction on: BASE-3 and log-4, or, before the compaction, no snapshot
+    const theirs = fresh(); fs.mkdirSync(theirs);
+    for (const g of [1, 2, 3]) { const e = new L.Engine(new L.RealFS(theirs), { nonce: `l${g}` }); same(e.fence(g), "ok", "a fence"); put(e, g - 1); if (g === 3) { same(e.compact(), "ok", "a compaction"); put(e, 3); } else e.close(); }
+    const files = fs.readdirSync(theirs).filter((n) => !n.startsWith("tmp-")).sort(); // (its last segment has a second name while it runs)
+    same(files, ["BASE-000003", "log-000004.viz"], "the later version's files");
+    for (const at of ["log-000002.viz", "RUN-2", "BASE-000002"]) {
+      const dir = fresh(); fs.mkdirSync(dir);
+      const one = new E.Engine(new E.RealFS(dir), { nonce: "one" }); one.fence(1); put(one, 0); one.close();
+      const real = new E.RealFS(dir);
+      let taken = 0;
+      const take = (name: string) => { if (name !== at || taken++) return; for (const n of fs.readdirSync(dir)) if (/^(log|BASE|RUN|STOP)-/.test(n)) fs.rmSync(path.join(dir, n)); for (const n of files) fs.copyFileSync(path.join(theirs, n), path.join(dir, n)); };
+      const two = new E.Engine(Object.assign(Object.create(real) as typeof real, { create: (n: string, b: Uint8Array) => { take(n); real.create(n, b); }, link: (a: string, b: string) => { take(b); real.link(a, b); } }), { nonce: "two" });
+      try { if (two.fence(2) === "ok") { two.mark(); put(two, 1, taken ? "fenced" : "ok"); if (!taken) { two.compact(); put(two, 2, "fenced"); } } } catch (e) { must((e as { kind?: unknown }).kind === "format", `held at ${at}: ${String(e)}`); }
+      same(taken, 1, `the run is held at ${at}`);
+      try { two.stop(2, { why: "fenced" }); } catch { /* (the run is over) */ }
+      const left = fs.readdirSync(dir).filter((n) => !files.includes(n));
+      must(left.includes(at), `what the run left when held at ${at}: ${left.join(" ")}`);
+      for (const n of files) must(fs.readFileSync(path.join(dir, n)).equals(fs.readFileSync(path.join(theirs, n))), `${n} is changed by a run held at ${at}`);
+      // this version still tells the folder; the later one goes on from its own state, with what is left there
+      let kind: unknown;
+      try { new E.Engine(new E.RealFS(dir), { nonce: "x" }).newest(); } catch (e) { kind = (e as { kind?: unknown }).kind; }
+      same(kind, "format", `a start of this version, ${left.join(" ")} left`);
+      const next = new L.Engine(new L.RealFS(dir), { nonce: "l4" });
+      same([next.lost(), next.last(), next.fence(4), next.version("a")], [null, 3, "ok", 4], `the later version's next run, ${left.join(" ")} left`);
+      put(next, 4);
+      same(next.compact(), "ok", "its compaction");
+      next.close();
+    }
   },
   /** folders that can hold no store */
   unusable: async (w) => {
@@ -940,6 +1016,11 @@ const MUTATIONS: { name: string; gate: string; edits: Edit[] }[] = [
   { name: "a mark is of a later append only when its header holds", gate: "behind", edits: [{ file: "store/engine/frame.ts", from: "if (i !== its && TYPES.has(b[i + 4])) return i;", to: "if (i !== its && [\"frame\", \"cut\", \"bad-hash\"].includes(at(b, i).kind)) return i;" }] },
   { name: "the first append's own mark is another's", gate: "behind", edits: [{ file: "store/engine/frame.ts", from: "if (i !== its && TYPES.has(b[i + 4])) return i;", to: "if (TYPES.has(b[i + 4])) return i;" }] },
   { name: "a header that is cut says nothing of its length", gate: "behind", edits: [{ file: "store/engine/frame.ts", from: "a.kind !== \"bad-header\" && rest", to: "a.kind !== \"bad-header\" && a.kind !== \"short\" && rest" }] },
+  { name: "the names of a port and of a read are as they are", gate: "said", edits: [{ file: "index.ts", from: "{ constructor(message: string) { super(plain(message)); } }", to: "{}" }] },
+  { name: "an error of the settlement at an adapter has the id as it is", gate: "said", edits: [{ file: "http.ts", from: "new Error(plain(`settleMessage: '${id}'", to: "new Error(String(`settleMessage: '${id}'" }] },
+  { name: "a value is shown with the controls that JSON leaves", gate: "said", edits: [{ file: "../lang/ordered.ts", from: "\\x7f-\\x9f\\p{Zl}", to: "\\p{Zl}" }] },
+  { name: "a segment below the snapshot is read", gate: "heldover", edits: [{ file: "store/engine/engine.ts", from: "nums(names, SEG_RE).filter((k) => k > M);", to: "nums(names, SEG_RE);" }] },
+  { name: "a mark of an earlier run is one of a lost file", gate: "heldover", edits: [{ file: "store/engine/engine.ts", from: "if (top(names, re) > last) return", to: "if (top(names, re) >= 2) return" }] },
   { name: "a stop record does not say what is behind", gate: "behind", edits: [{ file: "store/engine/engine.ts", from: "const after = end ? -1 :", to: "const after =" }] },
   { name: "a damaged last frame is not there", gate: "torn", edits: [{ file: "store/engine/engine.ts", from: "there = s.bad + t.end;", to: "" }] },
   { name: "the end of a log is asked for again once it is sealed", gate: "torn", edits: [{ file: "store/engine/engine.ts", from: "    // the seals: every segment it read and found unsealed is made", to: "    for (const s of log.segs) if (s.n !== created && (ended(s)?.size ?? 0) > valid.get(s.n)!) if (!toSeal.includes(s)) throw damage(segName(s.n));\n    // the seals: every segment it read and found unsealed is made" }] },

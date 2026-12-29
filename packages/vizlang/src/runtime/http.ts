@@ -1150,9 +1150,9 @@ function holdsSecret(v: unknown): boolean {
  *  of that store, which only its own runs hold: PK of durable-op6.md 11.3) is refused, whatever its form */
 function peerKey(v: unknown, id: string): KeyObject {
   const secret = holdsSecret(v);
-  if (secret) throw new TypeError(`peerAuth: the key of store '${id}' is not a public key (a private key is given: a peer's private key stays with that peer)`);
+  if (secret) throw new TypeError(plain(`peerAuth: the key of store '${id}' is not a public key (a private key is given: a peer's private key stays with that peer)`));
   if (v instanceof KeyObject) return v;
-  try { return createPublicKey(v as Parameters<typeof createPublicKey>[0]); } catch (e) { throw new TypeError(`peerAuth: the key of store '${id}' is not a public key (${(e as Error).message})`); }
+  try { return createPublicKey(v as Parameters<typeof createPublicKey>[0]); } catch (e) { throw new TypeError(plain(`peerAuth: the key of store '${id}' is not a public key (${(e as Error).message})`)); }
 }
 
 /** `peerAuth`, checked: an Ed25519 private key, Ed25519 public keys, and ports of the service bound to a store of
