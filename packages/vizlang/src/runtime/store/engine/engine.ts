@@ -146,6 +146,22 @@ export class Engine implements Store {
     if (n > M) return this.segHead(n)?.g ?? 0;
     return M > 0 ? Math.max(0, ...(this.readBase(M)?.gens ?? [])) : 0;
   }
+  /** The later run that has the store, if one does, by a whole reading of the log: the highest generation above this run's, and whether that run has ended (its stop record is there). null: there is none. A segment above this
+   *  run's, or a base at it or above, is a later run's, or of a compaction of this one that was cut. The log may be compacted between two calls, so it is listed again after a file that went meanwhile, and before "none" is said.
+   *  Throws when no reading is whole. It asks no guard: the engine may have stopped already, and this changes nothing of it */
+  heir(): { g: number; ended: boolean } | null {
+    for (let attempt = 0; attempt < 64; attempt++) {
+      const names = this.fs.list(), M = top(names, BASE_RE), n = top(names, SEG_RE);
+      if (n > this.n || M >= this.n) {
+        const gens = n > M ? [this.segHead(n)?.g] : this.readBase(M)?.gens;
+        if (!gens || gens[0] === undefined) continue;
+        const g = Math.max(...gens as number[]);
+        if (g > this.g) return { g, ended: names.includes(`STOP-${g}`) };
+      }
+      if (this.fs.list().join() === names.join()) return null;
+    }
+    throw new Error("the log kept changing");
+  }
   /** The mark of this run, once it has fenced the store and before it answers anything; then the marks of the runs before it are
    *  deleted. A stop record too is written by a run that has fenced the store, or found it fenced by a later one */
   mark(): void {

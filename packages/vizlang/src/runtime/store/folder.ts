@@ -302,6 +302,8 @@ function matches(folder: string, was: Program, is: Program, replaces: string | u
     : `What is proved of this program holds of a state that it reaches itself. If every state of the other is one that this one may start from, give replaces: ${JSON.stringify(was.id)}`}`, values);
 }
 
+/** what the writer's check finds, when no later run did it */
+const CHANGED = "the newest file of the log was deleted or changed while the service ran";
 /** The store as the runtime has it: the engine, watched for the end of its run, and compacted between two entries */
 class Watched implements Store {
   ended = false;
@@ -314,19 +316,32 @@ class Watched implements Store {
   /** `fresh`: a new store is to be made, else `gone` gives the refusal of a folder that has none any more; `check`: throws when the state is of a program that this one does not go on from, else what to tell once this one has changed it; `tell`: a notice for the host */
   constructor(private readonly engine: Engine, private readonly g: number, private readonly check: (of: Json | undefined) => string | null, private readonly tell: (text: string) => void, private readonly end: (e: Ending | Stopped) => void, private readonly fresh: boolean, private readonly gone: () => Error | null, private readonly lost: () => Error | undefined) {}
   private over(why: Ending["why"], error: Error): void { if (!this.ended) { this.ended = true; this.end({ why, error }); } }
-  /** the run found that it is fenced: by a later run, as the log says; or something else deleted or changed the newest file of the log, which looks the same to the writer's check. `more`: what is to be said with it */
-  private beaten(more = "", cause?: unknown): void {
-    const o = cause === undefined ? undefined : { cause };
-    try {
-      const G = this.engine.last();
-      if (G > this.g) this.over("fenced", new Error(`a later run has the folder (generation ${G})${more}`, o));
-      else this.over("failed", new Error(`the newest file of the log was deleted or changed while the service ran, and no later run is there that did it${more}`, o));
-    } catch (e) {
-      // (a run writes its segment whole, and the next one after its own: one of a later format is that of a later run)
-      if (e instanceof EngineError && e.kind === "format") this.over("fenced", new Error(`a later version of vizlang has the folder${more}`, o));
-      else this.over("failed", new Error(`the store is not as this run left it, and whether a later run has the folder could not be read${more}`, { cause: e }));
-    }
+  /** The run cannot go on, for `what`, thrown as `cause` if anything was: `ended` says `failed` for it only once the log was read whole and no later run has the store. Whatever this one met, a host that starts it again would fence
+   *  that one. When the log cannot be read whole it is `fenced` too, the side that harms nobody, and says that it is not known. `more`: what is to be said with it */
+  private stopped(what: string, cause?: unknown, more = ""): void {
+    if (this.ended) return;
+    this.ended = true;
+    const o = cause === undefined ? undefined : { cause }, met = what === CHANGED ? "" : `; ${what}`, none = what === CHANGED ? ", and no later run is there that did it" : "";
+    const as = (last: boolean): Ending | null => {
+      try {
+        const its = this.engine.heir();
+        if (!its) return { why: "failed", error: new Error(`${what}${none}${more}`, o) };
+        return { why: "fenced", error: new Error(`a later run ${its.ended ? "had" : "has"} the folder (generation ${its.g})${its.ended ? ", and has ended" : ""}${met}${more}`, o) };
+      } catch (e) {
+        const lost = this.lost();
+        if (lost) return { why: "failed", error: lost };
+        // (a run writes its segment whole, and the next one after its own: one of a later format is that of a later run)
+        if (e instanceof EngineError && e.kind === "format") return { why: "fenced", error: new Error(`a later version of vizlang has the folder${met}${more}`, o) };
+        // (a full stack is of this turn)
+        if (!last && ownError(e)) return null;
+        return { why: "fenced", error: new Error(`${what}${more}; whether a later run has the folder is not known, since its files could not be read whole`, { cause: cause ?? e }) };
+      }
+    };
+    const now = as(false);
+    if (now) this.end(now); else setImmediate(() => { this.end(as(true)!); });
   }
+  /** the run found that it is fenced: by a later run; or something else deleted or changed the newest file of the log, which looks the same to the writer's check */
+  private beaten(): void { this.stopped(CHANGED); }
   /** Each operation that reaches the files. A folder that was seen to be another ends the run, whichever of them saw it, and whoever caught its error: none begins after that. (On Linux the names are looked up in the folder that was
    *  opened, wherever it is, so that a run that ends can still write its last word there: that is no leave to go on) */
   private on<T>(f: () => T): T {
@@ -334,8 +349,9 @@ class Watched implements Store {
     if (lost) { this.over("failed", lost); throw lost; }
     // (asked where it throws alone: nothing is run after an operation that stands, so nothing can make an error of it)
     try { return f(); } catch (e) {
-      const its = this.lost() ?? this.engine.failure;
-      if (its !== undefined && its !== null) this.over("failed", its instanceof RuntimeError ? its : new Error(ownError(its) ? "an error of the runtime's own stopped the store" : "the files of the store failed", { cause: its }));
+      const gone = this.lost(), its = this.engine.failure;
+      if (gone) this.over("failed", gone);
+      else if (its !== undefined && its !== null) this.stopped(ownError(its) ? "an error of the runtime's own stopped the store" : "the files of the store failed", its);
       throw e;
     }
   }
@@ -389,10 +405,16 @@ class Watched implements Store {
     if (r === "ok") this.known();
     return r;
   }
-  read(x: string) { return this.on(() => this.engine.read(x)); }
+  read(x: string) {
+    const D = this.on(() => this.engine.read(x));
+    if (this.engine.beaten && !this.ended) setImmediate(() => { this.beaten(); }); // (as at a commit)
+    return D;
+  }
   commit(x: string, expect: number, g: number, T: Txn): CommitResult {
     const r = this.on(() => this.engine.commit(x, expect, g, T));
     if (r === "ok") try { this.after(); } catch { /* the next commit asks again */ }
+    // (the runtime stops now, and its stop record comes first; should an error cut that, the run ends all the same)
+    if (r === "fenced") setImmediate(() => { this.beaten(); });
     return r;
   }
   /** what a commit that stands gives rise to */
@@ -422,9 +444,9 @@ class Watched implements Store {
       // (what ended the run comes first: a record that could not be written is told with it, and is the end only of a run that had none other)
       const lost = this.lost(), more = wrote ? "" : "; its stop record could not be written";
       if (lost) this.over("failed", lost);
-      else if (this.engine.beaten) this.beaten(more, e);
+      else if (this.engine.beaten) this.stopped(CHANGED, e, more);
       else if (reason !== CLEAN_STOP) this.over("fenced", new Error(plain(`the run stopped: ${reason}${more}`), wrote ? undefined : { cause: e }));
-      else if (!wrote) this.over("failed", new Error("the run was stopped by its host, and its stop record could not be written", { cause: e }));
+      else if (!wrote) this.stopped("the run was stopped by its host, and its stop record could not be written", e);
       else if (!this.ended) { this.ended = true; this.end({ why: "closed" }); }
     }
   }

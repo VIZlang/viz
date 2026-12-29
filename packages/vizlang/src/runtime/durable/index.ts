@@ -1512,10 +1512,12 @@ export class DurableRuntime {
   private stopRun(reason: string): void {
     if (this.stopped) return;
     this.stopped = true;
-    this.endAll();
     const effects: Record<string, string[]> = {};
-    for (const [x, m] of this.mems) if (m.effects.length) effects[x] = [...m.effects];
-    this.store.stop(this.g, { reason, nonce: this.nonce, effects });
+    // (whatever cuts the first two, the store hears that the run has stopped: nothing else is taken from here on, and its host waits for the end)
+    try {
+      for (const [x, m] of this.mems) if (m.effects.length) effects[x] = [...m.effects];
+      this.endAll();
+    } finally { this.store.stop(this.g, { reason, nonce: this.nonce, effects }); }
     this.opts.observe?.({ t: "stop", g: this.g });
   }
 

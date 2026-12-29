@@ -313,7 +313,7 @@ const MUTATIONS: Mutation[] = [
   { name: "R6-commit-flag-early", what: "R6's stop flag tested before the last callback of a commit (`outside`, asked while its restamps are read), not after", file: DUR,
     edits: [["    if (this.stopped) throw new RunStopped(\"no commit is made after the stop\");\n", ""], ["    const c = commitId(this.nonce, ++this.n);\n", "    const c = commitId(this.nonce, ++this.n);\n    if (this.stopped) throw new RunStopped(\"no commit is made after the stop\");\n"]] },
   { name: "no-R6-stop", what: "R6's stop record not written", file: DUR,
-    edits: [["    this.store.stop(this.g, { reason, nonce: this.nonce, effects });\n", ""]] },
+    edits: [["this.store.stop(this.g, { reason, nonce: this.nonce, effects });", ""]] },
   { name: "R6-late-listing", what: "R6's listing after the check: the stop records a commit lifts on are listed at the commit", file: DUR,
     edits: [["firstOfRun: !m.committed, settles: o.settles, settledBy, r6,", "firstOfRun: !m.committed, settles: o.settles, settledBy, r6: (this.listStops(), { ...r6, fenced: [...this.fenced], stopped: new Set(this.found) }),"]] },
   { name: "R6-listing-once", what: "R6's listing only before the first read of an instance, not when a tombstone waits", file: DUR,
